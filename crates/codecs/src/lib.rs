@@ -42,12 +42,13 @@ use std::sync::{Arc, RwLock};
 pub use apv::ApvSource;
 pub use audio::AudioFileSource;
 pub use avi::AviSource;
-pub use gop::{FRAME_BUDGET, GopStats, cached_bytes, gop_stats, live_decoders, release_idle};
+pub use gop::{FRAME_BUDGET, GopStats, active_frame_budget, cached_bytes, clamp_frame_budgets, gop_stats, live_decoders, release_idle, set_frame_budget};
 pub use mkv::MkvSource;
 pub use mp4::Mp4Source;
 pub use mpeg::MpegSource;
 pub use mxf::MxfSource;
 pub use ogg::OggSource;
+pub use stream_color::{ColorCodes, MAX_SAMPLE_BYTES, base_layer_color};
 pub use video::{DecodedFrame, VideoDecoder, VideoDecoderFactory};
 pub use y4m::Y4mSource;
 
@@ -65,6 +66,18 @@ pub enum CodecError {
 }
 
 pub type Result<T> = std::result::Result<T, CodecError>;
+
+/// What a read that an open can go on without gave: `None` where it failed. A read of bytes still
+/// being fetched (`WouldBlock`, see [`filmcraft_media::pending`]) fails the open instead, which the
+/// media pool and the web import retry once the bytes are there, rather than going without what
+/// those bytes say for as long as the source stays open.
+pub(crate) fn unless_fetching<T>(read: std::io::Result<T>) -> Result<Option<T>> {
+    match read {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(CodecError::Container(e.to_string())),
+        Err(_) => Ok(None),
+    }
+}
 
 impl From<CodecError> for filmcraft_media::MediaError {
     fn from(e: CodecError) -> Self {
@@ -197,6 +210,8 @@ pub fn open_bytes(name: &str, bytes: Arc<[u8]>) -> std::result::Result<filmcraft
     filmcraft_media::open_bytes(name, bytes, &openers())
 }
 
+#[cfg(test)]
+mod aac_pce_tests;
 #[cfg(test)]
 mod audio_timing_tests;
 #[cfg(test)]

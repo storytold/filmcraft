@@ -34,7 +34,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "sequence.colorSettings",
             "Color Management…",
             &["Sequence"],
-            r#"{"workingSpace":"rec709"|"rec2100-pq"|"rec2100-hlg"?,"wideGamut":bool?,"autoToneMap":bool?}"#,
+            r#"{"workingSpace":"rec709"|"rec2100-pq"|"rec2100-hlg"?,"wideGamut":bool?,"autoToneMap":bool?,"hlgSdr":"ootf"|"bt2446"?}"#,
             has_seq,
             color_settings,
         ),
@@ -56,7 +56,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             preset_thumbnails,
         ),
         query("media.colorInfo", "Media Colour Info", r#"{"item":id}"#, color_info),
-        spec("lut.import", "Import LUT…", &[], r#"{"path":str?,"name":str?,"paths":[str]?}"#, always, import),
+        spec("lut.import", "Import LUT…", &[], r#"{"path":str?,"name":str?,"paths":[str]?,"files":[{"name":str,"text":str}]?}"#, always, import),
         query("lut.list", "List LUTs", "{}", list),
         spec("lut.remove", "Remove LUT", &[], r#"{"id":str}"#, always, remove),
         query("lut.export", "Export LUT", r#"{"lut":"lib:<id>"|"builtin:<id>","path":str,"format":"cube"|"3dl"?}"#, export),
@@ -98,11 +98,16 @@ fn read_lut<'a>(path: &'a str, name: Option<&str>) -> Result<StagedLut<'a>> {
     let limit = filmcraft_project::MAX_LUT_TEXT_BYTES;
     let mut text = String::new();
     std::fs::File::open(path).and_then(|file| file.take(limit as u64 + 1).read_to_string(&mut text)).map_err(|e| bad("lut.import", format!("{path}: {e}")))?;
+    parse_lut(path, name, &text)
+}
+
+fn parse_lut<'a>(path: &'a str, name: Option<&str>, text: &str) -> Result<StagedLut<'a>> {
+    let limit = filmcraft_project::MAX_LUT_TEXT_BYTES;
     if text.len() > limit {
         return Err(bad("lut.import", format!("{path}: LUT source exceeds the {limit} byte limit")));
     }
     let fmt = LutFormat::from_path(path).ok_or_else(|| bad("lut.import", "expected a .cube or .3dl file"))?;
-    let lut = Lut::parse(&text, Some(fmt)).map_err(|e| bad("lut.import", format!("{path}: {e}")))?;
+    let lut = Lut::parse(text, Some(fmt)).map_err(|e| bad("lut.import", format!("{path}: {e}")))?;
     let stem = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "LUT".into());
     let name = name.map(str::to_string).unwrap_or(stem);
     let info = json!({
@@ -142,40 +147,57 @@ fn import_lut(s: &mut Session, path: &str, name: Option<&str>) -> Result<(String
 }
 
 fn import(s: &mut Session, p: &Value) -> Result<Value> {
-    if let Some(paths) = p.get("paths") {
-        if p.get("path").is_some() || p.get("name").is_some() {
-            return Err(bad("lut.import", "use either paths or a single path and optional name"));
-        }
+    let (paths, files) = (p.get("paths"), p.get("files"));
+    if paths.is_none() && files.is_none() {
+        let path = str_p(p, "path").ok_or_else(|| bad("lut.import", "need `path`"))?;
+        return Ok(import_lut(s, path, str_p(p, "name"))?.1);
+    }
+    if p.get("path").is_some() || p.get("name").is_some() || (paths.is_some() && files.is_some()) {
+        return Err(bad("lut.import", "use paths, files, or a single path and optional name"));
+    }
+    if let Some(paths) = paths {
         let invalid = || bad("lut.import", "paths must be a non-empty array of file paths");
         let paths = paths.as_array().filter(|v| !v.is_empty()).ok_or_else(invalid)?;
-        let files: Vec<&str> = paths.iter().map(|v| v.as_str().filter(|v| !v.is_empty()).ok_or_else(invalid)).collect::<Result<_>>()?;
-        let mut unique = HashMap::new();
-        let mut staged = Vec::new();
-        for path in files {
-            let lut = read_lut(path, None)?;
-            staged.push(Arc::clone(unique.entry(lut.text.clone()).or_insert_with(|| Arc::new(lut))));
-        }
-        let mut staged = staged.into_iter();
-        let mut luts = Vec::new();
-        while let Some(lut) = staged.next() {
-            if let Some((_, reused)) = lut.reused(&s.project) {
-                luts.push(reused);
-                continue;
-            }
-            s.edit("Import LUTs", |pr, _| {
-                luts.push(lut.insert(pr).1);
-                for lut in staged {
-                    luts.push(lut.reused(pr).unwrap_or_else(|| lut.insert(pr)).1);
-                }
-                Ok(())
-            })?;
-            break;
-        }
-        let imported = luts.iter().filter(|lut| lut["reused"] != true).count();
-        return Ok(json!({"imported": imported, "luts": luts}));
+        let paths: Vec<&str> = paths.iter().map(|v| v.as_str().filter(|v| !v.is_empty()).ok_or_else(invalid)).collect::<Result<_>>()?;
+        return import_batch(s, paths.into_iter().map(|path| read_lut(path, None)));
     }
-    let path = str_p(p, "path").ok_or_else(|| bad("lut.import", "need `path`"))?.to_string();
-    Ok(import_lut(s, &path, str_p(p, "name"))?.1)
+    // Browser file names supply the format and label. Only the supplied text is read.
+    let files = files.and_then(Value::as_array).filter(|v| !v.is_empty()).ok_or_else(|| bad("lut.import", "need a non-empty array of files"))?;
+    import_batch(
+        s,
+        files.iter().map(|file| {
+            let name = str_p(file, "name").ok_or_else(|| bad("lut.import", "need a file name"))?;
+            let text = str_p(file, "text").ok_or_else(|| bad("lut.import", "need LUT text"))?;
+            parse_lut(name, None, text)
+        }),
+    )
+}
+
+fn import_batch<'a>(s: &mut Session, files: impl Iterator<Item = Result<StagedLut<'a>>>) -> Result<Value> {
+    let mut unique = HashMap::new();
+    let mut staged = Vec::new();
+    for file in files {
+        let lut = file?;
+        staged.push(Arc::clone(unique.entry(lut.text.clone()).or_insert_with(|| Arc::new(lut))));
+    }
+    let mut staged = staged.into_iter();
+    let mut luts = Vec::new();
+    while let Some(lut) = staged.next() {
+        if let Some((_, reused)) = lut.reused(&s.project) {
+            luts.push(reused);
+            continue;
+        }
+        s.edit("Import LUTs", |pr, _| {
+            luts.push(lut.insert(pr).1);
+            for lut in staged {
+                luts.push(lut.reused(pr).unwrap_or_else(|| lut.insert(pr)).1);
+            }
+            Ok(())
+        })?;
+        break;
+    }
+    let imported = luts.iter().filter(|lut| lut["reused"] != true).count();
+    Ok(json!({"imported": imported, "luts": luts}))
 }
 
 fn list(s: &mut Session, _: &Value) -> Result<Value> {
@@ -333,6 +355,18 @@ fn set_section(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"clip": clip.0, "param": param, "on": v}))
 }
 
+/// The `hlgSdr` parameter of `sequence.colorSettings` and `sequence.settings`: missing or
+/// `null` leaves the conversion unchanged; anything else must name one.
+pub(crate) fn hlg_sdr_param(p: &Value, cmd: &str) -> Result<Option<filmcraft_color::HlgSdr>> {
+    match p.get("hlgSdr") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let h = v.as_str().ok_or_else(|| bad(cmd, "`hlgSdr` must be \"ootf\" or \"bt2446\""))?;
+            filmcraft_color::HlgSdr::parse(h).map(Some).ok_or_else(|| bad(cmd, format!("unknown HLG conversion `{h}`")))
+        }
+    }
+}
+
 fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
     let id = s.state.active_sequence.ok_or_else(|| bad("sequence.colorSettings", "no active sequence"))?;
     let ws = match str_p(p, "workingSpace") {
@@ -340,8 +374,12 @@ fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
         None => None,
     };
     let (wide, tone) = (bool_p(p, "wideGamut"), bool_p(p, "autoToneMap"));
+    let hlg_sdr = hlg_sdr_param(p, "sequence.colorSettings")?;
     let cur = s.project.sequence(id).map(|q| q.settings.color).unwrap_or_default();
-    let changed = ws.is_some_and(|w| w != cur.working) || wide.is_some_and(|v| v != cur.wide_gamut) || tone.is_some_and(|v| v != cur.auto_tone_map);
+    let changed = ws.is_some_and(|w| w != cur.working)
+        || wide.is_some_and(|v| v != cur.wide_gamut)
+        || tone.is_some_and(|v| v != cur.auto_tone_map)
+        || hlg_sdr.is_some_and(|h| h != cur.hlg_sdr);
     if changed {
         s.edit("Sequence Color Settings", |pr, _| {
             let q = pr.sequence_mut(id).ok_or_else(|| bad("sequence.colorSettings", "no sequence"))?;
@@ -355,12 +393,15 @@ fn color_settings(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(v) = tone {
                 c.auto_tone_map = v;
             }
+            if let Some(h) = hlg_sdr {
+                c.hlg_sdr = h;
+            }
             q.settings.working_space = c.working.label().into();
             Ok(())
         })?;
     }
     let c = s.project.sequence(id).map(|q| q.settings.color).unwrap_or_default();
-    Ok(json!({"workingSpace": c.working.id(), "label": c.working.label(), "wideGamut": c.wide_gamut, "autoToneMap": c.auto_tone_map}))
+    Ok(json!({"workingSpace": c.working.id(), "label": c.working.label(), "wideGamut": c.wide_gamut, "autoToneMap": c.auto_tone_map, "hlgSdr": c.hlg_sdr.id()}))
 }
 
 fn has_footage(s: &Session) -> std::result::Result<(), String> {
@@ -368,13 +409,24 @@ fn has_footage(s: &Session) -> std::result::Result<(), String> {
 }
 
 /// Media items addressed by `items`, else the Project panel selection, else the media of the
-/// selected timeline clips.
+/// selected timeline clips. A subclip stands for the media its chain of subclips ends in, whose
+/// footage it shows, as in Premiere.
 pub(crate) fn footage_targets(s: &Session, p: &Value) -> Vec<ItemId> {
     let media = |i: &ItemId| s.project.item(*i).is_some_and(|it| matches!(it.kind, ItemKind::Media(_)));
+    let footage = |i: ItemId| s.project.resolve_media(i).map(|(root, _, _)| root);
+    let unique = |items: Vec<ItemId>| {
+        let mut v: Vec<ItemId> = Vec::with_capacity(items.len());
+        for i in items {
+            if !v.contains(&i) {
+                v.push(i);
+            }
+        }
+        v
+    };
     if let Some(a) = p.get("items").and_then(Value::as_array) {
-        return a.iter().filter_map(Value::as_u64).map(ItemId).filter(media).collect();
+        return unique(a.iter().filter_map(Value::as_u64).map(ItemId).filter_map(footage).collect());
     }
-    let mut v: Vec<ItemId> = s.state.project_selection.iter().copied().filter(media).collect();
+    let mut v: Vec<ItemId> = unique(s.state.project_selection.iter().copied().filter_map(footage).collect());
     if v.is_empty()
         && let Some(q) = s.active_sequence()
     {
@@ -461,7 +513,7 @@ fn color_info(s: &mut Session, p: &Value) -> Result<Value> {
         "detected": detected.map(|c| c.id()),
         "detectedLabel": detected.map(|c| c.label()),
         "metadata": m.info.video.as_ref().map(|v| json!({"transfer": format!("{:?}", v.color.transfer), "primaries": format!("{:?}", v.color.primaries), "matrix": format!("{:?}", v.color.matrix), "range": format!("{:?}", v.color.range)})),
-        // which `metadata` values no tag in the file gave (FilmCraft's defaults); null when unknown
+        // Defaulted or approximated metadata, including matrix 10 treated as BT.2020 NCL. Null when unknown.
         "assumed": m.info.video.as_ref().and_then(|v| v.color_assumed),
         "override": m.interpret.color_space.map(|c| c.id()),
         "effective": effective.map(|c| c.id()),
@@ -562,7 +614,8 @@ fn apply_match(s: &mut Session, p: &Value) -> Result<Value> {
     let current =
         filmcraft_render::render_clip(&probe, seq_id, clip, t, opts, &provider).ok_or_else(|| bad("lumetri.applyMatch", "the clip has no picture"))?;
     let reference = filmcraft_render::render_sequence(&s.project, seq_id, reference_t, opts, &provider);
-    let m = filmcraft_render::color_match::solve(&current, &reference, &base, skin);
+    // the grade as the preview shows it at the playhead: keyframed settings (curves) at that time
+    let m = filmcraft_render::color_match::solve(&current, &reference, &base, it.effect_time_at(t), skin);
     let v2 = |a: [f32; 2]| ParamValue::Vec2(filmcraft_geom::Vec2::new(a[0] as f64, a[1] as f64));
     let values = [
         ("wheel_shadows", v2(m.shadows)),
