@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::FilmcraftApp;
 use crate::panels::mixer::{FADER_RANGE, FADER_SCALE, FLOOR_LABEL};
+use crate::panels::timeline_volume::VolumesDrag;
 use crate::panels::{slip_monitor, timeline_automation};
 
 /// The previewed clips, transitions and lines of the gesture that runs.
@@ -172,7 +173,17 @@ impl LineGesture {
             ValueLineEdit::Level { position, .. } | ValueLineEdit::MoveKey { position, .. } | ValueLineEdit::AddKey { position, .. } => Some(*position),
             _ => None,
         };
-        LineGesture { tip: position.and_then(|p| line_tip(app, owner, p)) }
+        // several clips moved together each keep a level of their own: the tip reads what they all change by
+        let change = |drag: &VolumesDrag, p: f32| {
+            let db = drag.change(FADER_SCALE.value_at(&FADER_RANGE, f64::from(p)));
+            tlf!("{db} dB", db = format!("{db:+.2}"))
+        };
+        LineGesture {
+            tip: position.and_then(|p| match &app.volumes_drag {
+                Some(drag) => Some(change(drag, p)),
+                None => line_tip(app, owner, p),
+            }),
+        }
     }
 }
 

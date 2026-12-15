@@ -2,6 +2,7 @@
 //! `crate::drag::DragPayload`.
 
 pub(crate) mod about;
+mod attributes_dialog;
 pub mod audio_fx_editor;
 pub mod caption_export;
 pub mod caption_import;
@@ -65,6 +66,7 @@ pub(crate) mod shortcuts;
 pub mod slip_monitor;
 pub mod speech_model;
 pub mod text;
+pub mod time_display;
 pub mod timecode;
 pub mod timeline;
 pub mod timeline_automation;

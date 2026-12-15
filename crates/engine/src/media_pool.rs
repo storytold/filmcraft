@@ -790,6 +790,30 @@ impl MediaPool {
         }
     }
 
+    /// [`Self::source_for`], with the identity of the file supplying its audio, from that one
+    /// lookup: the proxy path cached by the open just made (or the original's, when a proxy's
+    /// audio is read instead, or the proxy could not be opened and the source fell back to the
+    /// original), never a second open that could succeed where the first fell back.
+    pub fn source_and_audio_path(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<(SharedSource, String)> {
+        let src = self.source_for(p, item, services)?;
+        let (root, media, _) = p.resolve_media(item)?;
+        if let Some(path) = proxy_in_use(media, self.use_proxies()) {
+            let key = format!("proxy:{path}");
+            if let Some((cached, _, audio_path)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&root)
+                && *cached == key
+            {
+                return Some((src, self.follow(audio_path).unwrap_or_else(|_| audio_path.clone())));
+            }
+            // No cached proxy for the path just asked for: the open fell back to the original.
+        }
+        let audio = match &media.media {
+            MediaRef::File { path } if !media.offline => self.follow(path).unwrap_or_else(|_| path.clone()),
+            MediaRef::Generator(generator) => format!("generator:{generator:?}"),
+            _ => media_key(media),
+        };
+        Some((src, audio))
+    }
+
     /// Resolve the full-resolution source for an item (never a proxy).
     pub fn full_res_source(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<SharedSource> {
         self.resolve(p, item, services, false)
@@ -1601,6 +1625,18 @@ mod tests {
         assert!(job.source(items[0]).is_some_and(|x| Arc::ptr_eq(&x, &monitor)), "shared while the bytes are fetched");
         assert!(filmcraft_media::pending::take());
         assert!(job.source(items[0]).is_some_and(|x| !Arc::ptr_eq(&x, &monitor)), "its own copy once they are there");
+    }
+
+    /// The combined lookup hands back the very source the pool caches for the item, with the
+    /// path of the file supplying its audio from that same lookup.
+    #[test]
+    fn source_and_audio_path_names_the_opened_sources_file() {
+        let movie = crate::media_test_util::tmp_dir("source-and-audio-path").join("a.mp4");
+        crate::media_test_util::make_movie(&movie, filmcraft_media::DemoScene::Aurora, 64, 36, 12);
+        let (s, items, _) = crate::media_test_util::session_with(&[&movie]);
+        let (src, audio) = s.source_and_audio_path(items[0]).expect("the imported file opens");
+        assert!(Arc::ptr_eq(&src, &s.source(items[0]).unwrap()), "the pool's cached source, opened once");
+        assert_eq!(audio, movie.to_string_lossy(), "its own file supplies the audio");
     }
 
     /// A background job reads its own copy of a file, so the monitors' source keeps its decoder
