@@ -427,6 +427,10 @@ fn directions_differ() {
         let mut renders = Vec::new();
         for dir in 0..4 {
             let mut e = d.instance();
+            if d.id == "shape_flow" {
+                // Direction belongs to the travelling reveal, not the centred mask.
+                e.param_mut("style").unwrap().value = ParamValue::Choice(0);
+            }
             e.params.get_mut("direction").unwrap().value = ParamValue::Choice(dir);
             renders.push(apply(&e, &a, &b, 0.4));
         }
@@ -468,7 +472,10 @@ fn linear_wipe_reveals_from_the_trailing_side() {
 fn shape_flow_aperture_crops_each_source_over_lower_tracks() {
     let (a, b) = (frame_a(), frame_b());
     let e = filmcraft_project::find_effect("shape_flow").unwrap().instance();
+    let mut other_direction = e.clone();
+    other_direction.param_mut("direction").unwrap().value = ParamValue::Choice(1);
     for (p, source) in [(0.25, &a), (0.5, &b), (0.75, &b)] {
+        assert_eq!(apply(&other_direction, &a, &b, p).px, apply(&e, &a, &b, p).px);
         let mask = apply(&e, &a, &b, p);
         assert_eq!(mask.get(4, H / 2), [0.0; 4], "outside at {p}");
         let centre = mask.get(W / 2, H / 2);
