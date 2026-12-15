@@ -159,7 +159,7 @@ pub enum FxOp {
         r: f32,
     },
     /// Wave Warp's sine displacement across the unit direction (ux, uy); `phase` is reduced into
-    /// 0..2π so the shader's f32 `sin` stays accurate at any time.
+    /// 0..2π so it keeps its precision as an f32 at any time.
     WaveWarp {
         height: f32,
         width: f32,
@@ -170,7 +170,7 @@ pub enum FxOp {
     /// Corner Pin's projective inverse map (destination pixel → unit square, row-major; None:
     /// nothing moves).
     CornerPin {
-        inv: Option<[f32; 9]>,
+        inv: Option<[f64; 9]>,
     },
     /// Wrap-around shift (dx, dy already reduced into 0..w, 0..h), mixed with the original.
     Offset {
@@ -741,7 +741,7 @@ impl FxOp {
             FxOp::Mirror { cx, cy, nx, ny } => fin(&[*cx, *cy, *nx, *ny]),
             FxOp::Spherize { cx, cy, r } => fin(&[*cx, *cy, *r]),
             FxOp::WaveWarp { height, width, ux, uy, phase } => fin(&[*height, *width, *ux, *uy, *phase]),
-            FxOp::CornerPin { inv } => inv.as_ref().is_none_or(|m| fin(m)),
+            FxOp::CornerPin { inv } => inv.as_ref().is_none_or(|m| m.iter().all(|v| (*v as f32).is_finite())),
             FxOp::Offset { dx, dy, blend } => fin(&[*dx, *dy, *blend]),
             FxOp::AscCdl { slope, offset, power, sat } => fin(slope) && fin(offset) && fin(power) && sat.is_finite(),
             FxOp::ChannelMix { m } => m.iter().all(|r| fin(r)),
@@ -1010,10 +1010,9 @@ impl FxOp {
             }
             FxOp::CornerPin { inv } => {
                 let Some(m) = inv else { return };
-                let m = m.map(|v| v as f64);
                 let (w, h) = (img.w as f64, img.h as f64);
                 crate::effects::warp_opt(img, |x, y| {
-                    let (u, v) = crate::vfx::h_apply(&m, x, y)?;
+                    let (u, v) = crate::vfx::h_apply(m, x, y)?;
                     (u >= -1e-3 && v >= -1e-3 && u <= 1.0 + 1e-3 && v <= 1.0 + 1e-3).then_some((u * w, v * h))
                 });
             }

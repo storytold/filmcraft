@@ -49,7 +49,7 @@ pub(crate) fn h_apply(m: &H3, x: f64, y: f64) -> Option<(f64, f64)> {
 
 /// Corner Pin's inverse map for a `w`×`h` working image: destination pixel → unit square, row-major
 /// (None when the corners are the layer's own or the quad is degenerate: nothing moves).
-pub(crate) fn corner_pin_inverse(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Option<[f32; 9]> {
+pub(crate) fn corner_pin_inverse(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Option<H3> {
     let img = Image { w, h, px: Vec::new() };
     let (w, h) = (w as f64, h as f64);
     let q = [pv(e, "upper_left", cx, &img), pv(e, "upper_right", cx, &img), pv(e, "lower_right", cx, &img), pv(e, "lower_left", cx, &img)];
@@ -57,7 +57,7 @@ pub(crate) fn corner_pin_inverse(e: &EffectInstance, cx: &FxCtx, w: usize, h: us
     if q.iter().zip(&ident).all(|(a, b)| (*a - *b).length() < 1e-6) {
         return None;
     }
-    h_inverse(&square_to_quad(q)).map(|m| m.map(|v| v as f32))
+    h_inverse(&square_to_quad(q))
 }
 
 /// Magnify (and Magnify (Legacy)): a circular or square loupe.

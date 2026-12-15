@@ -771,9 +771,13 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
             return sample_bilinear(c.x + d.x * k, c.y + d.y * k);
         }
         case OP_WAVE_WARP: {
-            let hgt = u.p0.x; let wid = u.p0.y; let dir = u.p0.zw; let phase = u.p1.x;
-            let along = pc.x * dir.x + pc.y * dir.y;
-            let off = hgt * sin(along / wid * 6.283185307179586 - phase);
+            // aux: (sin, cos) of the argument's column part for each x, then of its row part
+            // (with the phase) for each y
+            let a = textureLoad(aux, vec2(p.x % 64, p.x / 64), 0);
+            let r = s.x + p.y;
+            let b = textureLoad(aux, vec2(r % 64, r / 64), 0);
+            let dir = u.p0.zw;
+            let off = u.p0.x * (a.x * b.y + a.y * b.x);
             return sample_bilinear(pc.x - dir.y * off, pc.y + dir.x * off);
         }
         case OP_CORNER_PIN: {
