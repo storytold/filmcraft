@@ -552,6 +552,32 @@ mod tests {
         }
     }
 
+    /// A20 brackets the cut at 120 Hz and 6 kHz. At a fixed fractional offset
+    /// from the centre, the shoulders should have about the same gain.
+    #[test]
+    fn notch_fractional_width_remains_steady_at_high_frequencies() {
+        use filmcraft_project::ParamValue;
+
+        let mut effect = filmcraft_project::find_effect("notch").unwrap().instance();
+        for id in ["n1_on", "n2_on", "n3_on", "n4_on", "n5_on", "n6_on"] {
+            effect.param_mut(id).unwrap().value = ParamValue::Bool(id == "n1_on");
+        }
+        effect.param_mut("n1_gain").unwrap().value = ParamValue::Float(-30.0);
+        for (width, offset) in [(0, 0.022), (1, 0.0058), (2, 0.0037)] {
+            effect.param_mut("width").unwrap().value = ParamValue::Choice(width);
+            let mut measure = |centre| {
+                effect.param_mut("n1_freq").unwrap().value = ParamValue::Float(centre);
+                let dsp = configured(&effect, Tick::ZERO, 48_000).unwrap();
+                let low = dsp.response_db(centre * (1.0 - offset)).unwrap();
+                let high = dsp.response_db(centre * (1.0 + offset)).unwrap();
+                (low + high) / 2.0
+            };
+            let low = measure(120.0);
+            let high = measure(6000.0);
+            assert!((low - high).abs() < 0.15, "width {width}: low {low} dB, high {high} dB");
+        }
+    }
+
     #[test]
     fn direct_mappings_match_dsp_parameters() {
         for &(pid, dsp, _) in DIRECT {

@@ -344,8 +344,12 @@ impl AudioEffect for FullParametricEq {
 /// Notch widths.
 pub const NOTCH_WIDTHS: &[&str] = &["Narrow", "Very Narrow", "Super Narrow"];
 const NOTCH_Q: [f32; 3] = [8.0, 20.0, 50.0];
-// Estimated from off-centre attenuation measured by the observer on generated tones (#6500).
-const REFERENCE_NOTCH_Q: [f32; 3] = [23.0, 92.0, 154.0];
+// Estimated from the half-power edges bracketed by the observer on generated tones (#6500).
+const REFERENCE_NOTCH_Q: [f64; 3] = [22.5, 86.0, 136.0];
+
+fn notch_centre_angle(centre_hz: f64, sample_rate: f64) -> f64 {
+    std::f64::consts::TAU * centre_hz.clamp(1.0, sample_rate * 0.49) / sample_rate
+}
 
 /// Time for eight decay constants of a reference notch. For the cut biquad
 /// the pole radius is sqrt((1 - alpha) / (1 + alpha)).
@@ -354,8 +358,8 @@ pub fn reference_notch_preroll(centre_hz: f64, width: usize, sample_rate: u32) -
         return 0.0;
     }
     let sample_rate = f64::from(sample_rate);
-    let frequency = centre_hz.clamp(1.0, sample_rate * 0.49);
-    let alpha = (std::f64::consts::TAU * frequency / sample_rate).sin() / (2.0 * f64::from(REFERENCE_NOTCH_Q[width.min(2)]));
+    let angle = notch_centre_angle(centre_hz, sample_rate);
+    let alpha = angle / (2.0 * REFERENCE_NOTCH_Q[width.min(2)]);
     8.0 / (sample_rate * alpha.atanh())
 }
 
@@ -388,22 +392,36 @@ pub struct NotchFilter {
     pv: ParamValues,
     bank: BandBank,
     out: Smoothed,
+    sample_rate: f64,
 }
 
 impl NotchFilter {
     pub const PARAMS: &'static [ParamSpec] = &NOTCH_PARAMS;
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {
-        let mut s = NotchFilter { pv: ParamValues::new(Self::PARAMS), bank: BandBank::new(sample_rate, channels, 6), out: Smoothed::new(1.0, 0) };
+        let mut s = NotchFilter {
+            pv: ParamValues::new(Self::PARAMS),
+            bank: BandBank::new(sample_rate, channels, 6),
+            out: Smoothed::new(1.0, 0),
+            sample_rate: f64::from(sample_rate),
+        };
         s.apply_params(true);
         s
     }
 
     fn apply_params(&mut self, snap: bool) {
-        let widths = if self.pv.on("reference_notch_width") { REFERENCE_NOTCH_Q } else { NOTCH_Q };
-        let q = widths[self.pv.idx("width").min(2)];
+        let width = self.pv.idx("width").min(2);
+        let reference = self.pv.on("reference_notch_width") && self.sample_rate >= 3.0;
         for (i, ids) in NOTCH_IDS.iter().enumerate() {
-            self.bank.set_band(i, BandSettings::new(self.pv.on(ids[0]), FilterType::Cut, self.pv.v(ids[1]), self.pv.v(ids[2]), q, snap));
+            let centre = self.pv.v(ids[1]);
+            let q = if reference {
+                let angle = notch_centre_angle(f64::from(centre), self.sample_rate);
+                // Undo the local bilinear warping so equal fractional widths stay equal at high frequencies.
+                (REFERENCE_NOTCH_Q[width] * angle.sin() / angle) as f32
+            } else {
+                NOTCH_Q[width]
+            };
+            self.bank.set_band(i, BandSettings::new(self.pv.on(ids[0]), FilterType::Cut, centre, self.pv.v(ids[2]), q, snap));
         }
         if snap {
             self.bank.update_coeffs(true);
