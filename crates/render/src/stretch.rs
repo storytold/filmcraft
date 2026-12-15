@@ -122,7 +122,7 @@ pub(crate) fn applies(item: &TrackItem, speed: f64) -> bool {
 /// The clip's source audio for timeline samples `[a0, a0 + n)` (inside the clip), time-stretched
 /// to the clip's speed with its pitch kept, in the source's channels; the channels the clip does
 /// not play on a track of `w` channels are left silent. `None` when the source has no audio there
-/// or the span is too long to read at once (the caller then resamples).
+/// or even a minimum-size sub-read would exceed the span limit (the caller then resamples).
 pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize) -> Option<AudioBuffer> {
     // One read spans about `n * speed` source samples; a longer request is cut into consecutive
     // reads that each fit. A read continues the chain the previous one left at its end, so the

@@ -519,6 +519,7 @@ mod tests {
         assert!(new.param(filmcraft_project::effect::REFERENCE_STEREO).is_some(), "a new instance has no flag");
         let mut saved = new.clone();
         saved.params.remove(filmcraft_project::effect::REFERENCE_STEREO);
+        saved.params.remove("mix");
         let left: Vec<f32> = (0..24_000).map(|i| if i < 2_000 { ((i * 7919 % 1000) as f32 / 1000.0 - 0.5) * 0.5 } else { 0.0 }).collect();
         let run = |e: &EffectInstance| {
             let mut fx = configured(e, Tick::ZERO, 48000).unwrap();
