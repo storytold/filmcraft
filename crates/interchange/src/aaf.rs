@@ -63,9 +63,16 @@ pub fn export(project: &Project, sequence: ItemId, opts: &AafOptions) -> Result<
     crate::warn_marker_metadata_loss(project, sequence, &mut report);
     let name = opts.name.clone().or_else(|| project.item(sequence).map(|i| i.name.clone())).unwrap_or_else(|| "Sequence".into());
     let doc = comp::from_project(project, sequence, &name, &opts.media, comp::Nests::Compositions, &mut report)?;
-    crate::warn_saved_fades(crate::written_sequences(project, sequence).into_iter().flat_map(filmcraft_project::Sequence::all_tracks), &mut report);
-    crate::warn_saved_bars(crate::written_sequences(project, sequence).into_iter().flat_map(|q| &q.video_tracks), &mut report);
-    crate::warn_saved_brighter(crate::written_sequences(project, sequence).into_iter().flat_map(|q| &q.video_tracks), &mut report);
+    // what the writer writes: no video tracks under a video mixdown or audio only, and the
+    // composition writer's levels (`comp.rs` opens a nested composition while fewer than
+    // `MAX_NESTING` are open, the root being one)
+    let video = !opts.media.audio_only && opts.media.mixdown_video.is_none();
+    let written = crate::written_sequences_in(project, sequence, comp::MAX_NESTING, video);
+    crate::warn_saved_fades(written.iter().flat_map(|q| q.audio_tracks.iter().chain(if video { &q.video_tracks[..] } else { &[] })), &mut report);
+    if video {
+        crate::warn_saved_bars(written.iter().flat_map(|q| &q.video_tracks), &mut report);
+        crate::warn_saved_brighter(written.iter().flat_map(|q| &q.video_tracks), &mut report);
+    }
     let identity = craft_aaf::Identity {
         company: "FilmCraft",
         product: "FilmCraft",

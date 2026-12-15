@@ -50,7 +50,7 @@ pub(crate) enum Nests {
 
 /// Nested sequences deeper than this are left as gaps (a sequence cannot be inside itself, but a
 /// damaged project may claim so).
-const MAX_NESTING: usize = 16;
+pub(crate) const MAX_NESTING: usize = 16;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Composition {

@@ -50,17 +50,24 @@ use serde::{Deserialize, Serialize};
 pub use common::{file_url_to_path, path_to_file_url, resolve_path};
 pub use comp::ExtractedMedia;
 
-/// Nested sequences deeper than this are not written (`comp.rs` leaves them as gaps).
+/// Nested sequences deeper than this are not written by the nesting writers that share it.
 const MAX_NESTING: usize = 16;
 
 /// The sequences a writer that writes nested sequences puts in its file: `root` and each sequence
 /// a clip reaches (through subclips too), every sequence once however many clips use it. Bins and
 /// sequences no clip reaches are not written, so they are not here.
 fn written_sequences(project: &Project, root: ItemId) -> Vec<&Sequence> {
+    written_sequences_in(project, root, MAX_NESTING + 1, true)
+}
+
+/// [`written_sequences`] for a writer that writes `levels` levels of sequences (`root` is the
+/// first) and, when `video` is false, writes no video tracks: it reaches nested sequences through
+/// audio clips only, and the video tracks of what it returns are not written.
+fn written_sequences_in(project: &Project, root: ItemId, levels: usize, video: bool) -> Vec<&Sequence> {
     let mut out = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     let mut level = vec![root];
-    for _ in 0..=MAX_NESTING {
+    for _ in 0..levels {
         let mut next = Vec::new();
         for id in level {
             if !seen.insert(id) {
@@ -68,7 +75,8 @@ fn written_sequences(project: &Project, root: ItemId) -> Vec<&Sequence> {
             }
             let Some(seq) = project.sequence(id) else { continue };
             out.push(seq);
-            next.extend(seq.all_tracks().flat_map(|t| &t.items).map(|c| common::base_item(project, c.item)));
+            let video_tracks = if video { &seq.video_tracks[..] } else { &[] };
+            next.extend(video_tracks.iter().chain(&seq.audio_tracks).flat_map(|t| &t.items).map(|c| common::base_item(project, c.item)));
         }
         if next.is_empty() {
             break;

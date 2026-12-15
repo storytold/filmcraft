@@ -193,6 +193,86 @@ fn exporting_a_saved_transition_in_a_nested_sequence_warns_once() {
     assert_eq!(counts(Format::Omf, true, 1), (0, 0, 0), "OMF writes a nested sequence as rendered sound");
 }
 
+/// #6468: the AAF warnings cover only what the writer writes. Under a video mixdown the writer
+/// renders the picture and writes no video transition (root or nested), so Iris Cross and
+/// Non-Additive Dissolve don't warn, while the audio Exponential Fade still does.
+#[test]
+fn aaf_video_mixdown_warns_only_for_the_audio_transitions_it_writes() {
+    use filmcraft_interchange::aaf::{self, AafOptions};
+    use filmcraft_interchange::essence::{MediaOptions, MixdownVideo};
+    use filmcraft_time::Tick;
+    let r = FrameRate::FPS_25;
+    let counts = |mixdown: bool, nested: bool| {
+        let mut p = Project::new("Mix");
+        let m = media(&mut p, "/m/take.mov", true, true, r);
+        let build = |p: &mut Project, name: &str| {
+            let s = sequence(p, name, r, false);
+            let a = clip(p, s, TrackKind::Audio, 0, m, 0..60, 0);
+            let b = clip(p, s, TrackKind::Audio, 0, m, 60..120, 100);
+            transition(p, s, (TrackKind::Audio, 0), "exponential_fade", (Some(a), Some(b)), 50..70, TransitionAlign::CenterAtCut);
+            let v = clip(p, s, TrackKind::Video, 0, m, 0..60, 0);
+            let w = clip(p, s, TrackKind::Video, 0, m, 60..120, 100);
+            transition(p, s, (TrackKind::Video, 0), "iris_cross", (Some(v), Some(w)), 50..70, TransitionAlign::CenterAtCut);
+            transition(p, s, (TrackKind::Video, 0), "non_additive_dissolve", (Some(v), Some(w)), 50..70, TransitionAlign::CenterAtCut);
+            let q = p.sequence_mut(s).unwrap();
+            for t in q.video_tracks[0].transitions.iter_mut().chain(&mut q.audio_tracks[0].transitions) {
+                for flag in ["reference_fade", "reference_bars", "reference_brighter"] {
+                    t.effect.params.remove(flag);
+                }
+            }
+            s
+        };
+        let root = if nested {
+            let inner = build(&mut p, "Inner");
+            let main = sequence(&mut p, "Main", r, false);
+            clip(&mut p, main, TrackKind::Video, 0, inner, 0..120, 0);
+            clip(&mut p, main, TrackKind::Audio, 0, inner, 0..120, 0);
+            main
+        } else {
+            build(&mut p, "Main")
+        };
+        let mixdown_video = mixdown.then(|| MixdownVideo { path: "/m/mix.mov".into(), start: Tick::ZERO, duration: r.tick_of(120), width: 1920, height: 1080 });
+        let opts = AafOptions { media: MediaOptions { mixdown_video, ..MediaOptions::default() }, ..AafOptions::default() };
+        let (_, report) = aaf::export(&p, root, &opts).unwrap();
+        let n = |what: &str| report.warnings().filter(|w| w.message.contains(what)).map(|w| w.count).sum::<u32>();
+        (n("Exponential Fade"), n("Iris Cross"), n("Non-Additive Dissolve"))
+    };
+    for nested in [false, true] {
+        assert_eq!(counts(false, nested), (1, 1, 1), "nested {nested}: video transitions are written without a mixdown");
+        assert_eq!(counts(true, nested), (1, 0, 0), "nested {nested}: a mixdown writes no video transition, the audio fade stays");
+    }
+}
+
+/// #6468: the AAF writer writes `comp::MAX_NESTING` levels of sequences (the exported one is the
+/// first) and leaves a deeper one as a gap with a warning, so a saved transition warns at the
+/// deepest level it writes and not one level further.
+#[test]
+fn aaf_warns_for_saved_transitions_only_down_to_the_nesting_level_it_writes() {
+    use filmcraft_interchange::aaf::{self, AafOptions};
+    let r = FrameRate::FPS_25;
+    // a chain Level0 > Level1 > ... > Level<depth>, the transition in the last
+    let counts = |depth: usize| {
+        let mut p = Project::new("Deep");
+        let m = media(&mut p, "/m/take.mov", true, true, r);
+        let leaf = sequence(&mut p, &format!("Level{depth}"), r, false);
+        let v = clip(&mut p, leaf, TrackKind::Video, 0, m, 0..60, 0);
+        let w = clip(&mut p, leaf, TrackKind::Video, 0, m, 60..120, 100);
+        transition(&mut p, leaf, (TrackKind::Video, 0), "iris_cross", (Some(v), Some(w)), 50..70, TransitionAlign::CenterAtCut);
+        p.sequence_mut(leaf).unwrap().video_tracks[0].transitions[0].effect.params.remove("reference_bars");
+        let mut inner = leaf;
+        for level in (0..depth).rev() {
+            let s = sequence(&mut p, &format!("Level{level}"), r, false);
+            clip(&mut p, s, TrackKind::Video, 0, inner, 0..120, 0);
+            inner = s;
+        }
+        let (_, report) = aaf::export(&p, inner, &AafOptions::default()).unwrap();
+        let iris = report.warnings().filter(|w| w.message.contains("Iris Cross")).map(|w| w.count).sum::<u32>();
+        (iris, report.mentions("nested too deeply"))
+    };
+    assert_eq!(counts(15), (1, false), "the deepest level the writer writes warns");
+    assert_eq!(counts(16), (0, true), "one level deeper is a gap, with its own warning, and no transition to warn about");
+}
+
 #[test]
 fn review_palette_import_fills_missing_names_at_capacity_without_orphans() {
     use filmcraft_project::HexColor;
