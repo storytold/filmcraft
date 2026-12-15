@@ -452,6 +452,29 @@ fn push_moves_frames_by_the_eased_distance() {
 }
 
 #[test]
+fn kaleidoscope_samples_a_movable_center_independent_of_rotation() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("kaleidoscope").unwrap().instance();
+    let mut old = e.clone();
+    old.params.remove("center");
+    old.params.remove("rotation");
+    let original = apply(&old, &a, &b, 0.5);
+    assert_eq!(apply(&e, &a, &b, 0.5).px, original.px);
+
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(12.0, 9.0));
+    let shifted = apply(&e, &a, &b, 0.5);
+    assert!(mean_abs(&original, &shifted) > 1e-3);
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(24.0, 18.0));
+    assert_eq!(apply_scaled(&e, &a, &b, 0.5, 0.5).px, shifted.px);
+
+    e.param_mut("rotation").unwrap().value = ParamValue::Float(17.0);
+    let turned = apply_scaled(&e, &a, &b, 0.5, 0.5);
+    assert!(mean_abs(&turned, &shifted) > 1e-3);
+    e.param_mut("rotation").unwrap().value = ParamValue::Float(377.0);
+    assert!(mean_abs(&apply_scaled(&e, &a, &b, 0.5, 0.5), &turned) < 1e-5);
+}
+
+#[test]
 fn modern_and_legacy_ids_are_distinct_renders() {
     let (a, b) = (frame_a(), frame_b());
     for (modern, legacy) in [("push", "push_legacy"), ("clock_wipe", "clock_wipe_legacy"), ("cross_zoom", "cross_zoom_legacy"), ("whip", "whip_legacy")] {
