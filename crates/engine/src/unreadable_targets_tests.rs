@@ -165,3 +165,17 @@ fn an_unreadable_target_is_refused_and_changes_nothing() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// Clear Poster Frame refuses an unreadable `item` before anything about the clip it would fall
+/// back to, such as a selected adjustment layer, which has no poster frame.
+#[test]
+fn clear_poster_frame_names_an_unreadable_item_before_the_selection() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let layer = s.execute("file.newAdjustmentLayer", json!({"seconds": 4})).unwrap()["item"].as_u64().unwrap();
+    s.state.project_selection = vec![ItemId(layer)];
+    match s.execute("clip.clearPosterFrame", json!({"item": null})) {
+        Err(EngineError::BadParams { msg, .. }) => assert!(msg.contains("`item`"), "{msg}"),
+        other => panic!("expected `item` to be refused, got {other:?}"),
+    }
+}
