@@ -537,9 +537,12 @@ pub struct EditorState {
     pub attribute_choice: Option<serde_json::Value>,
     pub default_video_transition: String,
     pub default_audio_transition: String,
-    /// Selected edit points (trim mode).
+    /// Selected edit points, independent of the Trim Monitor.
     #[serde(default)]
     pub edit_points: Vec<trim::EditPoint>,
+    /// Whether the user turned on the Trim Monitor for these edit points.
+    #[serde(skip)]
+    pub trim_mode: bool,
     /// Trim Monitor Out/In shift counters for the selected edit point.
     #[serde(default)]
     pub trim_shift: trim::TrimShift,
@@ -1162,6 +1165,7 @@ impl Session {
             && !matches!(id, "edit.undo" | "edit.redo" | "file.newProject" | "file.openDemoProject" | "file.open" | "file.revert" | "file.recover"))
         .then(|| self.project.clone());
         let outermost = self.exec_depth == 0;
+        let shown_sequence = self.state.active_sequence;
         if outermost {
             self.command_origin = Some(id.to_string());
         }
@@ -1174,6 +1178,9 @@ impl Session {
         self.exec_depth -= 1;
         if outermost {
             self.command_origin = None;
+            if self.state.active_sequence != shown_sequence || (self.state.edit_points.is_empty() && self.state.trim_mode) {
+                trim::clear_selection(&mut self.state);
+            }
         }
         if self.exec_depth == 0 {
             source_monitor::track_history(self);
@@ -1359,6 +1366,7 @@ impl Session {
         self.history.merge_key = None;
         self.state = st;
         self.drop_stale_gap();
+        self.drop_stale_edit_points();
         self.bump_edit(display_only);
         Ok(r)
     }
@@ -1381,6 +1389,7 @@ impl Session {
         self.note_transcript_changes(&before);
         self.state = st;
         self.drop_stale_gap();
+        self.drop_stale_edit_points();
         self.bump();
         Ok(r)
     }
@@ -1662,6 +1671,25 @@ impl Session {
         }
         self.state.project_selection.retain(|i| p.item(*i).is_some());
         self.drop_stale_gap();
+        self.drop_stale_edit_points();
+    }
+
+    /// Whether the selected edit points are shown in the Trim Monitor.
+    pub fn trimming(&self) -> bool {
+        self.state.trim_mode && !self.state.edit_points.is_empty()
+    }
+
+    fn drop_stale_edit_points(&mut self) {
+        if self.state.edit_points.is_empty() {
+            return;
+        }
+        let mut points = std::mem::take(&mut self.state.edit_points);
+        points.retain(|point| self.active_sequence().is_some_and(|sequence| sequence.find_item(point.clip).is_some()));
+        self.state.edit_points = points;
+        if self.state.edit_points.is_empty() {
+            trim::clear_selection(&mut self.state);
+            self.trim_play.around = None;
+        }
     }
 
     /// Forget the selected gap when it is no longer a gap of the active sequence (a clip moved

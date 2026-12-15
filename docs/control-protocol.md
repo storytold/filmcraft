@@ -183,9 +183,11 @@ as far as the clips (they would overlap captions that stay, or one is on a locke
 nothing moves; it cannot be combined with `copy`, and the result lists them as `captions`.
 
 **Trim mode** (`crates/engine/src/trim.rs`): `trim.selectEditPoint` / `trim.selectNearest` enter trim
-mode (the Program monitor becomes the Trim Monitor, ids `trimMonitor.*`); `trim.monitor` returns what
-it shows. With Linked Selection on, selecting an edge includes its unlocked linked partners, even
-on untargeted tracks; `add: true` (Shift-click) toggles the group. Regular/ripple trims select the
+mode (the Program monitor becomes the Trim Monitor, ids `trimMonitor.*`). Pass `trimMode: false` to
+`trim.selectEditPoint` to select an edge without opening the monitor. `trim.edit` toggles Trim Mode.
+`trim.monitor` reports the mode and edit point details. With Linked Selection on, selecting an edge
+includes its unlocked linked partners, even on untargeted tracks. `add: true` (Shift-click) toggles the
+group. Regular/ripple trims select the
 corresponding In/Out edges. Rolls include only matching linked cuts at the same time, leaving split
 audio cuts separate. Each linked group moves once and shares its tightest trim limit; turning
 Linked Selection off allows individual edges to be selected and edited.

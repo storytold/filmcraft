@@ -524,6 +524,12 @@ impl FilmcraftApp {
         {
             ctx.request_repaint_after(delay);
         }
+        if self.session.trimming()
+            && crate::framework::take_untaken_cancel(&ctx)
+            && let Err(error) = self.session.execute("trim.clear", serde_json::json!({}))
+        {
+            self.ui.status = error.to_string();
+        }
         // Answers the input waiters and issues the screenshots of the pass.
         self.control_after_pass(&ctx);
     }

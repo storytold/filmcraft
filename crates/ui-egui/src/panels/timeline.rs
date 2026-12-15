@@ -286,6 +286,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         (split.video_in, split.video_out) = (seq.split.video_in, seq.split.video_out);
         (split.audio_in, split.audio_out) = (seq.split.audio_in, seq.split.audio_out);
         let nest_on = !shared.session.state.sequences_as_clips;
+        let trim_on = shared.session.trimming();
         // A sequence with no saved view is fitted when it is first shown.
         let fit = tv.fit_requested;
         let output = craft::ui::runtime::env::with_env(
@@ -311,7 +312,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     .divider(tv.split)
                     .content(move |cx, face, visible, info| clips::paint(shared, cx, face, visible, info))
                     .wheel_scroll(wheel)
-                    .toolbar_lead(move |ui: &mut egui::Ui| vec![toolbar::nest(ui, nest_on)])
+                    .toolbar_lead(move |ui: &mut egui::Ui| vec![toolbar::nest(ui, nest_on), toolbar::trim_mode(ui, trim_on)])
                     .split_marks(split)
                     .render_bar(&render_bar)
                     .work_area_tooltip(work_area_tip(seq))

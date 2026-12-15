@@ -69,7 +69,7 @@ impl FilmcraftApp {
             FirePhase::Release => return true,
             // Transport commands start, stop or toggle playback, so the OS repeats of a held Space would flip
             // Play/Stop many times a second; they run once per press. Stepping, nudging and the rest keep repeating.
-            FirePhase::Repeat if is_transport(id) => return true,
+            FirePhase::Repeat if is_transport(id) || id == "trim.edit" => return true,
             // A held Ctrl+V pastes once: a repeat would paste the same clips again.
             FirePhase::Repeat if id.starts_with("edit.paste") => return true,
             _ => {}
