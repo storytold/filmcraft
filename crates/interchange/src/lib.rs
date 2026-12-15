@@ -50,6 +50,34 @@ use serde::{Deserialize, Serialize};
 pub use common::{file_url_to_path, path_to_file_url, resolve_path};
 pub use comp::ExtractedMedia;
 
+/// Nested sequences deeper than this are not written (`comp.rs` leaves them as gaps).
+const MAX_NESTING: usize = 16;
+
+/// The sequences a writer that writes nested sequences puts in its file: `root` and each sequence
+/// a clip reaches (through subclips too), every sequence once however many clips use it. Bins and
+/// sequences no clip reaches are not written, so they are not here.
+fn written_sequences(project: &Project, root: ItemId) -> Vec<&Sequence> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut level = vec![root];
+    for _ in 0..=MAX_NESTING {
+        let mut next = Vec::new();
+        for id in level {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(seq) = project.sequence(id) else { continue };
+            out.push(seq);
+            next.extend(seq.all_tracks().flat_map(|t| &t.items).map(|c| common::base_item(project, c.item)));
+        }
+        if next.is_empty() {
+            break;
+        }
+        level = next;
+    }
+    out
+}
+
 /// The warning for each Exponential Fade saved with FilmCraft's earlier curve that an export writes.
 const SAVED_FADE_WARN: &str =
     "An Exponential Fade from an older project uses FilmCraft's earlier curve; it gets the current curve when this file is read back.";

@@ -139,6 +139,60 @@ fn exporting_a_saved_exponential_fade_warns() {
     assert_eq!(warnings(Format::Fcpxml, true), 0, "FCPXML writes no audio transition to warn about");
 }
 
+/// #6468, #6353, #6357: import sets the current flags in nested sequences too, so an export that
+/// writes a nested sequence must warn for the saved transitions in it, once each, however many
+/// clips use it, and not for a sequence no clip reaches. FCP7 XML and AAF write every track of a
+/// nested sequence, FCPXML its V1; an EDL holds a nested sequence as one source and OMF its
+/// rendered sound, so neither writes the transitions inside it.
+#[test]
+fn exporting_a_saved_transition_in_a_nested_sequence_warns_once() {
+    let r = FrameRate::FPS_25;
+    // `inner_uses`: how many clips of Main use Inner. Returns (fade, bars, brighter) warning counts.
+    let counts = |format: Format, via_main: bool, inner_uses: usize| {
+        let mut p = Project::new("Nested");
+        let m = media(&mut p, "/m/take.mov", true, true, r);
+        let build = |p: &mut Project, name: &str| {
+            let s = sequence(p, name, r, false);
+            let a = clip(p, s, TrackKind::Audio, 0, m, 0..60, 0);
+            let b = clip(p, s, TrackKind::Audio, 0, m, 60..120, 100);
+            transition(p, s, (TrackKind::Audio, 0), "exponential_fade", (Some(a), Some(b)), 50..70, TransitionAlign::CenterAtCut);
+            let v = clip(p, s, TrackKind::Video, 0, m, 0..60, 0);
+            let w = clip(p, s, TrackKind::Video, 0, m, 60..120, 100);
+            transition(p, s, (TrackKind::Video, 0), "iris_cross", (Some(v), Some(w)), 50..70, TransitionAlign::CenterAtCut);
+            transition(p, s, (TrackKind::Video, 0), "non_additive_dissolve", (Some(v), Some(w)), 50..70, TransitionAlign::CenterAtCut);
+            // saved before the flags: the older save has none of them
+            let q = p.sequence_mut(s).unwrap();
+            for t in q.video_tracks[0].transitions.iter_mut().chain(&mut q.audio_tracks[0].transitions) {
+                for flag in ["reference_fade", "reference_bars", "reference_brighter"] {
+                    t.effect.params.remove(flag);
+                }
+            }
+            s
+        };
+        let inner = build(&mut p, "Inner");
+        // a sequence in a bin that nothing reaches
+        build(&mut p, "Orphan");
+        let main = sequence(&mut p, "Main", r, false);
+        for i in 0..inner_uses as i64 {
+            clip(&mut p, main, TrackKind::Video, 0, inner, 120 * i..120 * (i + 1), 0);
+            clip(&mut p, main, TrackKind::Audio, 0, inner, 120 * i..120 * (i + 1), 0);
+        }
+        let root = if via_main { main } else { inner };
+        let (_, report) = export(&p, root, format, &ExportOptions::default()).unwrap();
+        let n = |what: &str| report.warnings().filter(|w| w.message.contains(what)).map(|w| w.count).sum::<u32>();
+        (n("Exponential Fade"), n("Iris Cross"), n("Non-Additive Dissolve"))
+    };
+    for format in [Format::Fcp7Xml, Format::Aaf] {
+        assert_eq!(counts(format, false, 1), (1, 1, 1), "{format:?}: direct");
+        assert_eq!(counts(format, true, 1), (1, 1, 1), "{format:?}: through Main");
+        assert_eq!(counts(format, true, 2), (1, 1, 1), "{format:?}: a child two clips use counts once");
+    }
+    assert_eq!(counts(Format::Fcpxml, false, 1), (0, 1, 1), "FCPXML: direct");
+    assert_eq!(counts(Format::Fcpxml, true, 2), (0, 1, 1), "FCPXML: through Main, once");
+    assert_eq!(counts(Format::Edl, true, 1), (0, 0, 0), "an EDL writes a nested sequence as one source");
+    assert_eq!(counts(Format::Omf, true, 1), (0, 0, 0), "OMF writes a nested sequence as rendered sound");
+}
+
 #[test]
 fn review_palette_import_fills_missing_names_at_capacity_without_orphans() {
     use filmcraft_project::HexColor;

@@ -1364,8 +1364,8 @@ pub(crate) fn import_fcpxml(text: &str, opts: &crate::ImportOptions, report: &mu
 }
 pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
     // the FCPXML writer keeps V1's transitions only
-    crate::warn_saved_bars(project.sequence(seq).into_iter().flat_map(|q| q.video_tracks.first()), report);
-    crate::warn_saved_brighter(project.sequence(seq).into_iter().flat_map(|q| q.video_tracks.first()), report);
+    crate::warn_saved_bars(crate::written_sequences(project, seq).into_iter().flat_map(|q| q.video_tracks.first()), report);
+    crate::warn_saved_brighter(crate::written_sequences(project, seq).into_iter().flat_map(|q| q.video_tracks.first()), report);
     let version = match opts.fcpxml_version {
         crate::FcpxmlVersion::V1_9 => craft_timeline::FcpxmlVersion::V1_9,
         crate::FcpxmlVersion::V1_10 => craft_timeline::FcpxmlVersion::V1_10,
@@ -1380,9 +1380,9 @@ pub(crate) fn import_fcp7(text: &str, opts: &crate::ImportOptions, report: &mut 
     import_shared(text, opts, report, craft_timeline::fcp7::import_with_report_limit)
 }
 pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
-    crate::warn_saved_fades(project.sequence(seq).into_iter().flat_map(film::Sequence::all_tracks), report);
-    crate::warn_saved_bars(project.sequence(seq).into_iter().flat_map(|q| &q.video_tracks), report);
-    crate::warn_saved_brighter(project.sequence(seq).into_iter().flat_map(|q| &q.video_tracks), report);
+    crate::warn_saved_fades(crate::written_sequences(project, seq).into_iter().flat_map(film::Sequence::all_tracks), report);
+    crate::warn_saved_bars(crate::written_sequences(project, seq).into_iter().flat_map(|q| &q.video_tracks), report);
+    crate::warn_saved_brighter(crate::written_sequences(project, seq).into_iter().flat_map(|q| &q.video_tracks), report);
     export_shared(project, seq, opts, Default::default(), report, craft_timeline::fcp7::export_with_report_limit)
 }
 
