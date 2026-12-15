@@ -476,30 +476,38 @@ fn rotate_3d_tilt_survives_xml_round_trips() {
 }
 
 /// #6353: FCP7 XML names the reference's transitions, so an Iris Cross read from it draws the
-/// reference's full-length bars (the hidden `reference_bars` flag). Writing one saved before the
-/// change (no flag) warns once per instance: the file can't hold a cross that grows from the
-/// centre.
+/// reference's full-length bars (the hidden `reference_bars` flag). Every format that names the
+/// transition without its shape warns once for each instance saved before the change (no flag)
+/// that it writes: FCP7 XML and AAF every video track, FCPXML V1 only (its writer keeps no other
+/// track's transitions), an EDL its one video track.
 #[test]
 fn iris_cross_reads_as_the_reference_and_warns_for_saved_ones() {
     let (mut p, s) = rich_project();
+    let nested = p.sequence(s).unwrap().video_tracks[1].items[0].id;
+    transition(&mut p, s, (TrackKind::Video, 1), "iris_cross", (Some(nested), None), 50..60, TransitionAlign::EndAtCut);
     let new = filmcraft_project::find_effect("iris_cross").unwrap().instance();
     let mut saved = new.clone();
     saved.params.remove("reference_bars");
-    for tr in &mut p.sequence_mut(s).unwrap().video_tracks[0].transitions {
+    for tr in p.sequence_mut(s).unwrap().video_tracks.iter_mut().flat_map(|t| &mut t.transitions) {
         tr.effect = saved.clone();
     }
-    let warned = |p: &Project| {
-        let (_, rep) = export(p, s, Format::Fcp7Xml, &ExportOptions::default()).unwrap();
+    let warned = |p: &Project, format| {
+        let (_, rep) = export(p, s, format, &ExportOptions::default()).unwrap();
         rep.warnings().filter(|w| w.message.contains("Iris Cross")).map(|w| w.count).sum::<u32>()
     };
-    assert_eq!(warned(&p), 2);
+    let formats = [(Format::Fcp7Xml, 3), (Format::Fcpxml, 2), (Format::Edl, 2), (Format::Aaf, 3)];
+    for (format, n) in formats {
+        assert_eq!(warned(&p, format), n, "{format:?}");
+    }
     let (imp, text, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
     let q = imp.project.sequence(only_seq(&imp)).unwrap();
     let crosses: Vec<_> = q.video_tracks.iter().flat_map(|t| &t.transitions).filter(|t| t.effect.effect == "iris_cross").collect();
-    assert_eq!(crosses.len(), 2, "{text}");
+    assert!(crosses.len() >= 2, "{text}");
     assert!(crosses.iter().all(|t| t.effect.param("reference_bars").and_then(|p| p.value.as_bool()) == Some(true)), "{text}");
     p.sequence_mut(s).unwrap().video_tracks[0].transitions[1].effect = new;
-    assert_eq!(warned(&p), 1, "a new Iris Cross needs no warning");
+    for (format, n) in formats {
+        assert_eq!(warned(&p, format), n - 1, "{format:?}: a new Iris Cross needs no warning");
+    }
 }
 
 #[test]

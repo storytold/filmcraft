@@ -91,6 +91,24 @@ fn warn_marker_metadata_loss(project: &Project, sequence: ItemId, report: &mut R
     }
 }
 
+/// The warning for each Iris Cross saved with its earlier cross that an export writes.
+const SAVED_BARS_WARN: &str = "An Iris Cross from an older project grows its cross from the centre; it gets full-length bars when this file is read back.";
+
+/// EDL, FCP7 XML, FCPXML and AAF name an Iris Cross without its shape, and one read back from them
+/// gets full-length bars (`filmcraft_project::effect::REFERENCE_BARS`). Warn once for each
+/// transition on the exported `tracks` saved before that change (no flag), whose picture changes.
+fn warn_saved_bars<'a>(tracks: impl IntoIterator<Item = &'a filmcraft_project::Track>, report: &mut Report) {
+    let saved = tracks
+        .into_iter()
+        .flat_map(|t| &t.transitions)
+        .filter(|t| {
+            filmcraft_project::effect::has_reference_bars(&t.effect.effect)
+                && !matches!(t.effect.param(filmcraft_project::effect::REFERENCE_BARS).map(|p| &p.value), Some(ParamValue::Bool(true)))
+        })
+        .count();
+    report.push_n(Level::Warning, SAVED_BARS_WARN, u32::try_from(saved).unwrap_or(u32::MAX));
+}
+
 /// An interchange format.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Format {

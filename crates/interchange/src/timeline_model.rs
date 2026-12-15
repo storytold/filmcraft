@@ -1005,7 +1005,6 @@ fn export_shared(
     crate::warn_marker_metadata_loss(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
-    warn_saved_bars(&project, report);
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
@@ -1073,21 +1072,6 @@ fn read_reference_bars(project: &mut film::Project) {
                 if film::effect::has_reference_bars(&e.effect) {
                     e.params.insert(film::effect::REFERENCE_BARS.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
-            }
-        }
-    }
-}
-
-/// Warn once per Iris Cross saved before #6353 (no `film::effect::REFERENCE_BARS` flag): its cross
-/// grows from the centre, which FCP7 XML and FCPXML can't say, and [`read_reference_bars`] reads
-/// it back with full-length bars.
-fn warn_saved_bars(project: &shared::Project, report: &mut crate::Report) {
-    for item in project.items.values() {
-        let shared::ItemKind::Sequence(seq) = &item.kind else { continue };
-        for e in seq.video_tracks.iter().flat_map(|track| &track.transitions).map(|t| &t.effect) {
-            let flagged = matches!(e.params.get(film::effect::REFERENCE_BARS).map(|p| &p.value), Some(shared::ParamValue::Bool(true)));
-            if film::effect::has_reference_bars(&e.effect) && !flagged {
-                report.warn("An Iris Cross from an older project grows its cross from the centre. This format can't hold that, so it will come back with full-length bars.");
             }
         }
     }
@@ -1344,6 +1328,8 @@ pub(crate) fn import_fcpxml(text: &str, opts: &crate::ImportOptions, report: &mu
     Ok(imported)
 }
 pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
+    // the FCPXML writer keeps V1's transitions only
+    crate::warn_saved_bars(project.sequence(seq).into_iter().flat_map(|q| q.video_tracks.first()), report);
     let version = match opts.fcpxml_version {
         crate::FcpxmlVersion::V1_9 => craft_timeline::FcpxmlVersion::V1_9,
         crate::FcpxmlVersion::V1_10 => craft_timeline::FcpxmlVersion::V1_10,
@@ -1358,6 +1344,7 @@ pub(crate) fn import_fcp7(text: &str, opts: &crate::ImportOptions, report: &mut 
     import_shared(text, opts, report, craft_timeline::fcp7::import_with_report_limit)
 }
 pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
+    crate::warn_saved_bars(project.sequence(seq).into_iter().flat_map(|q| &q.video_tracks), report);
     export_shared(project, seq, opts, Default::default(), report, craft_timeline::fcp7::export_with_report_limit)
 }
 
