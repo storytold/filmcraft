@@ -501,8 +501,12 @@ fn compound_blur_from_xml_leaves_layer_none_unblurred() {
         let q = imp.project.sequence(only_seq(&imp)).unwrap();
         let after: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| e.effect == "compound_blur").collect();
         assert_eq!(after.len(), 3, "{format:?}: {text}");
-        for e in after {
+        for e in &after {
             assert_eq!(e.param("reference_layer_none").map(|p| &p.value), Some(&ParamValue::Bool(true)), "{format:?}: {e:?}");
+        }
+        // FCP7 XML keeps the track that blurs; FCPXML filters hold floats only (see the warning test)
+        if format == Format::Fcp7Xml {
+            assert_eq!(after[2].param("layer").map(|p| &p.value), Some(&ParamValue::Choice(1)), "{format:?}: {text}");
         }
     }
 }
@@ -514,8 +518,20 @@ fn export_warns_for_a_saved_compound_blur_with_layer_none() {
     let (p, s) = compound_blurs();
     for format in [Format::Fcp7Xml, Format::Fcpxml] {
         let (_, rep) = export(&p, s, format, &ExportOptions::default()).unwrap();
-        let warned: u32 = rep.warnings().filter(|w| w.message.contains("Compound Blur")).map(|w| w.count).sum();
+        let warned: u32 = rep.warnings().filter(|w| w.message.contains("older project")).map(|w| w.count).sum();
         assert_eq!(warned, 1, "{format:?}: {rep}");
+    }
+}
+
+/// #6378: FCPXML can't keep a Compound Blur's Blur Layer, so exporting one blurred by a track warns
+/// (it would come back as None, unblurred); FCP7 XML keeps it and does not warn.
+#[test]
+fn fcpxml_export_warns_for_a_compound_blur_layer() {
+    let (p, s) = compound_blurs();
+    for (format, expected) in [(Format::Fcp7Xml, 0), (Format::Fcpxml, 1)] {
+        let (_, rep) = export(&p, s, format, &ExportOptions::default()).unwrap();
+        let warned: u32 = rep.warnings().filter(|w| w.message.contains("FCPXML can't keep")).map(|w| w.count).sum();
+        assert_eq!(warned, expected, "{format:?}: {rep}");
     }
 }
 

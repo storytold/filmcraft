@@ -1354,9 +1354,22 @@ pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &c
         crate::FcpxmlVersion::V1_10 => craft_timeline::FcpxmlVersion::V1_10,
         crate::FcpxmlVersion::V1_11 => craft_timeline::FcpxmlVersion::V1_11,
     };
+    warn_fcpxml_blur_layer(project, seq, report);
     let mut text = export_shared(project, seq, opts, version, report, craft_timeline::fcpxml::export_with_report_limit)?;
     write_fcpxml_adjust_conform(project, seq, &mut text);
     Ok(text)
+}
+
+/// FCPXML filters carry float parameters only, so a Compound Blur's Blur Layer (a track choice) is
+/// not written and reads back as None, which on a new instance means unblurred. FCP7 XML keeps it.
+fn warn_fcpxml_blur_layer(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let Some(seq) = project.sequence(seq) else { return };
+    for e in seq.video_tracks.iter().flat_map(|track| &track.items).flat_map(|it| &it.effects) {
+        let by_track = matches!(e.param("layer").map(|p| &p.value), Some(film::ParamValue::Choice(c)) if *c != 0);
+        if film::effect::carries_reference_layer_none(&e.effect) && by_track {
+            report.warn("FCPXML can't keep a Compound Blur's Blur Layer. It comes back as None, which blurs nothing. Use FCP7 XML or OTIO to keep it.");
+        }
+    }
 }
 
 pub(crate) fn import_fcp7(text: &str, opts: &crate::ImportOptions, report: &mut crate::Report) -> crate::Result<crate::Imported> {
