@@ -311,7 +311,20 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
                 num("dissolve_duration", "Dissolve Duration", 25.0, 100.0, "%"),
             ],
         ),
-        tr("lens_blur", "Lens Blur", LIGHTS, m, vec![num("radius", "Iris Radius", 30.0, 200.0, "px")]),
+        tr(
+            "lens_blur",
+            "Lens Blur",
+            LIGHTS,
+            m,
+            vec![
+                num("radius", "Iris Radius", 30.0, 200.0, "px"),
+                range("edges", "Aperture Edges", 5.0, 3.0, 10.0, ""),
+                num("roundness", "Roundness", 25.0, 100.0, "%"),
+                angle("rotation", "Rotation", 55.0),
+                num("fringe", "Diffraction Fringe", 50.0, 100.0, ""),
+                num("gain", "Gain", 90.0, 100.0, ""),
+            ],
+        ),
         tr(
             "light_leak",
             "Light Leak",

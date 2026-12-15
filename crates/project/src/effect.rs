@@ -252,6 +252,9 @@ impl EffectInstance {
             ("light_leak", "spot_amount") => &ParamValue::Float(0.0),
             ("light_leak", "light_duration") => &ParamValue::Float(100.0),
             ("light_leak", "dissolve_duration") => &ParamValue::Float(40.0),
+            // Lens Blur used a filled disc without a highlight boost.
+            ("lens_blur", "roundness") => &ParamValue::Float(100.0),
+            ("lens_blur", "fringe" | "gain") => &ParamValue::Float(0.0),
             // Before Direction was available this transition always turned about the centre.
             ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
             // Existing blur transitions never brightened the pictures.

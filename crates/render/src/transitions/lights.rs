@@ -83,6 +83,57 @@ fn glow(t: &Tx, k: f32) -> Image {
     })
 }
 
+/// Map each disc sector onto one blade. Prepare both apertures once per frame,
+/// retaining the original sample count and the exact circular path for old edits.
+fn iris(t: &Tx, radius: f32, samples: usize) -> Vec<(f32, f32)> {
+    let mut offsets = disc_offsets(radius, samples);
+    let roundness = t.frac("roundness").clamp(0.0, 1.0);
+    let fringe = t.frac("fringe").clamp(0.0, 1.0);
+    if offsets.is_empty() || (roundness == 1.0 && fringe == 0.0) {
+        return offsets;
+    }
+    let step = 2.0 * PI / t.num("edges").round().clamp(3.0, 10.0);
+    let rotation = t.num("rotation").to_radians();
+    for (dx, dy) in &mut offsets {
+        let r = dx.hypot(*dy);
+        // Rays close to the optical axis move towards the rim as fringe increases.
+        let extent = r + fringe * ((radius * r).sqrt() - r);
+        let angle = dy.atan2(*dx);
+        let blade = (angle - rotation) / step;
+        let start = rotation + blade.floor() * step;
+        let u = blade - blade.floor();
+        let (y0, x0) = start.sin_cos();
+        let (y1, x1) = (start + step).sin_cos();
+        let axis = |a: f32, b: f32, circle: f32| extent * ((a + u * (b - a)) * (1.0 - roundness) + roundness * circle / r);
+        *dx = axis(x0, x1, *dx);
+        *dy = axis(y0, y1, *dy);
+    }
+    offsets
+}
+
+fn lens_sample(image: &Image, x: f32, y: f32, offsets: &[(f32, f32)], gain: f32) -> [f32; 4] {
+    if offsets.is_empty() || gain <= 0.0 {
+        return disc_blur_with(image, x, y, offsets);
+    }
+    let mut total = [0.0; 4];
+    let mut highlights = 0.0;
+    let bright = |c: [f32; 4]| (luma(c) - 0.5 * c[3]).max(0.0);
+    for &(dx, dy) in offsets {
+        let sample = image.sample_bilinear_clamped(x + dx, y + dy);
+        highlights += bright(sample);
+        for i in 0..4 {
+            total[i] += sample[i];
+        }
+    }
+    // Boost only highlight contrast lost in the blur. Even fields, including
+    // bright ones, contribute nothing. Scale premultiplied RGB without adding opacity.
+    let boost = 1.0 + 2.0 * gain * (highlights - bright(total)).max(0.0) / luma(total).max(1e-6);
+    for value in &mut total[..3] {
+        *value *= boost;
+    }
+    super::scale4(total, 1.0 / offsets.len() as f32)
+}
+
 pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
     let p = t.p;
     let (w, h) = (t.wf, t.hf);
@@ -220,11 +271,11 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let ra = r * smoothstep(0.0, 0.55, p);
             let rb = r * (1.0 - smoothstep(0.45, 1.0, p));
             let n = ((r * 0.8) as usize).clamp(8, 48);
-            // the disc's sample offsets once per frame, not per pixel (#1871)
-            let (oa, ob) = (disc_offsets(ra, n), disc_offsets(rb, n));
+            let (oa, ob) = (iris(t, ra, n), iris(t, rb, n));
+            let gain = t.frac("gain");
             paint(t.w, t.h, |x, y| {
-                let a = if k < 1.0 { disc_blur_with(t.a, x, y, &oa) } else { [0.0; 4] };
-                let b = if k > 0.0 { disc_blur_with(t.b, x, y, &ob) } else { [0.0; 4] };
+                let a = if k < 1.0 { lens_sample(t.a, x, y, &oa, gain) } else { [0.0; 4] };
+                let b = if k > 0.0 { lens_sample(t.b, x, y, &ob, gain) } else { [0.0; 4] };
                 mix(a, b, k)
             })
         }

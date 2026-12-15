@@ -470,6 +470,58 @@ fn light_leak_timing_is_independent_and_saved_instances_keep_the_long_wash() {
 }
 
 #[test]
+fn lens_blur_gain_selects_blurred_highlights_without_lifting_a_flat_field() {
+    let mut e = filmcraft_project::find_effect("lens_blur").unwrap().instance();
+    let grey = Image::filled(W, H, [0.216, 0.216, 0.216, 1.0]);
+    let bright = Image::filled(W, H, [0.9, 0.9, 0.9, 1.0]);
+    let point = paint(W, H, |x, y| {
+        let v = if ((x - 64.0) / 9.0).powi(2) + ((y - 36.0) / 6.0).powi(2) < 1.0 { 0.95 } else { 0.0 };
+        [v, v, v, 1.0]
+    });
+    let at = |e: &EffectInstance, src: &Image| apply(e, src, src, 0.5);
+    let mut levels = Vec::new();
+    for gain in [0.0, 90.0, 100.0] {
+        e.param_mut("gain").unwrap().value = ParamValue::Float(gain);
+        e.param_mut("radius").unwrap().value = ParamValue::Float(0.0);
+        assert!(mean_abs(&at(&e, &point), &point) < 1e-6);
+        e.param_mut("radius").unwrap().value = ParamValue::Float(30.0);
+        assert!(mean_abs(&at(&e, &grey), &grey) < 1e-6);
+        assert!(mean_abs(&at(&e, &bright), &bright) < 1e-5);
+        let blur = at(&e, &point);
+        assert_eq!(blur.get(0, 0), [0., 0., 0., 1.]);
+        levels.push(blur.px.as_chunks::<4>().0.iter().map(|c| c[0]).sum::<f32>());
+    }
+    assert!(levels[0] > 0.0 && levels[0] < levels[1] && levels[1] < levels[2], "{levels:?}");
+    e.param_mut("fringe").unwrap().value = ParamValue::Float(0.);
+    let centre = at(&e, &point).get(64, 36)[0];
+    e.param_mut("fringe").unwrap().value = ParamValue::Float(100.);
+    assert!(at(&e, &point).get(64, 36)[0] < centre);
+}
+
+#[test]
+fn lens_blur_aperture_rounds_to_a_disc_and_preserves_the_saved_iris() {
+    let mut e = filmcraft_project::find_effect("lens_blur").unwrap().instance();
+    let (a, b) = (frame_a(), frame_b());
+    let at = |e: &EffectInstance| apply(e, &a, &b, 0.5);
+    let mut old = e.clone();
+    old.params.retain(|id, _| id == "radius");
+    let circle = at(&old);
+    e.param_mut("gain").unwrap().value = ParamValue::Float(0.);
+    e.param_mut("fringe").unwrap().value = ParamValue::Float(0.);
+    e.param_mut("edges").unwrap().value = ParamValue::Float(3.);
+    e.param_mut("roundness").unwrap().value = ParamValue::Float(0.);
+    let triangle = at(&e);
+    e.param_mut("rotation").unwrap().value = ParamValue::Float(0.);
+    assert!(mean_abs(&at(&e), &triangle) > 0.001);
+    e.param_mut("roundness").unwrap().value = ParamValue::Float(100.);
+    assert!(at(&e) == circle);
+    e.param_mut("edges").unwrap().value = ParamValue::Float(10.);
+    assert!(at(&e) == circle);
+    e.param_mut("fringe").unwrap().value = ParamValue::Float(100.);
+    assert!(mean_abs(&at(&e), &circle) > 0.001);
+}
+
+#[test]
 fn deterministic() {
     let (a, b) = (frame_a(), frame_b());
     for d in transitions() {

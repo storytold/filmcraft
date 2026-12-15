@@ -222,6 +222,7 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                     | ("burn_chroma" | "chroma_leak" | "flare" | "flash" | "glow", "dissolve_duration")
                     | ("glow", "intensity" | "highlights")
                     | ("light_leak", "spot_amount" | "spot_feather" | "light_duration" | "dissolve_duration")
+                    | ("lens_blur", "edges" | "roundness" | "rotation" | "fringe" | "gain")
                     | ("flash", "ease_in" | "ease_out")
             ) {
                 field = field.trailing(|ui, _| {
