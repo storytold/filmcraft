@@ -226,6 +226,22 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                     continue;
                 }
             }
+            if x.effect.effect == "stripe" {
+                let style = match x.effect.param("style").map(|p| &p.value) {
+                    Some(Choice(n)) => *n,
+                    _ => 0,
+                };
+                let visible = match pd.id {
+                    "style" | "color" => true,
+                    "angle" | "stripes" => style == 0,
+                    "lane_angle" => style == 1,
+                    "center" => style == 2,
+                    _ => style != 0,
+                };
+                if !visible {
+                    continue;
+                }
+            }
             if x.effect.effect == "solarize" && pd.id != "style" {
                 let tonal = matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
                 if tonal == (pd.id == "amount") {
@@ -276,6 +292,7 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                                 | "desaturation"
                                 | "dissolve_duration"
                         )
+                        | ("stripe", "lanes" | "lane_angle" | "timing_offset" | "length" | "thickness" | "edge_feather" | "colorize")
                         | ("phosphor", "softness" | "feather" | "colorize")
                         | ("light_sweep", "sweep_width" | "wipe_feather" | "intensity")
                         | ("lens_blur", "edges" | "roundness" | "rotation" | "fringe" | "gain")

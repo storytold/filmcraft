@@ -536,6 +536,74 @@ fn light_sweep_without_style_keeps_the_pixel_width_and_minimum_beam() {
 }
 
 #[test]
+fn stripe_reverses_the_lanes_and_staggers_them_even_without_cross_motion() {
+    let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
+    let b = paint(W, H, |_, _| [0., 0., 1., 1.]);
+    let mut e = filmcraft_project::find_effect("stripe").unwrap().instance();
+    for key in ["lane_angle", "edge_feather", "colorize"] {
+        e.param_mut(key).unwrap().value = ParamValue::Float(0.);
+    }
+    for count in [7, 8] {
+        e.param_mut("lanes").unwrap().value = ParamValue::Float(count as f64);
+        for rev in [true, false] {
+            e.param_mut("reverse_direction").unwrap().value = ParamValue::Bool(rev);
+            for cross in [true, false] {
+                e.param_mut("cross_motion").unwrap().value = ParamValue::Bool(cross);
+                let f = apply(&e, &a, &b, 11. / 30.);
+                for i in 0..count {
+                    let x = (2 * i + 1) * W / (2 * count);
+                    let from_top = match (cross, count, rev) {
+                        (false, _, _) => rev,
+                        (true, 7, true) => i % 2 == 1,
+                        _ => i.is_multiple_of(2),
+                    };
+                    assert_eq!(f.get(x, 3)[2], if from_top { 1. } else { 0. });
+                    assert_eq!(f.get(x, H - 4)[2], if from_top { 0. } else { 1. });
+                }
+            }
+        }
+    }
+    e.param_mut("lanes").unwrap().value = ParamValue::Float(7.);
+    for offset in [-100., 100.] {
+        e.param_mut("timing_offset").unwrap().value = ParamValue::Float(offset);
+        let f = apply(&e, &a, &b, 11. / 30.);
+        for i in 0..7 {
+            let expected = if (i % 2 == 1) ^ (offset < 0.) { 1. } else { 0. };
+            for y in [1, H / 2, H - 2] {
+                assert_eq!(f.get((2 * i + 1) * W / 14, y)[2], expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn stripe_tint_does_not_move_the_reveal() {
+    let mut e = filmcraft_project::find_effect("stripe").unwrap().instance();
+    let (a, b) = (frame_a(), frame_b());
+    e.param_mut("colorize").unwrap().value = ParamValue::Float(0.);
+    let plain = apply(&e, &a, &b, 0.3);
+    e.param_mut("colorize").unwrap().value = ParamValue::Float(0.01);
+    assert!(mean_abs(&plain, &apply(&e, &a, &b, 0.3)) < 0.0002);
+}
+
+#[test]
+fn stripe_radial_uses_the_center_and_older_edits_keep_the_stepped_edge() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("stripe").unwrap().instance();
+    e.param_mut("style").unwrap().value = ParamValue::Choice(2);
+    let mid = apply(&e, &a, &b, 0.5);
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(32., 20.));
+    assert!(mean_abs(&mid, &apply(&e, &a, &b, 0.5)) > 0.01);
+    e.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    e.param_mut("stripes").unwrap().value = ParamValue::Float(5.);
+    let mut old = e.clone();
+    old.params.retain(|k, _| matches!(k.as_str(), "stripes" | "angle" | "color"));
+    for p in [0.25, 0.5, 0.75] {
+        assert_eq!(apply(&old, &a, &b, p).px, apply(&e, &a, &b, p).px);
+    }
+}
+
+#[test]
 fn solarize_separates_tone_from_glow_and_fades_back_to_color() {
     let mut e = filmcraft_project::find_effect("solarize").unwrap().instance();
     let pair = paint(W, H, |x, _| if x < 20. { [0.8, 0.9, 0.8, 1.] } else { [0.12, 0.06, 0.09, 1.] });
@@ -889,6 +957,15 @@ fn every_parameter_changes_the_picture() {
                 && let Some(bw) = base.params.get_mut("border_width")
             {
                 bw.value = ParamValue::Float(6.0);
+            }
+            if d.id == "stripe" {
+                match pd.id {
+                    "stripes" | "angle" => base.param_mut("style").unwrap().value = ParamValue::Choice(0),
+                    "center" => base.param_mut("style").unwrap().value = ParamValue::Choice(2),
+                    // Reversing an even set of alternating lanes also reverses their order.
+                    "reverse_direction" => base.param_mut("lanes").unwrap().value = ParamValue::Float(7.),
+                    _ => {}
+                }
             }
             if d.id == "radial_blur" {
                 if pd.id == "angle" {

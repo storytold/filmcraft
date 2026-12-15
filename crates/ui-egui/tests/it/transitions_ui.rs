@@ -303,6 +303,40 @@ fn radial_blur_keeps_the_saved_angle_and_inactive_variation() {
 }
 
 #[test]
+fn stripe_keeps_the_radial_center_and_original_count_when_changing_type() {
+    let (mut d, id) = transition_without_param("Stripe", "style");
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"stripes":7}}));
+    d.click(&format!("timeline.transition.{id}"));
+    let legacy = "effectControls.transition.param.stripes";
+    let angle = "effectControls.transition.param.lane_angle";
+    let center = "effectControls.transition.param.center.x";
+    assert!(d.find(legacy).is_some());
+    assert!(d.find(angle).is_none());
+    let select = |d: &mut Driver, n: u32| {
+        d.click("effectControls.transition.param.style");
+        d.click(&format!("effectControls.transition.param.style.option.{n}"));
+    };
+    select(&mut d, 2);
+    assert!(d.find(center).is_some());
+    assert!(d.find(angle).is_none());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"center":[125.,210.],"lanes":8.7}}));
+    assert_eq!(d.transition(id).unwrap()["params"]["lanes"], json!({"Float":9.0}));
+    select(&mut d, 1);
+    assert!(d.find(center).is_none());
+    assert!(d.find(angle).is_some());
+    assert!(d.find(legacy).is_none());
+    d.click("effectControls.transition.param.lanes.reset");
+    assert_eq!(d.transition(id).unwrap()["params"]["lanes"], json!({"Float":48.0}));
+    d.exec("edit.undo", json!({}));
+    select(&mut d, 2);
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["center"]["Vec2"], json!({"x":125.0,"y":210.0}));
+    assert_eq!(tr["params"]["lanes"], json!({"Float":9.0}));
+    select(&mut d, 0);
+    assert_eq!(d.transition(id).unwrap()["params"]["stripes"], json!({"Float":7.0}));
+}
+
+#[test]
 fn solarize_keeps_the_saved_amount_across_style_and_gain_resets() {
     let (mut d, id) = transition_without_param("Solarize", "style");
     d.exec("sequence.setTransition", json!({"transition":id,"params":{"amount":62}}));

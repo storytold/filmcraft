@@ -183,6 +183,53 @@ fn light_sweep(t: &Tx) -> Image {
     })
 }
 
+/// The mask moves along each lane without moving either source. Reversing the
+/// travel axis also reverses the lane order. With cross motion an even number
+/// of identical lanes is therefore symmetric unless the timing is offset.
+fn stripe_lanes(t: &Tx) -> Image {
+    let radial = t.num("style") == 2.;
+    let n = t.num("lanes").round().clamp(1., 64.) as usize;
+    let cross = t.flag("cross_motion");
+    let reverse = t.flag("reverse_direction");
+    let offset = t.frac("timing_offset").clamp(-1., 1.);
+    let stagger = offset.abs() * 0.7;
+    let (cx, cy) = t.center();
+    let (dx, dy) = angle_dir(t.num("lane_angle"));
+    let along = (dx.abs() * t.wf + dy.abs() * t.hf).max(1.);
+    let across = (dy.abs() * t.wf + dx.abs() * t.hf).max(1.);
+    let radius = cx.max(t.wf - cx).hypot(cy.max(t.hf - cy)).max(1.);
+    let tint = t.color("color");
+    let colorize = t.frac("colorize").clamp(0., 1.);
+    let feather = t.frac("edge_feather").clamp(0., 1.) * 0.1;
+    let length = t.frac("length").clamp(0., 1.) * 0.35;
+    let thickness = t.frac("thickness").clamp(0., 1.) * 0.1;
+    // A change to the tint must not change how far the mask has travelled.
+    paint(t.w, t.h, |x, y| {
+        let (lane, position) = if radial {
+            let (u, v) = (x - cx, y - cy);
+            (v.atan2(u) / (2. * PI) + 0.5, u.hypot(v) / radius)
+        } else {
+            let (u, v) = (x - t.wf * 0.5, y - t.hf * 0.5);
+            (0.5 + (v * dx - u * dy) / across, 0.5 + (u * dx + v * dy) / along)
+        };
+        let index = ((lane * n as f32) as usize).min(n - 1);
+        let first = (if reverse { n - 1 - index } else { index }).is_multiple_of(2);
+        let position = if reverse ^ (cross && first) { 1. - position } else { position };
+        let delay = if first == (offset > 0.) { stagger } else { 0. };
+        let phase = ((t.p - delay) / (1. - stagger)).clamp(0., 1.);
+        if phase <= 0. {
+            return t.pa(x, y);
+        }
+        if phase >= 1. {
+            return t.pb(x, y);
+        }
+        let d = phase * (1. + 2. * feather) - feather - position;
+        let c = base(t, x, y, smoothstep(-feather, feather, d));
+        let strength = colorize * bell(phase) * (1. - smoothstep(thickness, thickness + length, d.abs()));
+        mix(c, tint.map(|v| v * c[3]), strength)
+    })
+}
+
 /// Fold highlights back towards black in straight colour. Gain and contrast
 /// belong to the tone curve, so turning off the streak leaves the grade intact.
 fn solarize(t: &Tx, env: f32) -> Image {
@@ -543,6 +590,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 mix(c, s, amt)
             })
         }
+        "stripe" if matches!(t.num("style"), 1.0 | 2.0) => stripe_lanes(t),
         "stripe" => {
             let n = t.num("stripes").round().clamp(1.0, 64.0);
             let (dx, dy) = angle_dir(t.num("angle") + 90.0);

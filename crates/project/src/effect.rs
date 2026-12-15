@@ -248,8 +248,8 @@ impl EffectInstance {
             ("glow", "glow_style") => &ParamValue::Choice(0),
             ("glow", "intensity") => &ParamValue::Float(80.0),
             ("glow", "dissolve_duration") => &ParamValue::Float(40.0),
-            // Keep Blur Angle edits, full-frame Ray and Amount-only Solarize.
-            ("radial_blur" | "ray" | "solarize", "style") => &ParamValue::Choice(0),
+            // Stored transitions without Style use their original controls and renderer.
+            ("radial_blur" | "ray" | "solarize" | "stripe", "style") => &ParamValue::Choice(0),
             // Phosphor originally dissolved the whole picture with a decaying afterglow.
             ("phosphor", "style") => &ParamValue::Choice(0),
             // Light Sweep previously stored width in pixels and coupled it to the blend.
