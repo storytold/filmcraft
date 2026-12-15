@@ -181,6 +181,35 @@ fn destination_scale_keeps_clip_duration_on_an_adjustment_layer_and_in_temporal_
 }
 
 #[test]
+fn destination_grow_stays_in_range_when_only_the_parent_samples_a_clip() {
+    let mut s = scene(1);
+    let source = media(&mut s.p, &mut s.map, GeneratorSource::demo(DemoScene::OceanSunset));
+    let id = place(&mut s.p, s.seq, 0, source);
+    fx(&mut s, id, "grow");
+    let parent_rate = FrameRate::FPS_60;
+    let tick = parent_rate.tick_of(1);
+    let item = clip(&mut s, id);
+    item.start = tick;
+    item.duration = tick;
+    item.effect_mut("grow").unwrap().param_mut("motion_mode").unwrap().value = ParamValue::Choice(2);
+    // The 24 fps sequence has no sample in [1/60, 2/60). Its parent does.
+    let parent = s.p.new_sequence("parent", SequenceSettings { width: 320, height: 180, frame_rate: parent_rate, ..Default::default() }, 1, 0, None);
+    place(&mut s.p, parent, 0, s.seq);
+    let frame = |s: &mut Scene, reverse, start, end| {
+        let grow = clip(s, id).effect_mut("grow").unwrap();
+        grow.param_mut("reverse").unwrap().value = ParamValue::Bool(reverse);
+        grow.param_mut("initial").unwrap().value = ParamValue::Float(start);
+        grow.param_mut("destination").unwrap().value = ParamValue::Float(end);
+        render_sequence(&s.p, parent, tick, RenderOptions::default(), &s.map)
+    };
+    let from = frame(&mut s, false, 100.0, 100.0);
+    let to = frame(&mut s, false, 150.0, 150.0);
+    assert!(from.px != to.px);
+    assert!(frame(&mut s, false, 100.0, 150.0).px == from.px);
+    assert!(frame(&mut s, true, 100.0, 150.0).px == to.px);
+}
+
+#[test]
 fn reverse_motion_uses_the_sequence_sample_grid_after_a_rate_change() {
     let mut s = scene(1);
     let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
@@ -189,10 +218,10 @@ fn reverse_motion_uses_the_sequence_sample_grid_after_a_rate_change() {
     let rate = FrameRate::FPS_30;
     s.p.sequence_mut(s.seq).unwrap().settings.frame_rate = rate;
     let frame = |s: &Scene, n| render_sequence(&s.p, s.seq, rate.tick_of(n), RenderOptions::default(), &s.map);
-    for (start, first, last) in [(0, 0, 61), (1, 2, 62)] {
+    for (start, length, first, last) in [(0, 49, 0, 61), (1, 49, 2, 62), (0, 51, 0, 63)] {
         let it = clip(&mut s, id);
         it.start = R.tick_of(start);
-        it.duration = R.tick_of(49);
+        it.duration = R.tick_of(length);
         let spin = it.effect_mut("spin").unwrap();
         spin.params.get_mut("rate").unwrap().value = ParamValue::Float(360.0);
         spin.params.get_mut("reverse").unwrap().value = ParamValue::Bool(false);

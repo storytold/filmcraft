@@ -194,7 +194,7 @@ fn travel(e: &EffectInstance, cx: &FxCtx, timing: ClipTiming, offset: f64) -> f6
         elapsed = first + (last - elapsed);
     }
     if e.motion_mode() == MotionMode::Destination {
-        return if duration > 0.0 { elapsed / duration } else { 0.0 };
+        return if duration > 0.0 { (elapsed / duration).clamp(0.0, 1.0) } else { 0.0 };
     }
     if bv(e, "finish") {
         elapsed -= last;

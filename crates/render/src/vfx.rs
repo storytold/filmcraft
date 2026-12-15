@@ -53,9 +53,16 @@ impl ClipTiming {
     pub(crate) fn new(item: &TrackItem, rate: filmcraft_time::FrameRate) -> Self {
         // The clip is half-open. Reverse visits exactly the samples in [start, end).
         let first_frame = rate.frame_at(item.start - Tick(1)).saturating_add(1);
-        let first = (rate.tick_of(first_frame) - item.start).seconds().max(0.0);
+        let first_tick = rate.tick_of(first_frame);
+        let duration = item.duration.seconds();
+        // A faster parent can sample a nested clip entirely between two sequence frames.
+        // Use the clip interval in that case, never a grid point beyond its out point.
+        if first_tick >= item.end() {
+            return Self { duration, first: 0.0, last: duration.max(0.0) };
+        }
+        let first = (first_tick - item.start).seconds().max(0.0);
         let last = (rate.snap(item.end() - Tick(1)) - item.start).seconds().max(first);
-        Self { duration: item.duration.seconds(), first, last }
+        Self { duration, first, last }
     }
 
     /// Standalone effect callers have no placement on a sequence.
