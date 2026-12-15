@@ -40,6 +40,209 @@ fn mean_abs(a: &Image, b: &Image) -> f32 {
     a.px.iter().zip(&b.px).map(|(x, y)| (x - y).abs()).sum::<f32>() / a.px.len() as f32
 }
 
+fn timed_flicker(effect: EffectInstance) -> filmcraft_project::Transition {
+    filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(1),
+        effect,
+        start: Tick(137),
+        duration: Tick(600),
+        from: None,
+        to: None,
+        align: Default::default(),
+        reverse: false,
+    }
+}
+
+#[test]
+fn flicker_holds_whole_frames_relative_to_the_start() {
+    let mut tr = timed_flicker(filmcraft_project::find_effect("flicker").unwrap().instance());
+    let frame = Tick(10);
+    for frames in [60, 83] {
+        tr.duration = Tick(frames * frame.0);
+        for hold in [1, 3, 10] {
+            tr.effect.param_mut("hold_frames").unwrap().value = ParamValue::Float(hold as f64);
+            for i in 0..frames {
+                let p = flicker_progress(&tr, tr.start + Tick(i * frame.0), frame);
+                assert_eq!(p, (i - i % hold) as f32 / frames as f32);
+            }
+            assert_eq!(flicker_progress(&tr, tr.start + tr.duration, frame), 1.0);
+        }
+    }
+    tr.effect.params.remove("hold_frames");
+    let t = tr.start + Tick(17);
+    assert_eq!(flicker_progress(&tr, t, frame), tr.progress(t) as f32);
+}
+
+#[test]
+fn flicker_blend_still_works_when_the_hold_spans_the_transition() {
+    let a = Image::filled(2, 2, [1.0, 0.0, 0.0, 1.0]);
+    let b = Image::filled(2, 2, [0.0, 0.0, 1.0, 1.0]);
+    let mut tr = timed_flicker(filmcraft_project::find_effect("flicker").unwrap().instance());
+    tr.duration = Tick(100);
+    tr.effect.param_mut("hold_frames").unwrap().value = ParamValue::Float(10.0);
+    for reverse in [false, true] {
+        tr.reverse = reverse;
+        let at = |i: i64| apply_timed(&tr, &a, &b, tr.start + Tick(i * 10), Tick(10), 1.0);
+        assert_eq!(at(0), a);
+        assert_eq!(at(10), b);
+        let [red, _, blue, _] = at(5).get(0, 0);
+        assert!((red / (red + blue) - 0.6).abs() < 1e-5);
+    }
+}
+#[test]
+fn earthquake_can_blend_without_moving_either_shot() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("earthquake").unwrap().instance();
+    e.params.get_mut("strength").unwrap().value = ParamValue::Float(0.0);
+    // Even with Shake and Motion Blur enabled, matching features must stay put.
+    for p in [0.25, 0.5, 0.75] {
+        assert_eq!(apply(&e, &a, &a, p), a);
+    }
+    assert_eq!(apply(&e, &a, &b, 0.25), a);
+    let middle = apply(&e, &a, &b, 0.5);
+    assert!(mean_abs(&middle, &a) > 0.01 && mean_abs(&middle, &b) > 0.01);
+
+    e.params.get_mut("dissolve_duration").unwrap().value = ParamValue::Float(100.0);
+    let early = apply(&e, &a, &b, 0.25);
+    assert!(mean_abs(&early, &a) > 0.01 && mean_abs(&early, &a) < mean_abs(&middle, &a));
+    assert_eq!(apply(&e, &a, &a, 0.25), a);
+
+    e.params.get_mut("dissolve_duration").unwrap().value = ParamValue::Float(0.0);
+    assert_eq!(apply(&e, &a, &b, 0.49), a);
+    assert_eq!(apply(&e, &a, &b, 0.5), b);
+}
+
+#[test]
+fn earthquake_without_the_new_controls_keeps_its_zoom_even_at_zero_shake() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("earthquake").unwrap().instance();
+    e.params.get_mut("shake").unwrap().value = ParamValue::Float(0.0);
+    let blend = apply(&e, &a, &b, 0.4);
+    let full = apply(&e, &a, &a, 0.5);
+    e.params.get_mut("strength").unwrap().value = ParamValue::Float(50.0);
+    let reduced = apply(&e, &a, &a, 0.5);
+    assert!(mean_abs(&reduced, &a) > 0.0 && mean_abs(&reduced, &a) < mean_abs(&full, &a));
+
+    e.params.remove("strength");
+    e.params.remove("dissolve_duration");
+    assert_eq!(apply(&e, &a, &a, 0.5), full);
+    assert_eq!(apply(&e, &a, &b, 0.4), blend);
+}
+
+#[test]
+fn flicker_blend_eases_during_the_last_hold() {
+    let a = Image::filled(2, 2, [1.0, 0.0, 0.0, 1.0]);
+    let b = Image::filled(2, 2, [0.0, 0.0, 1.0, 1.0]);
+    let mut tr = timed_flicker(filmcraft_project::find_effect("flicker").unwrap().instance());
+    tr.effect.param_mut("hold_frames").unwrap().value = ParamValue::Float(10.0);
+    for reverse in [false, true] {
+        tr.reverse = reverse;
+        let share = |i: i64| {
+            let [red, _, blue, _] = apply_timed(&tr, &a, &b, tr.start + Tick(i * 10), Tick(10), 1.0).get(0, 0);
+            red.min(blue) / (red + blue)
+        };
+        assert!((share(50) - 0.4).abs() < 1e-5);
+        assert!((share(57) - 0.2).abs() < 1e-5);
+        assert!(share(59) < 0.04);
+    }
+}
+
+#[test]
+fn flicker_blends_opposite_shots_and_preserves_old_instances() {
+    let a = Image::filled(2, 2, [1.0, 0.0, 0.0, 1.0]);
+    let b = Image::filled(2, 2, [0.0, 0.0, 1.0, 1.0]);
+    let mut e = filmcraft_project::find_effect("flicker").unwrap().instance();
+    let mut old = e.clone();
+    old.params.remove("hold_frames");
+    old.params.remove("blend");
+    for p in [0.25, 0.5, 0.75] {
+        let sample = |e: &EffectInstance| apply(e, &a, &b, p).get(0, 0);
+        e.param_mut("blend").unwrap().value = ParamValue::Float(100.0);
+        let selected = sample(&e);
+        assert_eq!(selected, sample(&old));
+        assert_ne!(selected[0] == 0.0, selected[2] == 0.0);
+        e.param_mut("blend").unwrap().value = ParamValue::Float(0.0);
+        let opposite = sample(&e);
+        assert_eq!(opposite, [selected[2], 0.0, selected[0], 1.0]);
+        e.param_mut("blend").unwrap().value = ParamValue::Float(60.0);
+        let mixed = sample(&e);
+        assert!(mixed[0] > 0.0 && mixed[2] > 0.0);
+        assert!((mixed[0] - (selected[0] * 0.6 + opposite[0] * 0.4)).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn legacy_wipe_controls_keep_old_instances_and_scale_the_border() {
+    let (a, b) = (frame_a(), frame_b());
+    for id in ["clock_wipe_legacy", "push_legacy"] {
+        let mut e = filmcraft_project::find_effect(id).unwrap().instance();
+        let mut old = e.clone();
+        old.params.retain(|k, _| id == "push_legacy" && k == "direction");
+        for p in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            assert_eq!(apply(&old, &a, &b, p), apply(&e, &a, &b, p), "{id} at {p}");
+        }
+        let green = [0.0, 1.0, 0.0, 1.0];
+        e.param_mut("border_color").unwrap().value = ParamValue::Color(green);
+        e.param_mut("border_width").unwrap().value = ParamValue::Float(12.0);
+        let saved = serde_json::to_string(&e).unwrap();
+        let reopened = serde_json::from_str(&saved).unwrap();
+        let full = apply(&reopened, &a, &b, 0.5);
+        let half = apply_scaled(&e, &a, &b, 0.5, 0.5);
+        // The incoming half is on the right for Clock and left for Push.
+        let at = |im: &Image, i| im.get(if id == "push_legacy" { W / 2 + i } else { W / 2 - 1 - i }, H / 4);
+        assert_eq!(at(&full, 8), green);
+        assert_eq!(at(&half, 3), green);
+        assert_ne!(at(&half, 8), green);
+        assert_eq!(apply(&e, &a, &b, 0.0), a);
+        assert_eq!(apply(&e, &a, &b, 1.0), b);
+    }
+}
+
+#[test]
+fn legacy_clock_starts_at_each_compass_point_and_can_trim_the_sweep() {
+    let mut e = filmcraft_project::find_effect("clock_wipe_legacy").unwrap().instance();
+    let (a, b) = (frame_a(), frame_b());
+    let quarter = apply(&e, &a, &b, 0.25);
+    let half = apply(&e, &a, &b, 0.5);
+    e.param_mut("start").unwrap().value = ParamValue::Float(25.0);
+    e.param_mut("end").unwrap().value = ParamValue::Float(75.0);
+    assert_eq!(apply(&e, &a, &b, 0.0), quarter);
+    assert_eq!(apply(&e, &a, &b, 0.5), half);
+    for direction in 0..8 {
+        e.param_mut("direction").unwrap().value = ParamValue::Choice(direction);
+        let out = apply(&e, &a, &b, 0.0);
+        for (offset, source) in [(1.0, &b), (-1.0, &a)] {
+            let (dx, dy) = ((direction as f32 + offset) * std::f32::consts::FRAC_PI_4).sin_cos();
+            let x = (W as f32 * 0.5 + 20.0 * dx) as usize;
+            let y = (H as f32 * 0.5 - 20.0 * dy) as usize;
+            assert_eq!(out.get(x, y), source.get(x, y), "direction {direction}");
+        }
+    }
+}
+
+#[test]
+fn glitch_interval_changes_the_pattern_without_retiming_the_cut() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("glitch").unwrap().instance();
+    let mut old = e.clone();
+    old.params.remove("pattern_interval");
+    for i in 0..=60 {
+        let p = i as f32 / 60.0;
+        assert_eq!(apply(&old, &a, &b, p), apply(&e, &a, &b, p));
+    }
+    let mut sample = |interval, p| {
+        e.param_mut("pattern_interval").unwrap().value = ParamValue::Float(interval);
+        apply(&e, &a, &b, p)
+    };
+    // At halfway, 190% and 200% are in the same interval. At 100%
+    // and 50% the same playhead position has advanced to different patterns.
+    assert_eq!(sample(190.0, 0.5), sample(200.0, 0.5));
+    assert!(mean_abs(&sample(200.0, 0.5), &sample(100.0, 0.5)) > 1e-4);
+    assert!(mean_abs(&sample(50.0, 0.5), &sample(100.0, 0.5)) > 1e-4);
+    assert_eq!(sample(25.0, 0.0), a);
+    assert_eq!(sample(400.0, 1.0), b);
+}
+
 #[test]
 fn endpoints_are_exact_outgoing_and_incoming() {
     let (a, b) = (frame_a(), frame_b());
@@ -183,6 +386,9 @@ fn every_parameter_changes_the_picture() {
             {
                 bw.value = ParamValue::Float(6.0);
             }
+            if d.id == "stretch_wipe" && pd.id == "angle" {
+                base.param_mut("direction").unwrap().value = ParamValue::Choice(4);
+            }
             let base = base;
             let mut e = base.clone();
             e.params.get_mut(pd.id).unwrap().value = v;
@@ -192,7 +398,17 @@ fn every_parameter_changes_the_picture() {
                     c.value = ParamValue::Color([0.0, 1.0, 0.0, 1.0]);
                 }
             }
-            let differs = [0.2, 0.35, 0.5, 0.65, 0.8].iter().any(|&p| mean_abs(&apply(&base, &a, &b, p), &apply(&e, &a, &b, p)) > 1e-4);
+            // Hold Frames requires the timeline frame duration.
+            let render = |effect: &EffectInstance, p: f32| {
+                if d.id == "flicker" {
+                    let tr = timed_flicker(effect.clone());
+                    let t = tr.start + Tick((p * tr.duration.0 as f32).round() as i64);
+                    apply_timed(&tr, &a, &b, t, Tick(10), 1.0)
+                } else {
+                    apply(effect, &a, &b, p)
+                }
+            };
+            let differs = [0.2, 0.35, 0.5, 0.65, 0.8].iter().any(|&p| mean_abs(&render(&base, p), &render(&e, p)) > 1e-4);
             if !differs {
                 failures.push(format!("{}.{}", d.id, pd.id));
             }
@@ -246,6 +462,32 @@ fn linear_wipe_reveals_from_the_trailing_side() {
 }
 
 #[test]
+fn stretch_wipe_custom_angle_keeps_the_four_stored_directions() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("stretch_wipe").unwrap().instance();
+    e.param_mut("stretch").unwrap().value = ParamValue::Float(5.0);
+    let mut old = e.clone();
+    old.params.remove("angle");
+    for (dir, degrees) in [(0, 180.0), (1, 270.0), (2, 0.0), (3, 90.0)] {
+        old.param_mut("direction").unwrap().value = ParamValue::Choice(dir);
+        let expected = apply(&old, &a, &b, 0.4);
+        e.param_mut("direction").unwrap().value = ParamValue::Choice(dir);
+        e.param_mut("angle").unwrap().value = ParamValue::Float(45.0);
+        assert_eq!(apply(&e, &a, &b, 0.4).px, expected.px);
+        e.param_mut("direction").unwrap().value = ParamValue::Choice(4);
+        e.param_mut("angle").unwrap().value = ParamValue::Float(degrees);
+        assert!(mean_abs(&apply(&e, &a, &b, 0.4), &expected) < 1e-5, "{degrees}°");
+    }
+    // A diagonal cuts across both the top and bottom of the frame.
+    e.param_mut("angle").unwrap().value = ParamValue::Float(45.0);
+    let mid = apply(&e, &a, &b, 0.5);
+    for x in [W / 2 - 10, W / 2 + 10] {
+        assert_eq!(mid.get(x, 2), a.get(x, 2));
+        assert_eq!(mid.get(x, H - 3), b.get(x, H - 3));
+    }
+}
+
+#[test]
 fn push_moves_frames_by_the_eased_distance() {
     let (a, b) = (frame_a(), frame_b());
     let mut e = filmcraft_project::find_effect("push").unwrap().instance();
@@ -256,6 +498,56 @@ fn push_moves_frames_by_the_eased_distance() {
         let got = m.get(x, 12);
         assert!(want.iter().zip(got).all(|(p, q)| (p - q).abs() < 1e-3), "x={x}: {got:?} vs {want:?}");
     }
+}
+
+#[test]
+fn legacy_radial_wipe_pivots_at_a_corner_and_keeps_old_edits_centred() {
+    let mut e = filmcraft_project::find_effect("radial_wipe_legacy").unwrap().instance();
+    let mut old = e.clone();
+    old.params.remove("direction");
+    let old: EffectInstance = serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+    let clock = filmcraft_project::find_effect("clock_wipe_legacy").unwrap().instance();
+    for (w, h) in [(128, 72), (72, 128)] {
+        let a = Image::filled(w, h, [1.0, 0.0, 0.0, 1.0]);
+        let b = Image::filled(w, h, [0.0, 0.0, 1.0, 1.0]);
+        let mid = apply(&e, &a, &b, 0.5);
+        // At half progress the boundary connects opposite corners, even off square.
+        assert_eq!(mid.get(w / 4, h / 8), b.get(0, 0));
+        assert_eq!(mid.get(3 * w / 4, 7 * h / 8), a.get(0, 0));
+        for p in [0.25, 0.5, 0.75] {
+            assert_eq!(apply(&old, &a, &b, p).px, apply(&clock, &a, &b, p).px);
+        }
+    }
+    let (a, b) = (frame_a(), frame_b());
+    for (direction, x, y) in [(0, W / 2, 1), (1, W - 2, H / 2), (2, W / 2, H - 2), (3, 1, H / 2)] {
+        e.param_mut("direction").unwrap().value = ParamValue::Choice(direction);
+        let early = apply(&e, &a, &b, 0.25);
+        assert_eq!(early.get(x, y), b.get(x, y));
+        assert_eq!(early.get(W - 1 - x, H - 1 - y), a.get(W - 1 - x, H - 1 - y));
+    }
+}
+
+#[test]
+fn kaleidoscope_samples_a_movable_center_independent_of_rotation() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("kaleidoscope").unwrap().instance();
+    let mut old = e.clone();
+    old.params.remove("center");
+    old.params.remove("rotation");
+    let original = apply(&old, &a, &b, 0.5);
+    assert_eq!(apply(&e, &a, &b, 0.5).px, original.px);
+
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(12.0, 9.0));
+    let shifted = apply(&e, &a, &b, 0.5);
+    assert!(mean_abs(&original, &shifted) > 1e-3);
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(24.0, 18.0));
+    assert_eq!(apply_scaled(&e, &a, &b, 0.5, 0.5).px, shifted.px);
+
+    e.param_mut("rotation").unwrap().value = ParamValue::Float(17.0);
+    let turned = apply_scaled(&e, &a, &b, 0.5, 0.5);
+    assert!(mean_abs(&turned, &shifted) > 1e-3);
+    e.param_mut("rotation").unwrap().value = ParamValue::Float(377.0);
+    assert!(mean_abs(&apply_scaled(&e, &a, &b, 0.5, 0.5), &turned) < 1e-5);
 }
 
 #[test]
@@ -480,6 +772,80 @@ fn disc_blur_with_shared_offsets_is_bit_identical() {
     }
 }
 
+/// #6334: a long Directional Blur smears a thin line evenly. With its samples capped at 40, a
+/// 400 px streak sampled every 10 px or so and left copies of the line with dark gaps between.
+#[test]
+fn long_directional_blur_smears_a_thin_line_without_gaps() {
+    let (w, x0) = (512usize, 256usize);
+    let line = paint(w, 4, |x, _| if x as usize == x0 { [1.0; 4] } else { [0.0, 0.0, 0.0, 1.0] });
+    let mut e = transitions().find(|d| d.id == "directional_blur_transition").unwrap().instance();
+    e.params.get_mut("blur").unwrap().value = ParamValue::Float(200.0);
+    let m = apply(&e, &line, &line, 0.5);
+    let row: Vec<f32> = (x0 - 100..=x0 + 100).map(|x| m.get(x, 2)[0]).collect();
+    let (lo, hi) = row.iter().fold((f32::INFINITY, 0.0f32), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    assert!(hi > 0.0, "the line vanished");
+    assert!(lo >= 0.5 * hi, "the smear has gaps: darkest {lo}, brightest {hi}");
+}
+
+/// A smooth 256 × 256 frame for comparing two ways of blurring it.
+fn smooth_frame() -> Image {
+    paint(256, 256, |x, y| [0.5 + 0.4 * (x / 9.0).sin() * (y / 13.0).cos(), 0.5 + 0.4 * ((x + y) / 17.0).sin(), 0.3, 1.0])
+}
+
+/// Mean absolute difference over the disc of radius 90 about the frame centre, where every
+/// sample of the zooms and turns below stays inside the frame.
+fn disc_mean_abs(a: &Image, b: &Image) -> f32 {
+    let (mut sum, mut count) = (0.0f32, 0usize);
+    for y in 0..a.h {
+        for x in 0..a.w {
+            if (x as f32 + 0.5 - 128.0).hypot(y as f32 + 0.5 - 128.0) < 90.0 {
+                let (p, q) = (a.get(x, y), b.get(x, y));
+                sum += (0..4).map(|k| (p[k] - q[k]).abs()).sum::<f32>() / 4.0;
+                count += 1;
+            }
+        }
+    }
+    sum / count as f32
+}
+
+/// #6334: a long zoom blur in two passes matches a zoom blur sampled densely in one.
+#[test]
+fn two_pass_zoom_blur_matches_a_dense_one() {
+    let img = smooth_frame();
+    let (c, k) = (128.0, 0.5);
+    let two = zoom_frame(&img, c, c, k, 100, |x, y| (x, y));
+    let dense = paint(256, 256, |x, y| zoom_blur(&img, x, y, c, c, k, 400));
+    let off = disc_mean_abs(&two, &dense);
+    assert!(off < 1.0 / 255.0, "two passes differ from the dense zoom by {off}");
+    assert!(disc_mean_abs(&img, &dense) > 10.0 * off, "the zoom barely changed the frame");
+}
+
+/// #6334: a long spin blur in two passes matches a spin blur sampled densely in one.
+#[test]
+fn two_pass_spin_blur_matches_a_dense_one() {
+    let img = smooth_frame();
+    let (c, ang) = (128.0, 0.8);
+    let two = spin_frame(&img, c, c, ang, 100, |x, y| (x, y));
+    let dense = paint(256, 256, |x, y| spin_blur(&img, x, y, c, c, ang, 400));
+    let off = disc_mean_abs(&two, &dense);
+    assert!(off < 1.0 / 255.0, "two passes differ from the dense spin by {off}");
+    assert!(disc_mean_abs(&img, &dense) > 10.0 * off, "the spin barely changed the frame");
+}
+
+/// #6334: at the frame edge a long two-pass line blur matches a dense one-pass blur of the
+/// source. Its first pass once stopped at the edge, and the second pass smeared the blurred edge
+/// pixels outwards into a bright band.
+#[test]
+fn two_pass_line_blur_matches_a_dense_one_at_the_edge() {
+    let img = paint(512, 4, |x, _| if x as usize == 1 { [1.0; 4] } else { [0.0, 0.0, 0.0, 1.0] });
+    let two = line_frame(&img, 200.0, 0.0, 200, |x, y| (x - 50.0, y));
+    let dense = paint(512, 4, |x, y| line_blur(&img, x - 50.0, y, 200.0, 0.0, 401));
+    for x in 0..4 {
+        let (got, want) = (two.get(x, 2)[0], dense.get(x, 2)[0]);
+        assert!(want > 0.0 && (got - want).abs() <= 0.25 * want, "x {x}: two passes {got}, dense {want}");
+    }
+}
+
 /// `cargo test --release -p filmcraft-render --lib lens_blur_frame_time -- --ignored --nocapture`
 #[test]
 #[ignore]
@@ -569,7 +935,7 @@ fn timed_push_at_50_spans_half_a_frame() {
     let (a, b) = column_frames(96, 54, 24);
     let e = push_at(50.0);
     let width = |frames: f32| {
-        let m = apply_timed(&e, &a, &b, 0.5, 1.0, Some(frames));
+        let m = apply_framed(&e, &a, &b, 0.5, 1.0, Some(frames));
         let (first, last, _) = lit_run(&m, 20, 0.02);
         (last - first + 1) as f32
     };
@@ -581,7 +947,7 @@ fn timed_push_at_50_spans_half_a_frame() {
 #[test]
 fn timed_push_is_one_smear_not_copies() {
     let (a, b) = column_frames(480, 54, 120);
-    let m = apply_timed(&push_at(50.0), &a, &b, 0.5, 1.0, Some(18.0));
+    let m = apply_framed(&push_at(50.0), &a, &b, 0.5, 1.0, Some(18.0));
     let (first, last, run) = lit_run(&m, 20, 0.002);
     assert!(last - first >= 30, "the smear is {} px long", last - first + 1);
     let inner = &run[2..run.len() - 2];
@@ -594,7 +960,7 @@ fn timed_push_is_one_smear_not_copies() {
 fn untimed_push_is_unchanged() {
     let (a, b) = (frame_a(), frame_b());
     let e = push_at(50.0);
-    assert_eq!(apply_timed(&e, &a, &b, 0.4, 1.0, None).px, apply_scaled(&e, &a, &b, 0.4, 1.0).px);
+    assert_eq!(apply_framed(&e, &a, &b, 0.4, 1.0, None).px, apply_scaled(&e, &a, &b, 0.4, 1.0).px);
 }
 
 #[test]
@@ -609,11 +975,11 @@ fn samples_follow_the_distance() {
 fn zero_or_bad_length_falls_back() {
     let (a, b) = (frame_a(), frame_b());
     let e = push_at(50.0);
-    let untimed = apply_timed(&e, &a, &b, 0.4, 1.0, None);
+    let untimed = apply_framed(&e, &a, &b, 0.4, 1.0, None);
     for frames in [0.0, f32::NAN, -3.0, f32::INFINITY] {
-        assert_eq!(apply_timed(&e, &a, &b, 0.4, 1.0, Some(frames)).px, untimed.px, "frames {frames}");
+        assert_eq!(apply_framed(&e, &a, &b, 0.4, 1.0, Some(frames)).px, untimed.px, "frames {frames}");
     }
-    assert!(mean_abs(&apply_timed(&e, &a, &b, 0.4, 1.0, Some(18.0)), &untimed) > 1e-4, "a known length changes the blur");
+    assert!(mean_abs(&apply_framed(&e, &a, &b, 0.4, 1.0, Some(18.0)), &untimed) > 1e-4, "a known length changes the blur");
 }
 
 #[test]
@@ -621,7 +987,7 @@ fn shutter_longer_than_the_transition_stays_in_range() {
     let (a, b) = (frame_a(), frame_b());
     let e = push_at(100.0);
     for p in [0.0, 0.5, 1.0] {
-        let m = apply_timed(&e, &a, &b, p, 1.0, Some(1.0));
+        let m = apply_framed(&e, &a, &b, p, 1.0, Some(1.0));
         assert!(m.px.iter().all(|v| v.is_finite()), "p {p}");
     }
 }
@@ -664,7 +1030,7 @@ fn every_transition_keeps_its_contract_with_a_real_shutter() {
     for d in transitions() {
         let e = d.instance();
         for frames in [Some(18.0), Some(2.0)] {
-            let at = |p: f32| apply_timed(&e, &a, &b, p, 1.0, frames);
+            let at = |p: f32| apply_framed(&e, &a, &b, p, 1.0, frames);
             assert_eq!(at(0.0), a, "{} {frames:?}: p=0 is A", d.id);
             assert_eq!(at(1.0), b, "{} {frames:?}: p=1 is B", d.id);
             for p in [1e-6, 0.3, 0.5, 0.7, 0.999_999] {
@@ -679,8 +1045,8 @@ fn every_transition_keeps_its_contract_with_a_real_shutter() {
             assert!(da > 0.005 && db > 0.005, "{} {frames:?}: midpoint equals one side (ΔA {da}, ΔB {db})", d.id);
         }
         // the first and last frames of an 18 frame transition stay close to the clips
-        let near_a = mean_abs(&apply_timed(&e, &a, &b, 0.01, 1.0, Some(18.0)), &a);
-        let near_b = mean_abs(&apply_timed(&e, &a, &b, 0.99, 1.0, Some(18.0)), &b);
+        let near_a = mean_abs(&apply_framed(&e, &a, &b, 0.01, 1.0, Some(18.0)), &a);
+        let near_b = mean_abs(&apply_framed(&e, &a, &b, 0.99, 1.0, Some(18.0)), &b);
         assert!(near_a < 0.06 && near_b < 0.06, "{}: jumps at the ends (A {near_a}, B {near_b})", d.id);
     }
 }
@@ -692,7 +1058,7 @@ fn a_timed_slide_is_one_smear_that_shortens_with_length() {
     let mut e = filmcraft_project::find_effect("slide").unwrap().instance();
     e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
     e.params.get_mut("direction").unwrap().value = ParamValue::Choice(1); // along x
-    let run = |frames: f32| lit_run(&apply_timed(&e, &black, &column, 0.5, 1.0, Some(frames)), 20, 0.002);
+    let run = |frames: f32| lit_run(&apply_framed(&e, &black, &column, 0.5, 1.0, Some(frames)), 20, 0.002);
     let (first, last, values) = run(18.0);
     assert!(last - first >= 20, "the smear is {} px long", last - first + 1);
     let inner = &values[2..values.len() - 2];
@@ -713,7 +1079,7 @@ fn a_spring_that_turns_back_leaves_no_gaps_in_its_smear() {
     e.params.get_mut("bounce").unwrap().value = ParamValue::Float(100.0);
     for step in 4..15 {
         let p = step as f32 / 18.0;
-        let (first, last, v) = lit_run(&apply_timed(&e, &black, &column, p, 1.0, Some(18.0)), 4, 1e-4);
+        let (first, last, v) = lit_run(&apply_framed(&e, &black, &column, p, 1.0, Some(18.0)), 4, 1e-4);
         let peak = |r: std::ops::Range<usize>| v[r].iter().copied().fold(0.0f32, f32::max);
         let gaps: Vec<usize> = (3..v.len().saturating_sub(3)).filter(|&i| v[i] < 0.4 * peak(i - 3..i).min(peak(i + 1..i + 4))).map(|i| first + i).collect();
         assert!(gaps.is_empty(), "at {p}: gaps at {gaps:?} in {first}..={last}");
@@ -728,8 +1094,8 @@ fn turning_cards_blur_more_in_a_shorter_transition() {
         let (mut sharp, mut blurred) = (def.instance(), def.instance());
         sharp.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(0.0);
         blurred.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
-        let still = apply_timed(&sharp, &a, &b, 0.4, 1.0, Some(9.0));
-        let blur = |frames: f32| mean_abs(&apply_timed(&blurred, &a, &b, 0.4, 1.0, Some(frames)), &still);
+        let still = apply_framed(&sharp, &a, &b, 0.4, 1.0, Some(9.0));
+        let blur = |frames: f32| mean_abs(&apply_framed(&blurred, &a, &b, 0.4, 1.0, Some(frames)), &still);
         let (short, long) = (blur(9.0), blur(36.0));
         assert!(long > 0.0, "{id}: no blur at 36 frames");
         assert!(short > long * 1.5, "{id}: 9 frames differ from sharp by {short}, 36 frames by {long}");
