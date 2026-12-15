@@ -349,6 +349,75 @@ fn midpoint_is_a_real_transition_and_sane() {
 }
 
 #[test]
+fn roll_3d_revisits_both_shots_and_keeps_the_old_cube() {
+    let mut e = filmcraft_project::find_effect("roll_3d").unwrap().instance();
+    let (a, b) = (frame_a(), frame_b());
+    let mut saved = e.clone();
+    saved.params.retain(|id, _| matches!(id.as_str(), "direction" | "perspective"));
+    // Original cube fingerprints. Blessing new transitions must not change these.
+    for (p, hash) in [
+        (0.25, "311215641c188a1b18a519173322117f3521b03521d4321f382f157d4a1faf4a1fd4461e2d3111664c1a8c4a19a64518"),
+        (0.50, "0820400b294e4a171967131223527b34637c562d189a2c1b114d9b18539a593e1c9a3f1b07367a094191463f15673512"),
+        (0.75, "092a560a2d5d13375e071e3d0c418c235c9471aa94082c5e0c4fad1057b72f75b708357509479f0a4dab0a4eae073271"),
+    ] {
+        assert!(fingerprint_delta(&fingerprint(&apply(&saved, &a, &b, p)), hash) <= 4);
+    }
+    let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
+    let b = paint(W, H, |_, _| [0., 0., 1., 1.]);
+    let incoming = |e: &EffectInstance, f| {
+        let c = apply(e, &a, &b, f as f32 / 30.).get(W / 2, H / 2);
+        c[2] > c[0]
+    };
+    assert_eq!([7, 12, 15, 22].map(|f| incoming(&e, f)), [true, false, true, false]);
+    e.param_mut("blur_enabled").unwrap().value = ParamValue::Bool(false);
+    for rolls in [1, 2, 3] {
+        e.param_mut("rolls").unwrap().value = ParamValue::Float(rolls as f64);
+        let forward = apply(&e, &a, &b, 0.5);
+        let left = if rolls == 2 { a.get(0, 0) } else { b.get(0, 0) };
+        let right = if rolls == 2 { b.get(0, 0) } else { a.get(0, 0) };
+        assert_eq!(forward.get(8, 36), left);
+        assert_eq!(forward.get(119, 36), right);
+        e.param_mut("reverse_direction").unwrap().value = ParamValue::Bool(true);
+        let reverse = apply(&e, &a, &b, 0.5);
+        assert_eq!(reverse.get(8, 36), right);
+        assert_eq!(reverse.get(119, 36), left);
+        e.param_mut("reverse_direction").unwrap().value = ParamValue::Bool(false);
+    }
+}
+
+#[test]
+fn roll_3d_bends_across_the_join_and_can_expose_a_lower_track() {
+    let mut e = filmcraft_project::find_effect("roll_3d").unwrap().instance();
+    let a = paint(W, H, |x, _| [1., x / W as f32, 0., 1.]);
+    let b = paint(W, H, |x, _| [0., x / W as f32, 1., 1.]);
+    e.param_mut("angle").unwrap().value = ParamValue::Float(0.);
+    e.param_mut("rolls").unwrap().value = ParamValue::Float(1.);
+    e.param_mut("blur_enabled").unwrap().value = ParamValue::Bool(false);
+    let frame = |e: &EffectInstance| apply(e, &a, &b, 0.5);
+    let reflected = frame(&e);
+    e.param_mut("edge_behavior").unwrap().value = ParamValue::Choice(0);
+    let tiled = frame(&e);
+    assert!(reflected.get(1, 36)[1] < 0.5 && tiled.get(1, 36)[1] > 0.5);
+    e.param_mut("edge_behavior").unwrap().value = ParamValue::Choice(2);
+    let pinched = frame(&e);
+    assert_eq!(pinched.get(1, 36), [0.; 4]);
+    assert_eq!(pinched.get(1, 35), [0.; 4]);
+    assert_eq!(pinched.get(64, 8)[0], 1.);
+    assert_eq!(pinched.get(64, 64)[2], 1.);
+    e.param_mut("amplitude").unwrap().value = ParamValue::Float(0.);
+    let straight = frame(&e);
+    assert_eq!(straight.get(12, 36), b.get(12, 36));
+    assert_eq!(straight.get(12, 35), a.get(12, 35));
+    e.param_mut("amplitude").unwrap().value = ParamValue::Float(-100.);
+    let enlarged = frame(&e);
+    assert!(enlarged.get(12, 36)[1] > straight.get(12, 36)[1]);
+    e.param_mut("motion_blur").unwrap().value = ParamValue::Float(100.);
+    assert_eq!(frame(&e).px, enlarged.px);
+    e.param_mut("blur_enabled").unwrap().value = ParamValue::Bool(true);
+    assert!(frame(&e).px != enlarged.px);
+}
+
+#[test]
 fn plateau_lift_preserves_old_steps_and_turns_from_below_to_the_left() {
     let mut e = filmcraft_project::find_effect("plateau_wipe").unwrap().instance();
     let (a, b) = (frame_a(), frame_b());
@@ -537,6 +606,9 @@ fn every_parameter_changes_the_picture() {
             if d.id == "stretch_wipe" && pd.id == "angle" {
                 base.param_mut("direction").unwrap().value = ParamValue::Choice(4);
             }
+            if d.id == "roll_3d" && filmcraft_project::vtransition::cube_field(pd.id) {
+                base.param_mut("style").unwrap().value = ParamValue::Choice(0);
+            }
             if d.id == "plateau_wipe" {
                 if filmcraft_project::vtransition::plateau_step_field(pd.id) {
                     base.param_mut("style").unwrap().value = ParamValue::Choice(0);
@@ -580,6 +652,9 @@ fn directions_differ() {
         let mut renders = Vec::new();
         for dir in 0..4 {
             let mut e = d.instance();
+            if d.id == "roll_3d" {
+                e.params.remove("style"); // Cardinal directions belong to the saved cube.
+            }
             e.params.get_mut("direction").unwrap().value = ParamValue::Choice(dir);
             renders.push(apply(&e, &a, &b, 0.4));
         }
@@ -809,6 +884,14 @@ fn golden_path() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/transitions/goldens.txt")
 }
 
+fn fingerprint_delta(got: &str, expected: &str) -> i32 {
+    if got.len() != expected.len() {
+        return 255;
+    }
+    let bytes = |s: &str| (0..s.len() / 2).map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap_or(0) as i32).collect::<Vec<_>>();
+    bytes(got).iter().zip(bytes(expected)).map(|(x, y)| (x - y).abs()).max().unwrap_or(255)
+}
+
 #[test]
 fn golden_fingerprints() {
     let (a, b) = (frame_a(), frame_b());
@@ -840,10 +923,8 @@ fn golden_fingerprints() {
             bad.push(format!("{id} {p}: no golden"));
             continue;
         };
-        let bytes = |s: &str| (0..s.len() / 2).map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap_or(0) as i32).collect::<Vec<_>>();
-        let (g, e) = (bytes(got), bytes(exp));
-        let worst = g.iter().zip(&e).map(|(x, y)| (x - y).abs()).max().unwrap_or(255);
-        if g.len() != e.len() || worst > 4 {
+        let worst = fingerprint_delta(got, exp);
+        if worst > 4 {
             bad.push(format!("{id} {p}: max Δ {worst}"));
         }
     }

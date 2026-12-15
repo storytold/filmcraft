@@ -123,6 +123,47 @@ fn spring(x: f32, bounce: f32) -> f32 {
     f(x) + x * (1.0 - f(1.0))
 }
 
+/// Move alternating copies of A and B along the requested axis. The bow is
+/// evaluated in screen space so both sides of the moving join bend together.
+fn rolling(t: &Tx) -> Image {
+    let (sin, cos) = t.num("angle").to_radians().sin_cos();
+    let sign = if t.flag("reverse_direction") { -1.0 } else { 1.0 };
+    let (dx, dy) = (sign * sin, -sign * cos);
+    let (w, h) = (t.wf, t.hf);
+    let span = (w * dx.abs() + h * dy.abs()).max(1.0);
+    let passes = 2.0 * t.num("rolls").round().clamp(1.0, 3.0) - 1.0;
+    let amplitude = t.num("amplitude").clamp(-200.0, 200.0) / 200.0;
+    let edge = t.choice("edge_behavior");
+    let (sh, n) = if t.flag("blur_enabled") { shutter(t, 0.1) } else { (0.0, 1) };
+    paint(t.w, t.h, |x, y| {
+        let (x, y) = (x - w * 0.5, y - h * 0.5);
+        let along = x * dx + y * dy;
+        let across = y * dx - x * dy;
+        let bow = amplitude * (1.0 - (2.0 * along / span).powi(2));
+        temporal(x, y, t.p, sh, n, &|_, _, q| {
+            let e = smoothstep(0.0, 1.0, q);
+            // Each extra roll visits A once more before ending on B. Give
+            // repeated passes a slight lead at the cut, zero at either end.
+            let phase = passes * e + 0.06 * (passes - 1.0) * e * (1.0 - e);
+            let tile = (phase + 0.5 - along / span).floor();
+            let src = if tile as i32 % 2 == 0 { t.a } else { t.b };
+            let u = along - (phase - tile) * span;
+            let bend = bow * bell(q);
+            let v = if bend >= 0.0 { across * (1.0 + bend) } else { across / (1.0 - bend) };
+            let sx = w * 0.5 + dx * u - dy * v;
+            let sy = h * 0.5 + dy * u + dx * v;
+            match edge {
+                0 => src.sample_bilinear_clamped(sx.rem_euclid(w), sy.rem_euclid(h)),
+                1 => {
+                    let reflect = |p: f32, size: f32| size - (p.rem_euclid(2.0 * size) - size).abs();
+                    src.sample_bilinear_clamped(reflect(sx, w), reflect(sy, h))
+                }
+                _ => src.sample_bilinear(sx, sy),
+            }
+        })
+    })
+}
+
 pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
     let c = center3(t);
     let (w, h) = (t.wf, t.hf);
@@ -189,6 +230,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 vec![Layer::new(Card::flat().rot_z(hub, a), t.a), Layer::new(Card::flat().rot_z(hub, a - gap * sign), t.b)]
             })
         }
+        "roll_3d" if filmcraft_project::vtransition::repeated_roll(t.e) => rolling(t),
         "roll_3d" => {
             // a cube: A on the front face, B on the face that turns to the front
             let side = if horiz { w } else { h };
