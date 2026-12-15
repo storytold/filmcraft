@@ -52,7 +52,14 @@ pub fn download_files(dir: &Path, files: &[ModelFile], progress: DownloadProgres
         let part = dir.join(format!("{}.part", f.name));
         let resp = agent.get(f.url).call().map_err(|e| DownloadError::Download(format!("{}: {e}", f.url)))?;
         let mut body = resp.into_body();
-        let mut reader = body.as_reader();
+        // a server declaring more than the pinned size is rejected before any byte is stored
+        if body.content_length().is_some_and(|len| len > f.size) {
+            return Err(DownloadError::Download(format!("{}: server declares more than the expected {} bytes", f.name, f.size)));
+        }
+        // from here on every exit path, errors included, removes the part file
+        let guard = PartGuard(&part);
+        // at most one byte past the pinned size is ever read, so an oversize body stops there
+        let mut reader = body.as_reader().take(f.size.saturating_add(1));
         let mut out = std::io::BufWriter::new(std::fs::File::create(&part)?);
         let mut hasher = sha2::Sha256::new();
         let mut buf = vec![0u8; 1 << 20];
@@ -65,9 +72,10 @@ pub fn download_files(dir: &Path, files: &[ModelFile], progress: DownloadProgres
             hasher.update(&buf[..n]);
             out.write_all(&buf[..n])?;
             got += n as u64;
+            if got > f.size {
+                return Err(DownloadError::Download(format!("{}: body is larger than the expected {} bytes", f.name, f.size)));
+            }
             if !progress(done + got, total, f.name) {
-                drop(out);
-                let _ = std::fs::remove_file(&part);
                 return Err(DownloadError::Cancelled);
             }
         }
@@ -75,13 +83,28 @@ pub fn download_files(dir: &Path, files: &[ModelFile], progress: DownloadProgres
         drop(out);
         let sha: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
         if sha != f.sha256 || got != f.size {
-            let _ = std::fs::remove_file(&part);
             return Err(DownloadError::Download(format!("{}: checksum mismatch (got {sha}, {got} bytes; expected {}, {} bytes)", f.name, f.sha256, f.size)));
         }
         std::fs::rename(&part, &dest)?;
+        guard.disarm();
         done += f.size;
     }
     Ok(())
+}
+
+/// Removes the `.part` file when dropped, unless the file was renamed into place.
+struct PartGuard<'a>(&'a Path);
+
+impl PartGuard<'_> {
+    fn disarm(self) {
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for PartGuard<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.0);
+    }
 }
 
 fn valid_name(name: &str) -> bool {
@@ -124,6 +147,7 @@ fn agent() -> ureq::Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
 
     #[test]
     fn artifact_names_stay_inside_the_package_directory() {
@@ -146,5 +170,80 @@ mod tests {
         assert!(!valid_file(&root.path().join("tiny.bin"), &file));
         std::fs::write(root.path().join("tiny.bin"), b"abc").unwrap();
         assert!(valid_file(&root.path().join("tiny.bin"), &file));
+    }
+
+    /// Serve one response advertising `body_len` bytes; with `abort_after` the connection drops once
+    /// that many bytes are sent; with `declare` false the response carries no `Content-Length`.
+    /// Returns the URL and the counter of bytes the server managed to send.
+    fn serve(body_len: usize, abort_after: Option<usize>, declare: bool) -> (&'static str, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let l = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = l.local_addr().expect("addr").port();
+        let sent_total = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = sent_total.clone();
+        std::thread::spawn(move || {
+            let Ok((mut s, _)) = l.accept() else { return };
+            let mut b = [0u8; 2048];
+            let _ = s.read(&mut b);
+            let length = if declare { format!("Content-Length: {body_len}\r\n") } else { String::new() };
+            let _ = write!(s, "HTTP/1.1 200 OK\r\n{length}Connection: close\r\n\r\n");
+            let chunk = vec![7u8; 1 << 16];
+            let mut sent = 0;
+            while sent < body_len {
+                let n = (body_len - sent).min(chunk.len());
+                if s.write_all(&chunk[..n]).is_err() {
+                    break;
+                }
+                sent += n;
+                counter.store(sent, std::sync::atomic::Ordering::SeqCst);
+                if abort_after.is_some_and(|a| sent >= a) {
+                    return;
+                }
+            }
+        });
+        (Box::leak(format!("http://127.0.0.1:{port}/f").into_boxed_str()), sent_total)
+    }
+
+    fn leftovers(dir: &std::path::Path) -> Vec<String> {
+        std::fs::read_dir(dir).expect("read_dir").map(|e| e.expect("entry").file_name().to_string_lossy().into_owned()).collect()
+    }
+
+    #[test]
+    fn oversize_body_is_rejected_without_being_read_or_stored() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (url, _) = serve(64 << 20, None, true);
+        let f = [ModelFile { name: "m.bin", url, sha256: "00", size: 1000 }];
+        let mut max_seen = 0u64;
+        let r = download_files(dir.path(), &f, &mut |done, _t, _n| {
+            max_seen = done;
+            true
+        });
+        assert!(r.is_err());
+        assert!(max_seen <= 1001, "read {max_seen} bytes for a file pinned at 1000");
+        assert!(leftovers(dir.path()).is_empty(), "{:?}", leftovers(dir.path()));
+    }
+
+    #[test]
+    fn truncated_stream_leaves_no_part_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (url, _) = serve(8 << 20, Some(2 << 20), true);
+        let f = [ModelFile { name: "m.bin", url, sha256: "00", size: 8 << 20 }];
+        let r = download_files(dir.path(), &f, &mut |_d, _t, _n| true);
+        assert!(r.is_err());
+        assert!(leftovers(dir.path()).is_empty(), "{:?}", leftovers(dir.path()));
+    }
+
+    #[test]
+    fn undeclared_oversize_body_is_read_only_up_to_the_pinned_size() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (url, _) = serve(64 << 20, None, false);
+        let f = [ModelFile { name: "m.bin", url, sha256: "00", size: 1000 }];
+        let mut max_seen = 0u64;
+        let r = download_files(dir.path(), &f, &mut |done, _t, _n| {
+            max_seen = done;
+            true
+        });
+        assert!(r.is_err());
+        assert!(max_seen <= 1001, "read {max_seen} bytes for a file pinned at 1000");
+        assert!(leftovers(dir.path()).is_empty(), "{:?}", leftovers(dir.path()));
     }
 }
