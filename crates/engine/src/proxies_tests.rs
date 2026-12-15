@@ -249,6 +249,57 @@ fn attach_by_name_pairs_each_proxy_with_its_clip() {
 }
 
 #[test]
+fn attach_partial_preserves_skipped_proxies_and_reports_invalid_or_ambiguous_picks() {
+    let root = tmp_dir("proxy-partial");
+    let a = root.join("Dawn.mov");
+    let b = root.join("Dusk.mov");
+    let pa = root.join("Dawn_Proxy.mov");
+    let pb = root.join("Dusk_Proxy.mov");
+    let old = root.join("previous.mov");
+    for path in [&a, &b, &pa, &old] {
+        make_movie(path, DemoScene::Aurora, W, H, 12);
+    }
+    make_movie(&pb, DemoScene::Plasma, W, H, 6);
+    let (mut s, items, _) = session_with(&[&a, &b]);
+    let proxy = |s: &Session, i: usize| s.project.item(items[i]).unwrap().as_media().unwrap().proxy.clone();
+    s.execute("media.attachProxies", json!({"item":items[1].0,"path":old})).unwrap();
+    let previous = proxy(&s, 1);
+    assert!(previous.is_some());
+    let pick = |paths: serde_json::Value| json!({"items":[items[0].0,items[1].0],"paths":paths,"byName":true,"partial":true});
+    for paths in [json!([pa]), json!([pa, pb])] {
+        let report = s.execute("media.attachProxies", pick(paths.clone())).unwrap();
+        assert_eq!(report["attached"], json!([{"item":items[0].0,"path":pa}]));
+        assert_eq!(report["skipped"][0]["source"], json!(b));
+        if paths.as_array().unwrap().len() == 2 {
+            assert_eq!(report["unused"], json!([pb]));
+            assert_eq!(report["skipped"][0]["path"], json!(pb));
+        }
+        assert_eq!(proxy(&s, 1), previous);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(proxy(&s, 0).is_none());
+        assert_eq!(proxy(&s, 1), previous);
+    }
+    for paths in [json!([old]), json!([pa, root.join("other/Dawn_Proxy.mp4")]), json!([root.join("Dawn_Proxy 2.mov"), root.join("Dawn_Proxy 3.mov")])] {
+        let revision = s.revision;
+        let report = s.execute("media.attachProxies", pick(paths.clone())).unwrap();
+        assert_eq!(report["attached"], json!([]));
+        assert_eq!(report["unused"], paths);
+        assert_eq!(report["skipped"].as_array().unwrap().len(), 2);
+        assert_eq!(s.revision, revision);
+    }
+    let copy = root.join("Dawn_Proxy 2.mov");
+    std::fs::copy(&pa, &copy).unwrap();
+    s.execute("media.attachProxies", pick(json!([copy, pa, pb]))).unwrap();
+    let saved = root.join("partial.fcproj");
+    s.execute("file.saveAs", json!({"path":saved})).unwrap();
+    let mut reopened = Session::default();
+    reopened.execute("file.open", json!({"path":saved})).unwrap();
+    assert_eq!(proxy(&reopened, 0), Some(filmcraft_project::MediaRef::File { path: pa.to_string_lossy().into_owned() }));
+    assert_eq!(proxy(&reopened, 1), previous);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn ingest_copies_and_creates_proxies_on_import() {
     let root = tmp_dir("proxy-ingest");
     let cards = root.join("Card");
