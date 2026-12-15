@@ -651,14 +651,10 @@ fn lumetri_op(c: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
 fn vignette_outside(pc: vec2<f32>) -> f32 {
     let d = pc - u.p0.xy;
     let cs = u.p1.xy;
-    let roundness = u.p1.z;
+    let radius = u.p1.z;
     let rotated = vec2(dot(d, cs), dot(d, vec2(-cs.y, cs.x)));
-    let q = max(abs(rotated) / u.p0.zw - (1.0 - roundness), vec2(0.0));
-    let distance = length(q);
-    if distance <= roundness {
-        return 0.0;
-    }
-    return (1.0 - roundness / distance) * length(u.p0.zw * q);
+    let q = max(abs(rotated) - (u.p0.zw - vec2(radius)), vec2(0.0));
+    return max(0.0, length(q) - radius);
 }
 
 fn vignette_sigma(outside: f32, scale: f32) -> f32 {

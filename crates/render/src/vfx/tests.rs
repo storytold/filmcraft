@@ -577,6 +577,26 @@ fn vignette_fringing_keeps_its_scale_when_the_frame_turns() {
 }
 
 #[test]
+fn vignette_unequal_axes_keep_circular_corners() {
+    let plate = solid(108, 192, [0.6; 3]);
+    let mut effect = inst("vignette");
+    setf(&mut effect, "width", 45.0);
+    setf(&mut effect, "height", 80.0);
+    setf(&mut effect, "feather", 0.0);
+    setf(&mut effect, "softness", 0.0);
+
+    let capsule = run("vignette", &effect, &plate, &cx());
+    assert_eq!(capsule.get(95, 126), plate.get(95, 126), "full rounding keeps straight sides when the axes differ");
+    setf(&mut effect, "roundness", 50.0);
+    let rounded = run("vignette", &effect, &plate, &cx());
+    assert_eq!(rounded.get(94, 159), plate.get(94, 159), "the longer axis leaves room beside the circular corner");
+    assert_eq!(rounded.get(95, 169)[0], 0.0, "the circular corner still trims the extreme diagonal");
+    setf(&mut effect, "roundness", 0.0);
+    let rectangular = run("vignette", &effect, &plate, &cx());
+    assert_eq!(rectangular.get(95, 169), plate.get(95, 169), "zero rounding keeps the rectangular corner");
+}
+
+#[test]
 fn corner_pin_maps_corners() {
     let img = picture(40, 30);
     let mut e = inst("corner_pin");

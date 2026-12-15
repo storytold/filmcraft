@@ -35,7 +35,7 @@ pub struct VignetteMask {
     pub center: [f32; 2],
     pub axes: [f32; 2],
     pub rotation: [f32; 2],
-    pub roundness: f32,
+    pub corner_radius: f32,
     pub feather: f32,
     pub amount: f32,
     pub opacity: f32,
@@ -52,16 +52,10 @@ impl VignetteMask {
         let [cos, sin] = self.rotation;
         let dx = x - self.center[0];
         let dy = y - self.center[1];
-        let inset = 1.0 - self.roundness;
-        let qx = ((cos * dx + sin * dy).abs() / ax - inset).max(0.0);
-        let qy = ((cos * dy - sin * dx).abs() / ay - inset).max(0.0);
-        let distance = qx.hypot(qy);
-        if distance <= self.roundness {
-            return 0.0;
-        }
-        // Convert the distance outside the rounded rectangle to working pixels.
-        // Feather stays equally wide on either axis as the contour moves inwards.
-        (1.0 - self.roundness / distance) * (ax * qx).hypot(ay * qy)
+        // The corners share a pixel radius even when Width and Height differ.
+        let qx = ((cos * dx + sin * dy).abs() - (ax - self.corner_radius)).max(0.0);
+        let qy = ((cos * dy - sin * dx).abs() - (ay - self.corner_radius)).max(0.0);
+        (qx.hypot(qy) - self.corner_radius).max(0.0)
     }
 
     fn shade(&self, color: [f32; 4], distance: f32) -> [f32; 4] {
@@ -684,13 +678,14 @@ impl FxOp {
                 let scale = f(e, "scale", cx).clamp(0.0, 200.0) / 100.0;
                 let half_long_side = w.max(h) as f32 * 0.5;
                 let axis = |id| (pct(id) * scale * half_long_side).clamp(0.001, f32::MAX);
+                let axes = [axis("width"), axis("height")];
                 let (sin, cos) = f(e, "angle", cx).to_radians().sin_cos();
                 let tint = crate::vfx::cv(e, "color", cx);
                 FxOp::VignetteMask(VignetteMask {
                     center: [center.x as f32, center.y as f32],
-                    axes: [axis("width"), axis("height")],
+                    axes,
                     rotation: [cos, sin],
-                    roundness: pct("roundness"),
+                    corner_radius: axes[0].min(axes[1]) * pct("roundness"),
                     feather: pct("feather") * half_long_side,
                     amount: pct("amount"),
                     opacity: pct("opacity"),
@@ -864,7 +859,7 @@ impl FxOp {
                 fin(&mask.center)
                     && fin(&mask.axes)
                     && fin(&mask.rotation)
-                    && fin(&[mask.roundness, mask.feather, mask.amount, mask.opacity, mask.master, mask.softness, mask.aberration])
+                    && fin(&[mask.corner_radius, mask.feather, mask.amount, mask.opacity, mask.master, mask.softness, mask.aberration])
                     && fin(&mask.tint)
             }
             FxOp::VideoLimiter { max, comp, axis, warning_color, .. } => *axis <= 3 && max.is_finite() && comp.is_finite() && fin(warning_color),

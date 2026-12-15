@@ -270,7 +270,7 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
                     mask.axes[1],
                     mask.rotation[0],
                     mask.rotation[1],
-                    mask.roundness,
+                    mask.corner_radius,
                     mask.feather,
                     mask.tint[0],
                     mask.tint[1],
