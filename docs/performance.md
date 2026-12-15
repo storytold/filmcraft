@@ -214,8 +214,9 @@ On a plain clip the export is decoding- and encoding-bound and both take the sam
 layers and effects the GPU is 2.4× (1080p) to 3.2× (4K) faster, with a third to a quarter of the
 CPU. GPU rendering is nevertheless **Off by default** (opt-in per export) until it has been
 measured on Windows and macOS: the GPU result matches the CPU within the compositor's parity
-tolerance, not bit for bit, and Off keeps exports byte-reproducible on every machine. A
-H.265 export composites on the GPU anyway (it has no software encoder). (The 4K row used the same scene with the sequence, clip and positions scaled to 4K.)
+tolerance, not bit for bit, and Off keeps exports byte-reproducible on every machine. That
+also applies to H.265: with GPU Rendering Off its hardware encoder takes CPU-composited
+frames (tick GPU Rendering on for a faster, lower-CPU H.265 export). (The 4K row used the same scene with the sequence, clip and positions scaled to 4K.)
 
 ### On a laptop with integrated and discrete graphics
 
