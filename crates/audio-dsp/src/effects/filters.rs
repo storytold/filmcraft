@@ -347,10 +347,16 @@ const NOTCH_Q: [f32; 3] = [8.0, 20.0, 50.0];
 // Estimated from off-centre attenuation measured by the observer on generated tones (#6500).
 const REFERENCE_NOTCH_Q: [f32; 3] = [23.0, 92.0, 154.0];
 
-/// Time for eight decay constants of a reference notch, using the low-frequency
-/// pole envelope whose time constant is Q divided by π times centre frequency.
-pub fn reference_notch_preroll(centre_hz: f64, width: usize) -> f64 {
-    8.0 * f64::from(REFERENCE_NOTCH_Q[width.min(2)]) / (std::f64::consts::PI * centre_hz.max(20.0))
+/// Time for eight decay constants of a reference notch. For the cut biquad
+/// the pole radius is sqrt((1 - alpha) / (1 + alpha)).
+pub fn reference_notch_preroll(centre_hz: f64, width: usize, sample_rate: u32) -> f64 {
+    if sample_rate < 3 {
+        return 0.0;
+    }
+    let sample_rate = f64::from(sample_rate);
+    let frequency = centre_hz.clamp(1.0, sample_rate * 0.49);
+    let alpha = (std::f64::consts::TAU * frequency / sample_rate).sin() / (2.0 * f64::from(REFERENCE_NOTCH_Q[width.min(2)]));
+    8.0 / (sample_rate * alpha.atanh())
 }
 
 macro_rules! notch {

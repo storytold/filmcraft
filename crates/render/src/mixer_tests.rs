@@ -973,25 +973,36 @@ fn stretched_clip(id: u64, speed: f64, reverse: bool) -> filmcraft_project::Trac
 /// #6500: A fresh seek into a steady 120 Hz tone gives the new Super Narrow cut time to settle.
 #[test]
 fn narrow_notch_settles_on_a_cold_clip_seek() {
-    let mut continuous = stretched_clip(650_019_001, 1.0, false);
+    check_cold_notch_seek(650_019_001, 120.0, 48_000);
+}
+
+/// Near Nyquist the pole takes longer to settle than its low-frequency approximation.
+#[test]
+fn narrow_notch_settles_near_nyquist_on_a_cold_clip_seek() {
+    check_cold_notch_seek(650_019_003, 15_000.0, 32_000);
+}
+
+fn check_cold_notch_seek(id: u64, frequency: f64, rate: u32) {
+    let mut continuous = stretched_clip(id, 1.0, false);
     continuous.start = Tick::ZERO;
     continuous.duration = Tick(6 * TICKS_PER_SECOND);
     let mut notch = filmcraft_project::find_effect("notch").unwrap().instance();
     for id in ["n1_on", "n2_on", "n3_on", "n4_on", "n5_on", "n6_on"] {
         notch.param_mut(id).unwrap().value = ParamValue::Bool(id == "n1_on");
     }
-    notch.param_mut("n1_freq").unwrap().value = ParamValue::Float(120.0);
+    notch.param_mut("n1_freq").unwrap().value = ParamValue::Float(frequency);
     notch.param_mut("n1_gain").unwrap().value = ParamValue::Float(-30.0);
     notch.param_mut("width").unwrap().value = ParamValue::Choice(2);
     continuous.effects = vec![notch];
     let mut cold = continuous.clone();
-    cold.id = filmcraft_project::ClipId(650_019_002);
-    let rate = 48_000;
+    cold.id = filmcraft_project::ClipId(id + 1);
     let at = 5 * rate as usize;
     let count = rate as usize / 5;
     let read = |start: i64, size: usize| {
         vec![
-            (start..start + size as i64).map(|s| if s < 0 { 0.0 } else { (std::f64::consts::TAU * 120.0 * s as f64 / f64::from(rate)).sin() as f32 }).collect(),
+            (start..start + size as i64)
+                .map(|s| if s < 0 { 0.0 } else { (std::f64::consts::TAU * frequency * s as f64 / f64::from(rate)).sin() as f32 })
+                .collect(),
         ]
     };
     let played = crate::audio_fx::process(&continuous, 0, at + count, rate, &read);

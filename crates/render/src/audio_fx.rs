@@ -26,6 +26,12 @@ pub(crate) struct Mapping {
     pub(crate) apply: fn(&mut dyn AudioEffect, &EffectInstance, Tick),
 }
 
+impl Mapping {
+    pub(crate) fn preroll_seconds(&self, effect: &EffectInstance, time: Tick, sample_rate: u32) -> f64 {
+        if effect.effect == "notch" && effect.uses_reference_notch_width() { notch_preroll(effect, time, sample_rate) } else { (self.preroll)(effect, time) }
+    }
+}
+
 fn ignore(_: bool) {}
 
 fn f(e: &EffectInstance, id: &str, mt: Tick) -> f32 {
@@ -204,7 +210,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
         },
         "notch" => Mapping {
             dsp: "notch_filter",
-            preroll: notch_preroll,
+            preroll: |_, _| direct_preroll("notch"),
             apply: |d, e, t| {
                 direct(d, e, t);
                 set_if_changed(d, filmcraft_project::effect::REFERENCE_NOTCH_WIDTH, if e.uses_reference_notch_width() { 1.0 } else { 0.0 });
@@ -284,16 +290,13 @@ fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
     }
 }
 
-fn notch_preroll(e: &EffectInstance, t: Tick) -> f64 {
+fn notch_preroll(e: &EffectInstance, t: Tick, sample_rate: u32) -> f64 {
     let baseline = direct_preroll("notch");
-    if !e.uses_reference_notch_width() {
-        return baseline;
-    }
     let width = e.f64_at("width", t) as usize;
     let slowest = [("n1_on", "n1_freq"), ("n2_on", "n2_freq"), ("n3_on", "n3_freq"), ("n4_on", "n4_freq"), ("n5_on", "n5_freq"), ("n6_on", "n6_freq")]
         .into_iter()
         .filter(|(on, _)| e.f64_at(on, t) >= 0.5)
-        .map(|(_, freq)| filmcraft_audio_dsp::effects::reference_notch_preroll(e.f64_at(freq, t), width))
+        .map(|(_, freq)| filmcraft_audio_dsp::effects::reference_notch_preroll(e.f64_at(freq, t), width, sample_rate))
         .fold(baseline, f64::max);
     // Clip seeks bound their history read. Mixer seeks additionally apply their graph-wide cap.
     slowest.min(12.0)
@@ -438,7 +441,7 @@ pub(crate) fn process_for_source(
         None => {
             let act = active(item);
             let mt = item.source_time_at(Tick::from_units(a0, sr as i64));
-            let pre_s = act.iter().map(|(e, m)| (m.preroll)(e, mt)).fold(0.0, f64::max);
+            let pre_s = act.iter().map(|(e, m)| m.preroll_seconds(e, mt, sr)).fold(0.0, f64::max);
             let pre = (pre_s * sr as f64).ceil() as usize;
             let mut fx: Vec<Box<dyn AudioEffect>> = Vec::new();
             for (_, m) in &act {
