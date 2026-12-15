@@ -1344,7 +1344,7 @@ fn lens_export_sequences(project: &film::Project, root: film::ItemId) -> Vec<&fi
 /// Color do not come through: a file read back has Fill Alpha on with a white fill. A missing Fill
 /// Alpha counts as off, as it renders.
 fn warn_lens_export_loss(project: &film::Project, seq: film::ItemId, fcpxml: bool, report: &mut crate::Report) {
-    let (mut picture, mut fill) = (0u32, 0u32);
+    let (mut picture, mut fill, mut animated_fill) = (0u32, 0u32, 0u32);
     for e in lens_export_sequences(project, seq).into_iter().flat_map(|s| s.all_tracks()).flat_map(|t| &t.items).flat_map(|it| &it.effects) {
         if e.effect != "lens_distortion" {
             continue;
@@ -1354,8 +1354,12 @@ fn warn_lens_export_loss(project: &film::Project, seq: film::ItemId, fcpxml: boo
         let moves = ["curvature", "v_decentering", "h_decentering"].into_iter().any(used);
         picture += u32::from(old && moves);
         let alpha_off = e.param("fill_alpha").map_or(old, |p| p.value.as_bool() == Some(false));
-        let tinted = e.param("fill_color").and_then(|p| p.value.as_color()).is_some_and(|c| c != [1.0; 4]);
+        // the stored colour and every key: a colour animated from white to red is tinted though its stored value is white
+        let tinted = e
+            .param("fill_color")
+            .is_some_and(|p| std::iter::once(&p.value).chain(p.keyframes.iter().map(|k| &k.value)).any(|v| v.as_color().is_some_and(|c| c != [1.0; 4])));
         fill += u32::from(if old { moves } else { alpha_off || tinted });
+        animated_fill += u32::from(!old && tinted && e.param("fill_color").is_some_and(|p| p.is_animated()));
     }
     if picture > 0 {
         report.push_n(
@@ -1366,6 +1370,14 @@ fn warn_lens_export_loss(project: &film::Project, seq: film::ItemId, fcpxml: boo
     }
     if fcpxml && fill > 0 {
         report.push_n(crate::Level::Warning, "FCPXML cannot hold Lens Distortion's Fill Alpha or Fill Color: they come back as on and white.", fill);
+    }
+    // FCP7 XML keeps a static Fill Color, but writes no keys for a colour: it comes back as the stored value, not animated
+    if !fcpxml && animated_fill > 0 {
+        report.push_n(
+            crate::Level::Warning,
+            "FCP7 XML cannot hold Lens Distortion's animated Fill Color: the file keeps the stored colour without its keyframes.",
+            animated_fill,
+        );
     }
 }
 

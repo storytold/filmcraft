@@ -392,3 +392,38 @@ fn lens_distortion_fill_controls_are_for_new_instances_only() {
     let after = params(&s);
     assert!(after.contains_key("curvature") && !after.contains_key("fill_alpha") && !after.contains_key("fill_color"), "{:?}", after.keys());
 }
+
+/// #6510: Fill Alpha is a switch with no stopwatch. Animation cannot be turned on for it and a key cannot be
+/// added, by either command, while keys an older file holds can still be removed. This holds for any
+/// parameter that is not animatable.
+#[test]
+fn switches_take_no_keyframes_but_existing_ones_can_be_removed() {
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "lens_distortion"})).unwrap();
+    let idx = r["applied"][0]["index"].as_u64().unwrap() as usize;
+    let keys = |s: &crate::Session| s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[idx].params["fill_alpha"].keyframes.len();
+    for cmd in ["effects.toggleAnimation", "effects.addKeyframe"] {
+        let err = s.execute(cmd, json!({"clip": clip, "effect": idx, "param": "fill_alpha"})).unwrap_err();
+        assert!(err.to_string().contains("cannot be animated"), "{cmd}: {err}");
+        assert_eq!(keys(&s), 0, "{cmd}");
+    }
+    // a choice is refused the same way
+    assert!(s.execute("effects.toggleAnimation", json!({"clip": clip, "effect": "opacity", "param": "blend"})).is_err());
+    // a key from an older file: Toggle Animation removes it, and so does Delete Keyframe
+    let plant = |s: &mut crate::Session| {
+        s.edit_sequence("Old keys", |q, _, _| {
+            let (_, it) = q.find_item_mut(ClipId(clip)).unwrap();
+            it.effects[idx].params.get_mut("fill_alpha").unwrap().put_keyframe(filmcraft_time::Tick(0), ParamValue::Bool(false));
+            Ok(())
+        })
+        .unwrap();
+    };
+    plant(&mut s);
+    assert_eq!(keys(&s), 1);
+    s.execute("effects.toggleAnimation", json!({"clip": clip, "effect": idx, "param": "fill_alpha"})).unwrap();
+    assert_eq!(keys(&s), 0);
+    plant(&mut s);
+    s.execute("effects.deleteKeyframe", json!({"clip": clip, "effect": idx, "param": "fill_alpha", "mediaTime": 0})).unwrap();
+    assert_eq!(keys(&s), 0);
+}

@@ -505,6 +505,37 @@ fn lens_distortion_fill_survives_fcp7_and_fcpxml_says_it_cannot() {
     assert!(!report.warnings().any(|w| w.message.contains("Fill Alpha")), "default fill loses nothing");
 }
 
+/// #6510: an animated Fill Color is not silently lost. Its stored colour can be white while its keys turn red;
+/// FCP7 XML writes no colour keys and FCPXML no colour at all, so both exports warn, and a static colour
+/// (kept by FCP7) or a white one that never changes does not make FCP7 warn.
+#[test]
+fn animated_lens_distortion_fill_color_is_warned_about_in_both_formats() {
+    let r = FrameRate::FPS_29_97;
+    let lens = |keys: Option<[f32; 4]>, base: [f32; 4]| {
+        let mut e = filmcraft_project::find_effect("lens_distortion").unwrap().instance();
+        let mut c = Param::new(ParamValue::Color(base));
+        if let Some(k) = keys {
+            c.keyframes = vec![Keyframe::new(r.tick_of(0), ParamValue::Color(k))];
+        }
+        e.params.insert("fill_color".into(), c);
+        e
+    };
+    let count = |report: &filmcraft_interchange::Report| report.warnings().filter(|w| w.message.contains("Fill Color")).map(|w| w.count).sum::<u32>();
+    let run = |e: filmcraft_project::EffectInstance, format| {
+        let (mut p, s) = rich_project();
+        let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+        p.sequence_mut(s).unwrap().find_item_mut(first).unwrap().1.effects.push(e);
+        export(&p, s, format, &ExportOptions::default()).expect("export").1
+    };
+    let red = [1.0, 0.0, 0.0, 1.0];
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        assert_eq!(count(&run(lens(Some(red), [1.0; 4]), format)), 1, "{format:?}: animated to red from a white base");
+        assert_eq!(count(&run(lens(Some([1.0; 4]), [1.0; 4]), format)), 0, "{format:?}: animated but always white");
+    }
+    assert_eq!(count(&run(lens(None, red), Format::Fcp7Xml)), 0, "a static colour survives FCP7");
+    assert_eq!(count(&run(lens(None, red), Format::Fcpxml)), 1, "a static colour is lost in FCPXML");
+}
+
 /// #6510: a Lens Distortion saved before the reference model (no flag, no Fill fields) keeps its
 /// transparent corners in an FCP7 XML round trip (it is written with Fill Alpha off) and both exports
 /// warn that the picture differs, and (FCPXML) that Fill is lost, for every sequence the file writes:
