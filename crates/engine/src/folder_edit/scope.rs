@@ -128,7 +128,7 @@ pub(super) fn with_saved_bin(saved: &Project, working: &Project, id: BinId) -> R
     let src_bin = src.map(|b| b.0);
     let mut next = saved.clone();
     let ids: BTreeSet<_> = direct_items(dst_bin).chain(direct_items(src_bin)).collect();
-    for item in ids {
+    for &item in &ids {
         if (saved.items.contains_key(&item) && !old.owners.get(&item).is_some_and(|bins| bins.len() == 1 && bins.contains(&id)))
             || (working.items.contains_key(&item) && !new.owners.get(&item).is_some_and(|bins| bins.len() == 1 && bins.contains(&id)))
         {
@@ -136,14 +136,14 @@ pub(super) fn with_saved_bin(saved: &Project, working: &Project, id: BinId) -> R
         }
         copy_item(&mut next, working, item);
     }
-    let old_children = dst_bin.into_iter().flat_map(members).filter(|m| matches!(m, Member::Bin(_))).collect::<BTreeSet<_>>();
+    // Nesting moves a clip and its transitions without changing their IDs. Saving
+    // the new nest alone must not leave them in the saved source sequence too.
+    if next.shares_owned_ids(ids.into_iter().filter(|&item| saved.item(item) != working.item(item))) {
+        return Err(conflict("items in different bins would share IDs. Use Save to save the whole project"));
+    }
     let new_children = src_bin.into_iter().flat_map(members).filter(|m| matches!(m, Member::Bin(_))).collect::<BTreeSet<_>>();
-    for child in old_children.difference(&new_children) {
-        if let Member::Bin(k) = child
-            && (new.bins.contains_key(k) || old.bins.get(k).is_some_and(|(b, _)| !b.children.is_empty()))
-        {
-            return Err(conflict("a child bin was moved or its contents also need saving"));
-        }
+    if dst_bin.into_iter().flat_map(members).any(|m| matches!(m, Member::Bin(_)) && !new_children.contains(&m)) {
+        return Err(conflict("a child bin was moved or deleted. Use Save to save the whole project"));
     }
     if let Some(source) = src_bin {
         let mut replacement = Bin { id, name: source.name.clone(), children: Vec::with_capacity(source.children.len()) };
@@ -153,7 +153,9 @@ pub(super) fn with_saved_bin(saved: &Project, working: &Project, id: BinId) -> R
                 BinEntry::Bin(b) => match old.bins.get(&b.id) {
                     Some((existing, Some(parent))) if *parent == id => BinEntry::Bin((*existing).clone()),
                     Some(_) => return Err(conflict("a child bin was moved between parents")),
-                    None => BinEntry::Bin(Bin { id: b.id, name: b.name.clone(), children: Vec::new() }),
+                    // Creating a child is a separate edit. An explicit save of that
+                    // child inserts it relative to the saved siblings below.
+                    None => continue,
                 },
             });
         }

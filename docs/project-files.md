@@ -139,6 +139,13 @@ manifest with this flag. Save publishes changed records and a new manifest toget
 Another writer changing the revision blocks the save. Save As switches to a standard
 `.fcproj`, and Save a Copy leaves the folder open. Use a destination outside the folder.
 
+In the Project panel, **Save Bin (Excludes Sub-bins)** publishes the selected bin and
+its direct items. A new child stays unsaved until you save that child or the whole
+project. Use **Save** for a move or deletion that affects another bin, or when a nest
+would otherwise leave a clip or transition in two sequences. A refused save keeps your
+edits open. When the recovery journal is active, FilmCraft confirms a checkpoint before
+publishing a bin that leaves other edits unsaved.
+
 During editing, crash recovery writes a local checkpoint. The first checkpoint records
 every item. Later checkpoints append changed items, metadata and an index, periodically
 compacting into a new file. Recover through FilmCraft, keeping the whole recovery
@@ -209,7 +216,7 @@ filesystem locking requires separate qualification.
 
 `filmcraft_format::project_folder::FolderSnapshot` is an editor's open folder. `open` checks
 every record. `save` takes the project as last saved and as it is now, and writes only the
-records that differ, so an editor can save or discard one bin's changes on their own. Unknown
+records that differ, so an editor can save one bin independently. Unknown
 fields of an edited record are kept where possible. A changed list is replaced whole unless each
 of its elements has an ID of its own, so editing one of a clip's effects also drops the unknown
 fields of the others. If keeping them would make the record unreadable, or read as something

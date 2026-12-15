@@ -256,3 +256,79 @@ fn a_restored_cut_saves_with_its_bin_and_leaves_other_edits_unsaved() {
     assert_eq!((frame(&saved, f.select), frame(&saved, copy), frame(&saved, f.cut)), (24, 0, 0));
     assert_eq!(status(&mut s)["dirtyBins"], json!([f.cuts]));
 }
+
+#[test]
+fn partial_save_never_publishes_the_same_nested_clip_and_fade_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path());
+    let mut s = f.open();
+    s.execute("sequence.open", json!({"item":f.cut})).unwrap();
+    let matte = s.execute("file.newColorMatte", json!({"color":"#3377bb","width":160,"height":90,"seconds":2.0})).unwrap()["item"].clone();
+    let clip = s.execute("timeline.place", json!({"item":matte,"track":"V1","seconds":0.0})).unwrap()["clips"][0].as_u64().unwrap();
+    s.execute("timeline.select", json!({"clips":[clip]})).unwrap();
+    s.execute("sequence.applyVideoTransition", json!({"edge":"out","frames":5})).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    let fade = s.project.sequence(f.cut).unwrap().video_tracks[0].transitions[0].id;
+    let before = manifest(&f);
+    s.execute("timeline.select", json!({"clips":[clip]})).unwrap();
+    let nest = ItemId(s.execute("clip.nest", json!({"name":"Nested"})).unwrap()["sequence"].as_u64().unwrap());
+    s.execute("project.moveToBin", json!({"items":[nest],"bin":f.selects})).unwrap();
+    let edited = s.project.clone();
+    let nested = &edited.sequence(nest).unwrap().video_tracks[0];
+    assert_eq!(nested.items[0].id.0, clip);
+    assert_eq!(nested.transitions[0].id, fade);
+
+    // The saved Cut still owns both IDs. Publishing Selects alone would duplicate them.
+    let result = s.execute("project.saveBin", json!({"bin":f.selects}));
+    assert!(result.is_err(), "published duplicate clip and fade: {result:?}");
+    assert_eq!(manifest(&f), before);
+    assert_eq!(s.project, edited);
+    assert!(s.is_dirty());
+    assert!(f.open().project.item(nest).is_none());
+    s.execute("file.save", json!({})).unwrap();
+    let reopened = f.open();
+    let tracks = || reopened.project.sequences().flat_map(|item| item.as_sequence().unwrap().all_tracks());
+    assert_eq!(tracks().flat_map(|t| &t.items).filter(|i| i.id.0 == clip).count(), 1);
+    assert_eq!(tracks().flat_map(|t| &t.transitions).filter(|tr| tr.id == fade).count(), 1);
+    assert_eq!(reopened.project, edited);
+    assert!(!s.is_dirty());
+}
+
+#[test]
+fn partial_save_of_parent_keeps_a_new_child_private_until_explicit_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path());
+    let mut s = f.open();
+    let child = BinId(s.execute("file.newBin", json!({"parent":f.cuts,"name":"New child"})).unwrap()["bin"].as_u64().unwrap());
+    trim(&mut s, f.cut, 21);
+    s.execute("project.saveBin", json!({"bin":f.cuts})).unwrap();
+    let disk = f.open();
+    assert_eq!(frame(&disk.project, f.cut), 21);
+    assert!(disk.project.root.find_bin(child).is_none());
+    assert!(s.project.root.find_bin(child).is_some());
+    assert!(s.is_dirty());
+    assert_eq!(status(&mut s)["dirtyBins"], json!([f.cuts, child]));
+    s.execute("project.saveBin", json!({"bin":child})).unwrap();
+    assert_eq!(f.open().project, s.project);
+    assert!(!s.is_dirty());
+}
+
+#[test]
+fn partial_save_of_parent_cannot_delete_an_empty_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path());
+    let mut s = f.open();
+    let child = BinId(s.execute("file.newBin", json!({"parent":f.cuts,"name":"Empty child"})).unwrap()["bin"].as_u64().unwrap());
+    s.execute("file.save", json!({})).unwrap();
+    let before = manifest(&f);
+    s.execute("project.select", json!({"items":[child]})).unwrap();
+    s.execute("project.delete", json!({})).unwrap();
+    assert!(s.project.root.find_bin(child).is_none());
+    trim(&mut s, f.cut, 21);
+    assert!(s.execute("project.saveBin", json!({"bin":f.cuts})).is_err());
+    assert_eq!(manifest(&f), before);
+    assert!(f.open().project.root.find_bin(child).is_some());
+    assert!(s.is_dirty());
+    s.execute("file.save", json!({})).unwrap();
+    assert_eq!(f.open().project, s.project);
+}

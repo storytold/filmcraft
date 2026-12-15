@@ -10,7 +10,7 @@ use super::invalid;
 use filmcraft_project::{ItemId, Project};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::io;
 
 /// The stored entry `original` of bin `bin` reads as the item `copy`.
@@ -39,18 +39,10 @@ pub struct MoveBackup {
 /// Refuse a copy in `project` that shares an id, such as a clip's, with another item. Commands find
 /// clips by id, so an edit to one cut would act on the other.
 pub(super) fn check_copies(project: &Project, copies: &[BinCopy]) -> io::Result<()> {
-    if copies.is_empty() {
-        return Ok(());
+    if project.shares_owned_ids(copies.iter().map(|copy| ItemId(copy.copy))) {
+        return Err(invalid("a moved sequence's copy needs ids of its own"));
     }
-    let (mut owners, mut shared) = (HashMap::new(), false);
-    for copy in copies.iter().filter_map(|copy| project.item(ItemId(copy.copy))) {
-        copy.kind.visit_ids(|id| _ = owners.insert(id, copy.id));
-    }
-    // An id of two copies is there as the last one's.
-    for item in project.items.values() {
-        item.kind.visit_ids(|id| shared |= owners.get(&id).is_some_and(|owner| *owner != item.id));
-    }
-    if shared { Err(invalid("a moved sequence's copy needs ids of its own")) } else { Ok(()) }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
