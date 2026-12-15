@@ -42,12 +42,12 @@ fn tone_db(e: &mut dyn AudioEffect, freq: f64, amp: f32) -> f64 {
 fn neutral(id: &str) -> Option<Vec<(&'static str, f32)>> {
     Some(match id {
         "graphic_eq_10" | "graphic_eq_20" | "graphic_eq_30" | "notch_filter" | "channel_mixer" | "stereo_expander" | "ambisonics_panner" | "loudness_meter"
-        | "mute" | "mastering" | "fft_filter" => vec![],
+        | "mute" | "mastering" | "fft_filter" | "guitar_suite" => vec![],
         "parametric_eq_full" => vec![],
         "dynamics_rack" => vec![("comp_on", 0.0)],
         "multiband_compressor" => return None, // all-pass, not identity: see its own test
         "tube_compressor" => return None,      // saturation stage: near-identity at low level, tested separately
-        "chorus_flanger" | "flanger" | "phaser" | "multitap_delay" | "distortion" | "guitar_suite" | "binauralizer" | "convolution_reverb" => {
+        "chorus_flanger" | "flanger" | "phaser" | "multitap_delay" | "distortion" | "binauralizer" | "convolution_reverb" => {
             vec![("mix", 0.0)]
         }
         "analog_delay" => vec![("wet", 0.0), ("dry", 100.0)],

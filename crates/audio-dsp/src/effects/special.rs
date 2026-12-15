@@ -297,6 +297,7 @@ impl AudioEffect for GuitarSuite {
             _ => 2,
         };
         let r = DcBlock::r(self.sr);
+        let dist_off = self.pv.v("distortion") <= 0.0;
         for i in 0..n {
             let (mix, out, drive) = (self.mix.tick(), self.out.tick(), self.drive.tick());
             let peak = channels[..nch].iter().fold(0.0f32, |a, c| a.max(c[i].abs()));
@@ -313,12 +314,18 @@ impl AudioEffect for GuitarSuite {
             for ch in 0..nch {
                 let x = channels[ch][i];
                 let v = x * g * drive;
-                let mut y = match kind {
-                    0 => v.tanh(),
-                    1 => v.clamp(-1.0, 1.0),
-                    _ => (v + 0.3).tanh() - 0.3f32.tanh() + 0.5 * (2.0 * v).tanh(),
-                } * comp_out;
-                y = self.dc[ch].tick(r, y);
+                // Distortion at 0 % is off: no waveshaper and no DC blocker, so the module
+                // passes the signal through exactly (#6467).
+                let y = if dist_off && drive == 1.0 {
+                    v
+                } else {
+                    let y = match kind {
+                        0 => v.tanh(),
+                        1 => v.clamp(-1.0, 1.0),
+                        _ => (v + 0.3).tanh() - 0.3f32.tanh() + 0.5 * (2.0 * v).tanh(),
+                    } * comp_out;
+                    self.dc[ch].tick(r, y)
+                };
                 let st = &mut self.st[ch];
                 let mut yd = y as f64;
                 for (k, c) in self.cab.iter().enumerate() {
