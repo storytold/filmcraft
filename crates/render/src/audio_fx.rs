@@ -204,7 +204,12 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 let rt = [0.45, 0.8, 1.9, 3.2, 1.6, 0.3, 0.2][(e.f64_at("impulse", t) as usize).min(6)];
                 (rt * 1.1 * e.f64_at("room_size", t) / 100.0 + e.f64_at("predelay", t) / 1000.0).clamp(0.12, 4.0)
             },
-            apply: direct,
+            apply: |d, e, t| {
+                direct(d, e, t);
+                // a new instance convolves each channel with its own impulse channel (#6503); one saved before keeps the mono sum
+                let stereo = matches!(e.param(filmcraft_project::effect::REFERENCE_STEREO).map(|p| &p.value), Some(filmcraft_project::ParamValue::Bool(true)));
+                set_if_changed(d, "stereo_in", if stereo { 1.0 } else { 0.0 });
+            },
         },
         "surround_reverb" => {
             Mapping { dsp: "surround_reverb", preroll: |e, t| (e.f64_at("decay", t) + e.f64_at("predelay", t) / 1000.0).clamp(0.12, 8.0), apply: direct }
@@ -504,6 +509,35 @@ mod tests {
             assert!(l.iter().chain(&r).all(|v| v.is_finite()), "{}", d.id);
         }
         assert_eq!(filmcraft_project::effect::PREMIERE_AUDIO_EFFECTS.len(), 53);
+    }
+
+    /// #6503: a new Convolution Reverb keeps a left-only source out of the right channel; one
+    /// saved without the `reference_stereo` flag still hears the mono sum, as the DSP's own default.
+    #[test]
+    fn convolution_reverb_is_true_stereo_only_for_new_instances() {
+        let new = filmcraft_project::find_effect("convolution_reverb").unwrap().instance();
+        assert!(new.param(filmcraft_project::effect::REFERENCE_STEREO).is_some(), "a new instance has no flag");
+        let mut saved = new.clone();
+        saved.params.remove(filmcraft_project::effect::REFERENCE_STEREO);
+        let left: Vec<f32> = (0..24_000).map(|i| if i < 2_000 { ((i * 7919 % 1000) as f32 / 1000.0 - 0.5) * 0.5 } else { 0.0 }).collect();
+        let run = |e: &EffectInstance| {
+            let mut fx = configured(e, Tick::ZERO, 48000).unwrap();
+            let (mut l, mut r) = (left.clone(), vec![0.0f32; left.len()]);
+            fx.process(&mut [&mut l, &mut r]);
+            (l, r)
+        };
+        let energy = |x: &[f32]| x.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>();
+        let (nl, nr) = run(&new);
+        let (sl, sr) = run(&saved);
+        assert!(energy(&nr) < energy(&nl) * 1e-9, "the new instance leaked the left source to the right");
+        assert!(energy(&sr) > 1e-6, "the saved instance lost the mono sum");
+        assert!(energy(&nr) < energy(&sr) * 1e-6, "the saved instance does not spread to the right");
+        // the saved instance is the DSP's plain default
+        let mut plain = filmcraft_audio_dsp::create_effect("convolution_reverb", 48000.0, 2).unwrap();
+        plain.set_param("mix", 30.0);
+        let (mut pl, mut pr) = (left.clone(), vec![0.0f32; left.len()]);
+        plain.process(&mut [&mut pl, &mut pr]);
+        assert!(pl.iter().zip(&sl).chain(pr.iter().zip(&sr)).all(|(a, b)| a.to_bits() == b.to_bits()), "a saved instance changed");
     }
 
     #[test]

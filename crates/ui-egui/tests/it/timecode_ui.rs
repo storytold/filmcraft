@@ -309,6 +309,8 @@ fn the_reference_monitor_time_follows_the_display_format() {
 #[test]
 fn the_display_format_menu_leaves_the_keyboard_as_it_was() {
     let mut d = Driver::with_source();
+    // Keep Space in control of playback even when a slow UI pass would reach the end.
+    d.harness.state_mut().audio = Some(super::playback_clock_ui::stepped_audio(800));
     d.set_frame(48);
     for id in ["timeline.timecode", "program.timecode"] {
         for pick in [true, false] {
