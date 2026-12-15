@@ -2,7 +2,9 @@
 # Build, sign and (optionally) notarize the macOS release artifacts:
 #
 #   $DIST/filmcraft-<version>-macos-<arch>.dmg          FilmCraft.app on a drag-to-Applications DMG
-#   $DIST/filmcraft-cli-<version>-macos-<arch>.zip      the headless CLI
+#   $DIST/filmcraft-cli-<version>-macos-<arch>.zip      the headless CLI, for use without the app
+#
+# FilmCraft.app also carries the CLI matching it, at Contents/MacOS/filmcraft-cli (see below).
 #
 # Usage: packaging/macos/package.sh [--arch universal|aarch64|x86_64] [--skip-build]
 #
@@ -64,11 +66,30 @@ fi
 
 rm -rf "$WORK"
 mkdir -p "$WORK/bin"
+case "$ARCH" in
+  universal) want_archs="arm64 x86_64" ;;
+  aarch64)   want_archs="arm64" ;;
+  x86_64)    want_archs="x86_64" ;;
+esac
 for bin in filmcraft filmcraft-cli; do
   inputs=()
   for t in "${TARGETS[@]}"; do inputs+=("$CARGO_TARGET_DIR/$t/release/$bin"); done
-  lipo -create -output "$WORK/bin/$bin" "${inputs[@]}"
-  lipo -info "$WORK/bin/$bin"
+  if [[ "${#inputs[@]}" -eq 1 ]]; then
+    cp "${inputs[0]}" "$WORK/bin/$bin"
+  else
+    lipo -create -output "$WORK/bin/$bin" "${inputs[@]}"
+  fi
+  lipo_info="$(lipo -info "$WORK/bin/$bin")"
+  echo "$lipo_info"
+  have_archs="$(lipo -archs "$WORK/bin/$bin" | tr ' ' '\n' | awk 'NF' | sort | paste -sd ' ' -)"
+  if [[ "$have_archs" != "$want_archs" ]]; then
+    echo "error: $bin architectures mismatch (want: $want_archs, has: $have_archs)" >&2
+    exit 1
+  fi
+  if [[ "$ARCH" != universal && "$lipo_info" != "Non-fat file:"* ]]; then
+    echo "error: $bin must be a thin Mach-O for $ARCH, got: $lipo_info" >&2
+    exit 1
+  fi
 done
 
 # ---- signing helpers ---------------------------------------------------------------------------
@@ -118,6 +139,11 @@ echo "==> assembling $APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # Executable and icon carry the display name (CFBundleExecutable / CFBundleIconFile).
 cp "$WORK/bin/filmcraft" "$APP/Contents/MacOS/FilmCraft"
+# The CLI rides along, so an agent always has the one matching this app. Contents/MacOS is where
+# ArtCraft Launcher's AI agents switch looks for a Craft app's CLI on macOS, and from there
+# `filmcraft-cli mcp` can open this app (`open -a`) when Settings > AI Integrations > When FilmCraft
+# Is Closed says to launch it.
+cp "$WORK/bin/filmcraft-cli" "$APP/Contents/MacOS/filmcraft-cli"
 cp "$ROOT/assets/app-icon/filmcraft.icns" "$APP/Contents/Resources/FilmCraft.icns"
 cp "$ROOT/NOTICE" "$APP/Contents/Resources/"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@SHORT_VERSION@/$SHORT_VERSION/g" \
@@ -129,7 +155,10 @@ printf 'APPL????' >"$APP/Contents/PkgInfo"
 copy_font_licences "$APP/Contents/Resources"
 
 # Sign inside-out: nested code first, then the bundle itself (no --deep on the final signature).
-# Today the only nested code is the main executable; frameworks/helpers would be signed here too.
+# The nested code is the main executable and the CLI; frameworks/helpers would be signed here too.
+# The CLI gets the hardened runtime without the app's entitlements (microphone): it records
+# nothing. A CLI that records would need entitlements.plist here too.
+sign --options runtime "$APP/Contents/MacOS/filmcraft-cli"
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP/Contents/MacOS/FilmCraft"
 sign --options runtime --entitlements "$HERE/entitlements.plist" "$APP"
 codesign --verify --strict --deep --verbose=2 "$APP"
@@ -180,7 +209,27 @@ rm -f "$CLI_ZIP"
 ditto -c -k --keepParent "$CLI_DIR" "$CLI_ZIP"
 # A bare Mach-O can't carry a stapled ticket; Gatekeeper looks the notarization up online.
 if [[ "$NOTARIZE" = 1 ]]; then notarize "$CLI_ZIP"; fi
+# The same CLI also ships inside FilmCraft.app; this zip is for using it without the app.
 
-"$WORK/bin/filmcraft-cli" --version
+# Smoke-test both signed copies: the one inside the app and the standalone one. Each runs where
+# this host can: natively when the build's architecture matches (or is universal), through Rosetta
+# for an Intel build on Apple silicon, and otherwise it is skipped with a warning, so a
+# cross-architecture build doesn't fail after it is packaged. The slice check above has already
+# verified each binary's architectures, whether or not it can run here.
+smoke_cli() {
+  local cli="$1" host
+  host="$(uname -m)"
+  if [[ "$ARCH" = universal || ( "$ARCH" = aarch64 && "$host" = arm64 ) || ( "$ARCH" = x86_64 && "$host" = x86_64 ) ]]; then
+    "$cli" --version
+  elif [[ "$ARCH" = x86_64 ]] && arch -x86_64 /usr/bin/true 2>/dev/null; then
+    arch -x86_64 "$cli" --version
+  elif [[ "$ARCH" = x86_64 ]]; then
+    warn "macOS: skipped $cli --version (cannot execute $ARCH binary on $host host without Rosetta)"
+  else
+    warn "macOS: skipped $cli --version (cannot execute $ARCH binary on $host host)"
+  fi
+}
+smoke_cli "$APP/Contents/MacOS/filmcraft-cli"
+smoke_cli "$CLI_DIR/filmcraft-cli"
 echo "==> done"
 ls -lh "$DMG" "$CLI_ZIP"

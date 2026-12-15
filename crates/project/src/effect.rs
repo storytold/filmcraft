@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::keyframe::{Param, ParamValue};
 
 mod audio;
-use crate::mask::Mask;
+use crate::mask::{Mask, TrackMethod};
 pub use audio::{GEQ10_LABELS, GEQ20_LABELS, GEQ30_LABELS, PREMIERE_AUDIO_EFFECTS};
 
 mod vfx;
@@ -89,15 +89,40 @@ impl EffectDef {
         self.params.iter().find(|p| p.id == id)
     }
     pub fn instance(&self) -> EffectInstance {
+        let mut params: BTreeMap<String, Param> = self.params.iter().map(|p| (p.id.to_string(), Param::new(p.default.clone()))).collect();
+        if !reference_sign_params(self.id).is_empty() {
+            params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
-            params: self.params.iter().map(|p| (p.id.to_string(), Param::new(p.default.clone()))).collect(),
+            params,
             masks: Vec::new(),
             post_fader: false,
             essential: false,
             layer: None,
+            analysis: None,
         }
+    }
+}
+
+/// Hidden per-instance flag, `true` on an instance made after its effect was changed to turn the
+/// same way as the reference. [`EffectDef::instance`] writes it on every new instance of the
+/// effects [`reference_sign_params`] names, so every path that builds an instance from the
+/// definition (Effects panel, `effects.apply`, Premiere preset and interchange import) gets it. An
+/// instance saved without it keeps the direction it was made with, so opening a saved project never
+/// changes its picture. It is not a declared parameter: Effect Controls and `effects.list` don't
+/// show it, `effects.setParam` and the keyframe commands refuse it, and Reset leaves it as it is.
+pub const REFERENCE_SIGN: &str = "reference_sign";
+
+/// The parameters whose sign [`REFERENCE_SIGN`] turns round, for the effects that carry it:
+/// VR Projection's Pan (#6340) and 3D Rotate's X and Y Rotation (#6331). Empty for every other
+/// effect.
+pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
+    match effect {
+        "vr_projection" => &["pan"],
+        "rotate_3d" => &["rot_x", "rot_y"],
+        _ => &[],
     }
 }
 
@@ -118,6 +143,81 @@ pub struct EffectInstance {
     /// ([`crate::graphic_design::LayerExtra`]). Schema v12.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<Box<crate::graphic_design::LayerExtra>>,
+    /// Warp Stabilizer only: the frame analysis, stored in the project so a stabilised clip stays
+    /// stabilised after reopening the project (or on another computer) without pressing Stabilize
+    /// again. A parameter change clears it with the `stabilize` flag. An optional field, so no schema
+    /// step: a build without it drops the analysis on save, and pressing Stabilize recomputes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<StabilizerAnalysis>,
+}
+
+/// A stored Warp Stabilizer analysis (see [`EffectInstance::analysis`]).
+///
+/// The per-frame camera motion is packed into a base64 string — four little-endian `f32` per step
+/// (translation x/y, rotation, log scale), sixteen bytes per analysed frame — so a long clip adds
+/// a few hundred kilobytes to the project file instead of megabytes of JSON numbers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StabilizerAnalysis {
+    /// FNV-1a key of the clip instance and the analysed source range (media item, timeline start
+    /// and duration, source in-point, speed and reverse). Rendering uses the analysis only while
+    /// this still matches the clip, so moving, trimming, slipping or changing speed invalidates it.
+    pub clip: u64,
+    /// Frame rate the analysis was taken at (the sequence frame rate).
+    pub fps: f64,
+    /// Analysis frame size in pixels (the small size the clip was tracked at).
+    pub width: u32,
+    pub height: u32,
+    /// Tracking method and whether the detailed (960 px) analysis was used.
+    #[serde(default)]
+    pub method: TrackMethod,
+    #[serde(default)]
+    pub detailed: bool,
+    /// [`pack_steps`] output.
+    pub steps: String,
+    /// FNV-1a identity of `steps`, computed when the analysis is packed: rendering caches the
+    /// decoded path by it instead of rehashing the whole string on every frame. Zero on analyses
+    /// written by older builds; [`steps_identity`] recomputes it then.
+    #[serde(default)]
+    pub identity: u64,
+}
+
+/// FNV-1a identity of a packed `steps` string (the renderer's stored-path cache key).
+pub fn steps_identity(steps: &str) -> u64 {
+    steps.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// Pack per-frame similarity parameters (tx, ty, angle, log scale) into [`StabilizerAnalysis::steps`].
+pub fn pack_steps(steps: &[[f32; 4]]) -> String {
+    let mut bytes = Vec::with_capacity(steps.len() * 16);
+    for p in steps {
+        for v in p {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    crate::gtemplate::base64_encode(&bytes)
+}
+
+/// Unpack [`StabilizerAnalysis::steps`]. A damaged string yields `None` instead of a panic or a
+/// truncated path.
+pub fn unpack_steps(s: &str) -> Option<Vec<[f32; 4]>> {
+    let bytes = crate::gtemplate::base64_decode(s)?;
+    let (chunks, rest) = bytes.as_chunks::<16>();
+    if !rest.is_empty() {
+        return None;
+    }
+    Some(
+        chunks
+            .iter()
+            .map(|c| {
+                [
+                    f32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+                    f32::from_le_bytes([c[4], c[5], c[6], c[7]]),
+                    f32::from_le_bytes([c[8], c[9], c[10], c[11]]),
+                    f32::from_le_bytes([c[12], c[13], c[14], c[15]]),
+                ]
+            })
+            .collect(),
+    )
 }
 
 impl EffectInstance {
@@ -130,8 +230,22 @@ impl EffectInstance {
     pub fn param_mut(&mut self, id: &str) -> Option<&mut Param> {
         self.params.get_mut(id)
     }
+    /// Values for fields absent from a saved instance. Older Flicker transitions
+    /// sampled every frame and used only the shot chosen by the pattern.
+    pub fn missing_value<'a>(&self, pd: &'a ParamDef) -> &'a ParamValue {
+        match (self.effect.as_str(), pd.id) {
+            ("flicker", "hold_frames") => &ParamValue::Float(1.0),
+            ("flicker", "blend") => &ParamValue::Float(100.0),
+            // Before Direction was available this transition always turned about the centre.
+            ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
+            // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
+            ("camera_blur", "percent") => &ParamValue::Float(0.0),
+            ("edge_feather", "amount") => &ParamValue::Float(0.0),
+            _ => &pd.default,
+        }
+    }
     pub fn f64_at(&self, id: &str, t: filmcraft_time::Tick) -> f64 {
-        self.params.get(id).map(|p| p.f64_at(t)).or_else(|| self.def().and_then(|d| d.param(id)).and_then(|p| p.default.as_f64())).unwrap_or(0.0)
+        self.params.get(id).map(|p| p.f64_at(t)).or_else(|| self.def().and_then(|d| d.param(id)).and_then(|p| self.missing_value(p).as_f64())).unwrap_or(0.0)
     }
     pub fn vec2_at(&self, id: &str, t: filmcraft_time::Tick) -> Vec2 {
         self.params.get(id).map(|p| p.vec2_at(t)).unwrap_or_default()
@@ -519,7 +633,7 @@ fn build_effects() -> Vec<EffectDef> {
                 fs("threshold", "Threshold", 0.0, (0.0, 255.0), (0.0, 255.0), "", 0),
             ],
         ),
-        video("camera_blur", "Camera Blur", vfx::LEGACY, vec![f("percent", "Percent Blur", 0.0, 0.0, 100.0, "")]),
+        video("camera_blur", "Camera Blur", vfx::LEGACY, vec![f("percent", "Percent Blur", 25.0, 0.0, 100.0, "")]),
         video("black_white", "Black & White", IMAGE_CONTROL, vec![]),
         video(
             "color_pass",
@@ -599,8 +713,8 @@ fn build_effects() -> Vec<EffectDef> {
             vec![
                 col("color", "Strobe Color", [1.0, 1.0, 1.0, 1.0]),
                 f("blend", "Blend With Original", 0.0, 0.0, 100.0, "%"),
-                fs("duration", "Strobe Duration (secs)", 0.05, (0.0, 30.0), (0.0, 1.0), "", 2),
-                fs("period", "Strobe Period (secs)", 0.5, (0.0, 30.0), (0.0, 2.0), "", 2),
+                fs("duration", "Strobe Duration (secs)", 0.5, (0.0, 30.0), (0.0, 1.0), "", 2),
+                fs("period", "Strobe Period (secs)", 1.0, (0.0, 30.0), (0.0, 2.0), "", 2),
             ],
         ),
         video(
@@ -625,7 +739,7 @@ fn build_effects() -> Vec<EffectDef> {
         ),
         video("horizontal_flip", "Horizontal Flip", TRANSFORM, vec![]),
         video("vertical_flip", "Vertical Flip", TRANSFORM, vec![]),
-        video("edge_feather", "Edge Feather", vfx::LEGACY, vec![fs("amount", "Amount", 0.0, (0.0, 100.0), (0.0, 100.0), "", 0)]),
+        video("edge_feather", "Edge Feather", vfx::LEGACY, vec![fs("amount", "Amount", 4.0, (0.0, 100.0), (0.0, 100.0), "", 0)]),
         video(
             "transform",
             "Transform",
@@ -722,7 +836,6 @@ fn build_effects() -> Vec<EffectDef> {
                 grp(f("pedestal", "Pedestal", 10.0, 0.0, 100.0, ""), "Matte Generation"),
                 grp(f("choke", "Choke", 0.0, 0.0, 100.0, ""), "Matte Cleanup"),
                 grp(f("soften", "Soften", 0.0, 0.0, 100.0, ""), "Matte Cleanup"),
-                grp(f("spill", "Spill", 50.0, 0.0, 100.0, ""), "Spill Suppression"),
             ],
         ),
         video(
@@ -903,12 +1016,15 @@ pub fn find_effect_by_name(name: &str) -> Option<&'static EffectDef> {
     legacy_id.and_then(find_effect).or_else(|| effect_defs().iter().find(|e| e.id == n || e.name.to_ascii_lowercase() == n))
 }
 
-/// Names a user may still type into the Effects panel search for an effect whose display label
-/// changed (`"Lumetri"` → Color Grading). Search terms only: never display labels, never written
-/// to a project or an interchange file.
+/// Names a user may type into the Effects panel search for an effect whose display label
+/// changed (`"Lumetri"` → Color Grading) or whose current reference name differs from the
+/// FilmCraft label (`"Color Mixer"` → Channel Mix, `"Motion Tile"` → Clone). Search terms
+/// only: never display labels, never written to a project or an interchange file.
 pub fn search_aliases(def: &EffectDef) -> &'static [&'static str] {
     match def.id {
         "lumetri" => &["Lumetri", "Lumetri Color", "Color Grade"],
+        "channel_mix" => &["Color Mixer"],
+        "clone" => &["Motion Tile"],
         _ => &[],
     }
 }
@@ -942,11 +1058,40 @@ mod tests {
         for e in effect_defs() {
             assert!(ids.insert(e.id), "duplicate {}", e.id);
             let inst = e.instance();
-            assert_eq!(inst.params.len(), e.params.len());
+            // every declared parameter, and nothing else but the hidden reference-sign flag
+            assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
+            let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
+            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN), "{}: {extra:?}", e.id);
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");
         assert_eq!(intrinsic_video().len(), 3);
+    }
+
+    #[test]
+    fn stabilizer_steps_pack_round_trip_and_reject_damage() {
+        let steps = [[1.0f32, -2.5, 0.1, 0.02], [0.0, 3.25, -0.2, -0.01]];
+        let packed = pack_steps(&steps);
+        assert_eq!(unpack_steps(&packed).unwrap(), steps.to_vec());
+        // a damaged string or a partial step is refused, never a panic or a truncated path
+        assert!(unpack_steps("not base64!!").is_none());
+        assert!(unpack_steps(&packed[..packed.len() - 4]).is_none());
+        assert!(unpack_steps("").unwrap().is_empty());
+        // an empty analysis round-trips (a still clip has no steps)
+        let steps = pack_steps(&[]);
+        let a = StabilizerAnalysis {
+            clip: 7,
+            fps: 24.0,
+            width: 480,
+            height: 270,
+            method: TrackMethod::Position,
+            detailed: false,
+            identity: steps_identity(&steps),
+            steps,
+        };
+        assert!(unpack_steps(&a.steps).unwrap().is_empty());
+        let json = serde_json::to_string(&a).unwrap();
+        assert_eq!(serde_json::from_str::<StabilizerAnalysis>(&json).unwrap(), a);
     }
 
     #[test]
@@ -983,5 +1128,33 @@ mod tests {
         }
         // and a file naming the old label still imports as the same effect
         assert_eq!(find_effect_by_name(interchange_name(lumetri)).unwrap().id, "lumetri");
+    }
+
+    #[test]
+    fn current_reference_names_are_search_aliases_only() {
+        // #6205: "Color Mixer" finds Channel Mix and "Motion Tile" finds Clone in the Effects
+        // panel, by search terms only — the ids, display labels and interchange names that
+        // saved projects and exports carry do not change.
+        let channel_mix = find_effect("channel_mix").unwrap();
+        assert_eq!(channel_mix.name, "Channel Mix");
+        assert_eq!(interchange_name(channel_mix), "Channel Mix");
+        assert_eq!(search_aliases(channel_mix), &["Color Mixer"]);
+        let clone = find_effect("clone").unwrap();
+        assert_eq!(clone.name, "Clone");
+        assert_eq!(interchange_name(clone), "Clone");
+        assert_eq!(search_aliases(clone), &["Motion Tile"]);
+        // An alias must never be another effect's name or alias, or a search would present
+        // that effect as this one's equivalent.
+        for def in effect_defs() {
+            for alias in search_aliases(def) {
+                let alias = alias.to_ascii_lowercase();
+                for other in effect_defs().iter().filter(|other| other.id != def.id) {
+                    assert_ne!(alias, other.name.to_ascii_lowercase(), "`{alias}` ({}) collides with {}", def.id, other.id);
+                    for other_alias in search_aliases(other) {
+                        assert_ne!(alias, other_alias.to_ascii_lowercase(), "`{alias}` ({}) collides with an alias of {}", def.id, other.id);
+                    }
+                }
+            }
+        }
     }
 }
