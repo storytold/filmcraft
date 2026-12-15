@@ -1319,13 +1319,13 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         ),
         c("project.freeform.resize", "Clip Size", r#"{"items":[id]?,"size":f32?,"step":1|-1?,"width":f32?}"#, always, freeform_resize),
         c("project.freeform.alignToGrid", "Align to Grid", r#"{"bin":binId?,"grid":f32?,"width":f32?}"#, always, freeform_align),
-        c("project.freeform.reset", "Reset to Grid", r#"{"bin":binId?}"#, always, freeform_reset),
+        c("project.freeform.reset", "Reset to Grid", r#"{"bin":binId?,"width":f32?}"#, always, freeform_reset),
         c("project.freeform.stack", "Stack Clips", r#"{"items":[id]?,"width":f32?}"#, always, |s, p| freeform_stack(s, p, true)),
         c("project.freeform.unstack", "Unstack Clips", r#"{"items":[id]?,"width":f32?}"#, always, |s, p| {
             s.one_undo_step("Unstack Clips", |s| freeform_stack(s, p, false))
         }),
         c("project.freeform.saveArrangement", "Save Arrangement", r#"{"name":str,"bin":binId?,"width":f32?}"#, always, arrangement_save),
-        c("project.freeform.restoreArrangement", "Restore Arrangement", r#"{"name":str,"bin":binId?}"#, always, arrangement_restore),
+        c("project.freeform.restoreArrangement", "Restore Arrangement", r#"{"name":str,"bin":binId?,"width":f32?}"#, always, arrangement_restore),
         c("project.freeform.deleteArrangement", "Delete Arrangement", r#"{"name":str,"bin":binId?}"#, always, arrangement_delete),
         q("project.freeform.arrangements", "List Arrangements", r#"{"bin":binId?}"#, |s, p| {
             Ok(json!({"arrangements": arrangement_names(&s.project, bin_p(p))}))

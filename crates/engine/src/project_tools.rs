@@ -60,7 +60,7 @@ fn query(
     CommandSpec { id, label, menu, shortcut, params, enabled, run, journal: false, named: crate::commands::NamedKeys::NONE }
 }
 
-const FIND_PARAMS: &str = r#"{"scope":"project|timeline|markers"?,"column":str?,"operator":"contains|matches|beginsWith|endsWith|doesNotContain"?,"text":str?,"rows":[{"column":str,"operator":str,"text":str}]?,"matchAll":bool=true,"caseSensitive":bool=false,"in":"all|clips|markers|name|comment"?,"color":label_or_hex?,"kind":"comment|chapter|segmentation|webLink|flashCue"?}"#;
+const FIND_PARAMS: &str = r#"{"scope":"project|timeline|markers"?,"column":str?,"operator|op":"contains|matches|beginsWith|endsWith|doesNotContain"?,"text":str?,"rows":[{"column":str,"operator":str,"text":str}]?,"matchAll":bool=true,"caseSensitive":bool=false,"in":"all|clips|markers|name|comment"?,"color":label_or_hex?,"kind":"comment|chapter|segmentation|webLink|flashCue"?}"#;
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
@@ -70,7 +70,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Search Bin",
             &["File", "New"],
             None,
-            r#"{"name":str?,"column":str?,"operator":str?,"text":str?,"rows":[..]?,"matchAll":bool?,"caseSensitive":bool?}"#,
+            r#"{"name":str?,"column":str?,"operator|op":str?,"text":str?,"rows":[..]?,"matchAll":bool?,"caseSensitive":bool?}"#,
             always,
             new_search_bin,
         ),
@@ -80,7 +80,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Edit Search Bin",
             &[],
             None,
-            r#"{"bin":id,"name":str?,"column":str?,"operator":str?,"text":str?,"rows":[..]?,"matchAll":bool?,"caseSensitive":bool?}"#,
+            r#"{"bin":id,"name":str?,"column":str?,"operator|op":str?,"text":str?,"rows":[..]?,"matchAll":bool?,"caseSensitive":bool?}"#,
             always,
             edit_search_bin,
         ),

@@ -45,7 +45,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             interpret,
         ),
         query("color.spaces", "List Colour Spaces", "{}", spaces),
-        query("lumetri.presets", "List Color Grading Presets", r#"{"folder":str?}"#, list_presets),
+        query("lumetri.presets", "List Color Grading Presets", r#"{"folder":str?,"names":[str]?}"#, list_presets),
         spec("lumetri.applyPreset", "Apply Color Grading Preset", &[], r#"{"name":str,"clips":[id]?}"#, has_seq, apply_preset),
         query(
             "lumetri.presetThumbnails",

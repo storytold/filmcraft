@@ -123,7 +123,7 @@ fn keys_a_shared_helper_reads_are_taken() {
         "mixer.clearLane",
         "mixer.writeAutomation",
     ];
-    let cases: [(&[&str], Value); 13] = [
+    let cases: [(&[&str], Value); 26] = [
         (&masks, json!({"time": 0, "merge": "drag-1", "begin": true})),
         (&keyframes, json!({"mask": 0, "merge": true, "begin": true})),
         (&["effects.setInterpolation"], json!({"time": 0})),
@@ -133,6 +133,20 @@ fn keys_a_shared_helper_reads_are_taken() {
         (&strips, json!({"track": "A1"})),
         (&["clipMixer.setMode", "clipMixer.touch", "clipMixer.release"], json!({"strip": "A1"})),
         (&["clipMixer.touch", "clipMixer.release"], json!({"param": "pan"})),
+        // found by recording the keys each command reads over the engine, automation and CLI tests
+        (&["clip.breakoutToMono", "clip.generateAudioWaveform", "file.reveal", "media.makeOffline", "transcript.plan"], json!({"item": 1})),
+        (&["clip.editOffline"], json!({"items": [1]})),
+        (&["edit.find", "file.newSearchBin", "project.editSearchBin"], json!({"op": "contains"})),
+        (&["graphics.setRoll"], json!({"preroll": 0, "easeIn": 0, "easeOut": 0, "postroll": 0})),
+        (&["graphics.setResponsiveTime"], json!({"intro": 0, "outro": 0})),
+        (&["graphics.template.export"], json!({"author": "a", "license": "b", "tags": ["c"]})),
+        (&["lumetri.presets"], json!({"names": ["a"]})),
+        (&["media.search"], json!({"match": {"fileName": true}})),
+        (&["project.freeform.reset", "project.freeform.restoreArrangement"], json!({"width": 800})),
+        (&["mediaBrowser.import"], json!({"path": "a"})),
+        (&["mediaBrowser.openInSource"], json!({"paths": ["a"]})),
+        (&["presets.apply"], json!({"name": "a"})),
+        (&["multicam.cut"], json!({"clips": [1], "audioOnly": true})),
         (&["multicam.switchAngle", "multicam.cut", "multicam.cutToCamera"], json!({"camera": 1, "pageRelative": true})),
         (&["sequence.removeTransition"], json!({"transition": 1})),
         (&["timeline.rateStretch"], json!({"deltaFrames": 2})),

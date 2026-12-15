@@ -180,7 +180,7 @@ fn base_commands() -> Vec<CommandSpec> {
             "multicam.cut",
             "Cut to Camera",
             &[],
-            r#"{"camera":1..16|"angle":0-based,"time":ticks?,"videoOnly":bool?,"pageRelative":bool?}"#,
+            r#"{"camera":1..16|"angle":0-based,"time":ticks?,"videoOnly":bool?,"pageRelative":bool?,"clips":[id]? (when not recording),"audioOnly":bool? (when not recording)}"#,
             has_seq,
             cut,
             true,

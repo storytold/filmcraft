@@ -56,11 +56,13 @@ fn time_prefix(key: &str) -> Option<&str> {
 }
 
 /// Does a command whose doc names `doc` take `key`? Besides the doc's own keys: `wait`, which
-/// frontends add to long commands; `clip` for `clips` and back, as `clips_p` reads either; and
+/// frontends add to long commands; `clip` for `clips` and back, as `clips_p` reads either; `item`
+/// for `items` and back, as the project-item helpers read either; and
 /// every form of a time key it takes (`time_p` reads `time`, `frame`, `seconds` or `timecode`, and
 /// `delta` comes with `deltaFrames`).
 fn takes(doc: &[&str], key: &str) -> bool {
-    if key == "wait" || doc.contains(&key) || (key == "clip" && doc.contains(&"clips")) || (key == "clips" && doc.contains(&"clip")) {
+    let pair = |a: &str, b: &str| (key == a && doc.contains(&b)) || (key == b && doc.contains(&a));
+    if key == "wait" || doc.contains(&key) || pair("clip", "clips") || pair("item", "items") {
         return true;
     }
     let Some(prefix) = time_prefix(key) else { return false };
