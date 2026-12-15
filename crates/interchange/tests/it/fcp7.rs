@@ -536,6 +536,29 @@ fn fcpxml_export_warns_for_a_compound_blur_layer() {
 }
 
 #[test]
+fn compound_blur_warnings_follow_the_exported_sequences_once() {
+    let r = FrameRate::FPS_29_97;
+    let (mut p, child) = compound_blurs();
+    let mut by_track = filmcraft_project::find_effect("compound_blur").unwrap().instance();
+    by_track.params.insert("layer".into(), Param::new(ParamValue::Choice(1)));
+    p.sequence_mut(child).unwrap().video_tracks[0].items[0].effects.push(by_track);
+    let parent = sequence(&mut p, "Parent", r, true);
+    clip(&mut p, parent, TrackKind::Video, 0, child, 0..60, 0);
+    clip(&mut p, parent, TrackKind::Video, 0, child, 60..120, 0);
+    let other = sequence(&mut p, "Unrelated", r, true);
+    let src = media(&mut p, "/m/c.mov", true, false, r);
+    clip(&mut p, other, TrackKind::Video, 0, src, 0..60, 0);
+    for (root, used) in [(child, 1), (parent, 1), (other, 0)] {
+        for (format, layers) in [(Format::Fcp7Xml, 0), (Format::Fcpxml, 2)] {
+            let (_, rep) = export(&p, root, format, &ExportOptions::default()).unwrap();
+            let count = |text: &str| rep.warnings().filter(|w| w.message.contains(text)).map(|w| w.count).sum::<u32>();
+            assert_eq!(count("FCPXML can't keep"), layers * used, "{format:?} {root:?}: {rep}");
+            assert_eq!(count("older project"), used, "{format:?} {root:?}: {rep}");
+        }
+    }
+}
+
+#[test]
 fn version_5_and_generators() {
     let (mut p, s) = rich_project();
     let g = generator(&mut p, "Bars", Generator::BarsAndTone);

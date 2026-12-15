@@ -1011,19 +1011,20 @@ pub(crate) fn import_prproj(bytes: &[u8], opts: &crate::ImportOptions, report: &
     into_film(imported, report)
 }
 
-/// Write `seq` with a shared timeline writer, after noting the marker details it cannot keep.
+/// Write `seq` as FCPXML at the requested version, or FCP7 XML when no version is supplied.
 fn export_shared(
     project: &film::Project,
     seq: film::ItemId,
     opts: &crate::ExportOptions,
-    fcpxml_version: craft_timeline::FcpxmlVersion,
+    fcpxml_version: Option<craft_timeline::FcpxmlVersion>,
     report: &mut crate::Report,
-    export: SharedExport,
 ) -> crate::Result<String> {
     crate::warn_marker_metadata_loss(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
-    warn_saved_layer_none(&project, report);
+    warn_compound_blurs(&project, fcpxml_version.is_some(), report);
+    let export: SharedExport =
+        if fcpxml_version.is_some() { craft_timeline::fcpxml::export_with_report_limit } else { craft_timeline::fcp7::export_with_report_limit };
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
@@ -1031,7 +1032,7 @@ fn export_shared(
         catalog: &catalog,
         namespace: "filmcraft",
         xmeml_version: opts.xmeml_version,
-        fcpxml_version,
+        fcpxml_version: fcpxml_version.unwrap_or_default(),
     };
     let mut shared_report = craft_timeline::Report::default();
     let result = export(&project, shared::ItemId(seq.0), &shared_opts, &mut shared_report, Some(crate::MAX_REPORT_ENTRIES));
@@ -1065,16 +1066,21 @@ fn write_reference_signs(project: &mut shared::Project) {
     }
 }
 
-/// Warn once per Compound Blur saved before #6378 (no `film::effect::REFERENCE_LAYER_NONE` flag)
-/// whose Blur Layer is None: it blurs the clip by its own luminance, which FCP7 XML and FCPXML
-/// can't say, and [`read_reference_layer_none`] reads it back unblurred.
-fn warn_saved_layer_none(project: &shared::Project, report: &mut crate::Report) {
+/// `to_project` includes the exported sequence and each reachable child once. Both XML
+/// formats lose a saved Compound Blur's self-luminance setting. The FCPXML writer also
+/// drops Blur Layer choices because it only writes float filter parameters.
+fn warn_compound_blurs(project: &shared::Project, fcpxml: bool, report: &mut crate::Report) {
     for item in project.items.values() {
         let shared::ItemKind::Sequence(seq) = &item.kind else { continue };
         for e in seq.video_tracks.iter().flat_map(|track| &track.items).flat_map(|it| &it.effects) {
+            if !film::effect::carries_reference_layer_none(&e.effect) {
+                continue;
+            }
+            let layer = e.params.get("layer").map(|p| &p.value);
             let flagged = matches!(e.params.get(film::effect::REFERENCE_LAYER_NONE).map(|p| &p.value), Some(shared::ParamValue::Bool(true)));
-            let layer_none = e.params.get("layer").is_none_or(|p| matches!(p.value, shared::ParamValue::Choice(0)));
-            if film::effect::carries_reference_layer_none(&e.effect) && !flagged && layer_none {
+            if fcpxml && matches!(layer, Some(shared::ParamValue::Choice(c)) if *c != 0) {
+                report.warn("FCPXML can't keep a Compound Blur's Blur Layer. It comes back as None, which blurs nothing. Use FCP7 XML or OTIO to keep it.");
+            } else if !flagged && matches!(layer, None | Some(shared::ParamValue::Choice(0))) {
                 report.warn(
                     "A Compound Blur from an older project blurs the clip by its own brightness when Blur Layer is None. This format can't hold that, so it will come back unblurred.",
                 );
@@ -1354,29 +1360,16 @@ pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &c
         crate::FcpxmlVersion::V1_10 => craft_timeline::FcpxmlVersion::V1_10,
         crate::FcpxmlVersion::V1_11 => craft_timeline::FcpxmlVersion::V1_11,
     };
-    warn_fcpxml_blur_layer(project, seq, report);
-    let mut text = export_shared(project, seq, opts, version, report, craft_timeline::fcpxml::export_with_report_limit)?;
+    let mut text = export_shared(project, seq, opts, Some(version), report)?;
     write_fcpxml_adjust_conform(project, seq, &mut text);
     Ok(text)
-}
-
-/// FCPXML filters carry float parameters only, so a Compound Blur's Blur Layer (a track choice) is
-/// not written and reads back as None, which on a new instance means unblurred. FCP7 XML keeps it.
-fn warn_fcpxml_blur_layer(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
-    let Some(seq) = project.sequence(seq) else { return };
-    for e in seq.video_tracks.iter().flat_map(|track| &track.items).flat_map(|it| &it.effects) {
-        let by_track = matches!(e.param("layer").map(|p| &p.value), Some(film::ParamValue::Choice(c)) if *c != 0);
-        if film::effect::carries_reference_layer_none(&e.effect) && by_track {
-            report.warn("FCPXML can't keep a Compound Blur's Blur Layer. It comes back as None, which blurs nothing. Use FCP7 XML or OTIO to keep it.");
-        }
-    }
 }
 
 pub(crate) fn import_fcp7(text: &str, opts: &crate::ImportOptions, report: &mut crate::Report) -> crate::Result<crate::Imported> {
     import_shared(text, opts, report, craft_timeline::fcp7::import_with_report_limit)
 }
 pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
-    export_shared(project, seq, opts, Default::default(), report, craft_timeline::fcp7::export_with_report_limit)
+    export_shared(project, seq, opts, None, report)
 }
 
 #[cfg(test)]
