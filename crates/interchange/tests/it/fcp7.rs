@@ -560,6 +560,64 @@ fn export_warns_for_a_saved_compound_blur_with_layer_none() {
     }
 }
 
+/// #6388: FCP7 XML and FCPXML hold the reference's Extract and Luma Key, which measure brightness
+/// as Rec.601 luma, so every one read from them carries the `reference_luma` flag, one saved
+/// before the change (no flag) included.
+#[test]
+fn extract_and_luma_key_from_xml_take_the_reference_luma() {
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+    for id in ["extract", "luma_key"] {
+        let new = filmcraft_project::find_effect(id).unwrap().instance();
+        let mut saved = new.clone();
+        saved.params.remove("reference_luma");
+        it.effects.extend([saved, new]);
+    }
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let after: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| matches!(e.effect.as_str(), "extract" | "luma_key")).collect();
+        assert_eq!(after.len(), 4, "{format:?}: {text}");
+        for e in after {
+            assert_eq!(e.param("reference_luma").map(|p| &p.value), Some(&ParamValue::Bool(true)), "{format:?}: {e:?}");
+        }
+    }
+}
+
+/// #6388: exporting an Extract or Luma Key saved before the change warns that it will key
+/// differently when read back; a new one, or a project with only new ones, does not.
+#[test]
+fn export_warns_for_a_saved_extract_or_luma_key() {
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+    let before = it.effects.len();
+    let mut new = Vec::new();
+    let mut saved = Vec::new();
+    for id in ["extract", "luma_key"] {
+        let n = filmcraft_project::find_effect(id).unwrap().instance();
+        let mut o = n.clone();
+        o.params.remove("reference_luma");
+        new.push(n);
+        saved.push(o);
+    }
+    let warned = |rep: &filmcraft_interchange::Report| -> u32 { rep.warnings().filter(|w| w.message.contains("Extract or Luma Key")).map(|w| w.count).sum() };
+    it.effects.extend(new.clone());
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        let (_, rep) = export(&p, s, format, &ExportOptions::default()).unwrap();
+        assert_eq!(warned(&rep), 0, "{format:?}: {rep}");
+    }
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+    it.effects.truncate(before);
+    it.effects.extend(saved);
+    it.effects.push(new[0].clone());
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        let (_, rep) = export(&p, s, format, &ExportOptions::default()).unwrap();
+        assert_eq!(warned(&rep), 2, "{format:?}: {rep}");
+    }
+}
+
 #[test]
 fn version_5_and_generators() {
     let (mut p, s) = rich_project();

@@ -359,11 +359,14 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             let th = f(e, "threshold", cx) / 100.0;
             let cut = f(e, "cutoff", cx) / 100.0;
             let invert = b(e, "invert");
+            // new instances weigh brightness as the reference does (#6388); saved ones as before
+            let rec601 = filmcraft_project::effect::uses_reference_luma(e);
             img.px.par_chunks_mut(4).for_each(|p| {
                 if p[3] <= 0.0 {
                     return;
                 }
-                let l = linear_to_srgb(luma709(p[0] / p[3], p[1] / p[3], p[2] / p[3]).max(0.0));
+                let c = [p[0] / p[3], p[1] / p[3], p[2] / p[3]];
+                let l = if rec601 { crate::gpufx::reference_luma(enc(c)) } else { linear_to_srgb(luma709(c[0], c[1], c[2]).max(0.0)) };
                 // keying out brights measures Cutoff / Threshold from white: the same ramp, mirrored
                 let l = if invert { 1.0 - l } else { l };
                 let a = if l <= cut {
@@ -1062,6 +1065,34 @@ mod tests {
         assert_eq!(run(Some(false)), (1.0, 0.0), "default keys out the dark grey");
         assert_eq!(run(None), (1.0, 0.0), "a project without the param renders as before");
         assert_eq!(run(Some(true)), (0.0, 1.0), "inverted keys out the white, keeps the grey");
+    }
+
+    /// #6388: a new Extract or Luma Key weighs brightness as the reference does, Rec.601 luma on
+    /// encoded values, so pure blue (luma about 29 of 255) is dark. An instance saved without the
+    /// `reference_luma` flag keeps the old weighting, under which blue is about 76 of 255.
+    #[test]
+    fn extract_and_luma_key_weigh_blue_as_the_reference_on_new_instances_only() {
+        let blue = || Image::filled(1, 1, [0.0, 0.0, 1.0, 1.0]);
+        let run = |id: &str, set: &[(&str, f64)], saved: bool| {
+            let mut e = find_effect(id).unwrap().instance();
+            for (k, v) in set {
+                e.params.get_mut(*k).unwrap().value = ParamValue::Float(*v);
+            }
+            if saved {
+                e.params.remove(filmcraft_project::effect::REFERENCE_LUMA);
+            }
+            let mut img = blue();
+            apply(&mut img, &e, &cx());
+            img.get(0, 0)
+        };
+        let extract = [("black", 50.0), ("white", 200.0), ("softness", 20.0)];
+        let (new, saved) = (run("extract", &extract, false), run("extract", &extract, true));
+        assert!(new[0] < 0.05, "a new Extract turns blue (below Black 50) black: {new:?}");
+        assert!(saved[0] > 0.95, "a saved Extract keeps blue white: {saved:?}");
+        let key = [("threshold", 30.0), ("cutoff", 10.0)];
+        let (new, saved) = (run("luma_key", &key, false), run("luma_key", &key, true));
+        assert!(new[3] > 0.0 && new[3] < 0.5, "a new Luma Key makes blue partly transparent: {new:?}");
+        assert!(saved[3] > 0.9, "a saved Luma Key keeps blue (nearly) opaque: {saved:?}");
     }
 
     /// #3465: Three-Way Color Corrector is the identity at its defaults, each wheel moves only its

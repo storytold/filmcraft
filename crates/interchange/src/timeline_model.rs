@@ -974,6 +974,7 @@ fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report) -> 
     read_reference_signs(&mut project);
     read_reference_curves(&mut project);
     read_reference_layer_none(&mut project);
+    read_reference_luma(&mut project);
     report_surround71(&imported.project, report);
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
 }
@@ -1025,6 +1026,7 @@ fn export_shared(
     write_reference_signs(&mut project);
     write_reference_curves(&mut project, report);
     warn_saved_layer_none(&project, report);
+    warn_saved_luma(&project, report);
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
@@ -1066,6 +1068,21 @@ fn write_reference_signs(project: &mut shared::Project) {
     }
 }
 
+/// FCP7 XML and FCPXML hold the reference's ProcAmp curves (`film::effect::REFERENCE_CURVES`): on
+/// encoded values `v·C/100 + B/100`, Contrast `C` and Brightness `B` in panel units. A ProcAmp saved
+/// before FilmCraft took them (no flag) draws `(v − 0.5)·C/100 + 0.5 + 0.4·B/100`, the same line as
+/// the reference's with Contrast `C` and Brightness `50 − C/2 + 0.4·B`, so it is written with that
+/// Brightness and shows the same picture. With one of the two keyframed, Brightness takes its
+/// keyframes; with both keyframed and linear, a keyframe at every time either has. Otherwise the
+/// picture between keyframes can differ, and the export says so. The flag itself is not written.
+fn write_reference_curves(project: &mut shared::Project, report: &mut crate::Report) {
+    for item in project.items.values_mut() {
+        let shared::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for e in seq.video_tracks.iter_mut().flat_map(|track| track.items.iter_mut()).flat_map(|it| it.effects.iter_mut()) {
+            let flagged = matches!(e.params.get(film::effect::REFERENCE_CURVES).map(|p| &p.value), Some(shared::ParamValue::Bool(true)));
+            if film::effect::takes_reference_curves(&e.effect) && !flagged && !write_saved_curves(e) {
+                report.warn(
+                    "A ProcAmp from an older project has Brightness and Contrast keyframes that aren't all linear. Its Brightness was matched at each keyframe, so between keyframes it can look different when read back.",
                 );
             }
         }
@@ -1106,18 +1123,6 @@ fn write_saved_curves(e: &mut shared::EffectInstance) -> bool {
     exact
 }
 
-                );
-            }
-        }
-    }
-}
-
-                );
-            }
-        }
-    }
-}
-
 /// The other half of [`write_reference_signs`]: FCP7 XML, FCPXML and Premiere projects hold the
 /// reference's directions, so every instance read from them carries the flag.
 fn read_reference_signs(project: &mut film::Project) {
@@ -1127,6 +1132,58 @@ fn read_reference_signs(project: &mut film::Project) {
             for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
                 if !film::effect::reference_sign_params(&e.effect).is_empty() {
                     e.params.insert(film::effect::REFERENCE_SIGN.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+            }
+        }
+    }
+}
+
+/// Warn once per Compound Blur saved before #6378 (no `film::effect::REFERENCE_LAYER_NONE` flag)
+/// whose Blur Layer is None: it blurs the clip by its own luminance, which FCP7 XML and FCPXML
+/// can't say, and [`read_reference_layer_none`] reads it back unblurred.
+fn warn_saved_layer_none(project: &shared::Project, report: &mut crate::Report) {
+    for item in project.items.values() {
+        let shared::ItemKind::Sequence(seq) = &item.kind else { continue };
+        for e in seq.video_tracks.iter().flat_map(|track| &track.items).flat_map(|it| &it.effects) {
+            let flagged = matches!(e.params.get(film::effect::REFERENCE_LAYER_NONE).map(|p| &p.value), Some(shared::ParamValue::Bool(true)));
+            let layer_none = e.params.get("layer").is_none_or(|p| matches!(p.value, shared::ParamValue::Choice(0)));
+            if film::effect::carries_reference_layer_none(&e.effect) && !flagged && layer_none {
+                report.warn(
+                    "A Compound Blur from an older project blurs the clip by its own brightness when Blur Layer is None. This format can't hold that, so it will come back unblurred.",
+                );
+            }
+        }
+    }
+}
+
+/// Warn once per Extract or Luma Key saved before #6388 (no `film::effect::REFERENCE_LUMA` flag): it
+/// measures brightness on linear Rec.709 values, which FCP7 XML and FCPXML can't say, and
+/// [`read_reference_luma`] reads it back with the reference's Rec.601 luma on encoded values.
+fn warn_saved_luma(project: &shared::Project, report: &mut crate::Report) {
+    for item in project.items.values() {
+        let shared::ItemKind::Sequence(seq) = &item.kind else { continue };
+        for e in seq.video_tracks.iter().flat_map(|track| &track.items).flat_map(|it| &it.effects) {
+            let flagged = matches!(e.params.get(film::effect::REFERENCE_LUMA).map(|p| &p.value), Some(shared::ParamValue::Bool(true)));
+            if film::effect::takes_reference_luma(&e.effect) && !flagged {
+                report.warn(
+                    "An Extract or Luma Key from an older project measures brightness differently from the reference; it will key differently when read back.",
+                );
+            }
+        }
+    }
+}
+
+/// FCP7 XML, FCPXML and Premiere projects hold the reference's Extract and Luma Key, which measure
+/// brightness as Rec.601 luma on encoded values, so every one read from them carries
+/// `film::effect::REFERENCE_LUMA`. The flag is not written: these formats carry declared parameters
+/// only. OTIO keeps the whole instance and does not come here.
+fn read_reference_luma(project: &mut film::Project) {
+    for item in project.items.values_mut() {
+        let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                if film::effect::takes_reference_luma(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_LUMA.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
             }
         }
