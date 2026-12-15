@@ -84,12 +84,14 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
         // Gain is the notch depth: the wet/dry amount that leaves 10^(gain/20) of the hum.
         "dehummer" => Mapping {
             dsp: "dehum",
-            // a notch at f with quality Q rings in with time constant Q / (π·f): seven of them take
-            // it to about −60 dB, so a render that starts mid-clip removes the hum as fully as one
-            // that has played from the start
+            // a notch at f with quality Q rings in as e^(−t/τ), τ = Q / (π·f) (the fundamental is the
+            // slowest): run it until the transient is below the requested depth plus 10 dB, so a
+            // render that starts mid-clip removes the hum as fully as one that has played from the start
             preroll: |e, t| {
                 let hz = if e.param("freq").and_then(|p| p.value_at(t).as_f64()).unwrap_or(1.0) >= 1.0 { 60.0 } else { 50.0 };
-                (7.0 * f(e, "q", t) as f64 / (std::f64::consts::PI * hz)).clamp(0.2, 3.0)
+                let tau = f(e, "q", t) as f64 / (std::f64::consts::PI * hz);
+                let depth_db = f64::from(f(e, "gain", t).min(0.0));
+                (tau * std::f64::consts::LN_10 * (10.0 - depth_db) / 20.0).clamp(0.2, 10.0)
             },
             apply: |d, e, t| {
                 d.set_param("frequency", e.param("freq").and_then(|p| p.value_at(t).as_f64()).unwrap_or(1.0) as f32);
@@ -448,6 +450,45 @@ mod tests {
     use super::*;
     use filmcraft_audio_dsp::Unit;
     use filmcraft_project::{EffectKind, ParamKind, effect_defs};
+
+    #[test]
+    fn dehummer_partial_render_matches_the_full_render_at_a_deep_notch() {
+        use filmcraft_project::ParamValue::{Choice, Float};
+        let sr = 48_000_u32;
+        let mut inst = filmcraft_project::find_effect("dehummer").unwrap().instance();
+        inst.param_mut("freq").unwrap().value = Choice(0);
+        inst.param_mut("q").unwrap().value = Float(100.0);
+        inst.param_mut("harmonics").unwrap().value = Float(8.0);
+        inst.param_mut("gain").unwrap().value = Float(-60.0);
+        let mut item: TrackItem = serde_json::from_value(serde_json::json!({
+            "id": 6466, "item": 2, "name": "hum", "label": "Violet", "start": 0, "duration": Tick::from_seconds_f64(30.0).0,
+            "source_in": 0, "speed": 1.0, "enabled": true, "effects": []
+        }))
+        .unwrap();
+        item.effects.push(inst);
+        let read = |x0: i64, len: usize| {
+            let ch: Vec<f32> = (x0..x0 + len as i64).map(|i| (0.5 * (std::f64::consts::TAU * 50.0 * i as f64 / sr as f64).sin()) as f32).collect();
+            vec![ch.clone(), ch]
+        };
+        // 50 Hz amplitude (dB re full scale) left in the 100 ms starting at `a0`; 5 whole periods
+        let residual = |out: &[f32]| {
+            let (mut re, mut im) = (0.0_f64, 0.0_f64);
+            for (k, v) in out.iter().enumerate() {
+                let ph = std::f64::consts::TAU * 50.0 * k as f64 / sr as f64;
+                re += f64::from(*v) * ph.cos();
+                im += f64::from(*v) * ph.sin();
+            }
+            20.0 * (2.0 * re.hypot(im) / out.len() as f64).max(1e-12).log10()
+        };
+        let slice = sr as usize / 10;
+        let start = 9 * sr as i64;
+        let full = process(&item, 0, start as usize + slice + 4800, sr, &read);
+        let full_db = residual(&full[0][start as usize..start as usize + slice]);
+        let partial = process(&item, start, slice, sr, &read);
+        let partial_db = residual(&partial[0]);
+        eprintln!("full {full_db:.2} dB, partial {partial_db:.2} dB");
+        assert!((partial_db - full_db).abs() < 3.0, "partial {partial_db:.2} dB vs full {full_db:.2} dB");
+    }
 
     #[test]
     fn every_audio_effect_has_dsp() {
