@@ -209,6 +209,7 @@ fn chinese_switches_and_persists_or_is_refused_without_a_font() {
         eprintln!("skipped the switch: no craft or system face draws Chinese here");
         return;
     }
+    assert!(crate::appearance::covers_language(&ctx, "zh-tw"), "a face that draws Simplified Chinese draws Traditional too");
     let mut app = App::new(filmcraft_engine::Session::default(), &ctx);
     assert_eq!(switch(&mut app, &ctx, "app.language.chinese"), serde_json::json!("zh-cn"));
     assert_eq!((app.ui.language.as_str(), lang()), ("zh-cn", code_lang("zh-cn").unwrap()));
@@ -655,7 +656,7 @@ fn language_commands_switch_and_persist_without_a_document() {
 
 /// #218: the `system` preference (the default) resolves the host's preferred locale tags (most
 /// preferred first) to the first language the interface offers, each offered code from a tag of its
-/// own (Bosnian, Brazilian Portuguese and Simplified Chinese included), and an explicit choice
+/// own (Bosnian, Brazilian Portuguese and either Chinese catalog included), and an explicit choice
 /// ignores the tags.
 #[test]
 fn system_language_preference_uses_the_host_languages() {
