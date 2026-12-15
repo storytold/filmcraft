@@ -117,8 +117,8 @@ pub const REFERENCE_SIGN: &str = "reference_sign";
 
 /// The parameters whose sign [`REFERENCE_SIGN`] turns round, for the effects that carry it:
 /// VR Projection's Pan (#6340), 3D Rotate's X and Y Rotation (#6331) and Lens Distortion's
-/// Curvature (#6510). Empty for every other
-/// effect.
+/// Curvature (#6510). For Lens Distortion the flag also selects the reference's strength and
+/// decentering. Empty for every other effect.
 pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
     match effect {
         "vr_projection" => &["pan"],
@@ -243,6 +243,8 @@ impl EffectInstance {
             // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
             ("camera_blur", "percent") => &ParamValue::Float(0.0),
             ("edge_feather", "amount") => &ParamValue::Float(0.0),
+            // Lens Distortion saved before #6510 left the uncovered corners transparent
+            ("lens_distortion", "fill_alpha") => &ParamValue::Bool(false),
             _ => &pd.default,
         }
     }
@@ -770,6 +772,8 @@ fn build_effects() -> Vec<EffectDef> {
                 f("curvature", "Curvature", 0.0, -100.0, 100.0, ""),
                 f("v_decentering", "Vertical Decentering", 0.0, -100.0, 100.0, ""),
                 f("h_decentering", "Horizontal Decentering", 0.0, -100.0, 100.0, ""),
+                b("fill_alpha", "Fill Alpha", true),
+                col("fill_color", "Fill Color", [1.0, 1.0, 1.0, 1.0]),
             ],
         ),
         video(

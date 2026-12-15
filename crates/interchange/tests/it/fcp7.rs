@@ -474,6 +474,37 @@ fn lens_distortion_curvature_direction_survives_xml_round_trips() {
     }
 }
 
+/// #6510: the Fill controls of a new Lens Distortion come back from FCP7 XML as they were: Fill Alpha
+/// off stays off (the corners stay transparent) and Fill Color keeps its colour. FCPXML cannot hold
+/// them, so the export says so, and says nothing when both are as a new instance has them.
+#[test]
+fn lens_distortion_fill_survives_fcp7_and_fcpxml_says_it_cannot() {
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+    let mut off = filmcraft_project::find_effect("lens_distortion").unwrap().instance();
+    off.params.insert("fill_alpha".into(), Param::new(ParamValue::Bool(false)));
+    off.params.insert("fill_color".into(), Param::new(ParamValue::Color([0.25, 0.5, 0.75, 1.0])));
+    let on = filmcraft_project::find_effect("lens_distortion").unwrap().instance();
+    it.effects.extend([off, on.clone()]);
+    let (imp, text, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
+    let q = imp.project.sequence(only_seq(&imp)).unwrap();
+    let after: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| e.effect == "lens_distortion").collect();
+    assert_eq!(after.len(), 2, "{text}");
+    let alpha = |e: &filmcraft_project::EffectInstance| e.param("fill_alpha").and_then(|p| p.value.as_bool());
+    assert_eq!((alpha(after[0]), alpha(after[1])), (Some(false), Some(true)), "{text}");
+    let c = after[0].param("fill_color").and_then(|p| p.value.as_color()).unwrap_or_default();
+    assert!(c.iter().zip([0.25, 0.5, 0.75, 1.0]).all(|(a, b)| (a - b).abs() < 0.01), "{c:?} in {text}");
+
+    let (_, report) = export(&p, s, Format::Fcpxml, &ExportOptions::default()).expect("export");
+    assert!(report.warnings().any(|w| w.message.contains("Fill Alpha")), "{:?}", report.warnings().collect::<Vec<_>>());
+    let (mut q, s) = rich_project();
+    let first = q.sequence(s).unwrap().video_tracks[0].items[0].id;
+    q.sequence_mut(s).unwrap().find_item_mut(first).unwrap().1.effects.push(on);
+    let (_, report) = export(&q, s, Format::Fcpxml, &ExportOptions::default()).expect("export");
+    assert!(!report.warnings().any(|w| w.message.contains("Fill Alpha")), "default fill loses nothing");
+}
+
 /// #6331: FCP7 XML and FCPXML hold the reference's X and Y tilt. A 3D Rotate saved before
 /// FilmCraft took it (no `reference_sign` flag, X Rotation keyframed) and a new one both come back
 /// tilted the way they were. FCPXML carries static values only.

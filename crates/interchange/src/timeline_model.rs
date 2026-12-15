@@ -1310,12 +1310,33 @@ pub(crate) fn import_fcpxml(text: &str, opts: &crate::ImportOptions, report: &mu
     apply_fcpxml_adjust_conform(text, &mut imported, report);
     Ok(imported)
 }
+/// FCPXML carries number parameters only, so a Lens Distortion's Fill Alpha and Fill Color (#6510) do not
+/// come through: a file read back has Fill Alpha on with a white fill. Say so when an instance in `seq`
+/// has set either to something else.
+fn warn_lens_fill_loss(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let Some(film::ItemKind::Sequence(s)) = project.item(seq).map(|i| &i.kind) else { return };
+    let changed = |e: &film::EffectInstance| {
+        e.effect == "lens_distortion"
+            && (e.param("fill_alpha").and_then(|p| p.value.as_bool()) == Some(false)
+                || e.param("fill_color").and_then(|p| p.value.as_color()).is_some_and(|c| c != [1.0; 4]))
+    };
+    let n = s.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).filter(|e| changed(e)).count();
+    if n > 0 {
+        report.push_n(
+            crate::Level::Warning,
+            "FCPXML cannot hold Lens Distortion's Fill Alpha or Fill Color: they come back as on and white.",
+            u32::try_from(n).unwrap_or(u32::MAX),
+        );
+    }
+}
+
 pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
     let version = match opts.fcpxml_version {
         crate::FcpxmlVersion::V1_9 => craft_timeline::FcpxmlVersion::V1_9,
         crate::FcpxmlVersion::V1_10 => craft_timeline::FcpxmlVersion::V1_10,
         crate::FcpxmlVersion::V1_11 => craft_timeline::FcpxmlVersion::V1_11,
     };
+    warn_lens_fill_loss(project, seq, report);
     let mut text = export_shared(project, seq, opts, version, report, craft_timeline::fcpxml::export_with_report_limit)?;
     write_fcpxml_adjust_conform(project, seq, &mut text);
     Ok(text)

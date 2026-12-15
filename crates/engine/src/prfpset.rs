@@ -776,6 +776,8 @@ fn param_by_premiere_id(effect_id: &str, id: i32) -> Option<&'static str> {
             1 => "curvature",
             2 => "v_decentering",
             3 => "h_decentering",
+            6 => "fill_alpha",
+            7 => "fill_color",
             _ => return None,
         },
         "wave_warp" => match id {
