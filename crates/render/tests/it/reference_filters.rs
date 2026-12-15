@@ -183,6 +183,19 @@ fn reduce_interlace_flicker_moves_the_picture_up_on_new_instances() {
     assert!(half > s5, "half resolution moves less: {half} vs {s5}");
 }
 
+#[test]
+fn reduce_interlace_flicker_keeps_the_same_source_shift_at_every_preview_scale() {
+    let img = step_y(0.2, 0.7);
+    let centre = edge_place(&img).0;
+    let e = instance("reduce_interlace_flicker", false, &[("softness", 1.0)]);
+    let source_shift = |scale| (centre - edge_place(&run(img.clone(), &e, scale)).0) / scale;
+    let full = source_shift(1.0);
+    for scale in [0.5, 0.25, 0.125, 0.0625] {
+        let shift = source_shift(scale);
+        assert!((shift - full).abs() < 0.01, "scale {scale}: {shift} source rows vs {full} at full resolution");
+    }
+}
+
 /// A saved instance keeps the filter it was made with.
 #[test]
 fn saved_instances_keep_their_old_filters() {

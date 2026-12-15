@@ -225,11 +225,12 @@ pub fn focus(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 /// true vertical Gaussian of sigma 0.415 × Softness, in linear light as before. The shift is a
 /// fitted model, `shift = Softness^0.683` rows, fitted to the reference; it is 0 at Softness 0.
 pub fn interlace_flicker(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let s = fv(e, "softness", cx) * cx.px_scale.max(0.25);
+    let softness = fv(e, "softness", cx);
+    // The blur has a quarter-resolution floor. The shift always follows the picture scale.
+    let s = softness * cx.px_scale.max(0.25);
     if bv(e, filmcraft_project::effect::REFERENCE_SHARPEN) {
-        let softness = fv(e, "softness", cx);
         if softness.is_finite() && softness > 0.0 {
-            let shift = softness.min(1e4).powf(0.683) * cx.px_scale.max(0.25);
+            let shift = softness.min(1e4).powf(0.683) * cx.px_scale;
             let src = img.clone();
             let w = img.w;
             img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
