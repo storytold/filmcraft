@@ -337,6 +337,9 @@ fn every_parameter_changes_the_picture() {
             {
                 bw.value = ParamValue::Float(6.0);
             }
+            if d.id == "stretch_wipe" && pd.id == "angle" {
+                base.param_mut("direction").unwrap().value = ParamValue::Choice(4);
+            }
             let base = base;
             let mut e = base.clone();
             e.params.get_mut(pd.id).unwrap().value = v;
@@ -407,6 +410,32 @@ fn linear_wipe_reveals_from_the_trailing_side() {
     let m = apply(&e, &a, &b, 0.5);
     assert_eq!(m.get(2, 10), b.get(2, 10));
     assert_eq!(m.get(W - 3, 10), a.get(W - 3, 10));
+}
+
+#[test]
+fn stretch_wipe_custom_angle_keeps_the_four_stored_directions() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("stretch_wipe").unwrap().instance();
+    e.param_mut("stretch").unwrap().value = ParamValue::Float(5.0);
+    let mut old = e.clone();
+    old.params.remove("angle");
+    for (dir, degrees) in [(0, 180.0), (1, 270.0), (2, 0.0), (3, 90.0)] {
+        old.param_mut("direction").unwrap().value = ParamValue::Choice(dir);
+        let expected = apply(&old, &a, &b, 0.4);
+        e.param_mut("direction").unwrap().value = ParamValue::Choice(dir);
+        e.param_mut("angle").unwrap().value = ParamValue::Float(45.0);
+        assert_eq!(apply(&e, &a, &b, 0.4).px, expected.px);
+        e.param_mut("direction").unwrap().value = ParamValue::Choice(4);
+        e.param_mut("angle").unwrap().value = ParamValue::Float(degrees);
+        assert!(mean_abs(&apply(&e, &a, &b, 0.4), &expected) < 1e-5, "{degrees}°");
+    }
+    // A diagonal cuts across both the top and bottom of the frame.
+    e.param_mut("angle").unwrap().value = ParamValue::Float(45.0);
+    let mid = apply(&e, &a, &b, 0.5);
+    for x in [W / 2 - 10, W / 2 + 10] {
+        assert_eq!(mid.get(x, 2), a.get(x, 2));
+        assert_eq!(mid.get(x, H - 3), b.get(x, H - 3));
+    }
 }
 
 #[test]
@@ -668,6 +697,80 @@ fn disc_blur_with_shared_offsets_is_bit_identical() {
                 assert_eq!(a.map(f32::to_bits), b.map(f32::to_bits), "r {r}, n {n}, at ({x}, {y})");
             }
         }
+    }
+}
+
+/// #6334: a long Directional Blur smears a thin line evenly. With its samples capped at 40, a
+/// 400 px streak sampled every 10 px or so and left copies of the line with dark gaps between.
+#[test]
+fn long_directional_blur_smears_a_thin_line_without_gaps() {
+    let (w, x0) = (512usize, 256usize);
+    let line = paint(w, 4, |x, _| if x as usize == x0 { [1.0; 4] } else { [0.0, 0.0, 0.0, 1.0] });
+    let mut e = transitions().find(|d| d.id == "directional_blur_transition").unwrap().instance();
+    e.params.get_mut("blur").unwrap().value = ParamValue::Float(200.0);
+    let m = apply(&e, &line, &line, 0.5);
+    let row: Vec<f32> = (x0 - 100..=x0 + 100).map(|x| m.get(x, 2)[0]).collect();
+    let (lo, hi) = row.iter().fold((f32::INFINITY, 0.0f32), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    assert!(hi > 0.0, "the line vanished");
+    assert!(lo >= 0.5 * hi, "the smear has gaps: darkest {lo}, brightest {hi}");
+}
+
+/// A smooth 256 × 256 frame for comparing two ways of blurring it.
+fn smooth_frame() -> Image {
+    paint(256, 256, |x, y| [0.5 + 0.4 * (x / 9.0).sin() * (y / 13.0).cos(), 0.5 + 0.4 * ((x + y) / 17.0).sin(), 0.3, 1.0])
+}
+
+/// Mean absolute difference over the disc of radius 90 about the frame centre, where every
+/// sample of the zooms and turns below stays inside the frame.
+fn disc_mean_abs(a: &Image, b: &Image) -> f32 {
+    let (mut sum, mut count) = (0.0f32, 0usize);
+    for y in 0..a.h {
+        for x in 0..a.w {
+            if (x as f32 + 0.5 - 128.0).hypot(y as f32 + 0.5 - 128.0) < 90.0 {
+                let (p, q) = (a.get(x, y), b.get(x, y));
+                sum += (0..4).map(|k| (p[k] - q[k]).abs()).sum::<f32>() / 4.0;
+                count += 1;
+            }
+        }
+    }
+    sum / count as f32
+}
+
+/// #6334: a long zoom blur in two passes matches a zoom blur sampled densely in one.
+#[test]
+fn two_pass_zoom_blur_matches_a_dense_one() {
+    let img = smooth_frame();
+    let (c, k) = (128.0, 0.5);
+    let two = zoom_frame(&img, c, c, k, 100, |x, y| (x, y));
+    let dense = paint(256, 256, |x, y| zoom_blur(&img, x, y, c, c, k, 400));
+    let off = disc_mean_abs(&two, &dense);
+    assert!(off < 1.0 / 255.0, "two passes differ from the dense zoom by {off}");
+    assert!(disc_mean_abs(&img, &dense) > 10.0 * off, "the zoom barely changed the frame");
+}
+
+/// #6334: a long spin blur in two passes matches a spin blur sampled densely in one.
+#[test]
+fn two_pass_spin_blur_matches_a_dense_one() {
+    let img = smooth_frame();
+    let (c, ang) = (128.0, 0.8);
+    let two = spin_frame(&img, c, c, ang, 100, |x, y| (x, y));
+    let dense = paint(256, 256, |x, y| spin_blur(&img, x, y, c, c, ang, 400));
+    let off = disc_mean_abs(&two, &dense);
+    assert!(off < 1.0 / 255.0, "two passes differ from the dense spin by {off}");
+    assert!(disc_mean_abs(&img, &dense) > 10.0 * off, "the spin barely changed the frame");
+}
+
+/// #6334: at the frame edge a long two-pass line blur matches a dense one-pass blur of the
+/// source. Its first pass once stopped at the edge, and the second pass smeared the blurred edge
+/// pixels outwards into a bright band.
+#[test]
+fn two_pass_line_blur_matches_a_dense_one_at_the_edge() {
+    let img = paint(512, 4, |x, _| if x as usize == 1 { [1.0; 4] } else { [0.0, 0.0, 0.0, 1.0] });
+    let two = line_frame(&img, 200.0, 0.0, 200, |x, y| (x - 50.0, y));
+    let dense = paint(512, 4, |x, y| line_blur(&img, x - 50.0, y, 200.0, 0.0, 401));
+    for x in 0..4 {
+        let (got, want) = (two.get(x, 2)[0], dense.get(x, 2)[0]);
+        assert!(want > 0.0 && (got - want).abs() <= 0.25 * want, "x {x}: two passes {got}, dense {want}");
     }
 }
 
