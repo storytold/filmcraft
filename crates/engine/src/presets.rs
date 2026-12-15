@@ -807,7 +807,12 @@ pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32)) -> Ve
 /// media's real size even when that is not known yet.
 fn resolve_new_points(effects: &mut [EffectInstance], frame: (u32, u32), source: (u32, u32)) {
     for e in effects {
-        let intrinsic = e.def().is_some_and(|d| d.intrinsic);
+        let Some(def) = e.def() else { continue };
+        // a point the preset leaves out entirely starts "auto" too, as on a new instance
+        for p in def.params.iter().filter(|p| matches!(p.default, ParamValue::Vec2(_))) {
+            e.params.entry(p.id.to_string()).or_insert_with(|| Param::new(p.default.clone()));
+        }
+        let intrinsic = def.intrinsic;
         filmcraft_project::resolve_frame_auto_points(e, if intrinsic { frame } else { source });
     }
 }

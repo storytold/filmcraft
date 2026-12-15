@@ -708,7 +708,19 @@ fn applying_a_preset_with_repeated_layer_uids_is_refused() {
 fn a_preset_without_a_point_places_it_like_a_new_effect() {
     let (mut s, clips) = demo();
     let ids = ["lens_flare", "four_color_gradient", "simple_text"];
-    let fresh: Vec<_> = ids.map(|id| filmcraft_project::find_effect(id).unwrap().instance()).into();
+    // stored "auto" points, and a point left out of the preset altogether (Lens Flare's centre,
+    // the gradient's first corner)
+    let fresh: Vec<_> = ids
+        .map(|id| {
+            let mut e = filmcraft_project::find_effect(id).unwrap().instance();
+            match id {
+                "lens_flare" => e.params.remove("center"),
+                "four_color_gradient" => e.params.remove("p1"),
+                _ => None,
+            };
+            e
+        })
+        .into();
     s.presets.user.push(crate::presets::EffectPreset {
         name: "auto points".into(),
         description: String::new(),
