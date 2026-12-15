@@ -361,7 +361,8 @@ mod tests {
         let (mut app, ctx, flag, params) = loading_app(dir.path());
         let shown = |app: &mut FilmcraftApp, ctx: &egui::Context, t: f64| {
             let mut text = String::new();
-            let _ = ctx.run_ui(egui::RawInput { time: Some(t), ..Default::default() }, |ui| text = app.status_text(ui));
+            let mut out = ctx.run_ui(egui::RawInput { time: Some(t), ..Default::default() }, |ui| text = app.status_text(ui));
+            out.textures_delta.clear();
             text
         };
         let answers: Arc<Mutex<Vec<Result<Value, String>>>> = Arc::default();
