@@ -527,6 +527,7 @@ mod tests {
         let def = filmcraft_project::find_effect("dynamics_rack").unwrap();
         let mut inst = def.instance();
         inst.param_mut("comp_on").unwrap().value = filmcraft_project::ParamValue::Bool(true);
+        inst.param_mut("comp_ratio").unwrap().value = filmcraft_project::ParamValue::Float(2.0);
         let fx = configured(&inst, Tick::ZERO, 48000).unwrap();
         assert!((fx.transfer_db(0, 0.0).unwrap() + 10.0).abs() < 1e-3, "−20 dB threshold, 2:1");
         assert_eq!(latency("fft_filter", 48000), 2048);

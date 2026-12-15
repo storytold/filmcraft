@@ -109,7 +109,7 @@ fn neutral_settings_are_delayed_identity() {
     }
     assert!(checked >= 20);
     // Dynamics with the expander switched on is still neutral at its 1:1 default ratio, even on
-    // a signal far under its −60 dB threshold.
+    // a signal far under its −20 dB threshold.
     let amp = crate::db_to_gain(-70.0);
     let (ql, qr) = (noise(1, n, amp), noise(2, n, amp));
     let mut e = fx("dynamics_rack", &[("exp_on", 1.0)]);
