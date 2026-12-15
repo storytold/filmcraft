@@ -504,10 +504,10 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "GuitarSuite",
             A_SPECIAL,
             vec![
-                pct("compressor", "Compressor", 30.0, 0.0, 100.0),
-                pct("distortion", "Distortion", 40.0, 0.0, 100.0),
+                pct("compressor", "Compressor", 0.0, 0.0, 100.0),
+                pct("distortion", "Distortion", 0.0, 0.0, 100.0),
                 ch("dist_type", "Distortion Type", &["Soft", "Hard", "Fuzz"], 0),
-                ch("amp", "Amplifier", &["None", "Clean Combo", "British Stack", "Tweed", "Modern High Gain"], 1),
+                ch("amp", "Amplifier", &["None", "Clean Combo", "British Stack", "Tweed", "Modern High Gain"], 0),
                 ch("filter", "Filter", &["None", "Low Pass", "High Pass", "Band Pass"], 0),
                 hz("filter_freq", "Filter Frequency", 2000.0, 100.0, 10000.0),
                 pct("filter_res", "Filter Resonance", 20.0, 0.0, 100.0),
@@ -516,7 +516,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             ],
         ),
         audio("invert_a", "Invert", A_SPECIAL, vec![]),
-        audio("loudness_radar", "Loudness Meter", A_SPECIAL, vec![num("target", "Target Loudness", -23.0, -36.0, -5.0, "LUFS", 1)]),
+        audio("loudness_radar", "Loudness Meter", A_SPECIAL, vec![num("target", "Target Loudness", -24.0, -36.0, -5.0, "LUFS", 1)]),
         audio(
             "mastering",
             "Mastering",
