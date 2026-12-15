@@ -217,17 +217,21 @@ fn assert_master_clip(p: &Project, r: FrameRate) {
 }
 
 fn assert_main_video_and_effects(p: &Project, s: &Sequence, r: FrameRate, rep: &filmcraft_interchange::Report) {
-    // V1: -1 start/end resolved from in/out, centred dissolve.
+    // The centred dissolve defines both -1 edges at its cut (frame 48).
     let v1 = &s.video_tracks[0];
     assert_eq!(v1.items.len(), 2);
     let (c1, c2) = (&v1.items[0], &v1.items[1]);
     assert_eq!((c1.start, c1.duration), (r.tick_of(0), r.tick_of(48)));
-    assert_eq!((c2.start, c2.duration, c2.source_in), (r.tick_of(48), r.tick_of(72), r.tick_of(100)));
+    assert_eq!((c2.start, c2.duration, c2.source_in), (r.tick_of(48), r.tick_of(72), r.tick_of(112)));
     assert_eq!(c1.label, Label::Cerulean);
     assert_eq!(media_key(p, c2.item), "/proj/media/waves.mov");
     let t = &v1.transitions[0];
     assert_eq!((t.start, t.duration, t.from, t.to, t.align), (r.tick_of(36), r.tick_of(24), Some(c1.id), Some(c2.id), TransitionAlign::CenterAtCut));
     assert_eq!(t.effect.effect, "cross_dissolve");
+    // The incoming clip's XML in-point is frame 100 at the start of the dissolve.
+    // The 12 frames before the cut play at normal speed (#1687).
+    assert_eq!(c2.source_time_at(t.start), r.tick_of(100));
+    assert_eq!(c2.source_time_at(c2.start), r.tick_of(112));
     // Motion / opacity / generic effect by name.
     let scale = c2.effect("motion").unwrap().param("scale").unwrap();
     assert_eq!(scale.keyframes.len(), 2);
