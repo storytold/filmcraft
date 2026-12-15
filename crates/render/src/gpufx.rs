@@ -426,7 +426,15 @@ impl FxOp {
                     hi: f(e, "white", cx) / 255.0,
                     // Zero softness is a hard cutoff. A tiny substitute fade amplifies
                     // CPU/GPU transfer-function rounding and introduces unwanted grey edges.
-                    soft: if softness <= 0.0 { 0.0 } else { softness / 100.0 * 0.2 + 1e-4 },
+                    // New instances (#6388): the ramp across each level is Softness x the band's
+                    // width / 127.5 wide, centred on the level, fitted to the reference.
+                    soft: if softness <= 0.0 {
+                        0.0
+                    } else if filmcraft_project::effect::uses_reference_luma(e) {
+                        softness * (f(e, "white", cx) - f(e, "black", cx)).max(0.0) / 127.5 / 255.0
+                    } else {
+                        softness / 100.0 * 0.2 + 1e-4
+                    },
                     invert: b(e, "invert"),
                     rec601: filmcraft_project::effect::uses_reference_luma(e),
                 }
@@ -906,14 +914,17 @@ impl FxOp {
                 let (lo, hi, soft, inv, rec601) = (*lo, *hi, *soft, *invert, *rec601);
                 img.map_rgb(|c, _, _| {
                     let l = if rec601 { reference_luma(enc(c)) } else { linear_to_srgb(luma709(c[0], c[1], c[2]).max(0.0)) };
-                    let inside = if soft <= 0.0 {
+                    let inside = if rec601 {
+                        extract_band(l, lo, hi, soft)
+                    } else if soft <= 0.0 {
                         // Match the feathered function's limiting value at the cutoffs.
                         if l > lo && l < hi { 1.0 } else { 0.0 }
                     } else {
                         ((l - lo) / soft).clamp(0.0, 1.0).min(((hi - l) / soft).clamp(0.0, 1.0))
                     };
                     let v = if inv { 1.0 - inside } else { inside };
-                    [v, v, v]
+                    // new instances: the matte is the picture's display value, as the reference's
+                    if rec601 { dec([v, v, v]) } else { [v, v, v] }
                 });
             }
             FxOp::Invert { channel, blend } => {
@@ -1203,6 +1214,19 @@ pub fn lumetri_vignette_aspect(aspect: f32, vround: f32) -> f32 {
     aspect.powf(vround.clamp(-1.0, 1.0))
 }
 
+/// Extract's matte on a new instance (#6388): 1 between `lo` and `hi` (both included below,
+/// `lo` in, `hi` out, as the reference does at Softness 0), falling to 0 across `soft` centred on
+/// each level (a linear ramp). Mirrored in `fx.wgsl` (`OP_EXTRACT`).
+#[inline]
+pub(crate) fn extract_band(l: f32, lo: f32, hi: f32, soft: f32) -> f32 {
+    if soft <= 0.0 {
+        // a thousandth of an 8-bit step of slack keeps ties on the level despite float error
+        let eps = 1e-3 / 255.0;
+        return if l >= lo - eps && l < hi - eps { 1.0 } else { 0.0 };
+    }
+    (((l - (lo - soft * 0.5)) / soft).clamp(0.0, 1.0)).min(((hi + soft * 0.5 - l) / soft).clamp(0.0, 1.0))
+}
+
 /// Brightness as Extract and Luma Key measure it on new instances (#6388), as the reference
 /// does: Rec.601 luma on encoded (display) values, 0.299 R' + 0.587 G' + 0.114 B'.
 #[inline]
@@ -1314,7 +1338,8 @@ mod tests {
         let lo = 90.0 / 255.0;
         let hi = 160.0 / 255.0;
         let samples = [lo - 0.00005, lo + 0.00005, hi - 0.00005, hi + 0.00005];
-        for softness in [0.0, -1.0] {
+        // a new instance and one saved before #6388 (no `reference_luma`) agree at the cutoffs
+        for (softness, reference) in [(0.0, true), (-1.0, true), (0.0, false), (-1.0, false)] {
             for invert in [false, true] {
                 for alpha in [1.0, 0.5] {
                     let mut e = find_effect("extract").unwrap().instance();
@@ -1322,6 +1347,9 @@ mod tests {
                         e.params.get_mut(key).unwrap().value = ParamValue::Float(value);
                     }
                     e.params.get_mut("invert").unwrap().value = ParamValue::Bool(invert);
+                    if !reference {
+                        e.params.remove(filmcraft_project::effect::REFERENCE_LUMA);
+                    }
                     let mut img = Image {
                         w: 4,
                         h: 1,

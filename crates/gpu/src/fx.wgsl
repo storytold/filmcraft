@@ -529,7 +529,20 @@ fn color_op(op: u32, c: vec3<f32>) -> vec3<f32> {
             if soft > 0.0 {
                 inside = min(clamp((l - lo) / soft, 0.0, 1.0), clamp((hi - l) / soft, 0.0, 1.0));
             }
-            return vec3(select(inside, 1.0 - inside, u.i1.x != 0u));
+            if u.i1.y != 0u {
+                // new instances: `extract_band` in gpufx.rs, a ramp centred on each level
+                if soft > 0.0 {
+                    inside = min(clamp((l - (lo - soft * 0.5)) / soft, 0.0, 1.0), clamp((hi + soft * 0.5 - l) / soft, 0.0, 1.0));
+                } else {
+                    let eps = 1e-3 / 255.0;
+                    inside = select(0.0, 1.0, l >= lo - eps && l < hi - eps);
+                }
+            }
+            let v = select(inside, 1.0 - inside, u.i1.x != 0u);
+            if u.i1.y != 0u {
+                return dec(vec3(v));
+            }
+            return vec3(v);
         }
         case OP_INVERT: {
             let ch = u.i1.x;

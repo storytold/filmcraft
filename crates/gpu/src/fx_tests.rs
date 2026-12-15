@@ -200,6 +200,9 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("extract", vec![("black", fl(40.0)), ("white", fl(200.0)), ("softness", fl(100.0))], true),
         ("extract", vec![("black", fl(160.0)), ("white", fl(90.0))], true),
         ("extract", vec![("black", fl(90.0)), ("white", fl(90.0))], true),
+        // the reference's band: ramps centred on each level, hard with its lower level in (#6388)
+        ("extract", vec![("black", fl(64.0)), ("white", fl(192.0)), ("softness", fl(25.0))], true),
+        ("extract", vec![("black", fl(64.0)), ("white", fl(192.0)), ("softness", fl(0.0))], true),
         ("invert", vec![("blend", fl(30.0))], false),
         ("invert", vec![("channel", ParamValue::Choice(1))], false),
         ("invert", vec![("channel", ParamValue::Choice(2)), ("blend", fl(70.0))], false),

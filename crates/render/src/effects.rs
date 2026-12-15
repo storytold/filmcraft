@@ -569,7 +569,69 @@ pub(crate) fn crop_px(img: &mut Image, x0: f32, x1: f32, y0: f32, y1: f32, fe: f
     });
 }
 
+/// Edge Feather's Gaussian sigma in pixels for a feather of `f`: 0.4 f + 0.4, fitted to the
+/// reference's feathered mattes (#6388).
+fn reference_feather_sigma(f: f32) -> f32 {
+    0.4 * f + 0.4
+}
+
+/// Minimum (`erode`) or maximum of `m` over a square of `(2 r + 1)` pixels, edges repeated.
+fn square_extreme(m: &mut [f32], w: usize, h: usize, r: usize, erode: bool) {
+    let pick = |a: f32, b: f32| if erode { a.min(b) } else { a.max(b) };
+    let mut tmp = m.to_vec();
+    tmp.par_chunks_mut(w).zip(m.par_chunks(w)).for_each(|(out, row)| {
+        for (x, o) in out.iter_mut().enumerate() {
+            *o = (1..=r).fold(row[x], |v, d| pick(v, pick(row[x.saturating_sub(d)], row[(x + d).min(w - 1)])));
+        }
+    });
+    let tmp = &tmp;
+    m.par_chunks_mut(w).enumerate().for_each(|(y, out)| {
+        for (x, o) in out.iter_mut().enumerate() {
+            *o = (1..=r).fold(tmp[y * w + x], |v, d| pick(v, pick(tmp[y.saturating_sub(d) * w + x], tmp[(y + d).min(h - 1) * w + x])));
+        }
+    });
+}
+
+/// Color Key on an instance with `REFERENCE_KEY` (#6388): hard matte where the display colour, in
+/// 8-bit steps, is within Color Tolerance of the key by Euclidean RGB distance; Edge Thin erodes
+/// (positive) or grows (negative) the matte by a square of that many pixels; Edge Feather blurs it.
+fn reference_color_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let q8 = |x: f32| (x.clamp(0.0, 1.0) * 255.0 + 0.5).floor();
+    let kc = color(e, "color", cx);
+    let key = [kc[0], kc[1], kc[2]].map(q8);
+    let tol = f(e, "tolerance", cx).max(0.0);
+    let thin = f(e, "thin", cx).round();
+    let feather = f(e, "feather", cx).max(0.0);
+    let (w, h) = (img.w, img.h);
+    let mut matte = vec![1.0f32; w * h];
+    matte.par_iter_mut().zip(img.px.par_chunks(4)).for_each(|(m, p)| {
+        if p[3] <= 0.0 {
+            return;
+        }
+        let c = enc([p[0] / p[3], p[1] / p[3], p[2] / p[3]]).map(q8);
+        let d2: f32 = (0..3).map(|k| (c[k] - key[k]).powi(2)).sum();
+        if d2.sqrt() <= tol + 1e-3 {
+            *m = 0.0;
+        }
+    });
+    let r = (thin.abs() * cx.px_scale).round() as usize;
+    if r > 0 && w > 0 && h > 0 {
+        square_extreme(&mut matte, w, h, r, thin > 0.0);
+    }
+    if feather > 0.0 {
+        blur_plane(&mut matte, w, h, reference_feather_sigma(feather) * cx.px_scale);
+    }
+    img.px.par_chunks_mut(4).zip(matte.par_iter()).for_each(|(p, &m)| {
+        for v in p.iter_mut() {
+            *v *= m;
+        }
+    });
+}
+
 pub(crate) fn key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    if e.effect == "color_key" && filmcraft_project::effect::uses_reference_key(e) {
+        return reference_color_key(img, e, cx);
+    }
     let ultra = e.effect == "ultra_key";
     let kc = if ultra { color(e, "key_color", cx) } else { color(e, "color", cx) };
     let kycc = filmcraft_color::rgb_to_ycbcr(kc[0], kc[1], kc[2], filmcraft_color::Matrix::Bt709);

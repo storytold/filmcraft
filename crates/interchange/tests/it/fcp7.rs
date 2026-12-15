@@ -904,6 +904,40 @@ fn a_nested_clip_left_out_by_the_depth_limit_stays_as_an_offline_placeholder_wit
     assert!(placeholder.duration > Tick::ZERO, "the clip keeps its length");
 }
 
+/// #6388: a Color Key or Ultra Key saved before the reference-fitted mattes (no `reference_key`
+/// flag) makes the export say it will key differently when read back; a new one does not, and
+/// every Color Key and Ultra Key read back carries the flag.
+#[test]
+fn saved_keys_warn_on_export_and_read_back_flagged() {
+    let with_keys = |saved: bool| {
+        let (mut p, s) = rich_project();
+        let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+        let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+        for id in ["color_key", "ultra_key"] {
+            let mut e = filmcraft_project::find_effect(id).unwrap().instance();
+            if saved {
+                e.params.remove("reference_key");
+            }
+            it.effects.push(e);
+        }
+        (p, s)
+    };
+    let (p, s) = with_keys(false);
+    let (imp, text, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
+    let (_, rep) = export(&p, s, Format::Fcp7Xml, &ExportOptions::default()).expect("export");
+    assert!(!rep.has_warnings(), "a new key writes without a warning: {rep}");
+    let (p, s) = with_keys(true);
+    let (imp_saved, _, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
+    let (_, rep) = export(&p, s, Format::Fcp7Xml, &ExportOptions::default()).expect("export");
+    assert!(rep.has_warnings(), "a saved key warns: {rep}");
+    for imp in [imp, imp_saved] {
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let keys: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| matches!(e.effect.as_str(), "color_key" | "ultra_key")).collect();
+        assert_eq!(keys.len(), 2, "{text}");
+        assert!(keys.iter().all(|e| filmcraft_project::effect::uses_reference_key(e)));
+    }
+}
+
 #[test]
 fn a_huge_link_group_does_not_write_quadratic_links() {
     let r = FrameRate::FPS_29_97;

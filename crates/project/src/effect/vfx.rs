@@ -1078,6 +1078,31 @@ pub fn ultra_key_setting(setting: u32) -> Option<&'static [(&'static str, f64)]>
     })
 }
 
+/// [`ultra_key_setting`] for an instance with `REFERENCE_KEY`: the reference's preset values
+/// for each Setting. Default writes nothing, so Pedestal and the other sliders act
+/// at Setting Default. Relaxed and Aggressive write theirs.
+pub fn reference_ultra_key_setting(setting: u32) -> Option<&'static [(&'static str, f64)]> {
+    Some(match setting {
+        1 => &[
+            ("transparency", 50.0),
+            ("highlight", 15.0),
+            ("shadow", 50.0),
+            ("tolerance", 0.0),
+            ("pedestal", 0.0),
+            ("choke", 0.0),
+            ("soften", 0.0),
+            ("contrast", 0.0),
+            ("mid_point", 50.0),
+            ("desaturate", 10.0),
+            ("range", 50.0),
+            ("spill", 50.0),
+            ("spill_luma", 50.0),
+        ],
+        2 => ultra_key_setting(2)?,
+        _ => return None,
+    })
+}
+
 /// Extra parameters added to core effects by the 26.x rebuilds (old instances fall back to the
 /// defaults, so projects round-trip unchanged).
 pub(super) fn extend_core(v: &mut [EffectDef]) {

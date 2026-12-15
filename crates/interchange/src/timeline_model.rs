@@ -975,6 +975,7 @@ fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report) -> 
     read_reference_curves(&mut project);
     read_reference_luma(&mut project);
     read_reference_selection(&mut project);
+    read_reference_key(&mut project);
     report_surround71(&imported.project, report);
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
 }
@@ -1009,6 +1010,7 @@ fn export_shared(
     write_reference_curves(&mut project, report);
     warn_saved_luma(&project, report);
     warn_saved_selection(&project, report);
+    warn_saved_key(&project, report);
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
@@ -1120,6 +1122,37 @@ fn warn_saved_selection(project: &shared::Project, report: &mut crate::Report) {
     }
 }
 
+/// Warn once per Color Key or Ultra Key saved before #6388 (no `film::effect::REFERENCE_KEY` flag):
+/// FCP7 XML and FCPXML hold the reference's keys, so [`read_reference_key`] reads it back with the
+/// reference's matte, which differs from the one it was made with.
+fn warn_saved_key(project: &shared::Project, report: &mut crate::Report) {
+    for item in project.items.values() {
+        let shared::ItemKind::Sequence(seq) = &item.kind else { continue };
+        for e in seq.video_tracks.iter().flat_map(|track| &track.items).flat_map(|it| &it.effects) {
+            let flagged = matches!(e.params.get(film::effect::REFERENCE_KEY).map(|p| &p.value), Some(shared::ParamValue::Bool(true)));
+            if film::effect::takes_reference_key(&e.effect) && !flagged {
+                report.warn("A Color Key or Ultra Key from an older project builds its matte the earlier way; it will key differently when read back.");
+            }
+        }
+    }
+}
+
+/// FCP7 XML, FCPXML and Premiere projects hold the reference's Color Key and Ultra Key, so every
+/// one read from them carries `film::effect::REFERENCE_KEY`. The flag is not written. OTIO keeps
+/// the whole instance and does not come here.
+fn read_reference_key(project: &mut film::Project) {
+    for item in project.items.values_mut() {
+        let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                if film::effect::takes_reference_key(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_KEY.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+            }
+        }
+    }
+}
+
 /// FCP7 XML, FCPXML and Premiere projects hold the reference's colour selection, so every Color
 /// Pass and Color Replace read from them carries `film::effect::REFERENCE_SELECTION`.
 fn read_reference_selection(project: &mut film::Project) {
@@ -1160,7 +1193,7 @@ fn warn_saved_luma(project: &shared::Project, report: &mut crate::Report) {
             let flagged = matches!(e.params.get(film::effect::REFERENCE_LUMA).map(|p| &p.value), Some(shared::ParamValue::Bool(true)));
             if film::effect::takes_reference_luma(&e.effect) && !flagged {
                 report.warn(
-                    "An Extract or Luma Key from an older project measures brightness differently from the reference; it will key differently when read back.",
+                    "An Extract or Luma Key from an older project measures brightness differently from the reference, and an Extract's Softness and matte differ; it will key differently when read back.",
                 );
             }
         }

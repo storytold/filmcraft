@@ -17,7 +17,7 @@ use crate::mask::{Mask, TrackMethod};
 pub use audio::{GEQ10_LABELS, GEQ20_LABELS, GEQ30_LABELS, PREMIERE_AUDIO_EFFECTS};
 
 mod vfx;
-pub use vfx::{EASINGS, ECHO_OPERATORS, FRAME_LAYOUTS, LIGHT_IDS, SIMPLE_BLEND, TRACK_CHOICES, auto_point, ultra_key_setting};
+pub use vfx::{EASINGS, ECHO_OPERATORS, FRAME_LAYOUTS, LIGHT_IDS, SIMPLE_BLEND, TRACK_CHOICES, auto_point, reference_ultra_key_setting, ultra_key_setting};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EffectKind {
@@ -102,6 +102,9 @@ impl EffectDef {
         if carries_reference_selection(self.id) {
             params.insert(REFERENCE_SELECTION.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if takes_reference_key(self.id) {
+            params.insert(REFERENCE_KEY.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
@@ -133,7 +136,10 @@ pub fn takes_reference_curves(effect: &str) -> bool {
 /// brightness: Rec.601 luma on the encoded (display) values, 0.299 R' + 0.587 G' + 0.114 B'
 /// (#6388). [`EffectDef::instance`] writes it on every new instance, so every path that builds one
 /// from the definition gets it. An instance saved without it keeps the brightness it was made
-/// with, so opening a saved project never changes its picture. It is not a declared parameter:
+/// with, so opening a saved project never changes its picture. On Extract it also selects the
+/// reference's Softness (a ramp centred on each level, Softness × (White − Black) / 127.5 levels
+/// wide, a hard band with Black in and White out at 0) and a matte that is the display value. It
+/// is not a declared parameter:
 /// Effect Controls and `effects.list` don't show it, `effects.setParam` and the keyframe commands
 /// refuse it, and Reset leaves it as it is.
 pub const REFERENCE_LUMA: &str = "reference_luma";
@@ -147,6 +153,29 @@ pub fn takes_reference_luma(effect: &str) -> bool {
 /// instance saved without the flag.
 pub fn uses_reference_luma(e: &EffectInstance) -> bool {
     matches!(e.params.get(REFERENCE_LUMA).map(|p| &p.value), Some(ParamValue::Bool(true)))
+}
+
+/// Hidden per-instance flag, `true` on a Color Key or Ultra Key made after their mattes were fitted
+/// to the reference (#6388). Color Key: a pixel is keyed when its display colour, in 8-bit steps,
+/// is within Color Tolerance of the key by Euclidean RGB distance (a hard matte); Edge Thin erodes
+/// (positive) or grows (negative) the matte by a square of that many whole pixels; Edge Feather
+/// blurs it. Ultra Key: the matte follows the key colour's chroma direction, Transparency scales it,
+/// Shadow and Highlight open darker and brighter colours, Pedestal is applied last, and Setting
+/// Default no longer overrides the sliders. [`EffectDef::instance`] writes it on every new
+/// instance; an instance saved without it keeps the matte it was made with. It is not a declared
+/// parameter: Effect Controls and `effects.list` don't show it, `effects.setParam` and the
+/// keyframe commands refuse it, and Reset leaves it as it is.
+pub const REFERENCE_KEY: &str = "reference_key";
+
+/// The effects that carry [`REFERENCE_KEY`]: Color Key and Ultra Key.
+pub fn takes_reference_key(effect: &str) -> bool {
+    matches!(effect, "color_key" | "ultra_key")
+}
+
+/// Whether `e` keys as the reference does ([`REFERENCE_KEY`]); `false` for an instance saved
+/// without the flag.
+pub fn uses_reference_key(e: &EffectInstance) -> bool {
+    matches!(e.params.get(REFERENCE_KEY).map(|p| &p.value), Some(ParamValue::Bool(true)))
 }
 
 /// Hidden per-instance flag, `true` on an instance made after its effect was changed to turn the
@@ -1119,7 +1148,11 @@ mod tests {
             // every declared parameter, and nothing else but the hidden reference flags
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
-            assert!(extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_CURVES, REFERENCE_LUMA, REFERENCE_SELECTION].contains(&k.as_str())), "{}: {extra:?}", e.id);
+            assert!(
+                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_CURVES, REFERENCE_LUMA, REFERENCE_SELECTION, REFERENCE_KEY].contains(&k.as_str())),
+                "{}: {extra:?}",
+                e.id
+            );
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");

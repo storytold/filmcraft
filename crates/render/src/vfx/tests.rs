@@ -751,6 +751,173 @@ fn color_replace_keeps_the_pixels_brightness_on_new_instances() {
     assert!((0..3).all(|k| close(hot[k], red[k], 1e-4)), "super-white {hot:?}, red {red:?}");
 }
 
+/// A row of `n` pixels: key green (0, 177, 64) on the left `half` of them, skin (224, 172, 140) on
+/// the rest, as 8-bit display colours.
+fn green_then_skin(n: usize, half: usize) -> Image {
+    let cs: Vec<([f32; 3], f32)> = (0..n).map(|x| (if x < half { [0.0, 177.0, 64.0] } else { [224.0, 172.0, 140.0] }, 1.0)).collect();
+    patches(&cs)
+}
+
+fn color_key_at(tol: f64, thin: f64, feather: f64, saved: bool) -> EffectInstance {
+    let mut e = inst("color_key");
+    set(&mut e, "color", ParamValue::Color([0.0, 177.0 / 255.0, 64.0 / 255.0, 1.0]));
+    setf(&mut e, "tolerance", tol);
+    setf(&mut e, "thin", thin);
+    setf(&mut e, "feather", feather);
+    if saved {
+        e.params.remove(filmcraft_project::effect::REFERENCE_KEY);
+    }
+    e
+}
+
+fn alphas(o: &Image) -> Vec<f32> {
+    (0..o.w).map(|x| o.get(x, 0)[3]).collect()
+}
+
+/// #6388: on a new Color Key the matte is hard (a pixel is keyed or kept), Edge Feather softens
+/// the edge into the kept side and the keyed side, and a wider Feather softens over more pixels.
+/// A saved instance (no `reference_key` flag) keeps its earlier edge.
+#[test]
+fn color_key_feather_softens_the_edge_on_new_instances() {
+    let img = green_then_skin(64, 32);
+    let hard = alphas(&run("color_key", &color_key_at(50.0, 0.0, 0.0, false), &img, &cx()));
+    assert!(hard.iter().all(|&a| a == 0.0 || a == 1.0), "a new Color Key's matte is hard: {hard:?}");
+    let soft = |f: f64| alphas(&run("color_key", &color_key_at(50.0, 0.0, f, false), &img, &cx()));
+    let (a, b) = (soft(5.0), soft(20.0));
+    let count = |v: &[f32]| v.iter().filter(|&&a| a > 0.01 && a < 0.99).count();
+    assert!(count(&a) >= 2, "Feather 5 leaves no soft edge: {a:?}");
+    assert!(count(&b) > count(&a), "Feather 20 is not softer than 5: {} against {}", count(&b), count(&a));
+    assert!(a[31] > 0.0 && a[32] < 1.0, "the feather reaches both sides of the edge: {a:?}");
+    // the earlier model had its own soft edge between keyed and kept, so a gradient from the key to
+    // skin has fractional alphas on a saved instance and none on a new one
+    let n = 200;
+    let ramp = patches(
+        &(0..n)
+            .map(|x| {
+                let t = x as f32 / (n - 1) as f32;
+                ([224.0 * t, 177.0 - 5.0 * t, 64.0 + 76.0 * t], 1.0)
+            })
+            .collect::<Vec<_>>(),
+    );
+    let partial = |v: &[f32]| v.iter().any(|&a| a > 0.01 && a < 0.99);
+    assert!(!partial(&alphas(&run("color_key", &color_key_at(50.0, 0.0, 0.0, false), &ramp, &cx()))));
+    assert!(partial(&alphas(&run("color_key", &color_key_at(50.0, 0.0, 0.0, true), &ramp, &cx()))), "a saved Color Key renders as before");
+}
+
+/// #6388: Edge Thin erodes the kept matte by that many whole pixels, a negative value grows it;
+/// a saved instance ignores Edge Thin as it always did.
+#[test]
+fn color_key_negative_thin_grows_the_matte_on_new_instances() {
+    let img = green_then_skin(64, 32);
+    let kept = |thin: f64, saved: bool| alphas(&run("color_key", &color_key_at(50.0, thin, 0.0, saved), &img, &cx())).iter().filter(|&&a| a > 0.5).count();
+    let (grown, plain, thinned) = (kept(-3.0, false), kept(0.0, false), kept(3.0, false));
+    assert!(grown > plain && plain > thinned, "kept pixels: grown {grown}, plain {plain}, thinned {thinned}");
+    assert_eq!(plain - thinned, 3, "Edge Thin 3 takes three pixels off the kept side");
+    assert_eq!(grown - plain, 3, "Edge Thin -3 gives three pixels back");
+    let a = alphas(&run("color_key", &color_key_at(50.0, 3.0, 0.0, true), &img, &cx()));
+    let b = alphas(&run("color_key", &color_key_at(50.0, 0.0, 0.0, true), &img, &cx()));
+    assert_eq!(a, b, "a saved Color Key does not read Edge Thin");
+}
+
+/// #6388: Color Tolerance is a Euclidean distance in 8-bit RGB: a colour 40 from the key in one
+/// channel is keyed at Tolerance 50, a lighter one 30 off in every channel (about 52) and one 40
+/// off in two channels (about 57) are not, and Tolerance 100 keys them.
+#[test]
+fn color_key_tolerance_is_an_rgb_distance_on_new_instances() {
+    let img = patches(&[([0.0, 177.0, 64.0], 1.0), ([0.0, 177.0, 104.0], 1.0), ([30.0, 207.0, 94.0], 1.0), ([0.0, 137.0, 104.0], 1.0)]);
+    let at = |tol: f64| alphas(&run("color_key", &color_key_at(tol, 0.0, 0.0, false), &img, &cx()));
+    assert_eq!(at(50.0), vec![0.0, 0.0, 1.0, 1.0]);
+    // 55 keys the 52 patch but not the 57 one: Euclidean, not the sum of differences (which keys
+    // neither) or the largest (which keys both)
+    assert_eq!(at(55.0), vec![0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(at(100.0), vec![0.0, 0.0, 0.0, 0.0]);
+}
+
+fn ultra_green_picture() -> Image {
+    // key green, then teal, dark green, light green, skin and mid grey
+    patches(&[
+        ([0.0, 177.0, 64.0], 1.0),
+        ([0.0, 140.0, 120.0], 1.0),
+        ([20.0, 90.0, 40.0], 1.0),
+        ([120.0, 200.0, 120.0], 1.0),
+        ([224.0, 172.0, 140.0], 1.0),
+        ([128.0, 128.0, 128.0], 1.0),
+    ])
+}
+
+fn ultra_at(set_values: &[(&str, f64)], saved: bool) -> EffectInstance {
+    let mut e = inst("ultra_key");
+    set(&mut e, "key_color", ParamValue::Color([0.0, 177.0 / 255.0, 64.0 / 255.0, 1.0]));
+    for (k, v) in set_values {
+        setf(&mut e, k, *v);
+    }
+    if saved {
+        e.params.remove(filmcraft_project::effect::REFERENCE_KEY);
+    }
+    e
+}
+
+/// #6388: on a new Ultra Key Pedestal acts at Setting Default and takes opacity away from the
+/// colours near the key (not from the key's far colours), and the key itself and far colours stay
+/// as they were. A saved instance (no `reference_key` flag) still ignores Pedestal at Setting
+/// Default, where the preset's value wins.
+#[test]
+fn ultra_key_pedestal_reduces_near_green_alpha_at_setting_default() {
+    let img = ultra_green_picture();
+    let at = |ped: f64, saved: bool| alphas(&run("ultra_key", &ultra_at(&[("pedestal", ped)], saved), &img, &cx()));
+    let (low, high) = (at(0.0, false), at(50.0, false));
+    for x in [1, 2, 3] {
+        assert!(high[x] < low[x] - 0.02, "patch {x}: Pedestal 50 {} is not below Pedestal 0 {}", high[x], low[x]);
+    }
+    assert!(high[0] < 0.01 && high[4] > 0.99 && high[5] > 0.99, "key stays keyed, far colours opaque: {high:?}");
+    assert_eq!(at(0.0, true), at(50.0, true), "a saved Ultra Key keeps the Default preset's Pedestal");
+}
+
+/// #6388: Transparency scales how much of the matte is open (a lower value opens the near-green
+/// colours more), and Shadow and Highlight open darker and brighter colours than the key.
+#[test]
+fn ultra_key_transparency_shadow_and_highlight_move_the_matte_on_new_instances() {
+    let img = ultra_green_picture();
+    let at = |k: &str, v: f64| alphas(&run("ultra_key", &ultra_at(&[(k, v)], false), &img, &cx()));
+    let (lo, hi) = (at("transparency", 20.0), at("transparency", 80.0));
+    assert!(lo[1] > hi[1] && lo[3] > hi[3], "Transparency 20 {lo:?} should be more opaque than 80 {hi:?}");
+    // dark green is darker than the key, light green brighter
+    assert!(at("shadow", 100.0)[2] > at("shadow", 0.0)[2] + 0.2, "Shadow opens dark green");
+    assert!(at("highlight", 50.0)[3] > at("highlight", 0.0)[3] + 0.05, "Highlight opens light green");
+    assert!((at("shadow", 100.0)[3] - at("shadow", 0.0)[3]).abs() < 1e-6, "Shadow leaves brighter colours alone");
+    assert!((at("highlight", 50.0)[2] - at("highlight", 0.0)[2]).abs() < 1e-6, "Highlight leaves darker colours alone");
+}
+
+/// #6388: a new Extract's Softness ramps across each level, centred on it, so a grey at the Black
+/// level is half way, a grey inside the band is white and one beyond the White ramp is black; the
+/// band is wider for the same Softness when Black and White are further apart. Softness 0 is hard,
+/// a grey at Black in and a grey at White out. A saved instance keeps its one-sided ramp.
+#[test]
+fn extract_softness_ramps_across_the_levels_on_new_instances() {
+    let grey = |g: &[f32]| patches(&g.iter().map(|&v| ([v; 3], 1.0)).collect::<Vec<_>>());
+    let img = grey(&[30.0, 64.0, 128.0, 192.0, 226.0]);
+    let extract = |soft: f64, saved: bool| {
+        let mut e = inst("extract");
+        for (k, v) in [("black", 64.0), ("white", 192.0), ("softness", soft)] {
+            setf(&mut e, k, v);
+        }
+        if saved {
+            e.params.remove(filmcraft_project::effect::REFERENCE_LUMA);
+        }
+        let o = run("extract", &e, &img, &cx());
+        (0..5).map(|x| enc_px(&o, x, 0)[0]).collect::<Vec<_>>()
+    };
+    let hard = extract(0.0, false);
+    assert_eq!(hard.iter().map(|v| v.round()).collect::<Vec<_>>(), [0.0, 1.0, 1.0, 0.0, 0.0], "hard band: {hard:?}");
+    let soft = extract(25.0, false);
+    assert!(close(soft[1], 0.5, 0.01) && close(soft[3], 0.5, 0.01), "half way at both levels: {soft:?}");
+    assert!(soft[0] < 0.01 && soft[2] > 0.99 && soft[4] < 0.01, "outside and inside the ramps: {soft:?}");
+    let wide = extract(75.0, false);
+    assert!(wide[0] > soft[0] && wide[4] > soft[4], "a larger Softness reaches further out: {wide:?}");
+    let saved = extract(25.0, true);
+    assert!(saved[1] < 0.01, "a saved Extract keeps its ramp above the level, so Black itself is 0: {saved:?}");
+}
+
 #[test]
 fn lights_add_light_around_highlights() {
     let mut img = solid(48, 48, [0.05, 0.05, 0.05]);
