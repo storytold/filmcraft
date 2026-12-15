@@ -71,6 +71,18 @@ fn tmp(name: &str) -> (tempfile::TempDir, String) {
     (d, p.to_string_lossy().to_string())
 }
 
+/// Rate-control mode for the export tests: Intel-only setups refuse CBR/VBR
+/// with `intel-cqp-required` (the export path passes that through), so those
+/// run explicit CQP; machines that honour VBR keep testing VBR.
+fn export_bitrate_mode() -> BitrateMode {
+    use filmcraft_platform::vaapi::encode::{Config, RcMode, VaEncoder};
+    let cfg = Config { width: 320, height: 240, rc: RcMode::Vbr, ..Default::default() };
+    match VaEncoder::new(cfg) {
+        Err(why) if why.contains("intel-cqp-required") => BitrateMode::Cqp,
+        _ => BitrateMode::Vbr1Pass,
+    }
+}
+
 fn decode(path: &str) -> Vec<Arc<filmcraft_frame::VideoFrame>> {
     // Software decode on purpose: this test verifies the encoder's output, and reading it back
     // through the VA-API hardware decoder would put a second hardware run (decode) in the same
@@ -163,7 +175,7 @@ fn hevc_exports_through_vaapi() {
         path: path.clone(),
         include_audio: false,
         bitrate_kbps: 10_000,
-        bitrate_mode: BitrateMode::Vbr1Pass,
+        bitrate_mode: export_bitrate_mode(),
         ..Default::default()
     };
     let before = hw_encode_stats();
@@ -204,7 +216,7 @@ fn h264_exports_through_vaapi_when_hardware_is_asked() {
         path: path.clone(),
         include_audio: false,
         bitrate_kbps: 10_000,
-        bitrate_mode: BitrateMode::Vbr1Pass,
+        bitrate_mode: export_bitrate_mode(),
         hardware_encoding: HardwareEncoding::Auto,
         ..Default::default()
     };
@@ -252,7 +264,7 @@ fn hdr_sequences_export_as_main_10_through_vaapi() {
         path: path.clone(),
         include_audio: false,
         bitrate_kbps: 10_000,
-        bitrate_mode: BitrateMode::Vbr1Pass,
+        bitrate_mode: export_bitrate_mode(),
         ..Default::default()
     };
     let before = hw_encode_stats();
@@ -324,9 +336,9 @@ fn colours_survive_vaapi_hevc_encoding() {
             pixel_aspect: None,
             level: None,
         };
-        // Dave's rule: no silent CQP substitution in VaEncoder::new. On an Intel-only
-        // setup it refuses CBR/VBR with the intel-cqp-required report; this colours
-        // check then opts into CQP explicitly, like the export factory does.
+        // No silent CQP substitution in VaEncoder::new: an Intel-only setup
+        // refuses CBR/VBR with intel-cqp-required, so this colours check opts
+        // into CQP explicitly.
         let mut enc = match VaEncoder::new(cfg.clone()) {
             Ok(enc) => enc,
             Err(why) if cfg.rc != RcMode::Cqp && why.contains("intel-cqp-required") => VaEncoder::new(Config { rc: RcMode::Cqp, ..cfg }).unwrap(),
@@ -414,9 +426,9 @@ fn colours_survive_vaapi_rgba_pictures() {
             pixel_aspect: None,
             level: None,
         };
-        // Dave's rule: no silent CQP substitution in VaEncoder::new. On an Intel-only
-        // setup it refuses CBR/VBR with the intel-cqp-required report; this colours
-        // check then opts into CQP explicitly, like the export factory does.
+        // No silent CQP substitution in VaEncoder::new: an Intel-only setup
+        // refuses CBR/VBR with intel-cqp-required, so this colours check opts
+        // into CQP explicitly.
         let mut enc = match VaEncoder::new(cfg.clone()) {
             Ok(enc) => enc,
             Err(why) if cfg.rc != RcMode::Cqp && why.contains("intel-cqp-required") => VaEncoder::new(Config { rc: RcMode::Cqp, ..cfg }).unwrap(),
