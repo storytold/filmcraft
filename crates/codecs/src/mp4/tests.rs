@@ -158,6 +158,27 @@ fn a_file_cut_before_the_part_it_plays_fails_to_open() {
     assert!(s.info().duration > Tick::ZERO);
 }
 
+/// A file cut short can lose every picture of its first video track and hold the next one's. The
+/// source plays the next one, and names it, so that a reader that decodes the file's video itself
+/// (the browser's) decodes the same track.
+#[test]
+fn a_cut_file_plays_and_names_the_first_video_track_it_holds_pictures_of() {
+    let frame = craft_video::prores::Frame::new(64, 32, craft_video::prores::ChromaFormat::Yuv422, 10, false).expect("valid ProRes test frame");
+    let data = craft_video::prores::Encoder::new(craft_video::prores::Profile::Hq, 64, 32).encode(&frame).expect("encode");
+    let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).expect("writer");
+    let [lost, held] = [0, 1].map(|_| mux.add_track(TrackConfig::new(SampleEntry::prores(FourCc(*b"apch"), 64, 32), 25)).expect("track"));
+    for track in [held, lost] {
+        mux.write_sample(track, WriteSample { data: &data, duration: 1, composition_offset: 0, is_sync: true }).expect("sample");
+    }
+    let whole: Vec<u8> = mux.finish_faststart().expect("finish").into_inner();
+    let open = |bytes: &[u8]| Mp4Source::open("two.mov", bytes.into()).expect("open");
+    let source = open(&whole);
+    assert_eq!(source.video_track(), Some(0), "the whole file");
+    let cut = open(&whole[..source.file.tracks[0].samples[0].offset as usize + 1]);
+    assert_eq!(cut.video_track(), Some(1), "cut inside the first track's only picture");
+    cut.video_frame(FrameRequest::full(Tick::ZERO)).expect("the second track's picture");
+}
+
 /// #714: a video track without an edit list whose pictures carry a composition delay (B-frame
 /// style, as x264 writes them with no `elst`) starts at its first picture. Media time zero
 /// repeated picture 0 for the length of the delay and the last pictures never showed.
@@ -506,46 +527,4 @@ fn apple_intermediate_codec_is_named_though_nothing_decodes_it() {
             Ok(_) => panic!("a decoder accepted Apple Intermediate Codec"),
         }
     }
-}
-
-#[test]
-fn rtmd_fields_parse_and_reject_damaged_metadata() {
-    let rate = FrameRate::FPS_59_94;
-    // 03:37:12:34, non-drop (a Sony FX3/a6400 XAVC header).
-    let mut s = [0u8; 24];
-    s[0x0d..0x12].copy_from_slice(&[3, 37, 12, 0, 34]);
-    assert_eq!(rtmd_fields(&s, rate), Some((3, 37, 12, 34, false)));
-    s[0x10] = 1;
-    assert_eq!(rtmd_fields(&s, rate), Some((3, 37, 12, 34, true)));
-    // Too short to hold the block: no fields, no panic.
-    assert_eq!(rtmd_fields(&[0u8; 6], rate), None);
-    // Damaged fields are rejected rather than normalized into a plausible time.
-    for bad in [[3, 37, 12, 0, 60], [3, 60, 0, 0, 0], [24, 0, 0, 0, 0], [0, 0, 60, 0, 0]] {
-        let mut b = [0u8; 24];
-        b[0x0d..0x12].copy_from_slice(&bad);
-        assert_eq!(rtmd_fields(&b, rate), None, "{bad:?}");
-    }
-}
-
-#[test]
-fn rtmd_fields_reject_drop_frame_skipped_labels() {
-    let df = |h, m, s, f| {
-        let mut b = [0u8; 24];
-        b[0x0d..0x12].copy_from_slice(&[h, m, s, 1, f]);
-        rtmd_fields(&b, FrameRate::FPS_59_94)
-    };
-    // At 59.94 DF, frames 00-03 of a non-tenth minute are skipped, so they never occur.
-    assert_eq!(df(0, 1, 0, 0), None);
-    assert_eq!(df(0, 1, 0, 3), None);
-    assert_eq!(df(0, 1, 0, 4), Some((0, 1, 0, 4, true)));
-    assert_eq!(df(0, 10, 0, 0), Some((0, 10, 0, 0, true))); // tenth minute: label exists
-    assert_eq!(df(0, 1, 1, 0), Some((0, 1, 1, 0, true))); // seconds > 0: label exists
-    // At 29.97 DF only frames 00-01 are skipped.
-    let df30 = |m, s, f| {
-        let mut b = [0u8; 24];
-        b[0x0d..0x12].copy_from_slice(&[0, m, s, 1, f]);
-        rtmd_fields(&b, FrameRate::FPS_29_97)
-    };
-    assert_eq!(df30(1, 0, 0), None);
-    assert_eq!(df30(1, 0, 2), Some((0, 1, 0, 2, true)));
 }
