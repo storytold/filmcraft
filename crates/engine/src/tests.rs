@@ -1992,7 +1992,8 @@ fn a_refused_command_that_edited_nothing_leaves_a_saved_project_saved() {
         ("file.newSequence", json!({"mix": "Quad"}), false),
         ("file.newSequence", json!({"video": 257}), false),
         ("file.newSequence", json!({"fps": 1001}), false),
-        ("timeline.place", json!({"item": item, "track": "new", "audioTrack": "A99", "time": 0}), true),
+        // a missing track is refused before the new one is added (#6492)
+        ("timeline.place", json!({"item": item, "track": "new", "audioTrack": "A99", "time": 0}), false),
         ("timeline.place", json!({"items": [item, 999_999], "track": "V1", "time": 0}), true),
         ("graphics.template.apply", json!({"template": template, "values": {"noSuchProperty": "x"}}), true),
     ];
