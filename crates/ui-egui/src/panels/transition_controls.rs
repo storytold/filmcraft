@@ -208,6 +208,9 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
         });
         Divider::horizontal().show(ui);
         for pd in def.map(|d| d.params.as_slice()).unwrap_or(&[]) {
+            if x.effect.effect == "shape_flow" && pd.id == "direction" && matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1))) {
+                continue;
+            }
             if x.effect.effect == "stretch_wipe" && pd.id == "angle" && !matches!(x.effect.param("direction").map(|p| &p.value), Some(Choice(STRETCH_CUSTOM))) {
                 continue;
             }

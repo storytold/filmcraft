@@ -31,7 +31,30 @@ fn content_bounds(a: &Image, b: &Image) -> Option<(f32, f32, f32, f32)> {
     (x0 < x1 && y0 < y1).then_some((x0 as f32, y0 as f32, x1 as f32, y1 as f32))
 }
 
-pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
+// A missing style is a saved directional reveal, even though new instances use Aperture.
+pub(super) fn shape_aperture(e: &filmcraft_project::EffectInstance) -> bool {
+    e.effect == "shape_flow" && matches!(e.param("style").map(|p| &p.value), Some(filmcraft_project::ParamValue::Choice(1)))
+}
+
+fn aperture(t: &Tx, reverse: bool) -> Image {
+    let shape = t.choice("shape");
+    let st = WipeStyle { feather: t.px("softness"), border: 0.0, border_color: [0.0; 4], aa: 1.0 };
+    let distance = |x, y| shape_dist(shape, x - t.wf * 0.5, y - t.hf * 0.5);
+    // Concave shapes can reach their greatest distance between the corners.
+    let (_, cover) = super::wipe::field_range(t.wf, t.hf, &distance);
+    let open = (2.0 * t.p - 1.0).abs().powi(2);
+    let margin = (st.feather + st.aa) * 0.5;
+    // Leave a small window at the handoff. In reverse only the outermost tips remain.
+    let tip = cover * 0.025;
+    let radius = if reverse { (cover - tip) * (1.0 - open) - margin * open } else { tip + (cover + margin - tip) * open };
+    paint(t.w, t.h, |x, y| {
+        let src = if t.p < 0.5 { t.pa(x, y) } else { t.pb(x, y) };
+        let d = distance(x, y) - radius;
+        wipe_px(&st, [0.0; 4], src, if reverse { -d } else { d })
+    })
+}
+
+pub(super) fn apply(id: &str, t: &Tx, reverse_aperture: bool) -> Option<Image> {
     let p = t.p;
     let (w, h) = (t.wf, t.hf);
     let env = bell(p);
@@ -142,6 +165,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 (shape_dist(shape, u, v) + delay * 1.5) * size * 0.5
             })
         }
+        "shape_flow" if shape_aperture(t.e) => aperture(t, reverse_aperture),
         "shape_flow" => {
             let shape = t.choice("shape");
             let (dx, dy) = t.dir();

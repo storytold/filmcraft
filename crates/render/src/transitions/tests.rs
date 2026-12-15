@@ -40,7 +40,7 @@ fn mean_abs(a: &Image, b: &Image) -> f32 {
     a.px.iter().zip(&b.px).map(|(x, y)| (x - y).abs()).sum::<f32>() / a.px.len() as f32
 }
 
-fn timed_flicker(effect: EffectInstance) -> filmcraft_project::Transition {
+fn timed_transition(effect: EffectInstance) -> filmcraft_project::Transition {
     filmcraft_project::Transition {
         id: filmcraft_project::TransitionId(1),
         effect,
@@ -55,7 +55,7 @@ fn timed_flicker(effect: EffectInstance) -> filmcraft_project::Transition {
 
 #[test]
 fn flicker_holds_whole_frames_relative_to_the_start() {
-    let mut tr = timed_flicker(filmcraft_project::find_effect("flicker").unwrap().instance());
+    let mut tr = timed_transition(filmcraft_project::find_effect("flicker").unwrap().instance());
     let frame = Tick(10);
     for frames in [60, 83] {
         tr.duration = Tick(frames * frame.0);
@@ -77,7 +77,7 @@ fn flicker_holds_whole_frames_relative_to_the_start() {
 fn flicker_blend_still_works_when_the_hold_spans_the_transition() {
     let a = Image::filled(2, 2, [1.0, 0.0, 0.0, 1.0]);
     let b = Image::filled(2, 2, [0.0, 0.0, 1.0, 1.0]);
-    let mut tr = timed_flicker(filmcraft_project::find_effect("flicker").unwrap().instance());
+    let mut tr = timed_transition(filmcraft_project::find_effect("flicker").unwrap().instance());
     tr.duration = Tick(100);
     tr.effect.param_mut("hold_frames").unwrap().value = ParamValue::Float(10.0);
     for reverse in [false, true] {
@@ -133,7 +133,7 @@ fn earthquake_without_the_new_controls_keeps_its_zoom_even_at_zero_shake() {
 fn flicker_blend_eases_during_the_last_hold() {
     let a = Image::filled(2, 2, [1.0, 0.0, 0.0, 1.0]);
     let b = Image::filled(2, 2, [0.0, 0.0, 1.0, 1.0]);
-    let mut tr = timed_flicker(filmcraft_project::find_effect("flicker").unwrap().instance());
+    let mut tr = timed_transition(filmcraft_project::find_effect("flicker").unwrap().instance());
     tr.effect.param_mut("hold_frames").unwrap().value = ParamValue::Float(10.0);
     for reverse in [false, true] {
         tr.reverse = reverse;
@@ -386,6 +386,9 @@ fn every_parameter_changes_the_picture() {
             {
                 bw.value = ParamValue::Float(6.0);
             }
+            if d.id == "shape_flow" && pd.id == "direction" {
+                base.param_mut("style").unwrap().value = ParamValue::Choice(0);
+            }
             if d.id == "stretch_wipe" && pd.id == "angle" {
                 base.param_mut("direction").unwrap().value = ParamValue::Choice(4);
             }
@@ -401,7 +404,7 @@ fn every_parameter_changes_the_picture() {
             // Hold Frames requires the timeline frame duration.
             let render = |effect: &EffectInstance, p: f32| {
                 if d.id == "flicker" {
-                    let tr = timed_flicker(effect.clone());
+                    let tr = timed_transition(effect.clone());
                     let t = tr.start + Tick((p * tr.duration.0 as f32).round() as i64);
                     apply_timed(&tr, &a, &b, t, Tick(10), 1.0)
                 } else {
@@ -459,6 +462,65 @@ fn linear_wipe_reveals_from_the_trailing_side() {
     let m = apply(&e, &a, &b, 0.5);
     assert_eq!(m.get(2, 10), b.get(2, 10));
     assert_eq!(m.get(W - 3, 10), a.get(W - 3, 10));
+}
+
+#[test]
+fn shape_flow_aperture_crops_each_source_over_lower_tracks() {
+    let (a, b) = (frame_a(), frame_b());
+    let e = filmcraft_project::find_effect("shape_flow").unwrap().instance();
+    for (p, source) in [(0.25, &a), (0.5, &b), (0.75, &b)] {
+        let mask = apply(&e, &a, &b, p);
+        assert_eq!(mask.get(4, H / 2), [0.0; 4], "outside at {p}");
+        let centre = mask.get(W / 2, H / 2);
+        assert!(centre[3] > 0.5);
+        for (actual, expected) in centre.iter().zip(source.get(W / 2, H / 2)) {
+            assert!((actual - expected * centre[3]).abs() < 1e-5);
+        }
+        // A marker stays registered until the aperture closes over it.
+        let marker = (W / 2 + 12, H / 2);
+        let expected = if p == 0.5 { [0.0; 4] } else { source.get(marker.0, marker.1) };
+        assert_eq!(mask.get(marker.0, marker.1), expected);
+        let mut lower = paint(W, H, |_, _| [0.0, 1.0, 0.0, 1.0]);
+        crate::blend::composite(&mut lower, &mask, 1.0, crate::blend::Blend::Normal);
+        assert_eq!(lower.get(4, H / 2), [0.0, 1.0, 0.0, 1.0]);
+    }
+}
+
+#[test]
+fn shape_flow_without_style_keeps_the_opaque_reveal() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut reveal = filmcraft_project::find_effect("shape_flow").unwrap().instance();
+    reveal.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    let mut old = reveal.clone();
+    old.params.remove("style");
+    for p in [0.25, 0.5, 0.75] {
+        let frame = apply(&old, &a, &b, p);
+        assert!(frame.px.chunks_exact(4).all(|px| (px[3] - 1.0).abs() < 1e-6));
+        assert_eq!(frame.px, apply(&reveal, &a, &b, p).px);
+    }
+}
+
+#[test]
+fn shape_flow_reverse_opens_a_hole_without_swapping_the_cut() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut tr = timed_transition(filmcraft_project::find_effect("shape_flow").unwrap().instance());
+    tr.reverse = true;
+    let at = |i: i64| apply_timed(&tr, &a, &b, tr.start + Tick(i * 20), Tick(20), 1.0);
+    assert_eq!(at(0).px, a.px);
+    assert_eq!(at(30).px, b.px);
+    for (i, src) in [(7, &a), (14, &a), (15, &b), (22, &b)] {
+        let frame = at(i);
+        assert_eq!(frame.get(W / 2, H / 2), [0.0; 4]);
+        let mut lower = paint(W, H, |x, _| if x < W as f32 * 0.5 { [1.0; 4] } else { [0.0, 0.0, 0.0, 1.0] });
+        crate::blend::composite(&mut lower, &frame, 1.0, crate::blend::Blend::Normal);
+        assert_eq!(lower.get(W / 2 - 1, H / 2), [1.0; 4]);
+        assert_eq!(lower.get(W / 2, H / 2), [0.0, 0.0, 0.0, 1.0]);
+        let corner = frame.get(0, 0);
+        assert!(corner[3] > 0.5);
+        for (actual, expected) in corner.iter().zip(src.get(0, 0)) {
+            assert!((actual - expected * corner[3]).abs() < 1e-5);
+        }
+    }
 }
 
 #[test]

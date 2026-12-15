@@ -308,6 +308,31 @@ fn both_transition_editors_show_the_rendered_seed_and_commit_whole_numbers() {
 }
 
 #[test]
+fn shape_flow_saved_reveal_retains_direction_across_aperture_and_undo() {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition("shape_flow", EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.params.remove("style");
+    let mut d = Driver::with_session(session);
+    d.click(&format!("timeline.transition.{id}"));
+    let direction = "effectControls.transition.param.direction";
+    d.click(direction);
+    d.click("effectControls.transition.param.direction.option.1");
+    d.click("effectControls.transition.param.style");
+    d.click("effectControls.transition.param.style.option.1");
+    assert!(d.find(direction).is_none());
+    assert!(d.find("effectControls.transition.param.softness").is_some());
+    d.exec("edit.undo", json!({}));
+    assert!(d.find(direction).is_some());
+    assert_eq!(d.transition(id).unwrap()["params"]["direction"], json!({"Choice":1}));
+    d.exec("edit.redo", json!({}));
+    assert!(d.find(direction).is_none());
+}
+
+#[test]
 fn stretch_wipe_custom_angle_survives_direction_changes() {
     use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
     let mut session = demo_session();
