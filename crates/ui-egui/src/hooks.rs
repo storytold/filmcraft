@@ -118,7 +118,7 @@ pub type SystemThemeFn = Box<dyn Fn(&egui::Context) -> Option<egui::Theme>>;
 // Kept for readers not yet migrated: RelinkHint; remove when they migrate
 #[derive(Clone, Debug)]
 pub struct RelinkHint {
-    /// `media.relink`, `media.attachProxies` or `media.reconnectFullRes`.
+    /// `media.relink`, `media.replaceFootage`, `media.attachProxies` or `media.reconnectFullRes`.
     pub command: String,
     /// Its parameters, without `"path"`.
     pub params: serde_json::Value,

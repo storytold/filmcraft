@@ -688,7 +688,11 @@ pub fn poll(s: &mut Session) {
                     && unchanged_since_start(&s.project, o, &pj.started_from)
             }),
         };
-        for JobOutput { item, .. } in &changed {
+        for JobOutput { item, path, .. } in &changed {
+            // Only Replace Footage removes the start entry. Other rejected copies remain available.
+            if !pj.started_from.iter().any(|(id, ..)| id == item) {
+                discard_unused_output(s, path);
+            }
             let name = s.project.item(*item).map_or_else(|| format!("item {}", item.0), |i| i.name.clone());
             s.error_toast("job", format!("{name} changed while its copy was made; the copy was not applied"));
         }
@@ -713,7 +717,7 @@ pub fn poll(s: &mut Session) {
 /// while the job ran, as nothing read it since; a file written over that FilmCraft hasn't read
 /// again since is not seen.
 pub(crate) fn unchanged_since_start(p: &Project, out: &JobOutput, started: &[(ItemId, String, Tick)]) -> bool {
-    let Some((_, path, dur)) = started.iter().find(|(i, ..)| *i == out.item) else { return true };
+    let Some((_, path, dur)) = started.iter().find(|(i, ..)| *i == out.item) else { return false };
     let Some((clip, now, _)) = media_path(p, out.item) else { return false };
     now == *path && clip.info.duration == *dur && clip.original().is_some_and(|record| out.origin.describes(&record))
 }
@@ -1161,5 +1165,34 @@ fn has_file_media(s: &Session) -> std::result::Result<(), String> {
         Ok(())
     } else {
         Err("the project has no file-based media".into())
+    }
+}
+
+/// Delete an obsolete job-owned output only when current and undoable states do not use it.
+fn discard_unused_output(s: &mut Session, path: &str) {
+    let canonical = std::fs::canonicalize(path).ok();
+    let mut seen = std::collections::HashSet::new();
+    let mut references = |media: &MediaRef| {
+        let MediaRef::File { path: used } = media else { return false };
+        if used == path {
+            return true;
+        }
+        if !seen.insert(used.clone()) {
+            return false;
+        }
+        let followed = s.media.follow(used).ok();
+        followed.as_deref() == Some(path)
+            || canonical.as_ref().is_some_and(|output| followed.and_then(|p| std::fs::canonicalize(p).ok()).as_ref() == Some(output))
+    };
+    let mut projects = std::iter::once(s.project.as_ref()).chain(s.history.undo.iter().chain(&s.history.redo).map(|(_, p, ..)| p.as_ref()));
+    if projects.any(|project| {
+        project.items.values().any(|item| item.as_media().is_some_and(|m| references(&m.media) || m.proxy.as_ref().is_some_and(&mut references)))
+    }) {
+        return;
+    }
+    if let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        s.error_toast("job", format!("could not remove obsolete job output {path}: {error}"));
     }
 }

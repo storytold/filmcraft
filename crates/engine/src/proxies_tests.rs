@@ -915,11 +915,12 @@ fn a_finished_job_of_a_replaced_project_applies_nothing() {
     let out = root.join("copy.mov");
     make_movie(&out, DemoScene::Aurora, W, H, 12);
     let output = job_output(&s, items[0], &out);
+    let started = (items[0], media_file(&s, items[0]), s.project.item(items[0]).unwrap().duration());
     let pending = |epoch| crate::proxies::PendingJob {
         job: u64::MAX,
         on_done: crate::proxies::OnDone::ReplaceMedia,
         outputs: std::sync::Arc::new(std::sync::Mutex::new(vec![output.clone()])),
-        started_from: Vec::new(),
+        started_from: vec![started.clone()],
         epoch,
     };
     s.media_jobs.push(pending(s.document_epoch.wrapping_sub(1)));
@@ -1503,7 +1504,7 @@ fn copy_now(s: &Session, item: ItemId) -> (SharedSource, FileRecord) {
 }
 
 /// `out`, a job's output on `item`, encoded from a copy of the item's file as it is now.
-fn job_output(s: &Session, item: ItemId, out: &Path) -> crate::proxies::JobOutput {
+pub(crate) fn job_output(s: &Session, item: ItemId, out: &Path) -> crate::proxies::JobOutput {
     output_of(s, item, out, copy_now(s, item))
 }
 
