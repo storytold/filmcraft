@@ -85,7 +85,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Add Flash Cue Marker…",
             &["Markers"],
             None,
-            r#"{"time":ticks?,"name":str?,"comment":str?,"color":label_or_hex?,"author":str?,"durationFrames":n?}"#,
+            r#"{"time|frame|seconds|timecode":ticks?,"name":str?,"comment":str?,"color":label_or_hex?,"author":str?,"durationFrames":n?}"#,
             has_seq,
             add_flash_cue,
         ),

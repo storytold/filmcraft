@@ -45,37 +45,37 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "masks.set",
             "Change Mask",
-            r#"{"clip":id?,"effect":index|id?,"mask":n?,"name":str?,"inverted":bool?,"mode":"none|add|subtract|intersect|lighten|darken|difference"?,"trackMethod":"position|positionRotation|positionScaleRotation"?,"feather":px?,"opacity":pct?,"expansion":px?,"path":path?,"time":ticks?,"merge":key?,"begin":bool?}"#,
+            r#"{"clip":id?,"effect":index|id?,"mask":n?,"name":str?,"inverted":bool?,"mode":"none|add|subtract|intersect|lighten|darken|difference"?,"trackMethod":"position|positionRotation|positionScaleRotation"?,"feather":px?,"opacity":pct?,"expansion":px?,"path":path?,"time|frame|seconds|timecode":ticks?,"merge":key?,"begin":bool?}"#,
             set,
         ),
         spec(
             "masks.moveVertex",
             "Move Mask Vertex",
-            r#"{"clip":id?,"effect":index|id?,"mask":n?,"vertex":n|"vertices":[n],"handle":"point"|"in"|"out"?,"to":[x,y]?|"delta":[dx,dy]?,"breakHandles":bool?,"time":ticks?,"merge":key?,"begin":bool?}"#,
+            r#"{"clip":id?,"effect":index|id?,"mask":n?,"vertex":n|"vertices":[n],"handle":"point"|"in"|"out"?,"to":[x,y]?|"delta":[dx,dy]?,"breakHandles":bool?,"time|frame|seconds|timecode":ticks?,"merge":key?,"begin":bool?}"#,
             move_vertex,
         ),
         spec(
             "masks.translate",
             "Move Mask",
-            r#"{"clip":id?,"effect":index|id?,"mask":n?,"delta":[dx,dy],"time":ticks?,"merge":key?,"begin":bool?}"#,
+            r#"{"clip":id?,"effect":index|id?,"mask":n?,"delta":[dx,dy],"time|frame|seconds|timecode":ticks?,"merge":key?,"begin":bool?}"#,
             translate,
         ),
         spec(
             "masks.addVertex",
             "Add Mask Vertex",
-            r#"{"clip":id?,"effect":index|id?,"mask":n?,"after":n,"at":[x,y],"time":ticks?,"merge":key?,"begin":bool?}"#,
+            r#"{"clip":id?,"effect":index|id?,"mask":n?,"after":n,"at":[x,y],"time|frame|seconds|timecode":ticks?,"merge":key?,"begin":bool?}"#,
             add_vertex,
         ),
         spec(
             "masks.removeVertex",
             "Delete Mask Vertex",
-            r#"{"clip":id?,"effect":index|id?,"mask":n?,"vertex":n,"time":ticks?,"merge":key?,"begin":bool?}"#,
+            r#"{"clip":id?,"effect":index|id?,"mask":n?,"vertex":n,"time|frame|seconds|timecode":ticks?,"merge":key?,"begin":bool?}"#,
             remove_vertex,
         ),
         spec(
             "masks.track",
             "Track Selected Mask",
-            r#"{"clip":id?,"effect":index|id?,"mask":n?,"direction":"forward"|"backward"?,"frames":n?,"method":"position|positionRotation|positionScaleRotation"?,"wait":bool?}"#,
+            r#"{"clip":id?,"effect":index|id?,"mask":n?,"direction":"forward"|"backward"?,"frames":n?,"method":"position|positionRotation|positionScaleRotation"?,"time|frame|seconds|timecode":ticks?,"wait":bool?}"#,
             track,
         ),
         spec(
@@ -87,7 +87,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         spec(
             "masks.roundCorners",
             "Round Mask Corners",
-            r#"{"clip":id?,"effect":index|id?,"mask":n?,"radius":px,"vertices":[n]?,"time":ticks?,"merge":key?,"begin":bool?}"#,
+            r#"{"clip":id?,"effect":index|id?,"mask":n?,"radius":px,"vertices":[n]?,"time|frame|seconds|timecode":ticks?,"merge":key?,"begin":bool?}"#,
             round_corners,
         ),
         CommandSpec {
@@ -106,7 +106,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "List Masks",
             menu: &[],
             shortcut: None,
-            params: r#"{"clip":id?,"time":ticks?}"#,
+            params: r#"{"clip":id?,"time|frame|seconds|timecode":ticks?}"#,
             enabled: has_seq,
             run: list,
             journal: false,

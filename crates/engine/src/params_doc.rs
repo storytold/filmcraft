@@ -3,11 +3,6 @@
 
 use serde_json::Value;
 
-/// The time keys a command can take in any of these forms, bare or after a prefix (`time`,
-/// `startTime`, `introFrames`); see `commands::time_p`.
-const TIME: [(&str, &str); 6] =
-    [("time", "Time"), ("frame", "Frame"), ("frames", "Frames"), ("seconds", "Seconds"), ("timecode", "Timecode"), ("ticks", "Ticks")];
-
 /// The keys a params doc names, or `None` when the doc isn't only `{..}` objects joined by `|`
 /// (prose after it, or an open `…` such as `…settings params`): such a command isn't checked.
 /// A key is a quoted name followed by `:` (or `?:`) at the object's top level; `"a|b":` names
@@ -50,23 +45,11 @@ pub fn doc_keys(doc: &str) -> Option<Vec<&str>> {
     (depth == 0 && objects > 0).then_some(keys)
 }
 
-/// `Some(prefix)` when `key` is a time key, bare (`seconds`) or after a prefix (`startSeconds`).
-fn time_prefix(key: &str) -> Option<&str> {
-    TIME.iter().find_map(|(bare, cap)| if key == *bare { Some("") } else { key.strip_suffix(cap).filter(|p| !p.is_empty()) })
-}
-
-/// Does a command whose doc names `doc` take `key`? Besides the doc's own keys: `wait`, which
-/// frontends add to long commands; `clip` for `clips` and back, as `clips_p` reads either; `item`
-/// for `items` and back, as the project-item helpers read either; and
-/// every form of a time key it takes (`time_p` reads `time`, `frame`, `seconds` or `timecode`, and
-/// `delta` comes with `deltaFrames`).
+/// Does a command whose doc names `doc` take `key`? Only the doc's own keys, and `wait`, which
+/// frontends add to long commands. Nothing is inferred: a handler that also reads another
+/// spelling (`clip` for `clips`, `frame` for `time`) says so in its doc as `"clips|clip":`.
 fn takes(doc: &[&str], key: &str) -> bool {
-    let pair = |a: &str, b: &str| (key == a && doc.contains(&b)) || (key == b && doc.contains(&a));
-    if key == "wait" || doc.contains(&key) || pair("clip", "clips") || pair("item", "items") {
-        return true;
-    }
-    let Some(prefix) = time_prefix(key) else { return false };
-    doc.iter().any(|d| time_prefix(d) == Some(prefix) || (!prefix.is_empty() && *d == prefix))
+    key == "wait" || doc.contains(&key)
 }
 
 /// The top-level keys of `params` that command `id` doesn't take, by its params doc. Empty for an

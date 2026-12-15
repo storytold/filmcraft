@@ -80,7 +80,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Edit Search Bin",
             &[],
             None,
-            r#"{"bin":id,"name":str?,"column":str?,"operator|op":str?,"text":str?,"rows":[..]?,"matchAll":bool?,"caseSensitive":bool?}"#,
+            r#"{"bin":id,"name":str?,"column":str?,"operator|op":str?,"text":str?,"rows":[..]?,"matchAll":bool?,"caseSensitive":bool? (column, operator, matchAll and caseSensitive change the query only together with text or rows)}"#,
             always,
             edit_search_bin,
         ),
@@ -149,7 +149,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Selection…",
             &["File", "Get Media File Properties for"],
             Some("Cmd+Shift+H"),
-            r#"{"items":[id]?}"#,
+            r#"{"items|item":[id]?}"#,
             has_media_selection,
             media_properties,
         ),
@@ -174,24 +174,24 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         // ---------------- Edit ----------------
         spec("edit.find", "Find…", &["Edit"], Some("Cmd+F"), FIND_PARAMS, always, find),
         spec("edit.findNext", "Find Next", &["Edit"], None, "{}", has_find, find_next),
-        spec("edit.editOriginal", "Edit Original", &["Edit"], Some("Cmd+E"), r#"{"items":[id]?}"#, has_original, edit_original),
+        spec("edit.editOriginal", "Edit Original", &["Edit"], Some("Cmd+E"), r#"{"items|item":[id]?}"#, has_original, edit_original),
         // Project panel context menu (not in the File menu): reveal the clip's media file.
-        query("file.reveal", "Reveal in Finder", &[], None, r#"{"items":[id]?}"#, has_file_selection, edit_original),
+        query("file.reveal", "Reveal in Finder", &[], None, r#"{"items|item":[id]?}"#, has_file_selection, edit_original),
         // ---------------- Clip ----------------
         spec(
             "clip.editOffline",
             "Edit Offline…",
             &["Clip"],
             None,
-            r#"{"item":id?,"mediaName":str?,"tapeName":str?,"description":str?,"scene":str?,"shot":str?,"logNote":str?}"#,
+            r#"{"item|items":id?,"mediaName":str?,"tapeName":str?,"description":str?,"scene":str?,"shot":str?,"logNote":str?}"#,
             has_offline_selection,
             edit_offline,
         ),
         spec("clip.restoreCaptionsFromSource", "Restore Captions from Source Clip", &["Clip"], None, "{}", no_embedded_captions, |_, _| {
             Err(EngineError::Other(NO_CAPTIONS.into()))
         }),
-        spec("clip.updateMetadata", "Update Metadata…", &["Clip"], None, r#"{"items":[id]?}"#, has_file_selection, update_metadata),
-        query("clip.generateAudioWaveform", "Generate Audio Waveform", &["Clip"], None, r#"{"items":[id]?}"#, has_audio_selection, generate_waveform),
+        spec("clip.updateMetadata", "Update Metadata…", &["Clip"], None, r#"{"items|item":[id]?}"#, has_file_selection, update_metadata),
+        query("clip.generateAudioWaveform", "Generate Audio Waveform", &["Clip"], None, r#"{"items|item":[id]?}"#, has_audio_selection, generate_waveform),
         spec(
             "clip.automateToSequence",
             "Automate to Sequence…",

@@ -80,7 +80,8 @@ fn unknown_params_by_the_params_doc() {
     }
 }
 
-/// `timeline.razor` documents `time`; `time_p` also reads `frame`, `seconds` and `timecode`.
+/// `timeline.razor` declares `time` and the other forms `time_p` reads: `frame`, `seconds` and
+/// `timecode`.
 #[test]
 fn every_time_form_is_taken_and_a_typo_is_not() {
     for key in ["time", "frame", "seconds", "timecode"] {
@@ -123,7 +124,7 @@ fn keys_a_shared_helper_reads_are_taken() {
         "mixer.clearLane",
         "mixer.writeAutomation",
     ];
-    let cases: [(&[&str], Value); 26] = [
+    let cases: [(&[&str], Value); 31] = [
         (&masks, json!({"time": 0, "merge": "drag-1", "begin": true})),
         (&keyframes, json!({"mask": 0, "merge": true, "begin": true})),
         (&["effects.setInterpolation"], json!({"time": 0})),
@@ -145,12 +146,18 @@ fn keys_a_shared_helper_reads_are_taken() {
         (&["project.freeform.reset", "project.freeform.restoreArrangement"], json!({"width": 800})),
         (&["mediaBrowser.import"], json!({"path": "a"})),
         (&["mediaBrowser.openInSource"], json!({"paths": ["a"]})),
-        (&["presets.apply"], json!({"name": "a"})),
+        (&["presets.apply", "presets.applyEffect"], json!({"name": "a"})),
         (&["multicam.cut"], json!({"clips": [1], "audioOnly": true})),
         (&["multicam.switchAngle", "multicam.cut", "multicam.cutToCamera"], json!({"camera": 1, "pageRelative": true})),
         (&["sequence.removeTransition"], json!({"transition": 1})),
         (&["timeline.rateStretch"], json!({"deltaFrames": 2})),
         (&["markers.addFlashCue"], json!({"durationFrames": 2})),
+        (&["clip.enable", "multicam.cut", "sequence.joinThroughEdits"], json!({"clip": 1})),
+        // read through a copy of the params handed to another handler
+        (&["file.exportEdl", "file.exportFcp7Xml", "file.exportFcpxml", "file.exportOtio"], json!({"sequence": 1})),
+        (&["media.reconnectFullRes", "media.replaceFootage"], json!({"confirmScriptSameFootage": true, "alignTimecode": true})),
+        (&["media.replaceFootage"], json!({"match": {"fileName": true}})),
+        (&["graphics.newText", "graphics.newShape", "graphics.newRectangle"], json!({"frame": 1, "timecode": "00:00:01:00"})),
     ];
     let mut warned = Vec::new();
     for (ids, params) in cases {
@@ -164,6 +171,23 @@ fn keys_a_shared_helper_reads_are_taken() {
     assert_eq!(warned, Vec::<String>::new());
     for id in ["graphics.alignGroup.top", "graphics.alignSelection.left", "graphics.distribute", "graphics.distributeHorizontally"] {
         assert_eq!(unknown_params(id, &json!({"layer": 0})), ["layer"], "{id}");
+    }
+}
+
+/// Only the spellings a doc declares are taken: no other form of a key is inferred from its name,
+/// so a key the handler never reads still warns.
+#[test]
+fn a_spelling_the_doc_does_not_declare_warns() {
+    let rows: [(&str, Value, &str); 6] = [
+        ("media.search", json!({"items": [1]}), "items"),
+        ("timeline.razor", json!({"clips": [1]}), "clips"),
+        ("timeline.razor", json!({"frames": 30}), "frames"),
+        ("timeline.razor", json!({"ticks": 123}), "ticks"),
+        ("file.newBin", json!({"parentTime": 1}), "parentTime"),
+        ("project.editSearchBin", json!({"bin": 1, "opp": "matches"}), "opp"),
+    ];
+    for (id, params, key) in rows {
+        assert_eq!(unknown_params(id, &params), [key], "{id} {params}");
     }
 }
 

@@ -1313,15 +1313,15 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         c(
             "project.freeform.move",
             "Move Clip Cards",
-            r#"{"items":[id]?,"x":f32,"y":f32,"snap":bool?,"width":f32?} | {"positions":{"<id>":[x,y]},"width":f32?}"#,
+            r#"{"items|item":[id]?,"x":f32,"y":f32,"snap":bool?,"width":f32?} | {"positions":{"<id>":[x,y]},"width":f32?}"#,
             always,
             freeform_move,
         ),
-        c("project.freeform.resize", "Clip Size", r#"{"items":[id]?,"size":f32?,"step":1|-1?,"width":f32?}"#, always, freeform_resize),
+        c("project.freeform.resize", "Clip Size", r#"{"items|item":[id]?,"size":f32?,"step":1|-1?,"width":f32?}"#, always, freeform_resize),
         c("project.freeform.alignToGrid", "Align to Grid", r#"{"bin":binId?,"grid":f32?,"width":f32?}"#, always, freeform_align),
         c("project.freeform.reset", "Reset to Grid", r#"{"bin":binId?,"width":f32?}"#, always, freeform_reset),
-        c("project.freeform.stack", "Stack Clips", r#"{"items":[id]?,"width":f32?}"#, always, |s, p| freeform_stack(s, p, true)),
-        c("project.freeform.unstack", "Unstack Clips", r#"{"items":[id]?,"width":f32?}"#, always, |s, p| {
+        c("project.freeform.stack", "Stack Clips", r#"{"items|item":[id]?,"width":f32?}"#, always, |s, p| freeform_stack(s, p, true)),
+        c("project.freeform.unstack", "Unstack Clips", r#"{"items|item":[id]?,"width":f32?}"#, always, |s, p| {
             s.one_undo_step("Unstack Clips", |s| freeform_stack(s, p, false))
         }),
         c("project.freeform.saveArrangement", "Save Arrangement", r#"{"name":str,"bin":binId?,"width":f32?}"#, always, arrangement_save),

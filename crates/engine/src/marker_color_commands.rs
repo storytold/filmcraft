@@ -16,7 +16,7 @@ use crate::{Result, Session};
 /// The id prefix; the rest is the label's built-in name in lowercase (`markers.add.rose`).
 pub const PREFIX: &str = "markers.add.";
 
-const PARAMS: &str = r#"{"target":"program|source"?,"time":ticks?,"name":str?,"comment":str?,"author":str?,"durationFrames":i64?}"#;
+const PARAMS: &str = r#"{"target":"program|source"?,"time|frame|seconds|timecode":ticks?,"name":str?,"comment":str?,"author":str?,"durationFrames":i64?}"#;
 
 macro_rules! color_cmd {
     ($id:literal, $label:literal, $l:expr) => {

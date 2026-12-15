@@ -469,13 +469,13 @@ fn spec(id: &'static str, label: &'static str, params: &'static str, enabled: En
 
 pub fn commands() -> Vec<CommandSpec> {
     vec![
-        spec("essentialSound.inspect", "Inspect Essential Sound", r#"{"clips":[id]?}"#, always, inspect, false),
-        spec("essentialSound.setType", "Set Audio Type", r#"{"clips":[id]?,"type":"dialogue|music|sfx|ambience"}"#, has_seq, set_type, true),
-        spec("essentialSound.clearType", "Clear Audio Type", r#"{"clips":[id]?}"#, has_seq, clear_type, true),
+        spec("essentialSound.inspect", "Inspect Essential Sound", r#"{"clips|clip":[id]?}"#, always, inspect, false),
+        spec("essentialSound.setType", "Set Audio Type", r#"{"clips|clip":[id]?,"type":"dialogue|music|sfx|ambience"}"#, has_seq, set_type, true),
+        spec("essentialSound.clearType", "Clear Audio Type", r#"{"clips|clip":[id]?}"#, has_seq, clear_type, true),
         spec(
             "essentialSound.set",
             "Essential Sound Setting",
-            r#"{"clips":[id]?,"key":"repair.noise.on|repair.noise.amount|repair.humHz|clarity.eqPreset|creative.reverbPreset|ducking.reduceDb|volume.levelDb|mute|…","value":any,"values":{key:value}?,"begin":bool?}"#,
+            r#"{"clips|clip":[id]?,"key":"repair.noise.on|repair.noise.amount|repair.humHz|clarity.eqPreset|creative.reverbPreset|ducking.reduceDb|volume.levelDb|mute|…","value":any,"values":{key:value}?,"begin":bool?}"#,
             has_seq,
             set,
             true,
@@ -483,14 +483,14 @@ pub fn commands() -> Vec<CommandSpec> {
         spec(
             "essentialSound.applyPreset",
             "Apply Sound Preset",
-            r#"{"clips":[id]?,"preset":str,"type":"dialogue|music|sfx|ambience"?}"#,
+            r#"{"clips|clip":[id]?,"preset":str,"type":"dialogue|music|sfx|ambience"?}"#,
             has_seq,
             apply_preset,
             true,
         ),
-        spec("essentialSound.savePreset", "Save Sound Preset", r#"{"clips":[id]?,"name":str}"#, has_seq, save_preset, true),
-        spec("essentialSound.deletePreset", "Delete Sound Preset", r#"{"name":str,"type":"dialogue|music|sfx|ambience"?}"#, always, delete_preset, true),
-        spec("essentialSound.autoMatch", "Auto-Match Loudness", r#"{"clips":[id]?,"target":lufs?}"#, has_seq, auto_match, true),
-        spec("essentialSound.generateDucking", "Generate Ducking Keyframes", r#"{"clips":[id]?}"#, has_seq, generate_ducking, true),
+        spec("essentialSound.savePreset", "Save Sound Preset", r#"{"clips|clip":[id]?,"name":str}"#, has_seq, save_preset, true),
+        spec("essentialSound.deletePreset", "Delete Sound Preset", r#"{"name|preset":str,"type":"dialogue|music|sfx|ambience"?}"#, always, delete_preset, true),
+        spec("essentialSound.autoMatch", "Auto-Match Loudness", r#"{"clips|clip":[id]?,"target":lufs?}"#, has_seq, auto_match, true),
+        spec("essentialSound.generateDucking", "Generate Ducking Keyframes", r#"{"clips|clip":[id]?}"#, has_seq, generate_ducking, true),
     ]
 }

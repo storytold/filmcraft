@@ -694,7 +694,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Add Caption at Playhead",
             &["Sequence", "Captions"],
             Some("Cmd+Alt+C"),
-            r#"{"track":id|"C1"?,"text":str?,"time":ticks?,"seconds":f64?,"durationSeconds":f64=3}"#,
+            r#"{"track":id|"C1"?,"text":str?,"time|frame|timecode":ticks?,"seconds":f64?,"durationSeconds":f64=3}"#,
             has_seq,
             |s, p| {
                 // a caption track is created when the sequence has none
@@ -717,7 +717,7 @@ pub fn commands() -> Vec<CommandSpec> {
                 Ok(json!({"caption": id.0}))
             },
         ),
-        spec("captions.split", "Split Caption", &[], None, r#"{"caption":id?,"time":ticks?}"#, has_captions, |s, p| {
+        spec("captions.split", "Split Caption", &[], None, r#"{"caption":id?,"time|frame|seconds|timecode":ticks?}"#, has_captions, |s, p| {
             let t = time_p(s, p, "").unwrap_or(s.playhead());
             let explicit = u64_p(p, "caption").map(ClipId);
             let ids = s.edit_sequence("Split Caption", |q, ctx, st| {

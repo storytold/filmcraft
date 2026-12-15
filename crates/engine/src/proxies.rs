@@ -902,7 +902,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Create Proxies…",
             menu: &["Clip", "Proxy"],
             shortcut: None,
-            params: r#"{"items":[id]?,"preset":"prores_proxy_quarter|prores_proxy_half|prores_lt_half|h264_quarter|h264_half"?,"destination":str?,"attach":bool=true,"wait":bool=false}"#,
+            params: r#"{"items|item":[id]?,"preset":"prores_proxy_quarter|prores_proxy_half|prores_lt_half|h264_quarter|h264_half"?,"destination":str?,"attach":bool=true,"wait":bool=false}"#,
             enabled: has_file_media,
             run: create,
             journal: true,
@@ -965,7 +965,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Detach Proxies",
             menu: &["Clip", "Proxy"],
             shortcut: None,
-            params: r#"{"items":[id]?}"#,
+            params: r#"{"items|item":[id]?}"#,
             enabled: has_file_media,
             run: |s, p| {
                 let items = items_param(s, p);
@@ -990,7 +990,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Reconnect Full Resolution Media…",
             menu: &["Clip", "Proxy"],
             shortcut: None,
-            params: r#"{"item":id,"path":str,"force":bool=false}"#,
+            params: r#"{"item":id,"path":str,"force":bool=false,"confirmScriptSameFootage":bool=false,"alignTimecode":bool=false}"#,
             enabled: has_file_media,
             run: |s, p| {
                 let item = u64_p(p, "item").map(ItemId).ok_or_else(|| bad("media.reconnectFullRes", "need `item`"))?;
