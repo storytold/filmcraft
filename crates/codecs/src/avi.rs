@@ -159,6 +159,16 @@ fn deferred(e: &craft_media::avi::Error) -> bool {
     matches!(e, craft_media::avi::Error::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock)
 }
 
+/// A chunk read at open: `None` when it fails, but a read still being fetched fails the open,
+/// which is tried again once the bytes are there ([`deferred`]).
+fn read_at_open(read: Result<Vec<u8>, craft_media::avi::Error>) -> crate::Result<Option<Vec<u8>>> {
+    match read {
+        Ok(b) => Ok(Some(b)),
+        Err(e) if deferred(&e) => Err(CodecError::Container(e.to_string())),
+        Err(_) => Ok(None),
+    }
+}
+
 /// The pixel aspect a video properties header declares (OpenDML AVI File Format Extensions 1.02,
 /// `VideoPropHeader`): `dwFrameAspectRatio` (bytes 20..24) is the frame's display width : height
 /// as two 16-bit halves, width in the high one (`0x00040003` is 4:3), for a frame of
@@ -250,16 +260,15 @@ fn audio_codec(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream, w: &Wa
         (Id::Ac3, _) => (ACodec::Framed { ts: craft_media::mpegts::Codec::Ac3, layer: 0 }, "AC-3".into()),
         (Id::Aac, _) => match aac_codec(file, bytes, s, st, &p.extradata, w)? {
             Some(aac) => aac,
-            None => {
-                let name = "AAC (unsupported)".to_string();
-                (ACodec::Unsupported(name.clone()), name)
-            }
+            None => unsupported("AAC (unsupported)".into()),
         },
-        _ => {
-            let name = format!("audio format 0x{:04X}", w.format_tag);
-            (ACodec::Unsupported(name.clone()), name)
-        }
+        _ => unsupported(format!("audio format 0x{:04X}", w.format_tag)),
     })
+}
+
+/// A stream listed as `name`, whose reads are refused.
+fn unsupported(name: String) -> (ACodec, String) {
+    (ACodec::Unsupported(name.clone()), name)
 }
 
 /// AAC stream `s` as our decoder plays it, and its label; `None` when no configuration our decoder
@@ -273,11 +282,8 @@ fn aac_codec(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream, config: 
     // the first frame hides none), and HE-AAC with implicit signalling from AAC-LC
     let mut units = Vec::new();
     for (k, c) in st.chunks.iter().enumerate().take(8) {
-        match file.read_chunk_range(bytes, s, k, 0, (c.size as usize).min(crate::audio::MAX_AAC_PROBE_UNIT)) {
-            Ok(u) => units.push(u),
-            // a read still being fetched fails the open, which is tried again once the bytes are there
-            Err(e) if deferred(&e) => return Err(CodecError::Container(e.to_string())),
-            Err(_) => {}
+        if let Some(u) = read_at_open(file.read_chunk_range(bytes, s, k, 0, (c.size as usize).min(crate::audio::MAX_AAC_PROBE_UNIT)))? {
+            units.push(u);
         }
     }
     let framed = units.iter().find_map(|u| adts_split(u)).map(|(asc, _)| asc);
@@ -434,6 +440,18 @@ fn split_frames(
     (pieces, first, samples, info)
 }
 
+/// Packet start positions: each packet starts where the ones before it, `lengths` long, end.
+fn running_starts(lengths: impl IntoIterator<Item = i64>) -> Vec<i64> {
+    lengths
+        .into_iter()
+        .scan(0i64, |t, k| {
+            let start = *t;
+            *t = t.saturating_add(k);
+            Some(start)
+        })
+        .collect()
+}
+
 impl AviSource {
     pub fn open(name: &str, bytes: Arc<[u8]>) -> crate::Result<Self> {
         Self::open_reader(name, Arc::new(filmcraft_media::reader::MemReader(bytes)))
@@ -565,14 +583,8 @@ impl AviSource {
             let (pieces, first, starts) = match &codec {
                 ACodec::Pcm(cfg) => {
                     let block = usize::from(w.block_align.max(1)).max((usize::from(cfg.bits).div_ceil(8)) * channels as usize);
-                    let mut t = 0i64;
-                    let mut starts = Vec::with_capacity(st.chunks.len());
-                    for c in &st.chunks {
-                        starts.push(t);
-                        t = t.saturating_add((c.size as usize / block) as i64);
-                    }
                     let (pieces, first) = whole_chunks(st);
-                    (pieces, first, starts)
+                    (pieces, first, running_starts(st.chunks.iter().map(|c| (c.size as usize / block) as i64)))
                 }
                 ACodec::Framed { ts, .. } => {
                     let (pieces, first, samples, info) = split_frames(&file, &bytes, s, ts);
@@ -580,22 +592,12 @@ impl AviSource {
                         sample_rate = i.sample_rate.max(1);
                         channels = i.channels.max(1);
                     }
-                    let mut t = 0i64;
-                    let starts = samples
-                        .iter()
-                        .map(|&k| {
-                            let s = t;
-                            t = t.saturating_add(i64::from(k));
-                            s
-                        })
-                        .collect();
-                    (pieces, first, starts)
+                    (pieces, first, running_starts(samples.iter().map(|&k| i64::from(k))))
                 }
                 ACodec::Aac { rate, channels: n, frame, .. } => {
                     (sample_rate, channels) = (*rate, *n);
-                    let starts = (0..st.chunks.len()).map(|k| (k as i64).saturating_mul(*frame)).collect();
                     let (pieces, first) = whole_chunks(st);
-                    (pieces, first, starts)
+                    (pieces, first, running_starts(st.chunks.iter().map(|_| *frame)))
                 }
                 ACodec::Unsupported(_) => (Vec::new(), Vec::new(), Vec::new()),
             };

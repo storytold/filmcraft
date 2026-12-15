@@ -390,8 +390,14 @@ pub fn aac_output_rate<'a>(asc: &[u8], first_units: impl IntoIterator<Item = &'a
     craft_audio::aac::output_rate(asc, first_units)
 }
 
-/// Most bytes read from one AAC access unit when probing for HE-AAC at open (8 channels × 6144 bits).
-pub(crate) const MAX_AAC_PROBE_UNIT: usize = 8 * 6144 / 8;
+/// The most bytes an AAC access unit of `channels` channels can hold: the decoder's input buffer
+/// is 6144 bits a channel (ISO/IEC 14496-3).
+pub(crate) const fn max_aac_unit(channels: usize) -> usize {
+    channels.saturating_mul(6144 / 8)
+}
+
+/// Most bytes read from one AAC access unit when probing for HE-AAC at open (8 channels).
+pub(crate) const MAX_AAC_PROBE_UNIT: usize = max_aac_unit(8);
 
 /// Whether [`PacketDecoder::aac`] decodes the SBR high band of an AAC core at `core` Hz to play
 /// it at `rate` (HE-AAC).
