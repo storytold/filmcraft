@@ -55,6 +55,7 @@ const OP_BOKEH_BOOST: u32 = 33u;
 const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
+const OP_LUMETRI_TONE: u32 = 37u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -552,6 +553,140 @@ fn color_op(op: u32, c: vec3<f32>) -> vec3<f32> {
     }
 }
 
+// ---- Color Grading's reference-shaped tone stage (#6495), `filmcraft_render::lumetri_tone::Tone`
+// p0 = gains, 2^exposure; p1 = contrast exponent, highlights (amp, p, q); p2 = shadows (amp, p, q),
+// whites gain; p3 = blacks offset, faded lift, lift exponent, fall; p4.x = fall exponent
+
+// `x^y` for positive y; 0 at and below 0 (`lumetri_tone::pw`)
+fn tone_pw(x: f32, y: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    return pow(x, y);
+}
+
+fn tone_light(v: f32) -> f32 {
+    return tone_pw(v, 2.4);
+}
+
+fn tone_signal(l: f32) -> f32 {
+    return tone_pw(l, 1.0 / 2.4);
+}
+
+// `lumetri_tone::light_x` / `signal_x`: the same power above 1, the value itself below 0
+fn tone_light_x(v: f32) -> f32 {
+    if v < 0.0 {
+        return v;
+    }
+    return tone_light(v);
+}
+
+fn tone_signal_x(l: f32) -> f32 {
+    if l < 0.0 {
+        return l;
+    }
+    return tone_signal(l);
+}
+
+fn tone_bump(x: f32, k: vec3<f32>) -> f32 {
+    return x + k.x * tone_pw(x, k.y) * tone_pw(1.0 - x, k.z);
+}
+
+// Exposure, Contrast, Highlights and Shadows on one signal value (`Tone::curve`); what lies
+// outside 0..1 passes through on top of the curve's value
+fn tone_curve(v0: f32) -> f32 {
+    let e = u.p0.w;
+    var v = 0.0;
+    var excess = 0.0;
+    if e > 1.0 {
+        let c = clamp(v0, 0.0, 1.0);
+        v = tone_signal(1.0 - tone_pw(1.0 - tone_light(c), e));
+        excess = v0 - c;
+    } else if v0 > 0.0 {
+        let g = tone_signal(tone_light(v0) * e);
+        v = clamp(g, 0.0, 1.0);
+        excess = g - v;
+    } else {
+        excess = v0;
+    }
+    let k = u.p1.x;
+    if v < 0.5 {
+        v = 0.5 * tone_pw(2.0 * v, k);
+    } else {
+        v = 1.0 - 0.5 * tone_pw(2.0 * (1.0 - v), k);
+    }
+    v = tone_signal(clamp(tone_bump(tone_light(v), u.p1.yzw), 0.0, 1.0));
+    return clamp(tone_bump(v, u.p2.xyz), 0.0, 1.0) + excess;
+}
+
+// `Tone::apply` on an SDR grading signal
+fn lumetri_tone(c0: vec3<f32>) -> vec3<f32> {
+    let c = c0;
+    let lo = min(min(c.x, c.y), c.z);
+    let hi = max(max(c.x, c.y), c.z);
+    let llo = tone_light_x(lo);
+    let span = tone_light_x(hi) - llo;
+    var v: vec3<f32>;
+    if span > 1e-9 {
+        let nlo = tone_light_x(tone_curve(lo));
+        let d = tone_light_x(tone_curve(hi)) - nlo;
+        v = vec3(
+            tone_signal_x(nlo + (tone_light_x(c.x) - llo) / span * d),
+            tone_signal_x(nlo + (tone_light_x(c.y) - llo) / span * d),
+            tone_signal_x(nlo + (tone_light_x(c.z) - llo) / span * d),
+        );
+    } else {
+        v = vec3(tone_curve(c.x), tone_curve(c.y), tone_curve(c.z));
+    }
+    // whites and blacks: each channel
+    let w = u.p2.w;
+    let b = u.p3.x;
+    var q = v * w;
+    if w > 1.0 {
+        q = min(q, vec3(1.0));
+    }
+    var l = vec3(tone_light_x(q.x), tone_light_x(q.y), tone_light_x(q.z));
+    if b >= 0.0 {
+        l = l + b * (vec3(1.0) - l);
+    } else {
+        // crushing stops at black; a negative channel passes through
+        let cr = max((l + vec3(b)) / (1.0 + b), vec3(0.0));
+        l = vec3(select(cr.x, l.x, l.x < 0.0), select(cr.y, l.y, l.y < 0.0), select(cr.z, l.z, l.z < 0.0));
+    }
+    // faded film: on luminance
+    let lift = u.p3.y;
+    let lift_p = u.p3.z;
+    let fall = u.p3.w;
+    let fall_p = u.p4.x;
+    if lift <= 0.0 && fall <= 0.0 {
+        return vec3(tone_signal_x(l.x), tone_signal_x(l.y), tone_signal_x(l.z));
+    }
+    let y = luma709(l);
+    let yv = tone_signal(y);
+    var up = 0.0;
+    if yv < 0.5 {
+        up = lift * tone_pw(1.0 - 2.0 * yv, lift_p);
+    }
+    var down = 0.0;
+    if yv > 0.5 {
+        down = fall * tone_pw(2.0 * yv - 1.0, fall_p);
+    }
+    // `k * y` is `tone_light(yv - down)` (see `Tone::apply`: the same argument gives exactly 0)
+    var k = 1.0;
+    var base = y;
+    if yv > 1e-6 {
+        k = tone_light((yv - down) / yv);
+        base = tone_light(yv - down);
+    }
+    let add = tone_light(yv + up - down) - base;
+    let o = l * k + vec3(add);
+    return vec3(
+        tone_signal_x(select(o.x, max(o.x, 0.0), l.x >= 0.0)),
+        tone_signal_x(select(o.y, max(o.y, 0.0), l.y >= 0.0)),
+        tone_signal_x(select(o.z, max(o.z, 0.0), l.z >= 0.0)),
+    );
+}
+
 fn lumetri_op(c: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
     let s = size();
     let creative_on = u.i1.x != 0u;
@@ -820,6 +955,17 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
                 return vec4(warning_col * a, a);
             }
             let res = vec3(enc_to_linear_limiter(out_enc.x), enc_to_linear_limiter(out_enc.y), enc_to_linear_limiter(out_enc.z));
+            return vec4(res * a, a);
+        }
+        case OP_LUMETRI_TONE: {
+            let o = ld(p);
+            let a = o.a;
+            if a <= 1e-6 {
+                return o;
+            }
+            // no upper clamp: the stage keeps what lies above white (`dec` would cut it)
+            let t = max(lumetri_tone(enc(o.rgb / a * u.p0.xyz)), vec3(0.0));
+            let res = vec3(srgb_to_linear1(t.x), srgb_to_linear1(t.y), srgb_to_linear1(t.z));
             return vec4(res * a, a);
         }
         case OP_LUMETRI: {

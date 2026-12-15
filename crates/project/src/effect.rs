@@ -93,6 +93,9 @@ impl EffectDef {
         if !reference_sign_params(self.id).is_empty() {
             params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if has_reference_tone(self.id) {
+            params.insert(REFERENCE_TONE.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
@@ -124,6 +127,26 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
         "rotate_3d" => &["rot_x", "rot_y"],
         _ => &[],
     }
+}
+
+/// Hidden per-instance flag, `true` on a Color Grading (`lumetri`) instance made after its tone
+/// controls (Exposure, Contrast, Highlights, Shadows, Whites, Blacks and Faded Film) took the
+/// reference's curves (#6495). Like [`REFERENCE_SIGN`], [`EffectDef::instance`] writes it on every
+/// new instance and documents from the reference (FCP7 XML, FCPXML, Premiere projects) are read
+/// with it; an instance saved without it keeps the curves it was graded with, so opening a saved
+/// project never changes its picture. It is not a declared parameter: Effect Controls and
+/// `effects.list` don't show it, `effects.setParam` and the keyframe commands refuse it, and Reset
+/// leaves it as it is.
+pub const REFERENCE_TONE: &str = "reference_tone";
+
+/// The Color Grading (`lumetri`) parameters whose curves [`REFERENCE_TONE`] changes: Basic
+/// Correction's Exposure, Contrast, Highlights, Shadows, Whites and Blacks, and Creative's Faded
+/// Film.
+pub const TONE_PARAMS: [&str; 7] = ["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "faded_film"];
+
+/// Whether new instances of `effect` carry [`REFERENCE_TONE`].
+pub fn has_reference_tone(effect: &str) -> bool {
+    effect == "lumetri"
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1058,10 +1081,10 @@ mod tests {
         for e in effect_defs() {
             assert!(ids.insert(e.id), "duplicate {}", e.id);
             let inst = e.instance();
-            // every declared parameter, and nothing else but the hidden reference-sign flag
+            // every declared parameter, and nothing else but the hidden reference flags
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
-            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN), "{}: {extra:?}", e.id);
+            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN || k.as_str() == REFERENCE_TONE), "{}: {extra:?}", e.id);
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");

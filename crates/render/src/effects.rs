@@ -662,15 +662,15 @@ fn lumetri(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let specular = if hdr { bf("hdr_specular") / 100.0 } else { 0.0 };
     let temp = bf("temperature") / 100.0;
     let tint = bf("tint") / 100.0;
-    let exposure = 2f32.powf(bf("exposure"));
-    let contrast = bf("contrast") / 100.0;
-    let hl = bf("highlights") / 100.0;
-    let sh = bf("shadows") / 100.0;
-    let wh = bf("whites") / 100.0;
-    let bl = bf("blacks") / 100.0;
     let sat = if basic_on { f(e, "saturation", cx) / 100.0 } else { 1.0 } * if creative_on { f(e, "creative_sat", cx) / 100.0 } else { 1.0 };
     let vib = if creative_on { f(e, "vibrance", cx) / 100.0 } else { 0.0 };
     let faded = if creative_on { f(e, "faded_film", cx) / 100.0 } else { 0.0 };
+    // #6495: an instance with REFERENCE_TONE grades SDR through the reference-shaped curves
+    let (tone, [exposure, contrast, hl, sh, wh, bl, faded]) = crate::lumetri_tone::split(
+        b(e, filmcraft_project::effect::REFERENCE_TONE) && !hdr,
+        bf("exposure"),
+        [bf("contrast") / 100.0, bf("highlights") / 100.0, bf("shadows") / 100.0, bf("whites") / 100.0, bf("blacks") / 100.0, faded],
+    );
     let st = color(e, "shadow_tint", cx);
     let ht = color(e, "highlight_tint", cx);
     let va = if vignette_on { f(e, "vignette_amount", cx) } else { 0.0 };
@@ -689,6 +689,10 @@ fn lumetri(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         // white balance + exposure in linear light
         let lin = [c[0] * gains[0] * exposure, c[1] * gains[1] * exposure, c[2] * gains[2] * exposure];
         let mut v = gs.encode(lin);
+        // the reference-shaped tone stage (the older one below is then neutral)
+        if let Some(t) = &tone {
+            v = t.apply(v);
+        }
         // whites / blacks: endpoints
         let b0 = -bl * 0.15;
         let w0 = 1.0 - wh * 0.15;
@@ -1153,6 +1157,8 @@ mod tests {
     #[test]
     fn lumetri_shadow_lift_is_unchanged_at_and_above_the_luma_floor() {
         let mut e = find_effect("lumetri").unwrap().instance();
+        // the older curves, which grades saved before #6495 keep
+        e.params.remove(filmcraft_project::effect::REFERENCE_TONE);
         e.params.get_mut("shadows").unwrap().value = ParamValue::Float(50.0);
         // a warm shadow pixel: sRGB about (0.12, 0.09, 0.055), luma 0.097 encoded, well above the floor
         let lit = dec([0.12, 0.09, 0.055]);
@@ -1182,6 +1188,8 @@ mod tests {
     #[test]
     fn lumetri_shadow_lift_does_not_amplify_near_black_chroma() {
         let mut e = find_effect("lumetri").unwrap().instance();
+        // the older curves, which grades saved before #6495 keep (the new Shadows keeps black)
+        e.params.remove(filmcraft_project::effect::REFERENCE_TONE);
         e.params.get_mut("shadows").unwrap().value = ParamValue::Float(8.0);
         // linear light: about (0, 2, 6) of 255 in sRGB with the red driven slightly negative by a
         // 4:2:0 chroma sample shared with the bright neighbour
@@ -1829,6 +1837,22 @@ mod lumetri_cpu_parity_tests {
                     ("tint", fl(-100.0)),
                     ("whites", fl(-100.0)),
                     ("blacks", fl(-100.0)),
+                ],
+            ),
+            ("faded_and_highlights", vec![("faded_film", fl(80.0)), ("highlights", fl(60.0)), ("shadows", fl(-40.0)), ("exposure", fl(-0.7))]),
+            // the older curves of grades saved before #6495
+            (
+                "basic_older",
+                vec![
+                    ("temperature", fl(20.0)),
+                    ("exposure", fl(0.5)),
+                    ("contrast", fl(15.0)),
+                    ("highlights", fl(-20.0)),
+                    ("shadows", fl(25.0)),
+                    ("whites", fl(10.0)),
+                    ("blacks", fl(-15.0)),
+                    ("faded_film", fl(15.0)),
+                    (filmcraft_project::effect::REFERENCE_TONE, ParamValue::Bool(false)),
                 ],
             ),
         ];

@@ -247,7 +247,9 @@ fn gaussian_blur() -> Scene {
     b.at(12)
 }
 
-/// Color Grading basic correction: temperature, exposure, contrast, highlights/shadows, saturation.
+/// Color Grading basic correction: temperature, exposure, contrast, highlights/shadows, saturation,
+/// with the older tone curves that grades saved before #6495 keep (the new ones have their own
+/// tests in `filmcraft_render::lumetri_tone`).
 fn lumetri_basic() -> Scene {
     let mut b = Builder::new(1);
     let bg = b.demo(DemoScene::OceanSunset);
@@ -262,6 +264,7 @@ fn lumetri_basic() -> Scene {
             ("highlights", fl(-30.0)),
             ("shadows", fl(25.0)),
             ("saturation", fl(135.0)),
+            ("reference_tone", ParamValue::Bool(false)),
         ],
     );
     b.at(12)
