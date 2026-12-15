@@ -27,8 +27,8 @@ fn outcome(s: &Session, r: Result<Value>) -> (bool, String) {
 #[test]
 fn the_flag_follows_the_parameter_doc() {
     let spec = |id: &str| command_specs().iter().find(|c| c.id == id).unwrap_or_else(|| panic!("no command {id}"));
-    assert!(spec("clip.enable").named.contains(NamedKeys::CLIPS));
-    assert!(!spec("clip.enable").named.contains(NamedKeys::CLIP), "a key the command does not document is not a named target");
+    assert!(spec("clip.audioGain").named.contains(NamedKeys::CLIPS));
+    assert!(!spec("clip.audioGain").named.contains(NamedKeys::CLIP), "a key the command does not document is not a named target");
     assert!(spec("clip.replaceFromBin").named.contains(NamedKeys::ITEM));
     assert!(spec("edit.undo").named.is_none());
 }
