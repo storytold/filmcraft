@@ -367,6 +367,74 @@ mod tests {
         }
     }
 
+    /// #6340: open → save → reopen keeps each VR Projection's Pan direction. An instance from a
+    /// project saved before the change (no `reference_sign` flag) comes back without the flag and
+    /// with its keyframes; a new instance keeps the flag.
+    #[test]
+    fn vr_projection_pan_direction_survives_save_and_reopen() {
+        use filmcraft_project::{Keyframe, ParamValue, SequenceSettings, TrackKind};
+        use filmcraft_time::{FrameRate, Tick, TimeRange};
+        // the flag's name as files store it (`filmcraft_project::effect::REFERENCE_SIGN`)
+        const REFERENCE_SIGN: &str = "reference_sign";
+
+        let mut p = Project::new("VR");
+        let rate = FrameRate::FPS_25;
+        let source = p.new_sequence("Source", SequenceSettings::default(), 1, 1, None);
+        let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
+        let mut clip = p.make_track_item(source, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(50)), rate).unwrap();
+        let mut new = filmcraft_project::find_effect("vr_projection").unwrap().instance();
+        new.param_mut("pan").unwrap().keyframes =
+            vec![Keyframe::new(Tick::ZERO, ParamValue::Float(0.0)), Keyframe::new(rate.tick_of(25), ParamValue::Float(90.0))];
+        let mut old = new.clone();
+        old.params.remove(REFERENCE_SIGN);
+        clip.effects.extend([old, new]);
+        let effects = clip.effects.clone();
+        p.sequence_mut(seq).unwrap().video_tracks[0].items.push(clip);
+
+        let opened = decode(&encode(&p, true)).unwrap().project;
+        let reopened = decode(&encode(&opened, true)).unwrap().project;
+        let item = &reopened.sequence(seq).unwrap().video_tracks[0].items[0];
+        assert_eq!(item.effects, effects);
+        let fx: Vec<_> = item.effects.iter().filter(|e| e.effect == "vr_projection").collect();
+        assert!(fx[0].param(REFERENCE_SIGN).is_none(), "the saved instance keeps the old direction");
+        assert_eq!(fx[1].param(REFERENCE_SIGN).map(|p| &p.value), Some(&ParamValue::Bool(true)), "the new instance keeps the reference direction");
+    }
+
+    /// #6331: open → save → reopen keeps each 3D Rotate's X and Y tilt. An instance from a project
+    /// saved before the change (no `reference_sign` flag) comes back without the flag and with its
+    /// keyframes; a new instance keeps the flag.
+    #[test]
+    fn rotate_3d_tilt_survives_save_and_reopen() {
+        use filmcraft_project::{Keyframe, ParamValue, SequenceSettings, TrackKind};
+        use filmcraft_time::{FrameRate, Tick, TimeRange};
+        // the flag's name as files store it (`filmcraft_project::effect::REFERENCE_SIGN`)
+        const REFERENCE_SIGN: &str = "reference_sign";
+
+        let mut p = Project::new("3D Rotate");
+        let rate = FrameRate::FPS_25;
+        let source = p.new_sequence("Source", SequenceSettings::default(), 1, 1, None);
+        let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
+        let mut clip = p.make_track_item(source, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(50)), rate).unwrap();
+        let mut new = filmcraft_project::find_effect("rotate_3d").unwrap().instance();
+        for axis in ["rot_x", "rot_y"] {
+            new.param_mut(axis).unwrap().keyframes =
+                vec![Keyframe::new(Tick::ZERO, ParamValue::Float(0.0)), Keyframe::new(rate.tick_of(25), ParamValue::Float(30.0))];
+        }
+        let mut old = new.clone();
+        old.params.remove(REFERENCE_SIGN);
+        clip.effects.extend([old, new]);
+        let effects = clip.effects.clone();
+        p.sequence_mut(seq).unwrap().video_tracks[0].items.push(clip);
+
+        let opened = decode(&encode(&p, true)).unwrap().project;
+        let reopened = decode(&encode(&opened, true)).unwrap().project;
+        let item = &reopened.sequence(seq).unwrap().video_tracks[0].items[0];
+        assert_eq!(item.effects, effects);
+        let fx: Vec<_> = item.effects.iter().filter(|e| e.effect == "rotate_3d").collect();
+        assert!(fx[0].param(REFERENCE_SIGN).is_none(), "the saved instance keeps the old tilt");
+        assert_eq!(fx[1].param(REFERENCE_SIGN).map(|p| &p.value), Some(&ParamValue::Bool(true)), "the new instance keeps the reference tilt");
+    }
+
     /// Opening a project written before graphic layers had uids assigns stable, unique identities
     /// without a schema upgrade. The old file still opens, and its two byte-identical layers (same
     /// geometry, different text) can no longer be confused after a reorder.
