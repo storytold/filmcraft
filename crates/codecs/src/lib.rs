@@ -104,28 +104,58 @@ const BUILTIN_FACTORIES: [VideoDecoderFactory; 11] = [
     video::raw_factory,
 ];
 
-fn factories() -> &'static RwLock<Vec<VideoDecoderFactory>> {
-    static F: std::sync::OnceLock<RwLock<Vec<VideoDecoderFactory>>> = std::sync::OnceLock::new();
-    F.get_or_init(|| RwLock::new(BUILTIN_FACTORIES.to_vec()))
+/// The decoder factories in the order they are tried, each with whether it was registered with a
+/// tolerance ([`register_video_decoder_with_tolerance`]).
+fn factories() -> &'static RwLock<Vec<(VideoDecoderFactory, bool)>> {
+    static F: std::sync::OnceLock<RwLock<Vec<(VideoDecoderFactory, bool)>>> = std::sync::OnceLock::new();
+    F.get_or_init(|| RwLock::new(BUILTIN_FACTORIES.iter().map(|f| (*f, false)).collect()))
 }
 
-/// Register a video decoder factory (tried before previously registered ones).
-pub fn register_video_decoder(f: VideoDecoderFactory) {
+fn register(f: VideoDecoderFactory, tolerance: bool) {
     let mut g = factories().write().unwrap_or_else(|e| e.into_inner());
-    if !g.iter().any(|x| std::ptr::fn_addr_eq(*x, f)) {
-        g.insert(0, f);
+    if !g.iter().any(|(x, _)| std::ptr::fn_addr_eq(*x, f)) {
+        g.insert(0, (f, tolerance));
     }
+}
+
+/// Register a video decoder factory (tried before previously registered ones). Its pictures are
+/// the ones our own decoder gives, sample for sample.
+pub fn register_video_decoder(f: VideoDecoderFactory) {
+    register(f, false);
+}
+
+/// Register a video decoder factory for a format that leaves rounding to its decoders, whose
+/// pictures may therefore differ from our own decoder's within a stated tolerance
+/// (#6446). Playback uses it like any registered decoder. A request for
+/// exact pictures ([`filmcraft_media::cancel::with_exact`]: an export, a proxy, a render preview)
+/// never does: [`exact_video_decoder`] skips it, and the frame cache keeps its pictures away from
+/// such a request. A factory registered both ways keeps its first registration.
+pub fn register_video_decoder_with_tolerance(f: VideoDecoderFactory) {
+    register(f, true);
 }
 
 /// Whether `f` is among the registered video decoder factories (startup diagnostics, tests).
 pub fn video_decoder_registered(f: VideoDecoderFactory) -> bool {
-    factories().read().unwrap_or_else(|e| e.into_inner()).iter().any(|x| std::ptr::fn_addr_eq(*x, f))
+    factories().read().unwrap_or_else(|e| e.into_inner()).iter().any(|(x, _)| std::ptr::fn_addr_eq(*x, f))
 }
 
 /// Create a decoder for a sample entry.
 pub fn make_video_decoder(entry: &filmcraft_isobmff::SampleEntry) -> Result<Box<dyn VideoDecoder>> {
     let g = factories().read().unwrap_or_else(|e| e.into_inner());
-    for f in g.iter() {
+    for (f, tolerance) in g.iter() {
+        if let Some(r) = f(entry) {
+            return if *tolerance { r.map(|d| Box::new(video::WithTolerance(d)) as Box<dyn VideoDecoder>) } else { r };
+        }
+    }
+    Err(CodecError::Unsupported(format!("no decoder for {} video", undecodable_codec(entry))))
+}
+
+/// Create a decoder for a sample entry whose pictures are exact: [`make_video_decoder`] without
+/// the factories registered with a tolerance. What a reader makes for a request inside
+/// [`filmcraft_media::cancel::with_exact`].
+pub fn exact_video_decoder(entry: &filmcraft_isobmff::SampleEntry) -> Result<Box<dyn VideoDecoder>> {
+    let g = factories().read().unwrap_or_else(|e| e.into_inner());
+    for (f, _) in g.iter().filter(|(_, tolerance)| !tolerance) {
         if let Some(r) = f(entry) {
             return r;
         }

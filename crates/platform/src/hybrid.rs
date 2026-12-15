@@ -149,7 +149,7 @@ impl HybridDecoder {
     fn fall_back(&mut self, err: CodecError) -> Result<Vec<DecodedFrame>> {
         let Some(mut hw) = self.hw.take() else { return Err(err) };
         log::warn!("{} failed ({err}); continuing with the software decoder", hw.name());
-        filmcraft_codecs::hw::note_hw_fallback();
+        filmcraft_codecs::hw::note_hw_fallback_because(hw.name(), &self.entry, &err.to_string());
         for f in hw.flush() {
             if !self.emitted.contains(&f.pts) {
                 self.carry.insert(f.pts, f);

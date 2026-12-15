@@ -48,6 +48,16 @@ pub const DIR_OPTS: &[&str] = &["From North", "From East", "From South", "From W
 const STRETCH_DIRECTIONS: &[&str] = &[DIR_OPTS[0], DIR_OPTS[1], DIR_OPTS[2], DIR_OPTS[3], "Custom"];
 /// Direction index that enables Stretch Wipe's angle.
 pub const STRETCH_CUSTOM: u32 = 4;
+/// Only an explicit perspective style opts a Plateau Wipe into projection.
+/// Earlier projects and presets have no style field.
+pub fn plateau_lift(effect: &crate::EffectInstance) -> bool {
+    matches!(effect.param("style").map(|p| &p.value), Some(crate::ParamValue::Choice(1)))
+}
+
+/// These fields keep their original IDs, units and defaults in the stepped style.
+pub fn plateau_step_field(id: &str) -> bool {
+    matches!(id, "angle" | "plateaus" | "feather" | "border_width" | "border_color" | "antialias")
+}
 pub const AA_OPTS: &[&str] = &["Off", "Low", "Medium", "High"];
 pub const AXIS_OPTS: &[&str] = &["Horizontal", "Vertical"];
 pub const CORNER_OPTS: &[&str] = &["Top Left", "Top Right", "Bottom Right", "Bottom Left"];
@@ -157,7 +167,7 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
             "Burn Alpha",
             DISSOLVE,
             m,
-            vec![colour("burn_color", "Burn Color", [1.0, 0.45, 0.1, 1.0]), num("softness", "Softness", 25.0, 100.0, "%"), seed()],
+            vec![colour("burn_color", "Burn Color", [0.0, 0.0, 0.0, 1.0]), num("softness", "Softness", 25.0, 100.0, "%"), seed()],
         ),
         tr("cross_dissolve", "Cross Dissolve", DISSOLVE, m, vec![]),
         tr("dip_to_black", "Dip to Black", DISSOLVE, m, vec![]),
@@ -241,7 +251,8 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
             vec![num("amount", "Amount", 60.0, 500.0, "px"), num("scale", "Scale", 200.0, 2000.0, "px"), seed()],
         ),
         tr("tv_power", "TV Power", GRUNGE, m, vec![colour("glow_color", "Glow Color", [0.85, 0.95, 1.0, 1.0]), num("line", "Line Thickness", 4.0, 50.0, "px")]),
-        tr("vhs_damage", "VHS Damage", GRUNGE, m, vec![amount(60.0), seed()]),
+        // Earlier projects used a fixed 40% desaturation at full Amount.
+        tr("vhs_damage", "VHS Damage", GRUNGE, m, vec![amount(60.0), seed(), num("desaturation", "Desaturation", 40.0, 100.0, "%")]),
         // ---- Immersive Video (flat equirectangular approximations; see the render crate) ----
         tr("vr_chroma_leaks", "VR Chroma Leaks", IMMERSIVE, m, vec![amount(70.0), seed()]),
         tr("vr_gradient_wipe", "VR Gradient Wipe", IMMERSIVE, m, vec![num("softness", "Softness", 20.0, 100.0, "%"), b("invert", "Invert Gradient", false)]),
@@ -302,7 +313,19 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
         tr("stretch", "Stretch", SLIDE, m, vec![direction()]),
         tr("whip", "Whip", SLIDE, m, vec![direction(), num("blur", "Blur", 80.0, 100.0, "%")]),
         // ---- Smart Tools ----
-        tr("motion_camera", "Motion Camera", SMART, m, vec![range("zoom", "Zoom", 40.0, 0.0, 200.0, "%"), angle("rotation", "Rotation", 8.0), motion_blur()]),
+        tr(
+            "motion_camera",
+            "Motion Camera",
+            SMART,
+            m,
+            vec![
+                range("zoom", "Zoom", 40.0, 0.0, 200.0, "%"),
+                angle("rotation", "Rotation", 8.0),
+                motion_blur(),
+                num("dissolve_duration", "Dissolve Duration", 40.0, 100.0, "%"),
+                num("dissolve_position", "Dissolve Position", 50.0, 100.0, "%"),
+            ],
+        ),
         tr("motion_tween", "Motion Tween", SMART, m, vec![range("scale", "Scale Match", 15.0, 0.0, 100.0, "%")]),
         tr(
             "shape_dissolve",
@@ -381,9 +404,43 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
             "Plateau Wipe",
             WIPE,
             m,
-            with(vec![angle("angle", "Wipe Angle", 90.0), range("plateaus", "Plateaus", 5.0, 1.0, 64.0, ""), feather(4.0)], border()),
+            with(
+                vec![
+                    ch("style", "Style", &["Stepped", "Perspective"], 1),
+                    num("lift_a", "Lift A", 100.0, 100.0, "%"),
+                    num("lift_b", "Lift B", 50.0, 100.0, "%"),
+                    angle("lift_angle", "Angle", 30.0),
+                    angle("animate_angle", "Animate Angle", 30.0),
+                    b("reverse_angle", "Reverse Angle", false),
+                    num("wipe_feather", "Wipe Feather", 50.0, 100.0, "%"),
+                    colour("tint", "Color", [0.0, 0.0, 0.0, 1.0]),
+                    num("colorize", "Colorize", 0.0, 100.0, "%"),
+                    b("blur_enabled", "Motion Blur", true),
+                    num("motion_blur", "Blur Amount", 60.0, 100.0, "%"),
+                    angle("angle", "Wipe Angle", 90.0),
+                    range("plateaus", "Plateaus", 5.0, 1.0, 64.0, ""),
+                    feather(4.0),
+                ],
+                border(),
+            ),
         ),
-        tr("radial_wipe", "Radial Wipe", WIPE, m, with(vec![ch("corner", "Corner", CORNER_OPTS, 0), feather(0.0)], border())),
+        tr(
+            "radial_wipe",
+            "Radial Wipe",
+            WIPE,
+            m,
+            with(
+                vec![
+                    ch("style", "Style", &["Corner Sweep", "Iris"], 1),
+                    ch("corner", "Corner", CORNER_OPTS, 0),
+                    centre(),
+                    num("roundness", "Roundness", 100.0, 100.0, "%"),
+                    angle("angle", "Angle", 0.0),
+                    feather(0.0),
+                ],
+                border(),
+            ),
+        ),
         tr("soft_wipe", "Soft Wipe", WIPE, m, vec![angle("angle", "Wipe Angle", 90.0), feather(300.0)]),
         tr(
             "star_wipe",
