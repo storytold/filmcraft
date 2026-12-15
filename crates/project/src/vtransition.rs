@@ -312,7 +312,22 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
             ],
         ),
         tr("lens_blur", "Lens Blur", LIGHTS, m, vec![num("radius", "Iris Radius", 30.0, 200.0, "px")]),
-        tr("light_leak", "Light Leak", LIGHTS, m, vec![colour("color", "Color", [1.0, 0.55, 0.2, 1.0]), amount(80.0), seed()]),
+        tr(
+            "light_leak",
+            "Light Leak",
+            LIGHTS,
+            m,
+            vec![
+                colour("color", "Color", [1.0, 0.55, 0.2, 1.0]),
+                amount(80.0),
+                centre(),
+                num("spot_amount", "Spot Amount", 80.0, 100.0, "%"),
+                num("spot_feather", "Spot Feather", 50.0, 100.0, "%"),
+                num("light_duration", "Light Duration", 50.0, 100.0, "%"),
+                num("dissolve_duration", "Dissolve Duration", 14.0, 100.0, "%"),
+                seed(),
+            ],
+        ),
         tr(
             "light_sweep",
             "Light Sweep",

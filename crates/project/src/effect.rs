@@ -248,6 +248,10 @@ impl EffectInstance {
             ("glow", "glow_style") => &ParamValue::Choice(0),
             ("glow", "intensity") => &ParamValue::Float(80.0),
             ("glow", "dissolve_duration") => &ParamValue::Float(40.0),
+            // The original leak covered the full edit with no dark spot.
+            ("light_leak", "spot_amount") => &ParamValue::Float(0.0),
+            ("light_leak", "light_duration") => &ParamValue::Float(100.0),
+            ("light_leak", "dissolve_duration") => &ParamValue::Float(40.0),
             // Before Direction was available this transition always turned about the centre.
             ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
             // Existing blur transitions never brightened the pictures.

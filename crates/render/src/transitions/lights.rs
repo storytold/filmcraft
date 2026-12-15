@@ -78,7 +78,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
     let p = t.p;
     let (w, h) = (t.wf, t.hf);
     // Only the underlying pictures change timing. The burn and leak still follow the full envelope.
-    let k = if matches!(id, "burn_chroma" | "chroma_leak" | "flare" | "glow") { dissolve(t, p) } else { mid_mix(p) };
+    let k = if matches!(id, "burn_chroma" | "chroma_leak" | "flare" | "glow" | "light_leak") { dissolve(t, p) } else { mid_mix(p) };
     let env = bell(p);
     let mut image = match id {
         "burn_chroma" => {
@@ -96,6 +96,20 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let amt = t.frac("amount");
             let s = t.seed();
             let leak = id == "light_leak";
+            // The wash and the shot change have independent clocks. Keep the original
+            // full-length curve for older projects and for Chroma Leak.
+            let duration = if leak { t.frac("light_duration") } else { 1.0 };
+            let light = if duration >= 1.0 {
+                env
+            } else if duration > 0.0 {
+                bell((0.5 + (p - 0.5) / duration).clamp(0.0, 1.0))
+            } else {
+                0.0
+            };
+            // Amount controls the coloured light. The spot can separately darken the image.
+            let spot = if leak { t.frac("spot_amount").clamp(0.0, 1.0) * light } else { 0.0 };
+            let radius = if spot > 0.0 { t.frac("spot_feather") * w.min(h) } else { 0.0 };
+            let center = if radius > 0.0 { t.center() } else { (0.0, 0.0) };
             let user = t.color("color");
             let cols: [[f32; 4]; 3] = if leak {
                 [user, [user[0], user[1] * 0.8, user[2] * 0.5, 1.0], [1.0, 0.9, 0.7, 1.0]]
@@ -115,7 +129,13 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             paint(t.w, t.h, |x, y| {
                 let mut c = base(t, x, y, k);
                 for &(cx, cy, r, col) in &blobs {
-                    c = add_light(c, col, blob(x, y, cx, cy, r) * amt * env * 0.7);
+                    c = add_light(c, col, blob(x, y, cx, cy, r) * amt * light * 0.7);
+                }
+                if radius > 0.0 {
+                    let shade = 1.0 - spot * blob(x, y, center.0, center.1, radius);
+                    for component in &mut c[..3] {
+                        *component *= shade;
+                    }
                 }
                 c
             })

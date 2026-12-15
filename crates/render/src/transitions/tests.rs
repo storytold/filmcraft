@@ -406,6 +406,53 @@ fn glow_saved_without_style_keeps_the_additive_envelope_and_original_mix() {
 }
 
 #[test]
+fn light_leak_spot_has_its_own_position_strength_and_feather() {
+    let grey = Image::filled(W, H, [0.2, 0.2, 0.2, 1.0]);
+    let mid = |e: &EffectInstance| apply(e, &grey, &grey, 0.5);
+    let mut e = filmcraft_project::find_effect("light_leak").unwrap().instance();
+    let at = |i: &Image, x| i.get(x, H / 2)[0];
+    let fresh = mid(&e);
+    e.param_mut("spot_amount").unwrap().value = ParamValue::Float(0.0);
+    let plain = mid(&e);
+    assert!(at(&plain, W / 2) > at(&fresh, W / 2));
+    assert!(at(&plain, W / 2) > at(&grey, W / 2));
+    e.param_mut("spot_amount").unwrap().value = ParamValue::Float(100.0);
+    e.param_mut("spot_feather").unwrap().value = ParamValue::Float(0.0);
+    assert!(mid(&e) == plain);
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(20.0, H as f64 / 2.0));
+    e.param_mut("spot_feather").unwrap().value = ParamValue::Float(25.0);
+    let narrow = mid(&e);
+    e.param_mut("spot_feather").unwrap().value = ParamValue::Float(100.0);
+    let wide = mid(&e);
+    assert!(at(&narrow, 20) < at(&grey, 20));
+    assert!(at(&wide, 42) < at(&narrow, 42));
+    assert!(at(&narrow, W / 2) > at(&narrow, 20));
+    assert_eq!(wide.get(20, H / 2)[3], 1.0);
+    e.param_mut("amount").unwrap().value = ParamValue::Float(0.0);
+    assert!(at(&mid(&e), 20) < at(&grey, 20));
+}
+
+#[test]
+fn light_leak_timing_is_independent_and_saved_instances_keep_the_long_wash() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("light_leak").unwrap().instance();
+    let at = |e: &EffectInstance, p| apply(e, &a, &b, p);
+    let mut old = e.clone();
+    old.params.retain(|key, _| matches!(key.as_str(), "color" | "amount" | "seed"));
+    let late = 22.0 / 30.0;
+    assert!(mean_abs(&at(&e, late), &b) < mean_abs(&at(&old, late), &b) * 0.5);
+    e.param_mut("spot_amount").unwrap().value = ParamValue::Float(0.0);
+    e.param_mut("amount").unwrap().value = ParamValue::Float(0.0);
+    assert!(at(&e, 0.4) == a);
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(100.0);
+    assert!(mean_abs(&at(&e, 0.4), &a) > 0.01);
+    let after: EffectInstance = serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+    for p in [0.3, 0.4, 0.5, 0.75] {
+        assert!(at(&after, p) == at(&old, p));
+    }
+}
+
+#[test]
 fn deterministic() {
     let (a, b) = (frame_a(), frame_b());
     for d in transitions() {
