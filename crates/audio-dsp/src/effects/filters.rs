@@ -353,13 +353,14 @@ fn notch_centre_angle(centre_hz: f64, sample_rate: f64) -> f64 {
 
 /// Time for eight decay constants of a reference notch. For the cut biquad
 /// the pole radius is sqrt((1 - alpha) / (1 + alpha)).
-pub fn reference_notch_preroll(centre_hz: f64, width: usize, sample_rate: u32) -> f64 {
+pub fn reference_notch_preroll(centre_hz: f64, width: f32, sample_rate: u32) -> f64 {
     if sample_rate < 3 {
         return 0.0;
     }
     let sample_rate = f64::from(sample_rate);
     let angle = notch_centre_angle(centre_hz, sample_rate);
-    let alpha = angle / (2.0 * REFERENCE_NOTCH_Q[width.min(2)]);
+    let width = NOTCH_WIDTH.sanitize(width) as usize;
+    let alpha = angle / (2.0 * REFERENCE_NOTCH_Q[width]);
     8.0 / (sample_rate * alpha.atanh())
 }
 
@@ -375,8 +376,8 @@ macro_rules! notch {
 
 const NOTCH_BANDS: [ParamSpec; 18] =
     flatten([notch!("1", 60.0), notch!("2", 120.0), notch!("3", 180.0), notch!("4", 240.0), notch!("5", 300.0), notch!("6", 360.0)]);
-const NOTCH_PARAMS: [ParamSpec; 20] =
-    join(NOTCH_BANDS, [ParamSpec::choice("width", "Notch Width", NOTCH_WIDTHS, 0), ParamSpec::toggle("reference_notch_width", "Reference Notch Width", false)]);
+const NOTCH_WIDTH: ParamSpec = ParamSpec::choice("width", "Notch Width", NOTCH_WIDTHS, 0);
+const NOTCH_PARAMS: [ParamSpec; 20] = join(NOTCH_BANDS, [NOTCH_WIDTH, ParamSpec::toggle("reference_notch_width", "Reference Notch Width", false)]);
 
 const NOTCH_IDS: [[&str; 3]; 6] = [
     ["n1_on", "n1_freq", "n1_gain"],

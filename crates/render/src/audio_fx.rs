@@ -292,7 +292,7 @@ fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
 
 fn notch_preroll(e: &EffectInstance, t: Tick, sample_rate: u32) -> f64 {
     let baseline = direct_preroll("notch");
-    let width = e.f64_at("width", t) as usize;
+    let width = e.f64_at("width", t) as f32;
     let slowest = [("n1_on", "n1_freq"), ("n2_on", "n2_freq"), ("n3_on", "n3_freq"), ("n4_on", "n4_freq"), ("n5_on", "n5_freq"), ("n6_on", "n6_freq")]
         .into_iter()
         .filter(|(on, _)| e.f64_at(on, t) >= 0.5)
@@ -519,6 +519,26 @@ mod tests {
         let (mut pl, mut pr) = (left.clone(), vec![0.0f32; left.len()]);
         plain.process(&mut [&mut pl, &mut pr]);
         assert!(pl.iter().zip(&sl).chain(pr.iter().zip(&sr)).all(|(a, b)| a.to_bits() == b.to_bits()), "a saved instance changed");
+    }
+
+    #[test]
+    fn fractional_notch_width_warms_up_for_the_same_band_as_the_filter() {
+        use filmcraft_project::ParamValue;
+
+        let mut effect = filmcraft_project::find_effect("notch").unwrap().instance();
+        for id in ["n1_on", "n2_on", "n3_on", "n4_on", "n5_on", "n6_on"] {
+            effect.param_mut(id).unwrap().value = ParamValue::Bool(id == "n1_on");
+        }
+        effect.param_mut("n1_freq").unwrap().value = ParamValue::Float(120.0);
+        effect.param_mut("width").unwrap().value = ParamValue::Float(1.6);
+        let dsp = configured(&effect, Tick::ZERO, 48_000).unwrap();
+        let history = notch_preroll(&effect, Tick::ZERO, 48_000);
+        let selected = dsp.param("width").unwrap();
+        assert_eq!(selected, 2.0);
+        effect.param_mut("width").unwrap().value = ParamValue::Choice(2);
+        assert_eq!(history, notch_preroll(&effect, Tick::ZERO, 48_000));
+        effect.param_mut("width").unwrap().value = ParamValue::Choice(1);
+        assert!(history > notch_preroll(&effect, Tick::ZERO, 48_000));
     }
 
     /// #6500: Narrow leaves the -3 dB shoulder at roughly the same fraction of the

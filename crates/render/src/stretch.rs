@@ -122,8 +122,42 @@ pub(crate) fn applies(item: &TrackItem, speed: f64) -> bool {
 /// The clip's source audio for timeline samples `[a0, a0 + n)` (inside the clip), time-stretched
 /// to the clip's speed with its pitch kept, in the source's channels; the channels the clip does
 /// not play on a track of `w` channels are left silent. `None` when the source has no audio there
-/// or the span is too long to read at once (the caller then resamples).
+/// or even a minimum-size sub-read would exceed the span limit (the caller then resamples).
 pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize) -> Option<AudioBuffer> {
+    // One read spans about `n * speed` source samples; a longer request is cut into consecutive
+    // reads that each fit. A read continues the chain the previous one left at its end, so the
+    // joins are exact. (A speed so high that one sub-read of the minimum size still exceeds
+    // `MAX_SPAN` falls back to varispeed as before.)
+    let rate = item.speed.abs().max(1.0);
+    let step = ((MAX_SPAN as f64 / 4.0 / rate) as usize).max(4096);
+    if n <= step {
+        return read_span(item, src, a0, n, sr, w);
+    }
+    let mut out: Option<AudioBuffer> = None;
+    let mut done = 0usize;
+    while done < n {
+        let m = step.min(n - done);
+        let part = read_span(item, src, a0.checked_add(i64::try_from(done).ok()?)?, m, sr, w)?;
+        match out.as_mut() {
+            None => {
+                let mut first = part;
+                for c in &mut first.channels {
+                    c.reserve(n - m);
+                }
+                out = Some(first);
+            }
+            Some(o) => {
+                for (d, p) in o.channels.iter_mut().zip(part.channels) {
+                    d.extend(p);
+                }
+            }
+        }
+        done += m;
+    }
+    out
+}
+
+fn read_span(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize) -> Option<AudioBuffer> {
     let ws = Wsola::new(sr);
     let (h, tol) = (ws.hop() as i64, ws.tolerance() as i64);
     let last = a0.checked_add(i64::try_from(n).ok()?)?.checked_sub(1)?;
@@ -267,5 +301,43 @@ mod tests {
         assert_eq!(c.take(k, MAX_READERS as i64), Some(chain(MAX_READERS as i64, MAX_READERS as i64)));
         assert_eq!(chain(7, 3).position(1), Some(4));
         assert_eq!(chain(7, 3).position(2), None);
+    }
+
+    /// A request longer than one stretch read takes is cut into reads that continue each other's
+    /// chain: the samples equal those of one read short enough to take whole.
+    #[test]
+    fn a_long_read_of_a_fast_clip_joins_seamlessly() {
+        use std::cell::Cell;
+        let sr = 48_000_u32;
+        // two tones and a little noise, so a misaligned join cannot hide in a pure sine
+        let sound = |m: i64, len: usize| {
+            let ch: Vec<f32> = (m..m + len as i64)
+                .map(|i| {
+                    let t = (i % 48_000) as f64 / 48_000.0;
+                    let noise = ((i.wrapping_mul(2_654_435_761) >> 8) & 0xff) as f64 / 255.0 - 0.5;
+                    (0.3 * (std::f64::consts::TAU * 125.0 * t).sin() + 0.2 * (std::f64::consts::TAU * 1_333.0 * t).sin() + 0.05 * noise) as f32
+                })
+                .collect();
+            Some(AudioBuffer { sample_rate: 48_000, channels: vec![ch.clone(), ch] })
+        };
+        let item = |id: u64| -> TrackItem {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "item": 2, "name": "m", "label": "Violet", "start": 0, "duration": Tick::from_seconds_f64(30.0).0,
+                "source_in": 0, "speed": 100.0, "maintain_pitch": true, "enabled": true, "effects": []
+            }))
+            .expect("track item")
+        };
+        let (a0, n) = (5 * i64::from(sr), 2 * sr as usize);
+        let whole = read_span(&item(6_466_010), &sound, a0, n, sr, 2).expect("fits one read");
+        let calls = Cell::new(0);
+        let counted = |m: i64, len: usize| {
+            calls.set(calls.get() + 1);
+            sound(m, len)
+        };
+        let split = read(&item(6_466_011), &counted, a0, n, sr, 2).expect("split read");
+        assert!(calls.get() > 1, "the request was taken in one read");
+        assert_eq!(split.channels[0].len(), n);
+        let worst = whole.channels[0].iter().zip(&split.channels[0]).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
+        assert!(worst < 1e-3, "split read differs from the whole read by {worst}");
     }
 }
