@@ -124,7 +124,7 @@ impl FilmcraftApp {
                     .chain(filmcraft_media::AUDIO_EXTENSIONS)
                     .chain(filmcraft_media::STILL_EXTENSIONS)
                     .chain(&filmcraft_engine::interchange::EXTENSIONS)
-                    .chain(&["srt", "vtt", "scc", "prfpset", "fcproj"])
+                    .chain(&["srt", "vtt", "scc", "prfpset", "fcproj", "ecproj"])
                     .copied()
                     .collect();
                 let bin = params.get("bin").cloned();

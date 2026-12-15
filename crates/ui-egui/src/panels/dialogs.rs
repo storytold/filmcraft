@@ -53,6 +53,7 @@ fn dialog_looks(ctx: &egui::Context) {
 
 /// Show the windows that need the shell body UI.
 pub(crate) fn windows(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    crate::panels::project_links::show(app, ui);
     let open = match app.dialog {
         Some(Dialog::About) => Some(super::about::show(app, ui)),
         Some(Dialog::Preferences) => Some(super::settings::show(app, ui)),

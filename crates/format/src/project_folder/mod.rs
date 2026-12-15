@@ -159,7 +159,15 @@ fn encode_at(folder: &Path, records: ProjectRecords, destination: &Path) -> io::
 /// (with its migrations, and its repairs such as a raised `next_id`).
 fn decode_at(folder: &Path, mut records: ProjectRecords, destination: &Path) -> io::Result<(Vec<u8>, Loaded)> {
     paths::rebase(&mut records, &folder.join(ROOT), destination)?;
-    let bytes = serde_json::to_vec(&records.into_document().map_err(invalid)?)?;
+    let version = crate::detect_version(&records.envelope).map_err(invalid)?;
+    // The shared record layout preserves opaque fields, including project_links. Only its
+    // version guard predates that map. Adapt the in-memory tag; published documents keep the linked-project schema.
+    if version == crate::SCHEMA_VERSION {
+        records.envelope["schema_version"] = craft_fcproj_format::SCHEMA_VERSION.into();
+    }
+    let mut document = records.into_document().map_err(invalid)?;
+    document["schema_version"] = version.into();
+    let bytes = serde_json::to_vec(&document)?;
     let loaded = crate::decode(&bytes).map_err(invalid)?;
     Ok((bytes, loaded))
 }
@@ -183,7 +191,13 @@ pub fn records_from(source: &Path, folder: &Path) -> io::Result<ProjectRecords> 
     let mut records = {
         let bytes = read_regular_file_bounded(source, MAX_PROJECT_BYTES)?;
         crate::decode(&bytes).map_err(invalid)?;
-        ProjectRecords::split(&bytes).map_err(invalid)?
+        let document: Value = serde_json::from_slice(&bytes)?;
+        let version = crate::detect_version(&document).map_err(invalid)?;
+        let mut document = crate::migrate_with(crate::MIGRATIONS, document, version).map_err(invalid)?;
+        document["schema_version"] = craft_fcproj_format::SCHEMA_VERSION.into();
+        let mut records = ProjectRecords::split(&serde_json::to_vec(&document)?).map_err(invalid)?;
+        records.envelope["schema_version"] = crate::SCHEMA_VERSION.into();
+        records
     };
     check_record_count(records.bins.len(), records.items.len())?;
     let root = folder.join(ROOT);

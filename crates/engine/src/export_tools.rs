@@ -503,10 +503,20 @@ fn output_path(s: &Session, p: &Value, seq: ItemId, settings: &ExportSettings, s
     }
 }
 
-/// Write the caption sidecar (`settings.caption_sidecar`) next to `path` for `range` of `seq`.
-/// Returns what `captions.export` reports for the file: `path`, `format`, `captions` and `warnings`
-/// (what the format could not hold as it is).
-fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportSettings) -> Result<Option<Value>> {
+/// A caption sidecar that is worked out but not yet written.
+struct SidecarPlan {
+    path: String,
+    bytes: Vec<u8>,
+    /// What `captions.export` reports for the file: `path`, `format`, `captions` and `warnings`
+    /// (what the format could not hold as it is).
+    report: Value,
+}
+
+/// Work out the caption sidecar (`settings.caption_sidecar`) next to `path` for `range` of `seq`
+/// without touching the disk. A bad `captionSidecar` therefore fails before a job exists, and the
+/// report can be returned at once, while the file itself is written only after the export's other
+/// checks (its linked sources) have passed, so a refused export leaves nothing behind.
+fn plan_sidecar(project: &Project, seq: ItemId, settings: &ExportSettings) -> Result<Option<SidecarPlan>> {
     let Some(kind) = settings.caption_sidecar.as_deref() else { return Ok(None) };
     let q = project.sequence(seq).ok_or(EngineError::NoSequence)?;
     let Some(track) = q.caption_tracks.first() else { return Ok(None) };
@@ -536,12 +546,17 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
     let bytes = filmcraft_captions::write(&doc, format, opts);
     let ext = if format == filmcraft_captions::Format::WebVtt { "vtt" } else { kind };
     let path = format!("{}.{ext}", settings.path.rsplit_once('.').map_or(settings.path.as_str(), |x| x.0));
-    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    Ok(Some(json!({"path": path, "format": format.name(), "captions": doc.cues.len(), "warnings": warnings})))
+    let report = json!({"path": path, "format": format.name(), "captions": doc.cues.len(), "warnings": warnings});
+    Ok(Some(SidecarPlan { path, bytes, report }))
+}
+
+/// Write a planned caption sidecar.
+fn write_sidecar(services: &dyn crate::Services, plan: &SidecarPlan) -> Result<()> {
+    services.write_file(&plan.path, &plan.bytes).map_err(|e| EngineError::Other(format!("{}: {e}", plan.path)))
 }
 
 /// Run an export of `seq` in `project` as a background job (or now, with `wait`); returns the job id
-/// and the caption sidecar it wrote first, as [`write_sidecar`] reports it.
+/// and the report of the caption sidecar it will write (see [`plan_sidecar`]).
 pub fn spawn_export(
     s: &mut Session,
     project: Arc<Project>,
@@ -551,6 +566,7 @@ pub fn spawn_export(
     kind: crate::JobKind,
     wait: bool,
 ) -> Result<(u64, Option<Value>)> {
+    let preflight = crate::project_links::export_preflight(s);
     let format = settings.format;
     if !filmcraft_export::available(format) {
         return Err(EngineError::Other(format!("{} export is not available (no encoder registered)", format.label())));
@@ -562,7 +578,9 @@ pub fn spawn_export(
     if let Some(dir) = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
         let _ = std::fs::create_dir_all(dir);
     }
-    let sidecar = write_sidecar(s, &project, seq, &settings)?;
+    // Worked out now, written after the linked-source preflight below.
+    let sidecar = plan_sidecar(&project, seq, &settings)?;
+    let report = sidecar.as_ref().map(|p| p.report.clone());
     let id = s.next_job_id();
     let job = crate::Job::new(id, label, kind);
     // Export always renders full-resolution media, whatever the proxy toggle says, from its own
@@ -571,16 +589,27 @@ pub fn spawn_export(
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let offline = s.export_offline.entry(id).or_default().clone();
     if cfg!(target_arch = "wasm32") && !wait && filmcraft_export::stepped(format) {
+        preflight(&project, seq)?;
+        if let Some(plan) = &sidecar {
+            write_sidecar(&*s.services, plan)?;
+        }
         // No threads: the host advances the export between UI frames (`Session::pump_jobs`).
         let mut exporter = filmcraft_export::Exporter::new(project, seq, &settings, &prog).map_err(|e| EngineError::Other(e.to_string()))?;
         exporter.set_batch(1);
         s.jobs.push(job);
         s.stepped.push(crate::SteppedJob { job: id, exporter, provider, progress: prog, result: res });
-        return Ok((id, sidecar));
+        return Ok((id, report));
     }
+    let services = s.services.clone();
     let run = move || {
-        let r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
-            .map_err(|e| e.to_string());
+        *prog.status.lock().unwrap_or_else(|x| x.into_inner()) = "Checking linked sources".into();
+        let r = preflight(&project, seq)
+            .and_then(|()| sidecar.as_ref().map_or(Ok(()), |plan| write_sidecar(&*services, plan)))
+            .map_err(|e| e.to_string())
+            .and_then(|()| {
+                filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
+                    .map_err(|e| e.to_string())
+            });
         *offline.lock().unwrap_or_else(|x| x.into_inner()) = provider.offline_used();
         if let Err(e) = &r {
             *prog.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
@@ -595,7 +624,7 @@ pub fn spawn_export(
     } else {
         std::thread::Builder::new().name("filmcraft-export".into()).spawn(run).map_err(|e| EngineError::Other(e.to_string()))?;
     }
-    Ok((id, sidecar))
+    Ok((id, report))
 }
 
 /// Last-resort guard for a background job body (export, previews, proxies, …): a panic marks the

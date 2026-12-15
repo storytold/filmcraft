@@ -144,6 +144,28 @@ pub fn atomic_write_new(_path: &Path, _data: &[u8]) -> io::Result<()> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "native exclusive file creation is unavailable in the browser"))
 }
 
+/// [`atomic_write_new`] for a file that is too big to hold in memory: stream `from` into a staged
+/// file beside `to`, sync it, and publish it only if `to` is unoccupied. Returns the bytes copied.
+/// `from` must be a regular file. A failure at any point leaves no partial final file.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn atomic_copy_new(from: &Path, to: &Path) -> io::Result<u64> {
+    let mut source = File::open(from)?;
+    if !source.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is not a file", from.display())));
+    }
+    let mut copied = 0;
+    atomic_write_new_with(to, |file| {
+        copied = io::copy(&mut source, file)?;
+        file.sync_all()
+    })?;
+    Ok(copied)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn atomic_copy_new(_from: &Path, _to: &Path) -> io::Result<u64> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "native exclusive file creation is unavailable in the browser"))
+}
+
 /// [`atomic_write_new`] without syncing the directory, for a caller that creates several files and
 /// syncs it once.
 #[cfg(not(target_arch = "wasm32"))]
@@ -290,6 +312,30 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_copy_streams_the_whole_file_and_never_replaces_one() {
+        let d = tmpdir("copy-new");
+        let (from, to) = (d.join("from.bin"), d.join("to.bin"));
+        let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
+        fs::write(&from, &data).unwrap();
+        assert_eq!(atomic_copy_new(&from, &to).unwrap(), data.len() as u64);
+        assert_eq!(fs::read(&to).unwrap(), data);
+        // The name is taken now: the copy fails and the file there is as it was.
+        assert_eq!(atomic_copy_new(&from, &to).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&to).unwrap(), data);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_copy_that_cannot_start_leaves_nothing_behind() {
+        let d = tmpdir("copy-new-missing");
+        let to = d.join("to.bin");
+        assert!(atomic_copy_new(&d.join("missing.bin"), &to).is_err());
+        assert!(atomic_copy_new(&d, &to).is_err(), "a folder is not a file to copy");
+        assert!(fs::read_dir(&d).unwrap().next().is_none(), "no final file and no staged temp file");
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

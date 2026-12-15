@@ -1,4 +1,4 @@
-//! Rebase only file-backed originals and proxies. Keep opaque project fields and foreign
+//! Rebase file-backed originals, proxies and linked composition paths. Keep opaque fields and foreign
 //! absolute paths verbatim. Never stat the media: an offline reference has the same identity.
 use super::{ProjectRecords, invalid};
 use craft_docpath::{PathKind, Refused};
@@ -59,6 +59,16 @@ pub(super) fn rebase(records: &mut ProjectRecords, from: &Path, to: &Path) -> io
                 {
                     *value = updated.into();
                 }
+            }
+        }
+    }
+    if let Some(links) = records.envelope.pointer_mut("/project/project_links").and_then(serde_json::Value::as_object_mut) {
+        for (id, link) in links {
+            if let Some(value) = link.get_mut("project_path")
+                && let Some(path) = value.as_str()
+                && let Some(updated) = relocated(path, &old, &new).map_err(|e| invalid(format!("linked item {id}: {e}")))?
+            {
+                *value = updated.into();
             }
         }
     }

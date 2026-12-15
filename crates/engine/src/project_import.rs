@@ -18,6 +18,15 @@ pub(crate) fn read(services: &dyn Services, path: &str) -> Result<filmcraft_form
 pub(crate) fn import(s: &mut Session, path: &str, bin: Option<BinId>) -> Result<Value> {
     let mut source = read(&*s.services, path)?.project;
     crate::doc_path::absolutize(&mut source, Some(path), crate::doc_path::FindMedia::of(s));
+    // Linked compositions belong to the source document too. Keep their source identity when
+    // the copied media receives a new id, and do not resolve relative links beside the destination.
+    if !cfg!(target_arch = "wasm32") {
+        for link in source.project_links.values_mut() {
+            if let Ok(file) = crate::doc_path::resolve(&link.project_path, Some(std::path::Path::new(path))) {
+                link.project_path = file;
+            }
+        }
+    }
     // Use the source document's path policy for the same legacy-still repair as opening it.
     let source_media = MediaPool::default();
     let stored: Vec<_> = media_paths(&source).cloned().collect();
@@ -60,10 +69,16 @@ pub(crate) fn import(s: &mut Session, path: &str, bin: Option<BinId>) -> Result<
 }
 
 fn media_paths(project: &Project) -> impl Iterator<Item = &String> {
-    project.items.values().filter_map(|item| item.as_media()).flat_map(|m| [&m.media].into_iter().chain(m.proxy.iter())).filter_map(|media| match media {
-        MediaRef::File { path } => Some(path),
-        MediaRef::Generator(_) => None,
-    })
+    project
+        .items
+        .values()
+        .filter_map(|item| item.as_media())
+        .flat_map(|m| [&m.media].into_iter().chain(m.proxy.iter()))
+        .filter_map(|media| match media {
+            MediaRef::File { path } => Some(path),
+            MediaRef::Generator(_) => None,
+        })
+        .chain(project.project_links.values().map(|link| &link.project_path))
 }
 
 #[cfg(test)]

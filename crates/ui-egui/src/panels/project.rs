@@ -48,7 +48,7 @@ use crate::drag::DragPayload;
 use crate::i18n::{I18N, lang};
 use crate::panels::project_views::{FilmBins, FilmThumbs};
 
-pub use crate::panels::project_views::{item_icon, media_badge};
+pub use crate::panels::project_views::{item_icon, media_badge, project_item_icon};
 
 /// An entry of a Project panel: a bin or an item (bin and item ids share one space in the engine,
 /// so the kind is part of the key).
@@ -616,7 +616,7 @@ fn preview_of(app: &FilmcraftApp) -> Option<Preview> {
         col("Audio Info"),
         tlf!("Video Usage: {vu}  Audio Usage: {au}", vu, au).to_string(),
     ];
-    Some(Preview { key: ProjectKey::Item(id.0), name: it.name.clone(), lines, icon: item_icon(&it.kind) })
+    Some(Preview { key: ProjectKey::Item(id.0), name: it.name.clone(), lines, icon: project_item_icon(app, it) })
 }
 
 /// Preview Area: the selected item's picture, from the panel's thumbnails, and its properties.

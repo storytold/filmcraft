@@ -26,7 +26,7 @@ fn legacy_roundtrips_match_ordinary_migration() {
         unpack(&folder, &out).unwrap();
         let result = fs::read(out).unwrap();
         let schema = craft_fcproj_format::detect_bytes(&bytes).unwrap();
-        let expected = craft_fcproj_format::migrate_with(craft_fcproj_format::MIGRATIONS, serde_json::from_slice(&bytes).unwrap(), schema).unwrap();
+        let expected = filmcraft_format::migrate_with(filmcraft_format::MIGRATIONS, serde_json::from_slice(&bytes).unwrap(), schema).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&result).unwrap(), expected);
         assert_eq!(filmcraft_format::decode(&result).unwrap().project, filmcraft_format::decode(&bytes).unwrap().project);
     }
@@ -48,6 +48,38 @@ pub(super) fn current() -> Value {
     p["root"]["children"][0]["Bin"]["children"].as_array_mut().unwrap().push(json!({"Bin":{"id":88,"name":"Footage","children":[{"Item":73}]}}));
     p["next_id"] = json!(900000);
     doc
+}
+
+#[test]
+fn linked_compositions_survive_folder_roundtrips_without_downgrading_the_schema() {
+    let tmp = tempdir().unwrap();
+    let source = tmp.path().join("edit/source.fcproj");
+    let folder = tmp.path().join("archive/project");
+    let output = tmp.path().join("delivery/restored.fcproj");
+    for path in [&source, &folder, &output] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+    }
+    let mut document = current();
+    let link = json!({
+        "version":1, "provider":"effectcraft", "project_path":"compositions/title.ecproj",
+        "object":"comp-1", "object_name":"Title", "revision":"saved-revision", "cache_generation":7, "baked":false
+    });
+    document["project"]["project_links"] = json!({"5":link});
+    let source_bytes = serde_json::to_vec(&document).unwrap();
+    fs::write(&source, &source_bytes).unwrap();
+    pack(&source, &folder, atomic_write_new).unwrap();
+    unpack(&folder, &output).unwrap();
+    let restored = fs::read(&output).unwrap();
+    let actual: Value = serde_json::from_slice(&restored).unwrap();
+    let path = actual["project"]["project_links"]["5"]["project_path"].as_str().unwrap();
+    assert_eq!(craft_docpath::resolve(path, Some(&output)).unwrap(), craft_docpath::resolve("compositions/title.ecproj", Some(&source)).unwrap());
+    document["project"]["project_links"]["5"]["project_path"] = path.into();
+    // Media paths also relocate; their identity is exercised by the dedicated offline test.
+    document["project"]["items"] = actual["project"]["items"].clone();
+    assert_eq!(actual, document, "link metadata, view and opaque envelope fields survive");
+    assert_eq!(filmcraft_format::decode(&restored).unwrap().schema_version, SCHEMA_VERSION);
+    assert!(matches!(craft_fcproj_format::detect_bytes(&restored), Err(filmcraft_format::FormatError::TooNew { .. })));
+    assert_eq!(fs::read(&source).unwrap(), source_bytes);
 }
 
 #[test]

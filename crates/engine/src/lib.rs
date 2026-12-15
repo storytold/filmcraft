@@ -51,6 +51,7 @@ pub mod presets;
 pub mod previews;
 pub mod prfpset;
 mod project_import;
+pub mod project_links;
 pub mod project_manager;
 pub mod project_panel;
 pub mod project_tools;
@@ -214,6 +215,20 @@ pub trait Services: Send + Sync {
     fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         self.write_file_new(path, data)
     }
+    /// Copy the file `from` to the new file `to` without holding it in memory, returning the bytes
+    /// copied. Like [`Services::write_file_new`]: only an unoccupied `to` is published
+    /// (`ErrorKind::AlreadyExists` otherwise), and a failure leaves no partial file. It may block
+    /// for as long as the copy takes, so call it from a worker. The default is for hosts that have
+    /// no streaming copy: it copies through memory, and refuses a file over 128 MiB.
+    fn copy_file_new(&self, from: &str, to: &str) -> std::io::Result<u64> {
+        const LIMIT: u64 = 128 * 1024 * 1024;
+        if self.file_size(from)? > LIMIT {
+            return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "this host copies files of at most 128 MiB"));
+        }
+        let data = self.read_file(from)?;
+        self.write_file_new(to, &data)?;
+        Ok(data.len() as u64)
+    }
     /// Size of a file in bytes (an error when it is missing). Hosts should override this: the
     /// default reads the whole file.
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
@@ -312,6 +327,12 @@ impl Services for FsServices {
     }
     fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         publish_new(std::path::Path::new(path), data)
+    }
+    fn copy_file_new(&self, from: &str, to: &str) -> std::io::Result<u64> {
+        let to = std::path::Path::new(to);
+        let dir = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        filmcraft_format::atomic_copy_new(std::path::Path::new(from), to)
     }
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
         let m = std::fs::metadata(path)?;
@@ -736,6 +757,7 @@ pub struct Session {
     pub media_stamps: std::collections::HashMap<String, media_watch::Seen>,
     /// The stamps being taken on a worker thread ([`Session::start_media_scan`]).
     pub media_scan: Option<media_watch::MediaScan>,
+    pub project_links: project_links::Runtime,
 }
 
 /// An export advanced a batch at a time on the host's thread ([`Session::pump_jobs`]).
@@ -894,6 +916,7 @@ impl Session {
             command_origin: None,
             media_stamps: Default::default(),
             media_scan: None,
+            project_links: Default::default(),
         }
     }
 
@@ -979,6 +1002,7 @@ impl Session {
     /// Apply worker notifications (call regularly, e.g. once per UI frame). Also applies the
     /// results of finished proxy / ingest jobs, and the reads of files the pool opened anew.
     pub fn poll_persistence(&mut self) {
+        project_links::poll(self);
         proxies::poll(self);
         masks::poll(self);
         scene_detect::poll(self);
