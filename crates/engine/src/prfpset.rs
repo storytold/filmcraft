@@ -454,6 +454,14 @@ fn parse_component<'a, 'input>(
 ) -> Result<(EffectInstance, Vec<String>), String> {
     let def = find_effect(effect_id).ok_or_else(|| effect_id.to_string())?;
     let mut instance = def.instance();
+    // A partial preset used to inherit Amount 50. Seed it before reading the component,
+    // including the case with no Params block. An explicit Amount below still wins.
+    if effect_id == "unsharp_mask"
+        && let Some(pd) = def.param("amount")
+    {
+        let amount = instance.missing_value(pd).clone();
+        instance.params.insert(pd.id.to_string(), Param::new(amount));
+    }
     let bypass = component.descendants().find(|n| n.tag_name().name() == "Bypass").and_then(|n| n.text()).is_some_and(parse_bool);
     if bypass {
         instance.enabled = false;
