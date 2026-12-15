@@ -213,6 +213,10 @@ impl ClipGesture {
                     if let Some((tid, it)) = seq.find_item(*c) {
                         let dest = shift_track(seq, tid, *track_delta);
                         g.spans.insert(*c, ((it.start + *delta).max(Tick::ZERO), it.duration, dest));
+                    } else if let Some((_, cap)) = seq.find_caption(*c) {
+                        // A dragged caption follows the pointer like a clip does; the overwrite only happens on
+                        // release, so without this span the bar would sit still until the drop.
+                        g.spans.insert(*c, ((cap.start + *delta).max(Tick::ZERO), cap.duration, None));
                     }
                 }
                 g.carry_transitions(seq, &clips, *delta, *track_delta);
@@ -246,9 +250,19 @@ impl ClipGesture {
             }
             ClipEdit::Trim { clip, edge, delta, linked, .. } => {
                 let clip = &app_clip(*clip);
-                for c in Self::partners(app, *clip, *linked) {
-                    if let Some((_, it)) = seq.find_item(c) {
-                        g.edge_moved(it, engine_edge(*edge), *delta);
+                if let Some((_, cap)) = seq.find_caption(*clip) {
+                    // A caption's edge is its own command (`captions.trim`), so the preview gives it the
+                    // same edge move the commit will make: In moves the start (and shortens), Out extends.
+                    let (start, dur) = match edge {
+                        ClipEdge::In => ((cap.start + *delta).max(Tick::ZERO), (cap.duration - *delta).max(Tick::ZERO)),
+                        ClipEdge::Out => (cap.start, (cap.duration + *delta).max(Tick::ZERO)),
+                    };
+                    g.spans.insert(*clip, (start, dur, None));
+                } else {
+                    for c in Self::partners(app, *clip, *linked) {
+                        if let Some((_, it)) = seq.find_item(c) {
+                            g.edge_moved(it, engine_edge(*edge), *delta);
+                        }
                     }
                 }
                 g.deltas.push((*clip, *delta));
