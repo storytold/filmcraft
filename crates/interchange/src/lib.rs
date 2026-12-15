@@ -50,14 +50,12 @@ use serde::{Deserialize, Serialize};
 pub use common::{file_url_to_path, path_to_file_url, resolve_path};
 pub use comp::ExtractedMedia;
 
-/// Nested sequences deeper than this are not written by the nesting writers that share it.
-const MAX_NESTING: usize = 16;
-
-/// The sequences a writer that writes nested sequences puts in its file: `root` and each sequence
-/// a clip reaches (through subclips too), every sequence once however many clips use it. Bins and
-/// sequences no clip reaches are not written, so they are not here.
+/// The sequences the XML writers (FCP7 XML, FCPXML) put in their file: `root` and each sequence a
+/// clip reaches (through subclips too), every sequence once however many clips use it. They write a
+/// nested child at any depth, so the visited set is the only limit. Bins and sequences no clip
+/// reaches are not written, so they are not here. AAF has its own limit: see `written_sequences_in`.
 fn written_sequences(project: &Project, root: ItemId) -> Vec<&Sequence> {
-    written_sequences_in(project, root, MAX_NESTING + 1, true)
+    written_sequences_in(project, root, usize::MAX, true)
 }
 
 /// [`written_sequences`] for a writer that writes `levels` levels of sequences (`root` is the

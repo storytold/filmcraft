@@ -193,6 +193,43 @@ fn exporting_a_saved_transition_in_a_nested_sequence_warns_once() {
     assert_eq!(counts(Format::Omf, true, 1), (0, 0, 0), "OMF writes a nested sequence as rendered sound");
 }
 
+/// #6468: the XML writers write a nested child at any depth, so the saved-transition warnings follow
+/// them: a saved fade and saved video transitions `links` sequences below the exported one are named
+/// once, whether that is 16 or 17 levels down. (AAF keeps its own, shorter limit.)
+#[test]
+fn saved_transitions_deep_in_a_nested_chain_warn_in_the_xml_writers() {
+    let r = FrameRate::FPS_25;
+    for links in [16usize, 17, 20] {
+        let mut p = Project::new("Chain");
+        let m = media(&mut p, "/m/take.mov", true, true, r);
+        let leaf = sequence(&mut p, "Leaf", r, false);
+        let a = clip(&mut p, leaf, TrackKind::Audio, 0, m, 0..60, 0);
+        let b = clip(&mut p, leaf, TrackKind::Audio, 0, m, 60..120, 100);
+        transition(&mut p, leaf, (TrackKind::Audio, 0), "exponential_fade", (Some(a), Some(b)), 50..70, TransitionAlign::CenterAtCut);
+        let v = clip(&mut p, leaf, TrackKind::Video, 0, m, 0..60, 0);
+        let w = clip(&mut p, leaf, TrackKind::Video, 0, m, 60..120, 100);
+        transition(&mut p, leaf, (TrackKind::Video, 0), "iris_cross", (Some(v), Some(w)), 50..70, TransitionAlign::CenterAtCut);
+        let q = p.sequence_mut(leaf).unwrap();
+        for t in q.video_tracks[0].transitions.iter_mut().chain(&mut q.audio_tracks[0].transitions) {
+            for flag in ["reference_fade", "reference_bars", "reference_brighter"] {
+                t.effect.params.remove(flag);
+            }
+        }
+        let mut below = leaf;
+        for level in (0..links).rev() {
+            let parent = sequence(&mut p, &format!("L{level}"), r, false);
+            clip(&mut p, parent, TrackKind::Video, 0, below, 0..120, 0);
+            clip(&mut p, parent, TrackKind::Audio, 0, below, 0..120, 0);
+            below = parent;
+        }
+        for (format, fades) in [(Format::Fcp7Xml, 1), (Format::Fcpxml, 0)] {
+            let (_, report) = export(&p, below, format, &ExportOptions::default()).unwrap();
+            let n = |what: &str| report.warnings().filter(|w| w.message.contains(what)).map(|w| w.count).sum::<u32>();
+            assert_eq!((n("Exponential Fade"), n("Iris Cross")), (fades, 1), "{format:?} links {links}: {report}");
+        }
+    }
+}
+
 /// #6468: the AAF warnings cover only what the writer writes. Under a video mixdown the writer
 /// renders the picture and writes no video transition (root or nested), so Iris Cross and
 /// Non-Additive Dissolve don't warn, while the audio Exponential Fade still does.
