@@ -395,6 +395,25 @@ fn guitar_suite_starts_with_every_module_off() {
 }
 
 #[test]
+fn guitar_suite_distortion_resumes_without_a_click_after_its_bypass() {
+    // Distortion turned off, then on again during silence, without a reset (as automation does):
+    // the bypass must not leave stale DC-blocker history that comes out as a jump (#6467 review).
+    let mut e = fx("guitar_suite", &[("distortion", 1.0)]);
+    let n = SR as usize;
+    let dc = vec![0.5f32; n];
+    let quiet = vec![0.0f32; n];
+    run(e.as_mut(), &dc, &quiet);
+    assert!(e.set_param("distortion", 0.0));
+    run(e.as_mut(), &dc[..n / 50], &quiet[..n / 50]);
+    let (bypassed, _) = run(e.as_mut(), &quiet, &quiet);
+    assert!(bypassed.iter().all(|v| *v == 0.0), "the bypassed second stays silent");
+    assert!(e.set_param("distortion", 1.0));
+    let (resumed, _) = run(e.as_mut(), &quiet[..64], &quiet[..64]);
+    let jump = resumed.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+    assert!(jump < 1e-4, "silence after resuming distortion jumps to {jump}");
+}
+
+#[test]
 fn surround_reverb_tail_decays() {
     let mut e = fx("surround_reverb", &[("decay", 1.0), ("dry", 0.0), ("wet", 100.0)]);
     let n = (SR * 3.0) as usize;

@@ -317,6 +317,8 @@ impl AudioEffect for GuitarSuite {
                 // Distortion at 0 % is off: no waveshaper and no DC blocker, so the module
                 // passes the signal through exactly (#6467).
                 let y = if dist_off && drive == 1.0 {
+                    // no stale history for when the distortion comes back
+                    self.dc[ch].reset();
                     v
                 } else {
                     let y = match kind {
