@@ -267,6 +267,8 @@ impl EffectInstance {
             ("guitar_suite", "distortion") => &ParamValue::Float(40.0),
             ("guitar_suite", "amp") => &ParamValue::Choice(1),
             ("loudness_radar", "target") => &ParamValue::Float(-23.0),
+            // Only new Radial Wipes start as an iris. Earlier instances used their corner.
+            ("radial_wipe", "style") => &ParamValue::Choice(0),
             _ => &pd.default,
         }
     }
