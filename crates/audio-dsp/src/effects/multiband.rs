@@ -2,7 +2,7 @@
 //! Multiband Compressor (Linkwitz–Riley crossovers with all-pass phase compensation, so the
 //! bands sum to an all-pass) and the Tube-modeled Compressor.
 
-use super::dynamics::{compressor_curve, expander_curve};
+use super::dynamics::{REF_ATTACK_SCALE, REF_DETECTOR_RELEASE_MS, REF_RELEASE_SCALE, RefCompressor, compressor_curve, expander_curve};
 use super::util::{coef, lin_db};
 use crate::biquad::{Biquad, Coeffs, FilterType};
 use crate::{AudioEffect, ParamSpec, ParamValues, Smoothed, Unit, block_len, db_to_gain, param_plumbing};
@@ -72,6 +72,10 @@ pub struct DynamicsRack {
     /// Cached coefficients.
     c: [f32; 8],
     hold: u32,
+    /// The compressor section with the reference timing (#6491): its state and its attack,
+    /// release and detector coefficients.
+    rc: RefCompressor,
+    ref_c: [f32; 3],
 }
 
 impl DynamicsRack {
@@ -96,6 +100,8 @@ impl DynamicsRack {
         ParamSpec::log("lim_release", "Limiter Release", 1.0, 1000.0, 50.0, Unit::Milliseconds),
         ParamSpec::toggle("soft_clip", "Soft Clip", false),
         ParamSpec::new("output", "Output Gain", -30.0, 30.0, 0.0, Unit::Decibels),
+        // hidden: set by the project's `reference_dynamics` flag (#6491), never shown
+        ParamSpec::toggle("reference_mode", "Reference Timing", false),
     ];
 
     pub fn new(sample_rate: f32, _channels: usize) -> Self {
@@ -116,6 +122,8 @@ impl DynamicsRack {
             out: Smoothed::with_ms(1.0, sample_rate, 20.0),
             c: [0.0; 8],
             hold: 0,
+            rc: RefCompressor::default(),
+            ref_c: [0.0; 3],
         };
         s.apply_params(true);
         s
@@ -135,6 +143,7 @@ impl DynamicsRack {
             coef(p.v("lim_release"), sr),
         ];
         self.hold = (p.v("gate_hold") * 0.001 * sr) as u32;
+        self.ref_c = [coef(REF_ATTACK_SCALE * p.v("comp_attack"), sr), coef(REF_RELEASE_SCALE * p.v("comp_release"), sr), coef(REF_DETECTOR_RELEASE_MS, sr)];
         self.out.set(db_to_gain(p.v("output") + self.makeup_db()));
         if snap {
             self.out.snap();
@@ -190,6 +199,7 @@ impl AudioEffect for DynamicsRack {
         self.exp_env = 0.0;
         self.comp_env = 0.0;
         self.lim_env = 0.0;
+        self.rc = RefCompressor::default();
         self.out.snap();
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
@@ -198,6 +208,7 @@ impl AudioEffect for DynamicsRack {
         let (gate_on, gt) = (p.on("gate_on"), p.v("gate_threshold"));
         let (exp_on, et, er) = (p.on("exp_on"), p.v("exp_threshold"), p.v("exp_ratio"));
         let (comp_on, ct, cr) = (p.on("comp_on"), p.v("comp_threshold"), p.v("comp_ratio"));
+        let reference = p.on("reference_mode");
         let (lim_on, lt) = (p.on("lim_on"), p.v("lim_threshold"));
         let clip = p.on("soft_clip");
         let ceiling = db_to_gain(lt);
@@ -244,7 +255,13 @@ impl AudioEffect for DynamicsRack {
                 g += self.exp_env;
                 l_peak += self.exp_env;
             }
-            if comp_on {
+            if comp_on && reference {
+                // reference timing (#6491): its own level, after the gate and expander
+                let l = self.rc.detect(peak, self.ref_c[2]) + g;
+                self.comp_env = lin_db(self.rc.smooth(compressor_curve(l, ct, cr, 0.0) - l, self.ref_c[0], self.ref_c[1]));
+                g += self.comp_env;
+                l_peak += self.comp_env;
+            } else if comp_on {
                 let target = compressor_curve(l_peak, ct, cr, 0.0) - l_peak;
                 smooth(&mut self.comp_env, target, c[4], c[5]);
                 g += self.comp_env;

@@ -32,6 +32,13 @@ fn f(e: &EffectInstance, id: &str, mt: Tick) -> f32 {
     e.f64_at(id, mt) as f32
 }
 
+/// The hidden `reference_dynamics` flag (#6491) as the DSP's `reference_mode` (1 on a new
+/// instance, 0 on one saved before it, which keeps its old compressor).
+fn reference_mode(e: &EffectInstance) -> f32 {
+    let on = e.params.get(filmcraft_project::effect::REFERENCE_DYNAMICS).and_then(|p| p.value.as_bool()).unwrap_or(false);
+    if on { 1.0 } else { 0.0 }
+}
+
 pub(crate) fn mapping(id: &str) -> Option<Mapping> {
     Some(match id {
         "amplify" => Mapping { dsp: "amplify", preroll: |_, _| 0.0, apply: |d, e, t| ignore(d.set_param("gain", f(e, "gain", t))) },
@@ -140,6 +147,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                     set_if_changed(d, id, f(e, id, t));
                 }
                 set_if_changed(d, "makeup", f(e, "output", t));
+                set_if_changed(d, "reference_mode", reference_mode(e));
             },
         },
         "bass" => Mapping { dsp: "parametric_eq", preroll: |_, _| 0.05, apply: |d, e, t| shelf(d, 1.0, 200.0, f(e, "boost", t)) },
@@ -264,6 +272,10 @@ fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
         // sanitise like the DSP would, so unchanged values compare equal
         let v = d.params().iter().find(|s| s.id == p.id).map_or(v as f32, |s| s.sanitize(v as f32));
         set_if_changed(d, p.id, v);
+    }
+    // not a declared parameter: the hidden flag reaches the DSPs that know it
+    if filmcraft_project::effect::has_reference_dynamics(&e.effect) {
+        set_if_changed(d, "reference_mode", reference_mode(e));
     }
 }
 
@@ -532,6 +544,22 @@ mod tests {
         assert!((fx.transfer_db(0, 0.0).unwrap() + 10.0).abs() < 1e-3, "−20 dB threshold, 2:1");
         assert_eq!(latency("fft_filter", 48000), 2048);
         assert_eq!(latency("amplify", 48000), 0);
+    }
+
+    /// #6491: a new Dynamics or Single-band Compressor runs its compressor with the reference
+    /// timing; one saved before (no `reference_dynamics` flag) keeps the timing it was made with.
+    #[test]
+    fn reference_dynamics_flag_reaches_the_compressors() {
+        for id in ["dynamics_rack", "single_band_compressor"] {
+            let new = filmcraft_project::find_effect(id).unwrap().instance();
+            let mut saved = new.clone();
+            saved.params.remove(filmcraft_project::effect::REFERENCE_DYNAMICS);
+            assert_eq!(configured(&new, Tick::ZERO, 48000).unwrap().param("reference_mode"), Some(1.0), "{id}: new instance");
+            assert_eq!(configured(&saved, Tick::ZERO, 48000).unwrap().param("reference_mode"), Some(0.0), "{id}: saved instance");
+        }
+        // Dynamics Processing shares the DSP compressor and keeps its own timing
+        let dp = filmcraft_project::find_effect("dynamics").unwrap().instance();
+        assert_eq!(configured(&dp, Tick::ZERO, 48000).unwrap().param("reference_mode"), Some(0.0));
     }
 
     #[test]

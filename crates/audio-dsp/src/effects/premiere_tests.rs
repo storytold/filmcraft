@@ -328,6 +328,58 @@ fn dynamics_compressor_releases_on_its_own_time_after_a_burst() {
     assert!(after > -3.0, "20 ms after the burst the compressor still took {after} dB off");
 }
 
+/// The Single-band compressor's DSP and the Dynamics compressor section at −20 dB, 4:1,
+/// attack 10 ms, release 100 ms, with or without the reference timing (#6491).
+fn reference_compressors(reference: bool) -> [Box<dyn AudioEffect>; 2] {
+    let mode = if reference { 1.0 } else { 0.0 };
+    [
+        fx("compressor", &[("threshold", -20.0), ("ratio", 4.0), ("knee", 0.0), ("attack", 10.0), ("release", 100.0), ("reference_mode", mode)]),
+        fx(
+            "dynamics_rack",
+            &[("comp_on", 1.0), ("comp_threshold", -20.0), ("comp_ratio", 4.0), ("comp_attack", 10.0), ("comp_release", 100.0), ("reference_mode", mode)],
+        ),
+    ]
+}
+
+/// #6491: with the reference timing a steady 0 dBFS tone lands on the static curve (−15 dB at
+/// −20 dB, 4:1); the per-sample detector of instances saved before it stops short.
+#[test]
+fn reference_compressor_reaches_its_curve_on_a_tone() {
+    let n = SR as usize;
+    let x = sine(1000.0, 1.0, SR as f64, n, 0.0);
+    let peak = |e: &mut Box<dyn AudioEffect>| {
+        let (y, _) = run(e.as_mut(), &x, &x);
+        gain_db(y[n / 2..].iter().fold(0.0f32, |a, v| a.max(v.abs())))
+    };
+    for (new, old) in reference_compressors(true).iter_mut().zip(reference_compressors(false).iter_mut()) {
+        let curve = new.transfer_db(0, 0.0).unwrap();
+        let (got, before) = (peak(new), peak(old));
+        assert!((got - curve).abs() < 0.5, "{}: {got} dB with the reference timing, the curve says {curve}", new.id());
+        assert!(before - curve > 0.5, "{}: the saved timing no longer stops short of the curve: {before} vs {curve}", old.id());
+    }
+}
+
+/// #6491: after a burst the reference timing recovers with half the release setting (50 ms for
+/// 100 ms): four of those after the burst it is back within 1 dB, where the saved timing still
+/// holds the gain down.
+#[test]
+fn reference_compressor_recovers_after_a_burst_on_the_reference_time() {
+    let (loud, quiet) = (SR as usize / 5, SR as usize / 2);
+    let mut x = sine(1000.0, 1.0, SR as f64, loud, 0.0);
+    x.extend(sine(1000.0, db_to_gain(-40.0) as f64, SR as f64, quiet, 0.0));
+    let at = loud + (4.0 * 0.5 * 100.0 * 0.001 * SR) as usize;
+    let gain = |e: &mut Box<dyn AudioEffect>| {
+        let (y, _) = run(e.as_mut(), &x, &x);
+        let peak = |s: &[f32]| s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        gain_db(peak(&y[at..at + 240]) / peak(&x[at..at + 240]))
+    };
+    for (new, old) in reference_compressors(true).iter_mut().zip(reference_compressors(false).iter_mut()) {
+        let (got, before) = (gain(new), gain(old));
+        assert!(got > -1.0, "{}: still {got} dB down 200 ms after the burst", new.id());
+        assert!(before < -1.0, "{}: the saved timing recovered as fast ({before} dB)", old.id());
+    }
+}
+
 #[test]
 fn multiband_crossovers_sum_flat_and_bands_compress_independently() {
     let mut e = fx("multiband_compressor", &[("b1_ratio", 1.0), ("b2_ratio", 1.0), ("b3_ratio", 1.0), ("b4_ratio", 1.0)]);

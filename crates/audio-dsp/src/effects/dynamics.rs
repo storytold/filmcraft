@@ -27,6 +27,62 @@ pub fn expander_curve(x: f32, threshold: f32, ratio: f32, range: f32) -> f32 {
 
 // ---------------------------------------------------------------------------------------------
 
+/// Reference timing (#6491), fitted to the reference compressor's output on a 1 kHz burst at
+/// three attack/release settings (2/300, 10/100 and 50/30 ms): its level is the stereo-linked
+/// peak, taken at once and falling with a [`REF_DETECTOR_RELEASE_MS`] time constant; its gain
+/// moves as a one-pole in linear gain, down with `attack` × [`REF_ATTACK_SCALE`] and up with
+/// `release` × [`REF_RELEASE_SCALE`]. The time constants are taken to scale with the settings, as
+/// the three measured points do (the release's tail is exactly `release` / 2 at all three). Fit
+/// error, gain in dB over the bursts: 0.12 (10/100), 0.20 (2/300) and 0.65 (50/30: the reference
+/// starts a short release more slowly than one pole does).
+pub(crate) const REF_ATTACK_SCALE: f32 = 0.6;
+/// See [`REF_ATTACK_SCALE`].
+pub(crate) const REF_RELEASE_SCALE: f32 = 0.5;
+/// See [`REF_ATTACK_SCALE`].
+pub(crate) const REF_DETECTOR_RELEASE_MS: f32 = 2.3;
+
+/// Level detector and gain of a compressor with the reference timing (see [`REF_ATTACK_SCALE`]).
+/// Real-time safe: two numbers of state.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RefCompressor {
+    /// Detected level (linear peak).
+    level: f32,
+    /// Smoothed gain (linear, ≤ 1 for a compressor).
+    gain: f32,
+}
+
+impl Default for RefCompressor {
+    fn default() -> Self {
+        RefCompressor { level: 0.0, gain: 1.0 }
+    }
+}
+
+impl RefCompressor {
+    /// The level (dB) for this sample's stereo-linked peak; `det_rel` is the coefficient of
+    /// [`REF_DETECTOR_RELEASE_MS`]. A non-finite sample is left out.
+    pub(crate) fn detect(&mut self, peak: f32, det_rel: f32) -> f32 {
+        if peak.is_finite() {
+            self.level = if peak >= self.level { peak } else { det_rel * self.level + (1.0 - det_rel) * peak };
+        }
+        if self.level < 1e-10 {
+            self.level = 0.0;
+        }
+        lin_db(self.level)
+    }
+
+    /// Move the gain toward `target_db` (attack when it falls, release when it rises) and return
+    /// it (linear).
+    pub(crate) fn smooth(&mut self, target_db: f32, att: f32, rel: f32) -> f32 {
+        let t = db_to_gain(target_db);
+        let c = if t < self.gain { att } else { rel };
+        self.gain = c * self.gain + (1.0 - c) * t;
+        if !self.gain.is_finite() || self.gain < 0.0 {
+            self.gain = 1.0;
+        }
+        self.gain
+    }
+}
+
 /// Feed-forward compressor (peak or RMS detector, soft knee, attack/release, make-up gain).
 pub struct Compressor {
     pv: ParamValues,
@@ -44,6 +100,10 @@ pub struct Compressor {
     /// Smoothed gain reduction (dB, ≤ 0).
     env: f32,
     gr_meter: f32,
+    /// Reference timing (#6491): on, its state and its attack, release and detector coefficients.
+    reference: bool,
+    rc: RefCompressor,
+    ref_c: [f32; 3],
 }
 
 impl Compressor {
@@ -55,6 +115,8 @@ impl Compressor {
         ParamSpec::log("release", "Release", 1.0, 3000.0, 100.0, Unit::Milliseconds),
         ParamSpec::new("makeup", "Make-up Gain", -40.0, 40.0, 0.0, Unit::Decibels),
         ParamSpec::choice("detector", "Detector", &["Peak", "RMS"], 0),
+        // hidden: set by the project's `reference_dynamics` flag (#6491), never shown
+        ParamSpec::toggle("reference_mode", "Reference Timing", false),
     ];
 
     pub fn new(sample_rate: f32, _channels: usize) -> Self {
@@ -72,6 +134,9 @@ impl Compressor {
             ms: 0.0,
             env: 0.0,
             gr_meter: 0.0,
+            reference: false,
+            rc: RefCompressor::default(),
+            ref_c: [0.0; 3],
         };
         s.apply_params(true);
         s
@@ -84,6 +149,12 @@ impl Compressor {
         self.att = coef(self.pv.v("attack"), self.sr);
         self.rel = coef(self.pv.v("release"), self.sr);
         self.rms = self.pv.idx("detector") == 1;
+        self.reference = self.pv.on("reference_mode");
+        self.ref_c = [
+            coef(REF_ATTACK_SCALE * self.pv.v("attack"), self.sr),
+            coef(REF_RELEASE_SCALE * self.pv.v("release"), self.sr),
+            coef(REF_DETECTOR_RELEASE_MS, self.sr),
+        ];
         self.makeup.set(db_to_gain(self.pv.v("makeup")));
         if snap {
             self.makeup.snap();
@@ -111,6 +182,7 @@ impl AudioEffect for Compressor {
         self.ms = 0.0;
         self.env = 0.0;
         self.gr_meter = 0.0;
+        self.rc = RefCompressor::default();
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let n = block_len(channels);
@@ -121,6 +193,16 @@ impl AudioEffect for Compressor {
                 let x = ch[i];
                 peak = peak.max(x.abs());
                 sq = sq.max(x * x);
+            }
+            if self.reference {
+                let level_db = self.rc.detect(peak, self.ref_c[2]);
+                let g = self.rc.smooth(self.curve(level_db) - level_db, self.ref_c[0], self.ref_c[1]);
+                self.env = lin_db(g);
+                let g = g * self.makeup.tick();
+                for ch in channels.iter_mut() {
+                    ch[i] *= g;
+                }
+                continue;
             }
             let level_db = if self.rms {
                 self.ms = self.rms_coef * self.ms + (1.0 - self.rms_coef) * sq;

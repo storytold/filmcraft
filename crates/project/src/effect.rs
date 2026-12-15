@@ -93,6 +93,9 @@ impl EffectDef {
         if !reference_sign_params(self.id).is_empty() {
             params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if has_reference_dynamics(self.id) {
+            params.insert(REFERENCE_DYNAMICS.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
@@ -122,6 +125,19 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
         "vr_projection" => &["pan"],
         _ => &[],
     }
+}
+
+/// Hidden per-instance flag, `true` on an instance made after its compressor was changed to
+/// reach its curve with the reference's attack and release (#6491): the Dynamics rack's
+/// compressor section and the Single-band Compressor. [`EffectDef::instance`] writes it on every
+/// new instance of the effects [`has_reference_dynamics`] names. An instance saved without it
+/// keeps the compressor it was made with, so opening a saved project never changes its sound. Like
+/// [`REFERENCE_SIGN`] it is not a declared parameter.
+pub const REFERENCE_DYNAMICS: &str = "reference_dynamics";
+
+/// Whether new instances of `effect` carry [`REFERENCE_DYNAMICS`].
+pub fn has_reference_dynamics(effect: &str) -> bool {
+    matches!(effect, "dynamics_rack" | "single_band_compressor")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1048,10 +1064,10 @@ mod tests {
         for e in effect_defs() {
             assert!(ids.insert(e.id), "duplicate {}", e.id);
             let inst = e.instance();
-            // every declared parameter, and nothing else but the hidden reference-sign flag
+            // every declared parameter, and nothing else but the hidden reference flags
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
-            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN), "{}: {extra:?}", e.id);
+            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN || k.as_str() == REFERENCE_DYNAMICS), "{}: {extra:?}", e.id);
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");
