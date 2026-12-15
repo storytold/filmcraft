@@ -84,7 +84,10 @@ fn a_playback_hold_shows_the_program_monitor_playing() {
     use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
     use serde_json::json;
     fn badge(d: &Driver) -> bool {
-        d.harness.query_all(By::new()).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with("Playing in time") || l.starts_with("Dropping frames")))
+        d.harness.query_all(By::new()).any(|n| {
+            let node = n.accesskit_node();
+            [node.label(), node.description()].into_iter().flatten().any(|l| l.starts_with("Playing in time") || l.starts_with("Dropping frames"))
+        })
     }
     fn play_pressed(d: &Driver) -> bool {
         let play = d.harness.get(By::new().predicate(|n| n.author_id() == Some("program.transport.playback.toggle")));
@@ -103,6 +106,44 @@ fn a_playback_hold_shows_the_program_monitor_playing() {
     d.frames(3);
     assert!(!badge(&d), "the badge goes with the hold");
     assert!(!play_pressed(&d), "and Play-Stop is released");
+}
+
+/// Playback status belongs beside the timecode even when the monitor changes size.
+#[test]
+fn program_playback_status_stays_below_the_picture() {
+    use crate::support::{Drive as _, Launch as _};
+    use egui_kittest::kittest::{By, NodeT as _, Queryable as _};
+
+    let mut d = Driver::demo();
+    d.frames(3);
+    d.ok("ui.set", json!({"playback": {"hold": true}}));
+    for width in [2200.0, 960.0] {
+        d.harness.set_size(egui::vec2(width, 900.0));
+        for (dropped, status) in [(0, "Playing in time"), (1, "Dropping frames")] {
+            d.harness.state_mut().playback.meter.dropped = dropped;
+            d.frames(3);
+            let [_, y, _, h] = d.element("program.picture").unwrap();
+            let [x, _, w, _] = d.element("panel.Program").unwrap();
+            let [left, top, field_width, height] = d.element("program.timecode").unwrap();
+            let badge = d
+                .harness
+                .query_all(By::new())
+                .find(|n| {
+                    let node = n.accesskit_node();
+                    node.label().is_some_and(|l| l.starts_with(status)) || node.description().as_deref() == Some(status)
+                })
+                .expect(status);
+            if width == 960.0 {
+                assert_eq!(badge.accesskit_node().description().as_deref(), Some(status));
+            } else {
+                assert!(badge.accesskit_node().label().unwrap().starts_with(status));
+            }
+            let badge = badge.rect();
+            assert!(badge.top() >= y + h, "{status} at {badge:?} covers the picture ending at {}", y + h);
+            assert!((top..=top + height).contains(&badge.center().y));
+            assert!(badge.left() >= left + field_width && badge.right() <= x + w);
+        }
+    }
 }
 
 /// Control: a device that plays keeps driving the clock (0.1 s of audio per poll).

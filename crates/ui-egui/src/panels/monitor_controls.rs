@@ -274,12 +274,32 @@ fn duration(ui: &mut egui::Ui, strip: &StripCtx) {
     Text::new(craft::timeline::format_time(end - start, &strip.format)).role(TypeRole::BodyLarge).shade(Shade::Muted).show(ui);
 }
 
+/// Keep the status in the time readout row. A narrow monitor still distinguishes the two
+/// states without colour and exposes the full text on hover and to assistive technology.
+fn playback_status(app: &FilmcraftApp, ui: &mut egui::Ui, compact: bool) {
+    use craft::theme::variant::{Emphasis, Tone};
+    use craft::ui::display::Badge;
+    use craft::ui::style::Variant;
+
+    let (label, mark, tone) =
+        if app.playback.meter.counts().1 > 0 { (tl!("Dropping frames"), "!", Tone::Warn) } else { (tl!("Playing in time"), "●", Tone::Good) };
+    let badge = if compact { Badge::new(mark).description(label.to_string()).tooltip(label) } else { Badge::new(label) };
+    badge.variant(Variant::look(Emphasis::Soft, tone)).show(ui);
+}
+
 /// The controls `Bar` of `which` over the time strip `strip`: the current time at the start, the duration at the end
 /// and the view choices between them, on a centred line of their own when the three do not fit one line. It stands
 /// close under the picture and over the strip, as production's controls row did, so the picture keeps its height.
 pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) {
+    // Use the whole bar width, including during the bar's group measurement pass.
+    let compact = ui.available_width() < 600.0;
     Bar::new(tl!("Monitor controls"), BarKind::Options).under_picture().show_middle_drops(ui, |ui, group| match group {
-        BarGroup::Start => timecode(app, ui, which, strip),
+        BarGroup::Start => {
+            timecode(app, ui, which, strip);
+            if which == Which::Program && app.program_playing() {
+                playback_status(app, ui, compact);
+            }
+        }
         BarGroup::Middle => choices(app, ui, which, which == Which::Source),
         _ => duration(ui, strip),
     });
