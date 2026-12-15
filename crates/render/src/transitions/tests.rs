@@ -751,15 +751,52 @@ fn stretch_wipe_custom_angle_keeps_the_four_stored_directions() {
 }
 
 #[test]
+fn new_push_brings_the_incoming_picture_from_the_right_without_flipping_it() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("push").unwrap().instance();
+    let m = apply(&e, &a, &b, 0.5);
+    assert!(m.get(3 * W / 4, 12)[2] > m.get(W / 4, 12)[2], "incoming picture should be on the right");
+    assert_eq!(e.param("motion_blur").unwrap().value, ParamValue::Float(26.));
+    e.param_mut("motion_blur").unwrap().value = ParamValue::Float(0.);
+    let sharp = apply(&e, &a, &b, 0.5);
+    for x in [4, 20, 28] {
+        for (got, want) in [(sharp.get(x, 12), a.get(x + W / 2, 12)), (sharp.get(x + W / 2, 12), b.get(x, 12))] {
+            assert!(want.iter().zip(got).all(|(p, q)| (p - q).abs() < 1e-3), "x={x}: {got:?} vs {want:?}");
+        }
+    }
+}
+
+#[test]
 fn push_moves_frames_by_the_eased_distance() {
     let (a, b) = (frame_a(), frame_b());
     let mut e = filmcraft_project::find_effect("push").unwrap().instance();
+    e.params.remove("direction"); // Earlier sparse projects start From West.
     e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(0.0);
     let m = apply(&e, &a, &b, 0.5); // eased 0.5 → half a frame, from the west
     for x in [4usize, 20, 28] {
         let want = b.get(x + W / 2, 12);
         let got = m.get(x, 12);
         assert!(want.iter().zip(got).all(|(p, q)| (p - q).abs() < 1e-3), "x={x}: {got:?} vs {want:?}");
+    }
+}
+
+#[test]
+fn push_preserves_each_missing_setting_and_all_stored_directions_on_reopen() {
+    let (a, b) = (frame_a(), frame_b());
+    for direction in 0..4 {
+        let mut old = filmcraft_project::find_effect("push").unwrap().instance();
+        old.param_mut("direction").unwrap().value = ParamValue::Choice(direction);
+        old.param_mut("motion_blur").unwrap().value = ParamValue::Float(50.);
+        let mut sparse = old.clone();
+        sparse.params.remove("motion_blur");
+        if direction == 3 {
+            sparse.params.remove("direction");
+        }
+        let loaded: EffectInstance = serde_json::from_str(&serde_json::to_string(&sparse).unwrap()).unwrap();
+        assert_eq!(loaded.f64_at("direction", Tick::ZERO), f64::from(direction));
+        for p in [0.25, 0.5, 0.75] {
+            assert!(apply(&old, &a, &b, p) == apply(&loaded, &a, &b, p));
+        }
     }
 }
 
@@ -923,7 +960,13 @@ fn golden_fingerprints() {
     for d in transitions() {
         let e = d.instance();
         for p in [0.25f32, 0.5, 0.75] {
-            lines.push(format!("{} {p:.2} {}", d.id, fingerprint(&apply(&e, &a, &b, p))));
+            if d.id == "push" {
+                let mut old = e.clone();
+                old.params.clear();
+                lines.push(format!("push {p:.2} {}", fingerprint(&apply(&old, &a, &b, p))));
+            }
+            let key = if d.id == "push" { "push_left" } else { d.id };
+            lines.push(format!("{key} {p:.2} {}", fingerprint(&apply(&e, &a, &b, p))));
         }
     }
     let path = golden_path();

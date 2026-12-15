@@ -1,6 +1,27 @@
 use filmcraft_project::{EffectInstance, ParamValue};
 use filmcraft_render::transitions::wipe::HalftoneWipe;
 
+fn push_style(effect: &EffectInstance) -> (u32, f32) {
+    let value = effect.param("direction").map(|p| &p.value).or_else(|| effect.def().and_then(|d| d.param("direction")).map(|p| effect.missing_value(p)));
+    let direction = match value {
+        Some(ParamValue::Choice(v)) => *v,
+        _ => 0,
+    };
+    let blur = effect.f64_at("motion_blur", Default::default()) as f32;
+    let blur = if blur.is_finite() { (blur / 100.0).clamp(0.0, 1.0) } else { 0.0 };
+    (direction, blur)
+}
+
+#[test]
+fn push_uniforms_keep_the_saved_entry_side_and_blur() {
+    let mut effect = filmcraft_project::find_effect("push").unwrap().instance();
+    assert_eq!(push_style(&effect), (1, 0.26));
+    effect.params.remove("direction");
+    assert_eq!(push_style(&effect), (3, 0.26));
+    effect.params.clear();
+    assert_eq!(push_style(&effect), (3, 0.5));
+}
+
 pub(crate) struct TransitionStage {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
@@ -57,13 +78,7 @@ impl TransitionStage {
             let HalftoneWipe { spacing, radius, edge_half_width } = HalftoneWipe::new(effect, progress, scale);
             [size.0 as f32, size.1 as f32, progress, 1.0, spacing, radius, edge_half_width, 0.0]
         } else {
-            let value = effect.param("direction").map(|p| &p.value).or_else(|| effect.def().and_then(|d| d.param("direction")).map(|p| &p.default));
-            let direction = match value {
-                Some(ParamValue::Choice(v)) => *v,
-                _ => 0,
-            };
-            let blur = effect.f64_at("motion_blur", Default::default()) as f32;
-            let blur = if blur.is_finite() { (blur / 100.0).clamp(0.0, 1.0) } else { 0.0 };
+            let (direction, blur) = push_style(effect);
             [size.0 as f32, size.1 as f32, progress, 0.0, direction as f32, blur, 0.0, 0.0]
         };
         // Each draw submits before the next write, so queue order protects the shared buffer.
