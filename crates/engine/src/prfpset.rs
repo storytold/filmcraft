@@ -548,7 +548,9 @@ fn resolve_effect(match_name: &str, display: &str) -> Option<&'static str> {
         if key.is_empty() {
             continue;
         }
-        if let Some(def) = filmcraft_project::effect_defs().iter().find(|def| !is_layer_id(def.id) && loose_effect_eq(&key, &normalize_effect_name(def.name))) {
+        if let Some(def) = filmcraft_project::effect_defs().iter().find(|def| {
+            !is_layer_id(def.id) && (loose_effect_eq(&key, &normalize_effect_name(def.name)) || (def.id == "spacer" && loose_effect_eq(&key, "spacer")))
+        }) {
             return Some(def.id);
         }
     }
@@ -576,7 +578,6 @@ fn explicit_effect(match_name: &str) -> Option<&'static str> {
         "ae.adbe lens flare" => "lens_flare",
         "ae.adbe ramp" => "ramp",
         // The persisted Premiere match name predates the FilmCraft display-name clarification.
-        "ae.adbe spacer" => "spacer",
         "ae.mettle skybox glow" => "vr_glow",
         "ae.mettle skybox chromatic aberrations" => "vr_chromatic_aberrations",
         "ae.mettle skybox digital glitch" => "vr_digital_glitch",

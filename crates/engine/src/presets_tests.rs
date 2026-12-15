@@ -456,11 +456,16 @@ fn parse_prfpset_resolves_renamed_spacer_without_display_name() {
         }
     };
 
-    let by_match_name = crate::presets::parse_file_detailed(xml_for("AE.ADBE Spacer", None).as_bytes()).expect("parse match-name preset");
-    assert_eq!(by_match_name.presets.len(), 1);
-    assert_eq!(by_match_name.presets[0].effects.len(), 1);
-    assert_eq!(by_match_name.presets[0].effects[0].effect, "spacer");
-    assert!(by_match_name.skipped.is_empty());
+    // The old display name was resolved after vendor and trailing version
+    // normalization. Preserve the historical forms while the picker uses the
+    // new Clip Inset label.
+    for match_name in ["AE.ADBE Spacer", "AE.ADBE Spacer2", "ADBE Spacer 2"] {
+        let by_match_name = crate::presets::parse_file_detailed(xml_for(match_name, None).as_bytes()).expect("parse historical match-name preset");
+        assert_eq!(by_match_name.presets.len(), 1, "`{match_name}` should resolve");
+        assert_eq!(by_match_name.presets[0].effects.len(), 1);
+        assert_eq!(by_match_name.presets[0].effects[0].effect, "spacer");
+        assert!(by_match_name.skipped.is_empty());
+    }
 
     for display_name in ["Spacer", "Clip Inset"] {
         let by_display_name =
@@ -470,11 +475,12 @@ fn parse_prfpset_resolves_renamed_spacer_without_display_name() {
         assert_eq!(by_display_name.presets[0].effects[0].effect, "spacer");
     }
 
-    let near_match = crate::presets::parse_file_detailed(xml_for("AE.ADBE Spacer2", None).as_bytes()).expect("parse near-match preset");
-    assert!(near_match.presets.is_empty(), "a normalized numeric near-match must not resolve to Spacer");
-    assert_eq!(near_match.skipped.len(), 1);
-    assert_eq!(near_match.skipped[0].effects.len(), 1);
-    assert_eq!(near_match.skipped[0].effects[0], "AE.ADBE Spacer2");
+    let unsupported = crate::presets::parse_file_detailed(xml_for("AE.ThirdParty.UnsupportedWarp", Some("Unsupported Warp")).as_bytes())
+        .expect("parse unsupported neighbor preset");
+    assert!(unsupported.presets.is_empty());
+    assert_eq!(unsupported.skipped.len(), 1);
+    assert_eq!(unsupported.skipped[0].effects.len(), 1);
+    assert_eq!(unsupported.skipped[0].effects[0], "AE.ThirdParty.UnsupportedWarp");
 }
 
 #[test]
