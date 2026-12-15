@@ -78,7 +78,7 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::behavior::EditEvent;
     use craft::draw::ui::corner::{CornerKind, CornerPoint, CornerTarget, CornerWidgets};
     use craft::draw::ui::offset::{OffsetHandle, OffsetHandles, OffsetMark, OffsetPlace};
-    use craft::draw::ui::pen::{BezierOverlay, BezierTool, EditPath, EditSubpath, HandlesShown, Knot, PathSelection};
+    use craft::draw::ui::pen::{AnchorDelete, BezierHit, BezierOverlay, BezierTool, EditPath, EditSubpath, HandlesShown, Knot, PathSelection};
     use craft::ui::contract::{Bind, CanvasControl as _, CanvasLayer, Props as _, Show as _};
     use std::hash::{Hash, Hasher};
 
@@ -115,7 +115,7 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let canvas_rect = ui.max_rect();
     let merge = format!("mask:{}:{}:{}", sel.clip.0, sel.effect, sel.mask);
     let target = json!({"clip": sel.clip.0, "effect": sel.effect, "mask": sel.mask});
-    let out = BezierOverlay::new(tl!("Mask path"), Bind::bound(&mut paths), &app.ui.mask_vertices)
+    let mut out = BezierOverlay::new(tl!("Mask path"), Bind::bound(&mut paths), &app.ui.mask_vertices)
         .automation_key("program.mask")
         .object_transform(to_doc)
         .tool(BezierTool::Direct)
@@ -130,6 +130,33 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     if out.clicked_empty {
         crate::panels::graphics::deselect_on_monitor(app);
         return;
+    }
+    // Direct Selection owns the hit test and drags. Remember the part under the press so that a
+    // small movement on release can't turn an insertion into a deletion or select another vertex.
+    let press = ui.scope_id().with("mask-point-click");
+    let (down, up, click, mods) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.primary_clicked(), i.modifiers));
+    if down {
+        ui.ctx().data_mut(|d| d.insert_temp(press, (out.hover, mods)));
+    }
+    if up
+        && let Some((Some(hit), mods)) = ui.ctx().data_mut(|d| d.remove_temp::<(Option<BezierHit>, egui::Modifiers)>(press))
+        && click
+        && !mods.shift
+        && mods.command != mods.alt
+    {
+        match hit {
+            BezierHit::Segment { path, segment, t, .. } if path == key && mods.command => out.insert = Some((key, segment, t)),
+            BezierHit::Anchor { path, knot, .. } if path == key && mods.command => out.delete = Some(AnchorDelete::new(key, vec![knot], true)),
+            BezierHit::Anchor { path, knot, .. } if path == key && mods.alt => {
+                out.select = Some(PathSelection::new(Some(key), vec![knot], None));
+                let mut params = target.clone();
+                params["vertex"] = json!(knot.knot);
+                if let Err(err) = app.session.execute("masks.toggleVertexSmooth", params) {
+                    app.ui.status = err.to_string();
+                }
+            }
+            _ => {}
+        }
     }
     if let Some(selection) = out.select {
         app.ui.mask_vertices = selection;

@@ -454,3 +454,44 @@ fn effect_context_menu_applies_a_saved_preset_in_place() {
     let bc = reset.iter().find(|e| e["effect"] == "brightness_contrast").unwrap();
     assert_eq!(bc["params"]["contrast"]["value"], json!("Float(0.0)"), "Reset Effect restored the default: {bc}");
 }
+
+#[test]
+fn mask_shortcuts_edit_a_closed_path_in_the_program_monitor() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = &seq["video"][0]["items"][0];
+    let id = clip["clip"].as_u64().unwrap();
+    d.exec("playhead.set", json!({"time": clip["start"].as_i64().unwrap() + clip["duration"].as_i64().unwrap() / 2}));
+    d.exec("timeline.select", json!({"clips": [id]}));
+    d.exec("masks.add", json!({"clip": id, "effect": "opacity", "shape": "polygon", "center": [800, 540], "size": [600, 400]}));
+    d.frames(3);
+    let mask = d.masks().len() - 1;
+    let vertices = |d: &mut Driver| d.masks()[mask]["path"]["vertices"].as_array().unwrap().clone();
+    let original = vertices(&mut d);
+    let (x, y) = d.center("program.mask.vertex.0");
+    let (u, v) = d.center("program.mask.vertex.1");
+    d.ok("ui.click", json!({"x": x + (u-x)*0.35, "y": y + (v-y)*0.35, "modifiers": {"command": true}}));
+    d.frames(3);
+    let added = vertices(&mut d);
+    assert_eq!(added.len(), original.len() + 1, "command click adds one point on the edge");
+    let (px, py) = d.center("program.mask.vertex.1");
+    assert!((px - x - (u - x) * 0.35).hypot(py - y - (v - y) * 0.35) < 3.0, "point added at the click");
+    d.ok("ui.click", json!({"id": "program.mask.vertex.1", "modifiers": {"command": true}}));
+    d.frames(3);
+    assert_eq!(vertices(&mut d), original);
+    for smooth in [true, false] {
+        d.ok("ui.click", json!({"id":"program.mask.vertex.0","modifiers":{"alt":true}}));
+        d.frames(3);
+        let edited = vertices(&mut d);
+        assert_eq!(edited.len(), original.len());
+        assert_eq!(edited[0]["out"] != original[0]["out"], smooth);
+    }
+    d.exec("edit.undo", json!({}));
+    assert_ne!(vertices(&mut d)[0]["out"], original[0]["out"]);
+
+    // A drag that starts with the same modifier must not delete its anchor.
+    let (x, y) = d.center("program.mask.vertex.2");
+    d.ok("ui.drag", json!({"from":{"x":x, "y":y}, "to":{"x":x+16.0, "y":y+8.0}, "steps":6, "modifiers":{"command":true}}));
+    d.frames(2);
+    assert_eq!(vertices(&mut d).len(), original.len());
+}
