@@ -191,8 +191,9 @@ pub struct AudioStreamInfo {
     pub channels: u32,
     pub codec: String,
     pub bits_per_sample: Option<u32>,
-    /// The name the container gives this stream (an MKV track `Name`, an MP4 `hdlr`
-    /// handler name, an AVI `strn`), sanitised by [`stream_display_name`]: `None` when
+    /// The name the container gives this stream (an MKV track `Name`, an MP4 track title
+    /// from `trak/udta/name` or else its `hdlr` handler name, an AVI `strn`), sanitised by
+    /// [`stream_display_name`]: `None` when
     /// the container carries none worth showing. Project files written before stream names
     /// were kept deserialize it as `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

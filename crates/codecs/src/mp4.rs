@@ -765,7 +765,11 @@ fn audio_stream_info(t: &filmcraft_isobmff::Track, bytes: &crate::Src) -> Option
         c => codec_label(c),
     };
     let (rate, ch) = filmcraft_media::bounded_audio_dimensions(rate, ch).ok()?;
-    Some(AudioStreamInfo { sample_rate: rate, channels: ch, codec, bits_per_sample: bits, name: filmcraft_media::stream_display_name(&t.handler_name) })
+    // The stream's own title (`trak/udta/name`, as OBS/ffmpeg write it) wins; the handler
+    // name is the fallback, and stock handler labels ("SoundHandler" and siblings) are
+    // filtered out by `stream_display_name` either way.
+    let name = t.name.as_deref().and_then(filmcraft_media::stream_display_name).or_else(|| filmcraft_media::stream_display_name(&t.handler_name));
+    Some(AudioStreamInfo { sample_rate: rate, channels: ch, codec, bits_per_sample: bits, name })
 }
 
 /// The display name of a sample entry's codec in the stream info, such as "H.264 (High)", "Apple
@@ -1076,6 +1080,26 @@ mod multi_audio_tests {
         assert!((primary.channels[0][50] - 0.25).abs() < 0.001);
         assert!((secondary.channels[0][50] + 0.5).abs() < 0.001);
         assert!(source.audio_stream(2, 0, 100, 48_000).is_err());
+    }
+
+    /// The container track title (`trak/udta/name`, as OBS/ffmpeg write it) names the imported
+    /// audio stream even when the handler name is the stock "SoundHandler"; a track with no
+    /// title keeps no name (#5937, craft-libs #7950's `Track.name`).
+    #[test]
+    fn audio_stream_name_comes_from_the_track_title() {
+        let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).unwrap();
+        for (title, value) in [(Some("Game"), 8192i16), (None, -8192)] {
+            let entry = SampleEntry::pcm(PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: 1, sample_rate: 48_000.0 });
+            let mut cfg = TrackConfig::new(entry, 48_000);
+            cfg.name = title.map(str::to_string);
+            let track = mux.add_track(cfg).unwrap();
+            let data: Vec<u8> = (0..4_800u32).flat_map(|_| value.to_le_bytes()).collect();
+            mux.write_sample(track, WriteSample { data: &data, duration: 4_800, composition_offset: 0, is_sync: true }).unwrap();
+        }
+        let bytes = mux.finish().unwrap().into_inner();
+        let source = super::Mp4Source::open("named.mov", bytes.into()).unwrap();
+        let names: Vec<Option<&str>> = source.info().audio_streams.iter().map(|a| a.name.as_deref()).collect();
+        assert_eq!(names, vec![Some("Game"), None], "{names:?}");
     }
 
     /// Resampled audio must not depend on where a read starts (#4673), with and without an edit
