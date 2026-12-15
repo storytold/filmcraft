@@ -1070,13 +1070,47 @@ fn read_reference_signs(project: &mut film::Project) {
 /// sums its input to mono. These formats have no place for the flag, and their readers keep the
 /// channels apart, so the reverb comes back different. One note covers all of them.
 fn warn_mono_convolution_reverb(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
-    let Some(q) = project.sequence(seq) else { return };
-    let mono = q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| {
-        e.effect == "convolution_reverb" && !matches!(e.params.get(film::effect::REFERENCE_STEREO).map(|p| &p.value), Some(film::ParamValue::Bool(true)))
+    let mono = written_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|q| {
+        q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| {
+            e.effect == "convolution_reverb" && !matches!(e.params.get(film::effect::REFERENCE_STEREO).map(|p| &p.value), Some(film::ParamValue::Bool(true)))
+        })
     });
     if mono {
         report.warn("A Convolution Reverb in this project sums its input to mono. This format cannot keep that: the file's reader keeps the channels apart. Use a FilmCraft project or OTIO to retain the mono sum.");
     }
+}
+
+/// Nested sequences deeper than this are not followed (the compositor's limit).
+const MAX_WRITTEN_NESTING: usize = 16;
+
+/// `root` and every sequence its clips reach (nested sequence items, subclip parents), each once,
+/// in a stable order. A sequence no clip reaches is not written, so it is not listed. Cycle-safe.
+/// Same signature and semantics as `written_sequences` in PR #6488, so the two merge to one.
+fn written_sequences(project: &film::Project, root: film::ItemId) -> Vec<film::ItemId> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    let mut level = vec![root];
+    for _ in 0..=MAX_WRITTEN_NESTING {
+        let mut next = Vec::new();
+        for id in level {
+            if !seen.insert(id) {
+                continue;
+            }
+            match project.items.get(&id).map(|i| &i.kind) {
+                Some(film::ItemKind::Sequence(q)) => {
+                    out.push(id);
+                    next.extend(q.all_tracks().flat_map(|t| t.items.iter().map(|c| c.item)));
+                }
+                Some(film::ItemKind::Subclip { parent, .. }) => next.push(*parent),
+                _ => {}
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        level = next;
+    }
+    out
 }
 
 /// Warn when a connected clip's `lane` is not an `i32`.

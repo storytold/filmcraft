@@ -932,3 +932,44 @@ fn convolution_reverb_read_from_xml_is_true_stereo() {
         assert_eq!(rep.to_string().contains("Convolution Reverb"), !flagged, "flagged {flagged}: {rep}");
     }
 }
+
+/// #6503: the Convolution Reverb note covers every sequence the file writes: the exported one and
+/// each one its clips reach. A reverb inside a child placed on A1 of the parent comes back true
+/// stereo too, so it is named once however many clips use the child; a sequence no clip reaches is
+/// not written and adds nothing; a flagged reverb never warns.
+#[test]
+fn convolution_reverb_in_a_nested_sequence_warns_once() {
+    let note = "sums its input to mono";
+    let reverb = |flagged: bool| {
+        let mut fx = filmcraft_project::find_effect("convolution_reverb").unwrap().instance();
+        if !flagged {
+            fx.params.remove("reference_stereo");
+        }
+        fx
+    };
+    // (reverb flagged, child used twice, unused sequence carries the reverb, parent reached) -> warns
+    for (flagged, twice, unused_only, expect) in
+        [(false, false, false, true), (false, true, false, true), (true, true, false, false), (false, true, true, false)]
+    {
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            let r = FrameRate::FPS_24;
+            let mut p = filmcraft_project::Project::new("P");
+            let a = media(&mut p, "/m/a.mov", false, true, r);
+            let child = sequence(&mut p, "Child", r, false);
+            let target = if unused_only { sequence(&mut p, "Unused", r, false) } else { child };
+            let c = clip(&mut p, target, TrackKind::Audio, 0, a, 0..48, 0);
+            p.sequence_mut(target).unwrap().find_item_mut(c).unwrap().1.effects.push(reverb(flagged));
+            if unused_only {
+                clip(&mut p, child, TrackKind::Audio, 0, a, 0..48, 0);
+            }
+            let s = sequence(&mut p, "Parent", r, false);
+            clip(&mut p, s, TrackKind::Audio, 0, child, 0..48, 0);
+            if twice {
+                clip(&mut p, s, TrackKind::Audio, 0, child, 48..96, 0);
+            }
+            let (_, rep) = export(&p, s, format, &ExportOptions::default()).expect("export");
+            let n = rep.to_string().matches(note).count();
+            assert_eq!(n, usize::from(expect), "{format:?} flagged {flagged} twice {twice} unused {unused_only}: {rep}");
+        }
+    }
+}
