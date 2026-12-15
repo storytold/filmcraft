@@ -1003,6 +1003,7 @@ fn export_shared(
 ) -> crate::Result<String> {
     crate::warn_marker_metadata_loss(project, seq, report);
     warn_mono_convolution_reverb(project, seq, report);
+    warn_saved_light_leaks(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
     let catalog = FilmCatalog;
@@ -1047,8 +1048,8 @@ fn write_reference_signs(project: &mut shared::Project) {
 }
 
 /// The other half of [`write_reference_signs`]: FCP7 XML, FCPXML and Premiere projects hold the
-/// reference's directions, so every instance read from them carries the flag (and a Convolution
-/// Reverb the true-stereo flag; its mono sum has no values to turn round on the way out).
+/// reference's directions, so every instance read from them carries the flag. Convolution Reverb
+/// and Light Leaks also load with their current processing model.
 fn read_reference_signs(project: &mut film::Project) {
     for item in project.items.values_mut() {
         let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
@@ -1060,6 +1061,9 @@ fn read_reference_signs(project: &mut film::Project) {
                 // the reference keeps the channels of a Convolution Reverb apart (#6503)
                 if e.effect == "convolution_reverb" {
                     e.params.insert(film::effect::REFERENCE_STEREO.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+                if e.effect == "light_leaks" {
+                    e.params.insert(film::effect::REFERENCE_LIGHT_LEAKS.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
             }
         }
@@ -1077,6 +1081,16 @@ fn warn_mono_convolution_reverb(project: &film::Project, seq: film::ItemId, repo
     });
     if mono {
         report.warn("A Convolution Reverb in this project sums its input to mono. This format cannot keep that: the file's reader keeps the channels apart. Use a FilmCraft project or OTIO to retain the mono sum.");
+    }
+}
+
+fn warn_saved_light_leaks(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let legacy = written_sequences(project, seq)
+        .into_iter()
+        .filter_map(|id| project.sequence(id))
+        .any(|q| q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| e.effect == "light_leaks" && !e.uses_light_leak_washes()));
+    if legacy {
+        report.warn("A saved Light Leaks effect will look different when this file is opened. Use a FilmCraft project or OTIO to keep its original look.");
     }
 }
 

@@ -283,6 +283,38 @@ fn solid(w: usize, h: usize, c: [f32; 3]) -> Image {
     let l = dec(c);
     Image::filled(w, h, [l[0], l[1], l[2], 1.0])
 }
+
+/// #6370: New Light Leaks cover both sides in different colours, with a darker centre.
+/// Speed zero freezes the wash, and saved instances keep their earlier defaults.
+#[test]
+fn light_leaks_washes_and_saved_defaults() {
+    let black = solid(320, 180, [0.0; 3]);
+    let mut effect = inst("light_leaks");
+    let start = run("light_leaks", &effect, &black, &cx());
+    let left = start.get(40, 90);
+    let right = start.get(280, 90);
+    let centre = start.get(160, 90);
+    assert!(left[0] > left[1] && right[2] > right[0], "left {left:?}, right {right:?}");
+    assert!(centre[0] < left[0] && centre[2] < right[2], "centre {centre:?}");
+
+    let later = FxCtx { seconds: 1.5, ..cx() };
+    assert!(max_diff(&start, &run("light_leaks", &effect, &black, &later)) > 0.01);
+    setf(&mut effect, "speed", 0.0);
+    assert_eq!(max_diff(&start, &run("light_leaks", &effect, &black, &later)), 0.0);
+
+    let mut saved = inst("light_leaks");
+    saved.params.remove(filmcraft_project::effect::REFERENCE_LIGHT_LEAKS);
+    set(&mut saved, "c1", ParamValue::Color([1.0, 0.45, 0.1, 1.0]));
+    set(&mut saved, "c2", ParamValue::Color([1.0, 0.15, 0.35, 1.0]));
+    setf(&mut saved, "intensity", 70.0);
+    setf(&mut saved, "direction", 30.0);
+    let original = run("light_leaks", &saved, &black, &later);
+    for id in ["c1", "c2", "intensity", "direction"] {
+        saved.params.remove(id);
+    }
+    assert_eq!(max_diff(&original, &run("light_leaks", &saved, &black, &later)), 0.0);
+}
+
 fn close(a: f32, b: f32, tol: f32) -> bool {
     (a - b).abs() <= tol
 }
