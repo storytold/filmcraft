@@ -363,3 +363,26 @@ fn warp_stabilizer_is_button_driven_and_parameter_changes_stop_it() {
     s.execute("effects.apply", json!({"clips": [clip], "effect": "gaussian_blur"})).unwrap();
     assert!(s.execute("effects.stabilize", json!({"clip": clip, "effect": "gaussian_blur", "wait": true})).is_err());
 }
+
+/// #6375: the hidden `reference_twirl` flag is not a parameter. A new Twirl and Twirl (Legacy) carry
+/// it, `effects.setParam` refuses it, and Reset keeps an instance saved without it as it was.
+#[test]
+fn reset_and_set_param_leave_the_twirl_flag_alone() {
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    for id in ["twirl", "twirl_legacy"] {
+        let r = s.execute("effects.apply", json!({"clips": [clip], "effect": id})).unwrap();
+        let idx = r["applied"][0]["index"].as_u64().unwrap() as usize;
+        assert!(s.execute("effects.setParam", json!({"clip": clip, "effect": idx, "param": "reference_twirl", "value": false})).is_err());
+        let flag = |s: &crate::Session| s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[idx].params.get("reference_twirl").cloned();
+        assert_eq!(flag(&s).map(|p| p.value), Some(ParamValue::Bool(true)), "{id}");
+        s.edit_sequence("Old Twirl", |q, _, _| {
+            let (_, it) = q.find_item_mut(ClipId(clip)).unwrap();
+            it.effects[idx].params.remove("reference_twirl");
+            Ok(())
+        })
+        .unwrap();
+        s.execute("effects.reset", json!({"clip": clip, "index": idx})).unwrap();
+        assert!(flag(&s).is_none(), "{id}: Reset gave the saved instance the new twist");
+    }
+}

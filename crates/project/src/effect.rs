@@ -93,6 +93,9 @@ impl EffectDef {
         if !reference_sign_params(self.id).is_empty() {
             params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if takes_reference_twirl(self.id) {
+            params.insert(REFERENCE_TWIRL.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
@@ -124,6 +127,22 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
         "rotate_3d" => &["rot_x", "rot_y"],
         _ => &[],
     }
+}
+
+/// Hidden per-instance flag, `true` on an instance made after Twirl and Twirl (Legacy) were changed
+/// to follow the reference (#6375): the angle falls off smoothly to nothing at a radius of Twirl
+/// Radius per cent of the picture width, and a positive angle turns the content clockwise.
+/// [`EffectDef::instance`] writes it on every new instance of the effects [`takes_reference_twirl`]
+/// names, so every path that builds an instance from the definition (Effects panel,
+/// `effects.apply`, Premiere preset and interchange import) gets it. An instance saved without it
+/// keeps the twist it was made with, so opening a saved project never changes its picture. Like
+/// [`REFERENCE_SIGN`] it is not a declared parameter: Effect Controls and `effects.list` don't show
+/// it, `effects.setParam` and the keyframe commands refuse it, and Reset leaves it as it is.
+pub const REFERENCE_TWIRL: &str = "reference_twirl";
+
+/// Whether new instances of `effect` carry [`REFERENCE_TWIRL`]: Twirl and Twirl (Legacy).
+pub fn takes_reference_twirl(effect: &str) -> bool {
+    matches!(effect, "twirl" | "twirl_legacy")
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1059,10 +1078,10 @@ mod tests {
         for e in effect_defs() {
             assert!(ids.insert(e.id), "duplicate {}", e.id);
             let inst = e.instance();
-            // every declared parameter, and nothing else but the hidden reference-sign flag
+            // every declared parameter, and nothing else but the hidden reference-sign and twirl flags
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
-            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN), "{}: {extra:?}", e.id);
+            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN || k.as_str() == REFERENCE_TWIRL), "{}: {extra:?}", e.id);
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");

@@ -13,6 +13,11 @@ use rayon::prelude::*;
 
 use crate::image::Image;
 
+/// Width of the bell the reference's Twirl lets its angle fall off along (#6375): the angle at a
+/// fraction `u` of the radius is the Gaussian `exp(-c u^2)` lowered and rescaled to 1 at the centre
+/// and 0 at the radius. Fitted to recorded measurements of the reference (#6375).
+const REFERENCE_TWIRL_BELL: f64 = 2.35;
+
 /// Context for evaluating an effect at a time.
 pub struct FxCtx<'a> {
     /// Media time used to evaluate keyframes.
@@ -238,18 +243,38 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         "twirl" => {
             let c = point(e, "center", cx, img);
             let ang = (f(e, "angle", cx) as f64).to_radians();
-            let rad = f(e, "radius", cx) as f64 / 100.0 * (img.w.min(img.h) as f64);
-            warp(img, |x, y| {
-                let (dx, dy) = (x - c.x, y - c.y);
-                let d = (dx * dx + dy * dy).sqrt();
-                if d >= rad {
-                    return (x, y);
+            if e.param(filmcraft_project::effect::REFERENCE_TWIRL).and_then(|p| p.value.as_bool()) == Some(true) {
+                // As in the reference (#6375): the radius is Twirl Radius per cent of the picture
+                // width, the angle falls off smoothly to nothing at the radius (a Gaussian bell
+                // lowered to zero there), and a positive angle turns the content clockwise.
+                let rad = f(e, "radius", cx) as f64 / 100.0 * img.w as f64;
+                if rad > 0.0 && ang != 0.0 {
+                    let edge = (-REFERENCE_TWIRL_BELL).exp();
+                    warp(img, |x, y| {
+                        let (dx, dy) = (x - c.x, y - c.y);
+                        let u = (dx * dx + dy * dy).sqrt() / rad;
+                        if u >= 1.0 {
+                            return (x, y);
+                        }
+                        let fall = ((-REFERENCE_TWIRL_BELL * u * u).exp() - edge) / (1.0 - edge);
+                        let (s, co) = (-ang * fall).sin_cos();
+                        (c.x + dx * co - dy * s, c.y + dx * s + dy * co)
+                    });
                 }
-                let k = 1.0 - d / rad;
-                let a = ang * k * k;
-                let (s, co) = a.sin_cos();
-                (c.x + dx * co - dy * s, c.y + dx * s + dy * co)
-            });
+            } else {
+                let rad = f(e, "radius", cx) as f64 / 100.0 * (img.w.min(img.h) as f64);
+                warp(img, |x, y| {
+                    let (dx, dy) = (x - c.x, y - c.y);
+                    let d = (dx * dx + dy * dy).sqrt();
+                    if d >= rad {
+                        return (x, y);
+                    }
+                    let k = 1.0 - d / rad;
+                    let a = ang * k * k;
+                    let (s, co) = a.sin_cos();
+                    (c.x + dx * co - dy * s, c.y + dx * s + dy * co)
+                });
+            }
         }
         "wave_warp" => {
             let hgt = f(e, "height", cx) as f64 * cx.px_scale as f64;

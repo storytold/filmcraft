@@ -907,3 +907,88 @@ fn a_huge_link_group_does_not_write_quadratic_links() {
     assert_eq!(text.matches("<linkclipref>").count(), 64 * 64);
     assert!(rep.has_warnings(), "{rep}");
 }
+
+/// #6375: FCP7 XML and FCPXML cannot convert a Twirl saved before the reference's twist (no
+/// `reference_twirl` flag), so it comes back with the current twist. Say so, once, for a Twirl in
+/// the exported sequence and for one in a sequence nested in it; a new Twirl and a sequence nothing
+/// uses add nothing. A Twirl read from either format is new to FilmCraft and carries the flag.
+#[test]
+fn a_saved_twirl_in_a_written_sequence_is_warned_about_once() {
+    let r = FrameRate::FPS_24;
+    let twirl = |saved: bool| {
+        let mut e = filmcraft_project::find_effect("twirl").unwrap().instance();
+        if saved {
+            e.params.remove("reference_twirl");
+        }
+        e
+    };
+    let build = |outer: Option<bool>, inner: Option<bool>, unused: Option<bool>| {
+        let mut p = Project::new("P");
+        let a = media(&mut p, "/m/a.mov", true, true, r);
+        let nest = sequence(&mut p, "Inner", r, false);
+        let c = clip(&mut p, nest, TrackKind::Video, 0, a, 0..48, 0);
+        let s = sequence(&mut p, "Outer", r, false);
+        let n = clip(&mut p, s, TrackKind::Video, 0, nest, 0..48, 0);
+        let lone = sequence(&mut p, "Lone", r, false);
+        let c2 = clip(&mut p, lone, TrackKind::Video, 0, a, 0..48, 0);
+        for (seq, id, saved) in [(nest, c, inner), (s, n, outer), (lone, c2, unused)] {
+            if let Some(saved) = saved {
+                let (_, it) = p.sequence_mut(seq).unwrap().find_item_mut(id).unwrap();
+                it.effects.push(twirl(saved));
+            }
+        }
+        (p, s)
+    };
+    let warnings = |p: &Project, s| {
+        let mut n = 0;
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            let (_, rep) = export(p, s, format, &ExportOptions::default()).unwrap();
+            let hits: Vec<_> = rep.warnings().filter(|w| w.message.contains("A Twirl saved in an earlier version")).collect();
+            assert!(hits.len() <= 1 && hits.iter().all(|w| w.count == 1), "{format:?}: {rep}");
+            n += hits.len();
+        }
+        n
+    };
+    let (p, s) = build(Some(true), None, None);
+    assert_eq!(warnings(&p, s), 2, "saved Twirl in the exported sequence");
+    let (p, s) = build(None, Some(true), None);
+    assert_eq!(warnings(&p, s), 2, "saved Twirl in a nested sequence");
+    let (p, s) = build(Some(true), Some(true), None);
+    assert_eq!(warnings(&p, s), 2, "saved Twirls in both: still one warning per export");
+    let (p, s) = build(Some(false), Some(false), Some(true));
+    assert_eq!(warnings(&p, s), 0, "a new Twirl, and a saved one in an unused sequence");
+    // read back from either format, the Twirl is a new one
+    let (p, s) = build(Some(true), None, None);
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let e = q.video_tracks[0].items[0].effects.iter().find(|e| e.effect == "twirl").unwrap_or_else(|| panic!("{format:?}: {text}"));
+        assert!(e.param("reference_twirl").is_some(), "{format:?}: imported Twirl has no flag");
+    }
+}
+
+/// #6375: the XML writers export a nested child at any depth, so the Twirl note follows them: a
+/// saved Twirl `links` sequences below the exported one is named once, whether 16 or 17 levels down.
+#[test]
+fn a_saved_twirl_deep_in_a_nested_chain_is_warned_about() {
+    for links in [16usize, 17, 20] {
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            let r = FrameRate::FPS_24;
+            let mut p = Project::new("P");
+            let a = media(&mut p, "/m/a.mov", true, true, r);
+            let mut below = sequence(&mut p, "Leaf", r, false);
+            let c = clip(&mut p, below, TrackKind::Video, 0, a, 0..48, 0);
+            let mut e = filmcraft_project::find_effect("twirl").unwrap().instance();
+            e.params.remove("reference_twirl");
+            p.sequence_mut(below).unwrap().find_item_mut(c).unwrap().1.effects.push(e);
+            for level in (0..links).rev() {
+                let parent = sequence(&mut p, &format!("L{level}"), r, false);
+                clip(&mut p, parent, TrackKind::Video, 0, below, 0..48, 0);
+                below = parent;
+            }
+            let (_, rep) = export(&p, below, format, &ExportOptions::default()).unwrap();
+            let hits: Vec<_> = rep.warnings().filter(|w| w.message.contains("A Twirl saved in an earlier version")).collect();
+            assert_eq!(hits.len(), 1, "{format:?} links {links}: {rep}");
+        }
+    }
+}

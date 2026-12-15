@@ -973,6 +973,7 @@ fn import_shared(text: &str, opts: &crate::ImportOptions, report: &mut crate::Re
 fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report) -> crate::Result<crate::Imported> {
     let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
     read_reference_signs(&mut project);
+    read_reference_twirl(&mut project);
     report_surround71(&imported.project, report);
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
 }
@@ -1002,6 +1003,7 @@ fn export_shared(
     export: SharedExport,
 ) -> crate::Result<String> {
     crate::warn_marker_metadata_loss(project, seq, report);
+    warn_saved_twirls(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
     let catalog = FilmCatalog;
@@ -1017,6 +1019,64 @@ fn export_shared(
     let result = export(&project, shared::ItemId(seq.0), &shared_opts, &mut shared_report, Some(crate::MAX_REPORT_ENTRIES));
     merge_report(report, shared_report);
     result.map_err(convert_error)
+}
+
+/// The sequences an export of `root` writes: `root` and the sequences reachable from it through
+/// clips and subclips, each once. The XML writers write a nested child at any depth, so the visited
+/// set is the only limit. A sequence nothing reaches is not among them. (Kept separate from the
+/// identical walks in other open changes until one of them merges.)
+fn twirl_export_sequences(project: &film::Project, root: film::ItemId) -> Vec<film::ItemId> {
+    let mut seen = std::collections::BTreeSet::from([root]);
+    let mut level = vec![root];
+    let mut out = Vec::new();
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        for id in level {
+            let Some(item) = project.items.get(&id) else { continue };
+            match &item.kind {
+                film::ItemKind::Sequence(seq) => {
+                    out.push(id);
+                    next.extend(seq.all_tracks().flat_map(|t| t.items.iter().map(|c| c.item)).filter(|c| seen.insert(*c)));
+                }
+                film::ItemKind::Subclip { parent, .. } if seen.insert(*parent) => next.push(*parent),
+                _ => {}
+            }
+        }
+        level = next;
+    }
+    out
+}
+
+/// FCP7 XML and FCPXML carry declared parameters only, so a Twirl saved before
+/// `film::effect::REFERENCE_TWIRL` cannot be converted to the twist it has now. Say so once when a
+/// written sequence holds one; OTIO keeps the instance whole and does not come through here.
+fn warn_saved_twirls(project: &film::Project, root: film::ItemId, report: &mut crate::Report) {
+    let found = twirl_export_sequences(project, root).into_iter().filter_map(|id| project.items.get(&id)).any(|item| match &item.kind {
+        film::ItemKind::Sequence(seq) => seq
+            .all_tracks()
+            .flat_map(|t| &t.items)
+            .flat_map(|c| &c.effects)
+            .any(|e| film::effect::takes_reference_twirl(&e.effect) && !e.params.contains_key(film::effect::REFERENCE_TWIRL)),
+        _ => false,
+    });
+    if found {
+        report.warn("A Twirl saved in an earlier version of FilmCraft turns differently once written to this format. Use a FilmCraft project or OTIO to keep how it looks.");
+    }
+}
+
+/// The other half of [`warn_saved_twirls`]: FCP7 XML, FCPXML and Premiere projects hold the
+/// reference's twist, so every Twirl read from them carries [`film::effect::REFERENCE_TWIRL`].
+fn read_reference_twirl(project: &mut film::Project) {
+    for item in project.items.values_mut() {
+        let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                if film::effect::takes_reference_twirl(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_TWIRL.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+            }
+        }
+    }
 }
 
 /// FCP7 XML and FCPXML hold the reference's directions (`film::effect::REFERENCE_SIGN`), as files
