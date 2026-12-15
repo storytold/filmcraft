@@ -277,6 +277,31 @@ fn light_sweep_preserves_pixel_width_and_resets_relative_width_independently() {
 }
 
 #[test]
+fn zoom_blur_saved_strength_survives_motion_edits_and_undo() {
+    let (mut d, id) = transition_without_param("Zoom Blur", "style");
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"strength":71}}));
+    d.click(&format!("timeline.transition.{id}"));
+    let prefix = "effectControls.transition.param";
+    assert!(d.find(&format!("{prefix}.strength")).is_some());
+    assert!(d.find(&format!("{prefix}.zoom_amount")).is_none());
+    d.click(&format!("{prefix}.style"));
+    d.click(&format!("{prefix}.style.option.1"));
+    assert!(d.find(&format!("{prefix}.strength")).is_none());
+    assert!(d.find(&format!("{prefix}.zoom_amount")).is_some());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"zoom_direction":-80,"blur_amount":0,"edge_behavior":3}}));
+    d.click(&format!("{prefix}.zoom_direction.reset"));
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["zoom_direction"], json!({"Float":100.0}));
+    assert_eq!(tr["params"]["blur_amount"], json!({"Float":0.0}));
+    assert_eq!(tr["params"]["edge_behavior"], json!({"Choice":3}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.transition(id).unwrap()["params"]["zoom_direction"], json!({"Float":-80.0}));
+    d.click(&format!("{prefix}.style"));
+    d.click(&format!("{prefix}.style.option.0"));
+    assert_eq!(d.transition(id).unwrap()["params"]["strength"], json!({"Float":71.0}));
+}
+
+#[test]
 fn radial_blur_keeps_the_saved_angle_and_inactive_variation() {
     let (mut d, id) = transition_without_param("Radial Blur", "style");
     d.exec("sequence.setTransition", json!({"transition":id,"params":{"angle":67}}));

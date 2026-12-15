@@ -717,6 +717,103 @@ fn ray_edge_limits_spill_and_missing_style_retains_the_original_mix() {
 }
 
 #[test]
+fn zoom_blur_keeps_motion_streaks_curvature_and_exposure_independent() {
+    let a = paint(W, H, |x, _| [x / W as f32, 0., 0., 1.]);
+    let b = paint(W, H, |x, _| [0., x / W as f32, 0., 1.]);
+    let mut e = filmcraft_project::find_effect("zoom_blur").unwrap().instance();
+    for (id, expected) in [("zoom_amount", 50.), ("zoom_direction", 100.), ("vertigo", 40.), ("blur_amount", 75.), ("exposure", 25.)] {
+        assert_eq!(e.f64_at(id, Tick::ZERO), expected, "{id}");
+    }
+    for id in ["blur_amount", "vertigo", "exposure"] {
+        e.param_mut(id).unwrap().value = ParamValue::Float(0.);
+    }
+    let at = |e: &EffectInstance| apply(e, &a, &b, 0.5).get(88, 36);
+    let forward = at(&e);
+    e.param_mut("zoom_direction").unwrap().value = ParamValue::Float(0.);
+    let neutral = at(&e);
+    assert_eq!(neutral, mix(a.get(88, 36), b.get(88, 36), 0.5));
+    assert!(forward[0] < neutral[0] && forward[1] > neutral[1]);
+    e.param_mut("zoom_direction").unwrap().value = ParamValue::Float(-100.);
+    let reverse = at(&e);
+    assert!(reverse[0] > neutral[0] && reverse[1] < neutral[1]);
+    e.param_mut("zoom_amount").unwrap().value = ParamValue::Float(0.);
+    assert_eq!(at(&e), neutral);
+    e.param_mut("exposure").unwrap().value = ParamValue::Float(25.);
+    assert!(at(&e)[0] > neutral[0]);
+    e.param_mut("exposure").unwrap().value = ParamValue::Float(0.);
+    e.param_mut("vertigo").unwrap().value = ParamValue::Float(80.);
+    let curved = apply(&e, &a, &b, 0.5);
+    assert!((curved.get(88, 36)[0] - curved.get(88, 6)[0]).abs() > 0.001);
+    e.param_mut("vertigo").unwrap().value = ParamValue::Float(0.);
+    e.param_mut("blur_amount").unwrap().value = ParamValue::Float(75.);
+    let mark = paint(W, H, |x, _| if (86.0..90.0).contains(&x) { [1.; 4] } else { [0., 0., 0., 1.] });
+    let streak = apply(&e, &mark, &mark, 0.5);
+    assert!(streak.get(97, 36)[0] > 0. && streak.get(88, 36)[0] < 1.);
+    assert_eq!(streak.get(64, 36)[0], 0.);
+    e.param_mut("aberration").unwrap().value = ParamValue::Float(100.);
+    let fringed = apply(&e, &mark, &mark, 0.5);
+    assert_ne!(fringed.get(97, 36)[0], fringed.get(97, 36)[2]);
+    e.param_mut("blur_amount").unwrap().value = ParamValue::Float(0.);
+    assert_eq!(apply(&e, &mark, &mark, 0.5).px, mark.px);
+}
+
+#[test]
+fn zoom_blur_borders_reflect_tile_extend_or_reveal_lower_tracks() {
+    let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
+    let b = paint(W, H, |x, _| [0., x / W as f32, 0., 1.]);
+    let mut e = filmcraft_project::find_effect("zoom_blur").unwrap().instance();
+    for id in ["vertigo", "blur_amount", "exposure"] {
+        e.param_mut(id).unwrap().value = ParamValue::Float(0.);
+    }
+    e.param_mut("zoom_amount").unwrap().value = ParamValue::Float(100.);
+    let mut edge = |mode| {
+        e.param_mut("edge_behavior").unwrap().value = ParamValue::Choice(mode);
+        let frame = apply(&e, &a, &b, 0.5);
+        assert_eq!(frame.get(64, 36)[3], 1.);
+        (frame.get(8, 36), frame.get(16, 36))
+    };
+    let (left, right) = edge(0);
+    assert!(left[1] > right[1]);
+    let (left, right) = edge(1);
+    assert!(left[1] < right[1]);
+    let (left, right) = edge(2);
+    assert_eq!(left, right);
+    assert_eq!(left[1], b.get(0, 36)[1] * 0.5);
+    let transparent = edge(3).0;
+    assert_eq!(over([0., 0., 1., 1.], transparent), [0.5, 0., 0.5, 1.]);
+}
+
+#[test]
+fn zoom_blur_center_sets_the_focus_even_with_zoom_off() {
+    let mut e = filmcraft_project::find_effect("zoom_blur").unwrap().instance();
+    for id in ["zoom_amount", "vertigo", "exposure"] {
+        e.param_mut(id).unwrap().value = ParamValue::Float(0.);
+    }
+    let a = paint(W, H, |x, _| if (30.0..34.0).contains(&x) { [1.; 4] } else { [0., 0., 0., 1.] });
+    let centered = apply(&e, &a, &a, 0.5);
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(32., 36.));
+    let shifted = apply(&e, &a, &a, 0.5);
+    assert!(centered.get(32, 36)[0] < 0.5);
+    assert!(shifted.get(32, 36)[0] > 0.99);
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(64., 72.));
+    assert_eq!(shifted.px, apply_scaled(&e, &a, &a, 0.5, 0.5).px);
+}
+
+#[test]
+fn zoom_blur_without_style_retains_classic_strength_and_center() {
+    let mut e = filmcraft_project::find_effect("zoom_blur").unwrap().instance();
+    e.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    e.param_mut("strength").unwrap().value = ParamValue::Float(73.);
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(32., 47.));
+    let mut saved = e.clone();
+    saved.params.retain(|k, _| matches!(k.as_str(), "strength" | "center"));
+    let (a, b) = (frame_a(), frame_b());
+    for p in [0.15, 0.5, 0.8] {
+        assert_eq!(apply(&e, &a, &b, p).px, apply(&saved, &a, &b, p).px);
+    }
+}
+
+#[test]
 fn radial_blur_turns_each_picture_independently_of_blur_and_exposure() {
     let mut e = filmcraft_project::find_effect("radial_blur").unwrap().instance();
     let a = paint(W, H, |x, y| if (x - 98.).abs() < 4. && (y - 36.).abs() < 4. { [1., 0., 0., 1.] } else { [0., 0., 0., 1.] });
@@ -992,6 +1089,9 @@ fn every_parameter_changes_the_picture() {
                     "reverse_direction" => base.param_mut("lanes").unwrap().value = ParamValue::Float(7.),
                     _ => {}
                 }
+            }
+            if d.id == "zoom_blur" && pd.id == "strength" {
+                base.param_mut("style").unwrap().value = ParamValue::Choice(0);
             }
             if d.id == "radial_blur" {
                 if pd.id == "angle" {

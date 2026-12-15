@@ -36,6 +36,77 @@ fn dissolve(t: &Tx, p: f32) -> f32 {
     smoothstep(0.5 - half, 0.5 + half, p)
 }
 
+/// Sample the projected shot with the selected boundary treatment. Repeat wraps
+/// both neighbours at a seam, including where the four corners meet.
+fn zoom_sample(image: &Image, x: f32, y: f32, edge: u32) -> [f32; 4] {
+    match edge {
+        1 => {
+            let wrap = |p: f32, size: usize| {
+                let u = (p - 0.5).rem_euclid(size as f32);
+                let i = u as usize % size;
+                (i, (i + 1) % size, u.fract())
+            };
+            let (x0, x1, fx) = wrap(x, image.w);
+            let (y0, y1, fy) = wrap(y, image.h);
+            let row = |v| mix(image.get(x0, v), image.get(x1, v), fx);
+            mix(row(y0), row(y1), fy)
+        }
+        2 => image.sample_bilinear_clamped(x, y),
+        3 => image.sample_bilinear(x, y),
+        _ => {
+            let reflect = |p: f32, size: f32| size - (p.rem_euclid(2. * size) - size).abs();
+            image.sample_bilinear_clamped(reflect(x, image.w as f32), reflect(y, image.h as f32))
+        }
+    }
+}
+
+/// Separate the outer colour channels along a streak. Keep the centre sample’s
+/// coverage so a transparent border can still reveal the track underneath.
+fn zoom_fringe(image: &Image, cx: f32, cy: f32, spread: f32) -> Image {
+    paint(image.w, image.h, |x, y| {
+        let mut out = image.get(x as usize, y as usize);
+        for (channel, offset) in [(0, spread), (2, -spread)] {
+            let c = image.sample_bilinear_clamped(x + (x - cx) * offset, y + (y - cy) * offset);
+            if c[3] > 0. {
+                out[channel] = c[channel] * (out[3] / c[3]);
+            }
+        }
+        out
+    })
+}
+
+fn zoom_motion(t: &Tx, env: f32, k: f32) -> Image {
+    let (cx, cy) = t.center();
+    let (cx, cy) = (cx.clamp(0., t.wf), cy.clamp(0., t.hf));
+    let edge = t.choice("edge_behavior");
+    // Reciprocal scales make reversing direction exchange the two magnifications.
+    // Keep the radial projection monotone out to the farthest corner.
+    let zoom = (env * t.frac("zoom_amount").clamp(0., 1.) * t.frac("zoom_direction").clamp(-1., 1.)).exp2();
+    let far = super::farthest_corner(t.a, cx, cy).max(1.);
+    let bend = 0.5 * env * t.frac("vertigo").clamp(0., 1.) / (far * far);
+    let picture = paint(t.w, t.h, |x, y| {
+        let (dx, dy) = (x - cx, y - cy);
+        let radial = 1. / (1. + bend * (dx * dx + dy * dy));
+        let sample = |image: &Image, factor: f32| zoom_sample(image, cx + dx * factor, cy + dy * factor, edge);
+        if k <= 0. {
+            sample(t.a, radial / zoom)
+        } else if k >= 1. {
+            sample(t.b, radial * zoom)
+        } else {
+            mix(sample(t.a, radial / zoom), sample(t.b, radial * zoom), k)
+        }
+    });
+    // Apply the shared long-streak sampler after projection. Its two-pass
+    // decomposition assumes a linear map around the centre, unlike Vertigo.
+    let blur = 0.6 * env * t.frac("blur_amount").clamp(0., 1.);
+    if blur == 0. {
+        return picture;
+    }
+    let streak = zoom_frame(&picture, cx, cy, blur, taps(blur * far), |x, y| (x, y));
+    let spread = 0.1 * blur * t.frac("aberration").clamp(0., 1.);
+    if spread > 0. { zoom_fringe(&streak, cx, cy, spread) } else { streak }
+}
+
 /// Motion uses the shared spin sampler, with independent orientations for the two shots.
 /// Turns are constant within a ring. Precompute them once instead of taking a sine and
 /// cosine per pixel, and vary only the orientation so the blur stays continuous.
@@ -430,6 +501,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 c
             })
         }
+        "zoom_blur" if t.num("style") == 1. => zoom_motion(t, env, k),
         "cross_zoom" | "zoom_blur" => {
             let (cx, cy) = t.center();
             let st = t.frac("strength");
@@ -620,7 +692,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         }
         _ => return None,
     };
-    if matches!(id, "cross_zoom" | "directional_blur_transition") || (id == "radial_blur" && t.num("style") == 1.) {
+    if matches!(id, "cross_zoom" | "directional_blur_transition") || (matches!(id, "radial_blur" | "zoom_blur") && t.num("style") == 1.) {
         // Up to one stop at the edit. Apply to premultiplied linear RGB after mixing so
         // exposure also works with no blur and leaves opacity and sampling unchanged.
         let stops = t.frac("exposure").clamp(0.0, 1.0) * env;

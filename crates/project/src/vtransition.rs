@@ -456,7 +456,24 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
                 colour("color", "Color", [1.0, 1.0, 1.0, 1.0]),
             ],
         ),
-        tr("zoom_blur", "Zoom Blur", LIGHTS, m, vec![centre(), num("strength", "Strength", 50.0, 100.0, "%")]),
+        tr(
+            "zoom_blur",
+            "Zoom Blur",
+            LIGHTS,
+            m,
+            vec![
+                ch("style", "Style", &["Classic", "Motion"], 1),
+                centre(),
+                num("strength", "Strength", 50., 100., "%"),
+                num("zoom_amount", "Zoom Amount", 50., 100., ""),
+                range("zoom_direction", "Zoom Direction", 100., -100., 100., ""),
+                num("vertigo", "Vertigo", 40., 100., ""),
+                num("blur_amount", "Blur Amount", 75., 100., ""),
+                num("aberration", "Chromatic Aberration", 0., 100., ""),
+                ch("edge_behavior", "Edge Behavior", &["Mirrored", "Repeat", "Repeat Edge", "Transparent"], 0),
+                exposure(),
+            ],
+        ),
         // ---- Slide ----
         tr("roll_3d", "3D Roll", SLIDE, m, vec![direction(), num("perspective", "Perspective", 50.0, 100.0, "%")]),
         tr(

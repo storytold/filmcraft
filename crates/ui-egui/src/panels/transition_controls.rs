@@ -145,13 +145,14 @@ fn visible_parameter(effect: &filmcraft_project::EffectInstance, id: &str) -> bo
         _ => 0,
     };
     match (effect.effect.as_str(), id) {
-        (_, "style") | ("radial_blur" | "ray", "center") | ("stripe", "color") => true,
+        (_, "style") | ("radial_blur" | "ray" | "zoom_blur", "center") | ("stripe", "color") => true,
         ("stripe", "center") => style == 2,
         ("stripe", "lane_angle") => style == 1,
         ("stripe", "stripes" | "angle") => style == 0,
         ("stripe", _) => matches!(style, 1 | 2),
         ("radial_blur", "angle") | ("ray", "amount" | "length") | ("solarize", "amount") | ("phosphor", "color" | "decay") => style != 1,
-        ("radial_blur" | "ray" | "solarize" | "phosphor", _) => style == 1,
+        ("zoom_blur", "strength") => style != 1,
+        ("radial_blur" | "ray" | "solarize" | "phosphor" | "zoom_blur", _) => style == 1,
         ("light_sweep", "width" | "amount") => style != 1,
         ("light_sweep", "sweep_width" | "wipe_feather" | "intensity" | "reverse_direction") => style == 1,
         _ => true,
@@ -247,6 +248,7 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                     (x.effect.effect.as_str(), pd.id),
                     ("flicker", "hold_frames" | "blend")
                         | ("cross_zoom" | "directional_blur_transition", "exposure")
+                        | ("zoom_blur", "zoom_amount" | "zoom_direction" | "vertigo" | "blur_amount" | "aberration" | "exposure")
                         | ("burn_chroma" | "chroma_leak" | "flare" | "flash" | "glow", "dissolve_duration")
                         | ("glow", "intensity" | "highlights")
                         | ("light_leak", "spot_amount" | "spot_feather" | "light_duration" | "dissolve_duration")
