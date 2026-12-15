@@ -55,6 +55,10 @@ const OP_BOKEH_BOOST: u32 = 33u;
 const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
+const OP_ENC_PM: u32 = 37u;
+const OP_GAUSS: u32 = 38u;
+const OP_SHARPEN_REF: u32 = 39u;
+const OP_UNSHARP_REF: u32 = 40u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -223,6 +227,25 @@ fn dec(c: vec3<f32>) -> vec3<f32> {
 
 fn luma709(c: vec3<f32>) -> f32 {
     return 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
+}
+
+// `effects::reference_channel` for three channels: `e` the encoded premultiplied value, `delta` the
+// filter's change, `a` the alpha. An unchanged channel keeps the source `o`; a changed one is
+// clamped to 0..max(alpha, e) and decoded back to linear; in an HDR working space (`hdr`) there is
+// no upper clamp.
+fn reference_sharpen(o: vec3<f32>, e: vec3<f32>, delta: vec3<f32>, a: f32, hdr: bool) -> vec3<f32> {
+    let ia = 1.0 / max(a, 1e-6);
+    let v = select(clamp(e + delta, vec3(0.0), max(vec3(a), e)), max(e + delta, vec3(0.0)), hdr);
+    let lin = vec3(srgb_to_linear1(v.x * ia), srgb_to_linear1(v.y * ia), srgb_to_linear1(v.z * ia)) * a;
+    return select(o, lin, (delta != vec3(0.0)) & vec3<bool>(a > 1e-6));
+}
+
+// `effects::encode_premultiplied` of one pixel.
+fn encode_pm(o: vec4<f32>) -> vec3<f32> {
+    if o.a > 1e-6 {
+        return enc(o.rgb / o.a) * o.a;
+    }
+    return vec3(0.0);
 }
 
 // `f32::powf` for x >= 0 (WGSL leaves pow(0, y) undefined).
@@ -716,6 +739,49 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
             let d = o.rgb - bq.rgb;
             let sharpened = max(o.rgb + d * amount, vec3(0.0));
             return vec4(select(o.rgb, sharpened, abs(d) >= vec3(th * o.a)), o.a);
+        }
+        case OP_ENC_PM: {
+            let o = ld(p);
+            return vec4(encode_pm(o), o.a);
+        }
+        case OP_GAUSS: {
+            // one pass of a true Gaussian of sigma p0.x, radius i1.x, along x (i1.z = 0) or y (1),
+            // edge pixels repeated: `effects::gauss_rows`
+            let r = i32(u.i1.x);
+            let sigma = u.p0.x;
+            let vertical = u.i1.z != 0u;
+            let n = select(s.x, s.y, vertical);
+            let x = select(p.x, p.y, vertical);
+            var acc = vec4(0.0);
+            var sum = 0.0;
+            for (var i = -r; i <= r; i++) {
+                let j = clamp(x + i, 0, n - 1);
+                let wt = exp(-f32(i * i) / (2.0 * sigma * sigma));
+                sum += wt;
+                acc += wt * ld(select(vec2(j, p.y), vec2(p.x, j), vertical));
+            }
+            return acc / sum;
+        }
+        case OP_SHARPEN_REF: {
+            // src: the encoded image, aux: the original (`effects::sharpen_reference`)
+            let o = textureLoad(aux, p, 0);
+            let c = ld(p);
+            let gain = u.p0.x; let d = u.p0.y;
+            let n = sample_clamped(pc.x - d, pc.y) + sample_clamped(pc.x + d, pc.y)
+                + sample_clamped(pc.x, pc.y - d) + sample_clamped(pc.x, pc.y + d);
+            let lap = 4.0 * c.rgb - n.rgb;
+            return vec4(reference_sharpen(o.rgb, c.rgb, gain * lap, c.a, u.i1.x != 0u), o.a);
+        }
+        case OP_UNSHARP_REF: {
+            // src: the blurred encoded image, aux: the original (`effects::unsharp_reference`)
+            let o = textureLoad(aux, p, 0);
+            let bq = ld(p);
+            let amount = u.p0.x; let th = u.p0.y;
+            let e = encode_pm(o);
+            let d = e - bq.rgb;
+            let t = vec3(th * o.a);
+            let change = select(min(d + t, vec3(0.0)), max(d - t, vec3(0.0)), d > vec3(0.0));
+            return vec4(reference_sharpen(o.rgb, e, amount * change, o.a, u.i1.x != 0u), o.a);
         }
         case OP_CROP: {
             let x0 = u.p0.x; let x1 = u.p0.y; let y0 = u.p0.z; let y1 = u.p0.w; let fe = u.p1.x;

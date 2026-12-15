@@ -475,6 +475,59 @@ fn rotate_3d_tilt_survives_xml_round_trips() {
     }
 }
 
+/// #6379: FCP7 XML and FCPXML cannot carry the hidden `reference_sharpen` flag, so a Sharpen saved
+/// before the change (no flag) would look different when read back. The export says so, once, with
+/// the count; a new instance exports without the warning. Whatever is read from the file is
+/// flagged.
+#[test]
+fn saved_sharpen_filters_are_warned_about_on_xml_export() {
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        let flagged = |p: &Project, s| {
+            let q = p.sequence(s).unwrap();
+            let e: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| e.effect == "sharpen" || e.effect == "unsharp_mask").collect();
+            e.iter().map(|e| e.param("reference_sharpen").and_then(|p| p.value.as_bool())).collect::<Vec<_>>()
+        };
+        let (mut p, s) = rich_project();
+        let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+        let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+        let new = filmcraft_project::find_effect("sharpen").unwrap().instance();
+        let mut old = filmcraft_project::find_effect("unsharp_mask").unwrap().instance();
+        old.params.remove("reference_sharpen");
+        it.effects.extend([new, old]);
+        let (_, rep) = export(&p, s, format, &ExportOptions::default()).expect("export");
+        let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
+        let warned: Vec<_> = rep.entries.iter().filter(|e| e.message.contains("changed how these effects look")).collect();
+        assert_eq!(warned.len(), 1, "{format:?}: {rep}");
+        assert_eq!(warned[0].count, 1, "{format:?}: only the saved instance is counted");
+        assert_eq!(flagged(&imp.project, only_seq(&imp)), vec![Some(true), Some(true)], "{format:?}: {text}");
+        // without a saved instance in the exported sequence nothing is warned about
+        let (mut p, s) = rich_project();
+        let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+        it.effects.push(filmcraft_project::find_effect("sharpen").unwrap().instance());
+        let (_, rep) = export(&p, s, format, &ExportOptions::default()).expect("export");
+        assert!(!rep.entries.iter().any(|e| e.message.contains("changed how these effects look")), "{format:?}: {rep}");
+        // a saved instance in a nested sequence is counted, one in a sequence the export does not
+        // reach is not
+        let saved_unsharp = || {
+            let mut e = filmcraft_project::find_effect("unsharp_mask").unwrap().instance();
+            e.params.remove("reference_sharpen");
+            e
+        };
+        let nested = p.items.values().find(|i| i.name == "Nested").map(|i| filmcraft_project::ItemId(i.id.0)).unwrap();
+        let unused = sequence(&mut p, "Unused", FrameRate::FPS_29_97, true);
+        let b = p.items.values().find(|i| i.name == "b.mov").map(|i| i.id).unwrap();
+        clip(&mut p, unused, TrackKind::Video, 0, b, 0..30, 0);
+        for seq in [nested, unused] {
+            let q = p.sequence_mut(seq).unwrap();
+            q.video_tracks[0].items[0].effects.push(saved_unsharp());
+        }
+        let (_, rep) = export(&p, s, format, &ExportOptions::default()).expect("export");
+        let warned: Vec<_> = rep.entries.iter().filter(|e| e.message.contains("changed how these effects look")).collect();
+        assert_eq!(warned.len(), 1, "{format:?}: {rep}");
+        assert_eq!(warned[0].count, 1, "{format:?}: the nested instance counts, the unused sequence's does not");
+    }
+}
+
 #[test]
 fn version_5_and_generators() {
     let (mut p, s) = rich_project();

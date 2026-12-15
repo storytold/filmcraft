@@ -1003,6 +1003,7 @@ fn export_shared(
 ) -> crate::Result<String> {
     crate::warn_marker_metadata_loss(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
+    warn_reference_sharpen(&project, report);
     write_reference_signs(&mut project);
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
@@ -1045,6 +1046,30 @@ fn write_reference_signs(project: &mut shared::Project) {
     }
 }
 
+/// Warn once per export about Sharpen, Unsharp Mask and Reduce Interlace Flicker instances saved
+/// before FilmCraft took the reference's strength and blur shape (no `REFERENCE_SHARPEN` flag). The
+/// formats carry declared parameters only, so these instances come back flagged
+/// ([`read_reference_signs`]) and look different on reimport; a new instance does not change.
+fn warn_reference_sharpen(project: &shared::Project, report: &mut crate::Report) {
+    let mut saved = 0usize;
+    for item in project.items.values() {
+        let shared::ItemKind::Sequence(seq) = &item.kind else { continue };
+        for track in seq.video_tracks.iter().chain(seq.audio_tracks.iter()) {
+            for e in track.items.iter().flat_map(|it| it.effects.iter()) {
+                let flagged = matches!(e.params.get(film::effect::REFERENCE_SHARPEN).map(|p| &p.value), Some(shared::ParamValue::Bool(true)));
+                saved += usize::from(film::effect::has_reference_sharpen(&e.effect) && !flagged);
+            }
+        }
+    }
+    if saved > 0 {
+        report.push_n(
+            crate::Level::Warning,
+            "A Sharpen, Unsharp Mask or Reduce Interlace Flicker added before FilmCraft changed how these effects look will look different when this file is read back: the file has no way to mark it.",
+            u32::try_from(saved).unwrap_or(u32::MAX),
+        );
+    }
+}
+
 /// The other half of [`write_reference_signs`]: FCP7 XML, FCPXML and Premiere projects hold the
 /// reference's directions, so every instance read from them carries the flag.
 fn read_reference_signs(project: &mut film::Project) {
@@ -1054,6 +1079,9 @@ fn read_reference_signs(project: &mut film::Project) {
             for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
                 if !film::effect::reference_sign_params(&e.effect).is_empty() {
                     e.params.insert(film::effect::REFERENCE_SIGN.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+                if film::effect::has_reference_sharpen(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_SHARPEN.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
             }
         }
