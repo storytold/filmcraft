@@ -328,8 +328,8 @@ pub(super) fn defs() -> Vec<EffectDef> {
         audio("graphic_eq", "Graphic Equalizer (10 Bands)", A_FILTER, geq(&GEQ10_LABELS)),
         audio("graphic_eq_20", "Graphic Equalizer (20 Bands)", A_FILTER, geq(&GEQ20_LABELS)),
         audio("graphic_eq_30", "Graphic Equalizer (30 Bands)", A_FILTER, geq(&GEQ30_LABELS)),
-        audio("highpass", "Highpass", A_FILTER, vec![fs("cutoff", "Cutoff", 80.0, (20.0, 20000.0), (20.0, 2000.0), "Hz", 0)]),
-        audio("lowpass", "Lowpass", A_FILTER, vec![fs("cutoff", "Cutoff", 8000.0, (20.0, 20000.0), (500.0, 20000.0), "Hz", 0)]),
+        audio("highpass", "Highpass", A_FILTER, vec![fs("cutoff", "Cutoff", 1495.0, (20.0, 20000.0), (20.0, 2000.0), "Hz", 0)]),
+        audio("lowpass", "Lowpass", A_FILTER, vec![fs("cutoff", "Cutoff", 1495.0, (20.0, 20000.0), (500.0, 20000.0), "Hz", 0)]),
         audio("notch", "Notch Filter", A_FILTER, notch_filter()),
         audio("parametric_eq", "Parametric Equalizer", A_FILTER, parametric_eq()),
         audio(
