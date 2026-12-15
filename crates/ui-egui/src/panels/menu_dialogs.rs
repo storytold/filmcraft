@@ -63,6 +63,10 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     if !dialogs || !(params.as_object().is_none_or(|m| m.is_empty()) || bin.is_some()) {
         return None;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if matches!(id, "project.recoveryVersions" | "project.recoveryRetention" | "project.previewCleanup") {
+        return Some(super::folder_recovery::open(app, ctx, id));
+    }
     let cmd = dialog_command(id)?;
     if let Err(e) = super::menu_commands::enabled(app, id) {
         app.ui.status = e.clone();
