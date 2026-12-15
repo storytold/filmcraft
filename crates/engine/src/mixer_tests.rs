@@ -77,6 +77,22 @@ fn set_insert_refuses_a_hidden_flag() {
 }
 
 #[test]
+fn automation_lanes_refuse_a_hidden_flag() {
+    // #6491: the Dynamics reference flag has no automation lane (a Float written into it would turn
+    // the reference timing off for good), and `mixer.inspect` doesn't list it as a parameter
+    let mut s = demo();
+    s.execute("mixer.addInsert", json!({"strip": "A1", "effect": "dynamics_rack"})).unwrap();
+    for cmd in ["mixer.setValue", "mixer.setKeyframe"] {
+        let r = s.execute(cmd, json!({"strip": "A1", "lane": "fx.0.reference_dynamics", "time": 0, "value": 0.0}));
+        assert!(r.is_err(), "{cmd} wrote the hidden flag");
+    }
+    s.execute("mixer.setValue", json!({"strip": "A1", "lane": "fx.0.comp_threshold", "value": -30.0})).unwrap();
+    let v = s.execute("mixer.inspect", json!({})).unwrap();
+    let params = &v["strips"][0]["inserts"][0]["params"];
+    assert!(params.get("comp_threshold").is_some() && params.get("reference_dynamics").is_none(), "{params}");
+}
+
+#[test]
 fn strip_settings_undo_redo_and_inspect() {
     let mut s = demo();
     s.execute("mixer.setStrip", json!({"strip": "A1", "volumeDb": -6.0, "pan": -30.0, "mode": "Touch", "recordArm": true, "solo": true})).unwrap();

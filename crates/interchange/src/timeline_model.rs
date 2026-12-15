@@ -973,6 +973,7 @@ fn import_shared(text: &str, opts: &crate::ImportOptions, report: &mut crate::Re
 fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report) -> crate::Result<crate::Imported> {
     let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
     read_reference_signs(&mut project);
+    read_reference_dynamics(&mut project);
     report_surround71(&imported.project, report);
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
 }
@@ -1039,6 +1040,24 @@ fn write_reference_signs(project: &mut shared::Project) {
                             *x = -*x;
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// FCP7 XML, FCPXML and Premiere projects hold the reference's dynamics (#6491), so every clip
+/// effect read from them that has the reference timing carries `film::effect::REFERENCE_DYNAMICS`,
+/// as a new instance does. Track and Mix inserts come only from FilmCraft's own metadata, as whole
+/// instances, so they keep the flag they were saved with. A saved instance without the flag
+/// written to these formats comes back with it: the files carry declared parameters only.
+fn read_reference_dynamics(project: &mut film::Project) {
+    for item in project.items.values_mut() {
+        let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                if film::effect::has_reference_dynamics(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_DYNAMICS.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
             }
         }

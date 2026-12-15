@@ -404,7 +404,8 @@ impl<'a> Plan<'a> {
             let id = s.track.id;
             for ins in s.pre.iter_mut().chain(s.post.iter_mut()) {
                 let slot = ins.slot;
-                let pids: Vec<String> = ins.effect.params.keys().cloned().collect();
+                // declared parameters only: a hidden flag has no lane
+                let pids: Vec<String> = ins.effect.params.keys().filter(|k| ins.effect.def().is_none_or(|d| d.param(k).is_some())).cloned().collect();
                 for pid in pids {
                     if let Some(o) = ovs.get(&(id, fx_lane(slot, &pid))) {
                         let e = ins.effect.to_mut();

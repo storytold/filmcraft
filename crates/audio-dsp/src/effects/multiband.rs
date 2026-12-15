@@ -78,6 +78,8 @@ pub struct DynamicsRack {
     /// release and detector coefficients.
     rc: RefCompressor,
     ref_c: [f32; 3],
+    /// Whether the reference timing was on at the last parameter change.
+    reference: bool,
 }
 
 impl DynamicsRack {
@@ -126,6 +128,7 @@ impl DynamicsRack {
             hold: 0,
             rc: RefCompressor::default(),
             ref_c: [0.0; 3],
+            reference: false,
         };
         s.apply_params(true);
         s
@@ -147,6 +150,12 @@ impl DynamicsRack {
         ];
         self.hold = (p.v("gate_hold") * 0.001 * sr) as u32;
         self.ref_c = [coef(REF_ATTACK_SCALE * p.v("comp_attack"), sr), coef(REF_RELEASE_SCALE * p.v("comp_release"), sr), coef(REF_DETECTOR_RELEASE_MS, sr)];
+        // switching the reference timing on carries the compressor's current gain over
+        let reference = p.on("reference_mode");
+        if reference && !self.reference {
+            self.rc.gain = db_to_gain(self.comp_env);
+        }
+        self.reference = reference;
         self.out.set(db_to_gain(p.v("output") + self.makeup_db()));
         if snap {
             self.out.snap();

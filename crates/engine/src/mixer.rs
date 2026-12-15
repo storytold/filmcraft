@@ -598,7 +598,13 @@ fn lane_p(s: &Session, p: &Value, strip: TrackId, cmd: &str) -> Result<String> {
     let seq = active_seq(s)?;
     let tr = seq.strip(strip).ok_or_else(|| bad(cmd, "no such strip"))?;
     let ok = match parse_fx_lane(&lane) {
-        Some((slot, param)) => tr.effects.get(slot).and_then(|e| e.param(param)).is_some_and(|p| p.value.as_f64().is_some()),
+        // a declared parameter only: a hidden flag such as `reference_dynamics` has no lane
+        Some((slot, param)) => tr
+            .effects
+            .get(slot)
+            .filter(|e| e.def().is_none_or(|d| d.param(param).is_some()))
+            .and_then(|e| e.param(param))
+            .is_some_and(|p| p.value.as_f64().is_some()),
         None => lane_info(&lane).is_some() && (parse_send_lane(&lane).is_none_or(|i| i < tr.mixer.sends.len())),
     };
     if !ok {
@@ -839,10 +845,11 @@ fn slot_p(p: &Value, cmd: &str) -> Result<usize> {
     u64_p(p, "slot").map(|v| v as usize).ok_or_else(|| bad(cmd, "need `slot` (0-based)"))
 }
 
-/// An insert's scalar parameter values (numbers; toggles as booleans) for `mixer.inspect`.
+/// An insert's scalar parameter values (numbers; toggles as booleans) for `mixer.inspect`. Hidden
+/// flags (not declared parameters) are left out.
 fn insert_params(e: &filmcraft_project::EffectInstance) -> Value {
     let mut m = serde_json::Map::new();
-    for (k, p) in &e.params {
+    for (k, p) in e.params.iter().filter(|(k, _)| e.def().is_none_or(|d| d.param(k).is_some())) {
         let v = match &p.value {
             ParamValue::Bool(b) => json!(b),
             v => v.as_f64().map_or(Value::Null, |x| json!(x)),

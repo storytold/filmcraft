@@ -55,7 +55,7 @@ pub(crate) struct RefCompressor {
     /// Detected level (linear peak).
     level: f32,
     /// Smoothed gain (linear, ≤ 1 for a compressor).
-    gain: f32,
+    pub(crate) gain: f32,
 }
 
 impl Default for RefCompressor {
@@ -118,8 +118,10 @@ impl Compressor {
         ParamSpec::new("threshold", "Threshold", -60.0, 0.0, -20.0, Unit::Decibels),
         ParamSpec::new("ratio", "Ratio", 1.0, 30.0, 4.0, Unit::Ratio),
         ParamSpec::new("knee", "Knee", 0.0, 24.0, 6.0, Unit::Decibels),
-        ParamSpec::log("attack", "Attack", 0.01, 300.0, 10.0, Unit::Milliseconds),
-        ParamSpec::log("release", "Release", 1.0, 3000.0, 100.0, Unit::Milliseconds),
+        // linear, from 0: they cover the Single-band's and the Tube-modeled Compressor's ranges
+        // (0–500 and 0–5000 ms; a new Tube instance renders through this DSP, #6491)
+        ParamSpec::new("attack", "Attack", 0.0, 500.0, 10.0, Unit::Milliseconds),
+        ParamSpec::new("release", "Release", 0.0, 5000.0, 100.0, Unit::Milliseconds),
         ParamSpec::new("makeup", "Make-up Gain", -40.0, 40.0, 0.0, Unit::Decibels),
         ParamSpec::choice("detector", "Detector", &["Peak", "RMS"], 0),
         // hidden: set by the project's `reference_dynamics` flag (#6491), never shown
@@ -156,7 +158,14 @@ impl Compressor {
         self.att = coef(self.pv.v("attack"), self.sr);
         self.rel = coef(self.pv.v("release"), self.sr);
         self.rms = self.pv.idx("detector") == 1;
-        self.reference = self.pv.on("reference_mode");
+        let reference = self.pv.on("reference_mode");
+        // a switch of mode carries the current gain over, so the gain does not step
+        if reference && !self.reference {
+            self.rc.gain = db_to_gain(self.env);
+        } else if !reference && self.reference {
+            self.env = lin_db(self.rc.gain);
+        }
+        self.reference = reference;
         self.ref_c = [
             coef(REF_ATTACK_SCALE * self.pv.v("attack"), self.sr),
             coef(REF_RELEASE_SCALE * self.pv.v("release"), self.sr),
@@ -203,9 +212,7 @@ impl AudioEffect for Compressor {
             }
             if self.reference {
                 let level_db = self.rc.detect(peak, self.ref_c[2]);
-                let g = self.rc.smooth(self.curve(level_db) - level_db, self.ref_c[0], self.ref_c[1]);
-                self.env = lin_db(g);
-                let g = g * self.makeup.tick();
+                let g = self.rc.smooth(self.curve(level_db) - level_db, self.ref_c[0], self.ref_c[1]) * self.makeup.tick();
                 for ch in channels.iter_mut() {
                     ch[i] *= g;
                 }
@@ -231,7 +238,7 @@ impl AudioEffect for Compressor {
                 ch[i] *= g;
             }
         }
-        self.gr_meter = self.env;
+        self.gr_meter = if self.reference { lin_db(self.rc.gain) } else { self.env };
     }
 }
 
@@ -459,8 +466,9 @@ impl LimiterGain {
         self.rel_state = if m < self.rel_state {
             m
         } else if db_release {
-            // geometric: a one-pole on the gain in dB
-            (self.rel_state.powf(rel) * m.powf(1.0 - rel)).min(m)
+            // a one-pole on the gain in dB, from `lin_db`'s −200 dB floor at worst (a gain of 0
+            // after an infinite sample must not hold it at silence)
+            if m == self.rel_state { m } else { db_to_gain(rel * lin_db(self.rel_state) + (1.0 - rel) * lin_db(m)).min(m) }
         } else {
             self.rel_state + (m - self.rel_state) * (1.0 - rel)
         };

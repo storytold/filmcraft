@@ -36,11 +36,15 @@ fn f(e: &EffectInstance, id: &str, mt: Tick) -> f32 {
 // (audio-dsp/effects/channel.rs) before returning samples from a fresh chain.
 const GAIN_PREROLL_S: f64 = 0.020;
 
-/// The hidden `reference_dynamics` flag (#6491) as the DSP's `reference_mode` (1 on a new
-/// instance, 0 on one saved before it, which keeps its old compressor).
+/// Whether the hidden `reference_dynamics` flag (#6491) is on: a new instance, not one saved
+/// before it (which keeps its old dynamics).
+fn reference_on(e: &EffectInstance) -> bool {
+    e.params.get(filmcraft_project::effect::REFERENCE_DYNAMICS).and_then(|p| p.value.as_bool()).unwrap_or(false)
+}
+
+/// [`reference_on`] as the DSP's `reference_mode` parameter.
 fn reference_mode(e: &EffectInstance) -> f32 {
-    let on = e.params.get(filmcraft_project::effect::REFERENCE_DYNAMICS).and_then(|p| p.value.as_bool()).unwrap_or(false);
-    if on { 1.0 } else { 0.0 }
+    if reference_on(e) { 1.0 } else { 0.0 }
 }
 
 pub(crate) fn mapping(id: &str) -> Option<Mapping> {
@@ -279,7 +283,7 @@ fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
         set_if_changed(d, p.id, v);
     }
     // not a declared parameter: the hidden flag reaches the DSPs that know it
-    if filmcraft_project::effect::has_reference_dynamics(&e.effect) {
+    if d.param("reference_mode").is_some() {
         set_if_changed(d, "reference_mode", reference_mode(e));
     }
 }
@@ -288,7 +292,7 @@ fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
 /// renders exactly like a new Single-band Compressor, as the reference's two do (#6491); one saved
 /// without the flag keeps the tube DSP.
 pub(crate) fn mapping_for(e: &EffectInstance) -> Option<Mapping> {
-    if e.effect == "tube_compressor" && reference_mode(e) == 1.0 {
+    if e.effect == "tube_compressor" && reference_on(e) {
         return mapping("single_band_compressor");
     }
     mapping(&e.effect)
@@ -568,16 +572,54 @@ mod tests {
     /// timing; one saved before (no `reference_dynamics` flag) keeps the timing it was made with.
     #[test]
     fn reference_dynamics_flag_reaches_the_compressors() {
-        for id in ["dynamics_rack", "single_band_compressor", "hard_limiter"] {
-            let new = filmcraft_project::find_effect(id).unwrap().instance();
+        use filmcraft_project::ParamValue;
+        let render = |e: &EffectInstance| {
+            let mut fx = configured(e, Tick::ZERO, 48000).unwrap();
+            let mut l: Vec<f32> = (0..24000).map(|n| if (6000..12000).contains(&n) { 0.95 } else { 0.02 } * (n as f32 * 0.13).sin()).collect();
+            let mut r = l.clone();
+            for (a, b) in l.chunks_mut(512).zip(r.chunks_mut(512)) {
+                fx.process(&mut [a, b]);
+            }
+            l
+        };
+        let with = |id: &str, params: &[(&str, ParamValue)]| {
+            let mut e = filmcraft_project::find_effect(id).unwrap().instance();
+            for (p, v) in params {
+                e.param_mut(p).unwrap().value = v.clone();
+            }
+            e
+        };
+        for new in [
+            with("dynamics_rack", &[("comp_on", ParamValue::Bool(true)), ("comp_ratio", ParamValue::Float(4.0))]),
+            with("single_band_compressor", &[]),
+            with("hard_limiter", &[("max", ParamValue::Float(-6.0))]),
+        ] {
             let mut saved = new.clone();
             saved.params.remove(filmcraft_project::effect::REFERENCE_DYNAMICS);
-            assert_eq!(configured(&new, Tick::ZERO, 48000).unwrap().param("reference_mode"), Some(1.0), "{id}: new instance");
-            assert_eq!(configured(&saved, Tick::ZERO, 48000).unwrap().param("reference_mode"), Some(0.0), "{id}: saved instance");
+            assert_ne!(render(&new), render(&saved), "{}: a new and a saved instance sound the same", new.effect);
         }
-        // Dynamics Processing shares the DSP compressor and keeps its own timing
+        // Dynamics Processing shares the DSP compressor and keeps its own timing, flag or not
         let dp = filmcraft_project::find_effect("dynamics").unwrap().instance();
-        assert_eq!(configured(&dp, Tick::ZERO, 48000).unwrap().param("reference_mode"), Some(0.0));
+        let mut flagged = dp.clone();
+        flagged.params.insert(filmcraft_project::effect::REFERENCE_DYNAMICS.into(), filmcraft_project::Param::new(ParamValue::Bool(true)));
+        assert_eq!(render(&dp), render(&flagged));
+    }
+
+    /// #6491: a new Tube-modeled Compressor renders through the DSP compressor; its attack and
+    /// release reach the processor as set at both ends of their ranges (0 and the maximum), not
+    /// clamped to narrower ones.
+    #[test]
+    fn new_tube_compressor_times_reach_the_processor_at_both_ends() {
+        let def = filmcraft_project::find_effect("tube_compressor").unwrap();
+        for id in ["attack", "release"] {
+            let ParamKind::Float { min, max, .. } = def.param(id).unwrap().kind else { panic!("{id}") };
+            for v in [min, max] {
+                let mut e = def.instance();
+                e.param_mut(id).unwrap().value = filmcraft_project::ParamValue::Float(v);
+                let fx = configured(&e, Tick::ZERO, 48000).unwrap();
+                assert_eq!(fx.param(id), Some(v as f32), "{id} {v}");
+            }
+        }
     }
 
     /// #6491: the reference's Tube-modeled and Single-band compressors are one engine, so a new

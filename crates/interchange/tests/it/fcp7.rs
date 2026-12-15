@@ -397,6 +397,23 @@ fn grading_keeps_its_interchange_name() {
     assert_eq!(filmcraft_project::find_effect("lumetri").unwrap().name, "Color Grading");
 }
 
+/// #6491: FCP7 XML holds the reference's dynamics, so an imported Single-band Compressor comes back
+/// with the reference timing, as a new one has, whatever the exported instance had.
+#[test]
+fn single_band_compressor_comes_back_with_the_reference_timing() {
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().audio_tracks[0].items[0].id;
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+    let mut saved = filmcraft_project::find_effect("single_band_compressor").unwrap().instance();
+    saved.params.remove("reference_dynamics");
+    it.effects.push(saved);
+    let (imp, text, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
+    let q = imp.project.sequence(only_seq(&imp)).unwrap();
+    let back: Vec<_> = q.audio_tracks.iter().flat_map(|t| &t.items).flat_map(|i| &i.effects).filter(|e| e.effect == "single_band_compressor").collect();
+    assert_eq!(back.len(), 1, "{text}");
+    assert_eq!(back[0].param("reference_dynamics").map(|p| &p.value), Some(&ParamValue::Bool(true)));
+}
+
 /// #6340: FCP7 XML and FCPXML hold the reference's Pan direction. A VR Projection saved before
 /// FilmCraft took it (no `reference_sign` flag, Pan keyframed) and a new one both come back turned
 /// the way they were. FCPXML carries static values only.
