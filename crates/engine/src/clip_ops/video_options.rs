@@ -196,9 +196,10 @@ fn instance_notes_with(
 /// Whether the original of `item` was resolved (or is recorded offline) without opening it again:
 /// a deferred open's temporary slate says nothing, and the monitors may have read it since.
 fn original_is_known(s: &Session, item: filmcraft_project::ItemId, opened: Option<&filmcraft_media::SharedSource>) -> bool {
+    let root = s.project.resolve_media(item).map_or(item, |(root, _, _)| root);
     opened.is_some_and(|o| !o.is_offline_slate())
-        || s.media.offline_status(item).is_some()
-        || s.media.cached_original(&s.project, item).is_some_and(|c| !c.is_offline_slate())
+        || s.media.offline_status(root).is_some()
+        || s.media.cached_original(&s.project, root).is_some_and(|c| !c.is_offline_slate())
 }
 
 /// What the deinterlacing source stage does for `clip` in the active sequence, for the results of the

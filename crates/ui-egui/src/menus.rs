@@ -308,14 +308,22 @@ pub fn invoke_with_paste(
     pasted: Option<craft::ui::runtime::commands::ClipContent>,
 ) -> Result<Value, String> {
     // A detach takes back any proxy whose attach is still loading: the file arriving later must not
-    // attach it again.
-    let detached = (id == "media.detachProxies")
-        .then(|| params.get("items").and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_u64).collect::<Vec<u64>>()));
+    // attach it again. Capture the targets the engine will detach before routing (items, then item,
+    // then the project selection), so unrelated queued attaches stay.
+    let detached = (id == "media.detachProxies").then(|| {
+        if let Some(items) = params.get("items").and_then(Value::as_array) {
+            items.iter().filter_map(Value::as_u64).collect::<Vec<u64>>()
+        } else if let Some(item) = params.get("item").and_then(Value::as_u64) {
+            vec![item]
+        } else {
+            app.session.state.project_selection.iter().map(|id| id.0).collect()
+        }
+    });
     let r = route(app, ctx, id, params, pasted);
     if r.is_ok()
         && let Some(items) = detached
     {
-        app.cancel_attach_retries(items.as_deref());
+        app.cancel_attach_retries(Some(&items));
     }
     r
 }

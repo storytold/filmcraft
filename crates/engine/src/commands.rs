@@ -4149,13 +4149,9 @@ fn build() -> Vec<CommandSpec> {
                 {
                     use filmcraft_render::deinterlace::{EFFECT_ID, shows_param};
                     let first_enabled = it.effects.iter().position(|e| e.enabled && e.effect == EFFECT_ID);
-                    // an enabled instance that another one precedes is not used: say so instead of what the clip does
-                    let unused_instance = it.effects[i].enabled && first_enabled != Some(i);
-                    out["notes"] = if unused_instance {
-                        json!(crate::clip_ops::deinterlace_instance_notes(s, it, i).iter().map(|n| n.text()).collect::<Vec<_>>())
-                    } else {
-                        status["notes"].clone()
-                    };
+                    // the edited instance's own notes: none for a disabled one, NotUsed for a later
+                    // enabled one, the clip's status notes for the one that is used
+                    out["notes"] = json!(crate::clip_ops::deinterlace_instance_notes(s, it, i).iter().map(|n| n.text()).collect::<Vec<_>>());
                     out["status"] = status;
                     // Motion Threshold is stored whatever the method, but only Motion Adaptive reads it
                     if pid == "threshold"

@@ -773,7 +773,12 @@ impl MediaPool {
     /// Whether [`DAMAGED_AFTER`] of `item`'s video frames failed in a row: the monitors draw the
     /// unreadable slate, and a deinterlaced clip whose original is damaged shows its proxy.
     pub fn damaged(&self, item: ItemId) -> bool {
-        self.failures.lock().unwrap_or_else(PoisonError::into_inner).get(&item).is_some_and(|f| f.count >= DAMAGED_AFTER)
+        let generation = self.generation(item);
+        self.failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&item)
+            .is_some_and(|f| f.generation == generation && f.count >= DAMAGED_AFTER)
     }
 
     /// The proxy the monitors show for `item` in place of its original: the original is recorded
@@ -798,6 +803,7 @@ impl MediaPool {
             slate: SlateSource::new(src.info().clone(), &src.info().name, OfflineReason::Unreadable),
             inner: src,
             item,
+            generation: self.generation(item),
             failures: self.failures.clone(),
         })
     }
@@ -1530,6 +1536,7 @@ pub const DAMAGED_AFTER: u32 = 3;
 #[derive(Clone, Copy)]
 struct FailingSource {
     source: usize,
+    generation: u64,
     count: u32,
 }
 
@@ -1544,6 +1551,9 @@ struct DamagedAsSlate {
     inner: SharedSource,
     slate: SlateSource,
     item: ItemId,
+    /// The item's generation when this source was handed to the monitor: a failure recorded
+    /// against another generation belongs to a file the item no longer names.
+    generation: u64,
     failures: Arc<Mutex<HashMap<ItemId, FailingSource>>>,
 }
 
@@ -1569,16 +1579,17 @@ impl MediaSource for DamagedAsSlate {
         match r {
             Ok(f) => {
                 // Only a frame of the source that was failing clears the count: a proxy that decodes
-                // says nothing about the original's damaged frames.
-                if failures.get(&self.item).is_some_and(|f| f.source == source) {
+                // says nothing about the original's damaged frames. A record from an older generation
+                // is stale and is dropped too.
+                if failures.get(&self.item).is_some_and(|f| f.generation != self.generation || f.source == source) {
                     failures.remove(&self.item);
                 }
                 Ok(f)
             }
             Err(MediaError::Decode(_) | MediaError::Io(_)) if !filmcraft_media::pending::is_set() => {
-                let failing = failures.entry(self.item).or_insert(FailingSource { source, count: 0 });
-                if failing.source != source {
-                    *failing = FailingSource { source, count: 0 };
+                let failing = failures.entry(self.item).or_insert(FailingSource { source, generation: self.generation, count: 0 });
+                if failing.source != source || failing.generation != self.generation {
+                    *failing = FailingSource { source, generation: self.generation, count: 0 };
                 }
                 failing.count = failing.count.saturating_add(1);
                 if failing.count >= DAMAGED_AFTER {
@@ -1601,7 +1612,7 @@ impl MediaSource for DamagedAsSlate {
             Ok(f) => {
                 let source = self.source_key();
                 let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-                if failures.get(&self.item).is_some_and(|f| f.source == source) {
+                if failures.get(&self.item).is_some_and(|f| f.generation != self.generation || f.source == source) {
                     failures.remove(&self.item);
                 }
                 Ok(f)
@@ -2003,6 +2014,21 @@ mod tests {
                 assert!(frame(&mon).is_err());
             }
         }
+    }
+
+    /// Replacing the source invalidates damage recorded for the old one: relinking a damaged file
+    /// to a readable file must not keep bypassing it to the proxy.
+    #[test]
+    fn replacing_a_source_invalidates_its_damage_record() {
+        let (pool, item, src) = flaky();
+        let mon = pool.monitor_source(item, src.clone());
+        src.set(DAMAGED);
+        for _ in 0..DAMAGED_AFTER {
+            let _ = frame(&mon);
+        }
+        assert!(pool.damaged(item));
+        pool.insert(item, src.clone());
+        assert!(!pool.damaged(item), "the old generation's failures no longer mark the item damaged");
     }
 
     /// Optional reads (a deinterlacer's neighbouring frames) handle their failure themselves: they
