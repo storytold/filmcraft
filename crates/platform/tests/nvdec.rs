@@ -67,7 +67,7 @@ fn frame_fixtures(ff: &std::path::Path) -> Vec<(String, Stream)> {
             filmcraft_testkit::skip("NVDEC VP9/AV1 fixtures", &format!("ffmpeg has no {encoder} encoder"));
             continue;
         }
-        let args: Vec<&str> = ["-f", "lavfi", "-i", src].into_iter().chain(enc.iter().copied()).collect();
+        let args: Vec<&str> = ["-f", "lavfi", "-i", src, "-c:v", encoder].into_iter().chain(enc.iter().copied()).collect();
         let Some(path) = fixture(ff, name, &args) else { panic!("{name}: ffmpeg failed to encode the fixture") };
         out.push((name.to_string(), read_stream(&path)));
     }
