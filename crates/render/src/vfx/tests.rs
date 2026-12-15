@@ -312,6 +312,38 @@ fn channel_mix_swaps_channels() {
     assert!(close(p[0], 0.1, 2e-3) && close(p[1], 0.4, 2e-3) && close(p[2], 0.8, 2e-3), "{p:?}");
 }
 
+/// Mosaic fills a block with the average of its pixels' sRGB-encoded colours, so a thin line away
+/// from the block's centre still tints it; Sharp Colors takes the centre colour instead (#6264).
+#[test]
+fn mosaic_averages_blocks_unless_sharp_colors() {
+    let (bg, line) = ([0.0, 0.05, 0.5, 1.0], [0.9, 0.3, 0.02, 1.0]);
+    let mut img = Image::filled(20, 10, bg);
+    for y in 0..10 {
+        img.px[(y * 20 + 1) * 4..(y * 20 + 2) * 4].copy_from_slice(&line);
+    }
+    // two 10 × 10 blocks; the line is in the left one, far from its centre
+    let encoded: Vec<[f32; 3]> = (0..100).map(|i| enc(Image::unpremul(img.get(i % 10, i / 10)))).collect();
+    let mean = dec([0, 1, 2].map(|k| encoded.iter().map(|c| c[k]).sum::<f32>() / 100.0));
+    for id in ["mosaic", "mosaic_legacy"] {
+        let mut e = inst(id);
+        setf(&mut e, "horizontal", 2.0);
+        setf(&mut e, "vertical", 1.0);
+        let o = run(id, &e, &img, &cx());
+        for (x, y) in [(0, 0), (1, 5), (9, 9)] {
+            let p = o.get(x, y);
+            for k in 0..3 {
+                assert!(p[k] > bg[k].min(line[k]) && p[k] < bg[k].max(line[k]), "{id}: ({x}, {y}) {p:?} not between the colours");
+                assert!(close(p[k], mean[k], 1e-4), "{id}: ({x}, {y}) {p:?} is not the block mean {mean:?}");
+            }
+        }
+        assert!(o.get(15, 5).iter().zip(bg).all(|(a, b)| close(*a, b, 1e-5)), "{id}: the block without the line keeps its colour");
+
+        set(&mut e, "sharp", ParamValue::Bool(true));
+        let o = run(id, &e, &img, &cx());
+        assert!(o.get(1, 5).iter().zip(bg).all(|(a, b)| close(*a, b, 1e-5)), "{id}: Sharp Colors takes the centre colour");
+    }
+}
+
 #[test]
 fn video_limiter_clips_super_whites() {
     let img = Image::filled(4, 4, [3.0, 3.0, 3.0, 1.0]);
