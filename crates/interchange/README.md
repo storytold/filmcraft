@@ -118,7 +118,7 @@ OMF carries no video at all.
 
 ## Tests
 
-- `src/otio.rs` (unit tests): OTIO repeats a nested sequence for every use, so compound clips that each hold
+- `craft_timeline::otio` (craft-libs unit tests): OTIO repeats a nested sequence for every use, so compound clips that each hold
   several uses of the next are exponential (a 3 KB FCPXML nested 12 deep made the export run for minutes and grow to
   gigabytes). After 25 000 clips written inside nested sequences the rest are gaps, with one warning; an ordinary
   project is far below that and unchanged.
