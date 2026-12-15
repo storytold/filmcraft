@@ -212,6 +212,11 @@ impl EffectInstance {
         match (self.effect.as_str(), pd.id) {
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
+            // VR Chromatic Aberrations and VR De-Noise defaults moved to the reference panel in #6335; a
+            // saved instance or preset without the field keeps the look it had.
+            ("vr_chromatic_aberrations", "red") => &ParamValue::Float(0.0),
+            ("vr_chromatic_aberrations", "blue") => &ParamValue::Float(0.0),
+            ("vr_denoise", "amount") => &ParamValue::Float(0.0),
             _ => &pd.default,
         }
     }
