@@ -164,17 +164,23 @@ fn template_export_install_apply_round_trip() {
     assert!(s2.execute("graphics.template.list", json!({"source": "user"})).unwrap().as_array().unwrap().is_empty());
 }
 
-/// A slider whose range is reversed (`min` 10, `max` 0) made `graphics.template.set` panic
-/// in `f64::clamp`. Export refuses it, a hand-made template file is normalized when read, and a
-/// reversed range already kept on a placed clip clamps without panicking.
+/// Export refuses a slider whose range is reversed (`min` 10, `max` 0).
 #[test]
-fn reversed_slider_range_never_panics_template_set() {
-    let mut s = demo("gt-reversed-slider");
+fn export_refuses_a_reversed_slider_range() {
+    let mut s = demo("gt-reversed-export");
     let c = clip_of(&s.execute("graphics.newText", json!({"text": "Hi", "size": 100})).unwrap());
     let reversed = json!([{"layer": 0, "param": "size", "kind": "slider", "min": 10, "max": 0, "id": "sz"}]);
     let err = s.execute("graphics.template.export", json!({"clip": c.0, "name": "Reversed", "controls": reversed})).unwrap_err();
     assert!(matches!(&err, crate::EngineError::BadParams { cmd, .. } if cmd == "graphics.template.export"), "{err}");
+}
 
+/// A slider whose range is reversed (`min` 10, `max` 0) made `graphics.template.set` panic
+/// in `f64::clamp`. A hand-made template file is normalized when read, and a reversed range
+/// already kept on a placed clip clamps without panicking.
+#[test]
+fn reversed_slider_range_never_panics_template_set() {
+    let mut s = demo("gt-reversed-slider");
+    let c = clip_of(&s.execute("graphics.newText", json!({"text": "Hi", "size": 100})).unwrap());
     let ok = json!([{"layer": 0, "param": "size", "kind": "slider", "min": 0, "max": 10, "id": "sz"}]);
     let r = s.execute("graphics.template.export", json!({"clip": c.0, "name": "Reversed", "controls": ok})).unwrap();
     let path = r["path"].as_str().unwrap().to_string();
