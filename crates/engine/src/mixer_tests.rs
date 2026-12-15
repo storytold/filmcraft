@@ -66,6 +66,17 @@ impl Session {
 }
 
 #[test]
+fn set_insert_refuses_a_hidden_flag() {
+    // a hidden per-instance flag (here the Dynamics reference flag) is not a parameter: an insert
+    // edit must not be able to flip it, as `effects.setParam` already refuses it
+    let mut s = demo();
+    s.execute("mixer.addInsert", json!({"strip": "A1", "effect": "dynamics_rack"})).unwrap();
+    let err = s.execute("mixer.setInsert", json!({"strip": "A1", "slot": 0, "params": {"reference_dynamics": false}}));
+    assert!(err.is_err(), "the hidden flag was accepted as a parameter");
+    s.execute("mixer.setInsert", json!({"strip": "A1", "slot": 0, "params": {"comp_on": true}})).unwrap();
+}
+
+#[test]
 fn strip_settings_undo_redo_and_inspect() {
     let mut s = demo();
     s.execute("mixer.setStrip", json!({"strip": "A1", "volumeDb": -6.0, "pan": -30.0, "mode": "Touch", "recordArm": true, "solo": true})).unwrap();

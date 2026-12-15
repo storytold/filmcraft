@@ -903,6 +903,10 @@ fn set_insert(s: &mut Session, p: &Value) -> Result<Value> {
                     {
                         e.params.insert(k.clone(), filmcraft_project::Param::new(d.default.clone()));
                     }
+                    // a hidden per-instance flag is not a parameter, so an edit can't flip it
+                    if e.def().is_some_and(|d| d.param(k).is_none()) {
+                        return Err(bad("mixer.setInsert", format!("no parameter `{k}`")));
+                    }
                     let par = e.param_mut(k).ok_or_else(|| bad("mixer.setInsert", format!("no parameter `{k}`")))?;
                     par.value = match (&par.value, v) {
                         (ParamValue::Bool(_), Value::Bool(b)) => ParamValue::Bool(*b),
