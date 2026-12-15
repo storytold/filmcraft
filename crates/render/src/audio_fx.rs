@@ -91,7 +91,8 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 let hz = if e.param("freq").and_then(|p| p.value_at(t).as_f64()).unwrap_or(1.0) >= 1.0 { 60.0 } else { 50.0 };
                 let tau = f(e, "q", t) as f64 / (std::f64::consts::PI * hz);
                 let depth_db = f64::from(f(e, "gain", t).min(0.0));
-                (tau * std::f64::consts::LN_10 * (10.0 - depth_db) / 20.0).clamp(0.2, 10.0)
+                // at least the start-up (hold plus glide, 0.45 s) so the pre-roll covers it too
+                (tau * std::f64::consts::LN_10 * (10.0 - depth_db) / 20.0).clamp(0.5, 10.0)
             },
             apply: |d, e, t| {
                 d.set_param("frequency", e.param("freq").and_then(|p| p.value_at(t).as_f64()).unwrap_or(1.0) as f32);

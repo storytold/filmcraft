@@ -65,7 +65,11 @@ impl DeHum {
         if self.since_onset >= self.start_len {
             return q;
         }
-        let t = self.since_onset as f64 / self.sr as f64 - START_HOLD_S;
+        // Only the steps the audio loop designs at count: a redesign at any other sample (a host
+        // re-sending unchanged parameters at a block or request start) must reproduce the
+        // coefficients in force, or the output would depend on where the blocks are cut.
+        let stepped = self.since_onset / START_STEP * START_STEP;
+        let t = stepped as f64 / self.sr as f64 - START_HOLD_S;
         if t <= 0.0 { start } else { start * (q / start).powf(t / START_GLIDE_S) }
     }
 
@@ -400,6 +404,62 @@ mod tests {
             let kept = db(tone_amplitude(w, 150.0, SR as f64) / 0.2);
             assert!(kept.abs() < 2.0, "lead {lead}: program at 150 Hz changed by {kept} dB");
         }
+    }
+
+    /// Hum plus program at the defaults, as the start-up tests feed them.
+    fn hum_and_program(n: usize) -> Vec<f32> {
+        let (hum, prog) = (sine(60.0, 0.2, SR as f64, n, 0.0), sine(150.0, 0.2, SR as f64, n, 0.0));
+        let mut rng = Rng::new(3);
+        (0..n).map(|i| hum[i] + prog[i] + rng.uniform() * 0.01).collect()
+    }
+
+    fn dehum_defaults_60() -> DeHum {
+        let mut d = DeHum::new(SR, 1);
+        d.set_param("frequency", 1.0);
+        d
+    }
+
+    /// Through the start-up glide the hum stays down in every 50 ms window, not only once the
+    /// notches have narrowed, and the program between the notches is back at its level after it.
+    #[test]
+    fn dehum_stays_down_through_the_glide_and_returns_the_program() {
+        let n = SR as usize * 2;
+        let mut y = hum_and_program(n);
+        dehum_defaults_60().process(&mut [&mut y]);
+        // whole cycles of the hum (6) and of the program (15), so the windows measure cleanly
+        let win = SR as usize / 10;
+        let mut start = SR as usize / 20;
+        while start + win <= SR as usize * 6 / 10 {
+            let left = db(tone_amplitude(&y[start..start + win], 60.0, SR as f64) / 0.2);
+            assert!(left < -40.0, "hum only {left} dB down in the window at {start}");
+            start += win / 4;
+        }
+        let steady = &y[SR as usize * 3 / 2..];
+        let late = &y[SR as usize * 9 / 20..SR as usize * 9 / 20 + win * 2];
+        let settled = db(tone_amplitude(late, 150.0, SR as f64) / tone_amplitude(steady, 150.0, SR as f64));
+        assert!(settled.abs() < 0.1, "program at 150 Hz still {settled} dB off after the glide");
+    }
+
+    /// Hosts re-send unchanged parameters at block and request starts: where the blocks are cut
+    /// must not change the output, also while the notches glide.
+    #[test]
+    fn dehum_output_does_not_depend_on_where_the_blocks_are_cut() {
+        let n = SR as usize / 2;
+        let x = hum_and_program(n);
+        let mut whole = x.clone();
+        dehum_defaults_60().process(&mut [&mut whole]);
+        let mut cut = x;
+        let mut d = dehum_defaults_60();
+        let (mut at, mut step) = (0, 37);
+        while at < n {
+            let end = (at + step).min(n);
+            d.set_param("q", 60.0);
+            d.set_param("harmonics", 8.0);
+            d.process(&mut [&mut cut[at..end]]);
+            at = end;
+            step = 37 + (step * 7 + 11) % 700;
+        }
+        assert_eq!(whole, cut);
     }
 
     /// A fresh DeNoise, also after the renderer's silent pre-roll, reduces within its first 0.2 s:
