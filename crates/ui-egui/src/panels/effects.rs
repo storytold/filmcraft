@@ -532,6 +532,9 @@ mod tests {
         for query in ["Motion Tile", "motion tile", "MOTION TILE", "Clone", "clone"] {
             assert_eq!(count(&mut app, query, "effects.item.clone"), 1, "query `{query}` must find Clone exactly once");
         }
+        for query in ["Clip Inset", "clip inset", "CLIP INSET", "Spacer", "spacer", "SPACER"] {
+            assert_eq!(count(&mut app, query, "effects.item.spacer"), 1, "query `{query}` must find Clip Inset exactly once");
+        }
         // The search is a case-insensitive substring match on the label or an alias, so a
         // related name is a different result, never an equivalent one: the audio Channel Mixer
         // is not the video Channel Mix, in either direction.
@@ -563,6 +566,7 @@ mod tests {
         crate::i18n::set_lang(&ctx, fr);
         assert_eq!(crate::i18n::t("Channel Mix"), "Mixage des canaux", "sanity check: Channel Mix is a French catalog key");
         assert_eq!(crate::i18n::t("Clone"), "Cloner", "sanity check: Clone is a French catalog key");
+        assert_eq!(crate::i18n::t("Clip Inset"), "Clip Inset", "Clip Inset falls back to its English key until translated");
 
         let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
         let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(400.0, 600.0));
@@ -578,6 +582,8 @@ mod tests {
             ("Mixage des canaux", "effects.item.channel_mix"),
             ("Motion Tile", "effects.item.clone"),
             ("Cloner", "effects.item.clone"),
+            ("Clip Inset", "effects.item.spacer"),
+            ("Spacer", "effects.item.spacer"),
         ] {
             assert_eq!(count(&mut app, query, key), 1, "in French, query `{query}` must find `{key}` exactly once");
         }
