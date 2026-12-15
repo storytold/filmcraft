@@ -415,3 +415,44 @@ fn preferences_sidebar_keeps_the_clicked_page() {
         assert_eq!(d.draft()["page"], page);
     }
 }
+
+/// Settings › Timeline says how far out the keyframes of a volume line stay: Never keeps them at every zoom, Early
+/// hides them sooner on the way out than Normal, and Late keeps them longer. The choice works at once, with no restart.
+#[test]
+fn the_timeline_setting_says_how_far_out_keyframes_stay() {
+    let mut d = Driver::open(demo_session(), with_shots(builder().with_size(egui::vec2(1600.0, 1100.0))));
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = seq["audio"][0]["items"][0]["clip"].as_u64().expect("an audio clip on A1");
+    let start = d.harness.state().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(clip)).unwrap().1.start.0;
+    for (at, level) in [(0.5, -6.0), (1.5, -12.0)] {
+        let time = start + filmcraft_time::Tick::from_seconds_f64(at).0;
+        d.exec("effects.addKeyframe", json!({"clip": clip, "effect": "volume", "param": "level", "time": time, "value": level}));
+    }
+    const STEPS: u32 = 10;
+    // how many halvings of the zoom both keyframes stay through
+    let steps_shown = |d: &mut Driver, choice: &str| {
+        d.exec("prefs.set", json!({"key": "timeline.hideKeyframes", "value": choice}));
+        let mut shown = 0;
+        for step in 0..STEPS {
+            d.ok("ui.set", json!({"timeline": {"pps": 120.0 / f64::from(2_u32.pow(step)), "scroll": 0.0}}));
+            d.frames(3);
+            assert!(d.element_rect(&format!("timeline.clip.{clip}.volume")).is_some(), "premise: the volume line shows at step {step}");
+            if (0..2).any(|n| d.element_rect(&format!("timeline.clip.{clip}.volume.kf.{n}")).is_none()) {
+                break;
+            }
+            shown += 1;
+        }
+        shown
+    };
+    let normal = steps_shown(&mut d, "normal");
+    assert!(normal > 0 && normal < STEPS, "premise: at Normal the keyframes show zoomed in and hide on the way out ({normal} steps)");
+    let early = steps_shown(&mut d, "early");
+    let late = steps_shown(&mut d, "late");
+    let never = steps_shown(&mut d, "never");
+    assert!(early < normal, "Early hides the keyframes sooner than Normal: {early} steps, Normal {normal}");
+    assert!(late > normal, "Late keeps the keyframes longer than Normal: {late} steps, Normal {normal}");
+    assert_eq!(never, STEPS, "Never keeps the keyframes at every zoom");
+    // With `FILMCRAFT_UI_SHOTS` set: the row on its page.
+    d.menu("app.settings.timeline");
+    d.shot("timeline");
+}
