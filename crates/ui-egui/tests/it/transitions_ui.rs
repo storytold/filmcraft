@@ -277,6 +277,32 @@ fn light_sweep_preserves_pixel_width_and_resets_relative_width_independently() {
 }
 
 #[test]
+fn radial_blur_keeps_the_saved_angle_and_inactive_variation() {
+    let (mut d, id) = transition_without_param("Radial Blur", "style");
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"angle":67}}));
+    d.click(&format!("timeline.transition.{id}"));
+    let prefix = "effectControls.transition.param";
+    assert!(d.find(&format!("{prefix}.angle")).is_some());
+    assert!(d.find(&format!("{prefix}.blur_amount")).is_none());
+    d.click(&format!("{prefix}.style"));
+    d.click(&format!("{prefix}.style.option.1"));
+    assert!(d.find(&format!("{prefix}.angle")).is_none());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"slices":9,"variation":79,"exposure":0}}));
+    d.click(&format!("{prefix}.slices.reset"));
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["slices"], json!({"Float":0.0}));
+    assert_eq!(tr["params"]["variation"], json!({"Float":79.0}));
+    assert!(d.find(&format!("{prefix}.variation.reset")).is_none());
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.transition(id).unwrap()["params"]["slices"], json!({"Float":9.0}));
+    d.click(&format!("{prefix}.variation.reset"));
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["variation"], json!({"Float":25.0}));
+    assert_eq!(tr["params"]["exposure"], json!({"Float":0.0}));
+    assert_eq!(tr["params"]["angle"], json!({"Float":67.0}));
+}
+
+#[test]
 fn phosphor_saved_decay_survives_luma_selection_and_feather_reset() {
     let (mut d, id) = transition_without_param("Phosphor", "style");
     d.exec("sequence.setTransition", json!({"transition":id,"params":{"decay":73}}));

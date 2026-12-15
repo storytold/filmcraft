@@ -211,6 +211,15 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             if x.effect.effect == "stretch_wipe" && pd.id == "angle" && !matches!(x.effect.param("direction").map(|p| &p.value), Some(Choice(STRETCH_CUSTOM))) {
                 continue;
             }
+            if x.effect.effect == "radial_blur" && !matches!(pd.id, "style" | "center") {
+                let motion = matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
+                if motion == (pd.id == "angle") {
+                    continue;
+                }
+            }
+            let inactive = x.effect.effect == "radial_blur"
+                && pd.id == "variation"
+                && !x.effect.param("slices").and_then(|p| p.value.as_f64()).is_some_and(|v| v.round() > 0.0);
             if x.effect.effect == "phosphor" && pd.id != "style" {
                 let luma = matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
                 if luma == matches!(pd.id, "color" | "decay") {
@@ -232,18 +241,21 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             let label = crate::i18n::t(pd.label);
             let mut reset = false;
             let mut field = Field::new(label.to_string());
-            if matches!(
-                (x.effect.effect.as_str(), pd.id),
-                ("flicker", "hold_frames" | "blend")
-                    | ("cross_zoom" | "directional_blur_transition", "exposure")
-                    | ("burn_chroma" | "chroma_leak" | "flare" | "flash" | "glow", "dissolve_duration")
-                    | ("glow", "intensity" | "highlights")
-                    | ("light_leak", "spot_amount" | "spot_feather" | "light_duration" | "dissolve_duration")
-                    | ("phosphor", "softness" | "feather" | "colorize")
-                    | ("light_sweep", "sweep_width" | "wipe_feather" | "intensity")
-                    | ("lens_blur", "edges" | "roundness" | "rotation" | "fringe" | "gain")
-                    | ("flash", "ease_in" | "ease_out")
-            ) {
+            if !inactive
+                && matches!(
+                    (x.effect.effect.as_str(), pd.id),
+                    ("flicker", "hold_frames" | "blend")
+                        | ("cross_zoom" | "directional_blur_transition", "exposure")
+                        | ("burn_chroma" | "chroma_leak" | "flare" | "flash" | "glow", "dissolve_duration")
+                        | ("glow", "intensity" | "highlights")
+                        | ("light_leak", "spot_amount" | "spot_feather" | "light_duration" | "dissolve_duration")
+                        | ("radial_blur", "blur_amount" | "turn_direction" | "slices" | "variation" | "dissolve_duration" | "exposure")
+                        | ("phosphor", "softness" | "feather" | "colorize")
+                        | ("light_sweep", "sweep_width" | "wipe_feather" | "intensity")
+                        | ("lens_blur", "edges" | "roundness" | "rotation" | "fringe" | "gain")
+                        | ("flash", "ease_in" | "ease_out")
+                )
+            {
                 field = field.trailing(|ui, _| {
                     let name = format!("{} {label}", tl!("Reset"));
                     reset = IconButton::new(IconId::new("reset"))
@@ -256,6 +268,9 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                 });
             }
             field.show(ui, |ui, _| {
+                if inactive {
+                    ui.disable();
+                }
                 super::effect_controls::values::show(app, ui, &super::effect_controls::values::ParamTarget::Transition { id, key }, pd, value);
             });
             if reset && let Err(error) = app.session.execute("sequence.setTransition", json!({"transition": id.0, "params": {(pd.id): pd.default.as_f64()}})) {

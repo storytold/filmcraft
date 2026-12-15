@@ -36,6 +36,42 @@ fn dissolve(t: &Tx, p: f32) -> f32 {
     smoothstep(0.5 - half, 0.5 + half, p)
 }
 
+/// Motion uses the shared spin sampler, with independent orientations for the two shots.
+/// Turns are constant within a ring. Precompute them once instead of taking a sine and
+/// cosine per pixel, and vary only the orientation so the blur stays continuous.
+fn radial_motion(t: &Tx, env: f32) -> Image {
+    let k = dissolve(t, t.p);
+    let strength = t.frac("blur_amount").clamp(0., 1.);
+    if strength == 0. {
+        return paint(t.w, t.h, |x, y| base(t, x, y, k));
+    }
+    let (cx, cy) = t.center();
+    let arc = strength * env * PI * 0.5;
+    let n = taps(arc * t.wf.max(t.hf) * 0.5);
+    let direction = t.frac("turn_direction").clamp(-1., 1.);
+    let turn = direction * strength * PI * 0.5;
+    let slices = t.num("slices").round().clamp(0., 32.) as usize;
+    let variation = if slices == 0 { 0. } else { t.frac("variation").clamp(0., 1.) };
+    let step = slices as f32 / super::farthest_corner(t.a, cx, cy).max(1.);
+    let spun = |img: &Image, rotation: f32| {
+        let mut turns = [(0., 1.); 32];
+        for (i, sc) in turns.iter_mut().enumerate().take(slices.max(1)) {
+            let speed = 1. + variation * (2. * hash(i as i32, 0, 0) - 1.);
+            *sc = (-rotation * speed).sin_cos();
+        }
+        spin_frame(img, cx, cy, arc, n, |x, y| {
+            let (dx, dy) = (x - cx, y - cy);
+            let index = if variation == 0. { 0 } else { ((dx.hypot(dy) * step) as usize).min(slices - 1) };
+            let (s, c) = turns[index];
+            (cx + dx * c - dy * s, cy + dx * s + dy * c)
+        })
+    };
+    let a = (k < 1.).then(|| spun(t.a, turn * t.p));
+    let incoming = if t.flag("cross_motion") { turn } else { -turn };
+    let b = (k > 0.).then(|| spun(t.b, incoming * (1. - t.p)));
+    mix_frames(t.w, t.h, a, b, k)
+}
+
 /// Sweep a threshold through the chosen brightness field. Blur the mask, never the shots.
 fn phosphor(t: &Tx) -> Image {
     let source = t.choice("source");
@@ -370,6 +406,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 add_light(c, col, l * persist * 1.5)
             })
         }
+        "radial_blur" if t.num("style") == 1.0 => radial_motion(t, env),
         "radial_blur" => {
             let (cx, cy) = t.center();
             let max = t.num("angle").to_radians();
@@ -448,7 +485,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         }
         _ => return None,
     };
-    if matches!(id, "cross_zoom" | "directional_blur_transition") {
+    if matches!(id, "cross_zoom" | "directional_blur_transition") || (id == "radial_blur" && t.num("style") == 1.) {
         // Up to one stop at the edit. Apply to premultiplied linear RGB after mixing so
         // exposure also works with no blur and leaves opacity and sampling unchanged.
         let stops = t.frac("exposure").clamp(0.0, 1.0) * env;

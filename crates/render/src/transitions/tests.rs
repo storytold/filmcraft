@@ -536,6 +536,59 @@ fn light_sweep_without_style_keeps_the_pixel_width_and_minimum_beam() {
 }
 
 #[test]
+fn radial_blur_turns_each_picture_independently_of_blur_and_exposure() {
+    let mut e = filmcraft_project::find_effect("radial_blur").unwrap().instance();
+    let a = paint(W, H, |x, y| if (x - 98.).abs() < 4. && (y - 36.).abs() < 4. { [1., 0., 0., 1.] } else { [0., 0., 0., 1.] });
+    let b = paint(W, H, |x, y| {
+        let v = a.get(x as usize, y as usize);
+        [0., v[0], 0., 1.]
+    });
+    let moment = |img: &Image, ch: usize| img.px.as_chunks::<4>().0.iter().enumerate().map(|(i, c)| ((i / W) as f32 + 0.5 - 36.) * c[ch]).sum::<f32>();
+    // Both marks start on the right of centre. A positive moment means clockwise travel.
+    e.param_mut("blur_amount").unwrap().value = ParamValue::Float(10.);
+    for sign in [1., -1.] {
+        e.param_mut("turn_direction").unwrap().value = ParamValue::Float(100. * sign);
+        for cross in [false, true] {
+            e.param_mut("cross_motion").unwrap().value = ParamValue::Bool(cross);
+            let mid = apply(&e, &a, &b, 0.5);
+            assert!(moment(&mid, 0) * sign as f32 > 0.);
+            assert!(moment(&mid, 1) * sign as f32 * if cross { 1. } else { -1. } > 0.);
+        }
+    }
+    e.param_mut("turn_direction").unwrap().value = ParamValue::Float(0.);
+    e.param_mut("exposure").unwrap().value = ParamValue::Float(0.);
+    let blurred = apply(&e, &a, &a, 0.5);
+    assert_ne!(blurred, a);
+    e.param_mut("blur_amount").unwrap().value = ParamValue::Float(0.);
+    assert_eq!(apply(&e, &a, &a, 0.5), a);
+    assert_eq!(apply(&e, &a, &b, 0.15), a);
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(100.);
+    assert_ne!(apply(&e, &a, &b, 0.15), a);
+    e.param_mut("exposure").unwrap().value = ParamValue::Float(25.);
+    let lifted = apply(&e, &a, &a, 0.5).get(98, 36);
+    assert!(lifted[0] > 1.);
+    assert_eq!(lifted[3], 1.);
+}
+
+#[test]
+fn radial_blur_ignores_inactive_variation_and_preserves_saved_angles() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("radial_blur").unwrap().instance();
+    let plain = apply(&e, &a, &b, 0.5);
+    e.param_mut("variation").unwrap().value = ParamValue::Float(93.);
+    assert_eq!(plain, apply(&e, &a, &b, 0.5));
+    e.param_mut("slices").unwrap().value = ParamValue::Float(9.);
+    assert_ne!(plain, apply(&e, &a, &b, 0.5));
+    e.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    e.param_mut("angle").unwrap().value = ParamValue::Float(67.);
+    let mut old = e.clone();
+    old.params.retain(|k, _| matches!(k.as_str(), "angle" | "center"));
+    for p in [0.25, 0.5, 0.75] {
+        assert_eq!(apply(&e, &a, &b, p), apply(&old, &a, &b, p));
+    }
+}
+
+#[test]
 fn phosphor_follows_the_selected_highlights_instead_of_holding_a_whole_frame() {
     let a = paint(W, H, |x, y| if (x - 32.).abs() < 13. && (y - 36.).abs() < 13. { [1., 1., 1., 1.] } else { [0.05, 0., 0., 1.] });
     let b = paint(W, H, |x, y| if (x - 96.).abs() < 13. && (y - 36.).abs() < 13. { [1., 1., 1., 1.] } else { [0., 0., 0.05, 1.] });
@@ -750,6 +803,13 @@ fn every_parameter_changes_the_picture() {
                 && let Some(bw) = base.params.get_mut("border_width")
             {
                 bw.value = ParamValue::Float(6.0);
+            }
+            if d.id == "radial_blur" {
+                if pd.id == "angle" {
+                    base.param_mut("style").unwrap().value = ParamValue::Choice(0);
+                } else if pd.id == "variation" {
+                    base.param_mut("slices").unwrap().value = ParamValue::Float(9.);
+                }
             }
             if d.id == "phosphor" && matches!(pd.id, "color" | "decay") {
                 base.param_mut("style").unwrap().value = ParamValue::Choice(0);
