@@ -236,6 +236,9 @@ impl EffectInstance {
         match (self.effect.as_str(), pd.id) {
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
+            // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
+            ("camera_blur", "percent") => &ParamValue::Float(0.0),
+            ("edge_feather", "amount") => &ParamValue::Float(0.0),
             _ => &pd.default,
         }
     }
@@ -628,7 +631,7 @@ fn build_effects() -> Vec<EffectDef> {
                 fs("threshold", "Threshold", 0.0, (0.0, 255.0), (0.0, 255.0), "", 0),
             ],
         ),
-        video("camera_blur", "Camera Blur", vfx::LEGACY, vec![f("percent", "Percent Blur", 0.0, 0.0, 100.0, "")]),
+        video("camera_blur", "Camera Blur", vfx::LEGACY, vec![f("percent", "Percent Blur", 25.0, 0.0, 100.0, "")]),
         video("black_white", "Black & White", IMAGE_CONTROL, vec![]),
         video(
             "color_pass",
@@ -734,7 +737,7 @@ fn build_effects() -> Vec<EffectDef> {
         ),
         video("horizontal_flip", "Horizontal Flip", TRANSFORM, vec![]),
         video("vertical_flip", "Vertical Flip", TRANSFORM, vec![]),
-        video("edge_feather", "Edge Feather", vfx::LEGACY, vec![fs("amount", "Amount", 0.0, (0.0, 100.0), (0.0, 100.0), "", 0)]),
+        video("edge_feather", "Edge Feather", vfx::LEGACY, vec![fs("amount", "Amount", 4.0, (0.0, 100.0), (0.0, 100.0), "", 0)]),
         video(
             "transform",
             "Transform",
