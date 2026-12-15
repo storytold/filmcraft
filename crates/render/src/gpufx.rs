@@ -273,18 +273,22 @@ pub const GPU_EFFECTS: &[&str] = &[
 ];
 
 /// Color Pass and Color Replace on a new instance ([`REFERENCE_SELECTION`], #6385): whether the
-/// display colour `v` is within `limit` 8-bit steps of `key` in every channel. Both are taken in
-/// whole 8-bit steps (clamped to 0..1, rounded half up, as the shader does), so float error can't
-/// move a colour across the limit, and a difference equal to it is selected.
+/// display colour `v` is within `limit` 8-bit steps of `key` in every channel, a difference equal
+/// to the limit included. Both are taken in whole 8-bit steps (clamped to 0..1, rounded half up,
+/// as the shader does), so a colour that came from 8-bit values lands on its own step despite
+/// float error and ties stay exact. A float source halfway between two steps can still round
+/// either way.
 #[inline]
 fn reference_selects(v: [f32; 3], key: [f32; 3], limit: f32) -> bool {
     let q = |x: f32| (x.clamp(0.0, 1.0) * 255.0 + 0.5).floor();
     (0..3).all(|k| (q(v[k]) - q(key[k])).abs() <= limit)
 }
 
-/// Rec.601 luma of a display-encoded colour.
+/// Rec.601 luma of a display-encoded colour, clamped to 0..1 first so a super-white channel
+/// doesn't push the grey or the replace colour's brightness past white.
 #[inline]
 fn luma601(v: [f32; 3]) -> f32 {
+    let v = v.map(|x| x.clamp(0.0, 1.0));
     0.299 * v[0] + 0.587 * v[1] + 0.114 * v[2]
 }
 

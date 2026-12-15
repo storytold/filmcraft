@@ -656,7 +656,8 @@ fn build_effects() -> Vec<EffectDef> {
             "color_pass",
             "Color Pass",
             IMAGE_CONTROL,
-            vec![col("color", "Color", [1.0, 0.0, 0.0, 1.0]), f("similarity", "Similarity", 10.0, 0.0, 100.0, ""), b("reverse", "Reverse", false)],
+            // Similarity up to 127.5: a limit of 255 steps on new instances, every colour (#6385)
+            vec![col("color", "Color", [1.0, 0.0, 0.0, 1.0]), f("similarity", "Similarity", 10.0, 0.0, 127.5, ""), b("reverse", "Reverse", false)],
         ),
         video("gamma_correction", "Gamma Correction", IMAGE_CONTROL, vec![fs("gamma", "Gamma", 10.0, (1.0, 28.0), (1.0, 28.0), "", 0)]),
         video(
@@ -1075,7 +1076,7 @@ mod tests {
         for e in effect_defs() {
             assert!(ids.insert(e.id), "duplicate {}", e.id);
             let inst = e.instance();
-            // every declared parameter, and nothing else but the hidden reference-sign flag
+            // every declared parameter, and nothing else but the hidden reference flags
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
             assert!(extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_SELECTION].contains(&k.as_str())), "{}: {extra:?}", e.id);
