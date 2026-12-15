@@ -139,7 +139,10 @@ pub(super) fn popup(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId,
 
 /// The settings of transition `id`, each applied as it changes, with the automation keys under `key`.
 fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'static str) {
-    use filmcraft_project::{ParamValue::Choice, vtransition::STRETCH_CUSTOM};
+    use filmcraft_project::{
+        ParamValue::{Bool, Choice},
+        vtransition::{STRETCH_CUSTOM, plateau_lift, plateau_step_field},
+    };
     let Some((x, align, max_frames)) = lookup(app, id) else { return };
     let Some(seq) = app.session.active_sequence() else { return };
     let (rate, drop_frame) = (seq.settings.frame_rate.sane(), seq.settings.drop_frame);
@@ -207,7 +210,11 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             }
         });
         Divider::horizontal().show(ui);
+        let plateau = x.effect.effect == "plateau_wipe";
         for pd in def.map(|d| d.params.as_slice()).unwrap_or(&[]) {
+            if plateau && pd.id != "style" && plateau_step_field(pd.id) == plateau_lift(&x.effect) {
+                continue;
+            }
             if x.effect.effect == "stretch_wipe" && pd.id == "angle" && !matches!(x.effect.param("direction").map(|p| &p.value), Some(Choice(STRETCH_CUSTOM))) {
                 continue;
             }
@@ -223,6 +230,7 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             let mut field = Field::new(label.to_string());
             if (x.effect.effect == "flicker" && matches!(pd.id, "hold_frames" | "blend"))
                 || (x.effect.effect == "tv_power" && matches!(pd.id, "range_start" | "range_end"))
+                || (plateau && matches!(pd.id, "lift_a" | "lift_b"))
             {
                 field = field.trailing(|ui, _| {
                     let name = format!("{} {label}", tl!("Reset"));
@@ -235,9 +243,17 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                         > 0;
                 });
             }
-            field.show(ui, |ui, _| {
-                super::effect_controls::values::show(app, ui, &super::effect_controls::values::ParamTarget::Transition { id, key }, pd, value);
-            });
+            let disabled = plateau && pd.id == "motion_blur" && matches!(x.effect.param("blur_enabled").map(|p| &p.value), Some(Bool(false)));
+            let draw = |ui: &mut egui::Ui| {
+                field.show(ui, |ui, _| {
+                    super::effect_controls::values::show(app, ui, &super::effect_controls::values::ParamTarget::Transition { id, key }, pd, value);
+                });
+            };
+            if disabled {
+                ui.add_enabled_ui(false, draw);
+            } else {
+                draw(ui);
+            }
             if reset && let Err(error) = app.session.execute("sequence.setTransition", json!({"transition": id.0, "params": {(pd.id): pd.default.as_f64()}})) {
                 app.ui.status = error.to_string();
             }
