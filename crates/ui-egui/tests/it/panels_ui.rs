@@ -1239,3 +1239,44 @@ fn restore_program_monitor_rebuilds_each_workspace_startup_slot() {
         assert!(filmcraft_ui_egui::dock::LayoutExt::visible_panels(&d.app().ui.dock).contains(&focused), "{name}: the focused {focused:?} is on show");
     }
 }
+
+#[test]
+fn info_track_values_follow_the_shared_column_when_selection_shrinks() {
+    // Replayed rows live inside a translated paint chunk, outside painted_texts' flat list.
+    fn find(shape: &egui::Shape, transform: egui::emath::TSTransform, panel: egui::Rect, value: &str) -> Option<f32> {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| find(s, transform, panel, value)),
+            egui::Shape::PaintChunk(shapes) => shapes.iter().find_map(|s| find(&s.shape, transform * s.transform_after_tessellation, panel, value)),
+            egui::Shape::Text(t) if t.galley.text() == value && panel.contains(transform * t.pos) => Some((transform * t.pos).x),
+            _ => None,
+        }
+    }
+
+    let (mut d, _) = dolby_vision_clip();
+    d.exec("playhead.set", json!({"frame": 0}));
+    let clip = d.harness.state().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    d.exec("clip.rename", json!({"clip": clip.0, "name":"V1 probe"}));
+    d.frames(5);
+    let positions = |d: &mut Driver| {
+        let playhead = d.info_row("Playhead").unwrap();
+        assert_eq!(d.info_row("Video 1").as_deref(), Some("V1 probe"));
+        let panel = d.harness.get(By::new().predicate(|n| n.author_id() == Some("panel.Info"))).rect();
+        let x = |value| d.harness.output().shapes.iter().find_map(|s| find(&s.shape, s.transform_after_tessellation, panel, value)).unwrap();
+        (x(&playhead), x("V1 probe"))
+    };
+    let movie = d.harness.state().session.state.project_selection[0];
+    let wide = positions(&mut d);
+    d.exec("project.select", json!({"items":[]}));
+    d.frames(10);
+    let narrow = positions(&mut d);
+    d.exec("project.select", json!({"items":[movie.0]}));
+    d.frames(10);
+    let restored = positions(&mut d);
+    d.exec("project.select", json!({"items":[]}));
+    d.frames(10);
+    let cleared = positions(&mut d);
+    assert!(narrow.0 < wide.0, "the Dolby Vision label widened the column");
+    for (live, track) in [wide, narrow, restored, cleared] {
+        assert!((live - track).abs() < 1.0, "playhead {live}, track {track}");
+    }
+}

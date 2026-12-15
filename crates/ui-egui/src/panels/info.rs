@@ -26,6 +26,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     // A subclip has no media of its own: its rows describe the media its chain of subclips ends in, as the Metadata
     // panel's do. Its Duration reads at that media's rate too; a subclip item's own rate is the default.
     let media = target.and_then(|id| app.session.project.resolve_media(id)).map(|(_, media, _)| media);
+    let video_info = media.and_then(|m| m.info.video.as_ref());
+    let audio_info = media.and_then(|m| m.info.audio());
     let rate = target.map(|id| app.session.project.item_rate(id)).unwrap_or_default();
     let sequence = app.session.active_sequence();
     Stack::new().fill().pad(Pad::Regular).scroll(Scroll::vertical()).show(ui, |ui, _| {
@@ -43,27 +45,25 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     if let Some(item) = item {
                         Text::new(item.name.clone()).elide(Elide::End).automation_key("info.item").show(ui);
                         line(ui, tl!("Type"), crate::i18n::t(item.type_label()).to_owned());
-                        if let Some(media) = media {
-                            if let Some(video) = &media.info.video {
-                                line(
-                                    ui,
-                                    tl!("Video"),
-                                    format!(
-                                        "{} fps, {} x {} ({:.4})",
-                                        video.frame_rate.label(),
-                                        video.width,
-                                        video.height,
-                                        video.par.0 as f32 / video.par.1 as f32
-                                    ),
-                                );
-                                line(ui, tl!("Codec"), video.codec.clone());
-                                if let Some(dv) = &video.dolby_vision {
-                                    line(ui, crate::i18n::t(filmcraft_engine::dolby_vision::CAPTION), dv.label(|base| crate::i18n::t(base).to_owned()));
-                                }
+                        if let Some(video) = video_info {
+                            line(
+                                ui,
+                                tl!("Video"),
+                                format!(
+                                    "{} fps, {} x {} ({:.4})",
+                                    video.frame_rate.label(),
+                                    video.width,
+                                    video.height,
+                                    video.par.0 as f32 / video.par.1 as f32
+                                ),
+                            );
+                            line(ui, tl!("Codec"), video.codec.clone());
+                            if let Some(dv) = &video.dolby_vision {
+                                line(ui, crate::i18n::t(filmcraft_engine::dolby_vision::CAPTION), dv.label(|base| crate::i18n::t(base).to_owned()));
                             }
-                            if let Some(audio) = media.info.audio() {
-                                line(ui, tl!("Audio"), format!("{} Hz - {} ch - {}", audio.sample_rate, audio.channels, audio.codec));
-                            }
+                        }
+                        if let Some(audio) = audio_info {
+                            line(ui, tl!("Audio"), format!("{} Hz - {} ch - {}", audio.sample_rate, audio.channels, audio.codec));
                         }
                         line(ui, tl!("Duration"), format_time(item.duration(), rate, false, super::time_display::current(app), 48000));
                     }
@@ -89,8 +89,11 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                         line(ui, tl!("Playhead"), format_time(at, seq.settings.frame_rate, seq.settings.drop_frame, seq.settings.display, 48000));
                         // Keep the timecode and performance counters live. Replay only unchanged track rows.
                         // Using the displayed names also catches renames with the playhead parked.
-                        let rows = (clip_names(&seq.video_tracks, at), clip_names(&seq.audio_tracks, at), crate::i18n::generation());
-                        let _ = MemoView::new("info.tracks", rows, |(video, audio, _), ui| {
+                        // The optional metadata captions above participate in the same FieldGroup.
+                        // Changing which ones are present can move every value in the column.
+                        let captions = (item.is_some(), video_info.is_some(), video_info.is_some_and(|v| v.dolby_vision.is_some()), audio_info.is_some());
+                        let rows = (clip_names(&seq.video_tracks, at), clip_names(&seq.audio_tracks, at), crate::i18n::generation(), captions);
+                        let _ = MemoView::new("info.tracks", rows, |(video, audio, _, _), ui| {
                             for (i, name) in video.iter().enumerate().rev() {
                                 line(ui, tlf!("Video {n}", n = i + 1), (*name).to_owned());
                             }
