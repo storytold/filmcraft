@@ -454,6 +454,34 @@ fn rotate_3d_z_matches_a_2d_rotation() {
     assert!(run("r", &e, &img, &cx()).px.iter().all(|v| *v == 0.0));
 }
 
+/// #6331: on a new 3D Rotate a positive Y Rotation makes the right edge recede (shorter than the
+/// left) and a positive X Rotation the top edge (narrower than the bottom), as the reference does,
+/// on every frame of an animated rotation; an instance saved without the `reference_sign` flag
+/// keeps the opposite tilt.
+#[test]
+fn rotate_3d_tilts_like_the_reference_on_new_instances_only() {
+    let img = solid(64, 48, [1.0, 1.0, 1.0]);
+    let col = |o: &Image, x: usize| (0..o.h).map(|y| o.get(x, y)[3]).sum::<f32>();
+    let row = |o: &Image, y: usize| (0..o.w).map(|x| o.get(x, y)[3]).sum::<f32>();
+    for axis in ["rot_y", "rot_x"] {
+        // the rotation keyframed from 0° to 30° over one second
+        let mut new = inst("rotate_3d");
+        new.params.get_mut(axis).unwrap().keyframes =
+            vec![Keyframe::new(Tick::ZERO, ParamValue::Float(0.0)), Keyframe::new(Tick::from_seconds_f64(1.0), ParamValue::Float(30.0))];
+        let mut saved = new.clone();
+        saved.params.remove("reference_sign");
+        // (the edge the reference sends away, the opposite edge): right and left, or top and bottom
+        let edges = |o: &Image| if axis == "rot_y" { (col(o, 53), col(o, 10)) } else { (row(o, 8), row(o, 39)) };
+        for s in [0.5, 1.0] {
+            let c = FxCtx { t: Tick::from_seconds_f64(s), seconds: s, ..cx() };
+            let (away, other) = edges(&run("rotate_3d", &new, &img, &c));
+            assert!(away < other, "{axis} at {s} s, new: {away} vs {other}");
+            let (away, other) = edges(&run("rotate_3d", &saved, &img, &c));
+            assert!(away > other, "{axis} at {s} s, saved: {away} vs {other}");
+        }
+    }
+}
+
 #[test]
 fn track_matte_uses_the_other_tracks_alpha_and_luma() {
     struct Env(Image);
