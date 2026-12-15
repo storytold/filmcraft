@@ -27,7 +27,7 @@ pub use editor::{Departure, DepartureCut, FolderSnapshot, SaveResult, TransferSa
 pub use moves::{BinCopy, MoveBackup};
 pub use recovery::{editor_cut, historical_sequences, history, move_backups, recovered_item, recovery_versions, rescue, restore_copy};
 pub use retention::{
-    RetentionPolicy, clean_up, clean_up_confirmed, configure_retention, keep_version, preview_cleanup, retention_policy, set_retention_policy,
+    CleanupOutcome, RetentionPolicy, clean_up, clean_up_confirmed, configure_retention, keep_version, preview_cleanup, retention_policy, set_retention_policy,
 };
 pub use revisions::{checkout, publish, save, save_records, save_with};
 

@@ -145,7 +145,10 @@ pub fn keep_version(folder: &Path, revision: &str, keep: bool) -> io::Result<()>
 /// moves left to recover, and what a pending move relies on
 /// ([`super::TransferSave::pending_sources`]). None of them counts towards the limits.
 pub fn clean_up(folder: &Path) -> io::Result<usize> {
-    clean_up_with(folder, None, |record| fs::remove_file(record))
+    match clean_up_with(folder, None, |record| fs::remove_file(record))? {
+        CleanupOutcome::Completed(n) => Ok(n),
+        CleanupOutcome::Cancelled => Err(io::ErrorKind::Interrupted.into()),
+    }
 }
 
 /// [`clean_up`], deleting each record with `delete`.
@@ -153,14 +156,14 @@ fn clean_up_with(
     folder: &Path,
     confirmed: Option<(&str, &std::sync::atomic::AtomicBool)>,
     mut delete: impl FnMut(&Path) -> io::Result<()>,
-) -> io::Result<usize> {
+) -> io::Result<CleanupOutcome> {
     let (mut deleted, mut failed) = (0, None);
     'plan: loop {
         let catalog = Catalog::read(folder)?;
         let mut plan = match Plan::new(folder, &catalog) {
             Ok(Some(plan)) => plan,
             Ok(None) if confirmed.is_some() && deleted == 0 => return Err(invalid("cleanup no longer due, preview again")),
-            Ok(None) => return failed.map_or(Ok(deleted), Err),
+            Ok(None) => return failed.map_or(Ok(CleanupOutcome::Completed(deleted)), Err),
             // Another cleanup may have deleted what this one read.
             Err(_) if Catalog::read(folder)? != catalog => continue,
             Err(e) => return Err(e),
@@ -176,7 +179,7 @@ fn clean_up_with(
             if let Some((_, cancel)) = confirmed {
                 revisions::read_base(folder, &plan.head)?;
                 if cancel.load(std::sync::atomic::Ordering::Acquire) {
-                    return Err(io::Error::other("cleanup cancelled before publication"));
+                    return Ok(CleanupOutcome::Cancelled);
                 }
             }
             if Catalog::read(folder)? != catalog || !plan.catch_up(folder)? {
@@ -212,7 +215,7 @@ fn clean_up_with(
                 Catalog { unfinished: false, ..published }.write(folder)?;
             }
         }
-        return Ok(deleted);
+        return Ok(CleanupOutcome::Completed(deleted));
     }
 }
 
@@ -425,8 +428,17 @@ pub fn preview_cleanup(folder: &Path, expected: &str) -> io::Result<Option<(usiz
     Ok(Some((plan.retiring, plan.garbage.len(), plan.token(&catalog)?)))
 }
 
+/// Result of running a backup cleanup successfully or stopping before publication.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CleanupOutcome {
+    /// Number of records deleted. Retiring versions can free zero records.
+    Completed(usize),
+    /// Cancellation observed before publishing the updated catalog.
+    Cancelled,
+}
+
 /// Apply a confirmed preview on a worker, refusing any changed deletion set.
-pub fn clean_up_confirmed(folder: &Path, token: &str, cancel: &std::sync::atomic::AtomicBool) -> io::Result<usize> {
+pub fn clean_up_confirmed(folder: &Path, token: &str, cancel: &std::sync::atomic::AtomicBool) -> io::Result<CleanupOutcome> {
     clean_up_with(folder, Some((token, cancel)), |record| fs::remove_file(record))
 }
 

@@ -81,25 +81,28 @@ impl Session {
         let dir = self.recovery_source()?.0.to_owned();
         let id = self.next_job_id();
         let job = crate::Job::new(id, "Clean up bin backups".into(), crate::JobKind::Other);
-        let progress = job.progress.clone();
-        let result = job.result.clone();
-        let run = crate::export_tools::guard_job(progress.clone(), result.clone(), move || {
-            let outcome = storage::clean_up_confirmed(&dir, &token, &progress.cancel).map_err(|e| e.to_string());
-            let status = match &outcome {
-                Ok(n) => format!("Removed {n} unused backup records"),
-                Err(e) => {
-                    *progress.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
-                    e.clone()
-                }
-            };
-            *progress.status.lock().unwrap_or_else(|x| x.into_inner()) = status;
-            *result.lock().unwrap_or_else(|x| x.into_inner()) = Some(outcome.map(|_| Default::default()));
-            progress.finished.store(true, Ordering::Release);
-        });
+        let worker = job.clone();
+        let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), move || run_cleanup(&worker, &dir, &token));
         std::thread::Builder::new().name("filmcraft-backup-cleanup".into()).spawn(run).map_err(error)?;
         self.jobs.push(job);
         Ok(json!({"job":id}))
     }
+}
+
+fn run_cleanup(job: &crate::Job, dir: &Path, token: &str) {
+    let progress = &job.progress;
+    let (status, outcome) = match storage::clean_up_confirmed(dir, token, &progress.cancel) {
+        Ok(storage::CleanupOutcome::Completed(n)) => (format!("Removed {n} unused backup records"), Ok(Default::default())),
+        Ok(storage::CleanupOutcome::Cancelled) => ("Cancelled".to_owned(), Err("cancelled".to_owned())),
+        Err(e) => {
+            let message = e.to_string();
+            *progress.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(message.clone());
+            (message.clone(), Err(message))
+        }
+    };
+    *progress.status.lock().unwrap_or_else(|x| x.into_inner()) = status;
+    *job.result.lock().unwrap_or_else(|x| x.into_inner()) = Some(outcome);
+    progress.finished.store(true, Ordering::Release);
 }
 
 #[cfg(test)]
