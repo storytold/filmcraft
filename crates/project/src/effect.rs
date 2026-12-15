@@ -96,6 +96,9 @@ impl EffectDef {
         if self.id == "convolution_reverb" {
             params.insert(REFERENCE_STEREO.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if self.id == "light_leaks" {
+            params.insert(REFERENCE_LIGHT_LEAKS.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         if self.id == "fft_filter" {
             params.insert(FFT_LINEAR_HZ.to_string(), Param::new(ParamValue::Bool(true)));
         }
@@ -127,6 +130,10 @@ pub const REFERENCE_SIGN: &str = "reference_sign";
 /// it keeps the mono sum, so opening a saved project never changes its sound. Like
 /// [`REFERENCE_SIGN`] it is not a declared parameter and no command can set, keyframe or reset it.
 pub const REFERENCE_STEREO: &str = "reference_stereo";
+
+/// Hidden flag for the procedural wash and streak model in Light Leaks (#6370).
+/// Instances saved without it retain their earlier noise-based render.
+pub const REFERENCE_LIGHT_LEAKS: &str = "reference_light_leaks";
 
 /// Hidden flag that makes the FFT Filter's Linear setting interpolate gains in hertz (#6500).
 pub const FFT_LINEAR_HZ: &str = "fft_linear_hz";
@@ -274,6 +281,13 @@ impl EffectInstance {
     /// sampled every frame and used only the shot chosen by the pattern.
     pub fn missing_value<'a>(&self, pd: &'a ParamDef) -> &'a ParamValue {
         match (self.effect.as_str(), pd.id) {
+            ("light_leaks", _) if !self.uses_light_leak_washes() => match pd.id {
+                "c1" => &ParamValue::Color([1.0, 0.45, 0.1, 1.0]),
+                "c2" => &ParamValue::Color([1.0, 0.15, 0.35, 1.0]),
+                "intensity" => &ParamValue::Float(70.0),
+                "direction" => &ParamValue::Float(30.0),
+                _ => &pd.default,
+            },
             ("fft_filter", "interp") if !self.uses_linear_fft_hz() => &ParamValue::Choice(1),
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
@@ -305,6 +319,11 @@ impl EffectInstance {
             _ => &pd.default,
         }
     }
+    /// Whether this Light Leaks instance uses the wash and streak model.
+    pub fn uses_light_leak_washes(&self) -> bool {
+        self.param(REFERENCE_LIGHT_LEAKS).and_then(|p| p.value.as_bool()) == Some(true)
+    }
+
     pub fn f64_at(&self, id: &str, t: filmcraft_time::Tick) -> f64 {
         self.params.get(id).map(|p| p.f64_at(t)).or_else(|| self.def().and_then(|d| d.param(id)).and_then(|p| self.missing_value(p).as_f64())).unwrap_or(0.0)
     }
@@ -1156,7 +1175,11 @@ mod tests {
             // every declared parameter, and nothing else but the hidden reference flags
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
-            assert!(extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, FFT_LINEAR_HZ].contains(&k.as_str())), "{}: {extra:?}", e.id);
+            assert!(
+                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ].contains(&k.as_str())),
+                "{}: {extra:?}",
+                e.id
+            );
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");

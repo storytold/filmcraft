@@ -4625,6 +4625,13 @@ fn build() -> Vec<CommandSpec> {
 fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, frame: (u32, u32), source: (u32, u32), mt: Tick) -> bool {
     let Some(d) = e.def() else { return false };
     let mut fresh = d.instance();
+    if e.effect == "light_leaks" && !e.uses_light_leak_washes() {
+        for pd in &d.params {
+            if let Some(param) = fresh.params.get_mut(pd.id) {
+                param.value = e.missing_value(pd).clone();
+            }
+        }
+    }
     if e.effect == "fft_filter"
         && !e.uses_linear_fft_hz()
         && let Some(pd) = d.param("interp")
