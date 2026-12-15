@@ -46,6 +46,7 @@ impl FilmcraftApp {
         // A session whose preferences are not persisted (tests, a run with no data folder) keeps its theme
         // selection to itself rather than sharing the suite folder with every suite app on the machine.
         let theme = appearance::open_store(&session.prefs.appearance.last_suite, ctx, session.prefs_path.is_none());
+        let last_document_epoch = session.document_epoch;
         Self {
             session,
             script_practice: None,
@@ -59,6 +60,7 @@ impl FilmcraftApp {
             relink_pick: None,
             pending_import: Vec::new(),
             no_project: None,
+            last_document_epoch,
             offer_recovery,
             control: None,
             resizes: Vec::new(),
@@ -302,8 +304,16 @@ impl FilmcraftApp {
         self.test_now = Some(now);
     }
 
-    /// Rebuild the frame server if the session's media pool was replaced (e.g. project opened).
-    fn sync_pool(&mut self) {
+    /// Rebuild the frame server if the session's media pool was replaced (e.g. project opened),
+    /// and invalidate retained monitor textures / HDR uploads whenever the document epoch changes.
+    pub(crate) fn sync_pool(&mut self) {
+        if self.last_document_epoch != self.session.document_epoch {
+            self.last_document_epoch = self.session.document_epoch;
+            self.textures.clear();
+            if let Some(g) = self.gpu.as_mut() {
+                g.clear_retained_hdr();
+            }
+        }
         if !Arc::ptr_eq(&self.frames.pool, &self.session.media) || !Arc::ptr_eq(&self.frames.previews, &self.session.previews) {
             self.frames = Arc::new(FrameServer::new(
                 self.session.media.clone(),
@@ -315,6 +325,9 @@ impl FilmcraftApp {
             self.frames.set_raw_16bit(self.gpu.as_ref().is_some_and(|g| g.compositor.uploads_raw_16bit()));
             self.textures.clear();
             self.thumb_used.clear();
+            if let Some(g) = self.gpu.as_mut() {
+                g.clear_retained_hdr();
+            }
             self.tl.reset_media_caches();
             // the new frame server needs the Memory settings
             self.applied_prefs = None;

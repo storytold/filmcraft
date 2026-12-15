@@ -501,4 +501,29 @@ fn nested_wide_gamut_and_rec709_sequences_convert_working_primaries_into_parent(
     r.put(parent_wide_eq, child_wide_gfx, 24);
     let eq_px = render_sequence(&r.p, parent_wide_eq, Tick::ZERO, RenderOptions::default(), &r.map).get(16, 16);
     assert!(close(eq_px, RED), "equal wide-gamut nest must stay pure red: {eq_px:?}");
+
+    // Case 4: wide-gamut multicam child in a plain Rec. 709 parent with an effect-backed graphic
+    // (zero-strength Gaussian Blur) must not bypass the return conversion in `plan::plan_frame`.
+    let child_wide_mc =
+        r.p.new_sequence("child-wide-mc", SequenceSettings { width: 32, height: 32, frame_rate: rate, color: wide_pipe, ..Default::default() }, 1, 0, None);
+    let mc_gfx_clip = r.put(child_wide_mc, gfx, 24);
+    let mut shape = new_shape_layer(0, Vec2::new(16.0, 16.0), Vec2::new(32.0, 32.0), vec![]);
+    shape.params.get_mut("fill_color").unwrap().value = ParamValue::Color(RED);
+    r.clip(child_wide_mc, mc_gfx_clip).effects.push(shape);
+    let blur = filmcraft_project::find_effect("gaussian_blur").unwrap().instance();
+    r.clip(child_wide_mc, mc_gfx_clip).effects.push(blur);
+    {
+        let s = r.p.sequence_mut(child_wide_mc).unwrap();
+        s.multicam = Some(s.cameras());
+    }
+    let parent_709_mc = r.seq("parent-709-mc", 32, 32, rate);
+    let mc_clip_id = r.put(parent_709_mc, child_wide_mc, 24);
+    r.clip(parent_709_mc, mc_clip_id).multicam = Some(filmcraft_project::MulticamSel { enabled: true, angle: 0 });
+    for opts in [RenderOptions::default(), RenderOptions { display_target: DisplayTarget::HdrScRgb { headroom: None }, ..Default::default() }] {
+        let direct = render_sequence(&r.p, parent_709_mc, Tick::ZERO, opts, &r.map).get(16, 16);
+        let fp = plan::plan_frame(&r.p, parent_709_mc, Tick::ZERO, opts, plan::DeviceCaps::ALL, &r.map);
+        let planned = plan::execute_cpu(&fp).get(16, 16);
+        assert!(close(direct, RED), "direct multicam render must stay pure red: {direct:?}");
+        assert!(close(planned, RED), "planned multicam render must convert back to parent primaries: {planned:?}");
+    }
 }

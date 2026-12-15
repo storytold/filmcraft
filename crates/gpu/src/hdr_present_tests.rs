@@ -18,8 +18,7 @@ fn ref_sanitize(v: f32) -> f32 {
     if !v.is_finite() || v.abs() > 65504.0 { 0.0 } else { v }
 }
 
-fn ref_roll_off_hdr(rgb: [f32; 3], headroom: f32) -> [f32; 3] {
-    let c = rgb.map(ref_sanitize);
+fn ref_roll_off_hdr(c: [f32; 3], headroom: f32) -> [f32; 3] {
     if !headroom.is_finite() || headroom <= 0.0 {
         return c;
     }
@@ -182,6 +181,10 @@ fn ref_roll_off_hdr_invariants() {
     assert!(wg[0] > 1.1428 && wg[0] <= 1.4286 && wg[1] < 0.0);
     assert!((wg[1] / wg[0] - (-0.1)).abs() < 1e-6);
     assert!((wg[2] / wg[0] - 0.05).abs() < 1e-6);
+    // Gamut-converted values above f16 max (65504) still roll off toward headroom rather than zeroing.
+    let huge = ref_roll_off_hdr([108_768.0, -8_158.0, -1_189.0], 4.0);
+    assert!(huge[0] > 3.99 && huge[0] <= 4.0, "post-matrix value > 65504 must roll off toward 4.0, got {huge:?}");
+    assert!(huge[1] < 0.0 && huge[2] < 0.0, "post-matrix negative channels must survive roll-off: {huge:?}");
 }
 
 #[test]
@@ -245,6 +248,20 @@ fn hdr_present_gpu_gamut_matrix_alpha_and_non_finite_sanitization() {
     let exp_gamut = ref_present_pixel([1.0, 0.0, 0.0, 1.0], &params_gamut);
     assert!(out_gamut[0] > 1.5 && out_gamut[1] < -0.1, "BT.2020 red in scRGB must exceed 1.0 with negative green: {out_gamut:?}");
     assert_rgba_close(&out_gamut, exp_gamut, 5e-3, "BT.2020->BT.709 gamut");
+
+    // Extreme BT.2020 red at f16 max (65504) exceeds 65504 after gamut conversion (~108,768);
+    // shader sanitizes only at input, so it rolls off toward headroom 4.0 instead of zeroing.
+    let max_red_view = upload.upload(&dev, &q, 1, 1, &[65_504.0, 0.0, 0.0, 1.0]).expect("upload 65504");
+    let out_max_red = render_and_read_rgba16f(
+        (&dev, &q),
+        &pipeline,
+        &max_red_view,
+        &params_gamut,
+        TargetDesc { size: (1, 1), clear: wgpu::Color::TRANSPARENT, viewport: None },
+    );
+    let exp_max_red = ref_present_pixel([65_504.0, 0.0, 0.0, 1.0], &params_gamut);
+    assert!(out_max_red[0] > 3.9 && out_max_red[0] <= 4.01, "f16-max BT.2020 red must roll off toward 4.0, got {out_max_red:?}");
+    assert_rgba_close(&out_max_red, exp_max_red, 5e-2, "BT.2020->BT.709 f16-max gamut");
 
     // Premultiplied alpha: opaque=false blends over background; opaque=true overwrites with alpha=1.0.
     let semi_view = upload.upload(&dev, &q, 1, 1, &[0.8, 0.2, 0.0, 0.5]).expect("upload semi");

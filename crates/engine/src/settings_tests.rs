@@ -1511,6 +1511,13 @@ fn read_extended_dynamic_range_handles_missing_invalid_and_saved_prefs() {
     prefs.color.extended_dynamic_range = true;
     prefs.save(&path).unwrap();
     assert!(settings::read_extended_dynamic_range(Some(&dir)), "saved true");
+
+    // A malformed sibling field triggers the same typed-decoder fallback as Session::load, so
+    // startup surface configuration never disagrees with Settings ▸ Color.
+    std::fs::write(&path, br#"{"color":{"extendedDynamicRange":true,"displayColorManagement":"not-a-bool"}}"#).unwrap();
+    let loaded = Preferences::load(&path);
+    assert!(!loaded.color.extended_dynamic_range, "malformed bool falls back to default");
+    assert_eq!(settings::read_extended_dynamic_range(Some(&dir)), loaded.color.extended_dynamic_range, "startup reader must match Preferences::load fallback");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

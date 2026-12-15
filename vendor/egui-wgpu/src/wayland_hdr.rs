@@ -2,7 +2,7 @@
 //! Adapted from storytold/lightcraft#1700, copyright 2026 ArtCraft Team and the LightCraft contributors.
 //! SPDX-License-Identifier: MIT OR Apache-2.0
 
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use core::time::Duration;
 use std::ffi::OsStr;
 use std::os::unix::net::UnixStream;
@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 use wayland_client::{
-    Connection, Dispatch, QueueHandle, delegate_noop,
-    protocol::{wl_output, wl_registry},
+    Connection, Dispatch, EventQueue, QueueHandle, backend::WaylandError, delegate_noop,
+    protocol::{wl_callback, wl_output, wl_registry},
 };
 use wayland_protocols::wp::color_management::v1::client::{
     wp_color_management_output_v1::WpColorManagementOutputV1,
@@ -28,6 +28,10 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 /// Maximum number of concurrent in-flight Wayland query worker threads so repeated
 /// roundtrip timeouts cannot accumulate unbounded blocked threads.
 const MAX_IN_FLIGHT_WORKERS: usize = 2;
+
+/// Backoff interval between non-blocking Wayland socket reads while waiting for a roundtrip
+/// reply before [`QUERY_TIMEOUT`] expires.
+const ROUNDTRIP_POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Luminance {
@@ -359,13 +363,86 @@ impl Dispatch<WpImageDescriptionInfoV1, ()> for State {
     }
 }
 
+impl Dispatch<wl_callback::WlCallback, Arc<AtomicBool>> for State {
+    fn event(
+        _: &mut Self,
+        _: &wl_callback::WlCallback,
+        ev: wl_callback::Event,
+        done: &Arc<AtomicBool>,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(ev, wl_callback::Event::Done { .. }) {
+            done.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// Perform one Wayland roundtrip using non-blocking socket I/O bounded by `deadline`, so a
+/// stalled compositor cannot trap the worker thread past [`QUERY_TIMEOUT`] and exhaust
+/// [`MAX_IN_FLIGHT_WORKERS`].
+fn roundtrip_until(
+    connection: &Connection,
+    queue: &mut EventQueue<State>,
+    s: &mut State,
+    deadline: Instant,
+) -> bool {
+    let sync_done = Arc::new(AtomicBool::new(false));
+    let qh = queue.handle();
+    let _sync = connection.display().sync(&qh, Arc::clone(&sync_done));
+
+    loop {
+        if queue.dispatch_pending(s).is_err() {
+            return false;
+        }
+        if sync_done.load(Ordering::Acquire) {
+            return true;
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return false;
+        };
+        if remaining.is_zero() {
+            return false;
+        }
+        match queue.flush() {
+            Ok(()) => {}
+            Err(WaylandError::Io(err)) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(remaining.min(ROUNDTRIP_POLL_INTERVAL));
+                continue;
+            }
+            Err(_) => return false,
+        }
+        if let Some(guard) = queue.prepare_read() {
+            match guard.read() {
+                Ok(_) => {}
+                Err(WaylandError::Io(err)) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                        return false;
+                    };
+                    if remaining.is_zero() {
+                        return false;
+                    }
+                    std::thread::sleep(remaining.min(ROUNDTRIP_POLL_INTERVAL));
+                }
+                Err(_) => return false,
+            }
+        }
+    }
+}
+
 fn read_output(id: u32, socket_path: &Path) -> QueryResult {
+    read_output_with_timeout(id, socket_path, QUERY_TIMEOUT)
+}
+
+fn read_output_with_timeout(id: u32, socket_path: &Path, timeout: Duration) -> QueryResult {
     let Ok(stream) = UnixStream::connect(socket_path) else {
         return QueryResult::ConnectFailed;
     };
+    let _ = stream.set_nonblocking(true);
     let Ok(connection) = Connection::from_socket(stream) else {
         return QueryResult::ConnectFailed;
     };
+    let deadline = Instant::now() + timeout;
     let mut queue = connection.new_event_queue();
     let qh = queue.handle();
     let _reg = connection.display().get_registry(&qh, ());
@@ -373,7 +450,7 @@ fn read_output(id: u32, socket_path: &Path) -> QueryResult {
         id,
         ..Default::default()
     };
-    if queue.roundtrip(&mut s).is_err() {
+    if !roundtrip_until(&connection, &mut queue, &mut s, deadline) {
         return QueryResult::Measured(None);
     }
     let (Some(manager), Some(wl_output)) = (s.manager.as_ref(), s.output.as_ref()) else {
@@ -382,7 +459,7 @@ fn read_output(id: u32, socket_path: &Path) -> QueryResult {
     let output = manager.get_output(wl_output, &qh, ());
     let _description = output.get_image_description(&qh, ());
     for _ in 0..3 {
-        if queue.roundtrip(&mut s).is_err() {
+        if !roundtrip_until(&connection, &mut queue, &mut s, deadline) {
             return QueryResult::Measured(None);
         }
         if s.done {
@@ -709,5 +786,45 @@ mod tests {
                 < 1e-3,
             "invalid zero luminance should also reset to neutral SDR fallback"
         );
+    }
+
+    #[test]
+    fn stalled_wayland_peer_exits_at_deadline_and_releases_worker_slot() {
+        use std::os::unix::net::UnixListener;
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let sock_path = std::env::temp_dir().join(format!(
+            "egui-wgpu-stalled-wayland-{}-{nanos:x}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).expect("bind test unix socket");
+        let accept_thread = std::thread::spawn(move || {
+            // Accept the connection and keep it open without replying to simulate a hung compositor.
+            let _peer = listener.accept().ok();
+            std::thread::sleep(Duration::from_millis(250));
+        });
+
+        let query = OutputQuery::default();
+        let guard = query
+            .try_acquire_worker_slot()
+            .expect("initial worker slot must be free");
+        let result = read_output_with_timeout(1, &sock_path, Duration::from_millis(40));
+        drop(guard);
+
+        assert_eq!(
+            result,
+            QueryResult::Measured(None),
+            "stalled compositor roundtrip must exit with None at deadline"
+        );
+        assert_eq!(
+            query.in_flight.load(Ordering::Acquire),
+            0,
+            "exiting timed-out worker must release its in-flight slot"
+        );
+        let _ = accept_thread.join();
+        let _ = std::fs::remove_file(&sock_path);
     }
 }

@@ -241,6 +241,10 @@ pub struct FilmcraftApp {
     /// Home, and after Close Project). New, Open, the demo or adding media to it opens a project. See
     /// [`FilmcraftApp::project_open`].
     pub(crate) no_project: Option<u64>,
+    /// Last `session.document_epoch` observed by `sync_pool`, so creating or opening another
+    /// document clears named monitor textures and retained HDR uploads even when the media pool is
+    /// unchanged (e.g. unsaved `file.newProject`).
+    pub(crate) last_document_epoch: u64,
     /// Whether the startup recovery offer is still to be shown.
     pub(crate) offer_recovery: bool,
     /// The control channel the automation interface serves.

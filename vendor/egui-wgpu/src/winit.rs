@@ -1152,11 +1152,11 @@ impl Painter {
             drop(render_pass);
 
             if capture && let Some(capture_state) = &mut surface_state.capture {
-                capture_buffer = Some(capture_state.copy_textures(
+                capture_buffer = capture_state.copy_textures_bounded(
                     &render_state.device,
                     output_frame.as_ref(),
                     &mut encoder,
-                ));
+                );
             } else if transform_output
                 && let Some(state) = &surface_state.capture
                 && let Some(output) = &output_frame
@@ -1198,7 +1198,7 @@ impl Painter {
         if let Some(capture_buffer) = capture_buffer
             && let Some(capture_state) = &mut surface_state.capture
         {
-            capture_state.read_screen_rgba(capture_buffer, capture_data);
+            capture_state.read_screen_rgba_bounded(capture_buffer, capture_data);
         }
 
         if let Some(output_frame) = output_frame {

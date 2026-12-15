@@ -6,6 +6,77 @@ use epaint::ColorImage;
 use std::sync::Arc;
 use wgpu::{BindGroupLayout, MultisampleState, StoreOp};
 
+/// One horizontal strip of a bounded screen-capture readback.
+struct CaptureChunk {
+    buffer: wgpu::Buffer,
+    rows: u32,
+}
+
+/// Readback buffers covering a full [`CaptureState`] frame without exceeding the device's
+/// `max_buffer_size` limit (a single buffer whenever the full frame fits, or bounded row strips
+/// when e.g. an 8K `Rgba16Float` capture exceeds `max_buffer_size`).
+pub struct CaptureReadback {
+    format: wgpu::TextureFormat,
+    extent: wgpu::Extent3d,
+    padding: BufferPadding,
+    chunks: Vec<CaptureChunk>,
+}
+
+/// Split `height` rows of `padded_bytes_per_row` bytes into chunks whose byte size never exceeds
+/// `max_buffer_size`. Returns `None` if even a single row exceeds `max_buffer_size`.
+fn chunk_row_counts(padded_bytes_per_row: u32, height: u32, max_buffer_size: u64) -> Option<Vec<u32>> {
+    if height == 0 {
+        return Some(Vec::new());
+    }
+    let row_bytes = u64::from(padded_bytes_per_row);
+    if row_bytes == 0 || row_bytes > max_buffer_size {
+        return None;
+    }
+    let max_rows = (max_buffer_size / row_bytes).min(u64::from(height)) as u32;
+    let mut chunks = Vec::with_capacity(height.div_ceil(max_rows) as usize);
+    let mut remaining = height;
+    while remaining > 0 {
+        let rows = remaining.min(max_rows);
+        chunks.push(rows);
+        remaining -= rows;
+    }
+    Some(chunks)
+}
+
+fn format_channel_order(format: wgpu::TextureFormat) -> Option<[usize; 4]> {
+    match format {
+        // (an scRGB HDR surface, `Rgba16Float`, is linear half floats: read back as sRGB below,
+        // with HDR values clipped)
+        wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba16Float => Some([0, 1, 2, 3]),
+        wgpu::TextureFormat::Bgra8Unorm => Some([2, 1, 0, 3]),
+        _ => None,
+    }
+}
+
+fn decode_mapped_rows(
+    mapped_range: &[u8],
+    format: wgpu::TextureFormat,
+    to_rgba: [usize; 4],
+    padding: BufferPadding,
+    pixels: &mut Vec<epaint::Color32>,
+) {
+    for padded_row in mapped_range.chunks(padding.padded_bytes_per_row as usize) {
+        let row = &padded_row[..padding.unpadded_bytes_per_row as usize];
+        if format == wgpu::TextureFormat::Rgba16Float {
+            pixels.extend(row.chunks_exact(8).map(linear_f16_to_color32));
+            continue;
+        }
+        for color in row.chunks(4) {
+            pixels.push(epaint::Color32::from_rgba_premultiplied(
+                color[to_rgba[0]],
+                color[to_rgba[1]],
+                color[to_rgba[2]],
+                color[to_rgba[3]],
+            ));
+        }
+    }
+}
+
 /// A texture and a buffer for reading the rendered frame back to the cpu.
 ///
 /// The texture is required since [`wgpu::TextureUsages::COPY_SRC`] is not an allowed
@@ -150,23 +221,43 @@ impl CaptureState {
             "Texture sizes must match, `CaptureState::update` was probably not called"
         );
 
+        let padding = self.padding;
+        let tex_extent = self.texture.size();
+        let row_bytes = u64::from(padding.padded_bytes_per_row);
+        let max_buffer_size = device.limits().max_buffer_size;
+        let max_rows = if row_bytes > 0 {
+            (max_buffer_size / row_bytes).clamp(1, u64::from(tex_extent.height)) as u32
+        } else {
+            tex_extent.height
+        };
+        if max_rows < tex_extent.height {
+            log::error!(
+                "Single-buffer screenshot ({}×{}, {:?}) needs {} bytes, exceeding device max_buffer_size ({}); clamping copy to {max_rows} rows (use copy_textures_bounded for full readback)",
+                tex_extent.width,
+                tex_extent.height,
+                self.texture.format(),
+                row_bytes.saturating_mul(u64::from(tex_extent.height)),
+                max_buffer_size,
+            );
+        }
+        let copy_extent = wgpu::Extent3d {
+            height: max_rows,
+            ..tex_extent
+        };
+
         // It would be more efficient to reuse the Buffer, e.g. via some kind of ring buffer, but
         // for most screenshot use cases this should be fine. When taking many screenshots (e.g. for a video)
         // it might make sense to revisit this and implement a more efficient solution.
         #[allow(clippy::allow_attributes, clippy::arc_with_non_send_sync)] // For wasm
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("egui_screen_capture_buffer"),
-            size: (self.padding.padded_bytes_per_row * self.texture.height()) as u64,
+            size: row_bytes.saturating_mul(u64::from(copy_extent.height)),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let padding = self.padding;
-        let tex = &mut self.texture;
-
-        let tex_extent = tex.size();
 
         encoder.copy_texture_to_buffer(
-            tex.as_image_copy(),
+            self.texture.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout {
@@ -175,13 +266,116 @@ impl CaptureState {
                     rows_per_image: None,
                 },
             },
-            tex_extent,
+            copy_extent,
         );
 
         if let Some(output) = output_frame {
             self.present(&output.texture, encoder);
         }
         buffer
+    }
+
+    /// Copies the [`CaptureState`] texture into one or more readback buffers bounded by
+    /// `device.limits().max_buffer_size`, and presents to `output_frame` when provided.
+    ///
+    /// Uses a single buffer whenever the full frame fits, and splits into horizontal row strips
+    /// when a large HDR capture (e.g. 8K `Rgba16Float`) exceeds `max_buffer_size`. Pass the
+    /// returned [`CaptureReadback`] to [`CaptureState::read_screen_rgba_bounded`].
+    pub fn copy_textures_bounded(
+        &mut self,
+        device: &wgpu::Device,
+        output_frame: Option<&wgpu::SurfaceTexture>,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Option<CaptureReadback> {
+        self.copy_textures_with_limit(
+            device,
+            output_frame,
+            encoder,
+            device.limits().max_buffer_size,
+        )
+    }
+
+    fn copy_textures_with_limit(
+        &mut self,
+        device: &wgpu::Device,
+        output_frame: Option<&wgpu::SurfaceTexture>,
+        encoder: &mut wgpu::CommandEncoder,
+        max_buffer_size: u64,
+    ) -> Option<CaptureReadback> {
+        debug_assert!(
+            output_frame.is_none_or(|frame| frame.texture.size() == self.texture.size()),
+            "Texture sizes must match, `CaptureState::update` was probably not called"
+        );
+
+        let padding = self.padding;
+        let tex_extent = self.texture.size();
+        let format = self.texture.format();
+
+        let Some(row_counts) =
+            chunk_row_counts(padding.padded_bytes_per_row, tex_extent.height, max_buffer_size)
+        else {
+            log::error!(
+                "Screen capture row ({} bytes for {}×{} {:?}) exceeds device max_buffer_size ({max_buffer_size})",
+                padding.padded_bytes_per_row,
+                tex_extent.width,
+                tex_extent.height,
+                format,
+            );
+            if let Some(output) = output_frame {
+                self.present(&output.texture, encoder);
+            }
+            return None;
+        };
+
+        let mut chunks = Vec::with_capacity(row_counts.len());
+        let mut row_offset = 0u32;
+        for rows in row_counts {
+            let size = u64::from(padding.padded_bytes_per_row) * u64::from(rows);
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("egui_screen_capture_buffer"),
+                size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: row_offset,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padding.padded_bytes_per_row),
+                        rows_per_image: None,
+                    },
+                },
+                wgpu::Extent3d {
+                    width: tex_extent.width,
+                    height: rows,
+                    depth_or_array_layers: 1,
+                },
+            );
+            chunks.push(CaptureChunk { buffer, rows });
+            row_offset += rows;
+        }
+
+        if let Some(output) = output_frame {
+            self.present(&output.texture, encoder);
+        }
+
+        Some(CaptureReadback {
+            format,
+            extent: tex_extent,
+            padding,
+            chunks,
+        })
     }
 
     #[cfg(any(feature = "winit", all(test, not(target_arch = "wasm32"))))]
@@ -226,66 +420,158 @@ impl CaptureState {
     /// Pass in the buffer returned from [`CaptureState::copy_textures`].
     /// Make sure to call this after the encoder has been submitted.
     pub fn read_screen_rgba(&self, buffer: wgpu::Buffer, callbacks: Vec<ScreenshotCallback>) {
-        #[allow(clippy::allow_attributes, clippy::arc_with_non_send_sync)] // For wasm
-        let buffer = Arc::new(buffer);
-        let buffer_clone = Arc::clone(&buffer);
-        let buffer_slice = buffer_clone.slice(..);
-        let format = self.texture.format();
-        let tex_extent = self.texture.size();
-        let padding = self.padding;
-        let to_rgba = match format {
-            // (an scRGB HDR surface, `Rgba16Float`, is linear half floats: read back as sRGB below,
-            // with HDR values clipped)
-            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba16Float => [0, 1, 2, 3],
-            wgpu::TextureFormat::Bgra8Unorm => [2, 1, 0, 3],
-            _ => {
-                log::error!(
-                    "Screen can't be captured unless the surface format is Rgba8Unorm, Bgra8Unorm or Rgba16Float. Current surface format is {format:?}"
-                );
-                return;
-            }
-        };
-        buffer_slice.map_async(wgpu::MapMode::Read, move |result| {
-            if let Err(err) = result {
-                log::error!("Failed to map buffer for reading: {err}");
-                return;
-            }
-            let buffer_slice = buffer.slice(..);
+        let extent = self.texture.size();
+        self.read_screen_rgba_bounded(
+            CaptureReadback {
+                format: self.texture.format(),
+                extent,
+                padding: self.padding,
+                chunks: vec![CaptureChunk {
+                    buffer,
+                    rows: extent.height,
+                }],
+            },
+            callbacks,
+        );
+    }
 
-            let mut pixels = Vec::with_capacity((tex_extent.width * tex_extent.height) as usize);
-            let mapped_range = match buffer_slice.get_mapped_range() {
-                Ok(range) => range,
-                Err(err) => {
-                    log::error!("Failed to get mapped range for reading: {err}");
+    /// Reads back a [`CaptureReadback`] produced by [`CaptureState::copy_textures_bounded`] and
+    /// delivers the assembled [`ColorImage`] to `callbacks`. Call after submitting the encoder.
+    pub fn read_screen_rgba_bounded(
+        &self,
+        readback: CaptureReadback,
+        callbacks: Vec<ScreenshotCallback>,
+    ) {
+        let CaptureReadback {
+            format,
+            extent: tex_extent,
+            padding,
+            mut chunks,
+        } = readback;
+        let Some(to_rgba) = format_channel_order(format) else {
+            log::error!(
+                "Screen can't be captured unless the surface format is Rgba8Unorm, Bgra8Unorm or Rgba16Float. Current surface format is {format:?}"
+            );
+            return;
+        };
+
+        if chunks.len() == 1
+            && let Some(chunk) = chunks.pop()
+        {
+            #[allow(clippy::allow_attributes, clippy::arc_with_non_send_sync)] // For wasm
+            let buffer = Arc::new(chunk.buffer);
+            let buffer_clone = Arc::clone(&buffer);
+            buffer_clone.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+                if let Err(err) = result {
+                    log::error!("Failed to map buffer for reading: {err}");
                     return;
                 }
-            };
-            for padded_row in mapped_range.chunks(padding.padded_bytes_per_row as usize) {
-                let row = &padded_row[..padding.unpadded_bytes_per_row as usize];
-                if format == wgpu::TextureFormat::Rgba16Float {
-                    pixels.extend(row.chunks_exact(8).map(linear_f16_to_color32));
-                    continue;
-                }
-                for color in row.chunks(4) {
-                    pixels.push(epaint::Color32::from_rgba_premultiplied(
-                        color[to_rgba[0]],
-                        color[to_rgba[1]],
-                        color[to_rgba[2]],
-                        color[to_rgba[3]],
-                    ));
-                }
-            }
-            drop(mapped_range);
-            buffer.unmap();
+                let buffer_slice = buffer.slice(..);
+                let mut pixels = Vec::with_capacity((tex_extent.width * tex_extent.height) as usize);
+                let mapped_range = match buffer_slice.get_mapped_range() {
+                    Ok(range) => range,
+                    Err(err) => {
+                        log::error!("Failed to get mapped range for reading: {err}");
+                        return;
+                    }
+                };
+                decode_mapped_rows(&mapped_range, format, to_rgba, padding, &mut pixels);
+                drop(mapped_range);
+                buffer.unmap();
 
-            let image = Arc::new(ColorImage::new(
-                [tex_extent.width as usize, tex_extent.height as usize],
-                pixels,
-            ));
-            for callback in callbacks {
-                callback.complete(Arc::clone(&image));
-            }
-        });
+                let image = Arc::new(ColorImage::new(
+                    [tex_extent.width as usize, tex_extent.height as usize],
+                    pixels,
+                ));
+                for callback in callbacks {
+                    callback.complete(Arc::clone(&image));
+                }
+            });
+            return;
+        }
+
+        struct ChunkAssembly {
+            strips: Vec<Option<Vec<epaint::Color32>>>,
+            remaining: usize,
+            failed: bool,
+            callbacks: Option<Vec<ScreenshotCallback>>,
+        }
+
+        let chunk_count = chunks.len();
+        if chunk_count == 0 {
+            return;
+        }
+        let assembly = Arc::new(epaint::mutex::Mutex::new(ChunkAssembly {
+            strips: vec![None; chunk_count],
+            remaining: chunk_count,
+            failed: false,
+            callbacks: Some(callbacks),
+        }));
+
+        for (idx, chunk) in chunks.into_iter().enumerate() {
+            #[allow(clippy::allow_attributes, clippy::arc_with_non_send_sync)] // For wasm
+            let buffer = Arc::new(chunk.buffer);
+            let buffer_clone = Arc::clone(&buffer);
+            let assembly = Arc::clone(&assembly);
+            let chunk_rows = chunk.rows;
+            buffer_clone.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+                let mut decoded = None;
+                if let Err(err) = result {
+                    log::error!("Failed to map capture chunk {idx} for reading: {err}");
+                } else {
+                    let slice = buffer.slice(..);
+                    match slice.get_mapped_range() {
+                        Ok(mapped_range) => {
+                            let mut strip =
+                                Vec::with_capacity((tex_extent.width * chunk_rows) as usize);
+                            decode_mapped_rows(&mapped_range, format, to_rgba, padding, &mut strip);
+                            drop(mapped_range);
+                            buffer.unmap();
+                            decoded = Some(strip);
+                        }
+                        Err(err) => {
+                            log::error!("Failed to get mapped range for capture chunk {idx}: {err}");
+                        }
+                    }
+                }
+
+                let finished = {
+                    let mut state = assembly.lock();
+                    if let Some(strip) = decoded {
+                        state.strips[idx] = Some(strip);
+                    } else {
+                        state.failed = true;
+                    }
+                    state.remaining = state.remaining.saturating_sub(1);
+                    if state.remaining == 0 && !state.failed {
+                        let mut pixels =
+                            Vec::with_capacity((tex_extent.width * tex_extent.height) as usize);
+                        let mut ok = true;
+                        for strip in &mut state.strips {
+                            if let Some(s) = strip.take() {
+                                pixels.extend(s);
+                            } else {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        ok.then(|| (pixels, state.callbacks.take().unwrap_or_default()))
+                    } else {
+                        None
+                    }
+                };
+
+                if let Some((pixels, cbs)) = finished {
+                    let image = Arc::new(ColorImage::new(
+                        [tex_extent.width as usize, tex_extent.height as usize],
+                        pixels,
+                    ));
+                    for callback in cbs {
+                        callback.complete(Arc::clone(&image));
+                    }
+                }
+            });
+        }
     }
 }
 
@@ -509,7 +795,142 @@ mod tests {
         assert_eq!(rgba16f.unpadded_bytes_per_row, 80);
         assert_eq!(
             rgba16f.padded_bytes_per_row % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT,
-            0
+            0,
+            "padded bytes per row must stay aligned"
         );
+    }
+
+    #[test]
+    fn chunk_row_counts_splits_8k_hdr_under_256_mib_and_keeps_small_single_buffer() {
+        let max_buf = 256u64 * 1024 * 1024;
+        // 8192×4320 Rgba16Float = 270 MiB -> must split into 2 chunks each <= 256 MiB.
+        let hdr_8k = BufferPadding::new(8192, wgpu::TextureFormat::Rgba16Float);
+        let chunks = chunk_row_counts(hdr_8k.padded_bytes_per_row, 4320, max_buf)
+            .expect("8K HDR row fits in max_buffer_size");
+        assert!(chunks.len() > 1, "8K Rgba16Float must split past 256 MiB limit: {chunks:?}");
+        assert_eq!(
+            chunks.iter().copied().sum::<u32>(),
+            4320,
+            "chunk row counts must sum to full image height"
+        );
+        for &rows in &chunks {
+            assert!(
+                u64::from(hdr_8k.padded_bytes_per_row) * u64::from(rows) <= max_buf,
+                "each chunk must stay within max_buffer_size"
+            );
+        }
+
+        // 3840×2160 Rgba16Float = ~63 MiB -> fits in one buffer (existing fast path).
+        let hdr_4k = BufferPadding::new(3840, wgpu::TextureFormat::Rgba16Float);
+        assert_eq!(
+            chunk_row_counts(hdr_4k.padded_bytes_per_row, 2160, max_buf),
+            Some(vec![2160]),
+            "4K Rgba16Float must stay a single readback buffer"
+        );
+
+        // Single row larger than max_buffer_size fails gracefully instead of allocating invalid buffer.
+        assert_eq!(
+            chunk_row_counts(hdr_8k.padded_bytes_per_row, 10, 1024),
+            None,
+            "row larger than max_buffer_size must return None"
+        );
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn bounded_chunked_hdr_readback_matches_single_buffer_pixel_for_pixel() {
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
+            .expect("request device");
+        let size = wgpu::Extent3d {
+            width: 4,
+            height: 6,
+            depth_or_array_layers: 1,
+        };
+        let mut capture = CaptureState::new(&device, size, wgpu::TextureFormat::Rgba16Float);
+
+        // Write distinct linear RGBA16F colors per row (including HDR highlight > 1.0 and mid-grey 0.5).
+        let row_f16: [[u16; 4]; 6] = [
+            [0x3c00, 0x0000, 0x0000, 0x3c00], // row 0: red 1.0
+            [0x0000, 0x3c00, 0x0000, 0x3c00], // row 1: green 1.0
+            [0x0000, 0x0000, 0x3c00, 0x3c00], // row 2: blue 1.0
+            [0x3800, 0x3800, 0x3800, 0x3c00], // row 3: linear 0.5 grey -> sRGB 188
+            [0x4000, 0x3800, 0x0000, 0x3c00], // row 4: HDR 2.0 red (clamped 255), 0.5 green (188)
+            [0x3800, 0x3800, 0x3800, 0x3800], // row 5: 50% translucent white -> premul 128
+        ];
+        let mut tex_bytes = Vec::with_capacity((size.width * size.height * 8) as usize);
+        for row in &row_f16 {
+            for _ in 0..size.width {
+                for ch in row {
+                    tex_bytes.extend_from_slice(&ch.to_le_bytes());
+                }
+            }
+        }
+        queue.write_texture(
+            capture.texture.as_image_copy(),
+            &tex_bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size.width * 8),
+                rows_per_image: Some(size.height),
+            },
+            size,
+        );
+
+        let expected = [
+            epaint::Color32::from_rgba_premultiplied(255, 0, 0, 255),
+            epaint::Color32::from_rgba_premultiplied(0, 255, 0, 255),
+            epaint::Color32::from_rgba_premultiplied(0, 0, 255, 255),
+            epaint::Color32::from_rgba_premultiplied(188, 188, 188, 255),
+            epaint::Color32::from_rgba_premultiplied(255, 188, 0, 255),
+            epaint::Color32::from_rgba_premultiplied(128, 128, 128, 128),
+        ];
+
+        // Force 3 chunks of 2 rows each by capping max_buffer_size to 2 padded rows.
+        let limit = u64::from(capture.padding.padded_bytes_per_row) * 2;
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let readback = capture
+            .copy_textures_with_limit(&device, None, &mut encoder, limit)
+            .expect("chunked readback succeeds");
+        assert_eq!(readback.chunks.len(), 3, "6 rows at 2 rows/chunk must produce 3 chunks");
+        queue.submit([encoder.finish()]);
+
+        // Decode all 3 chunks on CPU directly via map_async + decode_mapped_rows (matching read_screen_rgba_bounded).
+        let mut actual_pixels = Vec::with_capacity((size.width * size.height) as usize);
+        let order = format_channel_order(readback.format).expect("Rgba16Float supported");
+        for chunk in readback.chunks {
+            let (tx, rx) = std::sync::mpsc::channel();
+            chunk.buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                tx.send(r).expect("channel open");
+            });
+            device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .expect("GPU poll succeeds");
+            rx.recv()
+                .expect("map callback runs")
+                .expect("chunk maps cleanly");
+            let mapped = chunk
+                .buffer
+                .slice(..)
+                .get_mapped_range()
+                .expect("mapped range available");
+            decode_mapped_rows(&mapped, readback.format, order, readback.padding, &mut actual_pixels);
+            drop(mapped);
+            chunk.buffer.unmap();
+        }
+
+        assert_eq!(actual_pixels.len(), 24, "all 4x6 pixels assembled");
+        for (y, exp) in expected.iter().enumerate() {
+            for x in 0..4 {
+                assert_eq!(
+                    actual_pixels[y * 4 + x],
+                    *exp,
+                    "chunked pixel mismatch at ({x}, {y})"
+                );
+            }
+        }
     }
 }

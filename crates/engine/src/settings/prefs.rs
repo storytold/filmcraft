@@ -258,20 +258,15 @@ pub fn hdr_display_enabled(pref_extended_dynamic_range: bool, env_override: Opti
     }
 }
 
-/// Read `color.extendedDynamicRange` from `<data_dir>/preferences.json` safely without panicking
-/// (returning `false` if `data_dir` is `None` or the file is missing or invalid), so the desktop
-/// host can configure `prefer_hdr` before creating the window/GPU surface.
+/// Read `color.extendedDynamicRange` from `<data_dir>/preferences.json` using the same
+/// [`crate::autosave::Preferences::load`] decoder that [`crate::Session`] uses (returning `false`
+/// if `data_dir` is `None` or the file is missing or invalid), so the desktop host configures
+/// `prefer_hdr` consistently with Settings ▸ Color.
 pub fn read_extended_dynamic_range(data_dir: Option<&std::path::Path>) -> bool {
     let Some(dir) = data_dir else {
         return false;
     };
-    let Ok(bytes) = std::fs::read(dir.join("preferences.json")) else {
-        return false;
-    };
-    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return false;
-    };
-    val.pointer("/color/extendedDynamicRange").and_then(serde_json::Value::as_bool).unwrap_or(false)
+    crate::autosave::Preferences::load(&dir.join("preferences.json")).color.extended_dynamic_range
 }
 
 /// Settings ▸ Graphics (Text, Shapes, Closed Captions).

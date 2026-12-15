@@ -447,12 +447,20 @@ fn uses_shared_hdr_white(target: Target) -> bool {
     matches!(target, Target::Sequence(_) | Target::SequencePlan(..) | Target::SequenceLive(_) | Target::Item(_))
 }
 
-/// Finished plans, bounded by count and bytes (oldest use evicted first).
-#[derive(Default)]
+/// Finished plans, bounded by count and bytes (oldest use evicted first), while keeping the
+/// bounded preroll / active-playback frames of playing monitors until presentation.
 struct PlanCache {
     map: HashMap<FrameKey, (Arc<GpuPlan>, u64, usize)>,
     clock: u64,
     bytes: usize,
+    budget: usize,
+    playing: VecDeque<Playing>,
+}
+
+impl Default for PlanCache {
+    fn default() -> Self {
+        Self { map: HashMap::new(), clock: 0, bytes: 0, budget: Self::BUDGET, playing: VecDeque::new() }
+    }
 }
 
 impl PlanCache {
@@ -473,24 +481,45 @@ impl PlanCache {
         self.bytes = self.map.values().map(|(_, _, b)| *b).fold(0usize, usize::saturating_add);
     }
 
+    fn play(&mut self, at: FrameKey, dir: i64, ahead: i64, preroll: Option<i64>) {
+        self.playing.retain(|p| !(p.at.target == at.target && p.at.size == at.size));
+        self.playing.push_front(Playing { at, dir, ahead, preroll, when: Instant::now() });
+        self.playing.truncate(PLAYING_MONITORS);
+        self.evict();
+    }
+
+    fn drop_stopped(&mut self, now: Instant) {
+        let before = self.playing.len();
+        self.playing.retain(|p| now.saturating_duration_since(p.when) < PLAYING_STALE);
+        if self.playing.len() != before {
+            self.evict();
+        }
+    }
+
+    fn evict(&mut self) {
+        if self.map.len() <= Self::MAX && self.bytes <= self.budget {
+            return;
+        }
+        let protected: HashSet<FrameKey> = self.playing.iter().flat_map(|p| p.kept(self.map.keys())).collect();
+        let mut v: Vec<(u64, FrameKey, usize)> = self.map.iter().filter(|(k, _)| !protected.contains(k)).map(|(k, v)| (v.1, *k, v.2)).collect();
+        v.sort_unstable_by_key(|x| x.0);
+        for (_, k, b) in v {
+            if self.map.len() <= Self::MAX && self.bytes <= self.budget {
+                break;
+            }
+            self.map.remove(&k);
+            self.bytes = self.bytes.saturating_sub(b);
+        }
+    }
+
     fn insert(&mut self, k: FrameKey, p: GpuPlan) {
         self.clock += 1;
         let b = p.bytes();
-        self.bytes += b;
+        self.bytes = self.bytes.saturating_add(b);
         if let Some((_, _, old)) = self.map.insert(k, (Arc::new(p), self.clock, b)) {
-            self.bytes -= old;
+            self.bytes = self.bytes.saturating_sub(old);
         }
-        if self.map.len() > Self::MAX || self.bytes > Self::BUDGET {
-            let mut v: Vec<(u64, FrameKey, usize)> = self.map.iter().map(|(k, v)| (v.1, *k, v.2)).collect();
-            v.sort_unstable_by_key(|x| x.0);
-            for (_, k, b) in v {
-                if self.map.len() <= Self::MAX && self.bytes <= Self::BUDGET {
-                    break;
-                }
-                self.map.remove(&k);
-                self.bytes -= b;
-            }
-        }
+        self.evict();
     }
 }
 
@@ -1099,6 +1128,11 @@ impl FrameServer {
         self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).get_hdr(k)
     }
 
+    #[cfg(test)]
+    pub(crate) fn insert_hdr_for_test(&self, k: FrameKey, img: HdrImage) {
+        self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).insert_hdr(k, img);
+    }
+
     /// Whether the exact frame (image, HDR linear image or plan) is ready.
     pub fn is_ready(&self, k: &FrameKey) -> bool {
         match k.target {
@@ -1204,9 +1238,10 @@ impl FrameServer {
     fn request_job(&self, request: FrameRequest<'_>) {
         let FrameRequest { key, time, scale, project, priority: prio, prefetch, scrub, mut catch_up, view, shown } = request;
         let hit = || self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_hits += 1;
+        let now = Instant::now();
         let cached = {
             let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
-            c.drop_stopped(Instant::now());
+            c.drop_stopped(now);
             if scrub {
                 catch_up = Some(Tick::from_seconds_f64(SCRUB_KEEP_S));
             }
@@ -1215,7 +1250,11 @@ impl FrameServer {
             }
             c.map.contains_key(&key) || c.hdr.contains_key(&key)
         };
-        let cached = cached || self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key);
+        let cached = cached || {
+            let mut plans = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
+            plans.drop_stopped(now);
+            plans.map.contains_key(&key)
+        };
         if cached && !scrub {
             hit();
             return;
@@ -1354,6 +1393,7 @@ impl FrameServer {
         // Preroll keeps exactly the frames `preroll_ready` waits for, or it could never be ready.
         let waiting = preroll.then_some(preroll_step(speed));
         self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).play(key, dir, span, waiting);
+        self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).play(key, dir, span, waiting);
         let behind = if source_bound { self.plan_lookback(key.target, rate.as_f64()) } else { 0 };
         let wanted = |k: &FrameKey, behind| keeps_playback_job(k.frame - cur, dir, span, behind);
         // Queued jobs of an older revision are dropped, but one already rendering a frame still
@@ -1834,9 +1874,23 @@ fn has_hdr_working(
     depth: u32,
     memo: &mut HashMap<(ItemId, Option<usize>, u32), bool>,
 ) -> bool {
+    let mut visits = 0usize;
+    has_hdr_working_counted(project, seq_id, seq, only, depth, memo, &mut visits)
+}
+
+fn has_hdr_working_counted(
+    project: &Project,
+    seq_id: ItemId,
+    seq: &filmcraft_project::Sequence,
+    only: Option<usize>,
+    depth: u32,
+    memo: &mut HashMap<(ItemId, Option<usize>, u32), bool>,
+    visits: &mut usize,
+) -> bool {
     if let Some(&cached) = memo.get(&(seq_id, only, depth)) {
         return cached;
     }
+    *visits += 1;
     if seq.settings.color.working.is_hdr() {
         memo.insert((seq_id, only, depth), true);
         return true;
@@ -1859,7 +1913,7 @@ fn has_hdr_working(
                 for e in &it.effects {
                     if let Some(dep_ti) = effect_track_dependency(e)
                         && dep_ti < seq.video_tracks.len()
-                        && has_hdr_working(project, seq_id, seq, Some(dep_ti), depth + 1, memo)
+                        && has_hdr_working_counted(project, seq_id, seq, Some(dep_ti), depth + 1, memo, visits)
                     {
                         found = true;
                         break 'tracks;
@@ -1870,10 +1924,10 @@ fn has_hdr_working(
                 continue;
             };
             let nested_hdr = match it.multicam_angle(nested) {
-                Some(angle) => {
-                    nested.angle_video_track_index(angle).is_some_and(|sub_ti| has_hdr_working(project, it.item, nested, Some(sub_ti), depth + 1, memo))
-                }
-                None => has_hdr_working(project, it.item, nested, None, depth + 1, memo),
+                Some(angle) => nested
+                    .angle_video_track_index(angle)
+                    .is_some_and(|sub_ti| has_hdr_working_counted(project, it.item, nested, Some(sub_ti), depth + 1, memo, visits)),
+                None => has_hdr_working_counted(project, it.item, nested, None, depth + 1, memo, visits),
             };
             if nested_hdr {
                 found = true;
@@ -1976,7 +2030,10 @@ fn execute_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn
             let loading = filmcraft_media::pending::take();
             if !job.cancel.load(Ordering::Acquire) && !loading {
                 let (img, content) = rendered.unwrap_or_else(|| (filmcraft_render::Image::new(1, 1), filmcraft_color::DisplayContent::Sdr));
-                sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert_hdr(job.key, HdrImage { image: Arc::new(img), content });
+                let _in_flight = sh.in_flight.lock().unwrap_or_else(PoisonError::into_inner);
+                if !job.cancel.load(Ordering::Acquire) {
+                    sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert_hdr(job.key, HdrImage { image: Arc::new(img), content });
+                }
             }
             (false, loading)
         }
@@ -3511,8 +3568,10 @@ mod tests {
             child = parent;
         }
         let mut memo_diamond = HashMap::new();
-        assert!(!has_hdr_working(&p, child, p.sequence(child).unwrap(), None, 0, &mut memo_diamond));
-        assert!(memo_diamond.len() <= 8, "memoized diamond traversal should visit each level once, got {} entries", memo_diamond.len());
+        let mut visits = 0usize;
+        assert!(!super::has_hdr_working_counted(&p, child, p.sequence(child).unwrap(), None, 0, &mut memo_diamond, &mut visits));
+        assert_eq!(visits, 7, "memoized diamond must expand each distinct state once (7), not all 1,111,111 paths");
+        assert_eq!(memo_diamond.len(), 7);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -3778,5 +3837,122 @@ mod tests {
         execute_job(&server.shared, &job_rev1, &server.pool, &server.services, &server.previews);
         assert_eq!(server.get_plan(&key_rev1).expect("rev 1 plan cached").content, DisplayContent::Sdr);
         assert_eq!(server.get_plan(&key_rev0).expect("rev 0 plan still cached").content, DisplayContent::WideGamutSdr);
+    }
+
+    #[test]
+    fn plan_cache_keeps_bounded_hdr_preroll_plans_and_evicts_unprotected_prefetch() {
+        use super::{FrameKey, FrameServer, GpuPlan, PREROLL_FRAMES};
+        use filmcraft_color::{ColorPipeline, DisplayContent, WorkingSpace};
+        use filmcraft_project::{Project, SequenceSettings};
+        use filmcraft_render::plan::{DeviceCaps, FramePlan};
+        use filmcraft_time::FrameRate;
+        use std::sync::Arc;
+
+        let s = filmcraft_engine::Session::default();
+        let mut p = Project::new("HdrPrerollPlans");
+        let rate = FrameRate::FPS_24;
+        let seq = p.new_sequence(
+            "pq",
+            SequenceSettings {
+                width: 64,
+                height: 32,
+                frame_rate: rate,
+                color: ColorPipeline { working: WorkingSpace::Rec2100Pq, ..ColorPipeline::REC709 },
+                ..Default::default()
+            },
+            1,
+            0,
+            None,
+        );
+        let p = Arc::new(p);
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let target = Target::SequencePlanHdr(seq, DeviceCaps::ALL, super::hdr_graphics_white_key(203.0));
+        let make_plan = || {
+            let plan = FramePlan::Image(filmcraft_render::Image::new(64, 32));
+            let prepared = filmcraft_gpu::prepare_with(&plan, false);
+            GpuPlan { plan, prepared, content: DisplayContent::Hdr }
+        };
+        let one_bytes = make_plan().bytes();
+        // Budget fits 4 plans but NOT all 6 preroll plans (mirrors 4K PQ Full-res > 1 GiB).
+        server.shared.plans.lock().unwrap().budget = one_bytes * 4;
+
+        let start_key = FrameKey { target, frame: 0, size: 1000, revision: 0, draft: false };
+        server.schedule_playback(start_key, rate, 1.0, &p, 1.0, true);
+
+        // Insert all PREROLL_FRAMES (6) preroll plans plus 2 prefetch plans outside the preroll set.
+        for f in 0..(PREROLL_FRAMES + 2) {
+            let k = FrameKey { frame: f, ..start_key };
+            server.shared.plans.lock().unwrap().insert(k, make_plan());
+        }
+
+        // All bounded preroll plans must remain cached so preroll_ready succeeds immediately.
+        assert!(server.preroll_ready(start_key, 1.0, 20), "all 6 HDR preroll plans must stay cached past budget");
+        for f in 0..PREROLL_FRAMES {
+            assert!(server.is_ready(&FrameKey { frame: f, ..start_key }), "preroll frame {f} must survive eviction");
+        }
+        // Extra prefetch plans outside the bounded preroll set must be evicted.
+        assert!(
+            !server.is_ready(&FrameKey { frame: PREROLL_FRAMES, ..start_key }) || !server.is_ready(&FrameKey { frame: PREROLL_FRAMES + 1, ..start_key }),
+            "unprotected prefetch plans beyond the preroll set must not be protected"
+        );
+
+        // Once playback stops, stale protection expires and PlanCache evicts back within budget.
+        let mut plans = server.shared.plans.lock().unwrap();
+        plans.drop_stopped(super::Instant::now() + super::PLAYING_STALE);
+        assert!(plans.bytes <= plans.budget, "stopped playback must return PlanCache within budget: {} <= {}", plans.bytes, plans.budget);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn item_hdr_cancelled_before_publish_is_not_cached() {
+        use super::{FrameKey, FrameServer, Job, execute_job};
+        use filmcraft_project::Project;
+        use filmcraft_time::Tick;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let s = filmcraft_engine::Session::default();
+        let p = Arc::new(Project::new("CancelItemHdr"));
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let key = FrameKey {
+            target: Target::ItemHdr(filmcraft_project::ItemId(99), super::hdr_graphics_white_key(203.0)),
+            frame: 10,
+            size: 1000,
+            revision: 0,
+            draft: false,
+        };
+        let cancel = Arc::new(AtomicBool::new(true));
+        let job = Job {
+            key,
+            queued: web_time::Instant::now(),
+            cancel: cancel.clone(),
+            prefetch: false,
+            catch_up: None,
+            time: Tick::ZERO,
+            scale: 1.0,
+            project: p,
+            prio: 0,
+            view: 0,
+        };
+        // Pre-cancelled job must not populate sh.done.hdr.
+        execute_job(&server.shared, &job, &server.pool, &server.services, &server.previews);
+        assert!(!server.is_ready(&key));
+
+        // Verify in_flight publication serialization: cancelling while holding in_flight prevents caching.
+        cancel.store(false, Ordering::Release);
+        let guard = server.shared.in_flight.lock().unwrap();
+        let shared = server.shared.clone();
+        let pool = server.pool.clone();
+        let services = server.services.clone();
+        let previews = server.previews.clone();
+        let handle = std::thread::spawn(move || execute_job(&shared, &job, &pool, &services, &previews));
+        // Hold in_flight briefly so worker reaches the post-render in_flight lock, then cancel before releasing.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        cancel.store(true, Ordering::Release);
+        drop(guard);
+        handle.join().unwrap();
+        assert!(!server.is_ready(&key), "ItemHdr cancelled before acquiring in_flight must not be cached");
     }
 }

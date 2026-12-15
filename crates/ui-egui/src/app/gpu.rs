@@ -109,7 +109,7 @@ impl FilmcraftApp {
     }
 
     pub(crate) fn hdr_display_headroom_with_gpu(&self, gpu_active: bool, viewport_id: egui::ViewportId) -> Option<f32> {
-        if !gpu_active || !self.hdr_requested {
+        if !gpu_active || !self.hdr_requested || crate::panels::menu_commands::software_renderer(self) {
             return None;
         }
         self.hdr_surface_headroom(viewport_id)
@@ -258,6 +258,27 @@ impl FilmcraftApp {
         g.source_hdr_size = (w, h);
         g.source_hdr_content = content;
         Some((view, (w, h)))
+    }
+}
+
+impl GpuState {
+    /// Drop retained Source and Program HDR uploads (e.g. when opening another project) so
+    /// uncached frames in the new document can never display pixels from the previous one.
+    pub(crate) fn clear_retained_hdr(&mut self) {
+        self.program_hdr_view = None;
+        self.program_hdr_key = None;
+        self.program_hdr_size = (0, 0);
+        self.program_hdr_content = filmcraft_color::DisplayContent::Sdr;
+        self.clear_retained_source_hdr();
+    }
+
+    /// Invalidate the retained Source HDR upload so a subsequent SDR miss does not flash an older
+    /// HDR clip while loading.
+    pub(crate) fn clear_retained_source_hdr(&mut self) {
+        self.source_hdr_tex.clear();
+        self.source_hdr_key = None;
+        self.source_hdr_size = (0, 0);
+        self.source_hdr_content = filmcraft_color::DisplayContent::Sdr;
     }
 }
 

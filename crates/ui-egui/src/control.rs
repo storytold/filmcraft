@@ -951,6 +951,12 @@ mod listener_tests {
         assert_eq!(hdr["requested"], json!(true));
         assert_eq!(hdr["preference"], json!(false));
 
+        // Selecting the Software Only (CPU) renderer forces monitors to SDR even on an active HDR surface.
+        Arc::make_mut(&mut app.session.project).settings.renderer = filmcraft_engine::project_tools::RENDERER_SOFTWARE.into();
+        assert_eq!(app.hdr_display_headroom_with_gpu(true, ViewportId::ROOT), None);
+        assert_eq!(inspect(&app, &ctx)["hdrDisplay"]["monitorHdr"], json!(false));
+        Arc::make_mut(&mut app.session.project).settings.renderer = String::new();
+
         // Not requested at startup, then user enables the preference mid-session for next launch:
         // monitor HDR stays disabled until restart.
         app.hdr_requested = false;

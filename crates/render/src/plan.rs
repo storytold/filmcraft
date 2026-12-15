@@ -537,10 +537,11 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
     let mt = item.effect_time_at(t);
     let (op, own) = crate::opacity_blend(item, mt);
     let bl = blend.unwrap_or(own);
-    // A multi-camera clip that only shows its angle (no effects, untransformed, same frame size)
-    // draws the angle's clip directly: no CPU pass over the nested sequence.
+    // A multi-camera clip that only shows its angle (no effects, untransformed, same frame size
+    // and colour pipeline) draws the angle's clip directly: no CPU pass over the nested sequence.
     if let Some(ItemKind::Sequence(nested)) = project.item(item.item).map(|p| &p.kind)
         && nest < crate::MAX_NEST_DEPTH
+        && nested.settings.color == seq.settings.color
         && let Some(angle) = item.multicam_angle(nested)
         && !(opts.effects && item.has_standard_effects())
         && !item.has_opacity_masks()
