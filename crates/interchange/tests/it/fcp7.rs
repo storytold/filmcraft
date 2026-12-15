@@ -434,6 +434,22 @@ fn vr_projection_pan_direction_survives_xml_round_trips() {
     }
 }
 
+/// #6468: FCP7 XML names the reference's transitions, so an Exponential Fade read from it draws the
+/// reference's symmetric curve (the hidden `reference_curve` flag), even one written from a saved,
+/// flagless instance: the file carries no parameter that tells the curves apart.
+#[test]
+fn imported_exponential_fades_draw_the_reference_curve() {
+    let (mut p, s) = rich_project();
+    let tr = &mut p.sequence_mut(s).unwrap().audio_tracks[1].transitions[0];
+    tr.effect = filmcraft_project::find_effect("exponential_fade").unwrap().instance();
+    tr.effect.params.remove("reference_curve");
+    let (imp, text, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
+    let q = imp.project.sequence(only_seq(&imp)).unwrap();
+    let fade = q.audio_tracks.iter().flat_map(|t| &t.transitions).find(|t| t.effect.effect == "exponential_fade");
+    let fade = fade.unwrap_or_else(|| panic!("no Exponential Fade came back: {text}"));
+    assert_eq!(fade.effect.param("reference_curve").and_then(|p| p.value.as_bool()), Some(true));
+}
+
 /// #6331: FCP7 XML and FCPXML hold the reference's X and Y tilt. A 3D Rotate saved before
 /// FilmCraft took it (no `reference_sign` flag, X Rotation keyframed) and a new one both come back
 /// tilted the way they were. FCPXML carries static values only.

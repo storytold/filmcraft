@@ -127,7 +127,7 @@ pub(crate) fn track_input_at(
             let first = start.max(fade_start).max(span.start.to_units_floor(sr as i64));
             let end = (start + frames as i64).min(tr.end().to_units_floor(sr as i64)).min(span.end().to_units_floor(sr as i64));
             for sample in first..end {
-                let (outgoing, incoming) = transitions::audio_gains(&tr.effect.effect, (sample - fade_start) as f32 / duration);
+                let (outgoing, incoming) = transitions::audio_gains(&tr.effect, (sample - fade_start) as f32 / duration);
                 let gain = if tr.to.is_some() { incoming } else { outgoing };
                 let i = (sample - start) as usize;
                 for (dst, src) in output.channels.iter_mut().zip(&dry.channels) {
@@ -161,7 +161,7 @@ pub(crate) fn track_input_at(
         let base = (s0 - tr.start.to_units_floor(sr as i64)) as f32;
         for i in 0..n {
             let p = (base + i as f32) / dur;
-            let (ga, gb) = transitions::audio_gains(&tr.effect.effect, p);
+            let (ga, gb) = transitions::audio_gains(&tr.effect, p);
             for c in 0..w {
                 output.channels[c][off + i] = a.channels[c][i] * ga + b.channels[c][i] * gb;
             }

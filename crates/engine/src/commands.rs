@@ -5531,7 +5531,11 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("reset").and_then(Value::as_bool).unwrap_or(false)
         && let Some(def) = cur.effect.def()
     {
-        cur.effect = def.instance();
+        // a hidden flag such as `reference_curve` is not a parameter: it stays as the instance has it
+        let mut fresh = def.instance();
+        fresh.params.retain(|id, _| def.param(id).is_some());
+        fresh.params.extend(cur.effect.params.iter().filter(|(id, _)| def.param(id).is_none()).map(|(id, prm)| (id.clone(), prm.clone())));
+        cur.effect = fresh;
     }
     if let Some(params) = p.get("params") {
         set_transition_params(&mut cur.effect, params, CMD)?;

@@ -444,20 +444,47 @@ fn live_override_holds_and_ramps_back() {
 #[test]
 fn audio_transition_curves() {
     use crate::transitions::audio_gains;
+    let fresh = |id: &str| filmcraft_project::find_effect(id).unwrap().instance();
+    let (power, gain, expo) = (fresh("constant_power"), fresh("constant_gain"), fresh("exponential_fade"));
+    let mut saved_expo = expo.clone();
+    saved_expo.params.remove(filmcraft_project::effect::REFERENCE_CURVE);
     for i in 0..=20 {
         let p = i as f32 / 20.0;
-        let (a, b) = audio_gains("constant_power", p);
+        let (a, b) = audio_gains(&power, p);
         assert!(close(a * a + b * b, 1.0, 1e-5), "constant power keeps power at {p}");
-        let (a, b) = audio_gains("constant_gain", p);
+        let (a, b) = audio_gains(&gain, p);
         assert!(close(a + b, 1.0, 1e-6), "constant gain keeps amplitude at {p}");
-        let (a, b) = audio_gains("exponential_fade", p);
-        assert!((0.0..=1.0).contains(&a) && (0.0..=1.0).contains(&b));
+        for e in [&expo, &saved_expo] {
+            let (a, b) = audio_gains(e, p);
+            assert!((0.0..=1.0).contains(&a) && (0.0..=1.0).contains(&b));
+        }
     }
-    for k in ["constant_power", "constant_gain", "exponential_fade"] {
-        assert_eq!(audio_gains(k, 0.0), (1.0, 0.0), "{k} starts on A");
-        let (a, b) = audio_gains(k, 1.0);
-        assert!(a.abs() < 1e-6 && close(b, 1.0, 1e-6), "{k} ends on B");
+    for e in [&power, &gain, &expo, &saved_expo] {
+        assert_eq!(audio_gains(e, 0.0), (1.0, 0.0), "{} starts on A", e.effect);
+        let (a, b) = audio_gains(e, 1.0);
+        assert!(a.abs() < 1e-6 && close(b, 1.0, 1e-6), "{} ends on B", e.effect);
     }
+}
+
+/// #6468: a new Exponential Fade is symmetric, the incoming side mirroring the outgoing one, so the
+/// sum dips deep in the middle. A saved one (no `reference_curve` flag) keeps its old curve, whose
+/// incoming side rises almost at once.
+#[test]
+fn new_exponential_fades_are_symmetric_and_saved_ones_keep_their_curve() {
+    use crate::transitions::audio_gains;
+    let new = filmcraft_project::find_effect("exponential_fade").unwrap().instance();
+    let mut saved = new.clone();
+    saved.params.remove(filmcraft_project::effect::REFERENCE_CURVE);
+    for i in 1..20 {
+        let p = i as f32 / 20.0;
+        let (a, b) = audio_gains(&new, p);
+        let (mirror_a, mirror_b) = audio_gains(&new, 1.0 - p);
+        assert!(close(b, mirror_a, 1e-6) && close(a, mirror_b, 1e-6), "incoming mirrors outgoing at {p}: {a} {b} / {mirror_a} {mirror_b}");
+    }
+    let (a, b) = audio_gains(&new, 0.5);
+    let (old_a, old_b) = audio_gains(&saved, 0.5);
+    assert!(a + b < 0.5 * (old_a + old_b), "the new fade dips well below the old one at the middle: {} vs {}", a + b, old_a + old_b);
+    assert!(old_b > 4.0 * old_a, "the saved fade keeps its early incoming rise: out {old_a}, in {old_b}");
 }
 
 /// A transition centred on a cut mixes both clips across its whole length: the outgoing clip plays
