@@ -54,6 +54,42 @@ fn timed_flicker(effect: EffectInstance) -> filmcraft_project::Transition {
 }
 
 #[test]
+fn camera_dissolve_can_move_without_retiming_either_shot() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("motion_camera").unwrap().instance();
+    let mut legacy = e.clone();
+    legacy.params.remove("dissolve_duration");
+    legacy.params.remove("dissolve_position");
+    for p in [0.25, 0.4, 0.5, 0.6, 0.75] {
+        assert_eq!(apply(&e, &a, &b, p), apply(&legacy, &a, &b, p));
+    }
+
+    let at = |e: &EffectInstance, p| apply(e, &a, &b, p);
+    let outgoing = at(&legacy, 0.25);
+    let incoming = at(&legacy, 0.75);
+    e.param_mut("dissolve_position").unwrap().value = ParamValue::Float(25.0);
+    assert!(mean_abs(&at(&e, 0.25), &outgoing) > 0.01);
+    assert_eq!(at(&e, 0.75), incoming);
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(0.0);
+    let cut = at(&e, 0.25);
+    assert_ne!(cut, outgoing);
+    assert_ne!(cut, b);
+    assert_eq!(at(&e, 0.24), at(&legacy, 0.24));
+    let early = at(&e, 0.5);
+    e.param_mut("dissolve_position").unwrap().value = ParamValue::Float(75.0);
+    assert_eq!(at(&e, 0.25), outgoing);
+    assert_eq!(at(&e, 0.75), incoming);
+    assert!(mean_abs(&early, &at(&e, 0.5)) > 0.01);
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(100.0);
+    let full = at(&e, 0.25);
+    assert!(mean_abs(&full, &outgoing) > 0.01);
+    e.param_mut("dissolve_position").unwrap().value = ParamValue::Float(0.0);
+    assert_eq!(at(&e, 0.25), full);
+    assert_eq!(at(&e, 0.0), a);
+    assert_eq!(at(&e, 1.0), b);
+}
+
+#[test]
 fn flicker_holds_whole_frames_relative_to_the_start() {
     let mut tr = timed_flicker(filmcraft_project::find_effect("flicker").unwrap().instance());
     let frame = Tick(10);
