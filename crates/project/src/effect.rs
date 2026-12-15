@@ -241,6 +241,14 @@ impl EffectInstance {
             // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
             ("camera_blur", "percent") => &ParamValue::Float(0.0),
             ("edge_feather", "amount") => &ParamValue::Float(0.0),
+            // Distortion, Convolution Reverb, DeHummer and Studio Reverb started here before #6466; a saved instance or preset without the field keeps it
+            ("distortion", "mix") => &ParamValue::Float(100.0),
+            ("convolution_reverb", "mix") => &ParamValue::Float(30.0),
+            ("dehummer", "gain") => &ParamValue::Float(-40.0),
+            ("dehummer", "harmonics") => &ParamValue::Float(5.0),
+            ("dehummer", "q") => &ParamValue::Float(30.0),
+            ("studio_reverb", "dry") => &ParamValue::Float(90.0),
+            ("studio_reverb", "wet") => &ParamValue::Float(35.0),
             _ => &pd.default,
         }
     }
