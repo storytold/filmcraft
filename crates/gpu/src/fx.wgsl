@@ -39,6 +39,8 @@ const OP_CHANNEL_MIX: u32 = 16u;
 const OP_COLOR_REPLACE: u32 = 17u;
 const OP_ALPHA_ADJUST: u32 = 18u;
 const OP_VIGNETTE: u32 = 19u;
+const OP_VIGNETTE_MASK: u32 = 42u;
+const OP_VIGNETTE_SOFTNESS: u32 = 43u;
 const OP_BOX: u32 = 20u;
 const OP_DIRECTIONAL: u32 = 22u;
 const OP_UNSHARP: u32 = 23u;
@@ -55,8 +57,6 @@ const OP_BOKEH_BOOST: u32 = 33u;
 const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
-const OP_VIGNETTE_MASK: u32 = 37u;
-const OP_VIGNETTE_SOFTNESS: u32 = 38u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));

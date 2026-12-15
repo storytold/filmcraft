@@ -41,6 +41,8 @@ const OP_CHANNEL_MIX: u32 = 16;
 const OP_COLOR_REPLACE: u32 = 17;
 const OP_ALPHA_ADJUST: u32 = 18;
 const OP_VIGNETTE: u32 = 19;
+const OP_VIGNETTE_MASK: u32 = 42;
+const OP_VIGNETTE_SOFTNESS: u32 = 43;
 const OP_BOX: u32 = 20;
 const OP_DIRECTIONAL: u32 = 22;
 const OP_UNSHARP: u32 = 23;
@@ -57,8 +59,6 @@ const OP_BOKEH_BOOST: u32 = 33;
 const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
-const OP_VIGNETTE_MASK: u32 = 37;
-const OP_VIGNETTE_SOFTNESS: u32 = 38;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
