@@ -173,6 +173,40 @@ fn volume_automation_is_sample_accurate_and_block_invariant() {
 }
 
 #[test]
+fn fresh_gain_ranges_match_the_settled_mix() {
+    for (id, param) in [("amplify", "gain"), ("volume_a", "level")] {
+        for track in [false, true] {
+            for automated in [false, true] {
+                let mut r = Rig::new(&[dc]);
+                let mut effect = filmcraft_project::find_effect(id).unwrap().instance();
+                let gain = effect.param_mut(param).unwrap();
+                if automated {
+                    gain.keyframes = vec![kf(0, 0.0), kf(SR / 2, -18.0)];
+                } else {
+                    gain.value = ParamValue::Float(-18.0);
+                }
+                if track {
+                    r.track(0).effects.push(effect);
+                } else {
+                    r.track(0).items[0].effects.push(effect);
+                }
+
+                let whole = r.mix(0, SR as usize);
+                // Start off the automation grid, well after the last key.
+                let start = 36_421;
+                let fresh = r.mix(start, 1600);
+                let expected = 0.5 * 10f32.powf(-18.0 / 20.0);
+                for (channel, samples) in fresh.iter().enumerate() {
+                    let reference = &whole[channel][start as usize..][..samples.len()];
+                    assert!(reference.iter().all(|&v| close(v, expected, 1e-6)));
+                    assert!(samples == reference, "{id} track={track} automated={automated}: first sample {} vs {}", samples[0], reference[0]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn effect_and_pan_automation_on_the_block_grid() {
     let mut r = Rig::new(&[dc]);
     {
@@ -321,6 +355,22 @@ fn latency_compensation_aligns_paths() {
     r.track(0).lane_mut(LANE_VOLUME).unwrap().keyframes[1].interp = filmcraft_project::Interpolation::Hold;
     let [l, _] = r.mix(9_000, 2_000);
     assert!(close(l[1000], 0.5, 2e-3), "A1 silenced exactly at its content sample: {}", l[1000]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn live_tracks_do_not_queue_on_video_workers() {
+    // An ordinary parallel mix inherits the caller's Rayon pool. Mark that pool so
+    // we can catch playback joining the video queue without timing a render.
+    fn signal(i: i64, c: usize) -> f32 {
+        assert_ne!(std::thread::current().name(), Some("video-worker"));
+        noise(i, c)
+    }
+    let video = rayon::ThreadPoolBuilder::new().num_threads(1).thread_name(|_| "video-worker".into()).build().unwrap();
+    let r = Rig::new(&[signal, signal]);
+    let expected = r.mix(0, 2048);
+    let actual = video.install(|| r.mix_cut(0, 2048, &[1024], Some(&LiveMix::new())));
+    assert_eq!(actual, expected);
 }
 
 #[test]
