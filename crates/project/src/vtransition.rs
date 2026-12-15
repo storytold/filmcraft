@@ -92,10 +92,14 @@ fn feather(def: f64) -> ParamDef {
 }
 /// Border Width / Border Color / Anti-aliasing Quality (Premiere's wipe and iris controls).
 fn border() -> [ParamDef; 3] {
+    border_with_aa(1)
+}
+
+fn border_with_aa(quality: u32) -> [ParamDef; 3] {
     [
         num("border_width", "Border Width", 0.0, 200.0, "px"),
         colour("border_color", "Border Color", [0.0, 0.0, 0.0, 1.0]),
-        ch("antialias", "Anti-aliasing Quality", AA_OPTS, 1),
+        ch("antialias", "Anti-aliasing Quality", AA_OPTS, quality),
     ]
 }
 
@@ -222,7 +226,13 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
                 seed(),
             ],
         ),
-        tr("kaleidoscope", "Kaleidoscope", GRUNGE, m, vec![range("segments", "Segments", 6.0, 2.0, 32.0, ""), num("zoom", "Zoom", 30.0, 100.0, "%")]),
+        tr(
+            "kaleidoscope",
+            "Kaleidoscope",
+            GRUNGE,
+            m,
+            vec![range("segments", "Segments", 6.0, 2.0, 32.0, ""), num("zoom", "Zoom", 30.0, 100.0, "%"), centre(), angle("rotation", "Rotation", 0.0)],
+        ),
         tr(
             "liquid_distortion",
             "Liquid Distortion",
@@ -402,7 +412,20 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
         tr("additive_dissolve_legacy", "Additive Dissolve (Legacy)", LEGACY_VIDEO_TRANSITIONS, A, vec![]),
         tr("barn_doors", "Barn Doors", LEGACY_VIDEO_TRANSITIONS, A, with(vec![ch("orientation", "Orientation", AXIS_OPTS, 1)], border())),
         tr("center_split", "Center Split", LEGACY_VIDEO_TRANSITIONS, A, vec![]),
-        tr("clock_wipe_legacy", "Clock Wipe (Legacy)", LEGACY_VIDEO_TRANSITIONS, A, vec![]),
+        tr(
+            "clock_wipe_legacy",
+            "Clock Wipe (Legacy)",
+            LEGACY_VIDEO_TRANSITIONS,
+            A,
+            with(
+                vec![
+                    ch("direction", "Direction", &["Top", "Top Right", "Right", "Bottom Right", "Bottom", "Bottom Left", "Left", "Top Left"], 0),
+                    num("start", "Start", 0.0, 100.0, "%"),
+                    num("end", "End", 100.0, 100.0, "%"),
+                ],
+                border_with_aa(3),
+            ),
+        ),
         tr("cross_dissolve_legacy", "Cross Dissolve (Legacy)", LEGACY_VIDEO_TRANSITIONS, A32Yuv, vec![]),
         tr("cross_zoom_legacy", "Cross Zoom (Legacy)", LEGACY_VIDEO_TRANSITIONS, A, vec![]),
         tr("dip_to_black_legacy", "Dip to Black (Legacy)", LEGACY_VIDEO_TRANSITIONS, A32Yuv, vec![]),
@@ -414,7 +437,7 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
         tr("iris_diamond", "Iris Diamond", LEGACY_VIDEO_TRANSITIONS, AYuv, with(vec![centre()], border())),
         tr("iris_round", "Iris Round", LEGACY_VIDEO_TRANSITIONS, AYuv, with(vec![centre()], border())),
         tr("non_additive_dissolve", "Non-Additive Dissolve", LEGACY_VIDEO_TRANSITIONS, A, vec![]),
-        tr("push_legacy", "Push (Legacy)", LEGACY_VIDEO_TRANSITIONS, A, vec![direction()]),
+        tr("push_legacy", "Push (Legacy)", LEGACY_VIDEO_TRANSITIONS, A, with(vec![direction()], border_with_aa(0))),
         tr("radial_wipe_legacy", "Radial Wipe (Legacy)", LEGACY_VIDEO_TRANSITIONS, A, vec![]),
         tr("slide_legacy", "Slide (Legacy)", LEGACY_VIDEO_TRANSITIONS, A, vec![direction()]),
         tr("split_legacy", "Split (Legacy)", LEGACY_VIDEO_TRANSITIONS, A, vec![]),
