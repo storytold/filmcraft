@@ -212,6 +212,11 @@ impl EffectInstance {
         match (self.effect.as_str(), pd.id) {
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
+            // VR Glow and VR Plane to Sphere defaults moved to the reference panel in #6341; a saved
+            // instance or preset without the field keeps the look it had.
+            ("vr_glow", "threshold") => &ParamValue::Float(70.0),
+            ("vr_glow", "radius") => &ParamValue::Float(30.0),
+            ("vr_plane_to_sphere", "feather") => &ParamValue::Float(0.0),
             _ => &pd.default,
         }
     }
