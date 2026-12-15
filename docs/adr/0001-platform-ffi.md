@@ -291,8 +291,8 @@ The fallback guarantee was written for H.264 and HEVC. Their specifications defi
 picture exactly, so a hardware decoder that differs from ours is wrong. VP8, VP9 and AV1 are
 defined the same way. Other formats qualify a decoder's inverse transform by its accuracy and leave
 the rounding to the implementation: ProRes (SMPTE RDD 36, Annex A), and JPEG and Motion JPEG. Two
-correct decoders for such a format can differ in the last bits of a sample, so no hardware decoder
-for one can be bit-exact with ours.
+correct decoders for such a format can differ in the last bits of a sample, so a hardware decoder
+for one need not be bit-exact with ours.
 
 Maintainer decision on [#6046](https://github.com/storytold/filmcraft/pull/6046): such a decoder may
 be registered, under these rules.
@@ -306,15 +306,26 @@ be registered, under these rules.
 - **Only the samples.** Size, chroma format, bit depth, colour, pixel aspect, pts and presentation
   order match the software decoder exactly, as before. The tolerance is for transform rounding. It
   does not cover a decoder's own chroma resampling, range conversion or post-processing.
-- **An export keeps the software decoder unless it asks.** Exports from the built-in encoder are
+- **A decoder admitted with a tolerance stays out of an export unless that export asks.** This
+  changes nothing for H.264, HEVC or any other exact format. Exports from the built-in encoder are
   byte-identical across machines (the 2026-10-06 addendum), which is why hardware encoding and GPU
   rendering are each opt-in per export. A decoder with a tolerance follows the same rule: an export
   decodes such a format with the software decoder unless that export opted in, through a per-export
   setting that is Off by default. Proxies and render previews are written through
   `filmcraft_export::export` with settings of their own, so the same default applies to them.
   Nothing on `main` lets an export choose its decoders apart from playback yet, so the PR that
-  registers the first such decoder adds that, with a test that a default export of such a source
-  has the same bytes with Hardware decoding Auto and Off.
+  registers the first such decoder adds that, with the two tests below.
+- **The export rule is tested by its routing, on every platform.** Equal bytes with Hardware
+  decoding Auto and Off prove nothing on a machine where Auto never picks hardware. The routing
+  test therefore uses a controlled pair of decoders and needs no GPU: a stand-in registered as the
+  hardware decoder (`filmcraft_codecs::register_video_decoder`) whose samples differ from the
+  software decoder's by a known amount inside the tolerance. It shows that the stand-in is
+  available and is the decoder playback gets; that a default export, a proxy and a render preview
+  of that source carry the software decoder's samples, also when the source was already open and
+  playing through the stand-in; and that an export that opted in carries the stand-in's samples.
+- **The tolerance is still tested on real hardware.** The routing test does not replace the
+  decoder's parity test, which decodes with the OS decoder and enforces the codec's figure wherever
+  the hardware exists.
 - **Off still means ours.** With Settings ▸ Playback ▸ Hardware decoding Off, every new decoder is
   the software decoder, as before. A decoder that already exists keeps running, so a source that is
   open picks the change up when it is reopened (`filmcraft_codecs::hw::set_hardware_decoding`).
