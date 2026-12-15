@@ -620,6 +620,7 @@ fn radial_style_preserves_corner_and_resets_center_and_roundness_independently()
     let mut session = demo_session();
     let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
     let mid = json!({"Vec2":{"x":f64::from(seq.settings.width)/2.0,"y":f64::from(seq.settings.height)/2.0}});
+    let (width, height) = (f64::from(seq.settings.width), f64::from(seq.settings.height));
     let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
     let id = tr.id.0;
     tr.effect = find_transition("radial_wipe", EffectKind::VideoTransition).unwrap().instance();
@@ -635,6 +636,24 @@ fn radial_style_preserves_corner_and_resets_center_and_roundness_independently()
     d.click(style);
     d.click("effectControls.transition.param.style.option.1");
     assert!(d.find(shape).is_some() && d.find(corners).is_none());
+    // User edits stop at the image edges, even when the stored other axis is outside.
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"center":[12,-1]}}));
+    d.frames(3);
+    let edit_axis = |d: &mut Driver, axis: &str, text: &str| {
+        d.click(&format!("effectControls.transition.param.center.{axis}"));
+        d.ok("ui.key", json!({"key": "Ctrl+A"}));
+        d.ok("ui.type", json!({"text": text}));
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(3);
+    };
+    let point = |d: &mut Driver| d.transition(id).unwrap()["params"]["center"]["Vec2"].clone();
+    edit_axis(&mut d, "x", "-20");
+    assert_eq!(point(&mut d), json!({"x":0.0,"y":-1.0}));
+    edit_axis(&mut d, "y", "99999");
+    edit_axis(&mut d, "x", "99999");
+    assert_eq!(point(&mut d), json!({"x":width,"y":height}));
+    edit_axis(&mut d, "y", "-1");
+    assert_eq!(point(&mut d), json!({"x":width,"y":0.0}));
     d.exec("sequence.setTransition", json!({"transition":id,"params":{"roundness":17,"angle":47,"center":[14,18]}}));
     d.frames(3);
     d.click("effectControls.transition.param.center.reset");

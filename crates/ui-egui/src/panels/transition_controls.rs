@@ -235,7 +235,8 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             }
             let draw = |ui: &mut egui::Ui| {
                 field.show(ui, |ui, _| {
-                    super::effect_controls::values::show(app, ui, &super::effect_controls::values::ParamTarget::Transition { id, key }, pd, value);
+                    let target = super::effect_controls::values::ParamTarget::Transition { id, key, bound_center: iris };
+                    super::effect_controls::values::show(app, ui, &target, pd, value);
                 });
             };
             if iris && pd.id == "angle" && x.effect.f64_at("roundness", filmcraft_time::Tick::ZERO) >= 100.0 {
