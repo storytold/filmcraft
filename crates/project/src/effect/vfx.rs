@@ -108,16 +108,16 @@ fn lighting_effects() -> EffectDef {
         ps.push(grp(ch(ids[0], "Light Type", LIGHT_TYPES, if i == 0 { 3 } else { 0 }), g));
         ps.push(grp(col(ids[1], "Light Color", [1.0, 1.0, 1.0, 1.0]), g));
         ps.push(grp(pt(ids[2], "Center", f64::NAN, f64::NAN), g));
-        ps.push(grp(fs(ids[3], "Major Radius", 20.0, (0.0, 100.0), (0.0, 100.0), "", 1), g));
+        ps.push(grp(fs(ids[3], "Major Radius", 30.0, (0.0, 100.0), (0.0, 100.0), "", 1), g));
         ps.push(grp(fs(ids[4], "Minor Radius", 20.0, (0.0, 100.0), (0.0, 100.0), "", 1), g));
-        ps.push(grp(ang(ids[5], "Angle", 0.0), g));
-        ps.push(grp(fs(ids[6], "Intensity", 20.0, (-100.0, 100.0), (-100.0, 100.0), "", 1), g));
+        ps.push(grp(ang(ids[5], "Angle", 225.0), g));
+        ps.push(grp(fs(ids[6], "Intensity", 30.0, (-100.0, 100.0), (-100.0, 100.0), "", 1), g));
         ps.push(grp(f(ids[7], "Focus", 50.0, 0.0, 100.0, ""), g));
     }
     ps.push(col("ambient_color", "Ambience Light Color", [1.0, 1.0, 1.0, 1.0]));
     ps.push(fs("ambient", "Ambience Intensity", 20.0, (-100.0, 100.0), (-100.0, 100.0), "", 1));
     ps.push(fs("gloss", "Surface Gloss", 0.0, (-100.0, 100.0), (-100.0, 100.0), "", 1));
-    ps.push(fs("material", "Surface Material", 0.0, (-100.0, 100.0), (-100.0, 100.0), "", 1));
+    ps.push(fs("material", "Surface Material", 45.0, (-100.0, 100.0), (-100.0, 100.0), "", 1));
     ps.push(fs("exposure", "Exposure", 0.0, (-100.0, 100.0), (-100.0, 100.0), "", 1));
     ps.push(fs("bump_height", "Bump Height", 0.0, (-100.0, 100.0), (-100.0, 100.0), "", 1));
     ps.push(b("white_high", "White Is High", true));
