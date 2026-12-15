@@ -354,7 +354,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
             && w > 3.0
             && let Some(peaks) = app.tl.peaks.peaks_for(app, Some(cx.painter.ctx()), it.item, it.audio_stream)
         {
-            waveforms::paint(cx, face, visible, it, peaks, app.ui.extras.dynamic_waveforms);
+            waveforms::paint(cx, face, visible, it, peaks, app.ui.extras.dynamic_waveforms, app.session.prefs.timeline.boost_quiet_waveforms);
         }
         let sx = cx.style_cx();
         let tokens = &sx.tokens;

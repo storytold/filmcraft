@@ -133,6 +133,104 @@ fn compat_presets_map_other_editors() {
 }
 
 #[test]
+fn edit_preset_switches_tools_and_source_edits_and_preserves_other_panels() {
+    for platform in [Platform::Windows, Platform::Linux, Platform::Mac] {
+        let mut s = Session { shortcuts: Shortcuts::for_platform(platform), ..Session::default() };
+        with_ui_commands(&mut s);
+        let deletes = |s: &Session| {
+            ["Project", "Script", "Source", "Program", "History", "Text"]
+                .map(|panel| ["Backspace", "Delete", "Shift+Backspace", "Shift+Delete"].map(|key| runs(&s.shortcuts, key, Some(panel), platform)))
+        };
+        let original = deletes(&s);
+        s.execute("shortcuts.loadPreset", json!({"name":"Edit (A B T, F9 F10)"})).unwrap();
+        for (key, id) in [
+            ("F9", "source.insert"),
+            ("F10", "source.overwrite"),
+            ("B", "tool.razor"),
+            ("F", "sequence.matchFrame"),
+            ("D", "clip.enable"),
+            ("Cmd+B", "sequence.addEdit"),
+            ("Alt+X", "markers.clearInOut"),
+            (",", "trim.backward"),
+            (".", "trim.forward"),
+        ] {
+            assert_eq!(runs(&s.shortcuts, key, Some("Timeline"), platform).as_deref(), Some(id), "{platform:?} {key}");
+        }
+        assert_eq!(deletes(&s), original);
+        assert_eq!(runs(&s.shortcuts, "Shift+Delete", Some("Timeline"), platform).as_deref(), Some("edit.rippleDelete"));
+        s.execute("shortcuts.loadPreset", json!({"name":"FilmCraft Default"})).unwrap();
+        assert_eq!(runs(&s.shortcuts, ",", Some("Timeline"), platform).as_deref(), Some("source.insert"));
+        assert_eq!(runs(&s.shortcuts, "Delete", Some("Timeline"), platform).as_deref(), Some("edit.clear"));
+    }
+}
+
+#[test]
+fn edit_preset_zooms_the_timeline_instead_of_resizing_tracks() {
+    for platform in [Platform::Windows, Platform::Linux, Platform::Mac] {
+        let mut s = Session { shortcuts: Shortcuts::for_platform(platform), ..Session::default() };
+        s.shortcuts.register_external(vec![
+            CommandInfo::new("view.zoomIn", "Zoom In", &["View"], Some("=")),
+            CommandInfo::new("view.zoomOut", "Zoom Out", &["View"], Some("-")),
+            CommandInfo::new("timeline.increaseVideoHeight", "Increase Video Tracks Height", &[], None),
+            CommandInfo::new("timeline.decreaseVideoHeight", "Decrease Video Tracks Height", &[], None),
+        ]);
+        let command = |s: &Session, key| runs(&s.shortcuts, key, Some("Timeline"), platform);
+        s.execute("shortcuts.loadPreset", json!({"name":shortcuts::RESOLVE_PRESET})).unwrap();
+        assert_eq!(command(&s, "Cmd+=").as_deref(), Some("view.zoomIn"));
+        assert_eq!(command(&s, "Cmd+-").as_deref(), Some("view.zoomOut"));
+        assert_eq!(command(&s, "=").as_deref(), Some("view.zoomIn"));
+        assert_eq!(command(&s, "-").as_deref(), Some("view.zoomOut"));
+        s.execute("shortcuts.loadPreset", json!({"name":shortcuts::DEFAULT_PRESET})).unwrap();
+        assert_eq!(command(&s, "Cmd+=").as_deref(), Some("timeline.increaseVideoHeight"));
+        assert_eq!(command(&s, "Cmd+-").as_deref(), Some("timeline.decreaseVideoHeight"));
+    }
+}
+
+#[test]
+fn edit_preset_clears_or_ripples_the_middle_clip_and_undo_restores_it() {
+    for platform in [Platform::Windows, Platform::Linux, Platform::Mac] {
+        let mut s = Session { shortcuts: Shortcuts::for_platform(platform), ..Session::default() };
+        with_ui_commands(&mut s);
+        s.execute("shortcuts.loadPreset", json!({"name":shortcuts::RESOLVE_PRESET})).unwrap();
+        s.execute("file.newSequence", json!({"fps":25,"video":1,"audio":0})).unwrap();
+        let matte = s.execute("file.newColorMatte", json!({"seconds":1,"color":"#006699"})).unwrap()["item"].clone();
+        for second in 0..3 {
+            s.execute("timeline.place", json!({"item":matte,"track":"V1","seconds":second})).unwrap();
+        }
+        let layout = |s: &Session| s.active_sequence().unwrap().video_tracks[0].items.iter().map(|c| (c.id, c.start, c.duration)).collect::<Vec<_>>();
+        let before = layout(&s);
+        assert_eq!(before.len(), 3);
+        assert_eq!(before[0].1 + before[0].2, before[1].1);
+        assert_eq!(before[1].1 + before[1].2, before[2].1);
+        for (key, command, last) in [("Backspace", "edit.clear", before[2].1), ("Delete", "edit.rippleDelete", before[1].1)] {
+            s.execute("timeline.select", json!({"clips":[before[1].0.0]})).unwrap();
+            let resolved = runs(&s.shortcuts, key, Some("Timeline"), platform).unwrap();
+            assert_eq!(resolved, command, "{platform:?} {key}");
+            s.execute(&resolved, json!({})).unwrap();
+            assert_eq!(layout(&s), [before[0], (before[2].0, last, before[2].2)], "{platform:?} {key}");
+            s.execute("edit.undo", json!({})).unwrap();
+            assert_eq!(layout(&s), before);
+        }
+    }
+}
+
+#[test]
+fn edit_preset_preserves_a_saved_timeline_delete_override() {
+    let dir = temp_dir("edit-delete");
+    let mut s = Session::default();
+    s.shortcuts.set_dir(&dir);
+    s.execute("shortcuts.loadPreset", json!({"name":shortcuts::RESOLVE_PRESET})).unwrap();
+    s.execute("shortcuts.set", json!({"command":"edit.clear","keys":"Delete","panel":"Timeline","add":true})).unwrap();
+    s.execute("shortcuts.savePreset", json!({"name":"Custom clear"})).unwrap();
+    let mut reopened = Session::default();
+    reopened.shortcuts.set_dir(&dir);
+    for (name, command) in [(shortcuts::RESOLVE_PRESET, "edit.rippleDelete"), ("Custom clear", "edit.clear")] {
+        reopened.execute("shortcuts.loadPreset", json!({"name":name})).unwrap();
+        assert_eq!(runs(&reopened.shortcuts, "Delete", Some("Timeline"), Platform::current()).as_deref(), Some(command));
+    }
+}
+
+#[test]
 fn custom_presets_persist_export_and_import() {
     let dir = temp_dir("presets");
     let mut s = Session::default();
