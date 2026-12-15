@@ -600,7 +600,7 @@ mod tests {
             Some(AudioBuffer { sample_rate: 48_000, channels: vec![ch] })
         };
         let mut it = item(100.0);
-        it.id = filmcraft_project::ClipId(6466_001);
+        it.id = filmcraft_project::ClipId(6_466_001);
         it.duration = Tick::from_seconds_f64(30.0);
         it.source_in = Tick::ZERO;
         it.maintain_pitch = true;

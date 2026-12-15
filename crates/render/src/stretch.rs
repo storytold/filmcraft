@@ -328,13 +328,13 @@ mod tests {
             .expect("track item")
         };
         let (a0, n) = (5 * i64::from(sr), 2 * sr as usize);
-        let whole = read_span(&item(6466_010), &sound, a0, n, sr, 2).expect("fits one read");
+        let whole = read_span(&item(6_466_010), &sound, a0, n, sr, 2).expect("fits one read");
         let calls = Cell::new(0);
         let counted = |m: i64, len: usize| {
             calls.set(calls.get() + 1);
             sound(m, len)
         };
-        let split = read(&item(6466_011), &counted, a0, n, sr, 2).expect("split read");
+        let split = read(&item(6_466_011), &counted, a0, n, sr, 2).expect("split read");
         assert!(calls.get() > 1, "the request was taken in one read");
         assert_eq!(split.channels[0].len(), n);
         let worst = whole.channels[0].iter().zip(&split.channels[0]).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
