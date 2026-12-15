@@ -237,6 +237,41 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
         Divider::horizontal().show(ui);
         let plateau = x.effect.effect == "plateau_wipe";
         for pd in def.map(|d| d.params.as_slice()).unwrap_or(&[]) {
+            if !visible_parameter(&x.effect, pd.id) {
+                continue;
+            }
+            let inactive = x.effect.effect == "radial_blur"
+                && pd.id == "variation"
+                && !x.effect.param("slices").and_then(|p| p.value.as_f64()).is_some_and(|v| v.round() > 0.0);
+            let lighting_reset = !inactive
+                && matches!(
+                    (x.effect.effect.as_str(), pd.id),
+                    ("cross_zoom" | "directional_blur_transition", "exposure")
+                        | ("zoom_blur", "zoom_amount" | "zoom_direction" | "vertigo" | "blur_amount" | "aberration" | "exposure")
+                        | ("burn_chroma" | "chroma_leak" | "flare" | "flash" | "glow", "dissolve_duration")
+                        | ("glow", "intensity" | "highlights")
+                        | ("light_leak", "spot_amount" | "spot_feather" | "light_duration" | "dissolve_duration")
+                        | ("radial_blur", "blur_amount" | "turn_direction" | "slices" | "variation" | "dissolve_duration" | "exposure")
+                        | ("ray", "ray_length" | "softness" | "angle" | "wipe_feather" | "colorize" | "exposure")
+                        | (
+                            "solarize",
+                            "glow_amount"
+                                | "angle"
+                                | "length"
+                                | "thickness"
+                                | "red_gain"
+                                | "green_gain"
+                                | "blue_gain"
+                                | "contrast"
+                                | "desaturation"
+                                | "dissolve_duration"
+                        )
+                        | ("stripe", "lanes" | "lane_angle" | "timing_offset" | "length" | "thickness" | "edge_feather" | "colorize")
+                        | ("phosphor", "softness" | "feather" | "colorize")
+                        | ("light_sweep", "sweep_width" | "wipe_feather" | "intensity")
+                        | ("lens_blur", "edges" | "roundness" | "rotation" | "fringe" | "gain")
+                        | ("flash", "ease_in" | "ease_out")
+                );
             if plateau && pd.id != "style" && plateau_step_field(pd.id) == plateau_lift(&x.effect) {
                 continue;
             }
@@ -246,48 +281,14 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             if radial && ((iris && pd.id == "corner") || (!iris && matches!(pd.id, "center" | "angle" | "roundness"))) {
                 continue;
             }
-            if !visible_parameter(&x.effect, pd.id) {
-                continue;
-            }
-            let inactive = x.effect.effect == "radial_blur"
-                && pd.id == "variation"
-                && !x.effect.param("slices").and_then(|p| p.value.as_f64()).is_some_and(|v| v.round() > 0.0);
             let value = x.effect.params.get(pd.id).map_or_else(|| x.effect.missing_value(pd), |p| &p.value);
             let label = crate::i18n::t(pd.label);
             let mut reset = false;
             let mut field = Field::new(label.to_string());
-            if (iris && matches!(pd.id, "center" | "roundness"))
-                || (!inactive
-                    && matches!(
-                        (x.effect.effect.as_str(), pd.id),
-                        ("flicker", "hold_frames" | "blend")
-                            | ("plateau_wipe", "lift_a" | "lift_b")
-                            | ("cross_zoom" | "directional_blur_transition", "exposure")
-                            | ("zoom_blur", "zoom_amount" | "zoom_direction" | "vertigo" | "blur_amount" | "aberration" | "exposure")
-                            | ("burn_chroma" | "chroma_leak" | "flare" | "flash" | "glow", "dissolve_duration")
-                            | ("glow", "intensity" | "highlights")
-                            | ("light_leak", "spot_amount" | "spot_feather" | "light_duration" | "dissolve_duration")
-                            | ("radial_blur", "blur_amount" | "turn_direction" | "slices" | "variation" | "dissolve_duration" | "exposure")
-                            | ("ray", "ray_length" | "softness" | "angle" | "wipe_feather" | "colorize" | "exposure")
-                            | (
-                                "solarize",
-                                "glow_amount"
-                                    | "angle"
-                                    | "length"
-                                    | "thickness"
-                                    | "red_gain"
-                                    | "green_gain"
-                                    | "blue_gain"
-                                    | "contrast"
-                                    | "desaturation"
-                                    | "dissolve_duration"
-                            )
-                            | ("stripe", "lanes" | "lane_angle" | "timing_offset" | "length" | "thickness" | "edge_feather" | "colorize")
-                            | ("phosphor", "softness" | "feather" | "colorize")
-                            | ("light_sweep", "sweep_width" | "wipe_feather" | "intensity")
-                            | ("lens_blur", "edges" | "roundness" | "rotation" | "fringe" | "gain")
-                            | ("flash", "ease_in" | "ease_out")
-                    ))
+            if (x.effect.effect == "flicker" && matches!(pd.id, "hold_frames" | "blend"))
+                || (iris && matches!(pd.id, "center" | "roundness"))
+                || (plateau && matches!(pd.id, "lift_a" | "lift_b"))
+                || lighting_reset
             {
                 field = field.trailing(|ui, _| {
                     let name = format!("{} {label}", tl!("Reset"));

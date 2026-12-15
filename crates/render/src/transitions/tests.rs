@@ -1264,18 +1264,6 @@ fn every_parameter_changes_the_picture() {
         for pd in &d.params {
             let Some(v) = changed(pd) else { continue };
             let mut base = base.clone();
-            if d.id == "radial_wipe" {
-                if pd.id == "corner" {
-                    base.param_mut("style").unwrap().value = ParamValue::Choice(0);
-                } else if pd.id == "angle" {
-                    base.param_mut("roundness").unwrap().value = ParamValue::Float(0.);
-                }
-            }
-            if pd.id == "border_color"
-                && let Some(bw) = base.params.get_mut("border_width")
-            {
-                bw.value = ParamValue::Float(6.0);
-            }
             if d.id == "stripe" {
                 match pd.id {
                     "stripes" | "angle" => base.param_mut("style").unwrap().value = ParamValue::Choice(0),
@@ -1302,6 +1290,18 @@ fn every_parameter_changes_the_picture() {
             }
             if d.id == "light_sweep" && matches!(pd.id, "width" | "amount") {
                 base.param_mut("style").unwrap().value = ParamValue::Choice(0);
+            }
+            if d.id == "radial_wipe" {
+                if pd.id == "corner" {
+                    base.param_mut("style").unwrap().value = ParamValue::Choice(0);
+                } else if pd.id == "angle" {
+                    base.param_mut("roundness").unwrap().value = ParamValue::Float(0.);
+                }
+            }
+            if pd.id == "border_color"
+                && let Some(bw) = base.params.get_mut("border_width")
+            {
+                bw.value = ParamValue::Float(6.0);
             }
             if d.id == "stretch_wipe" && pd.id == "angle" {
                 base.param_mut("direction").unwrap().value = ParamValue::Choice(4);
