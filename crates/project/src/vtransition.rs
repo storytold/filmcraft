@@ -44,6 +44,10 @@ const WIPE: &[&str] = &["Video Transitions", "Wipe"];
 
 /// Direction choices (index 3, "From West", moves left → right).
 pub const DIR_OPTS: &[&str] = &["From North", "From East", "From South", "From West"];
+// Keep the four stored cardinal indices and leave every other transition's menu alone.
+const STRETCH_DIRECTIONS: &[&str] = &[DIR_OPTS[0], DIR_OPTS[1], DIR_OPTS[2], DIR_OPTS[3], "Custom"];
+/// Direction index that enables Stretch Wipe's angle.
+pub const STRETCH_CUSTOM: u32 = 4;
 pub const AA_OPTS: &[&str] = &["Off", "Low", "Medium", "High"];
 pub const AXIS_OPTS: &[&str] = &["Horizontal", "Vertical"];
 pub const CORNER_OPTS: &[&str] = &["Top Left", "Top Right", "Bottom Right", "Bottom Left"];
@@ -387,7 +391,13 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
                 border(),
             ),
         ),
-        tr("stretch_wipe", "Stretch Wipe", WIPE, m, vec![direction(), num("stretch", "Stretch", 200.0, 2000.0, "px")]),
+        tr(
+            "stretch_wipe",
+            "Stretch Wipe",
+            WIPE,
+            m,
+            vec![ch("direction", "Direction", STRETCH_DIRECTIONS, 3), angle("angle", "Wipe Angle", 0.0), num("stretch", "Stretch", 200.0, 2000.0, "px")],
+        ),
         // ---- Legacy ----
         tr("additive_dissolve_legacy", "Additive Dissolve (Legacy)", LEGACY_VIDEO_TRANSITIONS, A, vec![]),
         tr("barn_doors", "Barn Doors", LEGACY_VIDEO_TRANSITIONS, A, with(vec![ch("orientation", "Orientation", AXIS_OPTS, 1)], border())),
