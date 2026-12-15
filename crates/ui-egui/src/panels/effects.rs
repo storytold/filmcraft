@@ -444,7 +444,8 @@ fn preset_grid(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 }
 
 /// Whether the Effects panel's search shows `d` for `filter`: its label in the interface language,
-/// or a name the effect used to have (`"Lumetri"` still finds Color Grading).
+/// or a search alias (`"Lumetri"` still finds Color Grading, `"Color Mixer"` finds Channel Mix,
+/// `"Motion Tile"` finds Clone).
 fn matches_effect(d: &filmcraft_project::EffectDef, filter: &str) -> bool {
     crate::i18n::matches_query(d.name, filter) || filmcraft_project::search_aliases(d).iter().any(|alias| crate::i18n::matches_query(alias, filter))
 }
@@ -504,6 +505,83 @@ mod tests {
         for query in ["Gaussian", "Ultra", "Scopes"] {
             assert!(!shows(&mut app, query), "query `{query}` must not show Color Grading");
         }
+    }
+
+    /// #6205: the current reference names find the closest FilmCraft effects — "Color Mixer"
+    /// finds Channel Mix and "Motion Tile" finds Clone — once each, in any case, while the
+    /// existing names keep working and related-but-different effects are not conflated.
+    #[test]
+    fn effects_search_finds_channel_mix_and_clone_by_their_current_names() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let host = craft::ui::runtime::windows::WindowHost::of(&ctx);
+        host.keep_access_tree();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(400.0, 600.0));
+        let count = |app: &mut FilmcraftApp, query: &str, key: &str| {
+            app.ui.effects_search = query.to_string();
+            for _ in 0..3 {
+                // the preset thumbnails' uploads have no renderer here
+                ctx.run_ui(egui::RawInput::default(), |ui| show(app, ui, rect)).textures_delta.clear();
+            }
+            host.access_tree_view(egui::ViewportId::ROOT).map(|tree| tree.find_key(key).len()).unwrap_or(0)
+        };
+        for query in ["Color Mixer", "color mixer", "COLOR MIXER", "Channel Mix", "channel mix"] {
+            assert_eq!(count(&mut app, query, "effects.item.channel_mix"), 1, "query `{query}` must find Channel Mix exactly once");
+        }
+        for query in ["Motion Tile", "motion tile", "MOTION TILE", "Clone", "clone"] {
+            assert_eq!(count(&mut app, query, "effects.item.clone"), 1, "query `{query}` must find Clone exactly once");
+        }
+        // The search is a case-insensitive substring match on the label or an alias, so a
+        // related name is a different result, never an equivalent one: the audio Channel Mixer
+        // is not the video Channel Mix, in either direction.
+        assert_eq!(count(&mut app, "Color Mixer", "effects.item.channel_mixer_a"), 0, "`Color Mixer` must not show the audio Channel Mixer");
+        assert_eq!(count(&mut app, "Channel Mixer", "effects.item.channel_mixer_a"), 1, "`Channel Mixer` must still find the audio Channel Mixer");
+        assert_eq!(count(&mut app, "Channel Mixer", "effects.item.channel_mix"), 0, "`Channel Mixer` must not show the video Channel Mix");
+        assert_eq!(count(&mut app, "Motion Tile", "effects.item.channel_mix"), 0, "`Motion Tile` must not show Channel Mix");
+        assert_eq!(count(&mut app, "Color Mixer", "effects.item.clone"), 0, "`Color Mixer` must not show Clone");
+    }
+
+    /// #6205: in a translated UI the English current names still find Channel Mix and Clone,
+    /// and so do their translated display labels.
+    #[test]
+    fn effects_search_current_names_work_in_a_translated_ui() {
+        struct RestoreLang(egui::Context, craft::i18n::Lang);
+        impl Drop for RestoreLang {
+            fn drop(&mut self) {
+                crate::i18n::set_lang(&self.0, self.1);
+            }
+        }
+
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let host = craft::ui::runtime::windows::WindowHost::of(&ctx);
+        host.keep_access_tree();
+        let prev = crate::i18n::lang();
+        let _restore = RestoreLang(ctx.clone(), prev);
+        let fr = crate::i18n::code_lang("fr").expect("French catalog is bundled");
+        crate::i18n::set_lang(&ctx, fr);
+        assert_eq!(crate::i18n::t("Channel Mix"), "Mixage des canaux", "sanity check: Channel Mix is a French catalog key");
+        assert_eq!(crate::i18n::t("Clone"), "Cloner", "sanity check: Clone is a French catalog key");
+
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(400.0, 600.0));
+        let count = |app: &mut FilmcraftApp, query: &str, key: &str| {
+            app.ui.effects_search = query.to_string();
+            for _ in 0..3 {
+                ctx.run_ui(egui::RawInput::default(), |ui| show(app, ui, rect)).textures_delta.clear();
+            }
+            host.access_tree_view(egui::ViewportId::ROOT).map(|tree| tree.find_key(key).len()).unwrap_or(0)
+        };
+        for (query, key) in [
+            ("Color Mixer", "effects.item.channel_mix"),
+            ("Mixage des canaux", "effects.item.channel_mix"),
+            ("Motion Tile", "effects.item.clone"),
+            ("Cloner", "effects.item.clone"),
+        ] {
+            assert_eq!(count(&mut app, query, key), 1, "in French, query `{query}` must find `{key}` exactly once");
+        }
+        assert_eq!(count(&mut app, "Color Mixer", "effects.item.channel_mixer_a"), 0, "in French, `Color Mixer` must not show the audio Channel Mixer");
     }
 
     /// User and imported preset leaves and folders whose text happens to match a UI catalog key

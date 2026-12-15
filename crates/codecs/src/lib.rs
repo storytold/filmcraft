@@ -67,6 +67,18 @@ pub enum CodecError {
 
 pub type Result<T> = std::result::Result<T, CodecError>;
 
+/// What a read that an open can go on without gave: `None` where it failed. A read of bytes still
+/// being fetched (`WouldBlock`, see [`filmcraft_media::pending`]) fails the open instead, which the
+/// media pool and the web import retry once the bytes are there, rather than going without what
+/// those bytes say for as long as the source stays open.
+pub(crate) fn unless_fetching<T>(read: std::io::Result<T>) -> Result<Option<T>> {
+    match read {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(CodecError::Container(e.to_string())),
+        Err(_) => Ok(None),
+    }
+}
+
 impl From<CodecError> for filmcraft_media::MediaError {
     fn from(e: CodecError) -> Self {
         match e {

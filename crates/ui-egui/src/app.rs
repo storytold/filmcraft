@@ -51,6 +51,7 @@ impl FilmcraftApp {
             edit_marks: Default::default(),
             key_moves: Default::default(),
             line_grabs: Default::default(),
+            volumes_drag: None,
             corner_drag: None,
             holds: Default::default(),
             pending_relink: None,
@@ -121,6 +122,7 @@ impl FilmcraftApp {
             dock_key_focus: None,
             dock_frame_input: false,
             dock_last_frame_input: false,
+            dock_forwarded_keys_frame: None,
             control_input_only: false,
             engine_call: false,
             native_window_focused: None,
@@ -146,6 +148,8 @@ impl FilmcraftApp {
             timeline_view_of: None,
             window_files: Vec::new(),
             timeline_view_last: None,
+            timeline_setup: None,
+            timeline_setup_unsaved: false,
             fps: 60.0,
             last_time: 0.0,
             tl: Default::default(),
@@ -475,6 +479,7 @@ impl FilmcraftApp {
             // Setup and fresh-input handling happen where `RawInput::events` are available. Pass 1+
             // has no new events and must not re-run a click, shortcut or drop.
             self.apply_prefs(&ctx);
+            self.keep_timeline_setup(ctx.input(|i| i.pointer.any_down()), false);
             self.sync_timeline_view();
             self.ui.script.sync_project(&self.session.project_instance, &self.session.state.script_tabs);
             self.ui.project_panel.sync_project(&self.session.project_instance);
@@ -548,6 +553,7 @@ impl eframe::App for FilmcraftApp {
     fn on_exit(&mut self) {
         self.cancel_control();
         self.remember_layout();
+        self.keep_timeline_setup(false, true);
         // Flush the recovery journal and stop the auto-save worker; a session with nothing unsaved
         // removes its journal, one with unsaved changes keeps it for the next launch.
         self.session.shutdown();

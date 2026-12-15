@@ -74,7 +74,10 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
     };
     match (&pd.kind, value) {
         (ParamKind::Float { min, max, soft_min, soft_max, unit, decimals }, ParamValue::Float(v)) => {
-            let events = NumberField::new(label, Bind::given(Some(*v)))
+            // Older transitions can store a fractional seed. Show the integer the renderer
+            // samples (including its f32 conversion) without rewriting the saved edit.
+            let shown = if matches!(target, ParamTarget::Transition { .. }) && pd.id == "seed" { f64::from((*v as f32).max(0.0).trunc()) } else { *v };
+            let events = NumberField::new(label, Bind::given(Some(shown)))
                 .range(*min..=*max)
                 .step(10_f64.powi(-i32::from(*decimals)))
                 .scrub_step(((soft_max - soft_min) / 400.0).max(0.01))
@@ -102,6 +105,20 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             apply(app, target, pd.id, events.filter_map(|v| v.map(|v| json!(v))), json!(v));
         }
         (ParamKind::Point, ParamValue::Vec2(p)) => {
+            // A transition's unset center follows the frame. Editing one axis must send
+            // the other axis as a coordinate too, since JSON cannot carry the NaN default.
+            let mut p = *p;
+            if matches!(target, ParamTarget::Transition { .. })
+                && pd.id == "center"
+                && let Some(seq) = app.session.active_sequence()
+            {
+                if !p.x.is_finite() {
+                    p.x = f64::from(seq.settings.width) / 2.0;
+                }
+                if !p.y.is_finite() {
+                    p.y = f64::from(seq.settings.height) / 2.0;
+                }
+            }
             Row::new().show(ui, |ui, _| {
                 for (axis, current, other) in [("x", p.x, p.y), ("y", p.y, p.x)] {
                     let events = NumberField::new(format!("{label} {axis}"), Bind::given(Some(current)))
