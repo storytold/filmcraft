@@ -447,19 +447,21 @@ fn uses_shared_hdr_white(target: Target) -> bool {
     matches!(target, Target::Sequence(_) | Target::SequencePlan(..) | Target::SequenceLive(_) | Target::Item(_))
 }
 
-/// Finished plans, bounded by count and bytes (oldest use evicted first), while keeping the
-/// bounded preroll / active-playback frames of playing monitors until presentation.
+/// Finished plans, bounded by count and bytes (oldest use evicted first), while keeping paused
+/// on-screen plans ([`ON_SCREEN_KEPT`]) and bounded preroll / active-playback frames of playing
+/// monitors until presentation.
 struct PlanCache {
     map: HashMap<FrameKey, (Arc<GpuPlan>, u64, usize)>,
     clock: u64,
     bytes: usize,
     budget: usize,
+    on_screen: VecDeque<FrameKey>,
     playing: VecDeque<Playing>,
 }
 
 impl Default for PlanCache {
     fn default() -> Self {
-        Self { map: HashMap::new(), clock: 0, bytes: 0, budget: Self::BUDGET, playing: VecDeque::new() }
+        Self { map: HashMap::new(), clock: 0, bytes: 0, budget: Self::BUDGET, on_screen: VecDeque::new(), playing: VecDeque::new() }
     }
 }
 
@@ -481,6 +483,18 @@ impl PlanCache {
         self.bytes = self.map.values().map(|(_, _, b)| *b).fold(0usize, usize::saturating_add);
     }
 
+    fn show(&mut self, k: FrameKey) {
+        if self.on_screen.front() == Some(&k) {
+            return;
+        }
+        self.on_screen.retain(|x| *x != k);
+        self.on_screen.push_front(k);
+        if self.on_screen.len() > ON_SCREEN_KEPT {
+            self.on_screen.truncate(ON_SCREEN_KEPT);
+            self.evict();
+        }
+    }
+
     fn play(&mut self, at: FrameKey, dir: i64, ahead: i64, preroll: Option<i64>) {
         self.playing.retain(|p| !(p.at.target == at.target && p.at.size == at.size));
         self.playing.push_front(Playing { at, dir, ahead, preroll, when: Instant::now() });
@@ -500,7 +514,10 @@ impl PlanCache {
         if self.map.len() <= Self::MAX && self.bytes <= self.budget {
             return;
         }
-        let protected: HashSet<FrameKey> = self.playing.iter().flat_map(|p| p.kept(self.map.keys())).collect();
+        let mut protected: HashSet<FrameKey> = self.on_screen.iter().copied().collect();
+        for p in &self.playing {
+            protected.extend(p.kept(self.map.keys()));
+        }
         let mut v: Vec<(u64, FrameKey, usize)> = self.map.iter().filter(|(k, _)| !protected.contains(k)).map(|(k, v)| (v.1, *k, v.2)).collect();
         v.sort_unstable_by_key(|x| x.0);
         for (_, k, b) in v {
@@ -1239,7 +1256,7 @@ impl FrameServer {
         let FrameRequest { key, time, scale, project, priority: prio, prefetch, scrub, mut catch_up, view, shown } = request;
         let hit = || self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_hits += 1;
         let now = Instant::now();
-        let cached = {
+        let image_cached = {
             let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
             c.drop_stopped(now);
             if scrub {
@@ -1250,11 +1267,15 @@ impl FrameServer {
             }
             c.map.contains_key(&key) || c.hdr.contains_key(&key)
         };
-        let cached = cached || {
+        let plan_cached = {
             let mut plans = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
             plans.drop_stopped(now);
+            if shown && !prefetch && matches!(key.target, Target::SequencePlan(..) | Target::SequencePlanHdr(..)) {
+                plans.show(key);
+            }
             plans.map.contains_key(&key)
         };
+        let cached = image_cached || plan_cached;
         if cached && !scrub {
             hit();
             return;
@@ -3900,6 +3921,41 @@ mod tests {
         let mut plans = server.shared.plans.lock().unwrap();
         plans.drop_stopped(super::Instant::now() + super::PLAYING_STALE);
         assert!(plans.bytes <= plans.budget, "stopped playback must return PlanCache within budget: {} <= {}", plans.bytes, plans.budget);
+        drop(plans);
+
+        // Paused on-screen HDR Program plan larger than PlanCache.budget survives insert until
+        // pushed out of ON_SCREEN_KEPT.
+        let paused_key = FrameKey { target, frame: 50, size: 1000, revision: 1, draft: false };
+        server.shared.plans.lock().unwrap().budget = one_bytes / 2;
+        server.request(paused_key, filmcraft_time::Tick::ZERO, 1.0, &p, 0);
+        server.shared.plans.lock().unwrap().insert(paused_key, make_plan());
+        assert!(server.is_ready(&paused_key), "paused on-screen HDR plan exceeding budget must stay cached");
+        for offset in 1..=(super::ON_SCREEN_KEPT as i64) {
+            let newer = FrameKey { frame: 50 + offset, ..paused_key };
+            server.request(newer, filmcraft_time::Tick::ZERO, 1.0, &p, 0);
+        }
+        assert!(!server.is_ready(&paused_key), "plan pushed out of ON_SCREEN_KEPT must be evicted past budget");
+
+        // An image-cache hit must still expire stale PlanCache::playing protection (no `||` short-circuit).
+        let img_key = FrameKey { target: Target::Item(filmcraft_project::ItemId(7)), frame: 0, size: 1000, revision: 0, draft: false };
+        server.shared.done.lock().unwrap().insert(img_key, Arc::new(super::Rgba { w: 1, h: 1, px: vec![0; 4] }));
+        {
+            let mut plans = server.shared.plans.lock().unwrap();
+            plans.budget = one_bytes / 2;
+            plans.on_screen.clear();
+            plans.playing.clear();
+            plans.playing.push_front(super::Playing {
+                at: start_key,
+                dir: 1,
+                ahead: 4,
+                preroll: Some(1),
+                when: super::Instant::now() - super::PLAYING_STALE - std::time::Duration::from_millis(50),
+            });
+            plans.insert(start_key, make_plan());
+            assert!(plans.map.contains_key(&start_key), "plan present before stale playing expires");
+        }
+        server.request(img_key, filmcraft_time::Tick::ZERO, 1.0, &p, 1);
+        assert!(!server.is_ready(&start_key), "image-cache hit must still expire stale PlanCache::playing protection");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

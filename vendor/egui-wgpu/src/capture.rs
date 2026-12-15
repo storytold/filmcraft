@@ -852,33 +852,57 @@ mod tests {
         };
         let mut capture = CaptureState::new(&device, size, wgpu::TextureFormat::Rgba16Float);
 
-        // Write distinct linear RGBA16F colors per row (including HDR highlight > 1.0 and mid-grey 0.5).
-        let row_f16: [[u16; 4]; 6] = [
-            [0x3c00, 0x0000, 0x0000, 0x3c00], // row 0: red 1.0
-            [0x0000, 0x3c00, 0x0000, 0x3c00], // row 1: green 1.0
-            [0x0000, 0x0000, 0x3c00, 0x3c00], // row 2: blue 1.0
-            [0x3800, 0x3800, 0x3800, 0x3c00], // row 3: linear 0.5 grey -> sRGB 188
-            [0x4000, 0x3800, 0x0000, 0x3c00], // row 4: HDR 2.0 red (clamped 255), 0.5 green (188)
-            [0x3800, 0x3800, 0x3800, 0x3800], // row 5: 50% translucent white -> premul 128
-        ];
-        let mut tex_bytes = Vec::with_capacity((size.width * size.height * 8) as usize);
-        for row in &row_f16 {
-            for _ in 0..size.width {
-                for ch in row {
-                    tex_bytes.extend_from_slice(&ch.to_le_bytes());
-                }
-            }
-        }
-        queue.write_texture(
-            capture.texture.as_image_copy(),
-            &tex_bytes,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(size.width * 8),
-                rows_per_image: Some(size.height),
+        // Paint distinct linear RGBA16F rows through a render pass (CaptureState::texture carries
+        // RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC without COPY_DST).
+        let fill_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("test_fill_hdr_rows"),
+            source: wgpu::ShaderSource::Wgsl(
+                r"
+@vertex
+fn vs_main(@builtin(vertex_index) idx: u32) -> @builtin(position) vec4<f32> {
+    var pos = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -3.0),
+        vec2<f32>(-1.0, 1.0),
+        vec2<f32>(3.0, 1.0),
+    );
+    return vec4<f32>(pos[idx], 0.0, 1.0);
+}
+
+@fragment
+fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let y = u32(pos.y);
+    if y == 0u { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }
+    if y == 1u { return vec4<f32>(0.0, 1.0, 0.0, 1.0); }
+    if y == 2u { return vec4<f32>(0.0, 0.0, 1.0, 1.0); }
+    if y == 3u { return vec4<f32>(0.5, 0.5, 0.5, 1.0); }
+    if y == 4u { return vec4<f32>(2.0, 0.5, 0.0, 1.0); }
+    return vec4<f32>(0.5, 0.5, 0.5, 0.5);
+}
+"
+                .into(),
+            ),
+        });
+        let fill_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("test_fill_hdr_rows"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &fill_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
             },
-            size,
-        );
+            fragment: Some(wgpu::FragmentState {
+                module: &fill_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::TextureFormat::Rgba16Float.into())],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
 
         let expected = [
             epaint::Color32::from_rgba_premultiplied(255, 0, 0, 255),
@@ -892,6 +916,24 @@ mod tests {
         // Force 3 chunks of 2 rows each by capping max_buffer_size to 2 padded rows.
         let limit = u64::from(capture.padding.padded_bytes_per_row) * 2;
         let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let view = capture.texture.create_view(&Default::default());
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("test_fill_hdr_rows"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&fill_pipeline);
+            pass.draw(0..3, 0..1);
+        }
         let readback = capture
             .copy_textures_with_limit(&device, None, &mut encoder, limit)
             .expect("chunked readback succeeds");

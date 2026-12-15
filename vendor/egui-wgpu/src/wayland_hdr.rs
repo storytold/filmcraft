@@ -801,19 +801,29 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&sock_path);
         let listener = UnixListener::bind(&sock_path).expect("bind test unix socket");
+        let (release_tx, release_rx) = mpsc::channel::<()>();
         let accept_thread = std::thread::spawn(move || {
-            // Accept the connection and keep it open without replying to simulate a hung compositor.
+            // Accept the connection and keep it open without replying until the test explicitly
+            // releases it, so peer disconnection cannot satisfy the deadline assertion.
             let _peer = listener.accept().ok();
-            std::thread::sleep(Duration::from_millis(250));
+            let _ = release_rx.recv();
         });
 
         let query = OutputQuery::default();
         let guard = query
             .try_acquire_worker_slot()
             .expect("initial worker slot must be free");
-        let result = read_output_with_timeout(1, &sock_path, Duration::from_millis(40));
-        drop(guard);
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker_path = sock_path.clone();
+        let worker_thread = std::thread::spawn(move || {
+            let result = read_output_with_timeout(1, &worker_path, Duration::from_millis(40));
+            drop(guard);
+            let _ = done_tx.send(result);
+        });
 
+        let result = done_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("stalled compositor roundtrip must finish at its 40 ms deadline while peer stays open");
         assert_eq!(
             result,
             QueryResult::Measured(None),
@@ -824,6 +834,9 @@ mod tests {
             0,
             "exiting timed-out worker must release its in-flight slot"
         );
+
+        let _ = release_tx.send(());
+        let _ = worker_thread.join();
         let _ = accept_thread.join();
         let _ = std::fs::remove_file(&sock_path);
     }
