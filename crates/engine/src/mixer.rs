@@ -842,7 +842,7 @@ fn slot_p(p: &Value, cmd: &str) -> Result<usize> {
 /// An insert's scalar parameter values (numbers; toggles as booleans) for `mixer.inspect`.
 fn insert_params(e: &filmcraft_project::EffectInstance) -> Value {
     let mut m = serde_json::Map::new();
-    for (k, p) in &e.params {
+    for (k, p) in e.params.iter().filter(|(k, _)| e.def().is_none_or(|d| d.param(k).is_some())) {
         let v = match &p.value {
             ParamValue::Bool(b) => json!(b),
             v => v.as_f64().map_or(Value::Null, |x| json!(x)),
@@ -903,7 +903,7 @@ fn set_insert(s: &mut Session, p: &Value) -> Result<Value> {
                     {
                         e.params.insert(k.clone(), filmcraft_project::Param::new(d.default.clone()));
                     }
-                    let par = e.param_mut(k).ok_or_else(|| bad("mixer.setInsert", format!("no parameter `{k}`")))?;
+                    let par = e.declared_param_mut(k).ok_or_else(|| bad("mixer.setInsert", format!("no parameter `{k}`")))?;
                     par.value = match (&par.value, v) {
                         (ParamValue::Bool(_), Value::Bool(b)) => ParamValue::Bool(*b),
                         (ParamValue::Choice(_), v) => ParamValue::Choice(v.as_u64().unwrap_or(0) as u32),

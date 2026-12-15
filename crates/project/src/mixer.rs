@@ -304,7 +304,7 @@ impl Track {
                         None => return false,
                     }
                 } else if let Some((slot, p)) = parse_fx_lane(k) {
-                    match self.effects.get_mut(slot).and_then(|e| e.param_mut(p)) {
+                    match self.effects.get_mut(slot).and_then(|e| e.declared_param_mut(p)) {
                         Some(par) => par.value = ParamValue::Float(v),
                         None => return false,
                     }

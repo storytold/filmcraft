@@ -1046,7 +1046,8 @@ fn write_reference_signs(project: &mut shared::Project) {
 }
 
 /// The other half of [`write_reference_signs`]: FCP7 XML, FCPXML and Premiere projects hold the
-/// reference's directions, so every instance read from them carries the flag.
+/// reference's directions, so every instance read from them carries the flag (and a Convolution
+/// Reverb the true-stereo flag; its mono sum has no values to turn round on the way out).
 fn read_reference_signs(project: &mut film::Project) {
     for item in project.items.values_mut() {
         let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
@@ -1054,6 +1055,10 @@ fn read_reference_signs(project: &mut film::Project) {
             for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
                 if !film::effect::reference_sign_params(&e.effect).is_empty() {
                     e.params.insert(film::effect::REFERENCE_SIGN.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+                // the reference keeps the channels of a Convolution Reverb apart (#6503)
+                if e.effect == "convolution_reverb" {
+                    e.params.insert(film::effect::REFERENCE_STEREO.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
             }
         }

@@ -120,6 +120,23 @@ fn submixes_sends_and_inserts() {
     assert!(a1(&s).effects.is_empty());
 }
 
+/// #6503: the hidden `reference_stereo` flag on a new Convolution Reverb insert is not a parameter:
+/// `mixer.inspect` doesn't list it, `mixer.setInsert` refuses it and `mixer.setValue` leaves it alone.
+#[test]
+fn convolution_reverb_insert_flag_is_not_a_parameter() {
+    let mut s = demo();
+    s.execute("mixer.addInsert", json!({"strip": "A1", "effect": "convolution_reverb"})).unwrap();
+    let flag = |s: &Session| a1(s).effects[0].params.get("reference_stereo").map(|p| p.value.clone());
+    assert_eq!(flag(&s), Some(ParamValue::Bool(true)));
+    assert!(s.execute("mixer.setInsert", json!({"strip": "A1", "slot": 0, "params": {"reference_stereo": false}})).is_err());
+    let _ = s.execute("mixer.setValue", json!({"strip": "A1", "lane": "fx.0.reference_stereo", "value": 0.0}));
+    assert_eq!(flag(&s), Some(ParamValue::Bool(true)));
+    s.execute("mixer.setInsert", json!({"strip": "A1", "slot": 0, "params": {"mix": 50.0}})).unwrap();
+    let r = s.execute("mixer.inspect", json!({})).unwrap();
+    let params = &r["strips"][0]["inserts"][0]["params"];
+    assert!(params.get("mix").is_some() && params.get("reference_stereo").is_none(), "{r}");
+}
+
 #[test]
 fn keyframes_by_command_and_pen_edits() {
     let mut s = demo();

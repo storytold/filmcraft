@@ -907,3 +907,24 @@ fn a_huge_link_group_does_not_write_quadratic_links() {
     assert_eq!(text.matches("<linkclipref>").count(), 64 * 64);
     assert!(rep.has_warnings(), "{rep}");
 }
+
+/// #6503: FCP7 XML comes from a reference that keeps a Convolution Reverb's channels apart, so a
+/// reverb read from it carries the `reference_stereo` flag, whether or not the one
+/// written had it.
+#[test]
+fn convolution_reverb_read_from_xml_is_true_stereo() {
+    {
+        let format = Format::Fcp7Xml;
+        let (mut p, s) = rich_project();
+        let first = p.sequence(s).unwrap().audio_tracks[0].items[0].id;
+        let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+        let mut saved = filmcraft_project::find_effect("convolution_reverb").unwrap().instance();
+        saved.params.remove("reference_stereo");
+        it.effects.push(saved);
+        let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let after: Vec<_> = q.audio_tracks.iter().flat_map(|t| &t.items).flat_map(|i| &i.effects).filter(|e| e.effect == "convolution_reverb").collect();
+        assert_eq!(after.len(), 1, "{format:?}: {text}");
+        assert_eq!(after[0].param("reference_stereo").and_then(|p| p.value.as_bool()), Some(true), "{format:?}");
+    }
+}
