@@ -58,7 +58,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Transcribe Sequence…",
             &["Sequence"],
             None,
-            r#"{"track":"mix"|"A1"|id?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"model":str?,"mode":"auto|whole|segmented"?,"partSeconds":0|600?}"#,
+            r#"{"track":"mix"|"A1"|id?,"language":"en|auto"?,"diarize":bool?,"maxSpeakers":n?,"model":str?,"mode":"auto|whole|segmented"?,"partSeconds":0|600?,"wait":bool=true}"#,
             can_transcribe_sequence,
             transcribe,
         ),
@@ -297,7 +297,7 @@ pub(crate) fn transcribe_params(s: &Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("there are no audio clips to transcribe".into()));
     }
     let mut params = json!({"items": items});
-    for k in ["language", "diarize", "maxSpeakers", "model", "mode", "partSeconds"] {
+    for k in ["language", "diarize", "maxSpeakers", "model", "mode", "partSeconds", "wait"] {
         if let Some(v) = p.get(k) {
             params[k] = v.clone();
         }
@@ -494,7 +494,7 @@ fn simplify(s: &mut Session, p: &Value) -> Result<Value> {
         let ItemKind::Sequence(q) = &src.kind else { return Err(EngineError::NoSequence) };
         let mut q = (**q).clone();
         let report = simplify_sequence(pr, &mut q, &o);
-        // the copy's tracks, clips and markers get ids of their own (see `edit.duplicate`)
+        // the copy's tracks, clips and markers get ids of their own (see `Project::duplicate_item`)
         q.reassign_ids(&mut || pr.alloc_id());
         q.check().map_err(EngineError::Other)?;
         let bin = pr.root.parent_of(seq_id).filter(|b| b.0 != 0);

@@ -259,7 +259,7 @@ pub fn videotoolbox_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<fi
         Ok(vt) => Some(Ok(Box::new(HybridDecoder::new(Box::new(vt), entry.clone(), info)))),
         Err(why) => {
             log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
-            filmcraft_codecs::hw::note_hw_declined();
+            filmcraft_codecs::hw::note_hw_declined_because("VideoToolbox", entry, &why);
             None
         }
     }
@@ -278,7 +278,7 @@ pub fn media_foundation_factory(entry: &filmcraft_isobmff::SampleEntry) -> Optio
         Ok(mf) => Some(Ok(Box::new(HybridDecoder::new(Box::new(mf), entry.clone(), info)))),
         Err(why) => {
             log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
-            filmcraft_codecs::hw::note_hw_declined();
+            filmcraft_codecs::hw::note_hw_declined_because("Media Foundation", entry, &why);
             None
         }
     }
@@ -298,7 +298,7 @@ pub fn vaapi_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<filmcraft
             Ok(va) => return Some(Ok(Box::new(HybridDecoder::new(Box::new(va), entry.clone(), filmcraft_codecs::hw::StreamInfo::Nal(info))))),
             Err(why) => {
                 log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
-                filmcraft_codecs::hw::note_hw_declined();
+                filmcraft_codecs::hw::note_hw_declined_because("VA-API", entry, &why);
                 return None;
             }
         }
@@ -314,7 +314,7 @@ pub fn vaapi_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<filmcraft
             Ok(va) => return Some(Ok(Box::new(HybridDecoder::new(Box::new(va), entry.clone(), filmcraft_codecs::hw::StreamInfo::Frame(info))))),
             Err(why) => {
                 log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
-                filmcraft_codecs::hw::note_hw_declined();
+                filmcraft_codecs::hw::note_hw_declined_because("VA-API", entry, &why);
                 return None;
             }
         }
@@ -336,7 +336,7 @@ pub fn nvdec_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<filmcraft
             log::info!("NVDEC declined {} video: {why}", entry.codec.name());
             // with VA-API behind this factory, that one counts the decline (or takes the stream)
             if !filmcraft_codecs::video_decoder_registered(vaapi_factory) {
-                filmcraft_codecs::hw::note_hw_declined();
+                filmcraft_codecs::hw::note_hw_declined_because("NVDEC", entry, &why);
             }
             None
         }
