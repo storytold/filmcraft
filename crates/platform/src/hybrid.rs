@@ -96,9 +96,10 @@ pub struct HybridDecoder {
     /// The active sets as of the last reloading flush, stashed by the first
     /// `remember` after it. Boundary snapshots taken at that sample anticipate
     /// the backend accepting the reload (they snapshot the configured sets);
-    /// `record_reload` drops these from the active sets on accept, and
-    /// `fall_back` restores the snapshots from them on rejection (the backend
-    /// never reloaded, so the adopted sets are still the effective ones).
+    /// `record_reload` rebuilds the active sets from the accepted sample's own
+    /// sets on accept, and `fall_back` restores the snapshots from these on
+    /// rejection (the backend never reloaded, so the adopted sets are still
+    /// the effective ones).
     reload_saved_active: Option<Vec<Vec<u8>>>,
     /// Whether the pending reload's first sample restarted the log at a
     /// non-CRA boundary (its seed snapshot is among those `fall_back` restores).
@@ -234,10 +235,12 @@ impl HybridDecoder {
 
     /// Record the header reload at the sample `remember` noted, now that the backend
     /// accepted it: insert the `Reload` entry there (shifting the restart index
-    /// when the marker lands at or before it), and drop the sets adopted before
-    /// the flush from the active sets (the backend restarted from the configured
-    /// ones), keeping any the accepted sample itself carried.
-    fn record_reload(&mut self) {
+    /// when the marker lands at or before it), and rebuild the active sets from
+    /// the accepted sample's own sets, adopted over the configured ones the
+    /// backend restored at the flush. A set the accepted sample repeats (the
+    /// same adopted PPS again) stays effective; sets it does not carry revert
+    /// to the configured ones hardware now uses.
+    fn record_reload(&mut self, accepted_sets: Vec<Vec<u8>>) {
         if let Some(at) = self.reload_at.take()
             && let Some(log) = self.log.as_mut()
             && at <= log.len()
@@ -248,12 +251,9 @@ impl HybridDecoder {
                 self.last_irap += 1;
             }
         }
-        if let Some(saved) = self.reload_saved_active.take() {
-            fn trimmed(b: &[u8]) -> &[u8] {
-                let end = b.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1);
-                b.get(..end).unwrap_or_default()
-            }
-            self.active_sets.retain(|s| !saved.iter().any(|old| trimmed(old) == trimmed(s)));
+        if self.reload_saved_active.take().is_some() {
+            self.active_sets.clear();
+            Self::adopt(&mut self.active_sets, accepted_sets, &self.info);
         }
         self.reload_restore_seed = false;
     }
@@ -560,7 +560,7 @@ impl VideoDecoder for HybridDecoder {
         }
         let sets = self.info.parameter_sets_in(sample);
         if !sets.is_empty() {
-            Self::adopt(&mut self.active_sets, sets, &self.info);
+            Self::adopt(&mut self.active_sets, sets.clone(), &self.info);
         }
         let Some(hw) = self.hw.as_mut() else {
             return Err(CodecError::Decode("no decoder".into()));
@@ -569,7 +569,7 @@ impl VideoDecoder for HybridDecoder {
             Ok(out) => {
                 // The backend accepted the sample: a reload noted by `remember`
                 // really happened at it, so record the marker now.
-                self.record_reload();
+                self.record_reload(sets);
                 filmcraft_codecs::hw::note_hw_frames(out.len());
                 self.note_emitted(&out);
                 Ok(out)
