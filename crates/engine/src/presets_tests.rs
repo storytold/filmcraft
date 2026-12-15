@@ -480,7 +480,7 @@ fn parse_prfpset_resolves_renamed_spacer_without_display_name() {
     assert!(unsupported.presets.is_empty());
     assert_eq!(unsupported.skipped.len(), 1);
     assert_eq!(unsupported.skipped[0].effects.len(), 1);
-    assert_eq!(unsupported.skipped[0].effects[0], "AE.ThirdParty.UnsupportedWarp");
+    assert_eq!(unsupported.skipped[0].effects[0], "Unsupported Warp (AE.ThirdParty.UnsupportedWarp)");
 }
 
 #[test]
