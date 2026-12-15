@@ -29,6 +29,8 @@ fn project() -> (Arc<Project>, ItemId, SourceMap) {
             offline: false,
             proxy: None,
             identity: None,
+            last_read: None,
+            proxy_made_from: None,
         })),
         None,
     );
