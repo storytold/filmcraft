@@ -215,7 +215,15 @@ impl Stream {
                 let (color, assumed) = info.hint_color.unwrap_or((info.color, info.color_assumed));
                 let mut base_attrs = color_attrs(&color, assumed);
                 match info.codec {
-                    NalCodec::H264 => Spec { subtype: MFVideoFormat_H264, label: "H.264", missing: "", size: (w, h), format, attrs: base_attrs },
+                    NalCodec::H264 => Spec {
+                        subtype: MFVideoFormat_H264,
+                        label: "H.264",
+                        missing: "",
+                        size: (w, h),
+                        format,
+                        attrs: base_attrs,
+                        low_latency: info.reorder == 0,
+                    },
                     NalCodec::Hevc => {
                         // the HEVC decoder lists P010 output only when told the stream is Main 10
                         // (eAVEncH265VProfile_Main_420_8 = 1, eAVEncH265VProfile_Main_420_10 = 2)
@@ -227,6 +235,7 @@ impl Stream {
                             size: (w, h),
                             format,
                             attrs: base_attrs,
+                            low_latency: info.reorder == 0,
                         }
                     }
                 }
@@ -241,6 +250,7 @@ impl Stream {
                         size: info.size,
                         format,
                         attrs: base_attrs,
+                        low_latency: false,
                     },
                     FrameCodec::Av1 => Spec {
                         subtype: MFVideoFormat_AV1,
@@ -249,6 +259,7 @@ impl Stream {
                         size: info.size,
                         format,
                         attrs: base_attrs,
+                        low_latency: false,
                     },
                 }
             }

@@ -14,6 +14,27 @@ pub struct DecodedFrame {
     pub draft: bool,
 }
 
+/// The pictures of a decode run that playback does not show ([`VideoDecoder::set_hidden`]), by
+/// presentation time (decoder pts).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Hidden {
+    /// Pictures presented before this one are late: playback has passed them.
+    pub before: Option<i64>,
+    /// Pictures presented strictly between the two of a pair are skipped: playback shows the
+    /// first and then the second.
+    pub between: Vec<(i64, i64)>,
+    /// Pictures a request is waiting for: never hidden.
+    pub keep: Vec<i64>,
+}
+
+impl Hidden {
+    /// Whether the picture presented at `pts` is not shown.
+    pub fn hides(&self, pts: i64) -> bool {
+        let unshown = self.before.is_some_and(|b| pts < b) || self.between.iter().any(|&(lo, hi)| lo < pts && pts < hi);
+        unshown && !self.keep.contains(&pts)
+    }
+}
+
 /// A stateful video decoder. Samples are fed in decode order; pictures come out in
 /// presentation order (a decoder with reordering may return zero or several per call).
 pub trait VideoDecoder: Send {
@@ -50,6 +71,17 @@ pub trait VideoDecoder: Send {
     /// replaces such a decoder.
     fn thread_limited(&self) -> bool {
         false
+    }
+    /// The pictures `hidden` describes are not shown (playback skips or has passed them): they are
+    /// still decoded, as references, but a decoder for which handing a picture out is real work (a
+    /// hardware decoder's copy to system memory) may keep them back and only report their
+    /// presentation times through [`Self::take_hidden`]. `None` (the default state) returns every
+    /// picture. Decoders without such a saving ignore it.
+    fn set_hidden(&mut self, _hidden: Option<Hidden>) {}
+    /// Presentation times of the pictures kept back since the last call ([`Self::set_hidden`]),
+    /// in output order: they count as output for the caller's bookkeeping.
+    fn take_hidden(&mut self) -> Vec<i64> {
+        Vec::new()
     }
 }
 
