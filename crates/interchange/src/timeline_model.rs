@@ -975,6 +975,7 @@ fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report) -> 
     read_reference_signs(&mut project);
     read_reference_fade(&mut project);
     read_reference_bars(&mut project);
+    read_reference_brighter(&mut project);
     report_surround71(&imported.project, report);
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
 }
@@ -1088,6 +1089,23 @@ fn read_reference_bars(project: &mut film::Project) {
             for e in track.transitions.iter_mut().map(|t| &mut t.effect) {
                 if film::effect::has_reference_bars(&e.effect) {
                     e.params.insert(film::effect::REFERENCE_BARS.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+            }
+        }
+    }
+}
+
+/// FCP7 XML, FCPXML and Premiere projects name the reference's transitions, so a Non-Additive
+/// Dissolve read from them keeps the brighter clip as the reference does
+/// (`film::effect::REFERENCE_BRIGHTER`). The shared readers build instances from the declared
+/// parameters only, without the hidden flag.
+fn read_reference_brighter(project: &mut film::Project) {
+    for item in project.items.values_mut() {
+        let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
+            for e in track.transitions.iter_mut().map(|t| &mut t.effect) {
+                if film::effect::has_reference_brighter(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_BRIGHTER.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
             }
         }
@@ -1347,6 +1365,7 @@ pub(crate) fn import_fcpxml(text: &str, opts: &crate::ImportOptions, report: &mu
 pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
     // the FCPXML writer keeps V1's transitions only
     crate::warn_saved_bars(project.sequence(seq).into_iter().flat_map(|q| q.video_tracks.first()), report);
+    crate::warn_saved_brighter(project.sequence(seq).into_iter().flat_map(|q| q.video_tracks.first()), report);
     let version = match opts.fcpxml_version {
         crate::FcpxmlVersion::V1_9 => craft_timeline::FcpxmlVersion::V1_9,
         crate::FcpxmlVersion::V1_10 => craft_timeline::FcpxmlVersion::V1_10,
@@ -1363,6 +1382,7 @@ pub(crate) fn import_fcp7(text: &str, opts: &crate::ImportOptions, report: &mut 
 pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
     crate::warn_saved_fades(project.sequence(seq).into_iter().flat_map(film::Sequence::all_tracks), report);
     crate::warn_saved_bars(project.sequence(seq).into_iter().flat_map(|q| &q.video_tracks), report);
+    crate::warn_saved_brighter(project.sequence(seq).into_iter().flat_map(|q| &q.video_tracks), report);
     export_shared(project, seq, opts, Default::default(), report, craft_timeline::fcp7::export_with_report_limit)
 }
 

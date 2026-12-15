@@ -99,6 +99,9 @@ impl EffectDef {
         if has_reference_bars(self.id) {
             params.insert(REFERENCE_BARS.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if has_reference_brighter(self.id) {
+            params.insert(REFERENCE_BRIGHTER.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
@@ -158,6 +161,20 @@ pub const REFERENCE_BARS: &str = "reference_bars";
 /// Whether new instances of `effect` carry [`REFERENCE_BARS`].
 pub fn has_reference_bars(effect: &str) -> bool {
     effect == "iris_cross"
+}
+
+/// Hidden per-instance flag, `true` on a Non-Additive Dissolve made after it was changed to keep
+/// the brighter of the two unscaled pictures for the whole transition, as the reference does
+/// (#6357). [`EffectDef::instance`] writes it on every new instance of the effects
+/// [`has_reference_brighter`] names, so every path that builds an instance from the definition
+/// gets it. An instance saved without it keeps fading each side before comparing, so opening a
+/// saved project never changes its picture. Like [`REFERENCE_SIGN`] it is not a declared
+/// parameter: no panel shows it, the parameter commands refuse it, and Reset leaves it as it is.
+pub const REFERENCE_BRIGHTER: &str = "reference_brighter";
+
+/// Whether new instances of `effect` carry [`REFERENCE_BRIGHTER`].
+pub fn has_reference_brighter(effect: &str) -> bool {
+    effect == "non_additive_dissolve"
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1095,7 +1112,7 @@ mod tests {
             // every declared parameter, and nothing else but the hidden reference flags
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
-            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN || k.as_str() == REFERENCE_FADE || k.as_str() == REFERENCE_BARS), "{}: {extra:?}", e.id);
+            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN || k.as_str() == REFERENCE_FADE || k.as_str() == REFERENCE_BARS || k.as_str() == REFERENCE_BRIGHTER), "{}: {extra:?}", e.id);
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");

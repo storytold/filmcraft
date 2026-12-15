@@ -9,6 +9,16 @@ pub(crate) fn perceptual_luma(c: [f32; 4]) -> f32 {
     luma(c).clamp(0.0, 1.0).powf(1.0 / 2.2)
 }
 
+/// Rec.601 luma of the display-encoded (sRGB), unpremultiplied colour of a premultiplied linear
+/// pixel: the brightness Non-Additive Dissolve compares, as the reference does (#6357).
+fn display_luma_601(c: [f32; 4]) -> f32 {
+    if c[3] <= 0.0 {
+        return 0.0;
+    }
+    let e = |v: f32| filmcraft_color::linear_to_srgb(v / c[3]);
+    0.299 * e(c[0]) + 0.587 * e(c[1]) + 0.114 * e(c[2])
+}
+
 pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
     let p = t.p;
     Some(match id {
@@ -91,6 +101,23 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 mix(t.sac(sx, sy), t.sbc(sx, sy), kk)
             })
         }
+        "non_additive_dissolve" if t.flag(filmcraft_project::effect::REFERENCE_BRIGHTER) => {
+            // #6357: per pixel, the brighter of the two unscaled pictures, whichever clip that is,
+            // for the whole transition; equal brightness keeps the more opaque one, then A. Only
+            // the first and last `ENDS` of progress blend from A and into B, easing in, so both
+            // cuts stay continuous (the narrowest that keeps the jump within the transitions'
+            // contract); a 30-frame transition shows the brighter picture on every frame but its
+            // first, which is exactly A.
+            const ENDS: f32 = 0.021;
+            let k = (p.min(1.0 - p) / ENDS).min(1.0).powi(2);
+            paint(t.w, t.h, |x, y| {
+                let (a, b) = (t.pa(x, y), t.pb(x, y));
+                let order = display_luma_601(a).total_cmp(&display_luma_601(b)).then(a[3].total_cmp(&b[3]));
+                let brighter = if order.is_lt() { b } else { a };
+                if k < 1.0 { mix(if p < 0.5 { a } else { b }, brighter, k) } else { brighter }
+            })
+        }
+        // instances saved before #6357: each side fades before the comparison
         "non_additive_dissolve" => {
             let (ka, kb) = ((2.0 * (1.0 - p)).min(1.0), (2.0 * p).min(1.0));
             paint(t.w, t.h, |x, y| {

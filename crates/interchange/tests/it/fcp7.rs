@@ -615,6 +615,41 @@ proptest! {
     }
 }
 
+/// #6357: FCP7 XML names the reference's transitions, so a Non-Additive Dissolve read from it keeps
+/// the brighter clip as the reference does (the hidden `reference_brighter` flag). Every format
+/// that names the transition without how it compares warns once for each instance saved before
+/// the change (no flag) that it writes: FCP7 XML and AAF every video track, FCPXML V1 only (its
+/// writer keeps no other track's transitions), an EDL its one video track.
+#[test]
+fn non_additive_dissolve_reads_as_the_reference_and_warns_for_saved_ones() {
+    let (mut p, s) = rich_project();
+    let nested = p.sequence(s).unwrap().video_tracks[1].items[0].id;
+    transition(&mut p, s, (TrackKind::Video, 1), "non_additive_dissolve", (Some(nested), None), 50..60, TransitionAlign::EndAtCut);
+    let new = filmcraft_project::find_effect("non_additive_dissolve").unwrap().instance();
+    let mut saved = new.clone();
+    saved.params.remove("reference_brighter");
+    for tr in p.sequence_mut(s).unwrap().video_tracks.iter_mut().flat_map(|t| &mut t.transitions) {
+        tr.effect = saved.clone();
+    }
+    let warned = |p: &Project, format| {
+        let (_, rep) = export(p, s, format, &ExportOptions::default()).unwrap();
+        rep.warnings().filter(|w| w.message.contains("Non-Additive Dissolve")).map(|w| w.count).sum::<u32>()
+    };
+    let formats = [(Format::Fcp7Xml, 3), (Format::Fcpxml, 2), (Format::Edl, 2), (Format::Aaf, 3)];
+    for (format, n) in formats {
+        assert_eq!(warned(&p, format), n, "{format:?}");
+    }
+    let (imp, text, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
+    let q = imp.project.sequence(only_seq(&imp)).unwrap();
+    let dissolves: Vec<_> = q.video_tracks.iter().flat_map(|t| &t.transitions).filter(|t| t.effect.effect == "non_additive_dissolve").collect();
+    assert!(dissolves.len() >= 2, "{text}");
+    assert!(dissolves.iter().all(|t| t.effect.param("reference_brighter").and_then(|p| p.value.as_bool()) == Some(true)), "{text}");
+    p.sequence_mut(s).unwrap().video_tracks[0].transitions[1].effect = new;
+    for (format, n) in formats {
+        assert_eq!(warned(&p, format), n - 1, "{format:?}: a new Non-Additive Dissolve needs no warning");
+    }
+}
+
 #[test]
 fn a_master_clip_used_by_an_earlier_sequence_still_lands_in_its_bin() {
     // Premiere and other writers may put a stringout sequence ahead of the bins that hold its clips.

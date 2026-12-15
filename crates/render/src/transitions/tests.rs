@@ -171,6 +171,47 @@ fn flicker_blends_opposite_shots_and_preserves_old_instances() {
     }
 }
 
+/// #6357: a new Non-Additive Dissolve keeps, per pixel, the brighter of the two unscaled pictures,
+/// whichever clip that is, through the transition, and never mixes channels (red and blue stay
+/// red, not magenta). One saved before the change (no `reference_brighter` flag) still fades each
+/// side before comparing, so the dimmer incoming clip takes over.
+#[test]
+fn non_additive_dissolve_keeps_the_brighter_clip_on_new_instances() {
+    let red = Image::filled(W, H, [0.8, 0.1, 0.1, 1.0]);
+    let blue = Image::filled(W, H, [0.1, 0.1, 0.8, 1.0]);
+    let new = filmcraft_project::find_effect("non_additive_dissolve").unwrap().instance();
+    let mut saved = new.clone();
+    saved.params.remove("reference_brighter");
+    for p in [0.25, 0.75] {
+        for (a, b) in [(&red, &blue), (&blue, &red)] {
+            assert_eq!(apply(&new, a, b, p).get(W / 2, H / 2), red.get(W / 2, H / 2), "p={p}: the brighter red clip gave way");
+        }
+    }
+    assert_ne!(apply(&saved, &red, &blue, 0.75).get(W / 2, H / 2), red.get(W / 2, H / 2), "the saved dissolve no longer fades the outgoing clip");
+}
+
+/// #6357, measured on the reference: it ranks the two pictures by Rec.601 luma of their
+/// display-encoded colours. Blue against grey (64) keeps the grey, red against green (85) keeps
+/// the red; linear Rec.709 would keep the blue, display Rec.709 the green. Equal brightness keeps
+/// the more opaque picture, so a transparent clip doesn't win over opaque black.
+#[test]
+fn non_additive_dissolve_ranks_by_display_rec601_luma() {
+    let enc = |v: f32| filmcraft_color::srgb_to_linear(v / 255.0);
+    let (blue, red) = ([0.0, 0.0, 1.0, 1.0], [1.0, 0.0, 0.0, 1.0]);
+    let (grey, green) = ([enc(64.0), enc(64.0), enc(64.0), 1.0], [0.0, enc(85.0), 0.0, 1.0]);
+    let halves = |l: [f32; 4], r: [f32; 4]| paint(W, H, move |x, _| if x < W as f32 / 2.0 { l } else { r });
+    let (a, b) = (halves(blue, red), halves(grey, green));
+    let new = filmcraft_project::find_effect("non_additive_dissolve").unwrap().instance();
+    for p in [0.25, 0.5, 0.75] {
+        let m = apply(&new, &a, &b, p);
+        assert_eq!(m.get(2, H / 2), grey, "p={p}: blue outranked grey");
+        assert_eq!(m.get(W - 3, H / 2), red, "p={p}: green outranked red");
+    }
+    let clear = Image::filled(W, H, [0.0; 4]);
+    let black = Image::filled(W, H, [0.0, 0.0, 0.0, 1.0]);
+    assert_eq!(apply(&new, &clear, &black, 0.5).get(W / 2, H / 2), [0.0, 0.0, 0.0, 1.0], "a transparent clip outranked opaque black");
+}
+
 #[test]
 fn legacy_wipe_controls_keep_old_instances_and_scale_the_border() {
     let (a, b) = (frame_a(), frame_b());
