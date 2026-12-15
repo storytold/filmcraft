@@ -915,14 +915,16 @@ fn a_huge_link_group_does_not_write_quadratic_links() {
 #[test]
 fn a_saved_glow_in_a_written_sequence_is_warned_about_once() {
     let r = FrameRate::FPS_24;
-    let glow = |saved: bool| {
+    let glow = |flag: Option<bool>| {
         let mut e = filmcraft_project::find_effect("wonder_glow").unwrap().instance();
-        if saved {
+        if let Some(flag) = flag {
+            e.params.get_mut("reference_glow").unwrap().value = filmcraft_project::ParamValue::Bool(flag);
+        } else {
             e.params.remove("reference_glow");
         }
         e
     };
-    let build = |outer: Option<bool>, inner: Option<bool>, unused: Option<bool>| {
+    let build = |outer, inner, unused| {
         let mut p = Project::new("P");
         let a = media(&mut p, "/m/a.mov", true, true, r);
         let nest = sequence(&mut p, "Inner", r, false);
@@ -932,9 +934,9 @@ fn a_saved_glow_in_a_written_sequence_is_warned_about_once() {
         let lone = sequence(&mut p, "Lone", r, false);
         let c2 = clip(&mut p, lone, TrackKind::Video, 0, a, 0..48, 0);
         for (seq, id, saved) in [(nest, c, inner), (s, n, outer), (lone, c2, unused)] {
-            if let Some(saved) = saved {
+            if let Some(flag) = saved {
                 let (_, it) = p.sequence_mut(seq).unwrap().find_item_mut(id).unwrap();
-                it.effects.push(glow(saved));
+                it.effects.push(glow(flag));
             }
         }
         (p, s)
@@ -949,14 +951,17 @@ fn a_saved_glow_in_a_written_sequence_is_warned_about_once() {
         }
         n
     };
-    let (p, s) = build(Some(true), None, None);
+    let (saved, disabled, new) = (Some(None), Some(Some(false)), Some(Some(true)));
+    let (p, s) = build(saved, None, None);
     assert_eq!(warnings(&p, s), 2, "saved glow in the exported sequence");
-    let (p, s) = build(None, Some(true), None);
+    let (p, s) = build(None, saved, None);
     assert_eq!(warnings(&p, s), 2, "saved glow in a nested sequence");
-    let (p, s) = build(Some(true), Some(true), None);
+    let (p, s) = build(saved, saved, None);
     assert_eq!(warnings(&p, s), 2, "saved glows in both: still one warning per export");
-    let (p, s) = build(Some(false), Some(false), Some(true));
+    let (p, s) = build(new, new, saved);
     assert_eq!(warnings(&p, s), 0, "a new glow, and a saved one in an unused sequence");
+    let (p, s) = build(disabled, None, None);
+    assert_eq!(warnings(&p, s), 2, "a disabled reference flag keeps the saved glow");
 }
 
 /// #6370: the XML writers export a nested child at any depth, so the glow note follows them: a saved

@@ -405,4 +405,21 @@ fn reset_gives_a_saved_glow_the_new_look_with_the_new_defaults() {
     })
     .unwrap();
     assert!(s.execute("effects.setParam", json!({"clip": clip, "effect": echo, "param": "speed", "value": 20.0})).is_err());
+
+    // Resetting the centre of a saved glow resolves its auto point before setting a keyframe.
+    let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "volumetric_rays"})).unwrap();
+    let rays = r["applied"][0]["index"].as_u64().unwrap() as usize;
+    let centre = |s: &Session| s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[rays].params["center"].clone();
+    let expected = centre(&s).value;
+    s.edit_sequence("Old Volumetric Rays", |q, _, _| {
+        let (_, it) = q.find_item_mut(ClipId(clip)).unwrap();
+        it.effects[rays].params.remove("reference_glow");
+        Ok(())
+    })
+    .unwrap();
+    s.execute("effects.toggleAnimation", json!({"clip": clip, "effect": rays, "param": "center"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": clip, "effect": rays, "param": "center", "value": [0.0, 0.0]})).unwrap();
+    assert_ne!(centre(&s).keyframes[0].value, expected);
+    s.execute("effects.resetParam", json!({"clip": clip, "effect": rays, "param": "center"})).unwrap();
+    assert_eq!(centre(&s).keyframes[0].value, expected);
 }

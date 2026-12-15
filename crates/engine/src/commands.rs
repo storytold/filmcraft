@@ -4590,19 +4590,20 @@ fn build() -> Vec<CommandSpec> {
 fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, frame: (u32, u32), source: (u32, u32), mt: Tick) -> bool {
     let Some(d) = e.def() else { return false };
     let mut fresh = d.instance();
+    // resetting one parameter of a glow saved before #6370 gives the value that glow was made with
+    if filmcraft_project::effect::takes_reference_glow(&e.effect)
+        && !matches!(e.params.get(filmcraft_project::effect::REFERENCE_GLOW).map(|p| &p.value), Some(filmcraft_project::ParamValue::Bool(true)))
+        && let Some(pd) = only.and_then(|id| d.param(id))
+        && let Some(prm) = fresh.params.get_mut(pd.id)
+    {
+        prm.value = e.missing_value(pd).clone();
+    }
     resolve_auto_points(&mut fresh, if d.intrinsic { frame } else { source }, source);
     let mut any = false;
-    // resetting one parameter of a glow saved before #6370 gives the value that glow was made with
-    let saved_glow = only.is_some()
-        && filmcraft_project::effect::takes_reference_glow(&e.effect)
-        && !matches!(e.params.get(filmcraft_project::effect::REFERENCE_GLOW).map(|p| &p.value), Some(filmcraft_project::ParamValue::Bool(true)));
-    for (id, mut prm) in fresh.params {
+    for (id, prm) in fresh.params {
         // a hidden flag such as `reference_sign` is not a parameter: it stays as the instance has it
         if only.is_some_and(|o| o != id) || d.param(&id).is_none() {
             continue;
-        }
-        if saved_glow && let Some(pd) = d.param(&id) {
-            prm.value = e.missing_value(pd).clone();
         }
         any = true;
         match e.params.get_mut(&id) {

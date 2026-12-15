@@ -1051,11 +1051,10 @@ fn glow_export_sequences(project: &film::Project, root: film::ItemId) -> Vec<fil
 /// written sequence holds one; OTIO keeps the instance whole and does not come through here.
 fn warn_unflagged_glows(project: &film::Project, root: film::ItemId, report: &mut crate::Report) {
     let found = glow_export_sequences(project, root).into_iter().filter_map(|id| project.items.get(&id)).any(|item| match &item.kind {
-        film::ItemKind::Sequence(seq) => seq
-            .all_tracks()
-            .flat_map(|t| &t.items)
-            .flat_map(|c| &c.effects)
-            .any(|e| film::effect::takes_reference_glow(&e.effect) && !e.params.contains_key(film::effect::REFERENCE_GLOW)),
+        film::ItemKind::Sequence(seq) => seq.all_tracks().flat_map(|t| &t.items).flat_map(|c| &c.effects).any(|e| {
+            film::effect::takes_reference_glow(&e.effect)
+                && !matches!(e.params.get(film::effect::REFERENCE_GLOW).map(|p| &p.value), Some(film::ParamValue::Bool(true)))
+        }),
         _ => false,
     });
     if found {
