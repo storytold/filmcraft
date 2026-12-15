@@ -1112,7 +1112,13 @@ mod tests {
             // every declared parameter, and nothing else but the hidden reference flags
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
-            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN || k.as_str() == REFERENCE_FADE || k.as_str() == REFERENCE_BARS || k.as_str() == REFERENCE_BRIGHTER), "{}: {extra:?}", e.id);
+            assert!(
+                extra
+                    .iter()
+                    .all(|k| k.as_str() == REFERENCE_SIGN || k.as_str() == REFERENCE_FADE || k.as_str() == REFERENCE_BARS || k.as_str() == REFERENCE_BRIGHTER),
+                "{}: {extra:?}",
+                e.id
+            );
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");
