@@ -436,7 +436,11 @@ fn gated_session() -> (Session, ItemId, Arc<std::sync::atomic::AtomicBool>) {
 
 /// Wait (bounded) until the job behind `prog` has finished; fails the test if it doesn't.
 fn wait_finished(prog: &filmcraft_export::Progress) {
-    for _ in 0..1000 {
+    wait_finished_with_limit(prog, 1000);
+}
+
+fn wait_finished_with_limit(prog: &filmcraft_export::Progress, polls: usize) {
+    for _ in 0..polls {
         if prog.finished.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
@@ -690,7 +694,11 @@ fn a_background_transcription_reads_a_long_recording_in_pieces() {
     let item = s.execute("file.newBarsAndTone", json!({"seconds": 75.0 * 60.0})).unwrap()["item"].as_u64().unwrap();
     let r = s.execute("transcript.generate", json!({"items": [item], "wait": false})).unwrap();
     assert_eq!(r["errors"], json!([]), "{r}");
-    finish_job(&mut s, r["job"].as_u64().expect("a job"));
+    // Generating 75 minutes of stereo audio can outlast the short jobs under coverage.
+    // Keep a bounded hang guard and wait for the real completion signal before polling.
+    let id = r["job"].as_u64().expect("a job");
+    wait_finished_with_limit(&progress_of(&s, id), 12_000);
+    s.poll_persistence();
     assert!(s.project.transcripts.contains_key(&ItemId(item)), "stored once the job finished");
 }
 
