@@ -323,6 +323,23 @@ fn plateau_lift_preserves_old_steps_and_turns_from_below_to_the_left() {
 }
 
 #[test]
+fn plateau_does_not_extend_a_bright_border_into_the_image() {
+    let e = filmcraft_project::find_effect("plateau_wipe").unwrap().instance();
+    let lines = paint(W, H, |x, y| {
+        let l = if x < 1.0 || y < 1.0 || x > W as f32 - 1.0 || y > H as f32 - 1.0 { 1.0 } else { 0.0 };
+        [l, l, l, 1.0]
+    });
+    for f in [7, 15, 22] {
+        let pic = apply(&e, &lines, &lines, f as f32 / 30.);
+        for x in 4..W - 4 {
+            for y in 4..H - 4 {
+                assert!(pic.get(x, y)[0] < 0.01, "border streak at {x}, {y} frame {f}");
+            }
+        }
+    }
+}
+
+#[test]
 fn plateau_lifts_are_independent_and_colorize_only_tints_the_soft_edge() {
     let mut e = filmcraft_project::find_effect("plateau_wipe").unwrap().instance();
     let a = paint(W, H, |x, y| [x / W as f32, y / H as f32, 0.5, 1.]);

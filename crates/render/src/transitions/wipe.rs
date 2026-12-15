@@ -154,7 +154,7 @@ fn rot(x: f32, y: f32, deg: f32) -> (f32, f32) {
 
 /// Tilt the picture about the axis parallel to the advancing boundary. The two
 /// sides lean in opposite directions, with no rotation in the image plane.
-fn lifted_card(t: &Tx, angle: f32, lift: f32) -> Option<Card> {
+fn lifted_card(t: &Tx, angle: f32, lift: f32, edge: f32, eye: [f32; 3]) -> Option<Card> {
     if lift == 0.0 {
         return None;
     }
@@ -162,11 +162,32 @@ fn lifted_card(t: &Tx, angle: f32, lift: f32) -> Option<Card> {
     let (dx, dy) = angle_dir(angle);
     let shift = (t.wf * dx.abs() + t.hf * dy.abs()) * 0.15 * lift;
     let turn = angle.to_radians();
-    Some(Card::flat().rot_z(center, -turn).rot_x(center, lift * PI / 6.0).rot_z(center, turn).scale_about(center, 1.0 + 0.12 * lift.abs()).translate([
-        shift * dx,
-        shift * dy,
-        0.0,
-    ]))
+    let tilted = Card::flat().rot_z(center, -turn).rot_x(center, lift * PI / 6.0).rot_z(center, turn);
+    let offset = [shift * dx, shift * dy, 0.];
+    let card = tilted.translate(offset);
+    // Fill just the visible side, including its feather. The extrema of a projected
+    // edge occur at its ends, so only viewport corners and seam crossings matter.
+    let mut scale = 1.0_f32;
+    let mut cover = |x, y| {
+        if let Some((u, v, _, _)) = card.hit(eye, x, y) {
+            scale = scale.max((u / center[0] - 1.).abs()).max((v / center[1] - 1.).abs());
+        }
+    };
+    let distance = |x: f32, y: f32| (dx * x + dy * y - edge) * lift.signum();
+    let corners = [(0., 0.), (t.wf, 0.), (t.wf, t.hf), (0., t.hf), (0., 0.)];
+    for pair in corners.windows(2) {
+        let (x, y) = pair[0];
+        let (u, v) = pair[1];
+        let (a, b) = (distance(x, y), distance(u, v));
+        if a >= 0. {
+            cover(x, y);
+        }
+        if (a >= 0.) != (b >= 0.) {
+            let k = a / (a - b);
+            cover(x + k * (u - x), y + k * (v - y));
+        }
+    }
+    Some(tilted.scale_about(center, scale).translate(offset))
 }
 
 /// A broad moving seam with independent projection on either side. Prepare
@@ -187,8 +208,8 @@ fn plateau(t: &Tx) -> Image {
             let extent = (t.wf * dx.abs() + t.hf * dy.abs()) * 0.5 + feather + 0.5;
             let edge = 0.5 * (t.wf * dx + t.hf * dy) + (2. * p - 1.) * extent;
             let strength = 4. * p * (1. - p);
-            let a = lifted_card(t, theta, strength * t.frac("lift_a").clamp(0., 1.));
-            let b = lifted_card(t, theta, -strength * t.frac("lift_b").clamp(0., 1.));
+            let a = lifted_card(t, theta, strength * t.frac("lift_a").clamp(0., 1.), edge - feather.max(0.5), eye);
+            let b = lifted_card(t, theta, -strength * t.frac("lift_b").clamp(0., 1.), edge + feather.max(0.5), eye);
             (dx, dy, edge, a, b)
         })
         .collect();
