@@ -303,7 +303,19 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
         tr("stretch", "Stretch", SLIDE, m, vec![direction()]),
         tr("whip", "Whip", SLIDE, m, vec![direction(), num("blur", "Blur", 80.0, 100.0, "%")]),
         // ---- Smart Tools ----
-        tr("motion_camera", "Motion Camera", SMART, m, vec![range("zoom", "Zoom", 40.0, 0.0, 200.0, "%"), angle("rotation", "Rotation", 8.0), motion_blur()]),
+        tr(
+            "motion_camera",
+            "Motion Camera",
+            SMART,
+            m,
+            vec![
+                range("zoom", "Zoom", 40.0, 0.0, 200.0, "%"),
+                angle("rotation", "Rotation", 8.0),
+                motion_blur(),
+                num("dissolve_duration", "Dissolve Duration", 40.0, 100.0, "%"),
+                num("dissolve_position", "Dissolve Position", 50.0, 100.0, "%"),
+            ],
+        ),
         tr("motion_tween", "Motion Tween", SMART, m, vec![range("scale", "Scale Match", 15.0, 0.0, 100.0, "%")]),
         tr(
             "shape_dissolve",
