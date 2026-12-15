@@ -551,6 +551,8 @@ mod tests {
         let tight = configured_curve(&tight_effect);
         let peak = tight.response_db(2000.0).unwrap();
         let skirt = tight.response_db(3000.0).unwrap();
+        // A23 established the rounded peak and broad skirt on generated noise. In this model,
+        // a +12 dB point at weight 2/3 gives about +7.52 dB; the range allows fitting tolerance.
         assert!(peak > 6.0 && peak < 10.0, "tight peak was {peak} dB");
         assert!(skirt > 3.0 && skirt < peak, "upper skirt was {skirt} dB");
         assert!(tight.response_db(8000.0).unwrap() < skirt);
@@ -570,6 +572,7 @@ mod tests {
             (20000.0, 0.0),
         ]));
         let valley = pair.response_db(3000.0).unwrap();
+        // At the valley the two boost points contribute 1/6 each, predicting about +3.56 dB.
         assert!(valley > 2.0);
         for hz in [2000.0, 4000.0] {
             assert!(pair.response_db(hz).unwrap() > valley + 2.0, "no distinct peak at {hz} Hz");
@@ -592,6 +595,8 @@ mod tests {
         effect.param_mut("interp").unwrap().value = ParamValue::Choice(1);
         let spline = configured(&effect, Tick::ZERO, 48_000).unwrap();
         let spline_cut = spline.response_db(2000.0).unwrap();
+        // A25 and A27 motivated the deep-cut compression. The model predicts about 0.585 of
+        // the cut magnitude here; the interval excludes a spline weighted directly in dB (2/3).
         assert!(spline_cut > linear_cut * 0.64 && spline_cut < linear_cut * 0.5, "Spline cut {spline_cut} against linear cut {linear_cut}");
         let skirt = spline.response_db(4000.0).unwrap();
         assert!(skirt < -3.0 && skirt > spline_cut);

@@ -620,6 +620,9 @@ fn cubic_spline([a, b, c, d]: [f32; 4], t: f32) -> f32 {
 
 // Compress large boosts and cuts before mixing their gains in the spline. This coordinate uses
 // the fourth root of the amplitude ratio toward unity, mirrored about the zero-dB position.
+// The clean-room observations for #6500 showed broader, shallower extrema and proportionally
+// more rounding for deeper cuts. The fourth root is FilmCraft's fitted approximation. For a
+// magnitude of d dB, that root is 10^(-d/80); writing it as an exponential gives 80 / ln(10).
 const SPLINE_GAIN_SCALE: f32 = 80.0 / std::f32::consts::LN_10;
 
 fn spline_gain_coordinate(db: f32) -> f32 {
