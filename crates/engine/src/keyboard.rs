@@ -702,6 +702,10 @@ fn poster_target(s: &Session, p: &Value) -> Option<(filmcraft_project::ItemId, T
 fn set_poster(s: &mut Session, p: &Value, clear: bool) -> Result<Value> {
     let (item, t) = poster_target(s, p).ok_or_else(|| EngineError::Other("open a clip in the Source monitor or select one in the Project panel".into()))?;
     let it = s.project.item(item).ok_or_else(|| bad("clip.setPosterFrame", "no such item"))?;
+    // only a Clear that names no item clears the Source monitor or Project panel clip's poster
+    if clear && p.get("item").is_some_and(|v| !v.is_u64()) {
+        return Err(bad("clip.clearPosterFrame", "`item` must be an integer item id"));
+    }
     if matches!(it.kind, ItemKind::AdjustmentLayer { .. }) {
         return Err(EngineError::Other("adjustment layers have no poster frame".into()));
     }
