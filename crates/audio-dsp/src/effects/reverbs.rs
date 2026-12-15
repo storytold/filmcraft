@@ -635,7 +635,7 @@ mod tests {
         fx.set_param("room_size", 60.0);
         assert_eq!(fx.key, key, "set_param rebuilt the impulse");
         fx.process(&mut [&mut [0.0; 16][..], &mut [0.0; 16][..]]);
-        assert_eq!(fx.key, (key.0, 60.0, key.2, 8000.0));
+        assert_eq!(fx.key, (key.0, 60.0, key.2, 8000.0, key.4));
         assert!(!fx.dirty);
     }
 
@@ -757,7 +757,7 @@ mod tests {
                 fx.set_param("room_size", 50.0);
             }
         });
-        assert_eq!(fx.key, (3, 50.0, 800.0, 20_000.0));
+        assert_eq!(fx.key, (3, 50.0, 800.0, 20_000.0, false));
         assert!(!fx.xfade);
         let instant = run(&mut wet(), &x, &x, 64, &mut |fx, i| {
             if i == at {
