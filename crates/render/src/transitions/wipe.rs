@@ -273,6 +273,17 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         "iris_round" => field_wipe(t, st, move |x, y| ((x - cx).powi(2) + (y - cy).powi(2)).sqrt()),
         "iris_box" => field_wipe(t, st, move |x, y| (x - cx).abs().max((y - cy).abs() * asp)),
         "iris_diamond" => field_wipe(t, st, move |x, y| (x - cx).abs() + (y - cy).abs() * asp),
+        "iris_cross" if t.flag(filmcraft_project::effect::REFERENCE_BARS) => {
+            // #6353: both bars run the whole frame from the first frame and only thicken: centred,
+            // the vertical one is W·p wide and the horizontal one H·p tall. Off centre each
+            // thickens to the farther frame edge, so the cross still covers the frame at p = 1.
+            // `reach` hides the border and the soft edge at p = 0 and pushes them out at p = 1.
+            let reach = st.border + (st.feather + st.aa) * 0.5;
+            let half = |c: f32, len: f32| -reach + t.p * (c.max(len - c) + 2.0 * reach);
+            let (hw, hh) = (half(cx, w), half(cy, h));
+            paint(t.w, t.h, |x, y| wipe_px(&st, t.pa(x, y), t.pb(x, y), ((x - cx).abs() - hw).min((y - cy).abs() - hh)))
+        }
+        // instances saved before #6353: a cross that grows from the centre
         "iris_cross" => field_wipe(t, st, move |x, y| {
             let (u, v) = ((x - cx).abs(), (y - cy).abs() * asp);
             let k = 0.3;
