@@ -4058,6 +4058,13 @@ fn build() -> Vec<CommandSpec> {
                     if eff == json!("opacity") || eff == json!("motion") {
                         e.enabled = true;
                     }
+                    // a control that does nothing on a saved glow is refused, not stored as if it worked (#6370)
+                    if e.param_inactive(&pid) {
+                        return Err(bad(
+                            "effects.setParam",
+                            format!("`{pid}` has no effect on an instance saved before it existed; reset the effect to use it"),
+                        ));
+                    }
                     // instances saved before a parameter existed get it from the definition
                     if !e.params.contains_key(&pid)
                         && let Some(d) = e.def().and_then(|d| d.param(&pid))
@@ -4585,10 +4592,17 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
     let mut fresh = d.instance();
     resolve_auto_points(&mut fresh, if d.intrinsic { frame } else { source }, source);
     let mut any = false;
-    for (id, prm) in fresh.params {
+    // resetting one parameter of a glow saved before #6370 gives the value that glow was made with
+    let saved_glow = only.is_some()
+        && filmcraft_project::effect::takes_reference_glow(&e.effect)
+        && !matches!(e.params.get(filmcraft_project::effect::REFERENCE_GLOW).map(|p| &p.value), Some(filmcraft_project::ParamValue::Bool(true)));
+    for (id, mut prm) in fresh.params {
         // a hidden flag such as `reference_sign` is not a parameter: it stays as the instance has it
         if only.is_some_and(|o| o != id) || d.param(&id).is_none() {
             continue;
+        }
+        if saved_glow && let Some(pd) = d.param(&id) {
+            prm.value = e.missing_value(pd).clone();
         }
         any = true;
         match e.params.get_mut(&id) {

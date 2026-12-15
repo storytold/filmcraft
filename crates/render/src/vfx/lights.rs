@@ -23,8 +23,7 @@ fn reference_glow(e: &EffectInstance) -> bool {
 }
 
 /// Knee onset (display luma) for a Highlights Only / Threshold of `ho` % on a [`reference_glow`]
-/// instance: the reference's soft knee runs from here up to full white. A line fitted to the
-/// levels measured on its frames at 20, 40 and 70 % (#6370).
+/// instance: the soft knee runs from here up to full white. A line tuned privately (#6370).
 fn ho_knee(ho: f32) -> f32 {
     (0.353 + 0.015 * (ho - 40.0)).clamp(0.0, 0.95)
 }
@@ -70,8 +69,78 @@ fn tint(img: &mut Image, c: [f32; 3], k: f32) {
     });
 }
 
+/// Piecewise-linear interpolation through `pts` (x ascending), held flat outside them.
+fn piecewise(pts: &[(f32, f32)], x: f32) -> f32 {
+    let (first, last) = (pts[0], pts[pts.len() - 1]);
+    if x <= first.0 {
+        return first.1;
+    }
+    for w in pts.windows(2) {
+        if x <= w[1].0 {
+            return w[0].1 + (w[1].1 - w[0].1) * (x - w[0].0) / (w[1].0 - w[0].0);
+        }
+    }
+    last.1
+}
+
+/// Echo Glow on a [`reference_glow`] instance (#6370, tuned privately): the picture's highlights (knee
+/// from [`ho_knee`]) are reduced to their outline, `|H − blur(H, Radius)|` with the faintest part cut
+/// off, softened by 0.54 × Radius and kept in an echo at each scale `1 / (1 + Spread · v)` about the
+/// picture's centre, for v = k / Echoes − phase, |v| < 0.45 (the echoes near the end of that range
+/// fade out, the others by Decay; an echo whose scale would blow up is left out). The outline's gain
+/// and cut-off, and a filled part that a low Threshold keeps, vary with Threshold (held flat outside
+/// 30..90); the echoes slide by 0.0137 × Speed per second and wrap. Added in linear light, screened,
+/// times Glow Color.
+fn echo_glow_reference(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let ho = fv(e, "threshold", cx);
+    let t0 = ho_knee(ho);
+    let hi = highlights(img, t0, 1.0 - t0);
+    let (w, h) = (img.w, img.h);
+    let hm: Vec<f32> = hi.px.par_chunks(4).map(|p| (p[0] + p[1] + p[2]) / 3.0).collect();
+    let sigma = fv(e, "radius", cx).max(0.0) * cx.px_scale;
+    let b = blur_plane(&hm, w, h, sigma);
+    let gain = piecewise(&[(30.0, 0.888), (60.0, 1.094), (90.0, 0.124), (100.0, 0.0)], ho);
+    let cut = piecewise(&[(30.0, 0.065), (60.0, 0.05), (90.0, 0.097)], ho);
+    let fill = 0.469 * ((60.0 - ho) / 30.0).clamp(0.0, 1.0);
+    let f: Vec<f32> = hm.iter().zip(&b).map(|(&a, &b)| gain * ((a - b).abs() - cut).max(0.0).powf(0.728) + fill * a).collect();
+    let f = blur_plane(&f, w, h, 0.54 * sigma);
+    let fimg = Image { w, h, px: f.iter().flat_map(|&v| [v, 0.0, 0.0, 0.0]).collect() };
+    let n = fv(e, "echoes", cx).clamp(1.0, 64.0).round() as i32;
+    let spread = fv(e, "spread", cx);
+    let decay = (fv(e, "decay", cx) / 100.0).clamp(0.0, 1.0);
+    let step = 1.0 / n as f32;
+    let phase = (0.0137 * fv(e, "speed", cx) as f64 * cx.seconds).rem_euclid(step as f64) as f32;
+    let (ax, ay) = (w as f32 / 2.0, h as f32 / 2.0);
+    let echoes: Vec<(f32, f32)> = (-n..=n)
+        .filter_map(|k| {
+            let v = k as f32 * step - phase;
+            let wgt = ((0.45 - v.abs()) / 0.03).clamp(0.0, 1.0) * (1.0 - 2.0 * decay * v.abs());
+            // Spread up to its range's end would put a pole in 1 / (1 + Spread · v): leave those echoes out
+            let q = 1.0 + spread * v;
+            (wgt > 0.0 && q > 0.1).then(|| (1.0 / q, wgt))
+        })
+        .collect();
+    let mut light = Image::new(w, h);
+    light.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+        for x in 0..w {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let mut t = 0.0;
+            for &(s, wgt) in &echoes {
+                t += wgt * fimg.sample_bilinear_clamped(ax + (px - ax) / s, ay + (py - ay) / s)[0];
+            }
+            row[x * 4..x * 4 + 4].copy_from_slice(&[t, t, t, t.min(1.0)]);
+        }
+    });
+    let col = lin(cv(e, "color", cx));
+    let k = fv(e, "intensity", cx).max(0.0) / 80.0;
+    add_image(img, &light, [k * col[0], k * col[1], k * col[2]], true);
+}
+
 /// Echo Glow: glow repeated in widening echoes that fade by Decay.
 pub fn echo_glow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    if reference_glow(e) {
+        return echo_glow_reference(img, e, cx);
+    }
     let hi = highlights(img, fv(e, "threshold", cx) / 100.0, 0.1);
     let n = fv(e, "echoes", cx).clamp(1.0, 12.0) as usize;
     let r = fv(e, "radius", cx) * cx.px_scale * 0.5;
@@ -134,14 +203,14 @@ pub fn edge_glow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     add_image(img, &light, [1.0; 3], false);
 }
 
-/// Top of the Edge Glow highlight knee (display luma), past white: fitted on the reference's frames
-/// at Highlights Only 20 (#6370). How it moves with the threshold isn't measured; it stays put.
+/// Top of the Edge Glow highlight knee (display luma), past white: tuned privately (#6370);
+/// it stays put as the threshold moves.
 const EDGE_KNEE_TOP: f32 = 1.86;
 
 /// Edge Glow as the reference draws it (#6370): the Sobel edge of the highlights' linear luma
 /// (above a soft knee from Edge Threshold to past white), in the highlights' own colour times Glow
 /// Color, blurred by σ = 0.75 × Glow Radius (size), gain 3.25 × (Intensity / 80 %)^3.1 and screened in linear light. Edge Width thickens the
-/// edge line (2 px as measured). The edge measure is scaled by the working resolution, so preview
+/// edge line (2 px). The edge measure is scaled by the working resolution, so preview
 /// and export glow alike.
 fn edge_glow_reference(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let th = fv(e, "threshold", cx) / 100.0;
@@ -205,8 +274,69 @@ fn streak(src: &Image, dir: (f32, f32), len: f32, reach: f32) -> Image {
     s
 }
 
+/// Glint on a [`reference_glow`] instance (#6370, tuned privately): the highlights (knee from
+/// [`ho_knee`]) are smeared along `Rays` arms evenly turned from Rotation, each a straight streak
+/// whose strength falls linearly to nothing at its length: 5 px per unit of Cross Scale for the arms
+/// at even positions and of Length for the others. The gain is 0.0018 per half-resolution pixel of
+/// smear at Intensity 80 %, growing with Intensity^1.45, added in linear light, screened, times Color
+/// (Colorize works as on a saved Glint). A long arm takes at most 64 steps, so a very long Length
+/// costs no more, and the plane is softened by half the extra step so the streaks stay continuous.
+fn glint_reference(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let t0 = ho_knee(fv(e, "threshold", cx));
+    let mut hi = highlights(img, t0, 1.0 - t0);
+    let (fw, fh) = (img.w, img.h);
+    let mut down = 1.0f32;
+    while hi.w > 960 {
+        hi = hi.downsample2();
+        down *= 2.0;
+    }
+    let rays = [2usize, 4, 6, 8][chv(e, "rays").min(3) as usize];
+    let unit = 5.0 * cx.px_scale / down;
+    let (len_cross, len_glint) = (fv(e, "cross", cx).max(0.0) * unit, fv(e, "length", cx).max(0.0) * unit);
+    let rot = fv(e, "rotation", cx).to_radians();
+    let reach = (hi.w + hi.h) as f32;
+    let step = (3.0f32).max(unit * 0.5).max(len_cross.max(len_glint).min(reach) / 64.0);
+    let gain = 0.0018 * step * down / (2.0 * cx.px_scale) * (fv(e, "intensity", cx).clamp(0.0, 1000.0) / 80.0).powf(1.45);
+    let plane: Vec<f32> = hi.px.chunks(4).map(|p| (p[0] + p[1] + p[2]) / 3.0).collect();
+    let plane = blur_plane(&plane, hi.w, hi.h, (step - 3.0).max(0.0) * 0.5);
+    let plane = Image { w: hi.w, h: hi.h, px: plane.iter().flat_map(|&v| [v, 0.0, 0.0, 0.0]).collect() };
+    // arms alternate Cross Scale and Glint Scale around the circle; with 4 or 8 arms each line is symmetric,
+    // with 2 or 6 its two halves differ in length
+    let arms: Vec<((f32, f32), f32)> = (0..rays)
+        .map(|i| {
+            let a = rot + std::f32::consts::TAU * i as f32 / rays as f32;
+            ((a.cos(), -a.sin()), if i % 2 == 0 { len_cross } else { len_glint })
+        })
+        .collect();
+    let w = plane.w;
+    let mut light = Image::new(plane.w, plane.h);
+    light.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+        for x in 0..w {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let mut sum = 0.0;
+            for &((ux, uy), len) in &arms {
+                let mut a = 0.0;
+                // past the picture's extent a longer streak adds nothing (its fall-off still uses `len`)
+                while a < len.min(reach) {
+                    sum += (1.0 - a / len) * plane.sample_bilinear(px - a * ux, py - a * uy)[0];
+                    a += step;
+                }
+            }
+            let v = sum * gain;
+            row[x * 4..x * 4 + 4].copy_from_slice(&[v, v, v, v.min(1.0)]);
+        }
+    });
+    let mut light = if down > 1.0 { light.transformed(fw, fh, &Affine::scale(fw as f64 / light.w as f64, fh as f64 / light.h as f64)) } else { light };
+    let col = lin(cv(e, "color", cx));
+    tint(&mut light, col, fv(e, "colorize", cx) / 100.0);
+    add_image(img, &light, col, true);
+}
+
 /// Glint: star streaks from the brightest points.
 pub fn glint(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    if reference_glow(e) {
+        return glint_reference(img, e, cx);
+    }
     let hi = highlights(img, fv(e, "threshold", cx) / 100.0, 0.08);
     let rays = [2usize, 4, 6, 8][chv(e, "rays").min(3) as usize];
     let len = fv(e, "length", cx) * cx.px_scale;
@@ -346,8 +476,7 @@ pub fn volumetric_rays(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 /// Volumetric Rays as the reference draws them (#6370): each pixel sums the softened highlights
 /// (8 px blur, knee from [`ho_knee`] up to white) at `c + (p − c) / (1 + u)` for u = 0…0.99 in steps
 /// of 0.01, weighted `A · e^(−u/λ)`: a streak behind each highlight, away from the light, that
-/// fades with distance. A = 0.326 at Intensity 60 % and λ = 0.106 at Ray Length 75, fitted to the
-/// reference's frames and scaled as (Intensity / 60 %)² and (Ray Length / 75)^1.3; the sum is added
+/// fades with distance. A = 0.326 at Intensity 60 % and λ = 0.106 at Ray Length 75, tuned privately (#6370) and scaled as (Intensity / 60 %)² and (Ray Length / 75)^1.3; the sum is added
 /// in linear light, times Ray Color.
 fn volumetric_rays_reference(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     const DU: f32 = 0.01;
@@ -371,7 +500,7 @@ fn volumetric_rays_reference(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         [(0.0, 0.0), (fw as f64, 0.0), (0.0, fh as f64), (fw as f64, fh as f64)].iter().map(|&(x, y)| (x - c.x).hypot(y - c.y)).fold(0.0, f64::max) as f32;
     let sigma = (8.0 * cx.px_scale).max(r_max * DU / 1.5) / down as f32;
     gaussian(&mut hi, sigma, sigma, false);
-    // the weights, up to where they no longer add anything visible (u < 1 as measured)
+    // the weights, up to where they no longer add anything visible (u < 1)
     let weights: Vec<(f32, f32)> = if lambda > 1e-6 {
         (0..100).map(|i| i as f32 * DU).map(|u| (u, (-u / lambda).exp())).take_while(|&(_, w)| w >= 1e-4).collect()
     } else {

@@ -909,7 +909,7 @@ fn a_huge_link_group_does_not_write_quadratic_links() {
 }
 
 /// #6370: FCP7 XML and FCPXML cannot convert the values of a glow saved before the reference's
-/// glow (no `reference_glow` flag), so it comes back with the current look. Say so, once, for a
+/// glow (no `reference_glow` flag), so it looks different once written. Say so, once, for a
 /// glow in the exported sequence and for one in a sequence nested in it; a new glow and a sequence
 /// nothing uses add nothing.
 #[test]
@@ -943,7 +943,7 @@ fn a_saved_glow_in_a_written_sequence_is_warned_about_once() {
         let mut n = 0;
         for format in [Format::Fcp7Xml, Format::Fcpxml] {
             let (_, rep) = export(p, s, format, &ExportOptions::default()).unwrap();
-            let hits: Vec<_> = rep.warnings().filter(|w| w.message.contains("glow")).collect();
+            let hits: Vec<_> = rep.warnings().filter(|w| w.message.contains("A glow or glint saved in an earlier version")).collect();
             assert!(hits.len() <= 1 && hits.iter().all(|w| w.count == 1), "{format:?}: {rep}");
             n += hits.len();
         }
@@ -979,7 +979,7 @@ fn a_saved_glow_deep_in_a_nested_chain_is_warned_about() {
                 below = parent;
             }
             let (_, rep) = export(&p, below, format, &ExportOptions::default()).unwrap();
-            let hits: Vec<_> = rep.warnings().filter(|w| w.message.contains("glow")).collect();
+            let hits: Vec<_> = rep.warnings().filter(|w| w.message.contains("A glow or glint saved in an earlier version")).collect();
             assert_eq!(hits.len(), 1, "{format:?} links {links}: {rep}");
         }
     }

@@ -1059,7 +1059,7 @@ fn warn_unflagged_glows(project: &film::Project, root: film::ItemId, report: &mu
         _ => false,
     });
     if found {
-        report.warn("A glow effect saved before FilmCraft followed the reference's glow comes back with its current look in this format. Use a FilmCraft project or OTIO to keep the saved look.");
+        report.warn("A glow or glint saved in an earlier version of FilmCraft looks different once written to this format. Use a FilmCraft project or OTIO to keep how it looks.");
     }
 }
 

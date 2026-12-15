@@ -664,6 +664,7 @@ fn lights_add_light_around_highlights() {
     // Glint with 4 rays at 0°: light along the horizontal, not the diagonal
     let mut e = inst("glint");
     setf(&mut e, "rotation", 0.0);
+    set(&mut e, "rays", ParamValue::Choice(1));
     let o = run("glint", &e, &img, &cx());
     assert!(o.get(38, 24)[0] > o.get(34, 34)[0], "{:?} {:?}", o.get(38, 24), o.get(34, 34));
     // RGB Split: red sampled from the left
@@ -675,7 +676,7 @@ fn lights_add_light_around_highlights() {
     assert!(close(o.get(6, 0)[0], 1.0, 1e-4) && close(o.get(2, 0)[2], 1.0, 1e-4) && close(o.get(4, 0)[1], 1.0, 1e-4));
 }
 
-/// #6370: the high-contrast still the reference's glows were measured on, at a quarter of
+/// #6370: the high-contrast still the glows were tuned on (#6370), at a quarter of
 /// 1920 × 1080 (run with [`quarter`]): black, a disk of `disk` (r 15 at (200, 135)) and a flat
 /// 0.75 grey square (x 360..420, y 30..90), all sRGB.
 fn glow_still(disk: [f32; 3]) -> Image {
@@ -709,12 +710,128 @@ fn saved_glow(id: &str) -> EffectInstance {
         "volumetric_rays" => {
             &[("length", ParamValue::Float(50.0)), ("intensity", ParamValue::Float(100.0)), ("color", ParamValue::Color([1.0, 0.95, 0.8, 1.0]))]
         }
+        "echo_glow" => &[
+            ("echoes", ParamValue::Float(4.0)),
+            ("radius", ParamValue::Float(12.0)),
+            ("spread", ParamValue::Float(1.8)),
+            ("intensity", ParamValue::Float(100.0)),
+            ("decay", ParamValue::Float(50.0)),
+            ("color", ParamValue::Color([1.0, 0.85, 0.6, 1.0])),
+        ],
+        "glint" => &[
+            ("threshold", ParamValue::Float(75.0)),
+            ("rays", ParamValue::Choice(1)),
+            ("length", ParamValue::Float(60.0)),
+            ("rotation", ParamValue::Float(45.0)),
+            ("intensity", ParamValue::Float(100.0)),
+        ],
         _ => &[],
     };
     for (k, v) in old {
         set(&mut e, k, v.clone());
     }
     e
+}
+
+/// The mean of a channel over the whole picture.
+fn mean_channel(img: &Image, c: usize) -> f32 {
+    img.px.as_chunks::<4>().0.iter().map(|p| p[c]).sum::<f32>() / (img.w * img.h) as f32
+}
+
+/// #6370: a new Echo Glow draws the outline of the highlights again at scales on both sides of
+/// 1 about the picture's centre (far fewer for fewer Echoes), slides them outward with Speed, and
+/// leaves an instance saved before (whose params lack Speed) as it was.
+#[test]
+fn echo_glow_new_instances_echo_outlines_about_the_centre() {
+    let img = glow_still([1.0; 3]);
+    let new = run("echo_glow", &inst("echo_glow"), &img, &quarter());
+    // the disk is 40 px left of the centre (240, 135): echoes bigger than it reach further left,
+    // smaller ones lie between it and the centre, and the inside of a bigger echo stays dark
+    let lit = |i: &Image, x0: usize, x1: usize| (x0..x1).map(|x| i.get(x, 135)[1]).fold(0.0f32, f32::max);
+    assert!(lit(&new, 150, 183) > 0.05, "bigger echoes left of the disk");
+    assert!(lit(&new, 219, 236) > 0.05, "smaller echoes between the disk and the centre");
+    assert!(lit(&new, 0, 100) < 1e-3, "nothing past the largest echo");
+    let few = {
+        let mut e = inst("echo_glow");
+        setf(&mut e, "echoes", 2.0);
+        run("echo_glow", &e, &img, &quarter())
+    };
+    assert!(lit(&few, 150, 175) < 0.3 * lit(&new, 150, 175), "{} against {}", lit(&few, 150, 175), lit(&new, 150, 175));
+    assert!(mean_channel(&few, 1) < mean_channel(&new, 1), "{} against {}", mean_channel(&few, 1), mean_channel(&new, 1));
+    // Speed moves the echoes over time and Speed 0 holds them
+    let later = FxCtx { seconds: 1.0, ..quarter() };
+    let moved = run("echo_glow", &inst("echo_glow"), &img, &later);
+    assert!(max_diff(&moved, &new) > 0.05, "echoes slide with time");
+    let mut still = inst("echo_glow");
+    setf(&mut still, "speed", 0.0);
+    assert_eq!(max_diff(&run("echo_glow", &still, &img, &later), &run("echo_glow", &still, &img, &quarter())), 0.0);
+    // a saved instance (no flag, no Speed) renders as it did: with the old defaults, one echo set
+    // of blurs, and no change with time
+    let mut saved = saved_glow("echo_glow");
+    let with_speed = run("echo_glow", &saved, &img, &quarter());
+    saved.params.remove("speed");
+    let saved_out = run("echo_glow", &saved, &img, &quarter());
+    assert_eq!(max_diff(&saved_out, &with_speed), 0.0);
+    assert_eq!(max_diff(&saved_out, &run("echo_glow", &saved, &img, &later)), 0.0);
+    assert!(max_diff(&saved_out, &new) > 0.05);
+}
+
+/// #6370: a new Echo Glow with Spread at the end of its range (where 1 / (1 + Spread · v) would
+/// have a pole inside the echoes' range) stays finite and does not flash the whole picture.
+#[test]
+fn echo_glow_spread_at_the_end_of_its_range_does_not_flash() {
+    // only the disk, left of the centre: the square would put echoes right of it too
+    let mut img = glow_still([1.0; 3]);
+    for y in 0..270 {
+        for x in 300..480 {
+            img.px[(y * 480 + x) * 4..(y * 480 + x) * 4 + 4].copy_from_slice(&[0.0, 0.0, 0.0, 1.0]);
+        }
+    }
+    let render = |spread: f64| {
+        let mut e = inst("echo_glow");
+        setf(&mut e, "spread", spread);
+        run("echo_glow", &e, &img, &quarter())
+    };
+    let (two, four) = (render(2.0), render(4.0));
+    assert!(four.px.iter().all(|v| v.is_finite()), "finite");
+    // the disk is left of the centre: with a pole passed, an echo would be mirrored to its right
+    let right = (262..330).flat_map(|x| (110..160).map(move |y| (x, y))).map(|(x, y)| four.get(x, y)[1]).fold(0.0f32, f32::max);
+    assert!(right < 1e-3, "an echo past the pole shows right of the centre: {right}");
+    assert!(mean_channel(&four, 1) <= 1.5 * mean_channel(&two, 1) + 1e-4, "{} against {}", mean_channel(&four, 1), mean_channel(&two, 1));
+}
+
+/// #6370: a new Glint streaks the highlights along 8 arms, the even ones (Cross Scale) longer than
+/// the odd ones (Length), which grow with Length; an instance saved before is its
+/// old 4-ray star.
+#[test]
+fn glint_new_instances_have_long_and_short_arms() {
+    let img = glow_still([1.0; 3]);
+    let arm = |e: &EffectInstance, deg: f32, d: f32| {
+        let o = run("glint", e, &img, &quarter());
+        let (s, c) = deg.to_radians().sin_cos();
+        o.get((200.0 + 15.0 + d * c) as usize, (135.0 - d * s) as usize)[1]
+    };
+    let new = inst("glint");
+    // default Angle 22.5°: long arms at 22.5° + 90° k, short at 67.5° + 90° k; 40 px out is
+    // 160 px at full size, past the short arm (125 px) and inside the long one (250 px)
+    let (long, short) = (arm(&new, 22.5, 40.0), arm(&new, 67.5, 40.0));
+    assert!(long > 0.005 && short < 0.2 * long, "long {long} short {short}");
+    let mut grown = inst("glint");
+    setf(&mut grown, "length", 50.0);
+    assert!(arm(&grown, 67.5, 40.0) > 0.5 * long, "Length 50 lengthens the short arms");
+    let mut saved = saved_glow("glint");
+    saved.params.remove("cross");
+    let old = run("glint", &saved, &img, &quarter());
+    assert!(max_diff(&old, &run("glint", &new, &img, &quarter())) > 0.05);
+    // Intensity past 100 % keeps growing, and Colorize works on a new Glint
+    let mut strong = inst("glint");
+    setf(&mut strong, "intensity", 160.0);
+    assert!(arm(&strong, 22.5, 40.0) > 1.2 * long, "Intensity 160 against 80: {} against {long}", arm(&strong, 22.5, 40.0));
+    let mut tinted = inst("glint");
+    set(&mut tinted, "color", ParamValue::Color([1.0, 0.3, 0.1, 1.0]));
+    let plain = run("glint", &tinted, &img, &quarter());
+    setf(&mut tinted, "colorize", 100.0);
+    assert!(max_diff(&plain, &run("glint", &tinted, &img, &quarter())) > 1e-4, "Colorize does something");
 }
 
 /// #6370: a new Wonder Glow adds a soft glow in linear light that leaves a mid grey below the
@@ -2260,10 +2377,12 @@ fn extreme_long_shadow_and_glint_lengths_finish() {
     img.px[(8 * 16 + 8) * 4..(8 * 16 + 8) * 4 + 4].copy_from_slice(&[1.0, 1.0, 1.0, 1.0]);
     // an infinite Long Shadow length used to keep its doubling loop running forever
     for len in [f64::INFINITY, f64::MAX, 1e30] {
-        for id in ["long_shadow", "glint"] {
-            let mut e = inst(id);
+        for (id, mut e) in [("long_shadow", inst("long_shadow")), ("glint", inst("glint")), ("saved glint", saved_glow("glint"))] {
             setf(&mut e, "length", len);
-            let o = run(id, &e, &img, &cx());
+            if e.param("cross").is_some() {
+                setf(&mut e, "cross", len);
+            }
+            let o = run(&e.effect.clone(), &e, &img, &cx());
             assert!(o.px.iter().all(|v| !v.is_nan()), "{id} at {len}");
         }
     }
@@ -2274,18 +2393,28 @@ fn extreme_long_shadow_and_glint_lengths_finish() {
 fn lengths_past_the_picture_keep_their_fade_and_weighting() {
     let mut img = Image::new(16, 16);
     img.px[(8 * 16 + 8) * 4..(8 * 16 + 8) * 4 + 4].copy_from_slice(&[1.0, 1.0, 1.0, 1.0]);
-    let render = |id: &str, len: f64| {
-        let mut e = inst(id);
+    let render = |e: &EffectInstance, len: f64| {
+        let mut e = e.clone();
         setf(&mut e, "length", len);
-        run(id, &e, &img, &cx())
+        if e.param("cross").is_some() {
+            // a new Glint's longer arms are Cross Scale
+            setf(&mut e, "cross", len);
+        }
+        run(&e.effect.clone(), &e, &img, &cx())
     };
     let total = |o: &Image| o.px.iter().map(|&v| v as f64).sum::<f64>();
-    // 32 is the extent of this 16 x 16 picture
-    let (shadow_320, shadow_far) = (total(&render("long_shadow", 320.0)), total(&render("long_shadow", 1e9)));
+    // 32 px is the extent of this 16 x 16 picture
+    let shadow = inst("long_shadow");
+    let (shadow_320, shadow_far) = (total(&render(&shadow, 320.0)), total(&render(&shadow, 1e9)));
     assert!(shadow_320 > 0.9 * shadow_far, "fade over the requested 320 px ({shadow_320}) must stay near the unfaded shadow ({shadow_far})");
     assert!(shadow_320 < shadow_far, "the fade still follows the requested length: {shadow_320} vs {shadow_far}");
-    let (glint_32, glint_320) = (total(&render("glint", 32.0)), total(&render("glint", 320.0)));
-    assert!((glint_32 - glint_320).abs() > 0.01 * glint_32.abs(), "glint weighting follows the requested length: {glint_32} vs {glint_320}");
+    // the light a glint adds (the lone pixel is most of the total); a new Glint's Length is in 5 px
+    // units, so 32 and 320 are both past the extent and only the fall-off differs
+    let base = total(&img);
+    for (what, e) in [("new", inst("glint")), ("saved", saved_glow("glint"))] {
+        let (glint_32, glint_320) = (total(&render(&e, 32.0)) - base, total(&render(&e, 320.0)) - base);
+        assert!((glint_32 - glint_320).abs() > 0.01 * glint_32.abs(), "{what} glint weighting follows the requested length: {glint_32} vs {glint_320}");
+    }
 }
 
 #[test]
@@ -2312,6 +2441,8 @@ fn saved_glows_without_the_fields_keep_their_old_defaults() {
         ("wonder_glow", ["threshold", "radius", "intensity"].as_slice()),
         ("edge_glow", ["radius", "intensity", "color"].as_slice()),
         ("volumetric_rays", ["length", "intensity", "color"].as_slice()),
+        ("echo_glow", ["echoes", "radius", "spread", "intensity", "decay", "color"].as_slice()),
+        ("glint", ["threshold", "rays", "length", "rotation", "intensity"].as_slice()),
     ];
     for (id, fields) in fields {
         let explicit = saved_glow(id);

@@ -562,8 +562,8 @@ fn vfx_glows() -> Scene {
     let mut b = Builder::new(1);
     let city = b.demo(DemoScene::CityNight);
     let c = b.place(0, city, 0, 48);
-    b.effect(c, "wonder_glow", &[("threshold", fl(55.0)), ("radius", fl(20.0))]);
-    b.effect(c, "glint", &[("threshold", fl(80.0)), ("length", fl(40.0))]);
+    b.effect(c, "wonder_glow", &[("threshold", fl(40.0)), ("radius", fl(20.0))]);
+    b.effect(c, "glint", &[("threshold", fl(40.0)), ("length", fl(25.0))]);
     b.at(12)
 }
 

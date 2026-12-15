@@ -383,6 +383,26 @@ fn reset_gives_a_saved_glow_the_new_look_with_the_new_defaults() {
     .unwrap();
     s.execute("effects.resetParam", json!({"clip": clip, "effect": idx, "param": "radius"})).unwrap();
     assert_eq!(flag(&s), None, "resetting one parameter kept the saved look");
+    let radius =
+        |s: &crate::Session| s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[idx].params.get("radius").map(|p| p.value.clone());
+    let saved = filmcraft_project::find_effect("wonder_glow").unwrap().param("radius").map(|pd| {
+        let mut e = filmcraft_project::find_effect("wonder_glow").unwrap().instance();
+        e.params.remove("reference_glow");
+        e.missing_value(pd).clone()
+    });
+    assert_eq!(radius(&s), saved, "the reset parameter gets the value the saved glow was made with");
+    assert_ne!(radius(&s), filmcraft_project::find_effect("wonder_glow").unwrap().param("radius").map(|pd| pd.default.clone()));
     s.execute("effects.reset", json!({"clip": clip, "index": idx})).unwrap();
     assert_eq!(flag(&s), Some(ParamValue::Bool(true)), "a whole reset gives the new look");
+    // a control that does nothing on a saved Echo Glow is refused
+    let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "echo_glow"})).unwrap();
+    let echo = r["applied"][0]["index"].as_u64().unwrap() as usize;
+    s.edit_sequence("Old Echo Glow", |q, _, _| {
+        let (_, it) = q.find_item_mut(ClipId(clip)).unwrap();
+        it.effects[echo].params.remove("reference_glow");
+        it.effects[echo].params.remove("speed");
+        Ok(())
+    })
+    .unwrap();
+    assert!(s.execute("effects.setParam", json!({"clip": clip, "effect": echo, "param": "speed", "value": 20.0})).is_err());
 }
