@@ -159,6 +159,84 @@ fn motion_and_masks_restrict_the_region() {
 }
 
 #[test]
+fn destination_scale_keeps_clip_duration_on_an_adjustment_layer_and_in_temporal_samples() {
+    for on_adjustment in [true, false] {
+        let mut s = scene(2);
+        let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+        let source = place(&mut s.p, s.seq, 0, red);
+        let id = if on_adjustment { adjustment(&mut s.p, s.seq, 1) } else { source };
+        fx(&mut s, id, "shrink");
+        clip(&mut s, id).effect_mut("shrink").unwrap().params.get_mut("motion_mode").unwrap().value = ParamValue::Choice(2);
+        if !on_adjustment {
+            // Frame 25 fetches frame 24, reapplying Shrink without the temporal environment.
+            fx(&mut s, id, "posterize_time");
+        }
+        let frame = |n| render_sequence(&s.p, s.seq, R.tick_of(n), RenderOptions::default(), &s.map);
+        assert!(frame(0).get(16, 90)[3] > 0.99);
+        let middle = frame(25);
+        // Halfway from 100 to 50 percent the horizontal inset is about 40 pixels.
+        assert!(middle.get(16, 90)[3] < 0.01, "adjustment = {on_adjustment}");
+        assert!(middle.get(60, 90)[3] > 0.99);
+    }
+}
+
+#[test]
+fn destination_grow_stays_in_range_when_only_the_parent_samples_a_clip() {
+    let mut s = scene(1);
+    let source = media(&mut s.p, &mut s.map, GeneratorSource::demo(DemoScene::OceanSunset));
+    let id = place(&mut s.p, s.seq, 0, source);
+    fx(&mut s, id, "grow");
+    let parent_rate = FrameRate::FPS_60;
+    let tick = parent_rate.tick_of(1);
+    let item = clip(&mut s, id);
+    item.start = tick;
+    item.duration = tick;
+    item.effect_mut("grow").unwrap().param_mut("motion_mode").unwrap().value = ParamValue::Choice(2);
+    // The 24 fps sequence has no sample in [1/60, 2/60). Its parent does.
+    let parent = s.p.new_sequence("parent", SequenceSettings { width: 320, height: 180, frame_rate: parent_rate, ..Default::default() }, 1, 0, None);
+    place(&mut s.p, parent, 0, s.seq);
+    let frame = |s: &mut Scene, reverse, start, end| {
+        let grow = clip(s, id).effect_mut("grow").unwrap();
+        grow.param_mut("reverse").unwrap().value = ParamValue::Bool(reverse);
+        grow.param_mut("initial").unwrap().value = ParamValue::Float(start);
+        grow.param_mut("destination").unwrap().value = ParamValue::Float(end);
+        render_sequence(&s.p, parent, tick, RenderOptions::default(), &s.map)
+    };
+    let from = frame(&mut s, false, 100.0, 100.0);
+    let to = frame(&mut s, false, 150.0, 150.0);
+    assert!(from.px != to.px);
+    assert!(frame(&mut s, false, 100.0, 150.0).px == from.px);
+    assert!(frame(&mut s, true, 100.0, 150.0).px == to.px);
+}
+
+#[test]
+fn reverse_motion_uses_the_sequence_sample_grid_after_a_rate_change() {
+    let mut s = scene(1);
+    let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+    let id = place(&mut s.p, s.seq, 0, red);
+    fx(&mut s, id, "spin");
+    let rate = FrameRate::FPS_30;
+    s.p.sequence_mut(s.seq).unwrap().settings.frame_rate = rate;
+    let frame = |s: &Scene, n| render_sequence(&s.p, s.seq, rate.tick_of(n), RenderOptions::default(), &s.map);
+    for (start, length, first, last) in [(0, 49, 0, 61), (1, 49, 2, 62), (0, 51, 0, 63)] {
+        let it = clip(&mut s, id);
+        it.start = R.tick_of(start);
+        it.duration = R.tick_of(length);
+        let spin = it.effect_mut("spin").unwrap();
+        spin.params.get_mut("rate").unwrap().value = ParamValue::Float(360.0);
+        spin.params.get_mut("reverse").unwrap().value = ParamValue::Bool(false);
+        let forward = [first, first + 1, last - 1, last].map(|f| frame(&s, f));
+        assert!(forward[0].px != forward[1].px);
+        assert!(forward[2].px != forward[3].px);
+        clip(&mut s, id).effect_mut("spin").unwrap().params.get_mut("reverse").unwrap().value = ParamValue::Bool(true);
+        for (n, expected) in [last, last - 1, first + 1, first].into_iter().zip(forward) {
+            let actual = frame(&s, n);
+            assert!(actual.px.iter().zip(expected.px).all(|(a, b)| (a - b).abs() < 1e-4), "start {start}, frame {n}");
+        }
+    }
+}
+
+#[test]
 fn a_transform_replaces_the_picture_below() {
     // Premiere: Transform on an adjustment layer moves the composite below; it is not a copy
     // drawn over the untouched original (#1524).

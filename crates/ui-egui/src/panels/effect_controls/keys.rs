@@ -286,6 +286,18 @@ pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui:
 
 /// Keep value editing, key selection and keyframe gestures in sync for inactive parameters.
 pub(crate) fn param_disabled(it: &TrackItem, e: &EffectInstance, param: &str, mt: Tick) -> bool {
+    if matches!(e.effect.as_str(), "grow" | "shrink" | "spin" | "move" | "rotate_3d") {
+        use filmcraft_project::effect::MotionMode;
+        let mode = e.motion_mode();
+        return match param {
+            "amount" | "from" | "to" | "easing" | "rot_x" | "rot_y" | "rot_z" => mode != MotionMode::Endpoints,
+            "rate" | "direction" | "finish" => mode != MotionMode::Continuous,
+            "destination" => mode != MotionMode::Destination,
+            "initial" if mode == MotionMode::Continuous => e.param("finish").and_then(|p| p.value.as_bool()).unwrap_or(false),
+            "initial" | "reverse" | "axis" => mode == MotionMode::Endpoints,
+            _ => false,
+        };
+    }
     if e.effect == "turbulent_displace" && param == "cycle_revs" {
         return !e.param("cycle").and_then(|p| p.value.as_bool()).unwrap_or(false);
     }

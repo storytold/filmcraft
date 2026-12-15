@@ -747,6 +747,7 @@ pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32)) -> Ve
     let geometric = (sx - 1.0).abs() > 1e-9 || (sy - 1.0).abs() > 1e-9;
     let mut out = p.effects.clone();
     for e in &mut out {
+        e.restore_motion_controls(p.source_size);
         // an analysis belongs to the clip it was taken from (a preset file may carry one)
         crate::stabilizer::clear_analysis(e);
         // Point params scale only when they are positions (the def kind says so)

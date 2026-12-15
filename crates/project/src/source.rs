@@ -33,6 +33,33 @@ fn resolve_auto_points_sized(e: &mut EffectInstance, frame: (u32, u32), source: 
 }
 
 impl Project {
+    /// Make timing choices editable on saved transforms without opting them into new motion.
+    pub fn restore_motion_controls(&mut self) {
+        let mut sizes = BTreeMap::new();
+        for item in self.items.values() {
+            let ItemKind::Sequence(seq) = &item.kind else { continue };
+            for clip in seq.video_tracks.iter().flat_map(|track| &track.items) {
+                if clip.effects.iter().any(EffectInstance::needs_motion_controls) {
+                    sizes.entry(clip.item).or_insert_with(|| self.source_size(clip.item));
+                }
+            }
+        }
+        if sizes.is_empty() {
+            return;
+        }
+        for item in self.items.values_mut() {
+            let ItemKind::Sequence(seq) = &mut item.kind else { continue };
+            let frame = (seq.settings.width, seq.settings.height);
+            for clip in std::sync::Arc::make_mut(seq).video_tracks.iter_mut().flat_map(|track| &mut track.items) {
+                if let Some(size) = sizes.get(&clip.item) {
+                    for effect in &mut clip.effects {
+                        effect.restore_motion_controls(size.unwrap_or(frame));
+                    }
+                }
+            }
+        }
+    }
+
     /// Lazy upgrade for graphic layers written before they had stable uids: assign a unique
     /// [`crate::graphic_design::LayerExtra::uid`] to every uid-less or duplicated graphic layer
     /// in sequences and source graphics.

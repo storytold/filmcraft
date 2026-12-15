@@ -355,6 +355,7 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
     let (w, h) = (below.w, below.h);
     let mt = item.effect_time_at(t);
     let mut adj = below.clone();
+    let timing = vfx::ClipTiming::new(item, seq.settings.frame_rate);
     let cx = effects::FxCtx {
         t: mt,
         px_scale: opts.scale,
@@ -374,9 +375,9 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
         match vfx::film_time_format(e) {
             Some(display) => {
                 let own = format_time(t, ss.frame_rate, ss.drop_frame, display, ss.sample_rate as i64);
-                mask::apply_effect(&mut adj, e, &effects::FxCtx { timecode: &own, ..cx });
+                mask::apply_for_clip(&mut adj, e, &effects::FxCtx { timecode: &own, ..cx }, timing);
             }
-            None => mask::apply_effect(&mut adj, e, &cx),
+            None => mask::apply_for_clip(&mut adj, e, &cx, timing),
         }
     }
     let (op, bl) = opacity_blend(item, mt);
@@ -657,6 +658,7 @@ pub(crate) fn item_layer_ex(
     let mask_scale = px_scale;
     let px_scale = px_scale.min(MAX_EFFECT_PX_SCALE);
     if opts.effects {
+        let timing = vfx::ClipTiming::new(item, seq.settings.frame_rate);
         let env = vfx::ItemEnv { project, seq, item, t, opts, sources, want, layer_size: (layer.w, layer.h), layer_to_output: m, tc };
         let cx = effects::FxCtx {
             t: mt,
@@ -674,7 +676,7 @@ pub(crate) fn item_layer_ex(
             if filmcraft_media::cancel::cancelled() {
                 return None;
             }
-            mask::apply_effect(&mut layer, e, &cx);
+            mask::apply_for_clip(&mut layer, e, &cx, timing);
         }
     }
     mask::apply_opacity_masks(&mut layer, item, mt, mask_scale);

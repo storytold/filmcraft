@@ -1,11 +1,12 @@
 //! Distort and Transform effects (geometry).
 
 use filmcraft_color::{linear_to_srgb, srgb_to_linear};
-use filmcraft_project::EffectInstance;
+use filmcraft_project::{EffectInstance, effect::MotionMode};
 use rayon::prelude::*;
 
 use super::{
-    Affine, FxCtx, Image, Tick, Vec2, affine_warp, blend_simple, bv, chv, clip_progress, cv, ease, fbm, fv, lin, noise1, offv, over, place, pv, smoothstep,
+    Affine, ClipTiming, FxCtx, Image, Tick, Vec2, affine_warp, blend_simple, bv, chv, clip_progress, cv, ease, fbm, fv, lin, noise1, offv, over, place, pv,
+    smoothstep,
 };
 use crate::effects::{warp, warp_opt};
 
@@ -179,9 +180,41 @@ pub fn turbulent_displace(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     });
 }
 
-/// 3D Rotate: rotates the layer about its centre in 3-D (X, then Y, then Z) with perspective.
-pub fn rotate_3d(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let (ax, ay, az) = ((fv(e, "rot_x", cx) as f64).to_radians(), (fv(e, "rot_y", cx) as f64).to_radians(), (fv(e, "rot_z", cx) as f64).to_radians());
+// Duration comes from the item even when adjustment layers or temporal samples
+// omit the environment. Reverse changes travel, leaving parameter keys on their own clock.
+/// Seconds from the first sample, or negative seconds to the last for Finish at Origin.
+/// Destination traverses the full clip interval. Reverse samples the same frames backwards.
+fn travel(e: &EffectInstance, cx: &FxCtx, timing: ClipTiming, offset: f64) -> f64 {
+    let ClipTiming { duration, first, last } = timing;
+    let mut elapsed = (cx.seconds + offset).max(0.0);
+    if duration > 0.0 {
+        elapsed = elapsed.clamp(first, last);
+    }
+    if bv(e, "reverse") {
+        elapsed = first + (last - elapsed);
+    }
+    if e.motion_mode() == MotionMode::Destination {
+        return if duration > 0.0 { (elapsed / duration).clamp(0.0, 1.0) } else { 0.0 };
+    }
+    if bv(e, "finish") {
+        elapsed -= last;
+    }
+    elapsed * e.f64_at("rate", cx.t)
+}
+
+fn scalar_motion(e: &EffectInstance, cx: &FxCtx, timing: ClipTiming) -> f64 {
+    let start = e.f64_at("initial", cx.t);
+    let distance = travel(e, cx, timing, 0.0);
+    if e.motion_mode() == MotionMode::Destination { start + (e.f64_at("destination", cx.t) - start) * distance } else { start + distance }
+}
+
+/// 3D Rotate: individual X/Y/Z angles or rotation around an axis in the picture plane.
+pub(super) fn rotate_3d(img: &mut Image, e: &EffectInstance, cx: &FxCtx, timing: ClipTiming) {
+    let (ax, ay, az, axis) = if e.motion_mode() == MotionMode::Endpoints {
+        ((fv(e, "rot_x", cx) as f64).to_radians(), (fv(e, "rot_y", cx) as f64).to_radians(), (fv(e, "rot_z", cx) as f64).to_radians(), 0.0)
+    } else {
+        (scalar_motion(e, cx, timing).to_radians(), 0.0, 0.0, e.f64_at("axis", cx.t).to_radians())
+    };
     // As in the reference (#6331), a positive X tilts the top edge away and a positive Y the right
     // edge; instances saved before that keep the opposite tilt.
     let (ax, ay) = if bv(e, filmcraft_project::effect::REFERENCE_SIGN) { (-ax, -ay) } else { (ax, ay) };
@@ -209,7 +242,13 @@ pub fn rotate_3d(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         }
         o
     };
-    let r = mul(rz, mul(ry, rx));
+    let r = if axis == 0.0 {
+        mul(rz, mul(ry, rx))
+    } else {
+        // Turn the chosen axis onto X, tilt, then undo the in-plane turn.
+        let (s, c) = axis.sin_cos();
+        mul([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]], mul(rx, [[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]]))
+    };
     let u = [r[0][0], r[1][0], r[2][0]];
     let v = [r[0][1], r[1][1], r[2][1]];
     let n = [r[0][2], r[1][2], r[2][2]];
@@ -283,11 +322,21 @@ pub fn transform_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     });
 }
 
-/// Grow / Shrink: scale animated across the clip from Scale From to Scale To.
-pub fn grow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let p = ease(chv(e, "easing"), clip_progress(cx));
-    let (a, b) = (fv(e, "from", cx) as f64, fv(e, "to", cx) as f64);
-    let s = (a + (b - a) * p) / 100.0;
+/// Grow and Shrink share a scale clock, with opposite continuous travel.
+pub(super) fn grow(img: &mut Image, e: &EffectInstance, cx: &FxCtx, timing: ClipTiming) {
+    let s = match e.motion_mode() {
+        MotionMode::Endpoints => {
+            let p = ease(chv(e, "easing"), clip_progress(cx));
+            let (a, b) = (fv(e, "from", cx) as f64, fv(e, "to", cx) as f64);
+            a + (b - a) * p
+        }
+        MotionMode::Destination => scalar_motion(e, cx, timing),
+        MotionMode::Continuous => {
+            let initial = if bv(e, "finish") { 100.0 } else { e.f64_at("initial", cx.t) };
+            let distance = travel(e, cx, timing, 0.0);
+            if e.effect == "shrink" { initial - distance } else { initial + distance }
+        }
+    } / 100.0;
     let c = pv(e, "center", cx, img);
     place(img, c, Vec2::ZERO, s.max(1e-4), 0.0);
 }
@@ -312,7 +361,26 @@ fn motion_blurred(img: &mut Image, n: usize, f: impl Fn(&mut Image, f64) + Sync)
 }
 
 /// Move: the layer slides from Offset From to Offset To across the clip.
-pub fn move_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+pub(super) fn move_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx, timing: ClipTiming) {
+    let mode = e.motion_mode();
+    if mode != MotionMode::Endpoints {
+        let centre = Vec2::new(img.w as f64 * 0.5, img.h as f64 * 0.5);
+        let start = if mode == MotionMode::Continuous && bv(e, "finish") { centre } else { pv(e, "initial", cx, img) };
+        let delta = if mode == MotionMode::Destination {
+            pv(e, "destination", cx, img) - start
+        } else {
+            // FilmCraft maps unitless Speed to hundredths of a frame diagonal
+            // per second. A turn or a change of preview scale keeps the same pace.
+            let diagonal = (img.w as f64).hypot(img.h as f64);
+            let (s, c) = e.f64_at("direction", cx.t).to_radians().sin_cos();
+            Vec2::new(s, -c) * (diagonal / 100.0)
+        };
+        let span = e.f64_at("motion_blur", cx.t) / (100.0 * cx.frame_rate.max(1.0));
+        motion_blurred(img, if span > 0.0 { 5 } else { 1 }, |im, k| {
+            place(im, centre, start - centre + delta * travel(e, cx, timing, span * k), 1.0, 0.0);
+        });
+        return;
+    }
     let p = clip_progress(cx);
     let kind = chv(e, "easing");
     let (a, b) = (offv(e, "from", cx), offv(e, "to", cx));
@@ -327,9 +395,12 @@ pub fn move_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 }
 
 /// Spin: rotates by Rotation Amount across the clip.
-pub fn spin(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let p = ease(chv(e, "easing"), clip_progress(cx));
-    let ang = fv(e, "amount", cx) as f64 * p;
+pub(super) fn spin(img: &mut Image, e: &EffectInstance, cx: &FxCtx, timing: ClipTiming) {
+    let ang = if e.motion_mode() == MotionMode::Endpoints {
+        fv(e, "amount", cx) as f64 * ease(chv(e, "easing"), clip_progress(cx))
+    } else {
+        scalar_motion(e, cx, timing)
+    };
     let s = fv(e, "scale", cx) as f64 / 100.0;
     let c = pv(e, "center", cx, img);
     place(img, c, Vec2::ZERO, s.max(1e-4), ang);
