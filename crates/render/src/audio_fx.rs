@@ -577,6 +577,35 @@ mod tests {
     }
 
     #[test]
+    fn fft_filter_spline_softens_a_deep_cut_and_keeps_a_flat_curve() {
+        use filmcraft_project::ParamValue;
+
+        let mut effect = filmcraft_project::find_effect("fft_filter").unwrap().instance();
+        let frequencies = [20.0, 20.0, 1000.0, 2000.0, 3000.0, 20000.0, 20000.0, 20000.0];
+        for (i, hz) in frequencies.into_iter().enumerate() {
+            effect.param_mut(&format!("p{}_freq", i + 1)).unwrap().value = ParamValue::Float(hz);
+        }
+        effect.param_mut("p4_gain").unwrap().value = ParamValue::Float(-24.0);
+        let linear = configured(&effect, Tick::ZERO, 48_000).unwrap();
+        let linear_cut = linear.response_db(2000.0).unwrap();
+
+        effect.param_mut("interp").unwrap().value = ParamValue::Choice(1);
+        let spline = configured(&effect, Tick::ZERO, 48_000).unwrap();
+        let spline_cut = spline.response_db(2000.0).unwrap();
+        assert!(spline_cut > linear_cut * 0.64 && spline_cut < linear_cut * 0.5, "Spline cut {spline_cut} against linear cut {linear_cut}");
+        let skirt = spline.response_db(4000.0).unwrap();
+        assert!(skirt < -3.0 && skirt > spline_cut);
+
+        for i in 1..=8 {
+            effect.param_mut(&format!("p{i}_gain")).unwrap().value = ParamValue::Float(-24.0);
+        }
+        let flat = configured(&effect, Tick::ZERO, 48_000).unwrap();
+        for hz in [20.0, 1500.0, 4000.0, 24000.0] {
+            assert!((flat.response_db(hz).unwrap() - linear_cut).abs() < 0.05, "flat gain changed at {hz} Hz");
+        }
+    }
+
+    #[test]
     fn direct_mappings_match_dsp_parameters() {
         for &(pid, dsp, _) in DIRECT {
             let def = filmcraft_project::find_effect(pid).unwrap_or_else(|| panic!("{pid}"));

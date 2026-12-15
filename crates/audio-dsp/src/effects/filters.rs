@@ -590,11 +590,11 @@ enum FftInterpolation {
 
 /// Gain in dB between sorted control points. Hold the end gains outside the curve.
 fn fft_curve_db(pts: &[(f32, f32)], freq: f32, interp: FftInterpolation) -> f32 {
-    if freq <= pts[0].0 {
-        return pts[0].1;
-    }
     if matches!(interp, FftInterpolation::Spline) {
         return fft_spline_db(pts, freq);
+    }
+    if freq <= pts[0].0 {
+        return pts[0].1;
     }
     for w in pts.windows(2) {
         if freq <= w[1].0 {
@@ -618,13 +618,28 @@ fn cubic_spline([a, b, c, d]: [f32; 4], t: f32) -> f32 {
     (a * s * s * s + b * (4.0 + t * t * (3.0 * t - 6.0)) + c * (4.0 + s * s * (3.0 * s - 6.0)) + d * t * t * t) / 6.0
 }
 
-/// Use the (Hz, dB) points as a parametric spline's control polygon. Repeating the end points
+// Compress large boosts and cuts before mixing their gains in the spline. This coordinate uses
+// the fourth root of the amplitude ratio toward unity, mirrored about the zero-dB position.
+const SPLINE_GAIN_SCALE: f32 = 80.0 / std::f32::consts::LN_10;
+
+fn spline_gain_coordinate(db: f32) -> f32 {
+    (-(-db.abs() / SPLINE_GAIN_SCALE).exp_m1()).copysign(db)
+}
+
+fn spline_gain_db(coordinate: f32) -> f32 {
+    (-(-coordinate.abs()).ln_1p() * SPLINE_GAIN_SCALE).copysign(coordinate)
+}
+
+/// Use hertz and the compressed gain as the spline's coordinates. Repeating the end points
 /// holds their gains outside the curve. Since the frequencies are sorted, each span can be
 /// inverted by bisection on its frequency coordinate before evaluating its gain coordinate.
 fn fft_spline_db(pts: &[(f32, f32)], freq: f32) -> f32 {
     let last = pts.len() - 1;
+    if freq <= pts[0].0 {
+        return spline_gain_db(pts[0].1);
+    }
     if freq >= pts[last].0 {
-        return pts[last].1;
+        return spline_gain_db(pts[last].1);
     }
     for span in 0..=pts.len() {
         let controls = std::array::from_fn::<_, 4, _>(|i| pts[(span + i).saturating_sub(2).min(last)]);
@@ -639,10 +654,11 @@ fn fft_spline_db(pts: &[(f32, f32)], freq: f32) -> f32 {
                     hi = mid;
                 }
             }
-            return cubic_spline(controls.map(|point| point.1), (lo + hi) * 0.5);
+            let gain = cubic_spline(controls.map(|point| point.1), (lo + hi) * 0.5);
+            return spline_gain_db(gain);
         }
     }
-    pts[last].1
+    spline_gain_db(pts[last].1)
 }
 
 fn fft_curve(pv: &ParamValues) -> ([(f32, f32); FFT_POINTS], usize, FftInterpolation) {
@@ -662,7 +678,8 @@ fn fft_curve(pv: &ParamValues) -> ([(f32, f32); FFT_POINTS], usize, FftInterpola
     let sorted = pts;
     let mut len = 0;
     for (i, group) in sorted.chunk_by(|a, b| a.0 == b.0).enumerate() {
-        pts[i] = (group[0].0, group.iter().map(|p| p.1).sum::<f32>() / group.len() as f32);
+        let mean_gain = group.iter().map(|p| p.1).sum::<f32>() / group.len() as f32;
+        pts[i] = (group[0].0, spline_gain_coordinate(mean_gain));
         len += 1;
     }
     (pts, len, interp)
