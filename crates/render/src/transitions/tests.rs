@@ -349,6 +349,89 @@ fn midpoint_is_a_real_transition_and_sane() {
 }
 
 #[test]
+fn plateau_lift_preserves_old_steps_and_turns_from_below_to_the_left() {
+    let mut e = filmcraft_project::find_effect("plateau_wipe").unwrap().instance();
+    let (a, b) = (frame_a(), frame_b());
+    let mut old = e.clone();
+    old.params.retain(|k, _| matches!(k.as_str(), "angle" | "plateaus" | "feather" | "border_width" | "border_color" | "antialias"));
+    assert!(mean_abs(&apply(&e, &a, &b, 0.5), &apply(&old, &a, &b, 0.5)) > 0.02);
+    e.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    for p in [0.25, 0.5, 0.75] {
+        assert!(apply(&e, &a, &b, p) == apply(&old, &a, &b, p));
+    }
+    e.param_mut("style").unwrap().value = ParamValue::Choice(1);
+    e.param_mut("blur_enabled").unwrap().value = ParamValue::Bool(false);
+    for id in ["wipe_feather", "lift_angle", "animate_angle", "lift_a", "lift_b"] {
+        e.param_mut(id).unwrap().value = ParamValue::Float(0.);
+    }
+    let straight = apply(&e, &a, &b, 0.5);
+    assert_eq!(straight.get(64, 12), a.get(64, 12));
+    assert_eq!(straight.get(64, 60), b.get(64, 60));
+    e.param_mut("lift_angle").unwrap().value = ParamValue::Float(90.);
+    let upright = apply(&e, &a, &b, 0.5);
+    assert_eq!(upright.get(16, 36), b.get(16, 36));
+    assert_eq!(upright.get(112, 36), a.get(112, 36));
+    e.param_mut("reverse_angle").unwrap().value = ParamValue::Bool(true);
+    let reverse = apply(&e, &a, &b, 0.5);
+    assert_eq!(reverse.get(16, 36), a.get(16, 36));
+    assert_eq!(reverse.get(112, 36), b.get(112, 36));
+    e.param_mut("reverse_angle").unwrap().value = ParamValue::Bool(false);
+    e.param_mut("lift_angle").unwrap().value = ParamValue::Float(0.);
+    e.param_mut("animate_angle").unwrap().value = ParamValue::Float(90.);
+    let diagonal = apply(&e, &a, &b, 0.5);
+    assert_eq!(diagonal.get(20, 20), b.get(20, 20));
+    assert_eq!(diagonal.get(108, 52), a.get(108, 52));
+    e.param_mut("motion_blur").unwrap().value = ParamValue::Float(37.);
+    assert!(apply(&e, &a, &b, 0.5) == diagonal);
+    e.param_mut("blur_enabled").unwrap().value = ParamValue::Bool(true);
+    assert!(apply(&e, &a, &b, 0.5) != diagonal);
+}
+
+#[test]
+fn plateau_does_not_extend_a_bright_border_into_the_image() {
+    let e = filmcraft_project::find_effect("plateau_wipe").unwrap().instance();
+    let lines = paint(W, H, |x, y| {
+        let l = if x < 1.0 || y < 1.0 || x > W as f32 - 1.0 || y > H as f32 - 1.0 { 1.0 } else { 0.0 };
+        [l, l, l, 1.0]
+    });
+    for f in [7, 15, 22] {
+        let pic = apply(&e, &lines, &lines, f as f32 / 30.);
+        for x in 4..W - 4 {
+            for y in 4..H - 4 {
+                assert!(pic.get(x, y)[0] < 0.01, "border streak at {x}, {y} frame {f}");
+            }
+        }
+    }
+}
+
+#[test]
+fn plateau_lifts_are_independent_and_colorize_only_tints_the_soft_edge() {
+    let mut e = filmcraft_project::find_effect("plateau_wipe").unwrap().instance();
+    let a = paint(W, H, |x, y| [x / W as f32, y / H as f32, 0.5, 1.]);
+    let b = a.clone();
+    e.param_mut("blur_enabled").unwrap().value = ParamValue::Bool(false);
+    for id in ["wipe_feather", "lift_angle", "animate_angle", "lift_a", "lift_b"] {
+        e.param_mut(id).unwrap().value = ParamValue::Float(0.);
+    }
+    let at = |e: &EffectInstance| apply(e, &a, &b, 0.5);
+    for (id, y, still) in [("lift_a", 12, 60), ("lift_b", 60, 12)] {
+        e.param_mut(id).unwrap().value = ParamValue::Float(100.);
+        let image = at(&e);
+        assert_ne!(image.get(38, y), a.get(38, y));
+        assert_eq!(image.get(38, still), a.get(38, still));
+        assert!(image.px.as_chunks::<4>().0.iter().all(|c| c[3] == 1.));
+        e.param_mut(id).unwrap().value = ParamValue::Float(0.);
+    }
+    let clear = at(&e);
+    e.param_mut("colorize").unwrap().value = ParamValue::Float(100.);
+    assert!(clear == at(&e));
+    e.param_mut("wipe_feather").unwrap().value = ParamValue::Float(50.);
+    let tinted = at(&e);
+    assert!(tinted.get(64, 36)[2] < 0.1);
+    assert_eq!(tinted.get(64, 2), clear.get(64, 2));
+}
+
+#[test]
 fn deterministic() {
     let (a, b) = (frame_a(), frame_b());
     for d in transitions() {
@@ -453,6 +536,14 @@ fn every_parameter_changes_the_picture() {
             }
             if d.id == "stretch_wipe" && pd.id == "angle" {
                 base.param_mut("direction").unwrap().value = ParamValue::Choice(4);
+            }
+            if d.id == "plateau_wipe" {
+                if filmcraft_project::vtransition::plateau_step_field(pd.id) {
+                    base.param_mut("style").unwrap().value = ParamValue::Choice(0);
+                }
+                if pd.id == "tint" {
+                    base.param_mut("colorize").unwrap().value = ParamValue::Float(100.);
+                }
             }
             let base = base;
             let mut e = base.clone();
