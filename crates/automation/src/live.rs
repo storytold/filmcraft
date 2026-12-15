@@ -1,7 +1,7 @@
-//! `filmcraft-cli mcp` with the suite's `AI-MCP` flag: tools go to the open FilmCraft window while
-//! the ArtCraft Launcher's switch lets agents use it, found through the connection file the app
-//! publishes in its data folder, and otherwise to a session without a window, as `mcp` always did
-//! (`--headless` forces that). The file is read again on every tool call, so the app may start,
+//! Plain `filmcraft-cli mcp`: tools go to the open FilmCraft window while agents may use it (Settings
+//! ▸ AI Integrations; with the suite's `AI-MCP` flag the ArtCraft Launcher's switch), found through
+//! the connection file the app publishes in its data folder, and otherwise to a session without a
+//! window, as `mcp` always did (`--headless` forces that). The file is read again on every tool call, so the app may start,
 //! quit or move to another port while the MCP client stays connected; the client's configuration
 //! holds no port and no token.
 //!
@@ -22,6 +22,7 @@ use craft::control::agents::{self, AgentFolders, AgentSettings, Consent, Headles
 
 pub use craft::control::agents::WhenAppClosed;
 use filmcraft_engine::Session;
+use filmcraft_engine::autosave::Integrations;
 
 use crate::BridgeClient;
 
@@ -40,17 +41,23 @@ const PREFS_FILE: &str = "preferences.json";
 /// Makes the session a headless call works in (the CLI's `--data-dir` presets and so on).
 pub type OpenSessionFn = Box<dyn Fn() -> Result<Session, String> + Send + Sync>;
 
-/// Whether agents may use the open window now: with the suite's `AI-MCP` flag, the ArtCraft
-/// Launcher's switch. FilmCraft had no consent of its own before the switch, so without the flag
-/// agents get no window.
-pub fn agents_allowed_now() -> bool {
-    agents::agents_allowed(agents::mcp_flag(), agents::launcher_allows(LAUNCHER_APP_ID), false)
+/// Whether agents may use the open window now, with Settings ▸ AI Integrations as saved in the data
+/// folder: with the suite's `AI-MCP` flag the ArtCraft Launcher's switch; without it FilmCraft's own
+/// consent ([`Integrations::connect_agents`]), as the app decides.
+pub fn agents_allowed_now(integrations: &Integrations) -> bool {
+    agents::agents_allowed(agents::mcp_flag(), agents::launcher_allows(LAUNCHER_APP_ID), integrations.connect_agents)
 }
 
-/// Settings ▸ AI Integrations as saved in the data folder `dir`; defaults when nothing is saved or
-/// the file can't be read, so the CLI never fails over the app's settings.
-pub fn read_agent_settings(dir: &Path) -> AgentSettings {
+/// Settings ▸ AI Integrations as saved in the data folder `dir`, read (and migrated) as the app reads
+/// it; defaults when nothing is saved or the file can't be read, so the CLI never fails over the
+/// app's settings.
+pub fn read_integrations(dir: &Path) -> Integrations {
     filmcraft_engine::autosave::Preferences::load(&dir.join(PREFS_FILE)).integrations
+}
+
+/// The framework's part of [`read_integrations`].
+pub fn read_agent_settings(dir: &Path) -> AgentSettings {
+    read_integrations(dir).agents
 }
 
 pub struct LiveConfig {
@@ -61,8 +68,9 @@ pub struct LiveConfig {
     /// Starts the app; `None` when this install can't (no app beside the CLI).
     pub launch: Option<LaunchFn>,
     pub launch_timeout: Duration,
-    /// Whether the person lets agents use the open app ([`agents_allowed_now`]); tests replace it.
-    pub allowed: fn() -> bool,
+    /// Whether the person lets agents use the open app, given the saved Settings ▸ AI Integrations
+    /// ([`agents_allowed_now`]); tests replace it.
+    pub allowed: fn(&Integrations) -> bool,
     /// The session a headless call works in.
     pub open_session: OpenSessionFn,
     /// The default agent folder for an empty folder setting (`Documents/ArtCraft/Agents/FilmCraft`);
@@ -118,7 +126,10 @@ pub struct Live {
 impl Live {
     pub fn new(cfg: LiveConfig) -> Self {
         let LiveConfig { data_dir, when_closed, launch, launch_timeout, allowed, open_session, default_folder } = cfg;
-        let consent = move |dir: &Path| Consent::new(allowed(), read_agent_settings(dir));
+        let consent = move |dir: &Path| {
+            let integrations = read_integrations(dir);
+            Consent::new(allowed(&integrations), integrations.agents)
+        };
         let connect = |w: &Window| BridgeClient::signed_in(w.addr(), w.token.clone()).map(Arc::new).map_err(|e| e.to_string());
         let headless = move |folders: &HeadlessFolders| {
             let session = open_session()?;

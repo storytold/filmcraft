@@ -7,29 +7,91 @@ FilmCraft from an agent. Part 2 covers developing FilmCraft as an agent.
 
 ## 1. MCP server
 
-`filmcraft-cli mcp` serves MCP on stdio. It has these modes:
+`filmcraft-cli mcp` serves MCP on stdio. You don't run it yourself: your MCP client starts it as a
+command, so you register the command and its arguments with the client once. It has these modes:
 
 | Mode | Command | What it drives |
 |---|---|---|
-| Live | `filmcraft-cli mcp` (with the suite's `AI-MCP` flag) | the open FilmCraft window while ArtCraft Launcher › Settings › AI agents lets agents use FilmCraft; otherwise a session without a window |
-| Headless | `filmcraft-cli mcp --headless`, `--demo` or `--project p.fcproj` (or plain `mcp` without the `AI-MCP` flag) | an in-process engine session, no window |
-| Bridge (deprecated) | `filmcraft-cli mcp --bridge 127.0.0.1:9886` | the running desktop app started with `filmcraft --control 9886`; prints a deprecation line and goes away in the next release |
+| Live | `filmcraft-cli mcp` | the open FilmCraft window while agents are on in FilmCraft; while they are on and FilmCraft is closed, `--when-closed` opens it, works without a window or answers an error; while they are off, a session without a window |
+| Headless | `filmcraft-cli mcp --headless`, `--demo` or `--project p.fcproj` | an in-process engine session, no window |
+| Bridge (deprecated) | `filmcraft-cli mcp --bridge 127.0.0.1:9886` | the running desktop app started with `filmcraft --control 9886`; still works for now, prints a deprecation line |
 
 `--data-dir DIR` names the data folder (user presets; in live mode also where the app publishes its
 connection and keeps Settings). Any other option is rejected (exit 2): there are no folder-confinement
 flags such as `--automation-read-root` yet, so the server can read and write wherever the user can.
 
+### Setting up an MCP client
+
+**Get the CLI.** From the root of a FilmCraft checkout:
+
+```sh
+cargo install --path apps/filmcraft-cli --locked    # installs filmcraft-cli into ~/.cargo/bin
+```
+
+or use a release build's `filmcraft-cli` (`cargo build --release -p filmcraft-cli` puts it in
+`target/release/`). Without a checkout, use the CLI an installed release ships: see
+[From an installed release](#from-an-installed-release) for where it is (on macOS it is the separate
+`filmcraft-cli-<version>-macos-<arch>.zip` release asset, not part of the `.app`). Register it by its
+**absolute path**: an MCP client does not always start commands with your shell's `PATH`.
+
+**The open window.** The client starts plain `filmcraft-cli mcp`; its configuration holds no port
+and no token.
+
+1. Turn on agents in FilmCraft: Settings › AI Integrations › *Let AI agents use this window* (off by
+   default; Allow Agent Control stays on), then select **OK** to save it. The open app then serves
+   its agent link (below) at once, without a restart, and the page says the port agents can connect
+   on. With the suite's `AI-MCP` flag the ArtCraft Launcher's switch lets agents in instead
+   (below). A Nightly FilmCraft can't take agents in its window; use `mcp --headless` with it. A
+   FilmCraft started with `--control` (or with `FILMCRAFT_CONTROL_PORT` set) serves only that channel
+   and publishes no connection file, so plain `mcp` can't find it: start FilmCraft without
+   `--control` and with `FILMCRAFT_CONTROL_PORT` unset, or use the bridge (below). Control Port picks the port;
+   0 is any free one, published for `mcp` to find.
+2. Register the command with your MCP client, for example:
+
+   ```json
+   { "mcpServers": { "filmcraft": { "command": "/abs/path/to/filmcraft-cli", "args": ["mcp"] } } }
+   ```
+
+3. Use FilmCraft as usual. Each tool call finds the window by itself through
+   `agent-connection.json`, so FilmCraft may start, quit or move to another port while the client
+   stays connected. What happens while FilmCraft is closed: `--when-closed` (below). A session that
+   went headless (FilmCraft closed and the closed-app choice set to work without a window, or agents
+   off) stays headless after the window opens: restart the MCP server in your client to reach the
+   window.
+
+`filmcraft --control 9886` with `mcp --bridge 127.0.0.1:9886` and the same `FILMCRAFT_CONTROL_TOKEN`
+on both sides ([control-protocol.md](control-protocol.md#desktop-control-channel)) still works for
+now; it is deprecated.
+
+**Without a window.** The client starts `filmcraft-cli mcp --headless` (or `--demo`, or
+`--project /abs/path/p.fcproj`): an engine session of its own, no FilmCraft window needed.
+
+```json
+{ "mcpServers": { "filmcraft-headless": { "command": "/abs/path/to/filmcraft-cli", "args": ["mcp", "--headless"] } } }
+```
+
+Headless `mcp` is **not confined to folders yet**: it reads and writes wherever your user account
+can, and `--automation-read-root` / `--automation-write-root` don't exist yet
+([#4289](https://github.com/storytold/filmcraft/pull/4289)). Run it only for agents you trust with
+those files.
+
 ### Agents in the open window
 
-Adding FilmCraft to an MCP client is the ArtCraft Launcher's job: its Settings › AI agents ›
-*Let AI agents use Craft apps* writes one `ArtCraft` entry for every installed Craft app into the MCP
-clients it supports. FilmCraft writes no client configuration itself.
-
-- While the switch names FilmCraft, the open app serves its control channel on `127.0.0.1` for agents
-  (Settings › AI Integrations › Control Port; 0 picks a free port) with a token kept in its data folder
-  (`agent-token`), and publishes the port, its process id and the token file in
-  `agent-connection.json` beside it. When the switch turns off, the server stops and the file goes,
-  without a restart. `filmcraft --control` manages its own server for the whole run instead.
+- Who lets agents in: FilmCraft's own Settings › AI Integrations › *Let AI agents use this window*
+  (`integrations.connectAgents`, off by default, also in a preferences file saved before it existed;
+  a saved Control Port alone doesn't turn it on). Allow Agent Control off keeps agents out either way. With the
+  suite's `AI-MCP` flag, the ArtCraft Launcher's switch decides instead (its Settings › AI agents ›
+  *Let AI agents use Craft apps*, which also writes the MCP client entries); the page then also
+  shows the agent folders and the closed-app choice.
+  On macOS, leave the `AI-MCP` flag off and use FilmCraft's own setting for now: the launcher lists
+  no apps there today ([craft-launcher#1653](https://github.com/storytold/craft-launcher/issues/1653)),
+  so with the flag on the open window never takes agents. Turn the flag on once a launcher with the
+  fix ([craft-launcher#1697](https://github.com/storytold/craft-launcher/pull/1697)) is released.
+- While agents may use FilmCraft, the open app serves its control channel on `127.0.0.1` for agents
+  (Settings › AI Integrations › Control Port; 0 picks a free port) with a token kept in its data folder (`agent-token`,
+  owner-only), and publishes the port, its process id and the token file in `agent-connection.json`
+  beside it. When agents are turned off, the server stops and the file goes, without a restart.
+  `filmcraft --control` manages its own server for the whole run instead.
 - `filmcraft-cli mcp` reads that file on every tool call, so the app may start, quit or change port
   while the MCP client stays connected. It signs in with the challenge handshake: the app first
   proves it holds the token, and the token never crosses the wire.
@@ -44,7 +106,7 @@ clients it supports. FilmCraft writes no client configuration itself.
 - Only the person changes Settings › AI Integrations: `prefs.set` and `prefs.reset` refuse the
   `integrations` keys, `ui.set` refuses them in the Settings dialog's draft, and the dialog's OK
   puts back values that control input (`ui.click`, `ui.type`, `ui.key`) changed, so an agent can't
-  widen its own folders.
+  turn itself on or widen its own folders.
 
 **Developing FilmCraft.** The repository's `.mcp.json` registers both servers (`filmcraft` = bridge,
 `filmcraft-headless` = demo). Both point at `target/release/filmcraft-cli`, so build it first:
@@ -60,10 +122,6 @@ To register the server by hand, or for another MCP client, use the absolute bina
 
 ```sh
 claude mcp add filmcraft-headless -- /abs/path/filmcraft/target/release/filmcraft-cli mcp --demo
-```
-
-```json
-{ "mcpServers": { "filmcraft": { "command": "/abs/path/filmcraft-cli", "args": ["mcp", "--bridge", "127.0.0.1:9886"] } } }
 ```
 
 ### Effect parameter replies
@@ -97,13 +155,15 @@ The release packages ship `filmcraft-cli` alongside the desktop app, so no build
 |---|---|
 | Windows (MSI) | `%LOCALAPPDATA%\Programs\ArtCraft\FilmCraft\filmcraft-cli.exe` by default (`C:\Program Files\ArtCraft\FilmCraft\filmcraft-cli.exe` for an all-users install, under `Program Files (x86)` instead for the 32-bit build, or wherever you installed it otherwise), not on `PATH` |
 | Linux (deb, rpm) | `/usr/bin/filmcraft-cli` |
-| macOS | the separate `filmcraft-cli-<version>-macos-<arch>.zip` release asset (the `.app` holds only the desktop app) |
+| macOS | `/Applications/FilmCraft.app/Contents/MacOS/filmcraft-cli` (inside the app, wherever you put it), or the separate `filmcraft-cli-<version>-macos-<arch>.zip` release asset for use without the app |
 
 ```sh
 # Windows (PowerShell), default install folder
 claude mcp add filmcraft -- "$env:LOCALAPPDATA\Programs\ArtCraft\FilmCraft\filmcraft-cli.exe" mcp
 # Linux, or macOS with the CLI unzipped onto PATH
 claude mcp add filmcraft -- filmcraft-cli mcp
+# macOS, the CLI inside the app
+claude mcp add filmcraft -- /Applications/FilmCraft.app/Contents/MacOS/filmcraft-cli mcp
 ```
 
 ### Tools
@@ -130,6 +190,10 @@ claude mcp add filmcraft -- filmcraft-cli mcp
 
 Typical loop: `project_inspect` / `sequence_inspect` → get ids → `command_run` → `render_frame` or
 `ui_screenshot` → look at the result → `edit.undo` if it's wrong.
+
+On a long sequence, read one stretch at a time: `command_run` `sequence.inspect` with `from` / `to`
+(ticks, or `{"seconds": n}`, `{"frame": n}`, `{"timecode": "…"}`) lists only the clips, transitions
+and markers that touch that window; every track is still listed.
 
 ### Conventions
 
@@ -246,6 +310,10 @@ Notes:
 
 - Time is in ticks (254 016 000 000 per second). Commands also accept `seconds`, `frame` or
   `timecode`.
+- `sequence.addEdit` and `sequence.addEditAllTracks` cut on the nearest frame, as they do at the
+  playhead: `seconds=3.5` in a 23.976 fps sequence cuts at frame 84. A video clip whose own edge is
+  between frames is left whole, and not counted in `cuts`, when the cut would leave a piece of it
+  shorter than a frame. Audio is still cut there.
 - A track parameter (`track`, `audioTrack`) is a track id or a name such as `"V1"` / `"A2"`.
   Leaving it out picks the command's default track; naming a track the sequence does not have is
   an "invalid parameters" error, never a different track.
@@ -253,8 +321,18 @@ Notes:
   an audio track given as `track` places the sound alone, on that track.
   The clip lands on the frame grid: its start and its end (`time + duration`) each snap to the
   nearest frame.
-- `sequence.inspect` reports `durationFrames` as the number of frames export renders: a sequence
-  that ends partway through a frame counts that frame.
+- `sequence.inspect` reports `durationFrames` as the number of frames, at the sequence's frame
+  rate, that an Entire Sequence export renders: a sequence that ends partway through a frame
+  counts that frame. An empty sequence is the exception: it reports 0, and its export renders one
+  frame. When the sequence has video or audio, captions that run past the last clip are left out,
+  so they count in `duration` (the timeline's length) but not in `durationFrames`; a sequence of
+  only captions counts them. An export at another frame rate (the Animated GIF preset runs at 15
+  fps) can render a different number of frames; `export.resolve` reports `frames` for the chosen
+  settings and range. Entire Sequence ignores In and Out points. The default
+  In/Out range takes in the Out point's frame when there is an Out point, captions past the
+  media included, and a custom range ends where it says. With an In point past the media and no
+  Out point, the export runs to the end of the captions, or for one frame when the In point is
+  at or past their end.
 - `engine.execute` also runs UI-only commands (`tool.razor`, `playback.toggle`,
   `window.workspace.color`, `window.panel.<name>`).
 - A command that works on the selection is disabled ("no clips selected", "select a clip in the
@@ -300,15 +378,23 @@ filmcraft-cli --bridge 127.0.0.1:9886 exec window.workspace.color   # the runnin
 `key=value` values are parsed as JSON when they can be (`3.5`, `true`, `[1,2]`), otherwise taken as
 strings; dotted keys nest (`color.r=1`). `run` prints one JSON line per command
 (`{"line","id","ok","result"|"error"}`) and stops at the first failure unless `--keep-going`.
-`--save` writes back to `--project`; `--save-as path` writes elsewhere.
+`--save` writes back to `--project`; `--save-as path` writes elsewhere. A run that stops at a failed
+line skips that save, so the lines that passed aren't saved either; it says so on stderr and exits 1.
+With `--keep-going`, the lines that pass are saved and the exit status is still 1. Every line is read
+before any runs, so a malformed line is a usage error (exit 2) with nothing run.
 
 Runs that save over the project they opened take turns, so parallel scripts don't lose edits. Each
 holds an OS lock on `.<name>.lock` next to the project from before it reads the file until it exits;
-the next one says so on stderr, waits, and then edits what the first one saved. A crash releases the
-lock, and the empty file left behind is harmless. Only these CLI runs take the lock: the desktop app,
+the next one says so on stderr, waits, and then edits what the first one saved. A run through a
+symbolic link takes the lock next to the file the link points to instead, so it takes turns with
+runs through the real path or another link too. A crash releases the lock, and the empty file left behind
+is harmless. Only these CLI runs take the lock: the desktop app,
 `mcp`, and a `file.save` line in a script run without `--save` don't. OS locks can also be unreliable
-over network shares and synced folders. If the lock can't be taken, the run warns on stderr and
-saves anyway.
+over network shares and synced folders. A lock file another user made, which this user can't
+write, is locked through a read-only handle, so their runs still take turns. A lock file the run
+can't open or create, for any reason, stops it before it reads the project, with exit 1 and nothing
+saved. If the file opens but the file system won't lock it (one without locks), the run warns on
+stderr and saves anyway.
 
 Media that is offline when it is needed (the file is missing, was made offline, or can't be read)
 renders as the "media not found" placeholder. `export` and `render` then name each such item on
@@ -421,6 +507,22 @@ ROADMAP.md and [target-app-parity.md](target-app-parity.md) keep two numbers: **
 - benchmarks state the machine, the load average and before/after on the same build;
 - don't raise a percentage without evidence a reviewer can rerun.
 
+### Add Colored Marker commands
+
+Markers ▸ Add Colored Marker has one command per marker color, `markers.add.<color>`
+(`markers.add.violet` … `markers.add.yellow`, the 16 label colors), so each color can have
+its own key in Edit ▸ Keyboard Shortcuts. They ship unbound. Each runs `markers.add` with
+its color: it adds at the playhead of the active sequence, or to the Source clip with
+`target:"source"` (a bound key does this when the Source monitor has focus), takes the same
+`time`, `name`, `comment`, `author` and `durationFrames`, and is one Undo step. A `color`
+other than `null` is an error (`null` is the same as leaving it out); use `markers.add` to
+choose any color. Through `engine.execute` they always add a marker. From a key, a button or
+the menu, on a frame that already has a marker, they open that marker's Edit Marker dialog
+instead, as Add Marker does. The menu items, `shortcuts.list` and
+`shortcuts.get` use the label names from Settings ▸ Labels; the Edit ▸ Keyboard Shortcuts dialog
+names the built-in color (its command names come from the shortcut catalogue).
+`markers.add` keeps its own key and its Green default.
+
 ### Marker authors and custom colors
 
 `markers.add`, the range/chapter/Flash Cue marker commands, and `markers.edit` accept
@@ -488,3 +590,43 @@ includes a SystemPanel row where available. The `<prefix>.native` button opens t
 `<prefix>.hex` edits the opaque color. Live changes affect the draft until its owning dialog
 applies them. Inline value wells use `ColorPopover`, with alpha only for values that carry it,
 such as gradient stops.
+
+### Finding markers across the project
+
+`markers.find {text?, in?, caseSensitive?, color?, kind?}` lists the markers of every sequence,
+every media item and every clip on a timeline, not only the open sequence or source. `text`
+matches the name or the comment (`in:"all"`, the default), or only one of them
+(`in:"name"`, `in:"comment"`); it ignores case unless `caseSensitive` is true. `color` takes a
+preset name or `#RRGGBB`: a preset matches markers of that preset without a custom colour, and a
+hex value matches that exact custom colour. `kind` is `comment`, `chapter`, `segmentation`,
+`webLink` or `flashCue`, the same names each result's `kind` uses. Every filter given must match, and no filter lists every marker of the
+project. Results come in Project panel order; a sequence lists its own markers, then those of
+its clips. A subclip shows its media's markers, so they are listed once, under the media item.
+
+Each result has `marker`, `start` and `duration` (ticks), `name`, `comment`, `kind`, `color`,
+`author`, `url`, `ownerName`, `clipName` for a clip's marker, and `owner` in the form
+`markers.goTo` takes. `markers.edit` and `markers.delete` take the sequence and source forms;
+they don't edit a clip's markers yet.
+
+| Marker | `owner` | `start` is |
+|---|---|---|
+| sequence marker | `{"target":"program","sequence":id}` | sequence time |
+| clip marker of a media item | `{"target":"source","item":id}` | media time |
+| marker of one clip on a timeline | `{"target":"clip","sequence":id,"clip":id}` | the clip's media time |
+
+`markers.goTo {...owner, marker}` opens the owner and puts the playhead on the marker's start:
+a sequence marker opens its sequence in the Timeline, and a media item's marker opens the item
+in the Source monitor. A clip's marker opens the sequence at the frame where the clip shows the
+marker's media frame; when the clip's In or Out point has trimmed that frame away, the command
+fails and says so.
+
+Edit ▸ Find… has a Markers scope (`edit.find {scope:"markers", text, in, caseSensitive, color, kind}`)
+over the same search. Find goes to the first match and Find Next to the next one, opening each
+marker's sequence or source in turn. A match that can't be shown (a clip's marker trimmed out of
+the clip) reports why, and the next Find Next moves past it. A colour or kind alone is enough to
+search. The scope searches for one text that the name or comment contains: it refuses a second
+non-empty row and any operator but `contains`. In the dialog, `find.scope.markers` chooses the
+scope, `find.markerIn.<all|name|comment>` the field, `find.markerColor` the colour (the presets, the
+project palette, then up to 64 more custom colours that markers use outside the palette) and
+`find.markerKind` the kind; `find.row.0.text` and `find.caseSensitive` are shared with the other
+scopes.

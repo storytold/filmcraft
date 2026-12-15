@@ -217,8 +217,7 @@ impl FilmcraftMcp {
     pub fn bridge(addr: &str) -> Result<Self, AutomationError> {
         Ok(Self { backend: Arc::new(Backend::Bridge(Arc::new(BridgeClient::new(addr)?))), render_lock: Arc::default(), tool_router: Self::tool_router() })
     }
-    /// Plain `mcp` with the suite's `AI-MCP` flag: the open window while agents may use it, otherwise
-    /// headless ([`crate::live`]).
+    /// Plain `mcp`: the open window while agents may use it, otherwise headless ([`crate::live`]).
     pub fn live(config: LiveConfig) -> Self {
         Self { backend: Arc::new(Backend::Live(Arc::new(Live::new(config)))), render_lock: Arc::default(), tool_router: Self::tool_router() }
     }
@@ -317,13 +316,14 @@ impl FilmcraftMcp {
     /// Why a tool that needs the open window has none in this session.
     fn no_window(&self) -> String {
         match &*self.backend {
-            Backend::Live(_) => "this tool needs the open FilmCraft window, and this MCP session works without one: the ArtCraft Launcher's \
-                 AI agents switch doesn't let agents use FilmCraft, or FilmCraft was closed and Settings ▸ AI Integrations ▸ When FilmCraft \
+            Backend::Live(_) => "this tool needs the open FilmCraft window, and this MCP session works without one: agents aren't turned on \
+                 for FilmCraft (Settings ▸ AI Integrations, or with the suite's AI-MCP flag the ArtCraft Launcher's AI agents switch), \
+                 or FilmCraft was closed and Settings ▸ AI Integrations ▸ When FilmCraft \
                  Is Closed is set to work without a window (or `--when-closed headless`). The session stays without a window; start a new \
                  MCP session once FilmCraft is open"
                 .into(),
-            _ => "this tool needs the open FilmCraft window: turn on ArtCraft Launcher › Settings › AI agents for FilmCraft and run plain \
-                 `filmcraft-cli mcp` (without --headless)"
+            _ => "this tool needs the open FilmCraft window: turn on agents in FilmCraft's Settings ▸ AI Integrations (with the suite's \
+                 AI-MCP flag: ArtCraft Launcher › Settings › AI agents) and run plain `filmcraft-cli mcp` (without --headless)"
                 .into(),
         }
     }

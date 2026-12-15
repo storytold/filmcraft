@@ -167,6 +167,23 @@ pub fn register() -> Availability {
             }
             Err(why) => log::info!("no NVDEC hardware decoding: {why}"),
         }
+        // NVENC's H.264 encoder factory is already registered above for 64-bit Linux; what is missing is
+        // H.265. The format is available where a small HEVC session opens, and HDR sequences export
+        // as HEVC Main 10 (PQ / HLG) only where NVENC has a 10-bit encoder; elsewhere they are
+        // tone-mapped to SDR, as on macOS.
+        //
+        // The probe is deliberately **not** warmed here, as it is on Windows. Warming starts a
+        // thread that opens a hardware session, and the CLI is short-lived: a fast export finishes
+        // and the process exits while the probe is still inside the driver, whose exit handler then
+        // waits on a join that the probe cannot reach because it is on a driver mutex. Measured by
+        // @tydude001 on Linux with an NVIDIA GPU, `filmcraft-cli --test cli` hung in 21 of 45 runs
+        // with the thread started and in 0 of 45 without it. Whoever answers that properly should
+        // join the probe before shutdown rather than not starting it.
+        #[cfg(target_pointer_width = "64")]
+        {
+            filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
+            filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, nvenc::hevc_hdr_available);
+        }
         available
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
@@ -239,7 +256,7 @@ pub fn videotoolbox_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<fi
         Ok(vt) => Some(Ok(Box::new(HybridDecoder::new(Box::new(vt), entry.clone(), info)))),
         Err(why) => {
             log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
-            filmcraft_codecs::hw::note_hw_declined();
+            filmcraft_codecs::hw::note_hw_declined_because("VideoToolbox", entry, &why);
             None
         }
     }
@@ -258,7 +275,7 @@ pub fn media_foundation_factory(entry: &filmcraft_isobmff::SampleEntry) -> Optio
         Ok(mf) => Some(Ok(Box::new(HybridDecoder::new(Box::new(mf), entry.clone(), info)))),
         Err(why) => {
             log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
-            filmcraft_codecs::hw::note_hw_declined();
+            filmcraft_codecs::hw::note_hw_declined_because("Media Foundation", entry, &why);
             None
         }
     }
@@ -277,7 +294,7 @@ pub fn vaapi_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<filmcraft
         Ok(va) => Some(Ok(Box::new(HybridDecoder::new(Box::new(va), entry.clone(), info)))),
         Err(why) => {
             log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
-            filmcraft_codecs::hw::note_hw_declined();
+            filmcraft_codecs::hw::note_hw_declined_because("VA-API", entry, &why);
             None
         }
     }
@@ -297,7 +314,7 @@ pub fn nvdec_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<filmcraft
             log::info!("NVDEC declined {} video: {why}", entry.codec.name());
             // with VA-API behind this factory, that one counts the decline (or takes the stream)
             if !filmcraft_codecs::video_decoder_registered(vaapi_factory) {
-                filmcraft_codecs::hw::note_hw_declined();
+                filmcraft_codecs::hw::note_hw_declined_because("NVDEC", entry, &why);
             }
             None
         }

@@ -277,7 +277,7 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             Some(app.pick(request, |app, picked| {
                 if let craft::host::Picked::Paths(paths) = picked
                     && let Some(path) = paths.first()
-                    && let Err(error) = app.session.execute("graphics.template.install", json!({"path": path}))
+                    && let Err(error) = app.session.execute("graphics.template.install", json!({"path": path.to_string_lossy()}))
                 {
                     app.ui.status = error.to_string();
                 }

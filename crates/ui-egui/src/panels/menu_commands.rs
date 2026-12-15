@@ -31,6 +31,7 @@ pub(crate) fn enabled(app: &FilmcraftApp, id: &str) -> Result<(), String> {
 pub(crate) fn checked(app: &FilmcraftApp, id: &str) -> Option<bool> {
     match id {
         "view.dynamicAudioWaveforms" => Some(app.ui.extras.dynamic_waveforms),
+        "view.boostQuietWaveforms" => Some(app.session.prefs.timeline.boost_quiet_waveforms),
         "mixer.meterInputOnly" => Some(app.ui.mixer_meter_input_only),
         _ => None,
     }
@@ -98,11 +99,22 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             app.ui.extras.dynamic_waveforms = params.get("on").and_then(Value::as_bool).unwrap_or(!app.ui.extras.dynamic_waveforms);
             Some(Ok(json!({"dynamicAudioWaveforms": app.ui.extras.dynamic_waveforms})))
         }
+        "view.boostQuietWaveforms" => {
+            let mut prefs = app.session.prefs.clone();
+            let on = params.get("on").and_then(Value::as_bool).unwrap_or(!prefs.timeline.boost_quiet_waveforms);
+            prefs.timeline.boost_quiet_waveforms = on;
+            Some(app.session.set_prefs(prefs).map(|()| json!({"boostQuietWaveforms": on})).map_err(|e| format!("saving preferences: {e}")))
+        }
         "help.revealLogFiles" => Some(write_session_log(app).map(|path| {
             let s = path.to_string_lossy().to_string();
             request_open(ctx, OpenRequest::Reveal(path));
             json!({"path": s})
         })),
+        "help.systemInfo" => {
+            // A command from a script or agent gets the whole report back; a menu click leaves the collecting to the worker.
+            let report = crate::panels::info_dialogs::open_system_info(app, ctx, !dialogs);
+            Some(Ok(json!({"dialog": "systemInfo", "report": report})))
+        }
         "help.systemCompatibilityReport" => {
             let report = system_report(app);
             crate::panels::info_dialogs::open_report(app, ctx);
@@ -183,7 +195,7 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             let ctx = ctx.clone();
             Some(app.pick(PickRequest::open("file.mediaPropertiesFile").filter(tl!("Media"), &exts), move |app, picked| {
                 if let Some(path) = picked_path(picked) {
-                    match app.session.execute("file.mediaPropertiesFile", json!({"path": path})) {
+                    match app.session.execute("file.mediaPropertiesFile", json!({"path": path.to_string_lossy()})) {
                         Ok(v) => crate::panels::info_dialogs::open_properties(app, &ctx, &json!([v])),
                         Err(e) => app.ui.status = e.to_string(),
                     }

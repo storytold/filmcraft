@@ -14,6 +14,7 @@ Options:
                      64 random hex characters; see docs/control-protocol.md)
   --control-input-only  accept widget input only from the control server
                      (requires --control or FILMCRAFT_CONTROL_PORT)
+  --experimental-project-folders  allow opening a project.fcmod manifest
   --demo             open the demo project
   --empty            start with an empty project
   --recover          recover the newest unsaved changes without asking
@@ -21,8 +22,8 @@ Options:
   --data-dir <dir>   folder for auto-save, crash recovery and logs
                      (also: FILMCRAFT_DATA_DIR)
   --graphics <mode>  start with this graphics mode and keep it: default,
-                     dx12 (Windows), low-power (Linux),
-                     software (Windows, Linux);
+                     dx12 (Windows), opengl (64-bit Windows),
+                     low-power (Linux), software (Windows, Linux);
                      `--graphics default` undoes an automatic fallback
   --version          print the version and exit
   -h, --help         print this help and exit
@@ -44,6 +45,7 @@ pub struct Launch {
     /// A project and / or media files to open.
     pub files: Vec<String>,
     pub demo: bool,
+    pub project_folders: bool,
     /// `--demo` / `--empty` given: skip Settings ▸ General ▸ At Startup.
     pub startup_flag: bool,
     pub recover: Option<bool>,
@@ -67,7 +69,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, String> {
         control: ControlOptions::default(),
         control_input_only: false,
         files: Vec::new(),
-        demo: true,
+        demo: false,
+        project_folders: false,
         startup_flag: false,
         recover: None,
         data_dir: None,
@@ -86,6 +89,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, String> {
                 l.control.port = Some(port.parse().map_err(|_| format!("--control needs a port number, got `{port}`"))?);
                 l.control.sources.port = Some(Source::Flag);
             }
+            "--experimental-project-folders" => l.project_folders = true,
             "--demo" => (l.demo, l.startup_flag) = (true, true),
             "--control-input-only" => l.control_input_only = true,
             "--empty" => (l.demo, l.startup_flag) = (false, true),
@@ -93,7 +97,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, String> {
             "--no-recover" => l.recover = Some(false),
             "--data-dir" => l.data_dir = Some(args.next().map(PathBuf::from).ok_or("--data-dir needs a folder")?),
             "--graphics" => {
-                let name = args.next().ok_or("--graphics needs a mode: default, dx12, low-power or software")?;
+                let name = args.next().ok_or_else(|| format!("--graphics needs a mode: {}", graphics_modes()))?;
                 l.graphics = Some(graphics_mode(&name.to_string_lossy())?);
             }
             // everything after `--` is a file, whatever it looks like
@@ -146,7 +150,18 @@ fn resolve_control_with(launch: &mut Launch, token_var: &str, resolve: impl Fn(C
 /// Whether a launch file is a FilmCraft project. The extension's case does not matter: Windows file
 /// associations and the Linux MIME glob start the app for `CUT.FCPROJ` too (#850).
 pub fn is_project(path: &str) -> bool {
-    Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("fcproj"))
+    Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("fcproj") || e.eq_ignore_ascii_case("fcmod"))
+}
+
+/// An experimental project must not prevent a normal launch from reopening a standard one.
+pub fn recent_project(paths: &[String], project_folders: bool) -> Option<String> {
+    paths
+        .iter()
+        .find(|p| {
+            let path = Path::new(p);
+            (project_folders || !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("fcmod"))) && path.exists()
+        })
+        .cloned()
 }
 
 /// `path` made absolute against the working directory, so a project or media file named relative
@@ -165,15 +180,54 @@ pub fn project_and_media(files: &[String]) -> (Option<String>, Vec<String>) {
     (project, media)
 }
 
+fn graphics_modes() -> String {
+    craft::gpu::startup::LADDER.iter().map(|m| m.name()).collect::<Vec<_>>().join(", ")
+}
+
 /// A `--graphics` value: one of this platform's modes.
 fn graphics_mode(name: &str) -> Result<craft::gpu::startup::Mode, String> {
     use craft::gpu::startup::{LADDER, Mode};
-    let here = || LADDER.iter().map(|m| m.name()).collect::<Vec<_>>().join(", ");
-    let mode = Mode::parse(name).ok_or_else(|| format!("--graphics needs one of {}, got `{name}`", here()))?;
+    let mode = Mode::parse(name).ok_or_else(|| format!("--graphics needs one of {}, got `{name}`", graphics_modes()))?;
     if !LADDER.contains(&mode) {
-        return Err(format!("--graphics {name} is not available on this platform (use one of {})", here()));
+        return Err(format!("--graphics {name} is not available on this platform (use one of {})", graphics_modes()));
     }
     Ok(mode)
+}
+
+/// What the app opens at launch ([`startup`]).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Startup {
+    /// A project named on the command line, or the most recent one.
+    Open(String),
+    /// The demo project (`--demo`).
+    Demo,
+    /// A new, empty project in the editor (`--empty`, Start with an Empty Project, or media files
+    /// to import with no project).
+    Empty,
+    /// The Home page with no project open.
+    Home,
+}
+
+/// The launch choice: a project on the command line first, then `--demo` / `--empty`, then
+/// Settings ▸ General ▸ At Startup. Show Home, and Open Most Recent with nothing to reopen
+/// (`recent`), show the Home page with no project open. Media files given on their own go into a
+/// new project in the editor whatever At Startup says: a clip opened from the file manager does
+/// not land in the last project. The demo opens only when asked for.
+pub fn startup(project: Option<&str>, media: bool, demo: bool, startup_flag: bool, at_startup: &str, recent: Option<&str>) -> Startup {
+    if let Some(p) = project {
+        return Startup::Open(p.to_string());
+    }
+    if startup_flag {
+        return if demo { Startup::Demo } else { Startup::Empty };
+    }
+    if media {
+        return Startup::Empty;
+    }
+    match (at_startup, recent) {
+        ("openMostRecent", Some(p)) => Startup::Open(p.to_string()),
+        ("emptyProject", _) => Startup::Empty,
+        _ => Startup::Home,
+    }
 }
 
 #[cfg(test)]
@@ -189,6 +243,61 @@ mod tests {
             Ok(Cli::Run(l)) => l,
             other => panic!("{args:?} should start the app, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn project_manifest_is_never_imported_as_media() {
+        let args = launch(&["--experimental-project-folders", "cut/project.fcmod", "clip.mov"]);
+        assert!(args.project_folders);
+        assert_eq!(project_and_media(&args.files), (Some(absolute("cut/project.fcmod")), vec![absolute("clip.mov")]));
+        assert!(!launch(&["cut/project.fcmod"]).project_folders);
+    }
+
+    #[test]
+    fn recent_manifest_does_not_block_a_normal_launch() {
+        let root = std::env::temp_dir().join(format!("filmcraft-recent-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let manifest = root.join("project.FCMOD");
+        let standard = root.join("cut.fcproj");
+        std::fs::write(&manifest, []).unwrap();
+        std::fs::write(&standard, []).unwrap();
+        let paths = [manifest.to_string_lossy().into_owned(), standard.to_string_lossy().into_owned()];
+        assert_eq!(recent_project(&paths, false), Some(paths[1].clone()));
+        assert_eq!(recent_project(&paths, true), Some(paths[0].clone()));
+        assert_eq!(recent_project(&paths[..1], false), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn missing_graphics_value_lists_the_modes_this_build_accepts() {
+        let error = parse_args(&["--graphics"]).unwrap_err();
+        for mode in craft::gpu::startup::LADDER {
+            assert!(error.contains(mode.name()), "{error}");
+            assert_eq!(launch(&["--graphics", mode.name()]).graphics, Some(*mode));
+        }
+    }
+
+    /// #5526: the demo opens only when asked for; Open Most Recent with nothing to reopen is Home.
+    #[test]
+    fn the_demo_opens_only_when_asked_for() {
+        let startup = |project, demo, startup_flag, at_startup, recent| startup(project, false, demo, startup_flag, at_startup, recent);
+        assert_eq!(startup(None, true, false, "showHome", None), Startup::Home, "Show Home is the Home screen, not the demo");
+        assert_eq!(startup(None, true, false, "openMostRecent", None), Startup::Home, "nothing to reopen");
+        assert_eq!(startup(None, true, false, "openMostRecent", Some("a.fcproj")), Startup::Open("a.fcproj".into()));
+        assert_eq!(startup(None, true, false, "emptyProject", Some("a.fcproj")), Startup::Empty);
+        assert_eq!(startup(None, true, true, "showHome", None), Startup::Demo, "--demo");
+        assert_eq!(startup(None, false, true, "openMostRecent", Some("a.fcproj")), Startup::Empty, "--empty");
+        assert_eq!(startup(Some("b.fcproj"), true, false, "showHome", None), Startup::Open("b.fcproj".into()));
+    }
+
+    /// Media files given with no project go into a new project in the editor, not behind Home.
+    #[test]
+    fn media_files_alone_open_in_the_editor() {
+        for at_startup in ["showHome", "openMostRecent"] {
+            assert_eq!(startup(None, true, false, false, at_startup, None), Startup::Empty, "{at_startup}");
+        }
+        // Open Most Recent with a project still there doesn't take the media into it.
+        assert_eq!(startup(None, true, false, false, "openMostRecent", Some("a.fcproj")), Startup::Empty);
     }
 
     /// `filmcraft --help` used to open the app with "--help" as a media file to import.
@@ -230,7 +339,8 @@ mod tests {
                 control: ControlOptions::default(),
                 control_input_only: false,
                 files: vec![],
-                demo: true,
+                demo: false,
+                project_folders: false,
                 startup_flag: false,
                 recover: None,
                 data_dir: None,

@@ -17,7 +17,7 @@ use craft::ui::choice::ChoiceLook;
 use craft::ui::contract::{FormControls, HeadCaptionColon, UncaptionedRows};
 use craft::ui::controls::disclosure::DropdownArrow;
 use craft::ui::dialog::{DialogHeaderLook, DialogTitleAlign, PromptLook, RevertAnswerLook, SaveQuestionLook};
-use craft::ui::fonts::{EmbeddedFace, Family, FontRef, I18nScripts, SEMIBOLD, UiFonts};
+use craft::ui::fonts::{EmbeddedFace, Family, FontFetcher, FontRef, I18nScripts, SEMIBOLD, ServedFace, UiFonts};
 use craft::ui::list::{ChosenOption, CommandHighlight};
 use craft::ui::menu::{ContextMenuShortcuts, MenuIcons, ValueMark};
 use craft::ui::patterns::form_dialogs::FormLook;
@@ -174,8 +174,17 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(HeaderLayout::LabelTarget);
     // Production's path names its current place in the plain text of its ancestors.
     env.values.set(BreadcrumbLook::Plain);
-    // Production's Import page stands a page margin from the window's edges (q842).
+    // Production's start page stands a page margin from the window's edges (q842).
     env.values.set(craft::ui::shell::GreetingInset::PageMargin);
+    // Production's menus and pick lists opened from the status bar's and the monitors' small controls had the rows of
+    // every other menu, not the small controls' (row 1832).
+    env.values.set(craft::ui::runtime::env::LayerSize::Root);
+    // A point picker beside its fields takes the width they leave, down to the square that grabs the point, as the
+    // mixer's 5.1 pad stays a strip wide.
+    env.values.set(craft::ui::value_drag::PointPickerLeast::Grab);
+    // A row counts a column or a captioned field in it at the width it asks for, so a narrow bin footer moves its
+    // actions below its view modes and slider rather than past the panel's edge.
+    env.values.set(craft::ui::layout::RowUnitCount::Asked);
     // Production's Project list kept the label chips in a strip of their own before the Name column, so a name had the
     // column's whole width.
     env.values.set(craft::ui::table::LabelChips::Strip);
@@ -314,13 +323,24 @@ pub fn accent(highlight: &str) -> Option<Rgba> {
 #[derive(Clone)]
 pub struct FontSource {
     craft: &'static [EmbeddedFace],
+    served: &'static [ServedFace],
     system: Option<Arc<dyn egui::FontProvider>>,
+    fetcher: Option<Arc<dyn FontFetcher>>,
 }
 
 impl Default for FontSource {
-    /// The faces this build embedded and the system's own fallback faces.
+    /// The faces this build embedded, the web build's served fallback faces, and the system's own
+    /// fallback faces.
     fn default() -> Self {
-        Self { craft: CRAFT_FACES.as_slice(), system: None }
+        Self {
+            craft: CRAFT_FACES.as_slice(),
+            #[cfg(target_arch = "wasm32")]
+            served: filmcraft_text::fonts::SERVED_FONTS,
+            #[cfg(not(target_arch = "wasm32"))]
+            served: &[],
+            system: None,
+            fetcher: None,
+        }
     }
 }
 
@@ -328,20 +348,42 @@ impl FontSource {
     /// A source of the craft faces `craft` whose system fallback faces come from `system`: a
     /// machine with other fonts installed.
     pub fn with(craft: &'static [EmbeddedFace], system: Arc<dyn egui::FontProvider>) -> Self {
-        Self { craft, system: Some(system) }
+        Self { craft, served: &[], system: Some(system), fetcher: None }
+    }
+
+    /// Attach a fetcher for served fallback faces (`served_faces`).
+    pub fn with_fetcher(mut self, fetcher: Arc<dyn FontFetcher>) -> Self {
+        self.fetcher = Some(fetcher);
+        self
     }
 
     /// The interface fonts for the interface language `ui_language` (a saved code such as
     /// `pt-br`): Inter leads the proportional, medium and semibold families, JetBrains Mono the
-    /// monospace one, then the source's craft faces, ordered for every offered language, then the
-    /// source's system faces.
+    /// monospace one, then the source's craft faces (and on web builds, served fallback faces),
+    /// ordered for every offered language, then the source's system faces. The default source reads
+    /// an installed face for a script no other face has (Devanagari in a Hindi file name on a
+    /// build without craft-fonts) the first time one of its characters is drawn.
     pub fn fonts<'a>(&self, scripts: &'a I18nScripts, ui_language: &str) -> UiFonts<'a> {
-        let fonts = fonts_with(scripts, ui_language, self.craft);
+        let mut fonts = fonts_with(scripts, ui_language, self.craft);
+        if !self.served.is_empty() {
+            fonts = fonts.served_faces(self.served);
+        }
+        if let Some(fetcher) = &self.fetcher {
+            fonts = fonts.fetcher(Arc::clone(fetcher));
+        }
         match &self.system {
             Some(system) => fonts.system_provider(Arc::clone(system)),
-            None => fonts,
+            None => with_installed_faces(fonts),
         }
     }
+}
+
+/// `fonts` with installed faces registered on demand ([`craft::ui::fonts::SystemCandidates`]); the web has none.
+fn with_installed_faces(fonts: UiFonts<'_>) -> UiFonts<'_> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return fonts.on_demand(Arc::new(craft::ui::fonts::SystemCandidates));
+    #[cfg(target_arch = "wasm32")]
+    fonts
 }
 
 /// The interface fonts over the craft faces `craft` ([`FontSource::fonts`]).
@@ -356,6 +398,7 @@ pub(crate) fn fonts_with<'a>(scripts: &'a I18nScripts, ui_language: &str, craft:
         .family(Family::named(MEDIUM).weight(500))
         .family(Family::named(SEMIBOLD).weight(600))
         .craft_faces(craft)
+        .prefer("Jpan", "BIZ UDPGothic")
         .languages(languages.as_slice())
         .ui_language(ui_language)
 }
@@ -562,6 +605,207 @@ mod tests {
                 let chain = stack.chain(&family);
                 assert!(chain.iter().any(|name| name.contains("Devanagari")), "{language} {family:?}: {chain:?}");
             }
+        }
+    }
+
+    /// Japanese text in every text family draws with BIZ UDPGothic before the other Japanese
+    /// craft faces, whatever the interface language. Skipped without craft-fonts.
+    #[test]
+    fn japanese_leads_with_biz_udpgothic() {
+        let japanese: Vec<&str> = CRAFT_FACES.iter().filter(|f| f.scripts.contains(&"Jpan")).map(|f| f.family).collect();
+        if !japanese.iter().any(|family| family.starts_with("BIZ UDPGothic")) {
+            eprintln!("skipped: no craft-fonts BIZ UDPGothic face");
+            return;
+        }
+        for language in ["en", "ja"] {
+            let stack = fonts_with(&I18nScripts, language, &CRAFT_FACES).system_fonts(SystemFonts::Off).stack();
+            for family in [FontRef::proportional(), FontRef::named(MEDIUM), FontRef::named(SEMIBOLD)] {
+                let chain = stack.chain(&family);
+                let first = chain.iter().find(|name| japanese.iter().any(|j| name.starts_with(j)));
+                assert!(first.is_some_and(|name| name.starts_with("BIZ UDPGothic")), "{language} {family:?}: {chain:?}");
+            }
+        }
+    }
+
+    /// The characters of `text` that draw as the replacement glyph in each text family of `ctx`,
+    /// after a few passes that show `text` so faces registered on demand are in place.
+    fn undrawn(ctx: &egui::Context, text: &str) -> Vec<(String, char)> {
+        let families = [egui::FontFamily::Proportional, egui::FontFamily::Name(MEDIUM.into()), egui::FontFamily::Name(SEMIBOLD.into())];
+        for _ in 0..4 {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                for family in &families {
+                    ui.label(egui::RichText::new(text).font(egui::FontId::new(13.0, family.clone())));
+                }
+            })
+            .textures_delta
+            .clear();
+        }
+        let mut undrawn = Vec::new();
+        ctx.fonts_mut(|f| {
+            for family in &families {
+                let font = egui::FontId::new(13.0, family.clone());
+                let replacement = f.layout_no_wrap("\u{fffd}".into(), font.clone(), egui::Color32::WHITE);
+                let replacement = replacement.rows[0].glyphs[0].uv_rect;
+                let galley = f.layout_no_wrap(text.into(), font, egui::Color32::WHITE);
+                for glyph in galley.rows.iter().flat_map(|r| &r.glyphs).filter(|g| !g.chr.is_whitespace()) {
+                    if glyph.uv_rect == replacement {
+                        undrawn.push((format!("{family:?}"), glyph.chr));
+                    }
+                }
+            }
+        });
+        undrawn
+    }
+
+    /// Without craft-fonts, Hindi file, clip and font names draw with an installed Devanagari face
+    /// in every text family: the default source reads one on demand. Skipped with a craft-fonts
+    /// Devanagari face, or with no installed Devanagari font.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn hindi_draws_with_an_installed_face_without_craft_fonts() {
+        use craft::ui::fonts::{FontCandidates as _, SystemCandidates};
+        const HINDI: &str = "नमस्ते दुनिया";
+        if CRAFT_FACES.iter().any(|f| f.scripts.contains(&"Deva")) {
+            eprintln!("skipped: built with a craft-fonts Devanagari face");
+            return;
+        }
+        if SystemCandidates.files("Deva", None).is_empty() {
+            eprintln!("skipped: no installed Devanagari font");
+            return;
+        }
+        let without = egui::Context::default();
+        fonts_with(&I18nScripts, "en", &[]).install(&without);
+        assert!(!undrawn(&without, HINDI).is_empty(), "Hindi draws without an installed face");
+        let ctx = egui::Context::default();
+        FontSource { craft: &[], served: &[], system: None, fetcher: None }.fonts(&I18nScripts, "en").install(&ctx);
+        let undrawn = undrawn(&ctx, HINDI);
+        assert!(undrawn.is_empty(), "undrawn: {undrawn:?}");
+    }
+
+    /// Hindi ("नमस्ते दुनिया") and Thai ("สวัสดี") resolve through `UiFonts::served_faces`, keep
+    /// in-flight fetches deduplicated, retry after an initial fetch failure once backoff elapses,
+    /// and render across every text family without reload or system fallback.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn hindi_and_thai_resolve_and_recover_via_served_faces() {
+        use craft::ui::fonts::{FetchDone, FetchWake, FontCandidates as _, SystemCandidates};
+        use std::sync::Mutex;
+
+        /// Coverage descriptor covering every Unicode scalar (as used in craft-ui's served-face tests).
+        const ALL_COVERAGE: &[u8] = &[0, 0xFF, 0xFF, 0x43];
+
+        struct FakeFetcher {
+            bytes: Vec<u8>,
+            now: Mutex<f64>,
+            requested: Mutex<Vec<&'static str>>,
+            pending: Mutex<Vec<FetchDone>>,
+            wakes: Mutex<Vec<FetchWake>>,
+        }
+        impl FakeFetcher {
+            fn fail_all(&self) {
+                let pending = std::mem::take(&mut *self.pending.lock().expect("lock pending"));
+                for done in pending {
+                    done(Err("HTTP 503".into()));
+                }
+            }
+            fn deliver_all(&self) {
+                let pending = std::mem::take(&mut *self.pending.lock().expect("lock pending"));
+                for done in pending {
+                    done(Ok(self.bytes.clone()));
+                }
+            }
+            fn fire_wakes(&self) {
+                let wakes = std::mem::take(&mut *self.wakes.lock().expect("lock wakes"));
+                for wake in wakes {
+                    wake();
+                }
+            }
+            fn request_count(&self, url: &str) -> usize {
+                self.requested.lock().expect("lock requested").iter().filter(|u| **u == url).count()
+            }
+        }
+        impl FontFetcher for FakeFetcher {
+            fn fetch(&self, url: &'static str, _integrity: &'static str, done: FetchDone) {
+                self.requested.lock().expect("lock requested").push(url);
+                // Queue completion instead of calling `done` synchronously inside `font_for`, where
+                // egui holds its fonts lock (the browser's fetch resolves asynchronously between frames).
+                self.pending.lock().expect("lock pending").push(done);
+            }
+            fn now(&self) -> f64 {
+                *self.now.lock().expect("lock now")
+            }
+            fn after(&self, _seconds: f64, wake: FetchWake) {
+                self.wakes.lock().expect("lock wakes").push(wake);
+            }
+        }
+
+        let cases = [
+            ("Noto Sans Devanagari", "Deva", "fonts/ui/noto-sans-devanagari/NotoSansDevanagari-Regular.ttf", "नमस्ते दुनिया", 'न'),
+            ("Noto Sans Thai", "Thai", "fonts/ui/noto-sans-thai/NotoSansThai.ttf", "สวัสดี", 'ส'),
+        ];
+
+        for (family, script, url, text, probe) in cases {
+            let bytes: Vec<u8> = if let Some(face) = CRAFT_FACES.iter().find(|f| f.scripts.contains(&script)) {
+                face.bytes.to_vec()
+            } else {
+                let Some(bytes) = SystemCandidates
+                    .files(script, None)
+                    .into_iter()
+                    .filter_map(|p| std::fs::read(p).ok())
+                    .find(|b| filmcraft_text::fonts::bytes_cover_text(b, text))
+                else {
+                    eprintln!("skipped {script}: no craft-fonts or system font covering {text}");
+                    continue;
+                };
+                bytes
+            };
+
+            let served: &'static [ServedFace] = Box::leak(Box::new([ServedFace {
+                family,
+                style: "Regular",
+                scripts: Box::leak(Box::new([script])),
+                index: 0,
+                url,
+                size: bytes.len() as u64,
+                integrity: "",
+                coverage: ALL_COVERAGE,
+            }]));
+
+            let no_system: Arc<dyn egui::FontProvider> = Arc::new(|_: &egui::FallbackRequest<'_>| -> Option<egui::FontInsert> { None });
+            let fetcher = Arc::new(FakeFetcher {
+                bytes,
+                now: Mutex::new(0.0),
+                requested: Mutex::new(Vec::new()),
+                pending: Mutex::new(Vec::new()),
+                wakes: Mutex::new(Vec::new()),
+            });
+            let source = FontSource { craft: &[], served, system: Some(no_system), fetcher: Some(Arc::clone(&fetcher) as Arc<dyn FontFetcher>) };
+
+            let stack = source.fonts(&I18nScripts, "en").stack();
+            let downloads = stack.downloads_for(&FontRef::proportional(), probe);
+            assert!(downloads.iter().any(|f| f.url == url), "{script}: expected {url} in {downloads:?}");
+
+            let ctx = egui::Context::default();
+            source.fonts(&I18nScripts, "en").install(&ctx);
+
+            // First render queues one deduplicated fetch; while in flight it is not re-requested.
+            assert!(!undrawn(&ctx, text).is_empty(), "{script}: expected missing glyphs before fetch");
+            assert_eq!(fetcher.request_count(url), 1, "{script}: expected single in-flight request");
+
+            // Fail the first fetch; before backoff elapses no retry fires.
+            fetcher.fail_all();
+            *fetcher.now.lock().expect("lock now") = 1.0;
+            assert!(!undrawn(&ctx, text).is_empty(), "{script}: expected missing glyphs after failed fetch");
+            assert_eq!(fetcher.request_count(url), 1, "{script}: must not retry before backoff elapses");
+
+            // Advance past backoff, fire scheduled wake, retry succeeds, and text recovers without reload.
+            *fetcher.now.lock().expect("lock now") = 2.0;
+            fetcher.fire_wakes();
+            let _ = undrawn(&ctx, text);
+            assert_eq!(fetcher.request_count(url), 2, "{script}: expected retry after backoff");
+            fetcher.deliver_all();
+            let missing = undrawn(&ctx, text);
+            assert!(missing.is_empty(), "{script}: undrawn after retry: {missing:?}");
         }
     }
 

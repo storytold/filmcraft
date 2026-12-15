@@ -16,6 +16,7 @@ use super::preview::shift_track;
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 use crate::panels::mixer::{FADER_RANGE, FADER_SCALE};
+use crate::panels::timeline_volume::VolumesDrag;
 use crate::state::Tool;
 
 /// Applies the edits of one pass, in the order the user made them.
@@ -37,9 +38,15 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
         TimelineEdit::Playhead(event) => playhead(app, event),
         TimelineEdit::WorkArea(event) => work_area(app, event),
         TimelineEdit::MarkerSpan(event) => {
-            if let Some(span) = committed(event) {
-                let duration = app.session.active_sequence().map_or(0, |seq| seq.settings.frame_rate.frame_at(span.duration));
-                exec(app, "markers.edit", json!({"marker": span.id.0, "time": span.start.0, "durationFrames": duration}));
+            // The strip drags in ticks; a moved start lands on a frame, as a marker added at the playhead does (#1348).
+            // A start the gesture left alone (an end-handle drag) stays exactly where it was, even between frames.
+            if let Some(span) = committed(event)
+                && let Some(seq) = app.session.active_sequence()
+            {
+                let rate = seq.settings.frame_rate;
+                let unmoved = seq.markers.iter().any(|m| m.id.0 == span.id.0 && m.start == span.start);
+                let start = if unmoved { span.start } else { rate.snap_nearest(span.start).max(Tick::ZERO) };
+                exec(app, "markers.edit", json!({"marker": span.id.0, "time": start.0, "durationFrames": rate.frame_at(span.duration)}));
             }
         }
         TimelineEdit::Marker(marker) => match marker {
@@ -94,6 +101,7 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
         TimelineEdit::Select { change, unlinked, .. } => select(app, change, *unlinked),
         TimelineEdit::ContextMenu { .. } | TimelineEdit::RulerMenu { .. } | TimelineEdit::MarkerMenu { .. } => super::menus::request(app, edit),
         TimelineEdit::OpenClip(clip) => open_clip(app, *clip),
+        TimelineEdit::OpenEditPoint(point) => open_clip(app, point.clip),
         TimelineEdit::MasterVolume(event) => master_volume(app, event),
         TimelineEdit::TrackAction { track, action, .. } => match action.0 {
             "voiceover" | "voiceover.settings" => crate::panels::voiceover::on_action(app, ctx, TrackId(track.0), *action),
@@ -123,6 +131,7 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
                 exec(app, "edit.deselectAll", json!({}));
             }
         }
+        TimelineEdit::Line { owner, edit, .. } if volumes(app, *owner, edit, ctx.input(|i| i.modifiers.shift)) => {}
         TimelineEdit::Line { owner, edit, .. } => line(app, *owner, edit),
         _ => {}
     }
@@ -356,7 +365,9 @@ fn master_volume(app: &mut FilmcraftApp, event: &EditEvent<f32>) {
     let now = app.session.playhead();
     match event {
         EditEvent::Update { value, .. } => exec(app, "mixer.touch", json!({"strip": "Mix", "lane": LANE_VOLUME, "value": value, "time": now.0})),
-        EditEvent::Commit { .. } | EditEvent::Cancel { .. } => exec(app, "mixer.release", json!({"strip": "Mix", "lane": LANE_VOLUME, "time": now.0})),
+        EditEvent::Commit { .. } => exec(app, "mixer.release", json!({"strip": "Mix", "lane": LANE_VOLUME, "time": now.0})),
+        // Escape takes the touch back, samples recorded in a running pass included, as the Track Mixer's faders do
+        EditEvent::Cancel { .. } => exec(app, "mixer.release", json!({"strip": "Mix", "lane": LANE_VOLUME, "time": now.0, "cancel": true})),
         EditEvent::Set { after, .. } => exec(app, "mixer.setValue", json!({"strip": "Mix", "lane": LANE_VOLUME, "value": after})),
         _ => {}
     }
@@ -417,6 +428,51 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
     for other in others {
         exec(app, command, json!({"track": other, key: !value}));
     }
+}
+
+/// A drag of a clip's Volume line, or of one of its keyframes, that began with Shift held (`shift`) on one of several
+/// selected audio clips: their levels move together by the decibels the pointer moved, as one undo step. Whether `event`
+/// is of such a drag.
+fn volumes(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdit>, shift: bool) -> bool {
+    use craft::behavior::Mixed;
+    let db = |position: f32| FADER_SCALE.value_at(&FADER_RANGE, f64::from(position));
+    let position = |edit: &ValueLineEdit| match edit {
+        ValueLineEdit::Level { position, .. } | ValueLineEdit::MoveKey { position, .. } => Some(*position),
+        _ => None,
+    };
+    if let (LineOwner::Clip(clip), true, EditEvent::Begin { id, before: Mixed::Same(edit), .. }) = (owner, shift, event)
+        && let Some(from) = position(edit)
+    {
+        app.volumes_drag = VolumesDrag::begin(&app.session, *id, ClipId(clip.0), db(from));
+    }
+    let Some(drag) = app.volumes_drag.clone().filter(|drag| event.id() == Some(drag.id)) else { return false };
+    match event {
+        EditEvent::Update { value, .. } => {
+            let Some(to) = position(value) else { return true };
+            let by = drag.change(db(to));
+            let levels: Vec<Value> = drag
+                .levels
+                .iter()
+                .map(|(clip, (time, level))| {
+                    let value = (level + by).clamp(*FADER_RANGE.start(), *FADER_RANGE.end());
+                    json!({"clip": clip.0, "mediaTime": time.map(|t| t.0), "value": value})
+                })
+                .collect();
+            // a key of its own for each gesture: the first update starts a new undo step
+            let key = format!("{:?}", drag.id);
+            if let Err(error) = crate::value_edit::run(app, event, "effects.setVolumes", json!({"levels": levels}), &key) {
+                app.ui.status = error;
+            }
+        }
+        // the others run no command: they open, forget or revert the undo mark
+        _ => {
+            crate::value_edit::track(app, event);
+            if !matches!(event, EditEvent::Begin { .. }) {
+                app.volumes_drag = None;
+            }
+        }
+    }
+    true
 }
 
 /// A value line's gesture: the engine command that sets what the line shows, as one undo step.

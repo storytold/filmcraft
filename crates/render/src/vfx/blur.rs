@@ -228,18 +228,17 @@ pub fn interlace_flicker(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 /// The widest turn of a Spin Radial Blur, at Amount 100 %, in degrees.
 const RADIAL_SPIN_MAX_DEG: f32 = 90.0;
 
-/// Radial Blur: every pixel averages the picture along a path through it about the Center. Spin
-/// follows the circle round the centre, over an arc of up to 90° (Amount 100 %), centred on the
-/// pixel; Zoom follows the line towards the centre, up to the whole way. The centre itself stays
-/// sharp, and the blur grows with the distance from it.
-pub fn radial(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+/// Radial Blur and Zoom Blur: every pixel averages the picture along a path through it about the
+/// Center. Spin follows the circle round the centre, over an arc of up to 90° (Amount 100 %),
+/// centred on the pixel; `zoom` follows the line towards the centre, up to the whole way. The
+/// centre itself stays sharp, and the blur grows with the distance from it.
+pub fn radial(img: &mut Image, e: &EffectInstance, cx: &FxCtx, zoom: bool) {
     let amount = fv(e, "amount", cx).clamp(0.0, 100.0) / 100.0;
     if amount <= 0.0 || img.w == 0 || img.h == 0 {
         return;
     }
     let c = pv(e, "center", cx, img);
     let (ccx, ccy) = (c.x as f32, c.y as f32);
-    let zoom = chv(e, "type") == 1;
     let spin = (RADIAL_SPIN_MAX_DEG * amount).to_radians();
     // the farthest corner's path sets how many samples keep the streaks smooth
     let reach = [(0.0, 0.0), (img.w as f32, 0.0), (0.0, img.h as f32), (img.w as f32, img.h as f32)]

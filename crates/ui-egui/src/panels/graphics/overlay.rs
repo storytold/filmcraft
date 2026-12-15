@@ -240,8 +240,16 @@ impl SelectedLayer<'_> {
         for event in output.edit.events {
             let proposed = event.value().and_then(|t| t.first()).and_then(|t| t.corners.first()).map(|c| c.radius);
             let after = proposed.map_or(radius, |r| (r / unit).clamp(0.0, half));
-            if let Some(screen) = proposed {
-                ui.ctx().data_mut(|d| d.insert_temp(kept_id, (after as f32, screen)));
+            // The proposal is kept only while the drag runs: after it the handles follow the radius at the view's
+            // scale again, so a zoom or a resized monitor moves them with the picture.
+            match (&event, proposed) {
+                (craft::behavior::EditEvent::Commit { .. } | craft::behavior::EditEvent::Cancel { .. }, _) => {
+                    ui.ctx().data_mut(|d| d.remove::<(f32, f64)>(kept_id));
+                }
+                (_, Some(screen)) => {
+                    ui.ctx().data_mut(|d| d.insert_temp(kept_id, (after as f32, screen)));
+                }
+                _ => {}
             }
             let params = json!({"clip": v.clip.0, "layer": v.layer, "props": {"corner_radius": after}});
             if let Err(e) = crate::value_edit::run(app, &event.map(|_| ()), "graphics.set", params, &merge) {

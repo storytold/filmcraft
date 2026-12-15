@@ -2,8 +2,10 @@
 //! `crate::drag::DragPayload`.
 
 pub(crate) mod about;
+mod attributes_dialog;
 pub mod audio_fx_editor;
 pub mod caption_export;
+pub mod caption_import;
 pub(crate) mod chooser;
 pub mod clip_dialogs;
 pub mod clip_mismatch;
@@ -16,9 +18,12 @@ pub mod essential_sound;
 pub mod events;
 pub mod export_mode;
 pub mod eyedropper;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod folder_recovery;
 pub mod frame_export;
 pub mod graphics;
 pub mod graphics_templates;
+pub mod home;
 pub mod import_mode;
 pub mod info;
 pub(crate) mod info_dialogs;
@@ -42,6 +47,7 @@ pub(crate) mod monitor_transport;
 pub mod monitor_view;
 pub mod motion_path;
 pub mod multicam;
+pub(crate) mod new_project;
 pub mod notes;
 pub mod panel_state;
 pub mod presets;
@@ -60,13 +66,16 @@ pub mod sequence_settings;
 pub mod settings;
 pub(crate) mod shortcuts;
 pub mod slip_monitor;
+pub mod speech_model;
 pub mod text;
+pub mod time_display;
 pub mod timecode;
 pub mod timeline;
 pub mod timeline_automation;
 pub mod timeline_volume;
 pub mod tools;
 pub(crate) mod track_dialogs;
+pub mod transcript_export;
 pub mod transform_handles;
 pub mod transition_controls;
 pub mod trim_monitor;
@@ -135,12 +144,6 @@ impl SteadyTexts {
         self.0.insert(key.to_owned(), (now, Box::new(value.clone())));
         value
     }
-
-    /// The text last shown under `key`, or `make`'s when that is [`SteadyTexts::EVERY`] old at `now`.
-    // Kept for readers not yet migrated: SteadyTexts::get (panels/export_mode/queue.rs, events.rs); remove when they migrate
-    pub fn get(&mut self, key: &str, now: f64, make: impl FnOnce() -> String) -> String {
-        self.sample(key, now, make)
-    }
 }
 
 #[cfg(test)]
@@ -170,11 +173,6 @@ mod steady_text_tests {
 /// ` · 2:05 left`: the time a job has left, as it follows a percentage.
 pub fn left_text(d: std::time::Duration) -> String {
     tlf!(" · {time} left", time = filmcraft_engine::export::format_eta(d))
-}
-
-/// [`left_text`] for a job or queue item whose JSON has `etaSeconds`, nothing while it is null.
-pub fn eta_suffix(job: &serde_json::Value) -> String {
-    job["etaSeconds"].as_f64().and_then(|s| std::time::Duration::try_from_secs_f64(s).ok()).map(left_text).unwrap_or_default()
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: egui::Rect) {

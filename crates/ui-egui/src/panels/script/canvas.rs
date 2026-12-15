@@ -18,8 +18,8 @@ use craft::ui::runtime::env::Label;
 use egui::{Rect, pos2};
 
 use super::{
-    Action, Arc, FilmcraftApp, ItemId, MenuAct, ScriptColor, ScriptDocument, ScriptTake, Tick, json, recovery, script_color, select_line, selected_range,
-    selected_take_lines, take_by_id, thumbnail_width, toggle_offscreen, truncate,
+    Action, Arc, FilmcraftApp, ItemId, MenuAct, ScriptColor, ScriptDocument, ScriptTake, Tick, candle_distance, candle_width, json, recovery, row_spacing,
+    script_color, select_line, selected_range, selected_take_lines, take_by_id, thumbnail_width, toggle_offscreen, truncate,
 };
 
 enum ProjectDropTarget {
@@ -160,7 +160,8 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<Scrip
     if app.ui.script.selected_mark.is_some_and(|mark| app.ui.script.selected_take.is_none_or(|take| !visible_mark(take, mark))) {
         app.ui.script.selected_mark = None;
     }
-    let pages: Vec<Option<String>> = doc.lines.iter().map(|line| line.page.as_deref().map(|page| truncate(page, 3))).collect();
+    let hide_pages = app.ui.script.hide_page_numbers;
+    let pages: Vec<Option<String>> = doc.lines.iter().map(|line| line.page.as_deref().filter(|_| !hide_pages).map(|page| truncate(page, 3))).collect();
     let rows: Vec<ScriptRowInfo<'_>> =
         doc.lines.iter().zip(&pages).map(|(line, page)| ScriptRowInfo::new(line.id.0, &line.text).scene(line.scene.as_deref()).page(page.as_deref())).collect();
     let setup_data = setup_rows(app, doc, &indices);
@@ -230,7 +231,11 @@ pub(super) fn content(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &Arc<Scrip
         .thumbnail_width(thumbnail_width(state))
         .stripes(state.show_row_colors.unwrap_or(defaults.stripes))
         .numbers(state.show_line_numbers.unwrap_or(defaults.numbers))
-        .margins(ScriptMargins::new(state.text_inset, state.text_column_width));
+        .margins(ScriptMargins::new(state.text_inset, state.text_column_width))
+        .row_spacing(Some(f32::from(row_spacing(state))))
+        .candle_width(Some(candle_width(state)))
+        .candle_distance(Some(f32::from(candle_distance(state))))
+        .pin_setups(state.keep_thumbnails_visible);
     let reveal = state.scroll_to_line.and_then(|line| indices.get(&line).copied());
     let revision = state.shown_revision;
     let focus = state.focus_editor;

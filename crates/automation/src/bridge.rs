@@ -182,7 +182,7 @@ impl BridgeClient {
     fn cannot_connect(&self, e: &std::io::Error) -> String {
         match self.auth {
             Auth::Handshake(_) => format!(
-                "cannot connect to FilmCraft on {} ({e}): it may have quit or stopped taking agents; open FilmCraft again and check that ArtCraft Launcher › Settings › AI agents lets agents use it",
+                "cannot connect to FilmCraft on {} ({e}): it may have quit or stopped taking agents; open FilmCraft again and check that agents are on in its Settings ▸ AI Integrations (with the suite's AI-MCP flag: ArtCraft Launcher › Settings › AI agents)",
                 self.addr
             ),
             Auth::Token(_) => format!(

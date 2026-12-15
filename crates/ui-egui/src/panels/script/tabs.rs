@@ -17,6 +17,8 @@ pub(super) struct ScriptTab {
     pub(super) item: Option<u64>,
     pub(super) selected_lines: Option<(u64, u64)>,
     pub(super) take_scroll: f32,
+    /// The points of rows above the view.
+    pub(super) rows_scroll: f32,
 }
 
 impl ScriptUi {

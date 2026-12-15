@@ -26,7 +26,7 @@ impl Driver {
         let mut session = Session::default();
         session.execute("file.openDemoProject", json!({})).expect("demo project");
         let snapshots = std::env::var_os("FILMCRAFT_UI_SNAPSHOT_DIR").map(std::path::PathBuf::from);
-        let mut builder = Harness::builder().with_size(size).with_step_dt(1.0 / 60.0).with_max_steps(10_000);
+        let mut builder = crate::support::harness().with_size(size).with_step_dt(1.0 / 60.0).with_max_steps(10_000);
         if snapshots.is_some() {
             builder = builder.wgpu();
         }
@@ -1068,6 +1068,9 @@ fn scene_and_page_combos_keep_repeated_labels_in_script_order() {
     }
     driver.arrange_script_panels();
     driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
+    // the page jump shows with Script settings ▸ Show page controls
+    driver.harness.state_mut().ui.script.show_page_controls = true;
+    driver.frames(2);
     for key in ["scene", "page"] {
         driver.ok("ui.click", json!({"id":format!("script.{key}.combo")}));
         let options: Vec<_> = lines.iter().map(|line| driver.rect(&format!("script.{key}.option.{line}"))).collect();
@@ -1955,6 +1958,8 @@ fn script_toolbar_wraps_controls_and_keeps_search_above_the_document() {
     // One narrow width: the controls wrap onto another line instead of scrolling, all inside the bar and above the
     // search row; the bar's own wrap and overlap rules are the framework's.
     driver.harness.set_size(egui::vec2(700.0, 980.0));
+    // every control the toolbar can show, the page jump of Show page controls included
+    driver.harness.state_mut().ui.script.show_page_controls = true;
     driver.frames(4);
     let [x, y, w, h] = driver.rect("script.toolbar");
     let search = driver.rect("script.search");
@@ -2233,4 +2238,106 @@ fn apply_candle_color_runs_by_its_command() {
     let colors = &styled["document"]["slates"][0]["takes"][0]["line_colors"];
     assert_eq!(colors.as_array().map(Vec::len), Some(2), "{colors}");
     assert_eq!(colors[0]["color"], "Rose");
+}
+
+/// Script settings has the pre-roll, Show page controls and Hide page numbers in the right margin: the pre-roll sets
+/// the playback preference, the page jump shows only with page controls on, and hidden page numbers leave the margin.
+#[test]
+fn script_settings_set_the_preroll_page_controls_and_page_numbers() {
+    let mut driver = Driver::new();
+    let script = driver.exec("script.importText", json!({"name":"Pages","text":"One\nTwo"}))["item"].as_u64().unwrap();
+    let line = driver.exec("script.inspect", json!({"item":script}))["document"]["lines"][0]["id"].as_u64().unwrap();
+    driver.exec("script.setLabel", json!({"item":script,"line":line,"scene":"4","page":"12"}));
+    driver.arrange_script_panels();
+    driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
+    driver.frames(2);
+    let _ = driver.rect("script.scene.combo");
+    assert!(driver.ok("ui.elements", json!({"prefix":"script.page.combo"})).as_array().unwrap().is_empty(), "no page jump by default");
+    let page_label = format!("script.page.{line}");
+    let shown = |driver: &mut Driver| driver.ok("ui.elements", json!({"prefix": page_label})).as_array().unwrap().iter().any(|e| e["id"] == page_label);
+    assert!(shown(&mut driver), "the page number shows in the margin");
+
+    driver.ok("ui.click", json!({"id":"script.settings"}));
+    let before = driver.harness.state().session.prefs.playback.lined_script_preroll_seconds;
+    driver.ok("ui.drag", json!({"from":{"id":"script.settings.preroll","fx":0.1},"to":{"id":"script.settings.preroll","fx":0.9},"steps":8}));
+    let after = driver.harness.state().session.prefs.playback.lined_script_preroll_seconds;
+    assert!(after > before, "the pre-roll grew: {before} -> {after}");
+    driver.ok("ui.click", json!({"id":"script.settings.hidePageNumbers"}));
+    driver.ok("ui.key", json!({"key":"Escape"}));
+    driver.frames(2);
+    assert!(!shown(&mut driver), "the page number left the margin");
+    driver.ok("ui.click", json!({"id":"script.settings"}));
+    driver.ok("ui.click", json!({"id":"script.settings.showPageControls"}));
+    driver.ok("ui.key", json!({"key":"Escape"}));
+    driver.frames(2);
+    let _ = driver.rect("script.page.combo");
+}
+
+/// Script settings has Row spacing, Candle width, Candle distance and Keep setup thumbnails visible while scrolling:
+/// each slider sets its setting and the script takes it (rows shorter, candles wider, takes further apart), the
+/// pinned thumbnail stays in view while its candles do, and the settings stay when another script opens.
+#[test]
+fn script_settings_set_row_spacing_candles_and_pinned_thumbnails() {
+    let mut driver = Driver::new();
+    let sources: Vec<_> = driver.harness.state().session.project.items.values().filter(|item| item.as_media().is_some()).take(2).map(|i| i.id.0).collect();
+    let words = (1..=170).map(|i| format!("Dialogue line {i}")).collect::<Vec<_>>().join("\n");
+    let script = driver.exec("script.importText", json!({"name":"Two setups","text":words}))["item"].as_u64().unwrap();
+    let other = driver.exec("script.importText", json!({"name":"Other","text":"One\nTwo"}))["item"].as_u64().unwrap();
+    let doc = driver.exec("script.inspect", json!({"item":script}));
+    let rows = doc["document"]["lines"].as_array().unwrap();
+    let row = |at: usize| rows[at]["id"].as_u64().unwrap();
+    let a = driver.exec("script.addTake", json!({"item":script,"source":sources[0],"startLine":row(8),"endLine":row(88)}));
+    let b = driver.exec("script.addTake", json!({"item":script,"source":sources[1],"startLine":row(10),"endLine":row(20)}));
+    let second = driver.exec("script.addTake", json!({"item":script,"slate":a["slate"],"source":sources[1],"startLine":row(15),"endLine":row(70)}));
+    driver.arrange_script_panels();
+    driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":script}}));
+    driver.frames(2);
+    let (first, second) = (a["take"].as_u64().unwrap(), second["take"].as_u64().unwrap());
+    let line = format!("script.line.{}", row(16));
+    let candle = format!("script.take.{first}.line.{}", row(16));
+    let neighbor = format!("script.take.{second}.line.{}", row(16));
+    let original = (driver.rect(&line), driver.rect(&candle), driver.rect(&neighbor));
+
+    driver.ok("ui.click", json!({"id":"script.settings"}));
+    for key in ["rowSpacing", "candleWidth", "candleDistance", "keepThumbnailsVisible"] {
+        let _ = driver.rect(&format!("script.settings.{key}"));
+    }
+    driver.ok("ui.drag", json!({"from":{"id":"script.settings.rowSpacing","fx":0.4},"to":{"id":"script.settings.rowSpacing","fx":0.0},"steps":8}));
+    assert_eq!(driver.harness.state().ui.script.row_spacing, Some(0));
+    let compact = driver.rect(&line);
+    assert!(compact[3] < original.0[3], "rows lost their spacing: {:?} -> {compact:?}", original.0);
+    assert_eq!((driver.rect(&candle)[1], driver.rect(&candle)[3]), (compact[1], compact[3]), "the candle follows its row");
+
+    driver.ok("ui.drag", json!({"from":{"id":"script.settings.candleWidth","fx":0.3},"to":{"id":"script.settings.candleWidth","fx":1.0},"steps":8}));
+    assert_eq!(driver.harness.state().ui.script.candle_width, Some(12.0));
+    let wide = driver.rect(&candle);
+    assert!(wide[2] > original.1[2], "the candle's column widened: {:?} -> {wide:?}", original.1);
+
+    let pitch = |driver: &mut Driver| driver.rect(&neighbor)[0] - driver.rect(&candle)[0];
+    let before = pitch(&mut driver);
+    driver.ok("ui.drag", json!({"from":{"id":"script.settings.candleDistance","fx":0.1},"to":{"id":"script.settings.candleDistance","fx":1.0},"steps":8}));
+    assert_eq!(driver.harness.state().ui.script.candle_distance, Some(10));
+    assert!((pitch(&mut driver) - before - 7.0).abs() < 0.5, "the takes moved apart by the distance's change from 3 to 10 pt");
+
+    let thumb = format!("script.slate.{}.thumbnail", a["slate"]);
+    let other_thumb = format!("script.slate.{}.thumbnail", b["slate"]);
+    let origin = driver.rect(&thumb);
+    driver.ok("ui.click", json!({"id":"script.settings.keepThumbnailsVisible"}));
+    assert!(driver.harness.state().ui.script.keep_thumbnails_visible);
+    driver.ok("ui.key", json!({"key":"Escape"}));
+    driver.harness.state_mut().ui.script.scroll_to_line = Some(row(58));
+    driver.frames(8);
+    let pinned = driver.rect(&thumb);
+    let number = driver.rect(&format!("script.take.{second}.metadata"));
+    assert!(pinned[1] < origin[1] && number[1] >= pinned[1] + pinned[3] - 1.0, "the thumbnail stays in view over its take numbers");
+    assert_eq!(pinned[3], origin[3], "whole");
+    assert!(driver.ok("ui.elements", json!({"prefix":other_thumb})).as_array().unwrap().is_empty(), "a setup whose candles left goes with them");
+    driver.harness.state_mut().ui.script.scroll_to_line = Some(row(165));
+    driver.frames(30);
+    assert!(driver.ok("ui.elements", json!({"prefix":thumb})).as_array().unwrap().is_empty(), "past its candles it scrolls away");
+
+    driver.ok("ui.menu.invoke", json!({"id":"script.openPanel","params":{"item":other}}));
+    driver.frames(2);
+    let state = &driver.harness.state().ui.script;
+    assert_eq!((state.row_spacing, state.candle_width, state.candle_distance, state.keep_thumbnails_visible), (Some(0), Some(12.0), Some(10), true));
 }

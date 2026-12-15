@@ -85,10 +85,13 @@ impl Y4mSource {
                 bitrate,
                 hdr: None,
                 color_assumed: Some(filmcraft_color::ColorAssumed::ALL),
+                dolby_vision: None,
+                dolby_vision_switches: false,
             }),
             audio_streams: Vec::new(),
             container: "Y4M".into(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: Some(len),
         };
         Ok(Self { info, reader, stream, rate })

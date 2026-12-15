@@ -19,6 +19,7 @@ mod aac_out;
 mod audio_out;
 mod job;
 mod mix_store;
+mod mkv_out;
 mod mp3_out;
 mod mxf_out;
 mod pace;
@@ -29,9 +30,9 @@ mod raster;
 pub mod settings;
 pub mod still;
 pub use audio_out::LoudnessReport;
-pub use job::{Exporter, Step, stepped};
+pub use job::{Exporter, Step, stepped, timecode_track_supported};
 pub use mxf_out::opatom_audio_paths;
-pub use pcm::{image_sequence_path, write_aiff, write_wav};
+pub use pcm::{PcmContainer, encode, header, image_sequence_path, write_aiff, write_wav};
 pub use pipeline::limit_rgba8;
 pub use presets::{ExportPreset, builtin_presets};
 pub use settings::*;
@@ -75,6 +76,7 @@ use registry::{audio_factories, video_factories};
 pub(crate) use registry::{keep_idle_renderers, take_frame_renderer};
 #[cfg(test)]
 use run::gif_delay_cs;
+pub(crate) use run::sound_span;
 pub use run::{export, export_range, frame_span, on_own_threads, validate_range};
 pub use stats::{
     GpuRenderStats, HwEncodeStats, Stage, export_lock_wait, gpu_render_stats, hw_encode_stats, note_gpu_fallback, note_gpu_frame, note_hw_encode_declined,
@@ -108,6 +110,9 @@ pub struct Progress {
     pub finished: AtomicBool,
     pub status: Mutex<String>,
     pub error: Mutex<Option<String>>,
+    /// What a job that failed or was cancelled still has to report about the work it finished
+    /// first (a finished job reports in its [`Report`]).
+    pub warnings: Mutex<Vec<String>>,
     /// What loudness normalization measured (when it ran).
     pub loudness: Mutex<Option<LoudnessReport>>,
     /// Readings of `done` over time, for [`Progress::eta`].
@@ -163,12 +168,18 @@ pub struct Report {
     pub bytes: u64,
     pub render_fps: f64,
     /// Further files written besides `path` (MXF OP-Atom audio files).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_files: Vec<String>,
     /// The video encoder that ran: the hardware encoder's name ("NVENC", "VideoToolbox"), or
     /// "software" for FilmCraft's own. `None` for exports without one (audio, image sequences, GIF).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoder: Option<String>,
+    /// A stable identifier of the encoder that wrote the stream: "software", "nvenc",
+    /// "videotoolbox", "media_foundation". A consumer compares this; `encoder` is the
+    /// readable text. An image sequence, and every report that is not an export, leaves it
+    /// empty.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub encoder_id: String,
     /// What the user should know about how the export ran: hardware encoding asked for, but the
     /// software encoder ran instead (and why, when the hardware encoder said).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -177,6 +188,9 @@ pub struct Report {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod encoder_name_tests;
 
 #[cfg(test)]
 mod settings_tests;
@@ -192,3 +206,9 @@ mod determinism_tests;
 
 #[cfg(test)]
 mod hdr_tests;
+
+#[cfg(test)]
+mod uncompressed_tests;
+
+#[cfg(test)]
+mod ten_bit_tests;

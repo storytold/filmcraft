@@ -137,6 +137,20 @@ pub struct ProjectPanelUi {
     /// selection and `selected_bin`.
     selection: Selection<ProjectKey>,
     menu: Option<HeldMenu>,
+    /// The project all this is of.
+    project: Option<std::sync::Arc<()>>,
+}
+
+impl ProjectPanelUi {
+    /// The panels start afresh when another project opens: it may number its bins and items as the one before did, so
+    /// a bin shown or selected in that one would pass for one of its own.
+    pub(crate) fn sync_project(&mut self, project: &std::sync::Arc<()>) {
+        if self.project.as_ref().is_some_and(|previous| !std::sync::Arc::ptr_eq(previous, project)) {
+            // a bin panel still docked keeps its number until the dock closes it
+            *self = Self { next_bin: self.next_bin, ..Self::default() };
+        }
+        self.project = Some(project.clone());
+    }
 }
 
 pub type Actions = Vec<(String, Value)>;
@@ -148,7 +162,7 @@ const FIND: usize = 2;
 const AUTOMATE: usize = 3;
 
 /// The framework's name column.
-const NAME: ColumnKey = ColumnKey::new("name");
+pub(crate) const NAME: ColumnKey = ColumnKey::new("name");
 
 /// The card thumbnail side at zoom 1: the engine's default icon size.
 fn card_side() -> f64 {
@@ -312,7 +326,7 @@ fn widen_name(ctx: &egui::Context, settings: &mut BinSettings) -> Option<f32> {
 
 /// The settings a panel shows: the Project panel's from the preferences (a zoom or column-width
 /// drag holds its value in its own gesture until it commits), a bin panel's its own.
-fn settings_of(app: &FilmcraftApp, panel: Panel) -> BinSettings {
+pub(crate) fn settings_of(app: &FilmcraftApp, panel: Panel) -> BinSettings {
     match panel {
         Panel::Main => main_settings(app),
         Panel::Bin(n) => app.ui.project_panel.bins.get(&n).map(|p| p.state.settings.clone()).unwrap_or_default(),
@@ -820,7 +834,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     let (zoom_min, zoom_max) = zoom_range();
     let out = {
         let durations = state.settings.view != BinView::Freeform || prefs.freeform.show_durations;
-        let model = FilmBins { app, top, search_bins: panel == Panel::Main && state.settings.view == BinView::List, durations };
+        let model = FilmBins::new(app, top, panel == Panel::Main && state.settings.view == BinView::List, durations);
         let source = FilmThumbs { app };
         let label = if panel == Panel::Main { tl!("Project") } else { tl!("Bin") };
         let (end_actions, other_actions) = footer_actions(app);
@@ -950,7 +964,7 @@ fn show_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel, response: 
     let shown = shown_bin_of(app, panel);
     let bin = (shown != app.session.project.root.id).then_some(shown.0);
     let freeform = view_state(app, panel).is_some_and(|(view, ..)| view == BinView::Freeform);
-    let nodes: Vec<Node> = match &held.target {
+    let mut nodes: Vec<Node> = match &held.target {
         MenuTarget::Entry(ProjectKey::Bin(b)) if app.session.project.search_bins.iter().any(|sb| sb.id.0 == *b) => {
             crate::panels::project_views::search_bin_nodes(&prefix, *b)
         }
@@ -968,6 +982,16 @@ fn show_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel, response: 
         MenuTarget::Background => crate::panels::project_views::background_nodes(&prefix, bin),
         MenuTarget::NewItem => crate::panels::project_views::new_item_nodes(&prefix, bin),
     };
+    if app.session.is_enabled("project.recoveryVersions") && !matches!(held.target, MenuTarget::NewItem) {
+        nodes.push(Node::Separator);
+        for (command, label, key) in [
+            ("project.recoveryVersions", "Sequence Recovery…", "recovery"),
+            ("project.recoveryRetention", "Bin Backup Limits…", "limits"),
+            ("project.previewCleanup", "Preview Backup Cleanup…", "cleanup"),
+        ] {
+            nodes.push(super::project_views::row(command, json!({}), label, format!("{prefix}.backups.{key}")));
+        }
+    }
     let mut open = true;
     let shown_menu =
         Menu::context(tl!("Project"), response).anchor(held.anchor).open(Bind::bound(&mut open)).show(ui, |ui, _| craft::menu::context::rows(ui, &nodes));
@@ -1058,7 +1082,7 @@ fn apply_events(
                 actions.push(("project.delete".into(), json!({"items": ids_of(&keys)})));
             }
             BinEvent::Scrub { key: ProjectKey::Item(id), fraction, .. } => {
-                if let Some(time) = app.session.project.item(ItemId(id)).and_then(|it| crate::panels::project_views::hover_time(it, fraction)) {
+                if let Some(time) = crate::panels::project_views::hover_time(&app.session.project, ItemId(id), fraction) {
                     app.ui.project_panel.hover = Some(Hover { item: id, time: time.0, frame: ctx.cumulative_frame_nr() });
                 }
             }
@@ -1266,6 +1290,18 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
             let parent = if shown == top_of(app, panel) { None } else { parent_bin(&app.session.project.root, shown) };
             navigate(app, panel, parent.map(|b| b.0));
             Ok(json!({"bin": shown_bin_of(app, panel).0}))
+        }
+        // `tab` names a bin tab by its place in the Project panel's strip (0 is the first bin tab); without it, the
+        // focused bin panel's tab closes.
+        "closeBinTab" if params.get("tab").is_some() => {
+            let tab = params.get("tab").and_then(Value::as_u64).and_then(|at| usize::try_from(at).ok());
+            match tab.and_then(|at| app.ui.project_panel.tabs.get(at).copied()) {
+                Some(n) => {
+                    close_tab(app, n);
+                    Ok(Value::Null)
+                }
+                None => Err("no such bin tab".into()),
+            }
         }
         "closeBinTab" => match panel {
             Panel::Bin(n) if app.ui.project_panel.tabs.contains(&n) => {
@@ -1481,5 +1517,133 @@ pub(crate) fn commit_rename(app: &mut FilmcraftApp, key: ProjectKey, text: &str)
     };
     if let Err(e) = res {
         app.ui.status = e.to_string();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A bin panel's keyboard order (Select All while filtered, Move and Extend Selection) follows the sort it draws
+    /// with, its own, not the Project panel's.
+    #[test]
+    fn a_bin_panel_steps_through_its_items_in_its_own_sort() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.session.execute("project.view.set", json!({"view": "list"})).unwrap();
+        app.session.execute("project.sort", json!({"column": "Name", "descending": false})).unwrap();
+        // the demo's items sit in bins: both panels show the fullest one
+        let fullest = |bin: &filmcraft_project::Bin| bin.children.iter().filter(|e| matches!(e, filmcraft_project::BinEntry::Item(_))).count();
+        let bin = app
+            .session
+            .project
+            .root
+            .children
+            .iter()
+            .filter_map(|e| if let filmcraft_project::BinEntry::Bin(b) = e { Some(b) } else { None })
+            .max_by_key(|b| fullest(b))
+            .map(|b| b.id.0);
+        let bin = bin.unwrap_or(app.session.project.root.id.0);
+        navigate(&mut app, Panel::Main, Some(bin));
+        let n = new_bin_panel(&mut app, Panel::Main, bin);
+        let panel = app.ui.project_panel.bins.get_mut(&n).unwrap();
+        panel.state.settings.view = BinView::List;
+        panel.state.settings.sort = Some(ColumnSort::new(NAME, true));
+        let main = visible_items(&app, Panel::Main);
+        assert!(main.len() > 1, "the premise: several items to order");
+        let mut descending = main.clone();
+        descending.reverse();
+        assert_eq!(visible_items(&app, Panel::Bin(n)), descending);
+    }
+
+    /// An app whose project holds one clip per `(name, bytes)`, in that order, shown in the List view sorted by File
+    /// Size ascending.
+    fn app_with_sizes(clips: &[(&str, u64)]) -> (FilmcraftApp, Vec<ItemId>) {
+        let mut session = filmcraft_engine::Session::default();
+        let mut project = (*session.project).clone();
+        let ids: Vec<ItemId> = clips
+            .iter()
+            .map(|(name, bytes)| {
+                let info = filmcraft_media::MediaInfo {
+                    name: format!("{name}.mov"),
+                    kind: filmcraft_media::MediaKind::Movie,
+                    duration: filmcraft_time::Tick(filmcraft_time::TICKS_PER_SECOND),
+                    video: None,
+                    audio_streams: Vec::new(),
+                    container: "mov".into(),
+                    start_timecode: None,
+                    drop_frame_timecode: false,
+                    file_size: Some(*bytes),
+                };
+                let clip = filmcraft_project::MediaClip {
+                    media: filmcraft_project::MediaRef::File { path: format!("{name}.mov") },
+                    info,
+                    interpret: Default::default(),
+                    mark_in: None,
+                    mark_out: None,
+                    markers: vec![],
+                    offline: false,
+                    proxy: None,
+                    proxy_made_from: None,
+                    identity: None,
+                    last_read: None,
+                };
+                project.add_item(name, filmcraft_project::Label::Iris, filmcraft_project::ItemKind::Media(Box::new(clip)), None)
+            })
+            .collect();
+        session.project = std::sync::Arc::new(project);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.session.execute("project.view.set", json!({"view": "list"})).unwrap();
+        app.session.execute("project.sort", json!({"column": "File Size", "descending": false})).unwrap();
+        (app, ids)
+    }
+
+    /// The premise of the File Size tests: the sizes' shown texts, in the order of their bytes, do not sort as text
+    /// in that order, so only a sort by value gives it.
+    fn assert_text_order_differs_from_byte_order(app: &FilmcraftApp, by_bytes: &[ItemId]) {
+        let texts: Vec<String> = by_bytes.iter().map(|id| pp::cell(&app.session.project, app.session.project.item(*id).unwrap(), "File Size").0).collect();
+        let collator = craft::i18n::Collator::new("en");
+        let mut as_text = texts.clone();
+        as_text.sort_by(|a, b| collator.compare(a, b));
+        assert_ne!(as_text, texts, "the premise: the shown sizes sort differently as text");
+    }
+
+    /// Sorted by File Size, the List view orders items by their bytes, not by the text it shows (`1.5 MB` before
+    /// `12.0 KB` before `900 bytes` as text), and keyboard stepping walks that order (AutoCraft review on #5581).
+    #[test]
+    fn file_size_sorts_by_bytes_and_keyboard_steps_follow() {
+        // names in the opposite order, so neither the shown text nor the name gives the bytes' order
+        let (mut app, ids) = app_with_sizes(&[("a", 1_572_864), ("b", 12 * 1024), ("c", 900)]);
+        let [mb, kb, bytes] = ids[..] else { unreachable!() };
+        assert_text_order_differs_from_byte_order(&app, &[bytes, kb, mb]);
+        assert_eq!(visible_items(&app, Panel::Main), [bytes, kb, mb]);
+        app.session.execute("project.select", json!({"items": [bytes.0]})).unwrap();
+        move_selection(&mut app, Panel::Main, "moveDown").unwrap();
+        assert_eq!(app.session.state.project_selection, [kb]);
+        move_selection(&mut app, Panel::Main, "moveDown").unwrap();
+        assert_eq!(app.session.state.project_selection, [mb]);
+        app.session.execute("project.sort", json!({"column": "File Size", "descending": true})).unwrap();
+        assert_eq!(visible_items(&app, Panel::Main), [mb, kb, bytes]);
+    }
+
+    /// With a search typed, the matches keep the sort the panel draws (by bytes), not the order of the bin, and the
+    /// items whose names do not match stay out.
+    #[test]
+    fn a_search_keeps_the_file_size_order_for_keyboard_steps_and_select_all() {
+        let (mut app, ids) = app_with_sizes(&[("clip a", 1_572_864), ("clip b", 12 * 1024), ("clip c", 900), ("other", 2_000)]);
+        let [mb, kb, bytes, other] = ids[..] else { unreachable!() };
+        assert_text_order_differs_from_byte_order(&app, &[bytes, kb, mb]);
+        assert_eq!(visible_items(&app, Panel::Main), [bytes, other, kb, mb]);
+        app.ui.project_panel.main.search = "clip".into();
+        assert_eq!(visible_items(&app, Panel::Main), [bytes, kb, mb]);
+        let (command, params) = select_all_command(&app);
+        assert_eq!(command, "project.select");
+        assert_eq!(params["items"], json!([bytes.0, kb.0, mb.0]));
+        app.session.execute("project.select", json!({"items": [bytes.0]})).unwrap();
+        move_selection(&mut app, Panel::Main, "moveDown").unwrap();
+        assert_eq!(app.session.state.project_selection, [kb]);
+        app.session.execute("project.sort", json!({"column": "File Size", "descending": true})).unwrap();
+        assert_eq!(visible_items(&app, Panel::Main), [mb, kb, bytes]);
     }
 }

@@ -22,8 +22,9 @@ use craft::ui::text::{NumberField, TextField};
 use craft::ui::value_drag::Slider;
 
 use super::{
-    Action, Arc, FilmcraftApp, ItemId, MAX_THUMB_W, MIN_THUMB_W, ScriptColor, ScriptDocument, ScriptLine, ScriptUi, candle_color_params, current_line, guide,
-    json, script_color, search_matches, select_line, select_source_match, selected_take_lines, source_matches, take_by_id, thumbnail_width,
+    Action, Arc, CANDLE_DISTANCE, FilmcraftApp, ItemId, MAX_CANDLE_W, MAX_ROW_SPACING, MAX_THUMB_W, MIN_CANDLE_W, MIN_THUMB_W, ScriptColor, ScriptDocument,
+    ScriptLine, ScriptUi, candle_color_params, candle_distance, candle_width, current_line, guide, json, row_spacing, script_color, search_matches,
+    select_line, select_source_match, selected_take_lines, source_matches, take_by_id, thumbnail_width,
 };
 
 /// The toolbar: a first row of the document and candle controls with the help button at its end, and a second row of
@@ -70,8 +71,9 @@ fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, scripts: &[(ItemId, Strin
             edit_label(&mut app.ui.script, line, scene);
         }
     }
-    for (key, caption, scene) in [("scene", "Sc:", true), ("page", "Pg:", false)] {
-        jump(app, ui, doc, key, caption, scene);
+    jump(app, ui, doc, "scene", "Sc:", true);
+    if app.ui.script.show_page_controls {
+        jump(app, ui, doc, "page", "Pg:", false);
     }
     take_passes(app, ui, doc);
     if let (Some(line), Some(take)) = (current_line(doc, &app.ui.script), take_by_id(doc, app.ui.script.selected_take)) {
@@ -165,7 +167,8 @@ fn edit_label(state: &mut ScriptUi, line: &ScriptLine, scene: bool) {
     state.focus_editor = true;
 }
 
-/// The settings gear and the popover it opens: text and thumbnail size, the two margins, row colours and numbers.
+/// The settings gear and the popover it opens: text and thumbnail size, the pre-roll, the two margins, row colours and
+/// numbers, the page controls and the page numbers in the margin.
 fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let gear = IconButton::new(IconSpec::svg(IconId::new("settings")))
         .label(tl!("Script settings"))
@@ -178,8 +181,13 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let view = ScriptView::default();
     let mut size = f64::from(app.ui.script.font_size.unwrap_or(view.text_size));
     let mut width = f64::from(thumbnail_width(&app.ui.script));
+    let mut spacing = f64::from(row_spacing(&app.ui.script));
+    let mut candle = f64::from(candle_width(&app.ui.script));
+    let mut distance = f64::from(candle_distance(&app.ui.script));
     let mut stripes = app.ui.script.show_row_colors.unwrap_or(view.stripes);
     let mut numbers = app.ui.script.show_line_numbers.unwrap_or(view.numbers);
+    let mut preroll = app.session.prefs.playback.lined_script_preroll_seconds;
+    let mut preroll_set = None;
     let state = &mut app.ui.script;
     let _ = Popover::new(tl!("Script settings"), Bind::bound(&mut state.settings_open)).opened_by(&gear.response).show(ui, |ui, _| {
         Stack::new().show(ui, |ui, _| {
@@ -187,6 +195,18 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 let out = Slider::new(Bind::bound(&mut size), 10.0..=24.0).label(tl!("Text size")).automation_key("script.settings.textSize").show(ui);
                 if out.value().is_some() {
                     state.font_size = Some(size as f32);
+                }
+            });
+            Field::new(tl!("Row spacing")).show(ui, |ui, _| {
+                let shown = tlf!("{points} pt", points = spacing.round());
+                let out = Slider::new(Bind::bound(&mut spacing), 0.0..=f64::from(MAX_ROW_SPACING))
+                    .label(tl!("Row spacing"))
+                    .step(1.0)
+                    .value_text(shown)
+                    .automation_key("script.settings.rowSpacing")
+                    .show(ui);
+                if out.value().is_some() {
+                    state.row_spacing = Some(spacing.round().clamp(0.0, f64::from(MAX_ROW_SPACING)) as u8);
                 }
             });
             Field::new(tl!("Thumbnail size")).show(ui, |ui, _| {
@@ -200,6 +220,45 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     .show(ui);
                 if out.value().is_some() {
                     state.thumbnail_width = Some(width.round() as f32);
+                }
+            });
+            Field::new(tl!("Candle width")).show(ui, |ui, _| {
+                let shown = tlf!("{points} pt", points = candle.round());
+                let out = Slider::new(Bind::bound(&mut candle), f64::from(MIN_CANDLE_W)..=f64::from(MAX_CANDLE_W))
+                    .label(tl!("Candle width"))
+                    .step(1.0)
+                    .value_text(shown)
+                    .automation_key("script.settings.candleWidth")
+                    .show(ui);
+                if out.value().is_some() {
+                    state.candle_width = Some(candle.round() as f32);
+                }
+            });
+            Field::new(tl!("Candle distance")).show(ui, |ui, _| {
+                let (least, most) = (f64::from(*CANDLE_DISTANCE.start()), f64::from(*CANDLE_DISTANCE.end()));
+                let shown = tlf!("{points} pt", points = distance.round());
+                let out = Slider::new(Bind::bound(&mut distance), least..=most)
+                    .label(tl!("Candle distance"))
+                    .step(1.0)
+                    .value_text(shown)
+                    .tooltip(tl!("Space between the outer edges of script marks on adjacent takes."))
+                    .automation_key("script.settings.candleDistance")
+                    .show(ui);
+                if out.value().is_some() {
+                    state.candle_distance = Some(distance.round().clamp(least, most) as u8);
+                }
+            });
+            Field::new(tl!("Pre-Roll Playback")).show(ui, |ui, _| {
+                let shown = tlf!("{seconds} s", seconds = format!("{preroll:.1}"));
+                let out = Slider::new(Bind::bound(&mut preroll), 0.0..=5.0)
+                    .label(tl!("Pre-Roll Playback"))
+                    .step(0.1)
+                    .value_text(shown)
+                    .tooltip(tl!("Cue Source this many seconds before a script mark or candle row."))
+                    .automation_key("script.settings.preroll")
+                    .show(ui);
+                if out.value().is_some() {
+                    preroll_set = Some(preroll);
                 }
             });
             for (key, label, range, left) in [("leftMargin", tl!("Left margin"), 54.0..=600.0, true), ("wrapMargin", tl!("Wrap margin"), 180.0..=1600.0, false)]
@@ -220,6 +279,10 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     }
                 }
             }
+            let _ = Checkbox::new(Bind::bound(&mut state.keep_thumbnails_visible))
+                .label(tl!("Keep setup thumbnails visible while scrolling"))
+                .automation_key("script.settings.keepThumbnailsVisible")
+                .show(ui);
             if Checkbox::new(Bind::bound(&mut stripes)).label(tl!("Show row colors")).automation_key("script.settings.rowColors").show(ui).value().is_some() {
                 state.show_row_colors = Some(stripes);
             }
@@ -227,8 +290,19 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             {
                 state.show_line_numbers = Some(numbers);
             }
+            let _ = Checkbox::new(Bind::bound(&mut state.show_page_controls))
+                .label(tl!("Show page controls"))
+                .automation_key("script.settings.showPageControls")
+                .show(ui);
+            let _ = Checkbox::new(Bind::bound(&mut state.hide_page_numbers))
+                .label(tl!("Hide page numbers in the right margin"))
+                .automation_key("script.settings.hidePageNumbers")
+                .show(ui);
         });
     });
+    if let Some(seconds) = preroll_set {
+        super::command(app, "prefs.set", json!({"key": "playback.linedScriptPrerollSeconds", "value": seconds}));
+    }
 }
 
 /// The candle colour: a click paints the selected candle rows; a right click opens the palette of every colour.
@@ -392,7 +466,7 @@ fn search_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: Option<&Arc<Script
         if let Some(entry) = picked.and_then(|at| matches.get(at))
             && super::finish_script_fields(app)
         {
-            select_source_match(&mut app.ui.script, entry);
+            select_source_match(app, entry);
             app.ui.script.find_source = None;
         }
     }

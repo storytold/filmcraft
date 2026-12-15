@@ -7,8 +7,9 @@
 
 use std::sync::mpsc::channel;
 
-use crate::support::{Drive, build, builder, demo_session, driver, start, with_snapshots};
-use filmcraft_ui_egui::FilmcraftApp;
+use crate::support::{Drive, build, builder, demo_session, driver, save_snapshot, start, with_snapshots};
+use egui_kittest::kittest::Queryable as _;
+use filmcraft_ui_egui::{FilmcraftApp, playback_mix};
 use serde_json::{Value, json};
 
 driver!(Driver);
@@ -160,17 +161,22 @@ fn audio_gain_dialog_normalizes_the_selection() {
     assert!(d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(Vec::is_empty), "dialog closed");
 }
 
-/// #1062: after Stop, the meter must finish its release without pointer events, then let the
-/// window sleep. Run only frames requested by egui; forcing frames would hide the original bug.
+/// #1062: after Stop, the meter must request repaints while it releases, then let the window sleep.
 #[test]
 fn paused_meters_repaint_without_input_and_settle_after_release() {
+    const STEP: f32 = 0.1;
     for workspace in ["Editing", "Audio"] {
-        let mut d = Driver::demo_with_step_dt(Some(0.1));
+        let mut d = Driver::demo_with_step_dt(Some(STEP));
         d.ok("ui.set", json!({"workspace": workspace}));
+        // The app has already aligned its host clock to egui. Move egui ahead of wall time for
+        // this replay, then let kittest advance it by STEP on every frame, including run().
+        let ahead = d.harness.ctx.input(|i| i.time) + 10_000.0;
+        d.harness.input_mut().time = Some(ahead);
+        d.frames(1);
+        d.harness.input_mut().time = None;
         d.ok("ui.playback", json!({"action": "play"}));
         d.frames(10);
-        // Premise: the playback thread has fed the meters. Under a loaded full test run its first samples can arrive
-        // after the tenth frame, so wait for them (up to 40 more frames) instead of assuming ten are enough.
+        // The headless app gets meter samples from the loudness mix after preroll.
         for _ in 0..40 {
             if d.harness.state().meters.values().flatten().any(|meter| meter.level > -90.0) {
                 break;
@@ -180,11 +186,28 @@ fn paused_meters_repaint_without_input_and_settle_after_release() {
         assert!(d.harness.state().meters.values().flatten().any(|meter| meter.level > -90.0), "{workspace}: the demo must feed the meters");
         d.ok("ui.playback", json!({"action": "stop"}));
         assert!(!d.harness.state().playback.playing);
-        d.snapshot(&format!("meters-{workspace}-paused-start"), None);
-        // A slow release after Stop reads as audio still playing: silent within 0.4 s.
-        for _ in 0..4 {
+        let stopped_at = d.harness.ctx.input(|i| i.time);
+        save_snapshot(&mut d, 0, &format!("meters-{workspace}-paused-start.png"));
+        for _ in 0..3 {
             d.harness.step();
+            if d.harness.state().meters.values().flatten().any(|meter| meter.level > -90.0 || meter.peak > -90.0) {
+                assert_eq!(d.harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay, std::time::Duration::ZERO);
+            }
         }
+        if workspace == "Audio" {
+            // Publish one last real mix block with no device or worker race. The paused meter
+            // must drain these peaks without letting them restart either bar.
+            let session = &d.harness.state().session;
+            let seq = session.state.active_sequence.expect("demo sequence");
+            let rate = session.active_sequence().expect("demo sequence settings").settings.sample_rate;
+            let mut block = [0.0; 2048];
+            playback_mix(session, seq, rate)(i64::from(rate / 2), &mut block, 2);
+            assert!(block.iter().any(|sample| sample.abs() > 1e-4), "the late mix block must be audible");
+        }
+        d.harness.step();
+        let elapsed = d.harness.ctx.input(|i| i.time) - stopped_at;
+        assert!((elapsed - 0.4).abs() < 1e-6, "{workspace}: expected 0.4 s of virtual time, got {elapsed}");
+        assert!(d.harness.state().session.previews.live.take_meters().is_empty(), "{workspace}: paused meters must drain pending peaks");
         let meters = &d.harness.state().meters;
         assert!(meters.values().flatten().all(|meter| meter.level <= -90.0 && meter.peak <= -90.0), "{workspace}: still falling 0.4 s after Stop");
         // Harness::run follows immediate repaint requests, adding no mouse or keyboard input.
@@ -366,4 +389,48 @@ fn escape_during_a_fader_drag_in_a_touch_pass_records_nothing() {
     let session = &d.harness.state().session;
     let keys = session.active_sequence().unwrap().audio_tracks[0].lane_keyframes(LANE_VOLUME);
     assert!(keys.is_empty(), "the cancelled drag wrote no automation: {keys:?}");
+}
+
+/// The effect and send slots say what they hold: a bypassed effect's slot names why it reads faint, a slot past the
+/// first empty one offers nothing to add, a pre-fader send's slot says "pre", and New Submix in an empty send slot adds
+/// a submix and sends to it.
+#[test]
+fn effect_and_send_slots_show_their_state_and_new_submix_sends_to_a_new_submix() {
+    let bypassed = |d: &mut Driver| {
+        d.harness.query_all(egui_kittest::kittest::by().predicate(|node| node.description().is_some_and(|text| text.contains("Bypassed")))).count()
+    };
+    let label = |d: &mut Driver, id: &str| {
+        let elements = d.ok("ui.elements", json!({"prefix": id}));
+        elements.as_array().unwrap().iter().find(|e| e["id"] == id).and_then(|e| e["label"].as_str()).unwrap_or_default().to_owned()
+    };
+    let mut d = Driver::demo();
+    d.exec("mixer.addInsert", json!({"strip": "A1", "effect": "dynamics"}));
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.click("mixer.showEffects");
+    assert_eq!(bypassed(&mut d), 0, "an effect in use is not called bypassed");
+    d.exec("mixer.setInsert", json!({"strip": "A1", "slot": 0, "enabled": false}));
+    d.frames(2);
+    assert_eq!(bypassed(&mut d), 1, "the bypassed effect's slot says so");
+
+    // slot 1 is the first empty one; slot 2 can't take an effect yet
+    d.click("mixer.A1.fx.2");
+    assert!(d.harness.query_by_label("Fill the slots above first").is_some());
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(2);
+
+    d.exec("mixer.addSubmix", json!({"name": "Reverb"}));
+    d.exec("mixer.addSend", json!({"strip": "A1", "target": "S1", "preFader": true}));
+    d.frames(2);
+    assert!(label(&mut d, "mixer.A1.send.0").starts_with("pre "), "{}", label(&mut d, "mixer.A1.send.0"));
+    let submixes = d.harness.state().session.active_sequence().unwrap().submix_tracks.len();
+    d.click("mixer.A1.send.1");
+    d.click("mixer.A1.send.1.newSubmix");
+    d.frames(2);
+    let seq = d.harness.state().session.active_sequence().unwrap();
+    assert_eq!(seq.submix_tracks.len(), submixes + 1, "New Submix adds a submix");
+    assert_eq!(seq.audio_tracks[0].mixer.sends.len(), 2, "and sends to it");
+    // slot 2 is now the first empty send slot; slot 3 can't take a send yet
+    d.click("mixer.A1.send.3");
+    assert!(d.harness.query_by_label("Fill the slots above first").is_some());
 }

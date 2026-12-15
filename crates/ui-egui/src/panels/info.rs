@@ -5,7 +5,7 @@ use craft::ui::display::{Divider, Elide, Text};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Stack;
 use craft::ui::runtime::env::with_env;
-use filmcraft_time::{TimeDisplay, format_time};
+use filmcraft_time::format_time;
 
 use crate::FilmcraftApp;
 
@@ -17,7 +17,12 @@ fn line(ui: &mut egui::Ui, label: impl Into<craft::ui::runtime::env::Label>, val
 
 /// Shows the selected item's metadata, sequence and UI statistics.
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
-    let item = super::metadata::target(app).and_then(|id| app.session.project.item(id)).cloned();
+    let target = super::metadata::target(app);
+    let item = target.and_then(|id| app.session.project.item(id)).cloned();
+    // A subclip has no media of its own: its rows describe the media its chain of subclips ends in, as the Metadata
+    // panel's do. Its Duration reads at that media's rate too; a subclip item's own rate is the default.
+    let media = target.and_then(|id| app.session.project.resolve_media(id)).map(|(_, media, _)| media);
+    let rate = target.map(|id| app.session.project.item_rate(id)).unwrap_or_default();
     let sequence = app.session.active_sequence();
     Stack::new().fill().pad(Pad::Regular).scroll(Scroll::vertical()).show(ui, |ui, _| {
         // One group holds every block, so their captions share one column, and the values stand in a column of their
@@ -34,7 +39,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     if let Some(item) = &item {
                         Text::new(item.name.clone()).elide(Elide::End).automation_key("info.item").show(ui);
                         line(ui, tl!("Type"), crate::i18n::t(item.type_label()).to_owned());
-                        if let Some(media) = item.as_media() {
+                        if let Some(media) = media {
                             if let Some(video) = &media.info.video {
                                 line(
                                     ui,
@@ -48,12 +53,17 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                                     ),
                                 );
                                 line(ui, tl!("Codec"), video.codec.clone());
+                                if let Some(dv) = &video.dolby_vision {
+                                    line(ui, crate::i18n::t(filmcraft_engine::dolby_vision::CAPTION), dv.label(|base| crate::i18n::t(base).to_owned()));
+                                }
                             }
                             if let Some(audio) = media.info.audio() {
                                 line(ui, tl!("Audio"), format!("{} Hz - {} ch - {}", audio.sample_rate, audio.channels, audio.codec));
                             }
                         }
-                        line(ui, tl!("Duration"), format_time(item.duration(), item.frame_rate(), false, TimeDisplay::Timecode, 48000));
+                        // counted as the media counts its timecode, drop-frame when it does, as the Metadata panel's Media Duration
+                        let df = media.is_some_and(|m| m.info.drop_frame_timecode);
+                        line(ui, tl!("Duration"), format_time(item.duration(), rate, df, super::time_display::current(app), 48000));
                     }
                     if let Some(seq) = sequence {
                         if item.is_some() {
@@ -76,7 +86,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                         line(
                             ui,
                             tl!("Playhead"),
-                            format_time(app.session.playhead(), seq.settings.frame_rate, seq.settings.drop_frame, TimeDisplay::Timecode, 48000),
+                            format_time(app.session.playhead(), seq.settings.frame_rate, seq.settings.drop_frame, seq.settings.display, 48000),
                         );
                         for (i, track) in seq.video_tracks.iter().enumerate().rev() {
                             line(ui, tlf!("Video {n}", n = i + 1), track.item_at(app.session.playhead()).map(|clip| clip.name.clone()).unwrap_or_default());

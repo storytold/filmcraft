@@ -187,7 +187,7 @@ fn detect(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("none of the selected clips is a video clip with media to analyse".into()));
     }
     let total: usize = work.iter().map(|w| w.frames.len()).sum();
-    let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
+    let id = s.next_job_id();
     let label = format!("Scene Edit Detection ({} clip{})", work.len(), if work.len() == 1 { "" } else { "s" });
     let job = crate::Job::new(id, label, crate::JobKind::Other);
     job.progress.total.store(total as u64, std::sync::atomic::Ordering::Relaxed);
@@ -275,7 +275,7 @@ fn detect(s: &mut Session, p: &Value) -> Result<Value> {
         }
         poll(s);
     } else {
-        std::thread::Builder::new().name("filmcraft-scene-detect".into()).spawn(run).map_err(|e| EngineError::Other(e.to_string()))?;
+        crate::export_tools::spawn_job(s, id, "filmcraft-scene-detect", run)?;
     }
     if let Some(Err(e)) = s.jobs.iter().find(|j| j.id == id).and_then(|j| lock(&j.result).clone()) {
         return Err(EngineError::Other(e));
