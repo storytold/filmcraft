@@ -502,7 +502,7 @@ fn shape_flow_without_style_keeps_the_opaque_reveal() {
     old.params.remove("style");
     for p in [0.25, 0.5, 0.75] {
         let frame = apply(&old, &a, &b, p);
-        assert!(frame.px.chunks_exact(4).all(|px| (px[3] - 1.0).abs() < 1e-6));
+        assert!(frame.px.as_chunks::<4>().0.iter().all(|px| (px[3] - 1.0).abs() < 1e-6));
         assert_eq!(frame.px, apply(&reveal, &a, &b, p).px);
     }
 }
