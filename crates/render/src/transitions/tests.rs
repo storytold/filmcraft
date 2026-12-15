@@ -501,6 +501,33 @@ fn push_moves_frames_by_the_eased_distance() {
 }
 
 #[test]
+fn legacy_radial_wipe_pivots_at_a_corner_and_keeps_old_edits_centred() {
+    let mut e = filmcraft_project::find_effect("radial_wipe_legacy").unwrap().instance();
+    let mut old = e.clone();
+    old.params.remove("direction");
+    let old: EffectInstance = serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+    let clock = filmcraft_project::find_effect("clock_wipe_legacy").unwrap().instance();
+    for (w, h) in [(128, 72), (72, 128)] {
+        let a = Image::filled(w, h, [1.0, 0.0, 0.0, 1.0]);
+        let b = Image::filled(w, h, [0.0, 0.0, 1.0, 1.0]);
+        let mid = apply(&e, &a, &b, 0.5);
+        // At half progress the boundary connects opposite corners, even off square.
+        assert_eq!(mid.get(w / 4, h / 8), b.get(0, 0));
+        assert_eq!(mid.get(3 * w / 4, 7 * h / 8), a.get(0, 0));
+        for p in [0.25, 0.5, 0.75] {
+            assert_eq!(apply(&old, &a, &b, p).px, apply(&clock, &a, &b, p).px);
+        }
+    }
+    let (a, b) = (frame_a(), frame_b());
+    for (direction, x, y) in [(0, W / 2, 1), (1, W - 2, H / 2), (2, W / 2, H - 2), (3, 1, H / 2)] {
+        e.param_mut("direction").unwrap().value = ParamValue::Choice(direction);
+        let early = apply(&e, &a, &b, 0.25);
+        assert_eq!(early.get(x, y), b.get(x, y));
+        assert_eq!(early.get(W - 1 - x, H - 1 - y), a.get(W - 1 - x, H - 1 - y));
+    }
+}
+
+#[test]
 fn kaleidoscope_samples_a_movable_center_independent_of_rotation() {
     let (a, b) = (frame_a(), frame_b());
     let mut e = filmcraft_project::find_effect("kaleidoscope").unwrap().instance();
