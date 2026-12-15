@@ -157,7 +157,7 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
             "Burn Alpha",
             DISSOLVE,
             m,
-            vec![colour("burn_color", "Burn Color", [1.0, 0.45, 0.1, 1.0]), num("softness", "Softness", 25.0, 100.0, "%"), seed()],
+            vec![colour("burn_color", "Burn Color", [0.0, 0.0, 0.0, 1.0]), num("softness", "Softness", 25.0, 100.0, "%"), seed()],
         ),
         tr("cross_dissolve", "Cross Dissolve", DISSOLVE, m, vec![]),
         tr("dip_to_black", "Dip to Black", DISSOLVE, m, vec![]),
