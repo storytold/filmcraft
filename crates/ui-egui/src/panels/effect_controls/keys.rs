@@ -297,6 +297,10 @@ pub(crate) fn param_disabled(it: &TrackItem, e: &EffectInstance, param: &str, mt
     if e.effect == "turbulent_displace" && param == "cycle_revs" {
         return !e.param("cycle").and_then(|p| p.value.as_bool()).unwrap_or(false);
     }
+    if e.effect == "vignette" && param == "chromatic_aberration" {
+        let softness = e.f64_at("softness", mt);
+        return softness <= 0.0 || softness.is_nan();
+    }
     uniform_scale_ignores(it, e, param, mt)
 }
 

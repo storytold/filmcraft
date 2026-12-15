@@ -217,7 +217,7 @@ fn neutral_parameters_are_identity() {
     let cases: Vec<(&str, Vec<(&str, ParamValue)>)> = vec![
         ("asc_cdl", vec![]),
         ("channel_mix", vec![]),
-        ("vignette", vec![("amount", ParamValue::Float(0.0))]),
+        ("vignette", vec![("master", ParamValue::Float(0.0))]),
         ("corner_pin", vec![]),
         ("spherize", vec![]),
         ("turbulent_displace", vec![("amount", ParamValue::Float(0.0))]),
@@ -413,6 +413,65 @@ fn vignette_darkens_corners_only() {
     let o = run("vignette", &inst("vignette"), &img, &cx());
     assert!(enc_px(&o, 0, 0)[0] < 0.45, "corner {:?}", enc_px(&o, 0, 0));
     assert!(close(enc_px(&o, 32, 18)[0], 0.6, 2e-3), "centre {:?}", enc_px(&o, 32, 18));
+}
+
+#[test]
+fn vignette_softness_and_fringing_survive_zero_mask_amount() {
+    let mut img = Image::filled(192, 108, [0.05, 0.05, 0.05, 1.0]);
+    for row in img.px.chunks_exact_mut(192 * 4) {
+        for pixel in row[12 * 4..100 * 4].chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[0.8, 0.8, 0.8, 1.0]);
+        }
+    }
+    let mut effect = inst("vignette");
+    setf(&mut effect, "amount", 0.0);
+    setf(&mut effect, "softness", 80.0);
+    setf(&mut effect, "chromatic_aberration", 0.0);
+    let soft = run("vignette", &effect, &img, &cx());
+    assert!(soft.get(11, 3)[0] > img.get(11, 3)[0] + 0.01, "softness spreads the outer edge even without tint");
+    assert_eq!(soft.get(99, 54), img.get(99, 54), "the inner edge stays sharp");
+
+    setf(&mut effect, "chromatic_aberration", 80.0);
+    let fringed = run("vignette", &effect, &img, &cx());
+    let [red, green, blue, _] = fringed.get(11, 3);
+    assert!(red > green && green > blue, "the channels move in opposite directions at the outside edge");
+    assert!(close(green, soft.get(11, 3)[1], 1e-6), "fringing leaves green in place");
+    setf(&mut effect, "opacity", 0.0);
+    assert_eq!(run("vignette", &effect, &img, &cx()).px, fringed.px, "zero opacity leaves softness and fringing");
+    setf(&mut effect, "opacity", 100.0);
+
+    setf(&mut effect, "master", 0.0);
+    let dry = run("vignette", &effect, &img, &cx());
+    assert_eq!(dry.px, img.px, "zero master bypasses the mask, softness and fringing");
+
+    setf(&mut effect, "master", 100.0);
+    setf(&mut effect, "softness", 0.0);
+    let dry = run("vignette", &effect, &img, &cx());
+    assert_eq!(dry.px, img.px, "zero softness bypasses fringing");
+
+    setf(&mut effect, "feather", 0.0);
+    setf(&mut effect, "softness", 80.0);
+    setf(&mut effect, "chromatic_aberration", 0.0);
+    let hard = run("vignette", &effect, &img, &cx());
+    assert!(hard.get(11, 3)[0] > soft.get(11, 3)[0], "zero feather applies full softness beyond the contour");
+    assert_eq!(hard.get(99, 54), img.get(99, 54));
+    setf(&mut effect, "softness", 0.0);
+    setf(&mut effect, "feather", 50.0);
+
+    let plate = solid(192, 108, [0.6; 3]);
+    let corner = |e: &EffectInstance| run("vignette", e, &plate, &cx()).get(0, 0)[0];
+    setf(&mut effect, "amount", 100.0);
+    let full = corner(&effect);
+    setf(&mut effect, "amount", 50.0);
+    let half = corner(&effect);
+    assert!(close(half, (full + plate.get(0, 0)[0]) * 0.5, 1e-6), "Amount mixes in linear light");
+    setf(&mut effect, "amount", 100.0);
+    setf(&mut effect, "master", 50.0);
+    assert!(close(corner(&effect), half, 1e-6), "Master and Amount mix a mask equally");
+    setf(&mut effect, "master", 100.0);
+    setf(&mut effect, "opacity", 50.0);
+    let opacity = corner(&effect);
+    assert!(full < opacity && opacity < half, "Opacity retains more tint than Amount at the same value");
 }
 
 #[test]

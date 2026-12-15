@@ -58,6 +58,7 @@ const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
 const OP_VIGNETTE_MASK: u32 = 37;
+const OP_VIGNETTE_SOFTNESS: u32 = 38;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -260,13 +261,33 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
                 out.push(step(OP_VIGNETTE, [0; 4], &[*amount, *midpoint, *roundness, *feather, target[0], target[1], target[2]]));
             }
         }
-        FxOp::VignetteMask { center, axes, rotation, roundness, feather, amount, tint } => {
-            if *amount > 0.0 {
-                out.push(step(
-                    OP_VIGNETTE_MASK,
-                    [0; 4],
-                    &[center[0], center[1], axes[0], axes[1], rotation[0], rotation[1], *roundness, *feather, tint[0], tint[1], tint[2], *amount],
-                ));
+        FxOp::VignetteMask(mask) => {
+            if mask.master > 0.0 {
+                let p = [
+                    mask.center[0],
+                    mask.center[1],
+                    mask.axes[0],
+                    mask.axes[1],
+                    mask.rotation[0],
+                    mask.rotation[1],
+                    mask.roundness,
+                    mask.feather,
+                    mask.tint[0],
+                    mask.tint[1],
+                    mask.tint[2],
+                    mask.amount,
+                    mask.softness,
+                    mask.aberration,
+                    mask.opacity,
+                    mask.master,
+                ];
+                if mask.softness > 0.0 {
+                    out.push(step(OP_VIGNETTE_SOFTNESS, [0; 4], &p));
+                    out.push(step(OP_VIGNETTE_SOFTNESS, [1, 0, 0, 0], &p));
+                }
+                if (mask.amount > 0.0 && mask.opacity > 0.0) || (mask.softness > 0.0 && mask.aberration > 0.0) {
+                    out.push(step(OP_VIGNETTE_MASK, [0; 4], &p));
+                }
             }
         }
         FxOp::VideoLimiter { max, comp, axis, warn, warning_color } => {

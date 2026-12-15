@@ -56,6 +56,7 @@ const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
 const OP_VIGNETTE_MASK: u32 = 37u;
+const OP_VIGNETTE_SOFTNESS: u32 = 38u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -647,6 +648,28 @@ fn lumetri_op(c: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
 }
 
 // One output pixel of every op but the running-sum box blur.
+fn vignette_outside(pc: vec2<f32>) -> f32 {
+    let d = pc - u.p0.xy;
+    let cs = u.p1.xy;
+    let roundness = u.p1.z;
+    let rotated = vec2(dot(d, cs), dot(d, vec2(-cs.y, cs.x)));
+    let q = max(abs(rotated) / u.p0.zw - (1.0 - roundness), vec2(0.0));
+    let distance = length(q);
+    if distance <= roundness {
+        return 0.0;
+    }
+    return (1.0 - roundness / distance) * length(u.p0.zw * q);
+}
+
+fn vignette_sigma(outside: f32, width: f32) -> f32 {
+    var ramp = min(outside, 1.0);
+    if u.p1.w > 0.0 {
+        let depth = outside / u.p1.w;
+        ramp = min(1.0, 1.6 * (depth * depth));
+    }
+    return ramp * u.p3.x * u.p3.w * width / 75.0;
+}
+
 fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
     let s = size();
     let pc = vec2<f32>(p) + 0.5;
@@ -800,30 +823,67 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
             let res = dec(ec + (tgt - ec) * (edge * abs(amt)));
             return vec4(res * a, a);
         }
+        case OP_VIGNETTE_SOFTNESS: {
+            let o = ld(p);
+            if o.a <= 1e-6 {
+                return o;
+            }
+            let sigma = vignette_sigma(vignette_outside(pc), f32(s.x));
+            if sigma < 0.25 {
+                return o;
+            }
+            let stride = max(1.0, sigma / 8.0);
+            let radius = u32(min(24.0, ceil(3.0 * sigma)));
+            let step_over_sigma = stride / sigma;
+            let first = exp(-0.5 * step_over_sigma * step_over_sigma);
+            let ratio_step = first * first;
+            var weight = first;
+            var ratio = first * ratio_step;
+            var sum = o;
+            for (var i = 1u; i <= radius; i++) {
+                let r = f32(i) * stride;
+                let d = select(vec2(r, 0.0), vec2(0.0, r), u.i1.x != 0u);
+                sum += (sample_clamped(pc.x - d.x, pc.y - d.y) + sample_clamped(pc.x + d.x, pc.y + d.y)) * weight;
+                weight *= ratio;
+                ratio *= ratio_step;
+            }
+            return vec4(sum.rgb * (o.a / sum.a), o.a);
+        }
         case OP_VIGNETTE_MASK: {
             let o = ld(p);
             if o.a <= 1e-6 {
                 return o;
             }
-            let d = pc - u.p0.xy;
-            let cs = u.p1.xy;
-            let roundness = u.p1.z;
-            let rotated = vec2(dot(d, cs), dot(d, vec2(-cs.y, cs.x)));
-            let q = max(abs(rotated) / u.p0.zw - (1.0 - roundness), vec2(0.0));
-            let distance = length(q);
-            if distance <= roundness {
+            let outside = vignette_outside(pc);
+            if outside <= 0.0 {
                 return o;
             }
-            let outside = (1.0 - roundness / distance) * length(u.p0.zw * q);
-            let edge = smoothstep_fx(0.0, u.p1.w, outside) * u.p2.w;
-            let gain = powf(1.0 - edge, 0.45);
-            let c = o.rgb / o.a;
-            let shade = vec3(
-                srgb_to_linear1(linear_to_srgb1(c.r) * gain),
-                srgb_to_linear1(linear_to_srgb1(c.g) * gain),
-                srgb_to_linear1(linear_to_srgb1(c.b) * gain),
-            );
-            return vec4((shade + u.p2.xyz * edge) * o.a, o.a);
+            var c = o.rgb / o.a;
+            if u.p3.x > 0.0 && u.p3.y > 0.0 {
+                let d = pc - u.p0.xy;
+                let shift = 3.0 * u.p3.y * vignette_sigma(outside, f32(s.x)) / length(d);
+                let red = sample_clamped(pc.x - d.x * shift, pc.y - d.y * shift);
+                let blue = sample_clamped(pc.x + d.x * shift, pc.y + d.y * shift);
+                c = vec3(select(0.0, red.r / max(red.a, 1e-6), red.a > 1e-6), c.g,
+                    select(0.0, blue.b / max(blue.a, 1e-6), blue.a > 1e-6));
+            }
+            if u.p2.w <= 0.0 || u.p3.z <= 0.0 {
+                return vec4(c * o.a, o.a);
+            }
+            let coverage = select(min(outside, 1.0), smoothstep_fx(0.0, u.p1.w, outside), u.p1.w > 0.0);
+            let opacity_curve = 1.0 - 0.85 * smoothstep_fx(0.0, 1.0, coverage);
+            let edge = coverage * powf(u.p3.z, opacity_curve);
+            var full = c + (u.p2.xyz - c) * edge;
+            if u.p1.w > 0.0 {
+                let gain = powf(1.0 - edge, 0.45);
+                let shade = vec3(
+                    srgb_to_linear1(linear_to_srgb1(c.r) * gain),
+                    srgb_to_linear1(linear_to_srgb1(c.g) * gain),
+                    srgb_to_linear1(linear_to_srgb1(c.b) * gain),
+                );
+                full = shade + u.p2.xyz * edge;
+            }
+            return vec4((c + (full - c) * (u.p2.w * u.p3.w)) * o.a, o.a);
         }
         case OP_VIDEO_LIMITER: {
             let o = ld(p);

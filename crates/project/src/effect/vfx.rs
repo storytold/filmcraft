@@ -373,6 +373,10 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 pct("roundness", "Roundness", 100.0),
                 pct("feather", "Feather", 50.0),
                 col("color", "Color", [0.0, 0.0, 0.0, 1.0]),
+                f("softness", "Softness", 20.0, 0.0, 100.0, ""),
+                f("chromatic_aberration", "Chromatic Aberration", 20.0, 0.0, 100.0, ""),
+                pct("opacity", "Opacity", 100.0),
+                pct("master", "Master", 100.0),
             ],
         ),
         // ---- Distort ----

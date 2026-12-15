@@ -29,6 +29,142 @@ pub struct Resample {
     pub opacity: f32,
 }
 
+/// The standalone Vignette mask in working-image pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VignetteMask {
+    pub center: [f32; 2],
+    pub axes: [f32; 2],
+    pub rotation: [f32; 2],
+    pub roundness: f32,
+    pub feather: f32,
+    pub amount: f32,
+    pub opacity: f32,
+    pub master: f32,
+    pub tint: [f32; 3],
+    pub softness: f32,
+    pub aberration: f32,
+}
+
+impl VignetteMask {
+    fn outside(&self, x: f32, y: f32) -> f32 {
+        let [ax, ay] = self.axes;
+        let [cos, sin] = self.rotation;
+        let dx = x - self.center[0];
+        let dy = y - self.center[1];
+        let inset = 1.0 - self.roundness;
+        let qx = ((cos * dx + sin * dy).abs() / ax - inset).max(0.0);
+        let qy = ((cos * dy - sin * dx).abs() / ay - inset).max(0.0);
+        let distance = qx.hypot(qy);
+        if distance <= self.roundness {
+            return 0.0;
+        }
+        // Convert the distance outside the rounded rectangle to working pixels.
+        // Feather stays equally wide on either axis as the contour moves inwards.
+        (1.0 - self.roundness / distance) * (ax * qx).hypot(ay * qy)
+    }
+
+    fn shade(&self, color: [f32; 3], distance: f32) -> [f32; 3] {
+        if self.amount == 0.0 || self.opacity == 0.0 {
+            return color;
+        }
+        let coverage = if self.feather > 0.0 { crate::vfx::smoothstep(0.0, self.feather, distance) } else { distance.min(1.0) };
+        // The denser part of the mask retains more tint as Opacity falls.
+        let opacity_curve = 1.0 - 0.85 * crate::vfx::smoothstep(0.0, 1.0, coverage);
+        let edge = coverage * self.opacity.powf(opacity_curve);
+        let gain = (1.0 - edge).powf(0.45);
+        let full = if self.feather > 0.0 {
+            // A feathered black mask scales encoded values. The tint contributes in linear light.
+            [0, 1, 2].map(|i| srgb_to_linear(linear_to_srgb(color[i]) * gain) + self.tint[i] * edge)
+        } else {
+            // At a hard edge only subpixel coverage blends the two colours.
+            crate::vfx::lerp3(color, self.tint, edge)
+        };
+        crate::vfx::lerp3(color, full, self.amount * self.master)
+    }
+
+    fn sigma(&self, distance: f32, width: f32) -> f32 {
+        // A feathered edge builds blur quadratically. A hard edge reaches full softness
+        // immediately beyond the subpixel boundary.
+        let ramp = if self.feather > 0.0 { (1.6 * (distance / self.feather).powi(2)).min(1.0) } else { distance.min(1.0) };
+        ramp * self.softness * self.master * width / 75.0
+    }
+
+    fn blur_axis(&self, src: &Image, dst: &mut Image, vertical: bool) {
+        let w = src.w;
+        dst.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+            for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+                let mut sum = src.get(x, y);
+                let alpha = sum[3];
+                pixel.copy_from_slice(&sum);
+                if alpha <= 1e-6 {
+                    continue;
+                }
+                let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+                let sigma = self.sigma(self.outside(x, y), w as f32);
+                if sigma < 0.25 {
+                    continue;
+                }
+                // Take a three-sigma window. Widen the tap spacing for a broad kernel so its
+                // cost remains bounded as the shape shrinks or moves away from the image.
+                let stride = (sigma / 8.0).max(1.0);
+                let radius = (3.0 * sigma).ceil().min(24.0) as usize;
+                let first = (-0.5 * (stride / sigma).powi(2)).exp();
+                let mut weight = first;
+                let ratio_step = first * first;
+                let mut ratio = first * ratio_step;
+                for tap in 1..=radius {
+                    let r = tap as f32 * stride;
+                    let (dx, dy) = if vertical { (0.0, r) } else { (r, 0.0) };
+                    let a = src.sample_bilinear_clamped(x - dx, y - dy);
+                    let b = src.sample_bilinear_clamped(x + dx, y + dy);
+                    for i in 0..4 {
+                        sum[i] += (a[i] + b[i]) * weight;
+                    }
+                    weight *= ratio;
+                    ratio *= ratio_step;
+                }
+                for i in 0..3 {
+                    pixel[i] = sum[i] * (alpha / sum[3]);
+                }
+            }
+        });
+    }
+
+    fn finish(&self, img: &mut Image) {
+        let fringes = (self.aberration > 0.0 && self.softness > 0.0).then(|| img.clone());
+        if fringes.is_none() && (self.amount <= 0.0 || self.opacity <= 0.0) {
+            return;
+        }
+        img.px.par_chunks_mut(img.w * 4).enumerate().for_each(|(y, row)| {
+            for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+                let alpha = pixel[3];
+                if alpha <= 1e-6 {
+                    continue;
+                }
+                let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+                let distance = self.outside(x, y);
+                if distance <= 0.0 {
+                    continue;
+                }
+                let mut color = [pixel[0] / alpha, pixel[1] / alpha, pixel[2] / alpha];
+                if let Some(src) = &fringes {
+                    let dx = x - self.center[0];
+                    let dy = y - self.center[1];
+                    let shift = 3.0 * self.aberration * self.sigma(distance, src.w as f32) / dx.hypot(dy);
+                    let red = src.sample_bilinear_clamped(x - dx * shift, y - dy * shift);
+                    let blue = src.sample_bilinear_clamped(x + dx * shift, y + dy * shift);
+                    color[0] = Image::unpremul(red)[0];
+                    color[2] = Image::unpremul(blue)[2];
+                }
+                let shaded = self.shade(color, distance);
+                for i in 0..3 {
+                    pixel[i] = shaded[i] * alpha;
+                }
+            }
+        });
+    }
+}
+
 /// One evaluated effect.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FxOp {
@@ -190,15 +326,7 @@ pub enum FxOp {
         feather: f32,
         target: [f32; 3],
     },
-    VignetteMask {
-        center: [f32; 2],
-        axes: [f32; 2],
-        rotation: [f32; 2],
-        roundness: f32,
-        feather: f32,
-        amount: f32,
-        tint: [f32; 3],
-    },
+    VignetteMask(VignetteMask),
     VideoLimiter {
         max: f32,
         comp: f32,
@@ -556,18 +684,23 @@ impl FxOp {
             }
             "vignette" if b(e, filmcraft_project::effect::REFERENCE_VIGNETTE) => {
                 let center = point(e, "center", cx, &Image { w, h, px: Vec::new() });
+                let pct = |id| f(e, id, cx).clamp(0.0, 100.0) / 100.0;
                 let scale = f(e, "scale", cx).clamp(0.0, 200.0) / 100.0;
-                let axis = |id| (f(e, id, cx).clamp(0.0, 100.0) / 100.0 * scale * w as f32 * 0.5).clamp(0.001, f32::MAX);
+                let axis = |id| (pct(id) * scale * w as f32 * 0.5).clamp(0.001, f32::MAX);
                 let (sin, cos) = f(e, "angle", cx).to_radians().sin_cos();
-                FxOp::VignetteMask {
+                FxOp::VignetteMask(VignetteMask {
                     center: [center.x as f32, center.y as f32],
                     axes: [axis("width"), axis("height")],
                     rotation: [cos, sin],
-                    roundness: f(e, "roundness", cx).clamp(0.0, 100.0) / 100.0,
-                    feather: f(e, "feather", cx).clamp(0.0, 100.0) / 100.0 * w as f32 * 0.52,
-                    amount: f(e, "amount", cx).clamp(0.0, 100.0) / 100.0,
+                    roundness: pct("roundness"),
+                    feather: pct("feather") * w as f32 * 0.52,
+                    amount: pct("amount"),
+                    opacity: pct("opacity"),
+                    master: pct("master"),
                     tint: crate::vfx::lin(crate::vfx::cv(e, "color", cx)),
-                }
+                    softness: pct("softness"),
+                    aberration: pct("chromatic_aberration"),
+                })
             }
             "vignette" => {
                 use crate::vfx::{cv, fv};
@@ -729,8 +862,12 @@ impl FxOp {
             FxOp::ColorReplace { sim, target, replace, replace_hsl, .. } => sim.is_finite() && fin(target) && fin(replace) && fin(replace_hsl),
             FxOp::AlphaAdjust { opacity, .. } => opacity.is_finite(),
             FxOp::Vignette { amount, midpoint, roundness, feather, target } => fin(&[*amount, *midpoint, *roundness, *feather]) && fin(target),
-            FxOp::VignetteMask { center, axes, rotation, roundness, feather, amount, tint } => {
-                fin(center) && fin(axes) && fin(rotation) && fin(&[*roundness, *feather, *amount]) && fin(tint)
+            FxOp::VignetteMask(mask) => {
+                fin(&mask.center)
+                    && fin(&mask.axes)
+                    && fin(&mask.rotation)
+                    && fin(&[mask.roundness, mask.feather, mask.amount, mask.opacity, mask.master, mask.softness, mask.aberration])
+                    && fin(&mask.tint)
             }
             FxOp::VideoLimiter { max, comp, axis, warning_color, .. } => *axis <= 3 && max.is_finite() && comp.is_finite() && fin(warning_color),
             FxOp::Lumetri { gains, exposure, contrast, hl, sh, wh, bl, sat, faded, vib, st, ht, va, vmid, vround, vfeather, aspect, gpu_capable, .. } => {
@@ -1055,30 +1192,16 @@ impl FxOp {
                     dec(crate::vfx::lerp3(enc(c), target, edge * amt.abs()))
                 });
             }
-            FxOp::VignetteMask { center, axes, rotation, roundness, feather, amount, tint } => {
-                if *amount <= 0.0 || !self.gpu_ok() {
+            FxOp::VignetteMask(mask) => {
+                if mask.master <= 0.0 || !self.gpu_ok() {
                     return;
                 }
-                let [ax, ay] = *axes;
-                let [cos, sin] = *rotation;
-                let inset = 1.0 - roundness;
-                img.map_rgb(|c, x, y| {
-                    let dx = x as f32 + 0.5 - center[0];
-                    let dy = y as f32 + 0.5 - center[1];
-                    let qx = ((cos * dx + sin * dy).abs() / ax - inset).max(0.0);
-                    let qy = ((cos * dy - sin * dx).abs() / ay - inset).max(0.0);
-                    let distance = qx.hypot(qy);
-                    if distance <= *roundness {
-                        return c;
-                    }
-                    // Convert the distance outside the rounded rectangle to working pixels.
-                    // Feather stays equally wide on either axis as the contour moves inwards.
-                    let outside = (1.0 - roundness / distance) * (ax * qx).hypot(ay * qy);
-                    let edge = crate::vfx::smoothstep(0.0, *feather, outside) * amount;
-                    let gain = (1.0 - edge).powf(0.45);
-                    // A black mask scales encoded values. The tint contributes in linear light.
-                    [0, 1, 2].map(|i| srgb_to_linear(linear_to_srgb(c[i]) * gain) + tint[i] * edge)
-                });
+                if mask.softness > 0.0 {
+                    let mut horizontal = Image::new(img.w, img.h);
+                    mask.blur_axis(img, &mut horizontal, false);
+                    mask.blur_axis(&horizontal, img, true);
+                }
+                mask.finish(img);
             }
             FxOp::VideoLimiter { max, comp, axis, warn, warning_color } => {
                 let (max, comp, axis, warn, wc) = (*max, *comp, *axis, *warn, *warning_color);
