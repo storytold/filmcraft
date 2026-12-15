@@ -444,7 +444,7 @@ pub(super) fn activate_commands(id: ItemId, kind: &ItemKind) -> Vec<(String, Val
 // ------------------------------------------------------------------------------------ menus
 
 /// A row running `command` with `params`, keyed `key`.
-fn row(command: &str, params: Value, label: &str, key: String) -> Node {
+pub(super) fn row(command: &str, params: Value, label: &str, key: String) -> Node {
     Node::from(Item::new(CommandRef::with_params(command, params), I18N.t(lang(), label).to_string()).key(key))
 }
 
@@ -584,6 +584,7 @@ pub(crate) fn background_nodes(prefix: &str, bin: Option<u64>) -> Vec<Node> {
         row("clip.automateToSequence", json!({}), "Automate to Sequence…", k("automateToSequence")),
         // a floating bin's own Import goes to that bin; the root's to the default
         row("file.import", bin.map_or_else(|| json!({}), |bin| json!({"bin": bin})), "Import…", k("import")),
+        row("file.importImageSequence", json!({"bin": bin}), "Import Image Sequence…", k("importImageSequence")),
         Node::submenu(I18N.t(lang(), "New Item").to_string(), new_item_nodes(prefix, bin)).keyed(k("newItem")),
     ]
 }

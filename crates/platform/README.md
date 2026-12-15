@@ -78,8 +78,7 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
   It declines two-pass VBR, HDR, MXF, interlaced output, sizes outside NVENC's limits and systems
   without an NVIDIA GPU or driver, and the software encoder runs instead. A failure during an export
   ends it with an error, since a hardware stream cannot be finished in software. The same session,
-  ring and input path encode H.265, see [Hardware H.265 (HEVC) encoding (Windows,
-  NVENC)](#hardware-h265-hevc-encoding-windows-nvenc).
+  ring and input path encode H.265, see [Hardware H.265 (HEVC) encoding (Windows and 64-bit Linux, NVENC)](#hardware-h265-hevc-encoding-windows-and-64-bit-linux-nvenc).
 - **Windows: AMD AMF H.264 and H.265 (HEVC Main / Main 10) encoding** (`amf/`, #880) for Export
   (AV1 export is deferred to a follow-up PR).
   `amfrt64.dll`, installed with AMD's driver, is loaded from System32 at run time (no SDK is linked
@@ -148,6 +147,24 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
   log is bounded (600 samples / 256 MB); beyond it one error is returned and the next seek restarts
   in software. Streams our decoders cannot decode (HEVC 4:2:2) have no fallback: the error stands.
 
+### Linux NVIDIA Program Monitor
+
+Start FilmCraft with `FILMCRAFT_NVDEC_VULKAN=1` to enable resident 8-bit H.264
+preview on a matching NVIDIA Vulkan device. NVDEC fills a shared GPU buffer and
+wgpu copies its luma and chroma to textures for the Program Monitor. The
+decoder reuses its transfer buffer while the frame cache owns the finished
+textures. The GPU driver and FilmCraft must expose the same physical device UUID
+and support the external-memory and external-semaphore FD extensions and
+exportable timeline semaphores. Resident preview also needs the Default graphics
+mode and the GPU compositor: it stays off in a saved fallback mode, with
+`--graphics low-power` or `--graphics software`, and with `FILMCRAFT_CPU_COMPOSITE`
+set. Start with `--graphics default` to leave a saved fallback mode; that also
+resets the saved mode.
+
+CPU consumers can download and reuse a resident frame on demand. Unsupported
+adapters and media, and draft decode, use the conventional CPU-backed frames.
+`perf.stats` reports `gpu.residentNv12Layers` and `gpu.uploadedBytes`.
+
 ## Hardware H.264 encoding (macOS)
 
 `videotoolbox_encode.rs` (FFI) wraps a VideoToolbox compression session with a hardware encoder
@@ -213,7 +230,7 @@ The sample entry's `hvcC` record is the one VideoToolbox wrote for the stream (r
 format description's sample description extension atoms, with the VPS / SPS / PPS), so profile,
 level and flags are the encoder's own. If it is missing the export stops with that reason.
 
-## Hardware H.265 (HEVC) encoding (Windows, NVENC)
+## Hardware H.265 (HEVC) encoding (Windows and 64-bit Linux, NVENC)
 
 One codec enum (`nvenc::Codec`, chosen by `Profile::HevcMain` the way `VtProfile::HevcMain` does it
 for VideoToolbox) parameterises the NVENC session: the codec and profile GUIDs, the capability

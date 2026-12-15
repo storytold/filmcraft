@@ -8,7 +8,7 @@
 
 FilmCraft is pure Rust and the workspace sets `unsafe_code = "forbid"`. Every codec has a
 clean-room software decoder, and those remain the reference. But decoding 4K H.264 / HEVC in
-software costs 85–120 ms of CPU per frame on an M4 Pro, so 4K playback drops frames under load,
+software costs 85â€“120 ms of CPU per frame on an M4 Pro, so 4K playback drops frames under load,
 while every current computer has a hardware video decoder the operating system exposes
 (VideoToolbox on macOS; Media Foundation / D3D11 on Windows and VA-API on Linux later).
 
@@ -36,7 +36,7 @@ Containment rules:
    a second codec-configuration member of an existing union).
 2. Every `unsafe` block has a `// SAFETY:` comment saying why it is sound.
 3. The public API is safe: no `pub unsafe fn`, no raw pointers or FFI types in public signatures;
-   failures are `Result`s. The crate keeps the never-crash `deny(clippy::unwrap_used, …)`
+   failures are `Result`s. The crate keeps the never-crash `deny(clippy::unwrap_used, â€¦)`
    attribute of every clean crate.
 4. No panic crosses the FFI boundary. This applies to VideoToolbox's decoder and encoder output
    callbacks, NVDEC's parser callbacks, and VA-API's error-message callback; their current unwind
@@ -70,6 +70,7 @@ remain in effect; implementation differences are not exceptions to those rules.
 | Windows / 64-bit Linux | [`nvenc::ffi`](../../crates/platform/src/nvenc/ffi.rs), [`nvenc::session`](../../crates/platform/src/nvenc/session.rs), [`nvenc::device`](../../crates/platform/src/nvenc/device.rs) | NVENC declarations and calls, driver loading, D3D11 or CUDA device/context operations. |
 | Windows | [`amf::ffi`](../../crates/platform/src/amf/ffi.rs), [`amf::session`](../../crates/platform/src/amf/session.rs) | AMD AMF declarations, `amfrt64.dll` loading, encoder sessions and host-surface writes (see the AMF addendum). |
 | 64-bit Linux | [`nvdec::cuvid`](../../crates/platform/src/nvdec/cuvid.rs) | NVDEC driver calls, parser callbacks and CUDA readback, using `nvenc::device`. |
+| 64-bit Linux | [`nvdec::vulkan`](../../crates/platform/src/nvdec/vulkan.rs) | Match CUDA and Vulkan devices, share a decoder transfer buffer, and synchronize ownership before handing textures to the compositor. |
 | Linux | [`vaapi::va`](../../crates/platform/src/vaapi/va.rs) | libva/libva-drm loading, displays, decoding, surface readback and logging. |
 | macOS | [`display_color::tag_windows_srgb`](../../crates/platform/src/display_color.rs) (function only) | Tags each window's Metal layer with its colour space (#2115); a non-media window-system call, like `cursor`. |
 
@@ -132,9 +133,11 @@ An `extern "C-unwind"` signature does not relax the requirement that no panic re
 
 ## The fallback guarantee
 
-Registering a hardware decoder never makes a file undecodable, and never changes a picture:
+Registering a hardware decoder never makes a file undecodable, and never changes a picture, apart from
+the rounding a format leaves to its decoders, which reaches an export only when that export asks
+for it ([addendum](#addendum-2026-12-14-formats-that-leave-rounding-to-the-decoder)):
 
-- The factory declines (the software decoder is used) when Settings ▸ Playback ▸ Hardware
+- The factory declines (the software decoder is used) when Settings â–¸ Playback â–¸ Hardware
   decoding is Off, for formats the hardware path does not take (field-coded H.264, bit depths
   other than 8 / 10, 4:4:4, mismatched luma / chroma depth), and when the OS cannot create a
   hardware session for the stream (hardware decoding is *required*, so the OS's own software
@@ -149,12 +152,14 @@ Registering a hardware decoder never makes a file undecodable, and never changes
   (`perf.stats` `decode.hardware.fallbacks`).
 - Pictures are interchangeable with the software decoder's: same planes (bit-exact on the H.264
   High, HEVC Main and Main 10 parity fixtures, including after seeks and flushes), colour, pixel
-  aspect, pts and presentation order. Tests compare the two on every run on macOS, and the
-  fallback logic is tested on every platform with a stand-in hardware decoder.
+  aspect, pts and presentation order. Where a format leaves rounding to the decoder, the planes
+  match within the tolerance that decoder's addendum states, and everything else still matches
+  exactly. Tests compare the two on every run on macOS, and the fallback logic is tested on every
+  platform with a stand-in hardware decoder.
 
 ## Consequences
 
-- 4K H.264 / HEVC decode costs ~4 ms of CPU per frame instead of 85–120 ms
+- 4K H.264 / HEVC decode costs ~4 ms of CPU per frame instead of 85â€“120 ms
   ([performance.md](../performance.md)).
 - Better patent posture for the most encumbered formats: H.264 / HEVC decoding is done by the
   operating system, which carries the licences, wherever hardware decoding is used.
@@ -240,7 +245,7 @@ NVIDIA's proprietary driver has no VA-API of its own (only through the separate
 `libva-nvidia-driver`), so Linux gets a second decoder backend, `nvdec/`, registered in front of
 VA-API's. The rules above hold: `libnvcuvid.so.1` and `libcuda.so.1` are loaded at run time,
 `nvdec/ffi.rs` is transcribed from NVIDIA's MIT-licensed headers and checked by
-`nvdec/abi_tests.rs`, only `nvdec::cuvid` carries `#[allow(unsafe_code)]`, and the CUDA context is
+`nvdec/abi_tests.rs`. The decoder calls are isolated in `nvdec::cuvid`, and the CUDA context is
 the one `nvenc::device` already retains for encoding. Unlike VA-API, NVDEC parses the stream
 itself; its callbacks run inside our parse call and never unwind into C (they record the first
 error and return 0, and the decoder then fails over to software like any other backend).
@@ -298,7 +303,57 @@ Intel Quick Sync Video (QSV) hardware encoding for H.264, H.265 (HEVC Main / Mai
   `IntelAdapterInfo`, `probe_adapter`, availability probes, and `export::factory`); COM interfaces
   and `GUID`s stay module-private (`pub(crate)`).
 - **Platform compilation & opt-in:** On Windows `register()` checks for an Intel adapter and
-  probes 640×360 sessions on background probe threads. H.264 requires `HardwareEncoding::Auto`;
+  probes 640Ã—360 sessions on background probe threads. H.264 requires `HardwareEncoding::Auto`;
   unsupported configurations decline cleanly. Non-Windows builds compile without `windows` COM/MF
   dependencies (`probe_adapter` inspects Linux DRM sysfs, while `QsvSession` returns an error until a
   VA-API encode backend exists).
+## Addendum (2026-12-14): formats that leave rounding to the decoder
+
+The fallback guarantee was written for H.264 and HEVC. Their specifications define the decoded
+picture exactly, so a hardware decoder that differs from ours is wrong. VP8, VP9 and AV1 are
+defined the same way. Other formats qualify a decoder's inverse transform by its accuracy and leave
+the rounding to the implementation: ProRes (SMPTE RDD 36, Annex A), and JPEG and Motion JPEG. Two
+correct decoders for such a format can differ in the last bits of a sample, so a hardware decoder
+for one need not be bit-exact with ours.
+
+Maintainer decision on [#6046](https://github.com/storytold/filmcraft/pull/6046): such a decoder may
+be registered, under these rules.
+
+- **Exact formats stay exact.** For H.264, HEVC, VP8, VP9 and AV1, a hardware picture that differs
+  from the software decoder's is a defect, and the parity tests stay bit-exact. The exceptions the
+  addenda above already name (VA-API concealment after a seek) are unchanged.
+- **A stated tolerance.** A hardware decoder for a format that leaves rounding to the decoder says
+  so in its own addendum and gives the largest difference per sample it allows, at the decoded bit
+  depth. Its parity test enforces the same figure wherever the hardware exists.
+- **Only the samples.** Size, chroma format, bit depth, colour, pixel aspect, pts and presentation
+  order match the software decoder exactly, as before. The tolerance is for transform rounding. It
+  does not cover a decoder's own chroma resampling, range conversion or post-processing.
+- **A decoder admitted with a tolerance stays out of an export unless that export asks.** This
+  changes nothing for H.264, HEVC or any other exact format. Exports from the built-in encoder are
+  byte-identical across machines (the 2026-10-06 addendum), which is why hardware encoding and GPU
+  rendering are each opt-in per export. A decoder with a tolerance follows the same rule: an export
+  decodes such a format with the software decoder. Proxies and render previews are written through
+  `filmcraft_export::export` with settings of their own, so the same holds for them. An export
+  can ask only through a per-export setting that is Off by default, and until that setting exists
+  no export uses such a decoder. Nothing on `main` lets an export choose its decoders apart from
+  playback yet, so that routing lands first, with the test below, and no such decoder is
+  registered before it.
+- **The export rule is tested by its routing, on every platform.** Equal bytes with Hardware
+  decoding Auto and Off prove nothing on a machine where Auto never picks hardware. The routing
+  test therefore uses a controlled pair of decoders and needs no GPU: a stand-in registered as a
+  hardware decoder with a tolerance, whose samples differ from the software decoder's by a known
+  amount inside it. It shows that the stand-in is available and is the decoder playback gets, and
+  that a default export, a proxy and a render preview of that source carry the software decoder's
+  samples, also when the source was already open and playing through the stand-in. The PR that
+  adds the per-export setting adds the last case: an export that opted in carries the stand-in's
+  samples.
+- **The tolerance is still tested on real hardware.** The routing test does not replace the
+  decoder's parity test, which decodes with the OS decoder and enforces the codec's figure wherever
+  the hardware exists.
+- **Off still means ours.** With Settings â–¸ Playback â–¸ Hardware decoding Off, every new decoder is
+  the software decoder, as before. A decoder that already exists keeps running, so a source that is
+  open picks the change up when it is reopened (`filmcraft_codecs::hw::set_hardware_decoding`).
+
+The rest of the guarantee is unchanged: what the hardware path does not take is declined up front,
+and a decoder that fails mid-stream becomes the software decoder. No decoder on `main` uses a
+tolerance yet.
