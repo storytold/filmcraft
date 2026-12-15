@@ -210,6 +210,7 @@ fn source_range_body_seeks_until_both_marks_are_explicit() {
         json!({"item":5,"in":null,"out":Tick::from_seconds_f64(4.0).0}),
     ] {
         let mut h = marked_harness();
+        // Reuse the movable body's lane in this same view; incomplete ranges omit that automation key.
         let body_y = control_rect(&h, "source.range.body").center().y;
         h.state_mut().session.execute("project.setMarks", marks).unwrap();
         step(&mut h);
@@ -221,6 +222,7 @@ fn source_range_body_seeks_until_both_marks_are_explicit() {
         let in_x = control_rect(&h, "source.range.in").center().x;
         let out_x = control_rect(&h, "source.range.out").center().x;
         let span = (out_x - in_x).abs();
+        // Keep both pointer samples inside the visible range, including the narrower Out-only case.
         let from = egui::pos2((in_x + out_x) / 2.0, body_y);
         let to = from + egui::vec2(35.0_f32.min(span / 4.0), 0.0);
         assert!(span > 8.0, "the incomplete range has a usable visible band");
