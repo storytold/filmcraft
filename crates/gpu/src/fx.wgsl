@@ -665,9 +665,13 @@ fn vignette_sigma(outside: f32, width: f32) -> f32 {
     var ramp = min(outside, 1.0);
     if u.p1.w > 0.0 {
         let depth = outside / u.p1.w;
-        ramp = min(1.0, 1.6 * (depth * depth));
+        ramp = min(1.0, 1.5 * (depth * depth));
     }
     return ramp * u.p3.x * u.p3.w * width / 75.0;
+}
+
+fn vignette_gamma(c: vec3<f32>, exponent: f32) -> vec3<f32> {
+    return sign(c) * vec3(powf(abs(c.r), exponent), powf(abs(c.g), exponent), powf(abs(c.b), exponent));
 }
 
 fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
@@ -862,24 +866,24 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
                 let blue = sample_clamped(pc.x + d.x * shift, pc.y + d.y * shift);
                 c = vec4(red.r, c.g, blue.b, max(c.a, max(red.a, blue.a)));
             }
-            if u.p2.w <= 0.0 || u.p3.z <= 0.0 {
+            if u.p2.w <= 0.0 {
                 return c;
             }
-            let coverage = select(min(outside, 1.0), smoothstep_fx(0.0, u.p1.w, outside), u.p1.w > 0.0);
-            let opacity_curve = 1.0 - 0.85 * smoothstep_fx(0.0, 1.0, coverage);
-            let edge = coverage * powf(u.p3.z, opacity_curve);
-            var shade = c.rgb * (1.0 - edge);
-            if u.p1.w > 0.0 {
-                let gain = powf(1.0 - edge, 0.45);
-                let straight = select(vec3(0.0), c.rgb / max(c.a, 1e-6), c.a > 1e-6);
-                shade = vec3(
-                    srgb_to_linear1(linear_to_srgb1(straight.r) * gain),
-                    srgb_to_linear1(linear_to_srgb1(straight.g) * gain),
-                    srgb_to_linear1(linear_to_srgb1(straight.b) * gain),
-                ) * c.a;
+            let edge = select(min(outside, 1.0), smoothstep_fx(0.0, u.p1.w, outside), u.p1.w > 0.0);
+            let coverage = edge * u.p2.w * u.p3.w;
+            let plate = c.a * (1.0 - coverage);
+            let paint = coverage * u.p3.z;
+            let alpha = plate + paint;
+            if alpha <= 1e-6 {
+                return vec4(0.0, 0.0, 0.0, alpha);
             }
-            let full = vec4(shade + u.p2.xyz * edge, c.a + (1.0 - c.a) * edge);
-            return c + (full - c) * (u.p2.w * u.p3.w);
+            let straight = select(vec3(0.0), c.rgb / max(c.a, 1e-6), c.a > 1e-6);
+            let encoded = vec3(linear_to_srgb1(straight.r), linear_to_srgb1(straight.g), linear_to_srgb1(straight.b));
+            let display_linear = vignette_gamma(encoded, 2.4);
+            let mixed = (display_linear * plate + u.p2.xyz * paint) / alpha;
+            let display = vignette_gamma(mixed, 1.0 / 2.4);
+            let linear = vec3(srgb_to_linear1(display.r), srgb_to_linear1(display.g), srgb_to_linear1(display.b));
+            return vec4(linear * alpha, alpha);
         }
         case OP_VIDEO_LIMITER: {
             let o = ld(p);

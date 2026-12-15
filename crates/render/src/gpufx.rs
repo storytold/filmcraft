@@ -40,6 +40,7 @@ pub struct VignetteMask {
     pub amount: f32,
     pub opacity: f32,
     pub master: f32,
+    /// Mask color in the display's gamma-2.4 linear space.
     pub tint: [f32; 3],
     pub softness: f32,
     pub aberration: f32,
@@ -64,39 +65,42 @@ impl VignetteMask {
     }
 
     fn shade(&self, color: [f32; 4], distance: f32) -> [f32; 4] {
-        if self.amount == 0.0 || self.opacity == 0.0 {
+        if self.amount == 0.0 {
             return color;
         }
         let coverage = if self.feather > 0.0 { crate::vfx::smoothstep(0.0, self.feather, distance) } else { distance.min(1.0) };
-        // The denser part of the mask retains more tint as Opacity falls.
-        let opacity_curve = 1.0 - 0.85 * crate::vfx::smoothstep(0.0, 1.0, coverage);
-        let edge = coverage * self.opacity.powf(opacity_curve);
-        let shade = if self.feather > 0.0 {
-            // A feathered black mask scales encoded values. Composite the tint as an
-            // opaque colour through the mask coverage, including where the clip is clear.
-            let gain = (1.0 - edge).powf(0.45);
-            Image::unpremul(color).map(|c| srgb_to_linear(linear_to_srgb(c) * gain) * color[3])
-        } else {
-            [color[0] * (1.0 - edge), color[1] * (1.0 - edge), color[2] * (1.0 - edge)]
-        };
-        let full = [shade[0] + self.tint[0] * edge, shade[1] + self.tint[1] * edge, shade[2] + self.tint[2] * edge, color[3] + (1.0 - color[3]) * edge];
-        let strength = self.amount * self.master;
-        std::array::from_fn(|i| color[i] + (full[i] - color[i]) * strength)
+        let coverage = coverage * self.amount * self.master;
+        // The mask replaces the covered part of the plate. Opacity belongs to its paint,
+        // so even a fully covered pixel can be translucent without changing its tint.
+        let plate = color[3] * (1.0 - coverage);
+        let paint = coverage * self.opacity;
+        let alpha = plate + paint;
+        if alpha <= 1e-6 {
+            return [0.0, 0.0, 0.0, alpha];
+        }
+        let straight = Image::unpremul(color);
+        let rgb = [0, 1, 2].map(|i| {
+            let encoded = linear_to_srgb(straight[i]);
+            let display_linear = encoded.abs().powf(2.4).copysign(encoded);
+            let mixed = (display_linear * plate + self.tint[i] * paint) / alpha;
+            srgb_to_linear(mixed.abs().powf(1.0 / 2.4).copysign(mixed)) * alpha
+        });
+        [rgb[0], rgb[1], rgb[2], alpha]
     }
 
     fn sigma(&self, distance: f32, width: f32) -> f32 {
         // A feathered edge builds blur quadratically. A hard edge reaches full softness
         // immediately beyond the subpixel boundary.
-        let ramp = if self.feather > 0.0 { (1.6 * (distance / self.feather).powi(2)).min(1.0) } else { distance.min(1.0) };
+        let ramp = if self.feather > 0.0 { (1.5 * (distance / self.feather).powi(2)).min(1.0) } else { distance.min(1.0) };
         ramp * self.softness * self.master * width / 75.0
     }
 
     fn blur_axis(&self, src: &Image, dst: &mut Image, vertical: bool) {
         let w = src.w;
         dst.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
-            for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+            for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let mut sum = src.get(x, y);
-                pixel.copy_from_slice(&sum);
+                *pixel = sum;
                 let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
                 let sigma = self.sigma(self.outside(x, y), w as f32);
                 if sigma < 0.25 {
@@ -123,26 +127,24 @@ impl VignetteMask {
                     weight *= ratio;
                     ratio *= ratio_step;
                 }
-                for i in 0..4 {
-                    pixel[i] = sum[i] / total;
-                }
+                *pixel = sum.map(|v| v / total);
             }
         });
     }
 
     fn finish(&self, img: &mut Image) {
         let fringes = (self.aberration > 0.0 && self.softness > 0.0).then(|| img.clone());
-        if fringes.is_none() && (self.amount <= 0.0 || self.opacity <= 0.0) {
+        if fringes.is_none() && self.amount <= 0.0 {
             return;
         }
         img.px.par_chunks_mut(img.w * 4).enumerate().for_each(|(y, row)| {
-            for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+            for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
                 let distance = self.outside(x, y);
                 if distance <= 0.0 {
                     continue;
                 }
-                let mut color = [pixel[0], pixel[1], pixel[2], pixel[3]];
+                let mut color = *pixel;
                 if let Some(src) = &fringes {
                     let dx = x - self.center[0];
                     let dy = y - self.center[1];
@@ -152,7 +154,7 @@ impl VignetteMask {
                     // The fringe extends coverage as either shifted channel passes a clip edge.
                     color = [red[0], color[1], blue[2], color[3].max(red[3]).max(blue[3])];
                 }
-                pixel.copy_from_slice(&self.shade(color, distance));
+                *pixel = self.shade(color, distance);
             }
         });
     }
@@ -681,16 +683,17 @@ impl FxOp {
                 let scale = f(e, "scale", cx).clamp(0.0, 200.0) / 100.0;
                 let axis = |id| (pct(id) * scale * w as f32 * 0.5).clamp(0.001, f32::MAX);
                 let (sin, cos) = f(e, "angle", cx).to_radians().sin_cos();
+                let tint = crate::vfx::cv(e, "color", cx);
                 FxOp::VignetteMask(VignetteMask {
                     center: [center.x as f32, center.y as f32],
                     axes: [axis("width"), axis("height")],
                     rotation: [cos, sin],
                     roundness: pct("roundness"),
-                    feather: pct("feather") * w as f32 * 0.52,
+                    feather: pct("feather") * w as f32 * 0.5,
                     amount: pct("amount"),
                     opacity: pct("opacity"),
                     master: pct("master"),
-                    tint: crate::vfx::lin(crate::vfx::cv(e, "color", cx)),
+                    tint: [0, 1, 2].map(|i| tint[i].clamp(0.0, 1.0).powf(2.4)),
                     softness: pct("softness"),
                     aberration: pct("chromatic_aberration"),
                 })

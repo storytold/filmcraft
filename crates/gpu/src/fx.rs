@@ -285,7 +285,7 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
                     out.push(step(OP_VIGNETTE_SOFTNESS, [0; 4], &p));
                     out.push(step(OP_VIGNETTE_SOFTNESS, [1, 0, 0, 0], &p));
                 }
-                if (mask.amount > 0.0 && mask.opacity > 0.0) || (mask.softness > 0.0 && mask.aberration > 0.0) {
+                if mask.amount > 0.0 || (mask.softness > 0.0 && mask.aberration > 0.0) {
                     out.push(step(OP_VIGNETTE_MASK, [0; 4], &p));
                 }
             }

@@ -418,9 +418,9 @@ fn vignette_darkens_corners_only() {
 #[test]
 fn vignette_softness_and_fringing_survive_zero_mask_amount() {
     let mut img = Image::filled(192, 108, [0.05, 0.05, 0.05, 1.0]);
-    for row in img.px.chunks_exact_mut(192 * 4) {
-        for pixel in row[12 * 4..100 * 4].chunks_exact_mut(4) {
-            pixel.copy_from_slice(&[0.8, 0.8, 0.8, 1.0]);
+    for row in img.px.as_chunks_mut::<{ 192 * 4 }>().0 {
+        for pixel in row[12 * 4..100 * 4].as_chunks_mut::<4>().0 {
+            *pixel = [0.8, 0.8, 0.8, 1.0];
         }
     }
     let mut effect = inst("vignette");
@@ -464,22 +464,23 @@ fn vignette_softness_and_fringing_survive_zero_mask_amount() {
     let full = corner(&effect);
     setf(&mut effect, "amount", 50.0);
     let half = corner(&effect);
-    assert!(close(half, (full + plate.get(0, 0)[0]) * 0.5, 1e-6), "Amount mixes in linear light");
+    assert!(full < half && half < plate.get(0, 0)[0], "Amount reduces the mask coverage");
     setf(&mut effect, "amount", 100.0);
     setf(&mut effect, "master", 50.0);
     assert!(close(corner(&effect), half, 1e-6), "Master and Amount mix a mask equally");
     setf(&mut effect, "master", 100.0);
     setf(&mut effect, "opacity", 50.0);
-    let opacity = corner(&effect);
-    assert!(full < opacity && opacity < half, "Opacity retains more tint than Amount at the same value");
+    let opacity = run("vignette", &effect, &plate, &cx()).get(0, 0);
+    let straight = Image::unpremul(opacity)[0];
+    assert!(opacity[3] < 1.0 && full < straight && straight < half, "Opacity retains more tint and lowers the mask alpha");
 }
 
 #[test]
 fn vignette_extends_premultiplied_edges_and_scales_optical_controls() {
     let mut img = Image::new(192, 108);
-    for row in img.px.chunks_exact_mut(192 * 4) {
-        for pixel in row[12 * 4..180 * 4].chunks_exact_mut(4) {
-            pixel.copy_from_slice(&[0.4, 0.3, 0.1, 0.65]);
+    for row in img.px.as_chunks_mut::<{ 192 * 4 }>().0 {
+        for pixel in row[12 * 4..180 * 4].as_chunks_mut::<4>().0 {
+            *pixel = [0.4, 0.3, 0.1, 0.65];
         }
     }
     let mut effect = inst("vignette");
@@ -509,6 +510,26 @@ fn vignette_extends_premultiplied_edges_and_scales_optical_controls() {
     let mask = run("vignette", &effect, &img, &cx());
     assert_eq!(mask.get(0, 0), [1.0; 4], "a full hard mask covers a clear corner");
     assert_eq!(mask.get(96, 54), img.get(96, 54), "the inner region retains its original coverage");
+}
+
+#[test]
+fn vignette_opacity_controls_the_alpha_of_a_hard_mask() {
+    let plate = solid(160, 90, [0.6; 3]);
+    let mut effect = inst("vignette");
+    setf(&mut effect, "softness", 0.0);
+    setf(&mut effect, "feather", 0.0);
+    setf(&mut effect, "opacity", 50.0);
+    set(&mut effect, "color", ParamValue::Color([1.0; 4]));
+    let mask = run("vignette", &effect, &plate, &cx());
+    assert_eq!(mask.get(0, 0), [0.5; 4], "a half-opacity white mask stays white with half alpha");
+    assert_eq!(mask.get(80, 45), plate.get(80, 45), "the plate stays opaque inside the mask");
+
+    setf(&mut effect, "opacity", 100.0);
+    setf(&mut effect, "amount", 50.0);
+    set(&mut effect, "color", ParamValue::Color([0.0, 0.0, 0.0, 1.0]));
+    let mask = run("vignette", &effect, &plate, &cx());
+    assert!(close(enc_px(&mask, 0, 0)[0], 0.6 * 0.5_f32.powf(1.0 / 2.4), 1e-6), "Amount blends the two covered colors");
+    assert_eq!(mask.get(0, 0)[3], 1.0);
 }
 
 #[test]
