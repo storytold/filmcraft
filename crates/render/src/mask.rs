@@ -187,20 +187,20 @@ pub fn scale_by(img: &mut Image, cov: &[f32]) {
 
 /// Apply an effect limited to its masks (Premiere: a masked effect only applies inside the mask).
 pub fn apply_effect(img: &mut Image, e: &EffectInstance, cx: &crate::effects::FxCtx) {
-    apply_for_clip(img, e, cx, cx.env.map_or(0.0, |env| env.clip_seconds()))
+    apply_for_clip(img, e, cx, crate::vfx::ClipTiming::unplaced(cx))
 }
 
-pub(crate) fn apply_for_clip(img: &mut Image, e: &EffectInstance, cx: &crate::effects::FxCtx, duration: f64) {
+pub(crate) fn apply_for_clip(img: &mut Image, e: &EffectInstance, cx: &crate::effects::FxCtx, timing: crate::vfx::ClipTiming) {
     if !e.enabled || e.masks.is_empty() {
-        crate::effects::apply_for_clip(img, e, cx, duration);
+        crate::effects::apply_for_clip(img, e, cx, timing);
         return;
     }
     let Some(cov) = effect_coverage(&e.masks, cx.t, cx.mask_scale, img.w, img.h) else {
-        crate::effects::apply_for_clip(img, e, cx, duration);
+        crate::effects::apply_for_clip(img, e, cx, timing);
         return;
     };
     let original = img.clone();
-    crate::effects::apply_for_clip(img, e, cx, duration);
+    crate::effects::apply_for_clip(img, e, cx, timing);
     mix(img, &original, &cov);
 }
 

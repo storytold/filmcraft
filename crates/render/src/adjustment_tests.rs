@@ -181,6 +181,33 @@ fn destination_scale_keeps_clip_duration_on_an_adjustment_layer_and_in_temporal_
 }
 
 #[test]
+fn reverse_motion_uses_the_sequence_sample_grid_after_a_rate_change() {
+    let mut s = scene(1);
+    let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+    let id = place(&mut s.p, s.seq, 0, red);
+    fx(&mut s, id, "spin");
+    let rate = FrameRate::FPS_30;
+    s.p.sequence_mut(s.seq).unwrap().settings.frame_rate = rate;
+    let frame = |s: &Scene, n| render_sequence(&s.p, s.seq, rate.tick_of(n), RenderOptions::default(), &s.map);
+    for (start, first, last) in [(0, 0, 61), (1, 2, 62)] {
+        let it = clip(&mut s, id);
+        it.start = R.tick_of(start);
+        it.duration = R.tick_of(49);
+        let spin = it.effect_mut("spin").unwrap();
+        spin.params.get_mut("rate").unwrap().value = ParamValue::Float(360.0);
+        spin.params.get_mut("reverse").unwrap().value = ParamValue::Bool(false);
+        let forward = [first, first + 1, last - 1, last].map(|f| frame(&s, f));
+        assert!(forward[0].px != forward[1].px);
+        assert!(forward[2].px != forward[3].px);
+        clip(&mut s, id).effect_mut("spin").unwrap().params.get_mut("reverse").unwrap().value = ParamValue::Bool(true);
+        for (n, expected) in [last, last - 1, first + 1, first].into_iter().zip(forward) {
+            let actual = frame(&s, n);
+            assert!(actual.px.iter().zip(expected.px).all(|(a, b)| (a - b).abs() < 1e-4), "start {start}, frame {n}");
+        }
+    }
+}
+
+#[test]
 fn a_transform_replaces_the_picture_below() {
     // Premiere: Transform on an adjustment layer moves the composite below; it is not a copy
     // drawn over the untouched original (#1524).

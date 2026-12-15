@@ -40,6 +40,31 @@ use crate::{RenderOptions, SourceProvider};
 pub use temporal::{StabilizerPath, analysis_usable, cached_stabilizer_path, clear_stabilizer_cache, stabilizer_path};
 pub(crate) use text::film_time_format;
 
+/// The clip interval and the sequence samples inside it, in seconds relative to
+/// its in point. A sequence rate change can leave either edge between frames.
+#[derive(Clone, Copy)]
+pub(crate) struct ClipTiming {
+    duration: f64,
+    first: f64,
+    last: f64,
+}
+
+impl ClipTiming {
+    pub(crate) fn new(item: &TrackItem, rate: filmcraft_time::FrameRate) -> Self {
+        // The clip is half-open. Reverse visits exactly the samples in [start, end).
+        let first_frame = rate.frame_at(item.start - Tick(1)).saturating_add(1);
+        let first = (rate.tick_of(first_frame) - item.start).seconds().max(0.0);
+        let last = (rate.snap(item.end() - Tick(1)) - item.start).seconds().max(first);
+        Self { duration: item.duration.seconds(), first, last }
+    }
+
+    /// Standalone effect callers have no placement on a sequence.
+    pub(crate) fn unplaced(cx: &FxCtx) -> Self {
+        let duration = cx.env.map_or(0.0, |env| env.clip_seconds());
+        Self { duration, first: 0.0, last: (duration - 1.0 / cx.frame_rate.max(1.0)).max(0.0) }
+    }
+}
+
 /// What an effect may know about the clip beyond its own pixels.
 pub trait FxEnv: Sync {
     /// The clip's layer `dt` timeline seconds from now, with the effects before `upto` applied,
@@ -136,12 +161,13 @@ impl FxEnv for ItemEnv<'_> {
             frame_rate: self.seq.settings.frame_rate.as_f64(),
             working: self.seq.settings.color.working,
         };
+        let timing = ClipTiming::new(self.item, self.seq.settings.frame_rate);
         for e in &self.item.effects {
             if std::ptr::eq(e, upto) {
                 break;
             }
             if e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e) && !is_temporal(&e.effect) {
-                crate::mask::apply_for_clip(&mut img, e, &cx, self.clip_seconds());
+                crate::mask::apply_for_clip(&mut img, e, &cx, timing);
             }
         }
         Some(img)
@@ -532,10 +558,10 @@ pub(crate) fn clip_progress(cx: &FxCtx) -> f64 {
 
 /// Apply `e` if it is one of the effects implemented here; returns `false` for anything else.
 pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
-    apply_for_clip(img, e, cx, cx.env.map_or(0.0, |env| env.clip_seconds()))
+    apply_for_clip(img, e, cx, ClipTiming::unplaced(cx))
 }
 
-pub(crate) fn apply_for_clip(img: &mut Image, e: &EffectInstance, cx: &FxCtx, duration: f64) -> bool {
+pub(crate) fn apply_for_clip(img: &mut Image, e: &EffectInstance, cx: &FxCtx, timing: ClipTiming) -> bool {
     let alias = |img: &mut Image, base: &str| {
         let mut a = e.clone();
         a.effect = base.to_string();
@@ -561,10 +587,10 @@ pub(crate) fn apply_for_clip(img: &mut Image, e: &EffectInstance, cx: &FxCtx, du
         "magnify" | "magnify_legacy" => distort::magnify(img, e, cx),
         "spherize" => distort::spherize(img, e, cx),
         "turbulent_displace" => distort::turbulent_displace(img, e, cx),
-        "rotate_3d" => distort::rotate_3d(img, e, cx, duration),
-        "grow" | "shrink" => distort::grow(img, e, cx, duration),
-        "move" => distort::move_fx(img, e, cx, duration),
-        "spin" => distort::spin(img, e, cx, duration),
+        "rotate_3d" => distort::rotate_3d(img, e, cx, timing),
+        "grow" | "shrink" => distort::grow(img, e, cx, timing),
+        "move" => distort::move_fx(img, e, cx, timing),
+        "spin" => distort::spin(img, e, cx, timing),
         "wiggle" => distort::wiggle(img, e, cx),
         "camera_shake" => distort::camera_shake(img, e, cx),
         "transform" if bv(e, "shutter_override") && fv(e, "shutter_angle", cx) > 0.5 => distort::transform_fx(img, e, cx),
