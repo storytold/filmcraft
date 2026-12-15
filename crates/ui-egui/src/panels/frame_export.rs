@@ -1,6 +1,7 @@
 //! Export a captured monitor frame.
 use crate::FilmcraftApp;
 use crate::panels::command_forms::{self, Accepted, FormOwner};
+use craft::timeline::{TimeFormat, format_time};
 use craft::ui::contract::Bind;
 use craft::ui::dialog::{PromptChoice, StandardPrompt};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
@@ -23,7 +24,9 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
         let sequence = app.session.project.sequence(target.item).ok_or("Program sequence is unavailable")?;
         (sequence.settings.frame_rate, sequence.settings.drop_frame)
     };
-    let timecode = filmcraft_time::format_time(target.time, rate, drop_frame, filmcraft_time::TimeDisplay::Timecode, 48000);
+    let display = app.session.active_sequence().map(|sequence| sequence.settings.display).unwrap_or_default();
+    let format = TimeFormat::timecode(rate).drop_frame(drop_frame).display(display);
+    let frame_time = format_time(target.time, &format);
     if target.source {
         app.stop_source();
     } else if app.playback.playing {
@@ -85,7 +88,7 @@ pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, params: &Value) -> Resu
     form.set_notes(vec![
         format!("{} — {} × {}", if target.source { "Source" } else { "Program" }, target.width, target.height).into(),
         target.name.clone().into(),
-        format!("Frame time: {timecode}").into(),
+        format!("Frame time: {frame_time}").into(),
     ]);
     form.set_note_key(2, "exportFrame.timecode");
     command_forms::open(app, ctx, form, Box::new(Owner { target }))
