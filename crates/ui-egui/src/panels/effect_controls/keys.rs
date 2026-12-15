@@ -286,6 +286,9 @@ pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui:
 
 /// Keep value editing, key selection and keyframe gestures in sync for inactive parameters.
 pub(crate) fn param_disabled(it: &TrackItem, e: &EffectInstance, param: &str, mt: Tick) -> bool {
+    if e.effect == "vr_color_gradients" {
+        return filmcraft_project::effect::VR_GRADIENT_POINTS[e.vr_gradient_point_count()..].iter().any(|ids| ids.contains(&param));
+    }
     if e.effect == "turbulent_displace" && param == "cycle_revs" {
         return !e.param("cycle").and_then(|p| p.value.as_bool()).unwrap_or(false);
     }
