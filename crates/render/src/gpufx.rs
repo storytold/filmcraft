@@ -63,7 +63,7 @@ impl VignetteMask {
         (1.0 - self.roundness / distance) * (ax * qx).hypot(ay * qy)
     }
 
-    fn shade(&self, color: [f32; 3], distance: f32) -> [f32; 3] {
+    fn shade(&self, color: [f32; 4], distance: f32) -> [f32; 4] {
         if self.amount == 0.0 || self.opacity == 0.0 {
             return color;
         }
@@ -71,15 +71,17 @@ impl VignetteMask {
         // The denser part of the mask retains more tint as Opacity falls.
         let opacity_curve = 1.0 - 0.85 * crate::vfx::smoothstep(0.0, 1.0, coverage);
         let edge = coverage * self.opacity.powf(opacity_curve);
-        let gain = (1.0 - edge).powf(0.45);
-        let full = if self.feather > 0.0 {
-            // A feathered black mask scales encoded values. The tint contributes in linear light.
-            [0, 1, 2].map(|i| srgb_to_linear(linear_to_srgb(color[i]) * gain) + self.tint[i] * edge)
+        let shade = if self.feather > 0.0 {
+            // A feathered black mask scales encoded values. Composite the tint as an
+            // opaque colour through the mask coverage, including where the clip is clear.
+            let gain = (1.0 - edge).powf(0.45);
+            Image::unpremul(color).map(|c| srgb_to_linear(linear_to_srgb(c) * gain) * color[3])
         } else {
-            // At a hard edge only subpixel coverage blends the two colours.
-            crate::vfx::lerp3(color, self.tint, edge)
+            [color[0] * (1.0 - edge), color[1] * (1.0 - edge), color[2] * (1.0 - edge)]
         };
-        crate::vfx::lerp3(color, full, self.amount * self.master)
+        let full = [shade[0] + self.tint[0] * edge, shade[1] + self.tint[1] * edge, shade[2] + self.tint[2] * edge, color[3] + (1.0 - color[3]) * edge];
+        let strength = self.amount * self.master;
+        std::array::from_fn(|i| color[i] + (full[i] - color[i]) * strength)
     }
 
     fn sigma(&self, distance: f32, width: f32) -> f32 {
@@ -94,11 +96,7 @@ impl VignetteMask {
         dst.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
             for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
                 let mut sum = src.get(x, y);
-                let alpha = sum[3];
                 pixel.copy_from_slice(&sum);
-                if alpha <= 1e-6 {
-                    continue;
-                }
                 let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
                 let sigma = self.sigma(self.outside(x, y), w as f32);
                 if sigma < 0.25 {
@@ -110,6 +108,7 @@ impl VignetteMask {
                 let radius = (3.0 * sigma).ceil().min(24.0) as usize;
                 let first = (-0.5 * (stride / sigma).powi(2)).exp();
                 let mut weight = first;
+                let mut total = 1.0;
                 let ratio_step = first * first;
                 let mut ratio = first * ratio_step;
                 for tap in 1..=radius {
@@ -120,11 +119,12 @@ impl VignetteMask {
                     for i in 0..4 {
                         sum[i] += (a[i] + b[i]) * weight;
                     }
+                    total += 2.0 * weight;
                     weight *= ratio;
                     ratio *= ratio_step;
                 }
-                for i in 0..3 {
-                    pixel[i] = sum[i] * (alpha / sum[3]);
+                for i in 0..4 {
+                    pixel[i] = sum[i] / total;
                 }
             }
         });
@@ -137,29 +137,22 @@ impl VignetteMask {
         }
         img.px.par_chunks_mut(img.w * 4).enumerate().for_each(|(y, row)| {
             for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
-                let alpha = pixel[3];
-                if alpha <= 1e-6 {
-                    continue;
-                }
                 let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
                 let distance = self.outside(x, y);
                 if distance <= 0.0 {
                     continue;
                 }
-                let mut color = [pixel[0] / alpha, pixel[1] / alpha, pixel[2] / alpha];
+                let mut color = [pixel[0], pixel[1], pixel[2], pixel[3]];
                 if let Some(src) = &fringes {
                     let dx = x - self.center[0];
                     let dy = y - self.center[1];
-                    let shift = 3.0 * self.aberration * self.sigma(distance, src.w as f32) / dx.hypot(dy);
+                    let shift = 3.0 * (self.aberration * self.master) * self.sigma(distance, src.w as f32) / dx.hypot(dy);
                     let red = src.sample_bilinear_clamped(x - dx * shift, y - dy * shift);
                     let blue = src.sample_bilinear_clamped(x + dx * shift, y + dy * shift);
-                    color[0] = Image::unpremul(red)[0];
-                    color[2] = Image::unpremul(blue)[2];
+                    // The fringe extends coverage as either shifted channel passes a clip edge.
+                    color = [red[0], color[1], blue[2], color[3].max(red[3]).max(blue[3])];
                 }
-                let shaded = self.shade(color, distance);
-                for i in 0..3 {
-                    pixel[i] = shaded[i] * alpha;
-                }
+                pixel.copy_from_slice(&self.shade(color, distance));
             }
         });
     }

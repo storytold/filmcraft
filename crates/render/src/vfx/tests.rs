@@ -475,6 +475,43 @@ fn vignette_softness_and_fringing_survive_zero_mask_amount() {
 }
 
 #[test]
+fn vignette_extends_premultiplied_edges_and_scales_optical_controls() {
+    let mut img = Image::new(192, 108);
+    for row in img.px.chunks_exact_mut(192 * 4) {
+        for pixel in row[12 * 4..180 * 4].chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[0.4, 0.3, 0.1, 0.65]);
+        }
+    }
+    let mut effect = inst("vignette");
+    setf(&mut effect, "amount", 0.0);
+    setf(&mut effect, "softness", 80.0);
+    setf(&mut effect, "chromatic_aberration", 0.0);
+    let blurred = run("vignette", &effect, &img, &cx());
+    let [red, _, _, alpha] = blurred.get(11, 3);
+    assert!(0.0 < alpha && alpha < 0.65, "blur spreads partial coverage across the transparent edge");
+    assert!(close(red / alpha, 0.4 / 0.65, 1e-6), "blur operates on premultiplied values");
+
+    setf(&mut effect, "chromatic_aberration", 80.0);
+    let fringed = run("vignette", &effect, &img, &cx());
+    assert!(fringed.get(11, 3)[3] > alpha, "the outward channel adds to the edge coverage");
+    setf(&mut effect, "master", 50.0);
+    let master_half = run("vignette", &effect, &img, &cx());
+    setf(&mut effect, "master", 100.0);
+    setf(&mut effect, "softness", 40.0);
+    setf(&mut effect, "chromatic_aberration", 40.0);
+    let controls_half = run("vignette", &effect, &img, &cx());
+    assert!(max_diff(&master_half, &controls_half) < 1e-6, "Master scales both optical controls");
+
+    setf(&mut effect, "amount", 100.0);
+    setf(&mut effect, "softness", 0.0);
+    setf(&mut effect, "feather", 0.0);
+    set(&mut effect, "color", ParamValue::Color([1.0; 4]));
+    let mask = run("vignette", &effect, &img, &cx());
+    assert_eq!(mask.get(0, 0), [1.0; 4], "a full hard mask covers a clear corner");
+    assert_eq!(mask.get(96, 54), img.get(96, 54), "the inner region retains its original coverage");
+}
+
+#[test]
 fn corner_pin_maps_corners() {
     let img = picture(40, 30);
     let mut e = inst("corner_pin");
