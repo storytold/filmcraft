@@ -990,9 +990,11 @@ fn unflagged_modulation_effects_warn_in_every_written_sequence() {
     let a = media(&mut p, "/m/a.mov", false, true, r);
     let s = sequence(&mut p, "S", r, false);
     let c = clip(&mut p, s, TrackKind::Audio, 0, a, 0..48, 0);
-    let mut e = fx("chorus_flanger", false);
-    e.params.insert("mode".into(), Param::new(ParamValue::Choice(1)));
-    p.sequence_mut(s).unwrap().find_item_mut(c).unwrap().1.effects.push(e);
-    let (_, rep) = export(&p, s, Format::Fcp7Xml, &ExportOptions::default()).expect("export");
-    assert!(!rep.to_string().contains(note), "{rep}");
+    for mode in [ParamValue::Choice(1), ParamValue::Float(1.0)] {
+        let mut e = fx("chorus_flanger", false);
+        e.params.insert("mode".into(), Param::new(mode));
+        p.sequence_mut(s).unwrap().find_item_mut(c).unwrap().1.effects = vec![e];
+        let (_, rep) = export(&p, s, Format::Fcp7Xml, &ExportOptions::default()).expect("export");
+        assert!(!rep.to_string().contains(note), "{rep}");
+    }
 }

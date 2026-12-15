@@ -63,6 +63,7 @@ pub(crate) struct RefPhaser {
     fb_state: Vec<f64>,
     phase: f64,
     started: bool,
+    radius: Smoothed,
     mix: Smoothed,
     fb: Smoothed,
     gain: Smoothed,
@@ -78,6 +79,7 @@ impl RefPhaser {
             fb_state: vec![0.0; ch],
             phase: 0.0,
             started: false,
+            radius: sm(0.0),
             mix: sm(0.0),
             fb: sm(0.0),
             gain: sm(1.0),
@@ -85,10 +87,12 @@ impl RefPhaser {
     }
 
     pub(crate) fn set(&mut self, s: &PhaserSettings, snap: bool) {
+        self.radius.set(s.radius as f32);
         self.mix.set(s.mix);
         self.fb.set(s.feedback);
         self.gain.set(s.gain);
         if snap {
+            self.radius.snap();
             self.mix.snap();
             self.fb.snap();
             self.gain.snap();
@@ -101,6 +105,7 @@ impl RefPhaser {
         self.fb_state.iter_mut().for_each(|v| *v = 0.0);
         self.phase = 0.0;
         self.started = false;
+        self.radius.snap();
         self.mix.snap();
         self.fb.snap();
         self.gain.snap();
@@ -109,6 +114,9 @@ impl RefPhaser {
     pub(crate) fn process(&mut self, channels: &mut [&mut [f32]], s: &PhaserSettings, sr: f32) {
         let n = block_len(channels);
         let nch = channels.len().min(self.z1.len());
+        if n == 0 {
+            return;
+        }
         if !self.started {
             self.phase = wrap_phase(-(s.rate as f64 * s.warmup as f64));
             self.started = true;
@@ -117,10 +125,11 @@ impl RefPhaser {
         let upper = s.upper.min(sr * 0.45).max(20.0);
         let lowest = (upper * (1.0 - s.depth.clamp(0.0, 1.0))).max(20.0).min(upper);
         let ln_ratio = (lowest as f64 / upper as f64).ln();
-        let r = s.radius.clamp(0.0, 0.999);
-        let r2 = r * r;
         let step = s.rate as f64 / sr as f64;
         for i in 0..n {
+            // Keep the fitted f64 coefficient once the ramp has settled.
+            let r = if self.radius.is_smoothing() { self.radius.tick() as f64 } else { s.radius }.clamp(0.0, 0.999);
+            let r2 = r * r;
             let (mix, fb, gain) = (self.mix.tick() as f64, self.fb.tick() as f64, self.gain.tick());
             for ch in 0..nch {
                 let off = if ch == 0 { s.diff } else { 0.0 };
@@ -171,12 +180,22 @@ const LINEAR_PHASING_SHARE: f64 = 0.38;
 /// Seconds of its cycle the sweep is already into when the clip starts.
 const FLANGER_LEAD_S: f64 = 0.105;
 
+/// Equivalent warm-up at the current rate after a sweep has already advanced by
+/// `cycles` from its initial phase. Discard whole cycles before converting to f32.
+pub fn sweep_warmup(flanger: bool, initial_hz: f64, pre_s: f32, cycles: f64, current_hz: f64) -> f32 {
+    let lead = if flanger { FLANGER_LEAD_S } else { 0.0 };
+    let phase = initial_hz * (lead - pre_s as f64) + cycles;
+    (lead - phase.fract() / current_hz) as f32
+}
+
 pub(crate) struct RefFlanger {
     hist: Vec<DelayLine>,
     comb: Vec<DelayLine>,
     latency: usize,
     phase: f64,
     started: bool,
+    initial_ms: Smoothed,
+    final_ms: Smoothed,
     mix: Smoothed,
     fb: Smoothed,
 }
@@ -197,6 +216,8 @@ impl RefFlanger {
             latency,
             phase: 0.0,
             started: false,
+            initial_ms: sm(0.0),
+            final_ms: sm(0.0),
             mix: sm(0.0),
             fb: sm(0.0),
         }
@@ -207,9 +228,13 @@ impl RefFlanger {
     }
 
     pub(crate) fn set(&mut self, s: &FlangerSettings, snap: bool) {
+        self.initial_ms.set(s.initial_ms);
+        self.final_ms.set(s.final_ms);
         self.mix.set(s.mix);
         self.fb.set(s.feedback.clamp(-0.95, 0.95));
         if snap {
+            self.initial_ms.snap();
+            self.final_ms.snap();
             self.mix.snap();
             self.fb.snap();
         }
@@ -220,6 +245,8 @@ impl RefFlanger {
         self.comb.iter_mut().for_each(DelayLine::reset);
         self.phase = 0.0;
         self.started = false;
+        self.initial_ms.snap();
+        self.final_ms.snap();
         self.mix.snap();
         self.fb.snap();
     }
@@ -227,14 +254,15 @@ impl RefFlanger {
     pub(crate) fn process(&mut self, channels: &mut [&mut [f32]], s: &FlangerSettings, sr: f32) {
         let n = block_len(channels);
         let nch = channels.len().min(self.hist.len());
+        if n == 0 {
+            return;
+        }
         if !self.started {
             self.phase = wrap_phase(s.rate as f64 * (FLANGER_LEAD_S - s.warmup as f64));
             self.started = true;
         }
         let ms = sr * 0.001;
         let max_rho = FLANGER_MAX_MS * ms;
-        let r0 = (s.initial_ms * ms).clamp(0.0, max_rho);
-        let r1 = (s.final_ms * ms).clamp(0.0, max_rho);
         let d = self.latency as f32;
         let phasing = s.phasing_deg as f64 / 360.0 * if s.linear_sweep { LINEAR_PHASING_SHARE } else { 1.0 };
         let (early, late, loop_sign) = if s.special {
@@ -246,6 +274,8 @@ impl RefFlanger {
         };
         let step = s.rate as f64 / sr as f64;
         for i in 0..n {
+            let r0 = (self.initial_ms.tick() * ms).clamp(0.0, max_rho);
+            let r1 = (self.final_ms.tick() * ms).clamp(0.0, max_rho);
             let (mix, fb) = (self.mix.tick(), self.fb.tick() * loop_sign);
             for ch in 0..nch {
                 let p = wrap_phase(self.phase + if ch >= 1 { phasing } else { 0.0 });
@@ -516,6 +546,22 @@ mod tests {
     /// Local minima deeper than `depth` dB.
     fn notches(r: &[f64], depth: f64) -> usize {
         (1..r.len() - 1).filter(|&i| r[i] < depth && r[i] <= r[i - 1] && r[i] <= r[i + 1]).count()
+    }
+
+    #[test]
+    fn empty_blocks_do_not_latch_the_initial_sweep() {
+        for id in ["phaser", "flanger_reference", "chorus_flanger"] {
+            let settings: &[(&str, f32)] = if id == "flanger_reference" { &[] } else { &[("model", 1.0)] };
+            let render = |empty| {
+                let mut e = fx(id, settings);
+                if empty {
+                    e.process(&mut [&mut [], &mut []]);
+                }
+                assert!(e.set_param("warmup", 0.37));
+                run(e.as_mut(), &impulse(4096, 0), &impulse(4096, 0))
+            };
+            assert!(render(true) == render(false), "{id}");
+        }
     }
 
     const PHASER_AT_REF: [(&str, f32); 5] = [("stages", 2.0), ("intensity", 95.0), ("depth", 70.0), ("upper_freq", 14000.0), ("mix", 50.0)];

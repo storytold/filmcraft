@@ -407,6 +407,40 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
     }
 }
 
+/// A fresh chain at a seek must start at the phase a continuous render would have reached.
+/// Integrate only the automated control, on the same input block grid as `run`. No audio
+/// or filter states need to be replayed. A constant rate keeps the direct warm-up path.
+fn seek_sweep(d: &mut dyn AudioEffect, e: &EffectInstance, item: &TrackItem, sr: u32, pre: usize, latency: usize, a0: i64) {
+    let control = match d.id() {
+        "flanger_reference" | "phaser" => "rate",
+        "chorus_flanger" => "speed",
+        _ => return,
+    };
+    let Some(rate) = e.params.get(control).filter(|p| p.keyframes.len() > 1) else { return };
+    let start = item.start.to_units_floor(sr as i64);
+    if a0 <= start || !uses_reference_model(e) {
+        return;
+    }
+    let Some(spec) = d.params().iter().find(|s| s.id == control) else { return };
+    let at = |pos: i64| {
+        let grid = pos.div_euclid(BLOCK as i64) * BLOCK as i64;
+        let mt = item.source_time_at(Tick::from_units(grid, sr as i64));
+        spec.sanitize(rate.scalar_at(mt) as f32) as f64
+    };
+    let offset = latency as i64 - pre as i64;
+    let mut pos = start + offset;
+    let end = a0 + offset;
+    let initial = at(pos);
+    let mut cycles = 0.0;
+    while pos < end {
+        let next = (pos + (BLOCK as i64 - pos.rem_euclid(BLOCK as i64))).min(end);
+        cycles += at(pos) * (next - pos) as f64 / sr as f64;
+        pos = next;
+    }
+    let warmup = filmcraft_audio_dsp::effects::sweep_warmup(d.id() == "flanger_reference", initial, (pre as f64 / sr as f64) as f32, cycles, at(end));
+    d.set_param("warmup", warmup);
+}
+
 /// Process the item's audio for timeline samples `[a0, a0 + n)`. `read(x0, len)` returns the clip's
 /// raw planar audio (2 channels, or 6 on a 5.1 track) for timeline samples `[x0, x0 + len)`
 /// (silence outside the clip).
@@ -448,6 +482,9 @@ pub(crate) fn process_for_source(
                 }
             }
             let latency = fx.iter().map(|d| d.latency()).sum::<usize>();
+            for ((e, _), d) in act.iter().zip(&mut fx) {
+                seek_sweep(d.as_mut(), e, item, sr, pre, latency, a0);
+            }
             let chain = Chain { fx, latency, next_out: a0 - pre as i64 };
             let x0 = a0 - pre as i64;
             (chain, read(x0 + latency as i64, pre + n), pre)

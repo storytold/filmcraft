@@ -1099,3 +1099,21 @@ fn a_window_inside_a_clip_matches_the_full_render_for_a_reference_phaser() {
         assert!(err < 2e-3, "channel {c}: {err}");
     }
 }
+
+#[test]
+fn a_seek_keeps_the_sweep_accumulated_before_the_window() {
+    for (id, control) in [("phaser", "rate"), ("flanger", "rate"), ("chorus_flanger", "speed")] {
+        let mut r = Rig::new(&[noise]);
+        let mut effect = filmcraft_project::find_effect(id).unwrap().instance();
+        effect.param_mut(control).unwrap().keyframes = vec![kf(0, 0.5), kf(17_353, 2.0)];
+        effect.param_mut("mix").unwrap().value = ParamValue::Float(100.0);
+        r.track(0).items[0].effects.push(effect);
+        let whole = r.mix(0, SR as usize);
+        let start = 36_421usize;
+        let window = r.mix(start as i64, 1_600);
+        for (c, w) in window.iter().enumerate() {
+            let err = w.iter().zip(&whole[c][start..]).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(err < 2e-3, "{id} channel {c}: {err}");
+        }
+    }
+}

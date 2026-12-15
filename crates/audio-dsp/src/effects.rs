@@ -10,6 +10,7 @@ pub(crate) mod modulation;
 pub(crate) mod multiband;
 pub(crate) mod pitch;
 pub(crate) mod reference_mod;
+pub use reference_mod::sweep_warmup;
 pub(crate) mod restoration;
 pub(crate) mod reverbs;
 pub(crate) mod special;

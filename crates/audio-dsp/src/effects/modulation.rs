@@ -576,9 +576,9 @@ impl AnalogDelay {
     fn process_reference(&mut self, channels: &mut [&mut [f32]], n: usize, nch: usize, mode: usize) {
         let voice = &ECHO_VOICES[mode.min(ECHO_VOICES.len() - 1)];
         let k = Biquad::lowpass(voice.cutoff, voice.q, self.sr);
-        let level = voice.level * trash_level(self.pv.v("trash") / 100.0);
         for i in 0..n {
-            let (t, dry, wet, fb, _, spread) = (self.time.tick(), self.dry.tick(), self.wet.tick(), self.fb.tick(), self.drive.tick(), self.spread.tick());
+            let (t, dry, wet, fb, drive, spread) = (self.time.tick(), self.dry.tick(), self.wet.tick(), self.fb.tick(), self.drive.tick(), self.spread.tick());
+            let level = voice.level * trash_level((drive - 1.0) * 0.25);
             let (mid, side) = if nch >= 2 { (0.5 * (channels[0][i] + channels[1][i]), 0.5 * (channels[0][i] - channels[1][i])) } else { (0.0, 0.0) };
             for ch in 0..nch {
                 let x = channels[ch][i];

@@ -1026,7 +1026,7 @@ fn export_shared(
 fn warn_unflagged_reference_models(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
     let unflagged = model_export_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|q| {
         q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| {
-            let flanger_mode = e.effect == "chorus_flanger" && matches!(e.params.get("mode").map(|p| &p.value), Some(film::ParamValue::Choice(1)));
+            let flanger_mode = e.effect == "chorus_flanger" && e.params.get("mode").and_then(|p| p.value.as_f64()).is_some_and(|v| v as f32 >= 0.5);
             film::effect::has_reference_model(&e.effect)
                 && !flanger_mode
                 && !matches!(e.params.get(film::effect::REFERENCE_MODEL).map(|p| &p.value), Some(film::ParamValue::Bool(true)))
