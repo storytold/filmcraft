@@ -122,32 +122,34 @@ impl VideoDecoder for RejectingReload {
 /// Like [`Reloading`], but skips leading (RASL) pictures after a CRA-started run
 /// without feeding them to the inner decoder, as NVDEC, Media Foundation and
 /// VideoToolbox do: parameter sets those samples carry never take effect in
-/// "hardware".
+/// "hardware". Like NVDEC, a flush clears whether a sample was fed but keeps
+/// the skip state, and a skipped sample does not mark the run as fed.
 struct SkipsRasl {
     inner: Box<dyn VideoDecoder>,
     info: NalStreamInfo,
+    primed: bool,
     skip_rasl: bool,
 }
 
 impl VideoDecoder for SkipsRasl {
     fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
         let types = self.info.nal_types(sample);
-        if types.iter().any(|t| matches!(t, 19 | 20)) {
-            self.skip_rasl = false;
-        } else if types.contains(&21) {
-            self.skip_rasl = true;
+        if types.iter().any(|t| (16..=23).contains(t)) {
+            self.skip_rasl = !self.primed && types.iter().any(|t| (16..=21).contains(t) && !(19..=20).contains(t));
         } else if self.skip_rasl && types.iter().any(|t| matches!(t, 8 | 9)) {
             return Ok(Vec::new());
         }
+        self.primed = true;
         self.inner.decode(sample, pts)
     }
     fn flush(&mut self) -> Vec<DecodedFrame> {
-        self.skip_rasl = false;
+        self.primed = false;
         let out = self.inner.flush();
         self.inner.reset();
         out
     }
     fn reset(&mut self) {
+        self.primed = false;
         self.skip_rasl = false;
         self.inner.reset();
     }
@@ -968,7 +970,7 @@ fn a_leading_picture_with_changed_sets_falls_back_before_adoption() {
     crafted[r].0 = prepend_nal(&info, &bumped, &s.samples[r].0);
     let end = (r + 3).min(s.samples.len());
     let inner = filmcraft_codecs::software_video_decoder(&s.entry).unwrap();
-    let mut d = HybridDecoder::new(Box::new(SkipsRasl { inner, info: info.clone(), skip_rasl: false }), s.entry.clone(), info);
+    let mut d = HybridDecoder::new(Box::new(SkipsRasl { inner, info: info.clone(), primed: false, skip_rasl: false }), s.entry.clone(), info);
     let mut out = Vec::new();
     for (sample, pts) in &crafted[..k] {
         out.extend(d.decode(sample, *pts).unwrap());
@@ -997,6 +999,79 @@ fn a_leading_picture_with_changed_sets_falls_back_before_adoption() {
     assert!(rejected.is_empty(), "the software decoder accepts the crafted stream: {rejected:?}");
     reference.extend(tail);
     assert_same("leading-picture fallback replay", &out, &reference);
+}
+
+/// A leading (RASL) picture as the first sample after a header-reloading flush:
+/// a skipping backend (NVDEC, Media Foundation, VideoToolbox) returns without
+/// feeding it, so the pending reload never happened at that sample. The hybrid
+/// must fall back rather than record the reload and rebuild the active sets
+/// from sets the hardware never took (which would seed a later replay with
+/// them after a bare restart reloaded the configured ones).
+#[test]
+fn a_leading_picture_as_the_first_sample_after_a_reloading_flush_falls_back() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    let Some(path) = named(&ff, "hevc_main.mp4") else { return };
+    let s = read_stream(&path);
+    let info = NalStreamInfo::from_entry(&s.entry).unwrap().unwrap();
+    let pps = info.parameter_sets.iter().find(|n| info.nal_type(n[0]) == 34).expect("fixture PPS").clone();
+    let bumped = bump_init_qp(&pps).expect("fixture PPS init_qp can be raised");
+    let k = (1..s.samples.len()).find(|&i| s.sync[i]).expect("a second sync sample");
+    assert!(info.nal_types(&s.samples[k].0).iter().any(|t| (16..=21).contains(t) && !(19..=20).contains(t)), "the second sync sample is a CRA");
+    let r = (k + 1..s.samples.len()).find(|&i| info.nal_types(&s.samples[i].0).iter().any(|t| matches!(t, 8 | 9))).expect("a RASL sample after the CRA");
+    // Entry configured with the bumped PPS; the IDR at 0 and the CRA at k
+    // carry the original sets in band (adopted, differing only in init_qp) and
+    // the RASL at r repeats the original PPS.
+    let mut entry2 = s.entry.clone();
+    if let filmcraft_isobmff::CodecConfig::Hevc(cfg) = &mut entry2.codec {
+        for array in &mut cfg.arrays {
+            if array.nal_type == 34 {
+                array.nalus = vec![bumped.clone()];
+            }
+        }
+    }
+    let info2 = NalStreamInfo::from_entry(&entry2).unwrap().unwrap();
+    let set_of = |ty: u8| info.parameter_sets.iter().find(|n| info.nal_type(n[0]) == ty).cloned().expect("fixture parameter set");
+    let mut crafted: Vec<(Vec<u8>, i64)> = s.samples.clone();
+    for i in [0, k] {
+        crafted[i].0 = strip_parameter_sets(&info, &s.samples[i].0);
+        for set in [&pps, &set_of(33), &set_of(32)] {
+            crafted[i].0 = prepend_nal(&info, set, &crafted[i].0);
+        }
+    }
+    crafted[r].0 = strip_parameter_sets(&info, &s.samples[r].0);
+    crafted[r].0 = prepend_nal(&info, &pps, &crafted[r].0);
+    let end = (r + 3).min(s.samples.len());
+    let inner = filmcraft_codecs::software_video_decoder(&entry2).unwrap();
+    let mut d = HybridDecoder::new(Box::new(SkipsRasl { inner, info: info2.clone(), primed: false, skip_rasl: false }), entry2.clone(), info2);
+    let mut out = Vec::new();
+    for (sample, pts) in &crafted[..k] {
+        out.extend(d.decode(sample, *pts).unwrap());
+    }
+    assert!(d.is_hardware(), "hardware before the first flush");
+    out.extend(d.flush());
+    // The CRA at k is the first sample after the flush, so the backend starts a
+    // CRA run (skipping its RASL pictures) and reloads the configured sets
+    // before adopting the CRA's in-band ones.
+    out.extend(d.decode(&crafted[k].0, crafted[k].1).unwrap());
+    assert!(d.is_hardware(), "the CRA after the flush stayed on hardware");
+    out.extend(d.flush());
+    // The first sample after this flush is a RASL repeating the adopted PPS.
+    out.extend(d.decode(&crafted[r].0, crafted[r].1).unwrap());
+    assert!(!d.is_hardware(), "a leading picture after a reloading flush fell back");
+    for (sample, pts) in &crafted[r + 1..end] {
+        out.extend(d.decode(sample, *pts).unwrap());
+    }
+    out.extend(d.flush());
+    // Reference through the accepted reload boundary at k (the flush after k was
+    // never accepted: the skipped RASL never entered a reload run).
+    let mut reference_decoder = filmcraft_codecs::software_video_decoder(&entry2).unwrap();
+    let (mut reference, rejected) = decode_lenient(reference_decoder.as_mut(), &crafted[..k]);
+    assert!(rejected.is_empty(), "the software decoder accepts the crafted stream: {rejected:?}");
+    reference_decoder.reset();
+    let (tail, rejected) = decode_lenient(reference_decoder.as_mut(), &crafted[k..end]);
+    assert!(rejected.is_empty(), "the software decoder accepts the crafted stream: {rejected:?}");
+    reference.extend(tail);
+    assert_same("leading picture after a reloading flush", &out, &reference);
 }
 
 /// Draft mode must survive the software-decoder restart at a reload marker:

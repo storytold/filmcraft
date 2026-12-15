@@ -289,20 +289,28 @@ impl HybridDecoder {
         self.info.parameters_changed(sample) || (self.vp9_baseline_deferred && matches!(&self.info, StreamInfo::Frame(i) if i.vp9_color_changed(sample)))
     }
 
+    /// Whether `sample` is an HEVC leading (RASL) access unit: a backend that
+    /// skips leading pictures returns without feeding it.
+    fn is_leading_picture(&self, sample: &[u8]) -> bool {
+        let StreamInfo::Nal(info) = &self.info else { return false };
+        info.codec == filmcraft_codecs::hw::NalCodec::Hevc && info.nal_types(sample).iter().any(|t| matches!(t, 8 | 9))
+    }
+
     /// Whether `sample` is a leading (RASL) picture carrying parameter sets that
     /// differ from the sets currently effective (adopted, else configured).
     /// NVDEC, Media Foundation and VideoToolbox skip such access units without
     /// feeding them to the hardware — their sets never take effect there —
     /// while the tracker would adopt them, desyncing the replay seed from the
-    /// hardware tables. Byte-identical repeats are harmless (adopting them
-    /// changes nothing), and VA-API processes sets even on skipped leading
-    /// pictures, but falling back only when the sets differ keeps every
-    /// backend correct.
+    /// hardware tables. Byte-identical repeats are harmless outside a pending
+    /// reload (adopting them changes nothing; with a reload pending, `decode`
+    /// falls back before the backend can skip it), and VA-API processes sets
+    /// even on skipped leading pictures, but falling back only when the sets
+    /// differ keeps every backend correct.
     fn leading_sets_may_desync(&self, sample: &[u8]) -> bool {
-        let StreamInfo::Nal(info) = &self.info else { return false };
-        if info.codec != filmcraft_codecs::hw::NalCodec::Hevc || !info.nal_types(sample).iter().any(|t| matches!(t, 8 | 9)) {
+        if !self.is_leading_picture(sample) {
             return false;
         }
+        let StreamInfo::Nal(info) = &self.info else { return false };
         fn trimmed(b: &[u8]) -> &[u8] {
             let end = b.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1);
             b.get(..end).unwrap_or_default()
@@ -529,6 +537,7 @@ impl VideoDecoder for HybridDecoder {
             let frames = sw.decode(sample, pts)?;
             return Ok(self.merge(frames));
         }
+        let reload_pending = self.reload_pending;
         self.remember(sample, pts);
         if self.vp9_baseline_pending
             && let StreamInfo::Frame(info) = &mut self.info
@@ -557,6 +566,14 @@ impl VideoDecoder for HybridDecoder {
         }
         if self.leading_sets_may_desync(sample) {
             return self.fall_back(CodecError::Decode("leading picture carries parameter sets a skipping backend would not feed".into()));
+        }
+        if reload_pending && self.is_leading_picture(sample) {
+            // A skipping backend (NVDEC, Media Foundation, VideoToolbox) returns
+            // without feeding a leading picture, so a reloading flush did not
+            // take effect at it: adopting its sets or recording the reload marker
+            // here would rebuild the active sets from sets hardware never took.
+            // Fall back rather than guess whether the backend fed the sample.
+            return self.fall_back(CodecError::Decode("leading picture after a header-reloading flush".into()));
         }
         let sets = self.info.parameter_sets_in(sample);
         if !sets.is_empty() {
