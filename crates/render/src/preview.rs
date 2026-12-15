@@ -418,6 +418,7 @@ pub fn effect_cost_ms(id: &str) -> f64 {
         | "echo_glow"
         | "glint"
         | "wonder_glow"
+        | "highlight_bloom"
         | "edge_glow"
         | "volumetric_rays"
         | "brush_strokes"

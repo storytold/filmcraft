@@ -128,6 +128,15 @@ pub enum FxOp {
         rr: f32,
         rings: u32,
     },
+    /// Highlight Bloom ([`highlight_bloom`]): the display-encoded excess over `threshold`, averaged over 4x4
+    /// blocks, blurred by a Gaussian of `sigma_q` quarter-size pixels (`radius` taps each side,
+    /// edge-clamped, normalized), sampled back bilinearly and added at `gain`.
+    HighlightBloom {
+        threshold: f32,
+        gain: f32,
+        sigma_q: f32,
+        radius: u32,
+    },
     /// Unsharp mask over a repeat-edge Gaussian of the given box radii (per axis).
     Unsharp {
         rx: Vec<u32>,
@@ -243,6 +252,7 @@ pub const GPU_EFFECTS: &[&str] = &[
     "directional_blur",
     "directional_blur_legacy",
     "bokeh_blur",
+    "highlight_bloom",
     "sharpen",
     "unsharp_mask",
     "crop",
@@ -431,6 +441,14 @@ impl FxOp {
                     rr,
                     rings: (rr.ceil() as usize).clamp(1, 12) as u32,
                 }
+            }
+            "highlight_bloom" => {
+                // the Gaussian's sigma in working pixels (at least half a pixel), then on the
+                // quarter-size grid; three sigmas of taps each side
+                let sigma = (f(e, "radius", cx) * cx.px_scale).max(0.5);
+                let sigma_q = sigma / 4.0;
+                let radius = if sigma_q.is_finite() { (3.0 * sigma_q).ceil().clamp(1.0, 4096.0) as u32 } else { 1 };
+                FxOp::HighlightBloom { threshold: f(e, "threshold", cx) / 100.0, gain: f(e, "intensity", cx) / 100.0, sigma_q, radius }
             }
             "sharpen" => {
                 // below a sigma of ~0.58 the three boxes all round to radius 0 and the mask is a
@@ -691,6 +709,7 @@ impl FxOp {
             FxOp::Gaussian { .. } => true,
             FxOp::DirectionalBlur { dx, dy, .. } => fin(&[*dx, *dy]),
             FxOp::Bokeh { boost, threshold, sides, rot, rr, rings, .. } => fin(&[*boost, *threshold, *rot, *rr]) && *sides <= 8 && *rings <= 12,
+            FxOp::HighlightBloom { threshold, gain, sigma_q, .. } => fin(&[*threshold, *gain, *sigma_q]),
             FxOp::Unsharp { amount, threshold, .. } => fin(&[*amount, *threshold]),
             FxOp::Crop { x0, x1, y0, y1, feather } => fin(&[*x0, *x1, *y0, *y1, *feather]),
             FxOp::Resample(r) => {
@@ -898,6 +917,7 @@ impl FxOp {
                     crate::vfx::bokeh(img, *levels, *boost, *threshold, *sides, *rot, *rr, *rings);
                 }
             }
+            FxOp::HighlightBloom { threshold, gain, sigma_q, radius } => highlight_bloom(img, *threshold, *gain, *sigma_q, *radius),
             FxOp::Unsharp { rx, ry, amount, threshold } => crate::effects::unsharp_boxes(img, rx, ry, *amount, *threshold),
             FxOp::Crop { x0, x1, y0, y1, feather } => crate::effects::crop_px(img, *x0, *x1, *y0, *y1, *feather),
             FxOp::Resample(r) => {
@@ -1195,6 +1215,81 @@ pub(crate) fn limit(v: [f32; 3], max: f32, comp: f32, axis: u32) -> [f32; 3] {
     to_rgb(y, cb, cr).map(|q| q.clamp(0.0, max))
 }
 
+/// The size of Highlight Bloom's quarter-size grid for a `w`×`h` image (each cell a 4x4 block).
+pub fn bloom_grid(w: usize, h: usize) -> (usize, usize) {
+    (w.div_ceil(4).max(1), h.div_ceil(4).max(1))
+}
+
+/// Highlight Bloom's CPU reference, on display-encoded straight colour:
+/// 1. each cell of the quarter grid is the mean over its 4x4 block (edge-clamped) of
+///    `max(colour - threshold, 0) * alpha`;
+/// 2. the grid is blurred by a normalized Gaussian of `sigma_q` cells, `radius` taps each side,
+///    along x then y, edge-clamped;
+/// 3. each pixel adds `gain` times the grid sampled bilinearly at its centre (clamped to the
+///    grid's centres) and is clipped to 0..1; alpha is unchanged.
+pub fn highlight_bloom(img: &mut Image, threshold: f32, gain: f32, sigma_q: f32, radius: u32) {
+    let (w, h) = (img.w, img.h);
+    let (qw, qh) = bloom_grid(w, h);
+    let mut grid = vec![[0f32; 3]; qw * qh];
+    grid.par_chunks_mut(qw).enumerate().for_each(|(gy, row)| {
+        for (gx, cell) in row.iter_mut().enumerate() {
+            let mut acc = [0f32; 3];
+            for j in 0..4 {
+                for i in 0..4 {
+                    let p = img.get((gx * 4 + i).min(w - 1), (gy * 4 + j).min(h - 1));
+                    let a = p[3];
+                    if a <= 1e-6 {
+                        continue;
+                    }
+                    let c = enc([p[0] / a, p[1] / a, p[2] / a]);
+                    for k in 0..3 {
+                        acc[k] += (c[k] - threshold).max(0.0) * a;
+                    }
+                }
+            }
+            *cell = acc.map(|v| v / 16.0);
+        }
+    });
+    let r = radius as i64;
+    let weights: Vec<f32> = (-r..=r).map(|k| (-0.5 * (k * k) as f32 / (sigma_q * sigma_q)).exp()).collect();
+    let wsum: f32 = weights.iter().sum();
+    let blur = |src: &[[f32; 3]], vertical: bool| -> Vec<[f32; 3]> {
+        let mut out = vec![[0f32; 3]; qw * qh];
+        out.par_chunks_mut(qw).enumerate().for_each(|(y, row)| {
+            for (x, o) in row.iter_mut().enumerate() {
+                let mut acc = [0f32; 3];
+                for (k, wt) in (-r..=r).zip(&weights) {
+                    let (sx, sy) =
+                        if vertical { (x, (y as i64 + k).clamp(0, qh as i64 - 1) as usize) } else { ((x as i64 + k).clamp(0, qw as i64 - 1) as usize, y) };
+                    let c = src[sy * qw + sx];
+                    for ch in 0..3 {
+                        acc[ch] += wt * c[ch];
+                    }
+                }
+                *o = acc.map(|v| v / wsum);
+            }
+        });
+        out
+    };
+    let grid = blur(&blur(&grid, false), true);
+    let at = |x: usize, y: usize| grid[y * qw + x];
+    img.map_rgb(|c, x, y| {
+        // the pixel centre on the grid, clamped to the grid's first and last centres
+        let gx = ((x as f32 + 0.5) / 4.0).clamp(0.5, qw as f32 - 0.5) - 0.5;
+        let gy = ((y as f32 + 0.5) / 4.0).clamp(0.5, qh as f32 - 0.5) - 0.5;
+        let (x0, y0) = (gx.floor() as usize, gy.floor() as usize);
+        let (x1, y1) = ((x0 + 1).min(qw - 1), (y0 + 1).min(qh - 1));
+        let (tx, ty) = (gx - x0 as f32, gy - y0 as f32);
+        let (a, b2, c2, d) = (at(x0, y0), at(x1, y0), at(x0, y1), at(x1, y1));
+        let e = enc(c);
+        dec([0, 1, 2].map(|k| {
+            let top = a[k] + (b2[k] - a[k]) * tx;
+            let bot = c2[k] + (d[k] - c2[k]) * tx;
+            e[k] + gain * (top + (bot - top) * ty)
+        }))
+    });
+}
+
 /// The body of `Image::transformed` (no mip path) for a precomputed inverse and rectangle.
 fn resample_cpu(src: &Image, inv: &Affine, rect: [u32; 4]) -> Image {
     let (w, h) = (src.w, src.h);
@@ -1274,6 +1369,38 @@ mod tests {
     /// Transform with its own shutter angle blurs the motion on the CPU
     /// (`vfx::distort::transform_fx`). The GPU op has no such blur, so that effect must leave
     /// the GPU chain instead of silently losing its blur in the Program monitor and GPU exports.
+    /// Highlight Bloom's law on pictures whose answer is known: below the threshold nothing changes; on a
+    /// flat picture the blurred grid is the flat excess, so each value gains `gain * (v - thr)`
+    /// (display-encoded, clipped at 1); a transparent pixel stays transparent and adds nothing.
+    #[test]
+    fn highlight_bloom_adds_the_blurred_excess_over_the_threshold() {
+        let lin = |v: f32| filmcraft_color::srgb_to_linear(v);
+        let (thr, gain) = (0.5f32, 0.3f32);
+        for (v, want) in [(0.4f32, 0.4f32), (0.7, 0.7 + 0.3 * 0.2), (0.95, 1.0)] {
+            let mut img = Image::filled(37, 21, [lin(v), lin(v), lin(v), 1.0]);
+            highlight_bloom(&mut img, thr, gain, 2.5, 8);
+            for p in img.px.as_chunks::<4>().0 {
+                assert!((linear_to_srgb(p[0]) - want).abs() < 1e-4, "{v}: {} != {want}", linear_to_srgb(p[0]));
+                assert_eq!(p[3], 1.0);
+            }
+        }
+        let mut img = Image::filled(9, 9, [lin(0.9), lin(0.9), lin(0.9), 1.0]);
+        img.px[..4].copy_from_slice(&[0.0; 4]);
+        highlight_bloom(&mut img, thr, gain, 1.0, 3);
+        assert_eq!(&img.px[..4], &[0.0; 4]);
+        // a lone bright block spreads its bloom to its neighbours, symmetrically
+        let mut img = Image::filled(64, 64, [0.0, 0.0, 0.0, 1.0]);
+        for y in 28..36 {
+            for x in 28..36 {
+                img.px[(y * 64 + x) * 4..(y * 64 + x) * 4 + 3].copy_from_slice(&[1.0; 3]);
+            }
+        }
+        highlight_bloom(&mut img, thr, gain, 2.0, 6);
+        let at = |x: usize, y: usize| img.px[(y * 64 + x) * 4];
+        assert!(at(20, 32) > 0.0 && (at(20, 32) - at(43, 31)).abs() < 1e-5 && (at(20, 32) - at(32, 20)).abs() < 1e-5);
+        assert_eq!(at(0, 0), 0.0);
+    }
+
     #[test]
     fn transform_with_its_own_shutter_angle_stays_on_the_cpu() {
         let cx = FxCtx {
