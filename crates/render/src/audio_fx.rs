@@ -204,7 +204,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
         },
         "notch" => Mapping {
             dsp: "notch_filter",
-            preroll: |_, _| direct_preroll("notch"),
+            preroll: notch_preroll,
             apply: |d, e, t| {
                 direct(d, e, t);
                 set_if_changed(d, filmcraft_project::effect::REFERENCE_NOTCH_WIDTH, if e.uses_reference_notch_width() { 1.0 } else { 0.0 });
@@ -282,6 +282,21 @@ fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
         let v = d.params().iter().find(|s| s.id == p.id).map_or(v as f32, |s| s.sanitize(v as f32));
         set_if_changed(d, p.id, v);
     }
+}
+
+fn notch_preroll(e: &EffectInstance, t: Tick) -> f64 {
+    let baseline = direct_preroll("notch");
+    if !e.uses_reference_notch_width() {
+        return baseline;
+    }
+    let width = e.f64_at("width", t) as usize;
+    let slowest = [("n1_on", "n1_freq"), ("n2_on", "n2_freq"), ("n3_on", "n3_freq"), ("n4_on", "n4_freq"), ("n5_on", "n5_freq"), ("n6_on", "n6_freq")]
+        .into_iter()
+        .filter(|(on, _)| e.f64_at(on, t) >= 0.5)
+        .map(|(_, freq)| filmcraft_audio_dsp::effects::reference_notch_preroll(e.f64_at(freq, t), width))
+        .fold(baseline, f64::max);
+    // Clip seeks bound their history read. Mixer seeks additionally apply their graph-wide cap.
+    slowest.min(12.0)
 }
 
 /// A DSP instance configured like the project effect `e` at media time `t` (for the graphical

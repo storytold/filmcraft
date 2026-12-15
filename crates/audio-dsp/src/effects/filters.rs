@@ -347,6 +347,12 @@ const NOTCH_Q: [f32; 3] = [8.0, 20.0, 50.0];
 // Estimated from off-centre attenuation measured by the observer on generated tones (#6500).
 const REFERENCE_NOTCH_Q: [f32; 3] = [23.0, 92.0, 154.0];
 
+/// Time for eight decay constants of a reference notch, using the low-frequency
+/// pole envelope whose time constant is Q divided by π times centre frequency.
+pub fn reference_notch_preroll(centre_hz: f64, width: usize) -> f64 {
+    8.0 * f64::from(REFERENCE_NOTCH_Q[width.min(2)]) / (std::f64::consts::PI * centre_hz.max(20.0))
+}
+
 macro_rules! notch {
     ($n:literal, $f:expr) => {
         [

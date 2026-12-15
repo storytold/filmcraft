@@ -970,6 +970,38 @@ fn stretched_clip(id: u64, speed: f64, reverse: bool) -> filmcraft_project::Trac
     item
 }
 
+/// #6500: A fresh seek into a steady 120 Hz tone gives the new Super Narrow cut time to settle.
+#[test]
+fn narrow_notch_settles_on_a_cold_clip_seek() {
+    let mut continuous = stretched_clip(650_019_001, 1.0, false);
+    continuous.start = Tick::ZERO;
+    continuous.duration = Tick(6 * TICKS_PER_SECOND);
+    let mut notch = filmcraft_project::find_effect("notch").unwrap().instance();
+    for id in ["n1_on", "n2_on", "n3_on", "n4_on", "n5_on", "n6_on"] {
+        notch.param_mut(id).unwrap().value = ParamValue::Bool(id == "n1_on");
+    }
+    notch.param_mut("n1_freq").unwrap().value = ParamValue::Float(120.0);
+    notch.param_mut("n1_gain").unwrap().value = ParamValue::Float(-30.0);
+    notch.param_mut("width").unwrap().value = ParamValue::Choice(2);
+    continuous.effects = vec![notch];
+    let mut cold = continuous.clone();
+    cold.id = filmcraft_project::ClipId(650_019_002);
+    let rate = 48_000;
+    let at = 5 * rate as usize;
+    let count = rate as usize / 5;
+    let read = |start: i64, size: usize| {
+        vec![
+            (start..start + size as i64).map(|s| if s < 0 { 0.0 } else { (std::f64::consts::TAU * 120.0 * s as f64 / f64::from(rate)).sin() as f32 }).collect(),
+        ]
+    };
+    let played = crate::audio_fx::process(&continuous, 0, at + count, rate, &read);
+    let seek = crate::audio_fx::process(&cold, at as i64, count, rate, &read);
+    let rms = |samples: &[f32]| (samples.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / samples.len() as f64).sqrt();
+    let target = rms(&played[0][at..]);
+    let actual = rms(&seek[0]);
+    assert!(target < 0.04 && (actual - target).abs() < 0.08 * target, "seek RMS {actual}, continuous RMS {target}");
+}
+
 /// Timeline samples `[a0, a0 + total)` of `item` read with `stretch::read` in blocks of `block`.
 fn stretched(item: &filmcraft_project::TrackItem, src: &dyn Fn(i64, usize) -> Option<AudioBuffer>, a0: i64, total: usize, block: usize) -> Vec<Vec<f32>> {
     let mut out = vec![Vec::new(), Vec::new()];
