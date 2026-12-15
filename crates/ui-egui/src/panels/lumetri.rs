@@ -351,11 +351,16 @@ fn lut_select(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, par
 }
 
 fn browse_slot(app: &mut FilmcraftApp, command: &'static str, clip: ClipId) {
+    let label = if command == "lumetri.setInputLut" { "Input LUT" } else { "Creative Look" };
     browse_luts(app, move |app, file| {
-        let result = match file {
-            SingleLut::Path(path) => app.session.execute(command, json!({"path": path, "clip": clip.0})),
-            file => file.import(&mut app.session).and_then(|lut| app.session.execute(command, json!({"lut": lut, "clip": clip.0}))),
-        };
+        // The import and the slot are one undo step, and a clip that is gone leaves the library as it was.
+        let result = app.session.edit_group(label, |session| match file {
+            SingleLut::Path(path) => session.execute(command, json!({"path": path, "clip": clip.0})),
+            file => {
+                let lut = file.import(session)?;
+                session.execute(command, json!({"lut": lut, "clip": clip.0}))
+            }
+        });
         if let Err(err) = result {
             app.ui.status = err.to_string();
         }
@@ -741,6 +746,8 @@ mod tests {
         files.answer(Picked::Paths(vec![swap.clone()])).unwrap();
         app.poll_native_dialog(&ctx);
         assert_eq!(look(&app, clip), &ParamValue::Text(format!("lib:{}", app.session.project.luts[0].id)));
+        app.session.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(app.session.project, before, "the import and the look are one undo step");
 
         browse_slot(&mut app, "lumetri.setLook", clip);
         app.poll_native_dialog(&ctx);
@@ -796,5 +803,39 @@ mod tests {
         // The sequence itself is an item. Restore its look to check that nothing else in any item changed.
         app.session.execute("lumetri.setLook", json!({"clip": clip.0, "lut": "builtin:look-monochrome"})).unwrap();
         assert_eq!(app.session.project.items, before.items);
+    }
+
+    #[test]
+    fn a_browser_lut_pick_is_one_undo_step_and_a_missing_clip_imports_nothing() {
+        let (mut app, ctx, files, clip) = picker(ScriptedFiles::held().in_browser());
+        let swap = Lut::from_cube(Lut3d::from_fn(2, |c| [c[2], c[1], c[0]]));
+        let before = app.session.project.clone();
+        let frame = |app: &mut FilmcraftApp| {
+            ctx.run_ui(egui::RawInput::default(), |ui| app.poll_native_dialog(ui.ctx())).textures_delta.clear();
+        };
+        let open = |app: &mut FilmcraftApp| {
+            browse_slot(app, "lumetri.setLook", clip);
+            frame(app);
+            assert!(app.pending_pick());
+        };
+        let answer = |app: &mut FilmcraftApp| {
+            files.answer(Picked::Contents(vec![("Swap.cube".into(), swap.to_cube().into_bytes())])).unwrap();
+            frame(app);
+        };
+
+        open(&mut app);
+        answer(&mut app);
+        assert_eq!(look(&app, clip), &ParamValue::Text(format!("lib:{}", app.session.project.luts[0].id)));
+        app.session.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(app.session.project, before, "the import and the look are one undo step");
+
+        // The clip is deleted while the picker is open: the answer imports nothing.
+        open(&mut app);
+        app.session.execute("timeline.delete", json!({"clips": [clip.0]})).unwrap();
+        let without_clip = app.session.project.clone();
+        app.ui.status.clear();
+        answer(&mut app);
+        assert_eq!(app.session.project, without_clip, "a slot that is gone leaves the library as it was");
+        assert!(!app.ui.status.is_empty(), "the refusal is shown");
     }
 }

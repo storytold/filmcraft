@@ -86,8 +86,11 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
     ]
 }
 
+#[derive(Clone)]
 struct StagedLut<'a> {
     path: &'a str,
+    /// Whether `path` names a file on disk. A browser pick has a file name and no path.
+    on_disk: bool,
     name: String,
     format: LutFormat,
     text: Arc<str>,
@@ -98,7 +101,7 @@ fn read_lut<'a>(path: &'a str, name: Option<&str>) -> Result<StagedLut<'a>> {
     let limit = filmcraft_project::MAX_LUT_TEXT_BYTES;
     let mut text = String::new();
     std::fs::File::open(path).and_then(|file| file.take(limit as u64 + 1).read_to_string(&mut text)).map_err(|e| bad("lut.import", format!("{path}: {e}")))?;
-    parse_lut(path, name, &text)
+    parse_lut(path, name, &text).map(|lut| StagedLut { on_disk: true, ..lut })
 }
 
 fn parse_lut<'a>(path: &'a str, name: Option<&str>, text: &str) -> Result<StagedLut<'a>> {
@@ -115,7 +118,7 @@ fn parse_lut<'a>(path: &'a str, name: Option<&str>, text: &str) -> Result<Staged
         "size1d": lut.shaper.as_ref().map(|c| c.size()),
         "title": lut.title,
     });
-    Ok(StagedLut { path, name, format: fmt, text: text.into(), info })
+    Ok(StagedLut { path, on_disk: false, name, format: fmt, text: text.into(), info })
 }
 
 impl StagedLut<'_> {
@@ -130,7 +133,7 @@ impl StagedLut<'_> {
         project.luts.push(ProjectLut {
             id: id.clone(),
             name: self.name.clone(),
-            source_path: Some(self.path.to_string()),
+            source_path: self.on_disk.then(|| self.path.to_string()),
             format: self.format.extension().into(),
             text: self.text.clone(),
         });
@@ -147,19 +150,31 @@ fn import_lut(s: &mut Session, path: &str, name: Option<&str>) -> Result<(String
 }
 
 fn import(s: &mut Session, p: &Value) -> Result<Value> {
-    let (paths, files) = (p.get("paths"), p.get("files"));
+    // An explicit `null` is an omitted parameter, as in the other commands.
+    let given = |key: &str| p.get(key).filter(|v| !v.is_null());
+    let (paths, files) = (given("paths"), given("files"));
     if paths.is_none() && files.is_none() {
         let path = str_p(p, "path").ok_or_else(|| bad("lut.import", "need `path`"))?;
         return Ok(import_lut(s, path, str_p(p, "name"))?.1);
     }
-    if p.get("path").is_some() || p.get("name").is_some() || (paths.is_some() && files.is_some()) {
+    if given("path").is_some() || given("name").is_some() || (paths.is_some() && files.is_some()) {
         return Err(bad("lut.import", "use paths, files, or a single path and optional name"));
     }
     if let Some(paths) = paths {
         let invalid = || bad("lut.import", "paths must be a non-empty array of file paths");
         let paths = paths.as_array().filter(|v| !v.is_empty()).ok_or_else(invalid)?;
         let paths: Vec<&str> = paths.iter().map(|v| v.as_str().filter(|v| !v.is_empty()).ok_or_else(invalid)).collect::<Result<_>>()?;
-        return import_batch(s, paths.into_iter().map(|path| read_lut(path, None)));
+        // A path repeated in the list is read and parsed once.
+        let mut read: HashMap<&str, StagedLut> = HashMap::new();
+        return import_batch(
+            s,
+            paths.into_iter().map(|path| match read.get(path) {
+                Some(lut) => Ok(lut.clone()),
+                None => read_lut(path, None).inspect(|lut| {
+                    read.insert(path, lut.clone());
+                }),
+            }),
+        );
     }
     // Browser file names supply the format and label. Only the supplied text is read.
     let files = files.and_then(Value::as_array).filter(|v| !v.is_empty()).ok_or_else(|| bad("lut.import", "need a non-empty array of files"))?;
@@ -168,6 +183,11 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         files.iter().map(|file| {
             let name = str_p(file, "name").ok_or_else(|| bad("lut.import", "need a file name"))?;
             let text = str_p(file, "text").ok_or_else(|| bad("lut.import", "need LUT text"))?;
+            // The name is not a path: it needs a stem for the label and the extension that says the format.
+            let named = std::path::Path::new(name);
+            if named.file_stem().is_none() || named.extension().is_none() {
+                return Err(bad("lut.import", "expected a .cube or .3dl file"));
+            }
             parse_lut(name, None, text)
         }),
     )

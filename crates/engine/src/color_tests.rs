@@ -621,6 +621,35 @@ fn lut_files_validate_before_edit_and_keep_source_text_out_of_the_journal() {
 }
 
 #[test]
+fn lut_import_takes_null_as_omitted_and_a_browser_name_as_a_name() {
+    let mut s = Session::default();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("Tint.cube");
+    let text = "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n";
+    std::fs::write(&path, text).unwrap();
+    for params in [
+        json!({"path": &path, "paths": null, "files": null}),
+        json!({"paths": [&path], "files": null, "path": null, "name": null}),
+        json!({"files": [{"name": "Tint.cube", "text": text}], "paths": null, "path": null}),
+    ] {
+        s.execute("lut.import", params.clone()).unwrap_or_else(|e| panic!("{params}: {e}"));
+    }
+    assert_eq!(s.project.luts.len(), 1, "the three calls name the same LUT");
+    assert_eq!(s.project.luts[0].source_path.as_deref(), path.to_str(), "a file on disk keeps its path");
+
+    // A browser supplies a file name: it needs the extension that gives the format, and it is not a path.
+    let revision = s.revision;
+    for name in ["cube", ".cube", "3dl", ""] {
+        assert!(s.execute("lut.import", json!({"files": [{"name": name, "text": text}]})).is_err(), "{name:?}");
+    }
+    assert_eq!(s.revision, revision);
+    let other = "TITLE \"Other\"\nLUT_1D_SIZE 2\n0 0 0\n1 1 1\n";
+    s.execute("lut.import", json!({"files": [{"name": "../../etc/Other.cube", "text": other}]})).unwrap();
+    let browser = s.project.luts.last().unwrap();
+    assert_eq!((browser.name.as_str(), browser.source_path.as_deref()), ("Other", None));
+}
+
+#[test]
 fn import_lut_batch_groups_undo_and_preserves_the_current_look() {
     let mut s = demo();
     let clip = pick_clip(&mut s);
