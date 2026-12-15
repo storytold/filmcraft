@@ -31,16 +31,16 @@ fn base(t: &Tx, x: f32, y: f32, k: f32) -> [f32; 4] {
     }
 }
 
+fn dissolve(t: &Tx, p: f32) -> f32 {
+    let half = t.frac("dissolve_duration").clamp(0.0, 1.0) * 0.5;
+    smoothstep(0.5 - half, 0.5 + half, p)
+}
+
 pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
     let p = t.p;
     let (w, h) = (t.wf, t.hf);
     // Only the underlying pictures change timing. The burn and leak still follow the full envelope.
-    let k = if matches!(id, "burn_chroma" | "chroma_leak") {
-        let half = t.frac("dissolve_duration").clamp(0.0, 1.0) * 0.5;
-        smoothstep(0.5 - half, 0.5 + half, p)
-    } else {
-        mid_mix(p)
-    };
+    let k = if matches!(id, "burn_chroma" | "chroma_leak" | "flare") { dissolve(t, p) } else { mid_mix(p) };
     let env = bell(p);
     let mut image = match id {
         "burn_chroma" => {
@@ -107,8 +107,6 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         "flare" => {
             let col = t.color("color");
             let amt = t.frac("amount");
-            let half = t.frac("dissolve_duration").clamp(0.0, 1.0) * 0.5;
-            let k = smoothstep(0.5 - half, 0.5 + half, p);
             let flash = t.frac("flash") * amt * env.powi(4);
             let flare = t.frac("flare");
             let halo = t.frac("halo");
@@ -137,9 +135,16 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         "flash" => {
             let col = t.color("color");
             let inten = t.frac("intensity").clamp(0.0, 1.0);
-            let cut = smoothstep(0.45, 0.55, p);
-            // a short flash centred on the cut
-            let f = inten * (-((p - 0.5) / 0.12).powi(2)).exp() * smoothstep(0.0, 0.2, env);
+            // Ease the pulse and source change together. Leave the linear case bit-exact for old projects.
+            let start = t.frac("ease_in").clamp(0.0, 1.0);
+            let end = t.frac("ease_out").clamp(0.0, 1.0);
+            let q = if start == 0.0 && end == 0.0 {
+                p
+            } else {
+                filmcraft_project::keyframe::cubic_bezier_y_for_x(start as f64, 0.0, 1.0 - end as f64, 1.0, p as f64) as f32
+            };
+            let cut = dissolve(t, q);
+            let f = inten * (-((q - 0.5) / 0.12).powi(2)).exp() * smoothstep(0.0, 0.2, bell(q));
             paint(t.w, t.h, |x, y| mix(base(t, x, y, cut), col, f))
         }
         "glow" => {

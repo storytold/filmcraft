@@ -241,6 +241,9 @@ impl EffectInstance {
             ("flare", "dissolve_duration") => &ParamValue::Float(40.0),
             ("flare", "flare" | "halo" | "reflections") => &ParamValue::Float(100.0),
             ("flare", "flash" | "fog") => &ParamValue::Float(0.0),
+            // Previously Flash changed shots over 45–55% of the transition, with a linear clock.
+            ("flash", "ease_in" | "ease_out") => &ParamValue::Float(0.0),
+            ("flash", "dissolve_duration") => &ParamValue::Float(10.0),
             // Before Direction was available this transition always turned about the centre.
             ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
             // Existing blur transitions never brightened the pictures.

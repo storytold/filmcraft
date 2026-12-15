@@ -249,6 +249,22 @@ fn transition_without_param(name: &str, missing: &str) -> (Driver, u64) {
 }
 
 #[test]
+fn flash_ease_reset_keeps_the_other_timing_and_intensity() {
+    let (mut d, id) = transition_without_param("Flash", "ease_out");
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"intensity":0,"ease_in":32,"dissolve_duration":60}}));
+    d.click(&format!("timeline.transition.{id}"));
+    assert!(d.value("effectControls.transition.param.ease_out").unwrap().trim().starts_with('0'));
+    d.click("effectControls.transition.param.ease_out.reset");
+    let tr = d.transition(id).unwrap();
+    assert_eq!(tr["params"]["ease_out"], json!({"Float":80.0}));
+    assert_eq!(tr["params"]["ease_in"], json!({"Float":32.0}));
+    assert_eq!(tr["params"]["dissolve_duration"], json!({"Float":60.0}));
+    assert_eq!(tr["params"]["intensity"], json!({"Float":0.0}));
+    d.exec("edit.undo", json!({}));
+    assert!(d.transition(id).unwrap()["params"]["ease_out"].is_null());
+}
+
+#[test]
 fn chroma_duration_resets_without_resetting_the_light() {
     let (mut d, id) = transition_without_param("Chroma Leak", "dissolve_duration");
     d.exec("sequence.setTransition", json!({"transition":id,"params":{"amount":14,"seed":33,"dissolve_duration":100}}));

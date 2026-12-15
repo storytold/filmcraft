@@ -337,6 +337,34 @@ fn new_flare_crosses_upwards_and_older_edits_keep_the_original_light() {
 }
 
 #[test]
+fn flash_easing_moves_the_peak_and_overlap_together() {
+    let (a, b) = (Image::filled(8, 4, [1.0, 0.0, 0.0, 1.0]), Image::filled(8, 4, [0.0, 0.0, 1.0, 1.0]));
+    let mut e = filmcraft_project::find_effect("flash").unwrap().instance();
+    let at = |e: &EffectInstance, frame: i32| apply(e, &a, &b, frame as f32 / 30.0).get(0, 0);
+    // Only the flash contributes green. With intensity off, inspect the shots underneath.
+    assert!(at(&e, 12)[1] > 0.8 && at(&e, 15)[1] < 0.1);
+    e.param_mut("intensity").unwrap().value = ParamValue::Float(0.0);
+    let early = at(&e, 11);
+    let late = at(&e, 12);
+    assert!(early[0] > early[2] && early[2] > 0.0);
+    assert!(late[2] > late[0] && late[0] > 0.0);
+    assert_eq!(at(&e, 15), b.get(0, 0));
+    e.param_mut("ease_out").unwrap().value = ParamValue::Float(50.0);
+    assert_eq!(at(&e, 12), a.get(0, 0));
+    e.param_mut("ease_out").unwrap().value = ParamValue::Float(80.0);
+    assert_eq!(at(&e, 12), late);
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(0.0);
+    assert_eq!(at(&e, 11), a.get(0, 0));
+    assert_eq!(at(&e, 12), b.get(0, 0));
+
+    e.params.retain(|key, _| matches!(key.as_str(), "intensity" | "color"));
+    assert_eq!(at(&e, 12), a.get(0, 0));
+    assert!((at(&e, 15)[2] - 0.5).abs() < 1e-6);
+    e.param_mut("intensity").unwrap().value = ParamValue::Float(100.0);
+    assert_eq!(at(&e, 15), [1.0; 4]);
+}
+
+#[test]
 fn deterministic() {
     let (a, b) = (frame_a(), frame_b());
     for d in transitions() {
