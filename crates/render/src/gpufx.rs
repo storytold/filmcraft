@@ -296,25 +296,28 @@ impl DirectionalBlurPasses {
     }
 }
 
-/// Split a directional blur spanning `(dx, dy)` into passes of about √`steps` taps each: a dense
-/// pass at about 1 px spacing, then a pass over the full length at the coarser spacing. The second
-/// pass's spacing equals the first pass's box width, so the two convolve into the same box over the
-/// whole length, and the cost per pixel drops from O(steps) to O(√steps). Blurs of 64 taps or
-/// fewer stay one pass, so they render exactly as before (issue #6257).
+/// Split a directional blur spanning `(dx, dy)` into a coarse pass over the full length and a
+/// narrow dense pass, about √`steps` taps each: the cost per pixel drops from O(steps) to
+/// O(√steps). The coarse pass runs first so it is the one that edge-clamps the source over the
+/// whole length; the dense pass then only re-clamps within about √steps px of the edge, keeping the
+/// boundary response close to a single dense pass. Each dense pass spans one coarse interval minus
+/// one dense interval, so adjacent dense passes interleave on one uniform grid instead of sharing
+/// an endpoint (which would double its weight), and the run reaches `len` rather than a rounded
+/// multiple. Blurs of 256 taps or fewer stay one pass, so short and medium blurs keep the dense,
+/// edge-clamped result exactly (issue #6257).
 pub fn directional_blur_passes(dx: f32, dy: f32, steps: u32) -> DirectionalBlurPasses {
+    const SINGLE_PASS_MAX: usize = 256;
     let n = steps as usize;
-    if n <= 64 {
+    if n <= SINGLE_PASS_MAX {
         return DirectionalBlurPasses { passes: [(dx, dy, steps), (0.0, 0.0, 0)], len: 1 };
     }
-    let len = dx.hypot(dy);
-    // `m` px spacing for the coarse pass; its taps then sit exactly `m` px apart.
-    let m = (n as f64).sqrt().round().max(1.0) as usize;
-    let k = (n as f64 / m as f64).round().max(2.0) as usize; // coarse-pass taps covering the length
-    let scale = |span: usize| if len > 0.0 { span as f32 / len } else { 0.0 };
-    // Dense pass: `m` px span at ~1 px spacing (`m + 1` taps); coarse pass: `(k - 1) * m` px span
-    // in `k` taps `m` px apart, so the dense boxes tile without gaps.
-    let (s1, s2) = (scale(m), scale((k - 1) * m));
-    DirectionalBlurPasses { passes: [(dx * s1, dy * s1, (m + 1) as u32), (dx * s2, dy * s2, k as u32)], len: 2 }
+    let k = (n as f64).sqrt().round().max(1.0) as usize; // coarse-pass taps
+    let s = n.div_ceil(k).max(1); // dense-pass taps per coarse tap
+    // Coarse span `(k - 1) / k` of the length (spacing `len / k`); dense span `(s - 1) / (s * k)`
+    // (spacing `len / (s * k)`), i.e. one coarse interval less one dense interval.
+    let coarse = (k - 1) as f32 / k as f32;
+    let dense = (s - 1) as f32 / (s * k) as f32;
+    DirectionalBlurPasses { passes: [(dx * coarse, dy * coarse, k as u32), (dx * dense, dy * dense, s as u32)], len: 2 }
 }
 
 impl FxOp {
