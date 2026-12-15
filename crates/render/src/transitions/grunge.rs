@@ -185,6 +185,7 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
                 ab(t, x + ox, y + oy, k)
             })
         }
+        "tv_power" if t.tv_retrace() => tv_retrace(t),
         "tv_power" => {
             let glow = t.color("glow_color");
             let line = t.px("line").max(1.0);
@@ -228,6 +229,59 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
             })
         }
         _ => return None,
+    })
+}
+
+/// Collapse the outgoing raster quickly, then open the incoming picture on a pale screen.
+/// The lights have separate envelopes so switching them off never hides the footage.
+fn tv_retrace(t: &Tx) -> Image {
+    let p = t.p;
+    let (src, size) = if p < 0.5 { (t.a, 1.0 - smoothstep(0.0, 0.225, p)) } else { (t.b, smoothstep(0.60, 0.86, p)) };
+    let open = smoothstep(0.64, 0.74, p) * (1.0 - smoothstep(0.78, 1.0, p));
+    let tint = t.color("footage_color");
+    let retrace = t.color("retrace_color");
+    let burn = t.color("burn_color");
+    let ghost = t.color("ghost_color");
+    let pulse = smoothstep(0.10, 0.21, p) * (1.0 - smoothstep(0.26, 0.43, p));
+    let flash = pulse + 0.8 * smoothstep(0.51, 0.61, p) * (1.0 - smoothstep(0.63, 0.73, p));
+    let beam = t.frac("burn") * smoothstep(0.13, 0.23, p) * (1.0 - smoothstep(0.63, 0.73, p));
+    let trail = t.frac("feedback") * pulse;
+    let glint = t.frac("rgb_circle") * flash;
+    let bg = [0.95 * open, 0.91 * open, open, 1.0];
+    let unit = t.hf.max(48.0);
+    paint(t.w, t.h, |x, y| {
+        let (dx, dy) = (x - 0.5 * t.wf, y - 0.5 * t.hf);
+        let mut c = bg;
+        if size > 0.0 {
+            // Map the visible trapezoid back to the full source, widening its top edge.
+            let v = dy / (0.5 * t.hf * size);
+            let width = size * (1.0 - 0.22 * (1.0 - size) * v.clamp(-1.0, 1.0));
+            let u = dx / (0.5 * t.wf * width);
+            let edge = u.abs().max(v.abs());
+            if edge <= 1.0 {
+                let picture = src.sample_bilinear_clamped((u + 1.0) * 0.5 * t.wf, (v + 1.0) * 0.5 * t.hf);
+                let colored = mix(picture, tint, 0.54 * open);
+                c = over(bg, mix(colored, tint, open * smoothstep(0.93, 1.0, edge)));
+            }
+        }
+        let (x, y) = (dx / unit, dy / unit);
+        if trail > 0.0 && (0.0..0.48).contains(&y) {
+            let fade = 1.0 - y / 0.48;
+            let block = 1.0 - smoothstep(0.04 * fade, 0.12 * fade, x.abs());
+            c = add_light(c, ghost, 0.14 * trail * fade * block);
+        }
+        if glint > 0.0 {
+            let band = |offset: f32| (-((x - offset) / 0.009).powi(2) - (y / 0.12).powi(2)).exp();
+            c = add_light(c, [0.15, 1.0, 0.3, 1.0], glint * band(-0.031));
+            c = add_light(c, retrace, glint * band(0.0));
+            c = add_light(c, [0.45, 0.1, 1.0, 1.0], glint * band(0.031));
+        }
+        if beam > 0.0 {
+            let spot = (-(x * x + y * y) / (0.008 + 0.024 * flash).powi(2)).exp();
+            let streak = (-(x / 0.16).powi(2) - (y / 0.011).powi(2)).exp();
+            c = add_light(c, burn, beam * (3.0 * spot + flash * streak));
+        }
+        c
     })
 }
 

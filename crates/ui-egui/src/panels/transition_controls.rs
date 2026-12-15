@@ -211,11 +211,19 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             if x.effect.effect == "stretch_wipe" && pd.id == "angle" && !matches!(x.effect.param("direction").map(|p| &p.value), Some(Choice(STRETCH_CUSTOM))) {
                 continue;
             }
+            if x.effect.effect == "tv_power" && pd.id != "style" {
+                let retrace = matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1)));
+                if retrace == matches!(pd.id, "glow_color" | "line") {
+                    continue;
+                }
+            }
             let value = x.effect.params.get(pd.id).map_or_else(|| x.effect.missing_value(pd), |p| &p.value);
             let label = crate::i18n::t(pd.label);
             let mut reset = false;
             let mut field = Field::new(label.to_string());
-            if x.effect.effect == "flicker" && matches!(pd.id, "hold_frames" | "blend") {
+            if (x.effect.effect == "flicker" && matches!(pd.id, "hold_frames" | "blend"))
+                || (x.effect.effect == "tv_power" && matches!(pd.id, "range_start" | "range_end"))
+            {
                 field = field.trailing(|ui, _| {
                     let name = format!("{} {label}", tl!("Reset"));
                     reset = IconButton::new(IconId::new("reset"))

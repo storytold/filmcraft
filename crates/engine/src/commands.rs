@@ -5311,6 +5311,15 @@ fn set_transition_params(e: &mut filmcraft_project::EffectInstance, params: &Val
             }
         }
     }
+    // Crossing handles push one another within this edit. If both are supplied, Start wins.
+    if e.effect == "tv_power" && (obj.contains_key("range_start") || obj.contains_key("range_end")) {
+        let start = e.f64_at("range_start", Tick::ZERO);
+        let end = e.f64_at("range_end", Tick::ZERO);
+        if start > end {
+            let (id, value) = if obj.contains_key("range_start") { ("range_end", start) } else { ("range_start", end) };
+            e.params.entry(id.into()).or_insert_with(|| filmcraft_project::Param::new(V::Float(value))).value = V::Float(value);
+        }
+    }
     Ok(())
 }
 

@@ -85,6 +85,11 @@ fn apply_with_pattern(e: &EffectInstance, a: &Image, b: &Image, p: f32, pattern:
         let start = t.frac("start").clamp(0.0, 1.0);
         let end = t.frac("end").clamp(0.0, 1.0);
         t.p = start + p * (end - start);
+    } else if e.effect == "tv_power" && t.tv_retrace() {
+        // An equal range holds the geometry, while A and B still advance with the timeline.
+        let start = t.frac("range_start").clamp(0.0, 1.0);
+        let end = t.frac("range_end").clamp(start, 1.0);
+        t.p = start + p * (end - start);
     }
     if t.p <= 0.0 {
         return a.clone();
@@ -131,6 +136,9 @@ pub(crate) struct Tx<'a> {
 }
 
 impl Tx<'_> {
+    fn tv_retrace(&self) -> bool {
+        matches!(self.e.param("style").map(|p| &p.value), Some(ParamValue::Choice(1)))
+    }
     fn value(&self, id: &str) -> Option<ParamValue> {
         self.e.param(id).map(|p| p.value.clone()).or_else(|| self.e.def().and_then(|d| d.param(id)).map(|p| p.default.clone()))
     }
