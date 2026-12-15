@@ -6,6 +6,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use filmcraft_project::EffectInstance;
 
+use super::cards::{Card, eye, focal_for};
 use super::{Tx, mix, paint, smoothstep};
 use crate::image::Image;
 
@@ -151,6 +152,96 @@ fn rot(x: f32, y: f32, deg: f32) -> (f32, f32) {
     (x * c + y * s, -x * s + y * c)
 }
 
+/// Tilt the picture about the axis parallel to the advancing boundary. The two
+/// sides lean in opposite directions, with no rotation in the image plane.
+fn lifted_card(t: &Tx, angle: f32, lift: f32, edge: f32, eye: [f32; 3]) -> Option<Card> {
+    if lift == 0.0 {
+        return None;
+    }
+    let center = [t.wf * 0.5, t.hf * 0.5, 0.0];
+    let (dx, dy) = angle_dir(angle);
+    let shift = (t.wf * dx.abs() + t.hf * dy.abs()) * 0.15 * lift;
+    let turn = angle.to_radians();
+    let tilted = Card::flat().rot_z(center, -turn).rot_x(center, lift * PI / 6.0).rot_z(center, turn);
+    let offset = [shift * dx, shift * dy, 0.];
+    let card = tilted.translate(offset);
+    // Fill just the visible side, including its feather. The extrema of a projected
+    // edge occur at its ends, so only viewport corners and seam crossings matter.
+    let mut scale = 1.0_f32;
+    let mut cover = |x, y| {
+        if let Some((u, v, _, _)) = card.hit(eye, x, y) {
+            scale = scale.max((u / center[0] - 1.).abs()).max((v / center[1] - 1.).abs());
+        }
+    };
+    let distance = |x: f32, y: f32| (dx * x + dy * y - edge) * lift.signum();
+    let corners = [(0., 0.), (t.wf, 0.), (t.wf, t.hf), (0., t.hf), (0., 0.)];
+    for pair in corners.windows(2) {
+        let (x, y) = pair[0];
+        let (u, v) = pair[1];
+        let (a, b) = (distance(x, y), distance(u, v));
+        if a >= 0. {
+            cover(x, y);
+        }
+        if (a >= 0.) != (b >= 0.) {
+            let k = a / (a - b);
+            cover(x + k * (u - x), y + k * (v - y));
+        }
+    }
+    Some(tilted.scale_about(center, scale).translate(offset))
+}
+
+/// A broad moving seam with independent projection on either side. Prepare
+/// the card transforms once per shutter sample, outside the pixel loop.
+fn plateau(t: &Tx) -> Image {
+    let eye = eye(t.wf, t.hf, focal_for(t.wf, t.hf, 0.95));
+    let angle = t.num("lift_angle") + if t.flag("reverse_angle") { 180.0 } else { 0.0 };
+    let turn = t.num("animate_angle");
+    let feather = t.frac("wipe_feather").clamp(0., 1.) * t.wf.min(t.hf) * 0.5;
+    let tint = t.color("tint");
+    let colorize = if feather > 0. { t.frac("colorize").clamp(0., 1.) } else { 0. };
+    let (sh, n) = if t.flag("blur_enabled") { super::shutter(t, 0.10) } else { (0., 1) };
+    let samples: Vec<_> = (0..n)
+        .map(|i| {
+            let p = (t.p + ((i as f32 + 0.5) / n as f32 - 0.5) * sh).clamp(0., 1.);
+            let theta = angle + turn * p;
+            let (dx, dy) = angle_dir(theta);
+            let extent = (t.wf * dx.abs() + t.hf * dy.abs()) * 0.5 + feather + 0.5;
+            let edge = 0.5 * (t.wf * dx + t.hf * dy) + (2. * p - 1.) * extent;
+            let strength = 4. * p * (1. - p);
+            let a = lifted_card(t, theta, strength * t.frac("lift_a").clamp(0., 1.), edge - feather.max(0.5), eye);
+            let b = lifted_card(t, theta, -strength * t.frac("lift_b").clamp(0., 1.), edge + feather.max(0.5), eye);
+            (dx, dy, edge, a, b)
+        })
+        .collect();
+    paint(t.w, t.h, |x, y| {
+        let sample = |img: &Image, card: Option<Card>| {
+            if let Some((u, v, _, _)) = card.and_then(|c| c.hit(eye, x, y)) {
+                img.sample_bilinear_clamped(u, v)
+            } else {
+                img.get_clamped(x as isize, y as isize)
+            }
+        };
+        let mut sum = [0.; 4];
+        let half = feather.max(0.5);
+        for &(dx, dy, edge, a, b) in &samples {
+            let d = x * dx + y * dy - edge;
+            let c = if d >= half {
+                sample(t.a, a)
+            } else if d <= -half {
+                sample(t.b, b)
+            } else {
+                let k = smoothstep(-half, half, d);
+                let c = mix(sample(t.b, b), sample(t.a, a), k);
+                mix(c, super::scale4(tint, c[3]), colorize * 4. * k * (1. - k))
+            };
+            for j in 0..4 {
+                sum[j] += c[j];
+            }
+        }
+        super::scale4(sum, 1. / n as f32)
+    })
+}
+
 pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
     let st = WipeStyle::of(t);
     let (cx, cy) = t.center();
@@ -219,6 +310,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 along + idx * along_len * 0.6 / n
             })
         }
+        "plateau_wipe" if filmcraft_project::vtransition::plateau_lift(t.e) => plateau(t),
         "plateau_wipe" => {
             let (dx, dy) = super::wipe::angle_dir(t.num("angle"));
             let n = t.num("plateaus").round().clamp(1.0, 64.0);
@@ -233,7 +325,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             })
         }
         "stretch_wipe" => {
-            let (dx, dy) = t.dir();
+            let (dx, dy) = if t.choice("direction") == filmcraft_project::vtransition::STRETCH_CUSTOM { angle_dir(t.num("angle")) } else { t.dir() };
             let s_len = t.px("stretch").max(1.0);
             let (lo, hi) = field_range(w, h, &|x: f32, y: f32| x * dx + y * dy);
             let e = lo - s_len + t.p * (hi - lo + 2.0 * s_len);

@@ -12,6 +12,10 @@
 //! the next launch any session directory whose lock can be taken and that holds a snapshot is a
 //! recovery candidate ("Recover unsaved changes from `<time>`?").
 //!
+//! For an experimental folder the snapshot is a versioned pointer to an append-only local
+//! checkpoint. It is independent of the live folder. Keeping the same publication path
+//! means an older editor sees an unreadable snapshot, never an empty journal to delete.
+//!
 //! **Threading.** The UI thread only hands the worker an `Arc<Project>` (the immutable snapshot the
 //! engine already keeps for undo) — a pointer copy and a channel send. Serialization and all file
 //! I/O happen on the worker thread, so neither ever stalls the UI.
@@ -722,10 +726,47 @@ pub fn scan_candidates(data_dir: &Path, skip: Option<&Path>) -> Vec<RecoveryCand
     out
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+const CHECKPOINT: &[u8] = b"FilmCraft checkpoint 1\n";
+
+#[cfg(not(target_arch = "wasm32"))]
+fn publish_pointer(path: &Path, pointer: &[u8], confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    filmcraft_format::atomic_write_no_follow(path, pointer)?;
+    // A rename alone cannot authorize deleting the last recoverable generation.
+    confirm()
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn failed_pointer_sync_keeps_both_checkpoint_generations() {
+    use filmcraft_format::project_folder::{CheckpointStore, load_checkpoint};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let path = dir.join(SNAPSHOT);
+    let write = |name: &str, confirm: fn() -> io::Result<()>| {
+        // Starting a new store forces a new file, just like compaction.
+        CheckpointStore::new(dir)
+            .write(&Arc::new(filmcraft_project::Project::new(name)), |checkpoint| publish_pointer(&path, &serde_json::to_vec(checkpoint)?, confirm))
+    };
+    let read = || serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    write("Previous", || Ok(())).unwrap();
+    let previous = read();
+    assert!(write("New", || Err(io::Error::other("directory sync failed"))).is_err());
+    assert_eq!(load_checkpoint(dir, &previous).unwrap().project.name, "Previous");
+    assert_eq!(load_checkpoint(dir, &read()).unwrap().project.name, "New");
+    write("Retry", || Ok(())).unwrap();
+    assert!(load_checkpoint(dir, &previous).is_err());
+}
+
 /// Load a candidate's snapshot.
 pub fn load_candidate(c: &RecoveryCandidate) -> Result<filmcraft_format::Loaded, String> {
     let b = filmcraft_media::reader::read_regular_file_bounded(&c.dir.join(SNAPSHOT), filmcraft_format::MAX_PROJECT_BYTES)
         .map_err(|e| format!("{}: {e}", c.dir.display()))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(pointer) = b.strip_prefix(CHECKPOINT) {
+        let checkpoint = serde_json::from_slice(pointer).map_err(|e| e.to_string())?;
+        return filmcraft_format::project_folder::load_checkpoint(&c.dir, &checkpoint).map_err(|e| e.to_string());
+    }
     filmcraft_format::decode(&b).map_err(|e| e.to_string())
 }
 
@@ -884,6 +925,9 @@ impl Persistence {
             events: etx,
             latest: None,
             journaled: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            checkpoints: None,
+            space_retry: Default::default(),
             autosaved: 0,
             first_pending: None,
             last_change: Instant::now(),
@@ -1055,6 +1099,39 @@ impl Drop for Persistence {
     }
 }
 
+#[derive(Default)]
+struct SpaceRetry {
+    deadline: Option<Instant>,
+    delay: Duration,
+}
+
+impl SpaceRetry {
+    // Explicit flush still tries immediately. Avoid repeated notifications while full.
+    fn report(&mut self, kind: io::ErrorKind, now: Instant) -> bool {
+        if kind != io::ErrorKind::StorageFull {
+            *self = Self::default();
+            return true;
+        }
+        let first = self.deadline.is_none();
+        self.delay = if first { Duration::from_secs(2) } else { (self.delay * 2).min(Duration::from_secs(60)) };
+        self.deadline = Some(now + self.delay);
+        first
+    }
+}
+
+#[test]
+fn full_volume_retries_slow_down_without_hiding_a_different_error() {
+    let mut retry = SpaceRetry::default();
+    let now = Instant::now();
+    assert!(retry.report(io::ErrorKind::StorageFull, now));
+    let first = retry.deadline.unwrap();
+    assert!(!retry.report(io::ErrorKind::StorageFull, first));
+    assert!(retry.deadline.unwrap() - first > first - now);
+    assert!(retry.report(io::ErrorKind::PermissionDenied, now));
+    assert!(retry.deadline.is_none());
+    assert!(retry.report(io::ErrorKind::StorageFull, now));
+}
+
 struct Worker {
     data_dir: PathBuf,
     session_dir: PathBuf,
@@ -1066,6 +1143,9 @@ struct Worker {
     latest: Option<Snapshot>,
     /// Revision currently in the journal (0 = none) / last auto-saved revision.
     journaled: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    checkpoints: Option<filmcraft_format::project_folder::CheckpointStore>,
+    space_retry: SpaceRetry,
     autosaved: u64,
     first_pending: Option<Instant>,
     last_change: Instant,
@@ -1084,7 +1164,8 @@ impl Worker {
             return None;
         }
         let max = self.first_pending.unwrap_or(self.last_change) + Duration::from_secs(self.prefs.recovery_interval_seconds as u64);
-        Some((self.last_change + self.debounce).min(max))
+        let due = (self.last_change + self.debounce).min(max);
+        Some(self.space_retry.deadline.map_or(due, |retry| due.max(retry)))
     }
 
     fn run(mut self, rx: Receiver<Msg>) {
@@ -1161,29 +1242,50 @@ impl Worker {
 
     fn write_journal(&mut self) -> Result<u64, String> {
         let Some(s) = &self.latest else { return Err("no unsaved recovery state to write".into()) };
-        let t0 = Instant::now();
-        // Recovery installs the snapshot with `meta.project_path` as its document: stored paths
-        // are relative to the project's own file (#3067).
-        let stored = crate::doc_path::project_for_document(&s.project, s.path.as_deref(), |p| s.media.follow(p));
-        let bytes = filmcraft_format::encode(&stored, false);
-        let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        let t1 = Instant::now();
         let unix = unix_now();
         let mut meta = self.meta.clone();
         meta.saved_unix = unix;
         meta.revision = s.revision;
         meta.project_name = s.project.name.clone();
         meta.project_path = s.path.clone();
-        meta.bytes = bytes.len();
-        // Snapshot first, then the meta that makes it a candidate.
-        let r = filmcraft_format::atomic_write(&self.session_dir.join(SNAPSHOT), &bytes)
-            .and_then(|_| filmcraft_format::atomic_write(&self.session_dir.join(META), &serde_json::to_vec_pretty(&meta).unwrap_or_default()));
-        let write_ms = t1.elapsed().as_secs_f64() * 1000.0;
+        let start = Instant::now();
+        let mut serialize_ms = 0.0;
+        let r = (|| -> io::Result<usize> {
+            let path = self.session_dir.join(SNAPSHOT);
+            #[cfg(not(target_arch = "wasm32"))]
+            if s.path.as_deref().is_some_and(crate::folder_edit::is_manifest) {
+                let store = self.checkpoints.get_or_insert_with(|| filmcraft_format::project_folder::CheckpointStore::new(&self.session_dir));
+                // The record file is durable before publication. Serialization is interleaved
+                // with appends, so its elapsed time is included in write_ms.
+                let written = store.write(&s.project, |checkpoint| {
+                    let mut pointer = CHECKPOINT.to_vec();
+                    serde_json::to_writer(&mut pointer, checkpoint)?;
+                    publish_pointer(&path, &pointer, || {
+                        #[cfg(unix)]
+                        File::open(&self.session_dir)?.sync_all()?;
+                        Ok(())
+                    })
+                })?;
+                return Ok(written as usize);
+            }
+            let stored = crate::doc_path::project_for_document(&s.project, s.path.as_deref(), |p| s.media.follow(p));
+            let bytes = filmcraft_format::encode(&stored, false);
+            serialize_ms = start.elapsed().as_secs_f64() * 1000.0;
+            filmcraft_format::atomic_write(&path, &bytes)?;
+            Ok(bytes.len())
+        })()
+        .and_then(|bytes| {
+            meta.bytes = bytes;
+            filmcraft_format::atomic_write(&self.session_dir.join(META), &serde_json::to_vec_pretty(&meta)?)?;
+            Ok(bytes)
+        });
+        let write_ms = start.elapsed().as_secs_f64() * 1000.0 - serialize_ms;
         match r {
-            Ok(()) => {
+            Ok(bytes) => {
+                self.space_retry = Default::default();
                 self.journaled = s.revision;
                 self.first_pending = None;
-                let _ = self.events.send(WorkerEvent::Journaled { revision: s.revision, unix, serialize_ms, write_ms, bytes: bytes.len() });
+                let _ = self.events.send(WorkerEvent::Journaled { revision: s.revision, unix, serialize_ms, write_ms, bytes });
                 Ok(s.revision)
             }
             Err(e) => {
@@ -1191,7 +1293,9 @@ impl Worker {
                 self.first_pending = Some(Instant::now());
                 self.last_change = Instant::now();
                 let message = format!("recovery journal: {e}");
-                self.error(message.clone());
+                if self.space_retry.report(e.kind(), self.last_change) {
+                    self.error(message.clone());
+                }
                 Err(message)
             }
         }
@@ -1202,6 +1306,13 @@ impl Worker {
             let path = self.session_dir.join(name);
             log_io("remove journal file", fs::remove_file(&path));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.session_dir.join(SNAPSHOT).try_exists(), Ok(false))
+            && let Some(mut store) = self.checkpoints.take()
+        {
+            log_io("clear checkpoint records", store.clear());
+        }
+        self.space_retry = Default::default();
         self.journaled = 0;
     }
 
@@ -1235,8 +1346,11 @@ impl Worker {
             Ok(path) => {
                 self.autosaved = s.revision;
                 let _ = self.events.send(WorkerEvent::AutoSaved { path: path.clone(), revision: s.revision, unix, serialize_ms, write_ms, bytes: bytes.len() });
+                // An ordinary version is a complete .fcproj. Only a checked folder
+                // revision can replace the manifest.
                 if self.prefs.save_current_project
                     && let Some(p) = &s.path
+                    && !std::path::Path::new(p).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcmod"))
                 {
                     let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
                     match filmcraft_format::atomic_write(Path::new(p), &filmcraft_format::encode(&stored, false)) {

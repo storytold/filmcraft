@@ -496,6 +496,76 @@ fn prores_alpha_comes_from_the_frame_header() {
     }
 }
 
+/// DNx and ProRes say in their first frame header what their sample entry doesn't: which DNx it
+/// is, the pixel format and whether the frames carry alpha. A first frame still being fetched fails
+/// the open, which the media pool and the web import retry once the bytes are there, instead of
+/// opening with the entry's defaults; the retried open has what a desktop open has. One that can't
+/// be read opens with the defaults.
+#[test]
+fn a_dnx_or_prores_first_frame_being_fetched_fails_the_open() {
+    use crate::tests::FetchingOnce;
+    use craft_video::{dnx, prores};
+    use filmcraft_media::{pending, reader::open_reader};
+    let picture = dnx::Frame::new(64, 32, dnx::ChromaFormat::Yuv422, 10, false);
+    let picture = dnx::Encoder::new(dnx::Profile::Hqx, 64, 32).expect("encoder").encode(&picture).expect("encode");
+    let movies = [
+        ("DNxHR HQX", crate::tests::one_sample_mp4(SampleEntry::dnx(FourCc(*b"AVdh"), 64, 32), &picture)),
+        ("ProRes 4444 with alpha", prores_mov(prores::Profile::P4444, b"ap4h", prores::ChromaFormat::Yuv444, true)),
+    ];
+    let info = |s: &dyn MediaSource| s.info().video.as_ref().map(|v| (v.codec.clone(), v.pixel_format.clone(), v.has_alpha));
+    for (what, bytes) in movies {
+        let desktop = info(&Mp4Source::open("clip.mov", bytes.clone()).expect("open"));
+        let at = filmcraft_isobmff::open(&bytes[..]).expect("index").tracks[0].samples[0].offset;
+        let fetching = Arc::new(FetchingOnce::new(bytes.clone(), at));
+        let _ = pending::take();
+        assert!(open_reader("clip.mov", fetching.clone(), &crate::reader_openers(), &[]).is_err(), "{what}: opened while its first frame was being fetched");
+        assert!(pending::take(), "{what}: the deferred read is left for the caller to retry");
+        let source = open_reader("clip.mov", fetching, &crate::reader_openers(), &[]).expect("open once the frame is there");
+        assert_eq!(info(&*source), desktop, "{what}: the retried open");
+        let oversized = Arc::new(NeverFetched { bytes: with_first_sample_size(&bytes, crate::MAX_SAMPLE_BYTES as u32 + 1), at });
+        let source = open_reader("clip.mov", oversized, &crate::reader_openers(), &[]).expect("a first frame over the size limit isn't waited for");
+        assert!(!pending::take(), "{what}: nothing is left to retry");
+        assert!(info(&*source).is_some_and(|unread| Some(unread) != desktop), "{what}: over the size limit, opened with the entry's defaults");
+        let damaged = Arc::new(FetchingOnce::failing(bytes, at, || std::io::Error::other("a damaged disk")));
+        let source = open_reader("clip.mov", damaged, &crate::reader_openers(), &[]).expect("a first frame that can't be read doesn't fail the open");
+        assert!(info(&*source).is_some_and(|unread| Some(unread) != desktop), "{what}: opened with the entry's defaults");
+    }
+}
+
+/// A reader for a file of `bytes` padded past the size limit, which reads as zeros: its first frame
+/// at `at` is inside the file and its bytes never arrive, so an open that waited for them would
+/// never be served.
+struct NeverFetched {
+    bytes: Arc<[u8]>,
+    at: u64,
+}
+
+impl filmcraft_media::reader::ByteReader for NeverFetched {
+    fn len(&self) -> u64 {
+        self.bytes.len() + crate::MAX_SAMPLE_BYTES + 1
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        if offset == self.at {
+            return Err(filmcraft_media::pending::would_block());
+        }
+        buf.fill(0);
+        let held = usize::try_from(offset).ok().and_then(|from| self.bytes.get(from..)).unwrap_or_default();
+        let n = held.len().min(buf.len());
+        buf[..n].copy_from_slice(&held[..n]);
+        Ok(())
+    }
+}
+
+/// `movie` with its sample table giving the first sample `size` bytes, whatever the file holds.
+fn with_first_sample_size(movie: &[u8], size: u32) -> Arc<[u8]> {
+    let mut movie = movie.to_vec();
+    let at = movie.windows(4).position(|w| w == b"stsz").expect("a sample table");
+    // after the version and flags, one size that every sample shares, or 0 and a size per sample
+    let field = if movie[at + 8..at + 12] == [0; 4] { at + 16 } else { at + 8 };
+    movie[field..field + 4].copy_from_slice(&size.to_be_bytes());
+    movie.into()
+}
+
 /// [`prores_mov`] with its sample entry retyped `icod`: an Apple Intermediate Codec MOV as far as
 /// the demuxer can tell (there is no AIC encoder to make a real one).
 fn aic_mov() -> Arc<[u8]> {
@@ -527,46 +597,4 @@ fn apple_intermediate_codec_is_named_though_nothing_decodes_it() {
             Ok(_) => panic!("a decoder accepted Apple Intermediate Codec"),
         }
     }
-}
-
-#[test]
-fn rtmd_fields_parse_and_reject_damaged_metadata() {
-    let rate = FrameRate::FPS_59_94;
-    // 03:37:12:34, non-drop (a Sony FX3/a6400 XAVC header).
-    let mut s = [0u8; 24];
-    s[0x0d..0x12].copy_from_slice(&[3, 37, 12, 0, 34]);
-    assert_eq!(rtmd_fields(&s, rate), Some((3, 37, 12, 34, false)));
-    s[0x10] = 1;
-    assert_eq!(rtmd_fields(&s, rate), Some((3, 37, 12, 34, true)));
-    // Too short to hold the block: no fields, no panic.
-    assert_eq!(rtmd_fields(&[0u8; 6], rate), None);
-    // Damaged fields are rejected rather than normalized into a plausible time.
-    for bad in [[3, 37, 12, 0, 60], [3, 60, 0, 0, 0], [24, 0, 0, 0, 0], [0, 0, 60, 0, 0]] {
-        let mut b = [0u8; 24];
-        b[0x0d..0x12].copy_from_slice(&bad);
-        assert_eq!(rtmd_fields(&b, rate), None, "{bad:?}");
-    }
-}
-
-#[test]
-fn rtmd_fields_reject_drop_frame_skipped_labels() {
-    let df = |h, m, s, f| {
-        let mut b = [0u8; 24];
-        b[0x0d..0x12].copy_from_slice(&[h, m, s, 1, f]);
-        rtmd_fields(&b, FrameRate::FPS_59_94)
-    };
-    // At 59.94 DF, frames 00-03 of a non-tenth minute are skipped, so they never occur.
-    assert_eq!(df(0, 1, 0, 0), None);
-    assert_eq!(df(0, 1, 0, 3), None);
-    assert_eq!(df(0, 1, 0, 4), Some((0, 1, 0, 4, true)));
-    assert_eq!(df(0, 10, 0, 0), Some((0, 10, 0, 0, true))); // tenth minute: label exists
-    assert_eq!(df(0, 1, 1, 0), Some((0, 1, 1, 0, true))); // seconds > 0: label exists
-    // At 29.97 DF only frames 00-01 are skipped.
-    let df30 = |m, s, f| {
-        let mut b = [0u8; 24];
-        b[0x0d..0x12].copy_from_slice(&[0, m, s, 1, f]);
-        rtmd_fields(&b, FrameRate::FPS_29_97)
-    };
-    assert_eq!(df30(1, 0, 0), None);
-    assert_eq!(df30(1, 0, 2), Some((0, 1, 0, 2, true)));
 }

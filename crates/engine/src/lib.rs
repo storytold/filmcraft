@@ -21,6 +21,10 @@ pub mod doc_path;
 pub mod dolby_vision;
 pub mod essential_sound;
 pub mod export_tools;
+#[cfg(not(target_arch = "wasm32"))]
+mod folder_edit;
+#[cfg(not(target_arch = "wasm32"))]
+mod folder_recovery;
 pub mod graphic_templates;
 pub mod graphics;
 pub mod interchange;
@@ -199,6 +203,14 @@ pub trait Services: Send + Sync {
         Ok(bytes)
     }
     fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()>;
+    /// [`Services::write_file`] with the contents written by `fill` as they are made, for files
+    /// too large to build in memory first. The default collects them and calls `write_file`
+    /// (hosts without a filesystem keep the file in memory anyway); `fill` failing writes nothing.
+    fn write_file_with(&self, path: &str, fill: &mut dyn FnMut(&mut dyn std::io::Write) -> std::io::Result<()>) -> std::io::Result<()> {
+        let mut data = Vec::new();
+        fill(&mut data)?;
+        self.write_file(path, &data)
+    }
     /// Publish a complete new file only when the final path is unoccupied. Publication must
     /// reject a concurrent collision; a prior existence check alone is insufficient.
     /// Return `ErrorKind::AlreadyExists` for an occupied final path so the importer can retry
@@ -295,6 +307,14 @@ impl Services for FsServices {
     fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         // Atomic + durable: temp file in the same directory, fsync, rename, fsync the directory.
         filmcraft_format::atomic_write(std::path::Path::new(path), data)
+    }
+    fn write_file_with(&self, path: &str, fill: &mut dyn FnMut(&mut dyn std::io::Write) -> std::io::Result<()>) -> std::io::Result<()> {
+        // Streamed into the same atomic temp file, so a failure leaves the old file in place.
+        filmcraft_format::atomic_write_with(std::path::Path::new(path), |file| {
+            let mut out = std::io::BufWriter::new(file);
+            fill(&mut out)?;
+            std::io::Write::flush(&mut out)
+        })
     }
     fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         let path = std::path::Path::new(path);
@@ -508,6 +528,13 @@ pub struct EditorState {
     /// Timeline clipboard (serialized track items with their relative track index).
     #[serde(skip)]
     pub clipboard: Vec<(TrackKind, usize, filmcraft_project::TrackItem)>,
+    /// Goes up with every copy or cut that replaces the clipboard, so a window can tell that one came while it was open.
+    #[serde(skip)]
+    pub clipboard_copies: u64,
+    /// The Paste Attributes parameters kept for the clips on the clipboard ("Don't show until next copy"): the next
+    /// pastes use them without asking. Copying or cutting forgets them.
+    #[serde(skip)]
+    pub attribute_choice: Option<serde_json::Value>,
     pub default_video_transition: String,
     pub default_audio_transition: String,
     /// Selected edit points (trim mode).
@@ -627,6 +654,10 @@ pub struct Session {
     pub demo_epoch: Option<u64>,
     pub saved_revision: u64,
     pub path: Option<String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    project_folders: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    folder: Option<Box<folder_edit::OpenFolder>>,
     pub state: EditorState,
     pub media: Arc<MediaPool>,
     pub services: Arc<dyn Services>,
@@ -805,6 +836,16 @@ impl Default for Session {
 }
 
 impl Session {
+    /// Replacing a document invalidates all outstanding work and its backing revision.
+    fn begin_document(&mut self) {
+        self.project_instance = Arc::new(());
+        self.document_epoch = self.document_epoch.wrapping_add(1);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.folder = None;
+        }
+    }
+
     pub fn new(services: Arc<dyn Services>) -> Self {
         Self {
             project: Arc::new(Project::new("Untitled")),
@@ -816,6 +857,10 @@ impl Session {
             demo_epoch: None,
             saved_revision: 1,
             path: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            project_folders: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            folder: None,
             state: EditorState {
                 snapping: true,
                 linked_selection: true,
@@ -1856,6 +1901,8 @@ mod interchange_auto_points_tests;
 #[cfg(test)]
 mod interchange_bin_tests;
 #[cfg(test)]
+mod job_spawn_tests;
+#[cfg(test)]
 mod keyboard_tests;
 #[cfg(test)]
 mod linked_speed_tests;
@@ -1951,6 +1998,8 @@ mod transcript_cache_tests;
 mod transcript_tests;
 #[cfg(test)]
 mod trim_tests;
+#[cfg(test)]
+mod unreadable_targets_tests;
 #[cfg(test)]
 mod vfx_tests;
 #[cfg(test)]
