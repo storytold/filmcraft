@@ -533,6 +533,27 @@ pub(crate) fn target_clips_p(s: &Session, p: &Value, cmd: &str) -> Result<Option
     }
     Ok(Some(ids.into_iter().map(ClipId).collect()))
 }
+/// The project items a destructive command was explicitly told to act on, as [`target_clips_p`]
+/// reads clips: `Ok(None)` only when neither `item` nor `items` is present (the caller then falls
+/// back to the selection, or to every item it acts on). A key that is present must be readable:
+/// `null`, a wrong type, an empty list, non-integer elements, or both keys together are errors, so
+/// a malformed target never silently acts on everything. Whether each id names an item is left to
+/// the caller.
+pub(crate) fn target_items_p(p: &Value, cmd: &str) -> Result<Option<Vec<ItemId>>> {
+    let ids: Vec<u64> = match (p.get("item"), p.get("items")) {
+        (None, None) => return Ok(None),
+        (Some(_), Some(_)) => return Err(bad(cmd, "give either `item` or `items`, not both")),
+        (Some(i), None) => vec![i.as_u64().ok_or_else(|| bad(cmd, "`item` must be an integer item id"))?],
+        (None, Some(items)) => {
+            let arr = items.as_array().ok_or_else(|| bad(cmd, "`items` must be an array of item ids"))?;
+            if arr.is_empty() {
+                return Err(bad(cmd, "`items` must name at least one item id"));
+            }
+            arr.iter().map(|v| v.as_u64().ok_or_else(|| bad(cmd, "`items` elements must be integer item ids"))).collect::<Result<_>>()?
+        }
+    };
+    Ok(Some(ids.into_iter().map(ItemId).collect()))
+}
 /// The track parameter `k` names: a track id, or "V1" / "A2" (kind and 1-based number).
 /// `Ok(None)` when the parameter is absent. Naming a track the active sequence does not have is
 /// an error (bad parameters of `cmd`): callers fall back to a default track only when no track
@@ -2369,7 +2390,7 @@ fn build() -> Vec<CommandSpec> {
             // group trim moves every member's in point by one delta and shifts the synced
             // tracks once). The playhead past every member's out point deletes the group whole.
             let ph = s.playhead();
-            let clips = with_links(s, &clips_p(s, p));
+            let clips = with_links(s, &target_clips_p(s, p, "edit.rippleDeleteHead")?.unwrap_or_else(|| s.state.selection.clone()));
             // groups keyed by link id (unlinked clips: their own id)
             let mut groups: Vec<(u64, Vec<ClipId>)> = Vec::new();
             {

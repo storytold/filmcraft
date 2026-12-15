@@ -251,6 +251,16 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn remove(s: &mut Session, p: &Value) -> Result<Value> {
+    // a mask that is named must be readable: an unreadable name never deletes the selected mask
+    if p.get("clip").is_some_and(|v| !v.is_u64()) {
+        return Err(bad("masks.remove", "`clip` must be an integer clip id"));
+    }
+    if p.get("effect").is_some_and(|v| !v.is_u64() && !v.is_string()) {
+        return Err(bad("masks.remove", "`effect` must be an effect index or id"));
+    }
+    if p.get("mask").is_some_and(|v| !v.is_u64()) {
+        return Err(bad("masks.remove", "`mask` must be a mask index"));
+    }
     let clip = target_clip(s, p)?;
     let sel = s.state.selected_mask;
     let eff = p.get("effect").cloned();

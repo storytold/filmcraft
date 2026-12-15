@@ -950,6 +950,22 @@ fn proxied(name: &str) -> Proxied {
     proxied_at(name, 1, 12, Path::to_path_buf)
 }
 
+/// An `item` / `items` that is given but is not an item id is refused: it never detaches the
+/// proxies of the Project panel's selection.
+#[test]
+fn detach_proxies_refuses_an_unreadable_item_instead_of_using_the_selection() {
+    let Proxied { mut s, item, root: _root, .. } = proxied("proxy-detach-unreadable");
+    s.state.project_selection = vec![item];
+    for bad in [json!({"item": [item.0]}), json!({"items": item.0.to_string()})] {
+        let e = s.execute("media.detachProxies", bad.clone()).unwrap_err().to_string();
+        assert!(e.contains("`item"), "{bad}: the error names the key: {e}");
+        assert!(s.project.item(item).and_then(|i| i.as_media()).is_some_and(|m| m.proxy.is_some()), "{bad} detached the selection's proxy");
+    }
+    // with no target, the selection's proxy is detached, as before
+    s.execute("media.detachProxies", json!({})).unwrap();
+    assert!(s.project.item(item).and_then(|i| i.as_media()).is_some_and(|m| m.proxy.is_none()));
+}
+
 /// [`proxied`] with `a.mov` `scale` times as wide and high, all three movies `frames` long, and
 /// `a.mov` imported under the path `named` gives it.
 fn proxied_at(name: &str, scale: u32, frames: i64, named: fn(&Path) -> PathBuf) -> Proxied {

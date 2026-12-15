@@ -22,7 +22,7 @@ use filmcraft_time::{Tick, TimeRange};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, str_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, str_p, target_items_p, u64_p};
 use crate::{EngineError, Result, Session};
 
 /// A proxy / transcode preset.
@@ -971,7 +971,7 @@ pub fn commands() -> Vec<CommandSpec> {
             params: r#"{"items":[id]?}"#,
             enabled: has_file_media,
             run: |s, p| {
-                let items = items_param(s, p);
+                let items = target_items_p(p, "media.detachProxies")?.unwrap_or_else(|| s.state.project_selection.clone());
                 let n = s.edit("Detach Proxies", |proj, _| {
                     let mut n = 0;
                     for i in &items {

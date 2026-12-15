@@ -517,6 +517,10 @@ pub fn commands() -> Vec<CommandSpec> {
             },
         ),
         spec("captions.deleteTrack", "Delete Caption Track", &[], None, r#"{"track":id|"C1"}"#, has_caption_track, |s, p| {
+            // only a call that names no track deletes the first one: an unreadable `track` is refused
+            if p.get("track").is_some_and(|v| !v.is_u64() && !v.is_string()) {
+                return Err(bad("captions.deleteTrack", "`track` must be a caption track id or a name like \"C1\""));
+            }
             let tid = track_param(s, p).ok_or_else(|| bad("captions.deleteTrack", "no such caption track"))?;
             s.edit_sequence("Delete Caption Track", |q, _, st| {
                 q.caption_tracks.retain(|t| t.id != tid);

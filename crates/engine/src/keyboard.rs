@@ -829,7 +829,13 @@ pub fn commands() -> Vec<CommandSpec> {
             export_frame,
         ),
         spec("clip.setPosterFrame", "Set Poster Frame", Some("Cmd+P"), r#"{"item":id?,"time":ticks?}"#, has_poster_target, |s, p| set_poster(s, p, false)),
-        spec("clip.clearPosterFrame", "Clear Poster Frame", Some("Alt+P"), r#"{"item":id?}"#, has_poster_target, |s, p| set_poster(s, p, true)),
+        spec("clip.clearPosterFrame", "Clear Poster Frame", Some("Alt+P"), r#"{"item":id?}"#, has_poster_target, |s, p| {
+            // only a call that names no item clears the Source monitor or Project panel clip's poster
+            if p.get("item").is_some_and(|v| !v.is_u64()) {
+                return Err(bad("clip.clearPosterFrame", "`item` must be an integer item id"));
+            }
+            set_poster(s, p, true)
+        }),
     ];
     v.extend(target_toggles());
     v
