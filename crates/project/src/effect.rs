@@ -270,6 +270,9 @@ impl EffectInstance {
             ("notch", "n5_freq") => &ParamValue::Float(300.0),
             ("notch", "n6_freq") => &ParamValue::Float(360.0),
             ("notch", "n1_gain" | "n2_gain" | "n3_gain" | "n4_gain" | "n5_gain" | "n6_gain") => &ParamValue::Float(-30.0),
+            // Highpass and Lowpass started at 80 Hz and 8 kHz before #6406; a saved instance or preset without the cutoff keeps that
+            ("highpass", "cutoff") => &ParamValue::Float(80.0),
+            ("lowpass", "cutoff") => &ParamValue::Float(8000.0),
             // Burn Alpha burned orange before #6369; a saved transition without the colour keeps it
             ("burn_alpha", "burn_color") => &ParamValue::Color([1.0, 0.45, 0.1, 1.0]),
             // GuitarSuite started with 30 % compressor, 40 % distortion and the Clean Combo before #6467, and the Loudness Meter aimed at −23 LUFS
@@ -1090,6 +1093,21 @@ pub fn intrinsic_audio() -> Vec<EffectInstance> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #6406: new Highpass and Lowpass instances start at the reference cutoff, while an instance
+    /// or preset saved without its cutoff keeps the cutoff it had before.
+    #[test]
+    fn pass_filters_saved_without_a_cutoff_keep_the_old_one() {
+        let t = filmcraft_time::Tick::ZERO;
+        for (id, wider) in [("highpass", false), ("lowpass", true)] {
+            let fresh = find_effect(id).unwrap().instance();
+            let mut saved = fresh.clone();
+            saved.params.clear();
+            let (new, old) = (fresh.f64_at("cutoff", t), saved.f64_at("cutoff", t));
+            // the old cutoffs let more through: lower for a highpass, higher for a lowpass
+            assert!(if wider { old > new } else { old < new }, "{id}: saved cutoff {old} Hz against new {new} Hz");
+        }
+    }
 
     #[test]
     fn unique_ids_and_defaults() {
