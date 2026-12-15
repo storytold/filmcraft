@@ -2038,6 +2038,8 @@ mod transcript_tests;
 #[cfg(test)]
 mod trim_tests;
 #[cfg(test)]
+mod unreadable_targets_tests;
+#[cfg(test)]
 mod vfx_tests;
 #[cfg(test)]
 mod voiceover_tests;

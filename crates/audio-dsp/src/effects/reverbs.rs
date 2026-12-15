@@ -71,7 +71,10 @@ fn generate_ir(index: usize, sr: f32, out: [&mut [f32]; 2]) {
     }
 }
 
-/// Convolution reverb with generated impulses (mono-summed input, decorrelated stereo IR).
+/// Convolution reverb with generated impulses and a decorrelated stereo IR. The input is summed to
+/// mono by default; with `stereo_in` on, each input channel is convolved with its own impulse
+/// channel (left input with the left impulse, right with the right), so a channel feeds only its
+/// own output. That mode costs one more FFT per block.
 pub struct ConvolutionReverb {
     pv: ParamValues,
     sr: f32,
@@ -90,16 +93,23 @@ pub struct ConvolutionReverb {
     primed: bool,
     /// Frequency-domain delay line of input spectra (same layout), ring of `max_parts`.
     fdl: Vec<f32>,
+    /// The right input's delay line, filled only in stereo-input mode.
+    fdl_r: Vec<f32>,
+    /// Convolve the two input channels separately (`stereo_in` with at least two channels).
+    split: bool,
     head: usize,
     max_parts: usize,
     /// Time-domain input history (2B) and block in/out buffers.
     hist: Vec<f32>,
     inbuf: Vec<f32>,
+    hist_r: Vec<f32>,
+    inbuf_r: Vec<f32>,
     out: [Vec<f32>; 2],
     pos: usize,
     re: Vec<f32>,
     im: Vec<f32>,
     pre: DelayLine,
+    pre_r: DelayLine,
     dry_delay: Vec<DelayLine>,
     key: (usize, f32, f32, f32),
     /// Impulse, size or damping changed since the last rebuild; rebuilt at the next `process`.
@@ -120,6 +130,7 @@ impl ConvolutionReverb {
         ParamSpec::new("predelay", "Pre-Delay", 0.0, 500.0, 0.0, Unit::Milliseconds),
         ParamSpec::new("width", "Width", 0.0, 100.0, 100.0, Unit::Percent),
         ParamSpec::new("gain", "Gain", -24.0, 12.0, 0.0, Unit::Decibels),
+        ParamSpec::toggle("stereo_in", "Stereo Input", false),
     ];
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {
@@ -139,15 +150,20 @@ impl ConvolutionReverb {
             xfade: false,
             primed: false,
             fdl: vec![0.0; max_parts * bins2],
+            fdl_r: vec![0.0; max_parts * bins2],
+            split: false,
             head: 0,
             max_parts,
             hist: vec![0.0; 2 * PART],
             inbuf: vec![0.0; PART],
+            hist_r: vec![0.0; 2 * PART],
+            inbuf_r: vec![0.0; PART],
             out: [vec![0.0; PART], vec![0.0; PART]],
             pos: 0,
             re: vec![0.0; 2 * PART],
             im: vec![0.0; 2 * PART],
             pre: DelayLine::new((0.5 * sample_rate) as usize + 2),
+            pre_r: DelayLine::new((0.5 * sample_rate) as usize + 2),
             dry_delay: vec![DelayLine::new(PART + 2); channels.max(1)],
             key: (usize::MAX, 0.0, 0.0, 0.0),
             dirty: false,
@@ -241,39 +257,48 @@ impl ConvolutionReverb {
         }
     }
 
+    /// Transform the collected block of the left (or right) input into the head slot of its delay line.
+    fn push_spectrum(&mut self, right: bool) {
+        let bins2 = 2 * (PART + 1);
+        let (hist, inbuf, fdl) = if right { (&mut self.hist_r, &self.inbuf_r, &mut self.fdl_r) } else { (&mut self.hist, &self.inbuf, &mut self.fdl) };
+        hist.copy_within(PART.., 0);
+        hist[PART..].copy_from_slice(inbuf);
+        self.re.copy_from_slice(hist);
+        self.im.iter_mut().for_each(|v| *v = 0.0);
+        self.fft.forward(&mut self.re, &mut self.im);
+        let slot = &mut fdl[self.head * bins2..(self.head + 1) * bins2];
+        for k in 0..=PART {
+            slot[2 * k] = self.re[k];
+            slot[2 * k + 1] = self.im[k];
+        }
+    }
+
     /// Convolve the collected block (`inbuf`) and fill `out`, crossfading linearly over the block
     /// from the previous partition set when the impulse changed.
     fn block(&mut self) {
-        let bins2 = 2 * (PART + 1);
         self.primed = true;
-        self.hist.copy_within(PART.., 0);
-        self.hist[PART..].copy_from_slice(&self.inbuf);
-        self.re.copy_from_slice(&self.hist);
-        self.im.iter_mut().for_each(|v| *v = 0.0);
-        self.fft.forward(&mut self.re, &mut self.im);
         self.head = (self.head + self.max_parts - 1) % self.max_parts;
-        {
-            let slot = &mut self.fdl[self.head * bins2..(self.head + 1) * bins2];
-            for k in 0..=PART {
-                slot[2 * k] = self.re[k];
-                slot[2 * k + 1] = self.im[k];
-            }
+        self.push_spectrum(false);
+        if self.split {
+            self.push_spectrum(true);
         }
+        let split = self.split;
+        let fdls = [&self.fdl[..], if split { &self.fdl_r[..] } else { &self.fdl[..] }];
         if std::mem::take(&mut self.xfade) {
             let mut prev = [[0.0f32; PART]; 2];
-            convolve(&self.fft, &self.fdl, self.head, self.max_parts, &self.h_prev, self.parts_prev, &mut self.re, &mut self.im);
+            convolve(&self.fft, fdls, self.head, self.max_parts, &self.h_prev, self.parts_prev, &mut self.re, &mut self.im);
             for k in 0..PART {
                 prev[0][k] = self.re[PART + k];
                 prev[1][k] = self.im[PART + k];
             }
-            convolve(&self.fft, &self.fdl, self.head, self.max_parts, &self.h, self.parts, &mut self.re, &mut self.im);
+            convolve(&self.fft, fdls, self.head, self.max_parts, &self.h, self.parts, &mut self.re, &mut self.im);
             for k in 0..PART {
                 let g = (k + 1) as f32 / PART as f32;
                 self.re[PART + k] = prev[0][k] + g * (self.re[PART + k] - prev[0][k]);
                 self.im[PART + k] = prev[1][k] + g * (self.im[PART + k] - prev[1][k]);
             }
         } else {
-            convolve(&self.fft, &self.fdl, self.head, self.max_parts, &self.h, self.parts, &mut self.re, &mut self.im);
+            convolve(&self.fft, fdls, self.head, self.max_parts, &self.h, self.parts, &mut self.re, &mut self.im);
         }
         let s = 1.0 / (2 * PART) as f32;
         for k in 0..PART {
@@ -283,25 +308,28 @@ impl ConvolutionReverb {
     }
 }
 
-/// Multiply the input spectra in the delay line with the first `parts` partitions of `h`; the
-/// unscaled left and right outputs land in `re[PART..]` and `im[PART..]`.
+/// Multiply the input spectra in the delay lines (`fdl[0]` feeds the left output, `fdl[1]` the right;
+/// the same line for a mono-summed input) with the first `parts` partitions of `h`; the unscaled
+/// left and right outputs land in `re[PART..]` and `im[PART..]`.
 #[allow(clippy::too_many_arguments)]
-fn convolve(fft: &Fft, fdl: &[f32], head: usize, max_parts: usize, h: &[Vec<f32>; 2], parts: usize, re: &mut [f32], im: &mut [f32]) {
+fn convolve(fft: &Fft, fdl: [&[f32]; 2], head: usize, max_parts: usize, h: &[Vec<f32>; 2], parts: usize, re: &mut [f32], im: &mut [f32]) {
     let bins2 = 2 * (PART + 1);
     // Accumulate Y_L and Y_R (half spectra) then pack Z = Y_L + j·Y_R for one inverse FFT.
     let mut yl = [0.0f32; 2 * (PART + 1)];
     let mut yr = [0.0f32; 2 * (PART + 1)];
     for p in 0..parts {
         let xi = ((head + p) % max_parts) * bins2;
-        let x = &fdl[xi..xi + bins2];
+        let x = &fdl[0][xi..xi + bins2];
+        let xr_ = &fdl[1][xi..xi + bins2];
         let hl = &h[0][p * bins2..(p + 1) * bins2];
         let hr = &h[1][p * bins2..(p + 1) * bins2];
         for k in 0..=PART {
             let (xr, xim) = (x[2 * k], x[2 * k + 1]);
             yl[2 * k] += xr * hl[2 * k] - xim * hl[2 * k + 1];
             yl[2 * k + 1] += xr * hl[2 * k + 1] + xim * hl[2 * k];
-            yr[2 * k] += xr * hr[2 * k] - xim * hr[2 * k + 1];
-            yr[2 * k + 1] += xr * hr[2 * k + 1] + xim * hr[2 * k];
+            let (rr, rim) = (xr_[2 * k], xr_[2 * k + 1]);
+            yr[2 * k] += rr * hr[2 * k] - rim * hr[2 * k + 1];
+            yr[2 * k + 1] += rr * hr[2 * k + 1] + rim * hr[2 * k];
         }
     }
     let n = 2 * PART;
@@ -325,15 +353,16 @@ impl AudioEffect for ConvolutionReverb {
         PART
     }
     fn reset(&mut self) {
-        self.fdl.iter_mut().for_each(|v| *v = 0.0);
-        self.hist.iter_mut().for_each(|v| *v = 0.0);
-        self.inbuf.iter_mut().for_each(|v| *v = 0.0);
+        for v in [&mut self.fdl, &mut self.fdl_r, &mut self.hist, &mut self.hist_r, &mut self.inbuf, &mut self.inbuf_r] {
+            v.iter_mut().for_each(|x| *x = 0.0);
+        }
         self.out.iter_mut().for_each(|o| o.iter_mut().for_each(|v| *v = 0.0));
         self.head = 0;
         self.pos = 0;
         self.primed = false;
         self.xfade = false;
         self.pre.reset();
+        self.pre_r.reset();
         self.dry_delay.iter_mut().for_each(DelayLine::reset);
         self.mix.snap();
         self.gain.snap();
@@ -350,10 +379,27 @@ impl AudioEffect for ConvolutionReverb {
             self.dirty = false;
             self.rebuild();
         }
+        // Only a pair is kept apart; any other channel count (5.1 strips are six wide) is summed.
+        let split = self.pv.idx("stereo_in") == 1 && nch == 2;
+        if split && !self.split {
+            // coming from the mono sum: the right line starts empty, not with an old tail
+            for v in [&mut self.fdl_r, &mut self.hist_r, &mut self.inbuf_r] {
+                v.iter_mut().for_each(|x| *x = 0.0);
+            }
+            self.pre_r.reset();
+        }
+        self.split = split;
         for i in 0..n {
             let (mix, gain, width, pd) = (self.mix.tick(), self.gain.tick(), self.width.tick(), self.predelay.tick());
-            let mono = channels[..nch].iter().map(|c| c[i]).sum::<f32>() / nch as f32;
-            self.pre.push(mono);
+            // Stereo input: each channel keeps its own line. Otherwise the input is summed to mono.
+            if split {
+                self.pre.push(channels[0][i]);
+                self.pre_r.push(channels[1][i]);
+                self.inbuf_r[self.pos] = self.pre_r.read(pd);
+            } else {
+                let mono = channels[..nch].iter().map(|c| c[i]).sum::<f32>() / nch as f32;
+                self.pre.push(mono);
+            }
             self.inbuf[self.pos] = self.pre.read(pd);
             let (wl, wr) = (self.out[0][self.pos], self.out[1][self.pos]);
             self.pos += 1;
@@ -692,5 +738,61 @@ mod tests {
             assert!(!fx.xfade, "sample {i}");
         });
         assert!(plain.iter().zip(&touched).all(|(a, b)| a.to_bits() == b.to_bits()));
+    }
+
+    /// Wet output of a fully wet reverb over `l`/`r`, with the input convolved per channel or summed.
+    fn wet_pair(stereo_in: bool, l: &[f32], r: &[f32]) -> (Vec<f32>, Vec<f32>) {
+        let mut fx = wet();
+        fx.set_param("stereo_in", if stereo_in { 1.0 } else { 0.0 });
+        let (mut a, mut b) = (l.to_vec(), r.to_vec());
+        fx.process(&mut [&mut a, &mut b]);
+        (a, b)
+    }
+
+    fn energy(x: &[f32]) -> f64 {
+        x.iter().map(|&v| (v as f64) * (v as f64)).sum()
+    }
+
+    /// #6503: with stereo input, a left-only source reaches only the left output, and louder there
+    /// than when the input is summed to mono; a centred source sounds the same either way.
+    #[test]
+    fn stereo_input_keeps_the_channels_apart() {
+        let mut rng = Rng::new(7);
+        let n = 48_000;
+        let burst: Vec<f32> = (0..n).map(|i| if i < 2_000 { rng.uniform() } else { 0.0 }).collect();
+        let silent = vec![0.0f32; n];
+        let (sl, sr) = wet_pair(true, &burst, &silent);
+        let (ml, _) = wet_pair(false, &burst, &silent);
+        assert!(energy(&sl) > 1e-3, "no reverb at all");
+        assert!(energy(&sr) < energy(&sl) * 1e-9, "the left source leaked into the right output");
+        assert!(energy(&sl) > energy(&ml) * 2.0, "the left wet is not louder than with the mono sum");
+        let (cl, cr) = wet_pair(true, &burst, &burst);
+        let (nl, nr) = wet_pair(false, &burst, &burst);
+        for (a, b) in cl.iter().chain(&cr).zip(nl.iter().chain(&nr)) {
+            assert!((a - b).abs() <= 1e-6, "a centred source changed with the mode");
+        }
+    }
+
+    /// #6503: only a pair is kept apart. A six-wide (5.1) strip is summed as before, so a centre-only
+    /// source still gets reverb and the flag changes nothing.
+    #[test]
+    fn stereo_input_on_a_surround_strip_keeps_the_mono_sum() {
+        let mut rng = Rng::new(9);
+        let n = 24_000;
+        let burst: Vec<f32> = (0..n).map(|i| if i < 2_000 { rng.uniform() } else { 0.0 }).collect();
+        let run = |stereo_in: bool| {
+            let mut fx = ConvolutionReverb::new(48_000.0, 6);
+            fx.set_param("mix", 100.0);
+            fx.set_param("stereo_in", if stereo_in { 1.0 } else { 0.0 });
+            let mut ch: Vec<Vec<f32>> = (0..6).map(|c| if c == 2 { burst.clone() } else { vec![0.0; n] }).collect();
+            let mut refs: Vec<&mut [f32]> = ch.iter_mut().map(|c| c.as_mut_slice()).collect();
+            fx.process(&mut refs);
+            ch
+        };
+        let (on, off) = (run(true), run(false));
+        assert!(on.iter().map(|c| energy(c)).sum::<f64>() > 1e-3, "a centre-only source got no reverb");
+        for (a, b) in on.iter().flatten().zip(off.iter().flatten()) {
+            assert_eq!(a.to_bits(), b.to_bits());
+        }
     }
 }
