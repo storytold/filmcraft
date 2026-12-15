@@ -1,6 +1,6 @@
 use super::*;
 use filmcraft_project::{ItemId, ItemKind};
-use filmcraft_time::{Tick, TimeRange};
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde_json::json;
 
 fn setup() -> Session {
@@ -319,6 +319,27 @@ fn new_sequence_from_subclip_matches_its_master_clip_settings() {
     s.execute("file.newSequence", json!({"fromItem": sub.0})).unwrap();
     assert_eq!(s.active_sequence().unwrap().settings, master);
     assert_subclip_placement(&s, sub, (1, 1));
+}
+
+/// A sequence made from a clip, or from a subclip of it, runs at the rate Interpret Footage gives
+/// the footage (24 here) and not at the file's (25), the rate the Source monitor and Make Subclip
+/// use. An explicit `fps` still wins.
+#[test]
+fn new_sequence_from_a_clip_takes_its_interpreted_frame_rate() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name":"Rate test","fps":30})).unwrap();
+    let parent = ItemId(s.execute("file.newOfflineFile", json!({"name":"Footage","fps":25,"seconds":10})).unwrap()["item"].as_u64().unwrap());
+    std::sync::Arc::make_mut(&mut s.project).item_mut(parent).unwrap().as_media_mut().unwrap().interpret.frame_rate = Some(FrameRate::new(24, 1));
+    let sub = ItemId(s.execute("clip.makeSubclip", json!({"item":parent,"startFrame":10,"endFrame":60})).unwrap()["item"].as_u64().unwrap());
+
+    for item in [parent, sub] {
+        s.execute("file.newSequence", json!({"fromItem": item.0})).unwrap();
+        let q = s.active_sequence().unwrap();
+        assert_eq!(q.settings.frame_rate, FrameRate::new(24, 1), "{item:?}");
+        assert!(q.settings.preset.ends_with(&FrameRate::new(24, 1).label()), "{}", q.settings.preset);
+    }
+    s.execute("file.newSequence", json!({"fromItem": sub.0, "fps": 48})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().settings.frame_rate, FrameRate::new(48, 1));
 }
 
 #[test]
