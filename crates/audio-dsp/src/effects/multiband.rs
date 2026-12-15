@@ -11,17 +11,13 @@ use crate::{AudioEffect, ParamSpec, ParamValues, Smoothed, Unit, block_len, db_t
 const GATE_RANGE: f32 = 80.0;
 /// Most expander attenuation (dB).
 const EXP_RANGE: f32 = 60.0;
-/// How long the level detector of the Dynamics gate and expander holds a peak: one period of a
-/// 20 Hz tone's rectified wave, so a steady tone down to 20 Hz reads as its peak level between
-/// its peaks.
+/// Block length of the Dynamics gate and expander's level detector, which holds the loudest
+/// sample of the current and the previous block: one period of a 20 Hz tone's rectified wave, so
+/// a steady tone down to 20 Hz reads as its peak level between its peaks, and a peak is
+/// forgotten after at most two blocks.
 const DET_HOLD_MS: f32 = 25.0;
-/// How fast the Dynamics level detector falls once the hold has run out (time constant).
+/// How fast the detector follows the held level down when an old peak drops out (time constant).
 const DET_RELEASE_MS: f32 = 2.0;
-/// A peak within 1 dB of the held level renews the hold: the sampled peaks of a steady tone
-/// differ a little from one period to the next, and the lower ones must not let it run out.
-/// The price: on a slow fade, where each peak is less than 1 dB below the held one, the
-/// detector can read up to about 1 dB high.
-const DET_RENEW: f32 = 0.891;
 
 #[inline]
 fn smooth(env: &mut f32, target: f32, att: f32, rel: f32) {
@@ -52,17 +48,20 @@ pub fn soft_clip(x: f32, t: f32) -> f32 {
 
 /// Premiere-style Dynamics: Auto Gate, Expander, Compressor and Limiter sections in series,
 /// plus output gain, all stereo-linked. The gate and expander read a level envelope that rises
-/// to each peak at once, holds it for 25 ms and then falls, so a tone reads as its peak level
-/// and its zero crossings do not read as silence (#6402). The compressor and limiter read each
-/// sample's own peak, smoothed by their attack and release.
+/// to each peak at once and holds it for 25 to 50 ms (the loudest sample of the current and the
+/// previous 25 ms block), so a tone reads as its peak level and its zero crossings do not read as
+/// silence (#6402). The compressor and limiter read each sample's own peak, smoothed by their
+/// attack and release.
 pub struct DynamicsRack {
     pv: ParamValues,
     sr: f32,
-    /// Detector level (linear peak), samples left in its hold, the hold length and the release
-    /// coefficient.
+    /// Detector level (linear peak); the loudest sample of the current and the previous block,
+    /// samples so far in the current block, the block length and the release coefficient.
     det: f32,
-    det_hold: u32,
-    det_hold_len: u32,
+    det_cur: f32,
+    det_prev: f32,
+    det_count: u32,
+    det_block: u32,
     det_rel: f32,
     gate_env: f32,
     gate_hold: u32,
@@ -104,8 +103,10 @@ impl DynamicsRack {
             pv: ParamValues::new(Self::PARAMS),
             sr: sample_rate,
             det: 0.0,
-            det_hold: 0,
-            det_hold_len: (DET_HOLD_MS * 0.001 * sample_rate) as u32,
+            det_cur: 0.0,
+            det_prev: 0.0,
+            det_count: 0,
+            det_block: ((DET_HOLD_MS * 0.001 * sample_rate) as u32).max(1),
             det_rel: coef(DET_RELEASE_MS, sample_rate),
             gate_env: 0.0,
             gate_hold: 0,
@@ -181,7 +182,9 @@ impl AudioEffect for DynamicsRack {
     }
     fn reset(&mut self) {
         self.det = 0.0;
-        self.det_hold = 0;
+        self.det_cur = 0.0;
+        self.det_prev = 0.0;
+        self.det_count = 0;
         self.gate_env = 0.0;
         self.gate_hold = 0;
         self.exp_env = 0.0;
@@ -204,16 +207,18 @@ impl AudioEffect for DynamicsRack {
             // The gate and expander read the held level (a non-finite sample is left out of it:
             // held, it would read as an endless overload)
             let peak_det = if peak.is_finite() { peak } else { channels.iter().map(|ch| ch[i].abs()).filter(|v| v.is_finite()).fold(0.0f32, f32::max) };
-            if peak_det >= self.det * DET_RENEW {
-                self.det = self.det.max(peak_det);
-                self.det_hold = self.det_hold_len;
-            } else if self.det_hold > 0 {
-                self.det_hold -= 1;
-            } else {
-                self.det = (self.det * self.det_rel).max(peak_det);
-                if self.det < 1e-10 {
-                    self.det = 0.0;
-                }
+            self.det_cur = self.det_cur.max(peak_det);
+            self.det_count += 1;
+            if self.det_count >= self.det_block {
+                self.det_prev = self.det_cur;
+                self.det_cur = 0.0;
+                self.det_count = 0;
+            }
+            let held = self.det_prev.max(self.det_cur);
+            // up at once; down, when an old peak drops out, smoothly but never below the held level
+            self.det = if held >= self.det { held } else { (self.det * self.det_rel).max(held) };
+            if self.det < 1e-10 {
+                self.det = 0.0;
             }
             let mut l = lin_db(self.det);
             // the compressor and limiter read the sample's own level, after the gate and expander

@@ -288,9 +288,23 @@ fn dynamics_gate_closes_after_a_loud_tone_gives_way_to_a_quiet_one() {
     let (y, _) = run(g.as_mut(), &x, &x);
     let head = db(tone_amplitude(&y[n / 2..n], 1000.0, SR as f64));
     assert!(head.abs() < 0.5, "the loud head changed by {head} dB");
-    // half a second after the switch: well past the 25 ms detector hold and the 100 ms release
+    // half a second after the switch: well past the detector's 50 ms at most and the 100 ms release
     let tail = db(tone_amplitude(&y[n + n / 2..], 1000.0, SR as f64) / db_to_gain(-70.0) as f64);
     assert!(tail < -40.0, "the quiet tail was only changed by {tail} dB");
+}
+
+/// #6402 (review of #6463): a tone that drops just under the gate's threshold closes it, as the
+/// same tone does from the start. The held level must not keep an old, higher peak alive.
+#[test]
+fn dynamics_gate_closes_after_a_small_drop_below_its_threshold() {
+    let mut g = fx("dynamics_rack", &[("comp_on", 0.0), ("gate_on", 1.0), ("gate_threshold", -20.0), ("gate_hold", 0.0), ("gate_release", 5.0)]);
+    let n = SR as usize;
+    let mut x = sine(1000.0, 0.105, SR as f64, n, 0.0);
+    x.extend(sine(1000.0, 0.095, SR as f64, 3 * n, 0.0));
+    let silent = vec![0.0f32; x.len()];
+    let (y, _) = run(g.as_mut(), &x, &silent);
+    let tail = db(tone_amplitude(&y[3 * n..], 1000.0, SR as f64) / tone_amplitude(&x[3 * n..], 1000.0, SR as f64));
+    assert!(tail < -40.0, "the tone just under the threshold was only changed by {tail} dB");
 }
 
 /// #6402: the compressor reads each sample's level, not the gate and expander's held one, so
