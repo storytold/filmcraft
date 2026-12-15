@@ -264,7 +264,7 @@ fn set_if_changed(d: &mut dyn AudioEffect, id: &str, v: f32) {
 fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
     let Some(def) = e.def() else { return };
     for p in &def.params {
-        let v = e.params.get(p.id).map_or_else(|| p.default.as_f64().unwrap_or(0.0), |q| q.scalar_at(t));
+        let v = e.params.get(p.id).map_or_else(|| e.missing_value(p).as_f64().unwrap_or(0.0), |q| q.scalar_at(t));
         // sanitise like the DSP would, so unchanged values compare equal
         let v = d.params().iter().find(|s| s.id == p.id).map_or(v as f32, |s| s.sanitize(v as f32));
         set_if_changed(d, p.id, v);
@@ -538,6 +538,61 @@ mod tests {
             l
         };
         assert_eq!(render(500.0, 5000.0), render(300.0, 3000.0));
+    }
+
+    /// Render a loud 6 kHz tone over low-level noise through `inst`.
+    fn render_tone(inst: &EffectInstance) -> Vec<f32> {
+        let mut fx = configured(inst, Tick::ZERO, 48000).unwrap();
+        let mut l: Vec<f32> =
+            (0..24000).map(|i| (i as f32 * std::f32::consts::TAU * 6000.0 / 48000.0).sin() * 0.8 + ((i * 7919 % 1000) as f32 / 1000.0 - 0.5) * 0.02).collect();
+        let mut r = l.clone();
+        fx.process(&mut [&mut l, &mut r]);
+        l
+    }
+
+    #[test]
+    fn saved_dynamics_and_deesser_without_the_new_fields_keep_their_old_values() {
+        use filmcraft_project::ParamValue::{Bool, Float};
+        let strip = |id: &str, fields: &[&str], old: &[(&str, filmcraft_project::ParamValue)]| {
+            let def = filmcraft_project::find_effect(id).unwrap();
+            let mut saved = def.instance();
+            for f in fields {
+                saved.params.remove(*f);
+            }
+            let mut explicit = def.instance();
+            for (k, v) in old {
+                explicit.param_mut(k).unwrap().value = v.clone();
+            }
+            (def.instance(), saved, explicit)
+        };
+        let cases = [
+            (
+                "dynamics_rack",
+                strip(
+                    "dynamics_rack",
+                    &["gate_threshold", "gate_attack", "gate_hold", "comp_on", "comp_ratio", "comp_attack", "comp_release", "exp_threshold", "exp_ratio"],
+                    &[
+                        ("gate_threshold", Float(-50.0)),
+                        ("gate_attack", Float(2.0)),
+                        ("gate_hold", Float(50.0)),
+                        ("comp_on", Bool(true)),
+                        ("comp_ratio", Float(2.0)),
+                        ("comp_attack", Float(10.0)),
+                        ("comp_release", Float(100.0)),
+                        ("exp_threshold", Float(-60.0)),
+                        ("exp_ratio", Float(2.0)),
+                    ],
+                ),
+            ),
+            ("deesser", strip("deesser", &["frequency", "threshold"], &[("frequency", Float(6000.0)), ("threshold", Float(-12.0))])),
+        ];
+        for (id, (fresh, saved, explicit)) in &cases {
+            assert_eq!(render_tone(saved), render_tone(explicit), "{id}: absent fields render as before");
+            assert_ne!(render_tone(saved), render_tone(fresh), "{id}: a new instance keeps the panel defaults");
+        }
+        // the saved Dynamics compressor still acts on a loud steady tone
+        let peak = |v: &[f32]| v[12000..].iter().fold(0.0_f32, |m, x| m.max(x.abs()));
+        assert!(peak(&render_tone(&cases[0].1.1)) < 0.8 * 0.9, "compressor on at 2:1 pulls the tone down");
     }
 
     #[test]

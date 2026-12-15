@@ -241,6 +241,19 @@ impl EffectInstance {
             // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
             ("camera_blur", "percent") => &ParamValue::Float(0.0),
             ("edge_feather", "amount") => &ParamValue::Float(0.0),
+            // Dynamics and DeEsser took the reference panel's defaults in #6402. A saved instance without
+            // the field keeps what it rendered with before (a lone stored comp_threshold still compresses 2:1).
+            ("dynamics_rack", "gate_threshold") => &ParamValue::Float(-50.0),
+            ("dynamics_rack", "gate_attack") => &ParamValue::Float(2.0),
+            ("dynamics_rack", "gate_hold") => &ParamValue::Float(50.0),
+            ("dynamics_rack", "comp_on") => &ParamValue::Bool(true),
+            ("dynamics_rack", "comp_ratio") => &ParamValue::Float(2.0),
+            ("dynamics_rack", "comp_attack") => &ParamValue::Float(10.0),
+            ("dynamics_rack", "comp_release") => &ParamValue::Float(100.0),
+            ("dynamics_rack", "exp_threshold") => &ParamValue::Float(-60.0),
+            ("dynamics_rack", "exp_ratio") => &ParamValue::Float(2.0),
+            ("deesser", "frequency") => &ParamValue::Float(6000.0),
+            ("deesser", "threshold") => &ParamValue::Float(-12.0),
             _ => &pd.default,
         }
     }
