@@ -25,6 +25,7 @@
 use super::filters::GraphicEq;
 use crate::fft::Fft;
 use crate::{AudioEffect, ParamSpec, ParamValues, Smoothed, block_len, db_to_gain, param_plumbing};
+use std::collections::VecDeque;
 use std::f64::consts::PI;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -49,7 +50,8 @@ struct Bands {
 
 impl Bands {
     fn new<const N: usize>(sr: f64, per_octave: f64, one_khz: usize) -> Bands {
-        let centre = (HALF_TAPS_48K * sr / 48000.0).round() as usize;
+        // Even at very low sequence rates the Hann window needs two edges and a centre
+        let centre = (HALF_TAPS_48K * sr / 48000.0).round().max(1.0) as usize;
         let taps = 2 * centre + 1;
         let parts = taps.div_ceil(PART);
         let grid = ((16384.0 * sr / 48000.0).ceil() as usize).max(2 * taps).next_power_of_two();
@@ -109,14 +111,20 @@ impl Bands {
 
 /// The shared [`Bands`] of `N` bands at `sr`, designed on first use.
 fn bands_for<const N: usize>(sr: f64, per_octave: f64, one_khz: usize) -> Arc<Bands> {
-    type Cache = Mutex<Vec<(usize, u64, Arc<Bands>)>>;
+    // Keep room for all three EQs at two common rates. Even six 30-band designs at
+    // the maximum sequence rate (384 kHz) retain less than 24 MiB including the FFT plans.
+    const MAX_DESIGNS: usize = 6;
+    type Cache = Mutex<VecDeque<(usize, u64, Arc<Bands>)>>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
     let mut c = CACHE.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, _, b)) = c.iter().find(|(n, s, _)| *n == N && *s == sr.to_bits()) {
         return Arc::clone(b);
     }
     let b = Arc::new(Bands::new::<N>(sr, per_octave, one_khz));
-    c.push((N, sr.to_bits(), Arc::clone(&b)));
+    if c.len() == MAX_DESIGNS {
+        c.pop_front();
+    }
+    c.push_back((N, sr.to_bits(), Arc::clone(&b)));
     b
 }
 
@@ -173,7 +181,7 @@ impl<const N: usize> GraphicEqRef<N> {
     };
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {
-        let sr = f64::from(sample_rate.max(8000.0));
+        let sr = if sample_rate.is_finite() { f64::from(sample_rate.clamp(1.0, 384_000.0)) } else { 48_000.0 };
         let bands = bands_for::<N>(sr, Self::PER_OCTAVE, Self::ONE_KHZ);
         let ch = channels.max(1);
         let spectra = bands.parts * 2 * (PART + 1);
@@ -195,7 +203,7 @@ impl<const N: usize> GraphicEqRef<N> {
             pos: 0,
             re: vec![0.0; 2 * PART],
             im: vec![0.0; 2 * PART],
-            out: Smoothed::with_ms(1.0, sample_rate, SMOOTH_MS),
+            out: Smoothed::with_ms(1.0, sr as f32, SMOOTH_MS),
             bands,
             #[cfg(test)]
             designs: 0,
@@ -338,8 +346,13 @@ impl<const N: usize> AudioEffect for GraphicEqRef<N> {
             let gain = self.out.tick();
             for (c, ch) in channels[..nch].iter_mut().enumerate() {
                 let x = ch[i];
-                self.inbuf[c][self.pos] = if x.is_finite() { x } else { 0.0 };
+                // Leave headroom for both unscaled FFTs and the sum over partitions
+                self.inbuf[c][self.pos] = if x.is_finite() { x.clamp(-1e20, 1e20) } else { 0.0 };
                 ch[i] = self.outbuf[c][self.pos] * gain;
+            }
+            // Absent channels advance with silence, retaining only their convolution tail
+            for missing in &mut self.inbuf[nch..] {
+                missing[self.pos] = 0.0;
             }
             self.pos += 1;
             if self.pos == PART {
@@ -386,9 +399,13 @@ mod tests {
 
     /// Magnitude (dB) of an impulse response at `hz`, with its delay removed.
     fn mag_db(h: &[f32], hz: f64) -> f64 {
+        mag_db_at(h, hz, SR)
+    }
+
+    fn mag_db_at(h: &[f32], hz: f64, sample_rate: f32) -> f64 {
         let (mut re, mut im) = (0.0f64, 0.0f64);
         for (n, v) in h.iter().enumerate() {
-            let a = std::f64::consts::TAU * hz * n as f64 / f64::from(SR);
+            let a = std::f64::consts::TAU * hz * n as f64 / f64::from(sample_rate);
             re += f64::from(*v) * a.cos();
             im -= f64::from(*v) * a.sin();
         }
@@ -444,6 +461,41 @@ mod tests {
         assert!(lat(48000.0, 0.0) > 600);
     }
 
+    #[test]
+    fn one_khz_band_matches_the_display_at_a_four_khz_sequence_rate() {
+        let mut fx = GraphicEqRef::<10>::new(4000.0, 1);
+        assert!(fx.set_param("b6", 12.0));
+        let mut impulse = vec![0.0; 1024];
+        impulse[0] = 1.0;
+        fx.process(&mut [&mut impulse]);
+        let peak = mag_db_at(&impulse, 1000.0, 4000.0);
+        assert!(peak > mag_db_at(&impulse, 500.0, 4000.0) + 10.0);
+        assert!((peak - fx.response_db(1000.0).unwrap()).abs() < 0.1);
+        assert!(GraphicEqRef::<10>::new(1.0, 1).response_db(0.0).unwrap().is_finite());
+    }
+
+    #[test]
+    fn missing_channel_keeps_its_tail_without_repeating_the_input() {
+        let render = |mono| {
+            let mut fx = GraphicEqRef::<10>::new(SR, 2);
+            fx.set_param("b6", 12.0);
+            let mut right = [0.0; super::PART];
+            right[0] = 1.0;
+            fx.process(&mut [&mut [0.0; super::PART], &mut right]);
+            if mono {
+                fx.process(&mut [&mut [0.0; super::PART]]);
+            } else {
+                fx.process(&mut [&mut [0.0; super::PART], &mut [0.0; super::PART]]);
+            }
+            let mut tail = vec![0.0; 2048];
+            fx.process(&mut [&mut [0.0; 2048], &mut tail]);
+            tail
+        };
+        let expected = render(false);
+        assert!(expected.iter().any(|v| v.abs() > 0.5));
+        assert_eq!(render(true), expected);
+    }
+
     /// Hostile input: NaN, infinity and huge samples neither reach the output nor the following
     /// blocks. The first call's own output is checked too: without the guard the NaN comes out
     /// within it.
@@ -453,6 +505,8 @@ mod tests {
         let mut l = vec![0.1f32; 4000];
         l[10] = f32::NAN;
         l[20] = f32::INFINITY;
+        l[30..32].fill(f32::MAX);
+        l[3998..].fill(-f32::MAX);
         let mut r = l.clone();
         fx.process(&mut [&mut l, &mut r]);
         assert!(l.iter().chain(&r).all(|v| v.is_finite()), "first call");
