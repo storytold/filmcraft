@@ -414,9 +414,9 @@ pub(super) fn defs() -> Vec<EffectDef> {
             A_NOISE,
             vec![
                 ch("freq", "Frequency", &["50 Hz", "60 Hz"], 1),
-                f("gain", "Gain", -40.0, -80.0, 0.0, "dB"),
-                fixed(num("harmonics", "Number of Harmonics", 5.0, 1.0, 10.0, "", 0)),
-                num("q", "Q", 30.0, 1.0, 100.0, "", 0),
+                f("gain", "Gain", -60.0, -80.0, 0.0, "dB"),
+                fixed(num("harmonics", "Number of Harmonics", 8.0, 1.0, 10.0, "", 0)),
+                num("q", "Q", 60.0, 1.0, 100.0, "", 0),
             ],
         ),
         audio("denoise", "DeNoise", A_NOISE, vec![f("amount", "Amount", 40.0, 0.0, 100.0, "%")]),
@@ -451,8 +451,8 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 f("room", "Room Size", 50.0, 0.0, 100.0, "%"),
                 f("decay", "Decay", 50.0, 0.0, 100.0, "%"),
                 f("damping", "High Frequency Damping", 50.0, 0.0, 100.0, "%"),
-                f("dry", "Dry", 90.0, 0.0, 100.0, "%"),
-                f("wet", "Wet", 35.0, 0.0, 100.0, "%"),
+                f("dry", "Dry", 75.0, 0.0, 100.0, "%"),
+                f("wet", "Wet", 25.0, 0.0, 100.0, "%"),
             ],
         ),
         audio(

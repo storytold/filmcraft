@@ -20,8 +20,8 @@ pub struct DeHum {
 impl DeHum {
     pub const PARAMS: &'static [ParamSpec] = &[
         ParamSpec::choice("frequency", "Frequency", &["50 Hz", "60 Hz"], 0),
-        ParamSpec::new("harmonics", "Harmonics", 1.0, MAX_HARMONICS as f32, 5.0, Unit::None),
-        ParamSpec::log("q", "Notch Q", 1.0, 100.0, 30.0, Unit::Q),
+        ParamSpec::new("harmonics", "Harmonics", 1.0, MAX_HARMONICS as f32, 8.0, Unit::None),
+        ParamSpec::log("q", "Notch Q", 1.0, 100.0, 60.0, Unit::Q),
         ParamSpec::new("amount", "Amount", 0.0, 100.0, 100.0, Unit::Percent),
     ];
 
