@@ -75,7 +75,7 @@ pub(crate) fn wipe_px(st: &WipeStyle, a: [f32; 4], b: [f32; 4], d: f32) -> [f32;
 const FIELD_STEPS: usize = 48;
 
 /// Min/max of `field` over a coarse grid covering the frame (edges included).
-fn field_range(w: f32, h: f32, field: &(impl Fn(f32, f32) -> f32 + Sync)) -> (f32, f32) {
+pub(super) fn field_range(w: f32, h: f32, field: &(impl Fn(f32, f32) -> f32 + Sync)) -> (f32, f32) {
     let n = FIELD_STEPS;
     let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
     for j in 0..=n {

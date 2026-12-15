@@ -215,6 +215,9 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
         Divider::horizontal().show(ui);
         let plateau = x.effect.effect == "plateau_wipe";
         for pd in def.map(|d| d.params.as_slice()).unwrap_or(&[]) {
+            if x.effect.effect == "shape_flow" && pd.id == "direction" && matches!(x.effect.param("style").map(|p| &p.value), Some(Choice(1))) {
+                continue;
+            }
             if plateau && pd.id != "style" && plateau_step_field(pd.id) == plateau_lift(&x.effect) {
                 continue;
             }

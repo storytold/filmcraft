@@ -341,7 +341,18 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
                 seed(),
             ],
         ),
-        tr("shape_flow", "Shape Flow", SMART, m, vec![ch("shape", "Shape", SHAPE_OPTS, 0), direction(), num("softness", "Softness", 4.0, 200.0, "px")]),
+        tr(
+            "shape_flow",
+            "Shape Flow",
+            SMART,
+            m,
+            vec![
+                ch("style", "Style", &["Reveal", "Aperture"], 1),
+                ch("shape", "Shape", SHAPE_OPTS, 0),
+                direction(),
+                num("softness", "Softness", 4.0, 200.0, "px"),
+            ],
+        ),
         // ---- Text ----
         tr("text_animator", "Text Animator", TEXT, m, vec![range("columns", "Columns", 24.0, 2.0, 128.0, ""), range("rows", "Rows", 10.0, 1.0, 64.0, "")]),
         tr(

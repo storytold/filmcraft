@@ -252,6 +252,7 @@ impl EffectInstance {
     /// sampled every frame and used only the shot chosen by the pattern.
     pub fn missing_value<'a>(&self, pd: &'a ParamDef) -> &'a ParamValue {
         match (self.effect.as_str(), pd.id) {
+            ("shape_flow", "style") => &ParamValue::Choice(0),
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
             // Before Direction was available this transition always turned about the centre.

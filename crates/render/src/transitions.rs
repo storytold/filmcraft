@@ -56,10 +56,11 @@ pub(crate) fn apply_timed(tr: &filmcraft_project::Transition, a: &Image, b: &Ima
     let p = tr.progress(t) as f32;
     let pattern = (tr.effect.effect == "flicker").then(|| flicker_progress(tr, t, frame));
     // Play both clocks backwards and swap inputs so the cut still goes from A to B.
-    if tr.reverse {
-        apply_with_pattern(&tr.effect, b, a, 1.0 - p, pattern.map(|v| 1.0 - v), scale)
+    if tr.reverse && !special::shape_aperture(&tr.effect) {
+        apply_with_pattern(&tr.effect, b, a, 1.0 - p, pattern.map(|v| 1.0 - v), scale, false)
     } else {
-        apply_with_pattern(&tr.effect, a, b, p, pattern, scale)
+        // The aperture reverses mask polarity while source order and timing stay intact.
+        apply_with_pattern(&tr.effect, a, b, p, pattern, scale, tr.reverse)
     }
 }
 
@@ -71,10 +72,10 @@ pub fn apply(e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Image {
 /// Render transition `e` at progress `p`; `scale` converts pixel parameters (border width, blur
 /// length, centre) from sequence pixels to working-image pixels (½ for half-resolution playback).
 pub fn apply_scaled(e: &EffectInstance, a: &Image, b: &Image, p: f32, scale: f32) -> Image {
-    apply_with_pattern(e, a, b, p, None, scale)
+    apply_with_pattern(e, a, b, p, None, scale, false)
 }
 
-fn apply_with_pattern(e: &EffectInstance, a: &Image, b: &Image, p: f32, pattern: Option<f32>, scale: f32) -> Image {
+fn apply_with_pattern(e: &EffectInstance, a: &Image, b: &Image, p: f32, pattern: Option<f32>, scale: f32, reverse_aperture: bool) -> Image {
     let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 };
     if a.w == 0 || a.h == 0 || (a.w, a.h) != (b.w, b.h) {
         return if p < 0.5 { a.clone() } else { b.clone() };
@@ -101,7 +102,7 @@ fn apply_with_pattern(e: &EffectInstance, a: &Image, b: &Image, p: f32, pattern:
         .or_else(|| motion::apply(id, &t))
         .or_else(|| lights::apply(id, &t))
         .or_else(|| grunge::apply(id, &t, pattern.unwrap_or(p)))
-        .or_else(|| special::apply(id, &t))
+        .or_else(|| special::apply(id, &t, reverse_aperture))
         .unwrap_or_else(|| paint(t.w, t.h, |x, y| mix(t.sa(x, y), t.sb(x, y), p)))
 }
 
