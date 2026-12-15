@@ -607,4 +607,35 @@ mod tests {
         let (at120, at180) = (tone_db(&sparse, 120.0), tone_db(&sparse, 180.0));
         assert!(at120 < at180 - 10.0, "sparse preset notch 2: {at120} dB at 120 Hz, {at180} dB at 180 Hz");
     }
+
+    /// #6467: a GuitarSuite or Loudness Meter saved before the defaults moved, without those fields,
+    /// still sounds (and aims) like the old defaults, not the new neutral ones.
+    #[test]
+    fn saved_guitar_suite_and_loudness_meter_keep_the_old_defaults() {
+        use filmcraft_project::{Param, ParamValue};
+        let render = |e: &EffectInstance| {
+            let mut fx = configured(e, Tick::ZERO, 48000).unwrap();
+            let mut l: Vec<f32> = (0..9600).map(|i| 0.6 * (std::f32::consts::TAU * 220.0 * i as f32 / 48000.0).sin()).collect();
+            let mut r = l.clone();
+            fx.process(&mut [&mut l, &mut r]);
+            (l, fx.param("target"))
+        };
+        let new = filmcraft_project::find_effect("guitar_suite").unwrap().instance();
+        let mut saved = new.clone();
+        for id in ["compressor", "distortion", "amp"] {
+            saved.params.remove(id);
+        }
+        let mut explicit = new.clone();
+        explicit.params.insert("compressor".into(), Param::new(ParamValue::Float(30.0)));
+        explicit.params.insert("distortion".into(), Param::new(ParamValue::Float(40.0)));
+        explicit.params.insert("amp".into(), Param::new(ParamValue::Choice(1)));
+        let (kept, _) = render(&saved);
+        assert_eq!(kept, render(&explicit).0, "saved GuitarSuite renders like main's old defaults");
+        assert_ne!(kept, render(&new).0, "a new GuitarSuite is neutral, so differs from a saved one");
+        let meter = filmcraft_project::find_effect("loudness_radar").unwrap().instance();
+        let mut saved = meter.clone();
+        saved.params.remove("target");
+        assert_eq!(render(&saved).1, Some(-23.0));
+        assert_eq!(render(&meter).1, Some(-24.0));
+    }
 }
