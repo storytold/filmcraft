@@ -10,8 +10,10 @@
 //! Audio: the codec craft-media names for the format tag ([`craft_media::avi::Stream::codec_params`]).
 //! PCM (integer and float) straight from the chunks; MPEG audio (MP3, MP2) and AC-3 frames,
 //! which AVI chunks need not follow, are found again across chunk boundaries
-//! ([`craft_media::mpegts::frame_bytes`]) and decoded as packets; AAC an access unit a chunk, raw
-//! (configured by the AudioSpecificConfig after the format header) or in ADTS frames.
+//! ([`craft_media::mpegts::frame_bytes`]) and decoded as packets; AAC raw, an access unit a chunk
+//! (configured by the AudioSpecificConfig after the format header), or in ADTS frames, one a chunk
+//! or found again like MPEG audio's when the chunks hold them otherwise. Raw AAC that may hold
+//! several access units a chunk is refused: only their bitstream says where each one ends.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -205,12 +207,14 @@ enum ACodec {
         ts: craft_media::mpegts::Codec,
         layer: u8,
     },
-    /// AAC, an access unit a chunk: raw, decoded with `asc`, or ADTS frames, which name their
-    /// configuration themselves (`asc` is the first one's). Each decodes to `frame` samples at
+    /// AAC: raw access units, decoded with `asc`, one a chunk, or ADTS frames, which name their
+    /// configuration themselves (`asc` is the first one's), one a chunk or, with `scan`, found
+    /// wherever they lie in the chunks ([`split_frames`]). Each unit decodes to `frame` samples at
     /// `rate`, the output rate (twice the core's for HE-AAC); `channels` is what `asc` decodes to.
     Aac {
         asc: Vec<u8>,
         adts: bool,
+        scan: bool,
         rate: u32,
         channels: u32,
         frame: i64,
@@ -258,10 +262,7 @@ fn audio_codec(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream, w: &Wa
         (Id::Mp3, _) => (ACodec::Framed { ts: craft_media::mpegts::Codec::MpegAudio, layer: 3 }, "MP3".into()),
         (Id::Mp2, _) => (ACodec::Framed { ts: craft_media::mpegts::Codec::MpegAudio, layer: 2 }, "MPEG Audio".into()),
         (Id::Ac3, _) => (ACodec::Framed { ts: craft_media::mpegts::Codec::Ac3, layer: 0 }, "AC-3".into()),
-        (Id::Aac, _) => match aac_codec(file, bytes, s, st, &p.extradata, w)? {
-            Some(aac) => aac,
-            None => unsupported("AAC (unsupported)".into()),
-        },
+        (Id::Aac, _) => aac_codec(file, bytes, s, st, &p.extradata, w)?,
         _ => unsupported(format!("audio format 0x{:04X}", w.format_tag)),
     })
 }
@@ -271,39 +272,71 @@ fn unsupported(name: String) -> (ACodec, String) {
     (ACodec::Unsupported(name.clone()), name)
 }
 
-/// AAC stream `s` as our decoder plays it, and its label; `None` when no configuration our decoder
-/// reads describes the stream. ADTS frames name their configuration in their headers. Otherwise it
-/// is `config`, the bytes after the format header `w`, when that describes the stream `w` declares:
-/// its core rate or twice that (HE-AAC), and its channels (or one, the mono core of parametric
-/// stereo). craft-media hands on the fields of a WAVE_FORMAT_EXTENSIBLE or HEAACWAVEINFO header
-/// ahead of the configuration, and those can read as another configuration, which decodes to noise.
-fn aac_codec(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream, config: &[u8], w: &WaveFormat) -> crate::Result<Option<(ACodec, String)>> {
+/// Bytes of an ADTS header with its CRC.
+const ADTS_HEADER_MAX: usize = 9;
+
+/// AAC stream `s` as our decoder plays it, and its label. ADTS frames name their configuration in
+/// their headers. Otherwise it is `config`, the bytes after the format header `w`, when that
+/// describes the stream `w` declares: its core rate or twice that (HE-AAC), and its channels (or
+/// one, the mono core of parametric stereo). craft-media hands on the fields of a
+/// WAVE_FORMAT_EXTENSIBLE or HEAACWAVEINFO header ahead of the configuration, and those can read as
+/// another configuration, which decodes to noise. Unsupported: a stream with no configuration our
+/// decoder reads, and raw access units that may lie several to a chunk ([`several_units_a_chunk`]),
+/// which only their bitstream could tell apart; played as one a chunk, they would be cut short.
+fn aac_codec(file: &AviFile, bytes: &crate::Src, s: usize, st: &Stream, config: &[u8], w: &WaveFormat) -> crate::Result<(ACodec, String)> {
     // the first chunks tell ADTS frames from raw access units (an empty or damaged chunk before
-    // the first frame hides none), and HE-AAC with implicit signalling from AAC-LC
+    // the first frame hides none), HE-AAC with implicit signalling from AAC-LC, and whether ADTS
+    // frames lie one a chunk
     let mut units = Vec::new();
     for (k, c) in st.chunks.iter().enumerate().take(8) {
         if let Some(u) = read_at_open(file.read_chunk_range(bytes, s, k, 0, (c.size as usize).min(crate::audio::MAX_AAC_PROBE_UNIT)))? {
-            units.push(u);
+            units.push((u, c.size as usize));
         }
     }
-    let framed = units.iter().find_map(|u| adts_split(u)).map(|(asc, _)| asc);
+    let framed = units.iter().find_map(|(u, _)| adts_split(u)).map(|(asc, _)| asc);
     let adts = framed.is_some();
     let asc = framed.unwrap_or_else(|| config.to_vec());
-    let payloads = units.iter().filter_map(|u| if adts { adts_split(u).map(|(_, p)| p) } else { Some(u.as_slice()) });
+    let payloads = units.iter().filter_map(|(u, _)| if adts { adts_split(u).map(|(_, p)| p) } else { Some(u.as_slice()) });
+    let unreadable = || unsupported("AAC (unsupported)".into());
     let (Some(rate), Ok(cfg), Some(channels)) =
         (crate::audio::aac_output_rate(&asc, payloads), craft_audio::aac::AudioSpecificConfig::parse(&asc), crate::audio::aac_channels(&asc))
     else {
-        return Ok(None);
+        return Ok(unreadable());
     };
     let declared = (w.sample_rate == cfg.sample_rate || cfg.sample_rate.checked_mul(2) == Some(w.sample_rate))
         && (u32::from(w.channels) == channels || (channels == 1 && w.channels == 2));
     if !adts && !declared {
-        return Ok(None);
+        return Ok(unreadable());
     }
-    let Some(frame) = crate::audio::fixed_packet_samples(FixedFrames::Aac(&asc), &[], rate) else { return Ok(None) };
-    let Ok((rate, channels)) = filmcraft_media::bounded_audio_dimensions(rate, channels) else { return Ok(None) };
+    let Some(frame) = crate::audio::fixed_packet_samples(FixedFrames::Aac(&asc), &[], rate) else { return Ok(unreadable()) };
+    let several = several_units_a_chunk(st, rate, frame, channels, if adts { ADTS_HEADER_MAX } else { 0 });
+    if several && !adts {
+        return Ok(unsupported("AAC (unsupported: several access units a chunk)".into()));
+    }
+    // ADTS frames say where they end: each is found, unless the header times every chunk as one
+    // frame and the first chunks hold one each
+    let scan = adts && (several || st.sample_size != 0 || !units.iter().all(|(u, size)| one_adts_frame(u, *size)));
+    let Ok((rate, channels)) = filmcraft_media::bounded_audio_dimensions(rate, channels) else { return Ok(unreadable()) };
     let label = if crate::audio::decodes_sbr(cfg.sample_rate, rate) { "HE-AAC" } else { "AAC" };
-    Ok(Some((ACodec::Aac { asc, adts, rate, channels, frame }, label.into())))
+    Ok((ACodec::Aac { asc, adts, scan, rate, channels, frame }, label.into()))
+}
+
+/// Whether a chunk of `size` bytes that starts `head` fits one ADTS frame a chunk: it is one frame
+/// of one access unit, or it starts no frame (empty or damaged: its frame lost).
+fn one_adts_frame(head: &[u8], size: usize) -> bool {
+    craft_audio::aac::AdtsHeader::parse(head).ok().is_none_or(|h| h.raw_data_blocks == 1 && h.frame_length == size)
+}
+
+/// Whether the chunks of AAC stream `st` may hold more than one access unit of `frame` samples at
+/// `rate` (of a configuration of `channels` channels, each unit after `header` bytes of its own),
+/// as the index and the stream header tell without a chunk read: the header times each chunk as
+/// two units or more (with `dwSampleSize` 0 each chunk is one block of `dwScale / dwRate`
+/// seconds), or a chunk is larger than one unit can be.
+fn several_units_a_chunk(st: &Stream, rate: u32, frame: i64, channels: u32, header: usize) -> bool {
+    // two units, give or take a sample of the header's rounding
+    let timed = st.sample_size == 0 && st.rate > 0 && i128::from(st.scale) * i128::from(rate) >= (2 * i128::from(frame) - 1) * i128::from(st.rate);
+    let largest = crate::audio::max_aac_unit(channels as usize).saturating_add(header);
+    timed || st.chunks.iter().any(|c| c.size as usize > largest)
 }
 
 /// One piece a chunk: each chunk is a packet.
@@ -365,17 +398,19 @@ fn random_access(data: &[u8], hevc: bool) -> bool {
     })
 }
 
-/// The packets of a framed audio stream: every frame header found in the stream of chunks, and
-/// the samples each frame decodes to. Bytes that start no frame are skipped (resynchronisation).
+/// Most bytes of chunks read at open to find the frames of a framed audio stream.
 const MAX_FRAMED_AUDIO_SCAN_BYTES: u64 = 256 << 20;
 
-fn split_frames(
-    file: &AviFile,
-    bytes: &crate::Src,
-    s: usize,
-    ts: &craft_media::mpegts::Codec,
-) -> (Vec<Piece>, Vec<usize>, Vec<u32>, Option<craft_media::mpegts::FrameInfo>) {
-    let Some(st) = file.streams.get(s) else { return Default::default() };
+/// [`split_frames`]: the pieces of each packet (frame), where they start in `pieces`, the samples
+/// each decodes to, and the first frame's header.
+type FramedPackets = (Vec<Piece>, Vec<usize>, Vec<u32>, Option<craft_media::mpegts::FrameInfo>);
+
+/// The packets of a framed audio stream (MPEG audio, AC-3, ADTS): every frame header found in the
+/// stream of chunks, and the samples each frame decodes to. Bytes that start no frame are skipped
+/// (resynchronisation). `None` when the chunks hold more bytes than are scanned at open; a chunk
+/// still being fetched fails it ([`read_at_open`]).
+fn split_frames(file: &AviFile, bytes: &crate::Src, s: usize, ts: &craft_media::mpegts::Codec) -> crate::Result<Option<FramedPackets>> {
+    let Some(st) = file.streams.get(s) else { return Ok(Some(Default::default())) };
     // AVI indexes can reference the same physical chunk repeatedly. Keep header scanning bounded
     // by both the source itself and a practical absolute limit before issuing those repeated reads.
     let budget = bytes.0.len().saturating_mul(4).min(MAX_FRAMED_AUDIO_SCAN_BYTES);
@@ -386,7 +421,7 @@ fn split_frames(
         at.push(total);
         total = total.saturating_add(c.size as usize);
         if total as u64 > budget {
-            return Default::default();
+            return Ok(None);
         }
     }
     let locate = |pos: usize| -> Option<(usize, usize)> {
@@ -401,7 +436,7 @@ fn split_frames(
     while pos < total {
         // keep at least a header's worth (and the frame, when we know its length) in the window
         while win.len() < (pos - base) + 4096 && next < st.chunks.len() {
-            win.extend(file.read_chunk(&bytes, s, next).unwrap_or_default());
+            win.extend(read_at_open(file.read_chunk(&bytes, s, next))?.unwrap_or_default());
             next += 1;
         }
         let Some(here) = win.get(pos - base..) else { break };
@@ -437,7 +472,7 @@ fn split_frames(
             base += cut;
         }
     }
-    (pieces, first, samples, info)
+    Ok(Some((pieces, first, samples, info)))
 }
 
 /// Packet start positions: each packet starts where the ones before it, `lengths` long, end.
@@ -578,7 +613,7 @@ impl AviSource {
             let Ok((sample_rate, channels)) = filmcraft_media::bounded_audio_dimensions(w.sample_rate, u32::from(w.channels)) else { continue };
             w.sample_rate = sample_rate;
             w.channels = u16::try_from(channels).unwrap_or(u16::MAX);
-            let (codec, label) = audio_codec(&file, &bytes, s, st, &w)?;
+            let (mut codec, mut label) = audio_codec(&file, &bytes, s, st, &w)?;
             let (mut sample_rate, mut channels) = (sample_rate, channels);
             let (pieces, first, starts) = match &codec {
                 ACodec::Pcm(cfg) => {
@@ -587,19 +622,31 @@ impl AviSource {
                     (pieces, first, running_starts(st.chunks.iter().map(|c| (c.size as usize / block) as i64)))
                 }
                 ACodec::Framed { ts, .. } => {
-                    let (pieces, first, samples, info) = split_frames(&file, &bytes, s, ts);
+                    let (pieces, first, samples, info) = split_frames(&file, &bytes, s, ts)?.unwrap_or_default();
                     if let Some(i) = info {
                         sample_rate = i.sample_rate.max(1);
                         channels = i.channels.max(1);
                     }
                     (pieces, first, running_starts(samples.iter().map(|&k| i64::from(k))))
                 }
-                ACodec::Aac { rate, channels: n, frame, .. } => {
+                ACodec::Aac { rate, channels: n, frame, scan: false, .. } => {
                     (sample_rate, channels) = (*rate, *n);
                     let (pieces, first) = whole_chunks(st);
                     (pieces, first, running_starts(st.chunks.iter().map(|_| *frame)))
                 }
-                ACodec::Unsupported(_) => (Vec::new(), Vec::new(), Vec::new()),
+                ACodec::Aac { rate, channels: n, frame, scan: true, .. } => {
+                    (sample_rate, channels) = (*rate, *n);
+                    match split_frames(&file, &bytes, s, &craft_media::mpegts::Codec::AacAdts)? {
+                        // each raw data block of a frame (1024 samples at the core rate) is a unit of `frame`
+                        Some((pieces, first, samples, _)) => (pieces, first, running_starts(samples.iter().map(|&k| i64::from(k / 1024) * frame))),
+                        // its frames cannot all be found: refused rather than played short
+                        None => {
+                            (codec, label) = unsupported("AAC (unsupported: ADTS frames past the scan limit)".into());
+                            Default::default()
+                        }
+                    }
+                }
+                ACodec::Unsupported(_) => Default::default(),
             };
             // a stream that starts late (dwStart, in scale / rate units)
             let delay = (i128::from(st.start) * i128::from(st.scale) * i128::from(sample_rate) / i128::from(st.rate.max(1))) as i64;

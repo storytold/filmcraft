@@ -1,6 +1,6 @@
-//! AAC in AVI, written with craft-media's AviWriter from our encoder's access units, one a chunk:
-//! raw after the AudioSpecificConfig in the format header, or in ADTS frames. Read back, the sound
-//! is the access units decoded back to back.
+//! AAC in AVI, written with craft-media's AviWriter from our encoder's access units: raw after the
+//! AudioSpecificConfig in the format header, one a chunk, or in ADTS frames, one a chunk or packed.
+//! Read back, the sound is the access units decoded back to back.
 
 use std::io::Cursor;
 use std::sync::Arc;
@@ -14,11 +14,21 @@ use crate::audio_timing_tests::{aac, continuous};
 use crate::tests::FetchingOnce;
 
 /// An audio-only AVI of `chunks` whose format header has tag `tag`, declares `rate` and `channels`,
-/// and carries `extra` after it.
+/// and carries `extra` after it; its stream header times each chunk as one access unit.
 fn avi_bytes(tag: u16, rate: u32, channels: u16, extra: &[u8], chunks: &[Vec<u8>]) -> Arc<[u8]> {
+    avi_timed(per_chunk(1024), tag, rate, channels, extra, chunks)
+}
+
+/// A stream header that times each chunk as `samples` samples.
+fn per_chunk(samples: u32) -> AudioTiming {
+    AudioTiming::Packets { samples_per_packet: samples }
+}
+
+/// [`avi_bytes`] with a stream header that times the chunks by `timing`.
+fn avi_timed(timing: AudioTiming, tag: u16, rate: u32, channels: u16, extra: &[u8], chunks: &[Vec<u8>]) -> Arc<[u8]> {
     let format =
         WaveFormat { format_tag: tag, channels, sample_rate: rate, avg_bytes_per_sec: 20_000, block_align: 1, bits_per_sample: 16, extra: extra.to_vec() };
-    let spec = AudioSpec { format, timing: AudioTiming::Packets { samples_per_packet: 1024 }, name: None };
+    let spec = AudioSpec { format, timing, name: None };
     let mut w = AviWriter::new(Cursor::new(Vec::new()), vec![StreamSpec::Audio(spec)], MuxOptions::default()).unwrap();
     for c in chunks {
         w.write_chunk(0, c, true).unwrap();
@@ -35,6 +45,17 @@ fn avi(tag: u16, rate: u32, channels: u16, extra: &[u8], chunks: &[Vec<u8>]) -> 
 fn adts(asc: &[u8], units: &[Vec<u8>]) -> Vec<Vec<u8>> {
     let cfg = craft_audio::aac::AdtsConfig::from_asc_prefix(asc).unwrap();
     units.iter().map(|u| [&cfg.header(u.len()).unwrap()[..], u].concat()).collect()
+}
+
+/// `units` joined `n` to a chunk (the last chunk takes what is left).
+fn packed(units: &[Vec<u8>], n: usize) -> Vec<Vec<u8>> {
+    units.chunks(n).map(<[Vec<u8>]>::concat).collect()
+}
+
+/// How many of `units` come before the first larger than half of what a stereo access unit can
+/// be: any two of those fit in the size of one unit.
+fn pairable(units: &[Vec<u8>]) -> usize {
+    units.iter().position(|u| u.len() > crate::audio::max_aac_unit(2) / 2).unwrap_or(units.len())
 }
 
 /// (codec label, sample rate, channels) of the stream.
@@ -90,6 +111,95 @@ fn adts_frames_are_found_past_a_bad_first_chunk() {
         assert_eq!(described(&src), ("AAC".into(), 48_000, 2), "{case} first chunk");
         let got = src.audio(0, want[0].len(), 48_000).unwrap().channels;
         assert!(got.iter().zip(&want).all(|(g, w)| g[2 * 1024..] == w[2 * 1024..]), "{case} first chunk");
+    }
+}
+
+/// ADTS frames play wherever the chunks put them: several to a chunk, or cut where a chunk ends,
+/// they play as the same frames one a chunk do: as long, the same from the start, and the same
+/// from a read inside a chunk's second frame on a fresh source. Every frame is also found when the
+/// first chunks hold one frame each but the header times a chunk as two, or times the chunks by
+/// their bytes, or a later chunk is larger than one frame can be.
+#[test]
+fn adts_frames_play_wherever_the_chunks_put_them() {
+    let (asc, units) = aac(48_000);
+    let frames = adts(&asc, &units);
+    let cut: Vec<Vec<u8>> = frames.concat().chunks(1000).map(<[u8]>::to_vec).collect();
+    let after_one_a_chunk = |n: usize, to: usize| [frames[..8].to_vec(), packed(&frames[8..to], n)].concat();
+    // in chunks of two that are no larger than one frame can be, only the header tells
+    let fit = pairable(&frames);
+    let layouts: [(&str, AudioTiming, usize, Vec<Vec<u8>>, i64); 6] = [
+        ("two a chunk", per_chunk(1024), 4, packed(&frames[..4], 2), 1024),
+        ("two a chunk, one in the last", per_chunk(1024), frames.len(), packed(&frames, 2), 9 * 1024),
+        ("cut every 1000 bytes", per_chunk(1024), frames.len(), cut, 9 * 1024),
+        ("one a chunk, then two, the header timing a chunk as two", per_chunk(2048), fit, after_one_a_chunk(2, fit), 9 * 1024),
+        ("one a chunk, then two, the header timing the chunks by their bytes", AudioTiming::Bytes, fit, after_one_a_chunk(2, fit), 9 * 1024),
+        ("one a chunk, then eight", per_chunk(1024), frames.len(), after_one_a_chunk(8, frames.len()), 9 * 1024),
+    ];
+    for (layout, timing, n, chunks, second) in layouts {
+        let (bytes, single) = (avi_timed(timing, 0xFF, 48_000, 2, &[], &chunks), avi_bytes(0xFF, 48_000, 2, &[], &frames[..n]));
+        let open = |b: &Arc<[u8]>| AviSource::open("aac.avi", b.clone()).unwrap();
+        let read = |b: &Arc<[u8]>, at: i64, len: usize| open(b).audio(at, len, 48_000).unwrap().channels;
+        assert_eq!(open(&bytes).info().duration, open(&single).info().duration, "{layout}");
+        assert!(read(&bytes, 0, n * 1024) == read(&single, 0, n * 1024), "{layout}: from the start");
+        assert!(read(&bytes, second + 300, 1500) == read(&single, second + 300, 1500), "{layout}: from inside a chunk's second frame");
+    }
+}
+
+/// HE-AAC in ADTS frames (signalled by the SBR data in them) packed two to a chunk plays as the
+/// same frames one a chunk: each frame lasts 2048 samples at the output rate. ffmpeg's
+/// AudioToolbox encoder (macOS) makes the frames; the test is skipped without it.
+#[test]
+fn packed_he_aac_frames_play_at_their_output_rate() {
+    let args =
+        ["-f", "lavfi", "-i", "sine=frequency=440:duration=1:sample_rate=48000", "-ac", "2", "-c:a", "aac_at", "-profile:a", "4", "-b:a", "48k", "-f", "adts"];
+    let Some(path) = crate::tests::fixture_path("he_aac_for_avi.aac", &args) else { return };
+    let stream = std::fs::read(path).unwrap();
+    let mut frames = Vec::new();
+    let mut rest = stream.as_slice();
+    while let Some(n) = craft_media::mpegts::frame_bytes(&craft_media::mpegts::Codec::AacAdts, rest) {
+        let (frame, after) = rest.split_at(n);
+        frames.push(frame.to_vec());
+        rest = after;
+    }
+    let (single, pairs) = (avi(0xFF, 48_000, 2, &[], &frames), avi(0xFF, 48_000, 2, &[], &packed(&frames, 2)));
+    let n = frames.len() * 2048;
+    assert_eq!(described(&pairs), ("HE-AAC".into(), 48_000, 2));
+    assert_eq!((pairs.info().duration, single.info().duration), (Tick::from_rational(n as i64, 1, 48_000), Tick::from_rational(n as i64, 1, 48_000)));
+    assert!(pairs.audio(0, n, 48_000).unwrap().channels == single.audio(0, n, 48_000).unwrap().channels);
+}
+
+/// A stream that cannot be timed without shortening it is listed unsupported and its reads are
+/// refused. Raw access units do not say where they end, so chunks the header times as two units or
+/// more, or chunks larger than one unit can be, cannot be split into theirs. ADTS frames that would
+/// have to be found past the scan limit (here an index listing one chunk over and over, as a
+/// hostile file can) are not found.
+#[test]
+fn aac_that_cannot_be_timed_is_refused() {
+    let (asc, units) = aac(48_000);
+    let one_chunk_listed = |times: usize| {
+        let mut b = avi_bytes(0xFF, 48_000, 2, &[], &[adts(&asc, &units).concat()]).to_vec();
+        // hide the OpenDML index, so that the AVI 1.0 one is read, and list its first entry `times` times
+        let indx = b.windows(4).position(|w| w == b"indx").unwrap();
+        b[indx..indx + 4].copy_from_slice(b"JUNK");
+        let idx1 = b.windows(4).rposition(|w| w == b"idx1").unwrap();
+        let entry = b[idx1 + 8..idx1 + 24].to_vec();
+        b.truncate(idx1);
+        b.extend_from_slice(b"idx1");
+        b.extend_from_slice(&(16 * times as u32).to_le_bytes());
+        b.extend(entry.repeat(times));
+        let riff = (b.len() - 8) as u32;
+        b[4..8].copy_from_slice(&riff.to_le_bytes());
+        Arc::<[u8]>::from(b)
+    };
+    let cases = [
+        ("raw, the header timing a chunk as two units", avi_timed(per_chunk(2048), 0xFF, 48_000, 2, &asc, &packed(&units[..pairable(&units)], 2))),
+        ("raw, chunks larger than one unit can be", avi_bytes(0xFF, 48_000, 2, &asc, &packed(&units, 8))),
+        ("ADTS past the scan limit", one_chunk_listed(64)),
+    ];
+    for (case, bytes) in cases {
+        let src = AviSource::open("aac.avi", bytes).unwrap();
+        assert!(described(&src).0.starts_with("AAC (unsupported"), "{case}: listed {:?}", described(&src));
+        assert!(src.audio(0, 4_800, 48_000).is_err(), "{case}");
     }
 }
 
@@ -166,16 +276,21 @@ fn a_configuration_the_header_does_not_declare_is_not_played() {
     }
 }
 
-/// A first chunk still being fetched fails the open, which the media pool retries once the bytes
-/// are there, rather than opening the stream without the configuration its ADTS header names.
+/// A chunk read at open that is still being fetched fails the open, which the media pool retries
+/// once the bytes are there, rather than opening the stream without what the chunk holds: the
+/// configuration a first ADTS frame names, or the frames of a later chunk packed several to it.
 #[test]
-fn aac_waits_for_a_first_chunk_being_fetched() {
+fn aac_waits_for_a_chunk_being_fetched() {
     let (asc, units) = aac(48_000);
-    let bytes = avi_bytes(0xFF, 48_000, 2, &[], &adts(&asc, &units[..1]));
-    let file = craft_media::avi::open(&crate::Src(Arc::new(filmcraft_media::reader::MemReader(bytes.clone())))).unwrap();
-    let reader = Arc::new(FetchingOnce::new(bytes, file.streams[0].chunks[0].offset));
-    let _ = filmcraft_media::pending::take();
-    assert!(AviSource::open_reader("aac.avi", reader.clone()).is_err(), "opened while its first chunk was being fetched");
-    assert!(filmcraft_media::pending::take(), "the deferred read is left for the caller to retry");
-    assert_eq!(described(&AviSource::open_reader("aac.avi", reader).unwrap()).0, "AAC");
+    let frames = adts(&asc, &units);
+    for (case, n, chunks, k) in [("the first chunk", 1, frames[..1].to_vec(), 0), ("a later chunk of two frames", units.len(), packed(&frames, 2), 10)] {
+        let bytes = avi_bytes(0xFF, 48_000, 2, &[], &chunks);
+        let file = craft_media::avi::open(&crate::Src(Arc::new(filmcraft_media::reader::MemReader(bytes.clone())))).unwrap();
+        let reader = Arc::new(FetchingOnce::new(bytes, file.streams[0].chunks[k].offset));
+        let _ = filmcraft_media::pending::take();
+        assert!(AviSource::open_reader("aac.avi", reader.clone()).is_err(), "{case}: opened while it was being fetched");
+        assert!(filmcraft_media::pending::take(), "{case}: the deferred read is left for the caller to retry");
+        let src = AviSource::open_reader("aac.avi", reader).unwrap();
+        assert_eq!((described(&src).0, src.info().duration), ("AAC".into(), Tick::from_rational(1024 * n as i64, 1, 48_000)), "{case}");
+    }
 }
