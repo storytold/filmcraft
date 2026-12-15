@@ -193,6 +193,15 @@ impl Session {
         let mut refreshed = Vec::new();
         for (item, read) in self.newer_reads(&next, |_| true) {
             if let Some(media) = next.item_mut(item).and_then(|i| i.as_media_mut()) {
+                // Keep a refreshed file's metadata with the stamp that describes it.
+                // A relink to another file is itself an edit being discarded.
+                if let Some(current) = self.project.item(item).and_then(|i| i.as_media())
+                    && current.media == media.media
+                    && current.last_read.as_ref() == Some(&read)
+                {
+                    media.info = current.info.clone();
+                    media.identity = current.identity;
+                }
                 media.last_read = Some(read);
                 refreshed.push(item);
             }

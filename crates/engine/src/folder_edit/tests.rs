@@ -251,6 +251,28 @@ fn bin_discard_failure_keeps_work_then_recovery_keeps_only_the_other_reel() {
 }
 
 #[test]
+fn failed_final_discard_preserves_the_recovery_pointer() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path());
+    let mut s = f.open();
+    s.start_autosave(crate::autosave::AutosaveConfig::new(dir.path().join("profile"))).unwrap();
+    trim(&mut s, f.cut, 12);
+    s.sync_persistence();
+    let worker = s.persistence.as_ref().unwrap();
+    assert_eq!(worker.flush().unwrap(), Some(s.revision));
+    let pointer = worker.session_dir.join("snapshot.fcproj");
+    let before = fs::read(&pointer).unwrap();
+    worker.fail_next_pointer_sync();
+    let err = s.execute("project.discardBin", json!({"bin":f.cuts})).unwrap_err();
+    assert!(err.to_string().contains("injected pointer sync failure"), "{err}");
+    assert_eq!(fs::read(&pointer).unwrap(), before);
+    assert_eq!(frame(&s.project, f.cut), 12);
+    s.execute("project.discardBin", json!({"bin":f.cuts})).unwrap();
+    assert!(!pointer.exists());
+    s.shutdown();
+}
+
+#[test]
 fn failed_discard_pointer_sync_republishes_the_original_on_flush() {
     let dir = tempfile::tempdir().unwrap();
     let f = Fixture::new(dir.path());
@@ -366,10 +388,13 @@ fn discard_keeps_refreshed_media_in_the_draft_and_dirty_status() {
     fs::write(&wav, filmcraft_media::wav::write_wav16(&[0.2; 9600], 2, 48000)).unwrap();
     assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([id]));
     let record = |p: &Project| p.item(id).unwrap().as_media().unwrap().last_read.clone().unwrap();
+    let duration = |p: &Project| p.item(id).unwrap().as_media().unwrap().info.duration;
+    let refreshed = duration(&s.project);
     let updated = record(&s.project);
     s.execute("project.renameBin", json!({"bin":f.cuts,"name":"Other"})).unwrap();
     s.execute("project.discardBin", json!({"bin":f.cuts})).unwrap();
     assert_eq!(record(&s.project), updated);
+    assert_eq!(duration(&s.project), refreshed);
     assert_eq!(status(&mut s)["dirtyBins"], json!([f.cuts]));
     assert!(s.is_dirty());
     s.persistence.take().unwrap().simulate_crash();
@@ -377,6 +402,7 @@ fn discard_keeps_refreshed_media_in_the_draft_and_dirty_status() {
     recovered.start_autosave(crate::autosave::AutosaveConfig::new(&profile)).unwrap();
     recovered.execute("file.recover", json!({})).unwrap();
     assert_eq!(record(&recovered.project), updated);
+    assert_eq!(duration(&recovered.project), refreshed);
     assert_eq!(recovered.project.root.find_bin(f.cuts).unwrap().name, "Cuts");
     recovered.shutdown();
 }

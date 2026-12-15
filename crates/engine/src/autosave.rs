@@ -730,7 +730,7 @@ pub fn scan_candidates(data_dir: &Path, skip: Option<&Path>) -> Vec<RecoveryCand
 const CHECKPOINT: &[u8] = b"FilmCraft checkpoint 1\n";
 
 #[cfg(not(target_arch = "wasm32"))]
-fn publish_pointer(path: &Path, pointer: &[u8], decision: bool, confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+fn publish_pointer(path: &Path, pointer: Option<&[u8]>, decision: bool, confirm: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
     // A failed bin decision leaves the original edit live. Preserve its
     // pointer now, even if the process exits before the next journal retry.
     let previous = if decision {
@@ -742,7 +742,13 @@ fn publish_pointer(path: &Path, pointer: &[u8], decision: bool, confirm: impl Fn
     } else {
         None
     };
-    filmcraft_format::atomic_write_no_follow(path, pointer)?;
+    if let Some(bytes) = pointer {
+        filmcraft_format::atomic_write_no_follow(path, bytes)?;
+    } else if previous.is_some() {
+        fs::remove_file(path)?;
+    } else {
+        return Ok(());
+    }
     let Err(error) = confirm() else { return Ok(()) };
     if decision {
         let rollback = match previous {
@@ -771,8 +777,9 @@ fn failed_pointer_sync_keeps_both_checkpoint_generations() {
     let path = dir.join(SNAPSHOT);
     let write = |name: &str, confirm: fn() -> io::Result<()>| {
         // Starting a new store forces a new file, just like compaction.
-        CheckpointStore::new(dir)
-            .write(&Arc::new(filmcraft_project::Project::new(name)), |checkpoint| publish_pointer(&path, &serde_json::to_vec(checkpoint)?, false, confirm))
+        CheckpointStore::new(dir).write(&Arc::new(filmcraft_project::Project::new(name)), |checkpoint| {
+            publish_pointer(&path, Some(&serde_json::to_vec(checkpoint)?), false, confirm)
+        })
     };
     let read = || serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     write("Previous", || Ok(())).unwrap();
@@ -1315,7 +1322,7 @@ impl Worker {
                 let written = store.write(&s.project, |checkpoint| {
                     let mut pointer = CHECKPOINT.to_vec();
                     serde_json::to_writer(&mut pointer, checkpoint)?;
-                    publish_pointer(&path, &pointer, decision, || {
+                    publish_pointer(&path, Some(&pointer), decision, || {
                         #[cfg(test)]
                         if std::mem::take(&mut self.fail_next_pointer_sync) {
                             return Err(io::Error::other("injected pointer sync failure"));
@@ -1372,10 +1379,17 @@ impl Worker {
     #[cfg(not(target_arch = "wasm32"))]
     fn replace_draft(&mut self, snapshot: Option<Snapshot>) -> io::Result<()> {
         if snapshot.is_none() || !self.prefs.recovery_journal {
-            match fs::remove_file(self.session_dir.join(SNAPSHOT)) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
+            // Deleting the final pointer commits the discard too. Confirm it before
+            // retiring any checkpoint records, so rollback can still recover them.
+            publish_pointer(&self.session_dir.join(SNAPSHOT), None, true, || {
+                #[cfg(test)]
+                if std::mem::take(&mut self.fail_next_pointer_sync) {
+                    return Err(io::Error::other("injected pointer sync failure"));
+                }
+                #[cfg(unix)]
+                File::open(&self.session_dir)?.sync_all()?;
+                Ok(())
+            })?;
             self.latest = snapshot;
             self.first_pending = None;
             self.clear_journal();
