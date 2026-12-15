@@ -377,6 +377,104 @@ fn rich_roundtrip() {
     assert_eq!(structure(&imp2.project, imp2.sequences[0], TrackKind::Video), structure(&p, s, TrackKind::Video));
 }
 
+/// #1868: renaming the panel does not change an export. FCP7 XML and FCPXML keep writing the
+/// effect name other applications read back, so a file exported today matches one exported before.
+#[test]
+fn grading_keeps_its_interchange_name() {
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+    it.effects.push(filmcraft_project::find_effect("lumetri").unwrap().instance());
+    let (fcp7, _) = export(&p, s, Format::Fcp7Xml, &ExportOptions::default()).unwrap();
+    let fcp7 = String::from_utf8(fcp7).unwrap();
+    assert!(fcp7.contains("<name>Lumetri Color</name>"), "{fcp7}");
+    assert!(!fcp7.contains("Color Grading"), "{fcp7}");
+    let (fcpxml, _) = export(&p, s, Format::Fcpxml, &ExportOptions::default()).unwrap();
+    let fcpxml = String::from_utf8(fcpxml).unwrap();
+    assert!(fcpxml.contains("name=\"Lumetri Color\""), "{fcpxml}");
+    assert!(!fcpxml.contains("Color Grading"), "{fcpxml}");
+    // the label the user sees is the current one
+    assert_eq!(filmcraft_project::find_effect("lumetri").unwrap().name, "Color Grading");
+}
+
+/// #6340: FCP7 XML and FCPXML hold the reference's Pan direction. A VR Projection saved before
+/// FilmCraft took it (no `reference_sign` flag, Pan keyframed) and a new one both come back turned
+/// the way they were. FCPXML carries static values only.
+#[test]
+fn vr_projection_pan_direction_survives_xml_round_trips() {
+    let r = FrameRate::FPS_29_97;
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+    let mut old = filmcraft_project::find_effect("vr_projection").unwrap().instance();
+    old.params.remove("reference_sign");
+    let mut pan = Param::new(ParamValue::Float(30.0));
+    pan.keyframes = vec![Keyframe::new(r.tick_of(10), ParamValue::Float(0.0)), Keyframe::new(r.tick_of(40), ParamValue::Float(90.0))];
+    old.params.insert("pan".into(), pan);
+    let mut new = filmcraft_project::find_effect("vr_projection").unwrap().instance();
+    new.params.insert("pan".into(), Param::new(ParamValue::Float(60.0)));
+    it.effects.extend([old, new]);
+    let before: Vec<_> = it.effects.iter().filter(|e| e.effect == "vr_projection").cloned().collect();
+    // the Pan an instance shows at media time `t`, in the reference's direction
+    let shown = |e: &filmcraft_project::EffectInstance, t: Tick, keyed: bool| {
+        let pan = if keyed { e.f64_at("pan", t) } else { e.param("pan").unwrap().value.as_f64().unwrap() };
+        if e.param("reference_sign").and_then(|p| p.value.as_bool()) == Some(true) { pan } else { -pan }
+    };
+    for (format, keyed) in [(Format::Fcp7Xml, true), (Format::Fcpxml, false)] {
+        let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let after: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| e.effect == "vr_projection").collect();
+        assert_eq!(after.len(), 2, "{format:?}: {text}");
+        for (a, b) in before.iter().zip(after) {
+            for f in [10, 25, 40] {
+                let (a, b) = (shown(a, r.tick_of(f), keyed), shown(b, r.tick_of(f), keyed));
+                assert!((a - b).abs() < 1e-6, "{format:?} frame {f}: {a} became {b}");
+            }
+        }
+    }
+}
+
+/// #6331: FCP7 XML and FCPXML hold the reference's X and Y tilt. A 3D Rotate saved before
+/// FilmCraft took it (no `reference_sign` flag, X Rotation keyframed) and a new one both come back
+/// tilted the way they were. FCPXML carries static values only.
+#[test]
+fn rotate_3d_tilt_survives_xml_round_trips() {
+    let r = FrameRate::FPS_29_97;
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+    let mut old = filmcraft_project::find_effect("rotate_3d").unwrap().instance();
+    old.params.remove("reference_sign");
+    let mut x = Param::new(ParamValue::Float(30.0));
+    x.keyframes = vec![Keyframe::new(r.tick_of(10), ParamValue::Float(0.0)), Keyframe::new(r.tick_of(40), ParamValue::Float(45.0))];
+    old.params.insert("rot_x".into(), x);
+    old.params.insert("rot_y".into(), Param::new(ParamValue::Float(-20.0)));
+    let mut new = filmcraft_project::find_effect("rotate_3d").unwrap().instance();
+    new.params.insert("rot_x".into(), Param::new(ParamValue::Float(15.0)));
+    new.params.insert("rot_y".into(), Param::new(ParamValue::Float(25.0)));
+    it.effects.extend([old, new]);
+    let before: Vec<_> = it.effects.iter().filter(|e| e.effect == "rotate_3d").cloned().collect();
+    // the rotation an instance shows about `axis` at media time `t`, in the reference's direction
+    let shown = |e: &filmcraft_project::EffectInstance, axis: &str, t: Tick, keyed: bool| {
+        let v = if keyed { e.f64_at(axis, t) } else { e.param(axis).unwrap().value.as_f64().unwrap() };
+        if e.param("reference_sign").and_then(|p| p.value.as_bool()) == Some(true) { v } else { -v }
+    };
+    for (format, keyed) in [(Format::Fcp7Xml, true), (Format::Fcpxml, false)] {
+        let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let after: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| e.effect == "rotate_3d").collect();
+        assert_eq!(after.len(), 2, "{format:?}: {text}");
+        for (a, b) in before.iter().zip(after) {
+            for axis in ["rot_x", "rot_y"] {
+                for f in [10, 25, 40] {
+                    let (a, b) = (shown(a, axis, r.tick_of(f), keyed), shown(b, axis, r.tick_of(f), keyed));
+                    assert!((a - b).abs() < 1e-6, "{format:?} {axis} frame {f}: {a} became {b}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn version_5_and_generators() {
     let (mut p, s) = rich_project();
@@ -720,4 +818,92 @@ fn absurd_start_timecode_is_bounded() {
         assert_eq!(imported.project.sequence(*seq).map(|s| s.start_timecode), Some(0));
     }
     assert!(report.mentions("out-of-range start timecode"), "{report}");
+}
+
+#[test]
+fn deeply_nested_sequence_chain_imports_without_unbounded_recursion() {
+    // sequence-0 uses sequence-1, which uses sequence-2, ... : an acyclic chain of 400
+    // definitions, each one level of native recursion in the importer.
+    let n = 400;
+    let mut doc = String::from("<?xml version=\"1.0\"?><!DOCTYPE xmeml><xmeml version=\"4\"><project><name>P</name><children>");
+    for i in 0..n {
+        doc.push_str(&format!(
+            "<sequence id=\"sequence-{i}\"><name>S{i}</name><rate><timebase>24</timebase></rate><duration>24</duration><media><video><track>\
+             <clipitem id=\"clipitem-{i}\"><name>nest</name><start>0</start><end>24</end><in>0</in><out>24</out><sequence id=\"sequence-{}\"/></clipitem>\
+             </track></video></media></sequence>",
+            i + 1
+        ));
+    }
+    doc.push_str("</children></project></xmeml>");
+    let (imp, rep) = filmcraft_interchange::import(doc.as_bytes(), Format::Fcp7Xml, None).unwrap();
+    assert!(rep.mentions("nested too deeply"), "{rep:?}");
+    assert!(imp.project.sequences().count() > filmcraft_interchange::MAX_NESTING_DEPTH);
+}
+
+#[test]
+fn a_sequence_cut_off_by_the_depth_limit_is_complete_when_reached_higher_up() {
+    // sequence-0 … sequence-65 form a chain. Importing sequence-0 first reaches sequence-63 at the
+    // depth limit, so sequence-64 is left out of it; sequence-63 is also listed on its own, where
+    // sequence-64 fits, and must not keep the incomplete copy.
+    let n = 66;
+    let mut doc = String::from("<?xml version=\"1.0\"?><!DOCTYPE xmeml><xmeml version=\"4\"><project><name>P</name><children>");
+    for i in 0..n {
+        let nested = if i + 1 < n {
+            format!(
+                "<clipitem id=\"clipitem-{i}\"><name>nest</name><start>0</start><end>24</end><in>0</in><out>24</out><sequence id=\"sequence-{}\"/></clipitem>",
+                i + 1
+            )
+        } else {
+            String::new()
+        };
+        doc.push_str(&format!(
+            "<sequence id=\"sequence-{i}\"><name>S{i}</name><rate><timebase>24</timebase></rate><duration>24</duration><media><video><track>{nested}</track></video></media></sequence>"
+        ));
+    }
+    doc.push_str("</children></project></xmeml>");
+    let (imp, rep) = filmcraft_interchange::import(doc.as_bytes(), Format::Fcp7Xml, None).unwrap();
+    assert!(rep.mentions("nested too deeply"), "{rep:?}");
+    let s63 = imp.project.sequences().find(|i| i.name == "S63").and_then(|i| imp.project.sequence(i.id)).unwrap();
+    assert_eq!(s63.video_tracks[0].items.len(), 1, "sequence-63 keeps its nested sequence-64");
+}
+
+#[test]
+fn a_nested_clip_left_out_by_the_depth_limit_stays_as_an_offline_placeholder_with_its_extent() {
+    let n = 400;
+    let mut doc = String::from("<?xml version=\"1.0\"?><!DOCTYPE xmeml><xmeml version=\"4\"><project><name>P</name><children>");
+    for i in 0..n {
+        doc.push_str(&format!(
+            "<sequence id=\"sequence-{i}\"><name>S{i}</name><rate><timebase>24</timebase></rate><duration>24</duration><media><video><track>\
+             <clipitem id=\"clipitem-{i}\"><name>nest</name><start>0</start><end>24</end><in>0</in><out>24</out><sequence id=\"sequence-{}\"/></clipitem>\
+             </track></video></media></sequence>",
+            i + 1
+        ));
+    }
+    doc.push_str("</children></project></xmeml>");
+    let (imp, rep) = filmcraft_interchange::import(doc.as_bytes(), Format::Fcp7Xml, None).unwrap();
+    assert!(rep.mentions("left out; imported offline"), "{rep:?}");
+    let p = &imp.project;
+    let placeholder = p
+        .sequences()
+        .filter_map(|i| p.sequence(i.id))
+        .flat_map(|s| s.video_tracks.iter().flat_map(|t| t.items.iter()))
+        .find(|ti| p.item(ti.item).and_then(|i| i.as_media()).is_some_and(|m| m.offline))
+        .expect("an offline placeholder");
+    assert!(placeholder.duration > Tick::ZERO, "the clip keeps its length");
+}
+
+#[test]
+fn a_huge_link_group_does_not_write_quadratic_links() {
+    let r = FrameRate::FPS_29_97;
+    let mut p = Project::new("P");
+    let a = media(&mut p, "/m/a.mov", true, true, r);
+    let s = sequence(&mut p, "Main", r, true);
+    let ids: Vec<_> = (0..300).map(|i| clip(&mut p, s, TrackKind::Audio, 0, a, 0..10, i * 10)).collect();
+    link(&mut p, s, &ids);
+    // the truncation warning is reported by the export, so it is the export's report that is checked
+    let (bytes, rep) = export(&p, s, Format::Fcp7Xml, &ExportOptions::default()).expect("export");
+    let text = String::from_utf8(bytes).expect("utf-8");
+    // only the first 64 clips are linked, each to the 64 members: the other 236 stay unlinked
+    assert_eq!(text.matches("<linkclipref>").count(), 64 * 64);
+    assert!(rep.has_warnings(), "{rep}");
 }

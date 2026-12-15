@@ -6,7 +6,7 @@
 //! (Breakout to Mono, Extract Audio) and Replace With Clip.
 //!
 //! Every command mutates through `Session::edit` / `edit_sequence`, so it is one undo step.
-//! [`apply_layout`] places these commands (and a few existing ones) in Premiere's menu order.
+//! `apply_layout` places these commands (and a few existing ones) in Premiere's menu order.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -36,7 +36,7 @@ fn spec(
     enabled: Enabled,
     run: Run,
 ) -> CommandSpec {
-    CommandSpec { id, label, menu, shortcut, params, enabled, run, journal: true }
+    CommandSpec { id, label, menu, shortcut, params, enabled, run, journal: true, named: crate::commands::NamedKeys::NONE }
 }
 
 macro_rules! label_cmd {
@@ -50,6 +50,7 @@ macro_rules! label_cmd {
             enabled: can_label,
             run: |s, p| apply_label(s, p, $l),
             journal: true,
+            named: crate::commands::NamedKeys::NONE,
         }
     };
 }
@@ -75,6 +76,7 @@ use enabled::{
 pub(crate) use file::item_range;
 use file::{bin_from_selection, close_project, offline_file, sequence_from_clip};
 use replace::{Replace, replace_with};
+pub(crate) use subclip::FILE_TC;
 pub use subclip::subclip_defaults;
 use subclip::{audio_channels, edit_subclip, make_subclip, modify_timecode};
 pub(crate) use video_options::add_frame_hold;
@@ -111,7 +113,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Paste Attributes…",
             &["Edit"],
             Some("Cmd+Alt+V"),
-            r#"{"clips":[id]?,"motion":bool=true,"opacity":bool=true,"timeRemapping":bool=true,"volume":bool=true,"channelVolume":bool=true,"panner":bool=true,"effects":bool|[effectId]=true,"scaleTimes":bool=true}"#,
+            r#"{"clips":[id]?,"motion":bool|[paramId]=true,"opacity":bool|[paramId|"masks"]=true,"timeRemapping":bool=true,"volume":bool=true,"channelVolume":bool=true,"panner":bool=true,"effects":bool|[effectId]=true,"label":bool=false,"markers":bool=false,"scaleTimes":bool=true}"#,
             can_paste_attributes,
             paste_attributes,
         ),
@@ -120,7 +122,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Remove Attributes…",
             &["Edit"],
             None,
-            r#"{"clips":[id]?,"motion":bool=true,"opacity":bool=true,"timeRemapping":bool=true,"volume":bool=true,"channelVolume":bool=true,"panner":bool=true,"effects":bool|[effectId]=true}"#,
+            r#"{"clips":[id]?,"motion":bool|[paramId]=true,"opacity":bool|[paramId|"masks"]=true,"timeRemapping":bool=true,"volume":bool=true,"channelVolume":bool=true,"panner":bool=true,"effects":bool|[effectId]=true,"markers":bool=false}"#,
             has_selection,
             remove_attributes,
         ),

@@ -379,6 +379,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "Warp Stabilizer",
             DISTORT,
             vec![
+                b("stabilize", "Stabilize", false),
                 grp(ch("result", "Result", &["Smooth Motion", "No Motion"], 0), "Stabilization"),
                 grp(fs("smoothness", "Smoothness", 50.0, (0.0, 1000.0), (0.0, 200.0), "%", 0), "Stabilization"),
                 grp(ch("method", "Method", &["Position", "Position, Scale, Rotation", "Perspective", "Subspace Warp"], 1), "Stabilization"),
@@ -595,7 +596,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             vec![
                 ang("angle", "Stroke Angle", 135.0),
                 fs("size", "Brush Size", 2.0, (0.0, 5.0), (0.0, 5.0), "", 1),
-                fs("length", "Stroke Length", 10.0, (0.0, 40.0), (0.0, 40.0), "", 0),
+                fs("length", "Stroke Length", 5.0, (0.0, 40.0), (0.0, 40.0), "", 0),
                 fs("density", "Stroke Density", 1.0, (0.0, 2.0), (0.0, 2.0), "", 2),
                 fs("randomness", "Stroke Randomness", 1.0, (0.0, 2.0), (0.0, 2.0), "", 2),
                 ch("surface", "Paint Surface", &["Paint On Original Image", "Paint On Transparent", "Paint On White", "Paint On Black"], 0),
@@ -800,6 +801,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             VIDEO,
             vec![
                 ch("source", "Source", &["Sequence Timecode", "Media Timecode", "Clip Name", "File Name", "Frame Count", "Sequence Name"], 0),
+                ch("time_format", "Time Format", &["Timecode", "Feet + Frames 35mm", "Feet + Frames 16mm", "Frames"], 0),
                 pt("position", "Position", f64::NAN, f64::NAN),
                 ch("alignment", "Alignment", &["Bottom Center", "Bottom Left", "Bottom Right", "Top Center", "Top Left", "Top Right", "Custom"], 0),
                 fs("size", "Size", 6.0, (1.0, 100.0), (1.0, 30.0), "%", 1),
@@ -954,7 +956,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "Gaussian Blur (Legacy)",
             LEGACY,
             vec![
-                fs("blurriness", "Blurriness", 0.0, (0.0, 3000.0), (0.0, 100.0), "", 1),
+                fs("blurriness", "Blurriness", 0.0, (0.0, 10_000.0), (0.0, 100.0), "", 1),
                 ch("dimensions", "Blur Dimensions", &["Horizontal and Vertical", "Horizontal", "Vertical"], 0),
             ],
         ),
@@ -1085,6 +1087,7 @@ pub(super) fn extend_core(v: &mut [EffectDef]) {
                 grp(f("mid_point", "Mid Point", 50.0, 0.0, 100.0, ""), "Matte Cleanup"),
                 grp(f("desaturate", "Desaturate", 25.0, 0.0, 100.0, ""), "Spill Suppression"),
                 grp(f("range", "Range", 50.0, 0.0, 100.0, ""), "Spill Suppression"),
+                grp(f("spill", "Spill", 50.0, 0.0, 100.0, ""), "Spill Suppression"),
                 grp(f("spill_luma", "Luma", 50.0, 0.0, 100.0, ""), "Spill Suppression"),
                 grp(fs("cc_saturation", "Saturation", 100.0, (0.0, 200.0), (0.0, 200.0), "", 1), "Color Correction"),
                 grp(ang("cc_hue", "Hue", 0.0), "Color Correction"),
@@ -1190,7 +1193,7 @@ mod tests {
                 "Unsharp Mask",
             ],
         ),
-        ("Color Correction", &["ASC CDL", "Brightness & Contrast", "Lumetri Color", "Tint", "Video Limiter", "Vignette"]),
+        ("Color Correction", &["ASC CDL", "Brightness & Contrast", "Color Grading", "Tint", "Video Limiter", "Vignette"]),
         ("Distort", &["Corner Pin", "Lens Distortion", "Magnify", "Mirror", "Spherize", "Turbulent Displace", "Twirl", "Warp Stabilizer", "Wave Warp"]),
         ("Generate", &["4-Color Gradient", "Gradient"]),
         ("Image Control", &["Black & White", "Channel Mix", "Color Pass", "Color Replace", "Gamma Correction", "Invert", "Rounded Crop"]),

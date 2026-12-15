@@ -263,6 +263,75 @@ fn paint_adds_traces_and_leaves_empty_cells_transparent() {
     assert_eq!(vp.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).count(), 7 * 9);
 }
 
+/// The trace painter before count tables: every cell's intensity taken on its own, summed in floats.
+fn grids_per_cell(layers: &[(&Grid, [f32; 3])], reference: f32, gain: f32) -> Vec<u8> {
+    let (w, h) = (layers[0].0.cols, layers[0].0.rows);
+    let mut acc = vec![[0f32; 3]; w * h];
+    for (g, col) in layers.iter().filter(|(g, _)| g.cols == w && g.rows == h) {
+        for row in 0..h {
+            for x in 0..w {
+                let c = g.data[row * w + x];
+                if c > 0 {
+                    let i = paint::intensity(c, reference, gain);
+                    let a = &mut acc[(h - 1 - row) * w + x];
+                    for k in 0..3 {
+                        a[k] += col[k] * i;
+                    }
+                }
+            }
+        }
+    }
+    acc.iter()
+        .flat_map(|a| {
+            let m = a[0].max(a[1]).max(a[2]);
+            if m <= 0.0 { [0; 4] } else { [a[0], a[1], a[2], m].map(|v| (v.min(1.0) * 255.0).round() as u8) }
+        })
+        .collect()
+}
+
+#[test]
+fn painted_traces_match_the_per_cell_painter_byte_for_byte() {
+    let mut seed = 0x3456_789au32;
+    let detail = Signal::from_rgba8(
+        97,
+        61,
+        &rgba8(97, 61, |_, _| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            [seed as u8, (seed >> 8) as u8, (seed >> 16) as u8]
+        }),
+    );
+    let colours = [[1.0, 0.16, 0.16], [0.16, 1.0, 0.16], [0.3, 0.38, 1.0], [0.85, 0.85, 0.85]];
+    let check = |layers: &[(&Grid, [f32; 3])], reference: f32| {
+        for gain in [Brightness::Dimmed, Brightness::Normal, Brightness::Bright].map(Brightness::gain) {
+            assert_eq!(paint::grids(layers, reference, gain).2, grids_per_cell(layers, reference, gain), "{} layers, gain {gain}", layers.len());
+        }
+    };
+    for s in [solid(40, 30, [80, 100, 160]), bars(), detail] {
+        for (rows, clamp) in [(64, true), (137, false), (256, true)] {
+            let p = Params { rows, clamp, ..Params::default() };
+            let scopes = [ParadeType::Rgb, ParadeType::Yuv, ParadeType::RgbWhite]
+                .map(|t| parade(&s, t, &p))
+                .into_iter()
+                .chain([WaveformType::Rgb, WaveformType::Luma, WaveformType::Yc].map(|t| waveform(&s, t, &p)));
+            for w in scopes {
+                let reference = paint::waveform_reference(w.per_column);
+                let layers: Vec<(&Grid, [f32; 3])> = w.traces.iter().zip(colours).collect();
+                check(&layers, reference);
+                for layer in &layers {
+                    check(std::slice::from_ref(layer), reference);
+                }
+            }
+        }
+    }
+    // counts past the table (it holds at most one entry per cell)
+    let tall = Grid { name: "Y", cols: 2, rows: 1, data: vec![1000, 7] };
+    let low = Grid { name: "R", cols: 2, rows: 1, data: vec![3, 900] };
+    check(&[(&tall, colours[3])], 4.0);
+    check(&[(&tall, colours[3]), (&low, colours[0])], 4.0);
+}
+
 #[test]
 fn names_round_trip() {
     for k in ScopeKind::ALL {

@@ -5,15 +5,20 @@
 //! cpal reports as `poll() returned POLLERR`; an unplugged device) is restarted by
 //! [`AudioOut::recover`], keeping the played-frame clock and the play-ahead mixer, so sound
 //! resumes where it stopped instead of playback going silent (#840).
+//!
+//! The scrub grain plays on [`CpalScrubOut`], a second output owned by its own thread, because
+//! opening a WASAPI stream can take 0.5-1 s and a playhead drag cannot wait for it (#2633).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use filmcraft_engine::settings::AudioHardwarePrefs;
+use filmcraft_ui_egui::scrub::ScrubOut;
 use filmcraft_ui_egui::{AudioDevices, AudioOut};
 
 /// The playback mixer callback handed to [`AudioOut::start`].
@@ -36,6 +41,7 @@ pub struct CpalOut {
     /// Status-bar note: the host's default device could not be opened and a fallback device is
     /// in use, or no output device was found (playing without sound).
     note: Option<Note>,
+    simulated_note: Mutex<Option<String>>,
     /// The fallback picked when the default device could not be opened, as (host, device) names,
     /// so later lookups (`devices`, `configure`, `start`) reuse it instead of probing every PCM.
     fallback: Mutex<Option<(String, String)>>,
@@ -76,15 +82,83 @@ fn needs_rate_search(default_rate: u32, want: u32) -> bool {
 fn stream_config(hw: &AudioHardwarePrefs, document_rate: Option<u32>, dev: &cpal::Device) -> Result<cpal::SupportedStreamConfig, String> {
     let default = dev.default_output_config().map_err(|e| e.to_string())?;
     let want = if hw.force_document_rate { document_rate.unwrap_or(hw.sample_rate) } else { hw.sample_rate };
-    if !needs_rate_search(default.sample_rate().0, want) {
+    if !needs_rate_search(default.sample_rate(), want) {
         return Ok(default);
     }
     let exact = dev.supported_output_configs().ok().and_then(|it| {
-        it.filter(|c| c.channels() > 0 && (c.min_sample_rate().0..=c.max_sample_rate().0).contains(&want))
+        it.filter(|c| c.channels() > 0 && (c.min_sample_rate()..=c.max_sample_rate()).contains(&want))
             .max_by_key(|c| (c.channels() == default.channels(), c.sample_format() == cpal::SampleFormat::F32, c.sample_format() == default.sample_format()))
-            .and_then(|c| c.try_with_sample_rate(cpal::SampleRate(want)))
+            .and_then(|c| c.try_with_sample_rate(want))
     });
     Ok(exact.unwrap_or(default))
+}
+
+/// Build the output stream for `config`'s sample format, rendering `fill` into it.
+fn stream_for(
+    dev: &cpal::Device,
+    config: &cpal::StreamConfig,
+    format: cpal::SampleFormat,
+    fill: Arc<Mutex<Fill>>,
+    played: Arc<AtomicU64>,
+    health: Arc<Health>,
+) -> Result<cpal::Stream, String> {
+    let channels = usize::from(config.channels);
+    let stream = match format {
+        cpal::SampleFormat::F32 => {
+            let error_health = health.clone();
+            dev.build_output_stream(
+                *config,
+                move |buf: &mut [f32], _| render(&fill, buf, channels, &played, &health),
+                move |e| stream_error(&error_health, e),
+                None,
+            )
+        }
+        cpal::SampleFormat::I8 => converted_stream::<i8>(dev, config, fill, played, health),
+        cpal::SampleFormat::I16 => converted_stream::<i16>(dev, config, fill, played, health),
+        cpal::SampleFormat::I24 => converted_stream::<cpal::I24>(dev, config, fill, played, health),
+        cpal::SampleFormat::I32 => converted_stream::<i32>(dev, config, fill, played, health),
+        cpal::SampleFormat::I64 => converted_stream::<i64>(dev, config, fill, played, health),
+        cpal::SampleFormat::U8 => converted_stream::<u8>(dev, config, fill, played, health),
+        cpal::SampleFormat::U16 => converted_stream::<u16>(dev, config, fill, played, health),
+        cpal::SampleFormat::U32 => converted_stream::<u32>(dev, config, fill, played, health),
+        cpal::SampleFormat::U64 => converted_stream::<u64>(dev, config, fill, played, health),
+        cpal::SampleFormat::F64 => converted_stream::<f64>(dev, config, fill, played, health),
+        other => return Err(format!("unsupported sample format {other:?}")),
+    };
+    stream.map_err(|e| e.to_string())
+}
+
+fn converted_stream<T>(
+    dev: &cpal::Device,
+    config: &cpal::StreamConfig,
+    fill: Arc<Mutex<Fill>>,
+    played: Arc<AtomicU64>,
+    health: Arc<Health>,
+) -> Result<cpal::Stream, cpal::Error>
+where
+    T: cpal::SizedSample + cpal::FromSample<f32>,
+{
+    let channels = usize::from(config.channels);
+    let error_health = health.clone();
+    let mut scratch = Vec::new();
+    dev.build_output_stream(
+        *config,
+        move |buf: &mut [T], _| {
+            // Reuse the conversion buffer. A pathological driver buffer must not panic the audio thread.
+            if buf.len() > 1_048_576 || scratch.try_reserve(buf.len().saturating_sub(scratch.len())).is_err() {
+                buf.fill(T::EQUILIBRIUM);
+                if !health.failed.swap(true, Ordering::SeqCst) {
+                    eprintln!("filmcraft: unable to allocate the audio conversion buffer");
+                }
+                return;
+            }
+            scratch.resize(buf.len(), 0.0);
+            render(&fill, &mut scratch, channels, &played, &health);
+            convert_samples(&scratch, buf);
+        },
+        move |e| stream_error(&error_health, e),
+        None,
+    )
 }
 
 /// The host named in the settings (empty or unknown = the default host).
@@ -105,7 +179,95 @@ struct DeviceChoice {
     fallback: Option<Note>,
 }
 
-/// Fallback order when the default device cannot be opened: the sound-server bridges first
+/// An enumerated device with the label Settings shows and stores for it.
+pub(crate) struct Listed {
+    /// Unique within its list, so each entry can be told apart and chosen.
+    pub(crate) label: String,
+    name: String,
+    /// The backend's identifier (the ALSA PCM id, e.g. `pulse` or `hw:CARD=PCH,DEV=0`), if any.
+    driver: Option<String>,
+    pub(crate) device: cpal::Device,
+}
+
+impl Listed {
+    /// The identifier [`fallback_rank`] ranks: the backend id, else the name.
+    fn id(&self) -> &str {
+        self.driver.as_deref().unwrap_or(&self.name)
+    }
+}
+
+/// Unique labels for devices given as (name, backend id). A name several devices share (ALSA lists
+/// a card's `hw:` and `plughw:` PCMs under one description) gets its backend id appended; labels
+/// that are still equal are numbered.
+fn unique_labels(entries: &[(String, Option<String>)]) -> Vec<String> {
+    let labels: Vec<String> = entries
+        .iter()
+        .map(|(name, driver)| match driver {
+            Some(driver) if entries.iter().filter(|(n, _)| n == name).count() > 1 => format!("{name} ({driver})"),
+            _ => name.clone(),
+        })
+        .collect();
+    let mut used = std::collections::HashSet::new();
+    let reserved: std::collections::HashSet<_> = labels.iter().map(String::as_str).chain(entries.iter().map(|(name, _)| name.as_str())).collect();
+    labels
+        .iter()
+        .map(|label| {
+            if used.insert(label.clone()) {
+                return label.clone();
+            }
+            let mut number = 2;
+            loop {
+                let candidate = format!("{label} #{number}");
+                if !reserved.contains(candidate.as_str()) && used.insert(candidate.clone()) {
+                    return candidate;
+                }
+                number += 1;
+            }
+        })
+        .collect()
+}
+
+/// The devices of one enumeration with their unique labels.
+pub(crate) fn list_devices(devs: impl Iterator<Item = cpal::Device>) -> Vec<Listed> {
+    let described: Vec<(String, Option<String>, cpal::Device)> = devs
+        .filter_map(|d| {
+            let desc = d.description().ok()?;
+            Some((desc.name().to_owned(), desc.driver().map(str::to_owned), d))
+        })
+        .collect();
+    let keys: Vec<(String, Option<String>)> = described.iter().map(|(n, dr, _)| (n.clone(), dr.clone())).collect();
+    unique_labels(&keys).into_iter().zip(described).map(|(label, (name, driver, device))| Listed { label, name, driver, device }).collect()
+}
+
+/// Where in `entries` (label, name, backend id) the saved choice `saved` is: the label Settings
+/// stores, else a backend id (what CPAL 0.16 stored on ALSA: `default`, `pulse`, ...), else a name,
+/// else a card name (the part of a "Card, Device" name before the comma).
+fn position_of(entries: &[(&str, &str, Option<&str>)], saved: &str) -> Option<usize> {
+    entries
+        .iter()
+        .position(|(label, ..)| *label == saved)
+        .or_else(|| entries.iter().position(|(.., driver)| *driver == Some(saved)))
+        // A "name (id)" label from [`unique_labels`] whose name is no longer shared. The name has to
+        // match too: Windows names are "Endpoint (Adapter)" with the adapter as the id.
+        .or_else(|| entries.iter().position(|(_, name, driver)| driver.is_some_and(|id| saved == format!("{name} ({id})"))))
+        .or_else(|| entries.iter().position(|(_, name, _)| *name == saved))
+        // CPAL 0.16 stored a card by its card name alone; CPAL 0.18 names its devices "Card, Device".
+        .or_else(|| entries.iter().position(|(_, name, _)| name.split_once(", ").is_some_and(|(card, _)| card == saved)))
+}
+
+/// The listed device a saved Settings choice stands for.
+pub(crate) fn device_index(devs: &[Listed], saved: &str) -> Option<usize> {
+    let entries: Vec<(&str, &str, Option<&str>)> = devs.iter().map(|l| (l.label.as_str(), l.name.as_str(), l.driver.as_deref())).collect();
+    position_of(&entries, saved)
+}
+
+pub(crate) fn pick_device(mut devs: Vec<Listed>, saved: &str) -> Option<Listed> {
+    let index = device_index(&devs, saved)?;
+    Some(devs.swap_remove(index))
+}
+
+/// Fallback order when the default device cannot be opened, keyed on the backend id (the ALSA PCM
+/// id, or the device name where a backend has none): the sound-server bridges first
 /// (`pipewire`, `pulse`: they share the card with every other app), then other named PCMs, and
 /// raw `hw:`/`plughw:` devices last (opening one takes the card exclusively and silences the
 /// rest of the desktop).
@@ -128,10 +290,13 @@ fn fallback_rank(name: &str) -> u8 {
 /// only after the default fails, in [`fallback_rank`] order, and the pick is cached in `cache`.
 fn output_device(h: &cpal::Host, name: &str, cache: &Mutex<Option<(String, String)>>) -> Option<DeviceChoice> {
     if !name.is_empty()
-        && let Ok(mut devs) = h.output_devices()
-        && let Some(d) = devs.find(|d| d.name().is_ok_and(|n| n == name))
+        && let Ok(devs) = h.output_devices()
+        && let Some(l) = pick_device(list_devices(devs), name)
     {
-        return Some(DeviceChoice { device: d, fallback: None });
+        return Some(DeviceChoice { device: l.device, fallback: None });
+    }
+    if !name.is_empty() {
+        log::warn!("the saved audio output device '{name}' was not found; using the default device");
     }
     if let Some(d) = h.default_output_device()
         && d.default_output_config().is_ok()
@@ -140,16 +305,18 @@ fn output_device(h: &cpal::Host, name: &str, cache: &Mutex<Option<(String, Strin
     }
     let host_name = h.id().name().to_string();
     let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut devs: Vec<(String, cpal::Device)> = h.output_devices().ok()?.filter_map(|d| d.name().ok().map(|n| (n, d))).collect();
+    let mut devs = list_devices(h.output_devices().ok()?);
+    // ALSA's `null` PCM opens fine and discards everything: never a fallback.
+    devs.retain(|l| !l.id().eq_ignore_ascii_case("null"));
     if let Some((cached_host, cached)) = cache.as_ref()
         && *cached_host == host_name
-        && let Some(i) = devs.iter().position(|(n, _)| n == cached)
+        && let Some(i) = devs.iter().position(|l| l.label == *cached)
     {
-        let (found, d) = devs.swap_remove(i);
-        return Some(DeviceChoice { device: d, fallback: Some(Note::Fallback(found)) });
+        let l = devs.swap_remove(i);
+        return Some(DeviceChoice { device: l.device, fallback: Some(Note::Fallback(l.label)) });
     }
-    devs.sort_by_key(|(n, _)| fallback_rank(n));
-    let (found, d) = devs.into_iter().find(|(_, d)| d.default_output_config().is_ok())?;
+    devs.sort_by_key(|l| fallback_rank(l.id()));
+    let Listed { label: found, device: d, .. } = devs.into_iter().find(|l| l.device.default_output_config().is_ok())?;
     log::warn!("the default audio output device cannot be opened; falling back to '{found}'");
     *cache = Some((host_name, found.clone()));
     Some(DeviceChoice { device: d, fallback: Some(Note::Fallback(found)) })
@@ -175,11 +342,12 @@ impl CpalOut {
             health: Arc::new(Health::default()),
             watchdog: Watchdog::default(),
             epoch: Instant::now(),
-            rate: cfg.as_ref().map_or(48_000, |c| c.sample_rate().0),
+            rate: cfg.as_ref().map_or(48_000, |c| c.sample_rate()),
             channels: cfg.as_ref().map_or(2, |c| c.channels()),
             hw: AudioHardwarePrefs::default(),
             document_rate: None,
             note,
+            simulated_note: Mutex::new(None),
             fallback,
         }
     }
@@ -187,35 +355,6 @@ impl CpalOut {
     /// The stream configuration the settings ask for (see [`stream_config`]).
     fn config(&self, dev: &cpal::Device) -> Result<cpal::SupportedStreamConfig, String> {
         stream_config(&self.hw, self.document_rate, dev)
-    }
-
-    fn converted_stream<T>(&self, dev: &cpal::Device, config: &cpal::StreamConfig, fill: Arc<Mutex<Fill>>) -> Result<cpal::Stream, cpal::BuildStreamError>
-    where
-        T: cpal::SizedSample + cpal::FromSample<f32>,
-    {
-        let channels = usize::from(config.channels);
-        let played = self.played.clone();
-        let health = self.health.clone();
-        let error_health = health.clone();
-        let mut scratch = Vec::new();
-        dev.build_output_stream(
-            config,
-            move |buf: &mut [T], _| {
-                // Reuse the conversion buffer. A pathological driver buffer must not panic the audio thread.
-                if buf.len() > 1_048_576 || scratch.try_reserve(buf.len().saturating_sub(scratch.len())).is_err() {
-                    buf.fill(T::EQUILIBRIUM);
-                    if !health.failed.swap(true, Ordering::SeqCst) {
-                        eprintln!("filmcraft: unable to allocate the audio conversion buffer");
-                    }
-                    return;
-                }
-                scratch.resize(buf.len(), 0.0);
-                render(&fill, &mut scratch, channels, &played, &health);
-                convert_samples(&scratch, buf);
-            },
-            move |e| stream_error(&error_health, e),
-            None,
-        )
     }
 
     /// Open the configured output device and play `fill` on it. `expect` is the (sample rate,
@@ -226,47 +365,24 @@ impl CpalOut {
         self.note = fallback;
         let cfg = self.config(&dev)?;
         let channels = cfg.channels() as usize;
-        if channels == 0 || cfg.sample_rate().0 == 0 {
+        if channels == 0 || cfg.sample_rate() == 0 {
             return Err("the output device returned an invalid channel count or sample rate".into());
         }
+        // A retry builds a fresh mixer from these values even if this mixer can no longer run.
+        self.rate = cfg.sample_rate();
+        self.channels = cfg.channels();
         if let Some((rate, ch)) = expect
-            && (rate, ch) != (cfg.sample_rate().0, cfg.channels())
+            && (rate, ch) != (cfg.sample_rate(), cfg.channels())
         {
-            return Err(format!("the output device now runs at {} Hz with {} channels", cfg.sample_rate().0, cfg.channels()));
+            return Err(format!("the output device now runs at {} Hz with {} channels", cfg.sample_rate(), cfg.channels()));
         }
-        let mut config: cpal::StreamConfig = cfg.clone().into();
+        let mut config: cpal::StreamConfig = cfg.into();
         if let cpal::SupportedBufferSize::Range { min, max } = cfg.buffer_size()
             && (*min..=*max).contains(&self.hw.buffer_size)
         {
             config.buffer_size = cpal::BufferSize::Fixed(self.hw.buffer_size);
         }
-        self.rate = cfg.sample_rate().0;
-        self.channels = cfg.channels();
-        let stream = match cfg.sample_format() {
-            cpal::SampleFormat::F32 => {
-                let played = self.played.clone();
-                let health = self.health.clone();
-                let error_health = health.clone();
-                dev.build_output_stream(
-                    &config,
-                    move |buf: &mut [f32], _| render(&fill, buf, channels, &played, &health),
-                    move |e| stream_error(&error_health, e),
-                    None,
-                )
-            }
-            cpal::SampleFormat::I8 => self.converted_stream::<i8>(&dev, &config, fill),
-            cpal::SampleFormat::I16 => self.converted_stream::<i16>(&dev, &config, fill),
-            cpal::SampleFormat::I24 => self.converted_stream::<cpal::I24>(&dev, &config, fill),
-            cpal::SampleFormat::I32 => self.converted_stream::<i32>(&dev, &config, fill),
-            cpal::SampleFormat::I64 => self.converted_stream::<i64>(&dev, &config, fill),
-            cpal::SampleFormat::U8 => self.converted_stream::<u8>(&dev, &config, fill),
-            cpal::SampleFormat::U16 => self.converted_stream::<u16>(&dev, &config, fill),
-            cpal::SampleFormat::U32 => self.converted_stream::<u32>(&dev, &config, fill),
-            cpal::SampleFormat::U64 => self.converted_stream::<u64>(&dev, &config, fill),
-            cpal::SampleFormat::F64 => self.converted_stream::<f64>(&dev, &config, fill),
-            other => return Err(format!("unsupported sample format {other:?}")),
-        }
-        .map_err(|e| e.to_string())?;
+        let stream = stream_for(&dev, &config, cfg.sample_format(), fill, self.played.clone(), self.health.clone())?;
         stream.play().map_err(|e| e.to_string())?;
         self.stream = Some(stream);
         Ok(())
@@ -381,10 +497,11 @@ fn render(fill: &Mutex<Fill>, buf: &mut [f32], channels: usize, played: &AtomicU
     played.fetch_add((buf.len() / channels.max(1)) as u64, Ordering::SeqCst);
 }
 
-fn stream_error(health: &Health, e: cpal::StreamError) {
-    match e {
-        cpal::StreamError::DeviceNotAvailable => health.lost.store(true, Ordering::SeqCst),
-        cpal::StreamError::BackendSpecific { .. } => health.errored.store(true, Ordering::SeqCst),
+fn stream_error(health: &Health, e: cpal::Error) {
+    match e.kind() {
+        cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated => health.lost.store(true, Ordering::SeqCst),
+        cpal::ErrorKind::DeviceChanged => return,
+        _ => health.errored.store(true, Ordering::SeqCst),
     }
     if !health.reported.swap(true, Ordering::SeqCst) {
         eprintln!("filmcraft: audio stream error: {e}");
@@ -447,8 +564,8 @@ impl AudioOut for CpalOut {
     }
     fn devices(&self) -> AudioDevices {
         let h = host(&self.hw.device_class);
-        let outputs = h.output_devices().map(|d| d.filter_map(|x| x.name().ok()).collect()).unwrap_or_default();
-        let inputs = h.input_devices().map(|d| d.filter_map(|x| x.name().ok()).collect()).unwrap_or_default();
+        let outputs = h.output_devices().map(|d| list_devices(d).into_iter().map(|l| l.label).collect()).unwrap_or_default();
+        let inputs = h.input_devices().map(|d| list_devices(d).into_iter().map(|l| l.label).collect()).unwrap_or_default();
         let output_channels =
             output_device(&h, &self.hw.default_output, &self.fallback).and_then(|c| self.config(&c.device).ok()).map(|cfg| cfg.channels()).unwrap_or(0);
         AudioDevices { hosts: cpal::available_hosts().iter().map(|h| h.name().to_string()).collect(), inputs, outputs, output_channels }
@@ -461,14 +578,180 @@ impl AudioOut for CpalOut {
         if let Some(choice) = output_device(&host, &self.hw.default_output, &self.fallback)
             && let Ok(cfg) = self.config(&choice.device)
         {
-            self.rate = cfg.sample_rate().0;
+            self.rate = cfg.sample_rate();
             self.channels = cfg.channels();
             self.note = choice.fallback;
         }
     }
     fn note(&self) -> Option<String> {
-        self.note.as_ref().map(Note::text)
+        self.simulated_note.lock().unwrap_or_else(PoisonError::into_inner).clone().or_else(|| self.note.as_ref().map(Note::text))
     }
+    fn simulate_note(&self, note: Option<String>) {
+        *self.simulated_note.lock().unwrap_or_else(PoisonError::into_inner) = note;
+    }
+}
+
+/// How long the scrub stream stays open after the last grain. A run of scrubs — the usual way of
+/// scrubbing — then never pays the open again, and the device goes back to the desktop when the
+/// user stops.
+const SCRUB_KEEP: Duration = Duration::from_secs(filmcraft_ui_egui::scrub::KEEP_S);
+
+/// How long [`ScrubOut::release`] waits for the scrub thread to close its stream. Dropping an open
+/// stream takes a few milliseconds (2.5-22 ms measured on WASAPI); a stream that is still opening
+/// is not waited for longer than this, and playback goes ahead.
+const RELEASE_WAIT: Duration = Duration::from_millis(250);
+
+/// The scrub grain's output, on its own thread (#2633).
+///
+/// Opening a WASAPI output stream starts the Windows audio engine: 0.5-1 s measured on Realtek,
+/// against ~20 ms when another stream is already running. On the UI thread that froze the playhead
+/// at the start of every click and drag. `cpal::Stream` is `!Send`, so the thread that opens it
+/// keeps owning it; the UI only posts the grain's mixer and returns, and a drag never waits for
+/// the device.
+pub struct CpalScrubOut {
+    tx: Sender<ScrubCmd>,
+    /// The rate the grain is mixed at, read off the device's configuration without opening it.
+    rate: u32,
+}
+
+enum ScrubCmd {
+    Play(Fill),
+    Stop,
+    /// Close the stream now and say so: playback opens its own next.
+    Release(Sender<()>),
+    Configure(AudioHardwarePrefs, Option<u32>),
+}
+
+impl CpalScrubOut {
+    pub fn new(hw: &AudioHardwarePrefs, document_rate: Option<u32>) -> Self {
+        Self::spawn(scrub_rate(hw, document_rate), hw.clone(), document_rate, open_scrub)
+    }
+
+    /// The output at mix rate `rate`, with `open` opening its stream on the scrub thread. The
+    /// tests pass one that never touches a device: cpal's WASAPI device enumerator lives in the
+    /// COM apartment of the thread that first used it, and a test's thread ends with its test.
+    fn spawn<S>(
+        rate: u32,
+        hw: AudioHardwarePrefs,
+        document_rate: Option<u32>,
+        open: impl FnMut(&AudioHardwarePrefs, Option<u32>, Fill) -> Result<(S, Arc<Mutex<Fill>>), String> + Send + 'static,
+    ) -> Self {
+        let (tx, rx) = channel();
+        if let Err(e) = std::thread::Builder::new().name("filmcraft-scrub".into()).spawn(move || run_scrub(rx, hw, document_rate, open)) {
+            log::warn!("the scrub audio thread could not start: {e}");
+        }
+        Self { tx, rate }
+    }
+
+    fn send(&self, cmd: ScrubCmd) {
+        if let Err(e) = self.tx.send(cmd) {
+            log::warn!("the scrub audio thread is gone: {e}");
+        }
+    }
+}
+
+impl ScrubOut for CpalScrubOut {
+    fn sample_rate(&self) -> u32 {
+        self.rate
+    }
+    fn play(&mut self, fill: Fill) {
+        self.send(ScrubCmd::Play(fill));
+    }
+    fn stop(&mut self) {
+        self.send(ScrubCmd::Stop);
+    }
+    fn release(&mut self) {
+        let (ack, done) = channel();
+        self.send(ScrubCmd::Release(ack));
+        if done.recv_timeout(RELEASE_WAIT).is_err() {
+            log::warn!("the scrub audio stream did not close within {RELEASE_WAIT:?}; starting playback anyway");
+        }
+    }
+    fn configure(&mut self, hw: &AudioHardwarePrefs, document_rate: Option<u32>) {
+        self.rate = scrub_rate(hw, document_rate);
+        self.send(ScrubCmd::Configure(hw.clone(), document_rate));
+    }
+}
+
+/// The scrub thread: owns the stream (cpal's `Stream` is `!Send`) and closes it once nothing has
+/// played for [`SCRUB_KEEP`].
+fn run_scrub<S>(
+    rx: Receiver<ScrubCmd>,
+    mut hw: AudioHardwarePrefs,
+    mut document_rate: Option<u32>,
+    mut open: impl FnMut(&AudioHardwarePrefs, Option<u32>, Fill) -> Result<(S, Arc<Mutex<Fill>>), String>,
+) {
+    let mut stream: Option<S> = None;
+    // the mixer the open stream's callback runs: a new grain swaps in the current one
+    let mut slot: Option<Arc<Mutex<Fill>>> = None;
+    loop {
+        let cmd = if stream.is_some() {
+            match rx.recv_timeout(SCRUB_KEEP) {
+                Ok(cmd) => cmd,
+                Err(RecvTimeoutError::Timeout) => {
+                    stream = None;
+                    slot = None;
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match rx.recv() {
+                Ok(cmd) => cmd,
+                Err(_) => break,
+            }
+        };
+        match cmd {
+            ScrubCmd::Play(fill) => match slot.as_ref() {
+                // the stream is still warm: play this grain's mixer on it
+                Some(slot) => *slot.lock().unwrap_or_else(PoisonError::into_inner) = fill,
+                None => match open(&hw, document_rate, fill) {
+                    Ok((s, f)) => {
+                        stream = Some(s);
+                        slot = Some(f);
+                    }
+                    Err(e) => log::warn!("audio output unavailable for scrubbing: {e}"),
+                },
+            },
+            // the grain and the UI's linger are over; the idle timeout above closes the stream
+            ScrubCmd::Stop => {}
+            ScrubCmd::Release(ack) => {
+                stream = None;
+                slot = None;
+                let _ = ack.send(());
+            }
+            ScrubCmd::Configure(new_hw, new_rate) => {
+                hw = new_hw;
+                document_rate = new_rate;
+                stream = None;
+                slot = None;
+            }
+        }
+    }
+}
+
+/// The rate the scrub grain is mixed at: the device's configuration, without opening a stream.
+fn scrub_rate(hw: &AudioHardwarePrefs, document_rate: Option<u32>) -> u32 {
+    let host = host(&hw.device_class);
+    output_device(&host, &hw.default_output, &Mutex::new(None))
+        .and_then(|c| stream_config(hw, document_rate, &c.device).ok())
+        .map_or(48_000, |c| c.sample_rate())
+}
+
+fn open_scrub(hw: &AudioHardwarePrefs, document_rate: Option<u32>, fill: Fill) -> Result<(cpal::Stream, Arc<Mutex<Fill>>), String> {
+    let host = host(&hw.device_class);
+    let dev = output_device(&host, &hw.default_output, &Mutex::new(None)).ok_or("no output device")?.device;
+    let cfg = stream_config(hw, document_rate, &dev)?;
+    let mut config: cpal::StreamConfig = cfg.into();
+    if let cpal::SupportedBufferSize::Range { min, max } = cfg.buffer_size()
+        && (*min..=*max).contains(&hw.buffer_size)
+    {
+        config.buffer_size = cpal::BufferSize::Fixed(hw.buffer_size);
+    }
+    let fill = Arc::new(Mutex::new(fill));
+    let stream = stream_for(&dev, &config, cfg.sample_format(), fill.clone(), Arc::new(AtomicU64::new(0)), Arc::new(Health::default()))?;
+    stream.play().map_err(|e| e.to_string())?;
+    Ok((stream, fill))
 }
 
 #[cfg(test)]
@@ -481,6 +764,37 @@ mod tests {
         let mut names = vec!["plughw:CARD=PCH,DEV=0", "hw:CARD=PCH,DEV=0", "sysdefault:CARD=PCH", "pulse", "pipewire"];
         names.sort_by_key(|n| fallback_rank(n));
         assert_eq!(names, ["pipewire", "pulse", "sysdefault:CARD=PCH", "plughw:CARD=PCH,DEV=0", "hw:CARD=PCH,DEV=0"]);
+    }
+
+    #[test]
+    fn shared_names_get_their_backend_id_so_every_entry_can_be_chosen() {
+        let e = |n: &str, d: &str| (n.to_string(), Some(d.to_string()));
+        let entries = [e("HDA Intel PCH", "hw:CARD=PCH,DEV=0"), e("HDA Intel PCH", "plughw:CARD=PCH,DEV=0"), e("PipeWire Sound Server", "pipewire")];
+        assert_eq!(unique_labels(&entries), ["HDA Intel PCH (hw:CARD=PCH,DEV=0)", "HDA Intel PCH (plughw:CARD=PCH,DEV=0)", "PipeWire Sound Server"]);
+        let collision = [("Mic".into(), None), ("Mic".into(), None), ("Mic #2".into(), None)];
+        assert_eq!(unique_labels(&collision), ["Mic", "Mic #3", "Mic #2"]);
+        let same = [e("Card", "x"), e("Card", "x"), ("Mic".into(), None), ("Mic".into(), None)];
+        assert_eq!(unique_labels(&same), ["Card (x)", "Card (x) #2", "Mic", "Mic #2"]);
+    }
+
+    #[test]
+    fn saved_choices_match_label_then_backend_id_then_name() {
+        let entries = [
+            ("PipeWire Sound Server", "PipeWire Sound Server", Some("pipewire")),
+            ("Card (hw:0)", "Card", Some("hw:0")),
+            ("Card (hw:1)", "Card", Some("hw:1")),
+        ];
+        assert_eq!(position_of(&entries, "Card (hw:1)"), Some(2));
+        assert_eq!(position_of(&entries, "pipewire"), Some(0), "a CPAL 0.16 PCM id");
+        assert_eq!(position_of(&entries, "hw:1"), Some(2));
+        assert_eq!(position_of(&entries, "Card"), Some(1), "a bare name takes the first");
+        let cards = [("HDA Intel PCH, ALC3232 Analog", "HDA Intel PCH, ALC3232 Analog", Some("hw:CARD=PCH,DEV=0"))];
+        assert_eq!(position_of(&cards, "HDA Intel PCH"), Some(0), "a CPAL 0.16 card name");
+        let remaining = [("Card", "Card", Some("hw:1"))];
+        assert_eq!(position_of(&remaining, "Card (hw:1)"), Some(0));
+        let adapter = [("Line In (Realtek Audio)", "Line In (Realtek Audio)", Some("Realtek Audio"))];
+        assert_eq!(position_of(&adapter, "Headphones (Realtek Audio)"), None, "another endpoint of the same adapter");
+        assert_eq!(position_of(&entries, "missing"), None);
     }
 
     #[test]
@@ -518,13 +832,83 @@ mod tests {
     #[test]
     fn stream_errors_ask_for_a_restart_instead_of_failing_playback() {
         let health = Health::default();
-        stream_error(&health, cpal::StreamError::BackendSpecific { err: cpal::BackendSpecificError { description: "`alsa::poll()` returned POLLERR".into() } });
+        stream_error(&health, cpal::Error::with_message(cpal::ErrorKind::BackendError, "poll error"));
         assert!(health.errored.load(Ordering::SeqCst) && !health.lost.load(Ordering::SeqCst));
-        stream_error(&health, cpal::StreamError::DeviceNotAvailable);
+        stream_error(&health, cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
         assert!(health.lost.load(Ordering::SeqCst));
         assert!(!health.failed.load(Ordering::SeqCst), "a stream error alone must not silence playback");
         let output = CpalOut::new();
         assert_eq!(output.played_frames(), None, "no stream, no clock");
+    }
+
+    /// A stand-in for a device stream that reports when it is dropped. The scrub tests never touch
+    /// a real device: cpal's WASAPI device enumerator lives in the COM apartment of the thread that
+    /// first used it, and libtest's per-test threads end with their test, so the next test to use
+    /// it on Windows read freed memory (STATUS_ACCESS_VIOLATION).
+    struct FakeStream(Sender<&'static str>);
+
+    impl Drop for FakeStream {
+        fn drop(&mut self) {
+            let _ = self.0.send("closed");
+        }
+    }
+
+    /// A scrub output whose open waits on a gate, reporting "opened" and "closed".
+    fn fake_scrub_output(gate: Receiver<()>) -> (CpalScrubOut, Receiver<&'static str>) {
+        let (log, events) = channel();
+        let open = move |_: &AudioHardwarePrefs, _: Option<u32>, fill: Fill| {
+            let _ = gate.recv();
+            let _ = log.send("opened");
+            Ok((FakeStream(log.clone()), Arc::new(Mutex::new(fill))))
+        };
+        (CpalScrubOut::spawn(48_000, AudioHardwarePrefs::default(), None, open), events)
+    }
+
+    fn silence() -> Fill {
+        Box::new(|buf: &mut [f32], _| buf.fill(0.0))
+    }
+
+    /// #2633: the frame that moves the playhead asks for the scrub output, so the ask must not
+    /// wait for the device, however long the open takes on the scrub thread. A grain on the open
+    /// stream opens nothing more.
+    #[test]
+    fn asking_for_the_scrub_output_hands_the_open_to_its_thread() {
+        let (gate, receiver) = channel();
+        let (mut out, events) = fake_scrub_output(receiver);
+        assert_eq!(out.sample_rate(), 48_000, "the mix rate is known before the stream opens");
+        out.play(silence());
+        assert!(events.try_recv().is_err());
+        gate.send(()).unwrap();
+        assert_eq!(events.recv_timeout(ms(5_000)), Ok("opened"), "the scrub thread opened it");
+        out.play(silence());
+        out.release();
+        assert_eq!(events.recv_timeout(ms(5_000)), Ok("closed"), "the second grain reused the stream");
+        assert!(events.try_recv().is_err());
+    }
+
+    /// Playback gives the scrub device back first: `release` returns once an open stream is
+    /// closed, at once when none is open, and after at most [`RELEASE_WAIT`] while one is still
+    /// opening; that one closes as soon as its open finishes.
+    #[test]
+    fn releasing_the_scrub_output_closes_it_and_never_waits_long() {
+        let (gate, receiver) = channel();
+        let (mut out, events) = fake_scrub_output(receiver);
+        out.release();
+        assert!(events.try_recv().is_err());
+        out.play(silence());
+        gate.send(()).unwrap();
+        assert_eq!(events.recv_timeout(ms(5_000)), Ok("opened"));
+        out.release();
+        assert_eq!(events.try_recv(), Ok("closed"), "the stream closed before release returned");
+
+        let (gate, receiver) = channel();
+        let (mut slow, slow_events) = fake_scrub_output(receiver);
+        slow.play(silence());
+        slow.release();
+        assert!(slow_events.try_recv().is_err());
+        gate.send(()).unwrap();
+        assert_eq!(slow_events.recv_timeout(ms(5_000)), Ok("opened"));
+        assert_eq!(slow_events.recv_timeout(ms(5_000)), Ok("closed"), "the release closes it once it is open");
     }
 
     fn ms(n: u64) -> Duration {

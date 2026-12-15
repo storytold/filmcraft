@@ -19,19 +19,22 @@ pub struct FxCtx<'a> {
     pub t: Tick,
     /// Working-image pixels per full-resolution clip pixel.
     pub px_scale: f32,
+    /// [`px_scale`](Self::px_scale) without the cap on effect sizes: mask outlines are placed in the
+    /// working image by the true ratio, however far the stored width is off the decoded one.
+    pub mask_scale: f32,
     /// Seconds since the clip start (for animated generators such as Noise/Strobe).
     pub seconds: f64,
     /// Formatted sequence timecode (for the Timecode effect).
     pub timecode: &'a str,
     pub clip_name: &'a str,
-    /// The project (LUT library for Lumetri); `None` in isolated effect tests.
+    /// The project (LUT library for Color Grading); `None` in isolated effect tests.
     pub project: Option<&'a filmcraft_project::Project>,
     /// The clip's surroundings (other frames, other tracks, sequence geometry) for temporal,
     /// track-reading and reframing effects; `None` in isolated tests and adjustment layers.
     pub env: Option<&'a dyn crate::vfx::FxEnv>,
     /// Sequence frame rate (shutter-angle motion blur); also known where `env` is `None`.
     pub frame_rate: f64,
-    /// The sequence's working colour space: Lumetri grades HDR (PQ / HLG) working spaces in their
+    /// The sequence's working colour space: Color Grading grades HDR (PQ / HLG) working spaces in their
     /// own signal, normalised to HDR White ([`filmcraft_color::GradeSpace`]).
     pub working: filmcraft_color::WorkingSpace,
 }
@@ -630,7 +633,7 @@ fn within_unit(v: [f32; 3], hdr: bool, f: impl Fn([f32; 3]) -> [f32; 3]) -> [f32
     o.map(|q| q * m)
 }
 
-/// The luma (encoded, 0..1) down to which the Lumetri highlight / shadow lift scales a pixel by
+/// The luma (encoded, 0..1) down to which the Color Grading highlight / shadow lift scales a pixel by
 /// `new luma / luma`, preserving its hue exactly as it always has; below it the scale is held at
 /// this luma's and the rest of the lift is added equally to the channels, so a trace of chroma in
 /// a near-black pixel is not multiplied into a speck (#2094). About 5/255 in sRGB. Mirrored in
@@ -646,6 +649,9 @@ pub(crate) fn lift_scale(l: f32, nl: f32) -> (f32, f32) {
     (k, nl - l.max(0.0) * k)
 }
 
+/// Lumetri Color: Basic Correction, Creative, Curves, Color Wheels, HSL Secondary, Vignette and
+/// Creative ▸ Sharpen, in Premiere's order, on the grading signal (normalised to HDR White in PQ /
+/// HLG working spaces, so highlights above it are values above 1).
 fn lumetri(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let (basic_on, creative_on, vignette_on) = (on(e, "basic_on"), on(e, "creative_on"), on(e, "vignette_on"));
     let input_lut = if basic_on { crate::luts::resolve(cx.project, text(e, "input_lut")) } else { None };
@@ -698,21 +704,25 @@ fn lumetri(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         let (k, add) = lift_scale(l, nl);
         v = v.map(|q| q * k + add);
         // contrast: smooth S-curve around mid grey (HDR: over 0 … HDR White; speculars above it
-        // keep their distance from white)
+        // keep their distance from white: they continue from the curve's value at 1 with slope 1,
+        // unchanged for positive contrast, moved with white for negative, with no step at white)
+        // `white`: where HDR White ends up (1 unless negative contrast moves it down)
+        let mut white = 1.0f32;
         if contrast.abs() > 1e-4 {
             let k = 1.0 + contrast;
-            v = v.map(|q| {
-                if hdr && q > 1.0 {
-                    return q;
-                }
-                let q = q.clamp(0.0, 1.0);
+            let curve = |q: f32| {
                 let s = q * q * (3.0 - 2.0 * q);
                 if k >= 1.0 { q + (s - q) * (k - 1.0) } else { 0.5 + (q - 0.5) * k }
-            });
+            };
+            let top = curve(1.0);
+            if hdr {
+                white = top;
+            }
+            v = v.map(|q| if hdr && q > 1.0 { top + (q - 1.0) } else { curve(q.clamp(0.0, 1.0)) });
         }
-        // HDR Specular: brightness of the highlights above HDR White
+        // HDR Specular: brightness of the highlights above (the graded) HDR White
         if specular.abs() > 1e-4 {
-            v = v.map(|q| if q > 1.0 { 1.0 + (q - 1.0) * (1.0 + specular).max(0.0) } else { q });
+            v = v.map(|q| if q > white { white + (q - white) * (1.0 + specular).max(0.0) } else { q });
         }
         // faded film: lift blacks and compress
         if faded > 0.0 {
@@ -958,6 +968,7 @@ mod tests {
         FxCtx {
             t: Tick::ZERO,
             px_scale: 1.0,
+            mask_scale: 1.0,
             seconds: 0.0,
             timecode: "00:00:01:00",
             clip_name: "x",
@@ -1202,6 +1213,53 @@ mod tests {
         let (before, after) = (s(&dark_red), s(&img.px));
         assert!((after - before).abs() < 1e-3, "shadow saturation {before} became {after}");
     }
+
+    /// Keyframes curve `id` as `effects.toggleAnimation` then `effects.setParam` do (`first` at
+    /// 0 s, `second` at 4 s) and renders each keyframe's frame: it must equal the same curve left
+    /// static, differ from no curve, and stay off the GPU shader, which has no curves.
+    fn assert_keyframed_curve_renders_like_static(id: &str, first: &[[f32; 2]], second: &[[f32; 2]]) {
+        let later = Tick(4 * filmcraft_time::TICKS_PER_SECOND);
+        let lumetri = find_effect("lumetri").unwrap();
+        let orange = dec([0.6, 0.45, 0.3]);
+        let render = |e: &EffectInstance, t: Tick| {
+            let mut img = Image::filled(2, 2, [orange[0], orange[1], orange[2], 1.0]);
+            apply(&mut img, e, &FxCtx { t, ..cx() });
+            img.px
+        };
+        let plain = render(&lumetri.instance(), Tick::ZERO);
+        let mut animated = lumetri.instance();
+        let p = animated.params.get_mut(id).unwrap();
+        p.toggle_animation(Tick::ZERO);
+        p.set_at(Tick::ZERO, ParamValue::Curve(first.to_vec()));
+        p.set_at(later, ParamValue::Curve(second.to_vec()));
+        let mut frames = Vec::new();
+        for (t, curve) in [(Tick::ZERO, first), (later, second)] {
+            let mut unanimated = lumetri.instance();
+            unanimated.params.get_mut(id).unwrap().value = ParamValue::Curve(curve.to_vec());
+            let want = render(&unanimated, t);
+            assert_ne!(want, plain, "{id}: the static curve changes the picture");
+            let got = render(&animated, t);
+            assert_eq!(got, want, "{id} at {t:?}: the keyframed curve renders as the static one");
+            let op = crate::gpufx::FxOp::eval(&animated, &FxCtx { t, ..cx() }, 2, 2);
+            assert!(!op.is_some_and(|op| op.gpu_ok()), "{id} at {t:?}: planned for the GPU shader, which has no curves");
+            frames.push(got);
+        }
+        assert_ne!(frames[0], frames[1], "{id}: the picture follows the keyframes");
+    }
+
+    /// #4417: a keyframed RGB curve (Red, as reported) renders the keyframe that applies at the
+    /// frame time; it used to render the unanimated identity curve, as if there were no curve.
+    #[test]
+    fn lumetri_keyframed_rgb_curve_renders_at_the_frame_time() {
+        assert_keyframed_curve_renders_like_static("curve_red", &[[0.0, 0.0], [0.5, 0.8], [1.0, 1.0]], &[[0.0, 0.0], [0.5, 0.2], [1.0, 1.0]]);
+    }
+
+    /// #4417: the hue and "vs Sat" curves are read the same way and have no points by default: a
+    /// keyframed Hue vs Sat curve renders at the frame time too.
+    #[test]
+    fn lumetri_keyframed_hue_curve_renders_at_the_frame_time() {
+        assert_keyframed_curve_renders_like_static("hue_vs_sat", &[[0.5, 0.9]], &[[0.5, 0.2]]);
+    }
 }
 
 /// Monotone cubic (Fritsch–Carlson) interpolation through sorted control points, as a LUT of `n`
@@ -1275,15 +1333,20 @@ pub fn hue_lut(points: &[[f32; 2]], n: usize) -> Option<Vec<f32>> {
     Some(lut[n - 1..2 * n - 1].to_vec())
 }
 
-/// Lumetri's other "vs Sat" curves (Luma vs Sat, Sat vs Sat): neutral 0.5 where there are no
+/// Color Grading's other "vs Sat" curves (Luma vs Sat, Sat vs Sat): neutral 0.5 where there are no
 /// points, like the hue curves, but over a straight 0..1 axis. Black and white are not neighbours,
 /// so the curve does not wrap; it stays flat beyond its outermost points.
 pub fn vs_sat_lut(points: &[[f32; 2]], n: usize) -> Option<Vec<f32>> {
     (!points.is_empty()).then(|| curve_lut(points, n))
 }
 
-pub(crate) fn curve_param(e: &EffectInstance, id: &str) -> Option<Vec<[f32; 2]>> {
-    e.param(id).and_then(|p| p.value.as_curve().map(|c| c.to_vec()))
+/// Curve `id` at the frame time: a keyframed curve holds each keyframe until the next (curve
+/// points do not interpolate).
+pub(crate) fn curve_param(e: &EffectInstance, id: &str, cx: &FxCtx) -> Option<Vec<[f32; 2]>> {
+    e.param(id).and_then(|p| match p.value_at(cx.t) {
+        ParamValue::Curve(c) => Some(c),
+        _ => None,
+    })
 }
 
 pub(crate) fn is_identity_curve(c: &[[f32; 2]]) -> bool {
@@ -1334,10 +1397,10 @@ pub fn apply_look(look: u32, c: [f32; 3]) -> [f32; 3] {
 fn lumetri_advanced(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     const N: usize = 1024;
     let (creative_on, curves_on, wheels_on) = (on(e, "creative_on"), on(e, "curves_on"), on(e, "wheels_on"));
-    let lut = |id: &str| curve_param(e, id).filter(|c| curves_on && !is_identity_curve(c)).map(|c| curve_lut(&c, N));
+    let lut = |id: &str| curve_param(e, id, cx).filter(|c| curves_on && !is_identity_curve(c)).map(|c| curve_lut(&c, N));
     let (luma_c, red_c, green_c, blue_c) = (lut("curve_luma"), lut("curve_red"), lut("curve_green"), lut("curve_blue"));
-    let hue = |id: &str| curve_param(e, id).filter(|_| curves_on).and_then(|c| hue_lut(&c, N));
-    let vs_sat = |id: &str| curve_param(e, id).filter(|_| curves_on).and_then(|c| vs_sat_lut(&c, N));
+    let hue = |id: &str| curve_param(e, id, cx).filter(|_| curves_on).and_then(|c| hue_lut(&c, N));
+    let vs_sat = |id: &str| curve_param(e, id, cx).filter(|_| curves_on).and_then(|c| vs_sat_lut(&c, N));
     let (hvs, hvh, hvl, lvs, svs) = (hue("hue_vs_sat"), hue("hue_vs_hue"), hue("hue_vs_luma"), vs_sat("luma_vs_sat"), vs_sat("sat_vs_sat"));
     // Creative ▸ Look: a LUT ("Browse…" / built-in) takes precedence over the procedural menu
     let look_lut = if creative_on { crate::luts::resolve(cx.project, text(e, "look_lut")) } else { None };
@@ -1437,17 +1500,22 @@ fn lumetri_advanced(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 }
 
 /// The HSL Secondary key of one pixel's grading signal (0…1 per channel).
+///
+/// Soften ramps the key up inside each limit. A limit at the end of its range (Saturation Min or
+/// Luma Min at 0, Luma Max at 1) has nothing to soften towards, so it has no ramp: greys, black
+/// and white are fully keyed (#5204).
 #[inline]
 fn hsl_key(v: [f32; 3], hc: f32, hr: f32, smin: f32, lmin: f32, lmax: f32, soft: f32) -> f32 {
     let h = rgb_to_hsl(v[0], v[1], v[2]);
     let dh = (h[0] - hc).abs().min(1.0 - (h[0] - hc).abs());
     let mh = 1.0 - ((dh - hr / 2.0) / soft).clamp(0.0, 1.0);
-    let ms = ((h[1] - smin) / soft).clamp(0.0, 1.0);
-    let ml = ((h[2] - lmin) / soft).clamp(0.0, 1.0).min(((lmax - h[2]) / soft).clamp(0.0, 1.0));
-    mh * ms * ml
+    let ms = if smin <= 0.0 { 1.0 } else { ((h[1] - smin) / soft).clamp(0.0, 1.0) };
+    let above_min = if lmin <= 0.0 { 1.0 } else { ((h[2] - lmin) / soft).clamp(0.0, 1.0) };
+    let below_max = if lmax >= 1.0 { 1.0 } else { ((lmax - h[2]) / soft).clamp(0.0, 1.0) };
+    mh * ms * above_min.min(below_max)
 }
 
-/// Lumetri ▸ HSL Secondary: key on hue / saturation / lightness, Refine (Denoise, Blur) the key,
+/// Color Grading ▸ HSL Secondary: key on hue / saturation / lightness, Refine (Denoise, Blur) the key,
 /// then correct inside it (or show the mask).
 ///
 /// - **Denoise** removes speckle from the key: a median filter (radius 1–3 px at full
@@ -1769,6 +1837,7 @@ mod lumetri_cpu_parity_tests {
         let cx = FxCtx {
             t: Tick::ZERO,
             px_scale: 1.0,
+            mask_scale: 1.0,
             seconds: 0.0,
             timecode: "",
             clip_name: "",
@@ -1801,7 +1870,7 @@ mod lumetri_cpu_parity_tests {
         }
     }
 
-    /// #719: positive Roundness rounds the Lumetri vignette (it used to be ignored), +100
+    /// #719: positive Roundness rounds the Color Grading vignette (it used to be ignored), +100
     /// is a circle and negative values widen the oval, on the CPU path and the GPU op alike.
     #[test]
     fn lumetri_vignette_roundness_shapes_the_vignette() {
@@ -1809,6 +1878,7 @@ mod lumetri_cpu_parity_tests {
         let cx = FxCtx {
             t: Tick::ZERO,
             px_scale: 1.0,
+            mask_scale: 1.0,
             seconds: 0.0,
             timecode: "",
             clip_name: "",
