@@ -505,17 +505,21 @@ impl FilmcraftApp {
     /// stays a repeat, so a transport command runs once per press as it does in the main window).
     /// The dock gives each window's events with the modifiers held in it; a window whose text field
     /// has the keys forwards nothing, so typing never reaches this. A frame's events replay once,
-    /// however many passes the dock runs in it.
+    /// however many passes the dock runs in it: later passes get no new input, so only the first
+    /// pass runs them, and the frame marker held here (not egui temp storage) also stops a
+    /// repeated run of the body within that pass from running them again.
     fn run_forwarded_keys(&mut self, ctx: &egui::Context, windows: Vec<WindowEvents<PanelKind>>) {
         if windows.is_empty() || self.control_input_only || self.dialog_holds_input() {
             return;
         }
-        let frame = ctx.cumulative_frame_nr();
-        let replayed = egui::Id::unique("filmcraft-forwarded-keys-frame");
-        if ctx.data(|data| data.get_temp::<u64>(replayed)) == Some(frame) {
+        if ctx.current_pass_index() != 0 {
             return;
         }
-        ctx.data_mut(|data| data.insert_temp(replayed, frame));
+        let frame = ctx.cumulative_frame_nr();
+        if self.dock_forwarded_keys_frame == Some(frame) {
+            return;
+        }
+        self.dock_forwarded_keys_frame = Some(frame);
         let platform = craft::keymap::egui::platform(ctx);
         let layout = craft::keymap::Layout::new();
         for window in windows {

@@ -18,6 +18,9 @@ struct WindowIo {
     focused: bool,
     viewport: Option<(egui::ViewportId, egui::Rect)>,
     events: Vec<egui::Event>,
+    /// Re-deliver this frame's window events on the next show of the window, discarding the
+    /// current pass so the frame runs a second pass: a dock replaying one frame's batch.
+    replay_window_events: bool,
     hovered_files: Vec<egui::HoveredFile>,
     dropped_files: Vec<egui::DroppedFileHandle>,
 }
@@ -40,11 +43,22 @@ fn native_host() {
         let size = viewport.builder.inner_size.or_else(|| previous.map(|rect| rect.size())).unwrap_or(egui::vec2(400.0, 300.0));
         let min = viewport.builder.position.or_else(|| previous.map(|rect| rect.min)).unwrap_or_default();
         let place = egui::Rect::from_min_size(min, size);
-        let (focused, events, hovered_files, dropped_files) = WINDOW.with(|w| {
+        let (focused, events, hovered_files, dropped_files, replay) = WINDOW.with(|w| {
             let mut w = w.borrow_mut();
             w.viewport = Some((id, place));
-            (w.focused, std::mem::take(&mut w.events), std::mem::take(&mut w.hovered_files), std::mem::take(&mut w.dropped_files))
+            let events = std::mem::take(&mut w.events);
+            // A replaying dock forwards the same batch again on the frame's next pass: put this
+            // frame's events back for the next show, and discard this pass to take that pass.
+            let replay = w.replay_window_events && !events.is_empty();
+            if replay {
+                w.replay_window_events = false;
+                w.events = events.clone();
+            }
+            (w.focused, events, std::mem::take(&mut w.hovered_files), std::mem::take(&mut w.dropped_files), replay)
         });
+        if replay {
+            ctx.request_discard("native_windows_ui: replay the window's events on the next pass");
+        }
         let info = egui::ViewportInfo {
             parent: Some(viewport.ids.parent),
             inner_rect: Some(place),
@@ -424,6 +438,17 @@ fn window_frame(d: &mut Driver, events: Vec<egui::Event>) {
     d.frames(1);
 }
 
+/// One frame whose window events the stand-in re-delivers on a discarded second pass (see
+/// `WindowIo::replay_window_events`), so the dock forwards the same batch twice in one frame.
+fn window_frame_replayed(d: &mut Driver, events: Vec<egui::Event>) {
+    WINDOW.with(|w| {
+        let mut w = w.borrow_mut();
+        w.events.extend(events);
+        w.replay_window_events = true;
+    });
+    d.frames(1);
+}
+
 fn key_event(key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
     egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }
 }
@@ -446,10 +471,13 @@ fn click_in(d: &mut Driver, undock: bool, at: egui::Pos2) {
     d.frames(2);
 }
 
-/// Presses or releases `key` in the main window, or in the floating one when `undock`.
-fn tap_key(d: &mut Driver, undock: bool, key: egui::Key, pressed: bool) {
+/// Presses or releases `key` in the main window, or in the floating one when `undock`;
+/// a replayed press is forwarded again on the frame's second pass.
+fn tap_key(d: &mut Driver, undock: bool, key: egui::Key, pressed: bool, replay: bool) {
     let event = key_event(key, pressed, egui::Modifiers::NONE);
-    if undock {
+    if undock && replay && pressed {
+        window_frame_replayed(d, vec![event]);
+    } else if undock {
         window_frame(d, vec![event]);
     } else {
         d.harness.input_mut().events.push(event);
@@ -458,7 +486,8 @@ fn tap_key(d: &mut Driver, undock: bool, key: egui::Key, pressed: bool) {
 }
 
 /// Taps `key` in the Timeline (in its own window when `undock`) and checks the effect of its one command.
-fn assert_key(d: &mut Driver, undock: bool, key: egui::Key) {
+/// A replayed press reaches the dock twice in its frame and must still run once.
+fn assert_key(d: &mut Driver, undock: bool, key: egui::Key, replay: bool) {
     d.harness.state_mut().stop();
     let rate = d.app().session.sequence_rate();
     let middle = rate.tick_of(12);
@@ -470,12 +499,12 @@ fn assert_key(d: &mut Driver, undock: bool, key: egui::Key) {
     }
     let playing = d.app().playback.playing;
     let before = d.app().session.playhead();
-    tap_key(d, undock, key, true);
+    tap_key(d, undock, key, true, replay);
     // The press queues its command in the pass; the app drains it at the next frame's input hook.
     d.frames(1);
     let (after_playing, speed) = (d.app().playback.playing, d.app().playback.speed);
     let after = d.app().session.playhead();
-    tap_key(d, undock, key, false);
+    tap_key(d, undock, key, false, false);
     d.frames(2);
     match key {
         egui::Key::J => assert_eq!(speed, -1.0, "J shuttles left"),
@@ -508,7 +537,7 @@ fn floating_timeline_keys_run_their_commands_once() {
     d.ok("ui.set", json!({"focused": "Timeline"}));
     d.frames(2);
     for key in keys {
-        assert_key(&mut d, false, key);
+        assert_key(&mut d, false, key, false);
     }
     d.float("Timeline", [900.0, 120.0, 680.0, 420.0]);
     // A press in the tracks focuses the floating Timeline. The window leaves the arrow keys over
@@ -516,14 +545,19 @@ fn floating_timeline_keys_run_their_commands_once() {
     let tracks = rect(&d.element("timeline.tracks")).center();
     click_in(&mut d, true, tracks);
     for key in keys {
-        assert_key(&mut d, true, key);
+        assert_key(&mut d, true, key, false);
+    }
+    // The same press forwarded again on the discarded second pass of its frame (Space would
+    // toggle twice, an arrow step twice) still runs its command once.
+    for key in [egui::Key::Space, egui::Key::ArrowRight] {
+        assert_key(&mut d, true, key, true);
     }
     d.ok("ui.menu.invoke", json!({"id": "window.panel.dock", "params": {"panel": "Timeline"}}));
     d.frames(4);
     d.ok("ui.set", json!({"focused": "Timeline"}));
     d.frames(2);
     for key in keys {
-        assert_key(&mut d, false, key);
+        assert_key(&mut d, false, key, false);
     }
     // A text field in a floating panel keeps its keys: typing never toggles a shortcut.
     d.float("Project", [900.0, 120.0, 680.0, 420.0]);
