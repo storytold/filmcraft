@@ -254,6 +254,9 @@ impl EffectInstance {
         match (self.effect.as_str(), pd.id) {
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
+            // Earlier Push transitions without stored settings entered from the west.
+            ("push", "direction") => &ParamValue::Choice(3),
+            ("push", "motion_blur") => &ParamValue::Float(50.0),
             // Before Direction was available this transition always turned about the centre.
             ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
             ("plateau_wipe", "style") => &ParamValue::Choice(0),

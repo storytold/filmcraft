@@ -406,6 +406,31 @@ fn transition_settings_in_effect_controls() {
     let def = filmcraft_engine::project::vtransition::find_transition("push", filmcraft_engine::project::EffectKind::VideoTransition).unwrap();
     let want = serde_json::to_value(&def.instance().params.get("direction").unwrap().value).unwrap();
     assert_eq!(d.transition(id).unwrap()["params"]["direction"], want, "Reset puts Push's own defaults back");
+    assert_eq!(want, json!({"Choice":1}));
+    assert_eq!(d.transition(id).unwrap()["params"]["motion_blur"], json!({"Float":26.0}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.transition(id).unwrap()["params"]["direction"], json!({"Choice":0}));
+}
+
+#[test]
+fn push_reopens_sparse_and_explicit_projects_without_retargeting_them() {
+    let mut session = demo_session();
+    let id = session.state.active_sequence.unwrap();
+    for sparse in [false, true] {
+        let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(id).unwrap();
+        let push = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.effect.effect == "push").unwrap();
+        if sparse {
+            push.effect.params.clear();
+        } else {
+            push.effect.param_mut("direction").unwrap().value = filmcraft_engine::project::ParamValue::Choice(2);
+            push.effect.param_mut("motion_blur").unwrap().value = filmcraft_engine::project::ParamValue::Float(17.);
+        }
+        let reopened = filmcraft_format::decode(&filmcraft_format::encode(&session.project, false)).unwrap();
+        let track = reopened.project.sequence(id).unwrap();
+        let e = &track.video_tracks.iter().flat_map(|t| &t.transitions).find(|t| t.effect.effect == "push").unwrap().effect;
+        let values = ["direction", "motion_blur"].map(|key| e.f64_at(key, Default::default()));
+        assert_eq!(values, if sparse { [3., 50.] } else { [2., 17.] });
+    }
 }
 
 #[test]

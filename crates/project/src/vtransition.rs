@@ -306,7 +306,8 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
             m,
             vec![direction(), num("gap", "Gap", 40.0, 400.0, "px"), colour("gap_color", "Gap Color", [0.03, 0.03, 0.03, 1.0]), motion_blur()],
         ),
-        tr("push", "Push", SLIDE, m, vec![direction(), motion_blur()]),
+        // Direction names the incoming edge. From East moves both shots to the left.
+        tr("push", "Push", SLIDE, m, vec![ch("direction", "Direction", DIR_OPTS, 1), num("motion_blur", "Motion Blur", 26.0, 100.0, "%")]),
         tr("roll", "Roll", SLIDE, m, vec![direction(), motion_blur()]),
         tr("slide", "Slide", SLIDE, m, vec![direction(), motion_blur()]),
         tr("split", "Split", SLIDE, m, vec![ch("orientation", "Orientation", AXIS_OPTS, 0), motion_blur()]),
