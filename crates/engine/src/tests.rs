@@ -1973,20 +1973,18 @@ fn negative_place_and_marker_times_are_refused() {
     assert!(s.active_sequence().unwrap().markers.iter().any(|m| m.start == Tick::ZERO && m.name == "start"));
 }
 
-/// A refused command leaves the session as it found it. A saved project stays saved, its undo
-/// and redo history stay as they were, and when nothing was edited before the refusal the
-/// revision doesn't move either. Edits made before it are taken back, so the project is the
-/// saved one again (found on #6458: every refused `file.newSequence` marked it modified).
+/// A refused command that edited nothing leaves the session as it found it: a saved project stays
+/// saved, and its revision and undo and redo history don't move (#6504). One that edited before
+/// it was refused takes the edits back and the history stays as it was, but the session stays
+/// modified, as before: the auto-save worker may already have written those edits.
 #[test]
-fn a_refused_command_leaves_a_saved_project_saved() {
+fn a_refused_command_that_edited_nothing_leaves_a_saved_project_saved() {
     let mut s = Session::default();
     s.execute("file.newSequence", json!({"name": "Test"})).unwrap();
     let item = s.execute("file.newBarsAndTone", json!({"seconds": 20.0})).unwrap()["item"].as_u64().unwrap();
     s.execute("file.newBin", json!({"name": "Undone"})).unwrap();
     s.execute("edit.undo", json!({})).unwrap();
     let path = crate::media_test_util::tmp_dir("refused-edit").join("p.fcproj");
-    s.execute("file.saveAs", json!({"path": path.to_string_lossy()})).unwrap();
-    assert!(!s.is_dirty() && !s.history.redo.is_empty(), "a saved project with a step to redo");
     let template = s.execute("graphics.template.list", json!({"source": "builtin"})).unwrap()[0]["id"].as_str().unwrap().to_string();
     // (command, parameters, whether it edits before it refuses)
     let rows = [
@@ -2001,13 +1999,14 @@ fn a_refused_command_leaves_a_saved_project_saved() {
     let wrong: Vec<String> = rows
         .into_iter()
         .filter_map(|(cmd, params, edits)| {
+            s.execute("file.saveAs", json!({"path": path.to_string_lossy()})).unwrap();
             let (project, undo, redo, revision) = (s.project.clone(), s.history.undo.len(), s.history.redo.len(), s.revision);
             let mut why = Vec::new();
             if s.execute(cmd, params.clone()).is_ok() {
                 why.push("not refused");
             }
-            if s.is_dirty() {
-                why.push("marked modified");
+            if s.is_dirty() != edits {
+                why.push(if edits { "not modified" } else { "marked modified" });
             }
             if *s.project != *project {
                 why.push("project changed");
@@ -2022,8 +2021,19 @@ fn a_refused_command_leaves_a_saved_project_saved() {
         })
         .collect();
     assert!(wrong.is_empty(), "{wrong:?}");
+    // a command run inside another one's undo step: a narration adds a track, then can't write
+    // its file. The track is taken back, and the session stays modified.
+    for i in 1..=s.active_sequence().unwrap().audio_tracks.len() {
+        s.execute("timeline.setTrack", json!({"track": format!("A{i}"), "locked": true})).unwrap();
+    }
+    let file = crate::media_test_util::tmp_dir("refused-edit-narration").join("file");
+    std::fs::write(&file, b"").unwrap();
+    s.execute("file.saveAs", json!({"path": path.to_string_lossy()})).unwrap();
+    let project = s.project.clone();
+    assert!(s.execute("tts.create", json!({"text": "One two three.", "dir": file.join("sub").to_string_lossy()})).is_err());
+    assert!(*s.project == *project && s.is_dirty(), "the new track is taken back and the session stays modified");
     // a project with unsaved changes stays modified
     s.execute("file.newBin", json!({"name": "Selects"})).unwrap();
-    assert!(s.execute("timeline.place", json!({"items": [item, 999_999], "track": "V1", "time": 0})).is_err());
+    assert!(s.execute("file.newSequence", json!({"width": 0})).is_err());
     assert!(s.is_dirty(), "the new bin is still not saved");
 }

@@ -408,9 +408,6 @@ struct Checkpoint {
     undo: usize,
     redo: Vec<HistoryStep>,
     revision: u64,
-    /// The session had no unsaved changes.
-    clean: bool,
-    file_write_chances: u64,
 }
 
 /// Undo history of whole-project snapshots. Each step is its label, the project before (undo) or
@@ -657,10 +654,6 @@ pub struct Session {
     /// The `document_epoch` the demo project (`file.openDemoProject`) was installed at; see [`Session::demo_open`].
     pub demo_epoch: Option<u64>,
     pub saved_revision: u64,
-    /// How many times the auto-save worker could write a changed snapshot to the project file: a
-    /// changed snapshot sent while it saves the project file, or a preference change that makes it
-    /// save the file while one may be waiting.
-    file_write_chances: u64,
     pub path: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
     project_folders: bool,
@@ -864,7 +857,6 @@ impl Session {
             document_epoch: 0,
             demo_epoch: None,
             saved_revision: 1,
-            file_write_chances: 0,
             path: None,
             #[cfg(not(target_arch = "wasm32"))]
             project_folders: false,
@@ -997,9 +989,6 @@ impl Session {
         }
         if dirty {
             p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone());
-            if autosave::writes_project_file(&self.prefs.auto_save, self.path.as_deref()) {
-                self.file_write_chances += 1;
-            }
         } else {
             p.send_clean();
         }
@@ -1071,11 +1060,6 @@ impl Session {
         }
         if let Some(w) = &self.persistence {
             w.set_prefs(self.prefs.auto_save.clone());
-            // the worker decides when it writes: a changed snapshot sent while it didn't save the
-            // project file may be written now
-            if self.is_dirty() && autosave::writes_project_file(&self.prefs.auto_save, self.path.as_deref()) {
-                self.file_write_chances += 1;
-            }
         }
         match &self.prefs_path {
             Some(path) => self.prefs.save(path),
@@ -1478,14 +1462,12 @@ impl Session {
             undo: self.history.undo.len(),
             redo: self.history.redo.clone(),
             revision: self.revision,
-            clean: !self.is_dirty(),
-            file_write_chances: self.file_write_chances,
         }
     }
 
     /// Take back the edits made since `to`, and their undo steps. No step from before it may have
-    /// left the history since. The session ends as modified as it was at `to`: a refusal doesn't
-    /// mark a saved project as changed.
+    /// left the history since. When nothing was edited, a saved project stays saved. After a real
+    /// edit the session stays modified: the auto-save worker may already have written that edit.
     fn roll_back(&mut self, to: Checkpoint) {
         self.history.undo.truncate(to.undo);
         self.history.redo = to.redo;
@@ -1501,14 +1483,7 @@ impl Session {
         self.take_latest_reads();
         self.fix_media_after_history_change(None, &previous);
         self.state = to.state;
-        // a new revision all the same, so nothing cached for the edits taken back is reused
         self.bump();
-        // a saved session is saved again, unless the auto-save worker could have written an edit
-        // taken back to the project file: then the session stays modified and the project as it
-        // is now gets saved over it
-        if to.clean && self.file_write_chances == to.file_write_chances {
-            self.saved_revision = self.revision;
-        }
     }
 
     /// Where the undo history stands now, for [`Session::revert_to`].
