@@ -308,3 +308,52 @@ fn the_input_meter_follows_the_input_while_recording() {
     assert!(s.previews.live.take_input_meter().is_empty(), "stopped: the meter stays idle");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn track_muted(s: &Session, ti: usize) -> bool {
+    s.active_sequence().unwrap().audio_tracks[ti].muted
+}
+
+/// With Mute Record Track on, the record track is muted while recording and its previous
+/// mute is restored when the take stops — with no undo step of its own (#6418).
+#[test]
+fn mute_record_track_mutes_during_recording_and_restores_after() {
+    let (mut s, rt, ti) = demo();
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).unwrap();
+    assert!(s.prefs.voice_over.mute_record_track);
+    let undo_before = s.history.undo.len();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    assert!(track_muted(&s, ti), "record track muted while recording");
+    assert_eq!(s.history.undo.len(), undo_before, "muting adds no undo step");
+    let v = s.execute("audio.voiceover.stop", json!({"time": sec(1.0)})).unwrap();
+    assert_eq!(v["placed"], true);
+    assert!(!track_muted(&s, ti), "mute restored after the take");
+    assert_eq!(s.history.undo.len(), undo_before + 1, "only the take placement is undoable");
+    s.undo();
+    assert!(!track_muted(&s, ti), "undoing the take does not re-mute the track");
+}
+
+/// A record track muted before recording stays muted afterwards (#6418).
+#[test]
+fn mute_record_track_keeps_a_previously_muted_track_muted() {
+    let (mut s, rt, ti) = demo();
+    s.execute("mixer.setStrip", json!({"strip": rt, "muted": true})).unwrap();
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).unwrap();
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    assert!(track_muted(&s, ti), "a track muted before recording stays muted");
+}
+
+/// The option is off by default, and toggling it mid-take applies/restores immediately (#6418).
+#[test]
+fn mute_record_track_defaults_off_and_toggles_mid_take() {
+    let (mut s, rt, ti) = demo();
+    assert!(!s.prefs.voice_over.mute_record_track, "off by default");
+    s.execute("audio.voiceover.start", json!({"track": rt, "time": 0, "preroll": 0})).unwrap();
+    assert!(!track_muted(&s, ti));
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": true})).unwrap();
+    assert!(track_muted(&s, ti), "turning it on mid-take mutes now");
+    s.execute("audio.voiceover.settings", json!({"muteRecordTrack": false})).unwrap();
+    assert!(!track_muted(&s, ti), "turning it off mid-take restores now");
+    s.execute("audio.voiceover.stop", json!({"discard": true})).unwrap();
+    assert!(!track_muted(&s, ti));
+}
