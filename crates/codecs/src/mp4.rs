@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use filmcraft_color::ColorInfo;
 use filmcraft_frame::{AudioBuffer, Region, VideoFrame};
-use filmcraft_isobmff::{ByteSource, CleanAperture, CodecConfig, Mp4File, Sample, TrackKind};
+use filmcraft_isobmff::{ByteSource, CleanAperture, CodecConfig, Mp4File, SONY_RTMD_TIMECODE_PREFIX_LEN, Sample, TrackKind, parse_sony_rtmd_timecode};
 use filmcraft_media::{AudioStreamInfo, FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource, SharedSource, VideoStreamInfo};
 use filmcraft_time::{FrameRate, Tick};
 
@@ -212,33 +212,6 @@ fn clean_aperture(c: CleanAperture, (w, h): (u32, u32)) -> Option<Region> {
     (!r.is_full(w as usize, h as usize)).then_some(r)
 }
 
-/// First bytes of a Sony `rtmd` sample needed for the start-timecode block (`frames` is last).
-const RTMD_HEADER_LEN: usize = 0x12;
-
-/// Sony XAVC `rtmd` (real-time metadata) start timecode fields, read from the first sample: hours,
-/// minutes, seconds, a drop-frame flag and frames. Sony stores them as raw decimal bytes in the
-/// sample's fixed header. The layout is proprietary and undocumented, so it is reproduced here from
-/// real footage; it is the same block ffmpeg reports as the `timecode` tag of an `rtmd` stream.
-///
-/// Fields outside SMPTE bounds — including the labels drop-frame counting skips — are rejected
-/// (no fabricated start time from damaged metadata).
-fn rtmd_fields(sample: &[u8], rate: FrameRate) -> Option<(i64, i64, i64, i64, bool)> {
-    let f = sample.get(0x0d..0x12)?;
-    let (h, m, s) = (f[0] as i64, f[1] as i64, f[2] as i64);
-    let frames = f[4] as i64;
-    let drop = f[3] != 0;
-    let base = rate.timecode_base();
-    if h > 23 || m > 59 || s > 59 || frames >= base {
-        return None;
-    }
-    // Drop-frame counting skips the first `base / 15` frame labels of every minute except each
-    // tenth minute, so those labels never occur in valid footage (SMPTE ST 12-1).
-    if drop && rate.supports_drop_frame() && s == 0 && m % 10 != 0 && frames < base / 15 {
-        return None;
-    }
-    Some((h, m, s, frames, drop))
-}
-
 /// Start timecode from a Sony `rtmd` track as a frame count at `rate` (issue #460), and whether it
 /// counts drop-frame, used when the file has no `tmcd` track. `None` if there is no `rtmd` track or
 /// it has no usable first sample.
@@ -246,13 +219,15 @@ fn rtmd_fields(sample: &[u8], rate: FrameRate) -> Option<(i64, i64, i64, i64, bo
 fn rtmd_start_timecode(file: &Mp4File, bytes: &crate::Src, rate: FrameRate) -> Option<(i64, bool)> {
     let t = file.tracks.iter().find(|t| t.entries.first().is_some_and(|e| e.format.0 == *b"rtmd"))?;
     let s = t.samples.first()?;
-    if s.size < RTMD_HEADER_LEN as u32 {
+    if s.size < SONY_RTMD_TIMECODE_PREFIX_LEN as u32 {
         return None;
     }
-    let mut buf = [0u8; RTMD_HEADER_LEN];
+    let mut buf = [0u8; SONY_RTMD_TIMECODE_PREFIX_LEN];
     bytes.read_at(s.offset, &mut buf).ok()?;
-    let (h, m, s, f, drop) = rtmd_fields(&buf, rate)?;
-    Some((filmcraft_time::fields_to_frames(h, m, s, f, rate, drop), drop))
+    let base = u32::try_from(rate.timecode_base()).unwrap_or(u32::MAX);
+    let tc = parse_sony_rtmd_timecode(&buf, base, rate.supports_drop_frame())?;
+    let frames = filmcraft_time::fields_to_frames(tc.hours.into(), tc.minutes.into(), tc.seconds.into(), tc.frames.into(), rate, tc.drop_frame);
+    Some((frames, tc.drop_frame))
 }
 
 impl Mp4Source {
