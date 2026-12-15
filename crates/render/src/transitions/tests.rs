@@ -394,12 +394,41 @@ fn roll_3d_revisits_both_shots_and_keeps_the_old_cube() {
 }
 
 #[test]
+fn roll_3d_curvature_moves_the_join_without_changing_source_order() {
+    let mut e = filmcraft_project::find_effect("roll_3d").unwrap().instance();
+    e.param_mut("blur_enabled").unwrap().value = ParamValue::Bool(false);
+    let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
+    let b = paint(W, H, |_, _| [0., 0., 1., 1.]);
+    // Check both sides of centre, including a return pass.
+    for p in [0.5, 0.57] {
+        let positions = [-100., 0., 100.].map(|amplitude| {
+            e.param_mut("amplitude").unwrap().value = ParamValue::Float(amplitude);
+            let image = apply(&e, &a, &b, p);
+            let incoming = |x| image.get(x, H / 2)[2] > 0.5;
+            assert_eq!(incoming(0), p == 0.5);
+            let mut joins = (1..W).filter(|&x| incoming(x - 1) != incoming(x));
+            let split = joins.next().expect("one seam");
+            assert_eq!(joins.next(), None);
+            split.abs_diff(W / 2)
+        });
+        assert!(positions[0] > positions[1] && positions[1] > positions[2], "p={p}, distances={positions:?}");
+    }
+}
+
+#[test]
 fn roll_3d_blurs_a_moving_rail_without_separate_copies() {
     let mut e = filmcraft_project::find_effect("roll_3d").unwrap().instance();
-    let rail = paint(640, 16, |x, _| [if (160.0..161.0).contains(&x) { 1.0 } else { 0.0 }, 0., 0., 1.]);
-    let frame = apply(&e, &rail, &rail, 0.5);
-    let lit: Vec<usize> = (0..640).filter(|&x| frame.get(x, 8)[0] > 1e-4).collect();
-    assert!(lit.len() > 2 && lit.windows(2).all(|pair| pair[1] == pair[0] + 1), "{lit:?}");
+    let rail = |pos| paint(640, 16, |x, _| [if (pos..pos + 1.).contains(&x) { 1.0 } else { 0.0 }, 0., 0., 1.]);
+    let interior = rail(320.);
+    let edge = rail(160.);
+    let dark = paint(640, 16, |_, _| [0., 0., 0., 1.]);
+    // The quarter-width marks of the two shots meet opposite screen edges
+    // at this instant. Check each separately so we only measure one streak.
+    for (a, b) in [(&interior, &interior), (&edge, &dark), (&dark, &edge)] {
+        let frame = apply(&e, a, b, 0.5);
+        let lit: Vec<usize> = (0..640).filter(|&x| frame.get(x, 8)[0] > 1e-4).collect();
+        assert!(lit.len() > 2 && lit.windows(2).all(|pair| pair[1] == pair[0] + 1), "{lit:?}");
+    }
     e.param_mut("angle").unwrap().value = ParamValue::Float(0.);
     e.param_mut("rolls").unwrap().value = ParamValue::Float(1.);
     e.param_mut("amplitude").unwrap().value = ParamValue::Float(0.);

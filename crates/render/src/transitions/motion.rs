@@ -137,13 +137,20 @@ fn rolling(t: &Tx) -> Image {
     let strength = bell(t.p);
     // A small lead per pass carries the join farther by the cut for each
     // additional roll. The lead falls away towards the two clean endpoints.
-    let travel = 0.5 * (1.0 - (PI * t.p).cos()) + 0.04 * strength;
+    let travel = 0.5 * (1.0 - (PI * t.p).cos()) + 0.05 * strength;
     let phase = passes * travel;
+    let curvature = amplitude * strength;
+    // Bend along the roll as well as across it. In normalized coordinates
+    // s + k*s*(1-s²) fixes both ends and stays monotone for -1 <= k <= 1/2.
+    let stretch = curvature / (1.0 + curvature.max(0.0));
     let strip = paint(t.w, t.h, |x, y| {
         let (x, y) = (x - w * 0.5, y - h * 0.5);
         let along = x * dx + y * dy;
         let across = y * dx - x * dy;
-        let bend = amplitude * strength * (1.0 - (2.0 * along / span).powi(2));
+        let profile = 1.0 - (2.0 * along / span).powi(2);
+        let bend = curvature * profile;
+        // Use the same coordinate to select the shot and sample its image.
+        let along = along * (1.0 + stretch * profile);
         let tile = (phase + 0.5 - along / span).floor();
         let src = if tile as i32 % 2 == 0 { t.a } else { t.b };
         let u = along - (phase - tile) * span;
