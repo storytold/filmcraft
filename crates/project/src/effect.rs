@@ -242,6 +242,11 @@ impl EffectInstance {
             // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
             ("camera_blur", "percent") => &ParamValue::Float(0.0),
             ("edge_feather", "amount") => &ParamValue::Float(0.0),
+            // GuitarSuite started with 30 % compressor, 40 % distortion and the Clean Combo before #6467, and the Loudness Meter aimed at −23 LUFS
+            ("guitar_suite", "compressor") => &ParamValue::Float(30.0),
+            ("guitar_suite", "distortion") => &ParamValue::Float(40.0),
+            ("guitar_suite", "amp") => &ParamValue::Choice(1),
+            ("loudness_radar", "target") => &ParamValue::Float(-23.0),
             _ => &pd.default,
         }
     }
