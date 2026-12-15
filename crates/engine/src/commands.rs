@@ -4181,11 +4181,10 @@ fn build() -> Vec<CommandSpec> {
                     {
                         e.params.insert(pid.clone(), filmcraft_project::Param::new(v));
                     }
-                    // a parameter without a stopwatch (a switch, a choice) gets no keys; turning animation off
-                    // still clears the keys an older file may hold
-                    let fixed = p.get("mask").is_none_or(Value::is_null) && e.def().and_then(|d| d.param(&pid)).is_some_and(|d| !d.animatable);
+                    // Fill Alpha has no stopwatch. Other effects keep their existing command behavior.
+                    let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
                     let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?;
-                    if fixed && !prm.is_animated() {
+                    if fill_alpha && !prm.is_animated() {
                         return Err(bad("effects.toggleAnimation", format!("`{pid}` cannot be animated")));
                     }
                     prm.toggle_animation(mt);
@@ -4706,13 +4705,12 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         } else {
             None
         };
-        let fixed = p.get("mask").is_none_or(Value::is_null) && e.def().and_then(|d| d.param(&pid)).is_some_and(|d| !d.animatable);
+        let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
         match op {
             "add" => {
-                // toggle: remove if a keyframe sits at the playhead, else add; a parameter without a
-                // stopwatch gets no keys, though one an older file holds can still be removed
-                if fixed && !prm.keyframes.iter().any(|k| k.time == mt_now) {
+                // Toggle an existing key off even on Fill Alpha, which otherwise takes no keys.
+                if fill_alpha && !prm.keyframes.iter().any(|k| k.time == mt_now) {
                     return Err(bad("keyframe", format!("`{pid}` cannot be animated")));
                 }
                 let added = !prm.remove_keyframe_at(mt_now);

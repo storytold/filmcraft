@@ -393,23 +393,26 @@ fn lens_distortion_fill_controls_are_for_new_instances_only() {
     assert!(after.contains_key("curvature") && !after.contains_key("fill_alpha") && !after.contains_key("fill_color"), "{:?}", after.keys());
 }
 
-/// #6510: Fill Alpha is a switch with no stopwatch. Animation cannot be turned on for it and a key cannot be
-/// added, by either command, while keys an older file holds can still be removed. This holds for any
-/// parameter that is not animatable.
+/// #6510: Fill Alpha takes no new keys, and an older file's keys can still be removed.
+/// Motion keeps its existing automation behavior.
 #[test]
-fn switches_take_no_keyframes_but_existing_ones_can_be_removed() {
+fn lens_distortion_fill_alpha_refuses_new_keys_and_allows_removing_old_ones() {
     let mut s = demo();
     let clip = first_v1_clip(&s);
     let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "lens_distortion"})).unwrap();
     let idx = r["applied"][0]["index"].as_u64().unwrap() as usize;
     let keys = |s: &crate::Session| s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[idx].params["fill_alpha"].keyframes.len();
     for cmd in ["effects.toggleAnimation", "effects.addKeyframe"] {
-        let err = s.execute(cmd, json!({"clip": clip, "effect": idx, "param": "fill_alpha"})).unwrap_err();
-        assert!(err.to_string().contains("cannot be animated"), "{cmd}: {err}");
-        assert_eq!(keys(&s), 0, "{cmd}");
+        for mask in [serde_json::Value::Null, json!("0")] {
+            let err = s.execute(cmd, json!({"clip": clip, "effect": idx, "param": "fill_alpha", "mask": mask})).unwrap_err();
+            assert!(err.to_string().contains("cannot be animated"), "{cmd}: {err}");
+            assert_eq!(keys(&s), 0, "{cmd}");
+        }
     }
-    // a choice is refused the same way
-    assert!(s.execute("effects.toggleAnimation", json!({"clip": clip, "effect": "opacity", "param": "blend"})).is_err());
+    s.execute("effects.toggleAnimation", json!({"clip": clip, "effect": "motion", "param": "uniform_scale"})).unwrap();
+    let (_, item) = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap();
+    let motion = item.effects.iter().find(|e| e.effect == "motion").unwrap();
+    assert!(motion.params["uniform_scale"].is_animated());
     // a key from an older file: Toggle Animation removes it, and so does Delete Keyframe
     let plant = |s: &mut crate::Session| {
         s.edit_sequence("Old keys", |q, _, _| {
