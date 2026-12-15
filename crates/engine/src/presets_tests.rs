@@ -444,8 +444,8 @@ fn parse_prfpset_extracts_presets_cleanly() {
 }
 
 /// The stable Premiere match name imports the renamed effect even when the component has no
-/// DisplayName. Older and current display names remain valid fallbacks, while a numeric near-match
-/// must stay unsupported.
+/// DisplayName. Older and current display names remain valid fallbacks, while an unsupported
+/// neighboring effect remains skipped.
 #[test]
 fn parse_prfpset_resolves_renamed_spacer_without_display_name() {
     let xml_for = |match_name: &str, display_name: Option<&str>| {
