@@ -427,17 +427,24 @@ fn seek_sweep(d: &mut dyn AudioEffect, e: &EffectInstance, item: &TrackItem, sr:
         let mt = item.source_time_at(Tick::from_units(grid, sr as i64));
         spec.sanitize(rate.scalar_at(mt) as f32) as f64
     };
-    let offset = latency as i64 - pre as i64;
-    let mut pos = start + offset;
-    let end = a0 + offset;
-    let initial = at(pos);
+    // A second insert can have a longer tail at the seek than at the clip start.
+    let first_mt = item.source_time_at(Tick::from_units(start, sr as i64));
+    let first_tail = active(item).iter().map(|(fx, m)| (m.preroll)(fx, first_mt)).fold(0.0, f64::max);
+    let first_pre = (first_tail * sr as f64).ceil() as i64;
+    let first = start + latency as i64 - first_pre;
+    let seek = a0 + latency as i64 - pre as i64;
+    let mut pos = first.min(seek);
+    let end = first.max(seek);
     let mut cycles = 0.0;
     while pos < end {
         let next = (pos + (BLOCK as i64 - pos.rem_euclid(BLOCK as i64))).min(end);
         cycles += at(pos) * (next - pos) as f64 / sr as f64;
         pos = next;
     }
-    let warmup = filmcraft_audio_dsp::effects::sweep_warmup(d.id() == "flanger_reference", initial, (pre as f64 / sr as f64) as f32, cycles, at(end));
+    if seek < first {
+        cycles = -cycles;
+    }
+    let warmup = filmcraft_audio_dsp::effects::sweep_warmup(d.id() == "flanger_reference", at(first), (first_pre as f64 / sr as f64) as f32, cycles, at(seek));
     d.set_param("warmup", warmup);
 }
 
