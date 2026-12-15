@@ -24,7 +24,7 @@ pub mod through;
 pub mod transcript;
 pub mod transitions;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use filmcraft_project::{ClipId, ItemId, Sequence, Track, TrackId, TrackItem, Transition, TransitionAlign, TransitionId};
 use filmcraft_time::{Tick, TimeRange};
@@ -617,34 +617,38 @@ pub fn unlink_lone_copies(placed: &mut [(TrackId, TrackItem)]) {
 }
 
 /// Clear the link of each clip of `placed` that no other clip of `placed` still in `seq` carries,
-/// and return the clips of `placed` still in `seq`, in order. Two placements on one track at one
-/// time overwrite each other (a pair pasted into a sequence with fewer tracks falls back to one
-/// track), so a link that [`unlink_lone_copies`] counted twice before placement can lose its
-/// other member.
+/// and return the clips of `placed` still in `seq`, in the order of `placed`. Two placements on
+/// one track at one time overwrite each other (a pair pasted into a sequence with fewer tracks
+/// falls back to one track), so a link that [`unlink_lone_copies`] counted twice before placement
+/// can lose its other member. One pass over the sequence's clips finds the survivors and counts
+/// their links, and a second pass clears the lone links, so the work grows with the clips in the
+/// sequence plus the clips placed. Callers select the returned list as it is.
 pub fn unlink_lone_placed(seq: &mut Sequence, placed: &[ClipId]) -> Vec<ClipId> {
-    let alive: Vec<ClipId> = placed.iter().copied().filter(|c| seq.find_item(*c).is_some()).collect();
+    let wanted: HashSet<ClipId> = placed.iter().copied().collect();
+    let mut alive: HashSet<ClipId> = HashSet::with_capacity(wanted.len());
     let mut counts: HashMap<u64, usize> = HashMap::new();
-    for l in alive.iter().filter_map(|c| seq.find_item(*c).and_then(|(_, it)| it.link)) {
-        *counts.entry(l).or_default() += 1;
+    for it in seq.all_tracks().flat_map(|t| t.items.iter()).filter(|it| wanted.contains(&it.id)) {
+        alive.insert(it.id);
+        if let Some(l) = it.link {
+            *counts.entry(l).or_default() += 1;
+        }
     }
-    for c in &alive {
-        if let Some((_, it)) = seq.find_item_mut(*c)
-            && it.link.is_some_and(|l| counts.get(&l).copied().unwrap_or(0) < 2)
-        {
+    for it in seq.all_tracks_mut().flat_map(|t| t.items.iter_mut()).filter(|it| alive.contains(&it.id)) {
+        if it.link.is_some_and(|l| counts.get(&l).copied().unwrap_or(0) < 2) {
             it.link = None;
         }
     }
-    alive
+    placed.iter().copied().filter(|c| alive.contains(c)).collect()
 }
 
 /// Copy items to (track, time) with overwrite or insert semantics, leaving the originals where
 /// they are (Option-drag). `moves`: (item, destination track, start of the copy). The copies get
 /// new ids; copies of linked clips are linked to each other, not to the originals, and the
-/// transitions that would travel with a move are copied with them. Returns the copies' ids in
-/// the order of `moves`. The list keeps a copy that a later copy overwrote, so an id in it can
-/// name a clip that is no longer in `seq`. Callers that select or edit the copies check
-/// `seq.find_item` first.
-pub fn copy_items(seq: &mut Sequence, moves: &[(ClipId, TrackId, Tick)], insert_mode: bool, ctx: &mut EditCtx) -> Result<Vec<ClipId>> {
+/// transitions that would travel with a move are copied with them. Returns two lists in the
+/// order of `moves`: every copy's id, then the ids of the copies still in `seq`. The first list
+/// keeps a copy that a later copy overwrote, so an id in it can name a clip that is no longer in
+/// `seq`. Callers that select or edit the copies use the second list.
+pub fn copy_items(seq: &mut Sequence, moves: &[(ClipId, TrackId, Tick)], insert_mode: bool, ctx: &mut EditCtx) -> Result<(Vec<ClipId>, Vec<ClipId>)> {
     let mut work = seq.clone();
     let mut placed = Vec::new();
     for (c, dest, start) in moves {
@@ -678,7 +682,7 @@ pub fn copy_items(seq: &mut Sequence, moves: &[(ClipId, TrackId, Tick)], insert_
     unlink_lone_copies(&mut placed);
     let out = if insert_mode { insert(&mut work, placed, ctx)? } else { overwrite(&mut work, placed, ctx)? };
     // a copy that another copy overwrote leaves its partner with nothing to follow
-    unlink_lone_placed(&mut work, &out);
+    let surviving = unlink_lone_placed(&mut work, &out);
     for (dest, mut tr) in carried {
         tr.id = TransitionId(ctx.alloc());
         tr.from = tr.from.and_then(|c| ids.get(&c).copied());
@@ -690,7 +694,7 @@ pub fn copy_items(seq: &mut Sequence, moves: &[(ClipId, TrackId, Tick)], insert_
         }
     }
     *seq = work;
-    Ok(out)
+    Ok((out, surviving))
 }
 
 /// The transitions that travel with a move (#227, #374): only those whose every clip moves, onto

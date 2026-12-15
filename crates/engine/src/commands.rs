@@ -547,9 +547,9 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
         let label = if ins { "Copy (Insert)" } else { "Copy" };
         s.edit_sequence(label, |q, ctx, st| {
             let destinations = prepare(q, ctx)?;
-            let ids = edit::copy_items(q, &destinations, ins, ctx)?;
+            let (ids, surviving) = edit::copy_items(q, &destinations, ins, ctx)?;
             // a copy that another copy overwrote is not in the sequence to select
-            st.selection = ids.iter().copied().filter(|c| q.find_item(*c).is_some()).collect();
+            st.selection = surviving;
             st.transition_selection.clear();
             Ok(ids)
         })?
