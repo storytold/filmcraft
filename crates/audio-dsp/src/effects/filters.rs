@@ -344,6 +344,8 @@ impl AudioEffect for FullParametricEq {
 /// Notch widths.
 pub const NOTCH_WIDTHS: &[&str] = &["Narrow", "Very Narrow", "Super Narrow"];
 const NOTCH_Q: [f32; 3] = [8.0, 20.0, 50.0];
+// Estimated from off-centre attenuation measured by the observer on generated tones (#6500).
+const REFERENCE_NOTCH_Q: [f32; 3] = [23.0, 92.0, 154.0];
 
 macro_rules! notch {
     ($n:literal, $f:expr) => {
@@ -357,7 +359,8 @@ macro_rules! notch {
 
 const NOTCH_BANDS: [ParamSpec; 18] =
     flatten([notch!("1", 60.0), notch!("2", 120.0), notch!("3", 180.0), notch!("4", 240.0), notch!("5", 300.0), notch!("6", 360.0)]);
-const NOTCH_PARAMS: [ParamSpec; 19] = join(NOTCH_BANDS, [ParamSpec::choice("width", "Notch Width", NOTCH_WIDTHS, 0)]);
+const NOTCH_PARAMS: [ParamSpec; 20] =
+    join(NOTCH_BANDS, [ParamSpec::choice("width", "Notch Width", NOTCH_WIDTHS, 0), ParamSpec::toggle("reference_notch_width", "Reference Notch Width", false)]);
 
 const NOTCH_IDS: [[&str; 3]; 6] = [
     ["n1_on", "n1_freq", "n1_gain"],
@@ -368,7 +371,7 @@ const NOTCH_IDS: [[&str; 3]; 6] = [
     ["n6_on", "n6_freq", "n6_gain"],
 ];
 
-/// Up to six narrow cuts (constant-bandwidth [`FilterType::Cut`] biquads) of selectable width.
+/// Up to six cuts ([`FilterType::Cut`] biquads) with selectable Q.
 pub struct NotchFilter {
     pv: ParamValues,
     bank: BandBank,
@@ -385,7 +388,8 @@ impl NotchFilter {
     }
 
     fn apply_params(&mut self, snap: bool) {
-        let q = NOTCH_Q[self.pv.idx("width").min(2)];
+        let widths = if self.pv.on("reference_notch_width") { REFERENCE_NOTCH_Q } else { NOTCH_Q };
+        let q = widths[self.pv.idx("width").min(2)];
         for (i, ids) in NOTCH_IDS.iter().enumerate() {
             self.bank.set_band(i, BandSettings::new(self.pv.on(ids[0]), FilterType::Cut, self.pv.v(ids[1]), self.pv.v(ids[2]), q, snap));
         }

@@ -202,6 +202,14 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 set_if_changed(d, "stereo_in", if stereo { 1.0 } else { 0.0 });
             },
         },
+        "notch" => Mapping {
+            dsp: "notch_filter",
+            preroll: |_, _| direct_preroll("notch"),
+            apply: |d, e, t| {
+                direct(d, e, t);
+                set_if_changed(d, filmcraft_project::effect::REFERENCE_NOTCH_WIDTH, if e.uses_reference_notch_width() { 1.0 } else { 0.0 });
+            },
+        },
         "surround_reverb" => {
             Mapping { dsp: "surround_reverb", preroll: |e, t| (e.f64_at("decay", t) + e.f64_at("predelay", t) / 1000.0).clamp(0.12, 8.0), apply: direct }
         }
@@ -355,6 +363,9 @@ fn structure_hash(item: &TrackItem) -> u64 {
     for (e, m) in active(item) {
         e.effect.hash(&mut h);
         m.dsp.hash(&mut h);
+        if e.effect == "notch" {
+            e.uses_reference_notch_width().hash(&mut h);
+        }
     }
     h.finish()
 }
@@ -490,6 +501,37 @@ mod tests {
         let (mut pl, mut pr) = (left.clone(), vec![0.0f32; left.len()]);
         plain.process(&mut [&mut pl, &mut pr]);
         assert!(pl.iter().zip(&sl).chain(pr.iter().zip(&sr)).all(|(a, b)| a.to_bits() == b.to_bits()), "a saved instance changed");
+    }
+
+    /// #6500: Narrow leaves the -3 dB shoulder at roughly the same fraction of the
+    /// centre at both measured frequencies. The other widths leave more of a nearby tone.
+    #[test]
+    fn notch_bandwidth_tracks_frequency_on_new_instances() {
+        use filmcraft_project::{ParamValue, effect::REFERENCE_NOTCH_WIDTH};
+
+        let definition = filmcraft_project::find_effect("notch").unwrap();
+        for centre in [120.0, 1000.0] {
+            let mut effect = definition.instance();
+            for id in ["n1_on", "n2_on", "n3_on", "n4_on", "n5_on", "n6_on"] {
+                effect.param_mut(id).unwrap().value = ParamValue::Bool(id == "n1_on");
+            }
+            effect.param_mut("n1_freq").unwrap().value = ParamValue::Float(centre);
+            effect.param_mut("n1_gain").unwrap().value = ParamValue::Float(-30.0);
+            let at = |e: &EffectInstance, frequency| configured(e, Tick::ZERO, 48_000).unwrap().response_db(frequency).unwrap();
+            let shoulder = at(&effect, centre * 1.022);
+            assert!((-4.0..-2.0).contains(&shoulder), "{centre} Hz: {shoulder} dB at the shoulder");
+            assert!(at(&effect, centre) < -29.0, "the centre still has the requested cut");
+            let nearby = centre * 1.005;
+            let narrow = at(&effect, nearby);
+            effect.param_mut("width").unwrap().value = ParamValue::Choice(1);
+            let very_narrow = at(&effect, nearby);
+            effect.param_mut("width").unwrap().value = ParamValue::Choice(2);
+            let super_narrow = at(&effect, nearby);
+            assert!(narrow < very_narrow && very_narrow < super_narrow);
+            effect.param_mut("width").unwrap().value = ParamValue::Choice(0);
+            effect.params.remove(REFERENCE_NOTCH_WIDTH);
+            assert!(at(&effect, centre * 1.022) < shoulder - 4.0, "a saved instance keeps its wider cut");
+        }
     }
 
     #[test]

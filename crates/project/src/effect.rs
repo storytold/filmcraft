@@ -96,6 +96,9 @@ impl EffectDef {
         if self.id == "convolution_reverb" {
             params.insert(REFERENCE_STEREO.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if self.id == "notch" {
+            params.insert(REFERENCE_NOTCH_WIDTH.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
@@ -124,6 +127,9 @@ pub const REFERENCE_SIGN: &str = "reference_sign";
 /// it keeps the mono sum, so opening a saved project never changes its sound. Like
 /// [`REFERENCE_SIGN`] it is not a declared parameter and no command can set, keyframe or reset it.
 pub const REFERENCE_STEREO: &str = "reference_stereo";
+
+/// Hidden flag for the revised bandwidths of the Notch Filter (#6500).
+pub const REFERENCE_NOTCH_WIDTH: &str = "reference_notch_width";
 
 /// The parameters whose sign [`REFERENCE_SIGN`] turns round, for the effects that carry it:
 /// VR Projection's Pan (#6340) and 3D Rotate's X and Y Rotation (#6331). Empty for every other
@@ -240,6 +246,11 @@ impl EffectInstance {
     pub fn param_mut(&mut self, id: &str) -> Option<&mut Param> {
         self.params.get_mut(id)
     }
+    /// Whether this Notch Filter uses the narrower bandwidths introduced in #6500.
+    pub fn uses_reference_notch_width(&self) -> bool {
+        self.param(REFERENCE_NOTCH_WIDTH).and_then(|p| p.value.as_bool()) == Some(true)
+    }
+
     /// Like [`Self::param_mut`], but `None` for a hidden flag such as [`REFERENCE_STEREO`]: an
     /// effect that has a definition only hands out the parameters it declares.
     pub fn declared_param_mut(&mut self, id: &str) -> Option<&mut Param> {
@@ -1090,7 +1101,7 @@ mod tests {
             // every declared parameter, and nothing else but the hidden reference flags
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
-            assert!(extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO].contains(&k.as_str())), "{}: {extra:?}", e.id);
+            assert!(extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, REFERENCE_NOTCH_WIDTH].contains(&k.as_str())), "{}: {extra:?}", e.id);
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");
