@@ -263,6 +263,16 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   every frame of the GOP. Sequential playback reuses the decoder. Decoders implement
   `codecs::VideoDecoder`. `register_video_decoder` puts a factory in front of the built-in ones, so a
   hardware decoder can take precedence. The GOP cache never holds its lock while decoding.
+- **Exact pictures for what is written.** A factory registered with
+  `register_video_decoder_with_tolerance` makes decoders whose pictures may differ from ours by the
+  rounding their format leaves to decoders (#6446). The monitors use them like any registered
+  decoder. An export, a proxy, a render preview and an exported frame read their sources through
+  `filmcraft_render::ExactSources`, which marks each picture request
+  (`filmcraft_media::cancel::with_exact`): the GOP cache then decodes with `exact_video_decoder`,
+  and first drops such a decoder and every picture it cached when the source is the one a monitor
+  has open. The monitor gets its decoder back at its next decode. No factory is registered with a
+  tolerance today. The rule is about registered decoders: the web build's WebCodecs sources decode
+  outside the registry, as before.
 - **Hardware decoding.** The apps (desktop, CLI / headless MCP, bench) call
   `filmcraft_platform::register()` at startup, which on macOS registers a VideoToolbox factory for
   `avcC` / `hvcC` streams (8 / 10-bit, 4:2:0 and 4:2:2; elsewhere it does nothing), and on Windows a
@@ -281,8 +291,10 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   `codecs::software_video_decoder` (built-in factories only), replays the samples since the last
   restart point and continues in software for that instance; it is logged and counted. A source
   already open keeps its decoder when the setting changes, until it is reopened. `perf.stats`
-  `decode.hardware` reports hardware vs software frames, sessions, declines and fallbacks, and the
-  registered `backend`.
+  `decode.hardware` reports hardware vs software frames, sessions, declines and fallbacks, the
+  registered `backend`, and in `reasons` why streams were decoded in software: the reason each
+  decoder gave when it turned a stream down or failed part-way, tallied by decoder, codec and
+  picture size (a bounded list; `reasonsOmitted` counts what did not fit) (#6449).
   On Windows the decoder (`platform::media_foundation`) is a Direct3D-aware decoder MFT driven at
   the level of single access units (no Source Reader: the demuxer above already delivers the
   samples): the `avcC` / `hvcC` sample becomes Annex B, the MFT is given the process's Direct3D 11
@@ -755,6 +767,7 @@ file.exportMedia {path, preset?, settings?, format?, range?, …}     export.qui
 | `prores` | `craft_video::prores` (Proxy / LT / 422 / HQ) | MOV |
 | `dnxhr` | `craft-video` `dnx` (LB / SQ / HQ / HQX) | MOV (`AVdh`) |
 | `mjpeg` | built in | MOV |
+| `uncompressed` | built in (8-bit 4:2:2 `2vuy`, 10-bit 4:2:2 `v210`, 24-bit RGB `raw `), one sample a frame | MOV (`colr` signals limited-range BT.709 for `2vuy` and `v210`, and full-range sRGB with an identity matrix for RGB24) |
 | `aac` | `craft_audio::aac` (AAC-LC, the audio settings' bitrate) | audio only: MPEG-4 audio `.m4a` (`isobmff`, priming in an edit list), or raw ADTS when the path ends in `.aac` |
 | `mp3` | `craft_audio::mp3` (Layer III CBR, the audio settings' bitrate snapped to a Layer III one; 16-48 kHz, mono or stereo) | audio only: a plain `.mp3` stream of frames (no ID3 or gapless tag) |
 | `mxf-op1a` | DNxHR (default), ProRes or H.264 (Annex B, long GOP), `mxfVideoCodec`; PCM 16/24/32-bit integer | MXF OP1a (`craft_media::mxf` writer: frame-wrapped, index with temporal offsets, start timecode) |
@@ -780,7 +793,7 @@ file.exportMedia {path, preset?, settings?, format?, range?, …}     export.qui
 - **Presets.** `export::presets::builtin_presets()` are our own definitions (Match Source adaptive
   H.264 at 0.2 / 0.1 / 0.05 bits per pixel, 1080p / 2160p delivery, vertical 1080×1920 and its
   TikTok / Instagram Reels / YouTube Shorts variants with loudness normalized to −14 LUFS, ProRes,
-  DNxHR, MXF OP1a (DNxHR HQ / ProRes 422 HQ / H.264) and OP-Atom (DNxHR, Avid), image sequences, GIF, WAV / AIFF). User presets and favourites persist in
+  DNxHR, uncompressed QuickTime, MXF OP1a (DNxHR HQ / ProRes 422 HQ / H.264) and OP-Atom (DNxHR, Avid), image sequences, GIF, WAV / AIFF). User presets and favourites persist in
   `<data dir>/export-presets.json` (`export.presets.*`). A `bitrateKbps` in `settings` turns the
   adaptive bitrate off, as the flat parameter does, unless `adaptiveBitrate` comes with it.
 - **Queue.** `export.queue.add` snapshots the project and the resolved settings (several sequences

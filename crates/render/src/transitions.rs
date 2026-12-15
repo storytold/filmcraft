@@ -79,16 +79,22 @@ fn apply_with_pattern(e: &EffectInstance, a: &Image, b: &Image, p: f32, pattern:
     if a.w == 0 || a.h == 0 || (a.w, a.h) != (b.w, b.h) {
         return if p < 0.5 { a.clone() } else { b.clone() };
     }
-    if p <= 0.0 {
+    let mut t = Tx { e, a, b, p, w: a.w, h: a.h, wf: a.w as f32, hf: a.h as f32, scale: if scale.is_finite() && scale > 0.0 { scale } else { 1.0 } };
+    // A partial Clock sweep can start or end with both shots in view.
+    if e.effect == "clock_wipe_legacy" {
+        let start = t.frac("start").clamp(0.0, 1.0);
+        let end = t.frac("end").clamp(0.0, 1.0);
+        t.p = start + p * (end - start);
+    }
+    if t.p <= 0.0 {
         return a.clone();
     }
-    if p >= 1.0 {
+    if t.p >= 1.0 {
         return b.clone();
     }
-    if let Some(img) = legacy::apply(e, a, b, p) {
+    if let Some(img) = legacy::apply(&t) {
         return img;
     }
-    let t = Tx { e, a, b, p, w: a.w, h: a.h, wf: a.w as f32, hf: a.h as f32, scale: if scale.is_finite() && scale > 0.0 { scale } else { 1.0 } };
     let id = e.effect.as_str();
     dissolve::apply(id, &t)
         .or_else(|| wipe::apply(id, &t))
@@ -126,7 +132,7 @@ pub(crate) struct Tx<'a> {
 
 impl Tx<'_> {
     fn value(&self, id: &str) -> Option<ParamValue> {
-        self.e.param(id).map(|p| p.value.clone()).or_else(|| self.e.def().and_then(|d| d.param(id)).map(|p| p.default.clone()))
+        self.e.param(id).map(|p| p.value.clone()).or_else(|| self.e.def().and_then(|d| d.param(id)).map(|p| self.e.missing_value(p).clone()))
     }
     /// A float parameter (definition default if the instance lacks it).
     pub fn num(&self, id: &str) -> f32 {

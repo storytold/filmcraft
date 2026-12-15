@@ -17,7 +17,7 @@ use crate::mask::{Mask, TrackMethod};
 pub use audio::{GEQ10_LABELS, GEQ20_LABELS, GEQ30_LABELS, PREMIERE_AUDIO_EFFECTS};
 
 mod vfx;
-pub use vfx::{EASINGS, ECHO_OPERATORS, FRAME_LAYOUTS, LIGHT_IDS, SIMPLE_BLEND, TRACK_CHOICES, auto_point, ultra_key_setting};
+pub use vfx::{EASINGS, ECHO_OPERATORS, FRAME_LAYOUTS, LIGHT_IDS, SIMPLE_BLEND, TRACK_CHOICES, VR_GRADIENT_POINTS, auto_point, ultra_key_setting};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EffectKind {
@@ -93,6 +93,9 @@ impl EffectDef {
         if !reference_sign_params(self.id).is_empty() {
             params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if self.id == "convolution_reverb" {
+            params.insert(REFERENCE_STEREO.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
@@ -114,6 +117,13 @@ impl EffectDef {
 /// changes its picture. It is not a declared parameter: Effect Controls and `effects.list` don't
 /// show it, `effects.setParam` and the keyframe commands refuse it, and Reset leaves it as it is.
 pub const REFERENCE_SIGN: &str = "reference_sign";
+
+/// Hidden per-instance flag on Convolution Reverb, `true` on an instance made after the effect was
+/// changed to convolve each input channel with its own impulse channel (true stereo) instead of
+/// the mono sum. [`EffectDef::instance`] writes it on every new instance; an instance saved without
+/// it keeps the mono sum, so opening a saved project never changes its sound. Like
+/// [`REFERENCE_SIGN`] it is not a declared parameter and no command can set, keyframe or reset it.
+pub const REFERENCE_STEREO: &str = "reference_stereo";
 
 /// The parameters whose sign [`REFERENCE_SIGN`] turns round, for the effects that carry it:
 /// VR Projection's Pan (#6340) and 3D Rotate's X and Y Rotation (#6331). Empty for every other
@@ -230,15 +240,35 @@ impl EffectInstance {
     pub fn param_mut(&mut self, id: &str) -> Option<&mut Param> {
         self.params.get_mut(id)
     }
+    /// Like [`Self::param_mut`], but `None` for a hidden flag such as [`REFERENCE_STEREO`]: an
+    /// effect that has a definition only hands out the parameters it declares.
+    pub fn declared_param_mut(&mut self, id: &str) -> Option<&mut Param> {
+        if self.def().is_some_and(|d| d.param(id).is_none()) {
+            return None;
+        }
+        self.params.get_mut(id)
+    }
     /// Values for fields absent from a saved instance. Older Flicker transitions
     /// sampled every frame and used only the shot chosen by the pattern.
     pub fn missing_value<'a>(&self, pd: &'a ParamDef) -> &'a ParamValue {
         match (self.effect.as_str(), pd.id) {
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
+            // Before Direction was available this transition always turned about the centre.
+            ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
+            ("plateau_wipe", "style") => &ParamValue::Choice(0),
             // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
             ("camera_blur", "percent") => &ParamValue::Float(0.0),
             ("edge_feather", "amount") => &ParamValue::Float(0.0),
+            // Burn Alpha burned orange before #6369; a saved transition without the colour keeps it
+            ("burn_alpha", "burn_color") => &ParamValue::Color([1.0, 0.45, 0.1, 1.0]),
+            // GuitarSuite started with 30 % compressor, 40 % distortion and the Clean Combo before #6467, and the Loudness Meter aimed at −23 LUFS
+            ("guitar_suite", "compressor") => &ParamValue::Float(30.0),
+            ("guitar_suite", "distortion") => &ParamValue::Float(40.0),
+            ("guitar_suite", "amp") => &ParamValue::Choice(1),
+            ("loudness_radar", "target") => &ParamValue::Float(-23.0),
+            // Only new Radial Wipes start as an iris. Earlier instances used their corner.
+            ("radial_wipe", "style") => &ParamValue::Choice(0),
             _ => &pd.default,
         }
     }
@@ -881,6 +911,7 @@ fn build_effects() -> Vec<EffectDef> {
                 f("opacity", "Opacity", 100.0, 0.0, 100.0, "%"),
             ],
         ),
+        video("fill", "Fill", GENERATE, vec![col("color", "Color", [1.0, 0.0, 0.0, 1.0]), f("opacity", "Opacity", 100.0, 0.0, 100.0, "%")]),
         video(
             "ramp",
             "Ramp",
@@ -1014,12 +1045,15 @@ pub fn find_effect_by_name(name: &str) -> Option<&'static EffectDef> {
     legacy_id.and_then(find_effect).or_else(|| effect_defs().iter().find(|e| e.id == n || e.name.to_ascii_lowercase() == n))
 }
 
-/// Names a user may still type into the Effects panel search for an effect whose display label
-/// changed (`"Lumetri"` → Color Grading). Search terms only: never display labels, never written
-/// to a project or an interchange file.
+/// Names a user may type into the Effects panel search for an effect whose display label
+/// changed (`"Lumetri"` → Color Grading) or whose current reference name differs from the
+/// FilmCraft label (`"Color Mixer"` → Channel Mix, `"Motion Tile"` → Clone). Search terms
+/// only: never display labels, never written to a project or an interchange file.
 pub fn search_aliases(def: &EffectDef) -> &'static [&'static str] {
     match def.id {
         "lumetri" => &["Lumetri", "Lumetri Color", "Color Grade"],
+        "channel_mix" => &["Color Mixer"],
+        "clone" => &["Motion Tile"],
         _ => &[],
     }
 }
@@ -1053,10 +1087,10 @@ mod tests {
         for e in effect_defs() {
             assert!(ids.insert(e.id), "duplicate {}", e.id);
             let inst = e.instance();
-            // every declared parameter, and nothing else but the hidden reference-sign flag
+            // every declared parameter, and nothing else but the hidden reference flags
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
-            assert!(extra.iter().all(|k| k.as_str() == REFERENCE_SIGN), "{}: {extra:?}", e.id);
+            assert!(extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO].contains(&k.as_str())), "{}: {extra:?}", e.id);
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");
@@ -1123,5 +1157,33 @@ mod tests {
         }
         // and a file naming the old label still imports as the same effect
         assert_eq!(find_effect_by_name(interchange_name(lumetri)).unwrap().id, "lumetri");
+    }
+
+    #[test]
+    fn current_reference_names_are_search_aliases_only() {
+        // #6205: "Color Mixer" finds Channel Mix and "Motion Tile" finds Clone in the Effects
+        // panel, by search terms only — the ids, display labels and interchange names that
+        // saved projects and exports carry do not change.
+        let channel_mix = find_effect("channel_mix").unwrap();
+        assert_eq!(channel_mix.name, "Channel Mix");
+        assert_eq!(interchange_name(channel_mix), "Channel Mix");
+        assert_eq!(search_aliases(channel_mix), &["Color Mixer"]);
+        let clone = find_effect("clone").unwrap();
+        assert_eq!(clone.name, "Clone");
+        assert_eq!(interchange_name(clone), "Clone");
+        assert_eq!(search_aliases(clone), &["Motion Tile"]);
+        // An alias must never be another effect's name or alias, or a search would present
+        // that effect as this one's equivalent.
+        for def in effect_defs() {
+            for alias in search_aliases(def) {
+                let alias = alias.to_ascii_lowercase();
+                for other in effect_defs().iter().filter(|other| other.id != def.id) {
+                    assert_ne!(alias, other.name.to_ascii_lowercase(), "`{alias}` ({}) collides with {}", def.id, other.id);
+                    for other_alias in search_aliases(other) {
+                        assert_ne!(alias, other_alias.to_ascii_lowercase(), "`{alias}` ({}) collides with an alias of {}", def.id, other.id);
+                    }
+                }
+            }
+        }
     }
 }

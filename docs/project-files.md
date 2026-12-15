@@ -265,6 +265,20 @@ recovery. Keep a separate backup for loss of the underlying volume.
 
 ### Earlier versions
 
+In a local folder opened with `--experimental-project-folders`, right-click in the Project
+panel and choose **Sequence Recovery**. Choose a saved version, click **Browse**, then
+select a sequence and click **Restore Copy**. FilmCraft adds an undoable copy named
+with “(Recovered)” in the original sequence’s current bin, or at the root if the
+original has been deleted. Review the copy and save to keep it. If a source or the
+LUT library has changed, use `rescue` to recover into a separate project instead.
+
+Use **Bin Backup Limits** in the same menu to allow or disable cleanup and set both
+limits. Applying limits leaves existing saves intact. Choose **Preview Backup Cleanup**
+to see how many saves would be retired and how many unused records would be deleted.
+Confirm only if you no longer need those saves. Cleanup runs in the background. If the
+history or limits change before cleanup begins, preview again. These limits apply to
+saved bin history, independently of Auto-Save files and crash recovery checkpoints.
+
 Every save keeps the version it replaces. To stop them piling up, a folder has a limit on its bin
 backups. A save makes one of each bin it changes: the bin as it was before. A save that changes no
 bin, only project settings for example, makes one of the root bin. The default limits are 2,000
@@ -647,7 +661,7 @@ decoder for Apple Intermediate Codec video".
 | Command | Menu | |
 |---|---|---|
 | `media.createProxies {items?, preset?, destination?, attach?=true, wait?}` | Clip ▸ Proxy ▸ Create Proxies… | background job; attaches when done |
-| `media.attachProxies {item, path}` / `{items, paths, byName?}` | Attach Proxies… | duration within one frame and the same frame rate are required; size and aspect may differ. `items` and `paths` pair in order and must have the same non-zero length, with no empty path. With `byName: true` the paths come in any order and each pairs with the clip it is named for: the clip's file name, else `<name>_Proxy` or `<name>_Proxy <n>` (the names Create Proxies writes), extensions aside and ignoring case; refused when a clip is left without a file, two files of one name fit the same two clips, or two clips share a name. With several clips selected, Attach Proxies… asks for one file per clip and pairs them this way (the desktop app; in the browser one clip at a time). All or nothing, one undo step |
+| `media.attachProxies {item, path}` / `{items, paths, byName?, partial?}` | Attach Proxies… | duration within one frame and the same frame rate are required; size and aspect may differ. `items` and `paths` pair in order and must have the same non-zero length, with no empty path. With `byName: true` the paths come in any order and each pairs with the clip it is named for: the clip's file name, else `<name>_Proxy` or `<name>_Proxy <n>` (the names Create Proxies writes), extensions aside and ignoring case; refused when a clip is left without a file, two files of one name fit the same two clips, or two clips share a name. By default the batch is atomic. The desktop multi-clip picker sets `byName: true, partial: true` (without `force`), allowing unequal non-empty lists. It keeps complete pairings when possible, otherwise skips ambiguous matches and prefers a single unnumbered match over numbered copies. Only compatible matches attach, in one undo step. The result lists `attached` pairs, `skipped` sources with reasons and `unused` paths. The browser attaches one clip at a time. |
 | `media.detachProxies {items?}` | Detach Proxies | |
 | `media.reconnectFullRes {item, path}` | Reconnect Full Resolution Media… | link the full-resolution file of a clip that has a proxy |
 | `media.toggleProxies {enabled?}` | View ▸ Toggle Proxies, monitor button | Preferences ▸ Media ▸ `media.enableProxies` |
