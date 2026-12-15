@@ -30,9 +30,10 @@
 //! - Background jobs (exports, Render Previews, proxies) read their own copy of each file
 //!   ([`MediaPool::own_source`], [`PoolProvider::own_sources`], `MediaPool::open_copy`): with the
 //!   monitors' source they would take turns on one decoder, seeking it back and forth between
-//!   their frames. An export names the media it drew the slate for from what the file sources it
-//!   read showed, those copies and the pool's sources it shared alike ([`PoolProvider::offline_used`]),
-//!   which the item's record, cleared or a later file's by then, can't say.
+//!   their frames. An export names the media it drew the slate for from what its own reads of each
+//!   file showed, of those copies and of the pool's sources it shared alike ([`PoolProvider::offline_used`]),
+//!   which the item's record, cleared or a later file's by then, can't say, and which no other
+//!   reader of a shared source adds to ([`SourceState::reading`]).
 //! - Paths that came from a document (the project file, a template, an interchange file) are
 //!   opened through [`crate::doc_path`] ([`MediaPool::follow`]); a refused one renders as missing.
 
@@ -75,9 +76,10 @@ struct CachedSource {
     key: String,
     source: SharedSource,
     reopened_for: Option<RawSettings>,
-    /// The state `source` shares with its file's wrapper ([`UnsupportedAsSlate`]); None for a
-    /// source that reads no file (a generator, a slate) or was cached as given.
-    state: Option<Arc<SourceState>>,
+    /// `source` as the wrapper of the file it reads ([`UnsupportedAsSlate`]), which a job reads
+    /// as a reader of its own ([`UnsupportedAsSlate::read_by`]); None for a source that reads no
+    /// file (a generator, a slate) or was cached as given.
+    file: Option<Arc<UnsupportedAsSlate>>,
 }
 
 /// A file as the host gives it to read: a random-access reader over the open file, or its bytes
@@ -422,7 +424,7 @@ impl MediaPool {
 
     /// Cache a source for an item under its [`media_key`].
     pub fn insert_keyed(&self, item: ItemId, key: String, src: SharedSource) {
-        self.replace(item, Some(CachedSource { key, source: src, reopened_for: None, state: None }), OfflineChange::Keep, None);
+        self.replace(item, Some(CachedSource { key, source: src, reopened_for: None, file: None }), OfflineChange::Keep, None);
     }
 
     /// Cache a source opened from `path` for an item.
@@ -490,8 +492,9 @@ impl MediaPool {
     }
 
     fn cache_file(&self, item: ItemId, path: &str, src: SharedSource, reopened_for: Option<RawSettings>) {
-        let (source, state, offline) = self.unsupported_as_slate(item, path, src);
-        self.replace(item, Some(CachedSource { key: format!("file:{path}"), source, reopened_for, state: Some(state.clone()) }), offline, Some(&state.bound));
+        let (file, offline) = self.unsupported_as_slate(item, path, src);
+        let entry = CachedSource { key: format!("file:{path}"), source: file.clone(), reopened_for, file: Some(file.clone()) };
+        self.replace(item, Some(entry), offline, Some(&file.state.bound));
     }
 
     /// Change what the pool holds for `item` from outside an open: its cached source (`None`
@@ -583,15 +586,14 @@ impl MediaPool {
     }
 
     /// `src` (opened from `path` for `item`) showing the unreadable slate for the frames it
-    /// cannot decode or FilmCraft can't show; the item's offline record that caching it writes
-    /// ([`UnsupportedAsSlate::record`]); and its state, whose bound generation
-    /// ([`SourceState::bound`]) caches bind through [`Self::replace`] and a source that opens
-    /// without being taken into the cache binds to the generation its item had before it opened.
-    fn unsupported_as_slate(&self, item: ItemId, path: &str, src: SharedSource) -> (SharedSource, Arc<SourceState>, OfflineChange) {
-        let state = Arc::<SourceState>::default();
-        let source = UnsupportedAsSlate::new(src, item, path, self.offline.clone(), Arc::downgrade(&self.sources), state.clone());
+    /// cannot decode or FilmCraft can't show, and the item's offline record that caching it writes
+    /// ([`UnsupportedAsSlate::record`]). Its state's bound generation ([`SourceState::bound`]) is
+    /// what caches bind through [`Self::replace`]; a source that opens without being taken into
+    /// the cache binds to the generation its item had before it opened.
+    fn unsupported_as_slate(&self, item: ItemId, path: &str, src: SharedSource) -> (Arc<UnsupportedAsSlate>, OfflineChange) {
+        let source = UnsupportedAsSlate::new(src, item, path, self.offline.clone(), Arc::downgrade(&self.sources), Arc::default());
         let offline = source.record();
-        (Arc::new(source), state, offline)
+        (Arc::new(source), offline)
     }
 
     pub fn remove(&self, item: ItemId) {
@@ -833,8 +835,8 @@ impl MediaPool {
     }
 
     /// The source for `item`, its proxy's while proxies are enabled unless `full_res`, and the
-    /// state it shares with the wrapper of the file it reads ([`CachedSource::state`]).
-    fn resolve(&self, p: &Project, item: ItemId, services: &dyn Services, full_res: bool) -> Option<(SharedSource, Option<Arc<SourceState>>)> {
+    /// source as the wrapper of the file it reads ([`CachedSource::file`]).
+    fn resolve(&self, p: &Project, item: ItemId, services: &dyn Services, full_res: bool) -> Option<(SharedSource, Option<Arc<UnsupportedAsSlate>>)> {
         let (item, m, _) = p.resolve_media(item)?;
         let it = p.item(item)?;
         if let Some(path) = proxy_in_use(m, !full_res && self.use_proxies())
@@ -850,20 +852,20 @@ impl MediaPool {
             let (seen, reopened_file) = {
                 let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
                 let reopened_file = match sources.cached.get(&item) {
-                    Some(cached) if cached.key.is_empty() || cached.key == key => return Some((cached.source.clone(), cached.state.clone())),
+                    Some(cached) if cached.key.is_empty() || cached.key == key => return Some((cached.source.clone(), cached.file.clone())),
                     Some(cached)
                         if cached.reopened_for.is_some()
                             && cached.reopened_for == m.interpret.raw
                             && let MediaRef::File { path } = &m.media
                             && cached.key.strip_prefix("file:") == Some(path.as_str()) =>
                     {
-                        Some((cached.source.clone(), cached.state.clone()))
+                        cached.file.clone()
                     }
                     _ => None,
                 };
                 (sources.generation(item), reopened_file)
             };
-            let (src, state, offline): (SharedSource, Option<Arc<SourceState>>, OfflineChange) = match &m.media {
+            let (src, file, offline): (SharedSource, Option<Arc<UnsupportedAsSlate>>, OfflineChange) = match &m.media {
                 MediaRef::Generator(g) => {
                     let v = m.info.video.as_ref();
                     let (w, h, r) = v.map(|v| (v.width, v.height, v.frame_rate)).unwrap_or((1920, 1080, Default::default()));
@@ -884,7 +886,7 @@ impl MediaPool {
                     self.commit_slate(
                         item,
                         seen,
-                        CachedSource { key, source: slate.clone(), reopened_for: None, state: None },
+                        CachedSource { key, source: slate.clone(), reopened_for: None, file: None },
                         OfflineChange::Set(made_offline),
                     );
                     return Some((slate, None));
@@ -893,21 +895,21 @@ impl MediaPool {
                 // needs its own opener.
                 MediaRef::File { .. }
                     if m.info.kind != filmcraft_media::MediaKind::ImageSequence
-                        && let Some((opened, state)) = reopened_file
+                        && let Some(opened) = reopened_file
                         && let Some(raw) = &m.interpret.raw
-                        && let Some(developed) = opened.with_raw_settings(raw) =>
+                        && let Some(developed) = opened.developed(raw) =>
                 {
-                    // the rewrap speaks for the same file and shares its state
-                    (developed, state, OfflineChange::Clear)
+                    let developed = Arc::new(developed);
+                    (developed.clone(), Some(developed), OfflineChange::Clear)
                 }
                 MediaRef::File { path } => match self.follow_media(path).and_then(|file| self.open_media_file(m, &file, &it.name, services)) {
                     Ok(s) => {
-                        let (source, state, offline) = self.unsupported_as_slate(item, path, with_item_raw_settings(s, m, path));
+                        let (file, offline) = self.unsupported_as_slate(item, path, with_item_raw_settings(s, m, path));
                         // The open binds to the generation it read: `commit` below caches its source
                         // only while that generation holds, so while the pool keeps the source, its
                         // frames may write the item's record.
-                        state.bound.store(seen, Ordering::Relaxed);
-                        (source, Some(state), offline)
+                        file.state.bound.store(seen, Ordering::Relaxed);
+                        (file.clone(), Some(file), offline)
                     }
                     Err(_) if filmcraft_media::pending::is_set() => {
                         // the host is still fetching the file's bytes: show the slate for now, retry later
@@ -924,8 +926,8 @@ impl MediaPool {
                     }
                 },
             };
-            if self.commit(item, seen, CachedSource { key: key.clone(), source: src.clone(), reopened_for: None, state: state.clone() }, offline) {
-                return Some((src, state));
+            if self.commit(item, seen, CachedSource { key: key.clone(), source: src.clone(), reopened_for: None, file: file.clone() }, offline) {
+                return Some((src, file));
             }
         }
     }
@@ -997,9 +999,9 @@ impl MediaPool {
         run_seam(&BEFORE_COPY_OPENS);
         let name = p.item(item).map_or_else(|| file_name(path), |it| it.name.clone());
         let (src, record) = self.open_recorded(m, &file, &name, services, Identify::Required)?;
-        let (source, state, _) = self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path));
-        state.bound.store(seen, Ordering::Relaxed);
-        Ok((source, record))
+        let (file, _) = self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path));
+        file.state.bound.store(seen, Ordering::Relaxed);
+        Ok((file, record))
     }
 
     /// A copy of `item`'s file for a background job: the file opened again through the host's
@@ -1021,9 +1023,9 @@ impl MediaPool {
         let reader = services.reader(&file)?.ok()?;
         let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
         let src = filmcraft_media::reader::open_reader_within(&file_name(&file), reader, &filmcraft_codecs::reader_openers(), &openers, 0).ok()?;
-        let (source, state, _) = self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path));
-        state.bound.store(seen, Ordering::Relaxed);
-        Some(OwnCopy { source, state })
+        let (file, _) = self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path));
+        file.state.bound.store(seen, Ordering::Relaxed);
+        Some(OwnCopy { state: file.state.clone(), source: file })
     }
 
     fn proxy_source(&self, item: ItemId, path: &str, m: &MediaClip, services: &dyn Services) -> Option<SharedSource> {
@@ -1096,11 +1098,43 @@ struct Used {
     /// The offline record the item first had as the pool's source was handed out for it: the pool
     /// keeps only the item's latest, which a change of the item while the job runs clears.
     seen: Option<OfflineStatus>,
-    /// The state of each file source handed out for it, its own copy's or the pool's, once each.
-    /// A frame refused after the last hand-out writes a record that a change of the item may clear
+    /// What the job's own reads of each file it read for the item showed, once each file: its own
+    /// copy's state, or a reading of its own of the pool's source ([`SourceState::reading`]). A
+    /// frame refused after the last hand-out writes a record that a change of the item may clear
     /// before the job ends, and one refused after the pool let go of its source writes none; what
-    /// the source showed outlives both.
+    /// the job's reads showed outlives both, and holds nothing another reader of the source drew.
     states: Vec<Arc<SourceState>>,
+    /// The job's reading of the pool's source it was last handed out, handed out again while the
+    /// pool hands out the same file: the render keeps state per source it reads (an audio
+    /// effect's history), which one reading per hand-out would start afresh on every request. The
+    /// job holds it, as it holds its own copies, until it reads another file for the item or ends.
+    reading: Option<Arc<UnsupportedAsSlate>>,
+}
+
+impl Used {
+    /// The state kept of the file `state` is of: the one kept for that file before, or else
+    /// `new`'s, kept now.
+    fn keep(&mut self, state: &SourceState, new: impl FnOnce() -> Arc<SourceState>) -> Arc<SourceState> {
+        if let Some(kept) = self.states.iter().find(|kept| kept.of_the_file_of(state)) {
+            return kept.clone();
+        }
+        let kept = new();
+        self.states.push(kept.clone());
+        kept
+    }
+
+    /// The job's own reading of `file`, the pool's source: the monitors and other jobs read that
+    /// source too, and what the job keeps is what its own frames drew.
+    fn read(&mut self, file: &UnsupportedAsSlate) -> Arc<UnsupportedAsSlate> {
+        if let Some(reading) = &self.reading
+            && reading.state.of_the_file_of(&file.state)
+        {
+            return reading.clone();
+        }
+        let reading = Arc::new(file.read_by(self.keep(&file.state, || file.state.reading())));
+        self.reading = Some(reading.clone());
+        reading
+    }
 }
 
 /// Implements [`filmcraft_render::SourceProvider`] over the pool for one project snapshot.
@@ -1162,9 +1196,11 @@ impl PoolProvider {
 
     /// The offline items among those asked for since [`PoolProvider::recording`], once each, in
     /// item order (subclips count as their media). Empty when not recording. What this provider
-    /// read decides, not what the item became since: each file source it handed out, its own copy
-    /// or the pool's, says itself whether it showed the slate ([`SourceState::shown`]); the pool's
-    /// source also what the item's record said as it was handed out, or says now.
+    /// read decides, not what the item became since: its own reads of each file, through its own
+    /// copy or its own reading of the pool's source, say whether they showed the slate
+    /// ([`SourceState::shown`]), and what another reader of a shared source drew never counts. For
+    /// the pool's source the item's record counts too, as it was when handed out or is now, which
+    /// any reader of that source may have written.
     pub fn offline_used(&self) -> Vec<OfflineMedia> {
         let Some(used) = &self.used else { return Vec::new() };
         let used = used.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -1195,23 +1231,22 @@ impl filmcraft_render::SourceProvider for PoolProvider {
         let media = self.project.resolve_media(item).map(|(media, _, _)| media);
         let own = media.and_then(|media| self.own_copy(media));
         let shared = own.is_none();
-        let (src, state) = match own {
-            Some(copy) => (Some(copy.source), Some(copy.state)),
-            None => self.pool.resolve(&self.project, item, &*self.services, self.full_res).map_or((None, None), |(src, state)| (Some(src), state)),
+        let (src, file) = match &own {
+            Some(copy) => (Some(copy.source.clone()), None),
+            None => self.pool.resolve(&self.project, item, &*self.services, self.full_res).map_or((None, None), |(src, file)| (Some(src), file)),
         };
-        if let (Some(used), Some(media)) = (&self.used, media) {
-            let mut used = used.lock().unwrap_or_else(PoisonError::into_inner);
-            let used = used.entry(media).or_default();
-            if shared && used.seen.is_none() {
-                used.seen = self.pool.offline_status(media);
-            }
-            if let Some(state) = state
-                && !used.states.iter().any(|kept| Arc::ptr_eq(kept, &state))
-            {
-                used.states.push(state);
-            }
+        let (Some(used), Some(media)) = (&self.used, media) else { return src };
+        let mut used = used.lock().unwrap_or_else(PoisonError::into_inner);
+        let used = used.entry(media).or_default();
+        if shared && used.seen.is_none() {
+            used.seen = self.pool.offline_status(media);
         }
-        src
+        if let Some(copy) = own {
+            used.keep(&copy.state, || copy.state.clone());
+            return src;
+        }
+        let Some(file) = file else { return src };
+        Some(used.read(&file))
     }
 }
 
@@ -1270,13 +1305,16 @@ impl MediaSource for SlateSource {
 /// instead of wrong colours. It marks the item unreadable with the reason, so the monitors and the
 /// Project panel say why (#626). Its sound plays as before.
 ///
-/// A frame marks the item only while the pool still holds this very source: what a frame finds is
-/// true of the file this source reads, and a source kept from before the file was replaced or the
-/// pool let go of the item speaks for a file that is no longer the item's ([`SourceState::bound`]).
-/// Such a source keeps showing its own slate; it just changes nothing about the item.
+/// A frame marks the item only while the pool still holds this very source, whichever of its
+/// readers ([`Self::read_by`]) asked for it: what a frame finds is true of the file this source
+/// reads, and a source kept from before the file was replaced or the pool let go of the item
+/// speaks for a file that is no longer the item's ([`SourceState::bound`]). Such a source keeps
+/// showing its own slate; it just changes nothing about the item.
+#[derive(Clone)]
 struct UnsupportedAsSlate {
     inner: SharedSource,
-    slate: SlateSource,
+    /// Shared by each reader of the file ([`Self::read_by`]), so the slate is drawn once per size.
+    slate: Arc<SlateSource>,
     item: ItemId,
     path: String,
     /// Why no frame of the picture shows, when FilmCraft can't show it at all.
@@ -1292,27 +1330,38 @@ struct UnsupportedAsSlate {
 }
 
 /// What a file's source ([`UnsupportedAsSlate`]) may say of its item, and what it shows itself. The
-/// source and whoever opened it share this, as do each rewrap of the source and the pool's cache
-/// entry for it ([`CachedSource::state`]).
+/// source and whoever opened it share this, as does each rewrap of the source. A job that shares
+/// the pool's source reads it as a reader of its own ([`Self::reading`]): the monitors and other
+/// jobs read that source too, and what they draw is not the job's.
 struct SourceState {
-    /// The generation whose item this source may record against. The pool sets it as it caches the
-    /// source ([`MediaPool::replace`]); a source that opens without being cached takes the item's
-    /// generation as it read it before opening — or stays unbound if the item changed after its
-    /// job took its project ([`MediaPool::generation_as_of`]). Never bound — [`u64::MAX`] —
-    /// records nothing.
-    bound: AtomicU64,
-    /// Why this source showed the slate, once it has, whatever became of its item: a job that
-    /// read the source reports this ([`PoolProvider::offline_used`]).
+    /// The generation whose item this source may record against, one for every reader of its
+    /// file. The pool sets it as it caches the source ([`MediaPool::replace`]); a source that opens
+    /// without being cached takes the item's generation as it read it before opening — or stays
+    /// unbound if the item changed after its job took its project ([`MediaPool::generation_as_of`]).
+    /// Never bound — [`u64::MAX`] — records nothing.
+    bound: Arc<AtomicU64>,
+    /// Why this reader's frames showed the slate, once one has, whatever became of its item: a job
+    /// reports what its own reads showed ([`PoolProvider::offline_used`]).
     shown: OnceLock<OfflineStatus>,
 }
 
 impl Default for SourceState {
     fn default() -> Self {
-        Self { bound: AtomicU64::new(u64::MAX), shown: OnceLock::new() }
+        Self { bound: Arc::new(AtomicU64::new(u64::MAX)), shown: OnceLock::new() }
     }
 }
 
 impl SourceState {
+    /// The state of one more reader of the same file: its binding, and nothing shown yet.
+    fn reading(&self) -> Arc<Self> {
+        Arc::new(Self { bound: self.bound.clone(), shown: OnceLock::new() })
+    }
+
+    /// Whether this is a state of the file `other` is a state of.
+    fn of_the_file_of(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.bound, &other.bound)
+    }
+
     /// Why the source showed the slate, if it has.
     fn showed(&self) -> Option<OfflineStatus> {
         self.shown.get().cloned()
@@ -1335,9 +1384,23 @@ impl UnsupportedAsSlate {
         sources: Weak<RwLock<Sources>>,
         state: Arc<SourceState>,
     ) -> Self {
-        let slate = SlateSource::new(inner.info().clone(), &file_name(path), OfflineReason::Unreadable);
+        let slate = Arc::new(SlateSource::new(inner.info().clone(), &file_name(path), OfflineReason::Unreadable));
         let refused = crate::dolby_vision::refusal(inner.info());
         Self { inner, slate, item, path: path.to_string(), refused, offline, sources, state }
+    }
+
+    /// This source for the reader whose state is `state` ([`SourceState::reading`]): the same
+    /// decoder, slate and binding, with what its frames show kept apart from other readers'.
+    fn read_by(&self, state: Arc<SourceState>) -> Self {
+        Self { state, ..self.clone() }
+    }
+
+    /// This source developed with `settings` (camera raw).
+    fn developed(&self, settings: &RawSettings) -> Option<Self> {
+        let inner = self.inner.with_raw_settings(settings)?;
+        // The rewrap speaks for the same file: it shares this source's record, its binding and the
+        // pool it checks that binding against.
+        Some(Self::new(inner, self.item, &self.path, self.offline.clone(), self.sources.clone(), self.state.clone()))
     }
 
     /// The item's record for a picture that doesn't show, for the reason `why`.
@@ -1357,7 +1420,7 @@ impl UnsupportedAsSlate {
     /// under the read lock, so the record either answers to every change made before this point or
     /// to none, and a kept source can't write over what a replacement wrote. A frame of such a
     /// source keeps its slate either way — and so does one whose pool is gone entirely, which
-    /// writes nothing: its item belongs to no live pool. The source's own word on what it showed
+    /// writes nothing: its item belongs to no live pool. Its reader's word on what it showed
     /// ([`SourceState::shown`]) needs neither.
     fn record_unreadable(&self, why: String) {
         self.state.shown.get_or_init(|| self.unreadable(why.clone()));
@@ -1418,10 +1481,7 @@ impl MediaSource for UnsupportedAsSlate {
         self.inner.raw_info()
     }
     fn with_raw_settings(&self, settings: &filmcraft_media::raw::RawSettings) -> Option<SharedSource> {
-        let inner = self.inner.with_raw_settings(settings)?;
-        // The rewrap speaks for the same file: it shares this source's record, its binding and the
-        // pool it checks that binding against.
-        Some(Arc::new(Self::new(inner, self.item, &self.path, self.offline.clone(), self.sources.clone(), self.state.clone())))
+        Some(Arc::new(self.developed(settings)?))
     }
 }
 
@@ -1899,8 +1959,18 @@ mod tests {
             let item = crate::commands::import_streamed(&mut s, &path, None).unwrap();
             // the export's first source is then the pool's own open of the file, not the import's
             s.media.clear();
-            let export = s.media.full_res_provider(s.project.clone(), Arc::new(WholeFiles)).own_sources().recording();
+            let export = Self::export_of(&s);
             Self { s, item, path, movie: movie.to_string_lossy().into_owned(), export }
+        }
+
+        /// A recording export of `s`'s project on a host without a reader.
+        fn export_of(s: &crate::Session) -> PoolProvider {
+            s.media.full_res_provider(s.project.clone(), Arc::new(WholeFiles)).own_sources().recording()
+        }
+
+        /// Another export of the clip, beside [`Self::export`].
+        fn another_export(&self) -> PoolProvider {
+            Self::export_of(&self.s)
         }
 
         /// The clip's file read anew as the watcher's refresh caches it, now what `now` is.
@@ -1910,7 +1980,12 @@ mod tests {
 
         /// The source the export reads the clip from now.
         fn source(&self) -> SharedSource {
-            filmcraft_render::SourceProvider::source(&self.export, self.item).expect("the export's source")
+            self.source_in(&self.export)
+        }
+
+        /// The source `export` reads the clip from now.
+        fn source_in(&self, export: &PoolProvider) -> SharedSource {
+            filmcraft_render::SourceProvider::source(export, self.item).expect("the export's source")
         }
 
         /// What the export names as drawn as a slate.
@@ -1984,6 +2059,29 @@ mod tests {
             }
             assert_eq!(t.s.media.offline_status(t.item), None, "slate first: {slate_first}: the premise: the record is gone");
             assert_eq!(t.drawn(), t.the_clip(), "slate first: {slate_first}");
+        }
+    }
+
+    /// Two exports that share the pool's source of a clip each name only the slates their own reads
+    /// drew: the one that read only a frame that decodes names nothing, though the other drew the
+    /// slate from the same source, after the pool let go of it or before the clip was removed.
+    #[test]
+    fn an_export_does_not_name_a_slate_another_export_drew_from_their_shared_source() {
+        for read_anew_first in [true, false] {
+            let t = SharedExport::new("shared-slate-two-exports");
+            let other = t.another_export();
+            let (mine, theirs) = (t.source(), t.source_in(&other));
+            if read_anew_first {
+                t.read_anew(&t.movie);
+            }
+            assert!(frame(&mine).is_ok(), "read anew first: {read_anew_first}");
+            assert!(is_slate(&frame_at(&theirs, REFUSED), "a.partly"), "read anew first: {read_anew_first}: both read the clip's first file");
+            if !read_anew_first {
+                t.s.media.remove(t.item);
+            }
+            assert_eq!(t.s.media.offline_status(t.item), None, "read anew first: {read_anew_first}: the premise: the clip's record is gone");
+            assert_eq!(crate::media_test_util::drawn_as_slates(&other), t.the_clip(), "read anew first: {read_anew_first}: the export that drew it");
+            assert_eq!(t.drawn(), [], "read anew first: {read_anew_first}: the export that drew no slate");
         }
     }
 
