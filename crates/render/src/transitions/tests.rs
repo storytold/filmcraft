@@ -661,7 +661,7 @@ fn modern_radial_iris_reveals_the_centre_and_keeps_the_pictures_registered() {
             assert!((px[0] - source[0]).abs() <= f32::EPSILON && (px[1] - source[1]).abs() <= f32::EPSILON);
         }
     }
-    let mut tr = timed_flicker(e);
+    let mut tr = timed_transition(e);
     tr.reverse = true;
     let closed = apply_timed(&tr, &a, &b, tr.start + Tick(300), Tick(20), 1.);
     assert_eq!(closed.get(64, 36), a.get(64, 36));
