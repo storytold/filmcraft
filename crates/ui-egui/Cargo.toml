@@ -67,6 +67,9 @@ image ={ version = "0.25", default-features = false, features = ["png"] }
 # Thread/process CPU clocks for frame-job profiling (safe wrappers; see frames.rs).
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", default-features = false, features = ["std", "time"] }
+# macOS native full-screen colour magnifier (`NSColorSampler`).
+[target.'cfg(target_os = "macos")'.dependencies]
+filmcraft-platform = { workspace = true }
 # the same clocks on Windows (GetThreadTimes / GetProcessTimes behind a safe API; MIT OR Apache-2.0)
 [target.'cfg(windows)'.dependencies]
 cpu-time = "1"

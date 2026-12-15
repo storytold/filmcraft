@@ -62,6 +62,10 @@ struct Ctx<'a> {
     range: Option<(usize, usize)>,
     /// A colour well's picker stays open after this pass: the user edits in it, and it keeps the keyboard.
     picker_open: bool,
+    /// Current armed eyedropper target (for highlighting the active button).
+    eyedropper: Option<crate::state::Eyedropper>,
+    /// Eyedropper arm/disarm requested during this pass (`Some(Some(target))` = arm, `Some(None)` = disarm).
+    eyedropper_action: Option<Option<crate::state::Eyedropper>>,
 }
 
 /// Character properties a Type-tool selection can carry, with their `graphics.setCharStyle` names.
@@ -287,13 +291,43 @@ impl Ctx<'_> {
         let key = format!("graphics.prop.{id}");
         // The picker in the popover is its own node: under the well's key a click by key could land in it.
         let picker_key = format!("{key}.picker");
-        let out = ColorPopover::new(label.to_owned(), Bind::given(PickedColor::rgb(color)))
-            .automation_key(key)
-            .picker(move |picker| picker.alpha(alpha).automation_key(picker_key.clone()))
-            .show(vui);
-        self.picker_open |= out.open;
+        let drop_target = crate::state::Eyedropper {
+            caption: None,
+            caption_field: None,
+            graphic_layer: Some(self.layer),
+            graphic_char_key: char_style_key(id).map(str::to_owned),
+            graphic_range: self.range,
+            template_control: None,
+            clip: self.clip.0,
+            effect: self.eidx,
+            param: id.to_owned(),
+            mask: None,
+        };
+        let armed = self.eyedropper.as_ref() == Some(&drop_target);
+        let mut out_events = Vec::new();
+        let mut picker_open = false;
+        let mut toggle_value = None;
+        Row::new().show(vui, |ui, _| {
+            let picker_key = picker_key.clone();
+            let out = ColorPopover::new(label.to_owned(), Bind::given(PickedColor::rgb(color)))
+                .automation_key(key.clone())
+                .picker(move |picker| picker.alpha(alpha).automation_key(picker_key.clone()))
+                .show(ui);
+            picker_open = out.open;
+            out_events.extend(out.events);
+            let toggle = craft::ui::buttons::ToggleButton::new(tl!("Eyedropper (pick a color from the Program monitor)"), Bind::given(armed))
+                .icon(IconSpec::svg(IconId::new("eyedropper")))
+                .icon_only()
+                .automation_key(format!("{key}.eyedropper"))
+                .show(ui);
+            toggle_value = toggle.value().copied();
+        });
+        self.picker_open |= picker_open;
+        if let Some(on) = toggle_value {
+            self.eyedropper_action = Some(on.then_some(drop_target));
+        }
         let current = json!(color_hex(color.to_rgba().0, alpha));
-        for event in out.events {
+        for event in out_events {
             self.edit(id, event.map(|picked| json!(color_hex(picked.color.to_rgba().0, alpha))), current.clone());
         }
     }
@@ -549,7 +583,19 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     let e = &it.effects[idx[l]];
                     // a Type-tool selection in this layer: character properties apply to the selected characters
                     let range = session::selection(app, clip.0, l);
-                    let mut cx = Ctx { clip, layer: l, eidx: idx[l], e, mt, actions: Vec::new(), edits: Vec::new(), range, picker_open: false };
+                    let mut cx = Ctx {
+                        clip,
+                        layer: l,
+                        eidx: idx[l],
+                        e,
+                        mt,
+                        actions: Vec::new(),
+                        edits: Vec::new(),
+                        range,
+                        picker_open: false,
+                        eyedropper: app.ui.eyedropper.clone(),
+                        eyedropper_action: None,
+                    };
                     crate::panels::graphics_templates::responsive_position(app, ui, clip, &it, l);
                     // ---- align and transform
                     show_section(ui, app, "Align and Transform", |ui| {
@@ -877,6 +923,12 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         }
                     }
                     actions.append(&mut cx.actions);
+                    if let Some(req) = cx.eyedropper_action {
+                        match req {
+                            Some(target) => crate::panels::eyedropper::arm(app, target),
+                            None => crate::panels::eyedropper::disarm(app),
+                        }
+                    }
                     let picker_open = cx.picker_open;
                     for (event, command, params) in cx.edits {
                         // A style button pressed on the selected characters leaves the text session going:
@@ -927,7 +979,19 @@ mod tests {
             ..Default::default()
         };
         e.layer = Some(Box::new(LayerExtra { runs: apply_char_style(&[], 11, 6, 11, &red), ..Default::default() }));
-        let cx = |range| Ctx { clip: ClipId(1), layer: 0, eidx: 0, e: &e, mt: Tick(0), actions: Vec::new(), edits: Vec::new(), range, picker_open: false };
+        let cx = |range| Ctx {
+            clip: ClipId(1),
+            layer: 0,
+            eidx: 0,
+            e: &e,
+            mt: Tick(0),
+            actions: Vec::new(),
+            edits: Vec::new(),
+            range,
+            picker_open: false,
+            eyedropper: None,
+            eyedropper_action: None,
+        };
         // "Drive" selected: its own colour, size and bold
         let sel = cx(Some((6, 11)));
         assert_eq!(sel.value("fill_color").as_color(), Some([1.0, 0.0, 0.0, 1.0]));

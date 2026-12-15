@@ -449,9 +449,19 @@ impl<'a> SettingsModel<'a> {
                     changed = true;
                 }
                 let color = crate::panels::labels::rgba(&prefs, *l, None);
-                let swatch = Swatch::new(UiLabel::from(l.name().to_string()), color).picker(ck.clone()).automation_key(format!("settings.{ck}")).show(ui);
-                if let Some(request) = swatch.pick_color {
+                let mut pick_req = None;
+                let mut picked_rgb = None;
+                craft::ui::layout_components::Row::new().show(ui, |ui, _| {
+                    let swatch = Swatch::new(UiLabel::from(l.name().to_string()), color).picker(ck.clone()).automation_key(format!("settings.{ck}")).show(ui);
+                    pick_req = swatch.pick_color;
+                    picked_rgb = crate::widgets::color_picker::screen_eyedropper_button(ui, &format!("settings.{ck}.eyedropper"), true);
+                });
+                if let Some(request) = pick_req {
                     self.draft.picking = Some(ColorPick::new(request));
+                }
+                if let Some([r, g, b]) = picked_rgb {
+                    put(&mut self.draft.values, &ck, json!(format!("#{r:02x}{g:02x}{b:02x}")));
+                    changed = true;
                 }
             }
         });
