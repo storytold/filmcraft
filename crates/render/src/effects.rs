@@ -264,7 +264,10 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             });
         }
         "lens_distortion" => {
+            // As in the reference (#6510), a positive Curvature is barrel (the picture shrinks and
+            // the corners are uncovered); instances saved before that keep the opposite bend.
             let k = f(e, "curvature", cx) as f64 / 100.0;
+            let k = if b(e, filmcraft_project::effect::REFERENCE_SIGN) { -k } else { k };
             let (cxp, cyp) = (
                 img.w as f64 / 2.0 + f(e, "h_decentering", cx) as f64 / 100.0 * img.w as f64 / 2.0,
                 img.h as f64 / 2.0 + f(e, "v_decentering", cx) as f64 / 100.0 * img.h as f64 / 2.0,

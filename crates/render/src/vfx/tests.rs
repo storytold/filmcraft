@@ -482,6 +482,25 @@ fn rotate_3d_tilts_like_the_reference_on_new_instances_only() {
     }
 }
 
+/// #6510: on a new Lens Distortion a positive Curvature is barrel (the picture shrinks and the
+/// corner is uncovered), a negative one pincushion; an instance saved without the `reference_sign`
+/// flag keeps the opposite bend.
+#[test]
+fn lens_distortion_bends_like_the_reference_on_new_instances_only() {
+    let img = solid(64, 48, [1.0, 1.0, 1.0]);
+    let corner = |o: &Image| o.get(1, 1)[3];
+    let mut new = inst("lens_distortion");
+    setf(&mut new, "curvature", 50.0);
+    let mut saved = new.clone();
+    saved.params.remove("reference_sign");
+    let (n, s) = (run("lens_distortion", &new, &img, &cx()), run("lens_distortion", &saved, &img, &cx()));
+    assert!(corner(&n) < corner(&s), "new {} vs saved {}", corner(&n), corner(&s));
+    assert!(corner(&n) < 0.5 && corner(&s) > 0.5);
+    setf(&mut new, "curvature", -50.0);
+    let n = run("lens_distortion", &new, &img, &cx());
+    assert!(corner(&n) > 0.5, "pincushion keeps the corner covered");
+}
+
 #[test]
 fn track_matte_uses_the_other_tracks_alpha_and_luma() {
     struct Env(Image);
