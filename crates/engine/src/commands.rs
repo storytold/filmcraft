@@ -4608,6 +4608,13 @@ fn build() -> Vec<CommandSpec> {
 fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, frame: (u32, u32), source: (u32, u32), mt: Tick) -> bool {
     let Some(d) = e.def() else { return false };
     let mut fresh = d.instance();
+    if e.effect == "fft_filter"
+        && !e.uses_linear_fft_hz()
+        && let Some(pd) = d.param("interp")
+        && let Some(param) = fresh.params.get_mut(pd.id)
+    {
+        param.value = e.missing_value(pd).clone();
+    }
     resolve_auto_points(&mut fresh, if d.intrinsic { frame } else { source }, source);
     let mut any = false;
     for (id, prm) in fresh.params {

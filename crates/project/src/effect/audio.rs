@@ -189,7 +189,7 @@ fn fft_filter() -> Vec<ParamDef> {
         let name = ["Point 1", "Point 2", "Point 3", "Point 4", "Point 5", "Point 6", "Point 7", "Point 8"][k];
         v.extend(group(name, vec![hz(i[0], "Frequency", freqs[k], 20.0, 20000.0), db(i[1], "Gain", 0.0, -60.0, 20.0)]));
     }
-    v.push(ch("interp", "Interpolation", &["Linear", "Smooth"], 1));
+    v.push(ch("interp", "Interpolation", &["Linear", "Smooth"], 0));
     v
 }
 
