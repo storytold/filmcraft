@@ -63,6 +63,10 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
     if !dialogs || !(params.as_object().is_none_or(|m| m.is_empty()) || bin.is_some()) {
         return None;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if matches!(id, "project.recoveryVersions" | "project.recoveryRetention" | "project.previewCleanup") {
+        return Some(super::folder_recovery::open(app, ctx, id));
+    }
     let cmd = dialog_command(id)?;
     if let Err(e) = super::menu_commands::enabled(app, id) {
         app.ui.status = e.clone();
@@ -463,6 +467,10 @@ fn run(app: &mut FilmcraftApp, command: &str, mut p: Value) -> Result<Option<Str
     if command == "sequence.transcribe" && p["language"] == "auto" {
         p.as_object_mut().map(|m| m.remove("language"));
     }
+    // the app transcribes in the background: the Transcript tab and Progress show how far
+    if command == "sequence.transcribe" {
+        p["wait"] = json!(false);
+    }
     // without the speech model, ask to download it first, then transcribe (G19)
     if command == "sequence.transcribe" && crate::panels::speech_model::request(app, command, p.clone()) {
         return Ok(None);
@@ -481,6 +489,10 @@ fn run(app: &mut FilmcraftApp, command: &str, mut p: Value) -> Result<Option<Str
     }
     if command == "file.saveAsTemplate" {
         app.ui.status = tlf!("Saved template {path}", path = result["path"].as_str().unwrap_or_default());
+    }
+    // a job only when something needs the model: transcripts all from the media cache are stored already
+    if command == "sequence.transcribe" && result["job"].is_u64() {
+        app.ui.status = tl!("Transcribing in the background (see the Text panel or Progress)").into();
     }
     if command == "clip.sceneEditDetection" {
         app.ui.status = tl!("Scene Edit Detection: analysing in the background (see Progress)").into();

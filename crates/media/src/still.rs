@@ -1,4 +1,4 @@
-//! Still images (PNG, JPEG, GIF, WebP, TIFF, BMP, Targa, DPX, OpenEXR, Radiance HDR, DNG camera raw, PSD) as media
+//! Still images (PNG, JPEG, GIF, WebP, TIFF, BMP, Targa, DPX, OpenEXR, Radiance HDR, DNG camera raw, PSD, PhotoCraft) as media
 //! sources. Animated PNG and GIF files open as movies instead ([`crate::animated`]); here they would
 //! show their first frame.
 //!
@@ -19,6 +19,7 @@ use crate::{FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource, Result,
 pub mod dng;
 pub mod exr;
 pub mod hdr;
+mod pcraft;
 pub mod psd;
 mod ycbcr_tiff;
 
@@ -29,6 +30,7 @@ pub const DEFAULT_STILL_DURATION: Tick = Tick(5 * TICKS_PER_SECOND);
 pub fn sniff(name: &str, b: &[u8]) -> bool {
     crate::dpx::sniff(b)
         || hdr::sniff(b)
+        || pcraft::sniff(name, b)
         || psd::sniff(b)
         || crate::tga::sniff(name, b)
         || b.starts_with(b"\x89PNG")
@@ -53,8 +55,7 @@ pub struct Raster {
     pub orientation: Orientation,
 }
 
-/// Decode a still image file (`name` picks Targa, which has no magic number; the content picks
-/// every other format).
+/// Decode a still image file. Targa and PhotoCraft bundles also use the file name.
 pub fn decode_raster(name: &str, bytes: &[u8]) -> Result<Raster> {
     if crate::dpx::sniff(bytes) {
         return crate::dpx::decode(name, bytes);
@@ -67,6 +68,9 @@ pub fn decode_raster(name: &str, bytes: &[u8]) -> Result<Raster> {
     }
     if ycbcr_tiff::sniff(bytes) {
         return ycbcr_tiff::decode(name, bytes);
+    }
+    if pcraft::sniff(name, bytes) {
+        return pcraft::decode(name, bytes);
     }
     check_pixel_count(name, bytes)?;
     let orientation = exif_orientation(bytes);
@@ -114,12 +118,13 @@ fn transposes(orientation: Orientation) -> bool {
 /// open or its geometry cannot be read without decoding: Radiance HDR, whose
 /// resolution line only its decoder reads. An HDR picture is never turned by its
 /// decoder, so its stored size is the size an import recorded; skipping it here can
-/// only miss a file that changed size on disk after it was imported.
+/// only miss a file that changed size on disk after it was imported. PhotoCraft's dimensions
+/// come from its embedded PNG, which requires opening the bundle.
 pub fn probe_geometry(name: &str, bytes: &[u8]) -> Option<(u32, u32, Orientation)> {
     if exr::sniff(bytes) {
         return exr::geometry(name, bytes);
     }
-    if hdr::sniff(bytes) {
+    if hdr::sniff(bytes) || pcraft::sniff(name, bytes) {
         return None;
     }
     if dng::sniff(bytes) {
@@ -213,7 +218,7 @@ pub fn probe_geometry_reader(name: &str, r: &dyn crate::ByteReader) -> Option<(u
 
     let mut prefix = vec![0u8; SNIFF_MAX as usize];
     r.read_at(0, &mut prefix).ok()?;
-    if hdr::sniff(&prefix) {
+    if hdr::sniff(&prefix) || pcraft::sniff(name, &prefix) {
         return None;
     }
     if exr::sniff(&prefix)
@@ -286,6 +291,8 @@ impl StillSource {
                 bitrate: None,
                 hdr: None,
                 color_assumed: None,
+                dolby_vision: None,
+                dolby_vision_switches: false,
             }),
             audio_streams: Vec::new(),
             container: "Image".into(),
