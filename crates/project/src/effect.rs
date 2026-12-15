@@ -212,6 +212,9 @@ impl EffectInstance {
         match (self.effect.as_str(), pd.id) {
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
+            // Unsharp Mask started at Amount 50 before #6379; a saved instance or preset without the
+            // field keeps that.
+            ("unsharp_mask", "amount") => &ParamValue::Float(50.0),
             _ => &pd.default,
         }
     }

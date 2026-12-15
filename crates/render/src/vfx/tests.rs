@@ -2072,3 +2072,19 @@ fn lengths_past_the_picture_keep_their_fade_and_weighting() {
     let (glint_32, glint_320) = (total(&render("glint", 32.0)), total(&render("glint", 320.0)));
     assert!((glint_32 - glint_320).abs() > 0.01 * glint_32.abs(), "glint weighting follows the requested length: {glint_32} vs {glint_320}");
 }
+
+/// Unsharp Mask's Amount default moved in #6379 and applies to new instances only: a saved one (or
+/// a preset) that lacks the field renders like one that carries the value it had before.
+#[test]
+fn saved_unsharp_mask_without_amount_keeps_its_old_look() {
+    let img = picture(48, 32);
+    let c = cx();
+    let mut absent = inst("unsharp_mask");
+    let mut explicit = inst("unsharp_mask");
+    let fresh = absent.clone();
+    absent.params.remove("amount");
+    setf(&mut explicit, "amount", 50.0);
+    let a = run("unsharp_mask", &absent, &img, &c);
+    assert!(max_diff(&a, &run("unsharp_mask", &explicit, &img, &c)) < 1e-6, "absent Amount renders like the old default");
+    assert!(max_diff(&a, &run("unsharp_mask", &fresh, &img, &c)) > 1e-3, "a new instance starts somewhere else");
+}
