@@ -577,7 +577,6 @@ fn explicit_effect(match_name: &str) -> Option<&'static str> {
         "ae.adbe ultra key" => "ultra_key",
         "ae.adbe lens flare" => "lens_flare",
         "ae.adbe ramp" => "ramp",
-        // The persisted Premiere match name predates the FilmCraft display-name clarification.
         "ae.mettle skybox glow" => "vr_glow",
         "ae.mettle skybox chromatic aberrations" => "vr_chromatic_aberrations",
         "ae.mettle skybox digital glitch" => "vr_digital_glitch",
