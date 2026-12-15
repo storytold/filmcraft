@@ -17,6 +17,7 @@ pub use blur::{KERNEL_REACH, bokeh_kernel};
 mod color;
 pub(crate) use color::cdl;
 mod distort;
+pub(crate) use distort::{corner_pin_inverse, h_apply};
 mod immersive;
 mod lights;
 mod stylize;
@@ -553,9 +554,7 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
         "gaussian_blur_legacy" => alias(img, "gaussian_blur"),
         "directional_blur_legacy" => alias(img, "directional_blur"),
         // Distort / Transform / Utility geometry
-        "corner_pin" => distort::corner_pin(img, e, cx),
         "magnify" | "magnify_legacy" => distort::magnify(img, e, cx),
-        "spherize" => distort::spherize(img, e, cx),
         "turbulent_displace" => distort::turbulent_displace(img, e, cx),
         "rotate_3d" => distort::rotate_3d(img, e, cx),
         "grow" | "shrink" => distort::grow(img, e, cx),

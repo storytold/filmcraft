@@ -57,6 +57,9 @@ const OP_BOKEH_BOOST: u32 = 33;
 const OP_BOKEH: u32 = 34;
 const OP_BOKEH_UP: u32 = 35;
 const OP_THREE_WAY: u32 = 36;
+const OP_SPHERIZE: u32 = 37;
+const OP_WAVE_WARP: u32 = 38;
+const OP_CORNER_PIN: u32 = 39;
 
 type Target = (wgpu::Texture, wgpu::TextureView);
 
@@ -240,6 +243,10 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
         FxOp::HFlip => out.push(step(OP_HFLIP, [0; 4], &[])),
         FxOp::VFlip => out.push(step(OP_VFLIP, [0; 4], &[])),
         FxOp::Mirror { cx, cy, nx, ny } => out.push(step(OP_MIRROR, [0; 4], &[*cx, *cy, *nx, *ny])),
+        FxOp::Spherize { cx, cy, r } => out.push(step(OP_SPHERIZE, [0; 4], &[*cx, *cy, *r])),
+        FxOp::WaveWarp { height, width, ux, uy, phase } => out.push(step(OP_WAVE_WARP, [0; 4], &[*height, *width, *ux, *uy, *phase])),
+        FxOp::CornerPin { inv: Some(m) } => out.push(step(OP_CORNER_PIN, [0; 4], m)),
+        FxOp::CornerPin { inv: None } => {}
         FxOp::Offset { dx, dy, blend } => out.push(step(OP_OFFSET, [0; 4], &[*dx, *dy, *blend])),
         FxOp::AscCdl { slope: s, offset: o, power: p, sat } => {
             out.push(step(OP_ASC_CDL, [0; 4], &[s[0], s[1], s[2], *sat, o[0], o[1], o[2], 0.0, p[0], p[1], p[2]]));
