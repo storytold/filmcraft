@@ -185,7 +185,13 @@ impl VideoEncoder for ProResEncoder {
         self.rate.num as u32
     }
     fn encode(&mut self, f: &EncoderFrame) -> Result<Vec<EncodedPacket>> {
-        let data = match self.ready.lock().unwrap_or_else(PoisonError::into_inner).remove(&f.index) {
+        let prepared = {
+            let mut ready = self.ready.lock().unwrap_or_else(PoisonError::into_inner);
+            let mine = ready.remove(&f.index);
+            ready.retain(|&i, _| i > f.index);
+            mine
+        };
+        let data = match prepared {
             Some(done) if (f.width, f.height) == (self.w, self.h) => done,
             _ => prores_encode_frame(&mut self.enc, self.profile, self.alpha, self.signal, f)?,
         };
