@@ -248,8 +248,7 @@ impl ExrCompression {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UncompressedPixelFormat {
-    /// 8-bit 4:2:2, `U Y0 V Y1` per pixel pair (`2vuy`): the widest compatibility, two bytes a
-    /// pixel.
+    /// 8-bit 4:2:2 (`2vuy`) stores each pixel pair in four bytes, ordered `U Y0 V Y1`.
     #[default]
     Uyvy8,
     /// 10-bit 4:2:2 (`v210`) from an 8-bit SDR render. Each group uses 16 bytes for 6 pixels.
