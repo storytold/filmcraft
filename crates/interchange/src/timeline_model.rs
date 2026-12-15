@@ -1080,17 +1080,15 @@ fn warn_mono_convolution_reverb(project: &film::Project, seq: film::ItemId, repo
     }
 }
 
-/// Nested sequences deeper than this are not followed (the compositor's limit).
-const MAX_WRITTEN_NESTING: usize = 16;
-
 /// `root` and every sequence its clips reach (nested sequence items, subclip parents), each once,
-/// in a stable order. A sequence no clip reaches is not written, so it is not listed. Cycle-safe.
+/// in a stable order. A sequence no clip reaches is not written, so it is not listed. Cycle-safe
+/// through the visited set alone, with no depth cap: `to_project` writes a nested child at any depth.
 /// Same signature and semantics as `written_sequences` in PR #6488, so the two merge to one.
 fn written_sequences(project: &film::Project, root: film::ItemId) -> Vec<film::ItemId> {
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
     let mut level = vec![root];
-    for _ in 0..=MAX_WRITTEN_NESTING {
+    while !level.is_empty() {
         let mut next = Vec::new();
         for id in level {
             if !seen.insert(id) {
@@ -1104,9 +1102,6 @@ fn written_sequences(project: &film::Project, root: film::ItemId) -> Vec<film::I
                 Some(film::ItemKind::Subclip { parent, .. }) => next.push(*parent),
                 _ => {}
             }
-        }
-        if next.is_empty() {
-            break;
         }
         level = next;
     }

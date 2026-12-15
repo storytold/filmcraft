@@ -973,3 +973,28 @@ fn convolution_reverb_in_a_nested_sequence_warns_once() {
         }
     }
 }
+
+/// #6503: the XML writers export a nested child at any depth, so the note follows them: a reverb
+/// `links` sequences below the exported one is named whether that is 16 or 17 levels down.
+#[test]
+fn convolution_reverb_deep_in_a_nested_chain_warns() {
+    for links in [16usize, 17, 20] {
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            let r = FrameRate::FPS_24;
+            let mut p = filmcraft_project::Project::new("P");
+            let a = media(&mut p, "/m/a.mov", false, true, r);
+            let mut below = sequence(&mut p, "Leaf", r, false);
+            let c = clip(&mut p, below, TrackKind::Audio, 0, a, 0..48, 0);
+            let mut fx = filmcraft_project::find_effect("convolution_reverb").unwrap().instance();
+            fx.params.remove("reference_stereo");
+            p.sequence_mut(below).unwrap().find_item_mut(c).unwrap().1.effects.push(fx);
+            for level in (0..links).rev() {
+                let parent = sequence(&mut p, &format!("L{level}"), r, false);
+                clip(&mut p, parent, TrackKind::Audio, 0, below, 0..48, 0);
+                below = parent;
+            }
+            let (_, rep) = export(&p, below, format, &ExportOptions::default()).expect("export");
+            assert_eq!(rep.to_string().matches("sums its input to mono").count(), 1, "{format:?} links {links}: {rep}");
+        }
+    }
+}
