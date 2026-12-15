@@ -1002,6 +1002,7 @@ fn export_shared(
     export: SharedExport,
 ) -> crate::Result<String> {
     crate::warn_marker_metadata_loss(project, seq, report);
+    warn_eq_reimport(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
     let catalog = FilmCatalog;
@@ -1055,8 +1056,47 @@ fn read_reference_signs(project: &mut film::Project) {
                 if !film::effect::reference_sign_params(&e.effect).is_empty() {
                     e.params.insert(film::effect::REFERENCE_SIGN.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
+                if film::effect::reference_eq_effect(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_EQ.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
             }
         }
+    }
+}
+
+/// The sequences an export of `seq` writes: `seq` and the sequences its clips nest, however deep
+/// (the writers do not limit the depth), each once, so a cycle ends. Sequences that no written clip
+/// uses are not included.
+fn eq_export_sequences(project: &film::Project, seq: film::ItemId) -> Vec<film::ItemId> {
+    let mut seen = std::collections::BTreeSet::from([seq]);
+    let mut all = vec![seq];
+    let mut at = 0;
+    while at < all.len() {
+        let Some(s) = project.sequence(all[at]) else {
+            at += 1;
+            continue;
+        };
+        for clip in s.all_tracks().flat_map(|t| &t.items) {
+            if project.sequence(clip.item).is_some() && seen.insert(clip.item) {
+                all.push(clip.item);
+            }
+        }
+        at += 1;
+    }
+    all
+}
+
+/// FCP7 XML and FCPXML carry no [`film::effect::REFERENCE_EQ`] flag, and the importers set it on
+/// every Highpass, Lowpass, Parametric Equalizer and Graphic Equalizer they read (#6500). One saved
+/// before then, without the flag, would sound different after the round trip: warn once.
+fn warn_eq_reimport(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let saved = eq_export_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|s| {
+        s.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| film::effect::reference_eq_effect(&e.effect) && !film::effect::reference_eq(e))
+    });
+    if saved {
+        report.warn(
+            "A Highpass, Lowpass, Parametric Equalizer or Graphic Equalizer saved before FilmCraft took the reference's filter shapes will sound different when this file is imported again. Use a FilmCraft project or OTIO to keep its sound.",
+        );
     }
 }
 

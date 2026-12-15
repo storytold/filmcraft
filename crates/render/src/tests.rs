@@ -762,3 +762,30 @@ fn in_between_frames_stay_inside_the_source_range() {
         }
     }
 }
+
+/// #6500 review: the reference Graphic Equalizer is reached through the clip chain and through a
+/// mixer insert, not only through `configured`: it has latency (a saved one none), and its band
+/// leaves the neighbouring band's tone alone where the saved biquad bell still boosts it.
+#[test]
+fn the_reference_graphic_equalizer_runs_in_clip_effects_and_mixer_inserts() {
+    use crate::mixer::graph_latency;
+    // a 1 kHz tone with only the 500 Hz band up
+    let level = |flagged: bool| {
+        let (mut p, seq, map) = tone_with(&[("graphic_eq", &[("b5", 12.0)])]);
+        if !flagged {
+            p.sequence_mut(seq).unwrap().audio_tracks[0].items[0].effects.iter_mut().find(|e| e.effect == "graphic_eq").unwrap().params.remove("reference_eq");
+        }
+        let out = mix(&p, seq, &map, 48_000, 9_600);
+        out.iter().fold(0f32, |m, s| m.max(s.abs()))
+    };
+    let (new, saved) = (level(true), level(false));
+    assert!(saved > new * 1.2, "saved {saved}, new {new}");
+    let mut p = filmcraft_project::Project::new("m");
+    let seq = p.new_sequence("s", Default::default(), 1, 1, None);
+    let mut e = filmcraft_project::find_effect("graphic_eq").unwrap().instance();
+    p.sequence_mut(seq).unwrap().audio_tracks[0].effects.push(e.clone());
+    assert!(graph_latency(p.sequence(seq).unwrap()) > 600, "flagged insert reports latency");
+    e.params.remove("reference_eq");
+    p.sequence_mut(seq).unwrap().audio_tracks[0].effects[0] = e;
+    assert_eq!(graph_latency(p.sequence(seq).unwrap()), 0);
+}

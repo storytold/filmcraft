@@ -6,6 +6,7 @@ pub(crate) mod dynamics;
 pub(crate) mod eq;
 pub(crate) mod essential;
 pub(crate) mod filters;
+pub(crate) mod geq_ref;
 pub(crate) mod modulation;
 pub(crate) mod multiband;
 pub(crate) mod pitch;
@@ -24,6 +25,7 @@ pub(crate) use eq::{ParametricEq, SimpleEq};
 pub use essential::DeEsser;
 pub(crate) use essential::{DeReverb, SpeechEnhance, StereoWidth};
 pub(crate) use filters::{FftFilter, FullParametricEq, GraphicEq, NotchFilter, ScientificFilter};
+pub(crate) use geq_ref::GraphicEqRef;
 pub(crate) use modulation::{AnalogDelay, ChorusFlanger, Flanger, MultitapDelay, Phaser};
 pub(crate) use multiband::{DynamicsRack, MultibandCompressor, TubeCompressor};
 pub use pitch::PitchShifter;
@@ -121,6 +123,10 @@ static REGISTRY: &[EffectInfo] = &[
     entry!("graphic_eq_10", "Graphic Equalizer (10 Bands)", Filter, GraphicEq<10>),
     entry!("graphic_eq_20", "Graphic Equalizer (20 Bands)", Filter, GraphicEq<20>),
     entry!("graphic_eq_30", "Graphic Equalizer (30 Bands)", Filter, GraphicEq<30>),
+    // the reference's band shape (#6500); new instances only, saved ones keep the biquad bells above
+    entry!("graphic_eq_10_reference", "Graphic Equalizer (10 Bands, reference shape)", Filter, GraphicEqRef<10>),
+    entry!("graphic_eq_20_reference", "Graphic Equalizer (20 Bands, reference shape)", Filter, GraphicEqRef<20>),
+    entry!("graphic_eq_30_reference", "Graphic Equalizer (30 Bands, reference shape)", Filter, GraphicEqRef<30>),
     entry!("parametric_eq_full", "Parametric Equalizer (full)", Filter, FullParametricEq),
     entry!("notch_filter", "Notch Filter", Filter, NotchFilter),
     entry!("scientific_filter", "Scientific Filter", Filter, ScientificFilter),

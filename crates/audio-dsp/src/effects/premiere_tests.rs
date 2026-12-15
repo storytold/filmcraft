@@ -41,8 +41,20 @@ fn tone_db(e: &mut dyn AudioEffect, freq: f64, amp: f32) -> f64 {
 /// Settings under which each effect must pass audio through unchanged (apart from latency).
 fn neutral(id: &str) -> Option<Vec<(&'static str, f32)>> {
     Some(match id {
-        "graphic_eq_10" | "graphic_eq_20" | "graphic_eq_30" | "notch_filter" | "channel_mixer" | "stereo_expander" | "ambisonics_panner" | "loudness_meter"
-        | "mute" | "mastering" | "fft_filter" => vec![],
+        "graphic_eq_10"
+        | "graphic_eq_20"
+        | "graphic_eq_30"
+        | "graphic_eq_10_reference"
+        | "graphic_eq_20_reference"
+        | "graphic_eq_30_reference"
+        | "notch_filter"
+        | "channel_mixer"
+        | "stereo_expander"
+        | "ambisonics_panner"
+        | "loudness_meter"
+        | "mute"
+        | "mastering"
+        | "fft_filter" => vec![],
         "parametric_eq_full" => vec![],
         "dynamics_rack" => vec![("comp_on", 0.0)],
         "multiband_compressor" => return None, // all-pass, not identity: see its own test
@@ -63,6 +75,9 @@ const NEW_IDS: &[&str] = &[
     "graphic_eq_10",
     "graphic_eq_20",
     "graphic_eq_30",
+    "graphic_eq_10_reference",
+    "graphic_eq_20_reference",
+    "graphic_eq_30_reference",
     "parametric_eq_full",
     "notch_filter",
     "scientific_filter",
