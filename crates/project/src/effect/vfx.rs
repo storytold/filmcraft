@@ -1140,6 +1140,7 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
                 | "magnify"
                 | "twirl"
                 | "gradient"
+                | "fill"
                 | "channel_mix"
                 | "rounded_crop"
                 | "logo_cutout"
@@ -1162,7 +1163,7 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
         let accel = match e.category.first().copied() {
             Some("Legacy") => !matches!(id, "camera_blur"),
             _ if folder == "Obsolete" => false,
-            _ => !matches!(id, "clone" | "stroke"),
+            _ => !matches!(id, "clone" | "stroke" | "fill"),
         };
         e.accelerated = accel;
         e.float32 = a32;
@@ -1273,13 +1274,17 @@ mod tests {
         }
         assert_eq!(n, 93);
         assert_eq!(CATALOGUE.len(), 16);
-        // nothing else sits in the current folders
+        // Keep the 26 baseline above intact and check the additional Generate effect separately.
+        let fill = find_effect_by_name("Fill").unwrap();
+        assert_eq!(fill.kind, EffectKind::Video);
+        assert_eq!(fill.category, &["Video Effects", "Generate"]);
+        assert_eq!((fill.accelerated, fill.float32, fill.yuv), (false, true, false));
         for d in effect_defs().iter().filter(|d| d.kind == EffectKind::Video && d.category.first() == Some(&"Video Effects")) {
             let f = d.category[1];
             if f == "Obsolete" {
                 continue;
             }
-            let listed = CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
+            let listed = d.id == fill.id || CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
             assert!(listed, "{} in {f} is not in Premiere's list", d.name);
         }
         for name in LEGACY_NAMES {
