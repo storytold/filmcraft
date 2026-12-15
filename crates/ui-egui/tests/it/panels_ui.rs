@@ -104,7 +104,8 @@ fn every_panel_opens_from_the_window_menu() {
 #[test]
 fn panel_menu_maximize_restores_and_an_empty_dock_reopens() {
     use filmcraft_ui_egui::dock::PanelKind;
-    let mut d = Driver::demo();
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = Driver::open(crate::support::in_browser_dir(crate::support::demo_session(), dir.path()), crate::support::builder());
     let layout = d.app().ui.dock.clone();
     d.click("panel.menu.Program");
     assert_eq!(d.label("panel.menu.Program.maximize"), "Maximize Frame");
@@ -562,6 +563,19 @@ fn info_shows_a_subclip_duration_at_its_media_rate() {
         filmcraft_time::format_time(it.duration(), rate, false, filmcraft_time::TimeDisplay::Timecode, 48000)
     };
     assert_eq!(d.info_row("Duration"), Some(want), "Info reads the subclip's duration at the media's rate");
+}
+
+/// Info counts a drop-frame item's Duration drop-frame, as the Metadata panel's Media Duration does (#6419): 70 seconds
+/// at 29.97 is 2098 frames, `00;01;10;00` drop-frame and `00:01:09:28` non-drop.
+#[test]
+fn info_shows_a_drop_frame_items_duration_drop_frame() {
+    let mut d = Driver::demo();
+    d.ok("ui.menu.invoke", json!({"id":"window.panel.Info"}));
+    let item =
+        d.exec("file.newOfflineFile", json!({"fps": 29.97, "timecode": "00:00:00;00", "seconds": 70, "video": true, "audio": false}))["item"].as_u64().unwrap();
+    d.exec("project.select", json!({"items":[item]}));
+    d.frames(3);
+    assert_eq!(d.info_row("Duration").as_deref(), Some("00;01;10;00"));
 }
 
 /// The demo project with its first movie's video given a Dolby Vision configuration (an iPhone's

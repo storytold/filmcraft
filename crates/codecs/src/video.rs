@@ -51,6 +51,14 @@ pub trait VideoDecoder: Send {
     fn thread_limited(&self) -> bool {
         false
     }
+    /// Its pictures may differ from our own decoder's by the rounding its format leaves to
+    /// decoders: it was registered with [`crate::register_video_decoder_with_tolerance`]
+    /// (#6446). Requests for exact pictures
+    /// ([`filmcraft_media::cancel::with_exact`]) are never served by it. A decoder does not
+    /// implement this itself: the registration answers for it.
+    fn tolerance(&self) -> bool {
+        false
+    }
 }
 
 /// Worker threads of the H.264 decoders made for background work (thumbnails): a frame-threaded
@@ -58,22 +66,27 @@ pub trait VideoDecoder: Send {
 /// workers already decode different files in parallel.
 const BACKGROUND_H264_THREADS: usize = 2;
 
-/// NAL unit headers of a length-prefixed (avcC / hvcC) sample: the first two bytes of each unit.
-fn nal_headers(sample: &[u8], length_size: usize) -> impl Iterator<Item = (u8, u8)> + '_ {
-    let mut pos = 0usize;
+/// The NAL units of a length-prefixed (avcC / hvcC) sample one at a time, empty ones too, up to the
+/// first that is cut short. For looking something up: [`filmcraft_bitstream::length_prefixed_nals`],
+/// which the decoders need, lists all of them first, and the list of a damaged sample's empty units
+/// is many times the sample's size.
+pub(crate) fn nals(sample: &[u8], length_size: usize) -> impl Iterator<Item = &[u8]> {
+    let mut rest = sample;
     std::iter::from_fn(move || {
-        if length_size == 0 || length_size > 4 || pos + length_size > sample.len() {
+        if !(1..=4).contains(&length_size) {
             return None;
         }
-        let len = sample[pos..pos + length_size].iter().fold(0usize, |a, &b| (a << 8) | b as usize);
-        pos += length_size;
-        if len == 0 || pos + len > sample.len() {
-            return None;
-        }
-        let h = (sample[pos], if len > 1 { sample[pos + 1] } else { 0 });
-        pos += len;
-        Some(h)
+        let (prefix, after) = rest.split_at_checked(length_size)?;
+        let (nal, next) = after.split_at_checked(prefix.iter().fold(0usize, |a, &b| (a << 8) | usize::from(b)))?;
+        rest = next;
+        Some(nal)
     })
+}
+
+/// NAL unit headers of a length-prefixed (avcC / hvcC) sample: the first two bytes of each unit, up
+/// to the first empty one.
+fn nal_headers(sample: &[u8], length_size: usize) -> impl Iterator<Item = (u8, u8)> + '_ {
+    nals(sample, length_size).map_while(|n| Some((*n.first()?, n.get(1).copied().unwrap_or(0))))
 }
 
 /// H.264 (7.4.1): every coded slice (NAL types 1-5) of the access unit has nal_ref_idc 0.
@@ -177,6 +190,44 @@ pub fn hvcc_length_size_and_tid(hvcc: &[u8]) -> (usize, Option<u8>) {
 
 /// A factory returns `None` when it does not handle the entry.
 pub type VideoDecoderFactory = fn(&SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>>;
+
+/// A decoder made by a factory registered with a tolerance
+/// ([`crate::register_video_decoder_with_tolerance`]): the same decoder, answering
+/// [`VideoDecoder::tolerance`] with true.
+pub(crate) struct WithTolerance(pub(crate) Box<dyn VideoDecoder>);
+
+impl VideoDecoder for WithTolerance {
+    fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
+        self.0.decode(sample, pts)
+    }
+    fn flush(&mut self) -> Vec<DecodedFrame> {
+        self.0.flush()
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+    fn intra_only(&self) -> bool {
+        self.0.intra_only()
+    }
+    fn is_random_access(&self, sample: &[u8]) -> Option<bool> {
+        self.0.is_random_access(sample)
+    }
+    fn is_disposable(&self, sample: &[u8]) -> bool {
+        self.0.is_disposable(sample)
+    }
+    fn set_draft(&mut self, on: bool) {
+        self.0.set_draft(on);
+    }
+    fn thread_limited(&self) -> bool {
+        self.0.thread_limited()
+    }
+    fn tolerance(&self) -> bool {
+        true
+    }
+}
 
 /// Motion-JPEG / Photo-JPEG (each sample is a complete JPEG).
 pub struct MjpegDecoder;

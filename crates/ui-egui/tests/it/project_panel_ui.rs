@@ -752,7 +752,7 @@ fn dragging_a_project_file_from_the_media_browser_leaves_the_project_alone() {
 fn media_browser_navigation_import_and_columns() {
     let dir = media_dir("nav");
     let d0 = dir.to_string_lossy().to_string();
-    let mut d = Driver::with(Session::default());
+    let mut d = Driver::with(crate::support::in_browser_dir(Session::default(), &dir));
     d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
     d.ok("ui.set", json!({"focused": "MediaBrowser"}));
     d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));
@@ -842,7 +842,7 @@ fn media_browser_column_dragged_past_the_header_is_still_saved() {
     let prefs_path = dir.join("preferences.json");
     let mut session = Session::default();
     session.prefs_path = Some(prefs_path.clone());
-    let mut d = Driver::with(session);
+    let mut d = Driver::with(crate::support::in_browser_dir(session, &dir));
     d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
     d.ok("ui.set", json!({"focused": "MediaBrowser"}));
     d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));
@@ -1534,7 +1534,7 @@ fn a_dragged_icon_size_is_written_to_preferences() {
 fn a_dragged_media_browser_thumbnail_size_is_written_to_preferences() {
     let dir = media_dir("thumbnail-size");
     let (session, path) = session_saving_prefs("thumbnail-size", false);
-    let mut d = Driver::with(session);
+    let mut d = Driver::with(crate::support::in_browser_dir(session, &dir));
     d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
     d.ok("ui.set", json!({"focused": "MediaBrowser"}));
     d.ok("ui.menu.invoke", json!({"id": "window.maximizeFrame"}));
@@ -1922,4 +1922,63 @@ fn a_project_opened_over_another_shows_from_its_top() {
         assert_eq!(d.app().import_bin(), root, "{how}");
         assert_eq!(d.app().ui.project_panel.selected_bin, None, "{how}: Delete has no bin to delete");
     }
+}
+
+#[test]
+fn batch_log_fields_from_project_and_clip_menu() {
+    let mut d = project_driver();
+    d.exec("project.view.set", json!({"view":"list"}));
+    let (bin, items) = d.footage();
+    d.frames(2);
+    twirl(&mut d, bin);
+    let (a, b) = (items[0], items[1]);
+    d.wait_for(&format!("project.item.{a}"));
+    for (id, take) in [(a, "1"), (b, "2")] {
+        d.exec("metadata.set", json!({"item":id,"fields":{"Take":take,"Scene":"old"}}));
+    }
+    d.exec("project.select", json!({"items":[a,b]}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id":format!("project.item.{b}"),"button":"right"}));
+    d.frames(3);
+    d.click("project.itemMenu.editMetadata");
+    d.frames(3);
+    assert!(d.label("editMetadata.Take").contains("mixed"), "{}", d.label("editMetadata.Take"));
+    d.click("editMetadata.Scene");
+    d.ok("ui.type", json!({"text":"42A"}));
+    d.frames(3);
+    d.click("editMetadata.ok");
+    let value = |d: &mut Driver, id, key: &str| d.app().session.project.item(ItemId(id)).unwrap().metadata.get(key).cloned();
+    for (id, take) in [(a, "1"), (b, "2")] {
+        assert_eq!(value(&mut d, id, "Scene").as_deref(), Some("42A"));
+        assert_eq!(value(&mut d, id, "Take").as_deref(), Some(take));
+    }
+    d.exec("edit.undo", json!({}));
+    for id in [a, b] {
+        assert_eq!(value(&mut d, id, "Scene").as_deref(), Some("old"));
+    }
+    for cancel in [true, false] {
+        d.exec("project.select", json!({"items":[a,b]}));
+        d.menu("clip.editMetadata");
+        d.click("editMetadata.clearTake");
+        if cancel {
+            d.key("Escape");
+        } else {
+            d.click("editMetadata.ok");
+        }
+        for id in [a, b] {
+            assert_eq!(value(&mut d, id, "Take").is_some(), cancel);
+        }
+    }
+
+    // A stale dialog cannot overwrite a newer edit, even when the target still exists.
+    d.exec("project.select", json!({"items":[a,b]}));
+    d.menu("clip.editMetadata");
+    d.click("editMetadata.Scene");
+    d.ok("ui.type", json!({"text":"stale"}));
+    d.frames(3);
+    d.exec("metadata.set", json!({"item":a,"field":"Scene","value":"new"}));
+    d.click("editMetadata.ok");
+    assert_eq!(value(&mut d, a, "Scene").as_deref(), Some("new"));
+    assert_eq!(value(&mut d, b, "Scene").as_deref(), Some("old"));
+    d.key("Escape");
 }
