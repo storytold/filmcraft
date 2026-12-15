@@ -600,5 +600,11 @@ mod tests {
         saved.params.retain(|k, _| !k.ends_with("_on"));
         let kept = tone_db(&saved, 60.0);
         assert!(kept > cut + 10.0 && kept.abs() < 1.0, "60 Hz through a saved Notch Filter: {kept} dB");
+        // a saved preset that turns notch 2 on but omits where it sits keeps the old 120 Hz notch, not the new 180 Hz one
+        let mut sparse = saved.clone();
+        sparse.params.retain(|k, _| !k.starts_with('n'));
+        sparse.params.insert("n2_on".into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Bool(true)));
+        let (at120, at180) = (tone_db(&sparse, 120.0), tone_db(&sparse, 180.0));
+        assert!(at120 < at180 - 10.0, "sparse preset notch 2: {at120} dB at 120 Hz, {at180} dB at 180 Hz");
     }
 }

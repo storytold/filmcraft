@@ -243,6 +243,14 @@ impl EffectInstance {
             ("edge_feather", "amount") => &ParamValue::Float(0.0),
             // the Notch Filter's notches started off before #6500 (and it had no parameters before M7.7)
             ("notch", "n1_on" | "n2_on" | "n3_on" | "n4_on" | "n5_on" | "n6_on") => &ParamValue::Bool(false),
+            // ... and sat at 60, 120, …, 360 Hz with −30 dB before #6500, so a saved instance or preset that omits them keeps those
+            ("notch", "n1_freq") => &ParamValue::Float(60.0),
+            ("notch", "n2_freq") => &ParamValue::Float(120.0),
+            ("notch", "n3_freq") => &ParamValue::Float(180.0),
+            ("notch", "n4_freq") => &ParamValue::Float(240.0),
+            ("notch", "n5_freq") => &ParamValue::Float(300.0),
+            ("notch", "n6_freq") => &ParamValue::Float(360.0),
+            ("notch", "n1_gain" | "n2_gain" | "n3_gain" | "n4_gain" | "n5_gain" | "n6_gain") => &ParamValue::Float(-30.0),
             _ => &pd.default,
         }
     }
