@@ -260,7 +260,7 @@ fn set_if_changed(d: &mut dyn AudioEffect, id: &str, v: f32) {
 fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
     let Some(def) = e.def() else { return };
     for p in &def.params {
-        let v = e.params.get(p.id).map_or_else(|| p.default.as_f64().unwrap_or(0.0), |q| q.scalar_at(t));
+        let v = e.params.get(p.id).map_or_else(|| e.missing_value(p).as_f64().unwrap_or(0.0), |q| q.scalar_at(t));
         // sanitise like the DSP would, so unchanged values compare equal
         let v = d.params().iter().find(|s| s.id == p.id).map_or(v as f32, |s| s.sanitize(v as f32));
         set_if_changed(d, p.id, v);
@@ -572,5 +572,39 @@ mod tests {
         }
         assert!(resp("hp_on", Bool(true), Some(("hp_freq", Float(10000.0)))) < -20.0);
         assert!(resp("lp_on", Bool(true), Some(("lp_freq", Float(100.0)))) < -20.0);
+    }
+
+    /// #6342: an Analog Delay, Multitap Delay or Bandpass saved before the defaults moved, without
+    /// those fields, renders like one carrying the old values explicitly.
+    #[test]
+    fn saved_delays_and_bandpass_keep_the_old_defaults() {
+        use filmcraft_project::{Param, ParamValue::Float};
+        let old: [(&str, Vec<(&str, f64)>); 3] = [
+            ("analog_delay", vec![("dry", 100.0), ("wet", 40.0), ("delay", 250.0), ("feedback", 40.0), ("trash", 0.0)]),
+            (
+                "multitap_delay",
+                vec![("delay1", 250.0), ("delay2", 500.0), ("delay3", 750.0), ("delay4", 1000.0), ("level2", -9.0), ("level3", -12.0), ("level4", -15.0)],
+            ),
+            ("bandpass", vec![("center", 1000.0), ("q", 1.0)]),
+        ];
+        let render = |e: &EffectInstance| {
+            let mut fx = configured(e, Tick::ZERO, 48000).unwrap();
+            let mut l: Vec<f32> = (0..48000).map(|i| if i % 12000 < 200 { 0.5 } else { 0.1 * (((i * 7919) % 1000) as f32 / 1000.0 - 0.5) }).collect();
+            let mut r = l.clone();
+            fx.process(&mut [&mut l, &mut r]);
+            l
+        };
+        for (id, fields) in old {
+            let new = filmcraft_project::find_effect(id).unwrap().instance();
+            let mut saved = new.clone();
+            let mut explicit = new.clone();
+            for (k, v) in fields {
+                saved.params.remove(k);
+                explicit.params.insert(k.into(), Param::new(Float(v)));
+            }
+            let kept = render(&saved);
+            assert_eq!(kept, render(&explicit), "{id}: a saved instance renders like main's old defaults");
+            assert_ne!(kept, render(&new), "{id}: a new instance uses the new defaults");
+        }
     }
 }
