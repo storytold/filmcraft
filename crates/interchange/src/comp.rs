@@ -8,7 +8,7 @@
 //! [`to_project`] builds FilmCraft sequences and media from it. All times are ticks; the format
 //! serialisers convert to and from edit units.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use filmcraft_media::MediaKind;
 use filmcraft_project::{
@@ -189,20 +189,11 @@ struct Exporter<'a> {
     nested: HashMap<ItemId, usize>,
     /// The sequences being written, outermost first.
     open: Vec<ItemId>,
-    /// The sequences whose contents became a composition, in the order built (the exported one
-    /// first). A sequence reached again reuses its composition, so it is here once.
-    written: Vec<ItemId>,
+    /// A stereo transition can be emitted in more than one mono slot.
+    warned: HashSet<TransitionId>,
 }
 
-/// The document for `seq_id`, and the sequences whose contents it writes (see `Exporter::written`).
-pub(crate) fn from_project(
-    p: &Project,
-    seq_id: ItemId,
-    name: &str,
-    media: &MediaOptions,
-    nests: Nests,
-    report: &mut Report,
-) -> crate::Result<(Document, Vec<ItemId>)> {
+pub(crate) fn from_project(p: &Project, seq_id: ItemId, name: &str, media: &MediaOptions, nests: Nests, report: &mut Report) -> crate::Result<Document> {
     let seq = p.sequence(seq_id).ok_or(crate::Error::NoSequence(seq_id))?;
     let rate = seq.settings.frame_rate;
     let mut ex = Exporter {
@@ -215,14 +206,34 @@ pub(crate) fn from_project(
         nests,
         nested: HashMap::new(),
         open: vec![seq_id],
-        written: vec![seq_id],
+        warned: HashSet::new(),
     };
     let comp = ex.composition(seq, name, true);
     ex.doc.compositions.push(comp);
-    Ok((ex.doc, ex.written))
+    Ok(ex.doc)
 }
 
 impl Exporter<'_> {
+    /// Only warn for transitions that survived source selection and assignment to a cut.
+    fn transition(&mut self, tr: &Transition, len: Tick, cut: Tick) -> CItem {
+        let effect = &tr.effect;
+        let warning = if crate::saved_fade(effect) {
+            Some(crate::SAVED_FADE_WARN)
+        } else if crate::saved_bars(effect) {
+            Some(crate::SAVED_BARS_WARN)
+        } else if crate::saved_brighter(effect) {
+            Some(crate::SAVED_BRIGHTER_WARN)
+        } else {
+            None
+        };
+        if let Some(message) = warning
+            && self.warned.insert(tr.id)
+        {
+            self.report.warn(message);
+        }
+        CItem::Transition(CTransition { len, cut, effect: effect.effect.clone() })
+    }
+
     /// `seq` as a composition. `top`: the exported sequence itself (a video mixdown replaces its
     /// video tracks; a nested sequence under a mixdown has no video tracks left to show).
     fn composition(&mut self, seq: &Sequence, name: &str, top: bool) -> Composition {
@@ -369,7 +380,6 @@ impl Exporter<'_> {
                     return None;
                 }
                 self.open.push(item);
-                self.written.push(item);
                 let comp = self.composition(nested, name, false);
                 self.open.pop();
                 let i = self.doc.nested.len();
@@ -608,7 +618,7 @@ impl Exporter<'_> {
                         out.push(CItem::Filler(fill_to - cursor));
                         cursor = fill_to;
                     }
-                    out.push(CItem::Transition(CTransition { len, cut: Tick::ZERO, effect: tr.effect.effect.clone() }));
+                    out.push(self.transition(tr, len, Tick::ZERO));
                     cursor -= len;
                 }
                 None => {
@@ -640,12 +650,12 @@ impl Exporter<'_> {
             cursor = seg_end;
             match tout[i] {
                 Some((Side::TwoSided(ts, _), tr)) => {
-                    out.push(CItem::Transition(CTransition { len: seg_end - ts, cut: e - ts, effect: tr.effect.effect.clone() }));
+                    out.push(self.transition(tr, seg_end - ts, e - ts));
                     cursor = ts;
                     tail = tail.max(seg_end);
                 }
                 Some((Side::OneSided(len), tr)) => {
-                    out.push(CItem::Transition(CTransition { len, cut: len, effect: tr.effect.effect.clone() }));
+                    out.push(self.transition(tr, len, len));
                     cursor = e - len;
                     tail = tail.max(e);
                 }

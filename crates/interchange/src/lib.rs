@@ -75,6 +75,11 @@ fn written_sequences(project: &Project, root: ItemId) -> Vec<&Sequence> {
     out
 }
 
+fn saved_fade(effect: &EffectInstance) -> bool {
+    filmcraft_project::effect::has_reference_fade(&effect.effect)
+        && !matches!(effect.param(filmcraft_project::effect::REFERENCE_FADE).map(|p| &p.value), Some(ParamValue::Bool(true)))
+}
+
 /// The warning for each Exponential Fade saved with FilmCraft's earlier curve that an export writes.
 const SAVED_FADE_WARN: &str =
     "An Exponential Fade from an older project uses FilmCraft's earlier curve; it gets the current curve when this file is read back.";
@@ -83,14 +88,7 @@ const SAVED_FADE_WARN: &str =
 /// them gets the current curve (`filmcraft_project::effect::REFERENCE_FADE`). Warn once for each
 /// transition on the exported `tracks` saved before that curve (no flag), whose sound changes.
 fn warn_saved_fades<'a>(tracks: impl IntoIterator<Item = &'a filmcraft_project::Track>, report: &mut Report) {
-    let saved = tracks
-        .into_iter()
-        .flat_map(|t| &t.transitions)
-        .filter(|t| {
-            filmcraft_project::effect::has_reference_fade(&t.effect.effect)
-                && !matches!(t.effect.param(filmcraft_project::effect::REFERENCE_FADE).map(|p| &p.value), Some(ParamValue::Bool(true)))
-        })
-        .count();
+    let saved = tracks.into_iter().flat_map(|t| &t.transitions).filter(|t| saved_fade(&t.effect)).count();
     report.push_n(Level::Warning, SAVED_FADE_WARN, u32::try_from(saved).unwrap_or(u32::MAX));
 }
 
@@ -135,6 +133,11 @@ fn warn_marker_metadata_loss(project: &Project, sequence: ItemId, report: &mut R
     }
 }
 
+fn saved_bars(effect: &EffectInstance) -> bool {
+    filmcraft_project::effect::has_reference_bars(&effect.effect)
+        && !matches!(effect.param(filmcraft_project::effect::REFERENCE_BARS).map(|p| &p.value), Some(ParamValue::Bool(true)))
+}
+
 /// The warning for each Iris Cross saved with its earlier cross that an export writes.
 const SAVED_BARS_WARN: &str = "An Iris Cross from an older project grows its cross from the centre; it gets full-length bars when this file is read back.";
 
@@ -142,14 +145,7 @@ const SAVED_BARS_WARN: &str = "An Iris Cross from an older project grows its cro
 /// gets full-length bars (`filmcraft_project::effect::REFERENCE_BARS`). Warn once for each
 /// transition on the exported `tracks` saved before that change (no flag), whose picture changes.
 fn warn_saved_bars<'a>(tracks: impl IntoIterator<Item = &'a filmcraft_project::Track>, report: &mut Report) {
-    let saved = tracks
-        .into_iter()
-        .flat_map(|t| &t.transitions)
-        .filter(|t| {
-            filmcraft_project::effect::has_reference_bars(&t.effect.effect)
-                && !matches!(t.effect.param(filmcraft_project::effect::REFERENCE_BARS).map(|p| &p.value), Some(ParamValue::Bool(true)))
-        })
-        .count();
+    let saved = tracks.into_iter().flat_map(|t| &t.transitions).filter(|t| saved_bars(&t.effect)).count();
     report.push_n(Level::Warning, SAVED_BARS_WARN, u32::try_from(saved).unwrap_or(u32::MAX));
 }
 
@@ -545,6 +541,11 @@ pub(crate) fn bound_start_timecodes(imported: &mut Imported, report: &mut Report
     }
 }
 
+fn saved_brighter(effect: &EffectInstance) -> bool {
+    filmcraft_project::effect::has_reference_brighter(&effect.effect)
+        && !matches!(effect.param(filmcraft_project::effect::REFERENCE_BRIGHTER).map(|p| &p.value), Some(ParamValue::Bool(true)))
+}
+
 /// The warning for each Non-Additive Dissolve saved with its earlier fades that an export writes.
 const SAVED_BRIGHTER_WARN: &str = "A Non-Additive Dissolve from an older project fades each clip before keeping the brighter one; it keeps the brighter clip throughout when this file is read back.";
 
@@ -553,14 +554,7 @@ const SAVED_BRIGHTER_WARN: &str = "A Non-Additive Dissolve from an older project
 /// Warn once for each transition on the exported `tracks` saved before that change (no flag), whose
 /// picture changes.
 fn warn_saved_brighter<'a>(tracks: impl IntoIterator<Item = &'a filmcraft_project::Track>, report: &mut Report) {
-    let saved = tracks
-        .into_iter()
-        .flat_map(|t| &t.transitions)
-        .filter(|t| {
-            filmcraft_project::effect::has_reference_brighter(&t.effect.effect)
-                && !matches!(t.effect.param(filmcraft_project::effect::REFERENCE_BRIGHTER).map(|p| &p.value), Some(ParamValue::Bool(true)))
-        })
-        .count();
+    let saved = tracks.into_iter().flat_map(|t| &t.transitions).filter(|t| saved_brighter(&t.effect)).count();
     report.push_n(Level::Warning, SAVED_BRIGHTER_WARN, u32::try_from(saved).unwrap_or(u32::MAX));
 }
 

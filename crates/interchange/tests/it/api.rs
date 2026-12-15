@@ -156,10 +156,11 @@ fn exporting_a_saved_transition_in_a_nested_sequence_warns_once() {
             let a = clip(p, s, TrackKind::Audio, 0, m, 0..60, 0);
             let b = clip(p, s, TrackKind::Audio, 0, m, 60..120, 100);
             transition(p, s, (TrackKind::Audio, 0), "exponential_fade", (Some(a), Some(b)), 50..70, TransitionAlign::CenterAtCut);
-            let v = clip(p, s, TrackKind::Video, 0, m, 0..60, 0);
-            let w = clip(p, s, TrackKind::Video, 0, m, 60..120, 100);
-            transition(p, s, (TrackKind::Video, 0), "iris_cross", (Some(v), Some(w)), 50..70, TransitionAlign::CenterAtCut);
-            transition(p, s, (TrackKind::Video, 0), "non_additive_dissolve", (Some(v), Some(w)), 50..70, TransitionAlign::CenterAtCut);
+            let v = clip(p, s, TrackKind::Video, 0, m, 0..40, 0);
+            let w = clip(p, s, TrackKind::Video, 0, m, 40..80, 100);
+            let x = clip(p, s, TrackKind::Video, 0, m, 80..120, 200);
+            transition(p, s, (TrackKind::Video, 0), "iris_cross", (Some(v), Some(w)), 30..50, TransitionAlign::CenterAtCut);
+            transition(p, s, (TrackKind::Video, 0), "non_additive_dissolve", (Some(w), Some(x)), 70..90, TransitionAlign::CenterAtCut);
             // saved before the flags: the older save has none of them
             let q = p.sequence_mut(s).unwrap();
             for t in q.video_tracks[0].transitions.iter_mut().chain(&mut q.audio_tracks[0].transitions) {
@@ -230,6 +231,20 @@ fn saved_transitions_deep_in_a_nested_chain_warn_in_the_xml_writers() {
     }
 }
 
+#[test]
+fn aaf_does_not_warn_about_the_shape_of_a_dropped_transition() {
+    let r = FrameRate::FPS_25;
+    let mut p = Project::new("Dropped");
+    let s = sequence(&mut p, "Main", r, false);
+    let g = generator(&mut p, "Black", filmcraft_media::Generator::BlackVideo);
+    let v = clip(&mut p, s, TrackKind::Video, 0, g, 0..60, 0);
+    transition(&mut p, s, (TrackKind::Video, 0), "iris_cross", (None, Some(v)), 0..10, TransitionAlign::StartAtCut);
+    p.sequence_mut(s).unwrap().video_tracks[0].transitions[0].effect.params.remove("reference_bars");
+    let (_, report) = export(&p, s, Format::Aaf, &ExportOptions::default()).unwrap();
+    assert!(report.warnings().any(|w| w.message.contains("transition without an exported clip")));
+    assert!(!report.warnings().any(|w| w.message.contains("Iris Cross")));
+}
+
 /// #6468: the AAF warnings cover only what the writer writes. Under a video mixdown the writer
 /// renders the picture and writes no video transition (root or nested), so Iris Cross and
 /// Non-Additive Dissolve don't warn, while the audio Exponential Fade still does.
@@ -247,10 +262,11 @@ fn aaf_video_mixdown_warns_only_for_the_audio_transitions_it_writes() {
             let a = clip(p, s, TrackKind::Audio, 0, m, 0..60, 0);
             let b = clip(p, s, TrackKind::Audio, 0, m, 60..120, 100);
             transition(p, s, (TrackKind::Audio, 0), "exponential_fade", (Some(a), Some(b)), 50..70, TransitionAlign::CenterAtCut);
-            let v = clip(p, s, TrackKind::Video, 0, m, 0..60, 0);
-            let w = clip(p, s, TrackKind::Video, 0, m, 60..120, 100);
-            transition(p, s, (TrackKind::Video, 0), "iris_cross", (Some(v), Some(w)), 50..70, TransitionAlign::CenterAtCut);
-            transition(p, s, (TrackKind::Video, 0), "non_additive_dissolve", (Some(v), Some(w)), 50..70, TransitionAlign::CenterAtCut);
+            let v = clip(p, s, TrackKind::Video, 0, m, 0..40, 0);
+            let w = clip(p, s, TrackKind::Video, 0, m, 40..80, 100);
+            let x = clip(p, s, TrackKind::Video, 0, m, 80..120, 200);
+            transition(p, s, (TrackKind::Video, 0), "iris_cross", (Some(v), Some(w)), 30..50, TransitionAlign::CenterAtCut);
+            transition(p, s, (TrackKind::Video, 0), "non_additive_dissolve", (Some(w), Some(x)), 70..90, TransitionAlign::CenterAtCut);
             let q = p.sequence_mut(s).unwrap();
             for t in q.video_tracks[0].transitions.iter_mut().chain(&mut q.audio_tracks[0].transitions) {
                 for flag in ["reference_fade", "reference_bars", "reference_brighter"] {
