@@ -68,8 +68,9 @@ libloading = "0.8"
 
 [target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dependencies]
 ash = "0.38"
+filmcraft-gpu = { workspace = true }
 pollster = "1"
-wgpu = { version = "30", default-features = false, features = ["vulkan"] }
+wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "wgsl"] }
 
 [dev-dependencies]
 filmcraft-testkit = { workspace = true }
@@ -78,11 +79,6 @@ filmcraft-media = { workspace = true }
 filmcraft-frame = { workspace = true }
 filmcraft-project = { workspace = true }
 filmcraft-render = { workspace = true }
-
-[target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dependencies]
-ash = { version = "0.38", default-features = false }
-filmcraft-gpu = { workspace = true }
-wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "wgsl"] }
 
 [target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dev-dependencies]
 pollster = "1"
