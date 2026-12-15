@@ -283,15 +283,15 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                 continue;
             }
             let value = x.effect.params.get(pd.id).map_or_else(|| x.effect.missing_value(pd), |p| &p.value);
-            // A radial origin follows the frame centre until explicitly edited. Both
-            // coordinates must be finite when the user changes just one axis.
+            // Match the renderer's f32 coordinates when editing one axis of a radial
+            // Mosaic. Preserve the original precision of any usable coordinate.
             let midpoint;
             let value = if mosaic_tiles(&x)
                 && pd.id == "center"
                 && let ParamValue::Vec2(p) = value
             {
-                let x = if p.x.is_finite() { p.x } else { center[0] };
-                let y = if p.y.is_finite() { p.y } else { center[1] };
+                let x = if (p.x as f32).is_finite() { p.x } else { center[0] };
+                let y = if (p.y as f32).is_finite() { p.y } else { center[1] };
                 midpoint = ParamValue::Vec2(filmcraft_geom::Vec2::new(x, y));
                 &midpoint
             } else {

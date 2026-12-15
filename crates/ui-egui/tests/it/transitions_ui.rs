@@ -112,6 +112,44 @@ fn frame_ticks((num, den): (i64, i64)) -> i64 {
 }
 
 #[test]
+fn mosaic_radial_edit_uses_the_rendered_center_on_the_other_axis() {
+    let mut d = Driver::demo();
+    let cut = d.crossing();
+    let clip = d.transition(cut.id).unwrap()["from"].clone();
+    let applied = d.exec("sequence.applyVideoTransition", json!({"effect":"Mosaic", "clip":clip, "edge":"out"}));
+    let id = applied["transition"].as_u64().unwrap();
+    let tid = format!("timeline.transition.{id}");
+    let settings = &d.harness.state().session.active_sequence().unwrap().settings;
+    let (cx, cy) = (f64::from(settings.width) / 2.0, f64::from(settings.height) / 2.0);
+    let point = |d: &mut Driver| d.transition(id).unwrap()["params"]["center"]["Vec2"].clone();
+    let edit = |d: &mut Driver, key: &str| {
+        d.click(key);
+        d.ok("ui.key", json!({"key":"Ctrl+A"}));
+        d.ok("ui.type", json!({"text":"93"}));
+        d.ok("ui.key", json!({"key":"Enter"}));
+        d.frames(3);
+    };
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"grid":"Tile Count","wipe":"Radial","center":[1e300,50]}}));
+    d.frames(4);
+    d.click(&tid);
+    // Viewing an out-of-range point must not rewrite the project.
+    assert_eq!(point(&mut d), json!({"x":1e300,"y":50.0}));
+    assert_eq!(d.value("effectControls.transition.param.center.x").unwrap().trim().parse::<f64>().unwrap(), cx);
+    edit(&mut d, "effectControls.transition.param.center.y");
+    assert_eq!(point(&mut d), json!({"x":cx,"y":93.0}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(point(&mut d), json!({"x":1e300,"y":50.0}));
+
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"center":[-45,-1e300]}}));
+    d.ok("ui.click", json!({"id":tid,"button":"right"}));
+    d.frames(5);
+    assert_eq!(d.value("timeline.transitionSettings.param.center.x").unwrap().trim().parse::<f64>().unwrap(), -45.0);
+    assert_eq!(d.value("timeline.transitionSettings.param.center.y").unwrap().trim().parse::<f64>().unwrap(), cy);
+    edit(&mut d, "timeline.transitionSettings.param.center.x");
+    assert_eq!(point(&mut d), json!({"x":93.0,"y":cy}));
+}
+
+#[test]
 fn mosaic_transition_keeps_inactive_values_and_resets_density_alone() {
     let mut d = Driver::demo();
     let cut = d.crossing();
