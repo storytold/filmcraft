@@ -240,7 +240,7 @@ fn choices(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, source_drag:
     settings(app, ui, which);
 }
 
-fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) {
+fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) -> egui::Vec2 {
     let prefix = monitor_view::prefix(which);
     let minimum = if which == Which::Program { filmcraft_time::Tick::ZERO } else { strip.origin };
     let field = TimecodeField::new(tl!("Current Time"), Bind::given(strip.time), strip.format)
@@ -261,9 +261,10 @@ fn timecode(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &Str
             app.ui.status = error.to_string();
         }
     }
-    if let Some(error) = field.error {
-        app.ui.status = craft::ui::runtime::env::Env::of(ui).words::<craft::timeline::ui::TimecodeWords>().message(&error);
+    if let Some(error) = &field.error {
+        app.ui.status = craft::ui::runtime::env::Env::of(ui).words::<craft::timeline::ui::TimecodeWords>().message(error);
     }
+    field.response.rect.size()
 }
 
 /// The duration at the strip's end: in the current time's face and size (the large timecode's role), muted beside its
@@ -276,15 +277,14 @@ fn duration(ui: &mut egui::Ui, strip: &StripCtx) {
 
 /// Keep the status in the time readout row. A narrow monitor still distinguishes the two
 /// states without colour and exposes the full text on hover and to assistive technology.
-fn playback_status(app: &FilmcraftApp, ui: &mut egui::Ui, compact: bool) {
+fn playback_status(compact: bool, dropped: bool) -> craft::ui::display::Badge {
     use craft::theme::variant::{Emphasis, Tone};
     use craft::ui::display::Badge;
     use craft::ui::style::Variant;
 
-    let (label, mark, tone) =
-        if app.playback.meter.counts().1 > 0 { (tl!("Dropping frames"), "!", Tone::Warn) } else { (tl!("Playing in time"), "●", Tone::Good) };
-    let badge = if compact { Badge::new(mark).description(label.to_string()).tooltip(label) } else { Badge::new(label) };
-    badge.variant(Variant::look(Emphasis::Soft, tone)).show(ui);
+    let (label, mark, tone) = if dropped { (tl!("Dropping frames"), "!", Tone::Warn) } else { (tl!("Playing in time"), "●", Tone::Good) };
+    let badge = if compact { Badge::new(mark).description(label.to_string()).tooltip(label) } else { Badge::new(label).tooltip(label) };
+    badge.variant(Variant::look(Emphasis::Soft, tone))
 }
 
 /// The controls `Bar` of `which` over the time strip `strip`: the current time at the start, the duration at the end
@@ -293,14 +293,23 @@ fn playback_status(app: &FilmcraftApp, ui: &mut egui::Ui, compact: bool) {
 pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) {
     // Use the whole bar width, including during the bar's group measurement pass.
     let compact = ui.available_width() < 600.0;
+    let mut slot = None;
     Bar::new(tl!("Monitor controls"), BarKind::Options).under_picture().show_middle_drops(ui, |ui, group| match group {
         BarGroup::Start => {
-            timecode(app, ui, which, strip);
-            if which == Which::Program && app.program_playing() {
-                playback_status(app, ui, compact);
+            let field = timecode(app, ui, which, strip);
+            if which == Which::Program {
+                // Keep the row the same size through Play, drops and Stop. Reflowing the
+                // bar on Stop costs a layout pass while the audio meters are settling.
+                let width = if compact { field.y } else { field.x };
+                slot = Some(craft::ui::layout::place_in_flow(ui, egui::vec2(width, field.y)));
             }
         }
         BarGroup::Middle => choices(app, ui, which, which == Which::Source),
         _ => duration(ui, strip),
     });
+    if let Some(rect) = slot
+        && app.program_playing()
+    {
+        playback_status(compact, app.playback.meter.counts().1 > 0).show_at(ui, rect);
+    }
 }
