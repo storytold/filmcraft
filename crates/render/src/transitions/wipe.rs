@@ -71,9 +71,11 @@ pub(crate) fn wipe_px(st: &WipeStyle, a: [f32; 4], b: [f32; 4], d: f32) -> [f32;
     o
 }
 
+const FIELD_STEPS: usize = 48;
+
 /// Min/max of `field` over a coarse grid covering the frame (edges included).
 fn field_range(w: f32, h: f32, field: &(impl Fn(f32, f32) -> f32 + Sync)) -> (f32, f32) {
-    let n = 48;
+    let n = FIELD_STEPS;
     let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
     for j in 0..=n {
         for i in 0..=n {
@@ -204,11 +206,17 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 let square = (x * c + y * s).abs().max((y * c - x * s).abs());
                 square + roundness * (radius - square)
             };
-            // A centre between grid samples still has distance zero. Starting at
-            // the sampled minimum can reveal a disc on the first active frame.
-            let (lo, hi) = field_range(t.wf, t.hf, &field);
-            let inside = (0.0..=t.wf).contains(&cx) && (0.0..=t.hf).contains(&cy);
-            sweep(&iris, st, (if inside { 0.0 } else { lo }, hi), field)
+            let (sampled, hi) = field_range(t.wf, t.hf, &field);
+            // For a circle the nearest point on the frame gives the exact minimum.
+            // For a rotated square or its blend with a circle, distance changes by
+            // at most one per pixel. The closest grid sample is within half a cell
+            // diagonal of the true minimum, even when the centre is off screen.
+            let lo = if roundness >= 1.0 {
+                field(cx.clamp(0.0, t.wf), cy.clamp(0.0, t.hf))
+            } else {
+                (sampled - t.wf.hypot(t.hf) / (2.0 * FIELD_STEPS as f32)).max(0.0)
+            };
+            sweep(&iris, st, (lo, hi), field)
         }
         "radial_wipe" => {
             let corner = t.choice("corner");
