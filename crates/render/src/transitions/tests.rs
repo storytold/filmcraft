@@ -54,6 +54,42 @@ fn timed_flicker(effect: EffectInstance) -> filmcraft_project::Transition {
 }
 
 #[test]
+fn camera_dissolve_can_move_without_retiming_either_shot() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("motion_camera").unwrap().instance();
+    let mut legacy = e.clone();
+    legacy.params.remove("dissolve_duration");
+    legacy.params.remove("dissolve_position");
+    for p in [0.25, 0.4, 0.5, 0.6, 0.75] {
+        assert_eq!(apply(&e, &a, &b, p), apply(&legacy, &a, &b, p));
+    }
+
+    let at = |e: &EffectInstance, p| apply(e, &a, &b, p);
+    let outgoing = at(&legacy, 0.25);
+    let incoming = at(&legacy, 0.75);
+    e.param_mut("dissolve_position").unwrap().value = ParamValue::Float(25.0);
+    assert!(mean_abs(&at(&e, 0.25), &outgoing) > 0.01);
+    assert_eq!(at(&e, 0.75), incoming);
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(0.0);
+    let cut = at(&e, 0.25);
+    assert_ne!(cut, outgoing);
+    assert_ne!(cut, b);
+    assert_eq!(at(&e, 0.24), at(&legacy, 0.24));
+    let early = at(&e, 0.5);
+    e.param_mut("dissolve_position").unwrap().value = ParamValue::Float(75.0);
+    assert_eq!(at(&e, 0.25), outgoing);
+    assert_eq!(at(&e, 0.75), incoming);
+    assert!(mean_abs(&early, &at(&e, 0.5)) > 0.01);
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(100.0);
+    let full = at(&e, 0.25);
+    assert!(mean_abs(&full, &outgoing) > 0.01);
+    e.param_mut("dissolve_position").unwrap().value = ParamValue::Float(0.0);
+    assert_eq!(at(&e, 0.25), full);
+    assert_eq!(at(&e, 0.0), a);
+    assert_eq!(at(&e, 1.0), b);
+}
+
+#[test]
 fn flicker_holds_whole_frames_relative_to_the_start() {
     let mut tr = timed_flicker(filmcraft_project::find_effect("flicker").unwrap().instance());
     let frame = Tick(10);
@@ -71,6 +107,35 @@ fn flicker_holds_whole_frames_relative_to_the_start() {
     tr.effect.params.remove("hold_frames");
     let t = tr.start + Tick(17);
     assert_eq!(flicker_progress(&tr, t, frame), tr.progress(t) as f32);
+}
+
+#[test]
+fn vhs_desaturation_preserves_old_frames_and_adjusts_only_colour() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("vhs_damage").unwrap().instance();
+    let mut old = e.clone();
+    old.params.remove("desaturation");
+    assert_eq!(e.param("desaturation").unwrap().value, ParamValue::Float(40.0));
+    for p in [0.25, 0.5, 0.75] {
+        assert_eq!(apply(&old, &a, &b, p), apply(&e, &a, &b, p));
+    }
+
+    e.param_mut("desaturation").unwrap().value = ParamValue::Float(0.0);
+    let colour = apply(&e, &a, &b, 0.5);
+    e.param_mut("desaturation").unwrap().value = ParamValue::Float(100.0);
+    let muted = apply(&e, &a, &b, 0.5);
+    assert!(mean_abs(&colour, &muted) > 0.01);
+    for (src, dst) in colour.px.as_chunks::<4>().0.iter().zip(muted.px.as_chunks::<4>().0) {
+        assert!((luma(*src) - luma(*dst)).abs() < 1e-5);
+        assert_eq!(src[3], dst[3]);
+    }
+    e.param_mut("amount").unwrap().value = ParamValue::Float(100.0);
+    let grey = apply(&e, &a, &b, 0.5);
+    assert!(grey.px.as_chunks::<4>().0.iter().all(|[r, g, b, _]| (r - g).abs() < 1e-6 && (g - b).abs() < 1e-6));
+    e.param_mut("amount").unwrap().value = ParamValue::Float(0.0);
+    let clean = apply(&e, &a, &b, 0.5);
+    e.param_mut("desaturation").unwrap().value = ParamValue::Float(0.0);
+    assert_eq!(clean, apply(&e, &a, &b, 0.5));
 }
 
 #[test]
@@ -284,6 +349,89 @@ fn midpoint_is_a_real_transition_and_sane() {
 }
 
 #[test]
+fn plateau_lift_preserves_old_steps_and_turns_from_below_to_the_left() {
+    let mut e = filmcraft_project::find_effect("plateau_wipe").unwrap().instance();
+    let (a, b) = (frame_a(), frame_b());
+    let mut old = e.clone();
+    old.params.retain(|k, _| matches!(k.as_str(), "angle" | "plateaus" | "feather" | "border_width" | "border_color" | "antialias"));
+    assert!(mean_abs(&apply(&e, &a, &b, 0.5), &apply(&old, &a, &b, 0.5)) > 0.02);
+    e.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    for p in [0.25, 0.5, 0.75] {
+        assert!(apply(&e, &a, &b, p) == apply(&old, &a, &b, p));
+    }
+    e.param_mut("style").unwrap().value = ParamValue::Choice(1);
+    e.param_mut("blur_enabled").unwrap().value = ParamValue::Bool(false);
+    for id in ["wipe_feather", "lift_angle", "animate_angle", "lift_a", "lift_b"] {
+        e.param_mut(id).unwrap().value = ParamValue::Float(0.);
+    }
+    let straight = apply(&e, &a, &b, 0.5);
+    assert_eq!(straight.get(64, 12), a.get(64, 12));
+    assert_eq!(straight.get(64, 60), b.get(64, 60));
+    e.param_mut("lift_angle").unwrap().value = ParamValue::Float(90.);
+    let upright = apply(&e, &a, &b, 0.5);
+    assert_eq!(upright.get(16, 36), b.get(16, 36));
+    assert_eq!(upright.get(112, 36), a.get(112, 36));
+    e.param_mut("reverse_angle").unwrap().value = ParamValue::Bool(true);
+    let reverse = apply(&e, &a, &b, 0.5);
+    assert_eq!(reverse.get(16, 36), a.get(16, 36));
+    assert_eq!(reverse.get(112, 36), b.get(112, 36));
+    e.param_mut("reverse_angle").unwrap().value = ParamValue::Bool(false);
+    e.param_mut("lift_angle").unwrap().value = ParamValue::Float(0.);
+    e.param_mut("animate_angle").unwrap().value = ParamValue::Float(90.);
+    let diagonal = apply(&e, &a, &b, 0.5);
+    assert_eq!(diagonal.get(20, 20), b.get(20, 20));
+    assert_eq!(diagonal.get(108, 52), a.get(108, 52));
+    e.param_mut("motion_blur").unwrap().value = ParamValue::Float(37.);
+    assert!(apply(&e, &a, &b, 0.5) == diagonal);
+    e.param_mut("blur_enabled").unwrap().value = ParamValue::Bool(true);
+    assert!(apply(&e, &a, &b, 0.5) != diagonal);
+}
+
+#[test]
+fn plateau_does_not_extend_a_bright_border_into_the_image() {
+    let e = filmcraft_project::find_effect("plateau_wipe").unwrap().instance();
+    let lines = paint(W, H, |x, y| {
+        let l = if x < 1.0 || y < 1.0 || x > W as f32 - 1.0 || y > H as f32 - 1.0 { 1.0 } else { 0.0 };
+        [l, l, l, 1.0]
+    });
+    for f in [7, 15, 22] {
+        let pic = apply(&e, &lines, &lines, f as f32 / 30.);
+        for x in 4..W - 4 {
+            for y in 4..H - 4 {
+                assert!(pic.get(x, y)[0] < 0.01, "border streak at {x}, {y} frame {f}");
+            }
+        }
+    }
+}
+
+#[test]
+fn plateau_lifts_are_independent_and_colorize_only_tints_the_soft_edge() {
+    let mut e = filmcraft_project::find_effect("plateau_wipe").unwrap().instance();
+    let a = paint(W, H, |x, y| [x / W as f32, y / H as f32, 0.5, 1.]);
+    let b = a.clone();
+    e.param_mut("blur_enabled").unwrap().value = ParamValue::Bool(false);
+    for id in ["wipe_feather", "lift_angle", "animate_angle", "lift_a", "lift_b"] {
+        e.param_mut(id).unwrap().value = ParamValue::Float(0.);
+    }
+    let at = |e: &EffectInstance| apply(e, &a, &b, 0.5);
+    for (id, y, still) in [("lift_a", 12, 60), ("lift_b", 60, 12)] {
+        e.param_mut(id).unwrap().value = ParamValue::Float(100.);
+        let image = at(&e);
+        assert_ne!(image.get(38, y), a.get(38, y));
+        assert_eq!(image.get(38, still), a.get(38, still));
+        assert!(image.px.as_chunks::<4>().0.iter().all(|c| c[3] == 1.));
+        e.param_mut(id).unwrap().value = ParamValue::Float(0.);
+    }
+    let clear = at(&e);
+    e.param_mut("colorize").unwrap().value = ParamValue::Float(100.);
+    assert!(clear == at(&e));
+    e.param_mut("wipe_feather").unwrap().value = ParamValue::Float(50.);
+    let tinted = at(&e);
+    assert!(tinted.get(64, 36)[2] < 0.1);
+    assert_eq!(tinted.get(64, 2), clear.get(64, 2));
+}
+
+#[test]
 fn deterministic() {
     let (a, b) = (frame_a(), frame_b());
     for d in transitions() {
@@ -395,6 +543,14 @@ fn every_parameter_changes_the_picture() {
             }
             if d.id == "stretch_wipe" && pd.id == "angle" {
                 base.param_mut("direction").unwrap().value = ParamValue::Choice(4);
+            }
+            if d.id == "plateau_wipe" {
+                if filmcraft_project::vtransition::plateau_step_field(pd.id) {
+                    base.param_mut("style").unwrap().value = ParamValue::Choice(0);
+                }
+                if pd.id == "tint" {
+                    base.param_mut("colorize").unwrap().value = ParamValue::Float(100.);
+                }
             }
             let base = base;
             let mut e = base.clone();
