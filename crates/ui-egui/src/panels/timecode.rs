@@ -28,6 +28,7 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> TimecodeShown {
         marks: (Option<Tick>, Option<Tick>),
         /// Where a missing In and Out stand: the ends of the monitor's time ruler.
         span: (Tick, Tick),
+        /// The media's own timecode there, its rate, and whether the media counts it drop-frame.
         media: Option<(Tick, FrameRate, bool, i64)>,
         sample_rate: i64,
     }
@@ -39,12 +40,12 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> TimecodeShown {
             let start = media.map_or(Tick::ZERO, MediaClip::timecode_start);
             let (df, sr) = match &it.kind {
                 ItemKind::Sequence(q) => (q.settings.drop_frame, q.settings.sample_rate as i64),
-                _ => (false, media.and_then(|m| m.info.audio()).map(|a| a.sample_rate as i64).unwrap_or(48_000)),
+                _ => (media.is_some_and(|m| m.info.drop_frame_timecode), media.and_then(|m| m.info.audio()).map(|a| a.sample_rate as i64).unwrap_or(48_000)),
             };
             View {
                 name: it.name.clone(),
                 rate: shown.rate,
-                df,
+                df: matches!(&it.kind, ItemKind::Sequence(_)) && df,
                 t: s.state.source_playhead,
                 dur: it.duration(),
                 marks: (shown.mark_in, shown.mark_out),
@@ -59,7 +60,7 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> TimecodeShown {
                 // a clip of a subclip plays the media its chain of subclips ends in, in that media's time
                 let (_, m, _) = s.project.resolve_media(c.item)?;
                 let sr = m.info.audio().map(|a| a.sample_rate as i64).unwrap_or(q.settings.sample_rate as i64);
-                Some((m.timecode_start() + c.source_time_at(t), m.frame_rate(), false, sr))
+                Some((m.timecode_start() + c.source_time_at(t), m.frame_rate(), m.info.drop_frame_timecode, sr))
             });
             View {
                 name: s.state.active_sequence.and_then(|i| s.project.item(i)).map(|i| i.name.clone()).unwrap_or_default(),

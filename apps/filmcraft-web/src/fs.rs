@@ -65,25 +65,20 @@ pub fn set_on_write(f: impl Fn(&str, &[u8]) + 'static) {
     FS.with(|fs| fs.borrow_mut().on_write = Some(Rc::new(f)));
 }
 
+/// The diagnostic for a failed browser call: `op` and the JS error's bounded name
+/// ([`crate::diag::js_failure`]), never its message, which can repeat a file name or path.
+pub fn js_failure(op: &str, e: &wasm_bindgen::JsValue) -> String {
+    let name = js_sys::Reflect::get(e, &"name".into()).ok().and_then(|n| n.as_string());
+    crate::diag::js_failure(op, name.as_deref())
+}
+
 /// Register a browser `File` (or named `Blob`) at an unused virtual path; collisions get numbered names.
 /// Name + size do not identify content: replacing an occupied path changes every project item referencing it.
 pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
     let size = blob.size() as u64;
-    let clean: String = name.chars().map(|c| if c == '/' || c == '\\' { '_' } else { c }).collect();
     FS.with(|fs| {
         let mut fs = fs.borrow_mut();
-        let (stem, ext) = match clean.rfind('.') {
-            Some(i) if i > 0 => (clean[..i].to_string(), clean[i..].to_string()),
-            _ => (clean.clone(), String::new()),
-        };
-        let mut n = 1;
-        let path = loop {
-            let p = if n == 1 { format!("/files/{clean}") } else { format!("/files/{stem} ({n}){ext}") };
-            if !fs.entries.contains_key(&p) {
-                break p;
-            }
-            n += 1;
-        };
+        let path = crate::names::virtual_path(name, |p| fs.entries.contains_key(p));
         let id = fs.next_id;
         fs.next_id += 1;
         fs.blobs.insert(id, blob);
@@ -131,7 +126,13 @@ pub fn blob(path: &str) -> Option<web_sys::Blob> {
         let fs = fs.borrow();
         match fs.entries.get(path)? {
             Entry::Blob { id, .. } => fs.blobs.get(id).cloned(),
-            Entry::Mem(b) => bytes_to_blob(b, "application/octet-stream").ok(),
+            Entry::Mem(b) => match bytes_to_blob(b, "application/octet-stream") {
+                Ok(blob) => Some(blob),
+                Err(e) => {
+                    log::warn!("{}", js_failure("creating a blob from memory", &e));
+                    None
+                }
+            },
         }
     })
 }

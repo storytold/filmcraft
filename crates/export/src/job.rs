@@ -76,7 +76,7 @@ use crate::pipeline::Pipeline;
 use crate::settings::{AudioCodec, BitrateMode, HardwareEncoding};
 use crate::{
     AudioEncoder, ColorSignal, EncodedPacket, EncoderFactory, EncoderFrame, ExportError, ExportSettings, Format, H264Pass, Out, PrepareAhead, Progress, Report,
-    Result, Stage, VideoEncoder, audio_factories, export_range, frame_span, note_stage, take_hw_encode_decline, timed, video_factories,
+    Result, Stage, VideoEncoder, audio_factories, export_range, frame_span, note_stage, sound_span, take_hw_encode_decline, timed, video_factories,
 };
 
 /// Output frames per interleaved group: the video packets of these frames, then the audio up to
@@ -205,7 +205,16 @@ pub struct Exporter {
 pub fn stepped(format: Format) -> bool {
     matches!(
         format,
-        Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg | Format::MxfOp1a | Format::MxfOpAtom
+        Format::H264
+            | Format::Hevc
+            | Format::Av1
+            | Format::ProRes
+            | Format::DnxHr
+            | Format::Apv
+            | Format::Mjpeg
+            | Format::Uncompressed
+            | Format::MxfOp1a
+            | Format::MxfOpAtom
     )
 }
 
@@ -339,7 +348,8 @@ impl Exporter {
             log::warn!("{w}");
         }
         let brand = if settings.format.is_mp4_with(settings.effective_multiplexer()) { Brand::Mp4 } else { Brand::Mov };
-        let audio = if settings.has_audio() { Some(AudioOut::new(project.clone(), seq, &settings, range)?) } else { None };
+        // the sound starts with the first frame's picture, not at a range start inside that frame
+        let audio = if settings.has_audio() { Some(AudioOut::new(project.clone(), seq, &settings, sound_span(pipe.rate, range))?) } else { None };
         let aenc: Option<Box<dyn AudioEncoder>> = match (&audio, settings.audio_codec()) {
             (Some(a), AudioCodec::Aac) => {
                 let found =
@@ -610,6 +620,7 @@ impl Exporter {
             self.settings.h264_pass = H264Pass::Second(stats);
             // the same request as the analysis pass's: a hardware encoder declines it again, already reported
             self.venc = make_venc(&self.settings, self.pipe.w, self.pipe.h, self.pipe.rate)?.0;
+
             self.first_pass = false;
             self.next = self.f0;
             return Ok(Step::Progress);
@@ -659,7 +670,13 @@ impl Exporter {
         let nframes = self.frames();
         if !self.settings.part_of_batch {
             progress.finished.store(true, Ordering::Relaxed);
-            progress.set_status(format!("Done in {secs:.1}s"));
+            // The status says which encoder wrote the file: a hardware encoder that declined leaves the
+            // software encoder to write it, and the reason belongs in the line the user reads.
+            let encoder = format!("{} {}", self.venc.hardware().unwrap_or("software"), self.settings.video_format().label());
+            progress.set_status(match self.warnings.first() {
+                Some(why) => format!("Done in {secs:.1}s ({encoder} - {why})"),
+                None => format!("Done in {secs:.1}s ({encoder})"),
+            });
         }
         Ok(Step::Done(Report {
             path: self.settings.path.clone(),
@@ -669,6 +686,7 @@ impl Exporter {
             render_fps: nframes as f64 / secs.max(1e-6),
             extra_files,
             encoder: Some(self.venc.hardware().unwrap_or("software").to_string()),
+            encoder_id: self.venc.id().to_string(),
             warnings: std::mem::take(&mut self.warnings),
         }))
     }
