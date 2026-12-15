@@ -303,6 +303,24 @@ fn failed_discard_pointer_sync_republishes_the_original_on_flush() {
 }
 
 #[test]
+fn discard_preserves_saved_bin_creation_in_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path());
+    let mut s = f.open();
+    trim(&mut s, f.cut, 12);
+    let id = s.edit("Create bin", |p, _| Ok(p.add_bin("Saved", None))).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    s.execute("project.renameBin", json!({"bin":id,"name":"Unwanted"})).unwrap();
+    s.execute("project.discardBin", json!({"bin":id})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.project.root.find_bin(id).is_none());
+    assert_eq!(frame(&s.project, f.cut), 12);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.project.root.find_bin(id).unwrap().name, "Saved");
+    assert!(!s.is_dirty());
+}
+
+#[test]
 fn discard_nested_bin_preserves_history_before_parent_creation() {
     let dir = tempfile::tempdir().unwrap();
     let f = Fixture::new(dir.path());

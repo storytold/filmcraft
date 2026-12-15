@@ -109,10 +109,11 @@ fn rebased_history(history: &[crate::HistoryStep], saved: &Project, id: BinId, c
     let mut newer = current.clone();
     let parent = scope::saved_parent(saved, id);
     for (label, previous, origin, _) in history.iter().rev() {
-        // A snapshot before the parent and child existed has no child edit to
-        // discard. Keep it intact so older unrelated edits can still be undone.
+        // Before this ID was allocated there was no bin to reset, even if
+        // its parent already existed. Inserting it would erase creation undo.
+        let predates_creation = previous.next_id <= id.0;
         let predates_parent = parent.is_some_and(|p| previous.root.find_bin(p).is_none()) && previous.root.find_bin(id).is_none();
-        let rebased = if !predates_parent && scope::status(previous, saved).bins.contains(&id) {
+        let rebased = if !predates_creation && !predates_parent && scope::status(previous, saved).bins.contains(&id) {
             Arc::new(scope::project_bin(previous, saved, id, scope::Projection::History)?)
         } else {
             previous.clone()
