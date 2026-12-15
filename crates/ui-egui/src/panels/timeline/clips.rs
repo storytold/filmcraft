@@ -150,6 +150,7 @@ impl DuplicateCache {
 /// pump (each upload marks the texture used, so the least used thumbnails are freed past `MAX_THUMB_TEXTURES`); once
 /// per pass before the Timeline is shown. A second pass of a frame takes the wants of the first.
 pub(crate) fn pump(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    app.tl.waveforms.get_mut().retain(|_, entry| std::mem::take(&mut entry.used));
     waveforms::pump_peaks(app, ctx);
     let view = &app.ui.timeline;
     let viewport = (view.time.start, view.time.points_per_second, view.v_scroll, view.a_scroll);
@@ -354,7 +355,7 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
             && w > 3.0
             && let Some(peaks) = app.tl.peaks.peaks_for(app, Some(cx.painter.ctx()), it.item, it.audio_stream)
         {
-            waveforms::paint(cx, face, visible, it, peaks, app.ui.extras.dynamic_waveforms, app.session.prefs.timeline.boost_quiet_waveforms);
+            waveforms::paint(app, cx, face, visible, it, peaks, previewed.is_some());
         }
         let sx = cx.style_cx();
         let tokens = &sx.tokens;
