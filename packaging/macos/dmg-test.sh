@@ -2,8 +2,8 @@
 # The app in the macOS DMG, and a copy installed from it, pass `codesign --verify --strict --deep`
 # (#882). Runs package.sh end to end, signed ad hoc, around a stand-in executable (no Rust build,
 # no secrets), with a font licence that carries Finder info as the input. Then shows the check
-# rejects the image `hdiutil makehybrid -hfs` made of the same files. macOS only;
-# CI: .github/workflows/packaging-lint.yml.
+# rejects the image `hdiutil makehybrid -hfs` made of the same files. macOS only; run it by hand
+# on a Mac (it is not in CI: a fix PR does not change `.github/workflows/`).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 fail() { echo "FAIL: $*" >&2; exit 1; }

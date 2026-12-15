@@ -1,215 +1,150 @@
-//! File ▸ Export ▸ AAF… and OMF…: the export settings dialogs. OK asks for the file name (the
-//! host's save panel) and runs `file.exportAaf` / `file.exportOmf` with the chosen settings; with
-//! parameters (`path` …) the menu commands run directly.
-//!
-//! Automation ids (`<p>` is `aafExport` or `omfExport`): `<p>.mixdownVideo` (AAF),
-//! `<p>.breakoutToMono`, `<p>.audio.<embedded|separate|linked>` (linked: AAF only),
-//! `<p>.audioFormat.<wav|aiff|mxf>` (mxf: AAF only), `<p>.sampleRate.<rate>`, `<p>.bitDepth.<16|24>`, `<p>.trimAudio`,
-//! `<p>.handles` (frames), `<p>.renderAudioEffects`, `<p>.title` (OMF), `<p>.ok`, `<p>.cancel`.
-
-use crate::widgets::CenteredDialog as _;
-use serde_json::{Value, json};
-
+//! AAF and OMF export settings.
 use crate::FilmcraftApp;
-use crate::native_dialogs::FileDialog;
-
-#[derive(Clone, Debug, PartialEq)]
-struct Draft {
-    omf: bool,
-    title: String,
-    mixdown_video: bool,
-    breakout: bool,
-    audio: &'static str,
-    format: &'static str,
-    sample_rate: u32,
-    bits: u16,
-    trim: bool,
-    handles: i64,
-    render_effects: bool,
-}
-
-fn draft_id() -> egui::Id {
-    egui::Id::unique("interchange-export-draft")
-}
+use crate::panels::command_forms::{self, Accepted, FormOwner};
+use craft::host::PickRequest;
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+use serde_json::{Value, json};
 
 const RATES: [u32; 4] = [32_000, 44_100, 48_000, 96_000];
 
-/// Open the AAF or OMF settings dialog (`id` is the menu command).
+/// Opens the AAF or OMF settings for the menu command `id`.
 pub fn open(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Result<Value, String> {
     let omf = id == "file.exportOmf";
-    let seq = app.session.state.active_sequence.and_then(|s| app.session.project.item(s));
-    let title = seq.map(|i| i.name.clone()).unwrap_or_default();
+    let title = app.session.state.active_sequence.and_then(|s| app.session.project.item(s)).map(|i| i.name.clone()).unwrap_or_default();
     let sr = app.session.active_sequence().map(|q| q.settings.sample_rate).filter(|r| RATES.contains(r)).unwrap_or(48_000);
-    let d = Draft {
-        omf,
-        title,
-        mixdown_video: false,
-        breakout: false,
-        audio: "embedded",
-        format: "wav",
-        sample_rate: sr,
-        bits: 16,
-        trim: omf,
-        handles: if omf { 30 } else { 0 },
-        render_effects: false,
-    };
-    ctx.data_mut(|m| m.insert_temp(draft_id(), Some(d)));
-    Ok(json!({"dialog": if omf { "omfExport" } else { "aafExport" }}))
-}
-
-/// Whether the dialog is open.
-pub fn is_open(ctx: &egui::Context) -> bool {
-    ctx.data(|m| m.get_temp::<Option<Draft>>(draft_id())).flatten().is_some()
-}
-
-pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let Some(Some(mut d)) = ctx.data(|m| m.get_temp::<Option<Draft>>(draft_id())) else { return };
-    crate::widgets::revert_drag_on_escape(ctx, egui::Id::unique("interchange-export-before-drag"), &mut d);
-    let p = if d.omf { "omfExport" } else { "aafExport" };
-    let mut close = false;
-    let mut apply = false;
-    let mut elems: Vec<(String, egui::Rect, String)> = Vec::new();
-    let title = if d.omf { "OMF Export Settings" } else { "AAF Export Settings" };
-    let shown = if d.omf { tl!("OMF Export Settings") } else { tl!("AAF Export Settings") };
-    egui::Window::new(shown).id(egui::Id::unique(title)).collapsible(false).resizable(false).centered(ctx).show(ctx, |ui| {
-        ui.set_min_width(380.0);
-        egui::Grid::new("interchange-export-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-            if d.omf {
-                ui.label(tl!("OMF Title:"));
-                let r = ui.text_edit_singleline(&mut d.title);
-                elems.push((format!("{p}.title"), r.rect, d.title.clone()));
-                ui.end_row();
-            } else {
-                ui.label("");
-                let r = ui.checkbox(&mut d.mixdown_video, tl!("Mixdown video"));
-                elems.push((format!("{p}.mixdownVideo"), r.rect, d.mixdown_video.to_string()));
-                ui.end_row();
-            }
-            ui.label(tl!("Audio:"));
-            ui.horizontal(|ui| {
-                let modes: Vec<(&'static str, &str)> = if d.omf {
-                    vec![("embedded", tl!("Encapsulate")), ("separate", tl!("Separate Audio"))]
-                } else {
-                    vec![("embedded", tl!("Embed")), ("separate", tl!("Separate Files")), ("linked", tl!("Link to Media"))]
-                };
-                for (k, label) in &modes {
-                    let r = ui.radio(d.audio == *k, *label);
-                    if r.clicked() {
-                        d.audio = k;
-                    }
-                    elems.push((format!("{p}.audio.{k}"), r.rect, label.to_string()));
-                }
-            });
-            ui.end_row();
-            ui.label(tl!("Audio File Format:"));
-            ui.horizontal(|ui| {
-                let formats: &[(&'static str, &str)] =
-                    if d.omf { &[("wav", "Broadcast Wave"), ("aiff", "AIFF")] } else { &[("wav", "Broadcast Wave"), ("aiff", "AIFF"), ("mxf", "OP-Atom MXF")] };
-                for &(k, label) in formats {
-                    let r = ui.add_enabled(d.audio == "separate", egui::RadioButton::new(d.format == k, label));
-                    if r.clicked() {
-                        d.format = k;
-                    }
-                    elems.push((format!("{p}.audioFormat.{k}"), r.rect, label.to_string()));
-                }
-            });
-            ui.end_row();
-            ui.label(tl!("Sample Rate:"));
-            ui.horizontal(|ui| {
-                for r in RATES {
-                    let b = ui.radio(d.sample_rate == r, format!("{r}"));
-                    if b.clicked() {
-                        d.sample_rate = r;
-                    }
-                    elems.push((format!("{p}.sampleRate.{r}"), b.rect, format!("{r} Hz")));
-                }
-            });
-            ui.end_row();
-            ui.label(tl!("Bits per Sample:"));
-            ui.horizontal(|ui| {
-                for b in [16u16, 24] {
-                    let r = ui.radio(d.bits == b, format!("{b}"));
-                    if r.clicked() {
-                        d.bits = b;
-                    }
-                    elems.push((format!("{p}.bitDepth.{b}"), r.rect, format!("{b}-bit")));
-                }
-            });
-            ui.end_row();
-            ui.label(tl!("Rendering:"));
-            let linked = d.audio == "linked";
-            let r = ui.add_enabled(!linked, egui::Checkbox::new(&mut d.trim, tl!("Trim audio files")));
-            elems.push((format!("{p}.trimAudio"), r.rect, d.trim.to_string()));
-            ui.end_row();
-            ui.label(tl!("Handle Frames:"));
-            let r = ui.add_enabled(d.trim && !linked, crate::widgets::number_drag(&mut d.handles).range(0..=10_000));
-            elems.push((format!("{p}.handles"), r.rect, d.handles.to_string()));
-            ui.end_row();
-            ui.label("");
-            let r = ui.add_enabled(!linked, egui::Checkbox::new(&mut d.render_effects, tl!("Render audio clip effects")));
-            elems.push((format!("{p}.renderAudioEffects"), r.rect, d.render_effects.to_string()));
-            ui.end_row();
-            ui.label("");
-            let r = ui.checkbox(&mut d.breakout, tl!("Breakout to mono"));
-            elems.push((format!("{p}.breakoutToMono"), r.rect, d.breakout.to_string()));
-            ui.end_row();
-        });
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            let c = ui.button(tl!("Cancel"));
-            elems.push((format!("{p}.cancel"), c.rect, "Cancel".into()));
-            if c.clicked() {
-                close = true;
-            }
-            let o = ui.add(egui::Button::new(egui::RichText::new(tl!("OK")).color(egui::Color32::WHITE)).fill(app.tokens.accent));
-            elems.push((format!("{p}.ok"), o.rect, "OK".into()));
-            if o.clicked() {
-                apply = true;
-            }
-        });
+    // The sequence the settings are for: the export writes it even when another one is made active meanwhile.
+    let sequence = app.session.state.active_sequence.map(|s| s.0);
+    let key = if omf { "omfExport" } else { "aafExport" };
+    let available = craft::host::Host::try_of_ctx(ctx).is_some_and(|host| {
+        let files = host.files();
+        files.can_pick() || files.browser_saves()
     });
-    for (id, r, l) in elems {
-        app.auto.add(&id, r, &l);
-    }
-    if crate::widgets::escape_closes(ctx) {
-        close = true;
-    }
-    if apply {
-        close = true;
-        let (ext, filter) = if d.omf { ("omf", "OMF") } else { ("aaf", "AAF") };
-        let stem = if d.title.is_empty() { "Sequence".to_string() } else { d.title.replace(['/', '\\', ':'], "_") };
-        let suggested = format!("{stem}.{ext}");
-        let dialog = FileDialog::save_as(filter, &[ext], &suggested);
-        if dialog.available(&app.hooks) {
-            // the dialog closes now: the export takes its settings as they are
-            let d = d.clone();
-            app.pick_ui(dialog, move |app, paths| {
-                let Some(path) = paths.into_iter().next() else { return };
-                let mut params = json!({
-                    "path": path,
-                    "breakoutToMono": d.breakout,
-                    "audio": d.audio,
-                    "audioFormat": d.format,
-                    "sampleRate": d.sample_rate,
-                    "bitDepth": d.bits,
-                    "trimAudio": d.trim && d.audio != "linked",
-                    "handles": d.handles,
-                    "renderAudioEffects": d.render_effects && d.audio != "linked",
-                });
-                if d.omf {
-                    params["title"] = json!(d.title);
-                } else {
-                    params["mixdownVideo"] = json!(d.mixdown_video);
-                }
-                let cmd = if d.omf { "file.exportOmf" } else { "file.exportAaf" };
-                match app.session.execute(cmd, params) {
-                    Ok(v) => app.ui.status = tlf!("Exported {path}", path = v["path"].as_str().unwrap_or_default()),
-                    Err(e) => app.ui.status = e.to_string(),
-                }
-            });
+    let default_title = title.clone();
+    let form = HostedParamDialog::new(ctx, key, DialogFields::new(), move |fields| {
+        let mut rows = Vec::new();
+        if omf {
+            rows.push(Param::new("title", tl!("OMF Title:"), ParamKind::text(title.clone())));
         } else {
-            app.ui.status = "no save dialog available: run the command with a `path`".into();
+            // Production's uncaptioned check boxes stood in the control column, under the radio groups.
+            rows.push(Param::new("mixdownVideo", tl!("Mixdown video"), ParamKind::bool(false)).check_caption(""));
         }
+        let audio = if omf {
+            vec![("embedded".into(), tl!("Encapsulate").into()), ("separate".into(), tl!("Separate Audio").into())]
+        } else {
+            vec![("embedded".into(), tl!("Embed").into()), ("separate".into(), tl!("Separate Files").into()), ("linked".into(), tl!("Link to Media").into())]
+        };
+        rows.push(Param::new("audio", tl!("Audio:"), ParamKind::radio(audio, Some("embedded".into()))).options_after_caption());
+        let mut formats = vec![("wav".into(), "Broadcast Wave".into()), ("aiff".into(), "AIFF".into())];
+        if !omf {
+            formats.push(("mxf".into(), "OP-Atom MXF".into()));
+        }
+        rows.push(
+            Param::new("audioFormat", tl!("Audio File Format:"), ParamKind::radio(formats, Some("wav".into())))
+                .options_after_caption()
+                .enabled_when("audio", "separate"),
+        );
+        rows.push(
+            Param::new(
+                "sampleRate",
+                tl!("Sample Rate:"),
+                ParamKind::radio(RATES.into_iter().map(|r| (r.to_string(), r.to_string().into())).collect(), Some(sr.to_string())),
+            )
+            .options_after_caption(),
+        );
+        rows.push(
+            Param::new(
+                "bitDepth",
+                tl!("Bits per Sample:"),
+                ParamKind::radio([16, 24].into_iter().map(|b| (b.to_string(), b.to_string().into())).collect(), Some("16".into())),
+            )
+            .options_after_caption(),
+        );
+        rows.push(
+            Param::new("trimAudio", tl!("Trim audio files"), ParamKind::bool(omf))
+                .check_caption(tl!("Rendering:"))
+                .enabled_when_in("audio", ["embedded", "separate"]),
+        );
+        let mut handles =
+            Param::new("handles", tl!("Handle Frames:"), ParamKind::int(Some(0), Some(10_000), if omf { 30 } else { 0 })).enabled_when("trimAudio", true);
+        if fields.text("audio") == Some("linked") {
+            handles = handles.disabled();
+        }
+        rows.push(handles);
+        rows.push(
+            Param::new("renderAudioEffects", tl!("Render audio clip effects"), ParamKind::bool(false))
+                .check_caption("")
+                .enabled_when_in("audio", ["embedded", "separate"]),
+        );
+        rows.push(Param::new("breakoutToMono", tl!("Breakout to mono"), ParamKind::bool(false)).check_caption(""));
+        // Production's rows stood 30 px apart.
+        ParamDialog::new(key, if omf { tl!("OMF Export Settings") } else { tl!("AAF Export Settings") }, rows)
+            .row_gap(craft::ui::contract::Gap::Stack)
+            // Production's captions stood at the row start, "Audio File Format:" and the rest left-aligned.
+            .env(|values| {
+                values.set(craft::ui::contract::CaptionAlign::Start);
+            })
+            // Production accented OK after Cancel.
+            .accent_ok(true)
+    });
+    command_forms::open(app, ctx, form, Box::new(Owner { omf, available, title: default_title, sequence }))
+}
+
+struct Owner {
+    omf: bool,
+    available: bool,
+    title: String,
+    sequence: Option<u64>,
+}
+
+impl FormOwner for Owner {
+    fn accept(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, result: &ParamResult) -> Accepted {
+        let fields = &result.fields;
+        if !self.available {
+            app.ui.status = "no save dialog available: run the command with a `path`".into();
+            return Accepted::Close;
+        }
+        let title = fields.text("title").unwrap_or(&self.title).to_owned();
+        let stem = if title.is_empty() { "Sequence".to_string() } else { title.replace(['/', '\\', ':'], "_") };
+        let (ext, filter) = if self.omf { ("omf", "OMF") } else { ("aaf", "AAF") };
+        let request = PickRequest::save("interchange").filter(filter, &[ext]).file_name(format!("{stem}.{ext}")).suggested_extension(ext);
+        let audio = fields.text("audio").unwrap_or("embedded").to_owned();
+        let mut params = json!({
+            "breakoutToMono": fields.bool("breakoutToMono").unwrap_or(false),
+            "audio": audio,
+            "audioFormat": fields.text("audioFormat").unwrap_or("wav"),
+            "sampleRate": fields.text("sampleRate").and_then(|s| s.parse::<u32>().ok()).unwrap_or(48_000),
+            "bitDepth": fields.text("bitDepth").and_then(|s| s.parse::<u16>().ok()).unwrap_or(16),
+            "trimAudio": fields.bool("trimAudio").unwrap_or(false) && audio != "linked",
+            "handles": fields.int("handles").unwrap_or(0),
+            "renderAudioEffects": fields.bool("renderAudioEffects").unwrap_or(false) && audio != "linked",
+        });
+        if self.omf {
+            params["title"] = json!(title);
+        } else {
+            params["mixdownVideo"] = json!(fields.bool("mixdownVideo").unwrap_or(false));
+        }
+        if let Some(sequence) = self.sequence {
+            params["sequence"] = json!(sequence);
+        }
+        let cmd = if self.omf { "file.exportOmf" } else { "file.exportAaf" };
+        // The browser's save panel takes bytes, not a path: the export is written where the web host downloads it.
+        if let Some(path) = crate::native_dialogs::browser_export_path(ctx, &format!("{stem}.{ext}")) {
+            export(app, cmd, params, path);
+            return Accepted::Close;
+        }
+        app.pick_ui(request, move |app, picked| {
+            let Some(path) = picked.first_path() else { return };
+            export(app, cmd, params, path.to_string_lossy().into_owned());
+        });
+        Accepted::Close
     }
-    ctx.data_mut(|m| m.insert_temp(draft_id(), if close { None } else { Some(d) }));
+}
+
+/// Runs the export `cmd` with the settings `params` to `path`.
+fn export(app: &mut FilmcraftApp, cmd: &str, mut params: Value, path: String) {
+    params["path"] = json!(path);
+    match app.session.execute(cmd, params) {
+        Ok(v) => app.ui.status = tlf!("Exported {path}", path = v["path"].as_str().unwrap_or_default()),
+        Err(e) => app.ui.status = e.to_string(),
+    }
 }

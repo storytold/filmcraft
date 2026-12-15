@@ -19,7 +19,6 @@ use std::sync::Arc;
 
 use filmcraft_engine::Services;
 use filmcraft_media::reader::{ByteReader, MemReader, SharedReader};
-use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
 /// Chunk size of Blob range reads.
@@ -54,7 +53,6 @@ struct Fs {
 
 thread_local! {
     static FS: RefCell<Fs> = RefCell::new(Fs::default());
-    static DOWNLOADS: RefCell<crate::download_pacing::Pacer> = RefCell::new(crate::download_pacing::Pacer::default());
 }
 
 /// Wake-up hook for arriving data.
@@ -67,29 +65,20 @@ pub fn set_on_write(f: impl Fn(&str, &[u8]) + 'static) {
     FS.with(|fs| fs.borrow_mut().on_write = Some(Rc::new(f)));
 }
 
-fn file_name(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
+/// The diagnostic for a failed browser call: `op` and the JS error's bounded name
+/// ([`crate::diag::js_failure`]), never its message, which can repeat a file name or path.
+pub fn js_failure(op: &str, e: &wasm_bindgen::JsValue) -> String {
+    let name = js_sys::Reflect::get(e, &"name".into()).ok().and_then(|n| n.as_string());
+    crate::diag::js_failure(op, name.as_deref())
 }
 
 /// Register a browser `File` (or named `Blob`) at an unused virtual path; collisions get numbered names.
 /// Name + size do not identify content: replacing an occupied path changes every project item referencing it.
 pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
     let size = blob.size() as u64;
-    let clean: String = name.chars().map(|c| if c == '/' || c == '\\' { '_' } else { c }).collect();
     FS.with(|fs| {
         let mut fs = fs.borrow_mut();
-        let (stem, ext) = match clean.rfind('.') {
-            Some(i) if i > 0 => (clean[..i].to_string(), clean[i..].to_string()),
-            _ => (clean.clone(), String::new()),
-        };
-        let mut n = 1;
-        let path = loop {
-            let p = if n == 1 { format!("/files/{clean}") } else { format!("/files/{stem} ({n}){ext}") };
-            if !fs.entries.contains_key(&p) {
-                break p;
-            }
-            n += 1;
-        };
+        let path = crate::names::virtual_path(name, |p| fs.entries.contains_key(p));
         let id = fs.next_id;
         fs.next_id += 1;
         fs.blobs.insert(id, blob);
@@ -102,6 +91,16 @@ pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
 /// Put bytes at a path (no download).
 pub fn put(path: &str, data: Vec<u8>) {
     FS.with(|fs| fs.borrow_mut().entries.insert(path.to_string(), Entry::Mem(data.into())));
+}
+
+/// The in-memory bytes written at `path` (saved projects and exports are held here; host mode
+/// hands them to the host at the next frame instead of downloading them). Blob entries — opened
+/// media — are never written, only registered, so a written path is always in memory.
+pub fn mem_bytes(path: &str) -> Option<Arc<[u8]>> {
+    FS.with(|fs| match fs.borrow().entries.get(path) {
+        Some(Entry::Mem(b)) => Some(b.clone()),
+        _ => None,
+    })
 }
 
 /// (path, size, kind) of every file.
@@ -127,7 +126,13 @@ pub fn blob(path: &str) -> Option<web_sys::Blob> {
         let fs = fs.borrow();
         match fs.entries.get(path)? {
             Entry::Blob { id, .. } => fs.blobs.get(id).cloned(),
-            Entry::Mem(b) => bytes_to_blob(b, "application/octet-stream").ok(),
+            Entry::Mem(b) => match bytes_to_blob(b, "application/octet-stream") {
+                Ok(blob) => Some(blob),
+                Err(e) => {
+                    log::warn!("{}", js_failure("creating a blob from memory", &e));
+                    None
+                }
+            },
         }
     })
 }
@@ -255,6 +260,15 @@ pub struct BlobReader {
     size: u64,
 }
 
+/// Bytes of blob `id` held in the chunk cache now: what a deferred read can serve.
+fn cached_bytes(id: u32, size: u64) -> u64 {
+    FS.with(|fs| {
+        let fs = fs.borrow();
+        let cached: u64 = fs.chunks.iter().filter(|((i, _), _)| *i == id).map(|(_, (d, _))| d.len() as u64).sum();
+        cached.min(size)
+    })
+}
+
 impl ByteReader for BlobReader {
     fn len(&self) -> u64 {
         self.size
@@ -280,7 +294,7 @@ impl ByteReader for BlobReader {
             for c in missing.iter().copied().chain(c1 + 1..=(c1 + READ_AHEAD).min(last)) {
                 request(self.id, c);
             }
-            return Err(filmcraft_media::pending::would_block());
+            return Err(filmcraft_media::pending::would_block_with_request(cached_bytes(self.id, self.size), missing[0]));
         }
         let complete = FS.with(|fs| {
             let mut fs = fs.borrow_mut();
@@ -299,7 +313,8 @@ impl ByteReader for BlobReader {
             true
         });
         if !complete {
-            return Err(filmcraft_media::pending::would_block());
+            let missing = FS.with(|fs| (c0..=c1).find(|c| !fs.borrow().chunks.contains_key(&(self.id, *c)))).unwrap_or(c0);
+            return Err(filmcraft_media::pending::would_block_with_request(cached_bytes(self.id, self.size), missing));
         }
         // read-ahead for sequential access
         for c in c1 + 1..=(c1 + READ_AHEAD).min(last) {
@@ -333,6 +348,18 @@ impl Services for WebServices {
             return Err(io::Error::other(format!("{path}: too large to read whole in the browser")));
         }
         filmcraft_media::reader::read_range(&*r, 0, r.len() as usize)
+    }
+
+    fn read_file_bounded(&self, path: &str, max: u64) -> io::Result<Vec<u8>> {
+        let r = Self::entry_reader(path)?;
+        let len = r.len();
+        if len > max {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{path}: {len} bytes is over the {max} byte limit")));
+        }
+        if len > WHOLE_FILE_MAX {
+            return Err(io::Error::other(format!("{path}: too large to read whole in the browser")));
+        }
+        filmcraft_media::reader::read_range(&*r, 0, len as usize)
     }
 
     fn write_file(&self, path: &str, data: &[u8]) -> io::Result<()> {
@@ -422,41 +449,6 @@ impl Services for WebServices {
     fn home_dir(&self) -> Option<String> {
         Some("/files".into())
     }
-}
-
-thread_local! {
-    static DOWNLOAD_CLOCK: web_time::Instant = web_time::Instant::now();
-}
-
-/// Offer bytes as a browser download named `name`. Downloads are clicked at least
-/// [`crate::download_pacing::GAP_MS`] apart: Chrome drops a burst of them (#378).
-pub fn download(name: &str, data: &[u8]) -> Result<(), wasm_bindgen::JsValue> {
-    let doc = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
-    let blob = bytes_to_blob(data, "application/octet-stream")?;
-    let url = web_sys::Url::create_object_url_with_blob(&blob)?;
-    let a: web_sys::HtmlAnchorElement = doc.create_element("a")?.dyn_into()?;
-    a.set_href(&url);
-    a.set_download(file_name(name));
-    a.style().set_property("display", "none")?;
-    let now_ms = DOWNLOAD_CLOCK.with(|clock| clock.elapsed().as_secs_f64() * 1000.0);
-    let delay = DOWNLOADS.with(|d| d.borrow_mut().reserve(now_ms));
-    let name = name.to_owned();
-    wasm_bindgen_futures::spawn_local(async move {
-        if delay > 0.0 {
-            sleep(delay as i32).await;
-        }
-        let clicked = match doc.body() {
-            Some(body) => body.append_child(&a).map(|_| a.click()),
-            None => Err("no body".into()),
-        };
-        a.remove();
-        if let Err(e) = clicked {
-            log::warn!("download {name}: {e:?}");
-        }
-        sleep(60_000).await;
-        let _ = web_sys::Url::revoke_object_url(&url);
-    });
-    Ok(())
 }
 
 #[cfg(test)]

@@ -4,8 +4,33 @@
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+use filmcraft_project::EffectInstance;
+
 use super::{Tx, mix, paint, smoothstep};
 use crate::image::Image;
+
+/// Halftone geometry in working pixels, shared by the CPU and GPU renderers.
+pub struct HalftoneWipe {
+    pub spacing: f32,
+    pub radius: f32,
+    pub edge_half_width: f32,
+}
+
+impl HalftoneWipe {
+    pub fn new(effect: &EffectInstance, progress: f32, scale: f32) -> Self {
+        let px = |id| {
+            let v = effect.f64_at(id, Default::default()) as f32;
+            if v.is_finite() { v.max(0.0) } else { 0.0 }
+        };
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        let dot_spacing = px("dot_spacing").max(1.0);
+        let feather = px("feather");
+        // Sweep past each cell's corners in sequence pixels. Preview antialiasing only affects coverage.
+        let sweep_padding = feather + 2.0;
+        let radius = (progress * (dot_spacing * std::f32::consts::FRAC_1_SQRT_2 + 2.0 * sweep_padding) - sweep_padding) * scale;
+        Self { spacing: dot_spacing * scale, radius, edge_half_width: (feather * scale + 0.5 * scale.clamp(0.25, 1.0)) * 0.5 }
+    }
+}
 
 /// Edge styling read from the common wipe params (missing params = 0 / off).
 #[derive(Clone, Copy, Debug)]
@@ -144,6 +169,18 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 a.rem_euclid(TAU) / TAU * scale
             })
         }
+        "halftone_wipe" => {
+            let HalftoneWipe { spacing, radius, edge_half_width: edge } = HalftoneWipe::new(t.e, t.p, t.scale);
+            let half = spacing * 0.5;
+            paint(t.w, t.h, |x, y| {
+                let dx = (x - w * 0.5 + half).rem_euclid(spacing) - half;
+                let dy = (y - h * 0.5 + half).rem_euclid(spacing) - half;
+                let distance = (dx * dx + dy * dy).sqrt() - radius;
+                let incoming = 1.0 - smoothstep(-edge, edge, distance);
+                let (a, b) = (t.pa(x, y), t.pb(x, y));
+                std::array::from_fn(|i| a[i] * (1.0 - incoming) + b[i] * incoming)
+            })
+        }
         "radial_wipe" => {
             let corner = t.choice("corner");
             let (ox, oy, a0) = match corner {
@@ -196,7 +233,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             })
         }
         "stretch_wipe" => {
-            let (dx, dy) = t.dir();
+            let (dx, dy) = if t.choice("direction") == filmcraft_project::vtransition::STRETCH_CUSTOM { angle_dir(t.num("angle")) } else { t.dir() };
             let s_len = t.px("stretch").max(1.0);
             let (lo, hi) = field_range(w, h, &|x: f32, y: f32| x * dx + y * dy);
             let e = lo - s_len + t.p * (hi - lo + 2.0 * s_len);
