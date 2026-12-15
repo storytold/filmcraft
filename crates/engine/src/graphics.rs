@@ -826,11 +826,13 @@ const ALIGN_PARAMS: &str = r#"{"clip":id?,"layers":[n]? (default: the selected l
 /// Aligning to the frame also runs with no layer selected, so one `layer` can stand in.
 const ALIGN_FRAME_PARAMS: &str = r#"{"clip":id?,"layers":[n]? (default: the selected layers; selected video clips move by Motion Position),"layer":n|name? (only when no layers are given or selected)}"#;
 
+fn align_params(mode: AlignTo) -> &'static str {
+    if mode == AlignTo::Frame { ALIGN_FRAME_PARAMS } else { ALIGN_PARAMS }
+}
+
 macro_rules! align_cmd {
     ($id:literal, $label:literal, $menu:expr, $how:literal, $mode:expr, $en:expr) => {
-        spec($id, $label, &["Graphics", $menu], None, if matches!($mode, AlignTo::Frame) { ALIGN_FRAME_PARAMS } else { ALIGN_PARAMS }, $en, |s, p| {
-            align_layers(s, p, $how, $mode)
-        })
+        spec($id, $label, &["Graphics", $menu], None, align_params($mode), $en, |s, p| align_layers(s, p, $how, $mode))
     };
 }
 
