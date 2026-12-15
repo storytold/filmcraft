@@ -323,6 +323,22 @@ fn latency_compensation_aligns_paths() {
     assert!(close(l[1000], 0.5, 2e-3), "A1 silenced exactly at its content sample: {}", l[1000]);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn live_tracks_do_not_queue_on_video_workers() {
+    // An ordinary parallel mix inherits the caller's Rayon pool. Mark that pool so
+    // we can catch playback joining the video queue without timing a render.
+    fn signal(i: i64, c: usize) -> f32 {
+        assert_ne!(std::thread::current().name(), Some("video-worker"));
+        noise(i, c)
+    }
+    let video = rayon::ThreadPoolBuilder::new().num_threads(1).thread_name(|_| "video-worker".into()).build().unwrap();
+    let r = Rig::new(&[signal, signal]);
+    let expected = r.mix(0, 2048);
+    let actual = video.install(|| r.mix_cut(0, 2048, &[1024], Some(&LiveMix::new())));
+    assert_eq!(actual, expected);
+}
+
 #[test]
 fn render_and_playback_paths_are_identical() {
     // export renders in large batches; playback pulls small device blocks with live meters
