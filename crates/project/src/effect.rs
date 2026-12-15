@@ -93,17 +93,8 @@ impl EffectDef {
         if !reference_sign_params(self.id).is_empty() {
             params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
         }
-        if takes_reference_curves(self.id) {
-            params.insert(REFERENCE_CURVES.to_string(), Param::new(ParamValue::Bool(true)));
-        }
         if carries_reference_layer_none(self.id) {
             params.insert(REFERENCE_LAYER_NONE.to_string(), Param::new(ParamValue::Bool(true)));
-        }
-        if takes_reference_luma(self.id) {
-            params.insert(REFERENCE_LUMA.to_string(), Param::new(ParamValue::Bool(true)));
-        }
-        if carries_reference_selection(self.id) {
-            params.insert(REFERENCE_SELECTION.to_string(), Param::new(ParamValue::Bool(true)));
         }
         EffectInstance {
             effect: self.id.to_string(),
@@ -116,54 +107,6 @@ impl EffectDef {
             analysis: None,
         }
     }
-}
-
-/// Hidden per-instance flag, `true` on an instance made after its effect's curves were changed to
-/// follow the reference. [`EffectDef::instance`] writes it on every new instance of the effects
-/// [`takes_reference_curves`] names, so every path that builds an instance from the definition gets
-/// it. An instance saved without it keeps the curves it was made with, so opening a saved project
-/// never changes its picture. It is not a declared parameter: Effect Controls and `effects.list`
-/// don't show it, `effects.setParam` and the keyframe commands refuse it, and Reset leaves it as it is.
-pub const REFERENCE_CURVES: &str = "reference_curves";
-
-/// Whether new instances of `effect` carry [`REFERENCE_CURVES`]: ProcAmp's Brightness and
-/// Contrast (#6386).
-pub fn takes_reference_curves(effect: &str) -> bool {
-    effect == "proc_amp"
-}
-
-/// Hidden per-instance flag, `true` on a Compound Blur made after Blur Layer None was changed to
-/// leave the clip unblurred, as the reference does (#6378). [`EffectDef::instance`] writes it on
-/// every new instance, so every path that builds one from the definition (Effects panel,
-/// `effects.apply`, presets and interchange import) gets it. An instance saved without it keeps
-/// blurring by its own luminance, so opening a saved project never changes its picture. It is not a
-/// declared parameter: Effect Controls and `effects.list` don't show it, `effects.setParam` and the
-/// keyframe commands refuse it, and Reset leaves it as it is.
-pub const REFERENCE_LAYER_NONE: &str = "reference_layer_none";
-
-/// Whether new instances of `effect` carry [`REFERENCE_LAYER_NONE`]: Compound Blur only.
-pub fn carries_reference_layer_none(effect: &str) -> bool {
-    effect == "compound_blur"
-}
-
-/// Hidden per-instance flag, `true` on an Extract or Luma Key made after they took the reference's
-/// brightness: Rec.601 luma on the encoded (display) values, 0.299 R' + 0.587 G' + 0.114 B'
-/// (#6388). [`EffectDef::instance`] writes it on every new instance, so every path that builds one
-/// from the definition gets it. An instance saved without it keeps the brightness it was made
-/// with, so opening a saved project never changes its picture. It is not a declared parameter:
-/// Effect Controls and `effects.list` don't show it, `effects.setParam` and the keyframe commands
-/// refuse it, and Reset leaves it as it is.
-pub const REFERENCE_LUMA: &str = "reference_luma";
-
-/// The effects that carry [`REFERENCE_LUMA`]: Extract and Luma Key.
-pub fn takes_reference_luma(effect: &str) -> bool {
-    matches!(effect, "extract" | "luma_key")
-}
-
-/// Whether `e` measures brightness as the reference does ([`REFERENCE_LUMA`]); `false` for an
-/// instance saved without the flag.
-pub fn uses_reference_luma(e: &EffectInstance) -> bool {
-    matches!(e.params.get(REFERENCE_LUMA).map(|p| &p.value), Some(ParamValue::Bool(true)))
 }
 
 /// Hidden per-instance flag, `true` on an instance made after its effect was changed to turn the
@@ -186,18 +129,18 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
     }
 }
 
-/// Hidden per-instance flag, `true` on a Color Pass or Color Replace made after they were changed
-/// to select colours as the reference does (#6385): a pixel is selected when no channel of its
-/// display colour, in 8-bit steps, is more than 2 × Similarity from the key, with no feathering;
-/// Color Pass greys the rest to their Rec.601 luma, and Color Replace without Solid Colors paints
-/// the replace colour at the pixel's Rec.601 brightness. Like [`REFERENCE_SIGN`],
-/// [`EffectDef::instance`] writes it, an instance saved without it keeps the selection it was made
-/// with, and it is not a declared parameter.
-pub const REFERENCE_SELECTION: &str = "reference_selection";
+/// Hidden per-instance flag, `true` on a Compound Blur made after Blur Layer None was changed to
+/// leave the clip unblurred, as the reference does (#6378). [`EffectDef::instance`] writes it on
+/// every new instance, so every path that builds one from the definition (Effects panel,
+/// `effects.apply`, presets and interchange import) gets it. An instance saved without it keeps
+/// blurring by its own luminance, so opening a saved project never changes its picture. It is not a
+/// declared parameter: Effect Controls and `effects.list` don't show it, `effects.setParam` and the
+/// keyframe commands refuse it, and Reset leaves it as it is.
+pub const REFERENCE_LAYER_NONE: &str = "reference_layer_none";
 
-/// Whether new instances of `effect` carry [`REFERENCE_SELECTION`]: Color Pass and Color Replace.
-pub fn carries_reference_selection(effect: &str) -> bool {
-    matches!(effect, "color_pass" | "color_replace")
+/// Whether new instances of `effect` carry [`REFERENCE_LAYER_NONE`]: Compound Blur only.
+pub fn carries_reference_layer_none(effect: &str) -> bool {
+    effect == "compound_blur"
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1132,14 +1075,10 @@ mod tests {
         for e in effect_defs() {
             assert!(ids.insert(e.id), "duplicate {}", e.id);
             let inst = e.instance();
-            // every declared parameter, and nothing else but the hidden reference-sign flag
+            // every declared parameter, and nothing else but the hidden reference flags
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
-            assert!(
-                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_LAYER_NONE, REFERENCE_CURVES, REFERENCE_LUMA, REFERENCE_SELECTION].contains(&k.as_str())),
-                "{}: {extra:?}",
-                e.id
-            );
+            assert!(extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_LAYER_NONE].contains(&k.as_str())), "{}: {extra:?}", e.id);
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");

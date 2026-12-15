@@ -434,53 +434,41 @@ fn vr_projection_pan_direction_survives_xml_round_trips() {
     }
 }
 
-/// #6386: FCP7 XML and FCPXML hold the reference's ProcAmp curves. A ProcAmp saved before FilmCraft
-/// took them (no `reference_curves` flag), with Brightness and Contrast static or keyframed at
-/// different times, comes back drawing the same levels, and so does a new one. FCPXML carries
-/// static values only.
+/// #6331: FCP7 XML and FCPXML hold the reference's X and Y tilt. A 3D Rotate saved before
+/// FilmCraft took it (no `reference_sign` flag, X Rotation keyframed) and a new one both come back
+/// tilted the way they were. FCPXML carries static values only.
 #[test]
-fn proc_amp_levels_survive_xml_round_trips() {
+fn rotate_3d_tilt_survives_xml_round_trips() {
     let r = FrameRate::FPS_29_97;
     let (mut p, s) = rich_project();
     let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
     let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
-    let proc_amp = |brightness: Param, contrast: Param, reference: bool| {
-        let mut e = filmcraft_project::find_effect("proc_amp").unwrap().instance();
-        e.params.insert("brightness".into(), brightness);
-        e.params.insert("contrast".into(), contrast);
-        if !reference {
-            e.params.remove("reference_curves");
-        }
-        e
-    };
-    let fixed = |v: f64| Param::new(ParamValue::Float(v));
-    let keyed = |keys: [(i64, f64); 2]| {
-        let mut p = fixed(keys[0].1);
-        p.keyframes = keys.iter().map(|&(f, v)| Keyframe::new(r.tick_of(f), ParamValue::Float(v))).collect();
-        p
-    };
-    it.effects.extend([
-        proc_amp(fixed(20.0), fixed(120.0), false),
-        proc_amp(fixed(20.0), fixed(120.0), true),
-        proc_amp(keyed([(10, -30.0), (30, 40.0)]), keyed([(20, 60.0), (40, 180.0)]), false),
-    ]);
-    let before: Vec<_> = it.effects.iter().filter(|e| e.effect == "proc_amp").cloned().collect();
-    // the encoded level `v` an instance draws at media time `t`
-    let level = |e: &filmcraft_project::EffectInstance, v: f64, t: Tick, keyed: bool| {
-        let at = |id: &str| if keyed { e.f64_at(id, t) } else { e.param(id).unwrap().value.as_f64().unwrap() } / 100.0;
-        let (b, c) = (at("brightness"), at("contrast"));
-        if e.param("reference_curves").and_then(|p| p.value.as_bool()) == Some(true) { v * c + b } else { (v - 0.5) * c + 0.5 + 0.4 * b }
+    let mut old = filmcraft_project::find_effect("rotate_3d").unwrap().instance();
+    old.params.remove("reference_sign");
+    let mut x = Param::new(ParamValue::Float(30.0));
+    x.keyframes = vec![Keyframe::new(r.tick_of(10), ParamValue::Float(0.0)), Keyframe::new(r.tick_of(40), ParamValue::Float(45.0))];
+    old.params.insert("rot_x".into(), x);
+    old.params.insert("rot_y".into(), Param::new(ParamValue::Float(-20.0)));
+    let mut new = filmcraft_project::find_effect("rotate_3d").unwrap().instance();
+    new.params.insert("rot_x".into(), Param::new(ParamValue::Float(15.0)));
+    new.params.insert("rot_y".into(), Param::new(ParamValue::Float(25.0)));
+    it.effects.extend([old, new]);
+    let before: Vec<_> = it.effects.iter().filter(|e| e.effect == "rotate_3d").cloned().collect();
+    // the rotation an instance shows about `axis` at media time `t`, in the reference's direction
+    let shown = |e: &filmcraft_project::EffectInstance, axis: &str, t: Tick, keyed: bool| {
+        let v = if keyed { e.f64_at(axis, t) } else { e.param(axis).unwrap().value.as_f64().unwrap() };
+        if e.param("reference_sign").and_then(|p| p.value.as_bool()) == Some(true) { v } else { -v }
     };
     for (format, keyed) in [(Format::Fcp7Xml, true), (Format::Fcpxml, false)] {
         let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
         let q = imp.project.sequence(only_seq(&imp)).unwrap();
-        let after: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| e.effect == "proc_amp").collect();
-        assert_eq!(after.len(), 3, "{format:?}: {text}");
-        for (i, (a, b)) in before.iter().zip(after).enumerate() {
-            for f in [0, 10, 15, 20, 25, 30, 40, 50] {
-                for v in [0.0, 0.25, 0.5, 1.0] {
-                    let (a, b) = (level(a, v, r.tick_of(f), keyed), level(b, v, r.tick_of(f), keyed));
-                    assert!((a - b).abs() < 1e-6, "{format:?} ProcAmp {i} frame {f} level {v}: {a} became {b}");
+        let after: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| e.effect == "rotate_3d").collect();
+        assert_eq!(after.len(), 2, "{format:?}: {text}");
+        for (a, b) in before.iter().zip(after) {
+            for axis in ["rot_x", "rot_y"] {
+                for f in [10, 25, 40] {
+                    let (a, b) = (shown(a, axis, r.tick_of(f), keyed), shown(b, axis, r.tick_of(f), keyed));
+                    assert!((a - b).abs() < 1e-6, "{format:?} {axis} frame {f}: {a} became {b}");
                 }
             }
         }
@@ -519,35 +507,6 @@ fn compound_blur_from_xml_leaves_layer_none_unblurred() {
     }
 }
 
-/// #6386: a saved ProcAmp with Brightness and Contrast both keyframed and a key that isn't linear
-/// matches the reference's curves at its keyframes only, and the export says so.
-#[test]
-fn export_warns_for_a_saved_proc_amp_it_matches_at_keyframes_only() {
-    let r = FrameRate::FPS_29_97;
-    use filmcraft_project::Interpolation as I;
-    // the warning, with key `key` of both parameters set to `interp` and the others linear
-    let warned = |key: usize, interp: I| {
-        let (mut p, s) = rich_project();
-        let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
-        let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
-        let mut e = filmcraft_project::find_effect("proc_amp").unwrap().instance();
-        e.params.remove("reference_curves");
-        for (id, keys) in [("brightness", [(10, -30.0), (30, 40.0)]), ("contrast", [(20, 60.0), (40, 180.0)])] {
-            let p = e.params.get_mut(id).unwrap();
-            p.keyframes = keys.iter().map(|&(f, v)| Keyframe::new(r.tick_of(f), ParamValue::Float(v))).collect();
-            p.keyframes[key].interp = interp;
-        }
-        it.effects.push(e);
-        let (_, rep) = export(&p, s, Format::Fcp7Xml, &ExportOptions::default()).unwrap();
-        rep.warnings().any(|w| w.message.contains("ProcAmp"))
-    };
-    assert!(!warned(0, I::Linear));
-    assert!(warned(0, I::Hold));
-    // a last key that eases in bends the segment that leads to it
-    assert!(warned(1, I::EaseIn));
-    assert!(!warned(1, I::Hold), "nothing leaves the last key");
-}
-
 /// #6378: exporting a Compound Blur saved before the change with the Blur Layer None warns that it
 /// will come back unblurred; a new one, or one blurred by a track, comes back as it is.
 #[test]
@@ -557,91 +516,6 @@ fn export_warns_for_a_saved_compound_blur_with_layer_none() {
         let (_, rep) = export(&p, s, format, &ExportOptions::default()).unwrap();
         let warned: u32 = rep.warnings().filter(|w| w.message.contains("Compound Blur")).map(|w| w.count).sum();
         assert_eq!(warned, 1, "{format:?}: {rep}");
-    }
-}
-
-/// #6388: FCP7 XML and FCPXML hold the reference's Extract and Luma Key, which measure brightness
-/// as Rec.601 luma, so every one read from them carries the `reference_luma` flag, one saved
-/// before the change (no flag) included.
-#[test]
-fn extract_and_luma_key_from_xml_take_the_reference_luma() {
-    let (mut p, s) = rich_project();
-    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
-    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
-    for id in ["extract", "luma_key"] {
-        let new = filmcraft_project::find_effect(id).unwrap().instance();
-        let mut saved = new.clone();
-        saved.params.remove("reference_luma");
-        it.effects.extend([saved, new]);
-    }
-    for format in [Format::Fcp7Xml, Format::Fcpxml] {
-        let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
-        let q = imp.project.sequence(only_seq(&imp)).unwrap();
-        let after: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| matches!(e.effect.as_str(), "extract" | "luma_key")).collect();
-        assert_eq!(after.len(), 4, "{format:?}: {text}");
-        for e in after {
-            assert_eq!(e.param("reference_luma").map(|p| &p.value), Some(&ParamValue::Bool(true)), "{format:?}: {e:?}");
-        }
-    }
-}
-
-/// #6388: exporting an Extract or Luma Key saved before the change warns that it will key
-/// differently when read back; a new one, or a project with only new ones, does not.
-#[test]
-fn export_warns_for_a_saved_extract_or_luma_key() {
-    let (mut p, s) = rich_project();
-    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
-    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
-    let before = it.effects.len();
-    let mut new = Vec::new();
-    let mut saved = Vec::new();
-    for id in ["extract", "luma_key"] {
-        let n = filmcraft_project::find_effect(id).unwrap().instance();
-        let mut o = n.clone();
-        o.params.remove("reference_luma");
-        new.push(n);
-        saved.push(o);
-    }
-    let warned = |rep: &filmcraft_interchange::Report| -> u32 { rep.warnings().filter(|w| w.message.contains("Extract or Luma Key")).map(|w| w.count).sum() };
-    it.effects.extend(new.clone());
-    for format in [Format::Fcp7Xml, Format::Fcpxml] {
-        let (_, rep) = export(&p, s, format, &ExportOptions::default()).unwrap();
-        assert_eq!(warned(&rep), 0, "{format:?}: {rep}");
-    }
-    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
-    it.effects.truncate(before);
-    it.effects.extend(saved);
-    it.effects.push(new[0].clone());
-    for format in [Format::Fcp7Xml, Format::Fcpxml] {
-        let (_, rep) = export(&p, s, format, &ExportOptions::default()).unwrap();
-        assert_eq!(warned(&rep), 2, "{format:?}: {rep}");
-    }
-}
-
-/// #6385: FCP7 XML holds the reference's colour selection, so a Color Pass or Color Replace read
-/// from it selects as the reference does (the `reference_selection` flag). Exporting one saved
-/// before FilmCraft took that rule (no flag) warns that it will select differently when read back.
-#[test]
-fn color_pass_and_replace_from_xml_select_like_the_reference() {
-    let (mut p, s) = rich_project();
-    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
-    let mut old = filmcraft_project::find_effect("color_pass").unwrap().instance();
-    old.params.remove("reference_selection");
-    let new = filmcraft_project::find_effect("color_replace").unwrap().instance();
-    let warned = |p: &Project| {
-        let (_, rep) = export(p, s, Format::Fcp7Xml, &ExportOptions::default()).expect("export");
-        rep.warnings().any(|w| w.message.contains("Color Pass or Color Replace"))
-    };
-    p.sequence_mut(s).unwrap().find_item_mut(first).unwrap().1.effects.push(new);
-    assert!(!warned(&p), "a new instance exports without the warning");
-    p.sequence_mut(s).unwrap().find_item_mut(first).unwrap().1.effects.push(old);
-    assert!(warned(&p), "a saved instance warns");
-    let (imp, text, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
-    let q = imp.project.sequence(only_seq(&imp)).unwrap();
-    let read: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| matches!(e.effect.as_str(), "color_pass" | "color_replace")).collect();
-    assert_eq!(read.len(), 2, "{text}");
-    for e in read {
-        assert_eq!(e.param("reference_selection").map(|p| &p.value), Some(&ParamValue::Bool(true)), "{} read from FCP7 XML", e.effect);
     }
 }
 

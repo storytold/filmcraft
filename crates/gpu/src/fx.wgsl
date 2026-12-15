@@ -225,20 +225,6 @@ fn luma709(c: vec3<f32>) -> f32 {
     return 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z;
 }
 
-// Rec.601 luma of a display-encoded colour (`gpufx::luma601`).
-fn luma601(e: vec3<f32>) -> f32 {
-    return 0.299 * e.x + 0.587 * e.y + 0.114 * e.z;
-}
-
-// Color Pass and Color Replace on a new instance (`gpufx::reference_selects`): no channel of the
-// display colour `e` more than `limit` 8-bit steps from `key`, both rounded half up to whole steps.
-fn reference_selects(e: vec3<f32>, key: vec3<f32>, limit: f32) -> bool {
-    let q = floor(clamp(e, vec3(0.0), vec3(1.0)) * 255.0 + 0.5);
-    let k = floor(clamp(key, vec3(0.0), vec3(1.0)) * 255.0 + 0.5);
-    let d = abs(q - k);
-    return max(d.x, max(d.y, d.z)) <= limit;
-}
-
 // `f32::powf` for x >= 0 (WGSL leaves pow(0, y) undefined).
 fn powf(x: f32, y: f32) -> f32 {
     if x == 0.0 {
@@ -417,11 +403,11 @@ fn color_op(op: u32, c: vec3<f32>) -> vec3<f32> {
             return dec((enc(c) - 0.5) * co + 0.5 + br);
         }
         case OP_PROC_AMP: {
-            let br = u.p0.x; let co = u.p0.y; let hue = u.p0.z; let sat = u.p0.w; let pivot = u.p1.x;
+            let br = u.p0.x; let co = u.p0.y; let hue = u.p0.z; let sat = u.p0.w;
             var hsl = rgb_to_hsl(enc(c));
             hsl.x = fract_euclid(hsl.x + hue);
             hsl.y = clamp(hsl.y * sat, 0.0, 1.0);
-            return dec((hsl_to_rgb(hsl.x, hsl.y, hsl.z) - pivot) * co + pivot + br);
+            return dec((hsl_to_rgb(hsl.x, hsl.y, hsl.z) - 0.5) * co + 0.5 + br);
         }
         case OP_TINT: {
             let bl = u.p0.xyz; let wh = u.p1.xyz; let amt = u.p0.w;
@@ -487,13 +473,6 @@ fn color_op(op: u32, c: vec3<f32>) -> vec3<f32> {
         }
         case OP_COLOR_PASS: {
             let e = enc(c);
-            if u.i1.y != 0u {
-                // a new instance (`gpufx::reference_selects`): channel limit in 8-bit steps, Rec.601 grey
-                if reference_selects(e, u.p0.xyz, u.p0.w) != (u.i1.x != 0u) {
-                    return c;
-                }
-                return dec(vec3(luma601(e)));
-            }
             let k = e - u.p0.xyz;
             let d = sqrt(k.x * k.x + k.y * k.y + k.z * k.z);
             let passes = (d <= u.p0.w * 1.2) != (u.i1.x != 0u);
@@ -514,12 +493,7 @@ fn color_op(op: u32, c: vec3<f32>) -> vec3<f32> {
         }
         case OP_EXTRACT: {
             let lo = u.p0.x; let hi = u.p0.y; let soft = u.p0.z;
-            // new instances: Rec.601 luma on encoded values, as the reference (#6388)
-            var l = linear_to_srgb1(max(luma709(c), 0.0));
-            if u.i1.y != 0u {
-                let e = enc(c);
-                l = 0.299 * e.x + 0.587 * e.y + 0.114 * e.z;
-            }
+            let l = linear_to_srgb1(max(luma709(c), 0.0));
             // Hard cutoffs avoid both division by zero and an artificial narrow fade
             // that amplifies transfer-function rounding relative to the CPU reference.
             var inside = select(0.0, 1.0, l > lo && l < hi);
@@ -559,13 +533,6 @@ fn color_op(op: u32, c: vec3<f32>) -> vec3<f32> {
         case OP_COLOR_REPLACE: {
             let v = enc(c);
             let t = u.p0.xyz; let sim = u.p0.w;
-            if u.i1.y != 0u {
-                // a new instance: Color Pass's selection; the replace colour at the pixel's Rec.601 luma
-                if !reference_selects(v, t, sim) {
-                    return c;
-                }
-                return dec(u.p1.xyz * select(luma601(v), 1.0, u.i1.x != 0u));
-            }
             let dd = v - t;
             let d = sqrt(dd.x * dd.x + dd.y * dd.y + dd.z * dd.z);
             let k = 1.0 - smoothstep_fx(sim * 0.85, max(sim, 1e-4), d);
