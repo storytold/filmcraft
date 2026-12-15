@@ -154,10 +154,10 @@ impl HybridDecoder {
         // that had started and failed is a fallback, even before its first picture.
         if hw.awaits_keyframe() {
             log::warn!("{} declined to start ({err}); continuing with the software decoder", hw.name());
-            filmcraft_codecs::hw::note_hw_declined();
+            filmcraft_codecs::hw::note_hw_declined_because(hw.name(), &self.entry, &err.to_string());
         } else {
             log::warn!("{} failed ({err}); continuing with the software decoder", hw.name());
-            filmcraft_codecs::hw::note_hw_fallback();
+            filmcraft_codecs::hw::note_hw_fallback_because(hw.name(), &self.entry, &err.to_string());
         }
         for f in hw.flush() {
             if !self.emitted.contains(&f.pts) {

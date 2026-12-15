@@ -1,3 +1,4 @@
+@id	language.name	Bahasa Indonesia
 # Indonesian (id) catalog. Same format as `es.tsv`: context <TAB> source <TAB> translation.
 #
 # Clean-room: every entry was written from the plain meaning of the English text using ordinary
@@ -585,6 +586,7 @@
 	Create a caption track or import a caption file.	Buat trek takarir atau impor berkas takarir.
 	Create new caption track	Buat trek takarir baru
 	Import captions file…	Impor berkas takarir…
+	Import Captions…	Impor berkas takarir…
 	New {format} track	Trek {format} baru
 	Add caption at playhead	Tambah takarir di kepala putar
 	Split caption at playhead	Pisahkan takarir di kepala putar
@@ -733,6 +735,7 @@
 	Camera Angle Metadata	Metadata Sudut Kamera
 	Move source clips to Processed Clips bin	Pindahkan klip sumber ke bin Klip Terproses
 	Synchronized {n} clip group(s)	{n} grup klip disinkronkan
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	{n} grup klip disinkronkan. {skipped} klip dibiarkan di tempatnya karena audionya tidak cocok.
 	Merged clip created	Klip gabungan dibuat
 	Multi-camera source sequence with {n} camera(s)	Sekuens sumber multi-kamera dengan {n} kamera
 	No multi-camera clip at the playhead	Tidak ada klip multi-kamera di kepala putar

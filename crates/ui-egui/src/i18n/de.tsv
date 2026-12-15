@@ -1,3 +1,4 @@
+@id	language.name	Deutsch
 # German (de) catalog. Same format as `es.tsv`: context <TAB> source <TAB> translation.
 #
 # Clean-room: every entry was written from the plain meaning of the English label using ordinary
@@ -608,6 +609,7 @@
 	Create a caption track or import a caption file.	Erstelle eine Untertitelspur oder importiere eine Untertiteldatei.
 	Create new caption track	Neue Untertitelspur erstellen
 	Import captions file…	Untertiteldatei importieren…
+	Import Captions…	Untertiteldatei importieren…
 	New {format} track	Neue {format}-Spur
 	Add caption at playhead	Untertitel an Abspielposition hinzufügen
 	Split caption at playhead	Untertitel an Abspielposition teilen
@@ -756,6 +758,7 @@
 	Camera Angle Metadata	Kamerawinkel-Metadaten
 	Move source clips to Processed Clips bin	Quellclips in die Ablage „Verarbeitete Clips“ verschieben
 	Synchronized {n} clip group(s)	{n} Clipgruppe(n) synchronisiert
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	{n} Clipgruppe(n) synchronisiert. {skipped} Clip(s) bleiben, wo sie sind, weil ihr Audio nicht übereinstimmte.
 	Merged clip created	Zusammengeführter Clip erstellt
 	Multi-camera source sequence with {n} camera(s)	Mehrkamera-Quellsequenz mit {n} Kamera(s)
 	No multi-camera clip at the playhead	Kein Mehrkamera-Clip an der Abspielposition
