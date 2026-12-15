@@ -60,6 +60,7 @@ fn blend_orig() -> ParamDef {
 /// centre is not right (Corner Pin corners, gradient ends, Lightning endpoints…).
 pub fn auto_point(effect: &str, param: &str) -> Option<(f64, f64)> {
     Some(match (effect, param) {
+        ("move", "destination") => (0.5, 0.25),
         ("corner_pin", "upper_left") => (0.0, 0.0),
         ("corner_pin", "upper_right") => (1.0, 0.0),
         ("corner_pin", "lower_left") => (0.0, 1.0),
@@ -77,6 +78,48 @@ pub fn auto_point(effect: &str, param: &str) -> Option<(f64, f64)> {
         ("four_color_gradient", "p4") => (0.75, 0.75),
         _ => return None,
     })
+}
+
+/// Clip timing is a property of the instance. Keep the original endpoint fields as a
+/// separate choice so that mode changes never translate or overwrite animated edits.
+fn motion_controls(id: &str) -> Vec<ParamDef> {
+    let mut controls = vec![ch("motion_mode", "Motion Mode", &["From → To", "Continuous", "Destination"], 1)];
+    let rate = |v, limits, unit| {
+        // A rate applies to the whole clip. Sampling a keyed rate at t and multiplying it
+        // by the elapsed time would also change the distance already travelled.
+        ParamDef { animatable: false, ..fs("rate", "Speed", v, limits, limits, unit, 1) }
+    };
+    match id {
+        "move" => controls.extend([
+            ang("direction", "Direction", 0.0),
+            rate(5.0, (0.0, 1000.0), ""),
+            b("finish", "Finish at Origin", false),
+            pt("initial", "Initial Position", f64::NAN, f64::NAN),
+            pt("destination", "Destination Position", f64::NAN, f64::NAN),
+        ]),
+        "grow" | "shrink" => {
+            let shrink = id == "shrink";
+            controls.extend([
+                rate(5.0, (0.0, 1000.0), "%/s"),
+                b("finish", "Finish at Origin", shrink),
+                fs("initial", "Initial Scale", 100.0, (1.0, 1000.0), (50.0, 200.0), "%", 1),
+                fs("destination", "Destination Scale", if shrink { 50.0 } else { 150.0 }, (1.0, 1000.0), (50.0, 200.0), "%", 1),
+            ]);
+        }
+        _ => {
+            let tilt = id == "rotate_3d";
+            if tilt {
+                controls.push(ang("axis", "Axis", 0.0));
+            }
+            controls.extend([
+                rate(if tilt { 45.0 } else { 5.0 }, (-720.0, 720.0), "°/s"),
+                ang("initial", "Initial Rotation", 0.0),
+                ang("destination", "Destination Rotation", if tilt { 90.0 } else { 360.0 }),
+            ]);
+        }
+    }
+    controls.push(b("reverse", "Reverse Direction", false));
+    controls
 }
 
 fn lighting_effects() -> EffectDef {
@@ -643,7 +686,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 ang("rot_x", "X Rotation", 0.0),
                 ang("rot_y", "Y Rotation", 0.0),
                 ang("rot_z", "Z Rotation", 0.0),
-                fs("perspective", "Perspective", 50.0, (0.0, 100.0), (0.0, 100.0), "", 0),
+                fs("perspective", "Perspective", 100.0, (0.0, 100.0), (0.0, 100.0), "", 0),
                 fs("z", "Z Position", 0.0, (-10000.0, 10000.0), (-2000.0, 2000.0), "", 0),
                 b("hide_back", "Hide Back Face", false),
             ],
@@ -1082,6 +1125,9 @@ pub fn ultra_key_setting(setting: u32) -> Option<&'static [(&'static str, f64)]>
 pub(super) fn extend_core(v: &mut [EffectDef]) {
     for e in v.iter_mut() {
         match e.id {
+            "spin" | "rotate_3d" | "move" | "grow" | "shrink" => {
+                e.params.splice(..0, motion_controls(e.id));
+            }
             "ultra_key" => e.params.extend([
                 grp(f("contrast", "Contrast", 0.0, 0.0, 100.0, ""), "Matte Cleanup"),
                 grp(f("mid_point", "Mid Point", 50.0, 0.0, 100.0, ""), "Matte Cleanup"),

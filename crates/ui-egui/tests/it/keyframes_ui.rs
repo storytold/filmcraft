@@ -140,6 +140,36 @@ fn legacy_blur_keeps_distinct_typed_strengths_above_3000() {
     }
 }
 
+#[test]
+fn transform_clock_keeps_disabled_keys_and_destination_across_a_mode_reset() {
+    let (mut d, clip) = Driver::demo();
+    let set = |d: &mut Driver, param: &str, value| {
+        d.exec("effects.setParam", json!({"clip":clip.id, "effect":"shrink", "param":param, "value":value}));
+        d.frames(2);
+    };
+    d.exec("effects.apply", json!({"clips": [clip.id], "effect":"shrink"}));
+    let initial = "effectControls.shrink.initial.stopwatch";
+    d.reveal(initial);
+    d.click(initial);
+    assert!(d.parameter(&clip, "shrink", "initial").keyframes.is_empty());
+    d.click("effectControls.shrink.finish");
+    d.click(initial);
+    assert_eq!(d.parameter(&clip, "shrink", "initial").keyframes.len(), 1);
+
+    set(&mut d, "motion_mode", 2);
+    set(&mut d, "destination", 72);
+    d.reveal("effectControls.shrink.motion_mode");
+    d.click("effectControls.shrink.motion_mode.reset");
+    assert_eq!(d.parameter(&clip, "shrink", "motion_mode").value, filmcraft_project::ParamValue::Choice(1));
+    d.reveal("effectControls.shrink.destination");
+    let history = d.undo_len();
+    d.click("effectControls.shrink.destination.reset");
+    assert_eq!(history, d.undo_len());
+    set(&mut d, "motion_mode", 2);
+    assert_eq!(d.parameter(&clip, "shrink", "destination").value.as_f64(), Some(72.));
+    assert_eq!(d.parameter(&clip, "shrink", "initial").keyframes.len(), 1);
+}
+
 /// Cycle length stays visible while inactive. Its field and keys become editable together.
 #[test]
 fn cycle_length_follows_cycle_evolution_without_losing_keys() {

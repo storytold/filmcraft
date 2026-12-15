@@ -189,6 +189,7 @@ fn validate_loaded(mut loaded: Loaded) -> Result<Loaded, FormatError> {
         }
     }
     loaded.project.items.values().try_for_each(check_item)?;
+    loaded.project.restore_motion_controls();
     // A missing linked clip must not make an otherwise sound project impossible to open.
     let valid_take_sources: std::collections::HashSet<_> = loaded
         .project
@@ -398,6 +399,40 @@ mod tests {
         let fx: Vec<_> = item.effects.iter().filter(|e| e.effect == "vr_projection").collect();
         assert!(fx[0].param(REFERENCE_SIGN).is_none(), "the saved instance keeps the old direction");
         assert_eq!(fx[1].param(REFERENCE_SIGN).map(|p| &p.value), Some(&ParamValue::Bool(true)), "the new instance keeps the reference direction");
+    }
+
+    #[test]
+    fn old_transform_modes_keep_their_keys_and_source_geometry_on_reopen() {
+        use filmcraft_project::{Keyframe, ParamValue, SequenceSettings, TrackKind, effect::MotionMode, find_effect};
+        use filmcraft_time::{FrameRate, Tick, TimeRange};
+        let mut p = Project::new("Old transforms");
+        let rate = FrameRate::FPS_30;
+        let source = p.new_sequence("Source", SequenceSettings { width: 640, height: 360, ..Default::default() }, 1, 1, None);
+        let seq = p.new_sequence("Edit", SequenceSettings::default(), 1, 1, None);
+        let mut clip = p.make_track_item(source, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(90)), rate).unwrap();
+        for (id, key) in [("spin", "amount"), ("move", "motion_blur"), ("grow", "to"), ("shrink", "from"), ("rotate_3d", "rot_x")] {
+            let mut e = find_effect(id).unwrap().instance();
+            e.params.retain(|k, _| matches!(k.as_str(), "amount" | "motion_blur" | "easing" | "from" | "to" | "rot_x" | "rot_y" | "rot_z"));
+            e.param_mut(key).unwrap().keyframes = vec![Keyframe::new(rate.tick_of(42), ParamValue::Float(57.))];
+            clip.effects.push(e);
+        }
+        let old = clip.effects.clone();
+        p.sequence_mut(seq).unwrap().video_tracks[0].items.push(clip);
+        let loaded = decode(&encode(&p, true)).unwrap().project;
+        let reopened = decode(&encode(&loaded, true)).unwrap().project;
+        let after = &reopened.sequence(seq).unwrap().video_tracks[0].items[0].effects;
+        assert_eq!(after.len(), old.len());
+        for (a, b) in old.iter().zip(after).rev().take(5) {
+            assert_eq!(b.motion_mode(), MotionMode::Endpoints);
+            assert_eq!(b.param("motion_mode").unwrap().value, ParamValue::Choice(0));
+            assert!(b.param("reference_sign").is_none());
+            for (key, param) in &a.params {
+                assert_eq!(b.param(key), Some(param));
+            }
+        }
+        let moved = after.iter().find(|e| e.effect == "move").unwrap();
+        let target = moved.vec2_at("destination", Tick::ZERO);
+        assert_eq!((target.x, target.y), (320., 90.));
     }
 
     /// #6331: open → save → reopen keeps each 3D Rotate's X and Y tilt. An instance from a project

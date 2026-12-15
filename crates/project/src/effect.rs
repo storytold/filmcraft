@@ -220,7 +220,48 @@ pub fn unpack_steps(s: &str) -> Option<Vec<[f32; 4]>> {
     )
 }
 
+/// The first choice preserves the original per-effect controls, even on an instance
+/// that predates the selector. 3D Rotate used individually keyed axes in that mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotionMode {
+    Endpoints,
+    Continuous,
+    Destination,
+}
+
 impl EffectInstance {
+    pub fn motion_mode(&self) -> MotionMode {
+        match self.param("motion_mode").map(|p| &p.value) {
+            Some(ParamValue::Choice(1)) => MotionMode::Continuous,
+            Some(ParamValue::Choice(2)) => MotionMode::Destination,
+            _ => MotionMode::Endpoints,
+        }
+    }
+
+    pub(crate) fn needs_motion_controls(&self) -> bool {
+        matches!(self.effect.as_str(), "spin" | "rotate_3d" | "grow" | "shrink" | "move") && !self.params.contains_key("motion_mode")
+    }
+
+    /// Older projects and presets need actual parameters to expose the mode selector
+    /// in Effect Controls. Never add a sign flag, replace keys or infer a rate.
+    pub fn restore_motion_controls(&mut self, size: (u32, u32)) {
+        if !self.needs_motion_controls() {
+            return;
+        }
+        let Some(def) = self.def() else { return };
+        let mut defaults = def.instance();
+        crate::resolve_auto_points(&mut defaults, size, size);
+        for pd in &def.params {
+            if !self.params.contains_key(pd.id) {
+                let value = match pd.kind {
+                    ParamKind::Point => defaults.params[pd.id].value.clone(),
+                    _ => self.missing_value(pd).clone(),
+                };
+                self.params.insert(pd.id.to_string(), Param::new(value));
+            }
+        }
+    }
+
     pub fn def(&self) -> Option<&'static EffectDef> {
         find_effect(&self.effect)
     }
@@ -234,6 +275,8 @@ impl EffectInstance {
     /// sampled every frame and used only the shot chosen by the pattern.
     pub fn missing_value<'a>(&self, pd: &'a ParamDef) -> &'a ParamValue {
         match (self.effect.as_str(), pd.id) {
+            ("spin" | "rotate_3d" | "grow" | "shrink" | "move", "motion_mode") => &ParamValue::Choice(0),
+            ("rotate_3d", "perspective") => &ParamValue::Float(50.0),
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
             // Before Direction was available this transition always turned about the centre.

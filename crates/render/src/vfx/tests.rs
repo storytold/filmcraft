@@ -439,6 +439,7 @@ fn turbulent_displace_moves_pixels_and_pins_edges() {
 fn rotate_3d_z_matches_a_2d_rotation() {
     let img = picture(41, 41);
     let mut e = inst("rotate_3d");
+    set(&mut e, "motion_mode", ParamValue::Choice(0));
     setf(&mut e, "rot_z", 90.0);
     let o = run("rotate_3d", &e, &img, &cx());
     // rotating 90° clockwise about the centre: output (x,y) samples source (y, 41−x)
@@ -466,6 +467,7 @@ fn rotate_3d_tilts_like_the_reference_on_new_instances_only() {
     for axis in ["rot_y", "rot_x"] {
         // the rotation keyframed from 0° to 30° over one second
         let mut new = inst("rotate_3d");
+        set(&mut new, "motion_mode", ParamValue::Choice(0));
         new.params.get_mut(axis).unwrap().keyframes =
             vec![Keyframe::new(Tick::ZERO, ParamValue::Float(0.0)), Keyframe::new(Tick::from_seconds_f64(1.0), ParamValue::Float(30.0))];
         let mut saved = new.clone();
@@ -844,20 +846,26 @@ fn transform_presets_animate_over_the_clip() {
     let env = Env;
     let img = picture(40, 40);
     let end = FxCtx { seconds: 2.0, env: Some(&env), ..cx() };
+    // The original controls still apply without a motion mode.
+    let saved = |id| {
+        let mut e = inst(id);
+        e.params.remove("motion_mode");
+        e
+    };
     // Grow ends at 120 %
-    let o = run("grow", &inst("grow"), &img, &end);
+    let o = run("grow", &saved("grow"), &img, &end);
     let a = o.get(30, 20);
     let b = img.sample_bilinear(20.0 + 10.5 / 1.2, 20.0 + 0.5 / 1.2);
     assert!((0..3).all(|k| close(a[k], b[k], 0.02)), "{a:?} {b:?}");
     // Spin ends at 360° (identity again); half way it is upside down
-    let o = run("spin", &inst("spin"), &img, &end);
+    let o = run("spin", &saved("spin"), &img, &end);
     assert!(max_diff(&o, &img) < 0.02);
     let mid = FxCtx { seconds: 1.0, env: Some(&env), ..cx() };
-    let o = run("spin", &inst("spin"), &img, &mid);
+    let o = run("spin", &saved("spin"), &img, &mid);
     let (a, b) = (o.get(10, 10), img.get(29, 29));
     assert!((0..3).all(|k| close(a[k], b[k], 0.03)), "{a:?} {b:?}");
     // Move from (−100, 0) to (0, 0): at the end identity, at the start shifted out
-    assert!(max_diff(&run("move", &inst("move"), &img, &end), &img) < 1e-4);
+    assert!(max_diff(&run("move", &saved("move"), &img, &end), &img) < 1e-4);
     // burn-in text sources
     let e = inst("metadata_burnin");
     assert_eq!(text::burnin_text(&e, &end), "01:00:00:00");
@@ -1165,6 +1173,107 @@ impl FxEnv for ClipEnv {
     fn clip_key(&self) -> u64 {
         self.key
     }
+}
+
+fn transform_frame(e: &EffectInstance, len: usize, frame: usize) -> Image {
+    let now = frame as f64 / 30.0;
+    let env = ClipEnv { w: 80, h: 48, fps: 30.0, secs: len as f64 / 30.0, now, key: 0, seq: (80, 48), pic: |x, y, _| texture(x, y) };
+    let c = FxCtx { env: Some(&env), seconds: now, frame_rate: 30.0, t: Tick::from_seconds_f64(now + 2.0), ..cx() };
+    run(&e.effect, e, &picture(80, 48), &c)
+}
+
+#[test]
+fn transform_clock_uses_clip_time_and_the_last_visible_frame() {
+    for id in ["grow", "move", "spin", "rotate_3d", "shrink"] {
+        let e = inst(id);
+        assert!(max_diff(&transform_frame(&e, 90, 0), &transform_frame(&e, 90, 30)) > 0.02, "{id} is static");
+        for f in [0, 15, 31, 60, 89] {
+            let long = if id == "shrink" { f + 90 } else { f };
+            assert!(max_diff(&transform_frame(&e, 90, f), &transform_frame(&e, 180, long)) < 1e-5, "{id} at {f}");
+        }
+        let anchor = if id == "shrink" { 89 } else { 0 };
+        assert!(max_diff(&transform_frame(&e, 90, anchor), &picture(80, 48)) < 1e-5, "{id} initial or final framing");
+    }
+}
+
+#[test]
+fn transform_clock_reverses_the_travel_without_rewriting_endpoints() {
+    for id in ["spin", "move", "grow", "shrink", "rotate_3d"] {
+        for mode in [1, 2] {
+            let mut e = inst(id);
+            set(&mut e, "motion_mode", ParamValue::Choice(mode));
+            let a = transform_frame(&e, 90, 22);
+            let b = transform_frame(&e, 90, 67);
+            assert!(max_diff(&a, &b) > 0.02, "{id} mode {mode}");
+            set(&mut e, "reverse", ParamValue::Bool(true));
+            assert!(max_diff(&a, &transform_frame(&e, 90, 67)) < 1e-5, "{id} mode {mode}");
+            assert!(max_diff(&b, &transform_frame(&e, 90, 22)) < 1e-5);
+        }
+    }
+}
+
+#[test]
+fn transform_clock_rotation_sign_axis_and_destination() {
+    let mut e = inst("spin");
+    let img = picture(80, 48);
+    let mut expected = img.clone();
+    place(&mut expected, Vec2::new(40., 24.), Vec2::ZERO, 1.0, 5.);
+    assert!(max_diff(&transform_frame(&e, 90, 30), &expected) < 1e-5);
+    setf(&mut e, "rate", -5.);
+    set(&mut e, "reverse", ParamValue::Bool(true));
+    assert!(max_diff(&transform_frame(&e, 90, 59), &expected) > 0.1);
+    set(&mut e, "motion_mode", ParamValue::Choice(2));
+    set(&mut e, "reverse", ParamValue::Bool(false));
+    assert_eq!(transform_frame(&e, 180, 90).get(12, 7), img.get(67, 40));
+    assert!(max_diff(&transform_frame(&e, 180, 179), &img) > 0.05);
+
+    let mut tilt = inst("rotate_3d");
+    assert!(transform_frame(&tilt, 180, 60).px.iter().all(|&x| x == 0.));
+    let back = transform_frame(&tilt, 180, 120);
+    assert_eq!(back.get(10, 6), img.get(10, 41));
+    set(&mut tilt, "hide_back", ParamValue::Bool(true));
+    assert!(transform_frame(&tilt, 180, 120).px.iter().all(|&x| x == 0.));
+    set(&mut tilt, "motion_mode", ParamValue::Choice(2));
+    setf(&mut tilt, "axis", 90.);
+    let mut manual = inst("rotate_3d");
+    set(&mut manual, "motion_mode", ParamValue::Choice(0));
+    setf(&mut manual, "rot_y", 45.);
+    assert!(max_diff(&transform_frame(&tilt, 90, 45), &transform_frame(&manual, 90, 45)) < 1e-5);
+}
+
+#[test]
+fn transform_clock_move_direction_origin_and_preview_scale() {
+    let mut e = inst("move");
+    let up = transform_frame(&e, 180, 60);
+    assert_eq!(up.get(40, 47)[3], 0.);
+    assert_eq!(up.get(40, 0)[3], 1.);
+    setf(&mut e, "direction", 90.);
+    let right = transform_frame(&e, 180, 60);
+    assert_eq!(right.get(0, 24)[3], 0.);
+    assert_eq!(right.get(79, 24)[3], 1.);
+    setf(&mut e, "direction", 0.);
+    set(&mut e, "finish", ParamValue::Bool(true));
+    set(&mut e, "reverse", ParamValue::Bool(true));
+    assert!(max_diff(&transform_frame(&e, 180, 0), &picture(80, 48)) < 1e-5);
+    assert_eq!(transform_frame(&e, 180, 60).get(40, 0)[3], 0.);
+    set(&mut e, "reverse", ParamValue::Bool(false));
+    set(&mut e, "finish", ParamValue::Bool(false));
+    filmcraft_project::resolve_auto_points(&mut e, (160, 96), (160, 96));
+    let preview = run("move", &e, &picture(80, 48), &FxCtx { seconds: 2., px_scale: 0.5, ..cx() });
+    assert!(max_diff(&up, &preview) < 1e-5);
+    set(&mut e, "motion_mode", ParamValue::Choice(2));
+    let midpoint = run(
+        "move",
+        &e,
+        &picture(80, 48),
+        &FxCtx {
+            seconds: 1.5,
+            env: Some(&ClipEnv { w: 80, h: 48, fps: 30., secs: 3., now: 1.5, key: 0, seq: (80, 48), pic: |x, y, _| texture(x, y) }),
+            px_scale: 0.5,
+            ..cx()
+        },
+    );
+    assert_eq!(midpoint.get(40, 30), picture(80, 48).get(40, 36));
 }
 
 fn texture(x: f64, y: f64) -> [f32; 3] {
