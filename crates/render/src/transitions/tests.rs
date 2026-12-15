@@ -370,6 +370,7 @@ fn roll_3d_revisits_both_shots_and_keeps_the_old_cube() {
     };
     assert_eq!([7, 12, 15, 22].map(|f| incoming(&e, f)), [true, false, true, false]);
     e.param_mut("blur_enabled").unwrap().value = ParamValue::Bool(false);
+    let mut prior_join = W / 2;
     for rolls in [1, 2, 3] {
         e.param_mut("rolls").unwrap().value = ParamValue::Float(rolls as f64);
         let forward = apply(&e, &a, &b, 0.5);
@@ -377,6 +378,13 @@ fn roll_3d_revisits_both_shots_and_keeps_the_old_cube() {
         let right = if rolls == 2 { b.get(0, 0) } else { a.get(0, 0) };
         assert_eq!(forward.get(8, 36), left);
         assert_eq!(forward.get(119, 36), right);
+        let join = (0..W).find(|&x| forward.get(x, H / 2) == right).unwrap();
+        assert!(join > prior_join, "{rolls} rolls: join {join} after {prior_join}");
+        prior_join = join;
+        if rolls == 2 {
+            // The next incoming pass has started shortly after the cut.
+            assert_eq!(apply(&e, &a, &b, 18.0 / 30.0).get(2, H / 2), b.get(0, 0));
+        }
         e.param_mut("reverse_direction").unwrap().value = ParamValue::Bool(true);
         let reverse = apply(&e, &a, &b, 0.5);
         assert_eq!(reverse.get(8, 36), right);
@@ -387,11 +395,21 @@ fn roll_3d_revisits_both_shots_and_keeps_the_old_cube() {
 
 #[test]
 fn roll_3d_blurs_a_moving_rail_without_separate_copies() {
-    let e = filmcraft_project::find_effect("roll_3d").unwrap().instance();
+    let mut e = filmcraft_project::find_effect("roll_3d").unwrap().instance();
     let rail = paint(640, 16, |x, _| [if (160.0..161.0).contains(&x) { 1.0 } else { 0.0 }, 0., 0., 1.]);
     let frame = apply(&e, &rail, &rail, 0.5);
     let lit: Vec<usize> = (0..640).filter(|&x| frame.get(x, 8)[0] > 1e-4).collect();
     assert!(lit.len() > 2 && lit.windows(2).all(|pair| pair[1] == pair[0] + 1), "{lit:?}");
+    e.param_mut("angle").unwrap().value = ParamValue::Float(0.);
+    e.param_mut("rolls").unwrap().value = ParamValue::Float(1.);
+    e.param_mut("amplitude").unwrap().value = ParamValue::Float(0.);
+    for h in [640, 600] {
+        e.param_mut("motion_blur").unwrap().value = ParamValue::Float(50000.0 / h as f64);
+        let rail = paint(16, h, |_, y| [if (160.0..161.0).contains(&y) { 1.0 } else { 0.0 }, 0., 0., 1.]);
+        let frame = apply(&e, &rail, &rail, 0.5);
+        let lit: Vec<usize> = (0..h).filter(|&y| frame.get(8, y)[0] > 1e-4).collect();
+        assert!(lit.len() >= 20 && lit.windows(2).all(|pair| pair[1] == pair[0] + 1), "{lit:?}");
+    }
 }
 
 #[test]
@@ -409,14 +427,14 @@ fn roll_3d_bends_across_the_join_and_can_expose_a_lower_track() {
     assert!(reflected.get(1, 36)[1] < 0.5 && tiled.get(1, 36)[1] > 0.5);
     e.param_mut("edge_behavior").unwrap().value = ParamValue::Choice(2);
     let pinched = frame(&e);
-    assert_eq!(pinched.get(1, 36), [0.; 4]);
-    assert_eq!(pinched.get(1, 35), [0.; 4]);
+    assert_eq!(pinched.get(1, 44), [0.; 4]);
+    assert_eq!(pinched.get(1, 28), [0.; 4]);
     assert_eq!(pinched.get(64, 8)[0], 1.);
     assert_eq!(pinched.get(64, 64)[2], 1.);
     e.param_mut("amplitude").unwrap().value = ParamValue::Float(0.);
     let straight = frame(&e);
-    assert_eq!(straight.get(12, 36), b.get(12, 36));
-    assert_eq!(straight.get(12, 35), a.get(12, 35));
+    assert_eq!(straight.get(12, 44), b.get(12, 44));
+    assert_eq!(straight.get(12, 28), a.get(12, 28));
     e.param_mut("amplitude").unwrap().value = ParamValue::Float(-100.);
     let enlarged = frame(&e);
     assert!(enlarged.get(12, 36)[1] > straight.get(12, 36)[1]);

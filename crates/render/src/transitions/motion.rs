@@ -134,11 +134,11 @@ fn rolling(t: &Tx) -> Image {
     let passes = 2.0 * t.num("rolls").round().clamp(1.0, 3.0) - 1.0;
     let amplitude = t.num("amplitude").clamp(-200.0, 200.0) / 200.0;
     let edge = t.choice("edge_behavior");
-    let e = smoothstep(0.0, 1.0, t.p);
-    // Each extra roll visits A once more before ending on B. Give
-    // repeated passes a slight lead at the cut, zero at either end.
-    let phase = passes * e + 0.06 * (passes - 1.0) * e * (1.0 - e);
     let strength = bell(t.p);
+    // A small lead per pass carries the join farther by the cut for each
+    // additional roll. The lead falls away towards the two clean endpoints.
+    let travel = 0.5 * (1.0 - (PI * t.p).cos()) + 0.04 * strength;
+    let phase = passes * travel;
     let strip = paint(t.w, t.h, |x, y| {
         let (x, y) = (x - w * 0.5, y - h * 0.5);
         let along = x * dx + y * dy;
@@ -162,7 +162,13 @@ fn rolling(t: &Tx) -> Image {
     // At full speed, sparse shutter samples produce several distinct copies
     // of thin edges. Integrate along the travel direction like Whip.
     let length = t.frac("motion_blur").clamp(0.0, 1.0) * span * passes * strength * 0.02;
-    if t.flag("blur_enabled") && length >= 0.75 { line_frame(&strip, dx * length, dy * length, super::taps(2.0 * length), |x, y| (x, y)) } else { strip }
+    if t.flag("blur_enabled") && length >= 0.75 {
+        // Cover both endpoints with no more than one pixel between samples.
+        let samples = (2.0 * length).ceil() as usize + 1;
+        line_frame(&strip, dx * length, dy * length, samples, |x, y| (x, y))
+    } else {
+        strip
+    }
 }
 
 pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
