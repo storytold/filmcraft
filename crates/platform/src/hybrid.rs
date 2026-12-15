@@ -87,6 +87,16 @@ pub struct HybridDecoder {
     /// backend that rejects the continuation sample before reloading (Media
     /// Foundation after a drain) must keep continuous replay.
     reload_at: Option<usize>,
+    /// The active sets as of the last reloading flush, stashed by the first
+    /// `remember` after it. Boundary snapshots taken at that sample anticipate
+    /// the backend accepting the reload (they snapshot the configured sets);
+    /// `record_reload` drops these from the active sets on accept, and
+    /// `fall_back` restores the snapshots from them on rejection (the backend
+    /// never reloaded, so the adopted sets are still the effective ones).
+    reload_saved_active: Option<Vec<Vec<u8>>>,
+    /// Whether the pending reload's first sample restarted the log at a
+    /// non-CRA boundary (its seed snapshot is among those `fall_back` restores).
+    reload_restore_seed: bool,
     /// Fall back instead of accepting an in-band SPS whose reorder depth exceeds the
     /// configured one (backends that emit in decoding order and pace release by the
     /// configured depth, such as VideoToolbox).
@@ -114,6 +124,8 @@ impl HybridDecoder {
             cra_seed_sets: Vec::new(),
             reload_pending: false,
             reload_at: None,
+            reload_saved_active: None,
+            reload_restore_seed: false,
             guard_reorder: false,
         }
     }
@@ -134,14 +146,18 @@ impl HybridDecoder {
         // A header reload at the last flush takes effect with the first sample decoded
         // after it (the backend prepends/restores the configured sets for that sample).
         // Note its log index in `reload_at` — unless the sample itself restarts the
-        // log, where the boundary snapshot (taken from the active sets the flush
-        // cleared) already says "configured". `decode` inserts the `Reload` entry
-        // there only if the backend accepts the sample, so a replay switches back
-        // to the configured sets at exactly the sample hardware restarted at, even
-        // when the log retains samples from before the flush (a CRA restart), and
-        // a backend rejecting the continuation before reloading keeps continuous
-        // replay.
+        // log, where the boundary snapshot anticipates the reload and already says
+        // "configured" (`reload_saved_active` keeps the adopted sets so a rejection
+        // can restore the snapshot). `decode` inserts the `Reload` entry there only
+        // if the backend accepts the sample, so a replay switches back to the
+        // configured sets at exactly the sample hardware restarted at, even when
+        // the log retains samples from before the flush (a CRA restart), and a
+        // backend rejecting the continuation before reloading keeps continuous
+        // replay with the adopted sets effective.
         let reload = std::mem::take(&mut self.reload_pending);
+        if reload && self.reload_saved_active.is_none() {
+            self.reload_saved_active = Some(self.active_sets.clone());
+        }
         let mut restarted = false;
         if self.info.is_irap(sample) {
             // An HEVC CRA keeps the previous restart point: replaying from the CRA itself would
@@ -156,23 +172,32 @@ impl HybridDecoder {
                     // next prune. (Not the latest active sets: those may include updates
                     // that arrived after the retained CRA.)
                     self.seed_sets = std::mem::take(&mut self.cra_seed_sets);
-                    self.cra_seed_sets = self.active_sets.clone();
+                    self.cra_seed_sets = if reload { Vec::new() } else { self.active_sets.clone() };
                 }
                 _ => {
                     restarted = true;
                     self.log = Some(Vec::new());
                     self.log_bytes = 0;
                     // Snapshot the sets active at this restart point (this sample's own
-                    // sets are in the log and need no seed).
-                    self.seed_sets = self.active_sets.clone();
-                    self.cra_seed_sets = self.active_sets.clone();
+                    // sets are in the log and need no seed). A pending reload
+                    // anticipates "configured" in the snapshot; `fall_back` restores
+                    // it from `reload_saved_active` if the backend rejects instead.
+                    self.seed_sets = if reload { Vec::new() } else { self.active_sets.clone() };
+                    self.cra_seed_sets = self.seed_sets.clone();
+                    if reload {
+                        self.reload_restore_seed = true;
+                    }
                 }
             }
             self.last_irap = self.log.as_ref().map_or(0, Vec::len);
         }
         let Some(log) = self.log.as_mut() else { return };
         self.log_bytes = self.log_bytes.saturating_add(sample.len());
-        if log.len() >= LOG_MAX_SAMPLES || self.log_bytes > LOG_MAX_BYTES {
+        // Only samples count toward the bound: reload markers are bookkeeping
+        // inserted by `record_reload`, and an accepted reload must not be able
+        // to push a fallback-sized log over the limit by itself.
+        let samples = log.iter().filter(|e| matches!(e, LogEntry::Sample(..))).count();
+        if samples >= LOG_MAX_SAMPLES || self.log_bytes > LOG_MAX_BYTES {
             self.log = None;
             return;
         }
@@ -184,17 +209,28 @@ impl HybridDecoder {
 
     /// Record the header reload at the sample `remember` noted, now that the backend
     /// accepted it: insert the `Reload` entry there (shifting the restart index
-    /// when the marker lands at or before it).
+    /// when the marker lands at or before it), and drop the sets adopted before
+    /// the flush from the active sets (the backend restarted from the configured
+    /// ones), keeping any the accepted sample itself carried.
     fn record_reload(&mut self) {
-        let Some(at) = self.reload_at.take() else { return };
-        let Some(log) = self.log.as_mut() else { return };
-        if at <= log.len() {
+        if let Some(at) = self.reload_at.take()
+            && let Some(log) = self.log.as_mut()
+            && at <= log.len()
+        {
             let pts = log.get(at).map_or(0, LogEntry::pts);
             log.insert(at, LogEntry::Reload(pts));
             if at <= self.last_irap {
                 self.last_irap += 1;
             }
         }
+        if let Some(saved) = self.reload_saved_active.take() {
+            fn trimmed(b: &[u8]) -> &[u8] {
+                let end = b.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1);
+                b.get(..end).unwrap_or_default()
+            }
+            self.active_sets.retain(|s| !saved.iter().any(|old| trimmed(old) == trimmed(s)));
+        }
+        self.reload_restore_seed = false;
     }
 
     fn note_emitted(&mut self, out: &[DecodedFrame]) {
@@ -350,9 +386,18 @@ impl HybridDecoder {
     /// call's, while the pictures replayed before it are kept for the next output.
     fn fall_back(&mut self, err: CodecError) -> Result<Vec<DecodedFrame>> {
         // The backend never entered a noted reload run (the failing sample is
-        // replayed continuously, as a pre-restart rejection requires).
+        // replayed continuously, as a pre-restart rejection requires): restore
+        // the snapshots `remember` anticipated with "configured" from the sets
+        // adopted before the flush, which are still the effective ones.
         self.reload_at = None;
         self.reload_pending = false;
+        if let Some(saved) = self.reload_saved_active.take() {
+            if self.reload_restore_seed {
+                self.seed_sets = saved.clone();
+            }
+            self.cra_seed_sets = saved;
+        }
+        self.reload_restore_seed = false;
         let Some(mut hw) = self.hw.take() else { return Err(err) };
         log::warn!("{} failed ({err}); continuing with the software decoder", hw.name());
         filmcraft_codecs::hw::note_hw_fallback();
@@ -477,15 +522,17 @@ impl VideoDecoder for HybridDecoder {
     fn flush(&mut self) -> Vec<DecodedFrame> {
         if let Some(hw) = self.hw.as_mut() {
             // A backend whose flush reloads the configured parameter sets (NVDEC, Media
-            // Foundation) forgets the sets it adopted in band at the flush; the tracker
-            // drops its *active* sets too, so the next restart point snapshots the
-            // configured sets, like a fresh decoder's. The seed snapshots stay: the
-            // replay log still starts at the last restart point, and a fallback from
-            // it must seed with the sets hardware used there. The reload itself is
-            // recorded in the log with the next sample (`remember`), so a replay that
-            // retains pre-flush samples switches sets at the same boundary hardware did.
+            // Foundation) forgets the sets it adopted in band at the flush — but only
+            // once it accepts the next sample with the reload. Until then the
+            // adopted sets stay effective in the tracker (a backend rejecting that
+            // sample before reloading never left them), and the next restart point
+            // snapshots the configured sets in anticipation (`remember`), restored
+            // by `fall_back` on rejection. The seed snapshots stay: the replay log
+            // still starts at the last restart point, and a fallback from it must
+            // seed with the sets hardware used there. The reload itself is recorded
+            // in the log with the accepted sample, so a replay that retains
+            // pre-flush samples switches sets at the same boundary hardware did.
             if hw.flush_reloads_headers() {
-                self.active_sets.clear();
                 self.reload_pending = true;
             }
             let out = hw.flush();
@@ -521,6 +568,8 @@ impl VideoDecoder for HybridDecoder {
         self.cra_seed_sets.clear();
         self.reload_pending = false;
         self.reload_at = None;
+        self.reload_saved_active = None;
+        self.reload_restore_seed = false;
     }
 
     fn name(&self) -> &str {
