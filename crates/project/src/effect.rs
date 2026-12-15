@@ -210,6 +210,8 @@ impl EffectInstance {
     /// sampled every frame and used only the shot chosen by the pattern.
     pub fn missing_value<'a>(&self, pd: &'a ParamDef) -> &'a ParamValue {
         match (self.effect.as_str(), pd.id) {
+            ("extract", "black" | "softness") | ("luma_key", "threshold") => &ParamValue::Float(0.0),
+            ("extract", "white") => &ParamValue::Float(255.0),
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
             _ => &pd.default,

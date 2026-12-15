@@ -96,6 +96,30 @@ fn every_video_effect_applies_by_id_and_name_and_renders() {
     }
 }
 
+#[test]
+fn sparse_extract_and_luma_key_keep_their_old_levels_until_reset() {
+    use filmcraft_time::Tick;
+
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    for (effect, field, old, new) in
+        [("extract", "black", 0.0, 64.0), ("extract", "white", 255.0, 192.0), ("extract", "softness", 0.0, 25.0), ("luma_key", "threshold", 0.0, 100.0)]
+    {
+        let r = s.execute("effects.apply", json!({"clips": [clip], "effect": effect})).unwrap();
+        let idx = r["applied"][0]["index"].as_u64().unwrap() as usize;
+        let level = |s: &Session| s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[idx].f64_at(field, Tick::ZERO);
+        assert_eq!(level(&s), new);
+        s.edit_sequence("Simulate an older project", |q, _, _| {
+            q.find_item_mut(ClipId(clip)).unwrap().1.effects[idx].params.remove(field);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(level(&s), old, "{effect}.{field}");
+        s.execute("effects.reset", json!({"clip": clip, "index": idx})).unwrap();
+        assert_eq!(level(&s), new);
+    }
+}
+
 /// #1545: `effects.apply` reports each instance it added (clip, index, effect id), like
 /// `timeline.place` reports its clips, so agents need no `sequence_inspect` round trip.
 #[test]
