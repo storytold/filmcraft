@@ -88,11 +88,11 @@ impl VignetteMask {
         [rgb[0], rgb[1], rgb[2], alpha]
     }
 
-    fn sigma(&self, distance: f32, width: f32) -> f32 {
+    fn sigma(&self, distance: f32, scale: f32) -> f32 {
         // A feathered edge builds blur quadratically. A hard edge reaches full softness
         // immediately beyond the subpixel boundary.
         let ramp = if self.feather > 0.0 { (1.5 * (distance / self.feather).powi(2)).min(1.0) } else { distance.min(1.0) };
-        ramp * self.softness * self.master * width / 75.0
+        ramp * self.softness * self.master * scale / 75.0
     }
 
     fn blur_axis(&self, src: &Image, dst: &mut Image, vertical: bool) {
@@ -148,7 +148,8 @@ impl VignetteMask {
                 if let Some(src) = &fringes {
                     let dx = x - self.center[0];
                     let dy = y - self.center[1];
-                    let shift = 3.0 * (self.aberration * self.master) * self.sigma(distance, src.w as f32) / dx.hypot(dy);
+                    // Softness uses the frame width, while fringing follows the contour's longer side.
+                    let shift = 3.0 * (self.aberration * self.master) * self.sigma(distance, src.w.max(src.h) as f32) / dx.hypot(dy);
                     let red = src.sample_bilinear_clamped(x - dx * shift, y - dy * shift);
                     let blue = src.sample_bilinear_clamped(x + dx * shift, y + dy * shift);
                     // The fringe extends coverage as either shifted channel passes a clip edge.

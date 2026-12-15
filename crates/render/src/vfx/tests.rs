@@ -549,6 +549,34 @@ fn vignette_uses_the_longer_frame_side_in_portrait() {
 }
 
 #[test]
+fn vignette_fringing_keeps_its_scale_when_the_frame_turns() {
+    let mut effect = inst("vignette");
+    setf(&mut effect, "amount", 0.0);
+    setf(&mut effect, "feather", 0.0);
+    setf(&mut effect, "softness", 80.0);
+    setf(&mut effect, "chromatic_aberration", 80.0);
+    let profile = |w, h, portrait| {
+        let mut img = Image::filled(w, h, [0.0, 0.0, 0.0, 1.0]);
+        for (i, pixel) in img.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if (if portrait { i / w } else { i % w }) >= 12 {
+                *pixel = [1.0; 4];
+            }
+        }
+        let out = run("vignette", &effect, &img, &cx());
+        (0..24).map(|p| if portrait { out.get(3, p) } else { out.get(p, 3) }).collect::<Vec<_>>()
+    };
+    let landscape = profile(192, 108, false);
+    let portrait = profile(108, 192, true);
+    let crossing = |profile: &[[f32; 4]], channel: usize| {
+        let (x, pair) = profile.windows(2).enumerate().find(|(_, p)| p[0][channel] < 0.5 && p[1][channel] >= 0.5).unwrap();
+        x as f32 + (0.5 - pair[0][channel]) / (pair[1][channel] - pair[0][channel])
+    };
+    let span = |profile: &[[f32; 4]]| crossing(profile, 2) - crossing(profile, 0);
+    assert!(close(span(&landscape), span(&portrait), 0.25), "rotating the frame retains the fringe displacement");
+    assert!(portrait[12][1] - portrait[11][1] > landscape[12][1] - landscape[11][1], "the transition in green is sharper in the narrower frame");
+}
+
+#[test]
 fn corner_pin_maps_corners() {
     let img = picture(40, 30);
     let mut e = inst("corner_pin");

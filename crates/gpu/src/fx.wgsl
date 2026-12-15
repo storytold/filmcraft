@@ -661,13 +661,13 @@ fn vignette_outside(pc: vec2<f32>) -> f32 {
     return (1.0 - roundness / distance) * length(u.p0.zw * q);
 }
 
-fn vignette_sigma(outside: f32, width: f32) -> f32 {
+fn vignette_sigma(outside: f32, scale: f32) -> f32 {
     var ramp = min(outside, 1.0);
     if u.p1.w > 0.0 {
         let depth = outside / u.p1.w;
         ramp = min(1.0, 1.5 * (depth * depth));
     }
-    return ramp * u.p3.x * u.p3.w * width / 75.0;
+    return ramp * u.p3.x * u.p3.w * scale / 75.0;
 }
 
 fn vignette_gamma(c: vec3<f32>, exponent: f32) -> vec3<f32> {
@@ -861,7 +861,7 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
             var c = o;
             if u.p3.x > 0.0 && u.p3.y > 0.0 {
                 let d = pc - u.p0.xy;
-                let shift = 3.0 * (u.p3.y * u.p3.w) * vignette_sigma(outside, f32(s.x)) / length(d);
+                let shift = 3.0 * (u.p3.y * u.p3.w) * vignette_sigma(outside, f32(max(s.x, s.y))) / length(d);
                 let red = sample_clamped(pc.x - d.x * shift, pc.y - d.y * shift);
                 let blue = sample_clamped(pc.x + d.x * shift, pc.y + d.y * shift);
                 c = vec4(red.r, c.g, blue.b, max(c.a, max(red.a, blue.a)));
