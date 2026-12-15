@@ -365,6 +365,47 @@ fn flash_easing_moves_the_peak_and_overlap_together() {
 }
 
 #[test]
+fn glow_screen_limits_the_light_and_can_isolate_highlights_before_blurring() {
+    let dark = Image::filled(W, H, [0.1, 0.1, 0.1, 1.0]);
+    let b = frame_b();
+    let mut e = filmcraft_project::find_effect("glow").unwrap().instance();
+    assert_eq!(apply(&e, &dark, &b, 7.0 / 30.0), dark);
+    assert_eq!(apply(&e, &dark, &b, 22.0 / 30.0), b);
+    let mid = |e: &EffectInstance, img: &Image| apply(e, img, img, 0.5);
+    let gentle = mid(&e, &dark).get(0, 0)[0];
+    let mut additive = e.clone();
+    additive.param_mut("glow_style").unwrap().value = ParamValue::Choice(0);
+    assert!(gentle > 0.1 && gentle < mid(&additive, &dark).get(0, 0)[0]);
+    e.param_mut("intensity").unwrap().value = ParamValue::Float(100.0);
+    assert!(mid(&e, &dark).get(0, 0)[0] > gentle);
+    e.param_mut("highlights").unwrap().value = ParamValue::Float(100.0);
+    assert_eq!(mid(&e, &dark), dark);
+    let spot = paint(W, H, |x, _| if x < 20.0 { [0.5; 4] } else { [0.0; 4] });
+    let halo = mid(&e, &spot).get(22, 10);
+    assert!(halo[3] > 0.0 && halo[3] < 0.5 && (halo[0] - halo[3]).abs() < 1e-6);
+    assert_eq!(mid(&e, &spot).get(W - 1, 10), [0.0; 4]);
+    e.param_mut("intensity").unwrap().value = ParamValue::Float(0.0);
+    assert!(mean_abs(&apply(&e, &dark, &b, 0.5), &dark.clone().lerp(&b, 0.5)) < 1e-6);
+    assert_eq!(apply(&e, &dark, &b, 0.35), dark);
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(100.0);
+    assert!(mean_abs(&apply(&e, &dark, &b, 0.35), &dark) > 0.01);
+}
+
+#[test]
+fn glow_saved_without_style_keeps_the_additive_envelope_and_original_mix() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("glow").unwrap().instance();
+    e.params.clear();
+    let mut old = e.def().unwrap().instance();
+    old.param_mut("glow_style").unwrap().value = ParamValue::Choice(0);
+    old.param_mut("intensity").unwrap().value = ParamValue::Float(80.0);
+    old.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(40.0);
+    for p in [0.2, 0.4, 0.5, 0.7] {
+        assert_eq!(apply(&e, &a, &b, p), apply(&old, &a, &b, p));
+    }
+}
+
+#[test]
 fn deterministic() {
     let (a, b) = (frame_a(), frame_b());
     for d in transitions() {

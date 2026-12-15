@@ -8,8 +8,8 @@ use rayon::prelude::*;
 use super::dissolve::perceptual_luma;
 use super::wipe::angle_dir;
 use super::{
-    Tx, add_light, bell, blurred, disc_blur_with, disc_offsets, ease_in, ease_out, hash, line_frame, luma, mid_mix, mix, mix_frames, paint, smoothstep,
-    spin_frame, taps, zoom_blur, zoom_frame,
+    Tx, add_light, bell, disc_blur_with, disc_offsets, ease_in, ease_out, hash, line_frame, luma, mid_mix, mix, mix_frames, paint, smoothstep, spin_frame,
+    taps, zoom_blur, zoom_frame,
 };
 use crate::image::Image;
 
@@ -36,11 +36,49 @@ fn dissolve(t: &Tx, p: f32) -> f32 {
     smoothstep(0.5 - half, 0.5 + half, p)
 }
 
+fn glow(t: &Tx, k: f32) -> Image {
+    // Read through missing_value so absent Style selects the original additive treatment.
+    let screen = t.num("glow_style") == 1.0;
+    let mut base = if screen && k == 1.0 { t.b.clone() } else { t.a.clone().lerp(t.b, k) };
+    // Screen peaks around the cut. Changing the dissolve only moves the underlying mix.
+    let envelope = if screen { bell(((t.p - 0.3) / 0.4).clamp(0.0, 1.0)) } else { bell(t.p) };
+    let gain = t.frac("intensity") * envelope;
+    if gain == 0.0 {
+        return base;
+    }
+    let mut light = base.clone();
+    let threshold = t.frac("highlights").clamp(0.0, 1.0);
+    if threshold > 0.0 {
+        // Select by straight colour before diffusion, keeping the halo premultiplied.
+        light.px.par_chunks_mut(4096).for_each(|chunk| {
+            for c in chunk.as_chunks_mut::<4>().0 {
+                let brightness = luma(*c) / c[3].max(1e-6);
+                let weight = smoothstep(0.8 * threshold, threshold, brightness);
+                for v in c {
+                    *v *= weight;
+                }
+            }
+        });
+    }
+    let sigma = t.px("radius").max(1.0) * 0.5;
+    crate::effects::gaussian(&mut light, sigma, sigma, true);
+    if screen {
+        crate::blend::composite(&mut base, &light, gain, crate::blend::Blend::Screen);
+        return base;
+    }
+    let gain = gain * 2.0;
+    paint(t.w, t.h, |x, y| {
+        let c = base.get(x as usize, y as usize);
+        let gl = light.get(x as usize, y as usize);
+        [c[0] + gl[0] * gain, c[1] + gl[1] * gain, c[2] + gl[2] * gain, c[3].max(gl[3] * gain.min(1.0))]
+    })
+}
+
 pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
     let p = t.p;
     let (w, h) = (t.wf, t.hf);
     // Only the underlying pictures change timing. The burn and leak still follow the full envelope.
-    let k = if matches!(id, "burn_chroma" | "chroma_leak" | "flare") { dissolve(t, p) } else { mid_mix(p) };
+    let k = if matches!(id, "burn_chroma" | "chroma_leak" | "flare" | "glow") { dissolve(t, p) } else { mid_mix(p) };
     let env = bell(p);
     let mut image = match id {
         "burn_chroma" => {
@@ -147,18 +185,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let f = inten * (-((q - 0.5) / 0.12).powi(2)).exp() * smoothstep(0.0, 0.2, bell(q));
             paint(t.w, t.h, |x, y| mix(base(t, x, y, cut), col, f))
         }
-        "glow" => {
-            let r = t.px("radius").max(1.0);
-            let inten = t.frac("intensity");
-            let b = t.a.clone().lerp(t.b, k);
-            let g = blurred(&b, r * 0.5);
-            let gain = inten * env * 2.0;
-            paint(t.w, t.h, |x, y| {
-                let c = b.get(x as usize, y as usize);
-                let gl = g.get(x as usize, y as usize);
-                [c[0] + gl[0] * gain, c[1] + gl[1] * gain, c[2] + gl[2] * gain, c[3].max(gl[3] * gain.min(1.0))]
-            })
-        }
+        "glow" => glow(t, k),
         "lens_blur" => {
             let r = t.px("radius");
             let ra = r * smoothstep(0.0, 0.55, p);

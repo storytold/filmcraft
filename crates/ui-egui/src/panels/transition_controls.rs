@@ -219,7 +219,8 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                 (x.effect.effect.as_str(), pd.id),
                 ("flicker", "hold_frames" | "blend")
                     | ("cross_zoom" | "directional_blur_transition", "exposure")
-                    | ("burn_chroma" | "chroma_leak" | "flare" | "flash", "dissolve_duration")
+                    | ("burn_chroma" | "chroma_leak" | "flare" | "flash" | "glow", "dissolve_duration")
+                    | ("glow", "intensity" | "highlights")
                     | ("flash", "ease_in" | "ease_out")
             ) {
                 field = field.trailing(|ui, _| {

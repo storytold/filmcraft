@@ -298,7 +298,19 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
                 num("ease_out", "Ease Out", 80.0, 100.0, ""),
             ],
         ),
-        tr("glow", "Glow", LIGHTS, m, vec![num("radius", "Radius", 40.0, 400.0, "px"), num("intensity", "Intensity", 80.0, 100.0, "%")]),
+        tr(
+            "glow",
+            "Glow",
+            LIGHTS,
+            m,
+            vec![
+                num("radius", "Radius", 40.0, 400.0, "px"),
+                num("intensity", "Intensity", 20.0, 100.0, "%"),
+                num("highlights", "Highlights Only", 0.0, 100.0, ""),
+                ch("glow_style", "Style", &["Additive", "Screen"], 1),
+                num("dissolve_duration", "Dissolve Duration", 25.0, 100.0, "%"),
+            ],
+        ),
         tr("lens_blur", "Lens Blur", LIGHTS, m, vec![num("radius", "Iris Radius", 30.0, 200.0, "px")]),
         tr("light_leak", "Light Leak", LIGHTS, m, vec![colour("color", "Color", [1.0, 0.55, 0.2, 1.0]), amount(80.0), seed()]),
         tr(
