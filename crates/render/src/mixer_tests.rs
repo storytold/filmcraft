@@ -1058,3 +1058,30 @@ fn a_stretched_clip_aligns_on_the_channels_it_plays() {
     both.source_channels = vec![0, 1];
     assert!(stretched(&both, &ltc, 60_000, 4_800, 1024)[1].iter().any(|s| s.abs() > 0.5));
 }
+
+/// A nest (speed 1) with a deep, slow-ringing DeHummer around a clip that plays at 100x with
+/// Maintain Audio Pitch: the effect's warm-up asks the nest for seconds of history, which the inner
+/// clip must stretch (pitch kept), not resample.
+#[test]
+fn a_deep_dehummer_on_a_nest_of_a_fast_clip_keeps_the_pitch() {
+    use filmcraft_project::ParamValue::{Choice, Float};
+    let crossings = |m: &AudioBuffer| m.channels[0].windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+    let (mut p, outer, map, _) = nested_tone(48_000);
+    let inner = p.sequence(outer).unwrap().audio_tracks[0].items[0].item;
+    {
+        let clip = &mut p.sequence_mut(inner).unwrap().audio_tracks[0].items[0];
+        clip.speed = 100.0;
+        clip.maintain_pitch = true;
+    }
+    let start = 9 * 48_000;
+    let plain = crossings(&mix_graph(&p, p.sequence(outer).unwrap(), start, 4800, &map, None));
+    let mut inst = filmcraft_project::find_effect("dehummer").unwrap().instance();
+    inst.param_mut("freq").unwrap().value = Choice(0);
+    inst.param_mut("q").unwrap().value = Float(100.0);
+    inst.param_mut("harmonics").unwrap().value = Float(1.0);
+    inst.param_mut("gain").unwrap().value = Float(-80.0);
+    p.sequence_mut(outer).unwrap().audio_tracks[0].items[0].effects.push(inst);
+    let got = crossings(&mix_graph(&p, p.sequence(outer).unwrap(), start, 4800, &map, None));
+    assert!((45..=55).contains(&plain), "the 500 Hz tone stays 500 Hz: {plain} crossings in 100 ms");
+    assert!(got.abs_diff(plain) <= 3, "{got} positive zero crossings with the DeHummer vs {plain} without");
+}
