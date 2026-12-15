@@ -2592,7 +2592,11 @@ fn build() -> Vec<CommandSpec> {
             r#"{"clips":[id]?,"speed":percent=100,"reverse":bool,"ripple":bool,"maintainPitch":bool? (Maintain Audio Pitch; unchanged when left out),"interpolation":"frameSampling|frameBlending|opticalFlow"?}"#,
             has_selection,
             |s, p| {
-                let speed = f64_p(p, "speed").unwrap_or(100.0) / 100.0;
+                // a `speed` that is present but not a number is an error, not "100 %"
+                let speed = match p.get("speed") {
+                    None | Some(Value::Null) => 100.0,
+                    Some(v) => v.as_f64().ok_or_else(|| bad("clip.speedDuration", format!("`speed` must be a number (percent), got {v}")))?,
+                } / 100.0;
                 let reverse = bool_p(p, "reverse").unwrap_or(false);
                 let ripple = bool_p(p, "ripple").unwrap_or(false);
                 let maintain_pitch = bool_p(p, "maintainPitch");
