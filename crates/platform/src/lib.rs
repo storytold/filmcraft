@@ -71,80 +71,126 @@ pub enum Availability {
     Unavailable(&'static str),
 }
 
-/// Register the platform's hardware video decoders and scale the default GOP frame budget
-/// with physical RAM (call once at startup; repeated calls are harmless). Streams they do not
-/// take, and every stream while hardware decoding is Off, keep using FilmCraft's own decoders.
+static DECODERS: std::sync::OnceLock<Availability> = std::sync::OnceLock::new();
+
+/// Register platform codecs eagerly for the desktop app and ordinary CLI commands.
 pub fn register() -> Availability {
-    static MEM_BUDGET_INIT: std::sync::Once = std::sync::Once::new();
-    MEM_BUDGET_INIT.call_once(|| {
+    register_common();
+    let available = register_decoders();
+    warm_encoder_probes();
+    available
+}
+
+/// Register encoder factories and set the frame budget for MCP. Discover hardware decoders on the
+/// first hardware-enabled video decoder request. Encoder capability checks run on demand.
+pub fn register_deferred() {
+    register_common();
+    filmcraft_codecs::register_video_decoder_init(init_decoders);
+}
+
+/// The result of decoder discovery once it has run, including on systems without hardware decoding.
+pub fn decoder_availability() -> Option<Availability> {
+    DECODERS.get().copied()
+}
+
+fn init_decoders() {
+    register_decoders();
+}
+
+fn register_common() {
+    static COMMON: std::sync::Once = std::sync::Once::new();
+    COMMON.call_once(|| {
         if let Some(total_bytes) = memory::total_physical_memory() {
             let budget = memory::default_frame_budget_for_ram(total_bytes);
             let gib = total_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
             log::info!("System RAM: {:.1} GiB, configured GOP frame budget: {} MB", gib, budget >> 20);
             filmcraft_codecs::set_frame_budget(budget);
         }
-    });
 
-    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        {
+            filmcraft_export::register_encoder(nvenc::export::factory);
+            filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
+            filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, nvenc::hevc_hdr_available);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            filmcraft_export::register_encoder(hardware_encode::videotoolbox_encoder_factory);
+            filmcraft_export::register_background_thread_start(|| {
+                // A thread the system refuses to lower runs at the default priority, as before ADR 0002.
+                if let Err(e) = thread_priority::lower_current_thread() {
+                    log::debug!("could not lower a background thread's priority: {e}");
+                }
+            });
+            filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, hardware_encode::hevc_available);
+        }
+        // AMD AMF AV1 export awaits RDNA 3/4 hardware verification.
+        #[cfg(target_os = "windows")]
+        {
+            filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
+            filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, amf::hevc_available);
+            // HDR sequences export as HEVC Main 10 (PQ / HLG) only where a 10-bit encoder is available.
+            filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, nvenc::hevc_hdr_available);
+            filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, amf::hevc_hdr_available);
+            filmcraft_export::register_format_probe(filmcraft_export::Format::Av1, nvenc::av1_available);
+            filmcraft_export::register_hdr_probe(filmcraft_export::Format::Av1, nvenc::av1_hdr_available);
+            filmcraft_export::register_cqp_probe(filmcraft_export::Format::H264, nvenc::available);
+            filmcraft_export::register_cqp_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
+            // Registration puts the latest factory first. AMF steps aside for H.264 and H.265
+            // when NVENC is available, so a system with an AMD iGPU can still use its NVIDIA card.
+            filmcraft_export::register_encoder(nvenc::export::factory);
+            filmcraft_export::register_encoder(amf::export::factory);
+        }
+    });
+}
+
+fn warm_encoder_probes() {
+    // The probe is deliberately **not** warmed here, as it is on Windows. Warming starts a
+    // thread that opens a hardware session, and the CLI is short-lived: a fast export finishes
+    // and the process exits while the probe is still inside the driver, whose exit handler then
+    // waits on a join that the probe cannot reach because it is on a driver mutex. Measured by
+    // @tydude001 on Linux with an NVIDIA GPU, `filmcraft-cli --test cli` hung in 21 of 45 runs
+    // with the thread started and in 0 of 45 without it. Whoever answers that properly should
+    // join the probe before shutdown rather than not starting it.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
-        filmcraft_export::register_encoder(nvenc::export::factory);
+        static WARMUP: std::sync::Once = std::sync::Once::new();
+        WARMUP.call_once(|| {
+            // Warm ahead of the desktop format list rather than opening sessions on the UI thread.
+            #[cfg(target_os = "macos")]
+            hardware_encode::warm_hevc_probe();
+            #[cfg(target_os = "windows")]
+            {
+                nvenc::warm_hevc_probe();
+                amf::warm_hevc_probe();
+                nvenc::warm_av1_probe();
+            }
+        });
     }
+}
+
+fn register_decoders() -> Availability {
+    *DECODERS.get_or_init(probe_decoders)
+}
+
+fn probe_decoders() -> Availability {
     #[cfg(target_os = "macos")]
     {
         filmcraft_codecs::register_video_decoder(videotoolbox_factory);
-        filmcraft_export::register_encoder(hardware_encode::videotoolbox_encoder_factory);
-        filmcraft_export::register_background_thread_start(|| {
-            // a thread the system refuses to lower runs at the default priority, as before ADR 0002
-            if let Err(e) = thread_priority::lower_current_thread() {
-                log::debug!("could not lower a background thread's priority: {e}");
-            }
-        });
-        filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, hardware_encode::hevc_available);
-        // the probe creates a hardware session (about 0.1 s): answer it now, off the UI thread,
-        // before the first draw of the format list asks
-        hardware_encode::warm_hevc_probe();
         filmcraft_codecs::hw::set_hw_backend("VideoToolbox");
         Availability::Available("VideoToolbox")
     }
-    // Export ▸ H.265: NVENC and AMD AMF are FilmCraft's hardware encoders on Windows
-    // (AMD AMF AV1 export is deferred to a follow-up pending RDNA 3/4 hardware verification).
     #[cfg(target_os = "windows")]
     {
-        filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
-        filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, amf::hevc_available);
-        // HDR sequences export as HEVC Main 10 (PQ / HLG) only where an encoder has a 10-bit encoder
-        filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, nvenc::hevc_hdr_available);
-        filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, amf::hevc_hdr_available);
-        filmcraft_export::register_format_probe(filmcraft_export::Format::Av1, nvenc::av1_available);
-        filmcraft_export::register_hdr_probe(filmcraft_export::Format::Av1, nvenc::av1_hdr_available);
-        filmcraft_export::register_cqp_probe(filmcraft_export::Format::H264, nvenc::available);
-        filmcraft_export::register_cqp_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
-        nvenc::warm_hevc_probe();
-        amf::warm_hevc_probe();
-        nvenc::warm_av1_probe();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        static ENCODERS: std::sync::Once = std::sync::Once::new();
-        // Hardware encoders in front of the software encoder. Each registration goes in front of
-        // the ones before it, so AMF is asked first; it steps aside for H.264 and H.265 where NVENC
-        // is present (`amf::export::factory`), so a machine with an AMD iGPU as its default adapter
-        // and an NVIDIA card encodes on the card. Asking NVENC first instead would count its
-        // "no NVIDIA GPU" answer as a declined hardware export on every AMD machine.
-        ENCODERS.call_once(|| {
-            filmcraft_export::register_encoder(nvenc::export::factory);
-            filmcraft_export::register_encoder(amf::export::factory);
-        });
         filmcraft_codecs::register_video_decoder(media_foundation_factory);
         filmcraft_codecs::hw::set_hw_backend("Media Foundation");
         Availability::Available("Media Foundation")
     }
     #[cfg(target_os = "linux")]
     {
-        static ONCE: std::sync::Once = std::sync::Once::new();
         let mut available = match vaapi::va::probe() {
             Ok(driver) => {
-                ONCE.call_once(|| log::info!("hardware decoding through VA-API: {driver}"));
+                log::info!("hardware decoding through VA-API: {driver}");
                 filmcraft_codecs::register_video_decoder(vaapi_factory);
                 filmcraft_codecs::hw::set_hw_backend("VA-API");
                 Availability::Available("VA-API")
@@ -159,30 +205,12 @@ pub fn register() -> Availability {
         #[cfg(target_pointer_width = "64")]
         match nvdec::cuvid::probe() {
             Ok(driver) => {
-                static NVDEC: std::sync::Once = std::sync::Once::new();
-                NVDEC.call_once(|| log::info!("hardware decoding through NVDEC: {driver}"));
+                log::info!("hardware decoding through NVDEC: {driver}");
                 filmcraft_codecs::register_video_decoder(nvdec_factory);
                 filmcraft_codecs::hw::set_hw_backend("NVDEC");
                 available = Availability::Available("NVDEC");
             }
             Err(why) => log::info!("no NVDEC hardware decoding: {why}"),
-        }
-        // NVENC's H.264 encoder factory is already registered above for 64-bit Linux; what is missing is
-        // H.265. The format is available where a small HEVC session opens, and HDR sequences export
-        // as HEVC Main 10 (PQ / HLG) only where NVENC has a 10-bit encoder; elsewhere they are
-        // tone-mapped to SDR, as on macOS.
-        //
-        // The probe is deliberately **not** warmed here, as it is on Windows. Warming starts a
-        // thread that opens a hardware session, and the CLI is short-lived: a fast export finishes
-        // and the process exits while the probe is still inside the driver, whose exit handler then
-        // waits on a join that the probe cannot reach because it is on a driver mutex. Measured by
-        // @tydude001 on Linux with an NVIDIA GPU, `filmcraft-cli --test cli` hung in 21 of 45 runs
-        // with the thread started and in 0 of 45 without it. Whoever answers that properly should
-        // join the probe before shutdown rather than not starting it.
-        #[cfg(target_pointer_width = "64")]
-        {
-            filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
-            filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, nvenc::hevc_hdr_available);
         }
         available
     }
@@ -192,7 +220,7 @@ pub fn register() -> Availability {
     }
 }
 
-/// Whether [`register`] has put a hardware decoder factory in front of our decoders.
+/// Whether discovery has put a hardware decoder factory in front of our decoders.
 pub fn registered() -> bool {
     #[cfg(target_os = "macos")]
     {
