@@ -4557,8 +4557,8 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::remix::commands());
     #[cfg(not(target_arch = "wasm32"))]
     v.extend([
-        CommandSpec { enabled: crate::folder_edit::available, ..query!("project.binStatus", "Bin Save Status", "{}", Session::bin_status) },
-        cmd!("project.saveBin", "Save Bin", [], None, r#"{"bin":id}"#, crate::folder_edit::available, Session::save_bin),
+        CommandSpec { enabled: crate::folder_recovery::available, ..query!("project.binStatus", "Bin Save Status", "{}", Session::bin_status) },
+        cmd!("project.saveBin", "Save Bin", [], None, r#"{"bin":id}"#, crate::folder_recovery::available, Session::save_bin),
     ]);
     v.extend(crate::voiceover::commands());
     v.extend(crate::narration::commands());

@@ -92,10 +92,6 @@ mod scope;
 #[cfg(test)]
 mod tests;
 
-pub(crate) fn available(s: &Session) -> std::result::Result<(), String> {
-    s.folder.as_ref().map(|_| ()).ok_or_else(|| "open a local project folder first".into())
-}
-
 fn bin_id(p: &Value, saved: &Project, working: &Project) -> Result<BinId> {
     let id = BinId(p.get("bin").and_then(Value::as_u64).ok_or_else(|| EngineError::Other("expected a numeric bin id".into()))?);
     if saved.root.find_bin(id).is_none() && working.root.find_bin(id).is_none() {

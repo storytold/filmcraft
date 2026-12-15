@@ -238,3 +238,21 @@ fn saving_the_last_changed_bin_leaves_nothing_to_recover() {
     assert_eq!(s.persistence.as_ref().unwrap().flush().unwrap(), None);
     s.shutdown();
 }
+
+#[test]
+fn a_restored_cut_saves_with_its_bin_and_leaves_other_edits_unsaved() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path());
+    let mut s = f.open();
+    let first = s.folder.as_ref().unwrap().snapshot.revision().to_owned();
+    trim(&mut s, f.select, 24);
+    s.execute("project.saveBin", json!({"bin":f.selects})).unwrap();
+    trim(&mut s, f.cut, 12);
+    let copy = s.execute("project.restoreSequenceCopy", json!({"revision":first,"sequence":f.select})).unwrap();
+    assert_eq!(copy["bin"], json!(f.selects));
+    let copy = ItemId(copy["item"].as_u64().unwrap());
+    s.execute("project.saveBin", json!({"bin":f.selects})).unwrap();
+    let saved = f.open().project;
+    assert_eq!((frame(&saved, f.select), frame(&saved, copy), frame(&saved, f.cut)), (24, 0, 0));
+    assert_eq!(status(&mut s)["dirtyBins"], json!([f.cuts]));
+}
