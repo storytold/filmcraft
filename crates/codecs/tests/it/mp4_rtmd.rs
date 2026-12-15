@@ -66,12 +66,11 @@ fn video_entry(b: &mut B) {
 
 /// A video track at 59.94 fps, plus a Sony `rtmd` track whose first sample is `rtmd_sample`.
 fn file_with_rtmd(rtmd_sample: &[u8]) -> Vec<u8> {
-    file_with_rtmd_claimed(rtmd_sample, rtmd_sample.len() as u32)
+    file_with_rtmd_claimed(rtmd_sample, rtmd_sample.len() as u32, 60_000)
 }
 
-/// As [`file_with_rtmd`] but the `rtmd` sample's `stsz` size is `claimed` (which may exceed the
-/// bytes actually present, as a corrupt file can).
-fn file_with_rtmd_claimed(rtmd_sample: &[u8], claimed: u32) -> Vec<u8> {
+/// A video sample of `1001 / video_timescale` seconds and an `rtmd` sample with `claimed` bytes in `stsz`.
+fn file_with_rtmd_claimed(rtmd_sample: &[u8], claimed: u32, video_timescale: u32) -> Vec<u8> {
     let mut b = B::default();
     b.leaf(b"ftyp", b"isom\x00\x00\x00\x00isom");
     let mdat_start = b.0.len();
@@ -86,7 +85,7 @@ fn file_with_rtmd_claimed(rtmd_sample: &[u8], claimed: u32) -> Vec<u8> {
             b.u32(1001);
             b.zeros(80);
         });
-        // Video track (id 1): one sample of 1001/60000 s → 59.94 fps.
+        // Video track (id 1): one sample of 1001 ticks at the chosen timescale.
         b.container(b"trak", |b| {
             b.full(b"tkhd", |b| {
                 b.zeros(8);
@@ -100,7 +99,7 @@ fn file_with_rtmd_claimed(rtmd_sample: &[u8], claimed: u32) -> Vec<u8> {
             b.container(b"mdia", |b| {
                 b.full(b"mdhd", |b| {
                     b.zeros(8);
-                    b.u32(60000);
+                    b.u32(video_timescale);
                     b.u32(1001);
                     b.u16(0x55C4);
                     b.u16(0);
@@ -246,28 +245,33 @@ fn rtmd_without_usable_sample_is_ignored() {
 fn huge_claimed_rtmd_sample_does_not_exhaust_memory() {
     // The stsz size claims 16 MiB but only the header bytes exist: only the fixed-size header is
     // read, so a corrupt size cannot drive a huge allocation during open (issue #460 review).
-    let file = file_with_rtmd_claimed(&rtmd_sample(1, 2, 3, 4, 0), 16 * 1024 * 1024);
+    let file = file_with_rtmd_claimed(&rtmd_sample(1, 2, 3, 4, 0), 16 * 1024 * 1024, 60_000);
     let src = filmcraft_codecs::open_bytes("big.mp4", Arc::from(file.into_boxed_slice())).unwrap();
     assert_eq!(src.info().start_timecode, Some(223_384)); // 01:02:03:04 at 59.94
 }
 
 #[test]
 fn damaged_timecode_fields_are_not_published() {
-    // Frame 60 at 59.94 fps (valid range is 0–59): unusable metadata, not a fabricated time.
-    let file = file_with_rtmd(&rtmd_sample(3, 37, 12, 60, 0));
-    let src = filmcraft_codecs::open_bytes("bad.mp4", Arc::from(file.into_boxed_slice())).unwrap();
-    assert_eq!(src.info().start_timecode, None);
+    for (h, m, s, f) in [(24, 0, 0, 0), (3, 60, 0, 0), (0, 0, 60, 0), (3, 37, 12, 60)] {
+        let file = file_with_rtmd(&rtmd_sample(h, m, s, f, 0));
+        let src = filmcraft_codecs::open_bytes("bad.mp4", Arc::from(file.into_boxed_slice())).unwrap();
+        assert_eq!(src.info().start_timecode, None, "{h:02}:{m:02}:{s:02}:{f:02}");
+    }
 }
 
 #[test]
 fn drop_frame_skipped_labels_are_not_published() {
-    // 00:01:00;00 at 59.94 fps: frames 00-03 of a non-tenth minute don't exist in drop-frame
-    // counting, so this metadata is unusable rather than a start time.
-    let file = file_with_rtmd(&rtmd_sample(0, 1, 0, 0, 1));
-    let src = filmcraft_codecs::open_bytes("df_bad.mp4", Arc::from(file.into_boxed_slice())).unwrap();
-    assert_eq!(src.info().start_timecode, None);
-    // The first real label of that minute (frame 04) is accepted.
-    let file = file_with_rtmd(&rtmd_sample(0, 1, 0, 4, 1));
-    let src = filmcraft_codecs::open_bytes("df_ok.mp4", Arc::from(file.into_boxed_slice())).unwrap();
-    assert_eq!(src.info().start_timecode, Some(3600));
+    for (timescale, first_label, first_frame) in [(30_000, 2, 1800), (60_000, 4, 3600)] {
+        let start = |m, s, f| {
+            let sample = rtmd_sample(0, m, s, f, 1);
+            let file = file_with_rtmd_claimed(&sample, sample.len() as u32, timescale);
+            let src = filmcraft_codecs::open_bytes("df.mp4", Arc::from(file.into_boxed_slice())).unwrap();
+            src.info().start_timecode
+        };
+        assert_eq!(start(1, 0, 0), None);
+        assert_eq!(start(1, 0, first_label - 1), None);
+        assert_eq!(start(1, 0, first_label), Some(first_frame));
+        assert!(start(10, 0, 0).is_some());
+        assert!(start(1, 1, 0).is_some());
+    }
 }

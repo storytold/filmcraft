@@ -971,7 +971,8 @@ fn import_shared(text: &str, opts: &crate::ImportOptions, report: &mut crate::Re
 
 /// Convert a shared reader's result into FilmCraft's model, reporting what it has no place for.
 fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report) -> crate::Result<crate::Imported> {
-    let project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
+    let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
+    read_reference_signs(&mut project);
     report_surround71(&imported.project, report);
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
 }
@@ -1001,7 +1002,8 @@ fn export_shared(
     export: SharedExport,
 ) -> crate::Result<String> {
     crate::warn_marker_metadata_loss(project, seq, report);
-    let project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
+    let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
+    write_reference_signs(&mut project);
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
@@ -1015,6 +1017,47 @@ fn export_shared(
     let result = export(&project, shared::ItemId(seq.0), &shared_opts, &mut shared_report, Some(crate::MAX_REPORT_ENTRIES));
     merge_report(report, shared_report);
     result.map_err(convert_error)
+}
+
+/// FCP7 XML and FCPXML hold the reference's directions (`film::effect::REFERENCE_SIGN`), as files
+/// from the reference do. An instance saved before FilmCraft took them (no flag) is written with
+/// its affected values negated, keyframes included, so the file shows the same picture. The flag
+/// itself is not written: these formats carry declared parameters only. OTIO keeps the whole
+/// instance, flag and all, and does not come through here.
+fn write_reference_signs(project: &mut shared::Project) {
+    for item in project.items.values_mut() {
+        let shared::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in seq.video_tracks.iter_mut().chain(seq.audio_tracks.iter_mut()) {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                if matches!(e.params.get(film::effect::REFERENCE_SIGN).map(|p| &p.value), Some(shared::ParamValue::Bool(true))) {
+                    continue;
+                }
+                for id in film::effect::reference_sign_params(&e.effect) {
+                    let Some(p) = e.params.get_mut(*id) else { continue };
+                    for v in std::iter::once(&mut p.value).chain(p.keyframes.iter_mut().map(|k| &mut k.value)) {
+                        if let shared::ParamValue::Float(x) = v {
+                            *x = -*x;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The other half of [`write_reference_signs`]: FCP7 XML, FCPXML and Premiere projects hold the
+/// reference's directions, so every instance read from them carries the flag.
+fn read_reference_signs(project: &mut film::Project) {
+    for item in project.items.values_mut() {
+        let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                if !film::effect::reference_sign_params(&e.effect).is_empty() {
+                    e.params.insert(film::effect::REFERENCE_SIGN.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+            }
+        }
+    }
 }
 
 /// Warn when a connected clip's `lane` is not an `i32`.
@@ -1640,14 +1683,14 @@ mod tests {
         assert_eq!(track("Surround51"), film::AudioChannels::Surround51);
     }
     #[test]
-    fn shared_reader_matches_legacy_plain_clip_timing() {
+    fn otio_import_preserves_plain_clip_timing() {
         let doc = r#"{"OTIO_SCHEMA":"Timeline.1","name":"T","tracks":{"OTIO_SCHEMA":"Stack.1","children":[{"OTIO_SCHEMA":"Track.1","kind":"Video","children":[{"OTIO_SCHEMA":"Clip.2","name":"A","source_range":{"OTIO_SCHEMA":"TimeRange.1","start_time":{"OTIO_SCHEMA":"RationalTime.1","rate":24,"value":12},"duration":{"OTIO_SCHEMA":"RationalTime.1","rate":24,"value":48}},"media_references":{"DEFAULT_MEDIA":{"OTIO_SCHEMA":"ExternalReference.1","target_url":"file:///tmp/a.mov"}},"active_media_reference_key":"DEFAULT_MEDIA"}]}]}}"#;
-        let opts = crate::ImportOptions::default();
-        let old = crate::otio::import(doc, &opts, &mut crate::Report::default()).unwrap();
-        let new = import_otio(doc, &opts, &mut crate::Report::default()).unwrap();
-        let old_clip = &old.project.sequence(old.sequences[0]).unwrap().video_tracks[0].items[0];
-        let new_clip = &new.project.sequence(new.sequences[0]).unwrap().video_tracks[0].items[0];
-        assert_eq!((new_clip.start, new_clip.duration, new_clip.source_in), (old_clip.start, old_clip.duration, old_clip.source_in));
+        let imported = import_otio(doc, &crate::ImportOptions::default(), &mut crate::Report::default()).unwrap();
+        let clip = &imported.project.sequence(imported.sequences[0]).unwrap().video_tracks[0].items[0];
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        assert_eq!(clip.start, Tick::ZERO);
+        assert_eq!(clip.duration, rate.tick_of(48));
+        assert_eq!(clip.source_in, rate.tick_of(12));
     }
     #[test]
     fn shared_fcpxml_reader_matches_legacy_plain_clip_timing() {
