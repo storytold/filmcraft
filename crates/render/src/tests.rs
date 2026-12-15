@@ -789,3 +789,33 @@ fn the_reference_graphic_equalizer_runs_in_clip_effects_and_mixer_inserts() {
     p.sequence_mut(seq).unwrap().audio_tracks[0].effects[0] = e;
     assert_eq!(graph_latency(p.sequence(seq).unwrap()), 0);
 }
+
+#[test]
+fn graphic_eq_hold_changes_on_the_clip_output_clock_after_playback_or_a_seek() {
+    const KEY: i64 = 8192;
+    const SR: i64 = 48_000;
+    let sample = |i: i64| (std::f32::consts::TAU * (i % 48) as f32 / 48.0).sin() * 0.1;
+    let read = |start: i64, n: usize| vec![(start..start + n as i64).map(sample).collect::<Vec<_>>()];
+    for param in ["gain", "b6"] {
+        let (mut p, seq, map) = tone_with(&[("graphic_eq", &[])]);
+        let item = &mut p.sequence_mut(seq).unwrap().audio_tracks[0].items[0];
+        let control = item.effect_mut("graphic_eq").unwrap().param_mut(param).unwrap();
+        control.put_keyframe(Tick::ZERO, ParamValue::Float(0.0));
+        control.put_keyframe(Tick::from_units(KEY, SR), ParamValue::Float(12.0));
+        control.keyframes[0].interp = Interpolation::Hold;
+        let render = |start, n| audio_fx::process_for_source(item, start, n, SR as u32, &read, map.0.values().next()).remove(0);
+
+        let mut playback = render(0, 7803);
+        playback.extend(render(7803, 4096));
+        let start = 7111;
+        let seek = render(start, 4096);
+        for (i, &v) in seek.iter().enumerate() {
+            let at = start + i as i64;
+            assert!((v - playback[at as usize]).abs() < 1e-5, "{param} differs after seeking at {at}");
+            if at < KEY {
+                assert!((v - sample(at)).abs() < 1e-5, "{param} changed early at {at}");
+            }
+        }
+        assert!(seek[3000..].iter().any(|v| v.abs() > 0.2), "{param} never boosted the tone");
+    }
+}

@@ -209,18 +209,25 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
     })
 }
 
+fn graphic_eq_dsp(e: &EffectInstance) -> Option<&'static str> {
+    if !filmcraft_project::effect::reference_eq(e) {
+        return None;
+    }
+    match e.effect.as_str() {
+        "graphic_eq" => Some("graphic_eq_10_reference"),
+        "graphic_eq_20" => Some("graphic_eq_20_reference"),
+        "graphic_eq_30" => Some("graphic_eq_30_reference"),
+        _ => None,
+    }
+}
+
 /// [`mapping`] for one instance: an instance with [`filmcraft_project::effect::REFERENCE_EQ`] runs
 /// the Graphic Equalizers' reference band shape (#6500), a separate DSP so saved instances stay as
 /// they were and each DSP's latency is constant.
 pub(crate) fn mapping_for(e: &EffectInstance) -> Option<Mapping> {
     let mut m = mapping(&e.effect)?;
-    if filmcraft_project::effect::reference_eq(e) {
-        m.dsp = match e.effect.as_str() {
-            "graphic_eq" => "graphic_eq_10_reference",
-            "graphic_eq_20" => "graphic_eq_20_reference",
-            "graphic_eq_30" => "graphic_eq_30_reference",
-            _ => m.dsp,
-        };
+    if let Some(dsp) = graphic_eq_dsp(e) {
+        m.dsp = dsp;
     }
     Some(m)
 }
@@ -372,6 +379,9 @@ pub fn has_effects(item: &TrackItem) -> bool {
 struct Chain {
     fx: Vec<Box<dyn AudioEffect>>,
     latency: usize,
+    /// Racks with a reference Graphic EQ sample controls on each insert's output clock.
+    /// Keep the previous input clock for existing projects without that EQ.
+    output_clock: bool,
     /// Next timeline sample this chain will output.
     next_out: i64,
 }
@@ -416,22 +426,24 @@ const BLOCK: usize = 256;
 /// Run `input` (planar, `input[c].len()` samples starting at timeline sample `in0`) through the
 /// chain, setting keyframed parameters per block.
 fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr: u32) {
-    let act = active(item);
     let n = input[0].len();
-    let mut i = 0;
-    while i < n {
-        // absolute block grid: parameters update at the same samples however requests are cut
-        let pos = in0 + i as i64;
-        let end = (((pos.div_euclid(BLOCK as i64) + 1) * BLOCK as i64 - in0) as usize).min(n);
-        let mt = item.source_time_at(Tick::from_units(pos.div_euclid(BLOCK as i64) * BLOCK as i64, sr as i64));
-        for ((e, m), d) in act.iter().zip(chain.fx.iter_mut()) {
+    let mut start = in0;
+    for ((e, m), d) in active(item).into_iter().zip(&mut chain.fx) {
+        // Each processor removes its own delay from the timeline of the signal passed on
+        if chain.output_clock {
+            start -= d.latency() as i64;
+        }
+        let mut i = 0;
+        while i < n {
+            let pos = start + i as i64;
+            let grid = pos.div_euclid(BLOCK as i64) * BLOCK as i64;
+            let end = ((grid + BLOCK as i64 - start) as usize).min(n);
+            let mt = item.source_time_at(Tick::from_units(grid, sr as i64));
             (m.apply)(d.as_mut(), e, mt);
-        }
-        let mut chans: Vec<&mut [f32]> = input.iter_mut().map(|c| &mut c[i..end]).collect();
-        for d in chain.fx.iter_mut() {
+            let mut chans: Vec<&mut [f32]> = input.iter_mut().map(|c| &mut c[i..end]).collect();
             d.process(&mut chans);
+            i = end;
         }
-        i = end;
     }
 }
 
@@ -473,8 +485,12 @@ pub(crate) fn process_for_source(
                 }
             }
             let latency = fx.iter().map(|d| d.latency()).sum::<usize>();
-            let chain = Chain { fx, latency, next_out: a0 - pre as i64 };
-            let x0 = a0 - pre as i64;
+            let output_clock = act.iter().any(|(e, _)| graphic_eq_dsp(e).is_some());
+            // Anchor the EQ partitions to the same absolute grid on a fresh seek as on playback.
+            // At low sample rates the fixed partition delay can exceed the normal pre-roll.
+            let x0 = if output_clock { (a0 - pre.max(latency) as i64).div_euclid(BLOCK as i64) * BLOCK as i64 } else { a0 - pre as i64 };
+            let pre = (a0 - x0) as usize;
+            let chain = Chain { fx, latency, output_clock, next_out: x0 };
             (chain, read(x0 + latency as i64, pre + n), pre)
         }
     };
