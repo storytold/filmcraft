@@ -249,3 +249,59 @@ fn bin_discard_failure_keeps_work_then_recovery_keeps_only_the_other_reel() {
     assert!(recovered.path.is_none());
     recovered.shutdown();
 }
+
+#[test]
+fn failed_discard_pointer_sync_republishes_the_original_on_flush() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path());
+    let profile = dir.path().join("profile");
+    let mut s = f.open();
+    let mut cfg = crate::autosave::AutosaveConfig::new(&profile);
+    cfg.journal_debounce = std::time::Duration::from_secs(60);
+    s.start_autosave(cfg).unwrap();
+    f.edit_both(&mut s);
+    s.sync_persistence();
+    let worker = s.persistence.as_ref().unwrap();
+    assert_eq!(worker.flush().unwrap(), Some(s.revision));
+    worker.fail_next_pointer_sync();
+    let err = s.execute("project.discardBin", json!({"bin":f.selects})).unwrap_err();
+    assert!(err.to_string().contains("injected pointer sync failure"), "{err}");
+    let worker = s.persistence.take().unwrap();
+    assert_eq!(worker.flush().unwrap(), Some(s.revision));
+    worker.simulate_crash();
+    let mut recovered = Session::default();
+    recovered.start_autosave(crate::autosave::AutosaveConfig::new(&profile)).unwrap();
+    recovered.execute("file.recover", json!({})).unwrap();
+    assert_eq!(frame(&recovered.project, f.select), 24);
+    assert_eq!(frame(&recovered.project, f.cut), 12);
+    recovered.shutdown();
+}
+
+#[test]
+fn discard_nested_bin_preserves_history_before_parent_creation() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = Fixture::new(dir.path());
+    let mut s = f.open();
+    trim(&mut s, f.cut, 12);
+    let parent = s.edit("Create parent", |p, _| Ok(p.add_bin("Parent", None))).unwrap();
+    let child = s.edit("Create child", |p, _| Ok(p.add_bin("Child", Some(parent)))).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    s.execute("project.renameBin", json!({"bin":child,"name":"Unwanted"})).unwrap();
+    trim(&mut s, f.cut, 24);
+    s.execute("project.discardBin", json!({"bin":child})).unwrap();
+    assert_eq!(s.project.root.find_bin(child).unwrap().name, "Child");
+    assert_eq!(frame(&s.project, f.cut), 24);
+    while !s.history.undo.is_empty() {
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+    assert_eq!(frame(&s.project, f.cut), 0);
+    assert!(s.project.root.find_bin(parent).is_none());
+    while !s.history.redo.is_empty() {
+        s.execute("edit.redo", json!({})).unwrap();
+        if let Some(bin) = s.project.root.find_bin(child) {
+            assert_eq!(bin.name, "Child");
+        }
+    }
+    assert_eq!(frame(&s.project, f.cut), 24);
+    assert_eq!(s.project.root.find_bin(child).unwrap().name, "Child");
+}

@@ -107,8 +107,16 @@ fn bin_id(p: &Value, saved: &Project, working: &Project) -> Result<BinId> {
 fn rebased_history(history: &[crate::HistoryStep], saved: &Project, id: BinId, current: &Arc<Project>) -> Result<Vec<crate::HistoryStep>> {
     let mut result = Vec::new();
     let mut newer = current.clone();
+    let parent = scope::saved_parent(saved, id);
     for (label, previous, origin, _) in history.iter().rev() {
-        let rebased = if scope::status(previous, saved).bins.contains(&id) { Arc::new(scope::project_bin(previous, saved, id)?) } else { previous.clone() };
+        // A snapshot before the parent and child existed has no child edit to
+        // discard. Keep it intact so older unrelated edits can still be undone.
+        let predates_parent = parent.is_some_and(|p| previous.root.find_bin(p).is_none()) && previous.root.find_bin(id).is_none();
+        let rebased = if !predates_parent && scope::status(previous, saved).bins.contains(&id) {
+            Arc::new(scope::project_bin(previous, saved, id)?)
+        } else {
+            previous.clone()
+        };
         if scope::status(&newer, &rebased).dirty() {
             newer = rebased;
             result.push((label.clone(), newer.clone(), origin.clone(), None));
@@ -160,7 +168,10 @@ impl Session {
         {
             worker.replace_draft(Some(self.project.clone()), self.media.clone(), self.revision, self.path.clone()).map_err(io_error)?;
         }
-        let saved = folder.snapshot.save(&folder.project, &folder.view, &partial, &view).map_err(io_error)?;
+        let path = self.path.as_deref().ok_or_else(|| EngineError::Other("Missing project folder path".into()))?;
+        let doc = std::path::absolute(path).map_err(io_error)?;
+        let stored = folder.for_save(&partial, &doc, &self.media);
+        let saved = folder.snapshot.save(&folder.project, &folder.view, &stored, &view).map_err(io_error)?;
         folder.project = partial;
         folder.view = view;
         if !remaining {
@@ -403,6 +414,16 @@ fn folder_autosave_keeps_the_manifest_and_recovers_a_detached_draft() {
 
 #[test]
 fn folder_relink_keeps_relative_paths_and_independent_fallbacks_after_a_move() {
+    relink_after_move(false);
+}
+
+#[test]
+fn partial_save_relink_keeps_media_and_proxy_portable() {
+    relink_after_move(true);
+}
+
+#[cfg(test)]
+fn relink_after_move(partial: bool) {
     use filmcraft_format::project_folder::{ROOT, pack};
     use filmcraft_project::{ItemId, MediaRef};
     use std::fs;
@@ -416,6 +437,14 @@ fn folder_relink_keeps_relative_paths_and_independent_fallbacks_after_a_move() {
     let file = |dir: &Path, name: &str| MediaRef::File { path: dir.join(name).to_str().unwrap().into() };
     let mut s = Session::local_folder_editor();
     s.execute("file.open", json!({"path":path})).unwrap();
+    let save = |s: &mut Session| {
+        if partial {
+            let bin = s.project.root.parent_of(id).unwrap();
+            s.execute("project.saveBin", json!({"bin":bin})).unwrap();
+        } else {
+            s.execute("file.save", json!({})).unwrap();
+        }
+    };
     s.edit("Relink both paths", |p, _| {
         let m = p.item_mut(id).unwrap().as_media_mut().unwrap();
         m.media = file(&folder, "first.mov");
@@ -423,13 +452,13 @@ fn folder_relink_keeps_relative_paths_and_independent_fallbacks_after_a_move() {
         Ok(())
     })
     .unwrap();
-    s.execute("file.save", json!({})).unwrap();
+    save(&mut s);
     s.edit("Replace only the original", |p, _| {
         p.item_mut(id).unwrap().as_media_mut().unwrap().media = file(&folder, "second.mov");
         Ok(())
     })
     .unwrap();
-    s.execute("file.save", json!({})).unwrap();
+    save(&mut s);
     assert_eq!(s.execute("file.save", json!({})).unwrap()["bytes"], 0);
     let (_, saved) = FolderSnapshot::open(&path).unwrap();
     let m = saved.project.item(id).unwrap().as_media().unwrap();

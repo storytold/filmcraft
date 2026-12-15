@@ -809,6 +809,8 @@ struct Snapshot {
 }
 
 enum Msg {
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    FailNextPointerSync,
     /// The project has unsaved changes at this revision.
     Dirty(Snapshot),
     #[cfg(not(target_arch = "wasm32"))]
@@ -919,6 +921,8 @@ impl Persistence {
         let (etx, events) = channel();
         let failure = Arc::new(WorkerFailure { reported: AtomicBool::new(false), events: etx.clone() });
         let mut w = Worker {
+            #[cfg(all(test, not(target_arch = "wasm32")))]
+            fail_next_pointer_sync: false,
             data_dir: cfg.data_dir.clone(),
             session_dir: session_dir.clone(),
             local_offset: cfg.local_offset,
@@ -956,6 +960,11 @@ impl Persistence {
             thread: Some(thread),
             failure,
         })
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn fail_next_pointer_sync(&self) {
+        self.send(Msg::FailNextPointerSync);
     }
 
     pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>) {
@@ -1144,6 +1153,8 @@ fn full_volume_retries_slow_down_without_hiding_a_different_error() {
 }
 
 struct Worker {
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    fail_next_pointer_sync: bool,
     data_dir: PathBuf,
     session_dir: PathBuf,
     local_offset: fn(i64) -> i32,
@@ -1194,6 +1205,8 @@ impl Worker {
                 },
             };
             match msg {
+                #[cfg(all(test, not(target_arch = "wasm32")))]
+                Some(Msg::FailNextPointerSync) => self.fail_next_pointer_sync = true,
                 Some(Msg::Dirty(s)) => {
                     let now = Instant::now();
                     self.first_pending.get_or_insert(now);
@@ -1277,6 +1290,10 @@ impl Worker {
                     let mut pointer = CHECKPOINT.to_vec();
                     serde_json::to_writer(&mut pointer, checkpoint)?;
                     publish_pointer(&path, &pointer, || {
+                        #[cfg(test)]
+                        if std::mem::take(&mut self.fail_next_pointer_sync) {
+                            return Err(io::Error::other("injected pointer sync failure"));
+                        }
                         #[cfg(unix)]
                         File::open(&self.session_dir)?.sync_all()?;
                         Ok(())
@@ -1341,6 +1358,9 @@ impl Worker {
         let previous = std::mem::replace(&mut self.latest, snapshot);
         if let Err(e) = self.write_journal(true) {
             self.latest = previous;
+            // The pointer rename can succeed before its directory sync fails. Neither
+            // generation is confirmed: Flush and the scheduled retry must republish.
+            self.journaled = 0;
             return Err(io::Error::other(e));
         }
         Ok(())

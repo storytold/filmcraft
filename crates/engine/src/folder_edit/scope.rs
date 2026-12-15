@@ -114,6 +114,10 @@ fn copy_item(project: &mut Project, from: &Project, source: ItemId, dest: ItemId
     copy_entry(&mut project.narrations, &from.narrations, source, dest);
 }
 
+pub(super) fn saved_parent(saved: &Project, id: BinId) -> Option<BinId> {
+    Index::new(&saved.root).bins.get(&id).and_then(|(_, parent)| *parent)
+}
+
 pub(super) fn project_bin(target: &Project, from: &Project, id: BinId) -> Result<Project> {
     let old = Index::new(&target.root);
     let new = Index::new(&from.root);
