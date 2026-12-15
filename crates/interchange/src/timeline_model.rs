@@ -1003,6 +1003,7 @@ fn export_shared(
 ) -> crate::Result<String> {
     crate::warn_marker_metadata_loss(project, seq, report);
     warn_mono_convolution_reverb(project, seq, report);
+    warn_old_stereo_expander_pan(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
     let catalog = FilmCatalog;
@@ -1048,7 +1049,8 @@ fn write_reference_signs(project: &mut shared::Project) {
 
 /// The other half of [`write_reference_signs`]: FCP7 XML, FCPXML and Premiere projects hold the
 /// reference's directions, so every instance read from them carries the flag (and a Convolution
-/// Reverb the true-stereo flag; its mono sum has no values to turn round on the way out).
+/// Reverb the true-stereo flag, a Stereo Expander the pan-law flag; neither the mono sum nor the
+/// old pan law has values to turn round on the way out).
 fn read_reference_signs(project: &mut film::Project) {
     for item in project.items.values_mut() {
         let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
@@ -1060,6 +1062,10 @@ fn read_reference_signs(project: &mut film::Project) {
                 // the reference keeps the channels of a Convolution Reverb apart (#6503)
                 if e.effect == "convolution_reverb" {
                     e.params.insert(film::effect::REFERENCE_STEREO.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+                // and pans a Stereo Expander with its own law (#6509)
+                if e.effect == "stereo_expander" {
+                    e.params.insert(film::effect::REFERENCE_PAN.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
             }
         }
@@ -1077,6 +1083,25 @@ fn warn_mono_convolution_reverb(project: &film::Project, seq: film::ItemId, repo
     });
     if mono {
         report.warn("A Convolution Reverb in this project sums its input to mono. This format cannot keep that: the file's reader keeps the channels apart. Use a FilmCraft project or OTIO to retain the mono sum.");
+    }
+}
+
+/// A Stereo Expander saved before FilmCraft took the reference's pan law (no `reference_pan` flag)
+/// pans only its mid signal. At a Center Channel Pan of 0 both laws sound the same; anywhere else
+/// the file's reader pans with the reference's law, so the effect comes back different. These
+/// formats have no place for the flag. One note covers every sequence the file writes.
+fn warn_old_stereo_expander_pan(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let nonzero = |v: &film::ParamValue| v.as_f64().is_some_and(|x| x != 0.0);
+    let off_centre = |p: &film::Param| if p.keyframes.is_empty() { nonzero(&p.value) } else { p.keyframes.iter().any(|k| nonzero(&k.value)) };
+    let old = written_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|q| {
+        q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| {
+            e.effect == "stereo_expander"
+                && !matches!(e.params.get(film::effect::REFERENCE_PAN).map(|p| &p.value), Some(film::ParamValue::Bool(true)))
+                && e.params.get("center_pan").is_some_and(off_centre)
+        })
+    });
+    if old {
+        report.warn("A Stereo Expander in this project pans with FilmCraft's earlier Center Channel Pan law, which leaves the side signal in place. This format cannot keep that: the file's reader also pans the side signal. Use a FilmCraft project or OTIO to retain the earlier pan.");
     }
 }
 
