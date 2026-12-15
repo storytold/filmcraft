@@ -1002,6 +1002,7 @@ fn export_shared(
     export: SharedExport,
 ) -> crate::Result<String> {
     crate::warn_marker_metadata_loss(project, seq, report);
+    warn_mono_convolution_reverb(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
     let catalog = FilmCatalog;
@@ -1051,7 +1052,8 @@ fn write_reference_signs(project: &mut shared::Project) {
 }
 
 /// The other half of [`write_reference_signs`]: FCP7 XML, FCPXML and Premiere projects hold the
-/// reference's directions, so every instance read from them carries the flag.
+/// reference's directions, so every instance read from them carries the flag (and a Convolution
+/// Reverb the true-stereo flag; its mono sum has no values to turn round on the way out).
 fn read_reference_signs(project: &mut film::Project) {
     for item in project.items.values_mut() {
         let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
@@ -1060,9 +1062,55 @@ fn read_reference_signs(project: &mut film::Project) {
                 if !film::effect::reference_sign_params(&e.effect).is_empty() {
                     e.params.insert(film::effect::REFERENCE_SIGN.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
+                // the reference keeps the channels of a Convolution Reverb apart (#6503)
+                if e.effect == "convolution_reverb" {
+                    e.params.insert(film::effect::REFERENCE_STEREO.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
             }
         }
     }
+}
+
+/// A Convolution Reverb saved before FilmCraft kept the channels apart (no `reference_stereo` flag)
+/// sums its input to mono. These formats have no place for the flag, and their readers keep the
+/// channels apart, so the reverb comes back different. One note covers all of them.
+fn warn_mono_convolution_reverb(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let mono = written_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|q| {
+        q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| {
+            e.effect == "convolution_reverb" && !matches!(e.params.get(film::effect::REFERENCE_STEREO).map(|p| &p.value), Some(film::ParamValue::Bool(true)))
+        })
+    });
+    if mono {
+        report.warn("A Convolution Reverb in this project sums its input to mono. This format cannot keep that: the file's reader keeps the channels apart. Use a FilmCraft project or OTIO to retain the mono sum.");
+    }
+}
+
+/// `root` and every sequence its clips reach (nested sequence items, subclip parents), each once,
+/// in a stable order. A sequence no clip reaches is not written, so it is not listed. Cycle-safe
+/// through the visited set alone, with no depth cap: `to_project` writes a nested child at any depth.
+/// Same signature and semantics as `written_sequences` in PR #6488, so the two merge to one.
+fn written_sequences(project: &film::Project, root: film::ItemId) -> Vec<film::ItemId> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    let mut level = vec![root];
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        for id in level {
+            if !seen.insert(id) {
+                continue;
+            }
+            match project.items.get(&id).map(|i| &i.kind) {
+                Some(film::ItemKind::Sequence(q)) => {
+                    out.push(id);
+                    next.extend(q.all_tracks().flat_map(|t| t.items.iter().map(|c| c.item)));
+                }
+                Some(film::ItemKind::Subclip { parent, .. }) => next.push(*parent),
+                _ => {}
+            }
+        }
+        level = next;
+    }
+    out
 }
 
 /// Warn when a connected clip's `lane` is not an `i32`.
