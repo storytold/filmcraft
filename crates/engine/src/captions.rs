@@ -473,13 +473,66 @@ fn export(s: &mut Session, p: &Value) -> Result<Value> {
     let mut doc: Document = filmcraft_captions::document_from_track(track, Tick::ZERO);
     doc.start_timecode = start_label(seq); // SCC and MCC count from it
     let df = bool_p(p, "dropFrame").unwrap_or(true);
-    let opts =
+    let mut opts =
         filmcraft_captions::write_options(df, Some(filmcraft_captions::FrameRate { num: seq.settings.frame_rate.num, den: seq.settings.frame_rate.den }));
-    let bytes = filmcraft_captions::write(&doc, format, opts);
+    if bool_p(p, "everyFrame").unwrap_or(false) {
+        // to where an Entire Sequence export of the programme ends, which renders at least a frame
+        let end = seq.export_end(Tick::ZERO).max(seq.settings.frame_rate.frame_duration());
+        opts.every_frame_until = Some(every_frame_until("captions.export", "everyFrame", format, seq.settings.frame_rate, end)?);
+    }
     let warnings = filmcraft_captions::charset_warnings(&doc, format, opts);
     let n = doc.cues.len();
-    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(e.to_string()))?;
-    Ok(json!({"path": path, "format": format.name(), "captions": n, "bytes": bytes.len(), "warnings": warnings}))
+    let bytes = write_streamed(s, &path, &doc, format, opts).map_err(|e| EngineError::Other(e.to_string()))?;
+    Ok(json!({"path": path, "format": format.name(), "captions": n, "bytes": bytes, "warnings": warnings}))
+}
+
+/// The end of an MCC with a packet on every frame (`option` asked for it) up to `end`, for
+/// [`WriteOptions::every_frame_until`](filmcraft_captions::WriteOptions::every_frame_until). MCC is
+/// written at 29.97 fps, so there is one packet per video frame only when `rate`, the sequence's or
+/// the export's, is 29.97 fps: any other rate is refused, as is another format or more than the 24
+/// hours an MCC time code counts.
+pub(crate) fn every_frame_until(cmd: &str, option: &str, format: Format, rate: filmcraft_time::FrameRate, end: Tick) -> Result<Tick> {
+    let mcc = filmcraft_captions::mcc::RATE;
+    if format != Format::Mcc {
+        return Err(bad(cmd, format!("`{option}` is for MCC files, not {}", format.name())));
+    }
+    if rate != mcc {
+        return Err(bad(cmd, format!("`{option}` needs {mcc} video, as MCC is written at {mcc}, and this is {rate}")));
+    }
+    if end > mcc.tick_of(filmcraft_captions::mcc::MAX_PADDED_FRAMES) {
+        return Err(bad(cmd, format!("`{option}` covers at most 24 hours, and this is longer")));
+    }
+    Ok(end)
+}
+
+/// Write `doc` to `path` as it is made, so an MCC with a packet on every frame of a long programme
+/// is never held in memory. Returns the bytes written.
+pub(crate) fn write_streamed(s: &Session, path: &str, doc: &Document, format: Format, opts: filmcraft_captions::WriteOptions) -> std::io::Result<u64> {
+    let mut bytes = 0u64;
+    s.services.write_file_with(path, &mut |out: &mut dyn std::io::Write| -> std::io::Result<()> {
+        let mut out = Counted { inner: out, bytes: 0 };
+        filmcraft_captions::write_to(&mut out, doc, format, opts)?;
+        bytes = out.bytes;
+        Ok(())
+    })?;
+    Ok(bytes)
+}
+
+/// A writer that counts the bytes it passes on.
+struct Counted<'a> {
+    inner: &'a mut dyn std::io::Write,
+    bytes: u64,
+}
+
+impl std::io::Write for Counted<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.bytes = self.bytes.saturating_add(n as u64);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 fn delta_p(s: &Session, p: &Value) -> Option<Tick> {
@@ -890,7 +943,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Captions…",
             &["File", "Export"],
             None,
-            r#"{"path":str,"format":"srt|vtt|scc|mcc|stl|ttml|dfxp"? (default: from the extension),"track":id|"C1"?,"dropFrame":bool=true}"#,
+            r#"{"path":str,"format":"srt|vtt|scc|mcc|stl|ttml|dfxp"? (default: from the extension),"track":id|"C1"?,"dropFrame":bool=true,"everyFrame":bool=false (MCC, 29.97 fps sequences: a packet on every frame to the end of the programme)}"#,
             has_caption_track,
             export,
         ),

@@ -3,9 +3,7 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use super::cards::{Card, V3, eye, focal_for};
-use super::{
-    Tx, bell, ease_in, ease_in_out, ease_out, hash, line_frame, mid_mix, mix, mix_frames, over, paint, scale4, shutter, smoothstep, temporal, zoom_frame,
-};
+use super::{Tx, bell, ease_in, ease_in_out, ease_out, hash, line_frame, mix, mix_frames, over, paint, scale4, shutter, smoothstep, temporal, zoom_frame};
 use crate::image::Image;
 
 /// One textured card in a 3D scene.
@@ -578,7 +576,14 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let rot = t.num("rotation").to_radians();
             let mb = t.frac("motion_blur");
             let p = t.p;
-            let k = mid_mix(p);
+            // Position divides the time outside the dissolve between A and B. A full
+            // dissolve spans the shot, and older edits keep the original 30–70% mix.
+            let duration = t.frac("dissolve_duration").clamp(0.0, 1.0);
+            let position = t.frac("dissolve_position").clamp(0.0, 1.0);
+            let rest = 1.0 - duration;
+            let start = rest * position;
+            let end = if duration == 0.0 { start } else { 1.0 - rest * (1.0 - position) };
+            let k = smoothstep(start, end, p);
             // A pushes in and turns; B arrives from the same push, settling to rest
             let (za, ra) = (1.0 + zoom * ease_in(p.min(0.7) / 0.7), rot * ease_in(p));
             let (zb, rb) = (1.0 + zoom * (1.0 - ease_out(((p - 0.3) / 0.7).clamp(0.0, 1.0))), -rot * (1.0 - ease_out(p)));
