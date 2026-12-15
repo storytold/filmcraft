@@ -1317,7 +1317,7 @@ pub(crate) fn import_fcpxml(text: &str, opts: &crate::ImportOptions, report: &mu
 }
 /// The sequences an export of `root` writes: `root` and the sequences nested in it, each once, down to
 /// 16 levels of nesting. A sequence nothing reachable uses is not written.
-fn written_sequences(project: &film::Project, root: film::ItemId) -> Vec<&film::Sequence> {
+fn lens_export_sequences(project: &film::Project, root: film::ItemId) -> Vec<&film::Sequence> {
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
     let mut level = vec![root];
@@ -1344,7 +1344,7 @@ fn written_sequences(project: &film::Project, root: film::ItemId) -> Vec<&film::
 /// Alpha counts as off, as it renders.
 fn warn_lens_export_loss(project: &film::Project, seq: film::ItemId, fcpxml: bool, report: &mut crate::Report) {
     let (mut picture, mut fill) = (0u32, 0u32);
-    for e in written_sequences(project, seq).into_iter().flat_map(|s| s.all_tracks()).flat_map(|t| &t.items).flat_map(|it| &it.effects) {
+    for e in lens_export_sequences(project, seq).into_iter().flat_map(|s| s.all_tracks()).flat_map(|t| &t.items).flat_map(|it| &it.effects) {
         if e.effect != "lens_distortion" {
             continue;
         }
