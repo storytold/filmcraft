@@ -99,6 +99,9 @@ impl EffectDef {
         if self.id == "fft_filter" {
             params.insert(FFT_LINEAR_HZ.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if self.id == "four_color_gradient" && self.param("blend").is_some_and(|p| matches!(p.kind, ParamKind::Float { unit: "px", .. })) {
+            params.insert(FOUR_COLOR_BLEND_PX.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
@@ -130,6 +133,13 @@ pub const REFERENCE_STEREO: &str = "reference_stereo";
 
 /// Hidden flag that makes the FFT Filter's Linear setting interpolate gains in hertz (#6500).
 pub const FFT_LINEAR_HZ: &str = "fft_linear_hz";
+
+/// Hidden flag that gives new 4-Color Gradients a Blend radius in pixels. Saved instances without
+/// the flag keep their previous distance exponent.
+pub const FOUR_COLOR_BLEND_PX: &str = "four_color_blend_px";
+
+/// Bounds of Blend for the pixel-radius model.
+pub const FOUR_COLOR_BLEND_RANGE: (f64, f64) = (5.0, 10000.0);
 
 /// The parameters whose sign [`REFERENCE_SIGN`] turns round, for the effects that carry it:
 /// VR Projection's Pan (#6340) and 3D Rotate's X and Y Rotation (#6331). Empty for every other
@@ -238,7 +248,23 @@ pub fn unpack_steps(s: &str) -> Option<Vec<[f32; 4]>> {
 
 impl EffectInstance {
     pub fn def(&self) -> Option<&'static EffectDef> {
-        find_effect(&self.effect)
+        let def = find_effect(&self.effect)?;
+        if def.id == "four_color_gradient" && !self.uses_four_color_blend_radius() {
+            static LEGACY_GRADIENT: OnceLock<EffectDef> = OnceLock::new();
+            return Some(LEGACY_GRADIENT.get_or_init(|| {
+                let mut legacy = def.clone();
+                if let Some(blend) = legacy.params.iter_mut().find(|p| p.id == "blend") {
+                    blend.kind = f("blend", "Blend", 100.0, 1.0, 1000.0, "").kind;
+                }
+                legacy
+            }));
+        }
+        Some(def)
+    }
+
+    /// Whether Blend represents a radius in authored pixels.
+    pub fn uses_four_color_blend_radius(&self) -> bool {
+        self.param(FOUR_COLOR_BLEND_PX).and_then(|p| p.value.as_bool()) == Some(true)
     }
     pub fn param(&self, id: &str) -> Option<&Param> {
         self.params.get(id)
@@ -922,7 +948,7 @@ fn build_effects() -> Vec<EffectDef> {
                 col("c3", "Color 3", [1.0, 0.0, 1.0, 1.0]),
                 pt("p4", "Point 4", f64::NAN, f64::NAN),
                 col("c4", "Color 4", [0.0, 0.0, 1.0, 1.0]),
-                f("blend", "Blend", 100.0, 1.0, 1000.0, ""),
+                f("blend", "Blend", 100.0, FOUR_COLOR_BLEND_RANGE.0, FOUR_COLOR_BLEND_RANGE.1, "px"),
                 f("opacity", "Opacity", 100.0, 0.0, 100.0, "%"),
             ],
         ),
@@ -1096,6 +1122,20 @@ pub fn intrinsic_audio() -> Vec<EffectInstance> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn four_color_gradient_authoring_uses_the_range_for_its_blend_model() {
+        let fresh = find_effect("four_color_gradient").unwrap().instance();
+        let mut saved = fresh.clone();
+        saved.params.remove(FOUR_COLOR_BLEND_PX);
+        let blend_bounds = |effect: &EffectInstance| {
+            let ParamKind::Float { min, max, .. } = effect.def().unwrap().param("blend").unwrap().kind else { panic!("Blend must be a scalar") };
+            (min, max)
+        };
+        assert_eq!(blend_bounds(&fresh), (5.0, 10000.0));
+        assert_eq!(blend_bounds(&saved), (1.0, 1000.0));
+        assert!(!saved.def().unwrap().instance().params.contains_key(FOUR_COLOR_BLEND_PX));
+    }
+
     /// #6406: new Highpass and Lowpass instances start at the reference cutoff, while an instance
     /// or preset saved without its cutoff keeps the cutoff it had before.
     #[test]
@@ -1120,7 +1160,7 @@ mod tests {
             // every declared parameter, and nothing else but the hidden reference flags
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
-            assert!(extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, FFT_LINEAR_HZ].contains(&k.as_str())), "{}: {extra:?}", e.id);
+            assert!(extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, FFT_LINEAR_HZ, FOUR_COLOR_BLEND_PX].contains(&k.as_str())), "{}: {extra:?}", e.id);
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");

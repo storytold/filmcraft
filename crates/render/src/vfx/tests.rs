@@ -555,26 +555,58 @@ fn four_color_gradient_points_default_to_the_old_positions_and_move() {
     let (w, h) = (40usize, 24usize);
     let base = Image::filled(w, h, [0.0, 0.0, 0.0, 1.0]);
     let (fw, fh) = (w as f64, h as f64);
-    let old = run("four_color_gradient", &inst("four_color_gradient"), &base, &cx());
+    let saved = || {
+        let mut effect = inst("four_color_gradient");
+        effect.params.remove(filmcraft_project::effect::FOUR_COLOR_BLEND_PX);
+        effect
+    };
+    let old = run("four_color_gradient", &saved(), &base, &cx());
     // a project saved before the points existed has no such params
-    let mut legacy = inst("four_color_gradient");
+    let mut legacy = saved();
     for id in ["p1", "p2", "p3", "p4"] {
         assert!(legacy.params.remove(id).is_some(), "no {id}");
     }
     assert_eq!(max_diff(&old, &run("four_color_gradient", &legacy, &base, &cx())), 0.0, "a project without the points renders as before");
     // the defaults are the corners of the inner quarter box the gradient always used
-    let mut explicit = inst("four_color_gradient");
+    let mut explicit = saved();
     for (id, (x, y)) in [("p1", (0.25, 0.25)), ("p2", (0.75, 0.25)), ("p3", (0.25, 0.75)), ("p4", (0.75, 0.75))] {
         set(&mut explicit, id, ParamValue::Vec2(Vec2::new(x * fw, y * fh)));
     }
     assert!(max_diff(&old, &run("four_color_gradient", &explicit, &base, &cx())) < 1e-5, "the default points are the old positions");
     // moving the fourth point pulls its colour across the frame
-    let mut moved = inst("four_color_gradient");
+    let mut moved = saved();
     set(&mut moved, "p4", ParamValue::Vec2(Vec2::new(0.25 * fw, 0.75 * fh)));
     let m = run("four_color_gradient", &moved, &base, &cx());
     assert!(max_diff(&old, &m) > 0.05, "moving Point 4 changes the picture");
     let (a, b) = (old.get(w / 4, 3 * h / 4), m.get(w / 4, 3 * h / 4));
     assert!(a[0] - b[0] > 0.3, "the pixel at the moved point loses Color 3's red to Color 4 (blue): {a:?} {b:?}");
+}
+
+#[test]
+fn four_color_gradient_blend_softens_new_points_and_keeps_saved_curves() {
+    let plate = solid(321, 181, [0.6; 3]);
+    let mut effect = inst("four_color_gradient");
+    for (id, x, y) in [("p1", 32.5, 18.5), ("p2", 288.5, 18.5), ("p3", 32.5, 162.5), ("p4", 288.5, 162.5)] {
+        set(&mut effect, id, ParamValue::Vec2(Vec2::new(x, y)));
+    }
+    set(&mut effect, "c1", ParamValue::Color([1.0; 4]));
+    for id in ["c2", "c3", "c4"] {
+        set(&mut effect, id, ParamValue::Color([0.0, 0.0, 0.0, 1.0]));
+    }
+    let draw = |e: &EffectInstance| run("four_color_gradient", e, &plate, &cx());
+    setf(&mut effect, "blend", 25.0);
+    let sharp = enc_px(&draw(&effect), 32, 18)[0];
+    setf(&mut effect, "blend", 100.0);
+    let soft = draw(&effect);
+    assert!(enc_px(&soft, 32, 18)[0] < sharp - 0.1, "higher Blend gives more weight to the neighboring colors");
+    assert!(close(enc_px(&soft, 160, 90)[0], 0.25, 1e-5), "equidistant colors mix in encoded RGB");
+    assert!(enc_px(&soft, 32, 18)[0] > enc_px(&soft, 288, 162)[0], "the white point dominates nearby");
+
+    effect.params.remove(filmcraft_project::effect::FOUR_COLOR_BLEND_PX);
+    let legacy_tight = enc_px(&draw(&effect), 32, 18)[0];
+    setf(&mut effect, "blend", 25.0);
+    let legacy_broad = enc_px(&draw(&effect), 32, 18)[0];
+    assert!(legacy_tight > legacy_broad, "the saved curve keeps its previous exponent");
 }
 
 #[test]

@@ -1004,6 +1004,7 @@ fn export_shared(
     crate::warn_marker_metadata_loss(project, seq, report);
     warn_mono_convolution_reverb(project, seq, report);
     warn_saved_fft_curves(project, seq, report);
+    warn_saved_four_color_gradients(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
     let catalog = FilmCatalog;
@@ -1065,6 +1066,9 @@ fn read_reference_signs(project: &mut film::Project) {
                 if e.effect == "fft_filter" {
                     e.params.insert(film::effect::FFT_LINEAR_HZ.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
+                if e.effect == "four_color_gradient" {
+                    e.params.insert(film::effect::FOUR_COLOR_BLEND_PX.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
             }
         }
     }
@@ -1081,6 +1085,38 @@ fn warn_mono_convolution_reverb(project: &film::Project, seq: film::ItemId, repo
     });
     if mono {
         report.warn("A Convolution Reverb in this project sums its input to mono. This format cannot keep that: the file's reader keeps the channels apart. Use a FilmCraft project or OTIO to retain the mono sum.");
+    }
+}
+
+fn warn_saved_four_color_gradients(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let legacy = written_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|q| {
+        q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| e.effect == "four_color_gradient" && !e.uses_four_color_blend_radius())
+    });
+    if legacy {
+        report.warn("A saved 4-Color Gradient uses the earlier Blend falloff. Use a FilmCraft project or OTIO to keep its appearance when reopening.");
+    }
+}
+
+fn warn_fcpxml_four_color_parameters(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let lossy = written_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|q| {
+        q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).filter(|e| e.effect == "four_color_gradient").any(|e| {
+            e.def().is_some_and(|def| {
+                def.params.iter().any(|d| {
+                    e.param(d.id).is_some_and(|p| {
+                        !p.keyframes.is_empty()
+                            || match &p.value {
+                                film::ParamValue::Vec2(point) => point.x.is_finite() || point.y.is_finite(),
+                                film::ParamValue::Color(_) => p.value != d.default,
+                                _ => false,
+                            }
+                    })
+                })
+            })
+        })
+    });
+    if lossy {
+        report
+            .warn("FCPXML cannot retain explicit 4-Color Gradient points, custom colors or parameter keyframes. Use a FilmCraft project or OTIO to keep them.");
     }
 }
 
@@ -1377,6 +1413,7 @@ pub(crate) fn import_fcpxml(text: &str, opts: &crate::ImportOptions, report: &mu
     Ok(imported)
 }
 pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
+    warn_fcpxml_four_color_parameters(project, seq, report);
     let version = match opts.fcpxml_version {
         crate::FcpxmlVersion::V1_9 => craft_timeline::FcpxmlVersion::V1_9,
         crate::FcpxmlVersion::V1_10 => craft_timeline::FcpxmlVersion::V1_10,
