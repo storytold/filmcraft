@@ -64,6 +64,7 @@ pub fn export(project: &Project, sequence: ItemId, opts: &AafOptions) -> Result<
     let name = opts.name.clone().or_else(|| project.item(sequence).map(|i| i.name.clone())).unwrap_or_else(|| "Sequence".into());
     let doc = comp::from_project(project, sequence, &name, &opts.media, comp::Nests::Compositions, &mut report)?;
     crate::warn_saved_fades(project.sequence(sequence).into_iter().flat_map(filmcraft_project::Sequence::all_tracks), &mut report);
+    crate::warn_saved_bars(project.sequence(sequence).into_iter().flat_map(|q| &q.video_tracks), &mut report);
     let identity = craft_aaf::Identity {
         company: "FilmCraft",
         product: "FilmCraft",
