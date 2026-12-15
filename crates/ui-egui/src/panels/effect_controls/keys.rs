@@ -174,6 +174,18 @@ pub(crate) fn prune(app: &mut FilmcraftApp, clips: &[ClipId]) {
     app.ui.keyframe_selection = retained;
 }
 
+/// Delete the same editable keys whether the lane or the panel received the shortcut.
+pub(crate) fn delete_selection(app: &mut FilmcraftApp) {
+    let clips: Vec<_> = super::selected_clips(app).iter().map(|(clip, _, _)| *clip).collect();
+    prune(app, &clips);
+    if !app.ui.keyframe_selection.is_empty() {
+        match app.session.execute("effects.deleteKeyframes", json!({"keyframes": app.ui.keyframe_selection})) {
+            Ok(_) => app.ui.keyframe_selection.clear(),
+            Err(error) => app.ui.status = error.to_string(),
+        }
+    }
+}
+
 /// Applies only the key events reported by this pass. When `copy` (Alt held for the
 /// drag) a commit duplicates the selected keys instead of moving them, as in Premiere's
 /// Effect Controls: originals stay, the drop creates copies, one undo step selects the copies.
@@ -191,14 +203,7 @@ pub(crate) fn apply(app: &mut FilmcraftApp, keys: &KeyEvents, refs: &[KeyframeRe
         }
     }
     if keys.delete {
-        let clips: Vec<_> = super::selected_clips(app).iter().map(|(clip, _, _)| *clip).collect();
-        prune(app, &clips);
-        if !app.ui.keyframe_selection.is_empty() {
-            match app.session.execute("effects.deleteKeyframes", json!({"keyframes": app.ui.keyframe_selection})) {
-                Ok(_) => app.ui.keyframe_selection.clear(),
-                Err(error) => app.ui.status = error.to_string(),
-            }
-        }
+        delete_selection(app);
         return;
     }
     if let Some(event) = &keys.delta {
