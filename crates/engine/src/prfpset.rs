@@ -454,6 +454,15 @@ fn parse_component<'a, 'input>(
 ) -> Result<(EffectInstance, Vec<String>), String> {
     let def = find_effect(effect_id).ok_or_else(|| effect_id.to_string())?;
     let mut instance = def.instance();
+    // XML presets predate FilmCraft's motion clock. Only the original endpoint
+    // controls participate in name and index mapping, including unnamed parameters.
+    let mut params = def.params.as_slice();
+    if let Some(mode) = instance.params.get_mut("motion_mode") {
+        mode.value = ParamValue::Choice(0);
+        if let Some(last) = params.iter().position(|p| p.id == "reverse") {
+            params = &params[last + 1..];
+        }
+    }
     let bypass = component.descendants().find(|n| n.tag_name().name() == "Bypass").and_then(|n| n.text()).is_some_and(parse_bool);
     if bypass {
         instance.enabled = false;
@@ -467,11 +476,11 @@ fn parse_component<'a, 'input>(
 
     let mut dropped: Vec<String> = Vec::new();
     let mut used: HashSet<String> = HashSet::new();
-    let Some(params) = component.descendants().find(|n| n.tag_name().name() == "Params") else {
+    let Some(xml_params) = component.descendants().find(|n| n.tag_name().name() == "Params") else {
         return Ok((instance, dropped));
     };
     let is_adbe = match_name.starts_with("AE.ADBE") || match_name.starts_with("ADBE");
-    for param in params.children().filter(|n| n.tag_name().name() == "Param") {
+    for param in xml_params.children().filter(|n| n.tag_name().name() == "Param") {
         let index = param.attribute("Index").and_then(parse_usize).unwrap_or(0);
         let Some(node) = param.attribute("ObjectRef").and_then(|r| objects.get(r)).copied() else { continue };
         let Some(raw) = RawParam::read(node) else { continue };
@@ -481,7 +490,7 @@ fn parse_component<'a, 'input>(
             continue;
         }
         let label = || if raw.name.trim().is_empty() { format!("parameter {}", raw.id) } else { raw.name.trim().to_string() };
-        let Some(target) = resolve_param(def, effect_id, match_name, raw.id, index, &raw.name, &used) else {
+        let Some(target) = resolve_param(params, effect_id, match_name, raw.id, index, &raw.name, &used) else {
             dropped.push(label());
             continue;
         };
@@ -667,32 +676,24 @@ fn loose_effect_eq(a: &str, b: &str) -> bool {
 // ---------------------------------------------------------------- param mapping
 
 /// Resolve a Premiere parameter name or ID to an effect's parameter definition.
-fn resolve_param(
-    def: &filmcraft_project::EffectDef,
-    effect_id: &str,
-    match_name: &str,
-    id: i32,
-    index: usize,
-    name: &str,
-    used: &HashSet<String>,
-) -> Option<&'static str> {
+fn resolve_param(params: &[ParamDef], effect_id: &str, match_name: &str, id: i32, index: usize, name: &str, used: &HashSet<String>) -> Option<&'static str> {
     if (match_name.starts_with("AE.ADBE") || match_name.starts_with("ADBE"))
         && let Some(target) = param_by_premiere_id(effect_id, id)
     {
         if target.is_empty() {
             return None;
         }
-        if def.param(target).is_some() && !used.contains(target) {
+        if params.iter().any(|p| p.id == target) && !used.contains(target) {
             return Some(target);
         }
     }
     let key = compact(name);
     if !key.is_empty() {
-        if let Some(p) = def.params.iter().find(|p| !used.contains(p.id) && (compact(p.label) == key || compact(p.id) == key)) {
+        if let Some(p) = params.iter().find(|p| !used.contains(p.id) && (compact(p.label) == key || compact(p.id) == key)) {
             return Some(p.id);
         }
         for target in param_synonyms(effect_id, &key) {
-            if def.param(target).is_some() && !used.contains(target) {
+            if params.iter().any(|p| p.id == target) && !used.contains(target) {
                 return Some(target);
             }
         }
@@ -701,8 +702,8 @@ fn resolve_param(
     // so fall back to the parameter at the same index only when the names gave us nothing and the
     // effect is small enough that a positional match cannot silently mix up a large parameter list.
     if key.is_empty()
-        && def.params.len() <= 8
-        && let Some(p) = def.params.get(index)
+        && params.len() <= 8
+        && let Some(p) = params.get(index)
         && !used.contains(p.id)
     {
         return Some(p.id);

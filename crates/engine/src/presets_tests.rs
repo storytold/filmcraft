@@ -435,6 +435,32 @@ fn file_import_detects_and_integrates_prfpset() {
 }
 
 #[test]
+fn xml_motion_presets_keep_endpoint_mode() {
+    use filmcraft_project::effect::MotionMode;
+    for id in ["spin", "rotate_3d", "grow", "shrink", "move"] {
+        let mut xml = SAMPLE_PRFPSET_XML.replace("ae.adbe black and white", id);
+        if id == "spin" {
+            xml = xml.replace("</Component>", r#"<Params><Param Index="0" ObjectRef="7"/></Params></Component>"#).replace(
+                "</PremiereData>",
+                r#"<Parameter ObjectID="7"><Name>Rotation Amount</Name><CurrentValue>180</CurrentValue></Parameter></PremiereData>"#,
+            );
+        }
+        let parsed = crate::presets::parse_file_detailed(xml.as_bytes()).unwrap();
+        let effect = &parsed.presets[0].effects[0];
+        assert_eq!(effect.effect, id);
+        if id == "spin" {
+            assert_eq!(effect.params["amount"].value, filmcraft_project::ParamValue::Float(180.0));
+        }
+        assert_eq!(effect.motion_mode(), MotionMode::Endpoints, "{id}");
+        if id == "spin" {
+            let unnamed = xml.replace("<Name>Rotation Amount</Name>", "");
+            let parsed = crate::presets::parse_file_detailed(unnamed.as_bytes()).unwrap();
+            assert_eq!(parsed.presets[0].effects[0].params["amount"].value, filmcraft_project::ParamValue::Float(180.0));
+        }
+    }
+}
+
+#[test]
 fn parse_prfpset_extracts_presets_cleanly() {
     let parsed = crate::presets::parse_file_detailed(SAMPLE_PRFPSET_XML.as_bytes()).expect("parse sample prfpset");
     assert_eq!(parsed.presets.len(), 1);

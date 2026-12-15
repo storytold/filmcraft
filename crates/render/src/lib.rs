@@ -374,9 +374,9 @@ fn adjustment_layer(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
         match vfx::film_time_format(e) {
             Some(display) => {
                 let own = format_time(t, ss.frame_rate, ss.drop_frame, display, ss.sample_rate as i64);
-                mask::apply_effect(&mut adj, e, &effects::FxCtx { timecode: &own, ..cx });
+                mask::apply_for_clip(&mut adj, e, &effects::FxCtx { timecode: &own, ..cx }, item.duration.seconds());
             }
-            None => mask::apply_effect(&mut adj, e, &cx),
+            None => mask::apply_for_clip(&mut adj, e, &cx, item.duration.seconds()),
         }
     }
     let (op, bl) = opacity_blend(item, mt);
@@ -674,7 +674,7 @@ pub(crate) fn item_layer_ex(
             if filmcraft_media::cancel::cancelled() {
                 return None;
             }
-            mask::apply_effect(&mut layer, e, &cx);
+            mask::apply_for_clip(&mut layer, e, &cx, item.duration.seconds());
         }
     }
     mask::apply_opacity_masks(&mut layer, item, mt, mask_scale);

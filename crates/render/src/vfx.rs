@@ -141,7 +141,7 @@ impl FxEnv for ItemEnv<'_> {
                 break;
             }
             if e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e) && !is_temporal(&e.effect) {
-                crate::mask::apply_effect(&mut img, e, &cx);
+                crate::mask::apply_for_clip(&mut img, e, &cx, self.clip_seconds());
             }
         }
         Some(img)
@@ -532,6 +532,10 @@ pub(crate) fn clip_progress(cx: &FxCtx) -> f64 {
 
 /// Apply `e` if it is one of the effects implemented here; returns `false` for anything else.
 pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
+    apply_for_clip(img, e, cx, cx.env.map_or(0.0, |env| env.clip_seconds()))
+}
+
+pub(crate) fn apply_for_clip(img: &mut Image, e: &EffectInstance, cx: &FxCtx, duration: f64) -> bool {
     let alias = |img: &mut Image, base: &str| {
         let mut a = e.clone();
         a.effect = base.to_string();
@@ -557,10 +561,10 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
         "magnify" | "magnify_legacy" => distort::magnify(img, e, cx),
         "spherize" => distort::spherize(img, e, cx),
         "turbulent_displace" => distort::turbulent_displace(img, e, cx),
-        "rotate_3d" => distort::rotate_3d(img, e, cx),
-        "grow" | "shrink" => distort::grow(img, e, cx),
-        "move" => distort::move_fx(img, e, cx),
-        "spin" => distort::spin(img, e, cx),
+        "rotate_3d" => distort::rotate_3d(img, e, cx, duration),
+        "grow" | "shrink" => distort::grow(img, e, cx, duration),
+        "move" => distort::move_fx(img, e, cx, duration),
+        "spin" => distort::spin(img, e, cx, duration),
         "wiggle" => distort::wiggle(img, e, cx),
         "camera_shake" => distort::camera_shake(img, e, cx),
         "transform" if bv(e, "shutter_override") && fv(e, "shutter_angle", cx) > 0.5 => distort::transform_fx(img, e, cx),

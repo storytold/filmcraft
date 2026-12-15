@@ -1213,6 +1213,25 @@ fn transform_clock_reverses_the_travel_without_rewriting_endpoints() {
 }
 
 #[test]
+fn transform_clock_reverse_changes_travel_but_not_keyframe_time() {
+    let mut e = inst("spin");
+    setf(&mut e, "rate", 0.0);
+    e.params.get_mut("initial").unwrap().keyframes = vec![
+        Keyframe::new(Tick::from_seconds_f64(2.0), ParamValue::Float(0.0)),
+        Keyframe::new(Tick::from_seconds_f64(2.0 + 89.0 / 30.0), ParamValue::Float(90.0)),
+    ];
+    let first = transform_frame(&e, 90, 0);
+    let last = transform_frame(&e, 90, 89);
+    assert!(max_diff(&first, &last) > 0.1);
+    set(&mut e, "reverse", ParamValue::Bool(true));
+    assert!(max_diff(&first, &transform_frame(&e, 90, 0)) < 1e-5);
+    assert!(max_diff(&last, &transform_frame(&e, 90, 89)) < 1e-5);
+    setf(&mut e, "rate", 5.0);
+    assert!(max_diff(&first, &transform_frame(&e, 90, 0)) > 0.1);
+    assert!(max_diff(&last, &transform_frame(&e, 90, 89)) < 1e-5);
+}
+
+#[test]
 fn transform_clock_rotation_sign_axis_and_destination() {
     let mut e = inst("spin");
     let img = picture(80, 48);

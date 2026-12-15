@@ -159,6 +159,28 @@ fn motion_and_masks_restrict_the_region() {
 }
 
 #[test]
+fn destination_scale_keeps_clip_duration_on_an_adjustment_layer_and_in_temporal_samples() {
+    for on_adjustment in [true, false] {
+        let mut s = scene(2);
+        let red = matte(&mut s.p, &mut s.map, [1.0, 0.0, 0.0, 1.0]);
+        let source = place(&mut s.p, s.seq, 0, red);
+        let id = if on_adjustment { adjustment(&mut s.p, s.seq, 1) } else { source };
+        fx(&mut s, id, "shrink");
+        clip(&mut s, id).effect_mut("shrink").unwrap().params.get_mut("motion_mode").unwrap().value = ParamValue::Choice(2);
+        if !on_adjustment {
+            // Frame 25 fetches frame 24, reapplying Shrink without the temporal environment.
+            fx(&mut s, id, "posterize_time");
+        }
+        let frame = |n| render_sequence(&s.p, s.seq, R.tick_of(n), RenderOptions::default(), &s.map);
+        assert!(frame(0).get(16, 90)[3] > 0.99);
+        let middle = frame(25);
+        // Halfway from 100 to 50 percent the horizontal inset is about 40 pixels.
+        assert!(middle.get(16, 90)[3] < 0.01, "adjustment = {on_adjustment}");
+        assert!(middle.get(60, 90)[3] > 0.99);
+    }
+}
+
+#[test]
 fn a_transform_replaces_the_picture_below() {
     // Premiere: Transform on an adjustment layer moves the composite below; it is not a copy
     // drawn over the untouched original (#1524).

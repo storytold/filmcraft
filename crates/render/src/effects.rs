@@ -116,10 +116,14 @@ fn median_radius(radius: f32, px_scale: f32, longest_side: usize) -> isize {
 }
 
 pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    apply_for_clip(img, e, cx, cx.env.map_or(0.0, |env| env.clip_seconds()))
+}
+
+pub(crate) fn apply_for_clip(img: &mut Image, e: &EffectInstance, cx: &FxCtx, duration: f64) {
     if !e.enabled || img.w == 0 || img.h == 0 {
         return;
     }
-    if crate::vfx::apply(img, e, cx) {
+    if crate::vfx::apply_for_clip(img, e, cx, duration) {
         return;
     }
     // effects with a GPU implementation: evaluated parameters + CPU reference (`gpufx`)
