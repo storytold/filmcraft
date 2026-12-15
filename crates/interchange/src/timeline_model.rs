@@ -1002,6 +1002,7 @@ fn export_shared(
     export: SharedExport,
 ) -> crate::Result<String> {
     crate::warn_marker_metadata_loss(project, seq, report);
+    warn_mono_convolution_reverb(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
     let catalog = FilmCatalog;
@@ -1062,6 +1063,19 @@ fn read_reference_signs(project: &mut film::Project) {
                 }
             }
         }
+    }
+}
+
+/// A Convolution Reverb saved before FilmCraft kept the channels apart (no `reference_stereo` flag)
+/// sums its input to mono. These formats have no place for the flag, and their readers keep the
+/// channels apart, so the reverb comes back different. One note covers all of them.
+fn warn_mono_convolution_reverb(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let Some(q) = project.sequence(seq) else { return };
+    let mono = q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| {
+        e.effect == "convolution_reverb" && !matches!(e.params.get(film::effect::REFERENCE_STEREO).map(|p| &p.value), Some(film::ParamValue::Bool(true)))
+    });
+    if mono {
+        report.warn("A Convolution Reverb in this project sums its input to mono. This format cannot keep that: the file's reader keeps the channels apart. Use a FilmCraft project or OTIO to retain the mono sum.");
     }
 }
 

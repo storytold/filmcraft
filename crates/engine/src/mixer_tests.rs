@@ -129,7 +129,13 @@ fn convolution_reverb_insert_flag_is_not_a_parameter() {
     let flag = |s: &Session| a1(s).effects[0].params.get("reference_stereo").map(|p| p.value.clone());
     assert_eq!(flag(&s), Some(ParamValue::Bool(true)));
     assert!(s.execute("mixer.setInsert", json!({"strip": "A1", "slot": 0, "params": {"reference_stereo": false}})).is_err());
-    let _ = s.execute("mixer.setValue", json!({"strip": "A1", "lane": "fx.0.reference_stereo", "value": 0.0}));
+    for cmd in ["mixer.setValue", "mixer.setKeyframe"] {
+        let r = s.execute(cmd, json!({"strip": "A1", "lane": "fx.0.reference_stereo", "value": 0.0, "time": 0}));
+        assert!(r.is_err(), "{cmd} took the flag");
+    }
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "convolution_reverb"})).unwrap();
+    assert!(s.execute("clipMixer.set", json!({"clip": clip, "effect": "convolution_reverb", "param": "reference_stereo", "value": 0.0})).is_err());
     assert_eq!(flag(&s), Some(ParamValue::Bool(true)));
     s.execute("mixer.setInsert", json!({"strip": "A1", "slot": 0, "params": {"mix": 50.0}})).unwrap();
     let r = s.execute("mixer.inspect", json!({})).unwrap();

@@ -379,11 +379,20 @@ impl AudioEffect for ConvolutionReverb {
             self.dirty = false;
             self.rebuild();
         }
+        // Only a pair is kept apart; any other channel count (5.1 strips are six wide) is summed.
+        let split = self.pv.idx("stereo_in") == 1 && nch == 2;
+        if split && !self.split {
+            // coming from the mono sum: the right line starts empty, not with an old tail
+            for v in [&mut self.fdl_r, &mut self.hist_r, &mut self.inbuf_r] {
+                v.iter_mut().for_each(|x| *x = 0.0);
+            }
+            self.pre_r.reset();
+        }
+        self.split = split;
         for i in 0..n {
             let (mix, gain, width, pd) = (self.mix.tick(), self.gain.tick(), self.width.tick(), self.predelay.tick());
             // Stereo input: each channel keeps its own line. Otherwise the input is summed to mono.
-            self.split = self.pv.idx("stereo_in") == 1 && nch >= 2;
-            if self.split {
+            if split {
                 self.pre.push(channels[0][i]);
                 self.pre_r.push(channels[1][i]);
                 self.inbuf_r[self.pos] = self.pre_r.read(pd);
@@ -761,6 +770,29 @@ mod tests {
         let (nl, nr) = wet_pair(false, &burst, &burst);
         for (a, b) in cl.iter().chain(&cr).zip(nl.iter().chain(&nr)) {
             assert!((a - b).abs() <= 1e-6, "a centred source changed with the mode");
+        }
+    }
+
+    /// #6503: only a pair is kept apart. A six-wide (5.1) strip is summed as before, so a centre-only
+    /// source still gets reverb and the flag changes nothing.
+    #[test]
+    fn stereo_input_on_a_surround_strip_keeps_the_mono_sum() {
+        let mut rng = Rng::new(9);
+        let n = 24_000;
+        let burst: Vec<f32> = (0..n).map(|i| if i < 2_000 { rng.uniform() } else { 0.0 }).collect();
+        let run = |stereo_in: bool| {
+            let mut fx = ConvolutionReverb::new(48_000.0, 6);
+            fx.set_param("mix", 100.0);
+            fx.set_param("stereo_in", if stereo_in { 1.0 } else { 0.0 });
+            let mut ch: Vec<Vec<f32>> = (0..6).map(|c| if c == 2 { burst.clone() } else { vec![0.0; n] }).collect();
+            let mut refs: Vec<&mut [f32]> = ch.iter_mut().map(|c| c.as_mut_slice()).collect();
+            fx.process(&mut refs);
+            ch
+        };
+        let (on, off) = (run(true), run(false));
+        assert!(on.iter().map(|c| energy(c)).sum::<f64>() > 1e-3, "a centre-only source got no reverb");
+        for (a, b) in on.iter().flatten().zip(off.iter().flatten()) {
+            assert_eq!(a.to_bits(), b.to_bits());
         }
     }
 }

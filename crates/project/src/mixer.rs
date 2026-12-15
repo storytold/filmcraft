@@ -249,7 +249,7 @@ impl Track {
     /// The parameter behind a lane, created (static, from the current value) if missing.
     pub fn lane_mut(&mut self, key: &str) -> Option<&mut Param> {
         if let Some((slot, p)) = parse_fx_lane(key) {
-            return self.effects.get_mut(slot)?.param_mut(p);
+            return self.effects.get_mut(slot)?.declared_param_mut(p);
         }
         let stat = self.lane_static(key)?;
         lane_info(key)?;
