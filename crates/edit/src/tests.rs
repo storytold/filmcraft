@@ -140,6 +140,20 @@ fn insert_ripples_sync_locked_tracks() {
 }
 
 #[test]
+fn an_insert_move_pushes_clips_without_splitting_the_captions() {
+    let mut fx = Fx::new();
+    let v1 = fx.v(0);
+    let a = fx.put(v1, 0, 20, 0);
+    fx.put(v1, 40, 20, 0);
+    let ct = fx.add_caption_track("C1", CaptionFormat::Subtitle);
+    fx.add_caption(ct, 50, 20, "a");
+    let before = fx.caption_spans(ct);
+    let mut n = fx.next;
+    move_items(&mut fx.seq, &[(a, v1, f(60))], true, &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(fx.caption_spans(ct), before, "an insert move pushes clips aside but must leave the captions where the editor timed them");
+}
+
+#[test]
 fn razor_keeps_content_continuous() {
     let mut fx = Fx::new();
     let v1 = fx.v(0);
