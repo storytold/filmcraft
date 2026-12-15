@@ -209,7 +209,8 @@ fn source_range_body_seeks_until_both_marks_are_explicit() {
         json!({"item":5,"in":Tick::from_seconds_f64(2.0).0,"out":null}),
         json!({"item":5,"in":null,"out":Tick::from_seconds_f64(4.0).0}),
     ] {
-        let mut h = harness(5);
+        let mut h = marked_harness();
+        let body_y = control_rect(&h, "source.range.body").center().y;
         h.state_mut().session.execute("project.setMarks", marks).unwrap();
         step(&mut h);
         let before = h.state().session.project.to_json();
@@ -217,8 +218,12 @@ fn source_range_body_seeks_until_both_marks_are_explicit() {
         assert!(has_control(&h, "source.range.in"), "the In endpoint remains available");
         assert!(has_control(&h, "source.range.out"), "the Out endpoint remains available");
         assert!(!has_control(&h, "source.range.body"), "an incomplete range must not advertise a movable body");
-        let from = control_rect(&h, "source.scrubBar").center();
-        let to = from + egui::vec2(35.0, 0.0);
+        let in_x = control_rect(&h, "source.range.in").center().x;
+        let out_x = control_rect(&h, "source.range.out").center().x;
+        let span = (out_x - in_x).abs();
+        let from = egui::pos2((in_x + out_x) / 2.0, body_y);
+        let to = from + egui::vec2(35.0_f32.min(span / 4.0), 0.0);
+        assert!(span > 8.0, "the incomplete range has a usable visible band");
         pointer(&mut h, from, Some(true));
         pointer(&mut h, to, None);
         assert!(monitor::range_draft(h.state(), Which::Source).is_none(), "an incomplete range must not preview as a move");
