@@ -533,6 +533,22 @@ fn vignette_opacity_controls_the_alpha_of_a_hard_mask() {
 }
 
 #[test]
+fn vignette_uses_the_longer_frame_side_in_portrait() {
+    let mut effect = inst("vignette");
+    setf(&mut effect, "softness", 0.0);
+    let landscape = run("vignette", &effect, &solid(160, 90, [0.6; 3]), &cx());
+    let portrait = run("vignette", &effect, &solid(90, 160, [0.6; 3]), &cx());
+    for (x, y) in [(0, 0), (0, 45), (80, 0), (145, 30)] {
+        assert!(close(landscape.get(x, y)[0], portrait.get(y, x)[0], 1e-6), "swapped frame axes disagree at {x},{y}");
+    }
+
+    setf(&mut effect, "feather", 0.0);
+    let portrait = run("vignette", &effect, &solid(90, 160, [0.6; 3]), &cx());
+    assert_eq!(portrait.get(45, 0)[0], 0.0, "the long side falls outside the hard contour");
+    assert!(close(enc_px(&portrait, 0, 80)[0], 0.6, 1e-6), "the short side remains inside the contour");
+}
+
+#[test]
 fn corner_pin_maps_corners() {
     let img = picture(40, 30);
     let mut e = inst("corner_pin");

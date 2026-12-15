@@ -681,7 +681,8 @@ impl FxOp {
                 let center = point(e, "center", cx, &Image { w, h, px: Vec::new() });
                 let pct = |id| f(e, id, cx).clamp(0.0, 100.0) / 100.0;
                 let scale = f(e, "scale", cx).clamp(0.0, 200.0) / 100.0;
-                let axis = |id| (pct(id) * scale * w as f32 * 0.5).clamp(0.001, f32::MAX);
+                let half_long_side = w.max(h) as f32 * 0.5;
+                let axis = |id| (pct(id) * scale * half_long_side).clamp(0.001, f32::MAX);
                 let (sin, cos) = f(e, "angle", cx).to_radians().sin_cos();
                 let tint = crate::vfx::cv(e, "color", cx);
                 FxOp::VignetteMask(VignetteMask {
@@ -689,7 +690,7 @@ impl FxOp {
                     axes: [axis("width"), axis("height")],
                     rotation: [cos, sin],
                     roundness: pct("roundness"),
-                    feather: pct("feather") * w as f32 * 0.5,
+                    feather: pct("feather") * half_long_side,
                     amount: pct("amount"),
                     opacity: pct("opacity"),
                     master: pct("master"),
