@@ -268,11 +268,13 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             });
         }
         "vr_color_gradients" => {
-            let pts: Vec<(V3, [f32; 3])> = (1..=3)
-                .map(|i| {
-                    let lon = fv(e, ["p1_lon", "p2_lon", "p3_lon"][i - 1], cx) as f64;
-                    let lat = fv(e, ["p1_lat", "p2_lat", "p3_lat"][i - 1], cx) as f64;
-                    (dir(lon.to_radians(), lat.to_radians()), lin(cv(e, ["c1", "c2", "c3"][i - 1], cx)))
+            let pts: Vec<(V3, [f32; 3])> = filmcraft_project::effect::VR_GRADIENT_POINTS
+                .into_iter()
+                .take(e.vr_gradient_point_count())
+                .map(|[color, longitude, latitude]| {
+                    let lon = fv(e, longitude, cx) as f64;
+                    let lat = fv(e, latitude, cx) as f64;
+                    (dir(lon.to_radians(), lat.to_radians()), lin(cv(e, color, cx)))
                 })
                 .collect();
             let expo = 1.0 + fv(e, "blend", cx) as f64 / 25.0;

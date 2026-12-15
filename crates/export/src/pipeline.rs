@@ -286,6 +286,9 @@ impl Pipeline {
     /// (3 per pixel) for HDR exports and SDR exports to an encoder that codes more than 8 bits. With
     /// alpha, an SDR float frame also carries the RGBA8 picture, for its alpha.
     pub fn frame(&self, f: i64, sources: &dyn SourceProvider) -> (Vec<u8>, Vec<f32>) {
+        // A decoder registered with a tolerance plays the file, and never supplies a picture of
+        // an export, a proxy or a render preview (#6446).
+        let sources: &dyn SourceProvider = &filmcraft_render::ExactSources(sources);
         let t = self.rate.tick_of(f);
         // The registered GPU renderer goes first; `None` (no adapter, a plan the GPU cannot
         // draw, any internal error) falls back to the CPU reference renderer below. A frame the
