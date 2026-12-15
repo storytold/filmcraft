@@ -98,6 +98,7 @@ impl EffectDef {
         }
         if self.id == "fft_filter" {
             params.insert(FFT_LINEAR_HZ.to_string(), Param::new(ParamValue::Bool(true)));
+            params.insert(FFT_SPLINE_HZ.to_string(), Param::new(ParamValue::Bool(true)));
         }
         EffectInstance {
             effect: self.id.to_string(),
@@ -130,6 +131,9 @@ pub const REFERENCE_STEREO: &str = "reference_stereo";
 
 /// Hidden flag that makes the FFT Filter's Linear setting interpolate gains in hertz (#6500).
 pub const FFT_LINEAR_HZ: &str = "fft_linear_hz";
+
+/// Hidden flag that enables the FFT Filter's cubic spline for Smooth curves on new instances.
+pub const FFT_SPLINE_HZ: &str = "fft_spline_hz";
 
 /// The parameters whose sign [`REFERENCE_SIGN`] turns round, for the effects that carry it:
 /// VR Projection's Pan (#6340) and 3D Rotate's X and Y Rotation (#6331). Empty for every other
@@ -249,6 +253,11 @@ impl EffectInstance {
     /// Whether the Linear FFT Filter curve uses hertz rather than log frequency.
     pub fn uses_linear_fft_hz(&self) -> bool {
         self.param(FFT_LINEAR_HZ).and_then(|p| p.value.as_bool()) == Some(true)
+    }
+
+    /// Whether the Smooth FFT Filter curve uses a cubic B-spline in hertz.
+    pub fn uses_fft_spline(&self) -> bool {
+        self.param(FFT_SPLINE_HZ).and_then(|p| p.value.as_bool()) == Some(true)
     }
 
     /// Like [`Self::param_mut`], but `None` for a hidden flag such as [`REFERENCE_STEREO`]: an
@@ -1120,7 +1129,7 @@ mod tests {
             // every declared parameter, and nothing else but the hidden reference flags
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
-            assert!(extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, FFT_LINEAR_HZ].contains(&k.as_str())), "{}: {extra:?}", e.id);
+            assert!(extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, FFT_LINEAR_HZ, FFT_SPLINE_HZ].contains(&k.as_str())), "{}: {extra:?}", e.id);
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");

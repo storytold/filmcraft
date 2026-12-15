@@ -496,6 +496,7 @@ impl<'a> Plan<'a> {
                     (side, i.slot, &i.effect.effect, i.map.dsp).hash(&mut h);
                     if i.effect.effect == "fft_filter" {
                         i.effect.uses_linear_fft_hz().hash(&mut h);
+                        i.effect.uses_fft_spline().hash(&mut h);
                     }
                 }
             }

@@ -1064,6 +1064,7 @@ fn read_reference_signs(project: &mut film::Project) {
                 }
                 if e.effect == "fft_filter" {
                     e.params.insert(film::effect::FFT_LINEAR_HZ.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                    e.params.insert(film::effect::FFT_SPLINE_HZ.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
             }
         }
@@ -1087,10 +1088,16 @@ fn warn_mono_convolution_reverb(project: &film::Project, seq: film::ItemId, repo
 fn warn_saved_fft_curves(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
     let legacy = written_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|q| {
         q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| {
-            e.effect == "fft_filter"
-                && !e.uses_linear_fft_hz()
-                && e.param("interp")
-                    .is_none_or(|p| p.value == film::ParamValue::Choice(0) || p.keyframes.iter().any(|key| key.value == film::ParamValue::Choice(0)))
+            if e.effect != "fft_filter" {
+                return false;
+            }
+            let (linear, spline) = (e.uses_linear_fft_hz(), e.uses_fft_spline());
+            let changes = |value: &film::ParamValue| match value {
+                film::ParamValue::Choice(0) => !linear,
+                film::ParamValue::Choice(1) => !spline,
+                _ => false,
+            };
+            e.param("interp").map_or_else(|| !linear, |p| changes(&p.value) || p.keyframes.iter().any(|key| changes(&key.value)))
         })
     });
     if legacy {

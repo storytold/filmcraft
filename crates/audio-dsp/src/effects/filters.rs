@@ -571,9 +571,13 @@ const FFT_POINT_PARAMS: [ParamSpec; 16] = flatten([
     fft_point!("7", 9000.0),
     fft_point!("8", 16000.0),
 ]);
-const FFT_PARAMS: [ParamSpec; 18] = join(
+const FFT_PARAMS: [ParamSpec; 19] = join(
     FFT_POINT_PARAMS,
-    [ParamSpec::choice("interp", "Interpolation", &["Linear", "Smooth"], 1), ParamSpec::toggle("fft_linear_hz", "Linear in Hertz", false)],
+    [
+        ParamSpec::choice("interp", "Interpolation", &["Linear", "Smooth"], 1),
+        ParamSpec::toggle("fft_linear_hz", "Linear in Hertz", false),
+        ParamSpec::toggle("fft_spline_hz", "Spline in Hertz", false),
+    ],
 );
 
 #[derive(Clone, Copy)]
@@ -581,12 +585,16 @@ enum FftInterpolation {
     Hertz,
     LogFrequency,
     SmoothLogFrequency,
+    Spline,
 }
 
 /// Gain in dB between sorted control points. Hold the end gains outside the curve.
-fn fft_curve_db(pts: &[(f32, f32); FFT_POINTS], freq: f32, interp: FftInterpolation) -> f32 {
+fn fft_curve_db(pts: &[(f32, f32)], freq: f32, interp: FftInterpolation) -> f32 {
     if freq <= pts[0].0 {
         return pts[0].1;
+    }
+    if matches!(interp, FftInterpolation::Spline) {
+        return fft_spline_db(pts, freq);
     }
     for w in pts.windows(2) {
         if freq <= w[1].0 {
@@ -601,7 +609,74 @@ fn fft_curve_db(pts: &[(f32, f32); FFT_POINTS], freq: f32, interp: FftInterpolat
             return w[0].1 + (w[1].1 - w[0].1) * t;
         }
     }
-    pts[FFT_POINTS - 1].1
+    pts[pts.len() - 1].1
+}
+
+/// Evaluate one span of a uniform cubic B-spline, for either coordinate.
+fn cubic_spline([a, b, c, d]: [f32; 4], t: f32) -> f32 {
+    let s = 1.0 - t;
+    (a * s * s * s + b * (4.0 + t * t * (3.0 * t - 6.0)) + c * (4.0 + s * s * (3.0 * s - 6.0)) + d * t * t * t) / 6.0
+}
+
+/// Use the (Hz, dB) points as a parametric spline's control polygon. Repeating the end points
+/// holds their gains outside the curve. Since the frequencies are sorted, each span can be
+/// inverted by bisection on its frequency coordinate before evaluating its gain coordinate.
+fn fft_spline_db(pts: &[(f32, f32)], freq: f32) -> f32 {
+    let last = pts.len() - 1;
+    if freq >= pts[last].0 {
+        return pts[last].1;
+    }
+    for span in 0..=pts.len() {
+        let controls = std::array::from_fn::<_, 4, _>(|i| pts[(span + i).saturating_sub(2).min(last)]);
+        let frequencies = controls.map(|point| point.0);
+        if freq <= cubic_spline(frequencies, 1.0) {
+            let (mut lo, mut hi) = (0.0, 1.0);
+            for _ in 0..18 {
+                let mid = (lo + hi) * 0.5;
+                if cubic_spline(frequencies, mid) < freq {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            return cubic_spline(controls.map(|point| point.1), (lo + hi) * 0.5);
+        }
+    }
+    pts[last].1
+}
+
+fn fft_curve(pv: &ParamValues) -> ([(f32, f32); FFT_POINTS], usize, FftInterpolation) {
+    let interp = if pv.idx("interp") == 1 {
+        if pv.on("fft_spline_hz") { FftInterpolation::Spline } else { FftInterpolation::SmoothLogFrequency }
+    } else if pv.on("fft_linear_hz") {
+        FftInterpolation::Hertz
+    } else {
+        FftInterpolation::LogFrequency
+    };
+    let mut pts = FFT_POINT_IDS.map(|[freq, gain]| (pv.v(freq), pv.v(gain)));
+    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if !matches!(interp, FftInterpolation::Spline) {
+        return (pts, FFT_POINTS, interp);
+    }
+    // Exactly coincident frequencies share the mean gain, so the spline has no vertical span.
+    let sorted = pts;
+    let mut len = 0;
+    for (i, group) in sorted.chunk_by(|a, b| a.0 == b.0).enumerate() {
+        pts[i] = (group[0].0, group.iter().map(|p| p.1).sum::<f32>() / group.len() as f32);
+        len += 1;
+    }
+    (pts, len, interp)
+}
+
+fn refresh_fft_target(pv: &ParamValues, sr: f32, n: usize, target: &mut [f32], dirty: &mut bool) {
+    if !std::mem::take(dirty) {
+        return;
+    }
+    let (pts, len, interp) = fft_curve(pv);
+    for (k, gain) in target.iter_mut().enumerate() {
+        let hz = (k as f32 * sr / n as f32).max(1.0);
+        *gain = db_to_gain(fft_curve_db(&pts[..len], hz, interp));
+    }
 }
 
 /// Zero-phase frequency-domain gain curve (8 points), applied with a √Hann STFT at 75 %
@@ -616,6 +691,8 @@ pub struct FftFilter {
     /// Target and current per-bin linear gains.
     target: Vec<f32>,
     gains: Vec<f32>,
+    /// Finish applying a group of knob changes on the next STFT hop.
+    dirty: bool,
 }
 
 impl FftFilter {
@@ -633,39 +710,16 @@ impl FftFilter {
             stft: vec![StftChannel::new(n); channels.max(1)],
             target: vec![1.0; bins],
             gains: vec![1.0; bins],
+            dirty: true,
         };
         s.apply_params(true);
         s
     }
 
-    fn points(&self) -> [(f32, f32); FFT_POINTS] {
-        let mut p = [(0.0, 0.0); FFT_POINTS];
-        for (i, ids) in FFT_POINT_IDS.iter().enumerate() {
-            p[i] = (self.pv.v(ids[0]), self.pv.v(ids[1]));
-        }
-        p.sort_by(|a, b| a.0.total_cmp(&b.0));
-        p
-    }
-
-    fn interpolation(&self) -> FftInterpolation {
-        if self.pv.idx("interp") == 1 {
-            FftInterpolation::SmoothLogFrequency
-        } else if self.pv.on("fft_linear_hz") {
-            FftInterpolation::Hertz
-        } else {
-            FftInterpolation::LogFrequency
-        }
-    }
-
     fn apply_params(&mut self, snap: bool) {
-        let pts = self.points();
-        let interp = self.interpolation();
-        let bins = self.n / 2 + 1;
-        for k in 0..bins {
-            let f = (k as f32 * self.sr / self.n as f32).max(1.0);
-            self.target[k] = db_to_gain(fft_curve_db(&pts, f, interp));
-        }
+        self.dirty = true;
         if snap {
+            refresh_fft_target(&self.pv, self.sr, self.n, &mut self.target, &mut self.dirty);
             self.gains.copy_from_slice(&self.target);
         }
     }
@@ -677,10 +731,12 @@ impl AudioEffect for FftFilter {
         self.n
     }
     fn response_db(&self, freq: f64) -> Option<f64> {
-        Some(fft_curve_db(&self.points(), freq as f32, self.interpolation()) as f64)
+        let (pts, len, interp) = fft_curve(&self.pv);
+        Some(fft_curve_db(&pts[..len], freq as f32, interp) as f64)
     }
     fn reset(&mut self) {
         self.stft.iter_mut().for_each(StftChannel::reset);
+        refresh_fft_target(&self.pv, self.sr, self.n, &mut self.target, &mut self.dirty);
         self.gains.copy_from_slice(&self.target);
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
@@ -688,10 +744,12 @@ impl AudioEffect for FftFilter {
         let (n, hop) = (self.n, self.hop);
         let scale = 1.0 / (n as f32 * 2.0);
         let bins = n / 2 + 1;
-        let (gains, target) = (&mut self.gains, &self.target);
+        let (gains, target, dirty) = (&mut self.gains, &mut self.target, &mut self.dirty);
+        let (pv, sr) = (&self.pv, self.sr);
         stream(&mut self.stft, &mut self.spec, channels, len, Plan { hop, scale, pairing: Pairing::Full }, &mut |ch, _, re, im| {
             // Every channel frames at the same samples; the gains glide once per frame.
             if ch == 0 {
+                refresh_fft_target(pv, sr, n, target, dirty);
                 for k in 0..bins {
                     gains[k] += (target[k] - gains[k]) * 0.5;
                 }
