@@ -80,12 +80,8 @@ pub fn apply_scaled(e: &EffectInstance, a: &Image, b: &Image, p: f32, scale: f32
 }
 
 /// [`apply_scaled`] in a sequence whose colour pipeline is plain Rec. 709 (`plain`) or HDR /
-/// wide gamut.
-///
-/// `plain` only changes `cross_dissolve`: in a plain Rec. 709 sequence it mixes the encoded
-/// pictures, as Premiere 26's does (#4477), in one pass over `a` and `b`. Every other transition,
-/// and every transition in an HDR or wide-gamut sequence, mixes in linear light as before. The ends
-/// (`p` ≤ 0 or ≥ 1) and layers of different sizes return the pictures themselves.
+/// wide gamut. `plain` only matters to a Cross Dissolve with Mix Eased, which mixes the encoded
+/// pictures in a plain Rec. 709 sequence (#4477, `dissolve::cross_dissolve`).
 pub fn apply_in(e: &EffectInstance, a: &Image, b: &Image, p: f32, scale: f32, plain: bool) -> Image {
     apply_with_pattern(e, a, b, p, None, scale, plain)
 }
@@ -108,10 +104,10 @@ fn apply_with_pattern(e: &EffectInstance, a: &Image, b: &Image, p: f32, pattern:
     if t.p >= 1.0 {
         return b.clone();
     }
-    // Premiere 26's Cross Dissolve mixes the encoded pictures in a plain Rec. 709 sequence (#4477)
-    if plain && e.effect == "cross_dissolve" {
-        let k = dissolve::cross_dissolve_curve(t.p, t.num("ease_in"), t.num("ease_out"));
-        return encoded_mix(a, b, k);
+    // Cross Dissolve: eased (new instances) or the straight linear-light mix it always had
+    // (instances saved before #4477, or set to it); never the shared `legacy()` arm (#6351)
+    if e.effect == "cross_dissolve" {
+        return dissolve::cross_dissolve(&t, plain);
     }
     if let Some(img) = legacy::apply(&t) {
         return img;
@@ -124,26 +120,6 @@ fn apply_with_pattern(e: &EffectInstance, a: &Image, b: &Image, p: f32, pattern:
         .or_else(|| grunge::apply(id, &t, pattern.unwrap_or(p)))
         .or_else(|| special::apply(id, &t))
         .unwrap_or_else(|| paint(t.w, t.h, |x, y| mix(t.sa(x, y), t.sb(x, y), p)))
-}
-
-/// `a` and `b` mixed `k` of the way in the encoded signal: each unpremultiplied colour encoded with
-/// the Rec. 709 curve FilmCraft decodes and encodes with, the premultiplied encoded values and the
-/// alphas mixed, the result decoded again. A fully transparent pixel's values pass through as they
-/// are.
-fn encoded_mix(a: &Image, b: &Image, k: f32) -> Image {
-    use filmcraft_color::{Transfer, from_linear, to_linear};
-    let encoded = |c: f32, alpha: f32| if alpha > 0.0 { from_linear(c / alpha, Transfer::Bt709) * alpha } else { c };
-    let mut out = Image::new(a.w, a.h);
-    out.px.par_chunks_exact_mut(4).zip(a.px.par_chunks_exact(4)).zip(b.px.par_chunks_exact(4)).for_each(|((o, pa), pb)| {
-        let alpha = pa[3] + (pb[3] - pa[3]) * k;
-        for c in 0..3 {
-            let (ea, eb) = (encoded(pa[c], pa[3]), encoded(pb[c], pb[3]));
-            let m = ea + (eb - ea) * k;
-            o[c] = if alpha > 0.0 { to_linear(m / alpha, Transfer::Bt709) * alpha } else { m };
-        }
-        o[3] = alpha;
-    });
-    out
 }
 
 /// Audio crossfade gains (out, in) for progress p.

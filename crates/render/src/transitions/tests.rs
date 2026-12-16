@@ -1519,3 +1519,37 @@ fn cross_dissolve_eases_the_encoded_mix() {
     let want = [0.0957, 0.3289, 0.0557, 0.75];
     assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-3), "{got:?} vs {want:?}");
 }
+
+/// #4477 compatibility: a Cross Dissolve saved before #4477 has no Mix (and no eases) and renders
+/// exactly as it did, the straight linear-light mix, to the bit and with main's fingerprints (the
+/// `cross_dissolve` lines of goldens.txt before #4477), in plain and wide-gamut sequences alike. Mix
+/// Straight (Linear Light) gives the same picture whatever the eases are; only Mix Eased, which a
+/// new instance starts with, changes it.
+#[test]
+fn saved_cross_dissolve_keeps_the_straight_linear_light_mix() {
+    use filmcraft_project::vtransition::cross_dissolve_eased;
+    let (a, b) = (frame_a(), frame_b());
+    let new = filmcraft_project::find_effect("cross_dissolve").unwrap().instance();
+    let mut saved = new.clone();
+    saved.params.clear();
+    let mut straight = new.clone();
+    straight.params.get_mut("mix").unwrap().value = ParamValue::Choice(1);
+    straight.params.get_mut("ease_in").unwrap().value = ParamValue::Float(100.0);
+    straight.params.get_mut("ease_out").unwrap().value = ParamValue::Float(0.0);
+    assert!(cross_dissolve_eased(&new) && !cross_dissolve_eased(&saved) && !cross_dissolve_eased(&straight));
+    let before = [
+        (0.25f32, "4929356a2935912e35ad2935493a3d6a3a3daf5d3dad3a3d494c456a4c45975745ad4c45495d4d6a5d4d8b5d4dad5d4d"),
+        (0.5, "352e4b4b2e4b6c394b782e4b353e5b4b3e5ba8855b783e5b354e6b4b4e6b78656b784e6b355e7b4b5e7b615e7b785e7b"),
+        (0.75, "2134602c34604744604234602142782c4278a1ac784242782150902c50905a7390425090215fa82c5fa8375fa8425fa8"),
+    ];
+    for (p, fp) in before {
+        let want: Vec<f32> = a.px.iter().zip(&b.px).map(|(x, y)| x * (1.0 - p) + y * p).collect();
+        for plain in [true, false] {
+            let got = apply_in(&saved, &a, &b, p, 1.0, plain);
+            assert!(got.px == want, "saved, p {p}, plain {plain}: not the straight linear-light mix");
+            assert_eq!(fingerprint(&got), fp, "saved, p {p}");
+            assert!(apply_in(&straight, &a, &b, p, 1.0, plain).px == want, "Straight, p {p}, plain {plain}");
+        }
+        assert!(mean_abs(&apply(&new, &a, &b, p), &apply(&saved, &a, &b, p)) > 1e-3, "Eased differs at {p}");
+    }
+}

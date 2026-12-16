@@ -1986,3 +1986,39 @@ fn negative_place_and_marker_times_are_refused() {
     s.execute("markers.add", json!({"frame": 0, "name": "start"})).unwrap();
     assert!(s.active_sequence().unwrap().markers.iter().any(|m| m.start == Tick::ZERO && m.name == "start"));
 }
+
+/// #4477: a Cross Dissolve applied now is Eased. One saved before #4477 (no Mix) is Straight and
+/// stays Straight through parameter edits and a reset; an explicit Mix switches it either way, and
+/// a reset keeps whichever Mix the dissolve has.
+#[test]
+fn cross_dissolve_mix_survives_edits_and_reset() {
+    use filmcraft_project::vtransition::cross_dissolve_eased;
+    let mut s = demo();
+    let cut = s.active_sequence().unwrap().video_tracks[0].items[2].start;
+    s.execute("playhead.set", json!({"time": cut.0})).unwrap();
+    let r = s.execute("sequence.applyVideoTransition", json!({"effect": "cross_dissolve", "frames": 30})).unwrap();
+    let id = r["transition"].as_u64().unwrap();
+    let read = |s: &Session| s.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|t| t.id.0 == id).unwrap().effect.clone();
+    assert!(cross_dissolve_eased(&read(&s)), "a new Cross Dissolve is Eased");
+    // as a project saved before #4477 holds it
+    s.edit_sequence("saved", |q, _, _| {
+        for t in q.video_tracks[0].transitions.iter_mut().filter(|t| t.id.0 == id) {
+            t.effect.params.clear();
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(!cross_dissolve_eased(&read(&s)));
+    s.execute("sequence.setTransition", json!({"transition": id, "params": {"ease_in": 80}})).unwrap();
+    assert!(!cross_dissolve_eased(&read(&s)), "an ease alone doesn't switch the mix");
+    s.execute("sequence.setTransition", json!({"transition": id, "reset": true})).unwrap();
+    let reset = read(&s);
+    assert!(!cross_dissolve_eased(&reset), "a reset keeps the saved dissolve Straight");
+    assert_eq!(reset.f64_at("ease_in", Tick::ZERO), 34.0);
+    s.execute("sequence.setTransition", json!({"transition": id, "params": {"mix": "Eased"}})).unwrap();
+    assert!(cross_dissolve_eased(&read(&s)), "an explicit Mix opts it in");
+    s.execute("sequence.setTransition", json!({"transition": id, "reset": true})).unwrap();
+    assert!(cross_dissolve_eased(&read(&s)), "and a reset keeps that");
+    s.execute("sequence.setTransition", json!({"transition": id, "params": {"mix": "Straight (Linear Light)"}})).unwrap();
+    assert!(!cross_dissolve_eased(&read(&s)), "Straight is selectable on any instance");
+}

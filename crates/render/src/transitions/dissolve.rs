@@ -1,8 +1,56 @@
 //! Dissolves (the classic Dip / Film / Additive family and Cross Dissolve (Legacy) stay in
-//! `legacy.rs`, whose output the golden images pin).
+//! `legacy.rs`, whose output the golden images pin). Cross Dissolve itself renders here, through
+//! [`cross_dissolve`], with its own copy of the straight mix, so changes to the Legacy ids (#6351)
+//! don't reach it.
+
+use rayon::prelude::*;
 
 use super::{Tx, add_light, bell, blurred, fbm, hash, luma, mid_mix, mix, paint, scale4, smoothstep};
 use crate::image::Image;
+
+/// Cross Dissolve at the progress in `t` (strictly between 0 and 1, same-size layers).
+///
+/// - Mix Eased (a new instance, [`filmcraft_project::vtransition::cross_dissolve_eased`]): the
+///   Ease In / Ease Out curve of Premiere 26's (#4477), mixing the encoded pictures in a plain
+///   Rec. 709 sequence (`plain`) and linear light in an HDR or wide-gamut one.
+/// - Mix Straight (Linear Light), which an instance saved before #4477 has: a straight line in
+///   linear light, the same pixels as before #4477 (the arithmetic of the old `legacy()` arm).
+pub(crate) fn cross_dissolve(t: &Tx, plain: bool) -> Image {
+    if !filmcraft_project::vtransition::cross_dissolve_eased(t.e) {
+        return straight_mix(t.a, t.b, t.p);
+    }
+    let k = cross_dissolve_curve(t.p, t.num("ease_in"), t.num("ease_out"));
+    if plain { encoded_mix(t.a, t.b, k) } else { t.a.clone().lerp(t.b, k) }
+}
+
+/// `a·(1 − k) + b·k` per value, in linear light: Cross Dissolve's mix before #4477, kept to the
+/// bit (the same expression as the `legacy()` arm it came from).
+fn straight_mix(a: &Image, b: &Image, k: f32) -> Image {
+    let k = k.clamp(0.0, 1.0);
+    let mut out = Image::new(a.w, a.h);
+    out.px.par_iter_mut().zip(a.px.par_iter().zip(b.px.par_iter())).for_each(|(o, (x, y))| *o = x * (1.0 - k) + y * k);
+    out
+}
+
+/// `a` and `b` mixed `k` of the way in the encoded signal: each unpremultiplied colour encoded with
+/// the Rec. 709 curve FilmCraft decodes and encodes with, the premultiplied encoded values and the
+/// alphas mixed, the result decoded again. A fully transparent pixel's values pass through as they
+/// are. Shared: an encoded mix for other dissolves (#6351) should call this rather than add a second one.
+pub(crate) fn encoded_mix(a: &Image, b: &Image, k: f32) -> Image {
+    use filmcraft_color::{Transfer, from_linear, to_linear};
+    let encoded = |c: f32, alpha: f32| if alpha > 0.0 { from_linear(c / alpha, Transfer::Bt709) * alpha } else { c };
+    let mut out = Image::new(a.w, a.h);
+    out.px.par_chunks_exact_mut(4).zip(a.px.par_chunks_exact(4)).zip(b.px.par_chunks_exact(4)).for_each(|((o, pa), pb)| {
+        let alpha = pa[3] + (pb[3] - pa[3]) * k;
+        for c in 0..3 {
+            let (ea, eb) = (encoded(pa[c], pa[3]), encoded(pb[c], pb[3]));
+            let m = ea + (eb - ea) * k;
+            o[c] = if alpha > 0.0 { to_linear(m / alpha, Transfer::Bt709) * alpha } else { m };
+        }
+        o[3] = alpha;
+    });
+    out
+}
 
 /// Perceptual (≈ gamma 2.2) luma of a premultiplied linear pixel, 0..1.
 pub(crate) fn perceptual_luma(c: [f32; 4]) -> f32 {
@@ -44,10 +92,6 @@ const CROSS_DISSOLVE_HANDLE: f32 = 0.915;
 pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
     let p = t.p;
     Some(match id {
-        "cross_dissolve" => {
-            let k = cross_dissolve_curve(p, t.num("ease_in"), t.num("ease_out"));
-            t.a.clone().lerp(t.b, k)
-        }
         "blur_dissolve" => {
             let sigma = t.px("blur") * 0.5;
             let k = smoothstep(0.25, 0.75, p);
