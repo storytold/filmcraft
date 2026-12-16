@@ -60,7 +60,7 @@ impl QsvEncoder {
                     .map_err(|e| ExportError::Encode(format!("Intel Quick Sync: cannot build container sample entry: {e}")))?;
                 self.sample_entry = Some(entry);
             }
-            let comp_offset = i32::try_from((p.pts.saturating_sub(p.dts)).saturating_mul(den)).unwrap_or(0);
+            let comp_offset = composition_offset(p.pts, p.dts, den).map_err(|e| ExportError::Encode(format!("Intel Quick Sync: {e}")))?;
             let data = match self.codec {
                 Codec::H264 => crate::nvenc::annex_b_to_length_prefixed_for(crate::nvenc::Codec::H264, &p.data)
                     .map_err(|e| ExportError::Encode(format!("Intel Quick Sync H.264 Annex B conversion failed: {e}")))?,
@@ -72,6 +72,16 @@ impl QsvEncoder {
         }
         Ok(out)
     }
+}
+
+/// The composition offset of a packet, in timescale units. The session asks for no B-frames and
+/// the track has no decode delay, so a picture that decodes after it is shown cannot be timed.
+fn composition_offset(pts: i64, dts: i64, den: i64) -> std::result::Result<i32, String> {
+    let frames = pts
+        .checked_sub(dts)
+        .filter(|frames| *frames >= 0)
+        .ok_or_else(|| format!("the encoder reordered its pictures (picture {pts} came out at decode position {dts}), which this export cannot time"))?;
+    frames.checked_mul(den).and_then(|t| i32::try_from(t).ok()).ok_or_else(|| format!("a composition offset of {frames} frames does not fit the container"))
 }
 
 /// Extract `(whole_obu, payload)` for the first AV1 `OBU_SEQUENCE_HEADER` (type 1), enforcing
@@ -143,13 +153,12 @@ impl Bits<'_> {
     fn uvlc(&mut self) -> Option<u32> {
         let mut zeros = 0u32;
         while self.read(1)? == 0 {
-            zeros += 1;
-            if zeros >= 32 {
-                // AV1 §4.10.3: 32 leading zeros mean the invalid value 2^32 - 1. Returning it
-                // would leave the reader inside the code, so the caller would parse the bits
-                // after it as the next field; stop instead.
-                return None;
-            }
+            zeros = zeros.saturating_add(1);
+        }
+        // AV1 §4.10.3: the zeros are read up to and including the terminating 1, and 32 or more
+        // of them code 2^32 - 1 with no suffix.
+        if zeros >= 32 {
+            return Some(u32::MAX);
         }
         Some(self.read(zeros)?.saturating_add((1u32 << zeros) - 1))
     }
@@ -235,7 +244,8 @@ fn build_sample_entry(codec: Codec, data: &[u8], size: (u32, u32), ten_bit: bool
 ///
 /// A QSV encoder may hold its first packet until it is flushed, and an export opens the muxer as
 /// soon as its first batch is encoded, so the packet may not exist yet when the track is created.
-/// When neither header is known the track could not decode: the caller must not write it.
+/// When neither header is known there is no usable entry: an MP4 / QuickTime export replaces the
+/// track's entry after the flush, and a Matroska export, whose header is final, must not start.
 fn sample_entry_from(
     codec: Codec,
     sequence_header: &[u8],
@@ -244,7 +254,10 @@ fn sample_entry_from(
     ten_bit: bool,
     signal: ColorSignal,
 ) -> std::result::Result<SampleEntry, String> {
-    build_sample_entry(codec, sequence_header, size, ten_bit, signal).or_else(|_| build_sample_entry(codec, packet, size, ten_bit, signal))
+    build_sample_entry(codec, sequence_header, size, ten_bit, signal).or_else(|header_error| {
+        build_sample_entry(codec, packet, size, ten_bit, signal)
+            .map_err(|packet_error| format!("sequence header: {header_error}; first packet: {packet_error}"))
+    })
 }
 
 impl VideoEncoder for QsvEncoder {
@@ -290,8 +303,9 @@ impl VideoEncoder for QsvEncoder {
         if let Some(ref entry) = self.sample_entry {
             return entry.clone();
         }
-        // No packet has arrived yet: the MFT's sequence header still describes the stream.
-        // `sample_entry_ready` keeps the export from creating the track when it does not.
+        // No packet has arrived yet: the MFT's sequence header still describes the stream. When it
+        // does not, `sample_entry_ready` is false and the empty entry below is only a placeholder:
+        // the export replaces it after the flush, or refuses a Matroska file.
         match sample_entry_from(self.codec, self.session.sequence_header(), &[], (self.w, self.h), self.ten_bit, self.signal) {
             Ok(entry) => entry,
             Err(e) => {
@@ -487,7 +501,11 @@ mod tests {
 
     #[test]
     fn uvlc_stops_at_the_invalid_32_zero_code() {
-        // 32 leading zeros: AV1's invalid value. The reader must not return a value mid-code.
+        // 32 leading zeros and the terminating 1, then a set bit that belongs to the next field.
+        let mut b = Bits { data: &[0, 0, 0, 0, 0b1100_0000], pos: 0 };
+        assert_eq!(b.uvlc(), Some(u32::MAX));
+        assert_eq!((b.pos, b.read(1)), (33, Some(1)));
+        // Without a terminating 1 the code is truncated.
         let mut b = Bits { data: &[0u8; 4], pos: 0 };
         assert_eq!(b.uvlc(), None);
 
@@ -497,6 +515,14 @@ mod tests {
         // And a code that ends before its suffix is truncated, not a value.
         let mut b = Bits { data: &[0b0000_0001], pos: 0 };
         assert_eq!(b.uvlc(), None);
+    }
+
+    #[test]
+    fn a_reordered_picture_is_an_error_not_a_negative_offset() {
+        assert_eq!(composition_offset(3, 3, 1001), Ok(0));
+        assert!(composition_offset(5, 3, 1001).unwrap() > 0);
+        assert!(composition_offset(1, 2, 1001).unwrap_err().contains("reordered"));
+        assert!(composition_offset(i64::MAX, 0, 1001).is_err());
     }
 
     #[test]
@@ -619,7 +645,13 @@ mod tests {
         {
             let sdr = ExportSettings { format: fmt, ..Default::default() };
             let c_sdr = config(fmt, 1920, 1080, FrameRate::FPS_24, &sdr).unwrap();
-            assert_eq!((c_sdr.codec, c_sdr.profile, c_sdr.ten_bit, c_sdr.keyint), (codec, sdr_p, false, 48));
+            assert_eq!((c_sdr.codec, c_sdr.profile, c_sdr.ten_bit), (codec, sdr_p, false));
+            // With no keyframe distance asked for, keyframes are two seconds apart at any rate.
+            for rate in [FrameRate::FPS_24, FrameRate { num: 60, den: 1 }, FrameRate { num: 30_000, den: 1_001 }] {
+                let keyint = f64::from(config(fmt, 1920, 1080, rate, &sdr).unwrap().keyint);
+                let frame = rate.den as f64 / rate.num as f64;
+                assert!((keyint * frame - 2.0).abs() < frame, "{rate:?}: a keyframe every {keyint} frames");
+            }
 
             for sig in [ColorSignal::PQ, ColorSignal::HLG] {
                 let c_hdr = config(fmt, 1920, 1080, FrameRate::FPS_24, &ExportSettings { signal: sig, ..sdr.clone() }).unwrap();

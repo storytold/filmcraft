@@ -518,6 +518,13 @@ impl Exporter {
     /// Create the muxer and its tracks (after the first batch was encoded).
     fn open_mux(&mut self) -> Result<()> {
         if self.settings.effective_multiplexer() == crate::Multiplexer::Mkv {
+            // the codec configuration is in the header, which cannot be replaced after the flush
+            if !self.venc.sample_entry_ready() {
+                return Err(ExportError::Encode(
+                    "the video encoder has not produced its codec headers yet, and a Matroska file needs them before its first picture: choose the MP4 multiplexer"
+                        .into(),
+                ));
+            }
             let name = self.project.item(self.seq).map(|i| i.name.clone()).unwrap_or_default();
             let audio_entry = self.aenc.as_ref().map(|a| a.sample_entry());
             let encoded = match (self.aenc.as_deref(), audio_entry.as_ref()) {
@@ -639,11 +646,20 @@ impl Exporter {
         if filmcraft_media::pending::take() {
             return Ok(Step::Pending);
         }
-        if self.mux.is_none() && self.mxf.is_none() && self.mkv.is_none() {
+        let unopened = self.mux.is_none() && self.mxf.is_none() && self.mkv.is_none();
+        // An encoder that has no codec headers yet is flushed before the container is created: a
+        // short export then opens with the real sample entry, and a failed flush writes no file.
+        let flush_first = unopened && !self.venc.sample_entry_ready();
+        let mut tail = std::mem::take(&mut self.queued);
+        if flush_first {
+            tail.extend(self.venc.flush()?);
+        }
+        if unopened {
             self.open_mux()?;
         }
-        let mut tail = std::mem::take(&mut self.queued);
-        tail.extend(self.venc.flush()?);
+        if !flush_first {
+            tail.extend(self.venc.flush()?);
+        }
         if self.mux_entry_pending {
             // The encoder has its codec headers now (a QSV one errors in flush when it never
             // had any): the track opened before them gets the real sample entry.

@@ -1,7 +1,9 @@
 //! Hardware video encoding on Intel GPUs (Intel Quick Sync Video) via Media Foundation transforms.
 //!
 //! Provides hardware-accelerated H.264, HEVC (Main and Main 10 HDR), and AV1 export on Intel
-//! integrated (Iris Xe, UHD) and discrete graphics (Arc A-series, B-series).
+//! integrated (Iris Xe, UHD) and discrete graphics (Arc A-series, B-series). HEVC Main 10 is
+//! refused on device IDs 0x1900-0x193F, 0x5900-0x593F, 0x3E00-0x3EFF, 0x8700-0x87FF and
+//! 0x9B00-0x9BFF (Skylake to Comet Lake), whose drivers can crash while encoding it.
 
 pub(crate) mod device;
 pub mod export;
@@ -30,7 +32,7 @@ pub fn has_device() -> bool {
     match probe_adapter() {
         Ok(info) => info.is_some(),
         Err(e) => {
-            log::debug!("Intel GPU probe failed: {e}");
+            log::warn!("Intel Quick Sync adapter probe failed: {e}");
             false
         }
     }
@@ -138,7 +140,7 @@ fn probe_codec_session(codec: Codec, profile: Profile, ten_bit: bool) -> bool {
     match QsvSession::new(cfg) {
         Ok(_session) => true,
         Err(e) => {
-            log::debug!("Intel Quick Sync probe ({codec:?}, ten_bit={ten_bit}) unavailable: {e}");
+            log::info!("Intel Quick Sync probe ({codec:?}, ten_bit={ten_bit}) unavailable: {e}");
             false
         }
     }
@@ -164,15 +166,24 @@ mod tests {
 
     #[test]
     fn vendor_id_is_intel() {
-        assert_eq!(device::INTEL_VENDOR_ID, 0x8086);
+        // Adapter discovery takes Intel's adapter and passes over NVIDIA, AMD and the Microsoft
+        // software adapter.
+        assert!(device::is_intel_vendor(0x8086));
+        for other in [0x10DE, 0x1002, 0x1414] {
+            assert!(!device::is_intel_vendor(other), "{other:#06x}");
+        }
     }
 
     #[cfg(target_os = "windows")]
     #[test]
     fn codec_subtypes_are_distinct() {
-        use session::Codec;
-        assert_ne!(Codec::H264.subtype(), Codec::Hevc.subtype());
-        assert_ne!(Codec::Hevc.subtype(), Codec::Av1.subtype());
+        // Encoder enumeration and output renegotiation select by subtype: no codec may match another's.
+        let subtypes = [Codec::H264, Codec::Hevc, Codec::Av1].map(Codec::subtype);
+        for (i, a) in subtypes.iter().enumerate() {
+            for b in &subtypes[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
     }
 
     #[cfg(not(target_os = "windows"))]

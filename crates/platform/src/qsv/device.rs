@@ -8,6 +8,12 @@
 /// Intel Corporation PCI vendor ID.
 pub const INTEL_VENDOR_ID: u32 = 0x8086;
 
+/// Whether a PCI vendor ID is Intel's: what adapter discovery selects by.
+#[cfg(any(target_os = "windows", test))]
+pub(super) fn is_intel_vendor(vendor_id: u32) -> bool {
+    vendor_id == INTEL_VENDOR_ID
+}
+
 /// Information about a detected Intel GPU.
 #[derive(Clone, Debug)]
 pub struct IntelAdapterInfo {
@@ -23,35 +29,31 @@ mod imp {
 
     use windows::Win32::Foundation::HMODULE;
     use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1};
-    use windows::Win32::Graphics::Direct3D11::{
-        D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
-    };
+    use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11Multithread};
     use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIAdapter1, IDXGIFactory1};
     use windows::Win32::Media::MediaFoundation::IMFDXGIDeviceManager;
     use windows::core::Interface;
 
-    use super::{INTEL_VENDOR_ID, IntelAdapterInfo};
+    use super::{IntelAdapterInfo, is_intel_vendor};
     use crate::media_foundation::gpu::ensure_com;
     use crate::media_foundation::mft::{MfApi, api};
 
-    /// Discovered Intel GPU adapter. The adapter and the device context are held only to
-    /// keep them alive (the encoded sample conversion works through the device and the
-    /// device manager): nothing accesses them after creation.
+    /// Discovered Intel GPU adapter. The adapter is held only to keep it alive (the encoder
+    /// works through the device and the device manager): nothing accesses it after creation.
     pub struct IntelGpu {
         pub info: IntelAdapterInfo,
         _adapter: IDXGIAdapter1,
         pub device: ID3D11Device,
-        _context: ID3D11DeviceContext,
         pub manager: IMFDXGIDeviceManager,
     }
 
     // SAFETY: the device is multithread-protected (checked in `create`), the device manager
-    // is free-threaded, and the adapter/context are never accessed after creation, so moving
-    // them to another thread cannot race anything.
+    // is free-threaded, and the adapter is never accessed after creation, so moving them to
+    // another thread cannot race anything.
     unsafe impl Send for IntelGpu {}
     // SAFETY: the device is multithread-protected (checked in `create`), the device manager
-    // is free-threaded, and the adapter/context are never accessed after creation, so
-    // concurrent use of the shared device is the only sharing there is.
+    // is free-threaded, and the adapter is never accessed after creation, so concurrent use
+    // of the shared device is the only sharing there is.
     unsafe impl Sync for IntelGpu {}
 
     static INTEL_GPU: Mutex<Option<Arc<IntelGpu>>> = Mutex::new(None);
@@ -92,7 +94,7 @@ mod imp {
                 if desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
                     continue;
                 }
-                if desc.VendorId == INTEL_VENDOR_ID {
+                if is_intel_vendor(desc.VendorId) {
                     let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
                     let name = String::from_utf16_lossy(&desc.Description[..len]);
                     return Ok(Some(IntelAdapterInfo {
@@ -126,7 +128,7 @@ mod imp {
                 if desc.Flags & (DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32) != 0 {
                     continue;
                 }
-                if desc.VendorId == INTEL_VENDOR_ID {
+                if is_intel_vendor(desc.VendorId) {
                     let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
                     let name = String::from_utf16_lossy(&desc.Description[..len]);
                     let info = IntelAdapterInfo { name, vendor_id: desc.VendorId, device_id: desc.DeviceId, dedicated_video_memory: desc.DedicatedVideoMemory };
@@ -138,7 +140,7 @@ mod imp {
 
             let adapter0: windows::Win32::Graphics::Dxgi::IDXGIAdapter = adapter.cast().map_err(|e| format!("cannot cast adapter: {e}"))?;
             let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0];
-            let (mut device, mut context) = (None, None);
+            let mut device = None;
             // SAFETY: creating D3D11 device on an explicit Intel adapter requires D3D_DRIVER_TYPE_UNKNOWN.
             unsafe {
                 D3D11CreateDevice(
@@ -150,12 +152,12 @@ mod imp {
                     D3D11_SDK_VERSION,
                     Some(&mut device),
                     None,
-                    Some(&mut context),
+                    None,
                 )
             }
             .map_err(|e| format!("failed to create D3D11 device on Intel adapter: {e}"))?;
 
-            let (device, context) = device.zip(context).ok_or("D3D11CreateDevice returned no device")?;
+            let device = device.ok_or("D3D11CreateDevice returned no device")?;
             let mt: ID3D11Multithread = device.cast().map_err(|e| format!("device lacks ID3D11Multithread: {e}"))?;
             // SAFETY: set multithread protection on COM interface. The Send/Sync impls
             // above rest on it, so verify the state afterwards (the call returns BOOL,
@@ -167,7 +169,7 @@ mod imp {
             }
             let manager = api.create_device_manager(&device)?;
 
-            Ok(IntelGpu { info, _adapter: adapter, device, _context: context, manager })
+            Ok(IntelGpu { info, _adapter: adapter, device, manager })
         }
 
         pub fn usable(&self) -> bool {

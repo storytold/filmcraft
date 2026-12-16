@@ -1110,6 +1110,37 @@ fn a_sample_entry_that_is_only_complete_at_flush_still_opens_a_readable_track() 
     assert!(!avcc.sps.is_empty() && !avcc.pps.is_empty(), "the track carries the parameter sets the encoder produced only at flush");
 }
 
+/// A Matroska header carries the codec configuration and cannot be rewritten: an export shorter
+/// than one interleave group flushes before it opens the file, and a longer one whose encoder
+/// still has no headers is refused without creating the file.
+#[test]
+fn a_matroska_export_never_writes_a_header_without_codec_headers() {
+    crate::register_encoder(delayed_entry_factory);
+    let (p, seq, m) = project();
+    let settings = |path: &str, fps: i64| ExportSettings {
+        format: Format::H264,
+        multiplexer: crate::Multiplexer::Mkv,
+        path: path.to_string(),
+        include_audio: false,
+        frame_rate: Some(FrameRate::new(fps, 1)),
+        ..Default::default()
+    };
+
+    let short = tmp("delayed-entry-short.mkv");
+    export(&p, seq, &settings(&short, 12), &m, &Progress::default()).unwrap();
+    let private = DelayedEntryEncoder { ready: true }.sample_entry();
+    let filmcraft_isobmff::CodecConfig::Avc(avcc) = &private.codec else { panic!("not AVC: {:?}", private.codec) };
+    let private = avcc.to_bytes();
+    let bytes = std::fs::read(&short).unwrap();
+    assert!(bytes.windows(private.len()).any(|w| w == private), "the header carries the parameter sets the encoder produced at flush");
+
+    let long = tmp("delayed-entry-long.mkv");
+    let _ = std::fs::remove_file(&long);
+    let err = export(&p, seq, &settings(&long, 24), &m, &Progress::default()).unwrap_err();
+    assert!(err.to_string().contains("codec headers"), "{err}");
+    assert!(!std::path::Path::new(&long).exists(), "a refused export leaves no file behind");
+}
+
 /// #4656: the APV encoder for 4:4:4 profiles, driven directly.
 mod apv_chroma {
     use super::*;

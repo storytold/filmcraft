@@ -38,7 +38,9 @@ pub trait VideoEncoder: Send {
     /// Whether [`sample_entry`](Self::sample_entry) can describe the stream yet. An export may
     /// open the container's video track before this is true (a hardware encoder can hold its
     /// first packet until flush); it replaces the track's sample entry after flushing when it
-    /// was not. Encoders that learn their codec headers from the first encoded packet override it.
+    /// was not. A Matroska header cannot be replaced, so a Matroska export flushes a short export
+    /// first and otherwise fails. Encoders that learn their codec headers from the first encoded
+    /// packet override it.
     fn sample_entry_ready(&self) -> bool {
         true
     }

@@ -76,7 +76,8 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
   for Baseline), one B-frame when the profile and GPU allow it, and an IDR at every keyframe
   distance; the parameter sets go into `avcC`. Export ▸ Hardware encoding (off by default) selects it.
   It declines two-pass VBR, HDR, MXF, interlaced output, sizes outside NVENC's limits and systems
-  without an NVIDIA GPU or driver, and the software encoder runs instead. A failure during an export
+  without an NVIDIA GPU or driver. On Windows the export then asks [Intel Quick Sync](#hardware-h264--h265--av1-encoding-windows-intel-quick-sync);
+  where no hardware encoder takes it, the software encoder runs instead. A failure during an export
   ends it with an error, since a hardware stream cannot be finished in software. The same session,
   ring and input path encode H.265, see [Hardware H.265 (HEVC) encoding (Windows and 64-bit Linux, NVENC)](#hardware-h265-hevc-encoding-windows-and-64-bit-linux-nvenc).
 - **Windows: AMD AMF H.264 and H.265 (HEVC Main / Main 10) encoding** (`amf/`, #880) for Export
@@ -314,11 +315,17 @@ level 4 High tier, which many hardware decoders refuse; it is now level 4.1 Main
 ## Hardware H.264 / H.265 / AV1 encoding (Windows, Intel Quick Sync)
 
 `qsv/` implements Intel Quick Sync Video hardware encoding on Windows through Intel hardware
-Media Foundation transforms (`MFTEnumEx` filtered to `MFT_ENUM_HARDWARE_VENDOR_ID_Attribute`
-`0x8086` on a Direct3D 11 device opened on the Intel DXGI adapter):
+Media Foundation transforms. `MFTEnumEx` lists the codec's encoders without a vendor filter, and
+the first one whose `MFT_ENUM_HARDWARE_VENDOR_ID_Attribute` is `0x8086` is used (a friendly name
+that mentions Intel is not enough). It gets the manager of a Direct3D 11 device opened on the first
+Intel DXGI adapter; nothing else ties the transform to that adapter, so with two Intel GPUs the
+transform may belong to the other one.
 
 - **Codecs and profiles:** H.264 8-bit SDR (Baseline / Main / High), HEVC Main (8-bit SDR) and Main
   10 (10-bit Rec. 2100 PQ / HLG), and AV1 Main (8-bit SDR) and Main 10 (10-bit Rec. 2100 PQ / HLG).
+  HEVC Main 10 is refused on device IDs `0x1900`-`0x193F`, `0x5900`-`0x593F`, `0x3E00`-`0x3EFF`,
+  `0x8700`-`0x87FF` and `0x9B00`-`0x9BFF` (Skylake to Comet Lake), whose drivers can crash while
+  encoding it.
 - **Priority and opt-in:** `register()` registers `qsv::export::factory` before `nvenc::export::factory`
   so NVENC is tried first on hybrid Intel + NVIDIA systems (`register_encoder` prepends). H.264 is
   used only when `ExportSettings::hardware_encoding` is `Auto`; unsupported modes (MXF, CRF, CQP,
@@ -359,7 +366,7 @@ opens keep their priority. Windows and Linux are not covered yet ([ADR 0002](../
   libva's error-message callback) runs under `catch_unwind`; every `unsafe` block has a `// SAFETY:` comment; the public API is safe.
 - **Counted:** `perf.stats` `decode.hardware` (frames, software frames, sessions, declined,
   fallbacks; `filmcraft_codecs::hw::hw_stats`) and `backend` (the registered backend's name,
-  `filmcraft_codecs::hw::hw_backend`). `export.hardware` counts the NVENC encoder's frames, sessions and declines.
+  `filmcraft_codecs::hw::hw_backend`). `export.hardware` counts the hardware encoders' (VideoToolbox, NVENC, AMD AMF, Intel Quick Sync) frames, sessions and declines.
 
 ## Tests
 
@@ -424,8 +431,8 @@ but nothing imports it into wgpu yet, which needs raw Vulkan (`wgpu-hal`) and a 
 B-frames in the VideoToolbox encoders and 10-bit / HDR HEVC (Main 10) in
 VideoToolbox; VP9 and AV1 through VA-API (Linux), and VA-API encoding; field-coded H.264; 4:4:4 and 4:2:2 encoding with NVENC, HDR
 H.264 with NVENC (HDR H.264 stays with the software encoder), HDR10 MaxCLL / MaxFALL measured from
-the pictures (they are written as 0, unknown), AV1 with NVENC, H.265 with the other Windows vendors and on Linux, and encoders
-from other vendors on Windows (through Media Foundation); VP9 / AV1 4:4:4 and 12-bit on Windows.
+the pictures (they are written as 0, unknown), AV1 with NVENC, H.265 on Linux without NVENC, and encoders
+from vendors other than NVIDIA, AMD and Intel on Windows (through Media Foundation); VP9 / AV1 4:4:4 and 12-bit on Windows.
 
 ### Linux NVENC sources and limits
 
