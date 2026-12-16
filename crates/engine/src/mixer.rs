@@ -293,11 +293,18 @@ pub fn record_start(s: &mut Session, t: Tick) -> Result<Value> {
     Ok(json!({"recording": true, "writing": n}))
 }
 
+/// Whether `lane` is an insert's setting that takes no automation (its `animatable` is off, as Ducking's Attack, Hold
+/// and Release): a move of it changes its one value, in every automation mode, and a pass records none of it.
+fn fixed_lane(tr: &Track, lane: &str) -> bool {
+    parse_fx_lane(lane).and_then(|(slot, p)| tr.effects.get(slot)?.def()?.param(p)).is_some_and(|d| !d.animatable)
+}
+
 /// A control moved to `v` at `t`.
 pub fn touch(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -> Result<Value> {
     let v = clamp_lane(lane, v);
     let seq_id = s.mixrec.seq.or(s.state.active_sequence).ok_or(EngineError::NoSequence)?;
-    let strip_mode = seq_of(s, seq_id)?.strip(strip).ok_or_else(|| bad("mixer.touch", "no such strip"))?.mixer.mode;
+    let tr = seq_of(s, seq_id)?.strip(strip).ok_or_else(|| bad("mixer.touch", "no such strip"))?;
+    let (strip_mode, fixed) = (tr.mixer.mode, fixed_lane(tr, lane));
     let mode = if is_clip_lane(lane) { clip_mode(s, strip) } else { strip_mode };
     s.previews.live.hold(strip, lane, v);
     if is_clip_lane(lane) {
@@ -307,7 +314,7 @@ pub fn touch(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -> Re
             s.mixrec.clip_holds.push((strip, lane.to_string(), clip));
         }
     }
-    if !s.mixrec.active() || !mode.writes() {
+    if !s.mixrec.active() || !mode.writes() || fixed {
         return Ok(json!({"recording": false, "value": v}));
     }
     match s.mixrec.find(strip, lane) {
@@ -370,7 +377,8 @@ pub fn release(s: &mut Session, strip: TrackId, lane: &str, t: Tick) -> Result<V
         // the fader is a plain control, so the new level is kept (#2857, as in Premiere Pro, where a
         // move over a track with no keyframes changes the whole track); an automated lane in Read
         // returns to its automation.
-        if reads_automation(s, strip, lane, t, clip) {
+        let fixed = s.mixrec.seq.or(s.state.active_sequence).and_then(|id| s.project.sequence(id)?.strip(strip)).is_some_and(|tr| fixed_lane(tr, lane));
+        if !fixed && reads_automation(s, strip, lane, t, clip) {
             s.previews.live.clear(strip, lane);
             return Ok(json!({"recording": false}));
         }
@@ -615,6 +623,16 @@ fn lane_p(s: &Session, p: &Value, strip: TrackId, cmd: &str) -> Result<String> {
     Ok(lane)
 }
 
+/// [`lane_p`] for a command that writes automation: a fixed setting (an insert's setting that takes no automation) is
+/// refused.
+fn automated_lane_p(s: &Session, p: &Value, strip: TrackId, cmd: &str) -> Result<String> {
+    let lane = lane_p(s, p, strip, cmd)?;
+    if active_seq(s)?.strip(strip).is_some_and(|tr| fixed_lane(tr, &lane)) {
+        return Err(bad(cmd, format!("`{lane}` is a fixed setting and takes no automation: set it with mixer.setInsert")));
+    }
+    Ok(lane)
+}
+
 fn value_p(p: &Value, lane: &str, cmd: &str) -> Result<f64> {
     let v = p.get("value").ok_or_else(|| bad(cmd, "need `value`"))?;
     let x = v.as_f64().or_else(|| v.as_bool().map(|b| if b { 1.0 } else { 0.0 })).ok_or_else(|| bad(cmd, "`value` must be a number"))?;
@@ -628,7 +646,7 @@ pub fn set_value(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -
     let hold = lane_info(&lane).is_some_and(|i| i.hold);
     s.edit_sequence("Track Mixer Adjust", move |q, _, _| {
         q.with_strip_mut(strip, |tr| {
-            let animated = tr.lane(&lane).is_some_and(Param::is_animated) && tr.mixer.mode.reads();
+            let animated = !fixed_lane(tr, &lane) && tr.lane(&lane).is_some_and(Param::is_animated) && tr.mixer.mode.reads();
             if animated {
                 if let Some(p) = tr.lane_mut(&lane) {
                     set_keyframe(p, t, v, hold);
@@ -716,7 +734,7 @@ pub fn strip_json(s: &Session, seq: &Sequence, id: TrackId, t: Tick) -> Value {
         "pans51": seq.pans_51(id),
         "pan51": {"x": shown(LANE_PAN51_X), "y": shown(LANE_PAN51_Y), "center": shown(pm::LANE_PAN51_CENTER), "lfeDb": shown(pm::LANE_PAN51_LFE)},
         "lanes": lanes,
-        "ducking": ducking_slot(&tr).map_or(Value::Null, |slot| ducking_json(seq, id, slot, &tr.effects[slot])),
+        "ducking": ducking_slot(&tr).map_or(Value::Null, |slot| ducking_json(s, seq, id, slot, &tr.effects[slot])),
     })
 }
 
@@ -1026,10 +1044,11 @@ fn duck_value(e: &filmcraft_project::EffectInstance, id: &str) -> f64 {
     }
 }
 
-/// What a Ducking effect on strip `id` does, for `mixer.setDucking` and `mixer.inspect`.
-fn ducking_json(seq: &Sequence, id: TrackId, slot: usize, e: &filmcraft_project::EffectInstance) -> Value {
+/// What a Ducking effect on strip `id` does, for `mixer.setDucking` and `mixer.inspect`. It is active while it has a
+/// track to listen to that is not muted throughout (Mute automation and live Mute counted, as the mixer counts them).
+fn ducking_json(s: &Session, seq: &Sequence, id: TrackId, slot: usize, e: &filmcraft_project::EffectInstance) -> Value {
     let heard: Vec<&Track> = pm::ducking_listen(e).into_iter().filter(|&t| t != id).filter_map(|t| seq.audio_tracks.iter().find(|x| x.id == t)).collect();
-    let active = e.enabled && heard.iter().any(|t| !t.muted);
+    let active = e.enabled && heard.iter().any(|t| !filmcraft_render::mixer::muted_throughout(t, s.previews.live.get(t.id, LANE_MUTE)));
     let mut v = json!({
         "strip": strip_label(seq, id),
         "slot": slot,
@@ -1130,7 +1149,7 @@ fn set_ducking(s: &mut Session, p: &Value) -> Result<Value> {
         .ok_or_else(|| EngineError::Other("no such strip".into()))
     })?;
     let seq = active_seq(s)?;
-    let mut v = ducking_json(seq, id, slot, &e);
+    let mut v = ducking_json(s, seq, id, slot, &e);
     v["created"] = json!(created);
     Ok(v)
 }
@@ -1157,7 +1176,7 @@ const MAX_SET_KEYS: usize = 1024;
 
 fn set_kf(s: &mut Session, p: &Value) -> Result<Value> {
     let id = strip_p(s, p, "mixer.setKeyframe")?;
-    let lane = lane_p(s, p, id, "mixer.setKeyframe")?;
+    let lane = automated_lane_p(s, p, id, "mixer.setKeyframe")?;
     // `keys`: several keyframes at explicit times (both ends of a dragged segment), in one step
     let keys: Vec<(Tick, f64)> = match p.get("keys") {
         Some(keys) => {
@@ -1271,7 +1290,7 @@ fn clear_lane(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn write_automation(s: &mut Session, p: &Value) -> Result<Value> {
     let id = strip_p(s, p, "mixer.writeAutomation")?;
-    let lane = lane_p(s, p, id, "mixer.writeAutomation")?;
+    let lane = automated_lane_p(s, p, id, "mixer.writeAutomation")?;
     let pts: Vec<(Tick, f64)> = p
         .get("points")
         .and_then(Value::as_array)

@@ -1308,6 +1308,29 @@ fn a_ducker_keeps_listening_while_its_strip_is_muted() {
     assert_eq!(back[0][..], never_muted[at(2.5)..at(3.5)], "and from there on as if it was never muted");
 }
 
+/// The voice track's Mute automation, when the track reads it, decides when the voice is heard and so when it ducks:
+/// Mute keyed on over the phrase keeps the music up (as the static Mute does), Mute keyed off ducks it even with the
+/// track's Mute switch on.
+#[test]
+fn ducking_follows_the_mute_automation_of_the_voice_track() {
+    let full = full_level();
+    let low = left(&duck_rig(1_750_000), 3.0)[at(2.5)];
+    assert!(low < 0.6 * full, "the premise: ducked under the voice");
+    for (base, switch, keyed, ducks) in [(1_760_000, false, 1.0, false), (1_770_000, true, 0.0, true)] {
+        let mut r = duck_rig(base);
+        let t = r.track(0);
+        t.muted = switch;
+        t.mixer.mode = AutomationMode::Read;
+        t.lane_mut(LANE_MUTE).unwrap().keyframes = vec![kf(0, keyed), kf(at(4.0) as i64, keyed)];
+        let under = left(&r, 3.0)[at(2.5)];
+        if ducks {
+            assert_eq!(under, low, "Mute keyed off: the voice is heard, so it ducks");
+        } else {
+            assert_eq!(under, full, "Mute keyed on: the voice is not heard, so it does not duck");
+        }
+    }
+}
+
 #[test]
 fn two_voice_tracks_both_duck() {
     let full = full_level();

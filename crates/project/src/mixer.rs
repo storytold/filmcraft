@@ -71,11 +71,12 @@ pub const DUCKING_LISTEN: &str = "listen";
 /// A Ducking effect listens to at most this many tracks.
 pub const MAX_DUCK_LISTEN: usize = 16;
 
-/// Only this many characters of the stored list are read.
-const DUCK_LISTEN_CHARS: usize = 256;
+/// Only this many characters of the stored list are read: room for [`MAX_DUCK_LISTEN`] ids of any size
+/// (`u64::MAX` has 20 digits) and the commas between them, so every list [`set_ducking_listen`] writes reads back whole.
+const DUCK_LISTEN_CHARS: usize = MAX_DUCK_LISTEN * 21 - 1;
 
 /// The tracks a Ducking effect listens to, in stored order. The stored text is untrusted: only
-/// its first 256 characters are read, only entries that are whole decimal numbers count, doubles
+/// its first [`DUCK_LISTEN_CHARS`] characters are read, only entries that are whole decimal numbers count, doubles
 /// are dropped and at most [`MAX_DUCK_LISTEN`] ids come back. An entry the character limit cuts
 /// in two is dropped (it would read as another track's id). A value that is not text gives an
 /// empty list.

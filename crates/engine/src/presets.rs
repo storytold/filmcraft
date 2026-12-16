@@ -740,12 +740,14 @@ fn scale_value(v: &mut ParamValue, sx: f64, sy: f64) {
     }
 }
 
-/// The preset's effects prepared for `target` (keyframes re-timed, geometry scaled).
+/// The preset's effects prepared for `target` (keyframes re-timed, geometry scaled). A Ducking is left out: it works
+/// on a track only (`effects.apply` refuses it on a clip), and an imported preset file can carry one.
 pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32)) -> Vec<EffectInstance> {
     let sx = size.0 as f64 / p.source_size.0.max(1) as f64;
     let sy = size.1 as f64 / p.source_size.1.max(1) as f64;
     let geometric = (sx - 1.0).abs() > 1e-9 || (sy - 1.0).abs() > 1e-9;
     let mut out = p.effects.clone();
+    out.retain(|e| e.effect != filmcraft_project::mixer::DUCKING_EFFECT);
     for e in &mut out {
         // an analysis belongs to the clip it was taken from (a preset file may carry one)
         crate::stabilizer::clear_analysis(e);

@@ -821,6 +821,13 @@ fn set_ducking_creates_edits_and_reports() {
     s.execute("mixer.setStrip", json!({"strip": "A1", "muted": true})).unwrap();
     let r = inspect(&mut s)["strips"][1]["ducking"].clone();
     assert_eq!((r["active"].as_bool(), r["note"].as_str()), (Some(false), Some("no track to listen to")));
+    // Mute keyed off on that track, which reads its automation: the mixer hears it, so active; a live Mute held on
+    // silences it throughout: not active
+    s.execute("mixer.setKeyframe", json!({"strip": "A1", "lane": "mute", "value": 0.0})).unwrap();
+    assert_eq!(inspect(&mut s)["strips"][1]["ducking"]["active"].as_bool(), Some(true), "Mute automation decides, as in the mixer");
+    s.execute("mixer.touch", json!({"strip": "A1", "lane": "mute", "value": 1.0})).unwrap();
+    assert_eq!(inspect(&mut s)["strips"][1]["ducking"]["active"].as_bool(), Some(false), "a live Mute held on");
+    s.execute("mixer.release", json!({"strip": "A1", "lane": "mute", "cancel": true})).unwrap();
     // an empty list is allowed (the slot menu makes it by unchecking the last track)
     let r = s.execute("mixer.setDucking", json!({"strip": "A2", "listen": []})).unwrap();
     assert_eq!(r["listen"], json!([]));
@@ -952,4 +959,29 @@ fn the_dip_follows_a_clip_moved_by_command() {
     let (old, new) = (music_rms(&s, 2.0), music_rms(&s, 16.0));
     assert!(db(under, old).abs() < 0.01, "the old place is at full level ({} dB)", db(under, old));
     assert!((db(gap, new) - 12.0).abs() < 0.5, "{} dB down at the new place", db(gap, new));
+}
+
+/// Ducking's settings take no automation: moved in a Write pass, Attack keeps its new value when the pass stops (as
+/// outside a pass) and no keyframes are written; `mixer.setKeyframe` refuses it.
+#[test]
+fn a_write_pass_keeps_a_fixed_setting_as_its_value() {
+    let mut s = demo();
+    let slot = s.execute("mixer.setDucking", json!({"strip": "A2", "listen": ["A1"]})).unwrap()["slot"].as_u64().unwrap();
+    let lane = format!("fx.{slot}.attack");
+    let attack = |s: &Session| duck_of(s, 1).unwrap().param("attack").unwrap().clone();
+    let before = attack(&s).value.as_f64().unwrap();
+    let moved = duck_range("attack").1;
+    assert!(moved > before, "the premise: the move changes it");
+    set_mode(&mut s, "A2", "Write");
+    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+    for t in [1.0, 1.5] {
+        s.execute("mixer.touch", json!({"strip": "A2", "lane": lane, "value": moved, "time": sec(t)})).unwrap();
+    }
+    s.execute("mixer.release", json!({"strip": "A2", "lane": lane, "time": sec(2.0)})).unwrap();
+    s.execute("mixer.recordStop", json!({"time": sec(3.0)})).unwrap();
+    assert!(attack(&s).keyframes.is_empty(), "no automation written");
+    assert_eq!(attack(&s).value.as_f64(), Some(moved), "the new value is kept");
+    assert!(s.execute("mixer.setKeyframe", json!({"strip": "A2", "lane": lane, "value": before})).is_err(), "no keyframes by command");
+    assert!(s.execute("mixer.writeAutomation", json!({"strip": "A2", "lane": lane, "points": [[0, before], [sec(1.0), before]]})).is_err());
+    assert!(attack(&s).keyframes.is_empty());
 }

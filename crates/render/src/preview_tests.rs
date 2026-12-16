@@ -361,3 +361,42 @@ fn with_ducking_an_edit_on_the_voice_track_changes_the_music_segments_hash() {
         }
     }
 }
+
+/// A transition plays its sides on a listened track even when one is disabled, so the Ducking key hears that clip and
+/// an edit on it changes the music's segments.
+#[test]
+fn with_ducking_an_edit_on_a_disabled_transition_side_changes_the_music_segments_hash() {
+    let r = FrameRate::FPS_24;
+    let (mut p, _, ocean, inner) = setup();
+    let settings = p.sequence(inner).unwrap().settings.clone();
+    let seq = p.new_sequence("ducked", settings, 0, 2, None);
+    let mut clip = |track: usize, start_f: i64, dur_f: i64| {
+        let ti = p.make_track_item(ocean, TrackKind::Audio, r.tick_of(start_f), TimeRange::new(Tick::ZERO, r.tick_of(dur_f)), r).unwrap();
+        let id = ti.id;
+        p.sequence_mut(seq).unwrap().audio_tracks[track].items.push(ti);
+        id
+    };
+    let (a, b) = (clip(0, 0, 12), clip(0, 12, 12));
+    clip(1, 0, 72);
+    let q = p.sequence_mut(seq).unwrap();
+    q.find_item_mut(a).unwrap().1.enabled = false;
+    q.audio_tracks[0].transitions.push(filmcraft_project::Transition {
+        id: Default::default(),
+        effect: find_effect("constant_power").unwrap().instance(),
+        start: r.tick_of(6),
+        duration: r.tick_of(12),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    });
+    let mut duck = find_effect("ducking").unwrap().instance();
+    filmcraft_project::mixer::set_ducking_listen(&mut duck, &[q.audio_tracks[0].id]);
+    q.audio_tracks[1].effects.push(duck);
+    let far = 120_000;
+    let hash_at =
+        |p: &Project| audio_segments(p, seq).into_iter().find(|g| (g.first_sample..g.first_sample + g.samples).contains(&far)).expect("a segment there").hash;
+    let before = hash_at(&p);
+    p.sequence_mut(seq).unwrap().find_item_mut(a).unwrap().1.gain_db = -12.0;
+    assert_ne!(hash_at(&p), before, "the disabled side the transition plays is part of the key");
+}

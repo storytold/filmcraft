@@ -299,11 +299,13 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
     use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
     use craft::ui::menu::{Menu, MenuItem};
 
-    // the audio tracks a Ducking can listen to ("A1", the track's name, whether it is muted); never the strip itself.
-    // Only a Ducking slot reads the list, so a strip without one builds none.
+    // the audio tracks a Ducking can listen to ("A1", the track's name, whether it is muted throughout, as the mixer
+    // tests it); never the strip itself. Only a Ducking slot reads the list, so a strip without one builds none.
     let has_ducking = tr.effects.iter().take(filmcraft_project::mixer::MAX_INSERTS).any(|effect| effect.effect == filmcraft_project::mixer::DUCKING_EFFECT);
+    let live = &app.session.previews.live;
+    let muted = |t: &Track| filmcraft_render::mixer::muted_throughout(t, live.get(t.id, filmcraft_project::mixer::LANE_MUTE));
     let audio: Vec<(String, TrackId, String, bool)> = if has_ducking {
-        cx.seq.audio_tracks.iter().enumerate().filter(|(_, t)| t.id != id).map(|(i, t)| (format!("A{}", i + 1), t.id, t.name.clone(), t.muted)).collect()
+        cx.seq.audio_tracks.iter().enumerate().filter(|(_, t)| t.id != id).map(|(i, t)| (format!("A{}", i + 1), t.id, t.name.clone(), muted(t))).collect()
     } else {
         Vec::new()
     };

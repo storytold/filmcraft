@@ -268,7 +268,10 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
         .collect();
     for (ti, tr) in seq.audio_tracks.iter().enumerate().filter(|(_, t)| listened.contains(&t.id)) {
         global.json(&("ducking key", ti, &tr.transitions));
-        for it in tr.items.iter().filter(|i| i.enabled) {
+        // the clips the key is read from: the enabled ones, and every side of a transition, which plays a disabled
+        // clip too (`audio::track_input_at`)
+        let side = |id| tr.transitions.iter().any(|x| x.from == Some(id) || x.to == Some(id));
+        for it in tr.items.iter().filter(|i| i.enabled || side(i.id)) {
             hash_item(&mut global, project, it, Tick::ZERO, TrackKind::Audio, 0);
         }
     }

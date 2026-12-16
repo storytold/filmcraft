@@ -81,6 +81,18 @@ pub struct Override {
     pub release: Option<(Tick, Tick)>,
 }
 
+/// Whether `track` is silent for the whole mix, `live` being its held Mute if any: Mute on and no Mute automation read,
+/// or a live Mute held on. A track muted only for a while (Mute automation in a reading mode, a released live Mute) can
+/// still sound. A Ducking does not listen to a track muted throughout; the mixer, `mixer.inspect` and the Audio Track
+/// Mixer all use this one test.
+pub fn muted_throughout(track: &Track, live: Option<Override>) -> bool {
+    match live {
+        Some(Override { value, release: None }) => value >= 0.5,
+        Some(_) => false,
+        None => track.muted && !(track.mixer.mode.reads() && track.lane(LANE_MUTE).is_some_and(Param::is_animated)),
+    }
+}
+
 /// What the live mixer UI feeds into playback (and reads back from it).
 #[derive(Default)]
 pub struct LiveMix {
@@ -438,12 +450,12 @@ impl<'a> Plan<'a> {
                 }
             }
         }
-        // what each Ducking listens to (after the live overrides, so a held Attack is the one in use). A track with
-        // Mute on is not listened to: the same test as the static-mute pruning in `solo`.
-        // Only a Ducking asks, so a mix without one reads no Mute lanes for it.
+        // what each Ducking listens to (after the live overrides, so a held Attack is the one in use). A track muted
+        // throughout is not listened to; one muted for a while is, and its key is silenced while it is muted
+        // (`mix_graph_at`). Only a Ducking asks, so a mix without one reads no Mute lanes for it.
         let has_ducking = strips.iter().any(|s| s.pre.iter().chain(s.post.iter()).any(|i| i.effect.effect == DUCKING_EFFECT));
         let muted: Vec<bool> = if has_ducking {
-            seq.audio_tracks.iter().map(|t| Lane::new(t, t.id, LANE_MUTE, ovs).constant().is_some_and(|m| m >= 0.5)).collect()
+            seq.audio_tracks.iter().map(|t| muted_throughout(t, ovs.get(&(t.id, LANE_MUTE.to_string())).copied())).collect()
         } else {
             Vec::new()
         };
@@ -1035,7 +1047,8 @@ pub(crate) fn mix_graph_at(
         let mut key = vec![0.0f32; frames];
         let range = filmcraft_time::TimeRange::from_bounds(Tick::from_units(start, sr as i64), Tick::from_units(start + frames as i64, sr as i64));
         for (ti, tr) in tap.tracks.iter().filter_map(|&ti| Some((ti, seq.audio_tracks.get(ti)?))) {
-            if !tr.items.iter().any(|i| i.enabled && i.range().overlaps(&range)) {
+            // nothing to hear: no clip and no transition (which plays a disabled clip too) in the window
+            if !tr.items.iter().any(|i| i.enabled && i.range().overlaps(&range)) && !tr.transitions.iter().any(|x| x.range().overlaps(&range)) {
                 continue;
             }
             // The map is held only to look and to keep, never while the track is read: the read of a nested sequence
@@ -1054,8 +1067,15 @@ pub(crate) fn mix_graph_at(
                 }
                 Arc::clone(lock(&track_keys).entry((ti, start, frames)).or_insert_with(|| Arc::new(peaks)))
             });
-            for (k, s) in key.iter_mut().zip(peaks.iter()) {
-                *k = k.max(*s);
+            // a track muted for a while (Mute automation read, a live Mute let go) is not heard then, so it does
+            // not duck then either: the same Mute test as the track's own output, at the same timeline samples
+            let mute = Lane::new(tr, tr.id, LANE_MUTE, &ovs);
+            let mut open = vec![1.0f32; frames];
+            if let Some(g) = mute.fill(start, sr, &mut open, |m| if m >= 0.5 { 0.0 } else { 1.0 }) {
+                open.fill(g);
+            }
+            for ((k, s), g) in key.iter_mut().zip(peaks.iter()).zip(&open) {
+                *k = k.max(*s * g);
             }
         }
         key
