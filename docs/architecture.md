@@ -564,9 +564,10 @@ clip.levelSpeech   each clip alone through render::audio::track_input → BS.177
   mixer's own clip path (clip gain, clip effects, Volume, Channel Volume, Panner) and the track's input map,
   one second at a time, measures BS.1770 loudness and writes ordinary clip gain so the clip reaches the
   target, in one undo step. The reading goes by the sequence's Mix: in a stereo sequence a clip is read as
-  the two sides it sends to the Mix, so its row reads what the Mix meter reads for the clip alone; in a mono
-  sequence a clip counts as one channel, as Auto-Match counts. A boost stops at a true
-  peak of −1 dBFS and at +20 dB and never turns into a cut; when the phrase curve below lifts the true peak
+  the two sides it sends to the Mix, as integrated loudness with the track's pan at the centre and
+  before its fader, its effects and anything after them; in a mono sequence a clip counts as one
+  channel, as Auto-Match counts a one-channel clip (Auto-Match reads a two-channel clip as two channels).
+  A boost stops at a true peak of −1 dBFS and at +20 dB and never turns into a cut; when the phrase curve below lifts the true peak
   (a click in a soft phrase), the clip is turned down until its peak is no higher than −1 dBFS, or than it was
   before the run when it was over −1 dBFS already. Clips with no speech (silent, under −50 LUFS,
   or more than 20 LU under the middle clip of the run, such as a breath or room noise), clips that do not

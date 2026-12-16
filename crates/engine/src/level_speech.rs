@@ -429,6 +429,14 @@ impl Ear<'_> {
                     *r = m;
                 }),
             }
+            // and a Mono track plays the middle of its two sides with every input map, as `run_strip` folds it
+            if self.track.channels == AudioChannels::Mono && self.track.mixer.input_map != InputMap::Mono {
+                left.iter_mut().zip(right.iter_mut()).for_each(|(l, r)| {
+                    let m = (*l + *r) * 0.5;
+                    *l = m;
+                    *r = m;
+                });
+            }
             let (left, right) = (&*left, &*right);
             if left.iter().chain(right).any(|v| !v.is_finite()) {
                 return None;

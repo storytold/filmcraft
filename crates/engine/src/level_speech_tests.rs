@@ -1079,6 +1079,27 @@ fn the_track_input_map_is_counted() {
     assert_eq!(skipped(&after, c), "no speech found", "the clip is read as the Mix plays it: {after}");
 }
 
+/// A Mono track plays the middle of its two sides with every input map, so a panned clip on it plays the same
+/// whichever map the track has, and reads the same in a mono sequence.
+#[test]
+fn a_mono_track_is_read_folded_with_every_input_map() {
+    let sig = speech(4.0, 0.25, |_| true);
+    let read = |map: &str| {
+        let mut s = session_mix(2, "Mono", "Mono");
+        let c = place(&mut s, "voice", mono_wav(&sig), "A1", 0.0);
+        s.execute("effects.setParam", json!({"clip": c.0, "effect": "panner", "param": "balance", "value": -100.0})).unwrap();
+        s.execute("mixer.setStrip", json!({"strip": "A1", "inputMap": map})).unwrap();
+        let dry = s.execute(CMD, json!({"clips": [c.0], "target": -20.0, "dryRun": true})).unwrap();
+        (num(row(&dry, c), "measuredLufs"), mix(&s, 0.0, 4.0))
+    };
+    let (folded, plays) = read("Mono");
+    for map in ["Stereo", "Swap"] {
+        let (lufs, m) = read(map);
+        assert!((rms(&m[0]) - rms(&plays[0])).abs() < 1e-4, "fixture: with {map} the Mix plays what it plays with Mono");
+        assert!((lufs - folded).abs() <= 0.3, "input map {map}: the clip reads {lufs} LUFS, with Mono {folded}");
+    }
+}
+
 /// A preset is renamed in one write, also when the list is full; a write the preferences file refuses leaves the
 /// list as it was, so what is listed is what the file holds.
 #[test]
@@ -1125,4 +1146,11 @@ fn presets_written_any_way_are_bounded_and_a_bad_one_costs_nothing_else() {
     let read = Preferences::from_value(file);
     assert_eq!(read.playback.preroll_seconds, 4.0, "the other preferences are kept");
     assert_eq!(read.level_speech.user_presets.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["kept"], "only the bad presets are dropped");
+
+    let mut file = Preferences::default().to_value();
+    file["playback"]["prerollSeconds"] = json!(4.0);
+    file["levelSpeech"] = json!(5);
+    let read = Preferences::from_value(file);
+    assert_eq!(read.playback.preroll_seconds, 4.0, "a Level Speech section that is not one costs nothing else");
+    assert!(read.level_speech.user_presets.is_empty());
 }

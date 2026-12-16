@@ -149,6 +149,38 @@ fn level_speech_lists_again_when_the_project_changes() {
     d.click("levelSpeech.cancel");
 }
 
+/// Proxies switched on while the dialog is open: a clip is then read from its proxy, so the list is made again
+/// and OK writes what it shows.
+#[test]
+fn level_speech_lists_again_when_proxies_are_switched() {
+    let dir = std::env::temp_dir().join(format!("fc-level-speech-proxy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, proxy) = (dir.join("quiet.wav"), dir.join("loud.wav"));
+    std::fs::write(&file, filmcraft_engine::previews::write_wav_f32(&voice(4.0, 0.1), SR)).unwrap();
+    std::fs::write(&proxy, filmcraft_engine::previews::write_wav_f32(&voice(4.0, 0.8), SR)).unwrap();
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "level", "audio": 2, "video": 1})).unwrap();
+    let item = filmcraft_engine::commands::import_streamed(&mut s, &file.to_string_lossy(), None).unwrap();
+    s.execute("media.attachProxies", json!({"item": item.0, "path": proxy.to_string_lossy()})).unwrap();
+    let r = s.execute("timeline.place", json!({"item": item.0, "audioTrack": "A1", "seconds": 0.0})).unwrap();
+    let clip = r["clips"][0].as_u64().unwrap();
+    s.execute("timeline.select", json!({"clips": [clip], "add": false, "toggle": false})).unwrap();
+    let mut d = Driver::on(s);
+    d.menu("clip.levelSpeech");
+    assert!(d.dialog_open());
+    let measured = |d: &mut Driver| d.exec("clip.levelSpeech", json!({"clips": [clip], "dryRun": true}))["clips"][0]["measuredLufs"].as_f64().unwrap();
+    let listed = |d: &Driver, lufs: f64| d.harness.query_all_by_label_contains(&format!("{lufs:.1} → ")).count() > 0;
+    let was = measured(&mut d);
+    assert!(listed(&d, was), "premise: the list shows the file at {was:.1} LUFS");
+    d.exec("prefs.set", json!({"key": "media.enableProxies", "value": true}));
+    d.frames(3);
+    let now = measured(&mut d);
+    assert!(now > was + 10.0, "premise: the proxy is louder than the file: {was} -> {now}");
+    assert!(listed(&d, now) && !listed(&d, was), "the list is of the clip as it plays now");
+    d.click("levelSpeech.cancel");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A session with one selected clip of two phrases, the second 6 dB quieter after a pause: with a strength it gets
 /// level points.
 fn two_phrases() -> Session {

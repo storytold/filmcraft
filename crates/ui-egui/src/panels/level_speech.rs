@@ -181,6 +181,8 @@ struct LevelSpeechForm {
     /// The project the list was made of: an edit made while the dialog is open (by automation) makes the list again,
     /// so OK never writes for clips that changed since the list was made.
     made_of: std::sync::Weak<filmcraft_engine::project::Project>,
+    /// Whether the list was made with proxies on: a clip with a proxy then plays (and is read) from it.
+    made_with_proxies: bool,
     /// A strength that waits to be measured, and the time it was first seen.
     waiting: Option<(f64, f64)>,
     plan: Arc<Mutex<Plan>>,
@@ -236,8 +238,10 @@ impl FormOwner for LevelSpeechForm {
             let (rows, presets, built_in) = preset_lists(app);
             form.set_presets(rows, presets, built_in);
         }
-        let same_project = std::ptr::eq(self.made_of.as_ptr(), Arc::as_ptr(&app.session.project)) && self.made_of.strong_count() > 0;
-        if values == self.made_from && same_project {
+        let same_input = std::ptr::eq(self.made_of.as_ptr(), Arc::as_ptr(&app.session.project))
+            && self.made_of.strong_count() > 0
+            && self.made_with_proxies == app.session.media.use_proxies();
+        if values == self.made_from && same_input {
             // back at the values the list is of
             self.waiting = None;
             self.plan.lock().unwrap_or_else(PoisonError::into_inner).measuring = false;
@@ -262,6 +266,7 @@ impl FormOwner for LevelSpeechForm {
         *self.plan.lock().unwrap_or_else(PoisonError::into_inner) = Plan::make(app, &self.clips, values);
         self.made_from = values;
         self.made_of = Arc::downgrade(&app.session.project);
+        self.made_with_proxies = app.session.media.use_proxies();
         self.waiting = None;
         ActionDone::Stay
     }
@@ -317,6 +322,14 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value,
     });
     let (rows, values, built_in) = preset_lists(app);
     form.set_presets(rows, values, built_in);
-    let owner = LevelSpeechForm { clips, epoch: app.session.document_epoch, made_from, made_of: Arc::downgrade(&app.session.project), waiting: None, plan };
+    let owner = LevelSpeechForm {
+        clips,
+        epoch: app.session.document_epoch,
+        made_from,
+        made_of: Arc::downgrade(&app.session.project),
+        made_with_proxies: app.session.media.use_proxies(),
+        waiting: None,
+        plan,
+    };
     command_forms::open(app, ctx, form, Box::new(owner))
 }

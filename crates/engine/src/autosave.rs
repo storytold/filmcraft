@@ -501,7 +501,12 @@ impl Preferences {
     pub fn from_value(mut v: Value) -> Self {
         settings::migrate(&mut v);
         settings::sanitize(&mut v, &Self::default().to_value());
-        // a Level Speech preset of a hand-edited file that is not one is dropped, not the whole file
+        // a Level Speech section or preset of a hand-edited file that is not one is dropped, not the whole file
+        if let Some(map) = v.as_object_mut()
+            && map.get("levelSpeech").is_some_and(|section| !section.is_object())
+        {
+            map.remove("levelSpeech");
+        }
         if let Some(list) = v.pointer_mut("/levelSpeech/userPresets") {
             let kept: Vec<Value> =
                 list.as_array().into_iter().flatten().filter(|x| serde_json::from_value::<LevelSpeechPreset>((*x).clone()).is_ok()).cloned().collect();
