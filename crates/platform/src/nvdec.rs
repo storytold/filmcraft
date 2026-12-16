@@ -237,6 +237,13 @@ impl VideoDecoder for NvDecoder {
                 self.session.feed(&data, pts).map(frames).map_err(CodecError::Decode)
             }
             StreamInfo::Frame(frame) => {
+                // A fresh parser has decoded none of the reference pictures an inter frame
+                // names, and the NVDEC driver dereferences them anyway (on WSL2 it faults in
+                // cuvidDecodePicture): decline it here, before any parser call, so the hybrid
+                // path falls back to software. `primed` stays false for the next key frame.
+                if !self.primed && !frame.is_random_access(sample) {
+                    return Err(CodecError::Decode(format!("{} cannot start at a non-key frame", self.name)));
+                }
                 let mut prepended = Vec::new();
                 let data: &[u8] = if frame.codec == FrameCodec::Av1 && !self.primed && !frame.config_obus.is_empty() && !frame.carries_sequence_header(sample) {
                     let total = frame.config_obus.len().checked_add(sample.len()).ok_or_else(|| CodecError::Decode("AV1 sample size overflows".into()))?;
