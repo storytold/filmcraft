@@ -14,10 +14,16 @@ use std::cell::Cell;
 
 thread_local! {
     static PENDING: Cell<bool> = const { Cell::new(false) };
+    /// Bytes the last deferral reported available, when its reader counts them.
+    static AVAILABLE: Cell<Option<u64>> = const { Cell::new(None) };
+    /// First unavailable chunk the last deferral requested, when its reader reports ranges.
+    static REQUESTED_CHUNK: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// Record that a read on this thread could not be served yet (its data is being fetched).
 pub fn mark() {
+    AVAILABLE.with(|a| a.set(None));
+    REQUESTED_CHUNK.with(|c| c.set(None));
     PENDING.with(|p| p.set(true));
 }
 
@@ -31,10 +37,36 @@ pub fn take() -> bool {
     PENDING.with(|p| p.replace(false))
 }
 
+/// Bytes the last deferral on this thread reported available, when its reader counts them: a
+/// caller retrying a deferred read can tell a source that keeps reaching new bytes (loading)
+/// from one that never progresses (stalled).
+pub fn available_bytes() -> Option<u64> {
+    AVAILABLE.with(Cell::get)
+}
+
+/// The first unavailable chunk requested by the reader on the last deferral, if it reported one.
+pub fn requested_chunk() -> Option<u64> {
+    REQUESTED_CHUNK.with(Cell::get)
+}
+
 /// The error a deferring reader returns.
 pub fn would_block() -> std::io::Error {
     mark();
     std::io::Error::new(std::io::ErrorKind::WouldBlock, "media data is still loading")
+}
+
+/// [`would_block`] for a reader that can say how many bytes of its source are available now.
+pub fn would_block_with(available: u64) -> std::io::Error {
+    mark();
+    AVAILABLE.with(|a| a.set(Some(available)));
+    std::io::Error::new(std::io::ErrorKind::WouldBlock, "media data is still loading")
+}
+
+/// [`would_block_with`] for a reader that knows the first unavailable chunk it requested.
+pub fn would_block_with_request(available: u64, chunk: u64) -> std::io::Error {
+    let error = would_block_with(available);
+    REQUESTED_CHUNK.with(|c| c.set(Some(chunk)));
+    error
 }
 
 #[cfg(test)]
@@ -49,5 +81,15 @@ mod tests {
         assert!(is_set());
         assert!(take());
         assert!(!is_set());
+    }
+
+    #[test]
+    fn available_bytes_describes_the_last_deferral() {
+        assert_eq!(available_bytes(), None);
+        let _ = would_block_with(42);
+        assert_eq!(available_bytes(), Some(42));
+        assert!(take());
+        let _ = would_block();
+        assert_eq!(available_bytes(), None, "a reader without a count clears the previous one");
     }
 }

@@ -494,6 +494,9 @@ impl<'a> Plan<'a> {
             for (side, v) in [(0u8, &s.pre), (1u8, &s.post)] {
                 for i in v.iter() {
                     (side, i.slot, &i.effect.effect, i.map.dsp).hash(&mut h);
+                    if i.effect.effect == "fft_filter" {
+                        i.effect.uses_linear_fft_hz().hash(&mut h);
+                    }
                 }
             }
         }
@@ -888,6 +891,25 @@ fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: Str
 /// Mix's width (2 channels, or 6 in L, R, C, LFE, Ls, Rs order for a 5.1 Mix). `live` adds the UI's
 /// held controls and receives the meters.
 pub fn mix_graph(project: &Project, seq: &Sequence, start: i64, frames: usize, sources: &dyn SourceProvider, live: Option<&LiveMix>) -> AudioBuffer {
+    // The desktop mix-ahead thread must not queue its track work behind video
+    // renders (e.g. opacity masks). Nested mixes inherit this pool too. Leave
+    // offline work on the caller's pool and web playback on its single thread.
+    #[cfg(not(target_arch = "wasm32"))]
+    if live.is_some() {
+        static PLAYBACK: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
+        let pool = PLAYBACK.get_or_init(|| {
+            // Share a bounded pair of workers across plays, including scrubbing.
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .thread_name(|i| format!("filmcraft-audio-track-{i}"))
+                .build()
+                .inspect_err(|e| log::warn!("Live mixer using shared workers: {e}"))
+                .ok()
+        });
+        if let Some(pool) = pool {
+            return pool.install(|| mix_graph_at(project, seq, start, frames, sources, live, 0));
+        }
+    }
     mix_graph_at(project, seq, start, frames, sources, live, 0)
 }
 

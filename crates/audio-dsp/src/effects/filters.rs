@@ -571,34 +571,37 @@ const FFT_POINT_PARAMS: [ParamSpec; 16] = flatten([
     fft_point!("7", 9000.0),
     fft_point!("8", 16000.0),
 ]);
-const FFT_PARAMS: [ParamSpec; 17] = join(FFT_POINT_PARAMS, [ParamSpec::choice("interp", "Interpolation", &["Linear", "Smooth"], 1)]);
+const FFT_PARAMS: [ParamSpec; 18] = join(
+    FFT_POINT_PARAMS,
+    [ParamSpec::choice("interp", "Interpolation", &["Linear", "Smooth"], 1), ParamSpec::toggle("fft_linear_hz", "Linear in Hertz", false)],
+);
 
-/// Gain (dB) of the FFT Filter curve at `freq` for points `(freq, gain_db)` (any order):
-/// constant beyond the end points, interpolated in log-frequency between them (linearly or with
-/// a smoothstep).
-pub fn fft_curve_db(points: &[(f32, f32)], freq: f32, smooth: bool) -> f32 {
-    let mut pts = [(0.0f32, 0.0f32); FFT_POINTS];
-    let n = points.len().min(FFT_POINTS);
-    pts[..n].copy_from_slice(&points[..n]);
-    pts[..n].sort_by(|a, b| a.0.total_cmp(&b.0));
-    let pts = &pts[..n];
-    if pts.is_empty() {
-        return 0.0;
-    }
+#[derive(Clone, Copy)]
+enum FftInterpolation {
+    Hertz,
+    LogFrequency,
+    SmoothLogFrequency,
+}
+
+/// Gain in dB between sorted control points. Hold the end gains outside the curve.
+fn fft_curve_db(pts: &[(f32, f32); FFT_POINTS], freq: f32, interp: FftInterpolation) -> f32 {
     if freq <= pts[0].0 {
         return pts[0].1;
     }
     for w in pts.windows(2) {
         if freq <= w[1].0 {
-            let span = (w[1].0 / w[0].0).log2();
-            let mut t = if span > 0.0 { (freq / w[0].0).log2() / span } else { 1.0 };
-            if smooth {
+            let (offset, span) = match interp {
+                FftInterpolation::Hertz => (freq - w[0].0, w[1].0 - w[0].0),
+                _ => ((freq / w[0].0).log2(), (w[1].0 / w[0].0).log2()),
+            };
+            let mut t = if span > 0.0 { offset / span } else { 1.0 };
+            if matches!(interp, FftInterpolation::SmoothLogFrequency) {
                 t = t * t * (3.0 - 2.0 * t);
             }
             return w[0].1 + (w[1].1 - w[0].1) * t;
         }
     }
-    pts[n - 1].1
+    pts[FFT_POINTS - 1].1
 }
 
 /// Zero-phase frequency-domain gain curve (8 points), applied with a √Hann STFT at 75 %
@@ -640,16 +643,27 @@ impl FftFilter {
         for (i, ids) in FFT_POINT_IDS.iter().enumerate() {
             p[i] = (self.pv.v(ids[0]), self.pv.v(ids[1]));
         }
+        p.sort_by(|a, b| a.0.total_cmp(&b.0));
         p
+    }
+
+    fn interpolation(&self) -> FftInterpolation {
+        if self.pv.idx("interp") == 1 {
+            FftInterpolation::SmoothLogFrequency
+        } else if self.pv.on("fft_linear_hz") {
+            FftInterpolation::Hertz
+        } else {
+            FftInterpolation::LogFrequency
+        }
     }
 
     fn apply_params(&mut self, snap: bool) {
         let pts = self.points();
-        let smooth = self.pv.idx("interp") == 1;
+        let interp = self.interpolation();
         let bins = self.n / 2 + 1;
         for k in 0..bins {
             let f = (k as f32 * self.sr / self.n as f32).max(1.0);
-            self.target[k] = db_to_gain(fft_curve_db(&pts, f, smooth));
+            self.target[k] = db_to_gain(fft_curve_db(&pts, f, interp));
         }
         if snap {
             self.gains.copy_from_slice(&self.target);
@@ -663,7 +677,7 @@ impl AudioEffect for FftFilter {
         self.n
     }
     fn response_db(&self, freq: f64) -> Option<f64> {
-        Some(fft_curve_db(&self.points(), freq as f32, self.pv.idx("interp") == 1) as f64)
+        Some(fft_curve_db(&self.points(), freq as f32, self.interpolation()) as f64)
     }
     fn reset(&mut self) {
         self.stft.iter_mut().for_each(StftChannel::reset);

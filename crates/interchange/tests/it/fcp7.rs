@@ -217,17 +217,21 @@ fn assert_master_clip(p: &Project, r: FrameRate) {
 }
 
 fn assert_main_video_and_effects(p: &Project, s: &Sequence, r: FrameRate, rep: &filmcraft_interchange::Report) {
-    // V1: -1 start/end resolved from in/out, centred dissolve.
+    // The centred dissolve defines both -1 edges at its cut (frame 48).
     let v1 = &s.video_tracks[0];
     assert_eq!(v1.items.len(), 2);
     let (c1, c2) = (&v1.items[0], &v1.items[1]);
     assert_eq!((c1.start, c1.duration), (r.tick_of(0), r.tick_of(48)));
-    assert_eq!((c2.start, c2.duration, c2.source_in), (r.tick_of(48), r.tick_of(72), r.tick_of(100)));
+    assert_eq!((c2.start, c2.duration, c2.source_in), (r.tick_of(48), r.tick_of(72), r.tick_of(112)));
     assert_eq!(c1.label, Label::Cerulean);
     assert_eq!(media_key(p, c2.item), "/proj/media/waves.mov");
     let t = &v1.transitions[0];
     assert_eq!((t.start, t.duration, t.from, t.to, t.align), (r.tick_of(36), r.tick_of(24), Some(c1.id), Some(c2.id), TransitionAlign::CenterAtCut));
     assert_eq!(t.effect.effect, "cross_dissolve");
+    // The incoming clip's XML in-point is frame 100 at the start of the dissolve.
+    // The 12 frames before the cut play at normal speed (#1687).
+    assert_eq!(c2.source_time_at(t.start), r.tick_of(100));
+    assert_eq!(c2.source_time_at(c2.start), r.tick_of(112));
     // Motion / opacity / generic effect by name.
     let scale = c2.effect("motion").unwrap().param("scale").unwrap();
     assert_eq!(scale.keyframes.len(), 2);
@@ -395,6 +399,84 @@ fn grading_keeps_its_interchange_name() {
     assert!(!fcpxml.contains("Color Grading"), "{fcpxml}");
     // the label the user sees is the current one
     assert_eq!(filmcraft_project::find_effect("lumetri").unwrap().name, "Color Grading");
+}
+
+/// #6340: FCP7 XML and FCPXML hold the reference's Pan direction. A VR Projection saved before
+/// FilmCraft took it (no `reference_sign` flag, Pan keyframed) and a new one both come back turned
+/// the way they were. FCPXML carries static values only.
+#[test]
+fn vr_projection_pan_direction_survives_xml_round_trips() {
+    let r = FrameRate::FPS_29_97;
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+    let mut old = filmcraft_project::find_effect("vr_projection").unwrap().instance();
+    old.params.remove("reference_sign");
+    let mut pan = Param::new(ParamValue::Float(30.0));
+    pan.keyframes = vec![Keyframe::new(r.tick_of(10), ParamValue::Float(0.0)), Keyframe::new(r.tick_of(40), ParamValue::Float(90.0))];
+    old.params.insert("pan".into(), pan);
+    let mut new = filmcraft_project::find_effect("vr_projection").unwrap().instance();
+    new.params.insert("pan".into(), Param::new(ParamValue::Float(60.0)));
+    it.effects.extend([old, new]);
+    let before: Vec<_> = it.effects.iter().filter(|e| e.effect == "vr_projection").cloned().collect();
+    // the Pan an instance shows at media time `t`, in the reference's direction
+    let shown = |e: &filmcraft_project::EffectInstance, t: Tick, keyed: bool| {
+        let pan = if keyed { e.f64_at("pan", t) } else { e.param("pan").unwrap().value.as_f64().unwrap() };
+        if e.param("reference_sign").and_then(|p| p.value.as_bool()) == Some(true) { pan } else { -pan }
+    };
+    for (format, keyed) in [(Format::Fcp7Xml, true), (Format::Fcpxml, false)] {
+        let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let after: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| e.effect == "vr_projection").collect();
+        assert_eq!(after.len(), 2, "{format:?}: {text}");
+        for (a, b) in before.iter().zip(after) {
+            for f in [10, 25, 40] {
+                let (a, b) = (shown(a, r.tick_of(f), keyed), shown(b, r.tick_of(f), keyed));
+                assert!((a - b).abs() < 1e-6, "{format:?} frame {f}: {a} became {b}");
+            }
+        }
+    }
+}
+
+/// #6331: FCP7 XML and FCPXML hold the reference's X and Y tilt. A 3D Rotate saved before
+/// FilmCraft took it (no `reference_sign` flag, X Rotation keyframed) and a new one both come back
+/// tilted the way they were. FCPXML carries static values only.
+#[test]
+fn rotate_3d_tilt_survives_xml_round_trips() {
+    let r = FrameRate::FPS_29_97;
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+    let mut old = filmcraft_project::find_effect("rotate_3d").unwrap().instance();
+    old.params.remove("reference_sign");
+    let mut x = Param::new(ParamValue::Float(30.0));
+    x.keyframes = vec![Keyframe::new(r.tick_of(10), ParamValue::Float(0.0)), Keyframe::new(r.tick_of(40), ParamValue::Float(45.0))];
+    old.params.insert("rot_x".into(), x);
+    old.params.insert("rot_y".into(), Param::new(ParamValue::Float(-20.0)));
+    let mut new = filmcraft_project::find_effect("rotate_3d").unwrap().instance();
+    new.params.insert("rot_x".into(), Param::new(ParamValue::Float(15.0)));
+    new.params.insert("rot_y".into(), Param::new(ParamValue::Float(25.0)));
+    it.effects.extend([old, new]);
+    let before: Vec<_> = it.effects.iter().filter(|e| e.effect == "rotate_3d").cloned().collect();
+    // the rotation an instance shows about `axis` at media time `t`, in the reference's direction
+    let shown = |e: &filmcraft_project::EffectInstance, axis: &str, t: Tick, keyed: bool| {
+        let v = if keyed { e.f64_at(axis, t) } else { e.param(axis).unwrap().value.as_f64().unwrap() };
+        if e.param("reference_sign").and_then(|p| p.value.as_bool()) == Some(true) { v } else { -v }
+    };
+    for (format, keyed) in [(Format::Fcp7Xml, true), (Format::Fcpxml, false)] {
+        let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let after: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| e.effect == "rotate_3d").collect();
+        assert_eq!(after.len(), 2, "{format:?}: {text}");
+        for (a, b) in before.iter().zip(after) {
+            for axis in ["rot_x", "rot_y"] {
+                for f in [10, 25, 40] {
+                    let (a, b) = (shown(a, axis, r.tick_of(f), keyed), shown(b, axis, r.tick_of(f), keyed));
+                    assert!((a - b).abs() < 1e-6, "{format:?} {axis} frame {f}: {a} became {b}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -828,4 +910,95 @@ fn a_huge_link_group_does_not_write_quadratic_links() {
     // only the first 64 clips are linked, each to the 64 members: the other 236 stay unlinked
     assert_eq!(text.matches("<linkclipref>").count(), 64 * 64);
     assert!(rep.has_warnings(), "{rep}");
+}
+
+/// #6503: FCP7 XML comes from a reference that keeps a Convolution Reverb's channels apart, so a
+/// reverb read from it carries the `reference_stereo` flag, whether or not the one written had it.
+/// Exporting one without the flag (it sums to mono) says the file cannot keep that; one with it
+/// needs no note.
+#[test]
+fn convolution_reverb_read_from_xml_is_true_stereo() {
+    for flagged in [false, true] {
+        let (mut p, s) = rich_project();
+        let first = p.sequence(s).unwrap().audio_tracks[0].items[0].id;
+        let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+        let mut fx = filmcraft_project::find_effect("convolution_reverb").unwrap().instance();
+        if !flagged {
+            fx.params.remove("reference_stereo");
+        }
+        it.effects.push(fx);
+        let (_, rep) = export(&p, s, Format::Fcp7Xml, &ExportOptions::default()).expect("export");
+        let (imp, text, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let after: Vec<_> = q.audio_tracks.iter().flat_map(|t| &t.items).flat_map(|i| &i.effects).filter(|e| e.effect == "convolution_reverb").collect();
+        assert_eq!(after.len(), 1, "{text}");
+        assert_eq!(after[0].param("reference_stereo").and_then(|p| p.value.as_bool()), Some(true));
+        assert_eq!(rep.to_string().contains("Convolution Reverb"), !flagged, "flagged {flagged}: {rep}");
+    }
+}
+
+/// #6503: the Convolution Reverb note covers every sequence the file writes: the exported one and
+/// each one its clips reach. A reverb inside a child placed on A1 of the parent comes back true
+/// stereo too, so it is named once however many clips use the child; a sequence no clip reaches is
+/// not written and adds nothing; a flagged reverb never warns.
+#[test]
+fn convolution_reverb_in_a_nested_sequence_warns_once() {
+    let note = "sums its input to mono";
+    let reverb = |flagged: bool| {
+        let mut fx = filmcraft_project::find_effect("convolution_reverb").unwrap().instance();
+        if !flagged {
+            fx.params.remove("reference_stereo");
+        }
+        fx
+    };
+    // (reverb flagged, child used twice, unused sequence carries the reverb, parent reached) -> warns
+    for (flagged, twice, unused_only, expect) in
+        [(false, false, false, true), (false, true, false, true), (true, true, false, false), (false, true, true, false)]
+    {
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            let r = FrameRate::FPS_24;
+            let mut p = filmcraft_project::Project::new("P");
+            let a = media(&mut p, "/m/a.mov", false, true, r);
+            let child = sequence(&mut p, "Child", r, false);
+            let target = if unused_only { sequence(&mut p, "Unused", r, false) } else { child };
+            let c = clip(&mut p, target, TrackKind::Audio, 0, a, 0..48, 0);
+            p.sequence_mut(target).unwrap().find_item_mut(c).unwrap().1.effects.push(reverb(flagged));
+            if unused_only {
+                clip(&mut p, child, TrackKind::Audio, 0, a, 0..48, 0);
+            }
+            let s = sequence(&mut p, "Parent", r, false);
+            clip(&mut p, s, TrackKind::Audio, 0, child, 0..48, 0);
+            if twice {
+                clip(&mut p, s, TrackKind::Audio, 0, child, 48..96, 0);
+            }
+            let (_, rep) = export(&p, s, format, &ExportOptions::default()).expect("export");
+            let n = rep.to_string().matches(note).count();
+            assert_eq!(n, usize::from(expect), "{format:?} flagged {flagged} twice {twice} unused {unused_only}: {rep}");
+        }
+    }
+}
+
+/// #6503: the XML writers export a nested child at any depth, so the note follows them: a reverb
+/// `links` sequences below the exported one is named whether that is 16 or 17 levels down.
+#[test]
+fn convolution_reverb_deep_in_a_nested_chain_warns() {
+    for links in [16usize, 17, 20] {
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            let r = FrameRate::FPS_24;
+            let mut p = filmcraft_project::Project::new("P");
+            let a = media(&mut p, "/m/a.mov", false, true, r);
+            let mut below = sequence(&mut p, "Leaf", r, false);
+            let c = clip(&mut p, below, TrackKind::Audio, 0, a, 0..48, 0);
+            let mut fx = filmcraft_project::find_effect("convolution_reverb").unwrap().instance();
+            fx.params.remove("reference_stereo");
+            p.sequence_mut(below).unwrap().find_item_mut(c).unwrap().1.effects.push(fx);
+            for level in (0..links).rev() {
+                let parent = sequence(&mut p, &format!("L{level}"), r, false);
+                clip(&mut p, parent, TrackKind::Audio, 0, below, 0..48, 0);
+                below = parent;
+            }
+            let (_, rep) = export(&p, below, format, &ExportOptions::default()).expect("export");
+            assert_eq!(rep.to_string().matches("sums its input to mono").count(), 1, "{format:?} links {links}: {rep}");
+        }
+    }
 }
