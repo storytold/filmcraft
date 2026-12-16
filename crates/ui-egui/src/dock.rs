@@ -1110,7 +1110,12 @@ mod tests {
                     "groups": [{"panels": ["Properties"], "active": 0}],
                     "iconic": true
                 }]}},
-                "second": {"Tabs": {"panels": ["Program", "Project"], "active": 0}}
+                "second": {"Split": {
+                    "axis": "Y",
+                    "size": {"Ratio": 0.5},
+                    "first": {"Tabs": {"panels": ["Program"], "active": 0}},
+                    "second": {"Tabs": {"panels": ["Project"], "active": 0}}
+                }}
             }
         }))
         .unwrap();
@@ -1118,6 +1123,9 @@ mod tests {
         layout.open_side_panel(PanelKind::TextToSpeech);
         assert_eq!(layout.place(&PanelKind::TextToSpeech), layout.place(&PanelKind::Project));
         assert_ne!(layout.place(&PanelKind::TextToSpeech), layout.place(&PanelKind::Properties));
+        assert!(layout.opens_in_flyout(&PanelKind::Properties));
+        assert!(layout.is_visible(PanelKind::Program));
+        assert!(layout.is_visible(PanelKind::TextToSpeech));
     }
 
     #[test]
