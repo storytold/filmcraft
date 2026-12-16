@@ -582,6 +582,31 @@ fn a_move_held_at_the_sequence_start_keeps_the_picture_on_frames() {
     assert!(as_ >= Tick::ZERO, "nothing lands before the sequence start: {as_:?}");
     assert_eq!(rate.snap_nearest(vs), vs, "the picture stands on a frame: {vs:?}");
     assert_eq!(vs - as_, rate.tick_of(10) - before, "the spacing asked for is kept");
+    s.execute("edit.undo", json!({})).unwrap();
+    // the picture only changes track: the shift that keeps the sound after the start is whole frames too
+    let v2 = s.active_sequence().unwrap().video_tracks[1].id;
+    let moves = json!({"moves": [{"clip": a.id.0, "track": a_track.0, "time": before.0}, {"clip": v.id.0, "track": v2.0, "time": v.start.0}], "linked": false});
+    s.execute("timeline.move", moves).unwrap();
+    let (vs, as_) = (state(&s, v.id).1, state(&s, a.id).1);
+    assert!(as_ >= Tick::ZERO, "nothing lands before the sequence start: {as_:?}");
+    assert_eq!(rate.snap_nearest(vs), vs, "the picture that only changed track stands on a frame: {vs:?}");
+}
+
+/// Two copies of one picture land each on the frame nearest its own time: the second copy does not
+/// take the first one's correction.
+#[test]
+fn copies_of_one_picture_land_each_on_its_nearest_frame() {
+    let mut s = demo();
+    let (v_track, v, ..) = pair_in_an_empty_sequence(&mut s, 0.0);
+    let rate = s.sequence_rate();
+    let v2 = s.active_sequence().unwrap().video_tracks[1].id;
+    let between = rate.tick_of(100) + Tick(rate.frame_duration().0 / 3);
+    let on = rate.tick_of(300);
+    let moves = json!({"moves": [{"clip": v.id.0, "track": v_track.0, "time": between.0}, {"clip": v.id.0, "track": v2.0, "time": on.0}], "copy": true, "linked": false});
+    let r = s.execute("timeline.move", moves).unwrap();
+    let starts: Vec<Tick> = r["copied"].as_array().unwrap().iter().map(|c| state(&s, ClipId(c.as_u64().unwrap())).1).collect();
+    assert!(starts.contains(&rate.snap_nearest(between)), "the first copy lands on the frame nearest its time: {starts:?}");
+    assert!(starts.contains(&on), "the second copy keeps its own frame: {starts:?}");
 }
 
 /// `time` takes ticks or a time object, as `timeline.place` does for `sourceIn`. An entry without a

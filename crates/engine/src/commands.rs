@@ -588,22 +588,24 @@ pub(crate) fn item_p(p: &Value, k: &str) -> Option<ItemId> {
 /// A picture stands on frames: each planned move whose clip lands on a video track goes to the
 /// nearest frame, and the clips linked to it in the same move shift by the same amount, so picture
 /// and sound stay in sync. Sound on its own, and a clip that only changes track, keep their time.
-/// Says whether a picture was put on a frame.
+/// Says whether a clip of the move lands on a video track.
 fn snap_pictures_to_frames(q: &filmcraft_project::Sequence, plan: &mut [(ClipId, TrackId, i128, Option<i128>, bool)], rate: FrameRate) -> bool {
     let links: Vec<_> = plan.iter().map(|m| q.find_item(m.0).and_then(|(_, it)| it.link)).collect();
     let mut shift: Vec<Option<i128>> = vec![None; plan.len()];
     let mut picture = false;
     for (i, m) in plan.iter().enumerate() {
+        let video = q.track(m.1).is_some_and(|t| t.kind == TrackKind::Video);
+        picture |= video;
         // a clip that only changes track keeps its time
         let stays = q.find_item(m.0).is_some_and(|(_, it)| i128::from(it.start.0) == m.2);
-        if stays || shift[i].is_some() || !q.track(m.1).is_some_and(|t| t.kind == TrackKind::Video) {
+        if stays || shift[i].is_some() || !video {
             continue;
         }
-        picture = true;
         let Ok(start) = i64::try_from(m.2) else { continue }; // out of range: refused below
         let d = i128::from(rate.snap_nearest(Tick(start)).0) - m.2;
+        // its linked partners in the move follow; another copy of the same clip lands on its own
         for (j, link) in links.iter().enumerate() {
-            if shift[j].is_none() && (j == i || (link.is_some() && *link == links[i])) {
+            if shift[j].is_none() && (j == i || (plan[j].0 != m.0 && link.is_some() && *link == links[i])) {
                 shift[j] = Some(d);
             }
         }
