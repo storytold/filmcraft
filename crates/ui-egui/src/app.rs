@@ -536,14 +536,6 @@ impl eframe::App for FilmcraftApp {
     /// Under `--control-input-only` the runtime drops the window system's input
     /// (`WindowInput::Dropped`).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        // the latest word on Shift: the last event of the frame that carries the modifiers, else as it was
-        if let Some(shift) = raw_input.events.iter().rev().find_map(|e| match e {
-            egui::Event::ModifiersChanged(m) => Some(m.shift),
-            egui::Event::Key { modifiers, .. } | egui::Event::PointerButton { modifiers, .. } => Some(modifiers.shift),
-            _ => None,
-        }) {
-            self.shift_held = shift;
-        }
         crate::framework::before_input(ctx, self);
         self.native_window_focused = Some(raw_input.focused);
         crate::framework::restore_dropped_paste_press(ctx, raw_input);

@@ -348,7 +348,8 @@ pub struct FilmcraftApp {
     /// The panel the app asked to take key focus since the last dock pass (`ui.set {focused}`, a
     /// cue that moves into Source's group): the next pass asks the dock area to focus it once.
     pub(crate) dock_focus: Option<PanelKind>,
-    /// Shift is held, as the last input said: a Rate Stretch drag with it stretches the whole selection.
+    /// Shift is held, as the Timeline pass's input reads it (`edits::apply`): a Rate Stretch drag with it stretches the
+    /// whole selection. egui's input, so under `--control-input-only` the window system's keys do not count.
     pub(crate) shift_held: bool,
     /// The panel this pass asks the dock area to focus: `dock_focus` as the pass began. The
     /// request belongs to the whole pass, and the shell can run its body more than once in a pass

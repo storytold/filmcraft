@@ -270,6 +270,15 @@ impl ClipGesture {
                             g.spans.insert(c, (it.start, it.duration, None));
                         }
                     }
+                    // the transitions on the moved cuts go with them, as the commit leaves them
+                    for tr in after.all_tracks() {
+                        for trn in &tr.transitions {
+                            let was = seq.track(tr.id).and_then(|old| old.transitions.iter().find(|x| x.id == trn.id));
+                            if was.is_none_or(|was| was.range() != trn.range()) {
+                                g.transitions.insert(trn.id, (trn.start, trn.end(), tr.id));
+                            }
+                        }
+                    }
                 }
                 g.deltas.push((clip, *delta));
             }
@@ -454,6 +463,26 @@ mod tests {
         // Rate Stretch keeps the same media in a new length: drawn from the original item
         let p = update(&app, ClipEdit::Trim { clip: fw_clip(left.id), edge: ClipEdge::Out, kind: TrimKind::Stretch, delta, linked: true });
         assert!(p.item(left.id).is_none() && p.span(left.id).is_some());
+    }
+
+    /// Rate Stretch with Shift on a selection of two touching clips: the cut between them moves, and the preview draws
+    /// the transition on it where the release puts it, not where it was.
+    #[test]
+    fn a_group_rate_stretch_draws_the_transition_on_the_moved_cut() {
+        let (mut app, seq) = demo();
+        let (left, right) = seq.video_tracks.iter().find_map(|t| t.items.windows(2).find(|w| w[0].end() == w[1].start).map(|w| (w[0].id, w[1].id))).unwrap();
+        let applied = app.session.execute("sequence.applyVideoTransition", serde_json::json!({"clip": left.0, "edge": "out", "frames": 6})).unwrap();
+        let id = TransitionId(applied["transition"].as_u64().unwrap());
+        app.session.execute("timeline.select", serde_json::json!({"clips": [left.0, right.0]})).unwrap();
+        app.shift_held = true;
+        let delta = Tick(-TICKS_PER_SECOND / 2);
+        let p = update(&app, ClipEdit::Trim { clip: fw_clip(left), edge: ClipEdge::Out, kind: TrimKind::Stretch, delta, linked: false });
+        let group = stretch_group(&app, left).unwrap();
+        let after = filmcraft_engine::commands::rate_stretch_group_preview(&app.session, &group, left, filmcraft_edit::Edge::Out, delta, false).unwrap();
+        let (track, moved) = after.all_tracks().find_map(|t| t.transitions.iter().find(|x| x.id == id).map(|x| (t.id, x.range()))).unwrap();
+        let was = app.session.active_sequence().unwrap().all_tracks().find_map(|t| t.transitions.iter().find(|x| x.id == id).map(|x| x.range())).unwrap();
+        assert_ne!(moved, was, "fixture: the cut moves");
+        assert_eq!(p.transition(id), Some((moved.start, moved.end(), track)), "the transition is drawn on the moved cut");
     }
 
     #[test]

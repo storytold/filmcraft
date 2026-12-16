@@ -1298,11 +1298,12 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
 }
 
 /// Rate stretch of several clips as a block (the Rate Stretch tool with Shift on a selection): `lead`'s edge moves by
-/// `delta`, and the factor that changes its length changes every clip of `clips` the same way, each on its own length
-/// and speed. The block keeps its start when an Out edge is dragged and its end for an In edge; every clip's place in
-/// it scales by the factor, so clips that touched still touch. With a picture in the block the edges stay on frames.
-/// The block stops where it would run into a clip it does not hold, before the sequence start, or where a clip would
-/// get shorter than `ctx.min_duration`. Returns `lead`'s new speed.
+/// `delta`, and the block keeps its start when an Out edge is dragged and its end for an In edge. The factor is the new
+/// distance from that fixed end to the dragged edge over the old one; every clip of `clips` takes it on its own length
+/// and speed, and every clip's place in the block scales by it, so clips that touched still touch. With a picture in
+/// the block the moved edges land on frames, and a `delta` of no whole frame changes nothing. The block stops where a
+/// clip would reach a clip it does not hold (each stays on its own side of it), before the sequence start, or where a
+/// clip would get shorter than `ctx.min_duration`. Returns `lead`'s new speed.
 pub fn rate_stretch_group(seq: &mut Sequence, clips: &[ClipId], lead: ClipId, edge: Edge, delta: Tick, ctx: &mut EditCtx) -> Result<f64> {
     let mut open = Vec::with_capacity(clips.len());
     for &c in clips {
@@ -1318,8 +1319,7 @@ pub fn rate_stretch_group(seq: &mut Sequence, clips: &[ClipId], lead: ClipId, ed
     let items: Vec<(ClipId, TrackId, Tick, Tick, f64)> =
         open.iter().filter_map(|&c| seq.find_item(c).map(|(t, it)| (c, t, it.start, it.end(), it.speed))).collect();
     let (_, _, lead_start, lead_end, lead_speed) = items.iter().copied().find(|m| m.0 == lead).ok_or(EditError::NoItem(lead))?;
-    let lead_len = lead_end - lead_start;
-    if lead_len <= Tick::ZERO {
+    if lead_end <= lead_start {
         return Ok(lead_speed);
     }
     let picture = items.iter().any(|m| seq.track(m.1).is_some_and(|t| t.kind != TrackKind::Audio));
@@ -1329,42 +1329,69 @@ pub fn rate_stretch_group(seq: &mut Sequence, clips: &[ClipId], lead: ClipId, ed
         Edge::Out => items.iter().map(|m| m.2).min().unwrap_or(lead_start),
         Edge::In => items.iter().map(|m| m.3).max().unwrap_or(lead_end),
     };
-    // the new place of time `t` of the block for a lead `len` long: its distance from the anchor scaled, in whole frames
-    // with a picture, so edges that met still meet
-    let place = |t: Tick, len: Tick| -> Tick {
-        let scaled = (i128::from((t - anchor).0) * i128::from(len.0)) / i128::from(lead_len.0);
-        let scaled = i64::try_from(scaled).unwrap_or(if scaled < 0 { i64::MIN } else { i64::MAX });
-        let off = grid.map_or(scaled, |f| (scaled + scaled.signum() * f.0 / 2) / f.0 * f.0);
-        anchor + Tick(off)
+    // the distance from the block's fixed end to the dragged edge: the factor is its new length over this one, so the
+    // dragged edge moves by `delta` wherever the lead sits in the block
+    let reach = match edge {
+        Edge::Out => lead_end - anchor,
+        Edge::In => anchor - lead_start,
     };
+    if reach <= Tick::ZERO {
+        return Ok(lead_speed);
+    }
+    // each clip's room on its track: from the end of the nearest clip before it the block does not hold (or the sequence
+    // start) to the start of the nearest such clip after it, so no clip is carried past one it does not hold
+    let room: Vec<(Tick, Option<Tick>)> = items
+        .iter()
+        .map(|m| {
+            let others = || seq.track(m.1).into_iter().flat_map(|tr| &tr.items).filter(|o| !open.contains(&o.id));
+            let from = others().filter(|o| o.end() <= m.2).map(TrackItem::end).max().unwrap_or(Tick::ZERO).max(Tick::ZERO);
+            let to = others().filter(|o| o.start >= m.3).map(|o| o.start).min();
+            (from, to)
+        })
+        .collect();
+    // the new place of time `t` of the block for a reach `span` long: its distance from the anchor scaled, then on the
+    // sequence's frame grid with a picture, so edges that met still meet; the anchor itself stays
+    let place = |t: Tick, span: Tick| -> Tick {
+        if t == anchor {
+            return anchor;
+        }
+        let at = i128::from(anchor.0) + i128::from((t - anchor).0) * i128::from(span.0) / i128::from(reach.0);
+        let at = i64::try_from(at).unwrap_or(if at < 0 { i64::MIN } else { i64::MAX });
+        Tick(grid.map_or(at, |f| at.saturating_add(f.0 / 2).div_euclid(f.0).saturating_mul(f.0)))
+    };
+    let min_duration = ctx.min_duration;
     let plan = |d: Tick| -> Option<Vec<(ClipId, Tick, Tick)>> {
-        let len = match edge {
-            Edge::Out => lead_len + d,
-            Edge::In => lead_len - d,
+        let span = match edge {
+            Edge::Out => reach + d,
+            Edge::In => reach - d,
         };
-        if len < ctx.min_duration {
+        if span <= Tick::ZERO {
             return None;
         }
-        let moved: Vec<(ClipId, Tick, Tick)> = items.iter().map(|m| (m.0, place(m.2, len), place(m.3, len))).collect();
-        let fits = moved.iter().zip(&items).all(|((c, s, e), m)| {
-            *s >= Tick::ZERO
-                && *e - *s >= ctx.min_duration
-                && seq.track(m.1).is_some_and(|tr| tr.items.iter().all(|o| o.id == *c || open.contains(&o.id) || o.end() <= *s || o.start >= *e))
-        });
+        let moved: Vec<(ClipId, Tick, Tick)> = items.iter().map(|m| (m.0, place(m.2, span), place(m.3, span))).collect();
+        let fits = moved.iter().zip(&room).all(|((_, s, e), (from, to))| *s >= *from && to.is_none_or(|to| *e <= to) && *e - *s >= min_duration);
         fits.then_some(moved)
     };
-    // the largest stretch toward `delta` that fits, in whole frames with a picture
+    // the largest stretch toward `delta` that fits. With a picture the edges round to frames, so a longer stretch can fit
+    // where a shorter one does not (a short clip rounds to no frame at one length and to a frame at the next): every
+    // whole frame is tried, from `delta` back. Without a picture nothing rounds, and a halving search finds it.
     let step = grid.unwrap_or(Tick(1));
     let want = delta.0 / step.0;
-    let (mut lo, mut hi) = (0_i64, want.abs());
-    if plan(Tick(want * step.0)).is_some() {
-        lo = hi;
-    }
-    while lo < hi {
-        let mid = lo + (hi - lo + 1) / 2;
-        if plan(Tick(mid * want.signum() * step.0)).is_some() { lo = mid } else { hi = mid - 1 }
-    }
-    let Some(moved) = plan(Tick(lo * want.signum() * step.0)) else { return Ok(lead_speed) };
+    let toward = |k: i64| Tick(k.saturating_mul(want.signum()).saturating_mul(step.0));
+    let found = if grid.is_some() {
+        (1..=want.abs()).rev().find_map(|k| plan(toward(k)))
+    } else {
+        let (mut lo, mut hi) = (0_i64, want.abs());
+        if plan(toward(hi)).is_some() {
+            lo = hi;
+        }
+        while lo < hi {
+            let mid = lo + (hi - lo + 1) / 2;
+            if plan(toward(mid)).is_some() { lo = mid } else { hi = mid - 1 }
+        }
+        if lo == 0 { None } else { plan(toward(lo)) }
+    };
+    let Some(moved) = found else { return Ok(lead_speed) };
     let before = seq.clone();
     let mut lead_speed_now = lead_speed;
     for ((c, start, end), m) in moved.into_iter().zip(&items) {

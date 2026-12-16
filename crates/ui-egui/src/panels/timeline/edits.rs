@@ -21,6 +21,9 @@ use crate::state::Tool;
 
 /// Applies the edits of one pass, in the order the user made them.
 pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<TimelineEdit>) {
+    // a Rate Stretch drag with Shift stretches the selection: read from the pass's input, which the runtime has already
+    // cleared of the window system's events when only control input counts
+    app.shift_held = ctx.input(|i| i.modifiers.shift);
     app.tl.preview = app.tl.preview.next(app, &edits);
     // The lanes drew this pass before their gesture edits arrived: the clips follow the pointer from the framework's own
     // gesture, the transitions from the preview just folded. The pass runs again, with no gesture edits, to draw them together.
