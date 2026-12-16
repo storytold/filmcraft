@@ -354,6 +354,52 @@ fn a_preset_on_an_intrinsic_keeps_the_clips_other_settings_and_masks() {
     assert!(op2.param("opacity").unwrap().keyframes.len() > op.param("opacity").unwrap().keyframes.len(), "both fades add up");
 }
 
+/// A Motion preset that sets only the scale leaves the clip's position and anchor point where they
+/// were (stored "auto" or left out of the preset), through either apply command; a preset that
+/// sets the position still moves it.
+#[test]
+fn a_scale_only_motion_preset_keeps_the_clips_position_and_anchor() {
+    let (mut s, clips) = demo();
+    let auto = filmcraft_project::find_effect("motion").unwrap().instance();
+    let mut scaled = auto.clone();
+    scaled.params.get_mut("scale").unwrap().value = ParamValue::Float(150.0);
+    let mut without_points = scaled.clone();
+    without_points.params.remove("position");
+    without_points.params.remove("anchor");
+    for (name, e) in [("scale auto", scaled), ("scale only", without_points)] {
+        s.presets.user.push(crate::presets::EffectPreset {
+            name: name.into(),
+            description: String::new(),
+            keyframes: KeyframeMode::Scale,
+            source_duration: secs(10.0),
+            source_size: (1920, 1080),
+            effects: vec![e],
+            builtin: false,
+        });
+    }
+    let c = clips[0];
+    let motion = |s: &Session| item(s, c).effect("motion").unwrap().clone();
+    for preset in ["scale auto", "scale only"] {
+        for command in ["presets.apply", "presets.applyEffect"] {
+            s.execute("effects.setParam", json!({"clip": c.0, "effect": "motion", "param": "position", "value": [300.0, 200.0]})).unwrap();
+            s.execute("effects.setParam", json!({"clip": c.0, "effect": "motion", "param": "anchor", "value": [40.0, 30.0]})).unwrap();
+            s.execute("effects.setParam", json!({"clip": c.0, "effect": "motion", "param": "scale", "value": 100.0})).unwrap();
+            let before = motion(&s);
+            let index = item(&s, c).effects.iter().position(|e| e.effect == "motion").unwrap();
+            let args =
+                if command == "presets.apply" { json!({"preset": preset, "clips": [c.0]}) } else { json!({"preset": preset, "clip": c.0, "index": index}) };
+            s.execute(command, args).unwrap();
+            let after = motion(&s);
+            assert_eq!(after.param("scale").unwrap().value, ParamValue::Float(150.0), "{preset} via {command} sets the scale");
+            assert_eq!(after.param("position"), before.param("position"), "{preset} via {command} keeps the position");
+            assert_eq!(after.param("anchor"), before.param("anchor"), "{preset} via {command} keeps the anchor point");
+        }
+    }
+    s.execute("presets.apply", json!({"preset": "PiP 35% Upper Right", "clips": [c.0]})).unwrap();
+    let pip = motion(&s).param("position").unwrap().value.as_vec2().unwrap();
+    assert!(pip.x.is_finite() && pip.y.is_finite() && (pip.x, pip.y) != (300.0, 200.0), "a preset's own position wins: {pip:?}");
+}
+
 #[test]
 fn mask_geometry_scales_to_the_target_frame_size() {
     let (s, clips) = demo();
