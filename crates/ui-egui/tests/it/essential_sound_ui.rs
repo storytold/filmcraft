@@ -136,3 +136,24 @@ fn each_click_of_mute_is_its_own_undo_step() {
     d.exec("edit.undo", json!({}));
     assert!(muted(&mut d), "one Undo takes back only the second click");
 }
+
+/// Regression: the Hum frequency and the speech tone choices were named by their settings keys ("repair.humHz"), so a
+/// screen reader read the key out. Each choice is named in words: not its key, and with no dot of a key in it.
+#[test]
+fn the_choices_are_named_in_words_not_by_their_keys() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let dialogue = seq["audio"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("timeline.select", json!({"clips": [dialogue]}));
+    d.frames(3);
+    d.click("essentialSound.type.Dialogue");
+    d.frames(2);
+    for key in ["repair.humHz", "clarity.enhanceTone"] {
+        let id = format!("essentialSound.{key}");
+        let choice = d.find_element(&id).unwrap_or_else(|| panic!("no element {id}"));
+        let label = choice["label"].as_str().unwrap_or_default();
+        assert!(!label.is_empty() && label != key && !label.contains('.'), "{id} is named in words: {label:?}");
+    }
+}
