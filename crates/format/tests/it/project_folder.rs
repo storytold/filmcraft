@@ -89,6 +89,13 @@ fn a_rooted_file_path_keeps_its_target_when_the_document_moves_across_drives() {
     let source_target = craft_docpath::resolve(expected_path, Some(source)).unwrap();
     assert_ne!(source_target, craft_docpath::resolve(expected_path, Some(output)).unwrap());
     assert_eq!(craft_docpath::resolve(actual_path, Some(output)).unwrap(), source_target);
+
+    let mut expected = json!({"project":{"items":{"5":{"kind":{"Media":{"media":{"File":{"path":expected_path}}}}}}}});
+    let mut actual = expected.clone();
+    *actual.pointer_mut("/project/items/5/kind/Media/media/File/path").unwrap() = json!(actual_path);
+    preserve_rebased_file_targets(&actual, &mut expected, source, output);
+    assert_eq!(actual, expected);
+    assert_eq!(expected.pointer("/project/items/5/kind/Media/media/File/path").and_then(Value::as_str), Some(actual_path));
 }
 
 pub(super) fn current() -> Value {
