@@ -29,7 +29,7 @@ filmcraft-color = { workspace = true }
 filmcraft-frame = { workspace = true }
 craft-audio = { workspace = true, features = ["pcm-encode"] }
 # `serde` for the Dolby Vision configuration `VideoStreamInfo` carries.
-craft-media = { workspace = true, features = ["serde"] }
+craft-media = { workspace = true, features = ["serde", "isobmff"] }
 craft-media-source = { workspace = true }
 filmcraft-dng = { workspace = true, features = ["serde"] }
 craft-dpx = { workspace = true }

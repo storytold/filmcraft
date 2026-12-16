@@ -243,6 +243,16 @@ pub fn probe_geometry_reader(name: &str, r: &dyn crate::ByteReader) -> Option<(u
             prefix.resize(cap, 0);
             r.read_at(0, &mut prefix).ok()?;
         }
+        if len > HEADER_PREFIX_MAX && avif::sniff(&prefix) {
+            // The shared size probe validates every box in its input. Keep complete
+            // metadata when the read budget ends partway through a sized media payload.
+            for entry in craft_media::isobmff::boxes::boxes(&prefix).allow_truncated() {
+                let entry = entry.ok()?;
+                if entry.truncated && entry.kind == b"mdat" {
+                    return probe_geometry(name, &prefix[..entry.offset]);
+                }
+            }
+        }
         return probe_geometry(name, &prefix);
     }
     if !sniff(name, &prefix) {

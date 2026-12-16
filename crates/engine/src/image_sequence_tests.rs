@@ -180,6 +180,32 @@ fn invalid_image_sequence_rate_fails_before_replace() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn large_avif_geometry_does_not_need_the_whole_media_payload() {
+    use filmcraft_media::{ByteReader, reader::MemReader, still};
+    struct HeaderOnly(MemReader);
+    impl ByteReader for HeaderOnly {
+        fn len(&self) -> u64 {
+            self.0.len()
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            assert!(offset + buf.len() as u64 <= 1 << 20, "read beyond the header budget");
+            self.0.read_at(offset, buf)
+        }
+    }
+    // Leave every item offset intact and add padding to the last, explicitly sized mdat.
+    let mut bytes = include_bytes!("../tests/fixtures/avif/render_0001.avif").to_vec();
+    let start = bytes.windows(4).position(|tag| tag == b"mdat").unwrap() - 4;
+    assert_eq!(&bytes[start..start + 4], &((bytes.len() - start) as u32).to_be_bytes());
+    bytes.resize(2 << 20, 0);
+    let size = u32::try_from(bytes.len() - start).unwrap();
+    bytes[start..start + 4].copy_from_slice(&size.to_be_bytes());
+    let expected = still::probe_geometry("large.avif", &bytes).unwrap();
+    assert_eq!((expected.0, expected.1), (16, 16));
+    assert_eq!(still::probe_geometry_reader("large.avif", &HeaderOnly(MemReader(bytes.into()))), Some(expected));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn numbered_avif_stills_and_sequences_keep_colour_and_alpha_after_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let first = dir.path().join("render_0001.AVIF");
