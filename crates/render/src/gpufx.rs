@@ -307,9 +307,12 @@ impl FxOp {
             "brightness_contrast" => FxOp::BrightnessContrast { br: f(e, "brightness", cx) / 100.0 * 0.4, co: 1.0 + f(e, "contrast", cx) / 100.0 },
             "hue_saturation" => {
                 let colorize = b(e, "colorize");
+                // An early build used the same, unrestricted hue in both modes. Wrap
+                // before narrowing so a large finite project angle cannot become infinity.
+                let angle = if colorize && e.param("colorize_hue").is_some() { "colorize_hue" } else { "hue" };
                 let amount = if colorize { "colorize_saturation" } else { "saturation" };
                 FxOp::HueSaturation {
-                    hue: (f(e, "hue", cx) / 360.0).rem_euclid(1.0),
+                    hue: (e.f64_at(angle, cx.t).rem_euclid(360.0) / 360.0) as f32,
                     saturation: f(e, amount, cx) / 100.0,
                     lightness: f(e, "lightness", cx) / 100.0,
                     colorize,

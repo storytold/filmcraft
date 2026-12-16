@@ -1053,7 +1053,7 @@ mod tests {
     fn hue_saturation_rotates_wraps_and_colorizes_without_changing_coverage() {
         let render = |p: [f32; 4], hue: f64, sat: f64, light: f64, colorize: bool, tint: f64| {
             let mut e = find_effect("hue_saturation").unwrap().instance();
-            for (id, v) in [("hue", hue), ("saturation", sat), ("lightness", light), ("colorize_saturation", tint)] {
+            for (id, v) in [("hue", hue), ("colorize_hue", hue), ("saturation", sat), ("lightness", light), ("colorize_saturation", tint)] {
                 e.param_mut(id).unwrap().value = ParamValue::Float(v);
             }
             e.param_mut("colorize").unwrap().value = ParamValue::Bool(colorize);
@@ -1064,6 +1064,11 @@ mod tests {
         let red = [0.5, 0., 0., 0.5];
         let grey = [0.15, 0.15, 0.15, 0.5];
         assert_eq!(render(red, 0., 0., 0., false, 80.), red);
+        for angle in [1e40_f64, -1e40_f64] {
+            let out = render(red, angle, 25., 0., false, 0.);
+            assert!(out.iter().all(|v| v.is_finite()) && out[..3].iter().any(|v| *v > 0.4));
+            assert_eq!(out, render(red, angle.rem_euclid(360.), 25., 0., false, 0.));
+        }
         for angle in [120., -240., 480.] {
             let g = render(red, angle, 25., 0., false, 0.);
             assert!(g[1] > 0.499 && g[0].abs() < 0.001 && g[2].abs() < 0.001 && g[3] == 0.5);
@@ -1079,6 +1084,110 @@ mod tests {
         assert!(render(grey, 0., 0., 100., false, 50.)[0] > 0.499);
         assert!(render(grey, 0., 0., -100., false, 50.)[0].abs() < 0.001);
         assert_eq!(render([0.; 4], 180., 25., 70., true, 50.), [0.; 4]);
+    }
+
+    #[test]
+    fn hue_saturation_rotates_a_warm_to_violet_gradient_over_clear_pixels() {
+        // Recreate the colours of an Overlay gradient on a display-space middle grey.
+        // No dependency on another effect being present in the project.
+        let mut input = Image::new(1280, 720);
+        for (y, row) in input.px.as_chunks_mut::<{ 1280 * 4 }>().0.iter_mut().enumerate().skip(170).take(380) {
+            let t = (y - 170) as f32 / 379.0;
+            let [r, g, b] = [(255., 64.), (136., 32.), (32., 238.)].map(|(a, b)| filmcraft_color::srgb_to_linear((a + (b - a) * t) / 255.0));
+            let px = row.as_chunks_mut::<4>().0;
+            for x in [140, 740] {
+                px[x..x + 400].fill([r, g, b, 1.0]);
+            }
+        }
+        let mut e = find_effect("hue_saturation").unwrap().instance();
+        let render = |e: &EffectInstance| {
+            let mut img = input.clone();
+            apply(&mut img, e, &FxCtx { frame_rate: 30000.0 / 1001.0, ..cx() });
+            assert_eq!(img.get(640, 360), [0.0; 4]);
+            [img.get(300, 170), img.get(900, 549)]
+        };
+        let boosted = render(&e);
+        assert!(boosted[1][2] > input.get(900, 549)[2]);
+        e.param_mut("hue").unwrap().value = ParamValue::Float(125.0);
+        let [warm, cool] = render(&e);
+        assert!(warm[1] > warm[0] && warm[1] > warm[2]);
+        assert!(cool[0] > cool[1] && cool[1] > cool[2]);
+        e.param_mut("saturation").unwrap().value = ParamValue::Float(-100.);
+        for px in render(&e) {
+            assert_eq!(px[0], px[1]);
+            assert_eq!(px[1], px[2]);
+        }
+        e.param_mut("colorize").unwrap().value = ParamValue::Bool(true);
+        let [first, last] = render(&e);
+        for px in [first, last] {
+            assert!(px[0] > px[1] && px[0] > px[2]);
+        }
+        assert_ne!(first, last);
+    }
+
+    #[test]
+    fn hue_saturation_assigns_a_separate_colorize_angle_and_retains_old_shared_keys() {
+        let mut e = find_effect("hue_saturation").unwrap().instance();
+        let src = [0.15, 0.15, 0.15, 0.5];
+        let render = |e: &EffectInstance, t| {
+            let mut img = Image::filled(1, 1, src);
+            apply(&mut img, e, &FxCtx { t: Tick(t), ..cx() });
+            img.get(0, 0)
+        };
+        let hue = e.param_mut("hue").unwrap();
+        hue.put_keyframe(Tick::ZERO, ParamValue::Float(0.0));
+        hue.put_keyframe(Tick(100), ParamValue::Float(240.0));
+        let grey = render(&e, 50);
+        assert_eq!(grey[0], grey[1]);
+        e.param_mut("colorize").unwrap().value = ParamValue::Bool(true);
+        let red = render(&e, 50);
+        assert!(red[0] > red[1] && red[0] > red[2] && red[3] == 0.5);
+        e.param_mut("colorize_hue").unwrap().value = ParamValue::Float(360.0);
+        assert_eq!(red, render(&e, 50));
+        e.params.remove("colorize_hue");
+        let shared = render(&e, 50);
+        assert!(shared[1] > shared[0] && shared[1] > shared[2]);
+        e.split_colorize_hue();
+        e.param_mut("hue").unwrap().keyframes.clear();
+        assert_eq!(render(&e, 50), shared);
+        assert_eq!(render(&e, 0), red);
+    }
+
+    #[test]
+    fn hue_saturation_maps_tones_and_preserves_the_two_block_gap() {
+        let mut e = find_effect("hue_saturation").unwrap().instance();
+        let render = |e: &EffectInstance| {
+            let mut img = Image::new(1280, 720);
+            let gray = filmcraft_color::srgb_to_linear(0.5);
+            for row in img.px.as_chunks_mut::<{ 1280 * 4 }>().0.iter_mut().skip(170).take(380) {
+                let px = row.as_chunks_mut::<4>().0;
+                for x in [140, 740] {
+                    px[x..x + 400].fill([gray, gray, gray, 1.0]);
+                }
+            }
+            apply(&mut img, e, &FxCtx { frame_rate: 30000.0 / 1001.0, ..cx() });
+            let mut bg = Image::filled(1280, 720, [0.02, 0.72, 0.26, 1.0]);
+            crate::blend::composite(&mut bg, &img, 1.0, crate::blend::Blend::Normal);
+            assert_eq!(bg.get(640, 360), [0.02, 0.72, 0.26, 1.0]);
+            assert_eq!(bg.get(300, 360), bg.get(900, 360));
+            bg.get(300, 360)
+        };
+        e.param_mut("hue").unwrap().value = ParamValue::Float(125.0);
+        e.param_mut("saturation").unwrap().value = ParamValue::Float(100.0);
+        let gray = render(&e);
+        assert_eq!(gray[0], gray[1]);
+        e.param_mut("colorize").unwrap().value = ParamValue::Bool(true);
+        e.param_mut("colorize_hue").unwrap().value = ParamValue::Float(122.0);
+        let green = render(&e);
+        assert!(green[1] > green[0] && green[1] > green[2]);
+        e.param_mut("colorize_saturation").unwrap().value = ParamValue::Float(100.0);
+        assert!(render(&e)[1] > green[1]);
+        e.param_mut("colorize_saturation").unwrap().value = ParamValue::Float(0.0);
+        assert_eq!(render(&e), gray);
+        e.param_mut("lightness").unwrap().value = ParamValue::Float(100.0);
+        assert!(render(&e)[..3].iter().all(|v| *v > 0.999));
+        e.param_mut("lightness").unwrap().value = ParamValue::Float(-100.0);
+        assert_eq!(render(&e), [0.0, 0.0, 0.0, 1.0]);
     }
 
     #[test]

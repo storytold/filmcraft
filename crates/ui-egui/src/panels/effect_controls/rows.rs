@@ -90,6 +90,9 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
         // Emit each group at its first member. Extensions can append more members after other groups.
         let mut seen = std::collections::HashSet::new();
         for pd in &def.params {
+            if e.effect == "hue_saturation" && super::keys::param_disabled(it, e, pd.id, mt) {
+                continue;
+            }
             let Some(group) = pd.group else {
                 param_row(app, b, ParamAt { clip, it, idx, e, mask: None, pd }, mt);
                 continue;
@@ -215,6 +218,7 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     let mut save = false;
     let mut clear = false;
     let mut reset = false;
+    let mut start_fresh = false;
     let mut apply_preset: Option<String> = None;
     let fx_id = effect.effect.clone();
     let presets: Vec<String> = app.session.presets.all().into_iter().filter(|p| p.effects.iter().any(|x| x.effect == fx_id)).map(|p| p.name).collect();
@@ -234,6 +238,9 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
             }
         });
         reset = MenuItem::new(tl!("Reset Effect")).automation_key(format!("effectControls.effect.{}.resetEffect", effect.effect)).show(ui).ran;
+        if fx_id == "hue_saturation" {
+            start_fresh = MenuItem::new(tl!("Start Fresh")).automation_key(format!("effectControls.effect.{fx_id}.startFresh")).show(ui).ran;
+        }
         if !def.intrinsic {
             ui.separator();
             clear = MenuItem::new(tl!("Clear")).show(ui).ran;
@@ -247,7 +254,9 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     {
         app.ui.status = err.to_string();
     }
-    if reset && let Err(err) = app.session.execute("effects.reset", json!({"clip": clip.0, "index": idx})) {
+    if (reset || start_fresh)
+        && let Err(err) = app.session.execute("effects.reset", json!({"clip": clip.0, "index": idx,"startFresh":start_fresh}))
+    {
         app.ui.status = err.to_string();
     }
     if clear && let Err(err) = app.session.execute("effects.remove", json!({"clip": clip.0, "index": idx})) {

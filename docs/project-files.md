@@ -939,19 +939,25 @@ Dialog ids: `pm.seq.<id>`, `pm.mode.<collect|consolidate>`, `pm.preset.<id>`, `p
 
 ## Hue/Saturation
 
-Use Video Effects → Color Correction → Hue/Saturation to adjust a clip.
-Hue turns the existing colours around the colour wheel. A full turn returns
-to the same hue. Saturation starts at +25. Set it to zero for the original
-strength or −100 for greyscale. Grey patches stay neutral in this mode.
+Add Hue/Saturation in Color Correction to shift a clip’s existing hues.
+Hue rotates colours from −180 to +180. Saturation starts at +25. Set it
+to zero for the original strength or −100 for greyscale. Neutral greys
+stay grey, even with Saturation at +100.
 
-Turn on Colorize to give the picture one hue, including grey midtones.
-Colorize Saturation sets its strength from 0 to 100. The inactive saturation
-row is dimmed. Changing modes keeps the other row's value and keyframes.
-Lightness moves the result toward black at −100 or white at +100 in either
-mode. The clip keeps its original transparency.
+Colorize switches to a second Hue (0 to 360) and Saturation (0 to 100,
+initially 50). It can colour neutral greys. Each mode remembers its
+own values and keyframes. Lightness is shared and moves the result
+toward black at −100 or white at +100. Transparency is unchanged.
 
-Save the FilmCraft project to keep all settings. FCPXML export omits the
-Colorize switch and the effect's animation.
+In Effect Controls, right-click the effect header and choose Start Fresh
+to zero the unanimated settings and turn off Colorize. Reset Effect
+restores the defaults and places a key at the playhead on animated tracks.
+Use the row reset to change just the active parameter.
+
+Keep the native project for both sets of keys. FCPXML omits animation.
+Check Colorize after import because both FCPXML builds must support
+switches. Older FilmCraft builds without Hue/Saturation may open the
+project but skip the effect during preview and export.
 
 ## Effect presets
 

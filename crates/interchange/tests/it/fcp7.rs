@@ -20,6 +20,8 @@ fn hue_saturation_xml_preserves_both_saturation_values_and_flags_loss() {
     e.param_mut("colorize").unwrap().value = ParamValue::Bool(true);
     e.param_mut("saturation").unwrap().value = ParamValue::Float(-40.0);
     e.param_mut("colorize_saturation").unwrap().value = ParamValue::Float(67.0);
+    e.param_mut("colorize_hue").unwrap().value = ParamValue::Float(249.0);
+    e.param_mut("hue").unwrap().value = ParamValue::Float(-100.0);
     p.sequence_mut(s).unwrap().find_item_mut(first).unwrap().1.effects.push(e);
     let (imp, _, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
     let q = imp.project.sequence(only_seq(&imp)).unwrap();
@@ -27,6 +29,8 @@ fn hue_saturation_xml_preserves_both_saturation_values_and_flags_loss() {
     assert_eq!(after.params["colorize"].value, ParamValue::Bool(true));
     assert_eq!(after.params["saturation"].value, ParamValue::Float(-40.0));
     assert_eq!(after.params["colorize_saturation"].value, ParamValue::Float(67.0));
+    assert_eq!(after.params["hue"].value, ParamValue::Float(-100.0));
+    assert_eq!(after.params["colorize_hue"].value, ParamValue::Float(249.0));
     let (_, report) = export(&p, s, Format::Fcpxml, &ExportOptions::default()).unwrap();
     assert!(report.warnings().any(|w| w.message.contains("Hue/Saturation")));
 }

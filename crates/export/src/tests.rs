@@ -176,7 +176,7 @@ fn hue_saturation_export_follows_the_colorize_hue_keys() {
     tint.param_mut("colorize").unwrap().value = ParamValue::Bool(true);
     tint.param_mut("colorize_saturation").unwrap().value = ParamValue::Float(100.0);
     let rate = FrameRate::FPS_24;
-    let angle = tint.param_mut("hue").unwrap();
+    let angle = tint.param_mut("colorize_hue").unwrap();
     angle.put_keyframe(Tick::ZERO, ParamValue::Float(0.0));
     angle.put_keyframe(rate.tick_of(2), ParamValue::Float(240.0));
     Arc::make_mut(&mut p).sequence_mut(seq).unwrap().video_tracks[0].items[0].effects.push(tint);

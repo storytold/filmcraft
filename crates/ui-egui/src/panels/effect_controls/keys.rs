@@ -293,7 +293,7 @@ pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui:
 pub(crate) fn param_disabled(it: &TrackItem, e: &EffectInstance, param: &str, mt: Tick) -> bool {
     if e.effect == "hue_saturation" {
         let colorize = e.param("colorize").and_then(|p| p.value.as_bool()).unwrap_or(false);
-        return param == if colorize { "saturation" } else { "colorize_saturation" };
+        return if colorize { matches!(param, "hue" | "saturation") } else { matches!(param, "colorize_hue" | "colorize_saturation") };
     }
     if e.effect == "vr_color_gradients" {
         return filmcraft_project::effect::VR_GRADIENT_POINTS[e.vr_gradient_point_count()..].iter().any(|ids| ids.contains(&param));
@@ -325,16 +325,16 @@ pub(crate) fn uniform_scale_ignores(it: &TrackItem, e: &EffectInstance, param: &
 }
 
 #[test]
-fn hue_saturation_disables_only_the_dormant_saturation_row() {
+fn hue_saturation_protects_both_dormant_tracks() {
     let mut session = filmcraft_engine::Session::default();
     session.execute("file.openDemoProject", json!({})).unwrap();
     let it = &session.active_sequence().unwrap().video_tracks[0].items[0];
     let mut e = filmcraft_project::find_effect("hue_saturation").unwrap().instance();
     for on in [false, true, false] {
         e.param_mut("colorize").unwrap().value = filmcraft_project::ParamValue::Bool(on);
-        for id in ["hue", "saturation", "lightness", "colorize", "colorize_saturation"] {
-            let inactive = if on { "saturation" } else { "colorize_saturation" };
-            assert_eq!(param_disabled(it, &e, id, Tick::ZERO), id == inactive);
+        for id in ["hue", "saturation", "lightness", "colorize", "colorize_hue", "colorize_saturation"] {
+            let inactive = if on { ["hue", "saturation"] } else { ["colorize_hue", "colorize_saturation"] };
+            assert_eq!(param_disabled(it, &e, id, Tick::ZERO), inactive.contains(&id));
         }
     }
 }

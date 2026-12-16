@@ -21,6 +21,76 @@ fn pick_clip(s: &mut Session) -> ClipId {
 }
 
 #[test]
+fn hue_saturation_independent_tracks_share_only_lightness() {
+    let mut s = demo();
+    let clip = pick_clip(&mut s);
+    let effect = "hue_saturation";
+    let result = s.execute("effects.apply", json!({"clips":[clip.0],"effect":effect})).unwrap();
+    let index = result["applied"][0]["index"].as_u64().unwrap();
+    let get = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.effect(effect).unwrap().clone();
+    let start = s.active_sequence().unwrap().find_item(clip).unwrap().1.start;
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let seek = |s: &mut Session, frame| s.execute("playhead.set", json!({"time":(start+rate.tick_of(frame)).0})).unwrap();
+    let set = |s: &mut Session, param: &str, value: serde_json::Value| {
+        s.execute("effects.setParam", json!({"clip":clip.0,"effect":effect,"param":param,"value":value})).unwrap()
+    };
+    let state = |s: &Session| {
+        let e = get(s);
+        let mt = s.active_sequence().unwrap().find_item(clip).unwrap().1.effect_time_at(s.playhead());
+        let (h, sat) = if e.params["colorize"].value.as_bool() == Some(true) { ("colorize_hue", "colorize_saturation") } else { ("hue", "saturation") };
+        [h, sat, "lightness"].map(|id| e.f64_at(id, mt))
+    };
+    seek(&mut s, 4);
+    assert_eq!(state(&s), [0.0, 25.0, 0.0]);
+    set(&mut s, "colorize", json!(true));
+    assert_eq!(state(&s), [0.0, 50.0, 0.0]);
+    set(&mut s, "colorize_hue", json!(122));
+    set(&mut s, "colorize_saturation", json!(100));
+    set(&mut s, "lightness", json!(51));
+    set(&mut s, "colorize", json!(false));
+    assert_eq!(state(&s), [0.0, 25.0, 51.0]);
+    set(&mut s, "lightness", json!(0));
+    set(&mut s, "saturation", json!(-100));
+    s.execute("effects.toggleAnimation", json!({"clip":clip.0,"effect":effect,"param":"hue"})).unwrap();
+    seek(&mut s, 24);
+    set(&mut s, "hue", json!(120));
+    seek(&mut s, 14);
+    assert_eq!(state(&s), [60.0, -100.0, 0.0]);
+    set(&mut s, "colorize", json!(true));
+    assert_eq!(state(&s), [122.0, 100.0, 0.0]);
+    s.execute("effects.toggleAnimation", json!({"clip":clip.0,"effect":effect,"param":"colorize_hue"})).unwrap();
+    s.execute("effects.resetParam", json!({"clip":clip.0,"effect":effect,"param":"colorize_saturation"})).unwrap();
+    assert_eq!(state(&s), [122.0, 50.0, 0.0]);
+    let before = get(&s);
+    s.project = std::sync::Arc::new(filmcraft_project::Project::from_json(&s.project.to_json()).unwrap());
+    assert_eq!(get(&s), before);
+    s.execute("effects.reset", json!({"clip":clip.0,"index":index})).unwrap();
+    assert_eq!(state(&s), [0.0, 25.0, 0.0]);
+    assert_eq!(get(&s).params["hue"].keyframes.len(), 3);
+    assert_eq!(get(&s).params["colorize_hue"].keyframes.len(), 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(get(&s), before);
+    set(&mut s, "colorize", json!(false));
+    assert_eq!(state(&s), [60.0, -100.0, 0.0]);
+    assert_eq!(get(&s).params["hue"].keyframes.len(), 2);
+}
+
+#[test]
+fn hue_saturation_export_reports_animation_alongside_success() {
+    let mut s = demo();
+    let c = pick_clip(&mut s);
+    let name = "hue_saturation";
+    s.execute("effects.apply", json!({"clips":[c.0],"effect":name})).unwrap();
+    s.execute("effects.setParam", json!({"clip":c.0,"effect":name,"param":"colorize","value":true})).unwrap();
+    s.execute("effects.toggleAnimation", json!({"clip":c.0,"effect":name,"param":"colorize_hue"})).unwrap();
+    let path = tmp("colorize.fcpxml");
+    let result = s.execute("file.exportFcpxml", json!({"path":path})).unwrap();
+    assert!(result["bytes"].as_u64().unwrap() > 0);
+    assert!(result["report"].as_array().unwrap().iter().any(|v| v.as_str().unwrap().contains("Hue/Saturation")));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn hue_saturation_mode_and_dormant_keys_survive_reopening_reset_and_undo() {
     let mut s = demo();
     let c = pick_clip(&mut s);

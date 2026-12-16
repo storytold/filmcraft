@@ -337,6 +337,16 @@ impl EffectInstance {
             _ => &pd.default,
         }
     }
+    /// An early Hue/Saturation had a single hue track. On an editable copy
+    /// split that track once, retaining its interpolation in either mode.
+    pub fn split_colorize_hue(&mut self) {
+        if self.effect == "hue_saturation"
+            && !self.params.contains_key("colorize_hue")
+            && let Some(hue) = self.param("hue").cloned()
+        {
+            self.params.insert("colorize_hue".into(), hue);
+        }
+    }
     /// Whether this Light Leaks instance uses the wash and streak model.
     pub fn uses_light_leak_washes(&self) -> bool {
         self.param(REFERENCE_LIGHT_LEAKS).and_then(|p| p.value.as_bool()) == Some(true)
@@ -763,11 +773,12 @@ fn build_effects() -> Vec<EffectDef> {
             "Hue/Saturation",
             COLOR_CORR,
             vec![
-                ang("hue", "Hue", 0.0),
-                f("saturation", "Saturation", 25.0, -100.0, 100.0, ""),
-                f("lightness", "Lightness", 0.0, -100.0, 100.0, ""),
+                fs("hue", "Hue", 0.0, (-180.0, 180.0), (-180.0, 180.0), "", 0),
+                fs("saturation", "Saturation", 25.0, (-100.0, 100.0), (-100.0, 100.0), "", 0),
+                fs("colorize_hue", "Hue", 0.0, (0.0, 360.0), (0.0, 360.0), "", 0),
+                fs("colorize_saturation", "Saturation", 50.0, (0.0, 100.0), (0.0, 100.0), "", 0),
+                fs("lightness", "Lightness", 0.0, (-100.0, 100.0), (-100.0, 100.0), "", 0),
                 b("colorize", "Colorize", false),
-                f("colorize_saturation", "Colorize Saturation", 50.0, 0.0, 100.0, ""),
             ],
         ),
         video(

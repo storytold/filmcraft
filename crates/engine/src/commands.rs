@@ -4050,6 +4050,7 @@ fn build() -> Vec<CommandSpec> {
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.setParam", "no such effect on clip"))?;
+                    e.split_colorize_hue();
                     if !e.param_applies(&pid) {
                         return Err(bad(
                             "effects.setParam",
@@ -4171,6 +4172,7 @@ fn build() -> Vec<CommandSpec> {
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.toggleAnimation", "no such effect"))?;
+                    e.split_colorize_hue();
                     if !e.param_applies(&pid) {
                         return Err(bad(
                             "effects.toggleAnimation",
@@ -4214,17 +4216,37 @@ fn build() -> Vec<CommandSpec> {
             })?;
             Ok(Value::Null)
         }),
-        cmd!("effects.reset", "Reset Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {
+        cmd!("effects.reset", "Reset Effect", [], None, r#"{"clip":id,"index":n,"startFresh":bool?}"#, has_seq, |s, p| {
+            let fresh = bool_p(p, "startFresh").unwrap_or(false);
             let c = clip_p(p, "clip").ok_or_else(|| bad("effects.reset", "need `clip`"))?;
             let idx = u64_p(p, "index").unwrap_or(0) as usize;
             let frame = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
             let source = s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, i)| s.project.source_size(i.item)).unwrap_or(frame);
             let ph = s.playhead();
-            s.edit_sequence("Reset Effect", |q, _, _| {
+            s.edit_sequence(if fresh { "Start Fresh" } else { "Reset Effect" }, |q, _, _| {
                 let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
                 let mt = it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
                 if let Some(e) = it.effects.get_mut(idx) {
-                    reset_params(e, None, frame, source, mt);
+                    if fresh {
+                        // A neutral starting point leaves animated tracks untouched. Reset Effect
+                        // remains the action that inserts defaults at the playhead.
+                        if e.effect != "hue_saturation" {
+                            return Err(bad("effects.reset", "Start Fresh is unavailable on this effect"));
+                        }
+                        e.split_colorize_hue();
+                        let def = e.def().ok_or_else(|| bad("effects.reset", "unknown effect"))?;
+                        for (id, mut p) in def.instance().params {
+                            if e.params.get(&id).is_some_and(|v| v.is_animated()) {
+                                continue;
+                            }
+                            if matches!(id.as_str(), "saturation" | "colorize_saturation") {
+                                p.value = ParamValue::Float(0.0);
+                            }
+                            e.params.insert(id, p);
+                        }
+                    } else {
+                        reset_params(e, None, frame, source, mt);
+                    }
                 }
                 Ok(())
             })?;
@@ -4623,6 +4645,7 @@ fn build() -> Vec<CommandSpec> {
 /// Masks are left alone. Returns whether any parameter was reset. "Auto" points are centred as
 /// when the effect was added: a standard effect's in the clip's `source` picture it runs on.
 fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, frame: (u32, u32), source: (u32, u32), mt: Tick) -> bool {
+    e.split_colorize_hue();
     let Some(d) = e.def() else { return false };
     let mut fresh = d.instance();
     if e.effect == "light_leaks" && !e.uses_light_leak_washes() {
@@ -4719,6 +4742,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             _ => None,
         }
         .ok_or_else(|| bad("keyframe", "no such effect"))?;
+        e.split_colorize_hue();
         // the parameter's hard range, as `effects.setParam` checks it (a mask's own parameters have no definition)
         let range = if p.get("mask").is_none_or(Value::is_null) {
             e.def().and_then(|d| d.param(&pid)).and_then(|d| match d.kind {

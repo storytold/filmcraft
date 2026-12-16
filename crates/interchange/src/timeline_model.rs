@@ -1447,7 +1447,7 @@ fn warn_lens_export_loss(project: &film::Project, seq: film::ItemId, fcpxml: boo
             && e.effect == "hue_saturation"
             && (e.param("colorize").and_then(|p| p.value.as_bool()).unwrap_or(false) || e.params.values().any(|p| p.is_animated()))
         {
-            report.warn("FCPXML export loses the Hue/Saturation Colorize switch and animation. Keep the FilmCraft project to preserve these settings.");
+            report.warn("FCPXML omits Hue/Saturation animation. Colorize needs switch support on both export and import. Keep the FilmCraft project to preserve these settings.");
         }
         if e.effect != "lens_distortion" {
             continue;
