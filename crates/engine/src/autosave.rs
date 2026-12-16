@@ -322,6 +322,10 @@ pub struct MediaPrefs {
     /// "Find media": which saved path of a media file a project tries first when it opens,
     /// `relativeFirst` | `savedLocationFirst` ([`crate::doc_path::FindMedia`], #5568).
     pub find_media: String,
+    /// "Add version number to export file names": an export whose file the app names itself takes
+    /// the next free version ending (`G08_r2.mov`), as `versionNumber: true` does
+    /// ([`crate::export_tools`]).
+    pub export_version_number: bool,
 }
 
 impl Default for MediaPrefs {
@@ -347,6 +351,7 @@ impl Default for MediaPrefs {
             hardware_decoding: true,
             prores_hardware_encoding: true,
             find_media: "relativeFirst".into(),
+            export_version_number: false,
         }
     }
 }

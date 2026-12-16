@@ -250,6 +250,20 @@ progress and stop it:
   add `lastPath`, the last still, and `basePath`, the name the stills are numbered from (a cancelled
   long export's clean-up removes only the stills numbered from `basePath` with the digits of
   `lastPath`, up to it). `filmcraft-cli export` prints the first and the last.
+- Version Number: `file.exportMedia`, `export.quick`, `export.queue.add` and `export.resolve` take
+  `versionNumber`. `true` puts the next free version ending before the extension (`G08.mov` becomes
+  `G08_r2.mov`): one more than the highest version of that name in the output folder, where the
+  plain name counts as version 1, and never a name that is taken (a file, a queued export, or an
+  export this session started). A number from 1 to 9999 is used as it is; on a file that is there
+  the result's `warnings` say `replaces the existing file <name>`. A name that already ends in a
+  version ending (`_r2`, `-v3`) keeps one ending: its number is replaced. The result names the
+  final `path` and its `versionNumber`; `export.resolve` answers both without writing or taking
+  the number. An image sequence with `versionNumber` is refused. Settings ▸ Media ▸ "Add version
+  number to export file names" (`media.exportVersionNumber`) switches the automatic number on
+  where the app names the file itself (no `path`, or a `path` that is only a folder);
+  `versionNumber: false` always wins. The setting is the open app's: a headless `filmcraft-cli` reads no
+  Settings, so there the parameter asks for a version, or `filmcraft-cli export --version-number` (the next
+  free one) and `--version-number=N`.
 - `file.exportMedia`, `export.quick`, `export.resolve` and `export.queue.add` also return `warnings` (an array of
   strings, empty when none). If the default or explicitly selected In/Out range covers one
   sequence frame and at least one mark is set, the warning suggests `range: "entire"` (#3364).

@@ -714,3 +714,175 @@ fn the_export_range_follows_the_sequence_marks() {
     d.frames(2);
     assert_eq!(d.app().ui.export.range, "inOut");
 }
+
+/// Whether the Version Number check box (the Export page's, or Quick Export's) is ticked, as a
+/// screen reader is told.
+fn version_number_ticked(d: &Driver) -> bool {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    d.harness.get_by_role_and_label(Role::CheckBox, "Version Number").accesskit_node().toggled() == Some(Toggled::True)
+}
+
+/// With Version Number on, the page asks the engine for the file's name about once a second. While the page's range
+/// cannot be exported (a custom range that ends before it starts) it does not ask: every ask would be an error in the
+/// session's log, one more each second, without the user doing anything.
+#[test]
+fn version_number_with_a_range_that_cannot_be_exported_fills_no_log() {
+    let mut d = Driver::new("version-bad-range");
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok(
+        "ui.set",
+        json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "clip", "range": "custom", "customStart": 2.0, "customEnd": 1.0}}),
+    );
+    d.exec("prefs.set", json!({"key": "media.exportVersionNumber", "value": true}));
+    d.frames(3);
+    assert!(version_number_ticked(&d), "premise: Version Number is on");
+    let errors = |d: &mut Driver| d.app().session.log.entries.iter().filter(|entry| format!("{entry:?}").contains("export.resolve")).count();
+    let at_first = errors(&mut d);
+    // long enough for several asks
+    let started = std::time::Instant::now();
+    d.wait_until("a few seconds of the page", |d| {
+        d.frames(10);
+        started.elapsed().as_secs_f64() > 2.5
+    });
+    assert_eq!(errors(&mut d), at_first, "the log got no export.resolve entries while the page was open");
+    assert_eq!(at_first, 0, "and none when the page opened: {:?}", d.app().session.log.entries);
+}
+
+/// Version Number on the Export page: the check box under File Name puts the next free version
+/// ending into the name the Summary shows, and the name follows the files in the folder and the
+/// queue. A typed number is used for one export. The Media setting ticks the box while the page's
+/// own switch is untouched. Both controls are reached and used by keyboard and have their names.
+#[test]
+fn version_number_toggle_names_the_export() {
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+
+    let mut d = Driver::new("version-number");
+    d.ok("ui.set", json!({"mode": "export"}));
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok(
+        "ui.set",
+        json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "clip", "range": "custom", "customStart": 0.0, "customEnd": 0.25}}),
+    );
+    d.frames(3);
+    let output = |d: &mut Driver| d.find_element("export.summary.output").unwrap()["label"].as_str().unwrap().to_string();
+    let plain = d.path("clip.wav");
+    let version = |n: u32| Path::new(&plain).with_file_name(format!("clip_r{n}.wav")).to_string_lossy().to_string();
+    // off: the name as it was typed, and no number to type
+    assert_eq!(output(&mut d), plain);
+    assert!(!version_number_ticked(&d));
+    assert!(!d.has("export.versionNumber.number"));
+    // the Media setting ticks the box while the page's own switch is untouched
+    d.exec("prefs.set", json!({"key": "media.exportVersionNumber", "value": true}));
+    d.frames(2);
+    assert!(version_number_ticked(&d), "the setting switches it on");
+    assert_eq!(output(&mut d), version(1));
+    d.exec("prefs.set", json!({"key": "media.exportVersionNumber", "value": false}));
+    d.frames(2);
+    assert!(!version_number_ticked(&d));
+    assert_eq!(output(&mut d), plain);
+    // on: the next free version, and the number field says which
+    d.click("export.versionNumber");
+    assert!(version_number_ticked(&d));
+    assert_eq!(d.app().ui.export.version_number, Some(true));
+    assert_eq!(output(&mut d), version(1));
+    let number = d.find_element("export.versionNumber.number").expect("the number field");
+    assert!(number["label"].as_str().is_some_and(|name| name.starts_with("Version Number")), "{number}");
+    assert!(number["value"].as_str().is_some_and(|value| value.contains('1')), "the automatic number is shown: {number}");
+    assert!(d.find_element("export.versionNumber").is_some_and(|check| check["label"].as_str().is_some_and(|name| name.starts_with("Version Number"))));
+    // the name follows the folder: that file appears, the next export is one higher
+    std::fs::write(version(1), b"earlier").unwrap();
+    d.wait_until("the next free version", |d| output(d) == version(2));
+    d.snapshot("export-version-number");
+    // Send to Queue queues that name, and the page moves on: the queue holds it now
+    d.click("export.sendToQueue");
+    let queued = d.queue();
+    assert_eq!((queued.len(), queued[0]["path"].clone()), (1, json!(version(2))), "{queued:?}");
+    d.wait_until("the version after the queued one", |d| output(d) == version(3));
+    // a typed number names the file, for one export
+    d.click("export.versionNumber.number");
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": "7"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(2);
+    assert_eq!(d.app().ui.export.version_typed, Some(7));
+    assert_eq!(output(&mut d), version(7));
+    d.click("export.button");
+    d.wait_until("the export", |d| {
+        std::fs::metadata(version(7)).is_ok_and(|m| m.len() > 44)
+            && d.app().session.jobs.iter().all(|j| j.progress.finished.load(std::sync::atomic::Ordering::Relaxed))
+    });
+    assert!(d.app().ui.status.contains("clip_r7.wav"), "the status names the file: {}", d.app().ui.status);
+    assert_eq!(d.app().ui.export.version_typed, None, "a typed number is used once");
+    d.wait_until("the next free version after the typed one", |d| output(d) == version(8));
+    assert_eq!(std::fs::read(version(1)).unwrap(), b"earlier", "no export wrote over the file that was there");
+    assert!(!Path::new(&plain).exists());
+    // by keyboard: Tab goes from File Name to the check box and on to the number; Space switches
+    let focused = |d: &Driver, check_box: bool| {
+        d.harness.query_all_by_label_contains("Version Number").any(|node| {
+            let node = node.accesskit_node();
+            node.is_focused() && (node.role() == egui::accesskit::Role::CheckBox) == check_box
+        })
+    };
+    let press = |d: &mut Driver, key: &str| {
+        d.ok("ui.key", json!({"key": key}));
+        d.frames(2);
+    };
+    d.click("export.fileName");
+    press(&mut d, "Tab");
+    assert!(focused(&d, true), "Tab goes from File Name to the Version Number check box");
+    press(&mut d, "Tab");
+    assert!(focused(&d, false), "and on to its number");
+    press(&mut d, "Shift+Tab");
+    press(&mut d, "Space");
+    assert!(!version_number_ticked(&d), "Space switches it off");
+    assert_eq!(output(&mut d), plain);
+    assert!(!d.has("export.versionNumber.number"));
+    // an image sequence numbers its own files: the box is greyed and the page says why
+    press(&mut d, "Space");
+    d.ok("ui.set", json!({"export": {"preset": "PNG Sequence"}}));
+    d.frames(3);
+    let check = d.find_element("export.versionNumber").unwrap();
+    assert_eq!(check["enabled"], false, "{check}");
+    assert!(d.has("export.versionNumber.reason"));
+    assert!(output(&mut d).ends_with("clip.png"), "{}", output(&mut d));
+}
+
+/// Quick Export follows the Media setting: its Version Number box starts ticked and the export
+/// takes the next free version of the name. Unticked, one export goes without; the next time the
+/// popover opens the box is as the setting says again.
+#[test]
+fn quick_export_follows_the_version_number_setting() {
+    let mut d = Driver::new("quick-version");
+    d.exec("markers.markIn", json!({"seconds": 0.0}));
+    d.exec("markers.markOut", json!({"seconds": 0.2}));
+    let finished = |d: &mut Driver| d.app().session.jobs.iter().all(|j| j.progress.finished.load(std::sync::atomic::Ordering::Relaxed));
+    let open = |d: &mut Driver| {
+        d.click("header.quickExport");
+        d.ok("ui.set", json!({"export": {"quickPreset": "Waveform Audio 48 kHz 16-bit", "quickPath": d.path("quick.wav")}}));
+        d.frames(2);
+    };
+    // the setting is off: the box is there, unticked, and the export writes the plain name
+    open(&mut d);
+    assert!(!version_number_ticked(&d));
+    d.click("quickExport.close");
+    d.exec("prefs.set", json!({"key": "media.exportVersionNumber", "value": true}));
+    open(&mut d);
+    assert!(version_number_ticked(&d), "the box starts as the setting says");
+    d.snapshot("export-quick-version-number");
+    d.click("quickExport.go");
+    d.wait_until("quick export", finished);
+    assert!(Path::new(&d.path("quick_r1.wav")).exists() && !Path::new(&d.path("quick.wav")).exists(), "{}", d.app().ui.status);
+    assert!(d.app().ui.status.contains("quick_r1.wav"), "the status names the file: {}", d.app().ui.status);
+    // one export without
+    open(&mut d);
+    d.click("quickExport.versionNumber");
+    assert!(!version_number_ticked(&d));
+    d.click("quickExport.go");
+    d.wait_until("quick export", finished);
+    assert!(Path::new(&d.path("quick.wav")).exists(), "{}", d.app().ui.status);
+    assert!(!Path::new(&d.path("quick_r2.wav")).exists());
+    open(&mut d);
+    assert!(version_number_ticked(&d), "and the box is back as the setting says");
+}

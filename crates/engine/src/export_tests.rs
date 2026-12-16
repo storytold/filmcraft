@@ -1431,3 +1431,314 @@ fn cqp_multipass_spatial_aq_and_lookahead_flat_params_reach_export_settings() {
     assert_eq!(implied_cqp.bitrate_mode, filmcraft_export::BitrateMode::Cqp);
     assert_eq!(implied_cqp.qp, Some(28));
 }
+
+// ---------------------------------------------------------------------------------------------
+// Version Number (`versionNumber`): a version ending in the export file name
+// ---------------------------------------------------------------------------------------------
+
+/// A short WAV export with `extra` parameters, to the name the app picks unless `extra` has a `path`.
+fn short_wav(extra: Value) -> Value {
+    let mut p = json!({"format": "wav", "range": "custom", "startSeconds": 0, "endSeconds": 0.25});
+    for (k, v) in extra.as_object().unwrap() {
+        p[k] = v.clone();
+    }
+    p
+}
+
+/// A short WAV export to `path` with `extra` parameters.
+fn wav(path: String, extra: Value) -> Value {
+    let mut p = short_wav(extra);
+    p["path"] = json!(path);
+    p
+}
+
+/// The name and the version number of the file at `path`, as the version ending is read.
+fn version_of(path: &str) -> (String, Option<u32>) {
+    let name = Path::new(path).file_name().unwrap().to_string_lossy().to_string();
+    let (stem, _) = crate::export_version::stem_and_extension(&name);
+    let (base, ending) = crate::export_version::split(stem);
+    (base.to_string(), ending.map(|e| e.number))
+}
+
+fn wait_for_job(s: &mut Session, job: &Value) {
+    let job = s.jobs.iter().find(|j| Some(j.id) == job.as_u64()).unwrap();
+    let start = std::time::Instant::now();
+    while !job.progress.finished.load(std::sync::atomic::Ordering::Relaxed) {
+        assert!(start.elapsed() < std::time::Duration::from_secs(30));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// With `versionNumber: true` the export takes the next free version of its name: the files that
+/// are there stay as they are, every export gets a higher name, also two that are started before
+/// either has written its file. Without the parameter the path is used as it is.
+#[test]
+fn export_with_a_version_number_never_writes_over_a_file() {
+    let mut s = demo();
+    let dir = Scratch::new("version-auto");
+    std::fs::write(dir.path("clip.wav"), b"keep").unwrap();
+    std::fs::write(dir.path("clip_r2.wav"), b"keep too").unwrap();
+    let first = s.execute("file.exportMedia", wav(dir.path("clip.wav"), json!({"versionNumber": true, "wait": true}))).unwrap();
+    assert_eq!(first["path"], json!(dir.path("clip_r3.wav")), "{first}");
+    assert_eq!(first["versionNumber"], json!(3), "{first}");
+    assert!(std::fs::metadata(dir.path("clip_r3.wav")).is_ok_and(|m| m.len() > 8), "the export wrote the file it names");
+    assert_eq!(std::fs::read(dir.path("clip.wav")).unwrap(), b"keep");
+    assert_eq!(std::fs::read(dir.path("clip_r2.wav")).unwrap(), b"keep too");
+    let second = s.execute("file.exportMedia", wav(dir.path("clip.wav"), json!({"versionNumber": true, "wait": true}))).unwrap();
+    assert!(second["versionNumber"].as_u64() > first["versionNumber"].as_u64(), "{second}");
+    assert!(Path::new(second["path"].as_str().unwrap()).exists(), "{second}");
+    // two exports started one after the other: the first file is not there yet when the second is named
+    let a = s.execute("file.exportMedia", wav(dir.path("clip.wav"), json!({"versionNumber": true}))).unwrap();
+    let b = s.execute("file.exportMedia", wav(dir.path("clip.wav"), json!({"versionNumber": true}))).unwrap();
+    assert!(a["versionNumber"].as_u64() > second["versionNumber"].as_u64(), "{a}");
+    assert!(b["versionNumber"].as_u64() > a["versionNumber"].as_u64(), "{a} {b}");
+    assert_ne!(a["path"], b["path"]);
+    wait_for_job(&mut s, &a["job"]);
+    wait_for_job(&mut s, &b["job"]);
+    assert!(Path::new(a["path"].as_str().unwrap()).exists() && Path::new(b["path"].as_str().unwrap()).exists());
+    assert_eq!(std::fs::read(dir.path("clip.wav")).unwrap(), b"keep");
+    assert_eq!(files_in(&dir.0).len(), 6, "{:?}", files_in(&dir.0));
+    // without the parameter nothing changes: the path is the one that was given
+    let plain = s.execute("file.exportMedia", wav(dir.path("clip.wav"), json!({"wait": true}))).unwrap();
+    assert_eq!(plain["path"], json!(dir.path("clip.wav")), "{plain}");
+    assert!(plain.get("versionNumber").is_none(), "{plain}");
+    let off = s.execute("file.exportMedia", wav(dir.path("clip.wav"), json!({"versionNumber": false, "wait": true}))).unwrap();
+    assert_eq!(off["path"], json!(dir.path("clip.wav")), "{off}");
+    assert_eq!(files_in(&dir.0).len(), 6, "{:?}", files_in(&dir.0));
+}
+
+/// Rule 7: the count can miss a name (here one written in another Unicode form, which some file
+/// systems take for the same file). Every name is still checked before it is used, so the file
+/// under that name is not written over.
+#[test]
+fn a_version_the_count_misses_is_not_written_over() {
+    let mut s = demo();
+    let dir = Scratch::new("version-missed");
+    // the export is named with one composed letter, the file with the letter and its accent
+    std::fs::write(dir.path("e\u{301}_r1.wav"), b"keep").unwrap();
+    let out = s.execute("file.exportMedia", wav(dir.path("\u{e9}.wav"), json!({"versionNumber": true, "wait": true}))).unwrap();
+    let written = out["path"].as_str().unwrap();
+    assert!(version_of(written).1.is_some() && Path::new(written).exists(), "{out}");
+    assert_eq!(std::fs::read(dir.path("e\u{301}_r1.wav")).unwrap(), b"keep", "{out}");
+}
+
+/// A name that has a version ending keeps one ending: its number is replaced, its letter is kept.
+/// A typed number is used as it is; on a file that exists the result says so.
+#[test]
+fn a_name_with_a_version_ending_gets_its_number_replaced() {
+    let mut s = demo();
+    let dir = Scratch::new("version-replace");
+    let mut export = |name: &str, version: Value| s.execute("file.exportMedia", wav(dir.path(name), json!({"versionNumber": version, "wait": true}))).unwrap();
+    let r = export("clip_r2.wav", json!(true));
+    assert_eq!(r["path"], json!(dir.path("clip_r3.wav")), "{r}");
+    let v = export("clip_v2.wav", json!(true));
+    assert_eq!(v["path"], json!(dir.path("clip_v3.wav")), "the name stays in its own family: {v}");
+    let again = export("clip_r2.wav", json!(true));
+    assert_eq!(again["path"], json!(dir.path("clip_r4.wav")), "{again}");
+    // a typed number
+    let typed = export("clip.wav", json!(7));
+    assert_eq!((typed["path"].clone(), typed["versionNumber"].clone()), (json!(dir.path("clip_r7.wav")), json!(7)), "{typed}");
+    assert_eq!(typed["warnings"], json!([]), "{typed}");
+    let typed_v = export("clip_v2.wav", json!(7));
+    assert_eq!(typed_v["path"], json!(dir.path("clip_v7.wav")), "{typed_v}");
+    // a typed number on a file that is there replaces it, as an export does today, and says so
+    let before = files_in(&dir.0);
+    std::fs::write(dir.path("clip_r7.wav"), b"old").unwrap();
+    let over = export("clip.wav", json!(7));
+    assert_eq!(over["path"], json!(dir.path("clip_r7.wav")), "{over}");
+    assert_eq!(over["warnings"], json!(["replaces the existing file clip_r7.wav"]), "{over}");
+    assert!(std::fs::metadata(dir.path("clip_r7.wav")).is_ok_and(|m| m.len() > 8));
+    assert_eq!(files_in(&dir.0), before);
+    assert_eq!(before, ["clip_r3.wav", "clip_r4.wav", "clip_r7.wav", "clip_v3.wav", "clip_v7.wav"]);
+}
+
+/// Only `true`, `false` and a whole number from 1 to 9999 are version numbers, and an image
+/// sequence numbers its own files: everything else is refused before anything is written or
+/// queued, by every command that takes `versionNumber`.
+#[test]
+fn bad_version_numbers_and_image_sequences_are_refused() {
+    let mut s = demo();
+    let dir = Scratch::new("version-refused");
+    for command in ["file.exportMedia", "export.quick", "export.queue.add", "export.resolve"] {
+        for bad in [json!(0), json!(10000), json!(-1), json!(1.5), json!("x"), json!([2])] {
+            let e = s.execute(command, wav(dir.path("clip.wav"), json!({"versionNumber": bad, "wait": true})));
+            assert!(e.as_ref().is_err_and(|e| e.to_string().contains("versionNumber")), "{command} with {bad}: {e:?}");
+        }
+        let stills = json!({"path": dir.path("still.png"), "format": "png", "range": "custom", "startSeconds": 0, "endSeconds": 0.1, "scale": 0.125,
+            "versionNumber": true, "wait": true});
+        let e = s.execute(command, stills);
+        assert!(e.as_ref().is_err_and(|e| e.to_string().contains("Version Number is for single files")), "{command}: {e:?}");
+    }
+    assert_eq!(files_in(&dir.0), Vec::<String>::new());
+    assert_eq!(queue(&mut s), Vec::<Value>::new());
+}
+
+/// An export that is refused as it starts keeps no version number: the next export of the name takes the number the
+/// refused one would have had, so no number is left out.
+#[test]
+fn an_export_that_does_not_start_keeps_no_version_number() {
+    let mut s = demo();
+    let dir = Scratch::new("version-failed-start");
+    // H.265 has no encoder in the tests: the export is refused as it starts
+    let p = json!({"format": "hevc", "path": dir.path("clip.mp4"), "range": "custom", "startSeconds": 0, "endSeconds": 0.25, "versionNumber": true});
+    let asked = s.execute("export.resolve", p.clone()).unwrap();
+    assert!(asked["versionNumber"].is_u64(), "premise: the name gets a number: {asked}");
+    for command in ["file.exportMedia", "export.quick"] {
+        let e = s.execute(command, p.clone()).unwrap_err().to_string();
+        assert!(e.contains("not available"), "premise: {command} did not start: {e}");
+        assert_eq!(s.execute("export.resolve", p.clone()).unwrap()["path"], asked["path"], "after {command}: the number is still free");
+    }
+}
+
+/// A queued export that is taken off the queue gives its automatic version number back: nothing will write that name.
+#[test]
+fn a_queued_export_taken_off_the_queue_gives_its_version_number_back() {
+    let mut s = demo();
+    let dir = Scratch::new("version-queue-remove");
+    let add = |s: &mut Session| {
+        s.execute("export.queue.add", wav(dir.path("clip.wav"), json!({"versionNumber": true}))).unwrap();
+        let item = queue(s).pop().unwrap();
+        (item["id"].as_u64().unwrap(), item["path"].as_str().unwrap().to_string())
+    };
+    let (id, first) = add(&mut s);
+    s.execute("export.queue.remove", json!({"id": id})).unwrap();
+    let (_, again) = add(&mut s);
+    assert_eq!(again, first, "the removed item's name is free again");
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+    assert_eq!(queue(&mut s).len(), 0, "premise: the queue is empty");
+    let (_, third) = add(&mut s);
+    assert_eq!(third, first, "and so is the name of an item cleared off the queue");
+}
+
+/// A name that fits without the version ending and not with it is refused before anything starts, with the reason;
+/// it is not reported as started and then failed when the file is made.
+#[test]
+fn a_name_too_long_with_its_version_ending_is_refused() {
+    let mut s = demo();
+    let dir = Scratch::new("version-long-name");
+    // 254 bytes with its extension: a file name may have 255, and the shortest version ending adds three
+    let name = format!("{}.wav", "n".repeat(250));
+    let e = s.execute("file.exportMedia", wav(dir.path(&name), json!({"versionNumber": true, "wait": true})));
+    assert!(e.as_ref().is_err_and(|e| e.to_string().contains("too long")), "{e:?}");
+    assert_eq!(files_in(&dir.0), Vec::<String>::new(), "nothing is written");
+    let plain = s.execute("file.exportMedia", wav(dir.path(&name), json!({"versionNumber": false, "wait": true}))).unwrap();
+    assert!(Path::new(plain["path"].as_str().unwrap()).exists(), "premise: the name fits without the ending: {plain}");
+}
+
+/// Two queued exports of one name take two versions instead of today's `_2`, and both are written.
+/// A typed number that a queued export holds is refused. Several ranges in one add keep the
+/// queue's own number in front of the version ending.
+#[test]
+fn queued_exports_of_one_name_take_different_versions() {
+    let mut s = demo();
+    let dir = Scratch::new("version-queue");
+    let paths = |s: &mut Session| -> Vec<String> { queue(s).iter().map(|i| i["path"].as_str().unwrap().to_string()).collect() };
+    let a = s.execute("export.queue.add", wav(dir.path("clip.wav"), json!({"versionNumber": true}))).unwrap();
+    let b = s.execute("export.queue.add", wav(dir.path("clip.wav"), json!({"versionNumber": true}))).unwrap();
+    assert_eq!((a["warnings"].clone(), b["warnings"].clone()), (json!([]), json!([])), "no item was renamed: {a} {b}");
+    let queued = paths(&mut s);
+    let (first, second) = (version_of(&queued[0]), version_of(&queued[1]));
+    assert_eq!((first.0.as_str(), second.0.as_str()), ("clip", "clip"), "{queued:?}");
+    assert!(first.1.is_some() && second.1 > first.1, "{queued:?}");
+    assert_eq!(b["items"][1]["path"], json!(queued[1]), "the result names the final path: {b}");
+    assert_eq!(b["items"][1]["versionNumber"].as_u64(), second.1.map(u64::from), "{b}");
+    // the number the first one holds, typed: refused, and nothing is queued
+    let e = s.execute("export.queue.add", wav(dir.path("clip.wav"), json!({"versionNumber": first.1}))).unwrap_err().to_string();
+    assert!(e.contains("another queued export writes") && e.contains("choose another number"), "{e}");
+    assert_eq!(queue(&mut s).len(), 2);
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert!(queued.iter().all(|p| Path::new(p).exists()), "{queued:?} of {:?}", files_in(&dir.0));
+    assert_eq!(files_in(&dir.0).len(), 2);
+    // several ranges of one add: `_2` first (as today), then the version
+    let many = s
+        .execute(
+            "export.queue.add",
+            json!({"path": dir.path("set.wav"), "format": "wav", "ranges": [{"startSeconds": 0, "endSeconds": 0.25}, {"startSeconds": 1, "endSeconds": 1.25}],
+                "versionNumber": true}),
+        )
+        .unwrap();
+    assert_eq!(many["warnings"], json!([]), "{many}");
+    let queued = paths(&mut s);
+    let (one, two) = (version_of(&queued[2]), version_of(&queued[3]));
+    assert_eq!((one.0.as_str(), two.0.as_str()), ("set", "set_2"), "{queued:?}");
+    assert!(one.1.is_some() && two.1.is_some(), "{queued:?}");
+    // an add that is refused for its second item queues nothing at all: `clip_2_r5.wav` is held
+    s.execute("export.queue.add", wav(dir.path("clip_2.wav"), json!({"versionNumber": 5}))).unwrap();
+    let e = s.execute(
+        "export.queue.add",
+        json!({"path": dir.path("clip.wav"), "format": "wav", "ranges": [{"startSeconds": 0, "endSeconds": 0.25}, {"startSeconds": 1, "endSeconds": 1.25}],
+            "versionNumber": 5}),
+    );
+    assert!(e.as_ref().is_err_and(|e| e.to_string().contains("clip_2_r5.wav")), "{e:?}");
+    assert_eq!(queue(&mut s).len(), 5);
+}
+
+/// `export.resolve` names the file the export would write and writes nothing; the export that
+/// follows writes exactly that file.
+#[test]
+fn resolve_names_the_path_the_export_writes() {
+    let mut s = demo();
+    let dir = Scratch::new("version-resolve");
+    std::fs::write(dir.path("clip.wav"), b"keep").unwrap();
+    let p = wav(dir.path("clip.wav"), json!({"versionNumber": true, "wait": true}));
+    let asked = s.execute("export.resolve", p.clone()).unwrap();
+    assert_eq!((asked["path"].clone(), asked["versionNumber"].clone()), (json!(dir.path("clip_r2.wav")), json!(2)), "{asked}");
+    assert_eq!(s.execute("export.resolve", p.clone()).unwrap()["path"], asked["path"], "asking does not use the number up");
+    assert_eq!(files_in(&dir.0), ["clip.wav"], "asking writes nothing");
+    let written = s.execute("file.exportMedia", p.clone()).unwrap();
+    assert_eq!(written["path"], asked["path"], "{written}");
+    let next = s.execute("export.resolve", p).unwrap();
+    assert!(next["versionNumber"].as_u64() > asked["versionNumber"].as_u64(), "{next}");
+    // Quick Export the same
+    let q = json!({"preset": filmcraft_export::presets::DEFAULT_PRESET, "path": dir.path("quick"), "range": "custom", "startSeconds": 0, "endSeconds": 0.25,
+        "versionNumber": true, "wait": true});
+    let asked = s.execute("export.resolve", q.clone()).unwrap();
+    let quick = s.execute("export.quick", q).unwrap();
+    assert_eq!(quick["path"], asked["path"], "{quick}");
+    assert_eq!(quick["versionNumber"], asked["versionNumber"], "{quick}");
+    assert_eq!(version_of(quick["path"].as_str().unwrap()), ("quick".to_string(), Some(1)), "{quick}");
+    assert!(Path::new(quick["path"].as_str().unwrap()).exists(), "{quick}");
+    // without the parameter the path is the plain one
+    let plain = s.execute("export.resolve", wav(dir.path("clip.wav"), json!({}))).unwrap();
+    assert_eq!(plain["path"], json!(dir.path("clip.wav")), "{plain}");
+    assert!(plain.get("versionNumber").is_none(), "{plain}");
+}
+
+/// Settings ▸ Media ▸ "Add version number to export file names": names the app picks itself (no
+/// `path`, or a `path` that is only a folder) get a version ending. A file path a command passes
+/// is used as it is, `versionNumber: false` wins, and an image sequence is left alone.
+#[test]
+fn the_setting_versions_names_the_app_picks() {
+    let mut s = demo();
+    let dir = Scratch::new("version-setting");
+    // a saved project exports next to itself: the folder the app picks is the scratch folder
+    s.path = Some(dir.path("edit.fcproj"));
+    let off = s.execute("export.resolve", short_wav(json!({}))).unwrap();
+    let plain = off["path"].as_str().unwrap().to_string();
+    assert!(Path::new(&plain).starts_with(&dir.0), "{plain}");
+    assert_eq!(version_of(&plain).1, None, "the setting is off: {plain}");
+    assert_eq!(s.execute("prefs.get", json!({"key": "media.exportVersionNumber"})).unwrap(), json!(false));
+    s.execute("prefs.set", json!({"key": "media.exportVersionNumber", "value": true})).unwrap();
+    let on = s.execute("export.resolve", short_wav(json!({}))).unwrap();
+    assert_eq!(version_of(on["path"].as_str().unwrap()), (version_of(&plain).0, Some(1)), "{on}");
+    assert_eq!(on["versionNumber"], json!(1), "{on}");
+    let folder = s.execute("export.resolve", short_wav(json!({"path": format!("{}/", dir.0.to_string_lossy())}))).unwrap();
+    assert_eq!(folder["path"], on["path"], "a path that is only a folder: {folder}");
+    // a file path a command passes is used as it is
+    let named = s.execute("export.resolve", wav(dir.path("named.wav"), json!({}))).unwrap();
+    assert_eq!(named["path"], json!(dir.path("named.wav")), "{named}");
+    assert!(named.get("versionNumber").is_none(), "{named}");
+    // unless it asks for a version, and `false` always wins
+    let asked = s.execute("export.resolve", wav(dir.path("named.wav"), json!({"versionNumber": true}))).unwrap();
+    assert_eq!(asked["path"], json!(dir.path("named_r1.wav")), "{asked}");
+    let refused = s.execute("export.resolve", short_wav(json!({"versionNumber": false}))).unwrap();
+    assert_eq!(refused["path"], json!(plain), "{refused}");
+    // an image sequence is not refused because of the setting, and gets no version
+    let stills = s.execute("export.resolve", json!({"format": "png", "range": "custom", "startSeconds": 0, "endSeconds": 0.1})).unwrap();
+    assert_eq!(version_of(stills["path"].as_str().unwrap()).1, None, "{stills}");
+    assert!(stills.get("versionNumber").is_none(), "{stills}");
+    // the commands that export follow the setting as `export.resolve` says
+    let queued = s.execute("export.queue.add", short_wav(json!({}))).unwrap();
+    assert_eq!(queued["items"][0]["path"], on["path"], "{queued}");
+    assert_eq!(files_in(&dir.0), Vec::<String>::new(), "nothing was written");
+}
