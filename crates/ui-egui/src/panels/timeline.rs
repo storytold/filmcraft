@@ -270,7 +270,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let wheel_input = ctx.plugin_or_default::<HeaderWheel>();
     wheel_input.lock().apply(app, &ctx, seq_id);
     refit_after_first_clip(&mut app.ui.timeline, seq.duration().seconds() <= 0.0);
-    let tip = app.tl.preview.tip();
+    let tip = app.tl.preview.tip().or_else(|| fades::active_tip(&ctx, seq));
     let palette = label_palette(app);
     let render_bar = render_bar(app, seq_id);
     let storage = model::Storage::new(app, seq);

@@ -383,6 +383,11 @@ pub(crate) fn layered_at(project: &Project, seq: &Sequence, t: Tick, scale: f32,
             if [trn.from, trn.to].into_iter().flatten().filter_map(|c| tr.item(c)).any(adjustment) {
                 return false;
             }
+            if trn.effect.effect == "cross_dissolve"
+                && [trn.from, trn.to].into_iter().flatten().filter_map(|c| tr.item(c)).any(|i| i.enabled && i.fade_factor_at(t) < 1.0)
+            {
+                return false;
+            }
         }
         if let Some(it) = tr.item_at(t)
             && it.enabled

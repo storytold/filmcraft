@@ -407,9 +407,6 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
         // Quick clip-corner fades: curve shading and top-corner drag handles.
         let highlight = app.session.state.selection.contains(&id) || cx.painter.ctx().pointer_hover_pos().is_some_and(|p| visible.contains(p));
         super::fades::paint(cx, body, visible, it, highlight);
-        // Quick clip-corner fades: curve shading and top-corner drag handles.
-        let highlight = app.session.state.selection.contains(&id) || cx.painter.ctx().pointer_hover_pos().is_some_and(|p| visible.contains(p));
-        super::fades::paint(cx, body, visible, it, highlight);
     });
 }
 

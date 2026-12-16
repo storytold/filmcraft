@@ -26,7 +26,7 @@ use crate::state::Tool;
 const MIN_CLIP_W: f32 = 20.0;
 const MIN_CLIP_H: f32 = 14.0;
 const HANDLE_W: f32 = 10.0;
-const HANDLE_H: f32 = 10.0;
+const HANDLE_H: f32 = 7.0;
 const HALF: f32 = HANDLE_W * 0.5;
 const CURVE_SAMPLES: usize = 16;
 const DOUBLE_CLICK_S: f64 = 0.4;
@@ -117,7 +117,7 @@ pub(super) fn paint(cx: &ContentPainterCx<'_>, body: Rect, visible: Rect, it: &T
             return;
         }
         let c = r.center();
-        let rad = if active { 4.0 } else { 3.0 };
+        let rad = if active { 3.5 } else { 2.8 };
         let fill = if active { active_col } else { handle_fill };
         cx.clipped(visible, |cx| {
             cx.painter.circle_filled(c, rad, fill);
@@ -371,16 +371,17 @@ pub(super) fn after_timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, timeline
                     b.add_action(egui::accesskit::Action::Click);
                     b.add_action(egui::accesskit::Action::ShowContextMenu);
                 });
-                let access_ctx = ctx.input(|i| {
+                let access_open = ctx.input(|i| {
                     i.events.iter().any(|e| {
                         matches!(
                             e,
                             egui::Event::AccessKitActionRequest(r)
-                                if r.target_node == node_id.accesskit_id() && r.action == egui::accesskit::Action::ShowContextMenu
+                                if r.target_node == node_id.accesskit_id()
+                                    && matches!(r.action, egui::accesskit::Action::Click | egui::accesskit::Action::ShowContextMenu)
                         )
                     })
                 });
-                if access_ctx {
+                if access_open {
                     open_menu = Some((it.id, fade_in, vis_h));
                 }
             }
@@ -437,6 +438,28 @@ pub(super) fn after_timeline(app: &mut FilmcraftApp, ui: &mut egui::Ui, timeline
     guard.last = Some((ctx.viewport_id(), ctx.cumulative_frame_nr(), ui.layer_id(), seq_id));
     guard.axis = Some(axis);
     guard.enabled = unlocked_selection;
+}
+
+/// Duration tooltip shown while dragging or hovering a clip-corner fade handle.
+pub(super) fn active_tip(ctx: &egui::Context, seq: &Sequence) -> Option<String> {
+    let plugin = ctx.plugin_or_default::<FadeHandles>();
+    let guard = plugin.lock();
+    if !guard.enabled {
+        return None;
+    }
+    let (clip, fade_in) = if let Some(drag) = guard.drag {
+        (drag.clip, drag.fade_in)
+    } else if let Some(ptr) = guard.pointer
+        && let Some(hit) = guard.handles.iter().find(|h| h.rect.contains(ptr))
+    {
+        (hit.clip, hit.fade_in)
+    } else {
+        return None;
+    };
+    let (_, it) = seq.find_item(clip)?;
+    let dur = if fade_in { it.fades.fade_in } else { it.fades.fade_out };
+    let label = if fade_in { tl!("Fade In") } else { tl!("Fade Out") };
+    Some(format!("{label}: {:.2}s", dur.seconds()))
 }
 
 #[cfg(test)]
