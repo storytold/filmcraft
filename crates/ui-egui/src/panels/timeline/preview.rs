@@ -284,8 +284,8 @@ impl ClipGesture {
                     g.spans.insert(*clip, (e.start, e.duration, None));
                     g.items.insert(*clip, e);
                 }
+                // the remix's commit changes only the clip's length and leaves its fades where they are
                 g.deltas.push((*clip, *delta));
-                g.follow_edges(seq, Beside::Stays);
             }
             ClipEdit::Trim { clip, edge, kind: TrimKind::Stretch, delta, linked } => {
                 let clip = &app_clip(*clip);
@@ -391,9 +391,14 @@ impl ClipGesture {
                         None => (it.start, it.end(), false),
                     })
                 };
+                // a fade no longer than its clip; an audio multicam clip's fade keeps its length (`edit`'s `fade_edge`)
+                let fade = |c: ClipId, length: Tick| {
+                    let keeps = track.kind == TrackKind::Audio && track.item(c).is_some_and(|it| it.multicam.is_some());
+                    if keeps { trn.duration } else { trn.duration.min(length) }
+                };
                 let span = match (trn.from, trn.to) {
-                    (None, Some(to)) => shown(to).filter(|s| s.2).map(|(start, end, _)| (start, start + trn.duration.min(end - start))),
-                    (Some(from), None) => shown(from).filter(|s| s.2).map(|(start, end, _)| (end - trn.duration.min(end - start), end)),
+                    (None, Some(to)) => shown(to).filter(|s| s.2).map(|(start, end, _)| (start, start + fade(to, end - start))),
+                    (Some(from), None) => shown(from).filter(|s| s.2).map(|(start, end, _)| (end - fade(from, end - start), end)),
                     (Some(from), Some(to)) => match (shown(from), shown(to), track.item(from), track.item(to)) {
                         (Some(f), Some(t), Some(was_from), Some(was_to)) => on_cut(trn, (f, t), (was_from, was_to), beside),
                         _ => None,
