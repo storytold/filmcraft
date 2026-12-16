@@ -293,7 +293,7 @@ impl EffectInstance {
             ("flicker", "blend") => &ParamValue::Float(100.0),
             // Before Direction was available this transition always turned about the centre.
             ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
-            ("plateau_wipe", "style") => &ParamValue::Choice(0),
+            ("plateau_wipe" | "roll_3d", "style") => &ParamValue::Choice(0),
             // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
             ("camera_blur", "percent") => &ParamValue::Float(0.0),
             ("edge_feather", "amount") => &ParamValue::Float(0.0),

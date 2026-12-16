@@ -450,6 +450,41 @@ fn both_transition_editors_show_the_rendered_seed_and_commit_whole_numbers() {
 }
 
 #[test]
+fn roll_style_keeps_cube_edits_and_whole_passes() {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition("roll_3d", EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.params.retain(|k, _| matches!(k.as_str(), "direction" | "perspective"));
+    let mut d = Driver::with_session(session);
+    d.click(&format!("timeline.transition.{id}"));
+    let style = "effectControls.transition.param.style";
+    let cube = "effectControls.transition.param.perspective";
+    let rolls = "effectControls.transition.param.rolls";
+    assert!(d.find(cube).is_some() && d.find(rolls).is_none());
+    assert!(d.transition(id).unwrap()["params"]["style"].is_null());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"perspective":73}}));
+    d.click(style);
+    d.click("effectControls.transition.param.style.option.1");
+    assert!(d.find(rolls).is_some() && d.find(cube).is_none());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"rolls":1.8,"motion_blur":37,"blur_enabled":false}}));
+    d.frames(3);
+    d.click(style);
+    d.click("effectControls.transition.param.style.option.0");
+    assert!(d.find(cube).is_some() && d.find(rolls).is_none());
+    let params = &d.transition(id).unwrap()["params"];
+    assert_eq!(params["perspective"], json!({"Float":73.0}));
+    assert_eq!(params["rolls"], json!({"Float":2.0}));
+    assert_eq!(params["motion_blur"], json!({"Float":37.0}));
+    assert_eq!(params["blur_enabled"], json!({"Bool":false}));
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    assert!(d.find(rolls).is_some() && d.find(cube).is_none());
+}
+
+#[test]
 fn plateau_style_preserves_step_settings_and_resets_only_one_lift() {
     use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
     let mut session = demo_session();

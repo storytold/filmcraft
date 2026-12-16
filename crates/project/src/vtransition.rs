@@ -58,6 +58,15 @@ pub fn plateau_lift(effect: &crate::EffectInstance) -> bool {
 pub fn plateau_step_field(id: &str) -> bool {
     matches!(id, "angle" | "plateaus" | "feather" | "border_width" | "border_color" | "antialias")
 }
+
+/// A saved 3D Roll without a style uses the original cube projection.
+pub fn repeated_roll(effect: &crate::EffectInstance) -> bool {
+    matches!(effect.param("style").map(|p| &p.value), Some(crate::ParamValue::Choice(1)))
+}
+
+pub fn cube_field(id: &str) -> bool {
+    matches!(id, "direction" | "perspective")
+}
 pub const AA_OPTS: &[&str] = &["Off", "Low", "Medium", "High"];
 pub const AXIS_OPTS: &[&str] = &["Horizontal", "Vertical"];
 pub const CORNER_OPTS: &[&str] = &["Top Left", "Top Right", "Bottom Right", "Bottom Left"];
@@ -328,7 +337,24 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
         ),
         tr("zoom_blur", "Zoom Blur", LIGHTS, m, vec![centre(), num("strength", "Strength", 50.0, 100.0, "%")]),
         // ---- Slide ----
-        tr("roll_3d", "3D Roll", SLIDE, m, vec![direction(), num("perspective", "Perspective", 50.0, 100.0, "%")]),
+        tr(
+            "roll_3d",
+            "3D Roll",
+            SLIDE,
+            m,
+            vec![
+                ch("style", "Style", &["Cube", "Roll"], 1),
+                angle("angle", "Angle", 90.0),
+                b("reverse_direction", "Reverse Direction", false),
+                range("rolls", "Rolls", 3.0, 1.0, 3.0, ""),
+                range("amplitude", "Amplitude", 100.0, -200.0, 200.0, ""),
+                ch("edge_behavior", "Edge Behavior", &["Repeat", "Mirrored", "Transparent"], 1),
+                b("blur_enabled", "Motion Blur", true),
+                num("motion_blur", "Blur Amount", 25.0, 100.0, "%"),
+                direction(),
+                num("perspective", "Perspective", 50.0, 100.0, "%"),
+            ],
+        ),
         tr(
             "film_roll",
             "Film Roll",
