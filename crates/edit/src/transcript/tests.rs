@@ -274,6 +274,40 @@ fn a_filler_too_short_for_a_frame_takes_the_time_to_the_next_word() {
     assert!(filler_ranges(&v, &um, R).is_empty());
 }
 
+/// The time a filler too short for a frame takes never cuts into a word still being said: one
+/// begun earlier on another track that runs past the filler leaves the filler where it is.
+#[test]
+fn a_filler_too_short_for_a_frame_leaves_speech_still_going_on() {
+    let w = sequence_words(&whole(), &transcripts(), Some);
+    let um = find_fillers(&w, &["um".to_string()]);
+    assert_eq!(um, vec![4..5]);
+    let mut v = w.clone();
+    v[4].end = v[4].start;
+    assert!(!filler_ranges(&v, &um, R).is_empty(), "alone, it takes the time to the next word");
+    // a word on a second track, begun before the word before the filler, still going past it
+    v[2].track = 1;
+    v[2].end = v[4].start + s(0.5);
+    assert!(filler_ranges(&v, &um, R).is_empty(), "the cut would remove part of a word still being said");
+}
+
+/// A filler too short for a frame whose ends round to the same frame boundary, with nothing after
+/// it in its clip, takes the frames on both sides of that boundary: the cut holds its midpoint, so
+/// the filler it reports as removed leaves the sequence.
+#[test]
+fn a_filler_too_short_for_a_frame_is_cut_through_its_midpoint() {
+    let w = sequence_words(&whole(), &transcripts(), Some);
+    let frame = R.frame_duration();
+    let mut v = w.clone();
+    let last = v.len() - 1;
+    let boundary = R.snap(v[last - 1].end) + Tick(frame.0 * 3);
+    (v[last].start, v[last].end) = (boundary - Tick(frame.0 / 8), boundary + Tick(frame.0 / 8));
+    let hit = last..last + 1;
+    let ranges = filler_ranges(&v, std::slice::from_ref(&hit), R);
+    assert_eq!(ranges.iter().map(|r| (r.start, r.end())).collect::<Vec<_>>(), vec![(boundary - frame, boundary + frame)]);
+    let mid = Tick(v[last].start.0 + (v[last].end.0 - v[last].start.0) / 2);
+    assert!(ranges.iter().all(|r| r.start <= mid && mid < r.end()), "the cut holds the midpoint");
+}
+
 /// A zero-length filler at the end of its clip takes one frame, not the time up to the next word
 /// in another clip (the material between them isn't the filler's).
 #[test]

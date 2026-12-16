@@ -348,8 +348,19 @@ pub fn find_fillers(words: &[SeqWord], fillers: &[String]) -> Vec<std::ops::Rang
 /// That time stays inside its clip on whole frames, so the ripple keeps every later clip on the
 /// frame grid. One the word before it ends inside the frame of, whose next word starts in that
 /// frame, or whose clip has no whole frame around it (a clip edge inside the frame: a recorded take
-/// ends on a sample) has no time of its own and is left.
+/// ends on a sample) has no time of its own and is left. So is one whose time would cut into a word
+/// still being said on another track, or that holds no whole frame around its midpoint (the point
+/// [`sequence_words`] keeps a word by): a filler reported as removed is gone from the sequence.
 pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], rate: FrameRate) -> Vec<TimeRange> {
+    // The latest end of the words before each one, on any track.
+    let said: Vec<Option<Tick>> = words
+        .iter()
+        .scan(None::<Tick>, |end, w| {
+            let before = *end;
+            *end = Some(end.map_or(w.end, |e| e.max(w.end)));
+            Some(before)
+        })
+        .collect();
     let mut out = Vec::new();
     for h in hits {
         let (a, b) = (h.start, h.end - 1);
@@ -367,21 +378,29 @@ pub fn filler_ranges(words: &[SeqWord], hits: &[std::ops::Range<usize>], rate: F
         if a > 0 && s < words[a - 1].end {
             s = rate.snap(words[a - 1].end) + rate.frame_duration();
         }
+        // The point `sequence_words` keeps the hit's last word by.
+        let mid = Tick(words[b].start.0 + (words[b].end.0 - words[b].start.0) / 2);
         if no_frame {
-            // Its moment has to be in the cut; past it, only the word before's frame holds it.
-            if s > words[a].start {
+            // Its moment has to be in the cut; past it, only the word before's frame holds it. Nor
+            // may the time it takes cut into a word still being said, on this track or another.
+            if s > words[a].start || said[a].is_some_and(|end| end > s) {
                 continue;
             }
             e = match next {
                 Some(n) if n.clip == words[b].clip => rate.snap(n.start),
                 _ => s + rate.frame_duration(),
             }
+            // Through the frame that holds its midpoint, so the filler leaves the sequence.
+            .max(rate.snap(mid) + rate.frame_duration())
             .min(rate.snap(words[b].clip_range.end()));
         }
         if let Some(n) = next
             && e > n.start
         {
             e = rate.snap(n.start);
+        }
+        if no_frame && mid >= e {
+            continue;
         }
         if e > s {
             out.push(TimeRange::from_bounds(s, e));
