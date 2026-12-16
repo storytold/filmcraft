@@ -852,17 +852,35 @@ fn fx_px(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(dst, p, pixel(u.i0.x, p));
 }
 
+// As in effects::slanted_boxes, i1.w is the signed slope in 14-bit fixed
+// point. A slope of zero uses the original rows or columns.
+fn scan_point(i: i32, line: i32, lines: i32, slope: i32, vertical: bool) -> vec2<i32> {
+    let j = line + ((i * abs(slope) + 8192) >> 14u);
+    let minor = select(j, lines - 1 - j, slope < 0);
+    return select(vec2(i, minor), vec2(minor, i), vertical);
+}
+
 // A box pass as a running sum along one row (i1.z = 0) or column (1) per invocation: O(1) per
 // pixel for any radius, the arithmetic of `effects::box_rows`.
 @compute @workgroup_size(64)
 fn fx_run(@builtin(global_invocation_id) id: vec3<u32>) {
     let s = size();
     let vertical = u.i1.z != 0u;
-    let n = select(s.x, s.y, vertical);
+    let length = select(s.x, s.y, vertical);
     let lines = select(s.y, s.x, vertical);
-    let line = i32(id.x);
+    let slope = bitcast<i32>(u.i1.w);
+    let rise = abs(slope);
+    let line = i32(id.x) - (((length - 1) * rise + 8192) >> 14u);
     if line >= lines {
         return;
+    }
+    // Clip to the part of this scan line inside the image before extending its edges.
+    var start = 0;
+    var n = length;
+    if rise > 0 {
+        start = max(0, -line * 16384 - 8192 + rise - 1) / rise;
+        let end = min(length, ((lines - line) * 16384 - 8192 + rise - 1) / rise);
+        n = end - start;
     }
     let r = i32(u.i1.x);
     let repeat = u.i1.y != 0u;
@@ -871,20 +889,20 @@ fn fx_run(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var i = -r; i <= r; i++) {
         if repeat || (i >= 0 && i < n) {
             let j = clamp(i, 0, n - 1);
-            acc += ld(select(vec2(j, line), vec2(line, j), vertical));
+            acc += ld(scan_point(start + j, line, lines, slope, vertical));
         }
     }
     for (var x = 0; x < n; x++) {
-        textureStore(dst, select(vec2(x, line), vec2(line, x), vertical), acc * inv);
+        textureStore(dst, scan_point(start + x, line, lines, slope, vertical), acc * inv);
         let out_i = x - r;
         let in_i = x + r + 1;
         if repeat || out_i >= 0 {
             let j = clamp(out_i, 0, n - 1);
-            acc -= ld(select(vec2(j, line), vec2(line, j), vertical));
+            acc -= ld(scan_point(start + j, line, lines, slope, vertical));
         }
         if repeat || in_i < n {
             let j = clamp(in_i, 0, n - 1);
-            acc += ld(select(vec2(j, line), vec2(line, j), vertical));
+            acc += ld(scan_point(start + j, line, lines, slope, vertical));
         }
     }
 }

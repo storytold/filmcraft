@@ -2004,3 +2004,98 @@ fn volumes_of_several_clips_are_one_step() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!((level(&s, clips[0]), level(&s, clips[1])), (before, -1.0));
 }
+
+#[test]
+fn gaussian_blur_old_clip_keeps_its_dimensions_and_reset_model() {
+    use filmcraft_project::ParamValue::{Choice, Float};
+    let mut s = demo();
+    let c = v1(&s)[0].id;
+    let seq = s.state.active_sequence.unwrap();
+    let mut old = filmcraft_project::find_effect("gaussian_blur").unwrap().instance();
+    old.params.retain(|k, _| matches!(k.as_str(), "dimensions" | "blurriness" | "repeat_edge"));
+    old.param_mut("dimensions").unwrap().value = Choice(1);
+    old.param_mut("blurriness").unwrap().put_keyframe(Tick::ZERO, Float(77.0));
+    let item = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().find_item_mut(c).unwrap().1;
+    let idx = item.effects.len();
+    item.effects.push(old.clone());
+    let saved = serde_json::to_vec(&*s.project).unwrap();
+    s.project = std::sync::Arc::new(serde_json::from_slice(&saved).unwrap());
+    assert_eq!(clip(&s, c.0).effects[idx], old);
+    s.execute("playhead.set", json!({"time":clip(&s,c.0).start.0})).unwrap();
+    assert!(s.execute("effects.toggleAnimation", json!({"clip":c.0,"effect":idx,"param":"angle"})).is_err());
+    s.execute("effects.reset", json!({"clip":c.0,"index":idx})).unwrap();
+    let item = clip(&s, c.0);
+    let reset = &item.effects[idx];
+    assert!(reset.param("uniform_blur").is_none());
+    assert_eq!(reset.params["blurriness"].value_at(item.effect_time_at(s.playhead())), Float(0.0));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(clip(&s, c.0).effects[idx], old);
+}
+
+#[test]
+fn gaussian_blur_link_is_one_undo_and_preserves_secondary_keys() {
+    use filmcraft_project::ParamValue::{Bool, Float};
+    let mut s = demo();
+    let c = v1(&s)[0].id.0;
+    let t = clip(&s, c).start.0;
+    let dt = TICKS_PER_SECOND;
+    let get = |s: &Session| clip(s, c).effect("gaussian_blur").unwrap().clone();
+    let set = |s: &mut Session, name: &str, value: serde_json::Value| {
+        s.execute("effects.setParam", json!({"clip":c,"effect":"gaussian_blur","param":name,"value":value})).unwrap();
+    };
+    s.execute("effects.apply", json!({"clips":[c],"effect":"gaussian_blur"})).unwrap();
+    let initial = get(&s);
+    assert_eq!(initial.params["blurriness"].value, Float(20.0));
+    assert_eq!(initial.params["uniform_blur"].value, Bool(true));
+    for name in ["thickness", "angle", "uniform_blur"] {
+        assert!(s.execute("effects.toggleAnimation", json!({"clip":c,"effect":"gaussian_blur","param":name})).is_err());
+    }
+    set(&mut s, "blurriness", json!(25.6));
+    assert_eq!(get(&s).params["thickness"].value, Float(25.6));
+    set(&mut s, "uniform_blur", json!(false));
+    set(&mut s, "thickness", json!(0));
+    let one_axis = get(&s);
+    set(&mut s, "dimensions", json!(1));
+    assert!(s.execute("effects.setParam", json!({"clip":c,"effect":"gaussian_blur","param":"thickness","value":10})).is_err());
+    set(&mut s, "dimensions", json!(0));
+    assert_eq!(get(&s), one_axis);
+    set(&mut s, "uniform_blur", json!(true));
+    set(&mut s, "uniform_blur", json!(false));
+    assert_eq!(get(&s).params["thickness"].value, Float(25.6));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(get(&s).params["uniform_blur"].value, Bool(true));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(get(&s), one_axis);
+
+    for (name, end) in [("thickness", 6.4), ("angle", 90.0)] {
+        for (time, value) in [(t, 0.0), (t + 2 * dt, end)] {
+            s.execute("effects.setParam", json!({"clip":c,"effect":"gaussian_blur","param":name,"time":time,"value":value,"keyframe":true})).unwrap();
+        }
+    }
+    let mid = clip(&s, c).effect_time_at(Tick(t + dt));
+    let keys = get(&s);
+    assert_eq!(keys.params["thickness"].value_at(mid), Float(3.2));
+    assert_eq!(keys.params["angle"].value_at(mid), Float(45.0));
+    s.execute("playhead.set", json!({"time":t+dt})).unwrap();
+    set(&mut s, "uniform_blur", json!(true));
+    let saved = serde_json::to_vec(&*s.project).unwrap();
+    let reopened: filmcraft_project::Project = serde_json::from_slice(&saved).unwrap();
+    let item = reopened.sequence(s.state.active_sequence.unwrap()).unwrap().find_item(ClipId(c)).unwrap().1;
+    assert_eq!(item.effect("gaussian_blur").unwrap(), &get(&s));
+    set(&mut s, "uniform_blur", json!(false));
+    assert_eq!(get(&s), keys);
+    let index = clip(&s, c).effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    s.execute("effects.reset", json!({"clip":c,"index":index})).unwrap();
+    let reset = get(&s);
+    // The timeline snaps the requested midpoint to a sequence frame.
+    let reset_time = clip(&s, c).effect_time_at(s.playhead());
+    assert_eq!(reset.params["uniform_blur"].value, Bool(true));
+    for (name, value) in [("angle", 0.0), ("thickness", 20.0)] {
+        assert_eq!(reset.params[name].keyframes.len(), 3);
+        assert_eq!(reset.params[name].value_at(reset_time), Float(value));
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(get(&s), keys);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(get(&s), reset);
+}

@@ -478,6 +478,34 @@ fn lens_distortion_curvature_direction_survives_xml_round_trips() {
     }
 }
 
+#[test]
+fn gaussian_blur_axes_survive_fcp7_and_warn_on_loss_in_fcpxml() {
+    let (mut p, s) = rich_project();
+    let warn = |p: &Project| {
+        let (_, report) = export(p, s, Format::Fcpxml, &ExportOptions::default()).unwrap();
+        report.warnings().any(|w| w.message.contains("Gaussian Blur"))
+    };
+    assert!(!warn(&p));
+    let item = &mut p.sequence_mut(s).unwrap().video_tracks[0].items[0];
+    let mut blur = filmcraft_project::find_effect("gaussian_blur").unwrap().instance();
+    blur.param_mut("uniform_blur").unwrap().value = ParamValue::Bool(false);
+    blur.param_mut("angle").unwrap().value = ParamValue::Float(-35.0);
+    blur.param_mut("thickness").unwrap().value = ParamValue::Float(0.0);
+    item.effects.push(blur);
+    let (imp, _, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
+    let q = imp.project.sequence(only_seq(&imp)).unwrap();
+    let after = q.video_tracks[0].items[0].effect("gaussian_blur").unwrap();
+    assert_eq!(after.params["uniform_blur"].value, ParamValue::Bool(false));
+    assert_eq!(after.params["angle"].value, ParamValue::Float(-35.0));
+    assert_eq!(after.params["thickness"].value, ParamValue::Float(0.0));
+    assert!(warn(&p));
+
+    let blur = p.sequence_mut(s).unwrap().video_tracks[0].items[0].effect_mut("gaussian_blur").unwrap();
+    blur.param_mut("uniform_blur").unwrap().value = ParamValue::Bool(true);
+    blur.param_mut("angle").unwrap().put_keyframe(Tick::ZERO, ParamValue::Float(60.0));
+    assert!(warn(&p));
+}
+
 /// #6510: the Fill controls of a new Lens Distortion come back from FCP7 XML as they were: Fill Alpha
 /// off stays off (the corners stay transparent) and Fill Color keeps its colour. FCPXML cannot hold
 /// them, so the export says so, and says nothing when both are as a new instance has them.

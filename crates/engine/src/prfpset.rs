@@ -710,6 +710,11 @@ fn resolve_param(
         };
         return (!used.contains(target)).then_some(target);
     }
+    // Gaussian Blur previously accepted three positional controls. An unknown fourth
+    // value must not silently switch off the link and change an imported preset.
+    if effect_id == "gaussian_blur" && index >= 3 {
+        return None;
+    }
     // Last resort: a few effects use an unnamed first parameter in Premiere (e.g. Crop's zoom),
     // so fall back to the parameter at the same index only when the names gave us nothing and the
     // effect is small enough that a positional match cannot silently mix up a large parameter list.
@@ -1294,6 +1299,15 @@ fn sanitize_name(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gaussian_blur_does_not_guess_the_link_from_unnamed_preset_data() {
+        let def = filmcraft_project::find_effect("gaussian_blur").unwrap();
+        let at = |i, name| resolve_param(def, "gaussian_blur", "", 0, i, name, &HashSet::new());
+        assert_eq!([at(0, ""), at(1, ""), at(2, "")], [Some("blurriness"), Some("dimensions"), Some("repeat_edge")]);
+        assert_eq!([at(3, ""), at(4, ""), at(5, "")], [None; 3]);
+        assert_eq!(at(4, "Thickness"), Some("thickness"));
+    }
 
     /// #6510: unnamed Lens Distortion parameters follow the reference's order, so its two Prism FX
     /// controls (idx 3 and 4) are dropped and do not land on Fill Alpha and Fill Color (idx 5 and 6).

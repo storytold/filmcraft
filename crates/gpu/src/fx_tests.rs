@@ -203,6 +203,13 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("gaussian_blur", vec![("blurriness", fl(3000.0)), ("repeat_edge", ParamValue::Bool(true))], false),
         ("gaussian_blur", vec![("blurriness", fl(1e9))], false),
         ("gaussian_blur", vec![("blurriness", fl(-50.0))], false),
+        ("gaussian_blur", vec![("uniform_blur", ParamValue::Bool(false)), ("angle", fl(45.0)), ("thickness", fl(0.0))], false),
+        (
+            "gaussian_blur",
+            vec![("uniform_blur", ParamValue::Bool(false)), ("angle", fl(-27.0)), ("thickness", fl(5.0)), ("repeat_edge", ParamValue::Bool(true))],
+            false,
+        ),
+        ("gaussian_blur", vec![("uniform_blur", ParamValue::Bool(false)), ("angle", fl(123.0)), ("thickness", fl(12.0))], false),
         ("camera_blur", vec![("percent", fl(20.0))], false),
         ("directional_blur", vec![("length", fl(10.0)), ("direction", fl(30.0))], false),
         ("directional_blur", vec![("length", fl(0.2))], false),

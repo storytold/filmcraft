@@ -851,39 +851,89 @@ fn box_rows(px: &mut [f32], w: usize, r: usize, repeat: bool) {
     px.par_chunks_mut(w * 4).for_each_init(
         || vec![0f32; w * 4],
         |tmp, row| {
-            tmp.copy_from_slice(row);
-            let inv = 1.0 / (2 * r + 1) as f32;
-            let fetch = |i: isize| -> usize { if repeat { i.clamp(0, w as isize - 1) as usize } else { i as usize } };
-            let mut acc = [0f32; 4];
-            for i in -(r as isize)..=(r as isize) {
-                if repeat || (i >= 0 && (i as usize) < w) {
-                    let j = fetch(i);
-                    for k in 0..4 {
-                        acc[k] += tmp[j * 4 + k];
-                    }
-                }
-            }
-            for x in 0..w {
-                for k in 0..4 {
-                    row[x * 4 + k] = acc[k] * inv;
-                }
-                let out_i = x as isize - r as isize;
-                let in_i = x as isize + r as isize + 1;
-                if repeat || out_i >= 0 {
-                    let j = fetch(out_i);
-                    for k in 0..4 {
-                        acc[k] -= tmp[j * 4 + k];
-                    }
-                }
-                if repeat || (in_i as usize) < w {
-                    let j = fetch(in_i);
-                    for k in 0..4 {
-                        acc[k] += tmp[j * 4 + k];
-                    }
-                }
-            }
+            box_row(row, tmp, r, repeat);
         },
     );
+}
+
+fn box_row(row: &mut [f32], tmp: &mut [f32], r: usize, repeat: bool) {
+    let w = row.len() / 4;
+    tmp.copy_from_slice(row);
+    let inv = 1.0 / (2 * r + 1) as f32;
+    let fetch = |i: isize| -> usize { if repeat { i.clamp(0, w as isize - 1) as usize } else { i as usize } };
+    let mut acc = [0f32; 4];
+    for i in -(r as isize)..=(r as isize) {
+        if repeat || (i >= 0 && (i as usize) < w) {
+            let j = fetch(i);
+            for k in 0..4 {
+                acc[k] += tmp[j * 4 + k];
+            }
+        }
+    }
+    for x in 0..w {
+        for k in 0..4 {
+            row[x * 4 + k] = acc[k] * inv;
+        }
+        let out_i = x as isize - r as isize;
+        let in_i = x as isize + r as isize + 1;
+        if repeat || out_i >= 0 {
+            let j = fetch(out_i);
+            for k in 0..4 {
+                acc[k] -= tmp[j * 4 + k];
+            }
+        }
+        if repeat || (in_i as usize) < w {
+            let j = fetch(in_i);
+            for k in 0..4 {
+                acc[k] += tmp[j * 4 + k];
+            }
+        }
+    }
+}
+
+/// Run the same sliding sums as the horizontal blur along parallel, clipped
+/// scan lines. Each pixel belongs to exactly one line. Repeating the end pixel
+/// extends that line, without wrapping into the next row or rotating the image.
+/// Fixed-point rounding and bounds match fx_run in the GPU shader.
+pub(crate) fn slanted_boxes(img: &mut Image, radii: &[u32], vertical: bool, slope: i32, repeat: bool) {
+    if !radii.iter().any(|&r| r > 0) {
+        return;
+    }
+    let (n, lines) = if vertical { (img.h, img.w) } else { (img.w, img.h) };
+    let step = slope.unsigned_abs() as usize;
+    if step == 0 {
+        return if vertical { box_blur(img, &[], radii, repeat) } else { box_blur(img, radii, &[], repeat) };
+    }
+    let shift = |i: usize| (i * step + 8192) >> 14;
+    let span = shift(n - 1);
+    let first = |j: usize| ((j << 14).saturating_sub(8192)).div_ceil(step).min(n);
+    let flip = |j: usize| if slope < 0 { lines - 1 - j } else { j };
+    let samples: Vec<_> = (0..lines + span)
+        .into_par_iter()
+        .map_init(Vec::new, |scratch, line| {
+            let start = first(span.saturating_sub(line));
+            let end = first(lines + span - line);
+            let mut row = Vec::with_capacity((end - start) * 4);
+            for i in start..end {
+                let j = flip(line + shift(i) - span);
+                let (x, y) = if vertical { (j, i) } else { (i, j) };
+                row.extend_from_slice(&img.get(x, y));
+            }
+            scratch.resize(row.len(), 0.0);
+            for &r in radii.iter().filter(|&&r| r != 0) {
+                box_row(&mut row, scratch, r as usize, repeat);
+            }
+            (start, row)
+        })
+        .collect();
+    img.px.par_chunks_mut(img.w * 4).enumerate().for_each(|(y, row)| {
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (i, j) = if vertical { (y, x) } else { (x, y) };
+            let (start, values) = &samples[flip(j) + span - shift(i)];
+            let offset = (i - start) * 4;
+            pixel.copy_from_slice(&values[offset..offset + 4]);
+        }
+    });
 }
 
 fn transpose(img: &Image) -> Image {

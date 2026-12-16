@@ -424,7 +424,12 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                     if mask.is_none() && e.effect == "warp_stabilizer" && pd.id == "stabilize" {
                                         stabilize_button(app, ui, *clip, *effect, e);
                                     } else {
-                                        let value = p.value_at(effect_time_now(item, playhead));
+                                        let mt = effect_time_now(item, playhead);
+                                        let value = if mask.is_none() && pd.id == "thickness" && e.follows_blur_amount() {
+                                            ParamValue::Float(e.f64_at("blurriness", mt))
+                                        } else {
+                                            p.value_at(mt)
+                                        };
                                         values::show(app, ui, &values::ParamTarget::Effect { clip: *clip, idx: *effect, mask: *mask }, pd, &value);
                                     }
                                 } else if let rows::RowContent::Detail { speed, .. } = content {
