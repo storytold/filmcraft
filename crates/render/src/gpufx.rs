@@ -17,6 +17,9 @@ use rayon::prelude::*;
 use crate::effects::{FxCtx, b, choice, color, dec, enc, f, gaussian_boxes, grade_space, lift_scale, on, point, text};
 use crate::image::Image;
 
+mod bevel;
+pub use bevel::BevelEmboss;
+
 /// A bilinear resample of the working image through an affine map (`Image::transformed` at a
 /// magnification or mild minification: no mip pre-filter).
 #[derive(Clone, Debug, PartialEq)]
@@ -110,6 +113,7 @@ pub enum FxOp {
         ry: Vec<u32>,
         repeat: bool,
     },
+    BevelEmboss(BevelEmboss),
     /// `steps` bilinear (edge-clamped) taps along `(dx, dy)` centred on the pixel.
     DirectionalBlur {
         dx: f32,
@@ -240,6 +244,7 @@ pub const GPU_EFFECTS: &[&str] = &[
     "gaussian_blur",
     "gaussian_blur_legacy",
     "camera_blur",
+    "bevel_emboss",
     "directional_blur",
     "directional_blur_legacy",
     "bokeh_blur",
@@ -399,6 +404,7 @@ impl FxOp {
                 let (rx, ry) = gaussian_boxes(w, h, r, r);
                 FxOp::Gaussian { rx, ry, repeat: true }
             }
+            "bevel_emboss" => FxOp::BevelEmboss(BevelEmboss::eval(e, cx, w, h)),
             "directional_blur" | "directional_blur_legacy" => {
                 let len = f(e, "length", cx) * cx.px_scale * 2.0;
                 let dir = (f(e, "direction", cx) as f64).to_radians();
@@ -689,6 +695,7 @@ impl FxOp {
             FxOp::Invert { blend, .. } => blend.is_finite(),
             FxOp::Posterize { n } => n.is_finite(),
             FxOp::Gaussian { .. } => true,
+            FxOp::BevelEmboss(relief) => fin(&relief.params()),
             FxOp::DirectionalBlur { dx, dy, .. } => fin(&[*dx, *dy]),
             FxOp::Bokeh { boost, threshold, sides, rot, rr, rings, .. } => fin(&[*boost, *threshold, *rot, *rr]) && *sides <= 8 && *rings <= 12,
             FxOp::Unsharp { amount, threshold, .. } => fin(&[*amount, *threshold]),
@@ -892,6 +899,11 @@ impl FxOp {
                 img.map_rgb(|c, _, _| dec(enc(c).map(|v| (v * n).round() / n)));
             }
             FxOp::Gaussian { rx, ry, repeat } => crate::effects::box_blur(img, rx, ry, *repeat),
+            FxOp::BevelEmboss(relief) => {
+                if self.gpu_ok() {
+                    relief.apply(img);
+                }
+            }
             FxOp::DirectionalBlur { dx, dy, steps } => crate::effects::directional_taps(img, *dx, *dy, *steps as usize),
             FxOp::Bokeh { levels, boost, threshold, sides, rot, rr, rings } => {
                 if *rings > 0 {

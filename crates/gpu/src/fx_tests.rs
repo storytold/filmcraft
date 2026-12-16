@@ -204,6 +204,9 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("gaussian_blur", vec![("blurriness", fl(1e9))], false),
         ("gaussian_blur", vec![("blurriness", fl(-50.0))], false),
         ("camera_blur", vec![("percent", fl(20.0))], false),
+        ("bevel_emboss", vec![], false),
+        ("bevel_emboss", vec![("composite", ParamValue::Bool(true)), ("angle", fl(31.5)), ("amount", fl(85.0)), ("edge_lighting", fl(25.0))], false),
+        ("bevel_emboss", vec![("amount", fl(0.0))], false),
         ("directional_blur", vec![("length", fl(10.0)), ("direction", fl(30.0))], false),
         ("directional_blur", vec![("length", fl(0.2))], false),
         ("directional_blur", vec![("length", fl(1000.0)), ("direction", fl(-100.0))], false),
@@ -458,7 +461,28 @@ fn effects_match_cpu_exactly(dev: &wgpu::Device, q: &wgpu::Queue) {
     let px = picture(w, h);
     let frame = VideoFrame::rgba_f32(w, h, px.clone());
     let mut failures = Vec::new();
-    for (id, params, steps) in cases() {
+    let relief = (0..=10).flat_map(|i| {
+        [false, true].map(|composite| {
+            (
+                "bevel_emboss",
+                vec![
+                    ("blend_mode", ch(i)),
+                    ("composite", ParamValue::Bool(composite)),
+                    ("edge_lighting", fl(74.)),
+                    ("colorize", fl(60.)),
+                    ("refraction", fl(25.)),
+                    ("softness", fl(37.)),
+                    ("reverse", ParamValue::Bool(true)),
+                    ("distortion", fl(25.)),
+                    ("detail", fl(19.)),
+                    ("contrast", fl(-20.)),
+                    ("exposure", fl(10.)),
+                ],
+                false,
+            )
+        })
+    });
+    for (id, params, steps) in cases().into_iter().chain(relief) {
         let e = effect(id, &params);
         let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w as usize, h as usize).unwrap_or_else(|| panic!("{id} has no GPU op"));
         assert!(op.gpu_ok(), "{id} {params:?}: not GPU-capable");
@@ -471,6 +495,25 @@ fn effects_match_cpu_exactly(dev: &wgpu::Device, q: &wgpu::Queue) {
         if worst > EXACT || flips > if steps { FLIPS } else { 0.0 } {
             failures.push(format!("{id} {params:?}: {worst:.2e}, flips {flips:.4}"));
         }
+    }
+    // Clamp even when one dimension is shorter than a single tap radius.
+    for (w, h) in [(1, 1), (1, 33), (33, 1)] {
+        let px: Vec<f32> = (0..w * h)
+            .flat_map(|i| {
+                let a = if i < 16 { 0.5 } else { 1.0 };
+                [0.25 * a, 0.5 * a, 0.75 * a, a]
+            })
+            .collect();
+        let frame = VideoFrame::rgba_f32(w, h, px.clone());
+        let mut cpu = filmcraft_render::Image { w: w as usize, h: h as usize, px };
+        let e = effect("bevel_emboss", &[("composite", ParamValue::Bool(true)), ("amount", fl(100.))]);
+        let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), cpu.w, cpu.h).unwrap();
+        op.apply(&mut cpu);
+        let fx = LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] };
+        let (_, _, gpu) = c.effect_image(&frame, &fx).expect("thin relief image");
+        assert!(gpu.iter().all(|v| v.is_finite()));
+        let (worst, flips) = compare(&cpu.px, &gpu);
+        assert!(worst <= EXACT && flips == 0.0, "{w}x{h} relief: {worst}, {flips}");
     }
     assert!(failures.is_empty(), "GPU effects differ from the CPU:\n{}", failures.join("\n"));
 }
@@ -626,6 +669,7 @@ fn hostile_parameters_are_bounded() {
     let nan = [
         effect("brightness_contrast", &[("brightness", fl(f64::NAN))]),
         effect("gaussian_blur", &[("blurriness", fl(f64::INFINITY))]),
+        effect("bevel_emboss", &[("angle", fl(f64::NAN))]),
         effect("directional_blur", &[("length", fl(f64::NAN))]),
         effect("bokeh_blur", &[("rotation", fl(f64::NAN))]),
         effect("bokeh_blur", &[("highlight", fl(f64::INFINITY))]),

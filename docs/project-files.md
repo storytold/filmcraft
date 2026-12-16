@@ -911,6 +911,38 @@ stays attached to its corresponding take.
 
 `file.import` reports this under `ingest`.
 
+## Bevel & Emboss
+
+Apply **Video Effects → Stylize → Bevel & Emboss** to light the texture of a
+picture and the edges of a bright cutout together. A black cutout stays
+flat because only covered light gives rise to relief. Search also accepts “Bevel and
+Emboss”. Bevel Alpha and Emboss stay under Obsolete with their own settings.
+
+- **Amount** starts at 5%. Raise it to widen and deepen the relief. At zero
+  there is no raised edge, but HardLight still darkens flat areas. Turn the
+  effect off to see the original.
+- At **Angle** 45°, a raised rectangle catches light on its left and bottom
+  edges. At 0° the bottom edge is lit. **Reverse Direction** swaps highlights
+  and shadows without editing the angle.
+- Increase **Edge Lighting** in HardLight to restore more face colour. In Matte
+  it darkens the grey fill. **Composite Mode** leaves the rim over the lower
+  track and hides the flat fill. Blend Mode still changes the rim. Edge
+  Lighting becomes inactive and keeps its value. With Composite Mode off,
+  coverage stays unchanged.
+- **Softness** spreads the shading. **Refraction** displaces the face colour
+  along the light direction. **Distortion** roughens the rim. Raise it above
+  zero to edit **Detail**, which controls how fine the roughness is.
+- **Colorize** tints the shading with **Color**. **Contrast** adjusts the
+  separation of light and shadow and **Exposure** changes the shading level.
+  **Blend Mode** mixes this shading with the picture. Matte shows the shading
+  alone. Tint applies it to a greyscale base.
+
+Animate the numeric controls and colour. The switches and blend choice apply
+to the whole clip. Reset Effect restores the starting settings, including
+HardLight and 2% Softness. Save the FilmCraft project to keep all settings
+and keys. FCPXML omits colour, switches, blend choice and animation. FCP7 XML
+omits colour animation.
+
 ## Project Manager
 
 `file.projectManager` (File ▸ Project Manager…) makes a self-contained copy of a project:

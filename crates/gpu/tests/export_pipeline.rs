@@ -205,6 +205,97 @@ fn assert_adjustment_layer_export(base: &std::path::Path) {
     assert_eq!(filmcraft_export::gpu_render_stats().fallbacks, fallbacks, "no frame with the adjustment layer fell back to the CPU");
 }
 
+// A soft cutout over a blue matte. Check the actual clip plan as well as the export
+// counters: a CPU-baked clip could otherwise pass as an ordinary GPU composite.
+fn assert_bevel_emboss_export(base: &std::path::Path) {
+    use filmcraft_project::ParamValue;
+    use filmcraft_render::{
+        RenderOptions,
+        gpufx::FxOp,
+        plan::{self, DeviceCaps, FramePlan},
+    };
+    use filmcraft_time::{FrameRate, Tick};
+    let (mut p, seq, mut sources) = project_with(320, 180, true);
+    let project = Arc::make_mut(&mut p);
+    let rate = FrameRate::FPS_24;
+    let range = TimeRange::new(Tick::ZERO, rate.tick_of(2));
+    let pixels = (0..320 * 180)
+        .flat_map(|i| {
+            let x = i % 320;
+            let a = match x {
+                0..=62 => 0,
+                63 => 128,
+                _ => 255,
+            };
+            // A bright cutout with a darker inset. Sample both signs of
+            // the texture gradient separately from the soft silhouette.
+            let v = if (96..160).contains(&x) { 100 } else { 215 };
+            [v, v, v, a]
+        })
+        .collect();
+    let still = filmcraft_media::still::StillSource::from_rgba("plate.png", 320, 180, pixels, true, 0);
+    let item = project.add_item(
+        "plate",
+        Label::Iris,
+        ItemKind::Media(Box::new(MediaClip {
+            media: MediaRef::File { path: "plate.png".into() },
+            info: still.info().clone(),
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            proxy_made_from: None,
+            identity: None,
+            last_read: None,
+        })),
+        None,
+    );
+    sources.0.insert(item, Arc::new(still));
+    let mut clip = project.make_track_item(item, TrackKind::Video, Tick::ZERO, range, rate).unwrap();
+    let mut fx = filmcraft_project::find_effect("bevel_emboss").unwrap().instance();
+    let angle = fx.param_mut("angle").unwrap();
+    angle.put_keyframe(Tick::ZERO, ParamValue::Float(90.));
+    angle.put_keyframe(rate.tick_of(1), ParamValue::Float(270.));
+    let index = clip.effects.len();
+    clip.effects.push(fx);
+    project.sequence_mut(seq).unwrap().video_tracks[1].items = vec![clip];
+    let start = filmcraft_gpu::export_renderer::timing::get().frames;
+    let fallbacks = filmcraft_export::gpu_render_stats().fallbacks;
+    for mode in [false, true] {
+        let effect = &mut Arc::make_mut(&mut p).sequence_mut(seq).unwrap().video_tracks[1].items[0].effects[index];
+        effect.param_mut("composite").unwrap().value = ParamValue::Bool(mode);
+        let plan = plan::plan_frame(&p, seq, Tick::ZERO, RenderOptions::default(), DeviceCaps::ALL, &sources);
+        let FramePlan::Layers { layers, .. } = plan else { panic!("expected clip layers") };
+        let mut ops = layers.iter().filter_map(|layer| layer.fx.as_ref()).flat_map(|fx| &fx.ops);
+        assert!(ops.any(|op| matches!(op, FxOp::BevelEmboss(b) if b.composite == mode)));
+        for (dir, gpu_rendering) in [("cpu", GpuRendering::Off), ("gpu", GpuRendering::Auto)] {
+            let path = base.join(format!("relief-{mode}-{dir}")).to_string_lossy().into_owned();
+            let settings = ExportSettings { format: Format::PngSequence, path, range: Some(range), gpu_rendering, ..Default::default() };
+            export(&p, seq, &settings, &sources, &Progress::default()).unwrap();
+        }
+        let frame = |f| {
+            let name = format!("img{f:03}.png");
+            let cpu = png(base, &format!("relief-{mode}-cpu"), &name);
+            let gpu = png(base, &format!("relief-{mode}-gpu"), &name);
+            assert_parity(&cpu, &gpu, "Bevel & Emboss");
+            image::load_from_memory(&gpu).unwrap().to_rgb8()
+        };
+        let (left, right) = (frame(0), frame(1));
+        for x in [64, 160] {
+            assert!(left.get_pixel(x, 90)[0] > right.get_pixel(x, 90)[0].saturating_add(10), "composite={mode} x={x}");
+        }
+        assert!(right.get_pixel(96, 90)[0] > left.get_pixel(96, 90)[0].saturating_add(10));
+        assert_eq!(left.get_pixel(120, 90) == left.get_pixel(10, 90), mode);
+        let backing = left.get_pixel(10, 90);
+        assert!(backing[2] > backing[0]);
+        assert_eq!(backing, right.get_pixel(10, 90));
+    }
+    assert_eq!(filmcraft_gpu::export_renderer::timing::get().frames - start, 4);
+    assert_eq!(filmcraft_export::gpu_render_stats().fallbacks, fallbacks);
+}
+
 fn assert_push_transition_export(base: &std::path::Path) {
     let (push_p, push_seq, push_m) = project_with_push_transition(320, 180);
     let export_push = |dir: &str, gpu: GpuRendering| {
@@ -265,4 +356,5 @@ fn gpu_export_matches_cpu_and_counts() {
     // A Push transition (`FramePlan::Composite` with `PlanStep::Transition`) also exports on the
     // GPU `render_rgba8` path without falling back to the CPU, and matches the CPU export.
     assert_push_transition_export(base);
+    assert_bevel_emboss_export(base);
 }

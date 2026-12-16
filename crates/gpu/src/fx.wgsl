@@ -40,6 +40,7 @@ const OP_COLOR_REPLACE: u32 = 17u;
 const OP_ALPHA_ADJUST: u32 = 18u;
 const OP_VIGNETTE: u32 = 19u;
 const OP_BOX: u32 = 20u;
+const OP_BEVEL_EMBOSS: u32 = 66u;
 const OP_DIRECTIONAL: u32 = 22u;
 const OP_UNSHARP: u32 = 23u;
 const OP_CROP: u32 = 24u;
@@ -645,6 +646,67 @@ fn lumetri_op(c: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
     return dec(v);
 }
 
+// Bevel & Emboss. See gpufx/bevel.rs for parameter packing and blend order.
+fn relief_height(p: vec2<f32>) -> f32 {
+    let v = sample_clamped(p.x, p.y);
+    return luma709(v.rgb);
+}
+
+fn relief_slope(p: vec2<f32>, shift: f32, t: f32) -> f32 {
+    return relief_height(p + (shift - t) * u.p0.xy) - relief_height(p + (shift + t) * u.p0.xy);
+}
+
+fn relief_blend(mode: u32, b: vec3<f32>, s: vec3<f32>) -> vec3<f32> {
+    let one = vec3(1.0);
+    let half_level = vec3(0.5);
+    let multiply = 2.0 * b * s;
+    let screen = one - 2.0 * (one - b) * (one - s);
+    switch mode {
+        case 0u: { return s; }
+        case 1u: { return min(b, s); }
+        case 2u: { return b * s; }
+        case 3u: { return max(b, s); }
+        case 4u: { return b + s - b * s; }
+        case 5u: { return min(one, b + s); }
+        case 6u: { return select(screen, multiply, b <= half_level); }
+        case 7u: {
+            let d = select(sqrt(b), ((16.0*b - 12.0)*b + 4.0)*b, b <= vec3(0.25));
+            return b + (2.0*s - 1.0) * select(d - b, b*(one - b), s <= half_level);
+        }
+        case 9u: {
+            let burn = one - min(one, (one - b) / max(2.0*s, vec3(1e-10)));
+            let dodge = min(one, b / max(2.0*(one - s), vec3(1e-10)));
+            return select(dodge, burn, s <= half_level);
+        }
+        case 10u: { return 2.0 * luma709(b) * s; }
+        default: { return select(screen, multiply, s <= half_level); }
+    }
+}
+
+fn bevel_emboss(p: vec2<i32>, pc: vec2<f32>) -> vec4<f32> {
+    let src = ld(p);
+    if src.a <= 1e-6 { return src; }
+    let phase = vec2(pc.x + pc.y * 0.5, pc.y - pc.x * 0.25) * u.p1.z;
+    let wave = abs(2.0 * fract(phase * 0.5) - 1.0) - 0.5;
+    let shift = u.p1.y * (wave.x + wave.y);
+    let s = u.p1.x;
+    let relief = (0.5*relief_slope(pc, shift, 1.0) +
+        0.25*(relief_slope(pc, shift, 1.0-s) + relief_slope(pc, shift, 1.0+s))) * u.p0.z / (1.0+s);
+    let level = (u.p0.w + relief * u.p3.x) * u.p3.y;
+    let plate = clamp(level * (1.0 + u.p2.w * (2.0*u.p2.xyz - 1.0)), vec3(0.0), vec3(1.0));
+    var face = src.rgb / src.a;
+    if u.p1.w > 0.0 {
+        let q = pc + relief*u.p1.w*u.p0.xy;
+        let tap = sample_clamped(q.x,q.y);
+        if tap.a > 1e-6 { face = tap.rgb / tap.a; }
+    }
+    let composite = u.i1.y != 0u;
+    let base = select(1.0, 0.05, composite);
+    let rgb = relief_blend(u.i1.x, min(enc(face), vec3(1.0)) * base, plate);
+    let a = src.a * select(1.0, min(1.0, 2.0 * abs(relief)), composite);
+    return vec4(dec(rgb) * a, a);
+}
+
 // One output pixel of every op but the running-sum box blur.
 fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
     let s = size();
@@ -695,6 +757,7 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
             }
             return acc * (1.0 / f32(2 * r + 1));
         }
+        case OP_BEVEL_EMBOSS: { return bevel_emboss(p, pc); }
         case OP_DIRECTIONAL: {
             let steps = u.i1.x;
             let dx = u.p0.x; let dy = u.p0.y;

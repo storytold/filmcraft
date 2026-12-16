@@ -602,6 +602,11 @@ mod tests {
             }
             host.access_tree_view(egui::ViewportId::ROOT).map(|tree| tree.find_key(key).len()).unwrap_or(0)
         };
+        for query in ["Bevel & Emboss", "bevel and emboss", "Bevel Emboss"] {
+            assert_eq!(count(&mut app, query, "effects.item.bevel_emboss"), 1, "{query}");
+        }
+        assert_eq!(count(&mut app, "Bevel & Emboss", "effects.item.bevel_alpha"), 0);
+        assert_eq!(count(&mut app, "Bevel & Emboss", "effects.item.emboss"), 0);
         for query in ["Color Mixer", "color mixer", "COLOR MIXER", "Channel Mix", "channel mix"] {
             assert_eq!(count(&mut app, query, "effects.item.channel_mix"), 1, "query `{query}` must find Channel Mix exactly once");
         }

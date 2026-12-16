@@ -478,6 +478,25 @@ fn lens_distortion_curvature_direction_survives_xml_round_trips() {
     }
 }
 
+#[test]
+fn bevel_emboss_xml_preserves_settings_or_warns() {
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    let mut e = filmcraft_project::find_effect("bevel_emboss").unwrap().instance();
+    e.param_mut("blend_mode").unwrap().value = ParamValue::Choice(1);
+    e.param_mut("reverse").unwrap().value = ParamValue::Bool(true);
+    e.param_mut("amount").unwrap().value = ParamValue::Float(63.0);
+    p.sequence_mut(s).unwrap().find_item_mut(first).unwrap().1.effects.push(e);
+    let (imp, _, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
+    let q = imp.project.sequence(only_seq(&imp)).unwrap();
+    let after = q.video_tracks[0].items[0].effect("bevel_emboss").unwrap();
+    assert_eq!(after.params["blend_mode"].value, ParamValue::Choice(1));
+    assert_eq!(after.params["reverse"].value, ParamValue::Bool(true));
+    assert_eq!(after.params["amount"].value, ParamValue::Float(63.0));
+    let (_, report) = export(&p, s, Format::Fcpxml, &ExportOptions::default()).unwrap();
+    assert!(report.warnings().any(|w| w.message.contains("Bevel & Emboss")));
+}
+
 /// #6510: the Fill controls of a new Lens Distortion come back from FCP7 XML as they were: Fill Alpha
 /// off stays off (the corners stay transparent) and Fill Color keeps its colour. FCPXML cannot hold
 /// them, so the export says so, and says nothing when both are as a new instance has them.
