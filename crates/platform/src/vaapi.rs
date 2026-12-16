@@ -208,6 +208,10 @@ mod linux {
             match info.codec {
                 FrameCodec::Av1 => {
                     let profiles = av1_profiles(info.profile, bits).ok_or_else(|| format!("AV1 profile {} at {bits}-bit is not taken", info.profile))?;
+                    // Turn down what the front end cannot take (film grain, a mismatched header)
+                    // before a VA session is made.
+                    av1::Front::<Session>::config_sequence_header(info.profile, info.size, bits, std::slice::from_ref(&info.config_obus))
+                        .map_err(|e| e.to_string())?;
                     let session = Session::new(profiles, info.size, count, geometry)?;
                     let vendor = session.vendor().to_string();
                     let front = Front::Av1(Box::new(

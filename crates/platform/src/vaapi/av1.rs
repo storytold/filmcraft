@@ -1096,18 +1096,7 @@ impl<A: Accel> Front<A> {
     /// decoding into `accel`'s surfaces. The configuration OBUs must carry a sequence header
     /// matching them.
     pub fn new(accel: A, profile: u8, size: (u32, u32), bits: u32, parameter_sets: &[Vec<u8>]) -> Result<Self> {
-        let mut seq = None;
-        for ps in parameter_sets {
-            let obus = split_obus(ps)?;
-            let Some(obu) = obus.iter().find(|o| o.ty == 1) else { continue };
-            let s = parse_sequence_header(obu.payload)?;
-            if s.profile != profile || u32::from(s.color.bit_depth) != bits || (s.max_frame_width, s.max_frame_height) != size {
-                return Err(unsupported("AV1 sequence header format change"));
-            }
-            seq = Some(s);
-            break;
-        }
-        let seq = seq.ok_or_else(|| decode_err("the AV1 configuration has no sequence header"))?;
+        let seq = Self::config_sequence_header(profile, size, bits, parameter_sets)?;
         Ok(Self {
             accel,
             profile,
@@ -1122,6 +1111,26 @@ impl<A: Accel> Front<A> {
             slot_pts: [0; NUM_REFS],
             slot_pending: [false; NUM_REFS],
         })
+    }
+
+    /// The sequence header of the configuration OBUs, when this front end can decode the stream
+    /// it opens: the profile, bit depth and size must match, and film grain is declined (the
+    /// frame grain syntax needs state the front does not keep). Callable before a session
+    /// exists, so a stream that is turned down costs no VA session.
+    pub fn config_sequence_header(profile: u8, size: (u32, u32), bits: u32, parameter_sets: &[Vec<u8>]) -> Result<SequenceHeader> {
+        for ps in parameter_sets {
+            let obus = split_obus(ps)?;
+            let Some(obu) = obus.iter().find(|o| o.ty == 1) else { continue };
+            let s = parse_sequence_header(obu.payload)?;
+            if s.profile != profile || u32::from(s.color.bit_depth) != bits || (s.max_frame_width, s.max_frame_height) != size {
+                return Err(unsupported("AV1 sequence header format change"));
+            }
+            if s.film_grain_params_present {
+                return Err(unsupported("AV1 film grain"));
+            }
+            return Ok(s);
+        }
+        Err(decode_err("the AV1 configuration has no sequence header"))
     }
 
     pub fn accel(&self) -> &A {
@@ -1638,6 +1647,11 @@ mod tests {
     /// A minimal 4:2:0 8-bit profile 0 sequence header OBU of `w` x `h` (no order hint, CDEF or
     /// restoration), as an `av1C` carries it.
     fn sequence_header_obu(w: u32, h: u32) -> Vec<u8> {
+        sequence_header_obu_with_grain(w, h, false)
+    }
+
+    /// `sequence_header_obu` with `film_grain_params_present` set to `grain`.
+    fn sequence_header_obu_with_grain(w: u32, h: u32, grain: bool) -> Vec<u8> {
         let mut b = filmcraft_bitstream::BitWriter::new();
         b.write_bits(0, 3); // seq_profile
         b.write_bit(false); // still_picture
@@ -1671,8 +1685,16 @@ mod tests {
         b.write_bit(false); // color_range
         b.write_bits(0, 2); // chroma_sample_position
         b.write_bit(false); // separate_uv_delta_q
-        b.write_bit(false); // film_grain_params_present
+        b.write_bit(grain); // film_grain_params_present
         obu(1, b.finish())
+    }
+
+    #[test]
+    fn av1_front_turns_down_film_grain_streams_when_it_opens() {
+        let config = sequence_header_obu_with_grain(320, 184, true);
+        let err = Front::new(Recorder::new(4), 0, (320, 184), 8, std::slice::from_ref(&config)).err().expect("film grain is declined");
+        assert!(err.to_string().contains("film grain"), "{err}");
+        assert!(Front::<Recorder>::config_sequence_header(0, (320, 184), 8, std::slice::from_ref(&config)).is_err());
     }
 
     /// A front for a 320x184 8-bit session, primed with its sequence header.
