@@ -1013,7 +1013,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             }
             for it in t.items.iter_mut().filter(|i| clips.contains(&i.id)) {
                 let size = sizes.iter().find(|(c, _)| *c == it.id).map(|x| x.1).unwrap_or(hd());
-                let mut fx: Vec<_> = instantiate(&preset, it, size)
+                let fx: Vec<_> = instantiate(&preset, it, size)
                     .into_iter()
                     .filter(|e| e.def().is_some_and(|d| (d.kind == filmcraft_project::EffectKind::Audio) == is_audio_track))
                     .collect();
