@@ -140,17 +140,29 @@ fn insert_ripples_sync_locked_tracks() {
 }
 
 #[test]
-fn an_insert_move_pushes_clips_without_splitting_the_captions() {
+fn an_insert_move_shifts_later_captions_without_splitting_straddling_ones() {
     let mut fx = Fx::new();
     let v1 = fx.v(0);
     let a = fx.put(v1, 0, 20, 0);
     fx.put(v1, 40, 20, 0);
     let ct = fx.add_caption_track("C1", CaptionFormat::Subtitle);
-    fx.add_caption(ct, 50, 20, "a");
-    let before = fx.caption_spans(ct);
+    fx.add_caption(ct, 50, 20, "straddling");
+    fx.add_caption(ct, 80, 20, "after");
     let mut n = fx.next;
     move_items(&mut fx.seq, &[(a, v1, f(60))], true, &mut Fx::ctx(&mut n)).unwrap();
-    assert_eq!(fx.caption_spans(ct), before, "an insert move pushes clips aside but must leave the captions where the editor timed them");
+    assert_eq!(
+        fx.caption_spans(ct),
+        vec![(50, 20, "straddling".to_owned()), (100, 20, "after".to_owned())],
+        "straddling caption stays whole while sync-locked captions after the drop point shift by the inserted length"
+    );
+
+    let b = fx.put(v1, 0, 10, 0);
+    copy_items(&mut fx.seq, &[(b, v1, f(60))], true, &mut Fx::ctx(&mut n)).unwrap();
+    assert_eq!(
+        fx.caption_spans(ct),
+        vec![(50, 20, "straddling".to_owned()), (110, 20, "after".to_owned())],
+        "insert copy matches insert move: straddling caption stays whole and later captions shift"
+    );
 }
 
 #[test]

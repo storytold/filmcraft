@@ -335,10 +335,10 @@ pub fn insert(seq: &mut Sequence, placements: Vec<(TrackId, TrackItem)>, ctx: &m
     insert_with(seq, placements, ctx, true)
 }
 
-/// Insert edit that may leave caption tracks alone (`ripple_captions` false). A drag or copy on the
-/// timeline pushes the clips aside but must not split or shift the captions the editor has timed:
-/// the caption tracks only follow a real insert edit (from a source or a paste).
-fn insert_with(seq: &mut Sequence, placements: Vec<(TrackId, TrackItem)>, ctx: &mut EditCtx, ripple_captions: bool) -> Result<Vec<ClipId>> {
+/// Insert edit that may leave straddling captions whole (`split_captions` false). An insert move
+/// or insert copy on the timeline still shifts sync-locked captions starting at or after the drop
+/// point so later dialogue stays in sync, without splitting a caption that straddles the cut.
+fn insert_with(seq: &mut Sequence, placements: Vec<(TrackId, TrackItem)>, ctx: &mut EditCtx, split_captions: bool) -> Result<Vec<ClipId>> {
     if placements.is_empty() {
         return Err(EditError::Nothing);
     }
@@ -356,9 +356,11 @@ fn insert_with(seq: &mut Sequence, placements: Vec<(TrackId, TrackItem)>, ctx: &
             insert_track_gap(t, at, dur, ctx, &mut links);
         }
     }
-    if ripple_captions {
-        for ct in seq.caption_tracks.iter_mut().filter(|c| !c.locked && c.sync_lock) {
+    for ct in seq.caption_tracks.iter_mut().filter(|c| !c.locked && c.sync_lock) {
+        if split_captions {
             captions::insert_gap(ct, at, dur, ctx);
+        } else {
+            captions::shift_from(ct, at, dur);
         }
     }
     let mut ids = Vec::new();
