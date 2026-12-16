@@ -103,9 +103,9 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
   the parser and `Session` reach through the same pointer, freed in `Drop`. After a start at a CRA picture its RASL pictures are not fed (no
   decoder outputs them, and the parser would otherwise show the CRA picture with the last one's
   timestamp). A seek recreates the parser and keeps the decoder.
-- **Linux: VA-API, H.264 (`avcC`), HEVC (`hvcC`), VP8 and AV1 (frame streams)**: H.264 8-bit 4:2:0 progressive, Constrained
+- **Linux: VA-API, H.264 (`avcC`), HEVC (`hvcC`), VP8, VP9 and AV1 (frame streams)**: H.264 8-bit 4:2:0 progressive, Constrained
   Baseline / Main / High; HEVC Main, Main 10 and Main Still Picture, 4:2:0 8- and 10-bit; VP8
-  8-bit 4:2:0 progressive, non-mono; AV1 Main, 4:2:0 8- and 10-bit (`vaapi/`), on Intel (iHD, i965), AMD and other Mesa drivers.
+  8-bit 4:2:0 progressive, non-mono; VP9 Profile 0 and Profile 2, 4:2:0 8- and 10-bit; AV1 Main, 4:2:0 8- and 10-bit (`vaapi/`), on Intel (iHD, i965), AMD and other Mesa drivers.
   `libva.so.2` and `libva-drm.so.2` are loaded at run time (`vaapi/va.rs`; no libva headers needed
   to build), and each decoder opens its own display on the first DRM render node (`/dev/dri/renderD128`…) with a working driver.
   VA-API decoding is *stateless*: the host parses the stream and keeps the decoded picture buffer,
@@ -134,7 +134,7 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
     none (`vaPutImage`). Pictures predicted from them (the leading pictures of an open GOP after a
     seek) are concealment in both decoders and can differ: the hardware also reads motion data the
     stand-ins do not have. Everything from the seek point on is bit-exact.
-  - *Declined up front* (our decoder is used): VP9 (not through VA-API yet), VP8 other
+  - *Declined up front* (our decoder is used): VP8 other
     than 8-bit 4:2:0 non-mono, H.264 profiles other than Baseline / Main / High, 10-bit H.264, HEVC
     range extensions and profiles other than Main / Main 10 / Main Still Picture, 4:2:2 / 4:4:4,
     field / MBAFF coding, no libva, no render
@@ -435,7 +435,7 @@ surface over as a DMABUF - the plane layout, the objects' file descriptors and t
 modifiers, checked against the C layout in `abi_tests.rs` and on a real driver in `va.rs`'s test -
 but nothing imports it into wgpu yet, which needs raw Vulkan (`wgpu-hal`) and a same-GPU rule);
 B-frames in the VideoToolbox encoders and 10-bit / HDR HEVC (Main 10) in
-VideoToolbox; VP9 through VA-API (Linux), and VA-API encoding; field-coded H.264; 4:4:4 and 4:2:2 encoding with NVENC, HDR
+VideoToolbox; VA-API encoding; field-coded H.264; 4:4:4 and 4:2:2 encoding with NVENC, HDR
 H.264 with NVENC (HDR H.264 stays with the software encoder), HDR10 MaxCLL / MaxFALL measured from
 the pictures (they are written as 0, unknown), AV1 with NVENC, H.265 on Linux without NVENC, and encoders
 from vendors other than NVIDIA, AMD and Intel on Windows (through Media Foundation); VP9 / AV1 4:4:4 and 12-bit on Windows.

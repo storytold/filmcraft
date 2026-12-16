@@ -684,6 +684,12 @@ impl Accel for Session {
         self.decode_picture(target, pic, iq, slices)
     }
 
+    /// Decode one VP9 picture: the frame header goes in `pic`, the frame data (uncompressed
+    /// header + partitions) goes in the slice buffers.
+    fn decode_vp9(&mut self, target: usize, pic: &ffi::VAPictureParameterBufferVP9, slices: &[(ffi::VASliceParameterBufferVP9, &[u8])]) -> Result<(), String> {
+        self.decode_picture(target, pic, None::<&ffi::VAIQMatrixBufferHEVC>, slices)
+    }
+
     /// Decode one AV1 picture: the frame header goes in `pic`, the OBU data goes in the slice
     /// buffers.
     fn decode_av1(&mut self, target: usize, pic: &ffi::VAPictureParameterBufferAV1, slices: &[(ffi::VASliceParameterBufferAV1, &[u8])]) -> Result<(), String> {
@@ -829,6 +835,18 @@ pub fn probe() -> &'static Result<String, String> {
     static PROBE: OnceLock<Result<String, String>> = OnceLock::new();
     // the display opened to answer is the one sessions share
     PROBE.get_or_init(|| shared().map(|d| d.vendor().to_string()))
+}
+
+/// Whether the driver decodes `profile` (VLD entrypoint) to the 4:2:0 format of `bits`-bit
+/// pictures: a cheap question that makes no session, for deciding whether a decoder can be made
+/// before the stream's parameters are known.
+pub fn supports(profile: ffi::VAProfile, bits: u32) -> bool {
+    let Ok(display) = shared() else { return false };
+    let Ok((rt_format, _, _)) = formats(bits) else { return false };
+    let mut attr = VAConfigAttrib { type_: ffi::VAConfigAttribRTFormat, value: 0 };
+    // SAFETY: `display`'s `dpy` is initialised; `attr` is one live attribute (count 1).
+    let st = unsafe { (display.api.get_config_attributes)(display.dpy, profile, ffi::VAEntrypointVLD, &mut attr, 1) };
+    display.check(st, "vaGetConfigAttributes").is_ok() && attr.value & rt_format != 0
 }
 
 #[cfg(test)]
