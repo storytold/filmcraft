@@ -632,6 +632,28 @@ fn a_fast_blurred_move_is_marked_for_rendering() {
     assert_eq!(slow.cost_ms, off.cost_ms, "a slow move takes no more samples than the estimate holds");
 }
 
+/// An adjustment layer's Move has no clip length in the renderer, so it draws one sample whatever its Motion Blur.
+#[test]
+fn a_blurred_move_on_an_adjustment_layer_costs_no_samples_it_does_not_draw() {
+    let cost = |blur: f64| {
+        let (mut p, _, ocean, seq) = setup();
+        place(&mut p, seq, 0, ocean, 0, 48);
+        let r = FrameRate::FPS_24;
+        let kind = ItemKind::AdjustmentLayer { width: 1920, height: 1080, rate: r, duration: r.tick_of(48) };
+        let layer = p.add_item("Adjustment Layer", Label::Iris, kind, None);
+        let id = place(&mut p, seq, 1, layer, 0, 48);
+        add_fx(&mut p, seq, id, "move");
+        let (_, it) = p.sequence_mut(seq).unwrap().find_item_mut(id).unwrap();
+        let e = it.effect_mut("move").unwrap();
+        e.params.get_mut("from").unwrap().value = ParamValue::Vec2(filmcraft_geom::Vec2::new(-14_400.0, 0.0));
+        e.params.get_mut("easing").unwrap().value = ParamValue::Choice(0);
+        e.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(blur);
+        segment_at(&video_segments(&p, seq), 10).unwrap().cost_ms
+    };
+    let (blurred, off) = (cost(50.0), cost(0.0));
+    assert_eq!(blurred, off, "blurred {blurred} ms, no blur {off} ms");
+}
+
 #[test]
 fn a_hard_blurred_camera_shake_is_marked_for_its_samples() {
     let cost = |blur: f64| {

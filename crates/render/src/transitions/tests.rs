@@ -1124,7 +1124,7 @@ fn a_timed_block_motion_is_one_smear_not_copies() {
     let mut longest = 0;
     for step in 1..18 {
         let p = step as f32 / 18.0;
-        let (length, darkest, mean) = smear(&apply_timed(&e, &column, &black, p, 1.0, Some(18.0)), 4);
+        let (length, darkest, mean) = smear(&apply_framed(&e, &column, &black, p, 1.0, Some(18.0)), 4);
         longest = longest.max(length);
         assert!(darkest > mean * 0.1, "at {p}: gaps inside a smear of {length} px: darkest {darkest}, mean {mean}");
     }
@@ -1138,8 +1138,8 @@ fn a_timed_motion_camera_blurs_more_in_a_shorter_transition() {
     let (mut sharp, mut blurred) = (def.instance(), def.instance());
     sharp.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(0.0);
     blurred.params.get_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
-    let still = apply_timed(&sharp, &a, &b, 0.4, 1.0, Some(9.0));
-    let blur = |frames: f32| mean_abs(&apply_timed(&blurred, &a, &b, 0.4, 1.0, Some(frames)), &still);
+    let still = apply_framed(&sharp, &a, &b, 0.4, 1.0, Some(9.0));
+    let blur = |frames: f32| mean_abs(&apply_framed(&blurred, &a, &b, 0.4, 1.0, Some(frames)), &still);
     let (short, long) = (blur(9.0), blur(36.0));
     assert!(long > 0.0, "no blur at 36 frames");
     assert!(short > long * 1.5, "9 frames differ from sharp by {short}, 36 frames by {long}");

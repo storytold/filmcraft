@@ -576,7 +576,9 @@ fn shutter_load(project: &Project, it: &TrackItem, e: &filmcraft_project::Effect
             "move" => {
                 let length = it.duration.seconds();
                 let progress = if length <= 1e-9 { 0.0 } else { (cx.seconds / length).clamp(0.0, 1.0) };
-                crate::vfx::distort::move_samples(&frame, e, &cx, (progress, cx.frame_rate * length))
+                // an adjustment layer's Move has no clip length in the renderer, so it draws one sample
+                let clip_frames = if adjustment { 0.0 } else { cx.frame_rate * length };
+                crate::vfx::distort::move_samples(&frame, e, &cx, (progress, clip_frames))
             }
             "camera_shake" => crate::vfx::distort::camera_shake_samples(&frame, e, &cx, cx.frame_rate),
             _ => crate::vfx::distort::transform_samples(&frame, e, &cx),

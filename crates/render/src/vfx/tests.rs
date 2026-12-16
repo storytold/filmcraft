@@ -2360,6 +2360,25 @@ fn move_blur_draws_one_smear() {
     assert!(darkest > mean * 0.5, "gaps inside the smear: darkest {darkest}, mean {mean}");
 }
 
+/// An adjustment layer has no env: the shutter follows the sequence's frame rate, so 100 % at 60 fps is the same
+/// stretch of the shake as 50 % at 30 fps.
+#[test]
+fn camera_shake_blur_uses_the_sequence_frame_rate_without_env() {
+    let mut e = inst("camera_shake");
+    setf(&mut e, "amount", 40.0);
+    setf(&mut e, "frequency", 8.0);
+    let img = picture(64, 64);
+    let at = |blur: f64, rate: f64| {
+        let mut e = e.clone();
+        setf(&mut e, "motion_blur", blur);
+        let cx = FxCtx { t: Tick::from_seconds_f64(0.4), seconds: 0.4, frame_rate: rate, ..cx() };
+        run("camera_shake", &e, &img, &cx)
+    };
+    let (sixty, thirty) = (at(100.0, 60.0), at(50.0, 30.0));
+    assert!(max_diff(&at(100.0, 30.0), &sixty) > 1e-3, "the blur does not change with the frame rate");
+    assert!(max_diff(&sixty, &thirty) < 1e-6, "100 % at 60 fps differs from 50 % at 30 fps by {}", max_diff(&sixty, &thirty));
+}
+
 #[test]
 fn camera_shake_blur_draws_one_smear() {
     // A hard shake goes tens of pixels in one frame: what it covers while the shutter is open is one streak.

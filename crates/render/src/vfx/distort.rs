@@ -496,7 +496,8 @@ pub(crate) fn camera_shake_samples(im: &Image, e: &EffectInstance, cx: &FxCtx, f
 
 /// Camera Shake: layered smooth noise on position, rotation and zoom, with optional motion blur.
 pub fn camera_shake(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
-    let fps = cx.env.map_or(30.0, |env| env.frame_rate());
+    // an adjustment layer has no env: its shutter follows the sequence's frame rate
+    let fps = cx.env.map_or(cx.frame_rate.max(1.0), |env| env.frame_rate());
     let n = camera_shake_samples(img, e, cx, fps);
     motion_blurred(img, n, |im, k| (camera_shake_at(im.w, im.h, e, cx, fps, k), 1.0));
 }
