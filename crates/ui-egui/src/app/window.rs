@@ -130,7 +130,8 @@ impl FilmcraftApp {
             self.ui.dock.restore_timeline();
         }
         if p == PanelKind::Timeline2 {
-            if self.ui.timeline1_sequence.is_none() {
+            // When transitioning from one pane to two, keep Timeline on the sequence it is showing now.
+            if !self.ui.dock.is_visible(PanelKind::Timeline2) {
                 self.ui.timeline1_sequence = self.session.state.active_sequence.map(|id| id.0);
             }
             self.ui.dock.open_second_timeline(craft::behavior::DockSide::Bottom);

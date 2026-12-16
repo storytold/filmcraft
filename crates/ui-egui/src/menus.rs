@@ -507,10 +507,15 @@ pub(crate) fn state_of(app: &FilmcraftApp, id: &str) -> (bool, Option<bool>) {
         "markers.copyPasteIncludesSequenceMarkers" => Some(st.copy_paste_sequence_markers),
         "clip.multicamEnable" => Some(multicam_enabled(&app.session)),
         "mixer.meterInputOnly" => Some(app.ui.mixer_meter_input_only),
-        "timeline.videoThumbnails" => Some(timeline.show_thumbnails),
-        "timeline.audioWaveforms" => Some(timeline.show_waveforms),
-        "timeline.videoNames" => Some(timeline.show_video_names),
-        "timeline.audioNames" => Some(timeline.show_audio_names),
+        "timeline.videoThumbnails" | "timeline.audioWaveforms" | "timeline.videoNames" | "timeline.audioNames" => {
+            let tv = if app.ui.focused == PanelKind::Timeline2 { &app.ui.timeline2 } else { timeline };
+            Some(match id {
+                "timeline.videoThumbnails" => tv.show_thumbnails,
+                "timeline.audioWaveforms" => tv.show_waveforms,
+                "timeline.videoNames" => tv.show_video_names,
+                _ => tv.show_audio_names,
+            })
+        }
         _ if id.starts_with("view.") => crate::panels::monitor_view::checked(app, id).or(crate::panels::menu_commands::checked(app, id)),
         // Window ▸ <panel>: checked while the panel is open
         _ if id.starts_with("window.panel.") => id.strip_prefix("window.panel.").and_then(PanelKind::from_name).map(|p| app.ui.dock.contains(&p)),
@@ -734,6 +739,18 @@ fn route(
         app.show_home_without_project();
     }
     result
+}
+
+fn toggle_timeline_display(app: &mut FilmcraftApp, id: &str, params: &Value) -> Value {
+    let tv = if app.ui.focused == PanelKind::Timeline2 { &mut app.ui.timeline2 } else { &mut app.ui.timeline };
+    let field = match id {
+        "timeline.videoThumbnails" => &mut tv.show_thumbnails,
+        "timeline.audioWaveforms" => &mut tv.show_waveforms,
+        "timeline.videoNames" => &mut tv.show_video_names,
+        _ => &mut tv.show_audio_names,
+    };
+    *field = params.get("on").and_then(Value::as_bool).unwrap_or(!*field);
+    json!({"on": *field})
 }
 
 fn route_command(
@@ -1179,14 +1196,7 @@ fn route_command(
             return Ok(json!({"zoom": ctx.zoom_factor()}));
         }
         "timeline.videoThumbnails" | "timeline.audioWaveforms" | "timeline.videoNames" | "timeline.audioNames" => {
-            let field = match id {
-                "timeline.videoThumbnails" => &mut app.ui.timeline.show_thumbnails,
-                "timeline.audioWaveforms" => &mut app.ui.timeline.show_waveforms,
-                "timeline.videoNames" => &mut app.ui.timeline.show_video_names,
-                _ => &mut app.ui.timeline.show_audio_names,
-            };
-            *field = params.get("on").and_then(Value::as_bool).unwrap_or(!*field);
-            return Ok(json!({"on": *field}));
+            return Ok(toggle_timeline_display(app, id, &params));
         }
         // The Timeline clip menu's Link / Unlink of the selection, right-clicked on `clip`. After an Unlink only the
         // right-clicked clip stays selected (#220), so it can be dragged away from the others: not the first clip of

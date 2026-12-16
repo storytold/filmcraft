@@ -252,7 +252,7 @@ impl FilmcraftApp {
     pub(crate) fn raise_program_for_timeline(&mut self) {
         let dock = &self.ui.dock;
         if dock.is_visible(PanelKind::Program)
-            || tab_group(dock, PanelKind::Program).is_none_or(|group| group.contains(&PanelKind::Timeline) || group.contains(&PanelKind::Timeline2))
+            || tab_group(dock, PanelKind::Program).is_none_or(|group| group.iter().any(|p| p.is_timeline() && dock.is_visible(*p)))
         {
             return;
         }

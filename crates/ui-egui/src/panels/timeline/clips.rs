@@ -268,10 +268,10 @@ fn thumbnails(
     app: &FilmcraftApp,
     cx: &ContentPainterCx<'_>,
     face: &ClipFace,
-    it: &TrackItem,
-    stored: &TrackItem,
+    (it, stored): (&TrackItem, &TrackItem),
     rate: filmcraft_time::FrameRate,
     visible: Rect,
+    view: &crate::state::TimelineView,
 ) {
     let body = face.picture;
     let th = Rect::from_min_max(pos2(body.min.x + 1.0, body.min.y), pos2(body.max.x - 1.0, body.max.y - 1.0));
@@ -285,7 +285,6 @@ fn thumbnails(
     });
     let Some(aspect) = aspect.filter(|a| a.is_finite() && *a > 0.0) else { return };
     // While a zoom eases, the tiles laid out at the settled zoom stretch with the clip, so each keeps its frame.
-    let view = &app.ui.timeline;
     let tiles = eased_thumbnail_tiles(
         view.thumbnail_mode,
         (th.min.x, th.max.x),
@@ -326,8 +325,19 @@ fn fx_badge_ink(tokens: &craft::theme::Tokens, standard: bool, fill: craft::them
 /// Paints what a clip carries over the fill and name its lane draws: `face` is the lane's split of the body, `visible`
 /// the part of the body inside the lane and `info` the clip as the model lists it. The clip is read from the previewed
 /// item while a gesture changes it, so a waveform stays on its media.
-pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFace, visible: Rect, info: &ClipInfo<'_>) {
-    let Some(seq) = app.session.active_sequence() else { return };
+pub(super) fn paint(
+    app: &FilmcraftApp,
+    cx: &ContentPainterCx<'_>,
+    face: &ClipFace,
+    visible: Rect,
+    info: &ClipInfo<'_>,
+    pane: crate::dock::PanelKind,
+    seq_id: ItemId,
+) {
+    let secondary = pane == crate::dock::PanelKind::Timeline2;
+    let Some(seq) = app.session.project.sequence(seq_id) else { return };
+    let tv = if secondary { &app.ui.timeline2 } else { &app.ui.timeline };
+    let pane_tl = if secondary { &app.tl2 } else { &app.tl };
     let id = ClipId(info.id.0);
     // The lane already supplies the track and start. A live trim or move
     // can change either, so verify identity and fall back for such gestures.
@@ -341,17 +351,17 @@ pub(super) fn paint(app: &FilmcraftApp, cx: &ContentPainterCx<'_>, face: &ClipFa
     }) else {
         return;
     };
-    let previewed = app.tl.preview.item(id);
+    let previewed = pane_tl.preview.item(id);
     let it = previewed.unwrap_or(stored);
     let body = face.name_band.union(face.picture);
     let w = body.width();
     let rate = seq.settings.frame_rate;
     cx.clipped(visible, |cx| {
-        if tr.kind == TrackKind::Video && app.ui.timeline.show_thumbnails && w > 20.0 && it.enabled {
-            thumbnails(app, cx, face, it, stored, rate, visible);
+        if tr.kind == TrackKind::Video && tv.show_thumbnails && w > 20.0 && it.enabled {
+            thumbnails(app, cx, face, (it, stored), rate, visible, tv);
         }
         if tr.kind == TrackKind::Audio
-            && app.ui.timeline.show_waveforms
+            && tv.show_waveforms
             && w > 3.0
             && let Some(peaks) = app.tl.peaks.peaks_for(app, Some(cx.painter.ctx()), it.item, it.audio_stream)
         {

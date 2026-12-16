@@ -80,7 +80,22 @@ pub fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, events: Vec<(PanelKind
                 app.tab_split_drag = Some((pane, filmcraft_project::ItemId(id), prev));
                 show_sequence(app, pane, id)
             }
-            DocumentTabsEvent::CloseRequested(id) => app.session.execute("sequence.close", json!({"item": id})).map_err(|error| error.to_string()),
+            DocumentTabsEvent::CloseRequested(id) => {
+                let res = app.session.execute("sequence.close", json!({"item": id})).map_err(|error| error.to_string());
+                if res.is_ok() {
+                    let closed = filmcraft_project::ItemId(id);
+                    if !app.session.state.open_sequences.contains(&closed) {
+                        let fallback = app.session.state.active_sequence.map(|s| s.0);
+                        if app.ui.timeline1_sequence == Some(id) {
+                            app.ui.timeline1_sequence = fallback;
+                        }
+                        if app.ui.timeline2_sequence == Some(id) {
+                            app.ui.timeline2_sequence = fallback;
+                        }
+                    }
+                }
+                res
+            }
             DocumentTabsEvent::Reordered { documents, before, .. } => move_tabs(app, &documents, before),
             DocumentTabsEvent::ContextMenu(request) => {
                 let shown = show_sequence(app, pane, request.key);
@@ -108,7 +123,7 @@ pub fn finish_split_drag(app: &mut FilmcraftApp, ctx: &egui::Context) {
         return;
     }
     app.tab_split_drag = None;
-    if source_pane != PanelKind::Timeline || app.ui.dock.is_visible(PanelKind::Timeline2) {
+    if source_pane != PanelKind::Timeline || app.ui.dock.contains(&PanelKind::Timeline2) {
         return;
     }
     let Some(pos) = ctx.pointer_latest_pos() else {

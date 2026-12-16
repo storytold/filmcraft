@@ -240,7 +240,8 @@ fn second_timeline_focus_sequence_open_and_cross_sequence_clip_drag() {
     let from = egui::pos2((v0_r[0] + v0_r[2] * 0.5) as f32, (v0_r[1] + v0_r[3] * 0.5) as f32);
     let dst_v1_id = d.app().session.project.sequence(ItemId(seq2)).unwrap().video_tracks[0].id;
     let tl2_v1_row = d.app().tl2.rows.iter().find(|r| r.track.0 == dst_v1_id.0).expect("Timeline2 V1 row").clone();
-    let to = egui::pos2(tl2_v1_row.lane_left + 80.0, tl2_v1_row.visible.center().y);
+    // Land directly over `existing_id` (at time 0) so overwrite vs Cmd-insert are clearly distinguished.
+    let to = egui::pos2(tl2_v1_row.lane_left + 12.0, tl2_v1_row.visible.center().y);
 
     // 1. Overwrite drag with mid-drag hover preview check (1 press + 8 move steps = 9 passes).
     d.ok("ui.drag", json!({"from": {"x": from.x, "y": from.y}, "to": {"x": to.x, "y": to.y}, "steps": 8, "hold": true}));
@@ -260,6 +261,7 @@ fn second_timeline_focus_sequence_open_and_cross_sequence_clip_drag() {
             dst.audio_tracks[0].items.len(),
             *dst == dst_before,
         );
+        assert!(dst.find_item(existing_id).is_none(), "default overwrite drop replaced the covered existing clip");
         assert!(!dst.video_tracks[0].transitions.is_empty(), "internal transition preserved");
         assert_eq!(dst.audio_tracks[0].items.len(), 2, "linked audio partners copied");
     }
@@ -345,12 +347,17 @@ fn dragging_a_sequence_tab_downward_splits_second_timeline() {
     assert_eq!(d.app().ui.timeline1_sequence, Some(seq1), "Timeline 1 should keep the original sequence");
     assert_eq!(d.app().ui.timeline2_sequence, Some(seq2), "Timeline 2 should show the dragged sequence");
 
-    // Dragging a tab from Timeline2's strip must NOT overwrite Timeline 1's sequence.
-    let tab2 = d.rect(&format!("timeline2.tab.{seq1}")).unwrap();
+    // Dragging a third sequence tab from Timeline2's strip must NOT overwrite Timeline 1's sequence.
+    let seq3 = d.new_sequence("Assembly");
+    d.click(&format!("timeline.tab.{seq1}"));
+    d.click(&format!("timeline2.tab.{seq2}"));
+    d.frames(3);
+    let tab3 = d.rect(&format!("timeline2.tab.{seq3}")).unwrap();
     d.ok(
         "ui.drag",
-        json!({"from": {"x": tab2[0] + tab2[2] * 0.5, "y": tab2[1] + tab2[3] * 0.5}, "to": {"x": tab2[0] + tab2[2] * 0.5, "y": tab2[1] + 120.0}, "steps": 8}),
+        json!({"from": {"x": tab3[0] + tab3[2] * 0.5, "y": tab3[1] + tab3[3] * 0.5}, "to": {"x": tab3[0] + tab3[2] * 0.5, "y": tab3[1] + 120.0}, "steps": 8}),
     );
     d.frames(4);
+    assert_eq!(d.app().ui.timeline2_sequence, Some(seq3), "Timeline 2 switched to dragged third sequence");
     assert_eq!(d.app().ui.timeline1_sequence, Some(seq1), "Timeline 1 sequence untouched when dragging from Timeline2");
 }

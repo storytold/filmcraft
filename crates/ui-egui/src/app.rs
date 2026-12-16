@@ -423,6 +423,8 @@ impl FilmcraftApp {
             if self.playback.playing {
                 self.stop();
             }
+            // Commit any in-progress dynamic trim before clearing edit points on the old sequence.
+            let _ = filmcraft_engine::trim::commit(&mut self.session);
             if !self.session.state.open_sequences.contains(&target) {
                 self.session.state.open_sequences.push(target);
             }

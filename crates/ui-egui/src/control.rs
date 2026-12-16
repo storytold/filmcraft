@@ -859,18 +859,23 @@ fn set_chrome(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Result<
 fn set_timeline(app: &mut FilmcraftApp, p: &Value) -> Result<(bool, bool), String> {
     let mut seq1_changed = false;
     let mut seq2_changed = false;
+    if let Some(seq) = p.get("timeline").and_then(|tl| tl.get("sequence")).and_then(Value::as_u64) {
+        app.ui.timeline1_sequence = Some(seq);
+        seq1_changed = true;
+    }
+    if let Some(seq) = p.get("timeline2").and_then(|tl2| tl2.get("sequence")).and_then(Value::as_u64) {
+        app.ui.timeline2_sequence = Some(seq);
+        seq2_changed = true;
+    }
+    // Load the newly assigned sequence's stored view first so explicit pps/scroll/track-height
+    // fields in the same `ui.set` request override it rather than being overwritten on the next sync.
+    if seq1_changed || seq2_changed {
+        app.sync_timeline_view();
+    }
     if let Some(tl) = p.get("timeline") {
-        if let Some(seq) = tl.get("sequence").and_then(Value::as_u64) {
-            app.ui.timeline1_sequence = Some(seq);
-            seq1_changed = true;
-        }
         apply_timeline_view_patch(&mut app.ui.timeline, tl)?;
     }
     if let Some(tl2) = p.get("timeline2") {
-        if let Some(seq) = tl2.get("sequence").and_then(Value::as_u64) {
-            app.ui.timeline2_sequence = Some(seq);
-            seq2_changed = true;
-        }
         apply_timeline_view_patch(&mut app.ui.timeline2, tl2)?;
     }
     Ok((seq1_changed, seq2_changed))

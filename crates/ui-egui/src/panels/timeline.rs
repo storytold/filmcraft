@@ -353,7 +353,7 @@ pub fn show_pane(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, pane: Pa
                     .follow(follow, playing_this)
                     .header_width(ColumnWidth::Fixed(tv.header_w))
                     .divider(tv.split)
-                    .content(move |cx, face, visible, info| clips::paint(shared, cx, face, visible, info))
+                    .content(move |cx, face, visible, info| clips::paint(shared, cx, face, visible, info, pane, seq_id))
                     .wheel_scroll(wheel)
                     .toolbar_lead(move |ui: &mut egui::Ui| vec![toolbar::nest(ui, nest_on)])
                     .split_marks(split)
@@ -408,9 +408,7 @@ pub fn show_pane(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, pane: Pa
     }
     if let Some(toolbar) = &output.toolbar {
         toolbar::after(app, ui.ctx(), toolbar);
-        if !secondary {
-            toolbar::settings(app, ui, &toolbar.settings);
-        }
+        toolbar::settings(app, ui, &toolbar.settings, pane);
     }
     if let Some(error) = &output.timecode_error {
         app.ui.status = craft::ui::runtime::env::Env::of(ui).words::<craft::timeline::ui::TimecodeWords>().message(error);
@@ -420,7 +418,5 @@ pub fn show_pane(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, pane: Pa
     if let Some(time) = output.toolbar.as_ref().and_then(|toolbar| menus::time_field(ui, response.rect, toolbar)) {
         super::time_display::menu(app, ui, &time, &format!("{pane_key}.timecode"));
     }
-    if !secondary {
-        menus::show(app, ui, &response);
-    }
+    menus::show(app, ui, &response, pane);
 }

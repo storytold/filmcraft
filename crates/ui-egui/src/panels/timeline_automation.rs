@@ -118,18 +118,20 @@ pub(super) fn track_line(tr: &Track, lane: &str, label: &str, end: Tick) -> Opti
 /// The rows of the `keyframes` track action's menu of `track`: Clip Keyframes, then one row per lane of the track.
 /// `menus::show` calls it inside the menu it opens for a `MenuTarget::Keyframes` request, which `anchor` (the header
 /// button's rect) hangs from; a pick closes that menu.
-pub(crate) fn header_menu(app: &mut FilmcraftApp, ui: &mut Ui, track: TrackId, _anchor: Rect) {
-    let Some((label, lanes)) = app.session.active_sequence().and_then(|seq| {
+pub(crate) fn header_menu(app: &mut FilmcraftApp, ui: &mut Ui, pane: crate::dock::PanelKind, track: TrackId, _anchor: Rect) {
+    let secondary = pane == crate::dock::PanelKind::Timeline2;
+    let prefix = if secondary { "timeline2" } else { "timeline" };
+    let Some((label, lanes)) = app.timeline_pane_sequence(pane).and_then(|id| app.session.project.sequence(id)).and_then(|seq| {
         let tr = seq.audio_tracks.iter().find(|t| t.id == track)?;
         Some((super::timeline::model::track_label(seq, track)?, lane_options(tr)))
     }) else {
         return;
     };
-    let showing = app.ui.timeline.track_lanes.get(&track.0).cloned();
+    let showing = (if secondary { &app.ui.timeline2 } else { &app.ui.timeline }).track_lanes.get(&track.0).cloned();
     let mut chosen: Option<Option<String>> = None;
     let clip = MenuItem::new(I18N.t(lang(), "Clip Keyframes").to_owned())
         .radio_mark(showing.is_none())
-        .automation_key(format!("timeline.track.{label}.keyframes.clip"))
+        .automation_key(format!("{prefix}.track.{label}.keyframes.clip"))
         .show(ui);
     if clip.ran {
         chosen = Some(None);
@@ -138,18 +140,19 @@ pub(crate) fn header_menu(app: &mut FilmcraftApp, ui: &mut Ui, track: TrackId, _
     for (key, name) in &lanes {
         let row = MenuItem::new(craft::keymap::mnemonic::literal(name))
             .radio_mark(showing.as_deref() == Some(key.as_str()))
-            .automation_key(format!("timeline.track.{label}.keyframes.{key}"))
+            .automation_key(format!("{prefix}.track.{label}.keyframes.{key}"))
             .show(ui);
         if row.ran {
             chosen = Some(Some(key.clone()));
         }
     }
+    let track_lanes = if secondary { &mut app.ui.timeline2.track_lanes } else { &mut app.ui.timeline.track_lanes };
     match chosen {
         Some(Some(lane)) => {
-            app.ui.timeline.track_lanes.insert(track.0, lane);
+            track_lanes.insert(track.0, lane);
         }
         Some(None) => {
-            app.ui.timeline.track_lanes.remove(&track.0);
+            track_lanes.remove(&track.0);
         }
         None => {}
     }
