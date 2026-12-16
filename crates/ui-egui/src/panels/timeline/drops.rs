@@ -156,6 +156,22 @@ fn item_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, s
     (!bands.is_empty()).then_some(DropPreview::Bands(bands))
 }
 
+/// The preview of several Project items dropped together: the rows of each, one item after the other from the drop
+/// time on, as `timeline.place` lays them. They all go to the rows of the first, whose bands keep their names; the
+/// bands of the others end in the item's place in the drag (`dropPreview.A1.2`).
+fn items_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, items: &[ItemId]) -> Option<DropPreview> {
+    let dest = destination(app, seq, spot, *items.first()?, None)?;
+    let mut all = Vec::new();
+    let mut at = spot.at;
+    for (n, item) in items.iter().enumerate() {
+        let (dur, range) = spans(app, seq, *item, None);
+        let lanes = app.session.placement_lanes(*item, range, true, true);
+        all.extend(bands(seq, &dest, lanes, TimeRange::new(at, dur), spot.cmd && n == 0, n));
+        at = Tick(at.0.saturating_add(dur.0));
+    }
+    (!all.is_empty()).then_some(DropPreview::Bands(all))
+}
+
 /// The video track under the drop, for a template.
 fn video_row<'s>(seq: &'s Sequence, spot: &Spot) -> Option<&'s filmcraft_project::Track> {
     seq.track(TrackId(spot.track?.0)).filter(|t| t.kind == TrackKind::Video)
@@ -269,7 +285,7 @@ pub(crate) fn rule(app: &FilmcraftApp) -> impl Fn(&DropHover<'_, DragPayload>) -
         let seq = app.session.active_sequence()?;
         let spot = Spot::of_hover(hover);
         match hover.payload {
-            DragPayload::Item(items) => item_preview(app, seq, &spot, *items.first()?, None),
+            DragPayload::Item(items) => items_preview(app, seq, &spot, items),
             DragPayload::Source(source) => item_preview(app, seq, &spot, source.item, Some(*source)),
             DragPayload::Template(_) => template_preview(app, seq, &spot),
             DragPayload::Effect(effect) => effect_preview(app, seq, &spot, effect),

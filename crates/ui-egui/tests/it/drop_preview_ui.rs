@@ -162,3 +162,50 @@ fn a_sequence_dropped_unnested_on_v2_previews_the_tracks_its_clips_land_on() {
     assert!(!filled.contains("timeline.dropPreview.V1"), "nothing lands below the drop track: {filled:?}");
     assert_eq!(shown, filled, "the previewed rows are the rows the clips land on");
 }
+
+/// Several Project items dragged together preview every clip the drop places: a box for each on the track, one after
+/// the other and as long as its own clip, where a single box stood for the first item alone.
+#[test]
+fn several_dragged_items_preview_each_clip_one_after_the_other() {
+    let mut d = Driver::demo();
+    let (first, from) = d.footage_item(false, true).or_else(|| d.footage_item(true, true)).expect("the demo has an item with sound");
+    let second = {
+        let p = &d.harness.state().session.project;
+        let with_sound = |i: &ItemId| *i != first && p.source_streams(*i).1 && p.item(*i).is_some_and(|it| it.duration().0 > 0);
+        p.root.children.iter().find_map(|e| if let BinEntry::Bin(b) = e { Some(b) } else { None }).into_iter().flat_map(|b| &b.children).find_map(|e| match e {
+            BinEntry::Item(i) if with_sound(i) => Some(*i),
+            _ => None,
+        })
+    };
+    let second = second.expect("the demo's first bin has a second item with sound");
+    let long = [first, second].map(|i| d.harness.state().session.project.item(i).unwrap().duration().0);
+    // zoomed out until both are about 400 px long together, so no preview is cut off by the view
+    let time = &mut d.harness.state_mut().ui.timeline.time;
+    (time.points_per_second, time.start) = (400.0 * filmcraft_time::TICKS_PER_SECOND as f64 / (long[0] + long[1]) as f64, filmcraft_time::Tick::ZERO);
+    d.ok("engine.execute", json!({"command": "project.select", "params": {"items": [first.0, second.0]}}));
+    d.frames(3);
+
+    let row = d.rect("timeline.track.A1.target");
+    let panel = d.rect("panel.Timeline");
+    let to = egui::pos2(panel.min.x + d.harness.state().ui.timeline.header_w + 60.0, row.center().y);
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    d.send(egui::Event::PointerMoved(from));
+    d.send(button(from, true));
+    for k in 1..=12 {
+        d.send(egui::Event::PointerMoved(from.lerp(to, k as f32 / 12.0)));
+    }
+    d.frames(2);
+    let mut boxes: Vec<egui::Rect> = d.elements("timeline.dropPreview.A1").iter().map(|e| egui_rect(crate::support::rect_of(e))).collect();
+    boxes.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+    d.snapshot("drop-preview-of-two-items");
+    d.send(button(to, false));
+    d.frames(4);
+
+    let q = d.harness.state().session.active_sequence().unwrap();
+    let placed: Vec<_> = q.audio_tracks[0].items.iter().map(|c| (c.start.0, c.duration.0)).collect();
+    assert_eq!(placed.len(), 2, "the drop places both items on A1: {placed:?}");
+    assert_eq!(boxes.len(), 2, "one box for each clip the drop places: {boxes:?}");
+    assert!((boxes[1].min.x - boxes[0].max.x).abs() < 1.5, "the second box starts where the first ends: {boxes:?}");
+    let (shown, real) = (boxes[1].width() / boxes[0].width(), placed[1].1 as f32 / placed[0].1 as f32);
+    assert!((shown / real - 1.0).abs() < 0.05, "each box is as long as its clip: {shown} shown, {real} placed");
+}
