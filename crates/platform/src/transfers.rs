@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 #[cfg(windows)]
 static DECODE: Surface = Surface::new();
 #[cfg(windows)]
+static BACKGROUND_DECODE: Surface = Surface::new();
+#[cfg(windows)]
 static DEVICE: Surface = Surface::new();
 #[cfg(windows)]
 static AMF_DEVICE: Surface = Surface::new();
@@ -180,7 +182,13 @@ pub(crate) fn plane_fence(prepare: std::time::Duration, wait: Option<std::time::
 #[cfg(windows)]
 pub(crate) fn decoded(width: u32, height: u32, pitch: u32, bits: u32, wait: std::time::Duration) {
     let rows = u64::from(height) + u64::from(height.div_ceil(2));
-    DECODE.add(u64::from(width) * u64::from(bits.div_ceil(8)), pitch, rows, wait, std::time::Duration::ZERO);
+    let row = u64::from(width) * u64::from(bits.div_ceil(8));
+    DECODE.add(row, pitch, rows, wait, std::time::Duration::ZERO);
+    // Attribute the first CPU map to the consumer. A thumbnail may use a
+    // picture originally decoded for the monitor or vice versa.
+    if filmcraft_media::cancel::background() {
+        BACKGROUND_DECODE.add(row, pitch, rows, wait, std::time::Duration::ZERO);
+    }
 }
 
 #[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
@@ -189,7 +197,8 @@ pub(crate) fn encoded(row: u64, pitch: u32, rows: u64, lock: std::time::Duration
 }
 
 /// Unsupported backends omit their keys. The decoder counts allocated surface
-/// rows, which may extend beyond the visible rectangle.
+/// rows, which may extend beyond the visible rectangle. The mfBackground
+/// counters are a subset of the corresponding Media Foundation totals.
 pub fn counters() -> Vec<(&'static str, u64)> {
     vec![
         #[cfg(windows)]
@@ -274,6 +283,14 @@ pub fn counters() -> Vec<(&'static str, u64)> {
         ("mfPaddingBytes", DECODE.padding.load(Relaxed)),
         #[cfg(windows)]
         ("mfCopyMapNs", DECODE.wait.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfBackgroundReadbacks", BACKGROUND_DECODE.frames.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfBackgroundReadbackBytes", BACKGROUND_DECODE.bytes.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfBackgroundPaddingBytes", BACKGROUND_DECODE.padding.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfBackgroundCopyMapNs", BACKGROUND_DECODE.wait.load(Relaxed)),
         #[cfg(windows)]
         ("amfDeviceInputs", AMF_DEVICE.frames.load(Relaxed)),
         #[cfg(windows)]

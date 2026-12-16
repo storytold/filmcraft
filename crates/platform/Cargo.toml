@@ -51,6 +51,7 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
 # (MIT OR Apache-2.0; already in the lockfile through wgpu / winit).
 [target.'cfg(target_os = "windows")'.dependencies]
 filmcraft-gpu = { workspace = true }
+filmcraft-media = { workspace = true }
 ash = { version = "0.38", default-features = false }
 wgpu = { version = "30", default-features = false, features = ["std", "dx12", "vulkan", "wgsl"] }
 windows = { version = "0.62", features = [

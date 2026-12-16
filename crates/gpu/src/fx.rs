@@ -70,7 +70,7 @@ pub(crate) struct FxPrograms {
 }
 
 pub(crate) struct FxStage {
-    programs: FxPrograms,
+    pub(super) programs: FxPrograms,
     pool: HashMap<(u32, u32), Vec<Target>>,
     used: HashSet<(u32, u32)>,
     /// Open [`begin_frame`](Self::begin_frame)s.

@@ -314,6 +314,8 @@ impl FilmcraftApp {
             ));
             // a new server starts with raw 16-bit planes off: keep what the live compositor takes
             self.frames.set_raw_16bit(self.gpu.as_ref().is_some_and(|g| g.compositor.uploads_raw_16bit()));
+            self.clear_native_tiles();
+            self.frames.set_thumbnail_device(self.gpu.as_ref());
             self.textures.clear();
             self.monitor_stats = Default::default();
             self.thumb_used.clear();

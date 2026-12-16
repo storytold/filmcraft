@@ -116,6 +116,8 @@ pub fn stats(app: &FilmcraftApp) -> Value {
         "speed": app.playback.speed,
         "shown": shown,
         "dropped": dropped,
+        "droppedWithoutRefresh": app.playback.meter.no_refresh,
+        "droppedWithoutExactPicture": dropped.saturating_sub(app.playback.meter.no_refresh),
         "dropRate": if shown + dropped == 0 { 0.0 } else { dropped as f64 / (shown + dropped) as f64 },
         "resolution": app.ui.program.res.label(),
         "cpuPreview": app.ui.program.cpu_preview.label(),
@@ -129,6 +131,7 @@ pub fn stats(app: &FilmcraftApp) -> Value {
         v["playback"]["audio"] = app.playback.audio_stats.to_json(sr);
     }
     let mut frames = app.frames.stats().to_json();
+    frames["boundTimelineTiles"] = json!(app.gpu.as_ref().map_or(0, |gpu| gpu.tiles.len()));
     frames["workers"] = json!(app.frames.workers());
     frames["queued"] = json!(app.frames.queue_len());
     frames["renderCostMs"] = json!(app.frames.render_cost() * 1e3);

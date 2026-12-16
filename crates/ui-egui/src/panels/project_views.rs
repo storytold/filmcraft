@@ -378,7 +378,9 @@ impl FilmThumbs<'_> {
         let time = hovered.or_else(|| filmcraft_engine::keyboard::poster_frame(item)).unwrap_or(Tick(item.duration().0 * 3 / 10));
         let rate = item.frame_rate();
         let frame = rate.frame_at(quantize(time));
-        let key = FrameKey { target: Target::Item(item.id), frame, size: side, revision: self.app.item_revision(item.id), draft: false };
+        let native = self.app.gpu.as_ref().and_then(|gpu| gpu.resident_nv12.as_ref()).is_some_and(|on| on.load(std::sync::atomic::Ordering::Acquire));
+        let target = if native { Target::Poster(item.id) } else { Target::Item(item.id) };
+        let key = FrameKey { target, frame, size: side, revision: self.app.item_revision(item.id), draft: false };
         Some((key, rate.tick_of(frame), side as f32 / source_width.max(1) as f32))
     }
 }

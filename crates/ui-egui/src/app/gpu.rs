@@ -20,6 +20,8 @@ impl FilmcraftApp {
             log::error!("GPU error, switching to the CPU compositor: {e}");
             flag.store(true, std::sync::atomic::Ordering::Relaxed);
         }));
+        self.clear_native_tiles();
+        self.frames.set_thumbnail_device(None);
         let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| filmcraft_gpu::GpuCompositor::new(&rs.device, &rs.queue)));
         match made {
             Ok(compositor) if !broken.load(std::sync::atomic::Ordering::Relaxed) => {
@@ -38,6 +40,7 @@ impl FilmcraftApp {
                     broken,
                     max_texture,
                     resident_nv12: None,
+                    tiles: Default::default(),
                 });
             }
             _ => log::error!("GPU compositor failed to initialise; compositing on the CPU"),
@@ -48,6 +51,7 @@ impl FilmcraftApp {
     pub fn set_resident_nv12(&mut self, enabled: std::sync::Arc<std::sync::atomic::AtomicBool>) {
         if let Some(gpu) = &mut self.gpu {
             gpu.resident_nv12 = Some(enabled);
+            self.frames.set_thumbnail_device(Some(gpu));
         }
     }
 
@@ -75,6 +79,8 @@ impl FilmcraftApp {
         self.monitor_stats.gpu_failures += 1;
         log::error!("GPU compositor disabled: {why}");
         self.frames.set_raw_16bit(false);
+        self.frames.set_thumbnail_device(None);
+        self.clear_native_tiles();
         if let Some(g) = self.gpu.take() {
             if let Some(enabled) = g.resident_nv12 {
                 enabled.store(false, std::sync::atomic::Ordering::Release);

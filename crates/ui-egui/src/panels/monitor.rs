@@ -80,28 +80,34 @@ fn record_picture(app: &mut FilmcraftApp, which: Which, key: FrameKey, on_screen
     }
 }
 
-fn last_prediction(app: &FilmcraftApp, pc: &FrameRequest, speed: f64, predicting: bool) -> i64 {
-    let FrameRequest { rate, duration, .. } = *pc;
-    // Match advance_playback: a forward loop restarts with a fresh preroll
-    // at In, reverse playback runs back to zero. Never predict past Out.
-    if predicting {
-        let stop = if speed <= 0.0 {
-            None
-        } else if app.playback.looping {
-            filmcraft_project::marked_end(app.session.active_sequence().and_then(|q| q.mark_out), rate)
-        } else {
-            app.playback.stop_at
-        };
-        let end = stop.unwrap_or(duration).min(duration);
-        rate.frame_at(Tick(end.0.saturating_sub(1)))
-    } else {
-        i64::MAX
+/// Match the Program clock's exclusive stop, including partial final frames.
+/// The Source monitor has its own clock and subclip coordinates.
+fn last_prediction(app: &FilmcraftApp, pc: &FrameRequest, which: Which, speed: f64) -> i64 {
+    if which != Which::Program || !app.playback.playing {
+        return i64::MAX;
     }
+    let FrameRequest { rate, duration, .. } = *pc;
+    let end = if app.ui.mode == crate::state::Mode::Export {
+        if let Some((_, last)) = crate::panels::export_mode::preview_bounds(app) {
+            return last;
+        }
+        duration
+    } else if speed <= 0.0 {
+        duration
+    } else if app.playback.looping {
+        filmcraft_project::marked_end(app.session.active_sequence().and_then(|q| q.mark_out), rate).unwrap_or(duration)
+    } else if app.session.voiceover.recording() {
+        // A take can continue past the last clip into the empty timeline.
+        app.playback.stop_at.unwrap_or(Tick::MAX)
+    } else {
+        app.playback.stop_at.unwrap_or(duration).min(duration)
+    };
+    rate.frame_at(Tick(end.0.saturating_sub(1)))
 }
 
 /// Request the frame and update playback state before painting the picture.
 fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv: &crate::state::MonitorView, pc: &FrameRequest) -> PreparedPicture {
-    let FrameRequest { target, rate, time, duration, prefix, .. } = *pc;
+    let FrameRequest { target, rate, time, prefix, .. } = *pc;
     let display = mv.display_mode().unwrap_or(DisplayMode::Composite);
     let playing = if which == Which::Program { app.playback.playing } else { app.source_playback.clock.playing };
     let res = mv.effective_res(playing);
@@ -173,7 +179,7 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     #[cfg(not(all(windows, feature = "linked-preview")))]
     let linked = false;
     let preroll = which == Which::Program && app.playback.preroll.is_some();
-    let last = last_prediction(app, pc, speed, linked && playing);
+    let last = last_prediction(app, pc, which, speed);
     let window = PlaybackWindow { speed, preroll, last };
     // Give a ready linked picture priority over acquiring the queue and cache
     // locks for the prefetch window. Preroll must still schedule before testing readiness.
@@ -183,7 +189,6 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
             app.frames.schedule_playback_window(key, rate, scale, &project, window);
         }
         if preroll {
-            let last = if linked { last } else { rate.frame_at(duration) - 1 };
             app.playback.preroll_ready = app.frames.preroll_ready(key, app.playback.speed, last);
             if app.playback.preroll_ready {
                 ctx.request_repaint();
@@ -943,4 +948,36 @@ pub fn quantize_scale(s: f32) -> f32 {
 pub fn fit(area: Rect, w: f32, h: f32) -> Rect {
     let s = (area.width() / w).min(area.height() / h);
     Rect::from_center_size(area.center(), vec2(w * s, h * s))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frames::FrameServer;
+    use filmcraft_time::FrameRate;
+    use std::sync::Arc;
+
+    #[test]
+    fn ordinary_program_prefetch_stops_at_the_last_playable_frame() {
+        let session = filmcraft_engine::Session::default();
+        let frames = Arc::new(FrameServer::new(session.media.clone(), session.services.clone(), session.previews.clone(), 0));
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::with_frames(session, frames, &ctx);
+        app.playback.playing = true;
+        app.playback.speed = 1.0;
+        let rate = FrameRate::FPS_24;
+        let target = Target::Sequence(filmcraft_project::ItemId(1));
+        let pc = FrameRequest { target, rate, time: rate.tick_of(58), duration: rate.tick_of(60), prefix: "program", compare: false };
+        let view = app.ui.program.clone();
+        // Keep the worker queue undrained so a shortened stop must also retire old predictions.
+        for preroll in [None, Some(0.0)] {
+            app.playback.preroll = preroll;
+            app.playback.stop_at = None;
+            prepare_picture(&mut app, &ctx, Which::Program, &view, &pc);
+            assert_eq!(app.frames.queue_len(), 2, "current and final frames");
+            app.playback.stop_at = Some(rate.tick_of(59));
+            prepare_picture(&mut app, &ctx, Which::Program, &view, &pc);
+            assert_eq!(app.frames.queue_len(), 1, "only the current frame remains in range");
+        }
+    }
 }

@@ -7,6 +7,8 @@
 //! Sequence frames inside a rendered segment come from its render preview instead of the live
 //! render (see `filmcraft_engine::previews`).
 
+mod thumbnails;
+
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -26,6 +28,10 @@ pub enum Target {
     Sequence(ItemId),
     /// A single project item at a media time (Source monitor, thumbnails).
     Item(ItemId),
+    /// A timeline thumbnail may return a native binding instead of a CPU image.
+    TimelineTile(ItemId),
+    /// A project poster is opaque and must not substitute for monitor pixels.
+    Poster(ItemId),
     /// A GPU frame plan of a sequence (decoded layers + transforms), planned for and composited on
     /// a device that runs these caps. A plan made for other caps is another frame: it may hold
     /// steps this device would have to composite on the CPU, on the UI thread.
@@ -54,7 +60,7 @@ fn is_background(job: &Job) -> bool {
 }
 
 fn background_work(prio: u32, target: Target) -> bool {
-    prio >= BACKGROUND_PRIO && matches!(target, Target::Item(_))
+    prio >= BACKGROUND_PRIO && matches!(target, Target::Item(_) | Target::TimelineTile(_) | Target::Poster(_))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -172,6 +178,7 @@ struct Shared {
     /// The GPU compositor uploads 16-bit planes as they are: plans leave them unconverted
     /// ([`filmcraft_gpu::prepare_with`]).
     raw16: AtomicBool,
+    tiles: Mutex<Option<Arc<thumbnails::Tiles>>>,
     /// Set (under the queue lock) when the [`FrameServer`] is dropped: the workers return.
     stop: AtomicBool,
     /// Jobs a worker has taken from the queue (counted under the queue lock) and not yet finished
@@ -187,6 +194,10 @@ struct Shared {
 /// Cumulative frame-job statistics (`perf.stats`): cheap enough to keep on all the time.
 #[derive(Clone, Debug, Default)]
 pub struct FrameStats {
+    native_tiles: u64,
+    sequence_posters: u64,
+    poster_readbacks: u64,
+    poster_bytes: u64,
     /// Jobs finished (including cancelled ones).
     pub jobs: u64,
     /// Jobs whose decode/render panicked (the worker survives; the frame is not cached).
@@ -264,6 +275,7 @@ impl FrameStats {
         let n = self.jobs.max(1) as f64;
         let req = self.request_hits + self.request_misses;
         serde_json::json!({
+            "nativeTimelineTiles": self.native_tiles, "gpuSequencePosters": self.sequence_posters, "gpuPosterReadbacks": self.poster_readbacks, "gpuPosterReadbackBytes": self.poster_bytes,
             "jobs": self.jobs, "cancelled": self.cancelled, "replaced": self.replaced, "failedJobs": self.failed, "previewJobs": self.preview, "prefetchJobs": self.prefetch,
             "parallelViewPlans": self.parallel_views,
             "planPrefetchRequested": self.plan_prefetch_requested, "planPrefetchDepth": self.plan_prefetch_depth,
@@ -898,6 +910,7 @@ impl FrameServer {
             workers: workers.max(1),
             stats: Mutex::new(FrameStats::default()),
             raw16: AtomicBool::new(false),
+            tiles: Default::default(),
             stop: AtomicBool::new(false),
             taken: AtomicUsize::new(0),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1482,6 +1495,8 @@ impl Drop for FrameServer {
 pub struct PlaybackMeter {
     pub shown: u64,
     pub dropped: u64,
+    /// Due intervals skipped entirely between monitor refreshes.
+    pub(crate) no_refresh: u64,
     /// Frame due at the last refresh, and whether its exact picture has been shown.
     current: Option<(i64, bool)>,
     /// Frames advanced per displayed frame (speed), and direction.
@@ -1513,6 +1528,7 @@ impl PlaybackMeter {
                 // Forward progress: count frames passed over without a refresh. A jump backwards
                 // (loop restart) or a huge jump is a discontinuity, not a drop.
                 if moved > 1 && moved < 1000 {
+                    self.no_refresh += (moved - 1) as u64;
                     self.dropped += (moved - 1) as u64;
                 }
                 self.current = Some((frame, exact));
@@ -1667,6 +1683,12 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         }
                         pv
                     } else {
+                        if is_background(job) && thumbnails::try_thumbnail(sh, job, pool, services) {
+                            return false;
+                        }
+                        if job.cancel.load(Ordering::Relaxed) {
+                            return false;
+                        }
                         let result = render_job(job, pool, services, previews);
                         loading = filmcraft_media::pending::take();
                         let Some((img, pv)) = result else { return false };
@@ -1886,7 +1908,9 @@ fn render_job(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, pr
             let (w, h, px) = filmcraft_render::try_monitor_rgba8(&job.project, seq, job.time, opts, &provider)?;
             return Some((Rgba { w, h, px }, false));
         }
-        Target::Item(item) => filmcraft_render::render_item(&job.project, item, job.time, job.scale, &provider),
+        Target::Poster(item) | Target::TimelineTile(item) | Target::Item(item) => {
+            filmcraft_render::render_item(&job.project, item, job.time, job.scale, &provider)
+        }
         Target::MulticamGrid(item, side, page) => {
             let side = (side > 0).then_some(side as usize);
             filmcraft_render::multicam::render_grid_page(&job.project, item, job.time, job.scale, side, page as usize, &provider).map(|(img, _)| img)
@@ -2722,6 +2746,7 @@ mod tests {
         m.finish();
         // frame 1 arrived late but was on screen while due → shown; frame 2 never → dropped.
         assert_eq!((m.shown, m.dropped), (3, 1));
+        assert_eq!(m.no_refresh, 0);
     }
 
     #[test]
@@ -2733,6 +2758,7 @@ mod tests {
         m.refresh(0, true); // loop restart
         m.finish();
         assert_eq!((m.shown, m.dropped), (3, 3));
+        assert_eq!(m.no_refresh, m.dropped);
         let mut m = PlaybackMeter::default();
         m.start(2.0); // 2× steps over every other frame on purpose
         for f in [0, 2, 4, 6] {

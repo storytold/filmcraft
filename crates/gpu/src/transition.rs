@@ -8,7 +8,7 @@ pub(crate) struct TransitionProgram {
 }
 
 pub(crate) struct TransitionStage {
-    program: TransitionProgram,
+    pub(super) program: TransitionProgram,
     uniform: wgpu::Buffer,
 }
 

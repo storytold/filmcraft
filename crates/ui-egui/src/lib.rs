@@ -472,6 +472,7 @@ pub struct FilmcraftApp {
 #[cfg(all(windows, feature = "linked-preview"))]
 mod linked_preview;
 pub struct GpuState {
+    pub(crate) tiles: HashMap<String, (FrameKey, egui::TextureId, egui::Vec2)>,
     #[cfg(all(windows, feature = "linked-preview"))]
     pub(crate) link: linked_preview::Preview,
     pub render_state: eframe::egui_wgpu::RenderState,
