@@ -872,6 +872,31 @@ fn graphics_list_stays_put_when_the_tab_returns_with_the_selection_unchanged() {
 }
 
 #[test]
+fn graphics_list_follows_a_selection_made_before_the_text_panel_first_opened_on_captions() {
+    let mut d = Driver::demo();
+    let mut clips = Vec::new();
+    for i in 0..24 {
+        d.exec("playhead.set", json!({"seconds": i}));
+        clips.push(d.exec("graphics.newText", json!({"text": format!("Title {i}"), "seconds": 0.5}))["clip"].as_u64().unwrap());
+    }
+    let last = clips[23];
+    d.exec("playhead.set", json!({"seconds": 0.0}));
+    d.exec("timeline.select", json!({"clips": [last]}));
+    d.frames(3);
+    // the Text panel opens for the first time, on its Captions tab
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.tab.Graphics"}));
+    d.frames(30);
+    let (panel, search) = (d.rect("panel.Text"), d.rect("text.graphics.search"));
+    let row = d.rect(&format!("text.graphics.{last}.0.row"));
+    assert!(
+        ((search[1] + search[3])..(panel[1] + panel[3])).contains(&(row[1] + row[3] / 2.0)),
+        "the selection made before the panel first opened is brought into view on the first visit to Graphics"
+    );
+}
+
+#[test]
 fn graphics_list_narrows_only_the_first_graphic_clips_layers() {
     let mut d = Driver::demo();
     d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));

@@ -86,10 +86,9 @@ fn track_graphics_selection(app: &FilmcraftApp, ui: &egui::Ui) {
     if previous.as_deref() == Some(sel_clips) {
         return;
     }
-    if let (Some(previous), Some((sequence, seq))) =
-        (previous, app.session.state.active_sequence.and_then(|id| app.session.project.sequence(id).map(|seq| (id, seq))))
-    {
-        let before: std::collections::HashSet<filmcraft_project::ClipId> = previous.iter().copied().collect();
+    // No record yet counts as an empty selection, as in `graphics()`.
+    if let Some((sequence, seq)) = app.session.state.active_sequence.and_then(|id| app.session.project.sequence(id).map(|seq| (id, seq))) {
+        let before: std::collections::HashSet<filmcraft_project::ClipId> = previous.unwrap_or_default().iter().copied().collect();
         let listed: std::collections::HashSet<filmcraft_project::ClipId> = graphic_texts(seq, app.session.playhead()).iter().map(|g| g.clip).collect();
         if let Some(clip) = sel_clips.iter().copied().find(|clip| !before.contains(clip) && listed.contains(clip)) {
             ui.data_mut(|d| d.insert_temp(follow_id, (sequence, clip)));
