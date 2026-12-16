@@ -4,6 +4,7 @@ use craft::behavior::{EditEvent, IconId};
 use craft::timeline::ui::KeyframeNavigator;
 use craft::ui::buttons::{Button, IconButton};
 use craft::ui::contract::{Bind, InspectorLabelColumn, LabelScheme, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, clicked};
+use craft::ui::display::Divider;
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::patterns::panels::Inspector;
@@ -147,6 +148,8 @@ fn apply_with(app: &mut FilmcraftApp, event: &EditEvent<Option<f64>>, clip: Clip
 fn row(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, mt: Tick, prop: Prop<'_>, nav: bool) {
     let Prop { effect, param, label, .. } = prop;
     let value = it.effect(effect).and_then(|e| e.param(param)).map(|p| p.value_at(mt)).unwrap_or(ParamValue::Float(0.0));
+    // Rows are ruled apart, as the timeline's tracks are.
+    Divider::horizontal().show(ui);
     // The body and the trailing navigator run one after the other, each borrowing the app in turn.
     let app = std::cell::RefCell::new(app);
     let mut field = Field::new(label.to_string());
@@ -193,10 +196,10 @@ fn section(
                 reset = clicked(&IconButton::new(IconId::new("reset")).label(tl!("Reset")).show(ui));
             }
         })
-        // The rows stand under the title, past the disclosure, as production indented a section's content, and well
-        // apart (production's 36 px pitch): the section gap between them.
+        // The rows stand under the title, past the disclosure, as production indented a section's content. A row
+        // and its rule, a stack gap on each side, keep production's pitch.
         .show(ui, |ui, _| {
-            Stack::new().indent(2).fill_width().gap(craft::ui::contract::Gap::Section).show(ui, |ui, _| body(app, ui));
+            Stack::new().indent(2).fill_width().gap(craft::ui::contract::Gap::Stack).show(ui, |ui, _| body(app, ui));
         });
     if open {
         app.ui.collapsed_fx.retain(|k| k != &key);

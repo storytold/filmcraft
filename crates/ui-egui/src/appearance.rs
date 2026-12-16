@@ -282,6 +282,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::timeline::ui::TimelineLook::Video);
     // Production's locked tracks still let a click or the menu pick a clip; only its drags were refused.
     env.values.set(craft::timeline::ui::LockedClips::Pickable);
+    // Rows of lists, trees and tables are ruled apart, so each one reads on its own.
+    env.values.set(craft::ui::list::RowRules::All);
     // Charcoal's clips carry a thin light edge: its lanes are as dark as its panels.
     if charcoal {
         env.values.set(craft::timeline::ui::ClipEdges::Lit);

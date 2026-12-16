@@ -6,7 +6,7 @@ use craft::font_manager::{Catalog, picker::FontPicker};
 use craft::theme::Srgba;
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, LabelKind, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
+use craft::ui::contract::{Bind, Entry, LabelKind, Pad, PadEdges, Props as _, Show as _, ShowContainer as _, SideLabel, Sizing};
 use craft::ui::display::Text;
 use craft::ui::form::Field;
 use craft::ui::layout_components::Row;
@@ -84,6 +84,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 .step(10_f64.powi(-i32::from(*decimals)))
                 .scrub_step(((soft_max - soft_min) / 400.0).max(0.01))
                 .unit(*unit)
+                .size(craft::theme::ControlSize::Sm)
                 .look(FieldLook::Inline)
                 .fit(NumberFit::Value)
                 .automation_key(key)
@@ -98,6 +99,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 .step(0.1)
                 .scrub_step(0.5)
                 .unit_kind(UnitKind::Degrees)
+                .size(craft::theme::ControlSize::Sm)
                 .look(FieldLook::Inline)
                 .fit(NumberFit::Value)
                 .automation_key(key)
@@ -132,6 +134,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                         .range(range)
                         .step(0.1)
                         .scrub_step(1.0)
+                        .size(craft::theme::ControlSize::Sm)
                         .look(FieldLook::Inline)
                         .fit(NumberFit::Value)
                         .automation_key(format!("{key}.{axis}"))
@@ -145,25 +148,33 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
         }
         (ParamKind::Bool, ParamValue::Bool(v)) => {
             // The row's name is the check box's visible label: the box names itself without showing it again.
-            let shown = Field::new(label)
-                .side(SideLabel::new().kind(LabelKind::Hidden))
-                .sizing(Sizing::Content)
-                .show(ui, |ui, _| Checkbox::new(Bind::given(*v)).automation_key(key.clone()).show(ui).events);
-            if let Some(events) = shown.inner {
+            let shown = value_inset().show(ui, |ui, _| {
+                Field::new(label.clone())
+                    .side(SideLabel::new().kind(LabelKind::Hidden))
+                    .sizing(Sizing::Content)
+                    .show(ui, |ui, _| Checkbox::new(Bind::given(*v)).size(craft::theme::ControlSize::Sm).automation_key(key.clone()).show(ui).events)
+                    .inner
+            });
+            if let Some(events) = shown.inner.flatten() {
                 apply(app, target, pd.id, events.map(|v| json!(v)), json!(v));
             }
         }
         (ParamKind::Choice(options), ParamValue::Choice(v)) => {
             let entries: Vec<_> =
                 options.iter().enumerate().map(|(i, name)| Entry::new(i as u32, crate::i18n::t(name).to_owned()).key(format!("option.{i}"))).collect();
-            let events = Select::new(label, Bind::given(*v), &entries)
-                .look(craft::ui::pickers::SelectLook::Fitted)
-                .sizing(Sizing::Content)
-                // A small box, as production's, that stands inside the property row.
-                .size(craft::theme::ControlSize::Sm)
-                .automation_key(key)
-                .show(ui)
-                .events;
+            let events = value_inset()
+                .show(ui, |ui, _| {
+                    Select::new(label.clone(), Bind::given(*v), &entries)
+                        .look(craft::ui::pickers::SelectLook::Fitted)
+                        .sizing(Sizing::Content)
+                        // A small box, as production's, that stands inside the property row.
+                        .size(craft::theme::ControlSize::Sm)
+                        .automation_key(key.clone())
+                        .show(ui)
+                        .events
+                })
+                .inner
+                .unwrap_or_default();
             apply(app, target, pd.id, events.map(|v| json!(v)), json!(v));
         }
         (ParamKind::Color, ParamValue::Color(c)) => {
@@ -235,28 +246,38 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 }
             }
             let entries: Vec<_> = styles.into_iter().map(|style| Entry::new(style.clone(), style.clone()).key(format!("option.{style}"))).collect();
-            let events = Select::new(label, Bind::given(current.clone()), &entries)
-                .look(craft::ui::pickers::SelectLook::Fitted)
-                .sizing(Sizing::Content)
-                // A small box, as production's, that stands inside the property row.
-                .size(craft::theme::ControlSize::Sm)
-                .automation_key(text_key)
-                .show(ui)
-                .events;
+            let events = value_inset()
+                .show(ui, |ui, _| {
+                    Select::new(label.clone(), Bind::given(current.clone()), &entries)
+                        .look(craft::ui::pickers::SelectLook::Fitted)
+                        .sizing(Sizing::Content)
+                        // A small box, as production's, that stands inside the property row.
+                        .size(craft::theme::ControlSize::Sm)
+                        .automation_key(text_key.clone())
+                        .show(ui)
+                        .events
+                })
+                .inner
+                .unwrap_or_default();
             apply(app, target, pd.id, events.map(|v| json!(v)), json!(current));
         }
         (ParamKind::Text, ParamValue::Text(current)) if pd.id.ends_with("_lut") => {
             let entries = crate::panels::lumetri::lut_entries(app, pd.id == "input_lut");
             let selected = crate::panels::lumetri::LutPick::Lut(current.clone());
             // Fitted to the choice it shows, as the other menus of the rows, so the row keeps its name beside it.
-            let events = Select::new(label, Bind::given(selected), &entries)
-                .look(craft::ui::pickers::SelectLook::Fitted)
-                .sizing(Sizing::Content)
-                // A small box, as production's, that stands inside the property row.
-                .size(craft::theme::ControlSize::Sm)
-                .automation_key(key)
-                .show(ui)
-                .events;
+            let events = value_inset()
+                .show(ui, |ui, _| {
+                    Select::new(label.clone(), Bind::given(selected.clone()), &entries)
+                        .look(craft::ui::pickers::SelectLook::Fitted)
+                        .sizing(Sizing::Content)
+                        // A small box, as production's, that stands inside the property row.
+                        .size(craft::theme::ControlSize::Sm)
+                        .automation_key(key.clone())
+                        .show(ui)
+                        .events
+                })
+                .inner
+                .unwrap_or_default();
             for event in events {
                 match event.value() {
                     Some(crate::panels::lumetri::LutPick::Browse) => browse_lut(app, target, pd),
@@ -307,6 +328,11 @@ fn apply(app: &mut FilmcraftApp, target: &ParamTarget, param: &str, events: Edit
             app.ui.status = err;
         }
     }
+}
+
+/// A box in the value column starts where a number's digits do: an inline number holds them in by the control padding.
+fn value_inset() -> Row {
+    Row::new().sizing(Sizing::Content).pad(Pad::Control).pad_edges(PadEdges::Inline)
 }
 
 fn browse_lut(app: &mut FilmcraftApp, target: &ParamTarget, pd: &ParamDef) {
