@@ -196,7 +196,11 @@ fn line_tip(app: &FilmcraftApp, owner: LineOwner, position: f32) -> Option<Strin
         tlf!("{db} dB", db)
     };
     match owner {
-        LineOwner::Clip(_) => Some(level(FADER_SCALE.value_at(&FADER_RANGE, f64::from(position)))),
+        LineOwner::Clip(clip) => {
+            let seq = app.session.active_sequence()?;
+            let spec = crate::panels::timeline_volume::active_lane(&app.ui.timeline, seq, ClipId(clip.0))?;
+            Some(spec.format_tip(spec.value_at(position)))
+        }
         LineOwner::Track(track) => {
             let tr = app.session.active_sequence()?.track(TrackId(track.0))?;
             let lane = app.ui.timeline.track_lanes.get(&track.0).cloned().unwrap_or_else(|| LANE_VOLUME.to_owned());

@@ -5,7 +5,6 @@ use filmcraft_project::{ClipId, TrackId};
 use filmcraft_time::Tick;
 
 use crate::FilmcraftApp;
-use crate::i18n::{I18N, lang};
 use crate::panels::{timeline_automation, timeline_volume};
 
 /// The most points one line is sampled at: a damaged file with thousands of keyframes must not size the line.
@@ -77,31 +76,33 @@ pub(in crate::panels) fn sampled(mut anchors: Vec<Tick>, mut at: impl FnMut(Tick
     points
 }
 
-/// The volume line of clip `clip`: the previewed clip where a running gesture shows it, else the clip of the active
-/// sequence. A clip without a Volume effect has no line.
+/// The active value line of clip `clip` (Volume, Panner or Opacity): the previewed clip where a running gesture shows
+/// it, else the clip of the active sequence. `None` when the clip has no active lane or lacks the effect.
 pub(crate) fn clip_line(app: &FilmcraftApp, clip: ClipId) -> Option<LineData> {
+    let seq = app.session.active_sequence()?;
+    let spec = timeline_volume::active_lane(&app.ui.timeline, seq, clip)?;
     let it = match app.tl.preview.item(clip) {
         Some(it) => it,
-        None => app.session.active_sequence()?.find_item(clip)?.1,
+        None => seq.find_item(clip)?.1,
     };
-    volume_line(app, clip, it)
+    value_line(app, clip, it, spec)
 }
 
 /// The timeline already has the source item. Searching the sequence again for
-/// every audio item makes a pass quadratic. A live trim still takes priority.
-pub(super) fn item_line(app: &FilmcraftApp, item: &filmcraft_project::TrackItem) -> Option<LineData> {
-    volume_line(app, item.id, app.tl.preview.item(item.id).unwrap_or(item))
+/// every clip makes a pass quadratic. A live trim still takes priority.
+pub(super) fn item_line(app: &FilmcraftApp, item: &filmcraft_project::TrackItem, spec: timeline_volume::ClipLaneSpec) -> Option<LineData> {
+    value_line(app, item.id, app.tl.preview.item(item.id).unwrap_or(item), spec)
 }
 
-fn volume_line(app: &FilmcraftApp, clip: ClipId, it: &filmcraft_project::TrackItem) -> Option<LineData> {
-    let mut line = timeline_volume::clip_line(it)?;
+fn value_line(app: &FilmcraftApp, clip: ClipId, it: &filmcraft_project::TrackItem, spec: timeline_volume::ClipLaneSpec) -> Option<LineData> {
+    let mut line = timeline_volume::clip_line_for(it, spec)?;
     let preview = &app.tl.preview;
     if !preview.copying()
         && let Some((start, duration, _)) = preview.span(clip)
     {
         line.carry((it.start, it.duration), (start, duration));
     }
-    line.name = Some(I18N.t(lang(), "Volume").to_owned());
+    line.name = Some(spec.label());
     Some(line)
 }
 

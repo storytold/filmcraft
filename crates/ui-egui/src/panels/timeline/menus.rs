@@ -206,9 +206,11 @@ fn key_nodes(app: &FilmcraftApp, owner: LineOwner, at: Tick) -> Vec<Node> {
     let (line, command, params) = match owner {
         LineOwner::Clip(clip) => {
             let clip = ClipId(clip.0);
-            let Some(it) = app.session.active_sequence().and_then(|seq| seq.find_item(clip)).map(|(_, it)| it) else { return Vec::new() };
-            let Some(&(media, _)) = crate::panels::timeline_volume::keys_at(it, &[at]).first() else { return Vec::new() };
-            let params = json!({"clip": clip.0, "effect": "volume", "param": "level", "mediaTime": media.0});
+            let Some(seq) = app.session.active_sequence() else { return Vec::new() };
+            let Some(spec) = crate::panels::timeline_volume::active_lane(&app.ui.timeline, seq, clip) else { return Vec::new() };
+            let Some((_, it)) = seq.find_item(clip) else { return Vec::new() };
+            let Some(&(media, _)) = crate::panels::timeline_volume::keys_at_for(it, spec, &[at]).first() else { return Vec::new() };
+            let params = json!({"clip": clip.0, "effect": spec.effect(), "param": spec.param(), "mediaTime": media.0});
             (super::lines::clip_line(app, clip), "effects.deleteKeyframe", params)
         }
         LineOwner::Track(track) => {
@@ -268,7 +270,7 @@ pub(crate) const CLIP_MENU: &[&[(&str, &str)]] = &[
     ],
     &[("Label", "edit.label")],
     &[("Add Marker", "markers.add")],
-    &[("Speed/Duration…", "clip.speedDuration"), ("Scene Edit Detection…", "clip.sceneEditDetection")],
+    &[("Speed/Duration…", "clip.speedDuration"), ("Keyframes", "clip.showKeyframes"), ("Scene Edit Detection…", "clip.sceneEditDetection")],
     &[
         ("Frame Hold Options…", "clip.frameHoldOptions"),
         ("Add Frame Hold", "clip.frameHold"),
@@ -299,6 +301,7 @@ fn clip_nodes(app: &FilmcraftApp, clip: Option<ClipId>) -> Vec<Node> {
                 .map(|&(label, cmd)| match cmd {
                     "edit.label" => label_node(app, label, any),
                     "clip.multicam" => multicam_nodes(app, label, &picked),
+                    "clip.showKeyframes" => clip_keyframes_node(app, label, &picked),
                     _ => {
                         let key = format!("timeline.clipMenu.{cmd}");
                         let enabled = any && app.session.is_enabled(cmd);
@@ -367,6 +370,48 @@ fn multicam_nodes(app: &FilmcraftApp, label: &str, picked: &[&TrackItem]) -> Nod
         }
     }
     Node::submenu(I18N.t(lang(), label).to_string(), children).keyed("timeline.clipMenu.clip.multicam").enabled(!nests.is_empty())
+}
+
+/// The Keyframes submenu of the clip context menu: lets users switch video clips between
+/// None / Opacity and audio clips between Volume / Panner. A lane is checked only when every
+/// selected clip of that media type currently displays it (unchecked for mixed selections).
+fn clip_keyframes_node(app: &FilmcraftApp, label: &str, picked: &[&TrackItem]) -> Node {
+    use crate::state::{AudioClipLane, VideoClipLane};
+    let Some(seq) = app.session.active_sequence() else {
+        return Node::submenu(I18N.t(lang(), label).to_string(), Vec::new()).keyed("timeline.clipMenu.clip.showKeyframes").enabled(false);
+    };
+    let video_ids: Vec<u64> = picked.iter().filter(|it| seq.video_tracks.iter().any(|t| t.item(it.id).is_some())).map(|it| it.id.0).collect();
+    let audio_pairs: Vec<(TrackId, u64)> =
+        picked.iter().filter_map(|it| seq.audio_tracks.iter().find(|t| t.item(it.id).is_some()).map(|t| (t.id, it.id.0))).collect();
+    let audio_ids: Vec<u64> = audio_pairs.iter().map(|(_, c)| *c).collect();
+    let tv = &app.ui.timeline;
+    let mut children = Vec::new();
+    if !video_ids.is_empty() {
+        for (id, text, lane) in [("none", "None", VideoClipLane::None), ("opacity", "Opacity", VideoClipLane::Opacity)] {
+            let checked = video_ids.iter().all(|c| tv.video_clip_lane(ClipId(*c)) == lane);
+            children.push(Node::from(
+                Item::new(CommandRef::with_params("timeline.clipLane", json!({"clips": video_ids, "lane": id})), I18N.t(lang(), text).to_string())
+                    .check(checked)
+                    .key(format!("timeline.clipMenu.clipKeyframes.{id}")),
+            ));
+        }
+    }
+    if !video_ids.is_empty() && !audio_ids.is_empty() {
+        children.push(Node::Separator);
+    }
+    if !audio_ids.is_empty() {
+        for (id, text, lane) in [("volume", "Volume", AudioClipLane::Volume), ("panner", "Panner", AudioClipLane::Panner)] {
+            let checked = audio_pairs.iter().all(|(tid, c)| !tv.track_lanes.contains_key(&tid.0) && tv.audio_clip_lane(ClipId(*c)) == lane);
+            children.push(Node::from(
+                Item::new(CommandRef::with_params("timeline.clipLane", json!({"clips": audio_ids, "lane": id})), I18N.t(lang(), text).to_string())
+                    .check(checked)
+                    .key(format!("timeline.clipMenu.clipKeyframes.{id}")),
+            ));
+        }
+    }
+    Node::submenu(I18N.t(lang(), label).to_string(), children)
+        .keyed("timeline.clipMenu.clip.showKeyframes")
+        .enabled(!video_ids.is_empty() || !audio_ids.is_empty())
 }
 
 /// The cut right-clicked on a track (#219): the clip ending there and the clip starting there,

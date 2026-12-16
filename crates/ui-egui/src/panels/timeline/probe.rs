@@ -86,7 +86,7 @@ pub(crate) fn hit_json(app: &FilmcraftApp, ctx: &egui::Context, pos: Pos2, mods:
         };
         return json!({"hit": "transition", "track": row.track.0, "transition": id, "edge": edge.map(edge_name)});
     }
-    // A press on a clip's volume line edits the clip's volume.
+    // A press on a clip's active value line edits that lane (`volume`, `panner`, or `opacity`).
     let on_line = winner.and_then(|p| match line_part_owner(p.key, p.index?)? {
         LineOwner::Clip(clip) => Some(ClipId(clip.0)),
         _ => None,
@@ -94,7 +94,8 @@ pub(crate) fn hit_json(app: &FilmcraftApp, ctx: &egui::Context, pos: Pos2, mods:
     if let Some(clip) = on_line
         && let Some((tid, _)) = seq.find_item(clip)
     {
-        return json!({"hit": "clip", "track": tid.0, "clip": clip.0, "edge": Value::Null, "kind": "volume", "time": time.map(|t| t.0)});
+        let kind = crate::panels::timeline_volume::active_lane(&app.ui.timeline, seq, clip).map(crate::panels::timeline_volume::ClipLaneSpec::hit_kind);
+        return json!({"hit": "clip", "track": tid.0, "clip": clip.0, "edge": Value::Null, "kind": kind, "time": time.map(|t| t.0)});
     }
     let clip = winner.filter(|p| p.key == CLIP || p.key == CLIP_START || p.key == CLIP_END).and_then(|p| Some((p.key, ClipId(p.index?))));
     let Some((key, clip)) = clip else {

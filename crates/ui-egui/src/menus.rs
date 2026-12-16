@@ -36,6 +36,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("colors.manageColors", "Manage Colors…", [], None),
     uic!("markers.properties", "Marker Properties…", [], None),
     uic!("timeline.linkClip", "Link Clip", [], None),
+    uic!("timeline.clipLane", "Show Clip Keyframes", [], None),
     uic!("timeline.videoThumbnails", "Show Video Thumbnails", [], None),
     uic!("timeline.audioWaveforms", "Show Audio Waveforms", [], None),
     uic!("timeline.videoNames", "Show Video Names", [], None),
@@ -1176,6 +1177,7 @@ fn route_command(
         // right-clicked clip stays selected (#220), so it can be dragged away from the others: not the first clip of
         // each link that Cmd+L keeps, which may be the other one (#1296). Grouped partners do not come back and the
         // selected captions stay selected.
+        "timeline.clipLane" => return set_clip_lane(app, &params),
         "timeline.linkClip" => {
             let clip = params.get("clip").and_then(Value::as_u64).map(ClipId).ok_or("timeline.linkClip needs a `clip`")?;
             let before = selected_links(app);
@@ -1672,6 +1674,52 @@ pub struct MenuItem {
     /// Checkmark state of toggle / radio items (None = not checkable).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checked: Option<bool>,
+}
+
+/// Switch the visible on-clip keyframe lane for `clips` (or the current selection) and prune any
+/// Effect Controls keyframe selection hidden by the lane change.
+fn set_clip_lane(app: &mut FilmcraftApp, params: &Value) -> Result<Value, String> {
+    use crate::panels::timeline_volume::{ClipLaneSpec, prune_hidden_keyframe_selection};
+    use crate::state::{AudioClipLane, VideoClipLane};
+    let lane = params.get("lane").and_then(Value::as_str).ok_or("timeline.clipLane needs a `lane`")?;
+    let clips: Vec<ClipId> = match params.get("clips").and_then(Value::as_array) {
+        Some(arr) => arr.iter().filter_map(Value::as_u64).map(ClipId).collect(),
+        None => app.session.state.selection.clone(),
+    };
+    app.ui.timeline.sync_clip_lanes_epoch(app.session.document_epoch);
+    let seq = app.session.active_sequence().ok_or("no active sequence")?;
+    let mut updated = 0usize;
+    for clip in clips {
+        if let Some((tid, it)) = seq.find_item(clip) {
+            let is_video = seq.video_tracks.iter().any(|t| t.id == tid);
+            match (is_video, lane) {
+                (true, "none") => {
+                    app.ui.timeline.video_clip_lanes.insert(clip.0, VideoClipLane::None);
+                    prune_hidden_keyframe_selection(&mut app.ui.keyframe_selection, it, None);
+                    updated += 1;
+                }
+                (true, "opacity") => {
+                    app.ui.timeline.video_clip_lanes.insert(clip.0, VideoClipLane::Opacity);
+                    prune_hidden_keyframe_selection(&mut app.ui.keyframe_selection, it, Some(ClipLaneSpec::VideoOpacity));
+                    updated += 1;
+                }
+                (false, "volume") => {
+                    app.ui.timeline.track_lanes.remove(&tid.0);
+                    app.ui.timeline.audio_clip_lanes.insert(clip.0, AudioClipLane::Volume);
+                    prune_hidden_keyframe_selection(&mut app.ui.keyframe_selection, it, Some(ClipLaneSpec::AudioVolume));
+                    updated += 1;
+                }
+                (false, "panner") => {
+                    app.ui.timeline.track_lanes.remove(&tid.0);
+                    app.ui.timeline.audio_clip_lanes.insert(clip.0, AudioClipLane::Panner);
+                    prune_hidden_keyframe_selection(&mut app.ui.keyframe_selection, it, Some(ClipLaneSpec::AudioPanner));
+                    updated += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(json!({"lane": lane, "updated": updated}))
 }
 
 #[cfg(test)]
