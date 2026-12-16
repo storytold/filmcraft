@@ -4,6 +4,11 @@
 //! header itself is not in this repository. To regenerate, compile a program printing `sizeof` /
 //! `offsetof` of the structures of `src/vaapi/ffi.rs`, the constants it uses, and the `value` word of
 //! each `seq_fields` / `pic_fields` bit-field set alone, against libva's MIT-licensed headers.
+//!
+//! The VP8 tests (`va_dec_vp8.h`) are the exception: their numbers were worked out by hand from the
+//! header's field order and types, not printed by a C program, so they check the Rust transcription
+//! against that reading and not against a compiler. Replace them with printed values when a libva
+//! development environment is available.
 
 use super::ffi::*;
 use std::mem::{align_of, offset_of, size_of};
@@ -477,8 +482,8 @@ fn drm_prime_export_matches_the_header() {
     assert_eq!(offset_of!(VADRMPRIMESurfaceDescriptor, layers), 84, "descriptor.layers");
 }
 
-/// The VP8 constants and the bool-coder context (`va_dec_vp8.h`, `va.h`), printed by a C program
-/// compiled against libva's MIT-licensed headers (as the layouts above).
+/// The VP8 constants and the bool-coder context (`va_dec_vp8.h`, `va.h`), as worked out by hand from
+/// the header (not printed by a C program like the layouts above).
 #[test]
 fn vp8_constants_match_the_header() {
     assert_eq!(VAProfileVP8Version0_3, 14, "VAProfileVP8Version0_3");
@@ -490,7 +495,8 @@ fn vp8_constants_match_the_header() {
     assert_eq!(offset_of!(VABoolCoderContextVPX, count), 2, "VABoolCoderContextVPX.count");
 }
 
-/// Every field of the VP8 picture parameter buffer at the C compiler's offset.
+/// Every field of the VP8 picture parameter buffer at the offset the header's field order and types
+/// give (worked out by hand, not printed by a C compiler).
 #[test]
 fn vapictureparameterbuffer_vp8_layout_matches_the_header() {
     assert_eq!((size_of::<VAPictureParameterBufferVP8>(), align_of::<VAPictureParameterBufferVP8>()), (112, 4), "VAPictureParameterBufferVP8");
@@ -516,6 +522,7 @@ fn vapictureparameterbuffer_vp8_layout_matches_the_header() {
     assert_eq!(offset_of!(VAPictureParameterBufferVP8, va_reserved), 96, "VAPictureParameterBufferVP8.va_reserved");
 }
 
+/// The other VP8 buffers' layouts, worked out by hand from `va_dec_vp8.h`.
 #[test]
 fn vp8_matrix_probability_and_slice_layouts_match_the_header() {
     assert_eq!((size_of::<VAIQMatrixBufferVP8>(), align_of::<VAIQMatrixBufferVP8>()), (64, 4), "VAIQMatrixBufferVP8");
@@ -536,6 +543,7 @@ fn vp8_matrix_probability_and_slice_layouts_match_the_header() {
     assert_eq!(offset_of!(VASliceParameterBufferVP8, va_reserved), 56, "VASliceParameterBufferVP8.va_reserved");
 }
 
+/// The `pic_fields` bit positions, worked out by hand from `va_dec_vp8.h`'s bit-field order.
 #[test]
 fn vp8_picture_bit_fields_match_the_header() {
     assert_eq!(1u32 << vp8_pic_bits::KEY_FRAME, 0x1, "pic_fields.key_frame");
