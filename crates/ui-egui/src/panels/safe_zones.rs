@@ -130,7 +130,15 @@ fn picture_size(app: &FilmcraftApp, which: Which) -> Option<(u32, u32)> {
     if which == Which::Source && monitor_view::view(app, which).display_mode() == Some(DisplayMode::AudioWaveform) {
         return None;
     }
-    monitor_view::frame_size(app, which).filter(|(w, h)| *w > 0 && *h > 0)
+    // the size the canvas draws the picture at, so a layout is checked against the picture it would cover
+    let size = match which {
+        Which::Program => monitor_view::frame_size(app, which)?,
+        Which::Source => {
+            let item = app.session.state.source_item?;
+            monitor_view::source_canvas_size(app, filmcraft_engine::clip_ops::source_view(&app.session, item)?.media)
+        }
+    };
+    Some(size).filter(|(w, h)| *w > 0 && *h > 0)
 }
 
 /// What the overlay of `which` shows when it is on.

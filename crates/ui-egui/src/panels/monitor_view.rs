@@ -152,6 +152,17 @@ pub(crate) fn frame_size(app: &FilmcraftApp, w: Which) -> Option<(u32, u32)> {
     }
 }
 
+/// The frame size of the picture the Source monitor's canvas draws for `media`, the item its view
+/// shows: a clip's video size, a sequence's frame size, 1920 × 1080 for other items (graphics,
+/// adjustment layers). The canvas and what is drawn over it use this one size.
+pub(crate) fn source_canvas_size(app: &FilmcraftApp, media: filmcraft_project::ItemId) -> (u32, u32) {
+    match app.session.project.item(media).map(|i| &i.kind) {
+        Some(filmcraft_project::ItemKind::Media(m)) => m.info.video.as_ref().map(|v| (v.width, v.height)).unwrap_or((0, 0)),
+        Some(filmcraft_project::ItemKind::Sequence(s)) => (s.settings.width, s.settings.height),
+        _ => (1920, 1080),
+    }
+}
+
 /// Width over height of one pixel of a monitor's picture: the active sequence's pixel aspect
 /// ratio (Program) or the Source item's (Interpret Footage first). Monitors show the picture at
 /// its display aspect, so a 1440 x 1080 frame with 4:3 pixels is drawn 16:9.

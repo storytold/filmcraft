@@ -12,7 +12,6 @@ use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;
 use egui::{Rect, pos2, vec2};
-use filmcraft_project::ItemKind;
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 use serde_json::json;
 
@@ -589,11 +588,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, which: Which)
             let Some(pi) = app.session.project.item(item) else { return };
             let Some(view) = filmcraft_engine::clip_ops::source_view(&app.session, item) else { return };
             // a subclip shows its parent media's frames
-            let size = match app.session.project.item(view.media).map(|i| &i.kind) {
-                Some(ItemKind::Media(m)) => m.info.video.as_ref().map(|v| (v.width, v.height)).unwrap_or((0, 0)),
-                Some(ItemKind::Sequence(s)) => (s.settings.width, s.settings.height),
-                _ => (1920, 1080),
-            };
+            let size = monitor_view::source_canvas_size(app, view.media);
             let mut view = view;
             if let Some(range) = range_draft(app, which) {
                 view.mark_in = Some(range.start);

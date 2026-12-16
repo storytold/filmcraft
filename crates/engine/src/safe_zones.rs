@@ -186,15 +186,19 @@ fn scan(root: &Path) -> (Vec<Found>, bool, Option<String>) {
         Ok(entries) => entries,
         Err(e) => return (Vec::new(), false, Some(format!("The {FOLDER} folder cannot be read ({}).", e.kind()))),
     };
-    let mut names: Vec<String> = entries
+    // the name as shown, and the name as the folder holds it: a name that is not valid UTF-8 is still opened as itself
+    let mut names: Vec<(String, std::ffi::OsString)> = entries
         .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| !n.starts_with('.') && n.to_lowercase().ends_with(".json"))
+        .map(|e| {
+            let file = e.file_name();
+            (file.to_string_lossy().into_owned(), file)
+        })
+        .filter(|(n, _)| !n.starts_with('.') && n.to_lowercase().ends_with(".json"))
         .collect();
-    names.sort_by_key(|n| n.to_lowercase());
+    names.sort_by_key(|(n, _)| n.to_lowercase());
     let truncated = names.len() > MAX_FILES;
     names.truncate(MAX_FILES);
-    (names.into_iter().map(|name| (name.clone(), read_file(&root.join(&name)))).collect(), truncated, None)
+    (names.into_iter().map(|(name, file)| (name, read_file(&root.join(file)))).collect(), truncated, None)
 }
 
 fn read_file(path: &Path) -> std::result::Result<Layout, String> {
