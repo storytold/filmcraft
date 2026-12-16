@@ -431,3 +431,49 @@ fn lens_distortion_fill_alpha_refuses_new_keys_and_allows_removing_old_ones() {
     s.execute("effects.deleteKeyframe", json!({"clip": clip, "effect": idx, "param": "fill_alpha", "mediaTime": 0})).unwrap();
     assert_eq!(keys(&s), 0);
 }
+
+/// A value set, or the stopwatch clicked, with the playhead on the cut after a clip or later keys
+/// the clip's last frame, as Effect Controls shows it, never the tick before the clip's end that is
+/// on no frame (a second key two points from the last frame's, which the last frame never shows).
+#[test]
+fn keys_made_past_the_clip_end_land_on_its_last_frame() {
+    use filmcraft_time::Tick;
+    let item = |s: &Session, c: u64| s.active_sequence().unwrap().find_item(ClipId(c)).unwrap().1.clone();
+    let keys = |it: &filmcraft_project::TrackItem, effect: &str, param: &str| -> Vec<Tick> {
+        it.effect(effect).unwrap().param(param).unwrap().keyframes.iter().map(|k| k.time).collect()
+    };
+    // a video clip: the playhead on its cut, then ten frames past it
+    for past in [0, 10] {
+        let mut s = demo();
+        let clip = first_v1_clip(&s);
+        let rate = s.sequence_rate();
+        let it = item(&s, clip);
+        s.set_playhead(it.end() + Tick(rate.frame_duration().0 * past));
+        assert!(s.playhead() >= it.end());
+        s.execute("effects.toggleAnimation", json!({"clip": clip, "effect": "opacity", "param": "opacity"})).unwrap();
+        s.execute("effects.setParam", json!({"clip": clip, "effect": "opacity", "param": "opacity", "value": 40.0})).unwrap();
+        let it = item(&s, clip);
+        let last = rate.snap(it.end() - Tick(1));
+        assert!(last > it.start && last < it.end());
+        assert_eq!(keys(&it, "opacity", "opacity"), vec![it.effect_time_at(last)], "playhead {past} frames past the end");
+        let shown = it.effect("opacity").unwrap().param("opacity").unwrap().value_at(it.effect_time_at(last));
+        assert_eq!(shown.as_f64(), Some(40.0));
+        // Add/Remove Keyframe from the same playhead finds that key and removes it
+        let r = s.execute("effects.addKeyframe", json!({"clip": clip, "effect": "opacity", "param": "opacity"})).unwrap();
+        assert_eq!(r["added"], json!(false), "{r}");
+        assert!(keys(&item(&s, clip), "opacity", "opacity").is_empty());
+    }
+    // an audio clip whose end stands between two frames (the last one: no transition on its Out edge)
+    let mut s = demo();
+    let rate = s.sequence_rate();
+    let frame = rate.frame_duration();
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items.last().unwrap().id.0;
+    s.execute("timeline.trim", json!({"clip": clip, "edge": "out", "mode": "regular", "delta": -(frame.0 / 3)})).unwrap();
+    let it = item(&s, clip);
+    s.set_playhead(it.end() + Tick(frame.0 * 10));
+    s.execute("effects.setParam", json!({"clip": clip, "effect": "volume", "param": "level", "value": -6.0, "keyframe": true})).unwrap();
+    let it = item(&s, clip);
+    let last = rate.snap(it.end() - Tick(1)).max(it.start);
+    assert_eq!(keys(&it, "volume", "level"), vec![it.effect_time_at(last)]);
+    assert_eq!(rate.snap(last), last);
+}
