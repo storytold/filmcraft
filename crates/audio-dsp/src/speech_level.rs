@@ -12,6 +12,9 @@ pub const PHRASE_MIN_S: f32 = 0.3;
 pub const PHRASE_BRIDGE_S: f32 = 0.25;
 /// A sound this far (dB) under the clip's speech level is a breath or a noise, not a phrase.
 pub const NOT_SPEECH_DB: f64 = 15.0;
+/// Hops at or under this level (dB) are digital silence: they are left out of the clip's loud level, so a clip that
+/// is mostly silence still has its phrases told apart.
+pub const SILENCE_DB: f32 = -100.0;
 /// The most a quiet phrase is lifted (dB): more lifts the room with it.
 pub const MAX_LIFT_DB: f64 = 6.0;
 /// The most a loud phrase is turned down (dB).
@@ -28,7 +31,7 @@ pub struct Phrase {
 
 /// The phrases of a level envelope (dB per hop of `hop_s` seconds, as
 /// [`crate::ducking::envelope_db`] gives it). The loud level is the 95th percentile of the
-/// envelope; a phrase is a region of [`crate::ducking::activity`] over `loud - PHRASE_GATE_DB`, and
+/// envelope's hops over [`SILENCE_DB`]; a phrase is a region of [`crate::ducking::activity`] over `loud - PHRASE_GATE_DB`, and
 /// its level is the mean power of its hops. Regions more than [`NOT_SPEECH_DB`] under the speech
 /// level (the mean power of all region hops) are breaths and noises and are dropped. An envelope
 /// with a value that is not a number gives no phrases.
@@ -36,7 +39,10 @@ pub fn phrases(env_db: &[f32], hop_s: f32) -> Vec<Phrase> {
     if env_db.is_empty() || hop_s.is_nan() || hop_s <= 0.0 || env_db.iter().any(|v| !v.is_finite()) {
         return Vec::new();
     }
-    let mut sorted = env_db.to_vec();
+    let mut sorted: Vec<f32> = env_db.iter().copied().filter(|v| *v > SILENCE_DB).collect();
+    if sorted.is_empty() {
+        return Vec::new();
+    }
     sorted.sort_by(f32::total_cmp);
     let at = ((sorted.len() - 1) as f64 * 0.95).round() as usize;
     let Some(&loud) = sorted.get(at) else { return Vec::new() };
@@ -135,6 +141,32 @@ mod tests {
         bad[300] = f32::NAN;
         assert!(phrases(&bad, HOP).is_empty());
         assert!(phrases(&[], HOP).is_empty());
+    }
+
+    #[test]
+    fn phrases_of_a_mostly_silent_clip_stay_apart() {
+        // 20 s of digital silence with two short phrases 8 dB apart: the silence does not set the loud level, so
+        // the pause between them is not taken for part of a phrase
+        let mut e = vec![crate::ducking::FLOOR_DB; 2000];
+        e[500..540].iter_mut().for_each(|v| *v = -20.0);
+        e[1500..1540].iter_mut().for_each(|v| *v = -28.0);
+        let p = phrases(&e, HOP);
+        assert_eq!(p.len(), 2, "two phrases: {p:?}");
+        assert!(p[0].end_s < p[1].start_s && p[0].level_db > p[1].level_db, "{p:?}");
+        assert!(phrases(&[crate::ducking::FLOOR_DB; 100], HOP).is_empty(), "silence alone has no phrases");
+    }
+
+    #[test]
+    fn a_phrase_of_exactly_the_shortest_length_counts() {
+        // whole hops at the engine's 10 ms: 30 of them are the shortest phrase, 29 are not one
+        let hops = (PHRASE_MIN_S / HOP).round() as usize;
+        let with = |n: usize| {
+            let mut e = env(4.0, &[(0.5, 1.5, -20.0)]);
+            e[250..250 + n].iter_mut().for_each(|v| *v = -24.0);
+            phrases(&e, HOP).len()
+        };
+        assert_eq!(with(hops), 2, "a phrase of exactly {PHRASE_MIN_S} s is kept");
+        assert_eq!(with(hops - 1), 1, "one hop shorter is not a phrase");
     }
 
     #[test]

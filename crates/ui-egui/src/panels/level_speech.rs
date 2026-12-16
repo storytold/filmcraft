@@ -1,6 +1,6 @@
 //! Level Speech… (Clip ▸ Audio Options): a hosted form around `clip.levelSpeech`. It opens with a
 //! dry run of the selected clips, lists what each clip would get (or why it is left alone), measures
-//! again when a value changes, and OK runs the command for exactly the clips it opened for.
+//! again when a value or the project changes, and OK runs the command for exactly the clips it opened for.
 //!
 //! Above its values the dialog has a presets row: the built-in targets and the presets the user saved, which
 //! `clip.levelSpeech.presets`, `.savePreset` and `.deletePreset` list and store in the preferences. A pick sets the
@@ -178,6 +178,9 @@ struct LevelSpeechForm {
     epoch: u64,
     /// The values the list was made from.
     made_from: Values,
+    /// The project the list was made of: an edit made while the dialog is open (by automation) makes the list again,
+    /// so OK never writes for clips that changed since the list was made.
+    made_of: std::sync::Weak<filmcraft_engine::project::Project>,
     /// A strength that waits to be measured, and the time it was first seen.
     waiting: Option<(f64, f64)>,
     plan: Arc<Mutex<Plan>>,
@@ -205,13 +208,12 @@ fn store_preset(app: &mut FilmcraftApp, event: NamedPresetEvent<String>, values:
             let listed = app.session.execute(PRESETS_CMD, json!({})).map_err(|error| error.to_string())?;
             let old = listed["presets"].as_array().into_iter().flatten().find(|preset| preset["name"] == key.as_str()).cloned();
             let old = old.ok_or_else(|| tlf!("No preset \"{name}\"", name = key))?;
+            // one write: a full list is renamed too, and a refused write leaves both names as they were
             run(
                 app,
                 SAVE_PRESET_CMD,
-                json!({"name": text, "target": old["target"], "strength": old["strength"], "replaceKeyframes": old["replaceKeyframes"]}),
-            )?;
-            // the same name in another spelling was replaced by the save
-            if text.trim().to_lowercase() == key.to_lowercase() { Ok(()) } else { run(app, DELETE_PRESET_CMD, json!({"name": key})) }
+                json!({"name": text, "replaces": key, "target": old["target"], "strength": old["strength"], "replaceKeyframes": old["replaceKeyframes"]}),
+            )
         }
         NamedPresetEvent::Delete(name) => run(app, DELETE_PRESET_CMD, json!({"name": name})),
         _ => Ok(()),
@@ -234,7 +236,8 @@ impl FormOwner for LevelSpeechForm {
             let (rows, presets, built_in) = preset_lists(app);
             form.set_presets(rows, presets, built_in);
         }
-        if values == self.made_from {
+        let same_project = std::ptr::eq(self.made_of.as_ptr(), Arc::as_ptr(&app.session.project)) && self.made_of.strong_count() > 0;
+        if values == self.made_from && same_project {
             // back at the values the list is of
             self.waiting = None;
             self.plan.lock().unwrap_or_else(PoisonError::into_inner).measuring = false;
@@ -258,6 +261,7 @@ impl FormOwner for LevelSpeechForm {
         }
         *self.plan.lock().unwrap_or_else(PoisonError::into_inner) = Plan::make(app, &self.clips, values);
         self.made_from = values;
+        self.made_of = Arc::downgrade(&app.session.project);
         self.waiting = None;
         ActionDone::Stay
     }
@@ -313,6 +317,6 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value,
     });
     let (rows, values, built_in) = preset_lists(app);
     form.set_presets(rows, values, built_in);
-    let owner = LevelSpeechForm { clips, epoch: app.session.document_epoch, made_from, waiting: None, plan };
+    let owner = LevelSpeechForm { clips, epoch: app.session.document_epoch, made_from, made_of: Arc::downgrade(&app.session.project), waiting: None, plan };
     command_forms::open(app, ctx, form, Box::new(owner))
 }

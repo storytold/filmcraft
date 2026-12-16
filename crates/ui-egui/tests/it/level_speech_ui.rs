@@ -129,6 +129,26 @@ fn level_speech_lists_the_plan_and_ok_applies_it() {
     assert!(status.contains("Changed the level of 2 clip(s)") && status.contains("1 left alone"), "{status}");
 }
 
+/// An edit made while the dialog is open (here by automation) makes the list again: OK writes for the clips as they
+/// are, and the list shows that.
+#[test]
+fn level_speech_lists_again_when_the_project_changes() {
+    let (s, ids) = session(&[("quiet", 0.1), ("loud", 0.8)]);
+    let mut d = Driver::on(s);
+    d.menu("clip.levelSpeech");
+    assert!(d.dialog_open());
+    let measured = |d: &mut Driver| d.exec("clip.levelSpeech", json!({"clips": [ids[0]], "dryRun": true}))["clips"][0]["measuredLufs"].as_f64().unwrap();
+    let listed = |d: &Driver, lufs: f64| d.harness.query_all_by_label_contains(&format!("{lufs:.1} → ")).count() > 0;
+    let was = measured(&mut d);
+    assert!(listed(&d, was), "premise: the list shows the quiet clip at {was:.1} LUFS");
+    d.exec("clip.audioGain", json!({"clips": [ids[0]], "mode": "adjust", "db": 6.0}));
+    d.frames(3);
+    let now = measured(&mut d);
+    assert!(now > was + 5.0, "premise: the clip is 6 dB louder: {was} -> {now}");
+    assert!(listed(&d, now) && !listed(&d, was), "the list is of the clip as it is now");
+    d.click("levelSpeech.cancel");
+}
+
 /// A session with one selected clip of two phrases, the second 6 dB quieter after a pause: with a strength it gets
 /// level points.
 fn two_phrases() -> Session {

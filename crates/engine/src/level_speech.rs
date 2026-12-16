@@ -11,8 +11,9 @@
 //! sides it sends to the Mix, so its row reads what the Mix meter reads for the clip alone: a one-channel clip on
 //! a Standard track plays on both sides and reads about 3 LU above its file, and on a Mono track the centre of
 //! the pan law takes those 3 dB off again. In a mono sequence a clip counts as one channel, the way Loudness
-//! Auto-Match counts ([`crate::essential_sound::clip_loudness`]). The track's fader, its pan away from the
-//! centre, its effects, mute and solo, audio transitions and the Mix's own fader are not counted.
+//! Auto-Match counts ([`crate::essential_sound::clip_loudness`]). The track's input map is counted, as the mixer
+//! applies it first; the track's fader, its pan away from the centre, its effects, mute and solo, audio transitions
+//! and the Mix's own fader are not counted.
 //!
 //! The values of a run can come from a preset by name (`preset`): a built-in target, or one the user saved with
 //! `clip.levelSpeech.savePreset`. Saved presets live in the preferences ([`crate::autosave::LevelSpeechPrefs`]).
@@ -24,10 +25,11 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use filmcraft_audio_dsp::{LoudnessMeter, speech_level};
-use filmcraft_project::{AudioChannels, AudioType, ClipId, ParamKind, ParamValue, Project, Track, TrackItem};
+use filmcraft_project::{AudioChannels, AudioType, ClipId, InputMap, ParamKind, ParamValue, Project, Track, TrackItem};
 use filmcraft_render::SourceProvider;
 use filmcraft_time::Tick;
 
+use crate::autosave::LevelSpeechPreset;
 use crate::commands::{CommandSpec, NamedKeys, always, bad, bool_p, has_seq};
 use crate::{EngineError, Result, Session};
 
@@ -87,28 +89,40 @@ struct Preset {
     rest: Option<(f64, bool)>,
 }
 
-/// The presets: the built-in ones, then the user's. A preferences file may be edited by hand or damaged, so of the
-/// user's list only entries with a usable name (not empty, not too long, no built-in name, not there already) and a
-/// target that is a number are listed, at most [`MAX_USER_PRESETS`], with their values inside what the command takes.
+/// The presets: the built-in ones, then the user's ([`usable_presets`]).
 fn presets(s: &Session) -> Vec<Preset> {
     let mut all: Vec<Preset> = BUILT_IN_PRESETS.iter().map(|(name, target)| Preset { name: (*name).to_string(), target: *target, rest: None }).collect();
-    for saved in &s.prefs.level_speech.user_presets {
-        if all.len() >= BUILT_IN_PRESETS.len() + MAX_USER_PRESETS {
+    all.extend(usable_presets(&s.prefs.level_speech.user_presets).into_iter().map(|x| Preset {
+        name: x.name,
+        target: x.target,
+        rest: Some((x.strength, x.replace_keyframes)),
+    }));
+    all
+}
+
+/// Of the user's saved presets, the ones that are used. A preferences file may be edited by hand or damaged, so only
+/// entries with a usable name (not empty, not too long, no built-in name, not there already) and a target that is a
+/// number are kept, at most [`MAX_USER_PRESETS`], with their values inside what the command takes. The preferences
+/// keep no others, whichever way they are written ([`crate::autosave::Preferences`] clamps with it).
+pub(crate) fn usable_presets(saved: &[LevelSpeechPreset]) -> Vec<LevelSpeechPreset> {
+    let mut out: Vec<LevelSpeechPreset> = Vec::new();
+    for x in saved {
+        if out.len() >= MAX_USER_PRESETS {
             break;
         }
-        let name = saved.name.trim();
-        let usable = !name.is_empty() && name.chars().count() <= MAX_PRESET_NAME && saved.target.is_finite();
-        if !usable || all.iter().any(|p| same_name(&p.name, name)) {
+        let name = x.name.trim();
+        let usable = !name.is_empty() && name.chars().count() <= MAX_PRESET_NAME && x.target.is_finite();
+        if !usable || BUILT_IN_PRESETS.iter().any(|(built_in, _)| same_name(built_in, name)) || out.iter().any(|p| same_name(&p.name, name)) {
             continue;
         }
-        let strength = if saved.strength.is_finite() { saved.strength.clamp(0.0, 100.0) } else { 0.0 };
-        all.push(Preset {
+        out.push(LevelSpeechPreset {
             name: name.to_string(),
-            target: saved.target.clamp(TARGET_MIN_LUFS, TARGET_MAX_LUFS),
-            rest: Some((strength, saved.replace_keyframes)),
+            target: x.target.clamp(TARGET_MIN_LUFS, TARGET_MAX_LUFS),
+            strength: if x.strength.is_finite() { x.strength.clamp(0.0, 100.0) } else { 0.0 },
+            replace_keyframes: x.replace_keyframes,
         });
     }
-    all
+    out
 }
 
 /// Preset names are one name whatever their case.
@@ -187,7 +201,8 @@ fn list_presets(s: &mut Session, _: &Value) -> Result<Value> {
 }
 
 /// `clip.levelSpeech.savePreset`: keeps the three values under `name` in the preferences; a preset of the user with
-/// that name is replaced. The project is not touched.
+/// that name is replaced. With `replaces` it renames that preset of the user in the same write, so a full list can be
+/// renamed. The project is not touched.
 fn save_preset(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = SAVE_PRESET_CMD;
     let name = p.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "need `name`"))?.to_string();
@@ -200,25 +215,28 @@ fn save_preset(s: &mut Session, p: &Value) -> Result<Value> {
     if BUILT_IN_PRESETS.iter().any(|(built_in, _)| same_name(built_in, &name)) {
         return Err(bad(cmd, format!("`{name}` is a built-in preset name")));
     }
+    let replaces = match p.get("replaces") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_str().map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(cmd, "`replaces` must be the name of a preset"))?.to_string()),
+    };
     let target = target_p(cmd, p)?.ok_or_else(|| bad(cmd, "need `target` (LUFS)"))?;
     let strength = strength_p(cmd, p)?.unwrap_or(0.0);
     let replace_keyframes = replace_p(cmd, p)?.unwrap_or(false);
     // what stays of the list is what is listed: entries a damaged file held beside them are dropped with this save
-    let mut kept: Vec<crate::autosave::LevelSpeechPreset> = presets(s)
-        .into_iter()
-        .filter(|x| !same_name(&x.name, &name))
-        .filter_map(|x| {
-            x.rest.map(|(strength, replace_keyframes)| crate::autosave::LevelSpeechPreset { name: x.name, target: x.target, strength, replace_keyframes })
-        })
-        .collect();
+    let listed = usable_presets(&s.prefs.level_speech.user_presets);
+    if let Some(old) = &replaces
+        && !listed.iter().any(|x| same_name(&x.name, old))
+    {
+        return Err(bad(cmd, format!("no preset `{old}` of the user")));
+    }
+    let mut kept: Vec<LevelSpeechPreset> =
+        listed.into_iter().filter(|x| !same_name(&x.name, &name) && !replaces.as_deref().is_some_and(|old| same_name(&x.name, old))).collect();
     if kept.len() >= MAX_USER_PRESETS {
         return Err(bad(cmd, format!("at most {MAX_USER_PRESETS} presets can be saved; delete one first")));
     }
-    kept.push(crate::autosave::LevelSpeechPreset { name: name.clone(), target, strength, replace_keyframes });
-    let mut prefs = s.prefs.clone();
-    prefs.level_speech.user_presets = kept;
-    s.set_prefs(prefs).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
-    Ok(json!({"saved": name, "target": target, "strength": strength, "replaceKeyframes": replace_keyframes}))
+    kept.push(LevelSpeechPreset { name: name.clone(), target, strength, replace_keyframes });
+    store_presets(s, kept)?;
+    Ok(json!({"saved": name, "replaced": replaces, "target": target, "strength": strength, "replaceKeyframes": replace_keyframes}))
 }
 
 /// `clip.levelSpeech.deletePreset`: removes a preset of the user.
@@ -228,14 +246,26 @@ fn delete_preset(s: &mut Session, p: &Value) -> Result<Value> {
     if BUILT_IN_PRESETS.iter().any(|(built_in, _)| same_name(built_in, &name)) {
         return Err(bad(cmd, format!("`{name}` is a built-in preset and cannot be deleted")));
     }
-    let mut prefs = s.prefs.clone();
-    let before = prefs.level_speech.user_presets.len();
-    prefs.level_speech.user_presets.retain(|x| !same_name(x.name.trim(), &name));
-    if prefs.level_speech.user_presets.len() == before {
+    let mut list = s.prefs.level_speech.user_presets.clone();
+    let before = list.len();
+    list.retain(|x| !same_name(x.name.trim(), &name));
+    if list.len() == before {
         return Err(bad(cmd, format!("no preset `{name}`")));
     }
-    s.set_prefs(prefs).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
+    store_presets(s, list)?;
     Ok(json!({"deleted": name}))
+}
+
+/// Writes the user's presets to the preferences. When the preferences file cannot be written the list stays as it
+/// was, so what the commands and the dialog list is what the file holds.
+fn store_presets(s: &mut Session, list: Vec<LevelSpeechPreset>) -> Result<()> {
+    let before = s.prefs.level_speech.clone();
+    let mut prefs = s.prefs.clone();
+    prefs.level_speech.user_presets = list;
+    s.set_prefs(prefs).map_err(|e| {
+        s.prefs.level_speech = before;
+        EngineError::Other(format!("saving preferences: {e}"))
+    })
 }
 
 /// Whether the clip plays one source channel on both sides; `None` when it has no sound to
@@ -346,11 +376,16 @@ impl Ear<'_> {
     fn listen(&self, item: &TrackItem, envelope: bool) -> Option<(Level, Vec<f32>)> {
         let Some(heard) = self.heard else { return self.render(item, envelope) };
         // everything the render reads of the clip and of its track, and which reading of its file it plays: a file
-        // read again after it changed on disk, a relink or switched proxies are another sound under the same project
+        // read again after it changed on disk or a relink (the pool's generation), and proxies switched on or off (the
+        // pool reads a proxy's audio then), are another sound under the same project
         let Ok(clip) = serde_json::to_string(item) else { return self.render(item, envelope) };
         let media = self.project.resolve_media(item.item).map_or(item.item, |(owner, _, _)| owner);
         let read = self.pool.source_generation(media);
-        let key = format!("{clip}|{read}|{:?}|{:?}|{}|{}|{:?}", self.track.kind, self.track.channels, self.sr, self.mono, self.reading);
+        let proxies = self.pool.use_proxies();
+        let key = format!(
+            "{clip}|{read}|{proxies}|{:?}|{:?}|{:?}|{}|{}|{:?}",
+            self.track.kind, self.track.channels, self.track.mixer.input_map, self.sr, self.mono, self.reading
+        );
         if let Some(known) = heard.borrow().get(&key) {
             return known.clone();
         }
@@ -380,8 +415,21 @@ impl Ear<'_> {
         let mut pos = first;
         while pos < end {
             let n = ((end - pos) as usize).min(chunk);
-            let buf = filmcraft_render::audio::track_input(self.project, &alone, pos, n, sr, self.sources);
-            let [left, right] = buf.channels.as_slice() else { return None };
+            let mut buf = filmcraft_render::audio::track_input(self.project, &alone, pos, n, sr, self.sources);
+            let [left, right] = buf.channels.as_mut_slice() else { return None };
+            // the track's input map, as the mixer applies it before anything else of the track
+            match self.track.mixer.input_map {
+                InputMap::Stereo => {}
+                InputMap::Left => right.iter_mut().zip(left.iter()).for_each(|(r, l)| *r = *l),
+                InputMap::Right => left.iter_mut().zip(right.iter()).for_each(|(l, r)| *l = *r),
+                InputMap::Swap => std::mem::swap(left, right),
+                InputMap::Mono => left.iter_mut().zip(right.iter_mut()).for_each(|(l, r)| {
+                    let m = (*l + *r) * 0.5;
+                    *l = m;
+                    *r = m;
+                }),
+            }
+            let (left, right) = (&*left, &*right);
             if left.iter().chain(right).any(|v| !v.is_finite()) {
                 return None;
             }
@@ -582,6 +630,9 @@ fn gain_change(level: &Level, target: f64) -> (f64, Option<&'static str>) {
     if allowed < want {
         // rounded down, so the peak stays under the ceiling
         ((allowed * 100.0).floor() / 100.0, Some(if headroom <= MAX_BOOST_DB { "peak" } else { "boost" }))
+    } else if round_db(want) > headroom {
+        // the boost fits, but rounded to hundredths it would not: rounded down instead
+        ((want * 100.0).floor() / 100.0, None)
     } else {
         (round_db(want), None)
     }
@@ -599,14 +650,23 @@ fn middle_level(levels: &[f64]) -> Option<f64> {
     sorted.get(sorted.len() / 2).copied()
 }
 
-/// The clips the command acts on: `clips`, else every clip of `track`, else the selection.
+/// The clips the command acts on: exactly the clips named (`clips`, or one `clip`), else every clip of `track`, else
+/// the selection with its linked partners.
 fn clips_p(s: &Session, p: &Value) -> Result<Vec<ClipId>> {
     let track = crate::commands::track_p(s, p, "track", CMD)?;
-    let named = p.get("clips").is_some_and(|v| !v.is_null()) || p.get("clip").is_some_and(|v| !v.is_null());
+    let clips = p.get("clips").filter(|v| !v.is_null());
+    let clip = p.get("clip").filter(|v| !v.is_null());
+    let named = clips.is_some() || clip.is_some();
     match track {
         Some(_) if named => Err(bad(CMD, "give either `clips` or `track`, not both")),
         Some(id) => Ok(s.active_sequence().and_then(|q| q.track(id)).map(|t| t.items.iter().map(|i| i.id).collect()).unwrap_or_default()),
-        None => Ok(crate::essential_sound::targets(s, p)),
+        // a list that is not one is refused, never read as the selection, and no linked partner is added to it
+        None if named => match clips {
+            Some(v) => v.as_array().and_then(|a| a.iter().map(|x| x.as_u64().map(ClipId)).collect::<Option<Vec<_>>>()),
+            None => clip.and_then(Value::as_u64).map(|c| vec![ClipId(c)]),
+        }
+        .ok_or_else(|| bad(CMD, "`clips` must be a list of clip ids, `clip` one clip id")),
+        None => Ok(crate::essential_sound::targets(s, &json!({}))),
     }
 }
 
@@ -712,11 +772,11 @@ fn level_speech(s: &mut Session, p: &Value) -> Result<Value> {
             // the curve lifts a soft phrase, and a click in it (a plosive, a lip smack) goes up with
             // it: then the clip is turned down until its true peak is no higher than the ceiling, or
             // than it was before the run when it was over the ceiling already
-            let (change, limited) = match &curved {
+            let (change, limited, peak_cut) = match &curved {
                 Some(after) if change > PEAK_CEILING_DB.max(level.peak_db) - after.peak_db => {
-                    (((PEAK_CEILING_DB.max(level.peak_db) - after.peak_db) * 100.0).floor() / 100.0, Some("peak"))
+                    (((PEAK_CEILING_DB.max(level.peak_db) - after.peak_db) * 100.0).floor() / 100.0, Some("peak"), true)
                 }
-                _ => (change, limited),
+                _ => (change, limited, false),
             };
             // clip gain is applied last and is linear, so the level moves by exactly the change
             let wanted = item.gain_db + change;
@@ -732,7 +792,8 @@ fn level_speech(s: &mut Session, p: &Value) -> Result<Value> {
                 rows.push(row);
                 continue;
             }
-            let gain = if change.abs() < NO_CHANGE_DB { item.gain_db } else { gain };
+            // a change too small to hear is left out, but not the cut that keeps the curve's peak under the ceiling
+            let gain = if change.abs() < NO_CHANGE_DB && !peak_cut { item.gain_db } else { gain };
             let change = gain - item.gain_db;
             row["gainDb"] = json!(gain);
             row["resultLufs"] = json!(heard_at.lufs + change);
@@ -790,7 +851,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Level Speech…",
             menu: &["Clip", "Audio Options"],
             shortcut: None,
-            params: r#"{"clips":[id]?,"track":"A1"?,"preset":str?,"target":lufs?,"strength":0..100?,"replaceKeyframes":bool?,"dryRun":bool?} (moves each speech clip to the target loudness with clip gain, one undo step; the clips named, or every clip of `track`, or the selection; `target` defaults to the Dialogue loudness target; `strength` above 0 also evens out the phrases inside each clip with Volume keyframes, keeping keyframes that are already there unless `replaceKeyframes`; `dryRun` changes nothing and answers the same rows; a row with `skipped` was left alone and says why)"#,
+            params: r#"{"clips":[id]?,"track":"A1"?,"preset":str?,"target":lufs?,"strength":0..100?,"replaceKeyframes":bool?,"dryRun":bool?} (moves each speech clip to the target loudness with clip gain, one undo step; exactly the clips named, or every clip of `track`, or the selection with its linked clips; `target` defaults to the Dialogue loudness target; `strength` above 0 also evens out the phrases inside each clip with Volume keyframes, keeping keyframes that are already there unless `replaceKeyframes`; `dryRun` changes nothing and answers the same rows; a row with `skipped` was left alone and says why)"#,
             enabled: has_seq,
             run: level_speech,
             journal: true,
@@ -812,7 +873,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Save Level Speech Preset",
             menu: &[],
             shortcut: None,
-            params: r#"{"name":str,"target":lufs,"strength":0..100?,"replaceKeyframes":bool?} (keeps the values under `name` in the preferences, replacing a preset of the user with that name; the project is not changed)"#,
+            params: r#"{"name":str,"target":lufs,"strength":0..100?,"replaceKeyframes":bool?,"replaces":str?} (keeps the values under `name` in the preferences, replacing a preset of the user with that name; `replaces` renames that preset of the user to `name` in the same write; the project is not changed)"#,
             enabled: always,
             run: save_preset,
             journal: true,
@@ -830,4 +891,19 @@ pub fn commands() -> Vec<CommandSpec> {
             named: NamedKeys::NONE,
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A boost that fits under the ceiling as asked, but not once it is rounded to hundredths, is rounded down.
+    #[test]
+    fn a_rounded_boost_stays_under_the_peak_ceiling() {
+        for (lufs, peak_db) in [(-20.056, -1.058), (-20.054, -1.055), (-23.003, -1.004), (-20.5, -3.0)] {
+            let (change, _) = gain_change(&Level { lufs, peak_db }, -20.0);
+            assert!(peak_db + change <= PEAK_CEILING_DB + 1e-12, "{lufs} LUFS peaking at {peak_db} dBTP gets {change} dB and peaks over the ceiling");
+            assert!(change >= 0.0 && change <= -20.0 - lufs + 1e-12, "{lufs} LUFS gets {change} dB, a boost no larger than asked for");
+        }
+    }
 }

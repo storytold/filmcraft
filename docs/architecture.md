@@ -561,19 +561,21 @@ clip.levelSpeech   each clip alone through render::audio::track_input → BS.177
   level keyframes that replace earlier ones.
 - **Level Speech** (`engine::level_speech`, Clip ▸ Audio Options ▸ Level Speech…) is independent of the
   audio type and of Auto-Match. It renders each selected clip alone on a copy of its track with the
-  mixer's own clip path (clip gain, clip effects, Volume, Channel Volume, Panner), one second at a time,
-  measures BS.1770 loudness (a clip that plays one source channel as one channel, as Auto-Match counts)
-  and writes ordinary clip gain so the clip reaches the target, in one undo step. A boost stops at a true
+  mixer's own clip path (clip gain, clip effects, Volume, Channel Volume, Panner) and the track's input map,
+  one second at a time, measures BS.1770 loudness and writes ordinary clip gain so the clip reaches the
+  target, in one undo step. The reading goes by the sequence's Mix: in a stereo sequence a clip is read as
+  the two sides it sends to the Mix, so its row reads what the Mix meter reads for the clip alone; in a mono
+  sequence a clip counts as one channel, as Auto-Match counts. A boost stops at a true
   peak of −1 dBFS and at +20 dB and never turns into a cut; when the phrase curve below lifts the true peak
-  over −1 dBFS (a click in a soft phrase), the clip is turned down until it is under again. Clips with no speech (silent, under −50 LUFS,
+  (a click in a soft phrase), the clip is turned down until its peak is no higher than −1 dBFS, or than it was
+  before the run when it was over −1 dBFS already. Clips with no speech (silent, under −50 LUFS,
   or more than 20 LU under the middle clip of the run, such as a breath or room noise), clips that do not
   play, locked or 5.1 tracks, nested sequences and clips typed Music, SFX or Ambience are left alone with a
   reason. With a strength above 0 the phrases inside each clip (`audio_dsp::speech_level`: regions of the
   10 ms level envelope within 25 dB of its loud level, sounds 15 dB under the speech level dropped) move
   towards the clip's own speech level with linear Volume keyframes (at most +6 / −12 dB); a clip that
-  already has Volume keyframes keeps them unless `replaceKeyframes`. The track fader, track effects and
-  the Mix are not counted: on a Standard track a one-channel clip plays on both sides, so the Mix meter
-  reads 3 LU above the target there. Running Auto-Match afterwards changes the level again.
+  already has Volume keyframes keeps them unless `replaceKeyframes`. The track fader, track pan, track
+  effects and the Mix's fader are not counted. Running Auto-Match afterwards changes the level again.
 - **Presets** (our own names and values) per type; user presets are saved in preferences
   (`essentialSound.userPresets`). Music remixing to a duration is Clip ▸ Remix (§5.1.3).
 - **Enhance Speech** is a DSP chain (high-pass, de-mud, presence and air EQ, expander, compressor), not a

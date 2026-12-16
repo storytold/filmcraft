@@ -1038,3 +1038,91 @@ fn presets_of_a_hand_edited_preferences_file_are_bounded() {
     assert_eq!(listed.iter().filter(|x| x["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("p7"))).count(), 1, "one preset per name");
     assert!(s.execute("clip.levelSpeech.savePreset", json!({"name": "one more", "target": -18.0})).is_err(), "a full list takes no more");
 }
+
+/// A clip list that is not one is refused, not read as the selection; and the clips named are exactly the ones
+/// changed, not their linked partners. The selection still brings its linked clips.
+#[test]
+fn named_clips_are_exactly_the_clips_changed() {
+    let mut s = session(2, "Standard");
+    let a1 = place(&mut s, "a1", stereo_wav(&speech(4.0, 0.1, |_| true)), "A1", 0.0);
+    let a2 = place(&mut s, "a2", stereo_wav(&speech(4.0, 0.1, |_| true)), "A2", 0.0);
+    s.execute("clip.link", json!({"clips": [a1.0, a2.0]})).unwrap();
+    assert!(item(&s, a1).link.is_some() && item(&s, a1).link == item(&s, a2).link, "fixture: the two clips are linked");
+    assert!(s.state.linked_selection, "fixture: Linked Selection is on");
+    s.execute("timeline.select", json!({"clips": [a1.0], "add": false, "toggle": false})).unwrap();
+    for bad in [json!({"clips": "A1"}), json!({"clips": [a1.0, "x"]}), json!({"clip": "A1"})] {
+        let mut call = bad.clone();
+        call["target"] = json!(-20.0);
+        assert!(s.execute(CMD, call).is_err(), "{bad} is refused");
+    }
+    assert!(item(&s, a1).gain_db == 0.0 && item(&s, a2).gain_db == 0.0, "a refused call changes nothing");
+    let r = s.execute(CMD, json!({"clips": [a1.0], "target": -20.0})).unwrap();
+    assert_eq!(rows(&r).len(), 1, "one row, for the clip named: {r}");
+    assert!(item(&s, a1).gain_db > 0.0 && item(&s, a2).gain_db == 0.0, "only the clip named changed");
+    s.execute("edit.undo", json!({})).unwrap();
+    let r = s.execute(CMD, json!({"target": -20.0, "dryRun": true})).unwrap();
+    assert_eq!(rows(&r).len(), 2, "the selection brings its linked clip: {r}");
+}
+
+/// The track's input map is the first thing the mixer does to a clip: a clip that plays only on the side the map
+/// leaves out is silent in the Mix, and is read that way.
+#[test]
+fn the_track_input_map_is_counted() {
+    let mut s = session(2, "Standard");
+    let c = place(&mut s, "voice", mono_wav(&speech(4.0, 0.25, |_| true)), "A1", 0.0);
+    s.execute("effects.setParam", json!({"clip": c.0, "effect": "panner", "param": "balance", "value": -100.0})).unwrap();
+    let before = s.execute(CMD, json!({"clips": [c.0], "target": -20.0, "dryRun": true})).unwrap();
+    assert!(row(&before, c)["skipped"].is_null(), "fixture: panned left, the clip plays: {before}");
+    s.execute("mixer.setStrip", json!({"strip": "A1", "inputMap": "Right"})).unwrap();
+    assert!(rms(&mix(&s, 0.0, 4.0)[0]) < 1e-4, "fixture: with the right side mapped to both, the Mix is silent");
+    let after = s.execute(CMD, json!({"clips": [c.0], "target": -20.0, "dryRun": true})).unwrap();
+    assert_eq!(skipped(&after, c), "no speech found", "the clip is read as the Mix plays it: {after}");
+}
+
+/// A preset is renamed in one write, also when the list is full; a write the preferences file refuses leaves the
+/// list as it was, so what is listed is what the file holds.
+#[test]
+fn presets_are_renamed_in_one_write_and_a_refused_write_keeps_the_list() {
+    let (mut s, _) = three_sentences();
+    let save = "clip.levelSpeech.savePreset";
+    for n in 0..crate::level_speech::MAX_USER_PRESETS {
+        s.execute(save, json!({"name": format!("p{n}"), "target": -18.0})).unwrap();
+    }
+    assert!(s.execute(save, json!({"name": "one more", "target": -18.0})).is_err(), "premise: the list is full");
+    s.execute(save, json!({"name": "renamed", "replaces": "p3", "target": -17.0})).unwrap();
+    let names: Vec<String> = presets(&mut s).iter().filter(|x| x["builtIn"] == false).map(|x| x["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names.len(), crate::level_speech::MAX_USER_PRESETS, "{names:?}");
+    assert!(names.contains(&"renamed".to_string()) && !names.contains(&"p3".to_string()), "{names:?}");
+    assert!(s.execute(save, json!({"name": "x", "replaces": "nope", "target": -17.0})).is_err(), "renaming a preset that is not there");
+
+    // a preferences file that cannot be written: a file stands where its folder should be
+    let file = std::env::temp_dir().join(format!("fc-level-speech-presets-{}", std::process::id()));
+    std::fs::write(&file, "").unwrap();
+    s.prefs_path = Some(file.join("preferences.json"));
+    let kept = s.prefs.level_speech.clone();
+    assert!(s.execute("clip.levelSpeech.deletePreset", json!({"name": "p0"})).is_err(), "the write is refused");
+    assert!(s.execute(save, json!({"name": "p1", "target": -30.0})).is_err());
+    assert_eq!(s.prefs.level_speech, kept, "the list is what it was");
+    let _ = std::fs::remove_file(&file);
+}
+
+/// Presets written past the preset commands (`prefs.set`, a hand-edited file) are held to the same limits, and a
+/// preset that is not one is dropped alone: the rest of the preferences stay.
+#[test]
+fn presets_written_any_way_are_bounded_and_a_bad_one_costs_nothing_else() {
+    use crate::autosave::Preferences;
+    use crate::level_speech::{MAX_PRESET_NAME, MAX_USER_PRESETS};
+    let many: Vec<Value> = (0..MAX_USER_PRESETS + 5).map(|n| json!({"name": format!("p{n}"), "target": -18.0})).collect();
+    let mut prefs = Preferences::default();
+    prefs.set("levelSpeech.userPresets", Value::Array(many.clone())).unwrap();
+    assert_eq!(prefs.level_speech.user_presets.len(), MAX_USER_PRESETS, "prefs.set stores no more than the commands keep");
+    prefs.set("levelSpeech.userPresets", json!([{"name": "y".repeat(MAX_PRESET_NAME + 1), "target": -18.0}])).unwrap();
+    assert!(prefs.level_speech.user_presets.is_empty(), "nor a name that is too long");
+
+    let mut file = Preferences::default().to_value();
+    file["playback"]["prerollSeconds"] = json!(4.0);
+    file["levelSpeech"]["userPresets"] = json!([42, {"name": "kept", "target": -18.0}, {"name": 5}]);
+    let read = Preferences::from_value(file);
+    assert_eq!(read.playback.preroll_seconds, 4.0, "the other preferences are kept");
+    assert_eq!(read.level_speech.user_presets.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["kept"], "only the bad presets are dropped");
+}
