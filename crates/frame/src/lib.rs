@@ -46,8 +46,74 @@ impl Chroma {
     }
 }
 
+/// A decoder's NV12 textures, with an explicit CPU materialization path.
+pub trait Nv12Surface: std::fmt::Debug + Send + Sync {
+    fn textures(&self) -> &dyn std::any::Any;
+    fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String>;
+}
+
+/// A resident picture that is decoded again on the CPU when its planes cannot be downloaded
+/// ([`VideoFrame::with_cpu_recovery`]); the GPU keeps sampling the device's textures.
+struct Recovering {
+    inner: Arc<dyn Nv12Surface>,
+    size: (u32, u32),
+    recover: Box<dyn Fn(&str) -> Result<VideoFrame, String> + Send + Sync>,
+    /// The planes once got (the device's or the CPU's), failure included: one CPU decode per picture
+    planes: std::sync::OnceLock<Result<[Arc<Vec<u8>>; 3], String>>,
+}
+
+impl std::fmt::Debug for Recovering {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Recovering").field("inner", &self.inner).field("size", &self.size).finish_non_exhaustive()
+    }
+}
+
+impl Nv12Surface for Recovering {
+    fn textures(&self) -> &dyn std::any::Any {
+        self.inner.textures()
+    }
+
+    fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
+        self.planes
+            .get_or_init(|| {
+                let cause = match self.inner.download() {
+                    Ok(planes) => return Ok(planes),
+                    Err(cause) => cause,
+                };
+                let cpu = (self.recover)(&cause)?;
+                match cpu.data {
+                    PixelData::Yuv8 { planes, chroma: Chroma::C420, alpha: None } if (cpu.width, cpu.height) == self.size => Ok(planes),
+                    _ => Err(format!("the picture decoded again on the CPU does not match the device picture ({cause})")),
+                }
+            })
+            .clone()
+    }
+}
+
+thread_local! {
+    static RESIDENT_NV12: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Only the GPU layer planner may request resident pictures from a media source.
+pub fn with_resident_nv12<R>(enabled: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RESIDENT_NV12.with(|scope| scope.set(self.0));
+        }
+    }
+    let _restore = Restore(RESIDENT_NV12.with(|scope| scope.replace(enabled)));
+    f()
+}
+
+pub fn wants_resident_nv12() -> bool {
+    RESIDENT_NV12.with(std::cell::Cell::get)
+}
+
 #[derive(Clone, Debug)]
 pub enum PixelData {
+    /// Device-resident NV12, resolved by the source before returning to CPU consumers.
+    Nv12(Arc<dyn Nv12Surface>),
     /// Straight-alpha, sRGB/709-encoded RGBA, 8 bits per channel.
     Rgba8(Arc<Vec<u8>>),
     /// Premultiplied, linear-light RGBA f32 (compositor working format).
@@ -119,8 +185,30 @@ impl VideoFrame {
         self
     }
 
+    /// This frame, with a device-resident picture falling back to `recover` when the device cannot
+    /// give its planes up: `recover` gets the download's error and returns the same picture decoded on
+    /// the CPU. A frame of any other kind is returned as it is.
+    pub fn with_cpu_recovery(self, recover: impl Fn(&str) -> Result<VideoFrame, String> + Send + Sync + 'static) -> VideoFrame {
+        match self.data {
+            PixelData::Nv12(inner) => {
+                let size = (self.width, self.height);
+                VideoFrame { data: PixelData::Nv12(Arc::new(Recovering { inner, size, recover: Box::new(recover), planes: Default::default() })), ..self }
+            }
+            _ => self,
+        }
+    }
+
+    /// Return CPU pixels, retaining the original frame metadata.
+    pub fn cpu_pixels(&self) -> Result<VideoFrame, String> {
+        match &self.data {
+            PixelData::Nv12(surface) => Ok(Self { data: PixelData::Yuv8 { planes: surface.download()?, chroma: Chroma::C420, alpha: None }, ..self.clone() }),
+            _ => Ok(self.clone()),
+        }
+    }
+
     pub fn format_label(&self) -> String {
         match &self.data {
+            PixelData::Nv12(_) => "YUV 4:2:0 8-bit".into(),
             PixelData::Rgba8(_) => "RGBA 8-bit".into(),
             PixelData::RgbaF32(_) => "RGBA 32-bit float".into(),
             PixelData::Yuv8 { chroma, .. } => format!("YUV {} 8-bit", chroma.label()),
@@ -131,6 +219,7 @@ impl VideoFrame {
     /// Approximate memory footprint in bytes (for caches).
     pub fn byte_size(&self) -> usize {
         match &self.data {
+            PixelData::Nv12(_) => self.width as usize * self.height as usize * 3 / 2,
             PixelData::Rgba8(d) => d.len(),
             PixelData::RgbaF32(d) => d.len() * 4,
             PixelData::Yuv8 { planes, alpha, .. } => planes.iter().map(|p| p.len()).sum::<usize>() + alpha.as_ref().map_or(0, |a| a.len()),
@@ -179,7 +268,7 @@ impl VideoFrame {
                     alpha: alpha.as_ref().map(|a| Arc::new(box_plane(a, w, h, ow, oh, n))),
                 }
             }
-            PixelData::Rgba8(_) | PixelData::RgbaF32(_) => return None,
+            PixelData::Rgba8(_) | PixelData::RgbaF32(_) | PixelData::Nv12(_) => return None,
         };
         Some(VideoFrame { width: ow as u32, height: oh as u32, data, color: self.color, par: self.par, pts: self.pts })
     }
@@ -192,6 +281,7 @@ impl VideoFrame {
         let (w, h) = (self.width as usize, self.height as usize);
         let (sx, sy) = match &self.data {
             PixelData::Yuv8 { chroma, .. } | PixelData::Yuv16 { chroma, .. } => chroma.shifts(),
+            PixelData::Nv12(_) => Chroma::C420.shifts(),
             PixelData::Rgba8(_) | PixelData::RgbaF32(_) => (0, 0),
         };
         let (mx, my) = ((1usize << sx) - 1, (1usize << sy) - 1);
@@ -204,6 +294,8 @@ impl VideoFrame {
             (r.x >> sx, r.y >> sy, r.w.div_ceil(1 << sx).min(cw - (r.x >> sx).min(cw)), r.h.div_ceil(1 << sy).min(ch - (r.y >> sy).min(ch)))
         };
         let data = match &self.data {
+            // only a real crop needs the picture on the CPU
+            PixelData::Nv12(_) => return self.cpu_pixels().map_or_else(|_| Self::transparent_f32(r.w as u32, r.h as u32), |cpu| cpu.cropped(region)),
             PixelData::Rgba8(d) => PixelData::Rgba8(Arc::new(crop_plane(d, w, h, 4, r))),
             PixelData::RgbaF32(d) => PixelData::RgbaF32(Arc::new(crop_plane(d, w, h, 4, r))),
             PixelData::Yuv8 { planes, chroma, alpha } => {
@@ -250,20 +342,31 @@ impl VideoFrame {
         }
         let (w, h) = (self.width as usize, self.height as usize);
         let data = match &self.data {
+            PixelData::Nv12(_) => {
+                return self.cpu_pixels().map_or_else(
+                    |_| {
+                        Self::transparent_f32(
+                            if q.is_multiple_of(2) { self.width } else { self.height },
+                            if q.is_multiple_of(2) { self.height } else { self.width },
+                        )
+                    },
+                    |cpu| cpu.rotated(quarter_turns),
+                );
+            }
             PixelData::Rgba8(d) => PixelData::Rgba8(Arc::new(rotate_plane(d, w, h, 4, q))),
             PixelData::RgbaF32(d) => PixelData::RgbaF32(Arc::new(rotate_plane(d, w, h, 4, q))),
             PixelData::Yuv8 { planes, chroma, alpha } => {
-                let (c, chroma) = rotate_chroma(planes, *chroma, w, h, q);
+                let ([cb, cr], chroma) = rotate_chroma(planes, *chroma, w, h, q);
                 PixelData::Yuv8 {
-                    planes: [Arc::new(rotate_plane(&planes[0], w, h, 1, q)), Arc::new(c[0].clone()), Arc::new(c[1].clone())],
+                    planes: [Arc::new(rotate_plane(&planes[0], w, h, 1, q)), Arc::new(cb), Arc::new(cr)],
                     chroma,
                     alpha: alpha.as_ref().map(|a| Arc::new(rotate_plane(a, w, h, 1, q))),
                 }
             }
             PixelData::Yuv16 { planes, chroma, bits, alpha } => {
-                let (c, chroma) = rotate_chroma(planes, *chroma, w, h, q);
+                let ([cb, cr], chroma) = rotate_chroma(planes, *chroma, w, h, q);
                 PixelData::Yuv16 {
-                    planes: [Arc::new(rotate_plane(&planes[0], w, h, 1, q)), Arc::new(c[0].clone()), Arc::new(c[1].clone())],
+                    planes: [Arc::new(rotate_plane(&planes[0], w, h, 1, q)), Arc::new(cb), Arc::new(cr)],
                     chroma,
                     bits: *bits,
                     alpha: alpha.as_ref().map(|a| Arc::new(rotate_plane(a, w, h, 1, q))),
@@ -317,6 +420,74 @@ impl VideoFrame {
         (r, out)
     }
 
+    /// The picture after `n`×`n` box decimation ([`VideoFrame::decimated_size`]) as opaque sRGB
+    /// RGBA8, for an opaque 8-bit Y'CbCr frame (`None` for any other): byte for byte what its linear
+    /// picture ([`VideoFrame::to_linear_f32_decimated`]) gives through [`linear_to_srgb_u8`] with
+    /// alpha 255, without the 16 bytes per pixel of floats in between. R' and B' are tabulated per
+    /// code pair as the float conversion does (at full size already as bytes); G' goes through the
+    /// table of its quantised signal.
+    pub fn to_opaque_srgb8(&self, n: usize) -> Option<Vec<u8>> {
+        let PixelData::Yuv8 { planes, chroma, alpha: None } = &self.data else { return None };
+        let (w, h) = (self.width as usize, self.height as usize);
+        let (sx, sy) = chroma.shifts();
+        let (cw, ch) = (w.div_ceil(1 << sx), h.div_ceil(1 << sy));
+        if w == 0 || h == 0 || planes[0].len() < w * h || planes[1].len() < cw * ch || planes[2].len() < cw * ch {
+            return None;
+        }
+        let n = self.bounded_decimation(n);
+        let (ow, oh) = self.decimated_size(n);
+        let info = self.color;
+        let lin: Vec<f32> = (0..4096).map(|i| to_linear(i as f32 / 4095.0, info.transfer)).collect();
+        let at = |v: f32| (v.clamp(0.0, 1.0) * 4095.0 + 0.5) as usize;
+        let ytab: Vec<f32> = (0..256).map(|v| normalize_y(v, 8, info.range)).collect();
+        let ctab: Vec<f32> = (0..256).map(|v| normalize_c(v, 8, info.range)).collect();
+        let (kr, kb) = info.matrix.kr_kb();
+        let kg = 1.0 - kr - kb;
+        let (cr_r, cb_b) = (2.0 * (1.0 - kr), 2.0 * (1.0 - kb));
+        let (cr_g, cb_g) = (cr_r * kr / kg, cb_b * kb / kg);
+        let pair =
+            |f: &(dyn Fn(f32, f32) -> f32 + Sync)| -> Vec<f32> { (0..1usize << 16).into_par_iter().map(|i| lin[at(f(ytab[i >> 8], ctab[i & 255]))]).collect() };
+        let rt = pair(&|yy, v| yy + cr_r * v);
+        let bt = pair(&|yy, u| yy + cb_b * u);
+        let mut out = vec![0u8; ow * oh * 4];
+        if n == 1 {
+            let bytes = |t: Vec<f32>| -> Vec<u8> { t.into_par_iter().map(linear_to_srgb_u8).collect() };
+            let (rt, bt) = (bytes(rt), bytes(bt));
+            let gt: Vec<u8> = lin.iter().map(|&l| linear_to_srgb_u8(l)).collect();
+            out.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+                let cy = y >> sy;
+                let (ys, us, vs) = (&planes[0][y * w..(y + 1) * w], &planes[1][cy * cw..(cy + 1) * cw], &planes[2][cy * cw..(cy + 1) * cw]);
+                for (x, (o, &yc)) in row.as_chunks_mut::<4>().0.iter_mut().zip(ys).enumerate() {
+                    let (yc, uc, vc) = (usize::from(yc), usize::from(us[x >> sx]), usize::from(vs[x >> sx]));
+                    let (yy, u, v) = (ytab[yc], ctab[uc], ctab[vc]);
+                    *o = [rt[yc << 8 | vc], gt[at(yy - cr_g * v - cb_g * u)], bt[yc << 8 | uc], 255];
+                }
+            });
+            return Some(out);
+        }
+        // the float conversion's sums, in its order, each sample weighted by its alpha of 1
+        let inv = 1.0 / (n as f32 * n as f32);
+        out.par_chunks_mut(ow * 4).enumerate().for_each(|(oy, row)| {
+            for (ox, o) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let mut acc = [0f32; 3];
+                for dy in 0..n {
+                    let y = (oy * n + dy).min(h - 1);
+                    let cy = y >> sy;
+                    for dx in 0..n {
+                        let x = (ox * n + dx).min(w - 1);
+                        let cx = x >> sx;
+                        let (yc, uc, vc) = (usize::from(planes[0][y * w + x]), usize::from(planes[1][cy * cw + cx]), usize::from(planes[2][cy * cw + cx]));
+                        let (yy, u, v) = (ytab[yc], ctab[uc], ctab[vc]);
+                        acc[0] += rt[yc << 8 | vc] * 1.0;
+                        acc[1] += lin[at(yy - cr_g * v - cb_g * u)] * 1.0;
+                        acc[2] += bt[yc << 8 | uc] * 1.0;
+                    }
+                }
+                *o = [linear_to_srgb_u8(acc[0] * inv), linear_to_srgb_u8(acc[1] * inv), linear_to_srgb_u8(acc[2] * inv), 255];
+            }
+        });
+        Some(out)
+    }
     /// Convert the rectangle `r` (inside the decimated picture) into `out`, which must hold exactly
     /// `r.w * r.h * 4` floats; every one of them is written.
     fn convert_region(&self, n: usize, decode: Option<&DecodeTable>, r: Region, out: &mut [f32]) {
@@ -351,6 +522,10 @@ impl VideoFrame {
         };
         let inv = 1.0 / (n as f32 * n as f32);
         match &self.data {
+            PixelData::Nv12(_) => match self.cpu_pixels() {
+                Ok(cpu) => cpu.convert_region(n, decode, r, out),
+                Err(_) => out.fill(0.0),
+            },
             PixelData::RgbaF32(d) => {
                 out.par_chunks_mut(r.w * 4).enumerate().for_each(|(ry, row)| {
                     let oy = r.y + ry;
@@ -444,6 +619,43 @@ impl VideoFrame {
                             o[1] = (0.0 + q(yy - cr_g * v - cb_g * u) * 1.0) * inv;
                             o[2] = bt[yc << 8 | uc];
                             o[3] = opaque;
+                        }
+                    });
+                    return;
+                }
+                if n == 1 {
+                    // One source pixel per output pixel (export, full-size playback): each row's
+                    // samples are found once, not per pixel, and the arithmetic is the general
+                    // loop's (`0 + q(..) * a`, then `* inv`), so every value is the same, bit for bit.
+                    // Samples the planes do not hold come out transparent instead of panicking.
+                    let ytab: [f32; 256] = std::array::from_fn(|v| ytab.get(v).copied().unwrap_or(0.0));
+                    let ctab: [f32; 256] = std::array::from_fn(|v| ctab.get(v).copied().unwrap_or(0.0));
+                    /// The samples a plane of rows `len` samples long holds of row `at`: the whole
+                    /// row, the part of it before the plane ends, or none.
+                    fn line(p: &[u8], at: usize, len: usize) -> &[u8] {
+                        let start = at.saturating_mul(len);
+                        p.get(start..start.saturating_add(len).min(p.len())).unwrap_or(&[])
+                    }
+                    out.par_chunks_mut(r.w * 4).enumerate().for_each(|(ry, row)| {
+                        let y = (r.y + ry).min(h - 1);
+                        let cy = y >> sy;
+                        let (yrow, urow, vrow) = (line(&planes[0], y, w), line(&planes[1], cy, cw), line(&planes[2], cy, cw));
+                        let arow = alpha.as_ref().map(|al| line(al, y, w));
+                        for (rx, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                            let x = (r.x + rx).min(w - 1);
+                            let cx = x >> sx;
+                            let (Some(&ys), Some(&us), Some(&vs)) = (yrow.get(x), urow.get(cx), vrow.get(cx)) else {
+                                *px = [0.0; 4];
+                                continue;
+                            };
+                            let (yy, u, v) = (ytab[usize::from(ys)], ctab[usize::from(us)], ctab[usize::from(vs)]);
+                            let a = arow.map_or(1.0, |al| al.get(x).map_or(0.0, |&s| f32::from(s) / 255.0));
+                            *px = [
+                                (0.0 + q(yy + cr_r * v) * a) * inv,
+                                (0.0 + q(yy - cr_g * v - cb_g * u) * a) * inv,
+                                (0.0 + q(yy + cb_b * u) * a) * inv,
+                                (0.0 + a) * inv,
+                            ];
                         }
                     });
                     return;
@@ -680,27 +892,102 @@ pub fn default_matrix(width: u32, height: u32) -> Matrix {
 }
 
 /// `n`×`n` box mean of a `w`×`h` plane into `ow`×`oh` (blocks clamped at the right / bottom).
+///
+/// Draft playback runs this on every frame before the upload, so the factors it asks for (2 to
+/// 16) add each block with a fixed-size loop the compiler vectorizes and a row of sums is reused
+/// from one output row to the next. A plane up to [`BOX_PARALLEL_SAMPLES`] is filtered on the
+/// calling thread: it takes about a millisecond, and waking the rayon pool for it cost more CPU
+/// than the filter did (#6439).
 fn box_plane<T: Copy + Into<u32> + TryFrom<u32> + Send + Sync + Default>(src: &[T], w: usize, h: usize, ow: usize, oh: usize, n: usize) -> Vec<T> {
+    box_plane_on(src, w, h, ow, oh, n, w.saturating_mul(h) > BOX_PARALLEL_SAMPLES)
+}
+
+/// Source samples above which [`box_plane`] splits the work across threads: more than a 4K plane.
+const BOX_PARALLEL_SAMPLES: usize = 1 << 24;
+
+/// [`box_plane`] on the calling thread, or with the output rows shared out to rayon in bands.
+fn box_plane_on<T: Copy + Into<u32> + TryFrom<u32> + Send + Sync + Default>(
+    src: &[T],
+    w: usize,
+    h: usize,
+    ow: usize,
+    oh: usize,
+    n: usize,
+    parallel: bool,
+) -> Vec<T> {
     let mut out = vec![T::default(); ow * oh];
-    if w == 0 || h == 0 || src.len() < w * h {
+    if w == 0 || h == 0 || n == 0 || ow == 0 || src.len() < w * h {
         return out;
     }
-    out.par_chunks_mut(ow).enumerate().for_each(|(oy, row)| {
-        let mut acc = vec![0u32; ow];
-        let mut cnt = vec![0u32; ow];
-        for y in (oy * n..(oy + 1) * n).filter(|&y| y < h) {
-            let line = &src[y * w..y * w + w];
-            for ((a, c), chunk) in acc.iter_mut().zip(cnt.iter_mut()).zip(line.chunks(n)) {
-                *a += chunk.iter().map(|&v| v.into()).sum::<u32>();
-                *c += chunk.len() as u32;
+    // output columns whose block is `n` samples wide, then at most one narrower block at the edge
+    let full = ow.min(w / n);
+    let edge = if full < ow && w > full * n { w - full * n } else { 0 };
+    // `rows`: whole output rows, the first of them row `first` of the plane
+    let fill = |first: usize, rows: &mut [T]| {
+        let mut sums = vec![0u64; full];
+        for (i, row) in rows.chunks_mut(ow).enumerate() {
+            let y0 = (first + i).saturating_mul(n);
+            if y0 >= h {
+                break;
+            }
+            let lines = &src[y0 * w..y0.saturating_add(n).min(h) * w];
+            let count = (lines.len() / w) as u64;
+            sums.fill(0);
+            let mut edge_sum = 0u64;
+            for line in lines.chunks_exact(w) {
+                let (blocks, rest) = line.split_at(full * n);
+                match n {
+                    2 => add_blocks::<T, 2>(&mut sums, blocks),
+                    4 => add_blocks::<T, 4>(&mut sums, blocks),
+                    8 => add_blocks::<T, 8>(&mut sums, blocks),
+                    16 => add_blocks::<T, 16>(&mut sums, blocks),
+                    _ => {
+                        for (s, block) in sums.iter_mut().zip(blocks.chunks_exact(n)) {
+                            *s += block.iter().map(|&v| u64::from(v.into())).sum::<u64>();
+                        }
+                    }
+                }
+                edge_sum += rest[..edge].iter().map(|&v| u64::from(v.into())).sum::<u64>();
+            }
+            let sample = |v: u64| T::try_from(u32::try_from(v).unwrap_or(u32::MAX)).unwrap_or_default();
+            // the rounded mean; a full block of a power-of-two factor divides with a shift
+            let c = n as u64 * count;
+            if c.is_power_of_two() {
+                let shift = c.trailing_zeros();
+                for (o, s) in row.iter_mut().zip(&sums) {
+                    *o = sample((s + c / 2) >> shift);
+                }
+            } else {
+                for (o, s) in row.iter_mut().zip(&sums) {
+                    *o = sample((s + c / 2) / c);
+                }
+            }
+            if edge > 0 {
+                let c = edge as u64 * count;
+                row[full] = sample((edge_sum + c / 2) / c);
             }
         }
-        for ((o, a), c) in row.iter_mut().zip(&acc).zip(&cnt) {
-            let c = (*c).max(1);
-            *o = T::try_from((a + c / 2) / c).unwrap_or_default();
-        }
-    });
+    };
+    if parallel {
+        // about 64k output samples per task: enough work to be worth handing to another thread
+        let band = ((1usize << 16) / ow).max(1);
+        out.par_chunks_mut(ow * band).enumerate().for_each(|(b, rows)| fill(b * band, rows));
+    } else {
+        fill(0, &mut out);
+    }
     out
+}
+
+/// Add the sum of each `N`-sample block of `line` to `sums`. A block of at most 16 samples of at
+/// most 16 bits fits `u32` with room to spare.
+fn add_blocks<T: Copy + Into<u32>, const N: usize>(sums: &mut [u64], line: &[T]) {
+    for (s, block) in sums.iter_mut().zip(line.as_chunks::<N>().0) {
+        let mut sum = 0u32;
+        for &v in block {
+            sum += v.into();
+        }
+        *s += u64::from(sum);
+    }
 }
 
 /// The `r` part of a `w`×`h` plane of `n`-element pixels (`r` lies inside the plane). A plane too

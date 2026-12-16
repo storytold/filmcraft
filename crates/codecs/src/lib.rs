@@ -42,12 +42,13 @@ use std::sync::{Arc, RwLock};
 pub use apv::ApvSource;
 pub use audio::AudioFileSource;
 pub use avi::AviSource;
-pub use gop::{FRAME_BUDGET, GopStats, cached_bytes, gop_stats, live_decoders};
+pub use gop::{FRAME_BUDGET, GopStats, active_frame_budget, cached_bytes, clamp_frame_budgets, gop_stats, live_decoders, release_idle, set_frame_budget};
 pub use mkv::MkvSource;
 pub use mp4::Mp4Source;
 pub use mpeg::MpegSource;
 pub use mxf::MxfSource;
 pub use ogg::OggSource;
+pub use stream_color::{ColorCodes, MAX_SAMPLE_BYTES, base_layer_color};
 pub use video::{DecodedFrame, VideoDecoder, VideoDecoderFactory};
 pub use y4m::Y4mSource;
 
@@ -65,6 +66,18 @@ pub enum CodecError {
 }
 
 pub type Result<T> = std::result::Result<T, CodecError>;
+
+/// What a read that an open can go on without gave: `None` where it failed. A read of bytes still
+/// being fetched (`WouldBlock`, see [`filmcraft_media::pending`]) fails the open instead, which the
+/// media pool and the web import retry once the bytes are there, rather than going without what
+/// those bytes say for as long as the source stays open.
+pub(crate) fn unless_fetching<T>(read: std::io::Result<T>) -> Result<Option<T>> {
+    match read {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(CodecError::Container(e.to_string())),
+        Err(_) => Ok(None),
+    }
+}
 
 impl From<CodecError> for filmcraft_media::MediaError {
     fn from(e: CodecError) -> Self {
@@ -91,33 +104,63 @@ const BUILTIN_FACTORIES: [VideoDecoderFactory; 11] = [
     video::raw_factory,
 ];
 
-fn factories() -> &'static RwLock<Vec<VideoDecoderFactory>> {
-    static F: std::sync::OnceLock<RwLock<Vec<VideoDecoderFactory>>> = std::sync::OnceLock::new();
-    F.get_or_init(|| RwLock::new(BUILTIN_FACTORIES.to_vec()))
+/// The decoder factories in the order they are tried, each with whether it was registered with a
+/// tolerance ([`register_video_decoder_with_tolerance`]).
+fn factories() -> &'static RwLock<Vec<(VideoDecoderFactory, bool)>> {
+    static F: std::sync::OnceLock<RwLock<Vec<(VideoDecoderFactory, bool)>>> = std::sync::OnceLock::new();
+    F.get_or_init(|| RwLock::new(BUILTIN_FACTORIES.iter().map(|f| (*f, false)).collect()))
 }
 
-/// Register a video decoder factory (tried before previously registered ones).
-pub fn register_video_decoder(f: VideoDecoderFactory) {
+fn register(f: VideoDecoderFactory, tolerance: bool) {
     let mut g = factories().write().unwrap_or_else(|e| e.into_inner());
-    if !g.iter().any(|x| std::ptr::fn_addr_eq(*x, f)) {
-        g.insert(0, f);
+    if !g.iter().any(|(x, _)| std::ptr::fn_addr_eq(*x, f)) {
+        g.insert(0, (f, tolerance));
     }
+}
+
+/// Register a video decoder factory (tried before previously registered ones). Its pictures are
+/// the ones our own decoder gives, sample for sample.
+pub fn register_video_decoder(f: VideoDecoderFactory) {
+    register(f, false);
+}
+
+/// Register a video decoder factory for a format that leaves rounding to its decoders, whose
+/// pictures may therefore differ from our own decoder's within a stated tolerance
+/// (#6446). Playback uses it like any registered decoder. A request for
+/// exact pictures ([`filmcraft_media::cancel::with_exact`]: an export, a proxy, a render preview)
+/// never does: [`exact_video_decoder`] skips it, and the frame cache keeps its pictures away from
+/// such a request. A factory registered both ways keeps its first registration.
+pub fn register_video_decoder_with_tolerance(f: VideoDecoderFactory) {
+    register(f, true);
 }
 
 /// Whether `f` is among the registered video decoder factories (startup diagnostics, tests).
 pub fn video_decoder_registered(f: VideoDecoderFactory) -> bool {
-    factories().read().unwrap_or_else(|e| e.into_inner()).iter().any(|x| std::ptr::fn_addr_eq(*x, f))
+    factories().read().unwrap_or_else(|e| e.into_inner()).iter().any(|(x, _)| std::ptr::fn_addr_eq(*x, f))
 }
 
 /// Create a decoder for a sample entry.
 pub fn make_video_decoder(entry: &filmcraft_isobmff::SampleEntry) -> Result<Box<dyn VideoDecoder>> {
     let g = factories().read().unwrap_or_else(|e| e.into_inner());
-    for f in g.iter() {
+    for (f, tolerance) in g.iter() {
+        if let Some(r) = f(entry) {
+            return if *tolerance { r.map(|d| Box::new(video::WithTolerance(d)) as Box<dyn VideoDecoder>) } else { r };
+        }
+    }
+    Err(CodecError::Unsupported(format!("no decoder for {} video", undecodable_codec(entry))))
+}
+
+/// Create a decoder for a sample entry whose pictures are exact: [`make_video_decoder`] without
+/// the factories registered with a tolerance. What a reader makes for a request inside
+/// [`filmcraft_media::cancel::with_exact`].
+pub fn exact_video_decoder(entry: &filmcraft_isobmff::SampleEntry) -> Result<Box<dyn VideoDecoder>> {
+    let g = factories().read().unwrap_or_else(|e| e.into_inner());
+    for (f, _) in g.iter().filter(|(_, tolerance)| !tolerance) {
         if let Some(r) = f(entry) {
             return r;
         }
     }
-    Err(CodecError::Unsupported(format!("no decoder for {} video", entry.codec.name())))
+    Err(CodecError::Unsupported(format!("no decoder for {} video", undecodable_codec(entry))))
 }
 
 /// Create one of our own (software) decoders for a sample entry, skipping registered factories:
@@ -128,7 +171,17 @@ pub fn software_video_decoder(entry: &filmcraft_isobmff::SampleEntry) -> Result<
             return r;
         }
     }
-    Err(CodecError::Unsupported(format!("no decoder for {} video", entry.codec.name())))
+    Err(CodecError::Unsupported(format!("no decoder for {} video", undecodable_codec(entry))))
+}
+
+/// The codec a "no decoder" error names: the short codec name, or for a sample entry the parser
+/// keeps as `Unknown`, the label probe shows, so the message reads "no decoder for Apple
+/// Intermediate Codec video" rather than "no decoder for unknown video" (#3646).
+fn undecodable_codec(entry: &filmcraft_isobmff::SampleEntry) -> String {
+    match &entry.codec {
+        c @ filmcraft_isobmff::CodecConfig::Unknown { .. } => mp4::codec_label(c),
+        c => c.name().to_string(),
+    }
 }
 
 /// Openers for the engine's media pool (MP4/MOV, Matroska/WebM, MXF, Ogg Opus/Vorbis, MPEG TS/PS and
@@ -168,29 +221,12 @@ pub fn register_reader_opener(f: filmcraft_media::ReaderOpener) {
     }
 }
 
-/// A media reader as the demuxers' byte source.
+/// A media reader as the demuxers' byte source. The ISO BMFF and Matroska demuxers share one
+/// `ByteSource` trait (craft-media), so one impl serves both.
 #[derive(Clone)]
 pub(crate) struct Src(pub filmcraft_media::SharedReader);
 
 impl filmcraft_isobmff::ByteSource for Src {
-    fn len(&self) -> u64 {
-        self.0.len()
-    }
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
-        self.0.read_at(offset, buf)
-    }
-}
-
-impl filmcraft_avi::ByteSource for Src {
-    fn len(&self) -> u64 {
-        self.0.len()
-    }
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
-        self.0.read_at(offset, buf)
-    }
-}
-
-impl filmcraft_matroska::ByteSource for Src {
     fn len(&self) -> u64 {
         self.0.len()
     }
@@ -205,9 +241,13 @@ pub fn open_bytes(name: &str, bytes: Arc<[u8]>) -> std::result::Result<filmcraft
 }
 
 #[cfg(test)]
+mod aac_pce_tests;
+#[cfg(test)]
 mod audio_timing_tests;
 #[cfg(test)]
 mod avi_tests;
+#[cfg(test)]
+mod mjpeg_tests;
 #[cfg(test)]
 mod rounded_pts_tests;
 #[cfg(test)]

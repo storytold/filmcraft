@@ -36,7 +36,9 @@ use filmcraft_project::mixer::{
     self as pm, FADER_MAX_DB, FADER_MIN_DB, LANE_MUTE, LANE_PAN, LANE_VOLUME, LaneWrite, MASTER_STRIP, lane_info, parse_fx_lane, parse_send_lane, thin_points,
     write_lane,
 };
-use filmcraft_project::{AudioChannels, AutomationMode, InputMap, ItemId, Param, ParamValue, Sequence, Track, TrackId, TrackKind, TrackSend, find_effect};
+use filmcraft_project::{
+    AudioChannels, AutomationMode, ClipId, InputMap, ItemId, Param, ParamValue, Sequence, Track, TrackId, TrackKind, TrackSend, find_effect,
+};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, time_p, u64_p};
@@ -64,11 +66,21 @@ pub struct Gesture {
     /// Touch: released at.
     pub released: Option<Tick>,
     last: (Tick, f64),
+    /// The state before the current touch began, so a cancelled touch (Escape) can be taken back.
+    before_touch: Option<BeforeTouch>,
+}
+
+/// What a gesture was before its current touch: nothing (the touch created it), or its points,
+/// release and last value.
+#[derive(Clone, Debug)]
+enum BeforeTouch {
+    New,
+    Held { len: usize, released: Option<Tick>, last: (Tick, f64) },
 }
 
 impl Gesture {
     fn new(strip: TrackId, lane: &str, mode: AutomationMode, t: Tick, v: f64) -> Self {
-        Gesture { strip, lane: lane.to_string(), mode, points: vec![(t, v)], touching: true, released: None, last: (t, v) }
+        Gesture { strip, lane: lane.to_string(), mode, points: vec![(t, v)], touching: true, released: None, last: (t, v), before_touch: None }
     }
     /// A new value at `t`. Repeats of the same value extend the hold instead of adding points, so a
     /// fader held still records a flat line, not a ramp to the next move.
@@ -103,6 +115,10 @@ pub struct Recorder {
     pub seq: Option<ItemId>,
     pub start: Tick,
     pub gestures: Vec<Gesture>,
+    /// The clip each held Clip Mixer control was grabbed on (strip, lane, clip), so releasing it
+    /// after playback crossed a clip boundary still commits to that clip, not the one now under
+    /// the playhead.
+    clip_holds: Vec<(TrackId, String, ClipId)>,
 }
 
 impl Recorder {
@@ -273,7 +289,7 @@ pub fn record_start(s: &mut Session, t: Tick) -> Result<Value> {
         s.previews.live.hold(g.strip, &g.lane, g.value());
     }
     let n = gestures.len();
-    s.mixrec = Recorder { seq: Some(seq_id), start: t, gestures };
+    s.mixrec = Recorder { seq: Some(seq_id), start: t, gestures, clip_holds: std::mem::take(&mut s.mixrec.clip_holds) };
     Ok(json!({"recording": true, "writing": n}))
 }
 
@@ -284,12 +300,20 @@ pub fn touch(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -> Re
     let strip_mode = seq_of(s, seq_id)?.strip(strip).ok_or_else(|| bad("mixer.touch", "no such strip"))?.mixer.mode;
     let mode = if is_clip_lane(lane) { clip_mode(s, strip) } else { strip_mode };
     s.previews.live.hold(strip, lane, v);
+    if is_clip_lane(lane) {
+        let clip = seq_of(s, seq_id)?.mix_track(strip).and_then(|tr| tr.item_at(t)).map(|c| c.id);
+        s.mixrec.clip_holds.retain(|(h, l, _)| !(*h == strip && l == lane));
+        if let Some(clip) = clip {
+            s.mixrec.clip_holds.push((strip, lane.to_string(), clip));
+        }
+    }
     if !s.mixrec.active() || !mode.writes() {
         return Ok(json!({"recording": false, "value": v}));
     }
     match s.mixrec.find(strip, lane) {
         Some(g) => {
             if !g.touching {
+                g.before_touch = Some(BeforeTouch::Held { len: g.points.len(), released: g.released, last: g.last });
                 if g.mode == AutomationMode::Touch {
                     // a new touch after a release: the old ramp is overwritten from here
                     g.released = None;
@@ -301,17 +325,39 @@ pub fn touch(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -> Re
             g.touching = true;
             g.push(t, v);
         }
-        None => s.mixrec.gestures.push(Gesture::new(strip, lane, mode, t, v)),
+        None => {
+            let mut g = Gesture::new(strip, lane, mode, t, v);
+            g.before_touch = Some(BeforeTouch::New);
+            s.mixrec.gestures.push(g);
+        }
     }
     Ok(json!({"recording": true, "value": v}))
 }
 
+/// Whether the lane is automated and its strip reads that automation at `t`, so a fader move
+/// that is not being recorded returns to the automation.
+fn reads_automation(s: &Session, strip: TrackId, lane: &str, t: Tick, clip: Option<ClipId>) -> bool {
+    let Some(seq) = s.mixrec.seq.or(s.state.active_sequence).and_then(|id| s.project.sequence(id)) else { return false };
+    if is_clip_lane(lane) {
+        let (eff, par) = clip_target(lane);
+        let animated = seq
+            .mix_track(strip)
+            .and_then(|tr| clip.and_then(|id| tr.items.iter().find(|c| c.id == id)).or_else(|| tr.item_at(t)))
+            .and_then(|c| c.effect(eff).and_then(|e| e.param(par)).map(Param::is_animated))
+            .unwrap_or(false);
+        return animated && clip_mode(s, strip).reads();
+    }
+    seq.strip(strip).is_some_and(|tr| tr.lane(lane).is_some_and(Param::is_animated) && tr.mixer.mode.reads())
+}
+
 /// A control let go at `t`.
 pub fn release(s: &mut Session, strip: TrackId, lane: &str, t: Tick) -> Result<Value> {
+    let clip = s.mixrec.clip_holds.iter().position(|(h, l, _)| *h == strip && l == lane).map(|i| s.mixrec.clip_holds.remove(i).2);
     let automatch = Tick::from_seconds_f64(s.prefs.audio.automatch_time);
     if s.mixrec.active() {
         if let Some(g) = s.mixrec.find(strip, lane) {
             g.touching = false;
+            g.before_touch = None;
             g.push(t, g.value());
             if g.mode == AutomationMode::Touch {
                 g.released = Some(t);
@@ -320,15 +366,21 @@ pub fn release(s: &mut Session, strip: TrackId, lane: &str, t: Tick) -> Result<V
             // Latch / Write keep holding the last value until playback stops.
             return Ok(json!({"recording": true}));
         }
-        s.previews.live.clear(strip, lane);
-        return Ok(json!({"recording": false}));
+        // Read / Off during playback: nothing is recorded. Where the lane has no automation to read
+        // the fader is a plain control, so the new level is kept (#2857, as in Premiere Pro, where a
+        // move over a track with no keyframes changes the whole track); an automated lane in Read
+        // returns to its automation.
+        if reads_automation(s, strip, lane, t, clip) {
+            s.previews.live.clear(strip, lane);
+            return Ok(json!({"recording": false}));
+        }
     }
-    // no pass: commit the held value once
+    // no pass (or no automation to return to): commit the held value once
     let held = s.previews.live.get(strip, lane);
     s.previews.live.clear(strip, lane);
     match held {
         Some(o) if is_clip_lane(lane) => {
-            set_clip_value(s, strip, lane, o.value, t)?;
+            commit_clip_value(s, strip, lane, o.value, t, clip)?;
             Ok(json!({"recording": false, "value": o.value}))
         }
         Some(o) => {
@@ -337,6 +389,37 @@ pub fn release(s: &mut Session, strip: TrackId, lane: &str, t: Tick) -> Result<V
         }
         None => Ok(json!({"recording": false})),
     }
+}
+
+/// A control let go by Escape: the touch is taken back. Nothing is committed, the samples the
+/// touch recorded in this pass are dropped (earlier touches of the lane and other lanes stay), and
+/// the lane returns to what it played before the touch.
+pub fn cancel(s: &mut Session, strip: TrackId, lane: &str) -> Value {
+    s.mixrec.clip_holds.retain(|(h, l, _)| !(*h == strip && l == lane));
+    let index = s.mixrec.gestures.iter().position(|g| g.strip == strip && g.lane == lane);
+    let before = index.and_then(|i| s.mixrec.gestures.get_mut(i)).and_then(|g| g.before_touch.take());
+    match (index, before) {
+        (Some(i), Some(BeforeTouch::New)) => {
+            s.mixrec.gestures.remove(i);
+            s.previews.live.clear(strip, lane);
+        }
+        (Some(i), Some(BeforeTouch::Held { len, released, last })) => {
+            if let Some(g) = s.mixrec.gestures.get_mut(i) {
+                g.points.truncate(len);
+                g.released = released;
+                g.last = last;
+                g.touching = false;
+                if g.mode == AutomationMode::Touch {
+                    s.previews.live.clear(strip, lane);
+                } else {
+                    // Write / Latch keep holding the value they held before the touch
+                    s.previews.live.hold(strip, lane, last.1);
+                }
+            }
+        }
+        _ => s.previews.live.clear(strip, lane),
+    }
+    json!({"recording": s.mixrec.active(), "cancelled": true})
 }
 
 /// End the pass at `t`: write every gesture as keyframes (one undo step).
@@ -422,15 +505,30 @@ pub fn record_stop(s: &mut Session, t_stop: Tick) -> Result<Value> {
 /// Commit a Clip Mixer value outside a pass: the clip under `t` on the track gets the value (a
 /// keyframe at `t` when the parameter is animated, else its static value).
 pub fn set_clip_value(s: &mut Session, track: TrackId, lane: &str, v: f64, t: Tick) -> Result<()> {
+    commit_clip_value(s, track, lane, v, t, None)
+}
+
+/// [`set_clip_value`] on a given clip (the one a released control was grabbed on) rather than the
+/// one under `t`. That clip may be gone by now, or playback may have left it: then its value is
+/// still the one the user set, and a keyframe goes at the nearest point inside it. In Off mode the
+/// parameter's static value is set even when it is animated, as a strip lane's is.
+fn commit_clip_value(s: &mut Session, track: TrackId, lane: &str, v: f64, t: Tick, clip: Option<ClipId>) -> Result<()> {
     let (eff, par) = clip_target(lane);
     let v = clamp_lane(lane, v);
+    let reads = clip_mode(s, track).reads();
     s.edit_sequence("Audio Clip Mixer", move |q, _, _| {
         let tr = q.mix_track_mut(track).ok_or_else(|| EngineError::Other("no such track".into()))?;
-        let idx = tr.items.iter().position(|c| c.start <= t && t < c.end()).ok_or_else(|| EngineError::Other("no clip under the playhead".into()))?;
+        let idx = match clip {
+            Some(id) => tr.items.iter().position(|c| c.id == id),
+            None => tr.items.iter().position(|c| c.start <= t && t < c.end()),
+        };
+        let Some(idx) = idx else {
+            return if clip.is_some() { Ok(()) } else { Err(EngineError::Other("no clip under the playhead".into())) };
+        };
         let c = &mut tr.items[idx];
-        let mt = c.source_time_at(t);
+        let mt = c.source_time_at(t.clamp(c.start, (c.end() - Tick(1)).max(c.start)));
         let p = c.effect_mut(eff).and_then(|e| e.param_mut(par)).ok_or_else(|| EngineError::Other(format!("the clip has no {eff} effect")))?;
-        if p.is_animated() {
+        if p.is_animated() && reads {
             p.put_keyframe(mt, ParamValue::Float(v));
         } else {
             p.value = ParamValue::Float(v);
@@ -500,7 +598,12 @@ fn lane_p(s: &Session, p: &Value, strip: TrackId, cmd: &str) -> Result<String> {
     let seq = active_seq(s)?;
     let tr = seq.strip(strip).ok_or_else(|| bad(cmd, "no such strip"))?;
     let ok = match parse_fx_lane(&lane) {
-        Some((slot, param)) => tr.effects.get(slot).and_then(|e| e.param(param)).is_some_and(|p| p.value.as_f64().is_some()),
+        Some((slot, param)) => tr
+            .effects
+            .get(slot)
+            .filter(|e| e.def().is_none_or(|d| d.param(param).is_some()))
+            .and_then(|e| e.param(param))
+            .is_some_and(|p| p.value.as_f64().is_some()),
         None => lane_info(&lane).is_some() && (parse_send_lane(&lane).is_none_or(|i| i < tr.mixer.sends.len())),
     };
     if !ok {
@@ -744,7 +847,7 @@ fn slot_p(p: &Value, cmd: &str) -> Result<usize> {
 /// An insert's scalar parameter values (numbers; toggles as booleans) for `mixer.inspect`.
 fn insert_params(e: &filmcraft_project::EffectInstance) -> Value {
     let mut m = serde_json::Map::new();
-    for (k, p) in &e.params {
+    for (k, p) in e.params.iter().filter(|(k, _)| e.def().is_none_or(|d| d.param(k).is_some())) {
         let v = match &p.value {
             ParamValue::Bool(b) => json!(b),
             v => v.as_f64().map_or(Value::Null, |x| json!(x)),
@@ -805,7 +908,7 @@ fn set_insert(s: &mut Session, p: &Value) -> Result<Value> {
                     {
                         e.params.insert(k.clone(), filmcraft_project::Param::new(d.default.clone()));
                     }
-                    let par = e.param_mut(k).ok_or_else(|| bad("mixer.setInsert", format!("no parameter `{k}`")))?;
+                    let par = e.declared_param_mut(k).ok_or_else(|| bad("mixer.setInsert", format!("no parameter `{k}`")))?;
                     par.value = match (&par.value, v) {
                         (ParamValue::Bool(_), Value::Bool(b)) => ParamValue::Bool(*b),
                         (ParamValue::Choice(_), v) => ParamValue::Choice(v.as_u64().unwrap_or(0) as u32),
@@ -894,26 +997,64 @@ fn remove_send(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// The undo-step key a gesture sends (`merge`): edits under one key share an undo step, and
+/// `begin: true` starts a new one.
+fn merge_key(s: &mut Session, p: &Value) -> Option<String> {
+    if bool_p(p, "begin").unwrap_or(false) {
+        s.history.merge_key = None;
+    }
+    p.get("merge").and_then(Value::as_str).filter(|k| !k.is_empty()).map(|k| format!("mixer.keyframe:{k}"))
+}
+
+/// Most keyframes one `mixer.setKeyframe` writes through `keys`.
+const MAX_SET_KEYS: usize = 1024;
+
 fn set_kf(s: &mut Session, p: &Value) -> Result<Value> {
     let id = strip_p(s, p, "mixer.setKeyframe")?;
     let lane = lane_p(s, p, id, "mixer.setKeyframe")?;
-    let t = time_p(s, p, "").unwrap_or(s.playhead());
-    let v = value_p(p, &lane, "mixer.setKeyframe")?;
+    // `keys`: several keyframes at explicit times (both ends of a dragged segment), in one step
+    let keys: Vec<(Tick, f64)> = match p.get("keys") {
+        Some(keys) => {
+            let keys = keys
+                .as_array()
+                .filter(|a| !a.is_empty() && a.len() <= MAX_SET_KEYS)
+                .ok_or_else(|| bad("mixer.setKeyframe", format!("`keys` must hold 1 to {MAX_SET_KEYS} [time, value] pairs")))?;
+            keys.iter()
+                .map(|k| {
+                    let pair = k.as_array().filter(|a| a.len() == 2);
+                    let time = pair.and_then(|a| a.first()).and_then(Value::as_i64).filter(|t| *t >= 0);
+                    let value = pair.and_then(|a| a.get(1)).and_then(Value::as_f64).filter(|v| v.is_finite());
+                    match (time, value) {
+                        (Some(t), Some(v)) => Ok((Tick(t), clamp_lane(&lane, v))),
+                        _ => Err(bad("mixer.setKeyframe", "each of `keys` must be [time ticks >= 0, finite value]")),
+                    }
+                })
+                .collect::<Result<_>>()?
+        }
+        None => vec![(time_p(s, p, "").unwrap_or(s.playhead()), value_p(p, &lane, "mixer.setKeyframe")?)],
+    };
     let hold = lane_info(&lane).is_some_and(|i| i.hold);
-    s.edit_sequence("Add Track Keyframe", move |q, _, _| {
+    let merge = merge_key(s, p);
+    let written = keys.clone();
+    s.edit_sequence_as("Add Track Keyframe", merge.as_deref(), move |q, _, _| {
         q.with_strip_mut(id, |tr| {
             if let Some(par) = tr.lane_mut(&lane) {
-                if par.keyframes.is_empty() {
-                    // the first keyframe keeps the current value everywhere else
-                    let cur = par.value.as_f64().unwrap_or(v);
-                    par.value = ParamValue::Float(cur);
+                for (t, v) in written {
+                    if par.keyframes.is_empty() {
+                        // the first keyframe keeps the current value everywhere else
+                        let cur = par.value.as_f64().unwrap_or(v);
+                        par.value = ParamValue::Float(cur);
+                    }
+                    set_keyframe(par, t, v, hold);
                 }
-                set_keyframe(par, t, v, hold);
             }
         })
         .ok_or_else(|| EngineError::Other("no such strip".into()))
     })?;
-    Ok(json!({"time": t.0, "value": v}))
+    match keys.as_slice() {
+        [(t, v)] => Ok(json!({"time": t.0, "value": v})),
+        _ => Ok(json!({"keys": keys.iter().map(|(t, v)| json!([t.0, v])).collect::<Vec<_>>()})),
+    }
 }
 
 fn delete_kf(s: &mut Session, p: &Value) -> Result<Value> {
@@ -935,30 +1076,31 @@ fn move_kf(s: &mut Session, p: &Value) -> Result<Value> {
     let t = time_p(s, p, "").ok_or_else(|| bad("mixer.moveKeyframe", "need `time` (the keyframe)"))?;
     let nt = time_p(s, p, "new");
     let nv = p.get("value").map(|_| value_p(p, &lane, "mixer.moveKeyframe")).transpose()?;
-    let ok = s.edit_sequence("Move Track Keyframe", move |q, _, _| {
+    let merge = merge_key(s, p);
+    let moved = s.edit_sequence_as("Move Track Keyframe", merge.as_deref(), move |q, _, _| {
         Ok(q.with_strip_mut(id, |tr| {
-            let Some(par) = tr.lane_mut(&lane) else { return false };
-            let Ok(i) = par.keyframes.binary_search_by_key(&t, |k| k.time) else { return false };
+            let par = tr.lane_mut(&lane)?;
+            let i = par.keyframes.binary_search_by_key(&t, |k| k.time).ok()?;
             let mut k = par.keyframes.remove(i);
             if let Some(nt) = nt {
                 // keep keyframe order: clamp between the neighbours
-                let lo = i.checked_sub(1).map(|j| par.keyframes[j].time + Tick(1)).unwrap_or(Tick::ZERO);
+                let lo = i.checked_sub(1).and_then(|j| par.keyframes.get(j)).map(|n| n.time + Tick(1)).unwrap_or(Tick::ZERO);
                 let hi = par.keyframes.get(i).map(|n| n.time - Tick(1)).unwrap_or(Tick(i64::MAX));
-                k.time = nt.clamp(lo, hi);
+                k.time = nt.clamp(lo, hi.max(lo));
             }
             if let Some(v) = nv {
                 k.value = ParamValue::Float(v);
             }
+            let time = k.time;
             let j = par.keyframes.partition_point(|x| x.time < k.time);
             par.keyframes.insert(j, k);
-            true
+            Some(time)
         })
-        .unwrap_or(false))
+        .flatten())
     })?;
-    if !ok {
-        return Err(bad("mixer.moveKeyframe", "no keyframe at that time"));
-    }
-    Ok(Value::Null)
+    // the keyframe's time after the move, which a dragging caller moves on from
+    let time = moved.ok_or_else(|| bad("mixer.moveKeyframe", "no keyframe at that time"))?;
+    Ok(json!({"time": time.0}))
 }
 
 fn clear_lane(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1016,7 +1158,8 @@ fn write_automation(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Audio Clip Mixer: set the clip's Volume level / Panner balance (or any scalar clip effect
 /// parameter) at the playhead. With `keyframe` (or when already animated) it writes a keyframe at the
-/// playhead; a drag (same clip and parameter, no other edit between) is one undo step.
+/// playhead. Without `merge` each call is its own undo step; with `merge` (a key, or `true` for the
+/// clip and parameter) the calls of one drag are one step, and `begin` starts a new one.
 fn clip_set(s: &mut Session, p: &Value) -> Result<Value> {
     let clip = filmcraft_project::ClipId(u64_p(p, "clip").ok_or_else(|| bad("clipMixer.set", "need `clip`"))?);
     let effect = str_p(p, "effect").unwrap_or("volume").to_string();
@@ -1025,16 +1168,19 @@ fn clip_set(s: &mut Session, p: &Value) -> Result<Value> {
     let kf = bool_p(p, "keyframe").unwrap_or(false);
     let t = time_p(s, p, "").unwrap_or(s.playhead());
     let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
-    let key = format!("clipMixer:{}:{effect}:{param}", clip.0);
+    let merge = match p.get("merge") {
+        Some(Value::String(key)) => Some(format!("clipMixer.set:{key}")),
+        _ => bool_p(p, "merge").unwrap_or(false).then(|| format!("clipMixer.set:{}:{effect}:{param}", clip.0)),
+    };
     if bool_p(p, "begin").unwrap_or(false) {
         s.history.merge_key = None;
     }
-    s.edit_merged("Audio Clip Mixer", &key, |pr, _| {
+    let apply = |pr: &mut filmcraft_project::Project, _: &mut crate::EditorState| -> Result<()> {
         let seq = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
         let (_, it) = seq.find_item_mut(clip).ok_or_else(|| bad("clipMixer.set", "no such clip"))?;
         let mt = it.source_time_at(t.clamp(it.start, it.end()));
         let e = it.effect_mut(&effect).ok_or_else(|| bad("clipMixer.set", format!("the clip has no `{effect}` effect")))?;
-        let par = e.param_mut(&param).ok_or_else(|| bad("clipMixer.set", format!("no parameter `{param}`")))?;
+        let par = e.declared_param_mut(&param).ok_or_else(|| bad("clipMixer.set", format!("no parameter `{param}`")))?;
         let v = if param == "level" { v.clamp(FADER_MIN_DB, FADER_MAX_DB) } else { v.clamp(-100.0, 100.0) };
         if kf || par.is_animated() {
             par.put_keyframe(mt, ParamValue::Float(v));
@@ -1042,7 +1188,11 @@ fn clip_set(s: &mut Session, p: &Value) -> Result<Value> {
             par.value = ParamValue::Float(v);
         }
         Ok(())
-    })?;
+    };
+    match merge {
+        Some(key) => s.edit_merged("Audio Clip Mixer", &key, apply)?,
+        None => s.edit("Audio Clip Mixer", apply)?,
+    }
     Ok(Value::Null)
 }
 
@@ -1180,7 +1330,7 @@ struct CommandDefinition {
 
 fn spec(definition: CommandDefinition) -> CommandSpec {
     let CommandDefinition { id, label, menu, shortcut, params, enabled, run, journal } = definition;
-    CommandSpec { id, label, menu, shortcut, params, enabled, run, journal }
+    CommandSpec { id, label, menu, shortcut, params, enabled, run, journal, named: crate::commands::NamedKeys::NONE }
 }
 
 pub fn commands() -> Vec<CommandSpec> {
@@ -1247,11 +1397,14 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Release Mixer Control",
             menu: &[],
             shortcut: None,
-            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks?}"#,
+            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks?,"cancel":bool?}"#,
             enabled: has_seq,
             run: |s, p| {
                 let id = strip_p(s, p, "mixer.release")?;
                 let lane = lane_p(s, p, id, "mixer.release")?;
+                if bool_p(p, "cancel").unwrap_or(false) {
+                    return Ok(cancel(s, id, &lane));
+                }
                 let t = time_p(s, p, "").unwrap_or(s.playhead());
                 release(s, id, &lane, t)
             },
@@ -1288,7 +1441,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Audio Clip Mixer Adjust",
             menu: &[],
             shortcut: None,
-            params: r#"{"clip":id,"effect":"volume"|"panner","param":"level"|"balance","value":f64,"keyframe":bool?,"time":ticks?,"begin":bool?}"#,
+            params: r#"{"clip":id,"effect":"volume"|"panner","param":"level"|"balance","value":f64,"keyframe":bool?,"time":ticks?,"merge":str|bool?,"begin":bool?}"#,
             enabled: has_seq,
             run: clip_set,
             journal: true,
@@ -1329,11 +1482,14 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Release Clip Mixer Control",
             menu: &[],
             shortcut: None,
-            params: r#"{"track":"A1"|id,"lane":"volume|pan","time":ticks?}"#,
+            params: r#"{"track":"A1"|id,"lane":"volume|pan","time":ticks?,"cancel":bool?}"#,
             enabled: has_seq,
             run: |s, p| {
                 let id = clip_track_p(s, p, "clipMixer.release")?;
                 let lane = clip_lane_p(p);
+                if bool_p(p, "cancel").unwrap_or(false) {
+                    return Ok(cancel(s, id, &lane));
+                }
                 let t = time_p(s, p, "").unwrap_or(s.playhead());
                 release(s, id, &lane, t)
             },
@@ -1434,7 +1590,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Add Track Keyframe",
             menu: &[],
             shortcut: None,
-            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks?,"value":f64}"#,
+            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks?,"value":f64,"keys":[[ticks,f64]]? (instead of time and value: several keyframes in one step),"merge":key?,"begin":bool?}"#,
             enabled: has_seq,
             run: set_kf,
             journal: true,
@@ -1454,7 +1610,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Move Track Keyframe",
             menu: &[],
             shortcut: None,
-            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks,"newTime":ticks?,"value":f64?}"#,
+            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"lane":str?,"time":ticks,"newTime":ticks?,"value":f64?,"merge":key?,"begin":bool?}"#,
             enabled: has_seq,
             run: move_kf,
             journal: true,

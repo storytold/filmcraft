@@ -17,7 +17,7 @@ fn smooth(env: &mut f32, target: f32, att: f32, rel: f32) {
     // Gains in dB (≤ 0): falling = attack, rising = release.
     let c = if target < *env { att } else { rel };
     *env = c * *env + (1.0 - c) * target;
-    if env.abs() < 1e-7 {
+    if !(1e-7..=f32::MAX).contains(&env.abs()) {
         *env = 0.0;
     }
 }
@@ -234,8 +234,8 @@ macro_rules! mb_band {
         [
             ParamSpec::new(concat!("b", $n, "_threshold"), concat!("Band ", $n, " Threshold"), -60.0, 0.0, -18.0, Unit::Decibels),
             ParamSpec::new(concat!("b", $n, "_ratio"), concat!("Band ", $n, " Ratio"), 1.0, 30.0, 3.0, Unit::Ratio),
-            ParamSpec::log(concat!("b", $n, "_attack"), concat!("Band ", $n, " Attack"), 0.1, 500.0, 10.0, Unit::Milliseconds),
-            ParamSpec::log(concat!("b", $n, "_release"), concat!("Band ", $n, " Release"), 1.0, 5000.0, 100.0, Unit::Milliseconds),
+            ParamSpec::new(concat!("b", $n, "_attack"), concat!("Band ", $n, " Attack"), 0.0, 500.0, 10.0, Unit::Milliseconds),
+            ParamSpec::new(concat!("b", $n, "_release"), concat!("Band ", $n, " Release"), 0.0, 5000.0, 100.0, Unit::Milliseconds),
             ParamSpec::new(concat!("b", $n, "_gain"), concat!("Band ", $n, " Gain"), -18.0, 18.0, 0.0, Unit::Decibels),
             ParamSpec::toggle(concat!("b", $n, "_solo"), concat!("Band ", $n, " Solo"), false),
             ParamSpec::toggle(concat!("b", $n, "_bypass"), concat!("Band ", $n, " Bypass"), false),
@@ -549,8 +549,8 @@ impl TubeCompressor {
     pub const PARAMS: &'static [ParamSpec] = &[
         ParamSpec::new("threshold", "Threshold", -60.0, 0.0, -20.0, Unit::Decibels),
         ParamSpec::new("ratio", "Ratio", 1.0, 30.0, 4.0, Unit::Ratio),
-        ParamSpec::log("attack", "Attack", 0.1, 500.0, 10.0, Unit::Milliseconds),
-        ParamSpec::log("release", "Release", 1.0, 5000.0, 100.0, Unit::Milliseconds),
+        ParamSpec::new("attack", "Attack", 0.0, 500.0, 10.0, Unit::Milliseconds),
+        ParamSpec::new("release", "Release", 0.0, 5000.0, 100.0, Unit::Milliseconds),
         ParamSpec::new("output", "Output Gain", -30.0, 30.0, 0.0, Unit::Decibels),
     ];
 
@@ -598,23 +598,47 @@ impl AudioEffect for TubeCompressor {
         for i in 0..n {
             let sq = channels.iter().fold(0.0f32, |a, ch| a.max(ch[i] * ch[i]));
             self.ms = self.rms_c * self.ms + (1.0 - self.rms_c) * sq;
-            if self.ms < 1e-30 {
+            if !(1e-30..=f32::MAX).contains(&self.ms) {
                 self.ms = 0.0;
             }
             let l = 10.0 * self.ms.max(1e-20).log10();
             let target = compressor_curve(l, t, r, TUBE_KNEE) - l;
             // Program-dependent release: long, sustained reduction releases more slowly.
             self.slow = slow_c * self.slow + (1.0 - slow_c) * self.env;
-            if self.slow.abs() < 1e-7 {
+            if !(1e-7..=f32::MAX).contains(&self.slow.abs()) {
                 self.slow = 0.0;
             }
-            let rel = self.rel + (self.slow / -20.0).clamp(0.0, 1.0) * (1.0 - self.rel) * 0.5;
+            // Zero follows the RMS detector immediately, even after a long loud passage.
+            let rel = if self.rel == 0.0 { 0.0 } else { self.rel + (self.slow / -20.0).clamp(0.0, 1.0) * (1.0 - self.rel) * 0.5 };
             smooth(&mut self.env, target, self.att, rel.min(0.999_999));
             let g = db_to_gain(self.env);
             let o = self.out.tick();
             for buf in channels.iter_mut() {
                 let y = buf[i] * g;
                 buf[i] = (TUBE_K * y).tanh() / TUBE_K * o;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_tube_times_follow_the_detector_even_after_sustained_reduction() {
+        for rate in [44100.0, 96000.0] {
+            let mut fx = TubeCompressor::new(rate, 1);
+            fx.set_param("attack", 0.0);
+            fx.set_param("release", 0.0);
+            let mut loud = vec![0.8; rate as usize / 4];
+            fx.process(&mut [&mut loud]);
+            assert!(fx.env < -1.0);
+            for input in [0.01, 0.01, 0.95] {
+                fx.process(&mut [&mut [input]]);
+                let level = 10.0 * fx.ms.log10();
+                let target = fx.transfer_db(0, level).unwrap() - level;
+                assert!((fx.env - target).abs() < 1e-5, "{rate}: {} vs {target}", fx.env);
             }
         }
     }

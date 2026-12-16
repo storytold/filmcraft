@@ -47,7 +47,7 @@ type Run = fn(&mut Session, &Value) -> Result<Value>;
 type Enabled = fn(&Session) -> std::result::Result<(), String>;
 
 fn spec(id: &'static str, label: &'static str, shortcut: Option<&'static str>, params: &'static str, enabled: Enabled, run: Run) -> CommandSpec {
-    CommandSpec { id, label, menu: &[], shortcut, params, enabled, run, journal: true }
+    CommandSpec { id, label, menu: &[], shortcut, params, enabled, run, journal: true, named: crate::commands::NamedKeys::NONE }
 }
 
 /// Metadata key holding an item's poster frame (media ticks).
@@ -100,15 +100,14 @@ fn go_to_selected(s: &mut Session, end: bool) -> Result<Value> {
     Ok(json!({"time": s.playhead().0}))
 }
 
-/// Reveal Nested Sequence: open the nested sequence of the selected clip (or the topmost nested
-/// clip under the playhead on a targeted track) with its playhead on the matching frame.
-fn reveal_nested(s: &mut Session) -> Result<Value> {
+/// The clip Reveal Nested Sequence opens: the first selected nested sequence clip, else the
+/// topmost one under the playhead on a targeted track.
+fn nested_to_reveal(s: &Session) -> Option<filmcraft_project::TrackItem> {
     let ph = s.playhead();
     let tg = s.targeting().targeted;
-    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let seq = s.active_sequence()?;
     let is_nest = |it: &filmcraft_project::TrackItem| s.project.sequence(it.item).is_some();
-    let pick = s
-        .state
+    s.state
         .selection
         .iter()
         .filter_map(|c| seq.find_item(*c).map(|(_, i)| i))
@@ -116,7 +115,21 @@ fn reveal_nested(s: &mut Session) -> Result<Value> {
         .or_else(|| {
             seq.video_tracks.iter().rev().chain(seq.audio_tracks.iter()).filter(|t| tg.contains(&t.id)).filter_map(|t| t.item_at(ph)).find(|i| is_nest(i))
         })
-        .ok_or_else(|| EngineError::Other("select a nested sequence clip".into()))?;
+        .cloned()
+}
+
+/// Reveal Nested Sequence is enabled when there is a nested clip to reveal, so the Timeline's
+/// clip menu and the Sequence menu grey it out on plain clips instead of failing when chosen.
+fn has_nested_to_reveal(s: &Session) -> std::result::Result<(), String> {
+    has_seq(s)?;
+    nested_to_reveal(s).map(|_| ()).ok_or_else(|| "select a nested sequence clip".into())
+}
+
+/// Reveal Nested Sequence: open the nested sequence of the selected clip (or the topmost nested
+/// clip under the playhead on a targeted track) with its playhead on the matching frame.
+fn reveal_nested(s: &mut Session) -> Result<Value> {
+    let ph = s.playhead();
+    let pick = nested_to_reveal(s).ok_or_else(|| EngineError::Other("select a nested sequence clip".into()))?;
     let (nested, t) = (pick.item, pick.source_time_at(ph.clamp(pick.start, pick.end() - Tick(1))));
     s.execute("sequence.open", json!({"item": nested.0}))?;
     s.set_playhead(t);
@@ -642,6 +655,8 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     let provider = s.media.full_res_provider(s.project.clone(), s.services.clone());
+    // a written picture: from exact decoders only, like an export's
+    let provider = filmcraft_render::ExactSources(&provider);
     // On the web a frame can still be decoding (WebCodecs) or its bytes loading (Blob reads): the
     // render then leaves that clip out, so saving it would pass a blank or partial picture off as
     // the requested frame (#228). Report it instead and write nothing; a later call succeeds.
@@ -689,10 +704,15 @@ fn poster_target(s: &Session, p: &Value) -> Option<(filmcraft_project::ItemId, T
 fn set_poster(s: &mut Session, p: &Value, clear: bool) -> Result<Value> {
     let (item, t) = poster_target(s, p).ok_or_else(|| EngineError::Other("open a clip in the Source monitor or select one in the Project panel".into()))?;
     let it = s.project.item(item).ok_or_else(|| bad("clip.setPosterFrame", "no such item"))?;
+    // only a Clear that names no item clears the Source monitor or Project panel clip's poster
+    if clear && p.get("item").is_some_and(|v| !v.is_u64()) {
+        return Err(bad("clip.clearPosterFrame", "`item` must be an integer item id"));
+    }
     if matches!(it.kind, ItemKind::AdjustmentLayer { .. }) {
         return Err(EngineError::Other("adjustment layers have no poster frame".into()));
     }
-    let snapped = it.frame_rate().snap(t);
+    // a subclip's frames are those of the media its chain of subclips ends in
+    let snapped = s.project.item_rate(item).snap(t);
     s.edit(if clear { "Clear Poster Frame" } else { "Set Poster Frame" }, |pr, _| {
         let it = pr.item_mut(item).ok_or_else(|| bad("clip.setPosterFrame", "no such item"))?;
         if clear {
@@ -723,7 +743,7 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("playhead.prevEditAnyTrack", "Go to Previous Edit Point on Any Track", Some("Shift+Up"), "{}", has_seq, |s, _| go_to_edit(s, false, true)),
         spec("playhead.selectedClipStart", "Go to Selected Clip Start", Some("Shift+Home"), "{}", has_selection, |s, _| go_to_selected(s, false)),
         spec("playhead.selectedClipEnd", "Go to Selected Clip End", Some("Shift+End"), "{}", has_selection, |s, _| go_to_selected(s, true)),
-        spec("sequence.revealNested", "Reveal Nested Sequence", Some("Cmd+Alt+F"), "{}", has_seq, |s, _| reveal_nested(s)),
+        spec("sequence.revealNested", "Reveal Nested Sequence", Some("Cmd+Alt+F"), "{}", has_nested_to_reveal, |s, _| reveal_nested(s)),
         // ---- selection
         spec("timeline.selectClipAtPlayhead", "Select Clip at Playhead", Some("D"), "{}", has_seq, |s, _| select_clip_at_playhead(s)),
         spec("timeline.selectNextClip", "Select Next Clip", Some("Cmd+Down"), "{}", has_seq, |s, _| select_step(s, true)),
@@ -784,7 +804,7 @@ pub fn commands() -> Vec<CommandSpec> {
             s.toast(if on { "Audio during scrubbing on" } else { "Audio during scrubbing off" });
             Ok(json!({"scrubAudio": on}))
         }),
-        // ---- graphics and titles
+        // ---- graphics
         spec("graphics.fontSizeUp", "Increase Font Size by One Unit", Some("Cmd+Alt+Right"), "{}", has_graphic, |s, _| font_size(s, 1.0)),
         spec("graphics.fontSizeDown", "Decrease Font Size by One Unit", Some("Cmd+Alt+Left"), "{}", has_graphic, |s, _| font_size(s, -1.0)),
         spec("graphics.fontSizeUp5", "Increase Font Size by Five Units", Some("Cmd+Alt+Shift+Right"), "{}", has_graphic, |s, _| font_size(s, 5.0)),

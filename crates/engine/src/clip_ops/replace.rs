@@ -1,7 +1,6 @@
-use super::common::item_rate;
 use super::enabled::is_clip_item;
 use super::file::item_range;
-use super::{ClipId, EngineError, ItemKind, Result, Session, Tick, TrackKind, Value, bad, bool_p, clips_p, item_p, json, source_range, with_links};
+use super::{ClipId, EngineError, ItemKind, Result, Session, Tick, TrackKind, Value, bad, bool_p, json, source_range, with_links};
 
 // ---------------------------------------------------------------------------------------------
 // Clip: Replace With Clip
@@ -21,7 +20,11 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
         Replace::Bin => "clip.replaceFromBin",
     };
     let new_item = match how {
-        Replace::Bin => item_p(p, "item").or_else(|| s.state.project_selection.iter().copied().find(|i| is_clip_item(&s.project, *i))),
+        // a replacement that is given must be readable: it never stands for the Project panel's selection
+        Replace::Bin => match p.get("item") {
+            Some(v) => Some(v.as_u64().map(filmcraft_project::ItemId).ok_or_else(|| bad(cmd, "`item` must be an integer item id"))?),
+            None => s.state.project_selection.iter().copied().find(|i| is_clip_item(&s.project, *i)),
+        },
         _ => s.state.source_item,
     }
     .ok_or_else(|| bad(cmd, "no replacement clip"))?;
@@ -38,13 +41,13 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
     // one of its frames (first frame, last frame)
     let keep_within = match &pi.kind {
         ItemKind::Subclip { range, restrict_trims: true, .. } => {
-            Some((range.start, (range.end() - item_rate(&s.project, new_item).frame_duration()).max(range.start)))
+            Some((range.start, (range.end() - s.project.item_rate(new_item).frame_duration()).max(range.start)))
         }
         _ => None,
     };
     let src_ph = s.state.source_playhead;
     let ph = s.playhead();
-    let targets = with_links(s, &clips_p(s, p));
+    let targets = with_links(s, &crate::commands::target_clips_p(s, p, cmd)?.unwrap_or_else(|| s.state.selection.clone()));
     let src_channels = pi.as_media().and_then(|m| m.interpret.audio_channels.as_ref()).and_then(|a| a.clips.first().cloned()).unwrap_or_default();
     let (replaced, clamped) = s.edit_sequence("Replace With Clip", |q, _, _| {
         let (mut out, mut clamped) = (Vec::new(), Vec::new());
@@ -73,6 +76,7 @@ pub(super) fn replace_with(s: &mut Session, p: &Value, how: Replace) -> Result<V
             it.item = new_item;
             it.name = pi.name.clone();
             it.label = pi.label;
+            it.custom_label_color = pi.custom_label_color;
             it.source_in = src_in;
             it.frame_hold = None;
             it.multicam = None;

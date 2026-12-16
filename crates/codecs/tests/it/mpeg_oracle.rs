@@ -7,6 +7,7 @@
 use crate::common;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use common::*;
 use filmcraft_codecs::MpegSource;
@@ -32,6 +33,29 @@ fn spec(name: &str) -> Vec<String> {
             &["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25"],
             NOISE,
             &["-t", "1.2", "-c:v", "libx264", "-bf", "2", "-g", "12", "-pix_fmt", "yuv420p", "-c:a", "aac", "-aac_pns", "0", "-b:a", "128k", "-f", "mpegts"],
+        ]),
+        // open GOPs: after the first picture every I picture is a non-IDR one with a recovery point SEI
+        "ts_h264_opengop.ts" => cat(&[
+            &["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25"],
+            &[
+                "-t",
+                "2.4",
+                "-c:v",
+                "libx264",
+                "-bf",
+                "2",
+                "-pix_fmt",
+                "yuv420p",
+                "-x264-params",
+                "open-gop=1:keyint=12:min-keyint=12:scenecut=0",
+                "-f",
+                "mpegts",
+            ],
+        ]),
+        // gradual refresh: no I pictures, a recovery point SEI starts each refresh wave
+        "ts_h264_intra_refresh.ts" => cat(&[
+            &["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25"],
+            &["-t", "2.4", "-c:v", "libx264", "-bf", "0", "-pix_fmt", "yuv420p", "-x264-params", "intra-refresh=1:keyint=12:min-keyint=12", "-f", "mpegts"],
         ]),
         // AVCHD-style BDAV (192-byte packets): H.264 + Blu-ray LPCM
         "m2ts_h264_lpcm.m2ts" => cat(&[
@@ -134,6 +158,14 @@ fn spec(name: &str) -> Vec<String> {
             NOISE,
             &["-t", "1.2", "-c:v", "mpeg1video", "-bf", "2", "-b:v", "1500k", "-c:a", "mp2", "-b:a", "128k", "-f", "mpeg"],
         ]),
+        // the same as ffmpeg's VCD writer lays it out: a system header for each stream, each in a
+        // pack of its own, padding, and zero bytes after the last packet of some packs (#5699)
+        "mpeg1_vcd.mpg" => cat(&[
+            &["-f", "lavfi", "-i", "testsrc2=size=352x240:rate=30000/1001"],
+            &["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100"],
+            &["-t", "1.2", "-c:v", "mpeg1video", "-b:v", "1150k", "-minrate", "1150k", "-maxrate", "1150k", "-bufsize", "327680", "-g", "15"],
+            &["-c:a", "mp2", "-b:a", "224k", "-f", "vcd"],
+        ]),
         // XDCAM HD422 in QuickTime (`xd5c`), MPEG-2 in MP4 (`mp4v`, esds object type 0x61) and
         // Matroska (`V_MPEG2`)
         "mov_xdcam_hd422.mov" => cat(&[
@@ -161,6 +193,8 @@ fn spec(name: &str) -> Vec<String> {
 pub const ALL: &[&str] = &[
     "ts_mpeg2_mp2.ts",
     "ts_h264_aac.ts",
+    "ts_h264_opengop.ts",
+    "ts_h264_intra_refresh.ts",
     "m2ts_h264_lpcm.m2ts",
     "m2ts_h264_ac3.mts",
     "ts_hevc_latm.ts",
@@ -169,6 +203,7 @@ pub const ALL: &[&str] = &[
     "ps_mpeg2_lpcm16.vob",
     "ps_mpeg2_ac3.vob",
     "mpeg1_system.mpg",
+    "mpeg1_vcd.mpg",
     "mov_xdcam_hd422.mov",
     "mp4_mpeg2.mp4",
     "mkv_mpeg2.mkv",
@@ -392,6 +427,67 @@ fn transport_stream_h264_and_aac() {
     println!("ts_h264_aac: AAC max error {e:.2e}");
 }
 
+/// Open-GOP H.264 (non-IDR I pictures with recovery point SEI): every GOP start is a random-access
+/// point, and a stream cut to start at one (no IDR at all) opens and gives the frames of the full
+/// stream's decode from there.
+#[test]
+fn transport_stream_h264_recovery_points() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    let f = make(&ff, "ts_h264_opengop.ts");
+    check_video(&ff, &f, 0, 12);
+    let data = bytes(&f);
+    let idx = craft_media::mpegts::open(&data[..]).unwrap();
+    let vi = idx.streams.iter().position(|s| s.codec == craft_media::mpegts::Codec::H264).unwrap();
+    let keys: Vec<usize> = (0..idx.streams[vi].units.len()).filter(|&i| idx.streams[vi].units[i].key).collect();
+    assert!(keys.len() >= 4, "{} key units in {} (IDR only: 1)", keys.len(), idx.streams[vi].units.len());
+    // cut at the third random-access point (the packet that starts its PES), keeping the PAT /
+    // PMT / SDT packets in front
+    let head = idx.read_unit(&data[..], vi, keys[2]).unwrap();
+    let hit = data.windows(100).position(|w| w == &head[..100]).unwrap();
+    let at = hit / 188 * 188;
+    assert!(data[at] == 0x47 && data[at + 1] & 0x40 != 0 && at > 3 * 188, "packet at {at}");
+    let cut: Arc<[u8]> = [&data[..3 * 188], &data[at..]].concat().into();
+    let full = open(&f);
+    let cut = MpegSource::open("cut.ts", cut).unwrap();
+    let rate = full.info().frame_rate();
+    let (n, m) = (rate.frame_at(full.info().duration), rate.frame_at(cut.info().duration));
+    assert!(m > 0 && m < n, "{m} of {n} frames");
+    let frame_of = |s: &MpegSource, i: i64| planes(&s.video_frame(FrameRequest::full(rate.tick_of(i))).unwrap());
+    // leading pictures of the cut I picture are not shown; the rest equals the full decode
+    for j in 0..m {
+        assert!(frame_of(&cut, j) == frame_of(&full, n - m + j), "cut frame {j}");
+    }
+    // seeking inside the cut stream
+    let mut rng = Rng(0xC07);
+    let fresh = MpegSource::open("cut.ts", [&data[..3 * 188], &data[at..]].concat().into()).unwrap();
+    for _ in 0..8 {
+        let j = rng.below(m as u64) as i64;
+        assert!(frame_of(&fresh, j) == frame_of(&full, n - m + j), "seek to cut frame {j}");
+    }
+}
+
+/// Gradual decoder refresh (recovery_frame_cnt > 0): its recovery points are not key units, so a
+/// stream cut mid-refresh is refused cleanly.
+#[test]
+fn transport_stream_h264_intra_refresh_cut_is_refused() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    let f = make(&ff, "ts_h264_intra_refresh.ts");
+    let data = bytes(&f);
+    let idx = craft_media::mpegts::open(&data[..]).unwrap();
+    let vi = idx.streams.iter().position(|s| s.codec == craft_media::mpegts::Codec::H264).unwrap();
+    // recovery points with recovery_frame_cnt > 0 are not random access points: only the IDR is key
+    let n = idx.streams[vi].units.len();
+    let keys: Vec<usize> = (0..n).filter(|&i| idx.streams[vi].units[i].key).collect();
+    assert_eq!(keys, [0], "key units in {n}");
+    let head = idx.read_unit(&data[..], vi, n / 2).unwrap();
+    let hit = data.windows(100).position(|w| w == &head[..100]).unwrap();
+    let at = hit / 188 * 188;
+    assert!(data[at] == 0x47 && data[at + 1] & 0x40 != 0 && at > 3 * 188, "packet at {at}");
+    // a cut inside the refresh wave has no safe start picture: refused, never a panic
+    let cut = MpegSource::open("cut.ts", [&data[..3 * 188], &data[at..]].concat().into());
+    assert!(cut.is_err(), "a stream cut mid-refresh has no random-access picture");
+}
+
 #[test]
 fn bdav_h264_with_lpcm_sample_exact() {
     let ff = filmcraft_testkit::require_ffmpeg!();
@@ -471,6 +567,23 @@ fn program_streams() {
     let (worst, psnr) = check_video(&ff, &f, 4, 6);
     assert!(psnr >= 58.0);
     println!("mpeg1_system: video max diff {worst}, PSNR {psnr:.2} dB");
+    check_audio(&ff, &f, 2e-4);
+}
+
+/// An MPEG-1 system stream from ffmpeg's VCD writer (#5699): the first picture's packets lie on
+/// both sides of a pack holding the audio's system header and of the first audio pack, each ending
+/// in zero bytes that are not a packet. It opens and decodes as ffmpeg decodes it, as the same
+/// content in an ordinary system stream does.
+#[test]
+fn mpeg1_system_stream_from_the_vcd_writer() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    let f = make(&ff, "mpeg1_vcd.mpg");
+    let src = open(&f);
+    assert_eq!(src.info().container, "MPEG-1 System");
+    assert_eq!(src.info().video.as_ref().unwrap().codec, "MPEG-1 Video");
+    let (worst, psnr) = check_video(&ff, &f, 4, 6);
+    assert!(psnr >= 58.0);
+    println!("mpeg1_vcd: video max diff {worst}, PSNR {psnr:.2} dB");
     check_audio(&ff, &f, 2e-4);
 }
 
