@@ -14,6 +14,7 @@ pub mod cache;
 pub mod cancel;
 pub mod digits;
 pub mod dpx;
+mod exact;
 pub mod generators;
 pub mod pending;
 pub mod raw;
@@ -32,6 +33,7 @@ use filmcraft_time::{FrameRate, Tick};
 use serde::{Deserialize, Serialize};
 
 pub use cache::FrameCache;
+pub use exact::exact_source;
 pub use generators::{DemoScene, Generator};
 pub use reader::{ByteReader, ReaderOpener, SharedReader};
 
