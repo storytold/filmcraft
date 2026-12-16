@@ -725,6 +725,10 @@ fn app_creator(
             None => {}
         }
         app.hooks.on_exit = Some(Box::new(|| control_server::emit("app.closing", serde_json::json!({}))));
+        app.hooks.per_frame = Some(Box::new(|ctx, session| {
+            filmcraft_link::ui::show_translated(ctx, session, &|text| filmcraft_ui_egui::i18n::t(text).to_string());
+        }));
+        app.hooks.dialog_label = Some(Box::new(filmcraft_link::prompt::dialog_name));
         // From here the app drains the queue on its first pass: stop rejecting link requests.
         link_ready.store(true, Ordering::Relaxed);
         app.agents = agents(control_port, data_dir.clone().or_else(default_data_dir), &cc.egui_ctx);
