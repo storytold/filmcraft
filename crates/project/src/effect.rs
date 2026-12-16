@@ -95,6 +95,7 @@ impl EffectDef {
         }
         if self.id == "convolution_reverb" {
             params.insert(REFERENCE_STEREO.to_string(), Param::new(ParamValue::Bool(true)));
+            params.insert(CONVOLUTION_ROOM_DECAY.to_string(), Param::new(ParamValue::Bool(true)));
         }
         if self.id == "light_leaks" {
             params.insert(REFERENCE_LIGHT_LEAKS.to_string(), Param::new(ParamValue::Bool(true)));
@@ -130,6 +131,9 @@ pub const REFERENCE_SIGN: &str = "reference_sign";
 /// it keeps the mono sum, so opening a saved project never changes its sound. Like
 /// [`REFERENCE_SIGN`] it is not a declared parameter and no command can set, keyframe or reset it.
 pub const REFERENCE_STEREO: &str = "reference_stereo";
+
+/// Hidden flag that applies Room Size to the generated Convolution Reverb tail (#6466).
+pub const CONVOLUTION_ROOM_DECAY: &str = "convolution_room_decay";
 
 /// Hidden flag for the procedural wash and streak model in Light Leaks (#6370).
 /// Instances saved without it retain their earlier noise-based render.
@@ -254,6 +258,10 @@ impl EffectInstance {
     }
     pub fn param_mut(&mut self, id: &str) -> Option<&mut Param> {
         self.params.get_mut(id)
+    }
+    /// Whether this convolution reverb keeps early reflection times when changing room size.
+    pub fn uses_convolution_room_decay(&self) -> bool {
+        self.param(CONVOLUTION_ROOM_DECAY).and_then(|p| p.value.as_bool()) == Some(true)
     }
     /// Whether the hidden [`REFERENCE_SIGN`] flag is set.
     pub fn has_reference_flag(&self) -> bool {
@@ -1186,7 +1194,7 @@ mod tests {
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
             assert!(
-                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ].contains(&k.as_str())),
+                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ].contains(&k.as_str())),
                 "{}: {extra:?}",
                 e.id
             );
