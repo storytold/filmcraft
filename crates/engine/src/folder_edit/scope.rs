@@ -1,7 +1,7 @@
 //! Selective saves combine one bin from one project with the rest of another.
 //! Bin children are independent records even though Project represents them as a tree.
 use crate::{EngineError, Result};
-use filmcraft_project::{Bin, BinEntry, BinId, ItemId, Project};
+use filmcraft_project::{Bin, BinEntry, BinId, ItemId, ItemKind, Project, ProjectItem};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -54,7 +54,25 @@ impl Status {
     }
 }
 
-pub(super) fn status(before: &Project, after: &Project) -> Status {
+// Only the values actually observed by the background watcher are exempt from dirty tracking.
+// Keep the disk baseline intact so an ordinary save can still persist the refreshed metadata.
+pub(crate) type Rereads = BTreeMap<ItemId, (filmcraft_media::MediaInfo, Option<filmcraft_project::MediaIdentity>, Option<filmcraft_project::FileRecord>)>;
+
+fn same_edit(old: Option<&ProjectItem>, new: Option<&ProjectItem>, rereads: &Rereads) -> bool {
+    if old == new {
+        return true;
+    }
+    let (Some(old), Some(new)) = (old, new) else { return false };
+    let Some((info, identity, read)) = rereads.get(&new.id) else { return false };
+    let mut expected = old.clone();
+    let Some(m) = expected.as_media_mut() else { return false };
+    m.info.clone_from(info);
+    m.identity = *identity;
+    m.last_read.clone_from(read);
+    expected == *new
+}
+
+pub(super) fn status(before: &Project, after: &Project, rereads: &Rereads) -> Status {
     let old = Index::new(&before.root);
     let new = Index::new(&after.root);
     let mut bins = BTreeSet::new();
@@ -71,7 +89,7 @@ pub(super) fn status(before: &Project, after: &Project) -> Status {
         p.items.keys().chain(p.transcripts.keys()).chain(p.narrations.keys()).chain(p.source_graphics.keys()).copied().collect()
     };
     for id in keys(before).union(&keys(after)) {
-        if before.items.get(id) != after.items.get(id)
+        if !same_edit(before.items.get(id), after.items.get(id), rereads)
             || before.transcripts.get(id) != after.transcripts.get(id)
             || before.narrations.get(id) != after.narrations.get(id)
             || before.source_graphics.get(id) != after.source_graphics.get(id)
@@ -114,6 +132,108 @@ fn copy_item(project: &mut Project, from: &Project, id: ItemId) {
     copy_entry(&mut project.narrations, &from.narrations, id);
 }
 
+/// Only IDs transferred out of another item by the pending edit can be duplicated by a split.
+/// A link number or marker already shared in the working project is not a new collision.
+fn split_ownership(saved: &Project, working: &Project, ids: &BTreeSet<ItemId>) -> bool {
+    let mut selected = std::collections::HashSet::new();
+    for id in ids {
+        if let Some(item) = working.item(*id)
+            && saved.item(*id) != Some(item)
+        {
+            item.kind.visit_ids(|n| {
+                selected.insert(n);
+            });
+        }
+    }
+    if selected.is_empty() {
+        return false;
+    }
+    let mut retained = std::collections::HashSet::new();
+    for (&id, old) in &saved.items {
+        if ids.contains(&id) || working.item(id) == Some(old) {
+            continue;
+        }
+        retained.clear();
+        if let Some(current) = working.item(id) {
+            current.kind.visit_ids(|n| {
+                retained.insert(n);
+            });
+        }
+        let mut collision = false;
+        old.kind.visit_ids(|n| collision |= selected.contains(&n) && !retained.contains(&n));
+        if collision {
+            return true;
+        }
+    }
+    false
+}
+
+// A source and consumers can change together even if their IDs and membership stay fixed.
+// Check both directions, including indirect media references through subclips and script takes.
+fn check_dependencies(saved: &Project, working: &Project, next: &Project, ids: &BTreeSet<ItemId>) -> Result<()> {
+    let mut changed = BTreeSet::new();
+    for (&id, old) in &saved.items {
+        if let Some(current) = working.item(id)
+            && (old
+                .as_media()
+                .zip(current.as_media())
+                .is_some_and(|(a, b)| a.media != b.media || a.info != b.info || a.identity != b.identity || a.offline != b.offline)
+                || saved.source_graphics.get(&id) != working.source_graphics.get(&id))
+        {
+            changed.insert(id);
+        }
+    }
+    for item in next.items.values() {
+        // Some legacy projects keep a subclip after its master was deleted. Preserve such
+        // references only if already present on disk and missing in the working project too.
+        let mut prior = None;
+        let mut error = None;
+        item.visit_source_items(|source| {
+            if next.item(source).is_some() {
+                return;
+            }
+            if working.item(source).is_some_and(|s| matches!(s.kind, ItemKind::Graphic { .. })) {
+                error = Some(conflict("the new graphic source is outside this bin. Use Save to save the whole project"));
+            } else if saved.item(source).is_some()
+                || working.item(source).is_some()
+                || !prior
+                    .get_or_insert_with(|| {
+                        let mut existing = BTreeSet::new();
+                        if let Some(old) = saved.item(item.id) {
+                            old.visit_source_items(|id| {
+                                existing.insert(id);
+                            });
+                        }
+                        existing
+                    })
+                    .contains(&source)
+            {
+                error = Some(conflict("a required project item would be missing. Use Save to save the whole project"));
+            }
+        });
+        if let Some(e) = error {
+            return Err(e);
+        }
+    }
+    if changed.is_empty() {
+        return Ok(());
+    }
+    for (&id, item) in &working.items {
+        if saved.item(id) == Some(item) {
+            continue;
+        }
+        let mut split = false;
+        item.visit_source_items(|source| {
+            let root = working.resolve_media(source).map_or(source, |m| m.0);
+            split |= changed.contains(&root) && ids.contains(&root) != ids.contains(&id);
+        });
+        if split {
+            return Err(conflict("a source and its uses have pending changes across bins. Use Save to save the whole project"));
+        }
+    }
+    Ok(())
+}
+
 /// `saved` with the bin `id` and its direct items as `working` has them. Bins inside it keep their
 /// saved contents.
 pub(super) fn with_saved_bin(saved: &Project, working: &Project, id: BinId) -> Result<Project> {
@@ -138,7 +258,7 @@ pub(super) fn with_saved_bin(saved: &Project, working: &Project, id: BinId) -> R
     }
     // Nesting moves a clip and its transitions without changing their IDs. Saving
     // the new nest alone must not leave them in the saved source sequence too.
-    if next.shares_owned_ids(ids.into_iter().filter(|&item| saved.item(item) != working.item(item))) {
+    if split_ownership(saved, working, &ids) {
         return Err(conflict("items in different bins would share IDs. Use Save to save the whole project"));
     }
     let new_children = src_bin.into_iter().flat_map(members).filter(|m| matches!(m, Member::Bin(_))).collect::<BTreeSet<_>>();
@@ -174,13 +294,7 @@ pub(super) fn with_saved_bin(saved: &Project, working: &Project, id: BinId) -> R
         next.root.remove_bin(id).ok_or_else(|| conflict("cannot remove the project root"))?;
     }
 
-    for item in next.items.values() {
-        let mut missing = false;
-        item.visit_source_items(|source| missing |= !next.items.contains_key(&source));
-        if missing {
-            return Err(conflict("a required project item would be missing"));
-        }
-    }
+    check_dependencies(saved, working, &next, &ids)?;
     if saved.luts != working.luts {
         for seq in next.sequences().filter_map(|item| item.as_sequence()) {
             let tracks = seq.all_tracks().chain(&seq.submix_tracks);

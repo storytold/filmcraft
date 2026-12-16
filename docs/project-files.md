@@ -142,8 +142,11 @@ Another writer changing the revision blocks the save. Save As switches to a stan
 In the Project panel, **Save Bin (Excludes Sub-bins)** publishes the selected bin and
 its direct items. A new child stays unsaved until you save that child or the whole
 project. Use **Save** for a move or deletion that affects another bin, or when a nest
-would otherwise leave a clip or transition in two sequences. A refused save keeps your
-edits open. When the recovery journal is active, FilmCraft confirms a checkpoint before
+would otherwise leave a clip or transition in two sequences. Use **Save** when a
+relink changes both the source and cuts or script takes in another bin, when a shared
+graphic changes across bins, or when a new title needs its first graphic source outside
+the bin. If opening an older project corrected still dimensions and anchor points, save
+the whole project once before using Save Bin. A refused save keeps your edits open. When the recovery journal is active, FilmCraft confirms a checkpoint before
 publishing a bin that leaves other edits unsaved.
 
 During editing, crash recovery writes a local checkpoint. The first checkpoint records

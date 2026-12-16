@@ -264,24 +264,6 @@ impl Project {
         })
     }
 
-    /// Does any of the specified items share an owned ID with a different project item?
-    /// A partial save can combine two otherwise valid edits that both own the same clip.
-    /// References to source items and repeated link/group IDs within one sequence are fine.
-    pub fn shares_owned_ids(&self, items: impl IntoIterator<Item = ItemId>) -> bool {
-        let mut owners = std::collections::HashMap::new();
-        for item in items.into_iter().filter_map(|id| self.item(id)) {
-            item.kind.visit_ids(|id| _ = owners.insert(id, item.id));
-        }
-        // If two selected items collide, the last owner recorded above will differ
-        // from the first when we visit it again.
-        !owners.is_empty()
-            && self.items.values().any(|item| {
-                let mut shared = false;
-                item.kind.visit_ids(|id| shared |= owners.get(&id).is_some_and(|owner| *owner != item.id));
-                shared
-            })
-    }
-
     /// Copy item `id` whole into the bin that holds it: its content, name, label, metadata, split
     /// marks and every other field. Only its id, its place in the creation order and the ids inside
     /// it ([`ItemKind::reassign_ids`]) are its own: an id shared with the source would let a

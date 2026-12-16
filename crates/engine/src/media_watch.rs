@@ -430,6 +430,10 @@ impl Session {
                     m.identity = record.identity;
                 }
                 m.last_read = Some(record);
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(folder) = &mut self.folder {
+                    folder.rereads.insert(id, (m.info.clone(), m.identity, m.last_read.clone()));
+                }
                 self.media.insert_reopened_file(id, &path, src, m.interpret.raw);
                 *self.media_revisions.entry(id).or_default() += 1;
                 refreshed.push(id);

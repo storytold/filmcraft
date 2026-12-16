@@ -9,6 +9,9 @@ pub(crate) struct OpenFolder {
     pub(super) snapshot: FolderSnapshot,
     pub(super) project: Arc<Project>,
     view: ProjectView,
+    // Migration may change both source dimensions and placements in other bins.
+    repaired_on_open: bool,
+    pub(super) rereads: scope::Rereads,
 }
 
 pub(crate) fn is_manifest(path: &str) -> bool {
@@ -68,8 +71,13 @@ impl Session {
     }
 
     pub(crate) fn attach_folder(&mut self, snapshot: FolderSnapshot, baseline: Option<Project>) {
-        self.folder =
-            Some(Box::new(OpenFolder { snapshot, project: baseline.map(Arc::new).unwrap_or_else(|| self.project.clone()), view: self.project_view() }));
+        self.folder = Some(Box::new(OpenFolder {
+            snapshot,
+            repaired_on_open: baseline.is_some(),
+            rereads: Default::default(),
+            project: baseline.map(Arc::new).unwrap_or_else(|| self.project.clone()),
+            view: self.project_view(),
+        }));
     }
 
     pub(crate) fn save_folder(&mut self, path: &str) -> Result<Value> {
@@ -79,6 +87,8 @@ impl Session {
         let doc = std::path::absolute(path).map_err(|e| EngineError::Other(e.to_string()))?;
         let stored = folder.for_save(&self.project, &doc, &self.media);
         let saved = folder.snapshot.save(&folder.project, &folder.view, &stored, &view).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+        folder.repaired_on_open = false;
+        folder.rereads.clear();
         folder.project = self.project.clone();
         folder.view = view;
         self.saved_revision = self.revision;
@@ -88,6 +98,8 @@ impl Session {
     }
 }
 
+#[cfg(test)]
+mod cross_bin_tests;
 mod scope;
 #[cfg(test)]
 mod tests;
@@ -110,7 +122,8 @@ impl Session {
     }
 
     pub(crate) fn bin_status(&mut self, _: &Value) -> Result<Value> {
-        let status = scope::status(&self.open_folder()?.project, &self.project);
+        let folder = self.open_folder()?;
+        let status = scope::status(&folder.project, &self.project, &folder.rereads);
         Ok(json!({"dirtyBins":status.bins,"projectSettingsDirty":status.settings,"unfiledItemsDirty":status.unfiled}))
     }
 
@@ -119,7 +132,7 @@ impl Session {
             if self.project.next_id < folder.project.next_id {
                 Arc::make_mut(&mut self.project).next_id = folder.project.next_id;
             }
-            if !scope::status(&folder.project, &self.project).dirty() {
+            if !scope::status(&folder.project, &self.project, &folder.rereads).dirty() {
                 self.saved_revision = self.revision;
             }
         }
@@ -139,8 +152,18 @@ impl Session {
     pub(crate) fn save_bin(&mut self, p: &Value) -> Result<Value> {
         let folder = self.open_folder()?;
         let id = bin_id(p, &folder.project, &self.project)?;
+        if folder.repaired_on_open {
+            return Err(EngineError::Other(
+                "Opening corrected still sizes and timeline positions. Use Save to save the whole project before saving a bin.".into(),
+            ));
+        }
         let partial = Arc::new(scope::with_saved_bin(&folder.project, &self.project, id)?);
-        let remaining = scope::status(&partial, &self.project).dirty();
+        if !scope::status(&folder.project, &partial, &folder.rereads).dirty() {
+            // Allocations in other bins must not advance this revision. Still verify the saved records.
+            folder.snapshot.while_current(|| Ok(())).map_err(io_error)?;
+            return Ok(json!({"bin":id,"bytes":0,"folderRevision":folder.snapshot.revision()}));
+        }
+        let remaining = scope::status(&partial, &self.project, &folder.rereads).dirty();
         // Do not publish a partial save while the rest of the edit is unprotected.
         if remaining {
             self.confirm_recovery_draft()?;
