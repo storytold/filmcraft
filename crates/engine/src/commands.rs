@@ -1016,9 +1016,28 @@ pub fn trim_delta_linked(s: &Session, clip: ClipId, edge: Edge, mode: TrimMode, 
     let durations = |id: ItemId| crate::media_duration(&s.project, &s.media, id);
     let starts = |id: ItemId| crate::media_start(&s.project, id);
     let mut next = s.project.next_id;
-    let ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: q.settings.frame_rate.frame_duration() };
+    let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: q.settings.frame_rate.frame_duration() };
     let clips = if linked { with_links(s, &[clip]) } else { vec![clip] };
-    clamp_trim_linked(q, &clips, edge, mode, delta, &ctx)
+    let d = clamp_trim_linked(q, &clips, edge, mode, delta, &ctx)?;
+    if mode != TrimMode::Ripple {
+        return Ok(d);
+    }
+    // the release refuses a ripple that would break sync (a sync-locked track with a clip in the way, as a music bed
+    // under the cut): the ripple runs on a copy, so the drag shows the refusal the release gives
+    let group = ripple_group(q, clip, &clips)?;
+    edit::ripple_trim_group(&mut q.clone(), &group, edge, d, &mut ctx).map_err(EngineError::from)
+}
+
+/// The clips a ripple trim of `clip` and its partners `clips` moves as one edit: `clip` first, those on locked tracks
+/// left out. With none left the ripple is refused.
+fn ripple_group(q: &filmcraft_project::Sequence, clip: ClipId, clips: &[ClipId]) -> Result<Vec<ClipId>> {
+    let mut group = vec![clip];
+    group.extend(clips.iter().copied().filter(|o| *o != clip));
+    group.retain(|id| q.find_item(*id).is_some_and(|(t, _)| q.track(t).is_some_and(|tr| !tr.locked)));
+    if group.is_empty() {
+        return Err(edit::EditError::Locked.into());
+    }
+    Ok(group)
 }
 
 /// `clip` and, unless `p` has `"linked": false` (Alt held), its linked partners.
@@ -3613,12 +3632,7 @@ fn build() -> Vec<CommandSpec> {
                     let mut dd = clamp_trim_linked(q, &clips, edge, mode, d, ctx)?;
                     if mode == TrimMode::Ripple {
                         // the clip and its linked partners ripple as one edit
-                        let mut group = vec![c];
-                        group.extend(clips.iter().copied().filter(|o| *o != c));
-                        group.retain(|id| q.find_item(*id).is_some_and(|(t, _)| q.track(t).is_some_and(|tr| !tr.locked)));
-                        if group.is_empty() {
-                            return Err(edit::EditError::Locked.into());
-                        }
+                        let group = ripple_group(q, c, &clips)?;
                         dd = edit::ripple_trim_group(q, &group, edge, dd, ctx)?;
                         if st.ripple_sequence_markers
                             && let Some(r) = before
