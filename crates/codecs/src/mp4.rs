@@ -292,7 +292,9 @@ impl Mp4Source {
             if explicit {
                 explicit_color = Some(color);
             }
-            let bitrate = (t.samples.iter().map(|s| s.size as u64).sum::<u64>() * 8 * t.timescale as u64).checked_div(t.duration);
+            // (in u128: a damaged sample size and timescale overflowed the product in u64)
+            let bytes = t.samples.iter().map(|s| u128::from(s.size)).sum::<u128>();
+            let bitrate = (bytes * 8 * u128::from(t.timescale)).checked_div(u128::from(media_duration(t))).and_then(|b| u64::try_from(b).ok());
             // A track's samples each name the description they follow, and a track can switch
             // between descriptions part-way: when the descriptions its samples name describe
             // Dolby Vision differently (some name a configuration and some none, or the
@@ -995,6 +997,21 @@ fn rebase_unedited_video(file: &mut Mp4File, vtrack: Option<usize>, audios: &mut
     Some(shift)
 }
 
+/// A track's media duration (track timescale): its header's (`mdhd`; for a fragmented file, at
+/// least as long as the fragments run), unless that is no length. All ones says the duration is
+/// not known (ISO/IEC 14496-12 §8.4.2.3, in either box version), and a damaged header can give one
+/// longer than a [`Tick`] holds: read as an `i64`, the largest turned negative and the rest
+/// stopped at the end of time, so the clip of a few seconds lasted nothing or years. Such a header
+/// gives way to how long the samples run, the sum of their durations.
+fn media_duration(t: &filmcraft_isobmff::Track) -> u64 {
+    let known = t.duration != u64::MAX && t.duration != u64::from(u32::MAX);
+    let fits = t.timescale > 0 && i128::from(t.duration) * i128::from(filmcraft_time::TICKS_PER_SECOND) / i128::from(t.timescale) <= i128::from(i64::MAX);
+    if known && fits {
+        return t.duration;
+    }
+    t.samples.iter().map(|s| u64::from(s.duration)).fold(0, u64::saturating_add)
+}
+
 /// How long a track plays. With an edit list that is the sum of its edits (ISO/IEC 14496-12
 /// §8.6.6, movie timescale), as `tkhd` records it. The media duration (`mdhd`) runs on the decode
 /// timeline: it is longer than the presentation by the B-frame delay an edit skips (`media_time`, one
@@ -1010,7 +1027,7 @@ fn rebase_unedited_video(file: &mut Mp4File, vtrack: Option<usize>, audios: &mut
 /// (so exactly one unit is a real trim) and less than the last picture (a trim cuts whole pictures,
 /// which can be shorter than a coarse movie unit). Both are compared exactly, in the two timescales.
 fn presentation_duration(file: &Mp4File, t: &filmcraft_isobmff::Track) -> Tick {
-    let media = Tick::from_rational(t.duration as i64, 1, t.timescale as i64);
+    let media = Tick::from_rational(i64::try_from(media_duration(t)).unwrap_or(i64::MAX), 1, i64::from(t.timescale));
     if file.fragmented || t.edits.is_empty() || file.timescale == 0 {
         return media;
     }
