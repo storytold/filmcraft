@@ -980,7 +980,7 @@ impl LayoutExt for Layout {
             .or_else(|| docked.panels().first().map(|first| **first));
         // The panel takes the last tab of its anchor's group, after the tabs already there, as production's dock opened
         // it (Text to Speech after Properties, Essential Graphics and Text): an anchored Open is a tab placed before none.
-        self.apply(Action::open(panel, anchor))
+        self.apply(Action::open(panel, anchor)).map(|_| ())
     }
 
     fn open_side_panel(&mut self, panel: PanelKind) -> Result<(), craft::behavior::dock::DockError> {
