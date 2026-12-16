@@ -262,6 +262,13 @@ fn elements(app: &FilmcraftApp, ctx: &egui::Context, prefix: &str) -> Result<Val
             let rect = tree.bounds_of(node).map(|r| [r.min.x, r.min.y, r.width(), r.height()]);
             let enabled = !tree.is_disabled_key(node);
             let mut row = json!({"id": key, "widgetId": node.raw().to_string(), "rect": rect, "label": tree.name_of(node), "value": tree.value_of(node), "enabled": enabled, "selected": tree.selected_of(node)});
+            // a switch's on/off state (a track's M, a toggle button), as assistive technology reads it
+            if let Some(toggled) = tree.toggled_of(node) {
+                row["toggled"] = match toggled {
+                    craft::behavior::Mixed::Same(on) => json!(on),
+                    craft::behavior::Mixed::Mixed => json!("mixed"),
+                };
+            }
             if let Some(window) = window {
                 row["window"] = json!(window);
             }
