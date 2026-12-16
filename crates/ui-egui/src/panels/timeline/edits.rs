@@ -66,10 +66,11 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
             MarkerEdit::Delete(id) => exec(app, "markers.delete", json!({"marker": id.0})),
             _ => {}
         },
-        TimelineEdit::Switch { track, switch, value, exclusive, every, .. } => {
-            let reach = match (exclusive, every) {
-                (true, _) => Reach::Only,
-                (_, true) => Reach::Every,
+        TimelineEdit::Switch { track, switch, value, exclusive, every, range, .. } => {
+            let reach = match (exclusive, every, range) {
+                (true, ..) => Reach::Only,
+                (_, true, _) => Reach::Every,
+                (.., true) => Reach::Range,
                 _ => Reach::One,
             };
             switch_track(app, *track, *switch, *value, reach);
@@ -467,9 +468,19 @@ enum Reach {
     Only,
     /// Shift: every track of its kind.
     Every,
+    /// Cmd: the tracks from the one the last Cmd-click set ([`FilmcraftApp::switch_anchor`]) to this one take the value
+    /// that click gave; with no such track, this one switches and becomes it.
+    Range,
+}
+
+/// A Cmd-click on the switch `switch` of `track`, in a Timeline header or the Track Mixer, asking for `value`.
+pub(crate) fn switch_range(app: &mut FilmcraftApp, track: u64, switch: TrackSwitch, value: bool) {
+    switch_track(app, craft::timeline::TrackId(track), switch, value, Reach::Range);
 }
 
 fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch: TrackSwitch, value: bool, reach: Reach) {
+    // any click on a switch ends the range a Cmd-click began; only a Cmd-click that starts one names a track again
+    let anchor = app.switch_anchor.take();
     let Some(seq) = app.session.active_sequence() else { return };
     if seq.caption_tracks.iter().any(|t| t.id.0 == track.0) {
         let key = match switch {
@@ -494,7 +505,22 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
     let same_kind: Vec<&filmcraft_project::Track> = seq.all_tracks().filter(|t| Some(t.kind) == kind).collect();
     // the command and its parameters for everything this click changes
     let set = |id: u64, value: bool| (command, json!({"track": id, key: value}));
+    let index = |id: u64| same_kind.iter().position(|t| t.id.0 == id);
+    // the tracks from the one the last Cmd-click set to this one, and the value that click gave them
+    let range = match (reach, anchor) {
+        (Reach::Range, Some((from, on, given))) if on == switch && switch != TrackSwitch::SourcePatch => {
+            index(from).zip(index(track.0)).filter(|(a, b)| a != b).map(|(a, b)| (a.min(b)..=a.max(b), given))
+        }
+        _ => None,
+    };
     let changes: Vec<(&str, Value)> = match (reach, switch) {
+        (Reach::Range, _) => match range {
+            Some((between, given)) => same_kind[between].iter().map(|t| set(t.id.0, given)).collect(),
+            None => {
+                app.switch_anchor = Some((track.0, switch, value));
+                vec![set(track.0, value)]
+            }
+        },
         // A source goes to one track only, so a source patch is never set on all of them.
         (Reach::One, _) | (Reach::Every, TrackSwitch::SourcePatch) => vec![set(track.0, value)],
         (Reach::Every, _) => same_kind.iter().map(|t| set(t.id.0, value)).collect(),

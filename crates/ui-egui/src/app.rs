@@ -52,6 +52,7 @@ impl FilmcraftApp {
             key_moves: Default::default(),
             line_grabs: Default::default(),
             shown_only: Vec::new(),
+            switch_anchor: None,
             volumes_drag: None,
             corner_drag: None,
             holds: Default::default(),

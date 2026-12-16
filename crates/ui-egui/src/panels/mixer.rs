@@ -27,6 +27,8 @@ use filmcraft_project::{AutomationMode, InputMap, Sequence, Track, TrackId};
 use filmcraft_time::format_time;
 use serde_json::{Value, json};
 
+use craft::timeline::ui::TrackSwitch;
+
 use crate::FilmcraftApp;
 
 pub(crate) mod show_hide;
@@ -516,13 +518,20 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
                 .value()
                 .copied()
             {
+                // Cmd: from the track the last Cmd-click set to this one, as in the Timeline headers; a submix is no
+                // Timeline track, so it has no range
+                let range = ui.input(|i| i.modifiers.command) && !seq.submix_tracks.iter().any(|track| track.id == id);
                 let mut state = state.borrow_mut();
                 let (_, cx) = &mut *state;
                 if cx.recording && tr.mixer.mode.writes() {
                     cx.cmd("mixer.touch", json!({"strip": id.0, "lane": LANE_MUTE, "value": if value {1.0} else {0.0}, "time": cx.now.0}));
                     cx.cmd("mixer.release", json!({"strip": id.0, "lane": LANE_MUTE, "time": cx.now.0}));
+                    cx.acts.apply(|app| app.switch_anchor = None);
+                } else if range {
+                    cx.acts.apply(move |app| crate::panels::timeline::switch_range(app, id.0, TrackSwitch::Muted, value));
                 } else {
                     cx.cmd("mixer.setStrip", json!({"strip": id.0, "muted": !tr.muted}));
+                    cx.acts.apply(|app| app.switch_anchor = None);
                 }
             }
             if let Some(value) = ToggleButton::new("S", Bind::given(tr.solo))
@@ -533,7 +542,15 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
                 .value()
                 .copied()
             {
-                state.borrow_mut().1.cmd("mixer.setStrip", json!({"strip": id.0, "solo": value}));
+                let range = ui.input(|i| i.modifiers.command) && !seq.submix_tracks.iter().any(|track| track.id == id);
+                let mut state = state.borrow_mut();
+                let cx = &mut state.1;
+                if range {
+                    cx.acts.apply(move |app| crate::panels::timeline::switch_range(app, id.0, TrackSwitch::Solo, value));
+                } else {
+                    cx.cmd("mixer.setStrip", json!({"strip": id.0, "solo": value}));
+                    cx.acts.apply(|app| app.switch_anchor = None);
+                }
             }
             let submix = seq.submix_tracks.iter().any(|track| track.id == id);
             // A submix's third switch is Solo Safe, production's diamond glyph; a track's is the record arm's "R".

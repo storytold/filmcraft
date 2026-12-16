@@ -225,6 +225,9 @@ pub struct FilmcraftApp {
     pub(crate) line_grabs: HashMap<craft::behavior::GestureId, (f64, Vec<(filmcraft_time::Tick, f64)>)>,
     /// Track switches an Alt click on an eye or a mute changed, to put back on the second one.
     pub(crate) shown_only: Vec<panels::timeline::ShownOnly>,
+    /// The track switch the last Cmd-click set, in a Timeline header or the Track Mixer: the track, the switch and the
+    /// value it got. A Cmd-click on the same switch of another track of its kind sets the tracks between to it.
+    pub(crate) switch_anchor: Option<(u64, craft::timeline::ui::TrackSwitch, bool)>,
     /// The running Shift drag of a Volume line, which moves every selected audio clip's level.
     pub(crate) volumes_drag: Option<panels::timeline_volume::VolumesDrag>,
     /// The mask corners as the running roundness drag shows them: the mask is rounded once, on

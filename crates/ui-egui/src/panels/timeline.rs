@@ -31,7 +31,7 @@ mod probe;
 mod toolbar;
 mod waveforms;
 
-pub(crate) use edits::ShownOnly;
+pub(crate) use edits::{ShownOnly, switch_range};
 #[cfg(test)]
 pub(crate) use menus::{CLIP_MENU, EDIT_POINT_TYPES};
 pub(crate) use probe::{hit_json, locate};
