@@ -116,6 +116,7 @@ impl FilmcraftApp {
             dock_id: None,
             dock_float_space: None,
             dock_focus: None,
+            os_pointer: crate::os_file_hover::no_pointer,
             dock_focus_pass: None,
             dock_raise: None,
             dock_raise_pass: None,
@@ -535,6 +536,8 @@ impl eframe::App for FilmcraftApp {
     /// Under `--control-input-only` the runtime drops the window system's input
     /// (`WindowInput::Dropped`).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // files dragged in from another app: where the pointer is, which macOS does not send while they are held
+        crate::os_file_hover::follow(ctx, raw_input, self.os_pointer);
         crate::framework::before_input(ctx, self);
         self.native_window_focused = Some(raw_input.focused);
         crate::framework::restore_dropped_paste_press(ctx, raw_input);

@@ -56,6 +56,7 @@ pub mod dock;
 mod dock_ui;
 mod drag;
 pub mod exit_hook;
+pub mod os_file_hover;
 /// Thumbnail textures kept before the least recently used are freed (each is up to 320 px wide).
 const MAX_THUMB_TEXTURES: usize = 512;
 
@@ -348,6 +349,9 @@ pub struct FilmcraftApp {
     /// The panel the app asked to take key focus since the last dock pass (`ui.set {focused}`, a
     /// cue that moves into Source's group): the next pass asks the dock area to focus it once.
     pub(crate) dock_focus: Option<PanelKind>,
+    /// Where the pointer is on the screen while files dragged in from another app hover over the window: the OS is
+    /// asked, as macOS sends no pointer motion then ([`os_file_hover`]). Tests stand in for the OS here.
+    pub os_pointer: os_file_hover::ScreenPointer,
     /// The panel this pass asks the dock area to focus: `dock_focus` as the pass began. The
     /// request belongs to the whole pass, and the shell can run its body more than once in a pass
     /// (a measuring run before the real one), so every run passes it.

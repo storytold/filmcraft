@@ -1,6 +1,6 @@
 use craft::platform::open::{Intake, same_file};
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
-use filmcraft_engine::project::ItemId;
+use filmcraft_engine::project::{BinId, ItemId};
 
 use super::{FilmcraftApp, json, panels, state::Mode};
 
@@ -110,6 +110,11 @@ impl FilmcraftApp {
         // a project opened since the last pass shows its top
         self.ui.project_panel.sync_project(&self.session.project_instance);
         let bin = self.import_bin();
+        self.import_into(ctx, paths, bin)
+    }
+
+    /// [`Self::import_paths`] into `bin`: files dropped on a folder of the Project panel.
+    pub(crate) fn import_into(&mut self, ctx: &egui::Context, paths: Vec<String>, bin: BinId) -> Vec<ItemId> {
         let paths: Vec<String> = paths.into_iter().filter(|p| std::path::Path::new(p).exists()).collect();
         if let Some(project) = paths.iter().find(|p| is_project_file(p)) {
             // one project is open at a time: the rest of the drop is not imported into either
