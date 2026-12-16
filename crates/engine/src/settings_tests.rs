@@ -1213,8 +1213,8 @@ fn label_presets_import_export_and_delete() {
 }
 
 /// Importing over a preset of the same name keeps the old one until the new one is written: a
-/// failed write leaves it, a good one replaces it, and a file named like it in another case is
-/// written over, never deleted after the write.
+/// failed write leaves it, a good one replaces it with every file of that name, and a file named
+/// like it in another case or Unicode form is written over, never deleted after the write.
 #[test]
 fn importing_over_a_preset_keeps_it_until_the_new_one_is_written() {
     let dir = tmp_dir("label-preset-reimport");
@@ -1225,6 +1225,8 @@ fn importing_over_a_preset_keeps_it_until_the_new_one_is_written() {
         s.label_presets().into_iter().filter(|(p, _)| p.name.eq_ignore_ascii_case(name)).map(|(p, _)| p.labels[0].color.clone()).collect()
     };
     std::fs::write(folder.join("kept.json"), preset_json("Team", 16, "#102030")).unwrap();
+    // a second file with the same name, hidden from the list, goes with the first
+    std::fs::write(folder.join("stale.json"), preset_json("team", 16, "#102030")).unwrap();
     let src = dir.join("new team.json");
     std::fs::write(&src, preset_json("Team", 16, "#405060")).unwrap();
 
@@ -1237,12 +1239,20 @@ fn importing_over_a_preset_keeps_it_until_the_new_one_is_written() {
     s.import_label_preset(&src).unwrap();
     assert_eq!(color_of(&s, "Team"), ["#405060"], "a good write replaces it");
     assert!(!folder.join("kept.json").exists(), "the old file goes once the new one is written");
+    assert!(!folder.join("stale.json").exists(), "and so does a hidden one with the same name");
 
     // the same file in another case (one file on a case-insensitive disk) is replaced, not lost
     std::fs::remove_file(folder.join("Team.json")).unwrap();
     std::fs::write(folder.join("team.json"), preset_json("team", 16, "#102030")).unwrap();
     s.import_label_preset(&src).unwrap();
     assert_eq!(color_of(&s, "Team"), ["#405060"]);
+
+    // the same for a file name in another Unicode form (one file on a disk that ignores it)
+    std::fs::write(folder.join("Cafe\u{301}.json"), preset_json("Caf\u{e9}", 16, "#102030")).unwrap();
+    let src = dir.join("new cafe.json");
+    std::fs::write(&src, preset_json("Caf\u{e9}", 16, "#405060")).unwrap();
+    s.import_label_preset(&src).unwrap();
+    assert_eq!(color_of(&s, "Caf\u{e9}"), ["#405060"]);
 }
 
 /// A new preset is saved under the name typed, never over another preset, a built-in or a file outside the folder.

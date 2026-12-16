@@ -357,17 +357,7 @@ impl Session {
     /// The built-in presets, then the presets in the folder by name with the file each is in.
     /// Files that fail [`LabelPreset::parse`] and names already taken are left out.
     pub fn label_presets(&self) -> Vec<(LabelPreset, Option<PathBuf>)> {
-        let mut found: Vec<(LabelPreset, Option<PathBuf>)> = self
-            .label_presets_dir()
-            .and_then(|d| std::fs::read_dir(d).ok())
-            .into_iter()
-            .flatten()
-            .flatten()
-            .take(LABEL_PRESETS_MAX)
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("json")))
-            .filter_map(|p| LabelPreset::read(&p).ok().map(|preset| (preset, Some(p))))
-            .collect();
+        let mut found: Vec<(LabelPreset, Option<PathBuf>)> = self.saved_label_presets().into_iter().map(|(p, file)| (p, Some(file))).collect();
         found.sort_by_key(|(p, _)| p.name.to_lowercase());
         let mut out: Vec<(LabelPreset, Option<PathBuf>)> = LabelPreset::builtins().into_iter().map(|p| (p, None)).collect();
         for f in found {
@@ -376,6 +366,21 @@ impl Session {
             }
         }
         out
+    }
+
+    /// Every preset file in the folder with its preset, same names included. Files that fail
+    /// [`LabelPreset::parse`] are left out.
+    fn saved_label_presets(&self) -> Vec<(LabelPreset, PathBuf)> {
+        self.label_presets_dir()
+            .and_then(|d| std::fs::read_dir(d).ok())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .take(LABEL_PRESETS_MAX)
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("json")))
+            .filter_map(|p| LabelPreset::read(&p).ok().map(|preset| (preset, p)))
+            .collect()
     }
 
     /// Copy the preset file at `path` into the presets folder, replacing a preset of the same
@@ -390,16 +395,13 @@ impl Session {
         let dir = self.label_presets_dir().ok_or("there is no presets folder in this session")?;
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let old: Vec<PathBuf> =
-            self.label_presets().into_iter().filter(|(old, _)| old.name.eq_ignore_ascii_case(&p.name)).filter_map(|(_, file)| file).collect();
-        let mut target = dir.join(format!("{}.json", preset_file_stem(&p.name)));
-        // An old file named like the new one in another case is the same file on a case-insensitive
-        // disk: write over it, so removing it afterwards can't remove the new preset.
-        let lower = |f: &Path| f.file_name().map(|n| n.to_string_lossy().to_lowercase());
-        if let Some(same) = old.iter().find(|f| lower(f) == lower(&target)) {
-            target = same.clone();
-        }
+            self.saved_label_presets().into_iter().filter(|(old, _)| old.name.eq_ignore_ascii_case(&p.name)).map(|(_, file)| file).collect();
+        let target = dir.join(format!("{}.json", preset_file_stem(&p.name)));
         p.write(&target)?;
-        for file in old.iter().filter(|f| **f != target) {
+        // An old file that now reads as the new preset can be the new file under another spelling
+        // of its name (case or Unicode form, on a disk that ignores them): removing it would remove
+        // the new preset.
+        for file in old.iter().filter(|f| **f != target && LabelPreset::read(f).ok().as_ref() != Some(&p)) {
             std::fs::remove_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
         }
         Ok(p)
