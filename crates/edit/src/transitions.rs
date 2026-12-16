@@ -155,7 +155,7 @@ pub fn fit(track: &Track, tr: &Transition, frame: Tick) -> Transition {
     }
     if tr.align == TransitionAlign::CenterAtCut
         && (out.start, end) != (tr.start, tr.end())
-        && let Some(cut) = plain(tr.to).map(|clip| clip.start)
+        && let Some(cut) = tr.to.and_then(|c| track.item(c)).map(|clip| clip.start)
     {
         let side = (cut - out.start).min(end - cut);
         (out.start, end) = (cut - side, cut + side);
@@ -553,6 +553,23 @@ mod tests {
         let mut kept = q.clone();
         keep_apart(&mut kept.video_tracks[0], f(1));
         assert_eq!(kept, q);
+    }
+
+    /// A centred transition that `fit` shortens stays centred on its cut, also when the incoming clip is a
+    /// multicamera clip.
+    #[test]
+    fn a_fitted_transition_stays_centred_before_a_multicam_clip() {
+        for multicam in [false, true] {
+            let mut q = seq();
+            let t = &mut q.video_tracks[0];
+            let mut next = clip(2, 40, 100);
+            next.multicam = multicam.then_some(filmcraft_project::multicam::MulticamSel { enabled: true, angle: 0 });
+            t.items = vec![clip(1, 0, 40), next];
+            t.transitions = vec![transition(2, 0, 30, None, Some(1))];
+            let fitted = fit(t, &transition(7, 10, 60, Some(1), Some(2)), f(1));
+            assert!(fitted.duration < f(60), "multicam: {multicam}: it gave way to the fade");
+            assert_eq!(alignment(&fitted, f(40), f(1)), Alignment::Center, "multicam: {multicam}");
+        }
     }
 
     #[test]

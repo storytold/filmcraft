@@ -2007,10 +2007,16 @@ fn set_transition_reports_the_span_left_after_crossing_fades_are_pulled_apart() 
     }
     let id = s.active_sequence().unwrap().audio_tracks[0].transitions.iter().find(|x| x.to == Some(clip.id)).unwrap().id.0;
     for merge in [false, true] {
+        if merge {
+            // the first call of a merged drag is a plain edit; the next one with its key merges into it
+            s.execute("sequence.setTransition", json!({"transition": id, "merge": true})).unwrap();
+        }
+        let steps = s.history.undo.len();
         // an older project can have them crossing
         let track = &mut std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().audio_tracks[0];
         track.transitions.iter_mut().find(|x| x.id.0 == id).unwrap().duration = rate.tick_of(frames - 2);
         let answer = s.execute("sequence.setTransition", json!({"transition": id, "reverse": !merge, "merge": merge})).unwrap();
+        assert_eq!(s.history.undo.len() == steps, merge, "merged: {merge}: a merged call adds no undo step");
         let stored = s.active_sequence().unwrap().audio_tracks[0].transitions.iter().find(|x| x.id.0 == id).unwrap().clone();
         assert!(stored.duration < rate.tick_of(frames - 2), "the crossing fades are pulled apart");
         assert_eq!((answer["start"].as_i64(), answer["duration"].as_i64()), (Some(stored.start.0), Some(stored.duration.0)), "merged: {merge}");
