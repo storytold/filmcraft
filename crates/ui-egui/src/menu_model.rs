@@ -317,7 +317,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use craft::menu::{Backend, CommandRef, Dispatch, Event, Item, NativeMenu};
+    use craft::menu::{Backend, CommandRef, Dispatch, Event, Item, ItemRole, LayoutOptions, NativeMenu, mac_layout, web_layout};
 
     use super::*;
 
@@ -453,6 +453,33 @@ mod tests {
         let editing = position(&|it: &Item| it.english.as_deref().unwrap_or(&it.label) == "Editing");
         let reset = position(&|it: &Item| it.command.id == "window.workspace.reset");
         assert!(matches!((editing, reset), (Some(e), Some(r)) if e < r), "workspaces come before the layout commands: {editing:?} {reset:?}");
+    }
+
+    #[test]
+    fn quit_is_discoverable_on_desktop_without_changing_mac_or_web_routes() {
+        let bar = build(&default_app());
+
+        #[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
+        {
+            let quit = list(&bar).into_iter().find(|item| item.id == "app.quit").expect("desktop File ▸ Quit FilmCraft");
+            assert_eq!(quit.path, vec!["File".to_owned()]);
+            assert_eq!(quit.label, "Quit FilmCraft");
+            assert_eq!(
+                crate::panels::keyboard::COMMANDS.iter().find(|command| command.id == "app.quit").and_then(|command| command.shortcut),
+                Some("Cmd+Q"),
+                "the visible item reuses the existing command and shortcut"
+            );
+        }
+
+        #[cfg(any(target_arch = "wasm32", target_os = "macos"))]
+        assert!(bar.find(&CommandRef::new("app.quit")).is_none(), "the raw bar does not add a duplicate Mac or no-op Web row");
+
+        let web = web_layout(&bar, &LayoutOptions::new("FilmCraft")).bar;
+        assert!(web.items().into_iter().all(|item| item.role != Some(ItemRole::Quit)), "the web layout has no Quit action");
+
+        let mac = mac_layout(&native_quit(&bar), &LayoutOptions::new("FilmCraft")).bar;
+        assert_eq!(mac.items().into_iter().filter(|item| item.role == Some(ItemRole::Quit)).count(), 1, "macOS keeps one app-menu Quit");
+        assert!(rows(&mac, &["File"]).iter().all(|node| !matches!(node, Node::Item(item) if item.role == Some(ItemRole::Quit))));
     }
 
     /// Edit ▸ Label rows carry the colour Settings ▸ Labels gives the label now; other Edit rows
