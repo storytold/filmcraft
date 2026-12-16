@@ -412,6 +412,15 @@ impl ByteReader for FetchingOnce {
     }
 }
 
+/// An MP4 of one `entry` track holding the one sample `data`.
+pub(crate) fn one_sample_mp4(entry: filmcraft_isobmff::SampleEntry, data: &[u8]) -> Arc<[u8]> {
+    use filmcraft_isobmff::{Brand, Mp4Writer, TrackConfig, WriteSample, WriterOptions};
+    let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).expect("writer");
+    let t = mux.add_track(TrackConfig::new(entry, 30)).expect("track");
+    mux.write_sample(t, WriteSample { data, duration: 1, composition_offset: 0, is_sync: true }).expect("sample");
+    mux.finish().expect("finish").into_inner().into()
+}
+
 /// ffmpeg's decode of `src` as raw planar video (the oracle).
 pub(crate) fn reference_yuv(src: &std::path::Path, pix_fmt: &str) -> Option<Vec<u8>> {
     let name = format!("{}.{pix_fmt}.yuv", src.file_name()?.to_str()?);
@@ -1038,4 +1047,40 @@ fn mov_timecode_track_names_the_reel() {
         assert_eq!(src.info().start_timecode, Some(1_306_050), "{first:?}");
         assert_eq!(src.reel().as_deref(), want, "{first:?}");
     }
+}
+
+#[test]
+fn a_decoder_registered_with_a_tolerance_plays_and_is_skipped_for_exact_pictures() {
+    use filmcraft_isobmff::SampleEntry;
+    struct StandIn(Box<dyn crate::VideoDecoder>);
+    impl crate::VideoDecoder for StandIn {
+        fn decode(&mut self, sample: &[u8], pts: i64) -> crate::Result<Vec<crate::DecodedFrame>> {
+            self.0.decode(sample, pts)
+        }
+        fn flush(&mut self) -> Vec<crate::DecodedFrame> {
+            self.0.flush()
+        }
+        fn reset(&mut self) {
+            self.0.reset();
+        }
+        fn name(&self) -> &str {
+            "stand-in"
+        }
+    }
+    // The registry is the process's: the stand-in takes only this picture size, which no other
+    // test of the crate decodes.
+    fn stand_in(e: &SampleEntry) -> Option<crate::Result<Box<dyn crate::VideoDecoder>>> {
+        let ours = e.video.as_ref().is_some_and(|v| (v.width, v.height) == (46, 22));
+        ours.then(|| crate::software_video_decoder(e).map(|d| Box::new(StandIn(d)) as Box<dyn crate::VideoDecoder>))
+    }
+    let entry = SampleEntry::jpeg(46, 22);
+    let ours = crate::software_video_decoder(&entry).unwrap();
+    crate::register_video_decoder_with_tolerance(stand_in);
+    assert!(crate::video_decoder_registered(stand_in));
+    let played = crate::make_video_decoder(&entry).unwrap();
+    assert!(played.tolerance() && played.name() == "stand-in");
+    let exact = crate::exact_video_decoder(&entry).unwrap();
+    assert!(!exact.tolerance() && exact.name() == ours.name());
+    // a decoder registered the ordinary way is exact, and so is every other picture size here
+    assert!(!crate::make_video_decoder(&SampleEntry::jpeg(48, 22)).unwrap().tolerance());
 }

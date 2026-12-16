@@ -26,6 +26,7 @@ mod escape_drag_ui;
 mod essential_sound_ui;
 mod export_menu_ui;
 mod export_ui;
+mod folder_recovery_ui;
 mod frame_export_ui;
 mod graphics_handles_ui;
 mod graphics_notice_ui;

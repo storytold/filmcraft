@@ -94,8 +94,8 @@ pub(super) fn remove_unused(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"removed": unused.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
-/// Media items that refer to the same file (or generator) with the same interpretation are
-/// duplicates; the oldest one is kept and every reference to the others moves to it.
+/// Media items with the same source, interpretation, offline state, shape and timecode
+/// are duplicates. The oldest one is kept and every reference to the others moves to it.
 pub(super) fn consolidate_duplicates(s: &mut Session, _: &Value) -> Result<Value> {
     let mut groups: BTreeMap<String, Vec<ItemId>> = BTreeMap::new();
     for it in s.project.items.values() {
@@ -105,7 +105,7 @@ pub(super) fn consolidate_duplicates(s: &mut Session, _: &Value) -> Result<Value
             } else {
                 None
             };
-            let shape = (m.info.video.is_some(), m.info.has_audio(), m.info.duration, generator_rate);
+            let shape = (m.info.video.is_some(), m.info.has_audio(), m.info.duration, generator_rate, m.info.start_timecode, m.info.drop_frame_timecode);
             let key = serde_json::to_string(&(&m.media, &m.interpret, m.offline, shape)).unwrap_or_default();
             groups.entry(key).or_default().push(it.id);
         }
@@ -346,7 +346,7 @@ pub(super) fn paste_attributes(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn remove_attributes(s: &mut Session, p: &Value) -> Result<Value> {
     let sel = attr_sel("edit.removeAttributes", p)?;
-    let targets = with_links(s, &clips_p(s, p));
+    let targets = with_links(s, &crate::commands::target_clips_p(s, p, "edit.removeAttributes")?.unwrap_or_else(|| s.state.selection.clone()));
     let (frame, sizes) = clip_sizes(s, &targets)?;
     let n = s.edit_sequence("Remove Attributes", |q, _, _| {
         let mut n = 0;

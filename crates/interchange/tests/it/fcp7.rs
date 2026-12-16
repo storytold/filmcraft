@@ -217,17 +217,21 @@ fn assert_master_clip(p: &Project, r: FrameRate) {
 }
 
 fn assert_main_video_and_effects(p: &Project, s: &Sequence, r: FrameRate, rep: &filmcraft_interchange::Report) {
-    // V1: -1 start/end resolved from in/out, centred dissolve.
+    // The centred dissolve defines both -1 edges at its cut (frame 48).
     let v1 = &s.video_tracks[0];
     assert_eq!(v1.items.len(), 2);
     let (c1, c2) = (&v1.items[0], &v1.items[1]);
     assert_eq!((c1.start, c1.duration), (r.tick_of(0), r.tick_of(48)));
-    assert_eq!((c2.start, c2.duration, c2.source_in), (r.tick_of(48), r.tick_of(72), r.tick_of(100)));
+    assert_eq!((c2.start, c2.duration, c2.source_in), (r.tick_of(48), r.tick_of(72), r.tick_of(112)));
     assert_eq!(c1.label, Label::Cerulean);
     assert_eq!(media_key(p, c2.item), "/proj/media/waves.mov");
     let t = &v1.transitions[0];
     assert_eq!((t.start, t.duration, t.from, t.to, t.align), (r.tick_of(36), r.tick_of(24), Some(c1.id), Some(c2.id), TransitionAlign::CenterAtCut));
     assert_eq!(t.effect.effect, "cross_dissolve");
+    // The incoming clip's XML in-point is frame 100 at the start of the dissolve.
+    // The 12 frames before the cut play at normal speed (#1687).
+    assert_eq!(c2.source_time_at(t.start), r.tick_of(100));
+    assert_eq!(c2.source_time_at(c2.start), r.tick_of(112));
     // Motion / opacity / generic effect by name.
     let scale = c2.effect("motion").unwrap().param("scale").unwrap();
     assert_eq!(scale.keyframes.len(), 2);
@@ -430,6 +434,173 @@ fn vr_projection_pan_direction_survives_xml_round_trips() {
                 let (a, b) = (shown(a, r.tick_of(f), keyed), shown(b, r.tick_of(f), keyed));
                 assert!((a - b).abs() < 1e-6, "{format:?} frame {f}: {a} became {b}");
             }
+        }
+    }
+}
+
+/// #6510: FCP7 XML and FCPXML hold the reference's Curvature direction. A Lens Distortion saved before
+/// FilmCraft took it (no `reference_sign` flag, Curvature keyframed) and a new one both come back turned
+/// the way they were. FCPXML carries static values only.
+#[test]
+fn lens_distortion_curvature_direction_survives_xml_round_trips() {
+    let r = FrameRate::FPS_29_97;
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+    let mut old = filmcraft_project::find_effect("lens_distortion").unwrap().instance();
+    old.params.remove("reference_sign");
+    let mut curv = Param::new(ParamValue::Float(30.0));
+    curv.keyframes = vec![Keyframe::new(r.tick_of(10), ParamValue::Float(0.0)), Keyframe::new(r.tick_of(40), ParamValue::Float(90.0))];
+    old.params.insert("curvature".into(), curv);
+    let mut new = filmcraft_project::find_effect("lens_distortion").unwrap().instance();
+    new.params.insert("curvature".into(), Param::new(ParamValue::Float(60.0)));
+    it.effects.extend([old, new]);
+    let before: Vec<_> = it.effects.iter().filter(|e| e.effect == "lens_distortion").cloned().collect();
+    // the Curvature an instance shows at media time `t`, in the reference's direction
+    let shown = |e: &filmcraft_project::EffectInstance, t: Tick, keyed: bool| {
+        let v = if keyed { e.f64_at("curvature", t) } else { e.param("curvature").unwrap().value.as_f64().unwrap() };
+        if e.param("reference_sign").and_then(|p| p.value.as_bool()) == Some(true) { v } else { -v }
+    };
+    for (format, keyed) in [(Format::Fcp7Xml, true), (Format::Fcpxml, false)] {
+        let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let after: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| e.effect == "lens_distortion").collect();
+        assert_eq!(after.len(), 2, "{format:?}: {text}");
+        // every instance read from the file carries the flag (the saved one with its values turned)
+        let flagged = |e: &filmcraft_project::EffectInstance| e.param("reference_sign").and_then(|p| p.value.as_bool()) == Some(true);
+        assert!(after.iter().all(|e| flagged(e)), "{format:?}: {text}");
+        for (a, b) in before.iter().zip(after) {
+            for f in [10, 25, 40] {
+                let (a, b) = (shown(a, r.tick_of(f), keyed), shown(b, r.tick_of(f), keyed));
+                assert!((a - b).abs() < 1e-6, "{format:?} frame {f}: {a} became {b}");
+            }
+        }
+    }
+}
+
+/// #6510: the Fill controls of a new Lens Distortion come back from FCP7 XML as they were: Fill Alpha
+/// off stays off (the corners stay transparent) and Fill Color keeps its colour. FCPXML cannot hold
+/// them, so the export says so, and says nothing when both are as a new instance has them.
+#[test]
+fn lens_distortion_fill_survives_fcp7_and_fcpxml_says_it_cannot() {
+    let (mut p, s) = rich_project();
+    let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+    let mut off = filmcraft_project::find_effect("lens_distortion").unwrap().instance();
+    off.params.insert("fill_alpha".into(), Param::new(ParamValue::Bool(false)));
+    off.params.insert("fill_color".into(), Param::new(ParamValue::Color([0.25, 0.5, 0.75, 1.0])));
+    let on = filmcraft_project::find_effect("lens_distortion").unwrap().instance();
+    it.effects.extend([off, on.clone()]);
+    let (imp, text, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
+    let q = imp.project.sequence(only_seq(&imp)).unwrap();
+    let after: Vec<_> = q.video_tracks[0].items[0].effects.iter().filter(|e| e.effect == "lens_distortion").collect();
+    assert_eq!(after.len(), 2, "{text}");
+    let alpha = |e: &filmcraft_project::EffectInstance| e.param("fill_alpha").and_then(|p| p.value.as_bool());
+    assert_eq!((alpha(after[0]), alpha(after[1])), (Some(false), Some(true)), "{text}");
+    let c = after[0].param("fill_color").and_then(|p| p.value.as_color()).unwrap_or_default();
+    assert!(c.iter().zip([0.25, 0.5, 0.75, 1.0]).all(|(a, b)| (a - b).abs() < 0.01), "{c:?} in {text}");
+
+    let (_, report) = export(&p, s, Format::Fcpxml, &ExportOptions::default()).expect("export");
+    assert!(report.warnings().any(|w| w.message.contains("Fill Alpha")), "{:?}", report.warnings().collect::<Vec<_>>());
+    let (mut q, s) = rich_project();
+    let first = q.sequence(s).unwrap().video_tracks[0].items[0].id;
+    q.sequence_mut(s).unwrap().find_item_mut(first).unwrap().1.effects.push(on);
+    let (_, report) = export(&q, s, Format::Fcpxml, &ExportOptions::default()).expect("export");
+    assert!(!report.warnings().any(|w| w.message.contains("Fill Alpha")), "default fill loses nothing");
+}
+
+/// #6510: an animated Fill Color is not silently lost. Its stored colour can be white while its keys turn red;
+/// FCP7 XML writes no colour keys and FCPXML no colour at all, so both exports warn, and a static colour
+/// (kept by FCP7) or a white one that never changes does not make FCP7 warn.
+#[test]
+fn animated_lens_distortion_fill_color_is_warned_about_in_both_formats() {
+    let r = FrameRate::FPS_29_97;
+    let lens = |keys: Option<[f32; 4]>, base: [f32; 4]| {
+        let mut e = filmcraft_project::find_effect("lens_distortion").unwrap().instance();
+        let mut c = Param::new(ParamValue::Color(base));
+        if let Some(k) = keys {
+            c.keyframes = vec![Keyframe::new(r.tick_of(0), ParamValue::Color(k))];
+        }
+        e.params.insert("fill_color".into(), c);
+        e
+    };
+    let count = |report: &filmcraft_interchange::Report| report.warnings().filter(|w| w.message.contains("Fill Color")).map(|w| w.count).sum::<u32>();
+    let run = |e: filmcraft_project::EffectInstance, format| {
+        let (mut p, s) = rich_project();
+        let first = p.sequence(s).unwrap().video_tracks[0].items[0].id;
+        p.sequence_mut(s).unwrap().find_item_mut(first).unwrap().1.effects.push(e);
+        export(&p, s, format, &ExportOptions::default()).expect("export").1
+    };
+    let red = [1.0, 0.0, 0.0, 1.0];
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        assert_eq!(count(&run(lens(Some(red), [1.0; 4]), format)), 1, "{format:?}: animated to red from a white base");
+        assert_eq!(count(&run(lens(Some([1.0; 4]), [1.0; 4]), format)), 0, "{format:?}: animated but always white");
+    }
+    assert_eq!(count(&run(lens(None, red), Format::Fcp7Xml)), 0, "a static colour survives FCP7");
+    assert_eq!(count(&run(lens(None, red), Format::Fcpxml)), 1, "a static colour is lost in FCPXML");
+}
+
+/// #6510: a Lens Distortion saved before the reference model (no flag, no Fill fields) keeps its
+/// transparent corners in an FCP7 XML round trip (it is written with Fill Alpha off) and both exports
+/// warn that the picture differs, and (FCPXML) that Fill is lost, for every sequence the file writes:
+/// the exported one and the nested one, not a sequence nothing uses.
+#[test]
+fn saved_lens_distortion_exports_say_what_they_lose() {
+    let saved = || {
+        let mut e = filmcraft_project::find_effect("lens_distortion").unwrap().instance();
+        for k in ["reference_sign", "fill_alpha", "fill_color"] {
+            e.params.remove(k);
+        }
+        e.params.insert("curvature".into(), Param::new(ParamValue::Float(-50.0)));
+        e
+    };
+    let r = FrameRate::FPS_29_97;
+    let (mut p, s) = rich_project();
+    let nested = p.items.values().find(|i| i.name == "Nested").unwrap().id;
+    let a = p.items.values().find(|i| matches!(i.kind, ItemKind::Media(_))).unwrap().id;
+    let unused = sequence(&mut p, "Unused", r, true);
+    clip(&mut p, unused, TrackKind::Video, 0, a, 0..30, 0);
+    for seq in [s, nested, unused] {
+        let q = p.sequence_mut(seq).unwrap();
+        q.video_tracks[0].items[0].effects.push(saved());
+    }
+    let count = |report: &filmcraft_interchange::Report, text: &str| report.warnings().filter(|w| w.message.contains(text)).map(|w| w.count).sum::<u32>();
+    let (_, fcp7) = export(&p, s, Format::Fcp7Xml, &ExportOptions::default()).expect("export");
+    assert_eq!((count(&fcp7, "picture differs"), count(&fcp7, "Fill Alpha")), (2, 0));
+    let (_, fcpxml) = export(&p, s, Format::Fcpxml, &ExportOptions::default()).expect("export");
+    assert_eq!((count(&fcpxml, "picture differs"), count(&fcpxml, "Fill Alpha")), (2, 2));
+
+    let (imp, text, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
+    let q = imp.project.sequence(only_seq(&imp)).unwrap();
+    let lens = q.video_tracks[0].items[0].effects.iter().find(|e| e.effect == "lens_distortion").expect("lens");
+    assert_eq!(lens.param("fill_alpha").and_then(|p| p.value.as_bool()), Some(false), "corners stay transparent: {text}");
+}
+
+/// #6510: the XML writers export a nested child at any depth, so the Lens Distortion note follows
+/// them: a saved lens `links` sequences below the exported one is named, whether that is 16 or 17.
+#[test]
+fn saved_lens_distortion_deep_in_a_nested_chain_warns() {
+    for links in [16usize, 17, 20] {
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            let r = FrameRate::FPS_29_97;
+            let mut p = Project::new("P");
+            let a = media(&mut p, "/m/a.mov", true, true, r);
+            let mut below = sequence(&mut p, "Leaf", r, true);
+            let c = clip(&mut p, below, TrackKind::Video, 0, a, 0..30, 0);
+            let mut e = filmcraft_project::find_effect("lens_distortion").unwrap().instance();
+            for k in ["reference_sign", "fill_alpha", "fill_color"] {
+                e.params.remove(k);
+            }
+            e.params.insert("curvature".into(), Param::new(ParamValue::Float(-50.0)));
+            p.sequence_mut(below).unwrap().find_item_mut(c).unwrap().1.effects.push(e);
+            for level in (0..links).rev() {
+                let parent = sequence(&mut p, &format!("L{level}"), r, true);
+                clip(&mut p, parent, TrackKind::Video, 0, below, 0..30, 0);
+                below = parent;
+            }
+            let (_, rep) = export(&p, below, format, &ExportOptions::default()).expect("export");
+            let n: u32 = rep.warnings().filter(|w| w.message.contains("picture differs")).map(|w| w.count).sum();
+            assert_eq!(n, 1, "{format:?} links {links}: {rep}");
         }
     }
 }
@@ -906,4 +1077,95 @@ fn a_huge_link_group_does_not_write_quadratic_links() {
     // only the first 64 clips are linked, each to the 64 members: the other 236 stay unlinked
     assert_eq!(text.matches("<linkclipref>").count(), 64 * 64);
     assert!(rep.has_warnings(), "{rep}");
+}
+
+/// #6503: FCP7 XML comes from a reference that keeps a Convolution Reverb's channels apart, so a
+/// reverb read from it carries the `reference_stereo` flag, whether or not the one written had it.
+/// Exporting one without the flag (it sums to mono) says the file cannot keep that; one with it
+/// needs no note.
+#[test]
+fn convolution_reverb_read_from_xml_is_true_stereo() {
+    for flagged in [false, true] {
+        let (mut p, s) = rich_project();
+        let first = p.sequence(s).unwrap().audio_tracks[0].items[0].id;
+        let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(first).unwrap();
+        let mut fx = filmcraft_project::find_effect("convolution_reverb").unwrap().instance();
+        if !flagged {
+            fx.params.remove("reference_stereo");
+        }
+        it.effects.push(fx);
+        let (_, rep) = export(&p, s, Format::Fcp7Xml, &ExportOptions::default()).expect("export");
+        let (imp, text, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let after: Vec<_> = q.audio_tracks.iter().flat_map(|t| &t.items).flat_map(|i| &i.effects).filter(|e| e.effect == "convolution_reverb").collect();
+        assert_eq!(after.len(), 1, "{text}");
+        assert_eq!(after[0].param("reference_stereo").and_then(|p| p.value.as_bool()), Some(true));
+        assert_eq!(rep.to_string().contains("Convolution Reverb"), !flagged, "flagged {flagged}: {rep}");
+    }
+}
+
+/// #6503: the Convolution Reverb note covers every sequence the file writes: the exported one and
+/// each one its clips reach. A reverb inside a child placed on A1 of the parent comes back true
+/// stereo too, so it is named once however many clips use the child; a sequence no clip reaches is
+/// not written and adds nothing; a flagged reverb never warns.
+#[test]
+fn convolution_reverb_in_a_nested_sequence_warns_once() {
+    let note = "sums its input to mono";
+    let reverb = |flagged: bool| {
+        let mut fx = filmcraft_project::find_effect("convolution_reverb").unwrap().instance();
+        if !flagged {
+            fx.params.remove("reference_stereo");
+        }
+        fx
+    };
+    // (reverb flagged, child used twice, unused sequence carries the reverb, parent reached) -> warns
+    for (flagged, twice, unused_only, expect) in
+        [(false, false, false, true), (false, true, false, true), (true, true, false, false), (false, true, true, false)]
+    {
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            let r = FrameRate::FPS_24;
+            let mut p = filmcraft_project::Project::new("P");
+            let a = media(&mut p, "/m/a.mov", false, true, r);
+            let child = sequence(&mut p, "Child", r, false);
+            let target = if unused_only { sequence(&mut p, "Unused", r, false) } else { child };
+            let c = clip(&mut p, target, TrackKind::Audio, 0, a, 0..48, 0);
+            p.sequence_mut(target).unwrap().find_item_mut(c).unwrap().1.effects.push(reverb(flagged));
+            if unused_only {
+                clip(&mut p, child, TrackKind::Audio, 0, a, 0..48, 0);
+            }
+            let s = sequence(&mut p, "Parent", r, false);
+            clip(&mut p, s, TrackKind::Audio, 0, child, 0..48, 0);
+            if twice {
+                clip(&mut p, s, TrackKind::Audio, 0, child, 48..96, 0);
+            }
+            let (_, rep) = export(&p, s, format, &ExportOptions::default()).expect("export");
+            let n = rep.to_string().matches(note).count();
+            assert_eq!(n, usize::from(expect), "{format:?} flagged {flagged} twice {twice} unused {unused_only}: {rep}");
+        }
+    }
+}
+
+/// #6503: the XML writers export a nested child at any depth, so the note follows them: a reverb
+/// `links` sequences below the exported one is named whether that is 16 or 17 levels down.
+#[test]
+fn convolution_reverb_deep_in_a_nested_chain_warns() {
+    for links in [16usize, 17, 20] {
+        for format in [Format::Fcp7Xml, Format::Fcpxml] {
+            let r = FrameRate::FPS_24;
+            let mut p = filmcraft_project::Project::new("P");
+            let a = media(&mut p, "/m/a.mov", false, true, r);
+            let mut below = sequence(&mut p, "Leaf", r, false);
+            let c = clip(&mut p, below, TrackKind::Audio, 0, a, 0..48, 0);
+            let mut fx = filmcraft_project::find_effect("convolution_reverb").unwrap().instance();
+            fx.params.remove("reference_stereo");
+            p.sequence_mut(below).unwrap().find_item_mut(c).unwrap().1.effects.push(fx);
+            for level in (0..links).rev() {
+                let parent = sequence(&mut p, &format!("L{level}"), r, false);
+                clip(&mut p, parent, TrackKind::Audio, 0, below, 0..48, 0);
+                below = parent;
+            }
+            let (_, rep) = export(&p, below, format, &ExportOptions::default()).expect("export");
+            assert_eq!(rep.to_string().matches("sums its input to mono").count(), 1, "{format:?} links {links}: {rep}");
+        }
+    }
 }
