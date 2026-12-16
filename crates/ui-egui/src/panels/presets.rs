@@ -3,18 +3,23 @@
 //! export it) and the Save Preset dialog (Effect Controls ▸ right-click an effect ▸ Save Preset…).
 //!
 //! Automation ids: `effects.preset.<name>`, `savePreset.name`, `savePreset.description`,
-//! `savePreset.keyframes.<scale|anchorIn|anchorOut|none>`, `savePreset.ok`, `savePreset.cancel`.
+//! `savePreset.keyframes.<scale|anchorIn|anchorOut|none>`, `savePreset.ok`, `savePreset.cancel`, and the Delete Preset
+//! question's `effects.deletePreset.ok` (Delete) and `effects.deletePreset.cancel`.
 
 use std::collections::BTreeMap;
 
 use craft::host::{PickRequest, Picked};
 use craft::ui::contract::Bind;
+use craft::ui::dialog::{DialogResult, PromptChoice, StandardPrompt};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::open::{OpenRequest, request_open};
 use serde_json::json;
 
 use crate::FilmcraftApp;
 use filmcraft_engine::presets::EffectPreset;
+
+/// The Delete Preset question's automation key and instance.
+const DELETE_PROMPT: &str = "effects.deletePreset";
 
 /// One node of the Presets bin: sub-folders and preset indices, built from the `" ▸ "` separator
 /// in preset names (Premiere bin paths arrive that way from `.prfpset` files).
@@ -96,11 +101,7 @@ pub fn run(app: &mut FilmcraftApp, ctx: &egui::Context, cmd: &str, name: &str) {
                 app.ui.status = e.to_string();
             }
         }
-        "presets.delete" => {
-            if let Err(e) = app.session.execute(cmd, json!({"name": name})) {
-                app.ui.status = e.to_string();
-            }
-        }
+        "presets.delete" => ask_delete(app, ctx, name),
         "presets.revealFolder" => match app.session.presets.library_dir() {
             Some(dir) => {
                 request_open(ctx, OpenRequest::File(dir));
@@ -175,6 +176,43 @@ pub fn run(app: &mut FilmcraftApp, ctx: &egui::Context, cmd: &str, name: &str) {
         },
         _ => {}
     }
+}
+
+/// Asks before deleting the user preset `name`. The preset library lives outside the project, so the project's Undo
+/// cannot bring a deleted preset back. Cancel is the default answer (Enter), as Escape is.
+fn ask_delete(app: &mut FilmcraftApp, ctx: &egui::Context, name: &str) {
+    let prompt = StandardPrompt::confirm_delete([name], 1)
+        .title(tl!("Delete Preset"))
+        .message(tlf!("Delete preset “{name}”? This cannot be undone.", name))
+        .default_choice(PromptChoice::Cancel)
+        .automation_key(DELETE_PROMPT)
+        .tag(name.to_owned())
+        .instance(DELETE_PROMPT);
+    let host = super::dialogs::host(ctx);
+    if let Some(old) = app.preset_delete_prompt.take() {
+        host.with(|h| {
+            h.cancel_by_id(ctx, old);
+            h.take_by_id::<StandardPrompt>(old);
+        });
+    }
+    app.preset_delete_prompt = Some(host.with(|h| h.open(prompt)));
+}
+
+/// Applies the answer to the Delete Preset question: Delete removes the preset and says so on the status line;
+/// Cancel, Escape or a closed question keeps it.
+pub(crate) fn delete_dialogs(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let Some(id) = app.preset_delete_prompt else { return };
+    let Some(result) = super::dialogs::host(ctx).with(|h| h.take_by_id::<StandardPrompt>(id)) else { return };
+    app.preset_delete_prompt = None;
+    let DialogResult::Ok(mut answer) = result else { return };
+    if answer.choice != PromptChoice::Proceed {
+        return;
+    }
+    let Some(name) = answer.take_tag::<String>() else { return };
+    app.ui.status = match app.session.execute("presets.delete", json!({"name": name.as_str()})) {
+        Ok(_) => tlf!("Deleted preset “{name}”", name),
+        Err(e) => e.to_string(),
+    };
 }
 
 /// Open the Save Preset dialog for effects of a clip.

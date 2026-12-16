@@ -76,6 +76,7 @@ impl FilmcraftApp {
             hosted_color_panel: Default::default(),
             save_prompt: None,
             history_prompt: None,
+            preset_delete_prompt: None,
             forms: Default::default(),
             mask_pen: None,
             eyedropper: Default::default(),
