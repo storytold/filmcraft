@@ -224,7 +224,10 @@ fn rtmd_start_timecode(file: &Mp4File, bytes: &crate::Src, rate: FrameRate) -> O
         return None;
     }
     let mut buf = [0u8; SONY_RTMD_TIMECODE_PREFIX_LEN];
-    bytes.read_at(s.offset, &mut buf).ok()?;
+    if let Err(e) = bytes.read_at(s.offset, &mut buf) {
+        log::debug!("rtmd timecode read at {} failed: {e:?}", s.offset);
+        return None;
+    }
     let base = u32::try_from(rate.timecode_base()).unwrap_or(u32::MAX);
     let tc = parse_sony_rtmd_timecode(&buf, base, rate.supports_drop_frame())?;
     let frames = filmcraft_time::fields_to_frames(tc.hours.into(), tc.minutes.into(), tc.seconds.into(), tc.frames.into(), rate, tc.drop_frame);
@@ -521,8 +524,13 @@ impl Mp4Source {
                         i.saturating_sub(1)
                     };
                     for j in from..i {
-                        if let Ok(prev) = self.read(ti, j) {
-                            let _ = d.decode(&prev, 0);
+                        match self.read(ti, j) {
+                            Ok(prev) => {
+                                if let Err(e) = d.decode(&prev, 0) {
+                                    log::debug!("track {ti}: audio priming packet {j} failed: {e:?}");
+                                }
+                            }
+                            Err(e) => log::debug!("track {ti}: audio priming packet {j} unreadable: {e:?}"),
                         }
                     }
                 }
