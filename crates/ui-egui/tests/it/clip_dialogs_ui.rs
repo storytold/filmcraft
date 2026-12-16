@@ -694,6 +694,26 @@ fn speed_duration_reopens_with_the_clips_reverse_state() {
     assert!(!d.v1(0).reverse, "the checkbox can explicitly restore forward playback");
 }
 
+/// Reopening Speed/Duration on a clip whose speed has more than 2 decimals and pressing OK without
+/// a change keeps the clip's speed and length.
+#[test]
+fn speed_duration_ok_without_a_change_keeps_the_clip() {
+    let mut d = Driver::demo();
+    let c = d.v1(0);
+    d.exec("timeline.select", json!({"clips": [c.id.0]}));
+    d.exec("clip.speedDuration", json!({"clips": [c.id.0], "speed": 100.0 * 131.0 / 96.0}));
+    let before = d.v1(0);
+    d.menu("clip.speedDuration");
+    let shown = d.dialog_fields("speedDuration")["speed"].as_f64().unwrap();
+    assert!((shown / 100.0 - before.speed).abs() > 1e-9, "the field shows the speed rounded");
+    d.click("speedDuration.ok");
+    assert!(!d.dialog_open("speedDuration"));
+    let after = d.v1(0);
+    assert!((after.speed - before.speed).abs() < 1e-12, "speed {} became {}", before.speed, after.speed);
+    assert_eq!(after.duration, before.duration);
+    assert_eq!(after.start, before.start);
+}
+
 /// #786: the clip's right-click Label menu lists the labels by the user's names (with their
 /// colours, as Edit ▸ Label does) and each choice labels the clip.
 #[test]

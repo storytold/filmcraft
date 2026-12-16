@@ -204,7 +204,7 @@ fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
             let duration = it.as_ref().map_or(0, |i| i.duration.0);
             let duration_text = filmcraft_time::format_timecode_frames(rate.frame_at(filmcraft_time::Tick(duration)).max(1), rate, false);
             (
-                json!({"speed": (speed.abs() * 100.0 * 100.0).round() / 100.0, "duration": duration_text, "reverse": speed < 0.0 || it.as_ref().is_some_and(|i| i.reverse), "maintainPitch": maintain_pitch, "ripple": false, "interpolation": interp.name()}),
+                json!({"speed": shown_percent(speed), "duration": duration_text, "reverse": speed < 0.0 || it.as_ref().is_some_and(|i| i.reverse), "maintainPitch": maintain_pitch, "ripple": false, "interpolation": interp.name()}),
                 // the setting the checkbox starts at: sent on OK only when changed, so a selection whose
                 // clips differ keeps each clip's own setting unless the checkbox is used
                 json!({"duration": it.as_ref().map_or(0, |i| i.duration.0), "speed": speed.abs(), "fps": fps, "maintainPitch": maintain_pitch}),
@@ -542,6 +542,22 @@ impl FormOwner for Owner {
     }
 }
 
+/// The Speed field's seed: the clip's speed as a percentage, to the 2 decimals the field shows.
+fn shown_percent(speed: f64) -> f64 {
+    (speed.abs() * 100.0 * 100.0).round() / 100.0
+}
+
+/// Speed/Duration seeds Speed with the first clip's speed rounded to 2 decimals; left as seeded,
+/// the exact speed goes back, so OK without a change keeps the clip's speed and length.
+fn keep_exact_speed(m: &mut serde_json::Map<String, Value>, info: &Value) {
+    let Some(exact) = info["speed"].as_f64().filter(|s| s.is_finite()) else {
+        return;
+    };
+    if m.get("speed").and_then(Value::as_f64).is_some_and(|v| (v - shown_percent(exact)).abs() < 1e-9) {
+        m.insert("speed".into(), json!(exact.abs() * 100.0));
+    }
+}
+
 /// The parameters sent on OK (dialog-only fields dropped or converted).
 fn finish(command: &str, fields: &Value, info: &Value) -> Value {
     let mut p = fields.clone();
@@ -570,6 +586,7 @@ fn finish(command: &str, fields: &Value, info: &Value) -> Value {
                 if m.get("maintainPitch") == info.get("maintainPitch") {
                     m.remove("maintainPitch");
                 }
+                keep_exact_speed(m, info);
             }
         }
         "file.newOfflineFile" if p["name"].as_str().is_some_and(str::is_empty) => {
@@ -617,6 +634,31 @@ pub(crate) mod tests {
         // filled without the dialog's defaults (an agent's `ui.set`): sent as given
         info = Value::Null;
         assert_eq!(finish("clip.speedDuration", &serde_json::to_value(&fields).unwrap(), &info)["maintainPitch"], json!(false));
+    }
+
+    /// Speed/Duration shows the speed to 2 decimals; OK without a change must send the clip's
+    /// exact speed, not the rounded text.
+    #[test]
+    fn speed_duration_ok_without_a_change_keeps_the_exact_speed() {
+        use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue};
+
+        let exact = 131.0 / 96.0;
+        let info = json!({"speed": exact, "maintainPitch": false});
+        let shown = shown_percent(exact);
+        assert!((shown / 100.0 - exact).abs() > 1e-9, "the field shows a rounded speed");
+        let mut fields = DialogFields::from_pairs([
+            ("speed", FieldValue::Number(shown)),
+            ("duration", FieldValue::Text("00:00:04:00".into())),
+            ("reverse", FieldValue::Bool(false)),
+            ("maintainPitch", FieldValue::Bool(false)),
+            ("ripple", FieldValue::Bool(false)),
+        ]);
+        let p = finish("clip.speedDuration", &serde_json::to_value(&fields).unwrap(), &info);
+        let sent = p["speed"].as_f64().unwrap() / 100.0;
+        assert!((sent - exact).abs() < 1e-12, "unchanged: the exact speed goes back, sent {sent}");
+        // an edited Speed is sent as typed
+        fields.set("speed", 150.0);
+        assert_eq!(finish("clip.speedDuration", &serde_json::to_value(&fields).unwrap(), &info)["speed"], json!(150.0));
     }
 
     /// Asserts that every undoable engine command that `opens` says opens a dialog of `table` (run
