@@ -261,10 +261,11 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
     let off = (a0 - start) as usize;
     // Gains change on an absolute 64-sample grid, so the output does not depend on how callers cut
     // the timeline into requests.
+    let clock = timing.source_clock();
     let mut blk = 0usize;
     while blk < n {
         let t_tl = Tick::from_units((a0 + blk as i64).div_euclid(64) * 64, sr as i64);
-        let mt = timing.source_time_at(t_tl);
+        let mt = clock.at(t_tl);
         let level = |auto: f64| live.vol.map(|o| o.at(t_tl, auto)).unwrap_or(auto);
         let v = match vol {
             Some(e) => db_to_gain(level(e.f64_at("level", mt))),

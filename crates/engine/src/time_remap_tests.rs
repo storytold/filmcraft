@@ -2,7 +2,7 @@
 //! plays, static or keyframed, through the same commands the panels, the control channel and MCP
 //! use. Its linked sound follows when Remap Audio is turned on.
 
-use filmcraft_project::{ClipId, TrackItem};
+use filmcraft_project::{ClipId, Interpolation, Marker, TrackItem, TrackKind};
 use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
 use serde_json::json;
 
@@ -487,4 +487,326 @@ fn an_fcp7_time_remap_imports_as_the_clip_speed() {
     assert_eq!(it.duration, FrameRate::FPS_24.tick_of(48));
     assert!(!it.is_remapped());
     assert_eq!(static_speed(it), 200.0);
+}
+
+/// The place of effect `name`'s `param` on `it`, and its keyframes' media times.
+fn keys_of(it: &TrackItem, name: &str, param: &str) -> (usize, Vec<Tick>) {
+    let effect = it.effects.iter().position(|e| e.effect == name).unwrap();
+    (effect, it.effects[effect].param(param).unwrap().keyframes.iter().map(|k| k.time).collect())
+}
+
+fn move_keys(s: &mut Session, c: ClipId, keys: &[(&str, &str, usize)], delta: i64) -> serde_json::Value {
+    let it = clip(s, c);
+    let refs: Vec<_> = keys
+        .iter()
+        .map(|(name, param, i)| {
+            let (effect, times) = keys_of(&it, name, param);
+            json!({"clip": c.0, "effect": effect, "param": param, "time": times[*i]})
+        })
+        .collect();
+    s.execute("effects.moveKeyframes", json!({"keyframes": refs, "delta": delta})).unwrap()
+}
+
+/// Keyframe effect `name`'s `param` at media times counted from the clip's In point.
+fn put_keys(s: &mut Session, c: ClipId, name: &str, param: &str, keys: &[(f64, i64)], interp: Interpolation) {
+    s.edit_sequence("Keyframes", |q, _, _| {
+        let it = q.find_item_mut(c).unwrap().1;
+        let start = it.source_in;
+        let p = it.effect_mut(name).unwrap().param_mut(param).unwrap();
+        for (value, at) in keys {
+            p.put_keyframe(start + Tick(*at), filmcraft_project::ParamValue::Float(*value));
+        }
+        for k in &mut p.keyframes {
+            k.interp = interp;
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn ramp(s: &mut Session, c: ClipId, keys: &[(f64, i64)], interp: Interpolation) {
+    put_keys(s, c, "time_remap", "speed", keys, interp);
+}
+
+/// A speed keyframe dragged along the timeline changes the curve that places it: it lands where it
+/// was dropped, not where the curve before the drag would have put it.
+#[test]
+fn a_moved_speed_keyframe_lands_where_it_was_dropped() {
+    for interp in [Interpolation::Hold, Interpolation::Linear, Interpolation::Bezier] {
+        for reverse in [false, true] {
+            let mut s = Session::default();
+            let (v, _) = one_clip(&mut s);
+            if reverse {
+                s.execute("timeline.select", json!({"clips": [v.0]})).unwrap();
+                s.execute("clip.speedDuration", json!({"speed": 100, "reverse": true})).unwrap();
+            }
+            ramp(&mut s, v, &[(100.0, 0), (400.0, S), (50.0, 2 * S)], interp);
+            let frame = s.sequence_rate().frame_duration();
+            for frames in [1, 3, -2, -4, 5] {
+                let before = clip(&s, v);
+                let at = |it: &TrackItem| it.timeline_time_of(keys_of(it, "time_remap", "speed").1[1]);
+                let r = move_keys(&mut s, v, &[("time_remap", "speed", 1)], frames * frame.0);
+                assert_eq!(r["delta"], json!(frames * frame.0));
+                let after = clip(&s, v);
+                let moved = at(&after) - at(&before);
+                assert!(
+                    (moved - Tick(frames * frame.0)).0.abs() < 1000,
+                    "{interp:?} reverse {reverse}: {frames} frames moved it {} frames",
+                    moved.0 as f64 / frame.0 as f64
+                );
+                assert_eq!(r["keyframes"][0]["time"], json!(keys_of(&after, "time_remap", "speed").1[1]), "the reply names the moved key");
+                assert!((after.source_out() - before.source_out()).0.abs() <= 100, "the clip keeps its media");
+            }
+        }
+    }
+}
+
+/// Speed keys moved together keep their distance, and another effect's key moved with them lands
+/// the same distance along, on the new curve.
+#[test]
+fn keyframes_moved_together_stay_together() {
+    let mut s = Session::default();
+    let (v, _) = one_clip(&mut s);
+    ramp(&mut s, v, &[(100.0, 0), (300.0, S), (50.0, 2 * S)], Interpolation::Linear);
+    put_keys(&mut s, v, "opacity", "opacity", &[(40.0, S + S / 2)], Interpolation::Linear);
+    let places = |it: &TrackItem| {
+        let speed = keys_of(it, "time_remap", "speed").1;
+        [speed[1], speed[2], keys_of(it, "opacity", "opacity").1[0]].map(|t| it.timeline_time_of(t).0)
+    };
+    let before = places(&clip(&s, v));
+    let delta = 2 * s.sequence_rate().frame_duration().0;
+    move_keys(&mut s, v, &[("opacity", "opacity", 0), ("time_remap", "speed", 2), ("time_remap", "speed", 1)], delta);
+    let after = places(&clip(&s, v));
+    for (a, b) in after.iter().zip(before) {
+        assert!((a - b - delta).abs() < 1000, "{after:?} {before:?}");
+    }
+}
+
+/// A speed key dragged as far as it goes stays on the clip's media, and can be dragged back.
+#[test]
+fn a_speed_keyframe_dragged_to_the_end_can_come_back() {
+    for (first, then) in [(100.0, 200.0), (400.0, 50.0), (50.0, 400.0)] {
+        let mut s = Session::default();
+        let (v, _) = one_clip(&mut s);
+        ramp(&mut s, v, &[(first, 0), (then, S)], Interpolation::Hold);
+        move_keys(&mut s, v, &[("time_remap", "speed", 1)], 100 * S);
+        let it = clip(&s, v);
+        let at = it.timeline_time_of(keys_of(&it, "time_remap", "speed").1[1]);
+        assert!(it.range().contains(at), "{first} {then}: {at:?} in {:?}", it.range());
+        let frame = s.sequence_rate().frame_duration();
+        let r = move_keys(&mut s, v, &[("time_remap", "speed", 1)], -3 * frame.0);
+        assert_eq!(r["delta"], json!(-3 * frame.0));
+        let it = clip(&s, v);
+        let back = it.timeline_time_of(keys_of(&it, "time_remap", "speed").1[1]);
+        assert!((at - back - Tick(3 * frame.0)).0.abs() < 1000, "{first} {then}");
+    }
+}
+
+/// Keyframes a tick apart stay two keyframes, even where the clip plays slower.
+#[test]
+fn keyframes_a_tick_apart_do_not_merge_when_moved() {
+    let mut s = Session::default();
+    let (v, _) = one_clip(&mut s);
+    ramp(&mut s, v, &[(400.0, 0), (10.0, 2 * S)], Interpolation::Hold);
+    put_keys(&mut s, v, "opacity", "opacity", &[(40.0, S), (60.0, S + 1)], Interpolation::Linear);
+    assert_eq!(keys_of(&clip(&s, v), "opacity", "opacity").1.len(), 2);
+    for delta in [10, S, -S] {
+        let r = move_keys(&mut s, v, &[("opacity", "opacity", 0), ("opacity", "opacity", 1)], delta);
+        assert_eq!(keys_of(&clip(&s, v), "opacity", "opacity").1.len(), 2, "moved by {delta}");
+        assert_ne!(r["keyframes"][0], r["keyframes"][1]);
+    }
+}
+
+/// OK in Speed/Duration with only the Time Interpolation changed keeps a ramp, and the linked sound
+/// that does not follow it.
+#[test]
+fn a_picture_only_ramp_takes_a_time_interpolation() {
+    let mut s = Session::default();
+    let (v, a) = one_clip(&mut s);
+    ramp(&mut s, v, &[(100.0, 0), (400.0, 2 * S)], Interpolation::Linear);
+    s.execute("timeline.select", json!({"clips": [v.0, a.0]})).unwrap();
+    let (pic, snd) = (clip(&s, v), clip(&s, a));
+    assert!(!snd.is_remapped());
+    let shown = (pic.speed * 10_000.0).round() / 100.0;
+    s.execute("clip.speedDuration", json!({"speed": shown, "interpolation": "opticalFlow"})).unwrap();
+    let after = clip(&s, v);
+    assert_eq!(after.time_interpolation, filmcraft_project::TimeInterpolation::OpticalFlow);
+    assert_eq!((after.duration, after.speed, after.effects), (pic.duration, pic.speed, pic.effects));
+    assert_eq!((clip(&s, a).speed, clip(&s, a).duration), (snd.speed, snd.duration));
+    // another speed is still refused
+    assert!(s.execute("clip.speedDuration", json!({"speed": 50})).is_err());
+}
+
+/// Match Frame and Reverse Match Frame lead back to the same frame of a ramp.
+#[test]
+fn reverse_match_frame_returns_to_the_frame() {
+    for reverse in [false, true] {
+        for keys in [vec![(70.0, 0)], vec![(30.0, 0), (300.0, 3 * S)]] {
+            let mut s = Session::default();
+            let (v, _) = one_clip(&mut s);
+            if reverse {
+                s.execute("timeline.select", json!({"clips": [v.0]})).unwrap();
+                s.execute("clip.speedDuration", json!({"speed": 100, "reverse": true})).unwrap();
+            }
+            ramp(&mut s, v, &keys, Interpolation::Linear);
+            let (it, rate) = (clip(&s, v), s.sequence_rate());
+            for f in 0..rate.frame_at(it.end() - Tick(1)) {
+                let t = rate.tick_of(f);
+                let back = crate::sequence_tools::timeline_time_of(&it, it.source_time_at(t)).unwrap();
+                assert_eq!(rate.frame_at(back), f, "reverse {reverse}, {keys:?}");
+            }
+        }
+    }
+}
+
+/// A keyframe whose nearest frame is the clip's end, which is outside the clip, is edited from the
+/// last frame instead of getting a second one beside it.
+#[test]
+fn a_keyframe_near_the_clips_end_is_edited_in_place() {
+    let mut s = Session::default();
+    let (v, _) = one_clip(&mut s);
+    let rate = s.sequence_rate();
+    ramp(&mut s, v, &[(100.0, rate.tick_of(95).0)], Interpolation::Linear);
+    s.execute("playhead.set", json!({"time": rate.tick_of(95)})).unwrap();
+    for value in [300.0, 250.0, 320.0] {
+        set_speed(&mut s, v, value, None);
+        let it = clip(&s, v);
+        assert_eq!(keys_of(&it, "time_remap", "speed").1.len(), 1, "{value}");
+        assert!(it.range().contains(s.playhead()));
+    }
+}
+
+/// Shortening a clip by its Time Remapping keeps a transition on its cut within the two clips, as
+/// Speed/Duration does, on the picture and on the sound that follows it.
+#[test]
+fn a_transition_stays_within_a_remapped_clip() {
+    for (keyframed, on) in [(false, TrackKind::Video), (true, TrackKind::Video), (false, TrackKind::Audio), (true, TrackKind::Audio)] {
+        let mut s = Session::default();
+        let (v, _) = one_clip(&mut s);
+        remap_audio(&mut s, v, true);
+        let rate = s.sequence_rate();
+        s.execute("sequence.addEditAllTracks", json!({"time": rate.tick_of(60).0})).unwrap();
+        let track = |s: &Session| {
+            let q = s.active_sequence().unwrap();
+            if on == TrackKind::Video { q.video_tracks[0].clone() } else { q.audio_tracks[0].clone() }
+        };
+        let picture = s.active_sequence().unwrap().video_tracks[0].items[1].id;
+        let (a, b) = (track(&s).items[0].id, track(&s).items[1].id);
+        s.edit_sequence("Transition", |q, _, _| {
+            let tr = if on == TrackKind::Video { &mut q.video_tracks[0] } else { &mut q.audio_tracks[0] };
+            let effect = if on == TrackKind::Video { "cross_dissolve" } else { "constant_power" };
+            tr.transitions = vec![filmcraft_project::Transition {
+                id: filmcraft_project::TransitionId(999_999),
+                effect: filmcraft_project::find_effect(effect).unwrap().instance(),
+                start: rate.tick_of(48),
+                duration: rate.tick_of(24),
+                from: Some(a),
+                to: Some(b),
+                align: filmcraft_project::TransitionAlign::CenterAtCut,
+                reverse: false,
+            }];
+            Ok(())
+        })
+        .unwrap();
+        if keyframed {
+            ramp(&mut s, picture, &[(1000.0, 0)], Interpolation::Linear);
+        } else {
+            set_speed(&mut s, picture, 1000.0, None);
+        }
+        let end = clip(&s, b).end();
+        assert!(end < rate.tick_of(72), "the clip got shorter");
+        let tr = &track(&s).transitions[0];
+        assert!(tr.range().end() <= end, "{on:?} keyframed {keyframed}: the transition ends at {:?}, the clip at {end:?}", tr.range().end());
+        assert!(tr.start < rate.tick_of(60), "still on its cut");
+    }
+}
+
+/// Moving the playhead in the middle of a run of merged speed changes starts a keyframe there; the
+/// playhead following the keyframe it changes does not.
+#[test]
+fn a_speed_change_after_moving_the_playhead_is_a_new_keyframe() {
+    let mut s = Session::default();
+    let (v, _) = one_clip(&mut s);
+    let rate = s.sequence_rate();
+    ramp(&mut s, v, &[(100.0, 0)], Interpolation::Linear);
+    let change = |s: &mut Session, value: f64, begin: bool| {
+        s.execute("effects.setParam", json!({"clip": v.0, "effect": "time_remap", "param": "speed", "value": value, "merge": true, "begin": begin})).unwrap();
+        keys_of(&clip(s, v), "time_remap", "speed").1.len()
+    };
+    s.execute("playhead.set", json!({"frame": 24})).unwrap();
+    for (i, value) in [110.0, 150.0, 80.0].into_iter().enumerate() {
+        assert_eq!(change(&mut s, value, i == 0), 2, "one keyframe for the drag");
+    }
+    s.execute("playhead.set", json!({"frame": 60})).unwrap();
+    assert_eq!(change(&mut s, 200.0, false), 3);
+    let it = clip(&s, v);
+    let on = it.timeline_time_of(keys_of(&it, "time_remap", "speed").1[2]);
+    assert!((s.playhead() - on).0.abs() <= rate.frame_duration().0 / 2 + 1, "the playhead follows the new keyframe");
+}
+
+/// Synchronize by marker puts the marked frames of reversed clips at one time, with and without
+/// speed keyframes, and moves the other clip later by the offset.
+#[test]
+fn synchronize_lines_up_the_markers_of_reversed_clips() {
+    for reverse in [false, true] {
+        for keyframed in [false, true] {
+            for offset in [0, 7] {
+                let mut s = Session::default();
+                let (v, _) = one_clip(&mut s);
+                let rate = s.sequence_rate();
+                let mark = clip(&s, v).source_in + Tick(S);
+                let mut other = ClipId(0);
+                s.edit_sequence("Two clips", |q, _, _| {
+                    let mut a = q.video_tracks[0].items[0].clone();
+                    a.link = None;
+                    a.reverse = reverse;
+                    a.markers = vec![Marker {
+                        url: String::new(),
+                        author: String::new(),
+                        custom_color: None,
+                        id: filmcraft_project::MarkerId(900_001),
+                        start: mark,
+                        duration: Tick::ZERO,
+                        name: "clap".into(),
+                        comment: String::new(),
+                        kind: filmcraft_project::MarkerKind::Comment,
+                        color: filmcraft_project::Label::Rose,
+                    }];
+                    let mut b = a.clone();
+                    a.start = rate.tick_of(240);
+                    b.id = ClipId(900_002);
+                    b.start = rate.tick_of(480);
+                    b.markers[0].id = filmcraft_project::MarkerId(900_003);
+                    other = b.id;
+                    q.audio_tracks[0].items.clear();
+                    q.video_tracks[0].items = vec![a, b];
+                    Ok(())
+                })
+                .unwrap();
+                if keyframed {
+                    ramp(&mut s, v, &[(50.0, 0), (150.0, S)], Interpolation::Hold);
+                    ramp(&mut s, other, &[(200.0, 0), (85.0, S)], Interpolation::Linear);
+                } else {
+                    s.execute("timeline.select", json!({"clips": [other.0]})).unwrap();
+                    s.execute("clip.speedDuration", json!({"speed": 150, "reverse": reverse})).unwrap();
+                }
+                // B on its own track, so the two can overlap
+                s.execute("sequence.addTracks", json!({"video": 1, "audio": 0})).unwrap();
+                s.edit_sequence("Own track", |q, _, _| {
+                    let b = q.video_tracks[0].items.pop().unwrap();
+                    q.video_tracks[1].items.push(b);
+                    Ok(())
+                })
+                .unwrap();
+                s.execute("timeline.select", json!({"clips": [v.0, other.0]})).unwrap();
+                s.execute("clip.synchronize", json!({"method": "marker", "marker": "clap", "reference": v.0, "offset": offset})).unwrap();
+                let at = |c: ClipId| clip(&s, c).timeline_time_of(mark);
+                // forwards the offset is media time, backwards timeline time
+                let frames = rate.tick_of(offset);
+                let want = if reverse { offset as f64 } else { clip(&s, other).timeline_span(mark - frames, mark) / rate.frame_duration().0 as f64 };
+                let got = (at(other) - at(v)).0 as f64 / rate.frame_duration().0 as f64;
+                assert!((got - want).abs() < 0.1, "reverse {reverse}, keyframed {keyframed}: {got} frames apart, not {want}");
+            }
+        }
+    }
 }

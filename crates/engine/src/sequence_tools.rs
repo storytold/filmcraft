@@ -331,7 +331,11 @@ pub fn timeline_time_of(it: &TrackItem, src: Tick) -> Option<Tick> {
         return None;
     }
     let t = if it.is_remapped() {
-        it.start + Tick(if it.reverse { it.timeline_span(src + Tick(1), it.source_out()) } else { it.timeline_span(it.source_in, src) }.floor() as i64)
+        // Match Frame rounded the frame's media time to `src`, so along the curve the frame starts
+        // up to half of `src` away from it: count from the middle of `src`, or rounding down would
+        // land on the frame before
+        let from = if it.reverse { it.timeline_span(src + Tick(1), it.source_out()) } else { it.timeline_span(it.source_in, src) };
+        it.start + Tick((from + it.timeline_span(src, src + Tick(1)) / 2.0).floor() as i64)
     } else {
         it.start + Tick((rel_src.0 as f64 / speed).floor() as i64)
     };
