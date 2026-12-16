@@ -28,6 +28,22 @@ Once the current revision is visible, eligible two-slot playback queues the vide
 
 Set `FILMCRAFT_LINK_UI_SUBMIT=1` before launch to run the foreground control. In `gpu.linkedPreview.worker`, compare `inputs` and `outputs` with `inputSubmitNs` and `displaySubmitNs`. These cumulative host times include submission overhead. GPU execution and display latency require separate measurements. The worker transfer counters also contribute to FilmCraft totals. Do not add them twice.
 
+## Export handoff
+
+For a resident composition, FilmCraft retains its own video texture. EffectCraft submits the finished full-resolution foreground into one shared RGBA32F buffer per lane. FilmCraft samples that buffer over the video in linear light and keeps the result for output conversion. The foreground submission, host blend and later reuse of the lane are ordered on the same queue. FilmCraft releases the lane only after it submits the blend. The link rejects mismatched dimensions, cancelled jobs and changed compositions.
+
+The GPU evaluates premultiplied alpha in 32-bit floating point before writing a half-float result. The host reuses its backdrop as the next accumulator. Admission budgets a second half-float target for each of up to four export renderers. Each lane needs one shared foreground instead of a source, picture and output. A known budget can admit two lanes. A constrained or unknown budget permits at most one. A job that cannot fit one lane must fail explicitly.
+
+Use `FILMCRAFT_LINK_SLOTS=1` for the one-lane control. Set `FILMCRAFT_LINK_VIDEO_ROUNDTRIP=1` to reproduce the earlier path that copies video into the shared GPU stage. The separate parameter worker always takes video input. Both controls are process settings. Preview is unaffected.
+
+The device encoder path allocates a host-readable staging buffer only on demand. A device handoff that declines before consuming the commands can map the conversion already recorded for that frame. A late failure cannot replay the linked render.
+
+### Counters
+
+In `export.gpu`, `linkedForegroundFrames` and `linkedForegroundBytes` describe direct foreground draws. `linkedBytesPerDirection` counts the logical video span in each direction on the round-trip path. All three are logical payloads on one GPU. Use the separate upload, readback and IPC counters for transfers involving the CPU. Input assets can still require uploads.
+
+With GPU tracing enabled on a timestamp-capable device, `gpuForegroundNs` sums measured FilmCraft blend passes. Compare `gpuForegroundPasses` with `linkedForegroundFrames` and check `gpuForegroundSkipped`, `gpuForegroundPending` and `gpuForegroundFailed` before using totals. The direct path has no link-owned blend pass. Its worker trace therefore reports no GPU timestamp for that stage. Neither timestamp measures the entire composition or encoder.
+
 ## Diagnostics
 
 Use the FilmCraft control channel and inspect `perf.stats`. For a live link, check `gpu.linkedPreview.active`, `transport` (`shared-device`), `transfers`, `shownRevision` and `failures`. Inspect `export.gpu` separately. GPU timestamps cover the recorded passes only. Transfer counters describe logical image payloads.

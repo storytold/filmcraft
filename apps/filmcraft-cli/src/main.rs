@@ -330,12 +330,13 @@ impl filmcraft_export::FrameRenderer for GpuFrameRenderer {
             return Some(device);
         }
         #[cfg(windows)]
-        if layout == filmcraft_export::Yuv420Layout::Nv12
-            && !filmcraft_platform::amf::selected()
-            && self.1.enabled()
-            && let Some(device) = self.0.render_nv12_device(project, seq, t, opts, sources, |pass| self.1.frame(pass))
-        {
-            return Some(device);
+        if layout == filmcraft_export::Yuv420Layout::Nv12 && !filmcraft_platform::amf::selected() && self.1.enabled() {
+            use filmcraft_gpu::export_renderer::{Nv12Handoff, Nv12Pass};
+            let handoff = Nv12Handoff {
+                device: |pass: Nv12Pass<'_>| self.1.frame(pass),
+                mapped: |_, stride, bytes| filmcraft_export::Yuv420Frame::Nv12 { stride, bytes },
+            };
+            return self.0.render_nv12_or_mapped(project, seq, t, opts, sources, handoff);
         }
         match layout {
             filmcraft_export::Yuv420Layout::I420 => {

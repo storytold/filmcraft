@@ -119,7 +119,8 @@ fn nv12_stride(layout: &craft_gpu_yuv::FrameLayout) -> Option<usize> {
 pub(super) struct Target {
     converter: Converter,
     planes: Planes,
-    staging: wgpu::Buffer,
+    // Device handoff never needs a host-readable copy of the planes.
+    staging: Option<wgpu::Buffer>,
 }
 
 impl Target {
@@ -127,10 +128,7 @@ impl Target {
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let converter = Converter::new(device, Conversion::new(format, Matrix::Bt709, Range::Limited));
-        let target = converter.planes(device, w, h).map(|planes| {
-            let staging = staging(device, planes.layout().buffer_size);
-            Self { converter, planes, staging }
-        });
+        let target = converter.planes(device, w, h).map(|planes| Self { converter, planes, staging: None });
         let errors = [crate::poll_now(validation.pop()), crate::poll_now(internal.pop())];
         if errors.iter().any(|e| !matches!(e, Some(None))) {
             log::warn!("{format:?} conversion unavailable on this device: {errors:?}");
@@ -144,9 +142,26 @@ impl Target {
         (layout.width, layout.height, layout.format)
     }
 
+    fn copy_to_staging(&mut self, device: &wgpu::Device, enc: &mut wgpu::CommandEncoder) -> Option<()> {
+        if self.staging.is_none() {
+            let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+            let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let buffer = staging(device, self.planes.layout().buffer_size);
+            let errors = [crate::poll_now(oom.pop()), crate::poll_now(validation.pop()), crate::poll_now(internal.pop())];
+            if errors.iter().any(|e| !matches!(e, Some(None))) {
+                log::warn!("YUV420 staging buffer unavailable: {errors:?}");
+                return None;
+            }
+            self.staging = Some(buffer);
+        }
+        self.planes.copy_to_buffer(enc, self.staging.as_ref()?, 0).ok()
+    }
+
     fn map(&mut self, device: &wgpu::Device, submission: wgpu::SubmissionIndex, pool: Option<&Arc<Mutex<Pool>>>) -> Option<Readback> {
         let started = Instant::now();
-        let slice = self.staging.slice(..);
+        let buffer = self.staging.as_mut()?;
+        let slice = buffer.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
@@ -160,7 +175,7 @@ impl Target {
         let bytes = layout.frame_bytes() as u64;
         if let Some(pool) = pool
             && let Some(stride) = nv12_stride(layout)
-            && let Some(buffer) = pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner).replace(device, &mut self.staging)
+            && let Some(buffer) = pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner).replace(device, buffer)
         {
             timing::add_convert(started.elapsed());
             timing::yuv420_readback(layout.format, bytes, layout.buffer_size.saturating_sub(bytes));
@@ -170,7 +185,7 @@ impl Target {
         let mut frame = vec![0; layout.frame_bytes()];
         let result = layout.unpack(&data, &mut frame);
         drop(data);
-        self.staging.unmap();
+        buffer.unmap();
         timing::add_convert(started.elapsed());
         result.ok()?;
         timing::yuv420_readback(layout.format, bytes, layout.buffer_size.saturating_sub(bytes));
@@ -182,8 +197,8 @@ type MapNv12<T> = fn(bool, usize, Box<dyn AsRef<[u8]> + Send + Sync>) -> T;
 
 /// A device handoff can decline before taking the pending plane copies.
 /// The mapped callback receives the original linked state, stride and byte lease.
-pub struct Nv12Handoff<T> {
-    pub device: fn(Nv12Pass<'_>) -> Option<T>,
+pub struct Nv12Handoff<T, F = fn(Nv12Pass<'_>) -> Option<T>> {
+    pub device: F,
     pub mapped: MapNv12<T>,
 }
 
@@ -301,24 +316,27 @@ impl ExportRenderer {
         // after the inexpensive CPU-frame check. Preserve it without another
         // pass through the planner or an upload just to convert pixel format.
         if let FramePlan::Image(img) = &plan {
-            if self.filter.is_some() {
-                timing::yuv420_miss(format);
-                return None;
-            }
-            timing::cpu_plan();
-            timing::yuv420_miss(format);
-            let (w, h) = (u32::try_from(img.w).ok()?, u32::try_from(img.h).ok()?);
-            let conversion = Conversion::new(format, Matrix::Bt709, Range::Limited);
-            let started = Instant::now();
-            let planes = craft_gpu_yuv::cpu::convert(&img.over_black_rgba8(), w, h, conversion, w, h).ok()?;
-            timing::add_convert(started.elapsed());
-            return Some((img.w, img.h, Readback::Packed(planes)));
+            return Some((img.w, img.h, self.cpu_planes(img, format)?));
         }
         let result = self.draw_yuv420(&plan, format, mapped, t);
         if result.is_none() {
             timing::yuv420_miss(format);
         }
         result
+    }
+
+    fn cpu_planes(&self, img: &filmcraft_render::Image, format: Format) -> Option<Readback> {
+        timing::yuv420_miss(format);
+        if self.filter.is_some() {
+            return None;
+        }
+        timing::cpu_plan();
+        let (w, h) = (u32::try_from(img.w).ok()?, u32::try_from(img.h).ok()?);
+        let conversion = Conversion::new(format, Matrix::Bt709, Range::Limited);
+        let started = Instant::now();
+        let planes = craft_gpu_yuv::cpu::convert(&img.over_black_rgba8(), w, h, conversion, w, h).ok()?;
+        timing::add_convert(started.elapsed());
+        Some(Readback::Packed(planes))
     }
 
     fn convert_planes(&mut self, plan: &FramePlan, format: Format, tick: Option<Tick>) -> Option<(Target, wgpu::CommandEncoder)> {
@@ -340,7 +358,7 @@ impl ExportRenderer {
             let mut result = Err("missing composition".to_string());
             timing::render(c, |c| result = filter(c, plan, t));
             result.map_err(|e| log::error!("Linked export failed: {e}")).ok()?;
-            timing::linked(w, h, start.elapsed());
+            timing::linked(start.elapsed());
             c.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("filmcraft-yuv420-export") })
         } else {
             c.encode_export(plan, None)
@@ -380,12 +398,16 @@ impl ExportRenderer {
         t: Tick,
         opts: RenderOptions,
         sources: &dyn SourceProvider,
-        handoff: Nv12Handoff<T>,
+        handoff: Nv12Handoff<T, impl FnOnce(Nv12Pass<'_>) -> Option<T>>,
     ) -> Option<(usize, usize, T)> {
         if self.failed() {
             return None;
         }
         let plan = plan_frame(project, seq, t, opts, self.caps(), sources);
+        if let FramePlan::Image(img) = &plan {
+            let bytes = self.cpu_planes(img, Format::Nv12)?;
+            return Some((img.w, img.h, (handoff.mapped)(false, img.w, Box::new(bytes))));
+        }
         self.handoff_nv12(&plan, t, handoff.device, Some(handoff.mapped))
     }
 
@@ -436,7 +458,7 @@ impl ExportRenderer {
     fn read_planes(&mut self, mut target: Target, mut enc: wgpu::CommandEncoder, mapped: bool, started: Instant) -> Option<(usize, usize, Readback)> {
         let (w, h, _) = target.key();
         let c = &mut self.compositor;
-        target.planes.copy_to_buffer(&mut enc, &target.staging, 0).ok()?;
+        target.copy_to_staging(&c.device, &mut enc)?;
         let submission = c.queue.submit([enc.finish()]);
         timing::add_submit(started.elapsed());
         let data = target.map(&c.device, submission, mapped.then_some(&self.nv12_pool))?;
@@ -448,4 +470,32 @@ impl ExportRenderer {
         timing::add_frame();
         Some((w as usize, h as usize, data))
     }
+}
+
+#[test]
+fn nv12_device_handoff_defers_staging_until_first_readback() {
+    let Some(mut renderer) = ExportRenderer::new() else {
+        assert!(std::env::var_os("FILMCRAFT_REQUIRE_GPU").is_none(), "required NV12 test could not initialize the export renderer");
+        eprintln!("SKIPPED (GPU NV12): no adapter");
+        return;
+    };
+    let plan = FramePlan::Layers { width: 320, height: 180, layers: Vec::new() };
+    let handoff = |pass: Nv12Pass<'_>| {
+        let queue = pass.queue();
+        let dst = pass.device().create_buffer(&wgpu::BufferDescriptor {
+            label: Some("test-nv12-device-destination"),
+            size: pass.planes.layout().buffer_size,
+            usage: wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Some(queue.submit([pass.copy(&dst).expect("device copy")]))
+    };
+    renderer.handoff_nv12(&plan, Tick::ZERO, handoff, None).expect("device handoff");
+    assert!(renderer.yuv420.as_ref().expect("retained target").staging.is_none());
+
+    let (_, _, first) = renderer.draw_yuv420(&plan, Format::Nv12, false, Tick::ZERO).expect("first readback");
+    let staging = renderer.yuv420.as_ref().and_then(|t| t.staging.clone()).expect("readback buffer");
+    let (_, _, next) = renderer.draw_yuv420(&plan, Format::Nv12, false, Tick::ZERO).expect("second readback");
+    assert_eq!(renderer.yuv420.as_ref().and_then(|t| t.staging.as_ref()), Some(&staging));
+    assert_eq!(first.as_ref(), next.as_ref());
 }

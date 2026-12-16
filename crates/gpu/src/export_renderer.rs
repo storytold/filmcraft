@@ -103,12 +103,20 @@ pub mod timing {
         LINK_CPU.fetch_add(cpu, Ordering::Relaxed);
         LINK_HITS.fetch_add(hits, Ordering::Relaxed);
     }
+    static FOREGROUND_FRAMES: AtomicU64 = AtomicU64::new(0);
+    static FOREGROUND_BYTES: AtomicU64 = AtomicU64::new(0);
+    pub(crate) fn foreground(bytes: u64) {
+        FOREGROUND_FRAMES.fetch_add(1, Ordering::Relaxed);
+        FOREGROUND_BYTES.fetch_add(bytes, Ordering::Relaxed);
+    }
     static LINKED: AtomicU64 = AtomicU64::new(0);
     static LINKED_BYTES: AtomicU64 = AtomicU64::new(0);
     static LINKED_NS: AtomicU64 = AtomicU64::new(0);
-    pub(super) fn linked(w: u32, h: u32, elapsed: Duration) {
+    pub(crate) fn video_roundtrip(bytes: u64) {
+        LINKED_BYTES.fetch_add(bytes, Ordering::Relaxed);
+    }
+    pub(super) fn linked(elapsed: Duration) {
         LINKED.fetch_add(1, Ordering::Relaxed);
-        LINKED_BYTES.fetch_add(u64::from(w) * u64::from(h) * 16, Ordering::Relaxed);
         add(&LINKED_NS, elapsed);
     }
     static NV12_MAPPED_FRAMES: AtomicU64 = AtomicU64::new(0);
@@ -208,6 +216,8 @@ pub mod timing {
         ("linkedWorkerStarts", &LINK_STARTS),
         ("linkedWorkerStartNs", &LINK_START_NS),
         ("linkedFrames", &LINKED),
+        ("linkedForegroundFrames", &FOREGROUND_FRAMES),
+        ("linkedForegroundBytes", &FOREGROUND_BYTES),
         ("linkedBytesPerDirection", &LINKED_BYTES),
         ("linkedNs", &LINKED_NS),
         ("linkedIpcImageBytes", &LINK_IPC),
@@ -667,6 +677,64 @@ mod tests {
             assert!(luma == y);
             assert!(uv.as_chunks::<2>().0.iter().zip(u.iter().zip(v)).all(|(pair, (&cb, &cr))| *pair == [cb, cr]));
         }
+    }
+
+    #[test]
+    fn nv12_decline_maps_the_linked_draw_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let Some(mut r) = ExportRenderer::new() else {
+            assert!(std::env::var_os("FILMCRAFT_REQUIRE_GPU").is_none(), "required NV12 test could not initialize the export renderer");
+            eprintln!("SKIPPED (GPU linked NV12): no adapter");
+            return;
+        };
+        let (p, seq, m) = project(true);
+        let opts = RenderOptions::default();
+        let (w, h, expected) = r.render_nv12(&p, seq, Tick::ZERO, opts, &m).expect("packed frame");
+        let draws = Arc::new(AtomicUsize::new(0));
+        let count = draws.clone();
+        r.set_linear_filter(move |c, plan, _| {
+            count.fetch_add(1, Ordering::Relaxed);
+            c.render_plan(plan, None, true, false);
+            Ok(())
+        });
+        let mut declined = false;
+        let handoff = Nv12Handoff {
+            device: |pass: Nv12Pass<'_>| {
+                declined = pass.linked();
+                None
+            },
+            mapped: |linked, stride, bytes| {
+                assert!(linked);
+                (stride, bytes)
+            },
+        };
+        let before = r.compositor.readback_stats();
+        let (rw, rh, (stride, bytes)) = r.render_nv12_or_mapped(&p, seq, Tick::ZERO, opts, &m, handoff).expect("decline before copy");
+        assert!(declined);
+        assert_eq!((rw, rh), (w, h));
+        assert_eq!(draws.load(Ordering::Relaxed), 1);
+        assert_eq!(r.compositor.readback_stats().0 - before.0, 1);
+        let visible = bytes.as_ref().as_ref().chunks_exact(stride).flat_map(|row| row[..w].iter().copied());
+        assert!(visible.eq(expected));
+
+        // Once the device path takes the commands, even a failed handoff
+        // cannot submit the same draw again for a mapped fallback.
+        let consumed = Nv12Handoff {
+            device: |pass: Nv12Pass<'_>| {
+                let (_, height, pitch) = pass.dimensions();
+                let dst = pass.device().create_buffer(&wgpu::BufferDescriptor {
+                    label: None,
+                    size: u64::from(pitch) * u64::from(height) * 3 / 2,
+                    usage: wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                drop(pass.copy(&dst).unwrap());
+                None::<()>
+            },
+            mapped: |_, _, _| panic!("late failure cannot map consumed commands"),
+        };
+        assert!(r.render_nv12_or_mapped(&p, seq, Tick::ZERO, opts, &m, consumed).is_none());
+        assert_eq!(draws.load(Ordering::Relaxed), 2);
     }
 
     #[test]

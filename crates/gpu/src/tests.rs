@@ -1120,6 +1120,40 @@ impl filmcraft_frame::Nv12Surface for Surface {
 }
 
 #[test]
+fn linked_export_overlays_premultiplied_pixels_on_the_current_video() {
+    let Some((device, queue)) = device() else { return };
+    let mut gpu = GpuCompositor::new(&device, &queue);
+    let input = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("linked export test"),
+        size: 4 * 16,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let pixels = [[0f32; 4], [0.5, 0., 0., 0.5], [0.25, 0., 0., 0.9999], [1., 0., 0., 1.]];
+    queue.write_buffer(&input, 0, bytemuck::cast_slice(&pixels));
+    for (background, channel) in [([0, 0, 255, 255], 2), ([0, 255, 0, 255], 1)] {
+        let frame = VideoFrame::rgba8(4, 1, background.repeat(4));
+        let layer = PlanLayer::new(Arc::new(frame), Affine::IDENTITY, 1., Blend::Normal);
+        let plan = FramePlan::Layers { width: 4, height: 1, layers: vec![layer] };
+        let before = gpu.readback_stats();
+        assert!(gpu.prepare_linked_frame(&plan).unwrap().overlay(&input));
+        assert_eq!(before, gpu.readback_stats());
+        let (_, _, image) = gpu.read_accumulator().unwrap();
+        // Almost opaque foreground alpha rounds to one in half precision.
+        // Evaluate over in f32 first so the background still contributes.
+        let samples = image.as_chunks::<4>().0;
+        assert_eq!(samples.len(), pixels.len());
+        assert!(samples[2][channel] > samples[3][channel]);
+        assert!(samples[2][channel] < samples[1][channel]);
+        for (src, pixel) in pixels.iter().zip(samples) {
+            assert!((pixel[0] - src[0]).abs() < 0.002);
+            assert!((pixel[channel] - (1. - src[3])).abs() < 0.002);
+            assert!((pixel[3] - 1.).abs() < 0.002);
+        }
+    }
+}
+
+#[test]
 fn linked_playback_preserves_queued_views_after_reusing_the_input() {
     let Some((device, queue)) = device() else { return };
     let mut worker = GpuCompositor::new(&device, &queue);

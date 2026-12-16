@@ -894,6 +894,11 @@ impl ExportPool {
     }
 }
 
+fn mapped_nv12(linked: bool, stride: usize, bytes: Box<dyn AsRef<[u8]> + Send + Sync>) -> filmcraft_export::Yuv420Frame {
+    use filmcraft_export::Yuv420Frame;
+    if linked { Yuv420Frame::LinkedNv12 { stride, bytes } } else { Yuv420Frame::Nv12 { stride, bytes } }
+}
+
 impl filmcraft_export::FrameRenderer for GpuFrameRenderer {
     fn render(
         &mut self,
@@ -946,12 +951,12 @@ impl filmcraft_export::FrameRenderer for GpuFrameRenderer {
             }
         }
         #[cfg(windows)]
-        if layout == filmcraft_export::Yuv420Layout::Nv12
-            && !filmcraft_platform::amf::selected()
-            && self.1.local.enabled()
-            && let Some(device) = self.0.render_nv12_device(project, seq, t, opts, sources, |pass| self.1.local.frame(pass))
-        {
-            return Some(device);
+        if layout == filmcraft_export::Yuv420Layout::Nv12 && !filmcraft_platform::amf::selected() && self.1.local.enabled() {
+            use filmcraft_gpu::export_renderer::{Nv12Handoff, Nv12Pass};
+            // Reuse the pending conversion on a device decline. Once the pass
+            // has been taken, a late failure must not replay a linked render.
+            let handoff = Nv12Handoff { device: |pass: Nv12Pass<'_>| self.1.local.frame(pass), mapped: mapped_nv12 };
+            return self.0.render_nv12_or_mapped(project, seq, t, opts, sources, handoff);
         }
         match layout {
             filmcraft_export::Yuv420Layout::I420 => {
@@ -963,14 +968,7 @@ impl filmcraft_export::FrameRenderer for GpuFrameRenderer {
             }
             filmcraft_export::Yuv420Layout::Nv12 => {
                 let linked = self.0.has_linear_filter();
-                self.0.render_nv12_mapped(project, seq, t, opts, sources).map(|(w, h, stride, bytes)| {
-                    let frame = if linked {
-                        filmcraft_export::Yuv420Frame::LinkedNv12 { stride, bytes: Box::new(bytes) }
-                    } else {
-                        filmcraft_export::Yuv420Frame::Nv12 { stride, bytes: Box::new(bytes) }
-                    };
-                    (w, h, frame)
-                })
+                self.0.render_nv12_mapped(project, seq, t, opts, sources).map(|(w, h, stride, bytes)| (w, h, mapped_nv12(linked, stride, Box::new(bytes))))
             }
         }
     }

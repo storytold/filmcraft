@@ -10,6 +10,7 @@ use std::sync::{
 
 const QUERIES: u32 = 128;
 static EXPORT: OnceLock<Arc<Totals>> = OnceLock::new();
+static FOREGROUND: OnceLock<Arc<Totals>> = OnceLock::new();
 
 #[derive(Default)]
 struct Totals {
@@ -79,6 +80,19 @@ pub(crate) fn counters(v: &mut Vec<(&'static str, u64)>) {
     ]);
     if count > 0 {
         v.push(("gpuLayerNs", t.ns.load(Relaxed)));
+    }
+    if let Some(t) = FOREGROUND.get() {
+        let count = t.passes.load(Acquire);
+        v.extend([
+            ("gpuForegroundPasses", count),
+            ("gpuForegroundSkipped", t.skipped.load(Relaxed)),
+            ("gpuForegroundFailed", t.failed.load(Relaxed)),
+            ("gpuForegroundPending", t.pending.load(Relaxed)),
+            ("gpuForegroundTimestampBytes", t.bytes.load(Relaxed)),
+        ]);
+        if count > 0 {
+            v.push(("gpuForegroundNs", t.ns.load(Relaxed)));
+        }
     }
 }
 
@@ -181,6 +195,7 @@ impl Clock {
 /// A compositor has a single writer. A pending mapping owns its slot until unmap.
 pub(crate) struct Batch<'a> {
     clock: Option<&'a Clock>,
+    totals: Option<&'a Arc<Totals>>,
     slot: Option<&'a Slot>,
     used: u32,
     preview_frame: Option<u64>,
@@ -191,15 +206,23 @@ impl<'a> Batch<'a> {
         let clock = clock.filter(|c| c.preview == preview);
         let preview_frame = clock.filter(|c| c.preview).map(|c| c.totals.next_preview.fetch_add(1, Relaxed));
         let slot = clock.and_then(|c| c.slots.iter().find(|s| !s.busy.load(Acquire)));
-        Self { clock, slot, used: 0, preview_frame }
+        Self { clock, slot, used: 0, preview_frame, totals: clock.map(|c| &c.totals) }
+    }
+
+    /// The preceding video pass has submitted its query resolve. Reuse the
+    /// same bounded ring, reporting the blend separately from video layers.
+    pub(crate) fn foreground(clock: Option<&'a Clock>) -> Self {
+        let mut batch = Self::new(clock, false);
+        batch.totals = batch.clock.map(|_| FOREGROUND.get_or_init(Arc::default));
+        batch
     }
 
     pub(crate) fn writes(&mut self) -> Option<wgpu::RenderPassTimestampWrites<'a>> {
-        let clock = self.clock?;
+        let (clock, totals) = self.clock.zip(self.totals)?;
         if self.slot.is_none() || self.used >= QUERIES {
-            clock.totals.skipped.fetch_add(1, Relaxed);
+            totals.skipped.fetch_add(1, Relaxed);
             if self.preview_frame.take().is_some() {
-                clock.totals.skipped_frames.fetch_add(1, Relaxed);
+                totals.skipped_frames.fetch_add(1, Relaxed);
             }
             return None;
         }
@@ -209,7 +232,7 @@ impl<'a> Batch<'a> {
     }
 
     pub(crate) fn record(self, enc: &mut wgpu::CommandEncoder) {
-        let (Some(clock), Some(slot)) = (self.clock, self.slot.filter(|_| self.used > 0)) else {
+        let (Some(clock), Some(slot), Some(totals)) = (self.clock, self.slot.filter(|_| self.used > 0), self.totals) else {
             return;
         };
         let len = u64::from(self.used) * 8;
@@ -219,7 +242,7 @@ impl<'a> Batch<'a> {
         let buf = slot.buffer.clone();
         slot.busy.store(true, Release);
         let passes = len / 16;
-        let pending = Pending { busy: slot.busy.clone(), totals: clock.totals.clone(), passes };
+        let pending = Pending { busy: slot.busy.clone(), totals: totals.clone(), passes };
         let frame = self.preview_frame;
         pending.totals.pending.fetch_add(passes, Relaxed);
         enc.map_buffer_on_submit(&slot.buffer, wgpu::MapMode::Read, ..len, move |status| {

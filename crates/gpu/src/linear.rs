@@ -1,6 +1,6 @@
 //! Exchange the compositor's linear premultiplied image with another GPU stage.
 //! No display transform, row padding, mapping, or wait for the GPU.
-use super::{ACCUM_FORMAT, GpuCompositor, accum_pass};
+use super::{ACCUM_FORMAT, GpuCompositor, accum_pass, timed_accum_pass, timestamps};
 use filmcraft_render::plan::FramePlan;
 
 const SHADER: &str = "
@@ -27,11 +27,21 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     return pixels[u32(p.y) * width + u32(p.x)];
 }
+
+// Match the shared composition pipeline. Hardware blending on a half-float
+// attachment can round the foreground before evaluating the full expression.
+@fragment
+fn over(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let fg = pixels[u32(p.y) * textureDimensions(source).x + u32(p.x)];
+    let video = textureLoad(source, vec2<i32>(p.xy), 0);
+    return fg + (1.0 - fg.a) * video;
+}
 ";
 
 pub(super) struct Transfer {
     pack: wgpu::ComputePipeline,
     draw: wgpu::RenderPipeline,
+    over: wgpu::RenderPipeline,
     width: wgpu::Buffer,
 }
 
@@ -47,33 +57,35 @@ impl Transfer {
             compilation_options: Default::default(),
             cache: None,
         });
-        let draw = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label,
-            layout: None,
-            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: ACCUM_FORMAT,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let draw = |entry| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label,
+                layout: None,
+                vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: ACCUM_FORMAT,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let width = device.create_buffer(&wgpu::BufferDescriptor {
             label,
             size: 16,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { pack, draw, width }
+        Self { pack, draw: draw("fs"), over: draw("over"), width }
     }
 }
 
@@ -89,6 +101,77 @@ fn image_bytes(device: &wgpu::Device, width: u32, height: u32) -> Option<u64> {
         && l.max_compute_invocations_per_workgroup >= 64
         && l.max_storage_buffers_per_shader_stage != 0)
         .then_some(bytes)
+}
+
+/// One export frame prepared before acquiring a link lane. This exclusive
+/// borrow keeps the underlying video intact until the foreground is drawn.
+pub struct LinkedFrame<'a> {
+    compositor: &'a mut GpuCompositor,
+    video: wgpu::TextureView,
+    size: (u32, u32),
+    bytes: u64,
+}
+
+impl LinkedFrame<'_> {
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// The parameter evaluator needs the video as its input. A resident
+    /// foreground renderer is independent of the video and skips this pass.
+    pub fn publish(&mut self, output: &wgpu::Buffer) -> Option<(u32, u32)> {
+        if output.size() < self.bytes
+            || output.size() > self.compositor.device.limits().max_storage_buffer_binding_size
+            || !output.usage().contains(wgpu::BufferUsages::STORAGE)
+        {
+            return None;
+        }
+        super::export_renderer::timing::video_roundtrip(self.bytes);
+        self.compositor.pack_linear(&self.video, self.size.0, self.size.1, output);
+        Some(self.size)
+    }
+
+    /// Consume the returned complete frame, replacing the original video.
+    pub fn replace(self, input: &wgpu::Buffer) -> bool {
+        self.compositor.composite_linear_buffer(self.size.0, self.size.1, input).is_some()
+    }
+
+    /// Both images are premultiplied and linear. Preserve the existing
+    /// accumulator and blend the full-resolution foreground exactly once.
+    pub fn overlay(self, input: &wgpu::Buffer) -> bool {
+        let c = self.compositor;
+        let (w, h) = self.size;
+        if input.size() < self.bytes || input.size() > c.device.limits().max_storage_buffer_binding_size || !input.usage().contains(wgpu::BufferUsages::STORAGE)
+        {
+            return false;
+        }
+        let transfer = c.linear.get_or_insert_with(|| Transfer::new(&c.device));
+        let label = Some("filmcraft-export-foreground");
+        let group = c.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label,
+            layout: &transfer.over.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&self.video) },
+                wgpu::BindGroupEntry { binding: 2, resource: input.as_entire_binding() },
+            ],
+        });
+        // The plan has finished using its backdrop. Write the new accumulator
+        // there and exchange the handles, without copying the video texture.
+        let out = GpuCompositor::target(&c.device, &mut c.backdrop, w, h, ACCUM_FORMAT, wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST);
+        let mut encoder = c.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label });
+        let mut times = timestamps::Batch::foreground(c.layer_clock.as_ref());
+        {
+            let mut pass = timed_accum_pass(&mut encoder, &out, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), times.writes());
+            pass.set_pipeline(&transfer.over);
+            pass.set_bind_group(0, &group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        times.record(&mut encoder);
+        c.queue.submit([encoder.finish()]);
+        std::mem::swap(&mut c.accum, &mut c.backdrop);
+        super::export_renderer::timing::foreground(self.bytes);
+        true
+    }
 }
 
 impl GpuCompositor {
@@ -118,25 +201,21 @@ impl GpuCompositor {
         Some((w, h))
     }
 
-    /// Submit the independent compositing work before acquiring the external
-    /// worker's single shared input slot. The borrow prevents this compositor
-    /// overwriting its private accumulator while waiting to publish the frame.
-    pub fn prepare_linear_export<'a>(&'a mut self, plan: &FramePlan) -> Option<impl FnOnce(&wgpu::Buffer) -> Option<(u32, u32)> + use<'a>> {
+    /// Submit video composition before taking a link lane. The returned guard
+    /// keeps this compositor's private accumulator reserved until consumption.
+    pub fn prepare_linked_frame(&mut self, plan: &FramePlan) -> Option<LinkedFrame<'_>> {
         if plan.max_side() > self.device.limits().max_texture_dimension_2d as usize {
             return None;
         }
-        let (source, (w, h)) = self.render_plan(plan, None, true, false);
-        let size = image_bytes(&self.device, w, h)?;
-        Some(move |output: &wgpu::Buffer| {
-            if output.size() < size
-                || output.size() > self.device.limits().max_storage_buffer_binding_size
-                || !output.usage().contains(wgpu::BufferUsages::STORAGE)
-            {
-                return None;
-            }
-            self.pack_linear(&source, w, h, output);
-            Some((w, h))
-        })
+        let (video, (w, h)) = self.render_plan(plan, None, true, false);
+        let bytes = image_bytes(&self.device, w, h)?;
+        Some(LinkedFrame { compositor: self, video, size: (w, h), bytes })
+    }
+
+    /// Compatibility path for callers expecting a separate video input.
+    pub fn prepare_linear_export<'a>(&'a mut self, plan: &FramePlan) -> Option<impl FnOnce(&wgpu::Buffer) -> Option<(u32, u32)> + use<'a>> {
+        let mut frame = self.prepare_linked_frame(plan)?;
+        Some(move |output: &wgpu::Buffer| frame.publish(output))
     }
 
     pub(super) fn pack_linear(&mut self, source: &wgpu::TextureView, w: u32, h: u32, output: &wgpu::Buffer) {

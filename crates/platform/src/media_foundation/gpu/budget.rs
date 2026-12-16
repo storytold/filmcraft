@@ -220,24 +220,49 @@ impl Drop for Lease {
         LINK_WORK.fetch_sub(self.work, Relaxed);
     }
 }
-fn choose(local: Option<Sample>, storage: Option<u64>, active: u64, (frame, allocation): (u64, u64), export: bool, double: bool) -> Option<(usize, u64, u64)> {
+
+#[derive(Clone, Copy, Debug)]
+enum Buffers {
+    Pair { frame: u64, allocation: u64 },
+    Foreground { frame: u64 },
+}
+
+impl From<(u64, u64)> for Buffers {
+    fn from((frame, allocation): (u64, u64)) -> Self {
+        Self::Pair { frame, allocation }
+    }
+}
+
+fn choose(local: Option<Sample>, storage: Option<u64>, active: u64, buffers: impl Into<Buffers>, export: bool, double: bool) -> Option<(usize, u64, u64)> {
     // Shared allocations include native padding. Render targets and transfer
     // counters still use the logical pixel size.
-    if frame == 0 || allocation < frame {
+    let buffers = buffers.into();
+    let (frame, lane) = match buffers {
+        Buffers::Pair { frame, allocation } if allocation >= frame => (frame, allocation.checked_mul(2)?),
+        Buffers::Foreground { frame } if export => (frame, frame),
+        _ => return None,
+    };
+    if frame == 0 {
         return None;
     }
     // Program monitor: two working images. Export: four renderers,
     // compositing and conversion targets, and a ring of smaller NV12 images.
-    let work = frame.checked_mul(if export { 10 } else { 2 })?;
+    // A direct foreground also needs a second RGBA16F render target per
+    // renderer for full-precision blending, even on a simple timeline.
+    let work = frame.checked_mul(match buffers {
+        Buffers::Foreground { .. } => 12,
+        _ if export => 10,
+        _ => 2,
+    })?;
     let room = local.map_or(FALLBACK_ROOM, Sample::room).saturating_sub(active);
     // The device and effect pipelines already exist. Protect a fraction
     // of what is still available, even on a small integrated carve-out.
     let storage_limit = storage.map_or(FALLBACK_ROOM, |free| free.saturating_sub((free / 4).clamp(24 * MIB, 128 * MIB)));
-    // Both preview lanes use one renderer. Charge a separate source, output
-    // and cached foreground for each. Never speculate on an unknown budget.
+    // Both lanes share one working set. Charge each lane's own storage
+    // separately. Never speculate on an unknown budget.
     let two = double && local.is_some() && storage.is_some();
     for lanes in (1..=1 + usize::from(two)).rev() {
-        let shared = allocation.checked_mul(2 * lanes as u64)?;
+        let shared = lane.checked_mul(lanes as u64)?;
         if shared.checked_add(work)? <= room && shared <= storage_limit {
             return Some((lanes, shared, work));
         }
@@ -254,6 +279,17 @@ pub fn reserve_link(
     export: bool,
     double: bool,
 ) -> Result<(usize, Arc<dyn Send + Sync>), String> {
+    reserve(luid, integrated, (frame, allocation).into(), export, double)
+}
+
+/// Reserve one finished foreground image per export lane. The consumer
+/// composites it directly, so the shared source and output pair is absent.
+/// The export renderers still need their full working set.
+pub fn reserve_foreground_export(luid: Option<[u8; 8]>, integrated: bool, frame: u64, double: bool) -> Result<(usize, Arc<dyn Send + Sync>), String> {
+    reserve(luid, integrated, Buffers::Foreground { frame }, true, double)
+}
+
+fn reserve(luid: Option<[u8; 8]>, integrated: bool, buffers: Buffers, export: bool, double: bool) -> Result<(usize, Arc<dyn Send + Sync>), String> {
     let _guard = ADMISSION.lock().unwrap_or_else(PoisonError::into_inner);
     let window = luid.and_then(|id| window_sample(id, integrated, false));
     let unified = window.is_some_and(|(_, unified)| unified);
@@ -265,9 +301,9 @@ pub fn reserve_link(
     // A real sample already includes decoder allocations in CurrentUsage.
     let active = if local.is_some() { pending.saturating_add(live.shared) } else { live.total(pending) };
     let storage = local.map(|s| s.budget.saturating_sub(s.usage));
-    let (lanes, shared, work) = choose(local, storage, active, (frame, allocation), export, double).ok_or_else(|| {
+    let (lanes, shared, work) = choose(local, storage, active, buffers, export, double).ok_or_else(|| {
         format!(
-            "GPU budget too small for linked composition (unified={unified}, room={:?}, active={active}, frame={frame}, allocation={allocation}, export={export})",
+            "GPU budget too small for linked composition (unified={unified}, room={:?}, active={active}, buffers={buffers:?}, export={export})",
             local.map(Sample::room)
         )
     })?;
@@ -426,6 +462,27 @@ mod tests {
         assert_eq!(preview(0, Some(pair.1), true), Some(single));
         assert_eq!(preview(0, None, true), Some(single));
         assert_eq!(choose(None, None, 0, sizes, false, true), Some(single));
+    }
+
+    #[test]
+    fn foreground_export_keeps_full_render_work_and_releases_only_the_extra_image_under_pressure() {
+        let card = Sample { budget: 4 * 1024 * MIB, usage: 512 * MIB, dedicated: 4 * 1024 * MIB };
+        let frame = 1920 * 1080 * 16;
+        let buffers = super::Buffers::Foreground { frame };
+        let request = |active, storage| choose(Some(card), storage, active, buffers, true, true);
+        let full = choose(Some(card), Some(card.budget), 0, (frame, frame + frame / 2), true, true).unwrap();
+        let pair = request(0, Some(card.budget)).unwrap();
+        assert_eq!(pair.0, full.0);
+        assert_eq!(pair.1 * 3, full.1);
+        assert!(pair.2 > full.2 && pair.1 + pair.2 < full.1 + full.2);
+        let remaining = card.room() - pair.2 - frame;
+        let single = request(remaining, Some(card.budget)).unwrap();
+        assert!(single.0 < pair.0);
+        assert_eq!((single.1, single.2), (frame, pair.2));
+        assert!(request(remaining + 1, Some(card.budget)).is_none());
+        assert_eq!(request(0, Some(pair.1)), Some(single));
+        assert_eq!(request(0, None), Some(single));
+        assert_eq!(choose(None, None, 0, buffers, true, true), Some(single));
     }
 
     #[test]

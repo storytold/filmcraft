@@ -150,6 +150,10 @@ pub(super) struct LinkAdapter {
 
 #[cfg(all(windows, feature = "linked-preview"))]
 impl LinkAdapter {
+    pub(super) fn foreground_admission(self) -> impl FnOnce(u64, bool) -> Result<(usize, std::sync::Arc<dyn Send + Sync>), String> {
+        move |frame, double| filmcraft_platform::media_foundation::reserve_foreground_export(self.luid, self.integrated, frame, double)
+    }
+
     pub(super) fn admission(self) -> impl FnOnce((u64, u64), bool, bool) -> Result<(usize, std::sync::Arc<dyn Send + Sync>), String> {
         move |sizes, export, double| {
             let double = double && (export || std::env::var("FILMCRAFT_LINK_PREVIEW_SLOTS").as_deref() != Ok("1"));

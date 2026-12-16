@@ -224,12 +224,16 @@ pub(super) fn attach(mut renderer: filmcraft_gpu::ExportRenderer) -> Option<film
         }
         current.clone()?
     };
+    // A resident renderer produces its own complete picture. The separate
+    // parameter evaluator still operates on a copy of the host video.
+    let resident = matches!(cfg.worker, LinkSource::Renderer(..));
+    let foreground = resident && std::env::var("FILMCRAFT_LINK_VIDEO_ROUNDTRIP").as_deref() != Ok("1");
     renderer.set_linear_filter(move |compositor, plan, tick| {
         let started = std::time::Instant::now();
         if filmcraft_export::render_cancelled() {
             return Err("linked export cancelled".into());
         }
-        let write = compositor.prepare_linear_export(plan).ok_or("cannot prepare the linked frame")?;
+        let mut frame = compositor.prepare_linked_frame(plan).ok_or("cannot prepare the linked frame")?;
         let prepare = started.elapsed().as_nanos() as u64;
         let check = || {
             if filmcraft_export::render_cancelled() {
@@ -249,16 +253,19 @@ pub(super) fn attach(mut renderer: filmcraft_gpu::ExportRenderer) -> Option<film
             .clients
             .get_or_init(|| {
                 let started = std::time::Instant::now();
-                let double = std::env::var("FILMCRAFT_LINK_SLOTS").as_deref() == Ok("2");
+                let double = match std::env::var("FILMCRAFT_LINK_SLOTS").as_deref() {
+                    Ok("1") => false,
+                    Ok("2") => true,
+                    _ => resident,
+                };
                 let command = linked_worker(&cfg.worker, &cfg.project)?;
                 let host = cfg.host.clone().with_timing(std::env::var_os("FILMCRAFT_LINK_EXPORT_TIMING").map(PathBuf::from));
-                let clients = Client::connect_export_cancellable(
-                    host,
-                    command,
-                    double,
-                    || filmcraft_export::render_cancelled() || session.lanes.retired(),
-                    cfg.adapter.admission(),
-                )
+                let cancelled = || filmcraft_export::render_cancelled() || session.lanes.retired();
+                let clients = if foreground {
+                    Client::connect_foreground_export_cancellable(host, command, double, cancelled, cfg.adapter.foreground_admission())
+                } else {
+                    Client::connect_export_cancellable(host, command, double, cancelled, cfg.adapter.admission())
+                }
                 .map_err(|e| e.to_string())?;
                 if clients.is_empty() || snapshot(cfg).as_ref() != Some(&session.contents) {
                     return Err("linked project changed at startup".into());
@@ -281,14 +288,18 @@ pub(super) fn attach(mut renderer: filmcraft_gpu::ExportRenderer) -> Option<film
         let wait = asked.elapsed().as_nanos() as u64;
         check()?;
         let published = std::time::Instant::now();
-        let (w, h) = client.begin(tick.0, 1, write).map_err(|e| e.to_string())?;
+        if foreground {
+            client.begin_foreground_export(tick.0, 1, frame.size()).map_err(|e| e.to_string())?;
+        } else {
+            client.begin(tick.0, 1, |output| frame.publish(output)).map_err(|e| e.to_string())?;
+        }
         let publish = published.elapsed().as_nanos() as u64;
         let mut composed = false;
         let (reply, submit) = client
             .finish_cancellable(
                 || filmcraft_export::render_cancelled() || session.lanes.retired(),
                 |src| {
-                    composed = compositor.composite_linear_buffer(w, h, src).is_some();
+                    composed = if foreground { frame.overlay(src) } else { frame.replace(src) };
                 },
             )
             .map_err(|e| e.to_string())?;
