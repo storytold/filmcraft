@@ -404,6 +404,61 @@ fn remove_unused_and_consolidate_duplicates() {
 }
 
 #[test]
+fn consolidate_duplicates_preserves_distinct_start_and_drop_frame_timecodes() {
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "Duplicate timecode"})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Edit", "fps": 29.97, "video": 1, "audio": 1})).unwrap();
+    let make_offline = |s: &mut Session, timecode: Option<&str>| {
+        let r = s.execute("file.newOfflineFile", json!({"fileName": "Timecode.mov", "seconds": 1, "audio": false, "timecode": timecode})).unwrap();
+        ItemId(r["item"].as_u64().unwrap())
+    };
+    let original = make_offline(&mut s, None);
+    let duplicate = |s: &mut Session| {
+        s.execute("project.select", json!({"items": [original.0]})).unwrap();
+        ItemId(s.execute("edit.duplicate", json!({})).unwrap()["items"][0].as_u64().unwrap())
+    };
+    let zero = duplicate(&mut s);
+    s.execute("clip.modifyTimecode", json!({"item": zero.0, "frame": 0})).unwrap();
+    let drop = make_offline(&mut s, Some("00;00;00;00"));
+    let shifted = duplicate(&mut s);
+    s.execute("clip.modifyTimecode", json!({"item": shifted.0, "frame": 1800})).unwrap();
+    let matching = duplicate(&mut s);
+    s.execute("clip.modifyTimecode", json!({"item": matching.0, "frame": 1800, "tapeName": "Another reel"})).unwrap();
+
+    let place = |s: &mut Session, item: ItemId, seconds: f64| {
+        s.execute("timeline.place", json!({"item": item.0, "track": "V1", "seconds": seconds})).unwrap()["clips"][0].as_u64().unwrap()
+    };
+    let shifted_clip = place(&mut s, shifted, 0.0);
+    let matching_clip = place(&mut s, matching, 2.0);
+    let timing = |s: &Session, item| {
+        let info = &s.project.item(item).unwrap().as_media().unwrap().info;
+        (info.start_timecode, info.drop_frame_timecode)
+    };
+    let distinct = [(original, (None, false)), (zero, (Some(0), false)), (drop, (Some(0), true)), (shifted, (Some(1800), false))];
+    for (item, expected) in distinct {
+        assert_eq!(timing(&s, item), expected);
+    }
+    assert_eq!(timing(&s, matching), timing(&s, shifted));
+    let undo_count = s.history.undo.len();
+
+    let consolidated = s.execute("edit.consolidateDuplicates", json!({})).unwrap();
+    assert_eq!(consolidated["removed"], json!([matching.0]));
+    assert_eq!(consolidated["kept"], json!([shifted.0]), "the oldest matching item survives");
+    assert!(s.project.item(matching).is_none());
+    for (item, expected) in distinct {
+        assert_eq!(timing(&s, item), expected);
+    }
+    assert_eq!(clip(&s, shifted_clip).item, shifted);
+    assert_eq!(clip(&s, matching_clip).item, shifted);
+    assert_eq!(s.history.undo.len(), undo_count + 1);
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(timing(&s, matching), (Some(1800), false));
+    assert_eq!(clip(&s, shifted_clip).item, shifted);
+    assert_eq!(clip(&s, matching_clip).item, matching);
+}
+
+#[test]
 fn script_take_sources_survive_remove_unused_and_duplicate_consolidation() {
     let mut s = demo();
     let bars = item_named(&s, "Bars and Tone");
@@ -1400,6 +1455,23 @@ fn speed_duration_moves_fade_out_to_the_new_clip_end() {
     assert_eq!((rate.frame_at(fade.start), rate.frame_at(fade.end())), (40, 50));
     assert_eq!(fade.from, Some(filmcraft_project::ClipId(c)));
     assert_eq!(fade.to, None);
+}
+
+/// A `speed` that is present but not a number is refused and leaves the clip as it was, instead of
+/// counting as "no speed given" (100 %). A number still applies.
+#[test]
+fn speed_duration_refuses_a_speed_that_is_not_a_number() {
+    let mut s = demo();
+    let c = v1(&s)[0].id.0;
+    select(&mut s, &[c]);
+    let before = clip(&s, c);
+    for bad in [json!("abc"), json!("200"), json!(true), json!([200])] {
+        let r = s.execute("clip.speedDuration", json!({"speed": bad, "reverse": true}));
+        assert!(r.is_err(), "{bad} was accepted");
+        assert_eq!(clip(&s, c), before, "{bad} changed the clip");
+    }
+    s.execute("clip.speedDuration", json!({"speed": 200})).unwrap();
+    assert_ne!(clip(&s, c), before, "a number speed no longer applies");
 }
 
 /// An edit that moves a crossfade's clips apart drops the crossfade, whatever the command: a

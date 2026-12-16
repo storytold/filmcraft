@@ -36,7 +36,7 @@ only). "Tested" names the evidence.
 | Container | Premiere | Read | Write | Tested | % |
 |---|---|---|---|---|---|
 | MP4 / M4V / 3GP | read + write | yes | yes (H.264, HEVC + AAC) | ffprobe, round trips | 90% |
-| QuickTime MOV | read + write | yes | yes (H.264, HEVC, ProRes, DNxHR, APV, MJPEG, PCM) | ffprobe | 90% |
+| QuickTime MOV | read + write | yes | yes (H.264, HEVC, ProRes, DNxHR, APV, MJPEG, uncompressed `2vuy` / `v210` / RGB, PCM) | ffprobe | 90% |
 | MXF OP1a / OP-Atom | read + write (XDCAM, AVC-Intra, P2, AS-10 / AS-11, JPEG 2000, DNx) | yes (AVC, DNx, ProRes, MPEG-2, PCM / AES3, timecode) | OP1a (DNxHR, ProRes, H.264), OP-Atom | index-table seeking tests | 70% |
 | MPEG TS / PS (AVCHD `.mts`, `.m2ts`, `.ts`, `.mpg`, `.vob`, `.mod`) | read; write MPEG-2 / Blu-ray / DVD | yes | **no** | fixtures | 65% |
 | Matroska / WebM | read (limited) | yes (H.264, HEVC, VP8 (#1064, fixes the black WebM of #432), VP9, AV1, ProRes, MJPEG + AAC, Opus, FLAC, MP3, Vorbis, PCM); MKV multi-audio (#601) | no | fixtures; audio sample-aligned with the encoded signal (#790) | 75% |
@@ -51,6 +51,10 @@ only). "Tested" names the evidence.
 ## Stills and image sequences
 
 ### Import an image sequence
+
+On desktop, numbered AVIF files such as `render_0001.avif` and `render_0002.avif` use the same
+import options as WebP. FilmCraft converts them to 8-bit sRGB with straight alpha. A single
+animated AVIF file is outside this workflow.
 
 1. Put the frames in a single folder with a consistent name and number, such as `shot_0001.png`,
    `shot_0002.png` and `shot_0003.png`.
@@ -72,6 +76,7 @@ For EffectCraft, see its [image sequence import guide](https://github.com/storyt
 |---|---|---|---|---|
 | PNG, JPEG, TIFF, BMP, GIF | read + write | yes; EXIF Orientation 1–8 applied to JPEG, PNG (`eXIf`) and TIFF (#1583), including uncompressed / PackBits YCbCr TIFF; not yet to DNG | PNG / TIFF / BMP / JPEG sequences; GIF with optional binary transparency (alpha 0–127 transparent, 128–255 opaque, #3396) | 90% |
 | WebP | — | yes, EXIF Orientation applied (#1583) | no | ahead |
+| AVIF | — | desktop stills and numbered sequences, including alpha (#4740) | no | animated AVIF and web import unsupported |
 | **PSD** (layers as sequence) | read (layered) | the flattened composite (Merge All Layers): Grayscale / RGB, 8 / 16-bit (kept at 8), raw or PackBits, merged transparency (unblended from white); files saved without Maximize Compatibility refused; no layers, PSB, CMYK, Lab, indexed, 32-bit or ZIP | — | 30% |
 | **PhotoCraft** (`.pcraft`) | — | ZIP projects with a saved full-size composite import as one flattened sRGB still. For projects without a full-size composite, export a PNG from PhotoCraft. | — | — |
 | **OpenEXR** | read + write | stills and sequences: scan-line, none / RLE / ZIPS / ZIP / PXR24, half / float / uint, RGB(A) or Y, kept as linear float (#828); no PIZ, B44, DWA, tiled, multi-part or deep | sequences (half float, linear RGB / premultiplied RGBA; uncompressed, RLE, ZIPS or ZIP; #806, #874) | 70% |

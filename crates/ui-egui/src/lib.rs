@@ -216,6 +216,9 @@ pub struct FilmcraftApp {
     /// Commands the framework fired in the last frame, moved in by `framework::before_input` and
     /// drained once per frame by `handle_shortcuts`.
     pub(crate) fired: Vec<craft::ui::runtime::commands::Fired>,
+    /// Whether the input of the last two frames (the older first) held a Cut clipboard event with no Delete key press:
+    /// Windows' Shift+Delete, which the framework reads as the chord's press (`keys::is_cut_chord`).
+    pub(crate) cut_chords: [bool; 2],
     /// The undo mark of each running value gesture, forgotten when it ends.
     pub(crate) edit_marks: HashMap<craft::behavior::GestureId, filmcraft_engine::UndoMark>,
     /// Selection follows ordinary keyframe moves through the session's undo history.
@@ -368,6 +371,9 @@ pub struct FilmcraftApp {
     pub(crate) dock_frame_input: bool,
     /// Whether the previous frame's first pass had input events.
     pub(crate) dock_last_frame_input: bool,
+    /// The frame whose forwarded floating-window keys were last replayed: a later pass or
+    /// repeated body run of that frame forwards the same batch again, and it must fire once.
+    pub(crate) dock_forwarded_keys_frame: Option<u64>,
     /// Explicit automation mode: native widget input and native menu commands are excluded.
     pub(crate) control_input_only: bool,
     /// Set while a control-channel `engine.execute` runs: a command whose menu form opens a

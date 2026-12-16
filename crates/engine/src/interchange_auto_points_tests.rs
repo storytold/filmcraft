@@ -254,6 +254,57 @@ fn relinking_later_resolves_the_anchor_that_waited_for_the_real_size() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// Relinking centres the anchors that waited for the media and nothing else: a point measured in
+/// the frame that a saved project still holds as "auto" renders where it always did, even where a
+/// new instance of its effect now starts somewhere else, on the relinked media's clips and on the
+/// clips of other media alike.
+#[test]
+fn relinking_leaves_the_auto_points_measured_in_the_frame() {
+    let d = tmp_dir("ix-auto-relink-frame");
+    let doc = d.join("cut.xml");
+    std::fs::write(&doc, xml_with_a_scale_only_motion_filter()).unwrap();
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let demo_seq = s.state.active_sequence.unwrap();
+    let other = first_clip(&s, demo_seq);
+    // the clip of the missing media, its anchor waiting for the real size
+    let (_, seq) = import(&mut s, &doc);
+    let missing = first_clip(&s, seq);
+    assert!(motion_point(&missing, "anchor").x.is_nan());
+    assert_ne!(other.item, missing.item);
+    // both clips carry effects saved with their points still "auto", and one point set by hand
+    let saved = |explicit: Vec2| {
+        let mut fx: Vec<_> = ["lens_flare", "four_color_gradient", "simple_text"].map(|id| filmcraft_project::find_effect(id).unwrap().instance()).into();
+        fx[1].params.get_mut("p2").unwrap().value = ParamValue::Vec2(explicit);
+        fx
+    };
+    let explicit = Vec2::new(12.0, 34.0);
+    let clips = [(demo_seq, other.id), (seq, missing.id)];
+    for (sq, clip) in clips {
+        let it = std::sync::Arc::make_mut(&mut s.project).sequence_mut(sq).unwrap().find_item_mut(clip).unwrap().1;
+        it.effects.extend(saved(explicit));
+    }
+    let effects = |s: &Session, (sq, clip): (ItemId, filmcraft_project::ClipId)| s.project.sequence(sq).unwrap().find_item(clip).unwrap().1.effects.clone();
+    let other_before = effects(&s, clips[0]);
+    std::fs::create_dir_all(d.join("found")).unwrap();
+    let found = d.join("found/shot.mov");
+    make_movie(&found, DemoScene::OceanSunset, 320, 180, 24);
+    let r = s.execute("media.relink", json!({"item": missing.item.0, "path": found.to_string_lossy(), "force": true})).unwrap();
+    assert_eq!(r["relinked"].as_array().map(Vec::len), Some(1), "{r}");
+    assert!(!motion_point(&first_clip(&s, seq), "anchor").x.is_nan(), "the anchor that waited for the media is centred in it");
+    for clip in clips {
+        let fx = effects(&s, clip);
+        let point = |effect: &str, k: &str| fx.iter().find(|e| e.effect == effect).unwrap().vec2_at(k, Tick::ZERO);
+        for (effect, k) in [("lens_flare", "center"), ("four_color_gradient", "p1"), ("simple_text", "position")] {
+            let v = point(effect, k);
+            assert!(v.x.is_nan() && v.y.is_nan(), "{effect}.{k} stays auto, got {v:?}");
+        }
+        assert_eq!(point("four_color_gradient", "p2"), explicit, "a point set by hand is kept");
+    }
+    assert_eq!(effects(&s, clips[0]), other_before, "the clip of other media is not touched");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 /// Linking the media an interchange document names opens each file through the host's reader, as
 /// a direct import does, instead of reading it whole into memory (#461: minutes for 4K files).
 #[cfg(any(unix, windows))]
