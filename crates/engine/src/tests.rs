@@ -1986,3 +1986,59 @@ fn negative_place_and_marker_times_are_refused() {
     s.execute("markers.add", json!({"frame": 0, "name": "start"})).unwrap();
     assert!(s.active_sequence().unwrap().markers.iter().any(|m| m.start == Tick::ZERO && m.name == "start"));
 }
+
+#[test]
+fn spatial_bezier_set_keyframe_validates_before_mutating_and_handles_auto_points() {
+    let mut s = demo_unlocked();
+    let clip = v1(&s)[0].0;
+    s.execute("playhead.set", json!({"seconds": 0.5})).unwrap();
+    s.execute("effects.addKeyframe", json!({"clip": clip, "effect": "motion", "param": "position"})).unwrap();
+    s.execute("playhead.set", json!({"seconds": 1.5})).unwrap();
+    s.execute("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "position", "value": [1200.0, 540.0], "keyframe": true})).unwrap();
+
+    let pos_keys =
+        |s: &Session| s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effect("motion").unwrap().param("position").unwrap().keyframes.clone();
+    let t0 = pos_keys(&s)[0].time;
+    let t1 = pos_keys(&s)[1].time;
+
+    // Make keyframe 0 an auto/NaN point, then set Bezier: must not generate NaN tangents that break JSON reload.
+    {
+        let seq_id = s.state.active_sequence.unwrap();
+        let seq = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap();
+        let (_, it) = seq.find_item_mut(ClipId(clip)).unwrap();
+        it.effect_mut("motion").unwrap().param_mut("position").unwrap().keyframes[0].value =
+            filmcraft_project::ParamValue::Vec2(filmcraft_geom::Vec2::new(f64::NAN, f64::NAN));
+    }
+    s.execute("effects.setKeyframe", json!({"clip": clip, "effect": "motion", "param": "position", "mediaTime": t0.0, "spatial": "bezier"})).unwrap();
+    let k0 = pos_keys(&s)[0].clone();
+    assert_eq!(k0.spatial, filmcraft_project::SpatialInterpolation::Bezier);
+    assert!(k0.spatial_in.is_none() && k0.spatial_out.is_none(), "auto/NaN point must not generate NaN tangents: {k0:?}");
+    let json_text = serde_json::to_string(&*s.project).unwrap();
+    let _: filmcraft_project::Project = serde_json::from_str(&json_text).expect("project with auto-point Bezier keyframe must reload cleanly");
+
+    // Setting only spatialOut then switching to Bezier must initialize the missing spatialIn tangent too.
+    s.execute("effects.setKeyframe", json!({"clip": clip, "effect": "motion", "param": "position", "mediaTime": t1.0, "spatialOut": [50.0, -25.0]})).unwrap();
+    assert!(pos_keys(&s)[1].spatial_in.is_none());
+    s.execute("effects.setKeyframe", json!({"clip": clip, "effect": "motion", "param": "position", "mediaTime": t1.0, "spatial": "bezier"})).unwrap();
+    let k1 = pos_keys(&s)[1].clone();
+    assert!(k1.spatial_in.is_some() && k1.spatial_out == Some(filmcraft_geom::Vec2::new(50.0, -25.0)), "single missing tangent initialized: {k1:?}");
+
+    // Invalid spatial/tangent arguments must error without mutating the keyframe value.
+    let before = pos_keys(&s)[1].clone();
+    assert!(
+        s.execute(
+            "effects.setKeyframe",
+            json!({"clip": clip, "effect": "motion", "param": "position", "mediaTime": t1.0, "value": [10.0, 20.0], "spatial": "bogus"})
+        )
+        .is_err()
+    );
+    assert_eq!(pos_keys(&s)[1], before, "error on invalid spatial must not mutate value");
+    assert!(
+        s.execute(
+            "effects.setKeyframe",
+            json!({"clip": clip, "effect": "motion", "param": "position", "mediaTime": t1.0, "value": [10.0, 20.0], "spatialIn": [1.0]})
+        )
+        .is_err()
+    );
+    assert_eq!(pos_keys(&s)[1], before, "error on invalid spatialIn must not mutate value");
+}
