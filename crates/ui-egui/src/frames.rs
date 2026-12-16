@@ -403,8 +403,8 @@ struct PlanCache {
     map: HashMap<FrameKey, (Arc<GpuPlan>, u64, usize)>,
     clock: u64,
     bytes: usize,
-    /// Active playback cursor `(target, revision, frame, dir)` for playhead-aware eviction.
-    playback: Option<(Target, u64, i64, i64)>,
+    /// Active playback cursor `(key, dir)` for playhead-aware eviction.
+    playback: Option<(FrameKey, i64)>,
 }
 
 impl PlanCache {
@@ -431,17 +431,17 @@ impl PlanCache {
     }
 
     fn clear_playback_if(&mut self, target: Target) {
-        if self.playback.is_some_and(|(t, ..)| t == target) {
+        if self.playback.is_some_and(|(k, _)| k.target == target) {
             self.playback = None;
         }
     }
 
     fn eviction_key(&self, k: &FrameKey, used: u64) -> (u8, i64, u64) {
-        if let Some((target, rev, cur, dir)) = self.playback {
-            if k.target != target || k.revision != rev {
+        if let Some((cur, dir)) = self.playback {
+            if k.target != cur.target || k.revision != cur.revision || k.size != cur.size || k.draft != cur.draft {
                 return (0, 0, used);
             }
-            let ahead = (k.frame - cur).saturating_mul(dir);
+            let ahead = (k.frame - cur.frame).saturating_mul(dir);
             if ahead < 0 {
                 // Already played: evict oldest behind playhead first.
                 return (1, ahead, used);
@@ -1150,7 +1150,7 @@ impl FrameServer {
         let step = speed.abs().max(1.0) as i64;
         let fps = rate.as_f64() * speed.abs().max(1.0) / step as f64;
         let (lead, stride) = if preroll { (1, 1) } else { playback_plan(self.render_cost(), fps, self.shared.workers) };
-        self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).playback = Some((key.target, key.revision, key.frame, dir));
+        self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).playback = Some((key, dir));
         if lead <= 1 {
             // the frame due now; once the clock runs, the frames before it are late
             self.request_job(FrameRequest {
@@ -2610,13 +2610,17 @@ mod tests {
         for f in (118..=135).rev() {
             cache.insert(key(f), empty());
         }
+        // Also insert an incompatible-size variant at the playhead frame; it must not be protected.
+        let other_size = FrameKey { size: 1000, ..key(134) };
+        cache.insert(other_size, empty());
         // Start forward playback at frame 134 and fill past PlanCache::MAX.
-        cache.playback = Some((target, 1, 134, 1));
+        cache.playback = Some((key(134), 1));
         for f in 136..(136 + PlanCache::MAX as i64) {
             cache.insert(key(f), empty());
         }
         assert!(cache.map.contains_key(&key(134)), "playhead frame must be retained");
         assert!(cache.map.contains_key(&key(135)), "imminent upcoming frame must not be evicted before played frames");
+        assert!(!cache.map.contains_key(&other_size), "incompatible size/draft frames should be evicted before active playback frames");
         assert!(!cache.map.contains_key(&key(118)), "already-played frames behind the playhead should be evicted first");
     }
 
@@ -2651,7 +2655,7 @@ mod tests {
 
         {
             let mut plans = server.shared.plans.lock().unwrap();
-            assert_eq!(plans.playback, Some((program, 1, 134, 1)), "requests for other targets must not clear Program's playback cursor");
+            assert_eq!(plans.playback, Some((key(134), 1)), "requests for other targets must not clear Program's playback cursor");
             for f in 136..(136 + PlanCache::MAX as i64) {
                 plans.insert(key(f), empty());
             }
