@@ -17,7 +17,7 @@ use filmcraft_time::{Tick, TimeDisplay, format_time};
 use serde_json::json;
 
 use crate::FilmcraftApp;
-use crate::frames::{FrameKey, Target};
+use crate::frames::{FrameKey, PlaybackWindow, Target};
 use crate::panels::monitor_view;
 use crate::state::DisplayMode;
 
@@ -58,6 +58,47 @@ struct PreparedPicture {
     reference: Option<egui::TextureId>,
 }
 
+fn record_picture(app: &mut FilmcraftApp, which: Which, key: FrameKey, on_screen: Option<FrameKey>, playing: bool) {
+    let frame = key.frame;
+    let exact = on_screen == Some(key);
+    if which == Which::Program {
+        app.program_shown = on_screen;
+        app.monitor_stats.program.picture(on_screen);
+    } else {
+        app.monitor_stats.source.picture(on_screen);
+    }
+    if !playing && !exact {
+        app.monitor_inexact = true;
+    }
+    if playing {
+        let clock = if which == Which::Program { &mut app.playback } else { &mut app.source_playback.clock };
+        if std::mem::take(&mut clock.hidden) {
+            clock.meter.resync(frame, exact);
+        } else {
+            clock.meter.refresh(frame, exact);
+        }
+    }
+}
+
+fn last_prediction(app: &FilmcraftApp, pc: &FrameRequest, speed: f64, predicting: bool) -> i64 {
+    let FrameRequest { rate, duration, .. } = *pc;
+    // Match advance_playback: a forward loop restarts with a fresh preroll
+    // at In, reverse playback runs back to zero. Never predict past Out.
+    if predicting {
+        let stop = if speed <= 0.0 {
+            None
+        } else if app.playback.looping {
+            filmcraft_project::marked_end(app.session.active_sequence().and_then(|q| q.mark_out), rate)
+        } else {
+            app.playback.stop_at
+        };
+        let end = stop.unwrap_or(duration).min(duration);
+        rate.frame_at(Tick(end.0.saturating_sub(1)))
+    } else {
+        i64::MAX
+    }
+}
+
 /// Request the frame and update playback state before painting the picture.
 fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv: &crate::state::MonitorView, pc: &FrameRequest) -> PreparedPicture {
     let FrameRequest { target, rate, time, duration, prefix, .. } = *pc;
@@ -76,7 +117,8 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     // the GPU compositor's output is opaque, so the Transparency Grid takes the CPU frames
     let grid = mv.transparency_grid && !channel;
     let use_gpu = monitor_view::uses_gpu_compositor(app, which, mv);
-    let res = monitor_view::compositor_resolution(res, use_gpu);
+    let adaptive_link = playing && use_gpu && monitor_view::adaptive_link(app, which, mv);
+    let res = monitor_view::compositor_resolution(res, use_gpu && !adaptive_link);
     // A timeline scrub stops the clock. Track only drags that change the
     // requested picture, leaving unrelated pointer gestures at paused quality.
     let dragging = !playing && ctx.input(|i| i.pointer.primary_down() && i.pointer.is_decidedly_dragging());
@@ -86,8 +128,11 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     let editing = rt.editing_picture;
     let auto = res == crate::state::PlaybackRes::Auto && !mv.high_quality;
     let meter = if which == Which::Program { &mut app.playback.meter } else { &mut app.source_playback.clock.meter };
-    let pressure = editing || (auto && playing && mv.cpu_preview == craft_preview_policy::Mode::Adaptive && meter.adaptive_pressure());
-    let limit = mv.cpu_preview.scale_limit(auto, playing || editing, pressure);
+    // Never use the CPU preference to reduce a hardware picture. Start
+    // fresh on every playback and preserve the saved paused resolution.
+    let mode = if adaptive_link { craft_preview_policy::Mode::Adaptive } else { mv.cpu_preview };
+    let pressure = editing || (auto && playing && mode == craft_preview_policy::Mode::Adaptive && meter.adaptive_pressure());
+    let limit = mode.scale_limit(auto, playing || editing, pressure);
     let scale = quantize_scale(res.scale().min(limit as f32));
     let size_key = (scale * 1000.0) as u32;
     // render previews are opaque, so the grid and Display Mode ▸ Alpha take live renders
@@ -111,20 +156,40 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         app.session.prefs.playback.draft_decode && (use_gpu || mv.cpu_preview != craft_preview_policy::Mode::Accuracy),
     );
     let key = FrameKey { target, frame, size: size_key, revision: rev, draft };
+    match which {
+        Which::Program => app.monitor_stats.program.request(key),
+        Which::Source => app.monitor_stats.source.request(key),
+    }
     let project = app.session.project.clone();
     let speed = if which == Which::Program { app.playback.speed } else { app.source_playback.clock.speed };
     // while playing, which way: frames on the other side of the playhead are not due yet
     let dir = playing.then(|| play_direction(speed));
-    if playing {
-        let preroll = which == Which::Program && app.playback.preroll.is_some();
-        app.frames.schedule_playback(key, rate, scale, &project, speed, preroll);
+    #[cfg(all(windows, feature = "linked-preview"))]
+    let paused_for_export = app.gpu.as_ref().is_some_and(|g| g.link.suspended());
+    #[cfg(not(all(windows, feature = "linked-preview")))]
+    let paused_for_export = false;
+    #[cfg(all(windows, feature = "linked-preview"))]
+    let linked = use_gpu && which == Which::Program && app.gpu.as_ref().is_some_and(|g| g.link.active());
+    #[cfg(not(all(windows, feature = "linked-preview")))]
+    let linked = false;
+    let preroll = which == Which::Program && app.playback.preroll.is_some();
+    let last = last_prediction(app, pc, speed, linked && playing);
+    let window = PlaybackWindow { speed, preroll, last };
+    // Give a ready linked picture priority over acquiring the queue and cache
+    // locks for the prefetch window. Preroll must still schedule before testing readiness.
+    let defer_schedule = linked && playing && !preroll && !paused_for_export;
+    if playing && !paused_for_export {
+        if !defer_schedule {
+            app.frames.schedule_playback_window(key, rate, scale, &project, window);
+        }
         if preroll {
-            app.playback.preroll_ready = app.frames.preroll_ready(key, app.playback.speed, rate.frame_at(duration) - 1);
+            let last = if linked { last } else { rate.frame_at(duration) - 1 };
+            app.playback.preroll_ready = app.frames.preroll_ready(key, app.playback.speed, last);
             if app.playback.preroll_ready {
                 ctx.request_repaint();
             }
         }
-    } else {
+    } else if !paused_for_export {
         app.frames.request(key, rate.tick_of(frame), scale, &project, 0);
     }
     let asked = asked_before(app, prefix, key, playing);
@@ -138,15 +203,38 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     // behind the playhead in the play direction: in reverse playback the pictures still
     // finishing (kept running by `schedule_playback`) are above it
     let back = crate::frames::Lookback { frames: app.frames.plan_lookback(key.target, rate.as_f64()), dir: dir.unwrap_or(1) };
-    let (shown, on_screen) = if use_gpu {
-        let found = app
-            .frames
-            .get_plan(&key)
-            .map(|p| (key, p))
-            .or_else(|| app.frames.nearest_plan(key, back))
-            .or_else(|| asked.iter().find_map(|k| app.frames.get_plan(k).map(|p| (*k, p))))
-            .or_else(|| playing_recent(app, key, dir).and_then(|k| app.frames.get_plan(&k).map(|p| (k, p))));
+    let (shown, on_screen) = if paused_for_export && use_gpu && which == Which::Program {
+        (app.gpu.as_ref().and_then(|g| g.texture), app.gpu.as_ref().and_then(|g| g.last_key))
+    } else if use_gpu {
+        // The linked worker cannot use older revisions or paused lookbacks.
+        // Avoid their extra cache probes while still polling on a miss.
+        let found = if linked {
+            app.frames.nearest_plan(key, if playing { back } else { crate::frames::Lookback::backward(0) })
+        } else {
+            app.frames
+                .nearest_plan(key, back)
+                .or_else(|| asked.iter().find_map(|k| app.frames.get_plan(k).map(|p| (*k, p))))
+                .or_else(|| playing_recent(app, key, dir).and_then(|k| app.frames.get_plan(&k).map(|p| (k, p))))
+        };
         match found {
+            #[cfg(all(windows, feature = "linked-preview"))]
+            found if linked => {
+                // A response can arrive while a different frame is still decoding.
+                // Keep polling against the actual clock, including on a cache miss.
+                let next = dir
+                    .filter(|_| speed.abs() <= 1.0)
+                    .and_then(|d| key.frame.checked_add(d))
+                    .filter(|f| (0..=last).contains(f))
+                    .map(|frame| FrameKey { frame, ..key });
+                let picture = app.linked_picture(ctx, key, rate, found.as_ref().map(|(k, plan)| (*k, plan.as_ref())), playing.then_some(back), next);
+                let exact = found.as_ref().is_some_and(|(k, _)| *k == key);
+                if let Some(g) = app.gpu.as_mut()
+                    && g.link.needs_schedule(defer_schedule.then_some((key, window)), exact)
+                {
+                    app.frames.schedule_playback_window(key, rate, scale, &project, window);
+                }
+                picture
+            }
             // a frame the GPU couldn't show (over its texture limit) is not on screen
             Some((k, plan)) => app.gpu_present(k, &plan).map_or((None, None), |(id, _)| (Some(id), Some(k))),
             None => (app.gpu.as_ref().and_then(|g| g.texture), app.gpu.as_ref().and_then(|g| g.last_key)),
@@ -158,21 +246,7 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         let recent = playing_recent(app, key, dir);
         cpu_texture_as(app, ctx, &tex_name, key, &asked, recent, display, false, back)
     };
-    let exact = on_screen == Some(key);
-    if which == Which::Program {
-        app.program_shown = on_screen;
-    }
-    if !playing && !exact {
-        app.monitor_inexact = true;
-    }
-    if playing {
-        let clock = if which == Which::Program { &mut app.playback } else { &mut app.source_playback.clock };
-        if std::mem::take(&mut clock.hidden) {
-            clock.meter.resync(frame, exact);
-        } else {
-            clock.meter.refresh(frame, exact);
-        }
-    }
+    record_picture(app, which, key, on_screen, playing);
     let reference = if pc.compare {
         let rf = rate.frame_at(Tick(mv.compare_ref.unwrap_or(time.0)));
         let rtarget = match cpu_target {
@@ -843,6 +917,7 @@ fn cpu_texture_as(
         .or_else(|| recent.and_then(|k| app.frames.get(&k).map(|img| (k, img))));
     match found {
         Some((k, img)) => {
+            let upload = (app.texture_key(name) != Some(k)).then(web_time::Instant::now);
             let tex = if mode.is_channel() {
                 app.texture_for_mapped(ctx, name, k, &img, |i| monitor_view::channel_view(i, mode))
             } else if alpha {
@@ -850,6 +925,9 @@ fn cpu_texture_as(
             } else {
                 app.texture_for(ctx, name, k, &img)
             };
+            if let Some(started) = upload {
+                app.monitor_stats.cpu_upload(name, img.px.len(), started.elapsed());
+            }
             (Some(tex), Some(k))
         }
         None => (app.texture_existing(name).map(|(id, _)| id), app.texture_key(name)),

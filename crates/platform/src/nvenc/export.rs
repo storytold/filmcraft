@@ -112,6 +112,37 @@ impl VideoEncoder for NvencEncoder {
         u32::try_from(self.rate.num).unwrap_or(u32::MAX)
     }
 
+    fn accepts_yuv420(&self, _layout: filmcraft_export::Yuv420Layout) -> bool {
+        !self.enc.is_ten_bit() && !self.enc.takes_rgba() && self.signal == ColorSignal::default()
+    }
+
+    fn encode_yuv420(&mut self, index: u64, frame: &filmcraft_export::Yuv420Frame) -> Result<Vec<EncodedPacket>> {
+        let ps = match frame {
+            filmcraft_export::Yuv420Frame::I420(planes) | filmcraft_export::Yuv420Frame::LinkedI420(planes) => {
+                let (y, u, v) = i420_planes(planes, self.w, self.h).ok_or_else(|| ExportError::Encode("NVENC: invalid I420 frame".into()))?;
+                self.enc.encode(y, u, v, index)
+            }
+            filmcraft_export::Yuv420Frame::DeviceNv12 { image, .. } => {
+                #[cfg(windows)]
+                {
+                    self.enc.submit_using(|session, slot| session.submit_device(slot, index, image.as_ref()))
+                }
+                #[cfg(not(windows))]
+                {
+                    let _ = image;
+                    Err("device input unavailable".into())
+                }
+            }
+            filmcraft_export::Yuv420Frame::Nv12 { .. } | filmcraft_export::Yuv420Frame::LinkedNv12 { .. } => {
+                let input = frame.nv12(self.w as usize, self.h as usize).ok_or_else(|| ExportError::Encode("NVENC: invalid NV12 frame".into()))?;
+                self.enc.encode_nv12(&input, index)
+            }
+        }
+        .map_err(|e| ExportError::Encode(format!("NVENC: {e}")))?;
+        filmcraft_export::note_hw_encode_frame();
+        Ok(self.packets(ps))
+    }
+
     fn encode(&mut self, f: &EncoderFrame) -> Result<Vec<EncodedPacket>> {
         if f.width != self.w || f.height != self.h {
             return Err(ExportError::Encode(format!("NVENC: a {}x{} picture for a {}x{} encoder", f.width, f.height, self.w, self.h)));
@@ -239,6 +270,10 @@ fn config(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -
 
 /// The Export encoder factory (see the module documentation).
 pub fn factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
+    #[cfg(windows)]
+    if !matches!(crate::media_foundation::selected_vendor(), 0 | 0x10de) {
+        return None;
+    }
     if format == Format::Hevc {
         // Choosing the format is the opt-in: H.265 has no software encoder, and NVENC is
         // FilmCraft's HEVC encoder on every platform it runs on.
@@ -247,16 +282,42 @@ pub fn factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettin
     if format == Format::Av1 {
         return if cfg!(target_os = "windows") { av1_factory(w, h, rate, s) } else { None };
     }
-    factory_with(format, w, h, rate, s, |cfg| open(cfg, &Signal::default()))
+    factory_with(format, w, h, rate, s, |cfg| open(cfg, &Signal::default(), s))
+}
+
+fn i420_planes(data: &[u8], w: u32, h: u32) -> Option<(&[u8], &[u8], &[u8])> {
+    let (y, uv) = yuv420_planes(data, w, h)?;
+    let (u, v) = uv.split_at(uv.len() / 2);
+    Some((y, u, v))
+}
+
+fn yuv420_planes(data: &[u8], w: u32, h: u32) -> Option<(&[u8], &[u8])> {
+    if w == 0 || h == 0 || !w.is_multiple_of(2) || !h.is_multiple_of(2) {
+        return None;
+    }
+    let pixels = (w as usize).checked_mul(h as usize)?;
+    if data.len() != pixels.checked_add(pixels / 2)? {
+        return None;
+    }
+    Some(data.split_at(pixels))
 }
 
 /// Open the encoder for `cfg`. An 8-bit one takes the export's RGBA pictures as they are and converts
 /// them on the GPU, which keeps the RGB → 4:2:0 conversion off the CPU (where it competes with the
 /// render of the next frames); where the driver refuses RGB input, it takes the CPU's 4:2:0 as before.
 /// Main 10 takes its 10-bit planes.
-fn open(cfg: &Config, signal: &Signal) -> std::result::Result<Nvenc, String> {
+fn open(cfg: &Config, signal: &Signal, s: &ExportSettings) -> std::result::Result<Nvenc, String> {
     if cfg.profile == Profile::HevcMain10 || cfg.profile == Profile::Av1Main10 {
         return Nvenc::with_signal(cfg, signal);
+    }
+    // Opt in before opening the session. NVENC input format cannot change
+    // midstream. If a frame falls back to RGBA the CPU conversion above still
+    // feeds the same planar session and preserves the encoder's frame order.
+    if s.gpu_yuv420.is_some() && !s.alpha && s.signal == ColorSignal::default() && s.gpu_rendering == filmcraft_export::GpuRendering::Auto {
+        match Nvenc::with_signal(cfg, signal) {
+            Ok(enc) => return Ok(enc),
+            Err(why) => log::warn!("NVENC planar input declined ({why}), trying the regular path"),
+        }
     }
     Nvenc::with_rgba_input(cfg, signal).or_else(|why| {
         log::info!("NVENC RGBA input declined ({why}): converting to 4:2:0 on the CPU");
@@ -306,7 +367,7 @@ fn hevc_factory(w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<R
         Ok(c) => c,
         Err(why) => return declined(&why),
     };
-    match open(&cfg, &nvenc_signal(&s.signal)) {
+    match open(&cfg, &nvenc_signal(&s.signal), s) {
         Ok(enc) => {
             filmcraft_export::note_hw_encode_session();
             Some(Ok(Box::new(new_encoder(enc, w, h, rate, s.signal))))
@@ -332,7 +393,7 @@ fn av1_factory(w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Re
         Ok(c) => c,
         Err(why) => return declined(&why),
     };
-    match open(&cfg, &nvenc_signal(&s.signal)) {
+    match open(&cfg, &nvenc_signal(&s.signal), s) {
         Ok(enc) => {
             filmcraft_export::note_hw_encode_session();
             Some(Ok(Box::new(new_encoder(enc, w, h, rate, s.signal))))
@@ -349,6 +410,18 @@ fn av1_factory(w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn planar_frame_rejects_bad_geometry_and_truncation() {
+        let data = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+        let (y, uv) = yuv420_planes(&data, 4, 2).unwrap();
+        assert_eq!((y, uv), (&data[..8], &data[8..]));
+        let (y, u, v) = i420_planes(&data, 4, 2).unwrap();
+        assert_eq!((y, u, v), (&data[..8], &data[8..10], &data[10..]));
+        assert!(i420_planes(&data[..11], 4, 2).is_none());
+        assert!(i420_planes(&data, 1, 8).is_none());
+        assert!(i420_planes(&data, u32::MAX - 1, u32::MAX - 1).is_none());
+    }
 
     #[test]
     fn off_and_unsupported_settings_never_open_the_driver() {

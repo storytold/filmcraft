@@ -41,8 +41,10 @@ use filmcraft_render::plan::{DeviceCaps, FramePlan, PlanLayer, PlanStep};
 pub mod adapter;
 pub mod export_renderer;
 pub mod fx;
+mod linear;
 pub mod lut;
 pub mod mask;
+mod timestamps;
 mod transition;
 pub use export_renderer::ExportRenderer;
 pub use lut::GpuLut;
@@ -52,6 +54,39 @@ pub use mask::GpuMask;
 /// shader applies the sRGB encoding.
 pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const ACCUM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// Every plane that affects the upload participates in its identity. A mask or
+/// chroma edit can share the original Y plane. Uploaded keeps all these Arcs alive.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct UploadKey {
+    size: (u32, u32),
+    pixels: PixelKey,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum PixelKey {
+    Nv12(usize),
+    Rgba8(usize),
+    RgbaF32(usize),
+    Yuv8([usize; 3], Option<usize>, Chroma),
+    Yuv16([usize; 3], Option<usize>, Chroma, u32),
+}
+
+impl UploadKey {
+    fn new(frame: &VideoFrame) -> Self {
+        fn id<T: ?Sized>(data: &Arc<T>) -> usize {
+            Arc::as_ptr(data).cast::<()>() as usize
+        }
+        let pixels = match &frame.data {
+            PixelData::Nv12(surface) => PixelKey::Nv12(id(surface)),
+            PixelData::Rgba8(data) => PixelKey::Rgba8(id(data)),
+            PixelData::RgbaF32(data) => PixelKey::RgbaF32(id(data)),
+            PixelData::Yuv8 { planes, alpha, chroma } => PixelKey::Yuv8(planes.each_ref().map(id), alpha.as_ref().map(id), *chroma),
+            PixelData::Yuv16 { planes, alpha, chroma, bits } => PixelKey::Yuv16(planes.each_ref().map(id), alpha.as_ref().map(id), *chroma, *bits),
+        };
+        Self { size: (frame.width, frame.height), pixels }
+    }
+}
 
 struct Uploaded {
     /// Y, Cb, Cr (or the RGBA texture) and the alpha plane (the dummy texture when there is none).
@@ -67,7 +102,31 @@ struct Uploaded {
     _pixels: PixelData,
 }
 
+/// Immutable GPU objects built together on one device. Each worker clones only
+/// handles and allocates its own writable uniforms, texture pools and counters.
+#[derive(Clone)]
+struct CompositorPrograms {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    layer_pipeline: wgpu::RenderPipeline,
+    /// Blend modes that read the destination: `fs_blend`, no fixed-function blending.
+    blend_pipeline: wgpu::RenderPipeline,
+    final_pipeline: wgpu::RenderPipeline,
+    layer_bgl: wgpu::BindGroupLayout,
+    blend_bgl: wgpu::BindGroupLayout,
+    final_bgl: wgpu::BindGroupLayout,
+    export_pipeline: wgpu::RenderPipeline,
+    export_bgl: wgpu::BindGroupLayout,
+    srgb_lut_buf: wgpu::Buffer,
+    dummy: wgpu::TextureView,
+    fx: Option<fx::FxPrograms>,
+    transition: transition::TransitionProgram,
+}
+
 pub struct GpuCompositor {
+    layer_clock: Option<timestamps::Clock>,
+    preview_uniforms: Option<PreviewUniforms>,
+    linear: Option<linear::Transfer>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     layer_pipeline: wgpu::RenderPipeline,
@@ -87,7 +146,7 @@ pub struct GpuCompositor {
     accum_readback_buf: Option<(wgpu::Buffer, u64)>,
     /// Staging buffer of [`render_export_rgba8_prepared`](Self::render_export_rgba8_prepared).
     output_readback_buf: Option<(wgpu::Buffer, u64)>,
-    uploads: HashMap<(usize, u32, u32), Uploaded>,
+    uploads: HashMap<UploadKey, Uploaded>,
     clock: u64,
     dummy: wgpu::TextureView,
     /// The effect stage (None on devices without compute shaders or storage textures: layers
@@ -124,9 +183,13 @@ pub struct GpuCompositor {
 /// their 16-bit codes, with no per-sample conversion on the CPU.
 pub const OPTIONAL_FEATURES: wgpu::Features = wgpu::Features::TEXTURE_FORMAT_16BIT_NORM;
 
-/// The [`OPTIONAL_FEATURES`] `adapter` has, for its `DeviceDescriptor::required_features`.
+/// The supported optional features, including timestamps only during GPU tracing.
 pub fn optional_features(adapter: &wgpu::Adapter) -> wgpu::Features {
-    adapter.features() & OPTIONAL_FEATURES
+    let mut features = OPTIONAL_FEATURES;
+    if timestamps::enabled() {
+        features |= wgpu::Features::TIMESTAMP_QUERY;
+    }
+    adapter.features() & features
 }
 
 fn tex_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -229,14 +292,16 @@ impl Prepared {
 /// fallback image of a [`FramePlan::Image`].
 #[derive(Clone, Debug, Default)]
 pub struct PreparedPlan {
-    layers: Vec<Option<Prepared>>,
+    layers: Vec<Option<Arc<Prepared>>>,
+    /// Storage allocated by this layer run, excluding shares from earlier runs.
+    converted_bytes: usize,
     image: Option<Prepared>,
     children: Vec<PreparedPlan>,
 }
 
 impl PreparedPlan {
     pub fn bytes(&self) -> usize {
-        self.layers.iter().flatten().chain(&self.image).map(Prepared::bytes).sum::<usize>() + self.children.iter().map(Self::bytes).sum::<usize>()
+        self.converted_bytes + self.image.as_ref().map_or(0, Prepared::bytes) + self.children.iter().map(Self::bytes).sum::<usize>()
     }
 }
 
@@ -304,7 +369,10 @@ pub fn prepare(plan: &FramePlan) -> PreparedPlan {
 /// a converted plane uploads as half floats on any device, an unconverted one is converted at
 /// upload where the device has no 16-bit normalized textures.
 pub fn prepare_with(plan: &FramePlan, raw16: bool) -> PreparedPlan {
-    let prepare_layers = |layers: &[PlanLayer]| prepare_layers(layers, raw16);
+    // A clip may occur on both sides of a transition, or in several layer runs.
+    // Share converted planes for the lifetime of this plan, never across edits.
+    let mut converted = HashMap::new();
+    let mut prepare_layers = |layers: &[PlanLayer]| prepare_layers(layers, raw16, &mut converted);
     match plan {
         FramePlan::Layers { layers, .. } => prepare_layers(layers),
         FramePlan::Image(img) => PreparedPlan { image: Some(Prepared { planes: vec![f32_to_f16_bytes(&img.px)] }), ..Default::default() },
@@ -322,9 +390,26 @@ pub fn prepare_with(plan: &FramePlan, raw16: bool) -> PreparedPlan {
     }
 }
 
-fn prepare_layers(layers: &[PlanLayer], raw16: bool) -> PreparedPlan {
-    let prepare = |f: &VideoFrame| if raw16 && matches!(f.data, PixelData::Yuv16 { .. }) { None } else { prepare_frame(f) };
-    PreparedPlan { layers: layers.iter().map(|l| prepare(&l.frame)).collect(), ..Default::default() }
+fn prepare_layers(layers: &[PlanLayer], raw16: bool, converted: &mut HashMap<UploadKey, Arc<Prepared>>) -> PreparedPlan {
+    let mut converted_bytes = 0;
+    let layers = layers
+        .iter()
+        .map(|layer| {
+            let f = &layer.frame;
+            if !matches!(f.data, PixelData::RgbaF32(_)) && (raw16 || !matches!(f.data, PixelData::Yuv16 { .. })) {
+                return None;
+            }
+            let key = UploadKey::new(f);
+            if let Some(data) = converted.get(&key) {
+                return Some(data.clone());
+            }
+            let data = Arc::new(prepare_frame(f)?);
+            converted_bytes += data.bytes();
+            converted.insert(key, data.clone());
+            Some(data)
+        })
+        .collect();
+    PreparedPlan { layers, converted_bytes, ..Default::default() }
 }
 
 /// Export resolve pass: converts the `Rgba16Float` accumulator to `Rgba8Unorm` over black through
@@ -363,12 +448,11 @@ fn fs_export(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 }
 ";
 
-impl GpuCompositor {
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+impl CompositorPrograms {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         Self::with_fx_source(device, queue, include_str!("fx.wgsl"))
     }
 
-    /// Builds the effect stage from `fx_source`, so a test can give it a shader that won't compile.
     fn with_fx_source(device: &wgpu::Device, queue: &wgpu::Queue, fx_source: &str) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("filmcraft-composite"),
@@ -530,7 +614,7 @@ impl GpuCompositor {
         // Rgba32Float is not renderable everywhere (e.g. software Vulkan/GL), and the backend's
         // shader compiler can reject them. Those errors would panic, so they are captured: without
         // the stage, effects render on the CPU.
-        let fx = fx::FxStage::supported(device).then(|| capture_fx_errors(device, || fx::FxStage::new(device, fx_source, &shader, &layer_bgl))).flatten();
+        let fx = fx::FxPrograms::supported(device).then(|| capture_fx_errors(device, || fx::FxPrograms::new(device, fx_source, &shader, &layer_bgl))).flatten();
         Self {
             device: device.clone(),
             queue: queue.clone(),
@@ -543,6 +627,48 @@ impl GpuCompositor {
             export_pipeline,
             export_bgl,
             srgb_lut_buf,
+            dummy,
+            fx,
+            transition: transition::TransitionProgram::new(device),
+        }
+    }
+}
+
+enum DrawOutput<'a> {
+    Internal { resolve: bool },
+    Monitor,
+    Linked(&'a wgpu::Buffer),
+}
+
+impl GpuCompositor {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let mut compositor = Self::from_programs(CompositorPrograms::new(device, queue));
+        compositor.layer_clock = timestamps::Clock::preview(device, queue);
+        compositor
+    }
+
+    /// Cumulative layer timings on this monitor, empty if timestamps are unavailable.
+    /// Gaps between consecutive layer batches include pacing, resolves and unrelated GPU work.
+    pub fn preview_timing_counters(&self) -> Vec<(&'static str, u64)> {
+        self.layer_clock.as_ref().map_or_else(Vec::new, timestamps::Clock::preview_counters)
+    }
+
+    #[cfg(test)]
+    fn with_fx_source(device: &wgpu::Device, queue: &wgpu::Queue, source: &str) -> Self {
+        Self::from_programs(CompositorPrograms::with_fx_source(device, queue, source))
+    }
+
+    fn from_programs(p: CompositorPrograms) -> Self {
+        Self {
+            layer_pipeline: p.layer_pipeline,
+            blend_pipeline: p.blend_pipeline,
+            final_pipeline: p.final_pipeline,
+            layer_bgl: p.layer_bgl,
+            blend_bgl: p.blend_bgl,
+            final_bgl: p.final_bgl,
+            export_pipeline: p.export_pipeline,
+            export_bgl: p.export_bgl,
+            srgb_lut_buf: p.srgb_lut_buf,
             accum: None,
             backdrop: None,
             output: None,
@@ -550,9 +676,9 @@ impl GpuCompositor {
             output_readback_buf: None,
             uploads: HashMap::new(),
             clock: 0,
-            dummy,
-            fx,
-            transition: transition::TransitionStage::new(device),
+            dummy: p.dummy,
+            fx: p.fx.map(fx::FxStage::new),
+            transition: transition::TransitionStage::new(&p.device, p.transition),
             transition_inputs: [None, None],
             transition_result: None,
             gpu_transitions: 0,
@@ -560,12 +686,17 @@ impl GpuCompositor {
             gpu_adjustments: 0,
             cpu_adjustments: 0,
             upload_hits: 0,
+            layer_clock: None,
+            preview_uniforms: None,
+            linear: None,
             plane_uploads: 0,
             readbacks: Default::default(),
             readback_bytes: Default::default(),
             uploaded_bytes: 0,
             resident_layers: 0,
-            raw16: device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM),
+            raw16: p.device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM),
+            device: p.device,
+            queue: p.queue,
         }
     }
 
@@ -619,7 +750,7 @@ impl GpuCompositor {
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
         self.plane_uploads += 1;
-        self.uploaded_bytes += bytes.len() as u64;
+        self.uploaded_bytes += u64::from(w) * u64::from(h) * u64::from(bpp);
         t.create_view(&Default::default())
     }
 
@@ -630,21 +761,18 @@ impl GpuCompositor {
     }
 
     fn note_readback(&self, width: u32, height: u32, pixel_bytes: u64) {
+        self.note_readback_bytes(u64::from(width) * u64::from(height) * pixel_bytes);
+    }
+
+    fn note_readback_bytes(&self, bytes: u64) {
         use std::sync::atomic::Ordering::Relaxed;
         self.readbacks.fetch_add(1, Relaxed);
-        self.readback_bytes.fetch_add(u64::from(width) * u64::from(height) * pixel_bytes, Relaxed);
+        self.readback_bytes.fetch_add(bytes, Relaxed);
     }
 
     /// Upload (or reuse) the textures of a frame, using `prep` when it was converted beforehand.
-    fn upload(&mut self, f: &VideoFrame, prep: Option<&Prepared>) -> (usize, u32, u32) {
-        let id = match &f.data {
-            PixelData::Nv12(surface) => Arc::as_ptr(surface).cast::<()>() as usize,
-            PixelData::Rgba8(d) => Arc::as_ptr(d) as *const u8 as usize,
-            PixelData::RgbaF32(d) => Arc::as_ptr(d) as *const u8 as usize,
-            PixelData::Yuv8 { planes, .. } => Arc::as_ptr(&planes[0]) as *const u8 as usize,
-            PixelData::Yuv16 { planes, .. } => Arc::as_ptr(&planes[0]) as *const u8 as usize,
-        };
-        let key = (id, f.width, f.height);
+    fn upload(&mut self, f: &VideoFrame, prep: Option<&Prepared>) -> UploadKey {
+        let key = UploadKey::new(f);
         self.clock += 1;
         if let Some(u) = self.uploads.get_mut(&key) {
             self.upload_hits += 1;
@@ -773,8 +901,8 @@ impl GpuCompositor {
     /// Keep the most recent uploads (enough for several stacked layers + playback lookahead).
     fn evict_uploads(&mut self) {
         if self.uploads.len() > 24 {
-            let mut v: Vec<(u64, (usize, u32, u32))> = self.uploads.iter().map(|(k, u)| (u.last_used, *k)).collect();
-            v.sort_unstable();
+            let mut v: Vec<(u64, UploadKey)> = self.uploads.iter().map(|(k, u)| (u.last_used, *k)).collect();
+            v.sort_unstable_by_key(|(clock, _)| *clock);
             for (_, k) in v.into_iter().take(self.uploads.len() - 24) {
                 self.uploads.remove(&k);
             }
@@ -782,7 +910,7 @@ impl GpuCompositor {
     }
 
     /// The source description of an uploaded frame.
-    fn src_info(&self, f: &VideoFrame, key: (usize, u32, u32)) -> Option<SrcInfo> {
+    fn src_info(&self, f: &VideoFrame, key: UploadKey) -> Option<SrcInfo> {
         let up = self.uploads.get(&key)?;
         let code_levels = match &f.data {
             PixelData::Yuv8 { .. } | PixelData::Nv12(_) => 256.0,
@@ -921,10 +1049,16 @@ impl GpuCompositor {
     /// [`composite`](Self::composite) with texel conversions already done by [`prepare`] (the
     /// result is identical; only the upload work on this thread differs).
     pub fn composite_prepared(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>) -> (wgpu::TextureView, (u32, u32)) {
-        self.render_plan(plan, prep, true, true)
+        self.draw_plan(plan, prep, true, DrawOutput::Monitor)
     }
 
     fn render_plan(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>, clear: bool, resolve: bool) -> (wgpu::TextureView, (u32, u32)) {
+        self.draw_plan(plan, prep, clear, DrawOutput::Internal { resolve })
+    }
+
+    fn draw_plan(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>, clear: bool, output: DrawOutput<'_>) -> (wgpu::TextureView, (u32, u32)) {
+        let preview = !matches!(output, DrawOutput::Internal { .. });
+        let resolve = matches!(output, DrawOutput::Monitor | DrawOutput::Internal { resolve: true });
         let owned;
         let (w, h, layers): (u32, u32, &[PlanLayer]) = match plan {
             FramePlan::Layers { width, height, layers } => (*width as u32, *height as u32, layers.as_slice()),
@@ -943,7 +1077,17 @@ impl GpuCompositor {
                     [PlanLayer { frame: Arc::new(frame), matrix: filmcraft_geom::Affine::IDENTITY, opacity: 1.0, blend: Blend::Normal, fx: None, input: None }];
                 (img.w as u32, img.h as u32, &owned[..])
             }
-            FramePlan::Composite { width, height, steps } => return self.composite_steps(*width, *height, steps, prep, resolve),
+            FramePlan::Composite { width, height, steps } => {
+                // Multiple submissions per frame. Never count the children as independent frames.
+                if preview && let Some(clock) = &self.layer_clock {
+                    clock.skip_preview();
+                }
+                let (view, size) = self.composite_steps(*width, *height, steps, prep, resolve);
+                if let DrawOutput::Linked(buffer) = output {
+                    self.pack_linear(&view, size.0, size.1, buffer);
+                }
+                return (view, size);
+            }
         };
         let (w, h) = (w.max(1), h.max(1));
         let accum_view = Self::target(&self.device, &mut self.accum, w, h, ACCUM_FORMAT, wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST);
@@ -969,11 +1113,11 @@ impl GpuCompositor {
             .collect();
         let resolved: Vec<&PlanLayer> = layers.iter().zip(&cpu_fx).map(|(l, c)| c.as_ref().unwrap_or(l)).collect();
         let layers = resolved;
-        let keys: Vec<(usize, u32, u32)> = layers
+        let keys: Vec<UploadKey> = layers
             .iter()
             .enumerate()
             .map(|(i, l)| {
-                let p = prep.and_then(|p| if matches!(plan, FramePlan::Image(_)) { p.image.as_ref() } else { p.layers.get(i).and_then(Option::as_ref) });
+                let p = prep.and_then(|p| if matches!(plan, FramePlan::Image(_)) { p.image.as_ref() } else { p.layers.get(i).and_then(Option::as_deref) });
                 // (texels converted beforehand belong to the plan's own frame)
                 let p = if cpu_fx.get(i).is_some_and(Option::is_some) { None } else { p };
                 self.upload(&l.frame, p)
@@ -982,6 +1126,7 @@ impl GpuCompositor {
         // (bind group, None for a fixed-function layer or Some(region of the accumulator to copy
         // into the backdrop) for a layer that reads the destination; Some(None): off the output)
         let mut bind_groups = Vec::with_capacity(layers.len());
+        let mut uniforms = if preview { PreviewUniforms::begin(&self.device, &mut self.preview_uniforms, layers.len()) } else { None };
         // the effect stage of each layer with effects (recorded right before its draw)
         let mut jobs: Vec<Option<fx::FxJob>> = Vec::with_capacity(layers.len());
         if let Some(f) = self.fx.as_mut() {
@@ -1051,9 +1196,15 @@ impl GpuCompositor {
                 }
             };
             jobs.push(job);
-            let buf = self.uniform_buffer(&u);
+            let buf;
+            let binding = if let Some(batch) = &mut uniforms {
+                batch.push(&u)
+            } else {
+                buf = self.uniform_buffer(&u);
+                buf.as_entire_binding()
+            };
             let mut entries = vec![
-                wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 0, resource: binding },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&tex[0]) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&tex[1]) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&tex[2]) },
@@ -1069,15 +1220,18 @@ impl GpuCompositor {
             let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("layer"), layout, entries: &entries });
             bind_groups.push((bg, region));
         }
+        // The previous draw submitted before releasing &mut self. A queue
+        // write is ordered after it and before these draws, even if an
+        // unrelated submit flushes the write. Never share across compositors.
+        if let Some(batch) = uniforms {
+            self.queue.write_buffer(&batch.buffer, 0, &batch.bytes);
+            self.preview_uniforms = Some(batch);
+        }
         if let Some(f) = self.fx.as_mut() {
             f.end_frame();
         }
-        let final_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("final"),
-            layout: &self.final_bgl,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&accum_view) }],
-        });
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("filmcraft-composite") });
+        let mut times = timestamps::Batch::new(self.layer_clock.as_ref(), preview);
         // Runs of fixed-function layers draw in one pass. A layer that reads the destination
         // ends it, copies the accumulator under its quad into the backdrop and draws on its own.
         let accum_tex = self.accum.as_ref().map(|a| a.0.clone());
@@ -1098,7 +1252,7 @@ impl GpuCompositor {
                 i += 1;
                 let (Some(rect), Some(src), Some(dst)) = (region, &accum_tex, &backdrop_tex) else { continue };
                 if !cleared {
-                    accum_pass(&mut enc, &accum_view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+                    timed_accum_pass(&mut enc, &accum_view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), times.writes());
                     cleared = true;
                 }
                 let origin = wgpu::Origin3d { x: rect.0, y: rect.1, z: 0 };
@@ -1107,7 +1261,7 @@ impl GpuCompositor {
                     wgpu::TexelCopyTextureInfo { texture: dst, mip_level: 0, origin, aspect: wgpu::TextureAspect::All },
                     wgpu::Extent3d { width: rect.2, height: rect.3, depth_or_array_layers: 1 },
                 );
-                let mut pass = accum_pass(&mut enc, &accum_view, wgpu::LoadOp::Load);
+                let mut pass = timed_accum_pass(&mut enc, &accum_view, wgpu::LoadOp::Load, times.writes());
                 pass.set_pipeline(&self.blend_pipeline);
                 pass.set_bind_group(0, bg, &[]);
                 pass.draw(0..6, 0..1);
@@ -1119,7 +1273,7 @@ impl GpuCompositor {
             let breaks = |j: &usize| bind_groups.get(*j).is_some_and(|(_, r)| r.is_some()) || jobs.get(*j).is_some_and(Option::is_some);
             let end = (i + 1..bind_groups.len()).find(breaks).unwrap_or(bind_groups.len()).max(i);
             let load = if cleared { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) };
-            let mut pass = accum_pass(&mut enc, &accum_view, load);
+            let mut pass = timed_accum_pass(&mut enc, &accum_view, load, times.writes());
             cleared = true;
             pass.set_pipeline(&self.layer_pipeline);
             for (bg, _) in bind_groups.get(i..end).unwrap_or_default() {
@@ -1131,25 +1285,40 @@ impl GpuCompositor {
         }
         self.resident_layers += resident_drawn;
         if resolve {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("resolve"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &out_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.final_pipeline);
-            pass.set_bind_group(0, &final_bg, &[]);
-            pass.draw(0..3, 0..1);
+            self.resolve_monitor(&mut enc, &accum_view, &out_view);
         }
-        self.queue.submit([enc.finish()]);
+        // The linked slot is already acquired. Pack directly after the last
+        // draw, without a second submit or changing the ownership handoff.
+        if let DrawOutput::Linked(buffer) = output {
+            Self::record_pack(&self.device, &mut self.linear, &mut enc, &accum_view, w, h, buffer);
+        }
+        times.submit(&self.queue, enc);
         (if resolve { out_view } else { accum_view }, (w, h))
+    }
+
+    /// Reuse exactly the monitor transform for linked and local pictures.
+    fn resolve_monitor(&self, enc: &mut wgpu::CommandEncoder, accum_view: &wgpu::TextureView, out_view: &wgpu::TextureView) {
+        let final_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("final"),
+            layout: &self.final_bgl,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(accum_view) }],
+        });
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("resolve"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: out_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.final_pipeline);
+        pass.set_bind_group(0, &final_bg, &[]);
+        pass.draw(0..3, 0..1);
     }
 
     fn composite_steps(
@@ -1343,7 +1512,9 @@ impl GpuCompositor {
     /// None on a failed read-back.
     pub fn render_export_prepared(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>) -> Option<(u32, u32, Vec<f32>)> {
         let t = std::time::Instant::now();
-        self.render_plan(plan, prep, true, false);
+        export_renderer::timing::render(self, |c| {
+            c.render_plan(plan, prep, true, false);
+        });
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("filmcraft-composite-export") });
         let size = self.copy_accumulator(&mut enc)?;
         let submission = self.queue.submit([enc.finish()]);
@@ -1490,6 +1661,7 @@ impl GpuCompositor {
         }
         buf.unmap();
         self.note_readback(w, h, 8);
+        export_renderer::timing::readback(w, h, 8, row);
         self.accum_readback_buf = Some((buf, capacity));
         export_renderer::timing::add_convert(t.elapsed());
         Some((w, h, out))
@@ -1506,7 +1678,9 @@ impl GpuCompositor {
     /// [`render_export_prepared`]: Self::render_export_prepared
     pub fn render_export_rgba8_prepared(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>) -> Option<(u32, u32, Vec<u8>)> {
         let t = std::time::Instant::now();
-        self.render_plan(plan, prep, true, false);
+        export_renderer::timing::render(self, |c| {
+            c.render_plan(plan, prep, true, false);
+        });
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("filmcraft-composite-export-rgba8") });
         self.resolve_export_rgba8(&mut enc)?;
         let size = self.copy_output(&mut enc)?;
@@ -1614,6 +1788,7 @@ impl GpuCompositor {
         }
         buf.unmap();
         self.note_readback(w, h, 4);
+        export_renderer::timing::readback(w, h, 4, row);
         self.output_readback_buf = Some((buf, capacity));
         export_renderer::timing::add_convert(t.elapsed());
         Some((w, h, out))
@@ -1735,10 +1910,55 @@ struct SrcInfo {
 /// Floats in a layer's uniform block (`U` in `composite.wgsl`: 14 vec4).
 const UNIFORM_FLOATS: usize = 56;
 
+/// One aligned slice per layer of a single preview submission. Each bind
+/// group sees only its own block, without changing pipeline layouts.
+struct PreviewUniforms {
+    buffer: wgpu::Buffer,
+    bytes: Vec<u8>,
+    stride: usize,
+}
+
+impl PreviewUniforms {
+    const BLOCK: u64 = size_of::<[f32; UNIFORM_FLOATS]>() as u64;
+
+    fn begin(device: &wgpu::Device, cache: &mut Option<Self>, layers: usize) -> Option<Self> {
+        let limits = device.limits();
+        let stride = Self::BLOCK.next_multiple_of(u64::from(limits.min_uniform_buffer_offset_alignment.max(1)));
+        let needed = stride.checked_mul(layers as u64)?;
+        // Bound retained memory. Larger batches keep the per-layer path.
+        if needed == 0 || needed > limits.max_buffer_size.min(64 * 1024) {
+            return None;
+        }
+        if let Some(mut batch) = cache.take()
+            && batch.buffer.size() >= needed
+        {
+            batch.bytes.clear();
+            return Some(batch);
+        }
+        let size = needed.next_power_of_two().min(limits.max_buffer_size);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("preview layer uniforms"),
+            size,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        Some(Self { buffer, bytes: Vec::with_capacity(size as usize), stride: stride as usize })
+    }
+
+    fn push(&mut self, values: &[f32; UNIFORM_FLOATS]) -> wgpu::BindingResource<'_> {
+        let offset = self.bytes.len();
+        for value in values {
+            self.bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        self.bytes.resize(offset + self.stride, 0);
+        wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.buffer, offset: offset as u64, size: wgpu::BufferSize::new(Self::BLOCK) })
+    }
+}
+
 /// The effect stage from `build`, or `None` with the reason logged if wgpu reported an error while
 /// building it. A scope only takes errors of its own kind, and wgpu reports a shader the backend's
 /// compiler rejects as an internal error (though its text says "Validation Error").
-fn capture_fx_errors(device: &wgpu::Device, build: impl FnOnce() -> fx::FxStage) -> Option<fx::FxStage> {
+fn capture_fx_errors(device: &wgpu::Device, build: impl FnOnce() -> fx::FxPrograms) -> Option<fx::FxPrograms> {
     let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let stage = build();
@@ -1769,6 +1989,15 @@ fn poll_now<F: std::future::Future>(f: F) -> Option<F::Output> {
 
 /// A render pass drawing into the accumulator.
 fn accum_pass<'e>(enc: &'e mut wgpu::CommandEncoder, view: &wgpu::TextureView, load: wgpu::LoadOp<wgpu::Color>) -> wgpu::RenderPass<'e> {
+    timed_accum_pass(enc, view, load, None)
+}
+
+fn timed_accum_pass<'e>(
+    enc: &'e mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+) -> wgpu::RenderPass<'e> {
     enc.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("layers"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1778,7 +2007,7 @@ fn accum_pass<'e>(enc: &'e mut wgpu::CommandEncoder, view: &wgpu::TextureView, l
             ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
         })],
         depth_stencil_attachment: None,
-        timestamp_writes: None,
+        timestamp_writes,
         occlusion_query_set: None,
         multiview_mask: None,
     })

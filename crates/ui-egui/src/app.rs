@@ -137,6 +137,7 @@ impl FilmcraftApp {
             monitor_inexact: false,
             monitor_asked: HashMap::new(),
             program_shown: None,
+            monitor_stats: Default::default(),
             ui_error: None,
             graphics_notice: None,
             notice: None,
@@ -314,6 +315,7 @@ impl FilmcraftApp {
             // a new server starts with raw 16-bit planes off: keep what the live compositor takes
             self.frames.set_raw_16bit(self.gpu.as_ref().is_some_and(|g| g.compositor.uploads_raw_16bit()));
             self.textures.clear();
+            self.monitor_stats = Default::default();
             self.thumb_used.clear();
             self.tl.reset_media_caches();
             // the new frame server needs the Memory settings

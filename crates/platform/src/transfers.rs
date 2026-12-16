@@ -1,0 +1,324 @@
+//! Host-visible video surfaces. These counters describe mapped payload, not bus traffic.
+#[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+#[cfg(windows)]
+static DECODE: Surface = Surface::new();
+#[cfg(windows)]
+static DEVICE: Surface = Surface::new();
+#[cfg(windows)]
+static AMF_DEVICE: Surface = Surface::new();
+#[cfg(windows)]
+static AMF_NV12: Surface = Surface::new();
+#[cfg(windows)]
+pub(crate) static AMF_DECLINED: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static AMF_LATE_MAP: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) fn amf_device(w: u32, h: u32, wait: std::time::Duration, copy: std::time::Duration) {
+    AMF_DEVICE.add(u64::from(w), w, u64::from(h) * 3 / 2, wait, copy);
+}
+#[cfg(windows)]
+pub(crate) fn amf_host_nv12(w: u32, h: u32, fill: std::time::Duration) {
+    AMF_NV12.add(u64::from(w), w, u64::from(h) * 3 / 2, std::time::Duration::ZERO, fill);
+}
+#[cfg(windows)]
+pub(crate) static NV_COPY: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static NV_WAIT: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static NV_REUSED: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static NV_DECLINED: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) fn device_encoded(width: u32, height: u32, stride: u32, wait: std::time::Duration, copy: std::time::Duration) {
+    DEVICE.add(u64::from(width), stride, u64::from(height) * 3 / 2, wait, copy);
+}
+#[cfg(windows)]
+static MF_DEVICE_NS: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+static MF_TRANSFORM_NS: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+static MF_OPENS: AtomicU64 = AtomicU64::new(0);
+
+/// Successful decoder opens. Device time includes API lookup, device reuse and format probing.
+#[cfg(windows)]
+pub(crate) fn decoder_opened(device: std::time::Duration, transform: std::time::Duration) {
+    MF_DEVICE_NS.fetch_add(device.as_nanos() as u64, Relaxed);
+    MF_TRANSFORM_NS.fetch_add(transform.as_nanos() as u64, Relaxed);
+    MF_OPENS.fetch_add(1, Relaxed);
+}
+
+#[cfg(windows)]
+pub(crate) static MF_DEFERRED: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static MF_DEFERRED_BYTES: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static MF_MATERIALIZED: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static VIDEO_VENDOR: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static MF_BUDGET: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static MF_IMPORT_LIVE: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static MF_IMPORT_PEAK: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static MF_IMPORT_LIMIT: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static MF_IMPORT_DENIED: AtomicU64 = AtomicU64::new(0);
+
+/// Advisory upper bound for speculative plans. The UI can read it without
+/// acquiring the decoder or GPU locks. No adapter sample means RAM policy only.
+pub fn plan_prefetch_budget() -> usize {
+    let ram = filmcraft_codecs::active_frame_budget();
+    #[cfg(windows)]
+    if MF_FRAME_CAP.load(Relaxed) != 0 {
+        let ceiling = MF_BUDGET.load(Relaxed).min(MF_IMPORT_LIMIT.load(Relaxed));
+        return ram.min(usize::try_from(ceiling).unwrap_or(usize::MAX));
+    }
+    ram
+}
+#[cfg(windows)]
+pub(crate) static MF_PRESSURE: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static LOCAL_BUDGET: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static LOCAL_USAGE: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static LINK_SHARED: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static LINK_WORK: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static LINK_SINGLE: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static WORKER_FREE: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static MF_BYTE_LIMIT: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+static MF_PLANE_READY: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+static MF_PLANE_WAITS: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+static MF_PLANE_WAIT_NS: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+static MF_PLANE_PREPARE_NS: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+static MF_PLANE_FAILURES: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static MF_DIRECT_SPLITS: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static MF_FRAME_CAP: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static MF_FRAME_LIMIT: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static MF_HELD_BYTES: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static MF_PEAK_BYTES: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+static MFT_12: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Count successfully negotiated transforms. An absent attribute is not a negative answer.
+#[cfg(windows)]
+pub(crate) fn decoder_capability(aware: Option<bool>) {
+    MFT_12[match aware {
+        Some(true) => 0,
+        Some(false) => 1,
+        None => 2,
+    }]
+    .fetch_add(1, Relaxed);
+}
+#[cfg(windows)]
+static RESIDENT: Surface = Surface::new();
+#[cfg(windows)]
+pub(crate) static MF_DECLINED: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) fn resident(width: u32, height: u32, elapsed: std::time::Duration) {
+    RESIDENT.add(u64::from(width), width, u64::from(height) * 3 / 2, elapsed, std::time::Duration::ZERO);
+}
+#[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
+static ENCODE: Surface = Surface::new();
+
+#[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
+struct Surface {
+    frames: AtomicU64,
+    bytes: AtomicU64,
+    padding: AtomicU64,
+    wait: AtomicU64,
+    fill: AtomicU64,
+}
+
+#[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
+impl Surface {
+    const fn new() -> Self {
+        Self { frames: AtomicU64::new(0), bytes: AtomicU64::new(0), padding: AtomicU64::new(0), wait: AtomicU64::new(0), fill: AtomicU64::new(0) }
+    }
+    fn add(&self, row: u64, pitch: u32, rows: u64, wait: std::time::Duration, fill: std::time::Duration) {
+        self.bytes.fetch_add(row * rows, Relaxed);
+        self.padding.fetch_add(u64::from(pitch).saturating_sub(row) * rows, Relaxed);
+        self.wait.fetch_add(wait.as_nanos() as u64, Relaxed);
+        self.fill.fetch_add(fill.as_nanos() as u64, Relaxed);
+        self.frames.fetch_add(1, Relaxed);
+    }
+}
+
+/// Producer status at the first check after Vulkan command recording.
+/// Durations are summed worker wall time, and can overlap across threads.
+#[cfg(windows)]
+pub(crate) fn plane_fence(prepare: std::time::Duration, wait: Option<std::time::Duration>, failed: bool) {
+    MF_PLANE_PREPARE_NS.fetch_add(prepare.as_nanos() as u64, Relaxed);
+    if failed {
+        MF_PLANE_FAILURES.fetch_add(1, Relaxed);
+    } else if let Some(elapsed) = wait {
+        MF_PLANE_WAIT_NS.fetch_add(elapsed.as_nanos() as u64, Relaxed);
+        MF_PLANE_WAITS.fetch_add(1, Relaxed);
+    } else {
+        MF_PLANE_READY.fetch_add(1, Relaxed);
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn decoded(width: u32, height: u32, pitch: u32, bits: u32, wait: std::time::Duration) {
+    let rows = u64::from(height) + u64::from(height.div_ceil(2));
+    DECODE.add(u64::from(width) * u64::from(bits.div_ceil(8)), pitch, rows, wait, std::time::Duration::ZERO);
+}
+
+#[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
+pub(crate) fn encoded(row: u64, pitch: u32, rows: u64, lock: std::time::Duration, fill: std::time::Duration) {
+    ENCODE.add(row, pitch, rows, lock, fill);
+}
+
+/// Unsupported backends omit their keys. The decoder counts allocated surface
+/// rows, which may extend beyond the visible rectangle.
+pub fn counters() -> Vec<(&'static str, u64)> {
+    vec![
+        #[cfg(windows)]
+        ("mfDeviceNs", MF_DEVICE_NS.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfTransformNs", MF_TRANSFORM_NS.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfOpens", MF_OPENS.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfD3D12Aware", MFT_12[0].load(Relaxed)),
+        #[cfg(windows)]
+        ("mfD3D12Unsupported", MFT_12[1].load(Relaxed)),
+        #[cfg(windows)]
+        ("mfD3D12Unknown", MFT_12[2].load(Relaxed)),
+        #[cfg(windows)]
+        ("mfResidentFrames", RESIDENT.frames.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfResidentBytes", RESIDENT.bytes.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfResidentNs", RESIDENT.wait.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfResidentDeclined", MF_DECLINED.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfDeferredFrames", MF_DEFERRED.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfDeferredBytes", MF_DEFERRED_BYTES.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfMaterializedFrames", MF_MATERIALIZED.load(Relaxed)),
+        #[cfg(windows)]
+        ("videoAdapterVendor", VIDEO_VENDOR.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfDeferredBudgetBytes", MF_BUDGET.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfImportedPlaneBytes", MF_IMPORT_LIVE.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfPeakImportedPlaneBytes", MF_IMPORT_PEAK.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfImportBudgetBytes", MF_IMPORT_LIMIT.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfBudgetDeniedImports", MF_IMPORT_DENIED.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfPressureFallbacks", MF_PRESSURE.load(Relaxed)),
+        #[cfg(windows)]
+        ("gpuLocalBudgetBytes", LOCAL_BUDGET.load(Relaxed)),
+        #[cfg(windows)]
+        ("gpuLocalUsageBytes", LOCAL_USAGE.load(Relaxed)),
+        #[cfg(windows)]
+        ("gpuSharedBufferBytes", LINK_SHARED.load(Relaxed)),
+        #[cfg(windows)]
+        ("gpuWorkingReserveBytes", LINK_WORK.load(Relaxed)),
+        #[cfg(windows)]
+        ("gpuReducedSlotRequests", LINK_SINGLE.load(Relaxed)),
+        #[cfg(windows)]
+        ("gpuWorkerHeadroomBytes", WORKER_FREE.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfDeferredByteLimitHits", MF_BYTE_LIMIT.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfPlaneFenceReady", MF_PLANE_READY.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfPlaneFenceWaits", MF_PLANE_WAITS.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfPlaneFenceWaitNs", MF_PLANE_WAIT_NS.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfPlanePrepareNs", MF_PLANE_PREPARE_NS.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfPlaneFenceFailures", MF_PLANE_FAILURES.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfDirectPlaneSplits", MF_DIRECT_SPLITS.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfDeferredFrameCapacity", MF_FRAME_CAP.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfDeferredFrameLimitHits", MF_FRAME_LIMIT.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfHeldBytes", MF_HELD_BYTES.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfPeakHeldBytes", MF_PEAK_BYTES.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfReadbacks", DECODE.frames.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfReadbackBytes", DECODE.bytes.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfPaddingBytes", DECODE.padding.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfCopyMapNs", DECODE.wait.load(Relaxed)),
+        #[cfg(windows)]
+        ("amfDeviceInputs", AMF_DEVICE.frames.load(Relaxed)),
+        #[cfg(windows)]
+        ("amfDeviceBytes", AMF_DEVICE.bytes.load(Relaxed)),
+        #[cfg(windows)]
+        ("amfDeviceWaitNs", AMF_DEVICE.wait.load(Relaxed)),
+        #[cfg(windows)]
+        ("amfDeviceCopyNs", AMF_DEVICE.fill.load(Relaxed)),
+        #[cfg(windows)]
+        ("amfDeviceDeclined", AMF_DECLINED.load(Relaxed)),
+        #[cfg(windows)]
+        ("amfLateMapBytes", AMF_LATE_MAP.load(Relaxed)),
+        #[cfg(windows)]
+        ("amfHostNv12Inputs", AMF_NV12.frames.load(Relaxed)),
+        #[cfg(windows)]
+        ("amfHostNv12Bytes", AMF_NV12.bytes.load(Relaxed)),
+        #[cfg(windows)]
+        ("amfHostNv12FillNs", AMF_NV12.fill.load(Relaxed)),
+        #[cfg(windows)]
+        ("nvencDeviceInputs", DEVICE.frames.load(Relaxed)),
+        #[cfg(windows)]
+        ("nvencDeviceBytes", DEVICE.bytes.load(Relaxed)),
+        #[cfg(windows)]
+        ("nvencDevicePaddingBytes", DEVICE.padding.load(Relaxed)),
+        #[cfg(windows)]
+        ("nvencDeviceExportNs", DEVICE.wait.load(Relaxed)),
+        #[cfg(windows)]
+        ("nvencDeviceImportNs", DEVICE.fill.load(Relaxed)),
+        #[cfg(windows)]
+        ("nvencDeviceDeclined", NV_DECLINED.load(Relaxed)),
+        #[cfg(windows)]
+        ("nvencDeviceReused", NV_REUSED.load(Relaxed)),
+        #[cfg(windows)]
+        ("nvencDeviceWaitNs", NV_WAIT.load(Relaxed)),
+        #[cfg(windows)]
+        ("nvencDeviceCopyNs", NV_COPY.load(Relaxed)),
+        #[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
+        ("nvencInputs", ENCODE.frames.load(Relaxed)),
+        #[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
+        ("nvencInputBytes", ENCODE.bytes.load(Relaxed)),
+        #[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
+        ("nvencPaddingBytes", ENCODE.padding.load(Relaxed)),
+        #[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
+        ("nvencLockNs", ENCODE.wait.load(Relaxed)),
+        #[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
+        ("nvencFillNs", ENCODE.fill.load(Relaxed)),
+    ]
+}

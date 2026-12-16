@@ -746,12 +746,25 @@ fn draw_specs(specs: &[LayerSpec], m: &Affine, out: &mut Image) {
 
 /// All layers composed into one tight image (for the GPU plan): `(image, x, y)` in output pixels.
 pub fn render_graphic_tight(item: &TrackItem, mt: Tick, canvas: (u32, u32), m: &Affine, w: usize, h: usize) -> Option<(Image, i32, i32)> {
+    render_graphic_padded(item, mt, canvas, m, (w, h), (0, 0))
+}
+
+/// Expand the cached raster union for effects, stopping at the true edges of the working image.
+/// Composite directly into the padded region so neither the tight nor a full intermediate is needed.
+pub(crate) fn render_graphic_padded(
+    item: &TrackItem,
+    mt: Tick,
+    canvas: (u32, u32),
+    m: &Affine,
+    (w, h): (usize, usize),
+    (dx, dy): (i32, i32),
+) -> Option<(Image, i32, i32)> {
     let rasters: Vec<Arc<LayerRaster>> =
         item_layer_specs(item, mt, canvas).iter().filter_map(|(_, spec)| raster_layer_cached(spec, &xform(&m.then_apply(&layer_matrix(spec))), w, h)).collect();
-    let x0 = rasters.iter().map(|r| r.x).min()?.max(0);
-    let y0 = rasters.iter().map(|r| r.y).min()?.max(0);
-    let x1 = rasters.iter().map(|r| r.x + r.img.w as i32).max()?.min(w as i32);
-    let y1 = rasters.iter().map(|r| r.y + r.img.h as i32).max()?.min(h as i32);
+    let x0 = rasters.iter().map(|r| r.x).min()?.saturating_sub(dx).max(0);
+    let y0 = rasters.iter().map(|r| r.y).min()?.saturating_sub(dy).max(0);
+    let x1 = rasters.iter().map(|r| r.x.saturating_add(r.img.w as i32)).max()?.saturating_add(dx).min(w as i32);
+    let y1 = rasters.iter().map(|r| r.y.saturating_add(r.img.h as i32)).max()?.saturating_add(dy).min(h as i32);
     if x1 <= x0 || y1 <= y0 {
         return None;
     }

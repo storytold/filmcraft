@@ -20,14 +20,19 @@
 //! decoder and Windows' software decoding is never used in its place. Streams the GPU's DXVA
 //! decoder does not list (profile, bit depth, chroma format, size) are declined up front.
 //!
-//! The readback (`gpu::Readback`, [`crate::biplanar`]) is the one GPU to CPU copy; a later
-//! zero-copy path would hand the texture to the renderer instead and keep everything else.
+//! CPU consumers use `gpu::Readback`. Opt-in resident 8-bit previews instead
+//! copy to a private NV12 texture and import it into the monitor's GPU device.
 //!
 //! The modules that call into Windows (`gpu`, `mft`) are the FFI modules of this backend
 //! (docs/adr/0001-platform-ffi.md); this one is safe code.
 
 #[allow(unsafe_code)]
 mod gpu;
+pub(crate) use gpu::selected_vendor;
+pub use gpu::{reserve_link, select_video_adapter};
+pub(crate) fn encoder_device() -> std::result::Result<windows::Win32::Graphics::Direct3D11::ID3D11Device, String> {
+    gpu::encoder_device(mft::api()?)
+}
 #[allow(unsafe_code)]
 mod mft;
 mod stream;
@@ -39,6 +44,7 @@ use filmcraft_codecs::hw::{NalCodec, StreamInfo};
 use filmcraft_codecs::{CodecError, DecodedFrame, Result, VideoDecoder};
 
 use self::gpu::{Gpu, Readback, SurfaceFormat};
+pub use self::gpu::{install_dx12, install_vulkan, open_vulkan};
 use self::mft::{MfApi, Mft, Poll};
 use self::stream::Stream;
 use crate::biplanar::{self, Geometry};
@@ -120,6 +126,7 @@ pub struct MfDecoder {
     /// `None` only after a failed reset: made again on the next sample.
     mft: Option<Mft>,
     readback: Readback,
+    deferred: Option<gpu::DeferredCache>,
     /// Presentation times of submitted access units whose picture has not come out yet.
     in_flight: Vec<i64>,
     /// The next sample must carry the parameter sets (first of a run, after a reset or flush).
@@ -147,11 +154,15 @@ impl MfDecoder {
     pub fn new(stream: impl Into<Stream>) -> std::result::Result<Self, String> {
         let stream = stream.into();
         let plan = stream.plan()?;
+        let start = Instant::now();
         let api = mft::api()?;
         let gpu = Gpu::shared(api)?;
         gpu.supports(plan.profile, plan.format, plan.size)?;
         let format = plan.format;
+        let device_time = start.elapsed();
+        let transform = Instant::now();
         let mft = Mft::new(api, &gpu, &stream.spec(format))?;
+        crate::transfers::decoder_opened(device_time, transform.elapsed());
         log::info!("hardware decoding: {} on {}", mft.name(), gpu.name());
         let geometry = stream.first_geometry(format);
         Ok(Self {
@@ -164,6 +175,7 @@ impl MfDecoder {
             gpu,
             mft: Some(mft),
             readback: Readback::default(),
+            deferred: None,
             in_flight: Vec::new(),
             need_headers: true,
             skip_rasl: false,
@@ -174,6 +186,12 @@ impl MfDecoder {
             fed: 0,
             timings: Timings::default(),
         })
+    }
+
+    /// Keep a private GPU copy of NV12 pictures until CPU pixels are requested.
+    /// Useful for sparse timeline seeks. Readback stays eager on allocation failure.
+    pub fn defer_nv12_readback(&mut self) {
+        self.deferred = Some(gpu::DeferredCache::default());
     }
 
     /// Test hook: from the `n`-th sample on, every decode fails as a lost device would.
@@ -226,6 +244,17 @@ impl MfDecoder {
                         self.check_size()?;
                     }
                     let geometry = self.geometry;
+                    if let Some(frame) = self
+                        .deferred
+                        .as_ref()
+                        .and_then(|cache| cache.retain(&self.gpu, &sample, self.format, geometry))
+                        .or_else(|| gpu::try_resident(&self.gpu, &sample, self.format, geometry))
+                    {
+                        self.timings.frames += 1;
+                        let pts = self.take_pts(t);
+                        out.push(DecodedFrame { pts, frame, draft: false });
+                        continue;
+                    }
                     let (t0, mut convert) = (Instant::now(), Duration::ZERO);
                     let frame = self.readback.read(&self.gpu, &sample, self.format, |b| {
                         let c0 = Instant::now();

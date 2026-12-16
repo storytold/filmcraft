@@ -51,6 +51,11 @@ impl FilmcraftApp {
         self.playback.playing = true;
         self.playback.speed = speed;
         self.playback.anchor_tick = self.session.playhead();
+        // A loop also enters play() again, even at unchanged speed.
+        #[cfg(all(windows, feature = "linked-preview"))]
+        if let Some(g) = self.gpu.as_mut() {
+            g.link.reset_clock(Some(self.playback.anchor_tick));
+        }
         self.playback.anchor_time = -1.0; // set when the preroll ends
         self.playback.smooth_playhead = None;
         self.playback.preroll = Some(-1.0);
@@ -131,6 +136,10 @@ impl FilmcraftApp {
 
     pub fn stop(&mut self) {
         self.playback.playing = false;
+        #[cfg(all(windows, feature = "linked-preview"))]
+        if let Some(g) = self.gpu.as_mut() {
+            g.link.reset_clock(None);
+        }
         self.playback.tts_preview = false;
         self.playback.stop_at = None;
         self.playback.rest_at = None;
@@ -257,6 +266,25 @@ impl FilmcraftApp {
         Tick::from_seconds_f64(next)
     }
 
+    // Only ordinary linked playback can use the prediction window.
+    // End points, audio health, recording and the cursor keep the raw clock.
+    #[cfg(all(windows, feature = "linked-preview"))]
+    fn linked_picture_time(&mut self, before: Tick, t: Tick, rate: filmcraft_time::FrameRate) -> Tick {
+        if self.playback.audio_clock
+                && self.playback.speed == 1.0
+                && self.ui.mode != state::Mode::Export
+                && !self.session.voiceover.recording()
+                // A pass is open on every normal play, even with no armed lanes.
+                && self.session.mixrec.gestures.is_empty()
+                && !self.session.mcrec.active()
+                && let Some(g) = self.gpu.as_mut()
+        {
+            g.link.picture_time(before, t, rate)
+        } else {
+            t
+        }
+    }
+
     /// Advance the Program playhead only while playing; owns preroll completion, audio-clock anchoring, output retry and the fallback to wall time when audio
     /// is lost or stalls.
     pub(crate) fn advance_playback(&mut self, ctx: &egui::Context) {
@@ -381,7 +409,17 @@ impl FilmcraftApp {
             self.session.set_playhead(reverse_end);
             self.stop_by_itself(ctx);
         } else {
-            self.session.set_playhead(t);
+            #[cfg(all(windows, feature = "linked-preview"))]
+            let before = self.session.playhead();
+            #[cfg(all(windows, feature = "linked-preview"))]
+            let picture = self.linked_picture_time(before, t, rate);
+            #[cfg(not(all(windows, feature = "linked-preview")))]
+            let picture = t;
+            self.session.set_playhead(picture);
+            #[cfg(all(windows, feature = "linked-preview"))]
+            if let Some(g) = self.gpu.as_mut() {
+                g.link.advance_clock(before, self.session.playhead(), self.playback.speed);
+            }
             self.playback.smooth_playhead = Some((self.smooth_playhead(t, now), now));
         }
         ctx.request_repaint();

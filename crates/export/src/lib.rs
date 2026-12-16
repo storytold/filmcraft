@@ -62,15 +62,16 @@ pub(crate) use encoders::FlacAudio;
 #[cfg(test)]
 use encoders::{aac_factory, h264_factory};
 pub use encoders::{apv_profile, dnx_profile, prores_profile};
-pub use format::{ColorSignal, DEFAULT_CRF, ExportSettings, Format, H264Pass};
+pub use format::{ColorSignal, DEFAULT_CRF, ExportSettings, Format, H264Pass, Yuv420Layout};
 use output::Out;
 pub use output::{OutputSink, path_is_file};
 #[cfg(test)]
 pub(crate) use registry::reset_frame_renderers_for_tests;
 pub use registry::{
-    AudioEncoder, AudioEncoderFactory, EncodedPacket, EncoderFactory, EncoderFrame, FrameRenderer, FrameRendererFactory, PrepareAhead, VideoEncoder, available,
-    cqp_available, encoder_registered, frame_renderer_registered, hdr_available, idle_renderer_count, register_audio_encoder, register_background_thread_start,
-    register_cqp_probe, register_encoder, register_format_probe, register_frame_renderer, register_hdr_probe, release_idle_renderers,
+    AudioEncoder, AudioEncoderFactory, EncodedPacket, EncoderFactory, EncoderFrame, FrameRenderer, FrameRendererFactory, PrepareAhead, VideoEncoder,
+    Yuv420Frame, available, cqp_available, encoder_registered, frame_renderer_registered, hdr_available, idle_renderer_count, register_audio_encoder,
+    register_background_thread_start, register_cqp_probe, register_encoder, register_format_probe, register_frame_renderer, register_hdr_probe,
+    release_idle_renderers,
 };
 use registry::{audio_factories, video_factories};
 pub(crate) use registry::{keep_idle_renderers, take_frame_renderer};
@@ -101,12 +102,16 @@ pub enum ExportError {
 
 pub type Result<T> = std::result::Result<T, ExportError>;
 
+/// Whether the linked render currently running on this worker was cancelled.
+pub use filmcraft_media::cancel::cancelled as render_cancelled;
+
 /// Shared progress/cancel state of an export job.
 #[derive(Default)]
 pub struct Progress {
     pub done: AtomicU64,
     pub total: AtomicU64,
-    pub cancel: AtomicBool,
+    /// Render workers share the live flag while a linked frame is in flight.
+    pub cancel: Arc<AtomicBool>,
     pub finished: AtomicBool,
     pub status: Mutex<String>,
     pub error: Mutex<Option<String>>,

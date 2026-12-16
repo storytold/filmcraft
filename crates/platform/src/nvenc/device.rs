@@ -18,14 +18,25 @@ mod directx {
     /// NVIDIA's PCI vendor id.
     const NVIDIA: u32 = 0x10DE;
 
-    pub struct Device(ID3D11Device);
+    pub enum Device {
+        DirectX(ID3D11Device),
+        Cuda(usize),
+    }
     impl Device {
-        pub const KIND: u32 = super::super::ffi::NV_ENC_DEVICE_TYPE_DIRECTX;
+        pub fn kind(&self) -> u32 {
+            match self {
+                Self::DirectX(_) => super::super::ffi::NV_ENC_DEVICE_TYPE_DIRECTX,
+                Self::Cuda(_) => super::super::ffi::NV_ENC_DEVICE_TYPE_CUDA,
+            }
+        }
         pub fn new() -> Result<Self, String> {
-            nvidia_device().map(Self)
+            nvidia_device().map(Self::DirectX)
         }
         pub fn as_raw(&self) -> *mut c_void {
-            self.0.as_raw()
+            match self {
+                Self::DirectX(d) => d.as_raw(),
+                Self::Cuda(ctx) => *ctx as _,
+            }
         }
     }
     /// A Direct3D 11 device on the first NVIDIA adapter (what an NVENC session is opened on).

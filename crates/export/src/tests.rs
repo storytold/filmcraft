@@ -512,6 +512,8 @@ fn gpu_hook_scenarios() {
     reuse_scenario();
     gpu_hook_rgba8_direct_bypasses();
     gpu_hook_rgba8_direct_hdr_limiter_and_fallbacks();
+    gpu_hook_rgba8_placement();
+    gpu_hook_i420_eligibility();
     crate::reset_frame_renderers_for_tests();
 }
 
@@ -786,6 +788,101 @@ fn gpu_hook_rgba8_direct_bypasses() {
     assert_eq!((f32_calls, rgba8_calls, stats.frames, stats.fallbacks), (2, 0, 2, 0), "image overlay must use float render");
 }
 
+fn gpu_hook_i420_eligibility() {
+    let nv12 = |stride, len| crate::Yuv420Frame::Nv12 { stride, bytes: Box::new(vec![0u8; len]) };
+    let plain = crate::Yuv420Frame::I420(vec![0; 36]);
+    assert!(!plain.linked());
+    let linked = crate::Yuv420Frame::LinkedI420([vec![1; 24], vec![2; 6], vec![3; 6]].concat());
+    assert!(linked.linked());
+    let (y, u, v) = linked.i420(6, 4).unwrap();
+    assert!(y.iter().all(|n| *n == 1) && u.iter().all(|n| *n == 2) && v.iter().all(|n| *n == 3));
+    assert!(linked.i420(4, 4).is_none() && linked.i420(3, 8).is_none() && linked.i420(usize::MAX, 4).is_none());
+    let frame = nv12(8, 48);
+    assert_eq!(frame.nv12(6, 4).unwrap().uv.len(), 16);
+    assert!(!frame.matches(crate::Yuv420Layout::I420, 6, 4));
+    assert!(nv12(8, 47).nv12(6, 4).is_none());
+    assert!(nv12(8, 48).nv12(2, 4).is_none(), "padding exceeds frame budget");
+    assert!(nv12(usize::MAX, 0).nv12(6, 4).is_none());
+    let (p, seq, m) = project();
+    crate::reset_frame_renderers_for_tests();
+    crate::register_frame_renderer(|| Some(Box::new(FinalFrameRenderer)));
+    let mut s = ExportSettings { format: Format::PngSequence, path: tmp("planar.png"), gpu_rendering: crate::GpuRendering::Auto, ..Default::default() };
+    let make = |s: &ExportSettings| crate::pipeline::Pipeline::new(p.clone(), seq, s, false).unwrap();
+    let pipe = make(&s);
+    assert!(pipe.supports_yuv420(0));
+    s.gpu_rendering = crate::GpuRendering::Off;
+    assert!(!make(&s).supports_yuv420(0));
+    s.gpu_rendering = crate::GpuRendering::Auto;
+    s.frame_size = Some((320, 240));
+    assert!(!make(&s).supports_yuv420(0));
+    s.frame_size = None;
+    assert!(!crate::pipeline::Pipeline::new(p.clone(), seq, &s, true).unwrap().supports_yuv420(0));
+    RGBA8_MODE.store(7, std::sync::atomic::Ordering::SeqCst);
+    assert!(pipe.try_yuv420(crate::Yuv420Layout::I420, 0, &m).is_some());
+    assert!(pipe.try_yuv420(crate::Yuv420Layout::Nv12, 0, &m).is_some());
+    s.effects.video_limiter.enabled = true;
+    assert!(make(&s).try_yuv420(crate::Yuv420Layout::I420, 0, &m).is_none());
+    s.effects.video_limiter.enabled = false;
+    s.alpha = true;
+    assert!(make(&s).try_yuv420(crate::Yuv420Layout::I420, 0, &m).is_none());
+    s.alpha = false;
+    s.effects.timecode_overlay.enabled = true;
+    assert!(make(&s).try_yuv420(crate::Yuv420Layout::I420, 0, &m).is_none());
+
+    RGBA8_MODE.store(8, std::sync::atomic::Ordering::SeqCst);
+    assert!(pipe.try_yuv420(crate::Yuv420Layout::I420, 0, &m).is_none(), "short planes rejected");
+    assert!(pipe.try_yuv420(crate::Yuv420Layout::Nv12, 0, &m).is_none(), "short NV12 rejected");
+    assert_eq!(pipe.frame(0, &m).0.len(), 320 * 180 * 4, "RGBA remains available after rejection");
+    s.effects.timecode_overlay.enabled = false;
+    crate::reset_frame_renderers_for_tests();
+    assert!(!make(&s).supports_yuv420(0), "no renderer available");
+}
+
+fn gpu_hook_rgba8_placement() {
+    // Distinct row and column values expose a crop shifted by one pixel.
+    let (p, seq, m) = project();
+    crate::reset_frame_renderers_for_tests();
+    crate::register_frame_renderer(|| Some(Box::new(FinalFrameRenderer)));
+    RGBA8_MODE.store(5, std::sync::atomic::Ordering::SeqCst);
+    RENDER_F32_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    for (w, h, scaling) in [
+        (320, 213, crate::Scaling::ScaleToFit),
+        (347, 180, crate::Scaling::ScaleToFit),
+        (297, 180, crate::Scaling::ScaleToFill),
+        (320, 141, crate::Scaling::ScaleToFill),
+    ] {
+        let s = ExportSettings {
+            format: Format::PngSequence,
+            path: tmp("placed.png"),
+            frame_size: Some((w, h)),
+            scaling,
+            gpu_rendering: crate::GpuRendering::Auto,
+            ..Default::default()
+        };
+        let pipe = crate::pipeline::Pipeline::new(p.clone(), seq, &s, false).unwrap();
+        let (rgba, _) = pipe.frame(0, &m);
+        let (ox, oy) = ((w as i64 - 320) / 2, (h as i64 - 180) / 2);
+        let mut expected = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let (sx, sy) = (x as i64 - ox, y as i64 - oy);
+                expected.extend_from_slice(&if (0..320).contains(&sx) && (0..180).contains(&sy) { [sx as u8, sy as u8, 40, 255] } else { [0, 0, 0, 255] });
+            }
+        }
+        assert!(rgba == expected, "opaque placement at {w}x{h}");
+    }
+    assert_eq!(RENDER_F32_CALLS.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(gpu_render_stats().fallbacks, 0);
+
+    // Reject a renderer returning the final size instead of the full render size.
+    let configure = |s: &mut ExportSettings| {
+        s.frame_size = Some((319, 180));
+        s.scaling = crate::Scaling::ScaleToFill;
+    };
+    let (float, direct, stats) = run_final_renderer_with_settings(&p, seq, &m, "placed-short", 6, &configure);
+    assert_eq!((float, direct, stats.frames, stats.fallbacks), (0, 2, 0, 2));
+}
+
 fn gpu_hook_rgba8_direct_hdr_limiter_and_fallbacks() {
     let (p, seq, m) = project();
     let run = |name: &str, mode: u8, configure: &dyn Fn(&mut ExportSettings)| run_final_renderer_with_settings(&p, seq, &m, name, mode, configure);
@@ -859,6 +956,36 @@ static RGBA8_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::ne
 struct FinalFrameRenderer;
 
 impl FrameRenderer for FinalFrameRenderer {
+    fn supports_yuv420(&self) -> bool {
+        true
+    }
+
+    fn render_yuv420(
+        &mut self,
+        layout: crate::Yuv420Layout,
+        _project: &Project,
+        _seq: ItemId,
+        _t: Tick,
+        _opts: filmcraft_render::RenderOptions,
+        _sources: &dyn SourceProvider,
+    ) -> Option<(usize, usize, crate::Yuv420Frame)> {
+        let len = match RGBA8_MODE.load(std::sync::atomic::Ordering::SeqCst) {
+            7 => 320 * 180 * 3 / 2,
+            8 => 320 * 180,
+            _ => return None,
+        };
+        let bytes = vec![128u8; len];
+        let frame = match layout {
+            crate::Yuv420Layout::I420 => crate::Yuv420Frame::I420(bytes),
+            crate::Yuv420Layout::Nv12 => crate::Yuv420Frame::Nv12 { stride: 320, bytes: Box::new(bytes) },
+        };
+        Some((320, 180, frame))
+    }
+
+    fn supports_rgba8_placement(&self) -> bool {
+        matches!(RGBA8_MODE.load(std::sync::atomic::Ordering::SeqCst), 5 | 6)
+    }
+
     fn render(
         &mut self,
         _project: &Project,
@@ -888,7 +1015,8 @@ impl FrameRenderer for FinalFrameRenderer {
         RENDER_RGBA8_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         match RGBA8_MODE.load(std::sync::atomic::Ordering::SeqCst) {
             1 => None,
-            2 => Some((319, 180, [10u8, 200, 30, 255].repeat(319 * 180))),
+            2 | 6 => Some((319, 180, [10u8, 200, 30, 255].repeat(319 * 180))),
+            5 => Some((320, 180, (0..180).flat_map(|y| (0..320).flat_map(move |x| [x as u8, y as u8, 40, 255])).collect())),
             3 => Some((320, 180, vec![10u8; 16])),
             4 => Some((320, 180, [250u8, 250, 250, 255].repeat(320 * 180))),
             _ => Some((320, 180, [10u8, 200, 30, 255].repeat(320 * 180))),

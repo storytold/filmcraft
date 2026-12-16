@@ -1,0 +1,637 @@
+//! Experimental Program monitor. Only metadata crosses the control pipe.
+//! Retain at most one submitted frame. While it runs, later paints simply
+//! replace the demand. A stale seek is retired without touching the display.
+use crate::{
+    FilmcraftApp, FrameKey,
+    frames::{GpuPlan, Lookback, PlaybackWindow},
+};
+use filmcraft_time::{FrameRate, Tick};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
+
+use craft_gpu_link::Client;
+
+// An older revision, a different scale or a direction change must never
+// trigger a prediction for the wrong frame.
+fn lag(done: FrameKey, due: FrameKey, next: FrameKey) -> u64 {
+    if (FrameKey { frame: due.frame, ..done }) != due || (FrameKey { frame: due.frame, ..next }) != due {
+        return 0;
+    }
+    lag_steps(done.frame, due.frame, next.frame)
+}
+
+fn lag_steps(done: i64, due: i64, next: i64) -> u64 {
+    match next.checked_sub(due) {
+        Some(1) if done < due => due.abs_diff(done),
+        Some(-1) if done > due => due.abs_diff(done),
+        _ => 0,
+    }
+}
+
+// Only a frame between the last displayed picture and the playhead can
+// advance playback. A jump past the displayed picture starts a new window.
+fn advances(candidate: i64, due: i64, shown: Option<i64>, back: Lookback) -> bool {
+    let behind = |frame| if back.dir < 0 { frame > due } else { frame < due };
+    behind(candidate)
+        && candidate.abs_diff(due) <= back.frames.max(0) as u64
+        && shown.is_none_or(|old| !behind(old) && old != due || candidate.abs_diff(due) < old.abs_diff(due))
+}
+
+fn useful(candidate: FrameKey, due: FrameKey, shown: Option<FrameKey>, playback: Option<Lookback>) -> bool {
+    if candidate == due {
+        return true;
+    }
+    let same_view = |k| (FrameKey { frame: due.frame, ..k }) == due;
+    same_view(candidate) && playback.is_some_and(|back| advances(candidate.frame, due.frame, shown.filter(|&k| same_view(k)).map(|k| k.frame), back))
+}
+
+// Bounded, opt-in. Time until consumption includes intentional waits for
+// the playback clock. A successful poll includes display command encoding.
+// These are wall times, not GPU timestamps. Sort only on a stats request.
+#[derive(Default)]
+struct PlaybackTimings {
+    samples: std::collections::VecDeque<[u64; 6]>,
+    count: u64,
+}
+impl PlaybackTimings {
+    fn record(&mut self, times: [u64; 6]) {
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*TRACE.get_or_init(|| std::env::var_os("CRAFT_GPU_TRACE_MS").is_some()) {
+            return;
+        }
+        if self.samples.len() >= 256 {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(times);
+        self.count += 1;
+    }
+
+    fn stats(&self) -> Value {
+        if self.samples.is_empty() {
+            return Value::Null;
+        }
+        let distribution = |index: usize| {
+            let mut values: Vec<_> = self.samples.iter().map(|r| r[index]).collect();
+            values.sort_unstable();
+            let pct = |percent: usize| values[(percent * values.len()).div_ceil(100) - 1];
+            json!({"median":pct(50),"p95":pct(95)})
+        };
+        json!({"count":self.count,"window":self.samples.len(),"publishNs":distribution(0),
+            "untilConsumedNs":distribution(1),"displayPollNs":distribution(2),
+            "pipeReplyNs":distribution(3),"gpuSubmitNs":distribution(4),"readyToPollNs":distribution(5)})
+    }
+}
+struct Pending {
+    key: FrameKey,
+    revision: u64,
+    run: u64,
+    size: (u32, u32),
+    started: Instant,
+    publish_ns: u64,
+    direction: Option<i64>,
+    predicted: bool,
+    cpu: bool,
+}
+impl Pending {
+    fn can_show(&self, revision: u64, run: u64, due: FrameKey, shown: Option<FrameKey>, playback: Option<Lookback>) -> bool {
+        self.revision == revision
+            && (self.key == due || (self.run == run && self.direction == playback.map(|back| back.dir) && useful(self.key, due, shown, playback)))
+    }
+}
+struct Session {
+    client: Client,
+    wake_installed: bool,
+    pending: Option<Pending>,
+    path: PathBuf,
+    modified: SystemTime,
+    checked: Instant,
+}
+type Reopen = fn() -> Result<(Client, PathBuf), String>;
+#[derive(Default)]
+pub(crate) struct Preview {
+    reopen: Option<Reopen>,
+    suspended: bool,
+    pauses: u64,
+    resumes: u64,
+    session: Option<Session>,
+    run: u64,
+    // Start and latest snapped playhead written by the transport, not the
+    // smoothed timeline cursor. A seek can occur between any two paints.
+    clock: Option<(Tick, Tick)>,
+    scheduled: Option<(FrameKey, PlaybackWindow)>,
+    coalesced_schedules: u64,
+    submitted: u64,
+    prefetched: u64,
+    late: u64,
+    missed_steps: u64,
+    audio_jumps: u64,
+    retained_predictions: u64,
+    max_boundary_overrun: Tick,
+    replies_without_plan: u64,
+    no_plan: u64,
+    no_exact_plan: u64,
+    max_paint_gap_ns: u64,
+    last_paint: Option<Instant>,
+    playback: PlaybackTimings,
+    discarded: PlaybackTimings,
+    recoveries: u64,
+    completed: u64,
+    shown: u64,
+    skipped: u64,
+    failures: u64,
+    revision: u64,
+    shown_revision: u64,
+    validation_hash: Option<u64>,
+    validation_reads: u64,
+    bytes: u64,
+    elapsed_ns: u64,
+    max_ns: u64,
+    frame: Option<i64>,
+    size: (u32, u32),
+}
+impl Preview {
+    pub(crate) fn reset_clock(&mut self, start: Option<Tick>) {
+        self.run = self.run.wrapping_add(1);
+        self.clock = start.map(|tick| (tick, tick));
+        self.scheduled = None;
+    }
+
+    /// The device reports whole audio buffers. A refresh just before a video
+    /// boundary followed by one just after the next can skip a waiting picture.
+    /// Allow a single intervening prediction a short grace period. Always use
+    /// absolute device time for the limit so corrections cannot accumulate.
+    pub(crate) fn picture_time(&mut self, before: Tick, audio: Tick, rate: FrameRate) -> Tick {
+        let Some(p) = self.session.as_ref().and_then(|s| s.pending.as_ref()) else { return audio };
+        self.retime_prediction(before, audio, rate, p.predicted && p.run == self.run && p.revision == self.revision && p.direction == Some(1), p.key.frame)
+    }
+
+    fn retime_prediction(&mut self, before: Tick, audio: Tick, rate: FrameRate, current: bool, prediction: i64) -> Tick {
+        if self.clock.map(|(_, expected)| expected) != Some(before) || rate.frames_between(before, audio) != 2 {
+            return audio;
+        }
+        self.audio_jumps += 1;
+        let overrun = audio - rate.snap(audio);
+        let grace = Tick((rate.frame_duration().0 / 3).min(Tick::from_seconds_f64(0.010).0));
+        if !current || prediction != rate.frame_at(before).saturating_add(1) || overrun > grace {
+            return audio;
+        }
+        self.retained_predictions += 1;
+        self.max_boundary_overrun = self.max_boundary_overrun.max(overrun);
+        rate.tick_of(prediction)
+    }
+
+    pub(crate) fn advance_clock(&mut self, before: Tick, after: Tick, speed: f64) {
+        if let Some((start, expected)) = self.clock
+            && before == expected
+            && (if speed < 0.0 { after <= before } else { after >= before })
+        {
+            self.clock = Some((start, after));
+        } else {
+            self.reset_clock(Some(after));
+        }
+    }
+
+    // A linked result may take much longer than a FilmCraft source fetch.
+    // Only completed work gets this wider window. Without a verified clock,
+    // keep the normal source lookback. Never cross the start of this run.
+    fn completion_window(&mut self, playhead: Option<Tick>, rate: FrameRate, due: i64, playback: Option<Lookback>) -> Option<Lookback> {
+        let Some((start, expected)) = self.clock else { return playback };
+        if playhead != Some(expected) || rate.frame_at(expected) != due {
+            self.reset_clock(None);
+            // A direct seek after the clock advanced: only ask for the new
+            // position on this paint. The next clock tick starts another run.
+            return playback.map(|back| Lookback { frames: 0, ..back });
+        }
+        let first = rate.frame_at(start);
+        playback.map(|back| Lookback { frames: if back.dir < 0 { first.saturating_sub(due) } else { due.saturating_sub(first) }, dir: back.dir })
+    }
+
+    pub(crate) fn suspended(&self) -> bool {
+        self.suspended
+    }
+    pub fn active(&self) -> bool {
+        self.session.is_some()
+    }
+    // A reply or a completed prefetch wakes the monitor again at the same
+    // playhead. Poll every time, but avoid walking the whole prefetch queue
+    // again when the exact plan is cached. A miss always retries the queue.
+    pub(crate) fn needs_schedule(&mut self, demand: Option<(FrameKey, PlaybackWindow)>, exact: bool) -> bool {
+        let repeated = exact && demand.is_some() && self.scheduled == demand;
+        self.scheduled = demand;
+        self.coalesced_schedules += u64::from(repeated);
+        demand.is_some() && !repeated
+    }
+    pub fn stats(&self) -> Value {
+        json!({"audioTwoFrameSteps":self.audio_jumps,"retainedPredictions":self.retained_predictions,"maxBoundaryOverrunMs":self.max_boundary_overrun.seconds()*1000.0,
+               "discardedTiming":self.discarded.stats(),"coalescedSchedules":self.coalesced_schedules,"noPlanPolls":self.no_plan,"inexactPlanPolls":self.no_exact_plan,
+               "repliesWithoutPlan":self.replies_without_plan,"maxPaintGapNs":self.max_paint_gap_ns,"suspended":self.suspended,"pauses":self.pauses,"resumes":self.resumes,"late":self.late,"missedSteps":self.missed_steps,"playbackTiming":self.playback.stats(),"recoveryRequests":self.recoveries,"active":self.active(),"prefetched":self.prefetched,"submitted":self.submitted,"completed":self.completed,"shown":self.shown,
+               "skipped":self.skipped,"failures":self.failures,"revision":self.revision,"shownRevision":self.shown_revision,
+               "bytesPerDirection":self.bytes,"transport":self.session.as_ref().map(|s| if s.client.receives_frames() {"shared-device"}else{"local-wgpu"}),
+               "ipcPayload":self.session.as_ref().map(|s| if s.client.receives_frames() {"none"}else{"parameters"}),
+               "transfers":self.session.as_ref().map(|s|s.client.transfers()),"responseNs":self.elapsed_ns,"maxResponseNs":self.max_ns,
+               "frame":self.frame,"size":self.size,"validationHash":self.validation_hash,"validationReads":self.validation_reads})
+    }
+}
+impl FilmcraftApp {
+    /// Release the link buffers while a foreground export owns
+    /// the device. Retain the last display texture, not the live worker.
+    pub(crate) fn prioritize_export(&mut self, exporting: bool, ctx: &egui::Context) {
+        let Some(g) = self.gpu.as_mut() else { return };
+        let Some(reopen) = g.link.reopen else { return };
+        if exporting == g.link.suspended {
+            return;
+        }
+        g.link.suspended = exporting;
+        if exporting {
+            self.frames.stop_prefetch();
+            g.link.last_paint = None;
+            g.link.scheduled = None;
+            g.link.pauses += 1;
+            if let Some(s) = g.link.session.take() {
+                if s.pending.is_some() {
+                    g.link.skipped += 1;
+                }
+                drop(s);
+            }
+        } else {
+            // The callback retires the export worker before allocating the
+            // preview pair. Reopen from disk even if the playhead did not move.
+            g.last_key = None;
+            g.link.shown_revision = 0;
+            g.link.validation_hash = None;
+            let result = reopen();
+            if result.is_ok() {
+                g.link.resumes += 1;
+            }
+            self.install_preview(result, Some(reopen));
+        }
+        ctx.request_repaint();
+    }
+    pub fn install_preview(&mut self, link: Result<(Client, PathBuf), String>, reopen: Option<Reopen>) {
+        let session = link.and_then(|(client, path)| {
+            let modified = path.metadata().and_then(|m| m.modified()).map_err(|e| e.to_string())?;
+            Ok(Session { client, wake_installed: false, path, modified, checked: Instant::now(), pending: None })
+        });
+        match (self.gpu.as_mut(), session) {
+            (Some(g), Ok(s)) => {
+                g.link.session = Some(s);
+                g.link.scheduled = None;
+                g.link.reopen = reopen;
+                g.link.revision = g.link.revision.saturating_add(1);
+                if reopen.is_none() {
+                    self.status(tl!("Linked effects are active in GPU preview only. Exports exclude them."));
+                }
+            }
+            (g, other) => {
+                if let Err(e) = other {
+                    log::warn!("Linked preview unavailable: {e}");
+                }
+                if let Some(g) = g {
+                    g.link.reopen = reopen;
+                    g.link.failures += 1;
+                }
+                self.status(tl!("Linked preview unavailable. Showing the original sequence."));
+            }
+        }
+    }
+
+    pub(crate) fn linked_picture(
+        &mut self,
+        ctx: &egui::Context,
+        key: FrameKey,
+        rate: filmcraft_time::FrameRate,
+        found: Option<(FrameKey, &GpuPlan)>,
+        playback: Option<Lookback>,
+        next: Option<FrameKey>,
+    ) -> (Option<egui::TextureId>, Option<FrameKey>) {
+        let Some(g) = self.gpu.as_mut() else { return (None, None) };
+        let started = Instant::now();
+        let link = &mut g.link;
+        let playing = playback.is_some();
+        let direction = playback.map(|back| back.dir);
+        let completion = link.completion_window(playing.then(|| self.session.playhead()), rate, key.frame, playback);
+        let request_window = playback.zip(completion).map(|(back, run)| Lookback { frames: back.frames.min(run.frames), ..back });
+        if playing {
+            if let Some(last) = link.last_paint.replace(started) {
+                link.max_paint_gap_ns = link.max_paint_gap_ns.max(started.duration_since(last).as_nanos() as u64);
+            }
+            link.no_plan += u64::from(found.is_none());
+            link.no_exact_plan += u64::from(found.is_some_and(|(k, _)| k != key));
+        } else {
+            link.last_paint = None;
+        }
+        let mut finished = None;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> craft_gpu_link::Result<()> {
+            if g.broken.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("GPU unavailable".into());
+            }
+            let s = link.session.as_mut().ok_or("linked preview closed")?;
+            if s.checked.elapsed() >= Duration::from_millis(200) {
+                s.checked = Instant::now();
+                let modified = s.path.metadata()?.modified()?;
+                if modified != s.modified {
+                    link.revision += 1;
+                    s.modified = modified;
+                }
+            }
+            if let Some(p) = &s.pending {
+                // Keep the result in its slot until the clock requests this picture.
+                // A seek, paused monitor or changed project retires the prediction.
+                let shown = g.last_key.filter(|_| link.shown_revision == link.revision);
+                // A seek can turn a normal in-flight frame into the clock's
+                // next frame. Only hold intentional predictions, including
+                // recovery after a late frame, until the clock advances.
+                if p.predicted && p.run == link.run && direction == p.direction && next == Some(p.key) && p.revision == link.revision {
+                    return Ok(());
+                }
+                // A stale reply must still release the shared buffer. Skip only
+                // the display work, never the poll that reclaims the submission.
+                let current = p.can_show(link.revision, link.run, key, shown, completion);
+                let mut display = None;
+                let poll_started = Instant::now();
+                let mut phases = None;
+                if !s.client.poll_timed(
+                    |buffer| {
+                        if current {
+                            display = g.compositor.display_linear_buffer(p.size.0, p.size.1, buffer);
+                        }
+                    },
+                    |times| phases = Some(times),
+                )? {
+                    return Ok(());
+                }
+                let display_ns = poll_started.elapsed().as_nanos() as u64;
+                let latency = p.started.elapsed().as_nanos() as u64;
+                if (!current || p.direction.is_some())
+                    && let Some((sent, received, ready)) = phases
+                {
+                    let timings = if current { &mut link.playback } else { &mut link.discarded };
+                    timings.record([
+                        p.publish_ns,
+                        latency,
+                        display_ns,
+                        received.duration_since(sent).as_nanos() as u64,
+                        ready.duration_since(received).as_nanos() as u64,
+                        poll_started.saturating_duration_since(ready).as_nanos() as u64,
+                    ]);
+                }
+                link.elapsed_ns += latency;
+                link.max_ns = link.max_ns.max(latency);
+                link.completed += 1;
+                link.replies_without_plan += u64::from(found.is_none());
+                link.bytes += u64::from(p.size.0) * u64::from(p.size.1) * 16;
+                if current {
+                    let view = display.ok_or("invalid returned image")?;
+                    // Optional parity check, once per saved edit while paused. The
+                    // compositor counts these reads separately from the GPU exchange.
+                    if !playing && link.shown_revision != p.revision && std::env::var_os("FILMCRAFT_LINK_VERIFY").as_deref() == Some(std::ffi::OsStr::new("1"))
+                    {
+                        use std::hash::{DefaultHasher, Hasher};
+                        let (_, _, pixels) = g.compositor.read_output().ok_or("linked preview validation failed")?;
+                        let mut hash = DefaultHasher::new();
+                        hash.write(&pixels);
+                        link.validation_hash = Some(hash.finish());
+                        link.validation_reads += 1;
+                    }
+                    let behind = next.map_or(0, |n| lag(p.key, key, n));
+                    if playing && behind > 0 {
+                        link.late += u64::from(behind == 1);
+                        link.missed_steps = link.missed_steps.saturating_add(behind);
+                    }
+                    link.shown += 1;
+                    link.shown_revision = p.revision;
+                    link.size = p.size;
+                    link.frame = Some(p.key.frame);
+                    finished = Some((p.key, view, p.size, p.cpu));
+                } else {
+                    link.skipped += 1;
+                }
+                s.pending = None;
+            }
+            let shown = finished.as_ref().map(|(k, _, _, _)| *k).or(g.last_key);
+            // The frame server already prepares the next plan. Use it as soon
+            // as the current image has been consumed, without a second decode.
+            let ahead;
+            let exact = shown == Some(key) && link.shown_revision == link.revision;
+            // If a picture arrived late, submitting the already due frame
+            // can keep the monitor a whole refresh behind indefinitely. Only
+            // predict a cached plan in the current playback direction.
+            let recover = playing
+                && link.shown_revision == link.revision
+                && finished.as_ref().zip(next).is_some_and(|((done, ..), n)| lag(*done, key, n) > 0)
+                && std::env::var("FILMCRAFT_LINK_CATCHUP").as_deref() != Ok("0");
+            let (request, source) = if (exact || recover)
+                && let Some(next) = next
+                && let Some(cached) = self.frames.get_plan(&next)
+            {
+                ahead = cached;
+                link.prefetched += 1;
+                if recover {
+                    link.recoveries += 1;
+                }
+                (next, ahead.as_ref())
+            } else if exact {
+                return Ok(());
+            } else if let Some((candidate, plan)) = found {
+                // A lookback plan must retain its own time and must never
+                // overwrite the requested paused frame, quality or revision.
+                if !useful(candidate, key, shown.filter(|_| link.shown_revision == link.revision), request_window) {
+                    return Ok(());
+                }
+                (candidate, plan)
+            } else {
+                return Ok(());
+            };
+            let tick = rate.tick_of(request.frame).0;
+            if !s.wake_installed {
+                let repaint = ctx.clone();
+                s.client.on_preview_ready(move || repaint.request_repaint());
+                s.wake_installed = true;
+            }
+            let publish = Instant::now();
+            let size = s.client.begin(tick, link.revision, |buffer| g.compositor.render_linear_prepared(&source.plan, Some(&source.prepared), buffer))?;
+            s.pending = Some(Pending {
+                key: request,
+                size,
+                revision: link.revision,
+                run: link.run,
+                publish_ns: publish.elapsed().as_nanos() as u64,
+                started: Instant::now(),
+                direction,
+                predicted: Some(request) == next,
+                cpu: matches!(source.plan, filmcraft_render::plan::FramePlan::Image(_)),
+            });
+            link.submitted += 1;
+            Ok(())
+        }));
+        if !matches!(result, Ok(Ok(()))) {
+            if let Ok(Err(e)) = result {
+                log::warn!("Linked preview disconnected: {e}");
+            }
+            link.session = None;
+            link.failures += 1;
+            g.last_key = None;
+            self.status(tl!("Linked preview disconnected. Showing the original sequence."));
+            return found
+                .and_then(|(candidate, plan)| self.gpu_present(candidate, plan).map(|(id, _)| (id, candidate)))
+                .map_or((None, None), |(id, candidate)| (Some(id), Some(candidate)));
+        }
+        // The reply thread wakes us on release. Keep a bounded watchdog
+        // for disconnects, timeouts and edits to a paused composition.
+        ctx.request_repaint_after(Duration::from_millis(200));
+        if let Some((shown, view, size, cpu)) = finished {
+            return self.bind_gpu_frame(shown, view, size, started.elapsed(), cpu).map_or((None, None), |(id, _)| (Some(id), Some(shown)));
+        }
+        (g.texture, g.last_key)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn pending(frame: i64, run: u64, dir: i64) -> Pending {
+        Pending {
+            key: FrameKey { target: crate::frames::Target::Sequence(filmcraft_project::ItemId(1)), frame, size: 1000, revision: 1, draft: false },
+            revision: 2,
+            run,
+            size: (1920, 1080),
+            started: Instant::now(),
+            publish_ns: 0,
+            direction: Some(dir),
+            predicted: true,
+            cpu: false,
+        }
+    }
+
+    #[test]
+    fn buffered_audio_keeps_the_intervening_picture_without_accumulating_delay() {
+        let rate = FrameRate::FPS_30;
+        let mut link = Preview::default();
+        let start = rate.tick_of(22);
+        link.reset_clock(Some(start));
+        let audio = rate.tick_of(24) + Tick::from_seconds_f64(0.004);
+        let picture = link.retime_prediction(start, audio, rate, true, 23);
+        assert_eq!(picture, rate.tick_of(23));
+        link.advance_clock(start, picture, 1.0);
+        // The next refresh is still within frame 24. Return to the unmodified clock.
+        let next = rate.tick_of(24) + Tick::from_seconds_f64(0.028);
+        assert_eq!(link.retime_prediction(picture, next, rate, true, 24), next);
+        for (clock, current, frame) in [
+            (rate.tick_of(25) + Tick::from_seconds_f64(0.020), true, 24),
+            (rate.tick_of(26), true, 24),
+            (rate.tick_of(25), false, 24),
+            (rate.tick_of(25), true, 22),
+        ] {
+            assert_eq!(link.retime_prediction(picture, clock, rate, current, frame), clock);
+        }
+        link.reset_clock(None);
+        assert_eq!(link.retime_prediction(start, audio, rate, true, 23), audio);
+    }
+
+    #[test]
+    fn slow_completed_pictures_can_advance_but_never_rewind_playback() {
+        let rate = FrameRate::FPS_24;
+        for dir in [1, -1] {
+            let mut link = Preview::default();
+            let start = rate.tick_of(100);
+            let due = 100 + 50 * dir;
+            link.reset_clock(Some(start));
+            let p = pending(100 + dir, link.run, dir);
+            link.advance_clock(start, rate.tick_of(due), dir as f64);
+            let back = Some(Lookback { frames: 2, dir });
+            let done = link.completion_window(Some(rate.tick_of(due)), rate, due, back);
+            let key = |frame| FrameKey { frame, ..p.key };
+            assert!(!useful(p.key, key(due), Some(key(100)), back), "do not start this old a plan");
+            assert!(p.can_show(2, link.run, key(due), Some(key(100)), done), "two seconds of continuous playback");
+            for shown in [p.key.frame, 100 + 2 * dir, due] {
+                assert!(!p.can_show(2, link.run, key(due), Some(key(shown)), done));
+            }
+            assert!(!p.can_show(3, link.run, key(due), None, done));
+            assert!(!p.can_show(2, link.run, FrameKey { revision: 2, ..key(due) }, None, done));
+            assert!(!p.can_show(2, link.run, FrameKey { size: 500, ..key(due) }, None, done));
+            assert!(!p.can_show(2, link.run, key(due), None, None));
+            assert!(!p.can_show(2, link.run, FrameKey { size: 500, ..p.key }, None, None));
+            assert!(p.can_show(2, link.run, p.key, None, None));
+        }
+    }
+
+    #[test]
+    fn seeks_restarts_and_loops_retire_in_flight_predictions() {
+        let rate = FrameRate::FPS_24;
+        let back = Some(Lookback::backward(2));
+        let mut link = Preview::default();
+        let start = rate.tick_of(10);
+        let now = rate.tick_of(12);
+        for change in 0..4 {
+            link.reset_clock(Some(start));
+            let p = pending(11, link.run, 1);
+            match change {
+                0 => link.advance_clock(rate.tick_of(3), now, 1.0),    // seek before clock advance
+                1 => link.advance_clock(start, rate.tick_of(11), 1.0), // seek detected at paint
+                2 => {
+                    link.reset_clock(None);
+                    link.reset_clock(Some(start));
+                    link.advance_clock(start, now, 1.0);
+                }
+                _ => {
+                    link.reset_clock(Some(start)); // loop to the same In
+                    link.advance_clock(start, now, 1.0);
+                }
+            }
+            let done = link.completion_window(Some(now), rate, 12, back);
+            let due = FrameKey { frame: 12, ..p.key };
+            assert!(!p.can_show(2, link.run, due, None, done), "change {change} must retire even a one-frame-old result");
+        }
+    }
+
+    #[test]
+    fn only_a_repeat_paint_with_an_exact_plan_can_skip_the_queue() {
+        let mut link = Preview::default();
+        let key = FrameKey { target: crate::frames::Target::Sequence(filmcraft_project::ItemId(1)), frame: 9, size: 500, revision: 1, draft: true };
+        let window = PlaybackWindow { speed: 1.0, preroll: false, last: 40 };
+        let playing = Some((key, window));
+        assert!(link.needs_schedule(playing, true));
+        assert!(!link.needs_schedule(playing, true));
+        assert!(link.needs_schedule(playing, false), "retry a missing or inexact plan");
+        assert!(link.needs_schedule(Some((key, PlaybackWindow { last: 15, ..window })), true), "new loop boundary");
+        let reverse = PlaybackWindow { speed: -1.0, last: 15, ..window };
+        assert!(link.needs_schedule(Some((key, reverse)), true));
+        let seek = FrameKey { frame: 3, ..key };
+        assert!(link.needs_schedule(Some((seek, reverse)), true));
+        let full = FrameKey { size: 1000, draft: false, ..seek };
+        assert!(link.needs_schedule(Some((full, reverse)), true));
+        let edit = Some((FrameKey { revision: 2, ..full }, reverse));
+        assert!(link.needs_schedule(edit, true));
+        assert!(!link.needs_schedule(None, true), "pause or preroll resets the playback window");
+        assert!(link.needs_schedule(edit, true));
+        assert_eq!(link.coalesced_schedules, 1);
+    }
+
+    #[test]
+    fn delayed_plans_must_advance_the_picture_in_either_direction() {
+        for dir in [1, -1] {
+            let back = Lookback { frames: 4, dir };
+            let due = 12;
+            let shown = due - 2 * dir;
+            assert!(advances(due - dir, due, Some(shown), back));
+            assert!(!advances(shown, due, Some(shown), back));
+            assert!(!advances(shown - dir, due, Some(shown), back));
+            assert!(!advances(due + dir, due, None, back));
+            assert!(!advances(due - dir, due, Some(due), back));
+            assert!(!advances(due - 5 * dir, due, None, back));
+            assert!(advances(due - dir, due, Some(due + 10 * dir), back), "seek across the displayed picture");
+        }
+    }
+
+    #[test]
+    fn only_a_late_result_in_the_current_direction_needs_catchup() {
+        assert_eq!(lag_steps(9, 10, 11), 1);
+        assert_eq!(lag_steps(13, 10, 9), 3);
+        assert_eq!(lag_steps(10, 10, 11), 0);
+        assert_eq!(lag_steps(9, 10, 9), 0);
+        assert_eq!(lag_steps(11, 10, 11), 0);
+        assert_eq!(lag_steps(9, 10, 20), 0);
+        assert_eq!(lag_steps(i64::MAX, i64::MIN, i64::MAX), 0);
+    }
+}

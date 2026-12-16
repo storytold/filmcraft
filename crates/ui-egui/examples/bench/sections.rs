@@ -34,6 +34,10 @@ fn gpu_export_frame_renderer_factory() -> Option<Box<dyn filmcraft_export::Frame
             self.0.caps()
         }
 
+        fn supports_rgba8_placement(&self) -> bool {
+            true
+        }
+
         fn render_rgba8(
             &mut self,
             project: &filmcraft_project::Project,
@@ -43,6 +47,30 @@ fn gpu_export_frame_renderer_factory() -> Option<Box<dyn filmcraft_export::Frame
             sources: &dyn filmcraft_render::SourceProvider,
         ) -> Option<(usize, usize, Vec<u8>)> {
             self.0.render_rgba8(project, seq, t, opts, sources)
+        }
+
+        fn supports_yuv420(&self) -> bool {
+            true
+        }
+
+        fn render_yuv420(
+            &mut self,
+            layout: filmcraft_export::Yuv420Layout,
+            project: &filmcraft_project::Project,
+            seq: ItemId,
+            t: Tick,
+            opts: filmcraft_render::RenderOptions,
+            sources: &dyn filmcraft_render::SourceProvider,
+        ) -> Option<(usize, usize, filmcraft_export::Yuv420Frame)> {
+            match layout {
+                filmcraft_export::Yuv420Layout::I420 => {
+                    self.0.render_i420(project, seq, t, opts, sources).map(|(w, h, data)| (w, h, filmcraft_export::Yuv420Frame::I420(data)))
+                }
+                filmcraft_export::Yuv420Layout::Nv12 => self
+                    .0
+                    .render_nv12_mapped(project, seq, t, opts, sources)
+                    .map(|(w, h, stride, bytes)| (w, h, filmcraft_export::Yuv420Frame::Nv12 { stride, bytes: Box::new(bytes) })),
+            }
         }
     }
     filmcraft_gpu::ExportRenderer::new().map(|r| Box::new(R(r)) as Box<dyn filmcraft_export::FrameRenderer>)
@@ -633,6 +661,7 @@ pub fn export(o: &Opts) -> Vec<Value> {
         let mut frames = 0i64;
         let hw0 = filmcraft_engine::export::hw_encode_stats();
         let gpu0 = filmcraft_engine::export::gpu_render_stats();
+        let mut readbacks = Vec::new();
         // The engine's headless session does not register the app's GPU export renderer; the bench
         // does it here so `--gpu-rendering auto` measures the GPU path (and the row reports the
         // frames it actually rendered on the GPU).
@@ -686,6 +715,14 @@ pub fn export(o: &Opts) -> Vec<Value> {
             eprintln!("  [stages for {id}, ms] {}", stages.join(", "));
             let lock_wait = filmcraft_export::export_lock_wait();
             let gpu_timings = filmcraft_gpu::export_renderer::timing::get();
+            // The benchmark resets export timings before each repeat. Keep
+            // these samples in the same order as runs_s, including fallbacks.
+            readbacks.push(
+                filmcraft_gpu::export_renderer::timing::counters()
+                    .into_iter()
+                    .filter(|(k, _)| k.starts_with("readback") || k.starts_with("i420") || k.starts_with("nv12"))
+                    .collect::<std::collections::BTreeMap<_, _>>(),
+            );
             if gpu_timings.frames > 0 {
                 let f = gpu_timings.frames as f64;
                 eprintln!(
@@ -713,6 +750,7 @@ pub fn export(o: &Opts) -> Vec<Value> {
             "scene": id, "format": label, "frames": frames, "seconds": best, "fps": frames as f64 / best,
             "realtime": frames as f64 / best / FrameRate::FPS_23_976.as_f64(), "cpu_ms_per_frame": median(&cpu),
             "mbytes": bytes as f64 / 1e6, "runs_s": runs, "load": load_avg(),
+            "gpu_readback_runs": readbacks,
             // pictures encoded by a hardware encoder during this row (zero with --hw off or where there is none)
             "hw_frames": filmcraft_engine::export::hw_encode_stats().frames.saturating_sub(hw0.frames),
             // frames composited by the GPU export renderer (zero with --gpu-rendering off or where there is no adapter)

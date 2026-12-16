@@ -130,11 +130,54 @@ pub(crate) fn native_instance() -> wgpu::Instance {
     wgpu::Instance::new(native_descriptor())
 }
 
+/// Try an explicitly requested Windows backend without starting a second driver.
+/// Retry the normal set if none is available or a legacy Intel GPU needs DX12.
+/// The normal set also excludes WGL on Windows, even for an explicit GL request.
+pub(crate) fn export_adapter(power: PowerPreference) -> Option<(wgpu::Instance, Adapter)> {
+    let named = wgpu::Backends::from_env();
+    if cfg!(windows)
+        && let Some(backends) = named
+    {
+        let enabled = wgpu::Instance::enabled_backend_features() & native_descriptor().backends;
+        let requested = enabled & backends;
+        if !requested.is_empty() && requested != enabled {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: requested, ..native_descriptor() });
+            let adapters = pollster::block_on(instance.enumerate_adapters(requested));
+            if let Ok(adapter) = pick(&adapters, None, power)
+                && !legacy_intel_vulkan(&Candidate::of(&adapter, None))
+            {
+                return Some((instance, adapter));
+            }
+            log::warn!("No safe export adapter on {requested:?}, retrying the native backends");
+        }
+    }
+
+    let instance = native_instance();
+    let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+    if let Some(named) = named {
+        let eligible = |a: &Adapter| {
+            let c = Candidate::of(a, None);
+            named.contains(c.backend.into()) && (!cfg!(windows) || !legacy_intel_vulkan(&c))
+        };
+        if adapters.iter().any(eligible) {
+            adapters.retain(eligible);
+        }
+    }
+    let adapter = pick(&adapters, None, power).ok()?;
+    // The usual selector keeps its power preference and the matching DX12
+    // entry. If that entry was missing, never open the crashing Vulkan driver.
+    if cfg!(windows) && legacy_intel_vulkan(&Candidate::of(&adapter, None)) {
+        log::warn!("GPU export unavailable: legacy Intel Vulkan adapter without DX12");
+        return None;
+    }
+    Some((instance, adapter))
+}
+
 /// [`native_instance`]'s descriptor. wgpu's environment variables apply to its flags and backend
 /// options, as they do to the window's instance: `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER=1`
 /// lists a Vulkan driver that reports no conformance version, such as Mesa's Dozen (the only one on
 /// WSL2), and `WGPU_VALIDATION`, `WGPU_DX12_COMPILER` and the others work here too. The backends stay
-/// as above: `WGPU_BACKEND` narrows the adapters chosen from them instead (`ExportRenderer::new`).
+/// as above. [`export_adapter`] may narrow the first attempt to the requested backend.
 fn native_descriptor() -> wgpu::InstanceDescriptor {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = if cfg!(windows) { wgpu::Backends::PRIMARY } else { wgpu::Backends::PRIMARY | wgpu::Backends::GL };
@@ -174,14 +217,14 @@ pub fn intel_gen9_to_gen11(device: u32) -> bool {
     matches!(device >> 8, 0x19 | 0x1a | 0x31 | 0x3e | 0x45 | 0x4e | 0x59 | 0x5a | 0x87 | 0x8a | 0x9b) || device == 0x0a84
 }
 
+fn legacy_intel_vulkan(c: &Candidate) -> bool {
+    c.backend == Backend::Vulkan && c.device_type == DeviceType::IntegratedGpu && c.vendor == INTEL && intel_gen9_to_gen11(c.device)
+}
+
 /// For an Intel Gen 9 to Gen 11 integrated GPU wgpu would draw with through Vulkan, the index of
 /// the same GPU's usable DirectX 12 entry, if there is one.
 fn dx12_instead(candidates: &[Candidate], preferred: &Candidate) -> Option<usize> {
-    let crashes = preferred.backend == Backend::Vulkan
-        && preferred.device_type == DeviceType::IntegratedGpu
-        && preferred.vendor == INTEL
-        && intel_gen9_to_gen11(preferred.device);
-    if !crashes {
+    if !legacy_intel_vulkan(preferred) {
         return None;
     }
     candidates.iter().position(|c| c.usable && c.backend == Backend::Dx12 && c.vendor == INTEL && c.device == preferred.device)

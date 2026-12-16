@@ -10,7 +10,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use web_time::Instant;
@@ -199,10 +199,25 @@ pub struct FrameStats {
     pub preview: u64,
     /// Playback prefetch jobs.
     pub prefetch: u64,
+    /// Prefetch plans that dispatched resident layers to a second lane.
+    pub parallel_views: u64,
+    /// Last GPU playback window, excluding the foreground picture and explicit preroll.
+    pub plan_prefetch_requested: i64,
+    pub plan_prefetch_depth: i64,
+    pub plan_prefetch_bytes: usize,
+    pub plan_prefetch_budget_bytes: usize,
+    /// Number of GPU scheduling passes shortened by the byte budget.
+    pub plan_prefetch_limited: u64,
     /// Requests answered by a cached frame or one already queued / running.
     pub request_hits: u64,
     /// Requests that queued a new job.
     pub request_misses: u64,
+    /// Host staging before a plan is cached. These are CPU bytes, separate
+    /// from bytes actually uploaded by the compositor when shown.
+    pub prepared_plans: u64,
+    pub prepared_bytes: u64,
+    pub prepare_ns: u64,
+    pub discarded_prepared_bytes: u64,
     /// Totals over all jobs (ms): getting source frames (decode), the rest (render), whole job.
     pub source_ms: f64,
     pub render_ms: f64,
@@ -250,7 +265,14 @@ impl FrameStats {
         let req = self.request_hits + self.request_misses;
         serde_json::json!({
             "jobs": self.jobs, "cancelled": self.cancelled, "replaced": self.replaced, "failedJobs": self.failed, "previewJobs": self.preview, "prefetchJobs": self.prefetch,
+            "parallelViewPlans": self.parallel_views,
+            "planPrefetchRequested": self.plan_prefetch_requested, "planPrefetchDepth": self.plan_prefetch_depth,
+            "planPrefetchBytes": self.plan_prefetch_bytes, "planPrefetchBudgetBytes": self.plan_prefetch_budget_bytes,
+            "planPrefetchLimited": self.plan_prefetch_limited,
+            "requestHits": self.request_hits, "requestMisses": self.request_misses,
             "requestHitRate": if req == 0 { 0.0 } else { self.request_hits as f64 / req as f64 },
+            "preparedPlans": self.prepared_plans, "preparedBytes": self.prepared_bytes, "prepareNs": self.prepare_ns,
+            "discardedPreparedBytes": self.discarded_prepared_bytes,
             "decodeMs": {"mean": self.source_ms / n, "p50": pct(&|r| r.0, 0.5), "p95": pct(&|r| r.0, 0.95)},
             "renderMs": {"mean": self.render_ms / n, "p50": pct(&|r| r.1, 0.5), "p95": pct(&|r| r.1, 0.95)},
             "jobMsMean": self.job_ms / n,
@@ -355,10 +377,18 @@ impl filmcraft_media::MediaSource for TimedSource {
         self.0.info()
     }
     fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        if filmcraft_media::cancel::cancelled() {
+            return Err(filmcraft_media::MediaError::Cancelled);
+        }
         timed_source_of(Some(self.1), || self.0.video_frame(req))
     }
     /// The inner source's unturned frame, timed like [`Self::video_frame`].
     fn video_frame_unturned(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<(Arc<filmcraft_frame::VideoFrame>, u8)> {
+        // Even a GOP cache hit can import a pair of GPU textures. Recheck
+        // between tracks, before a stale job starts another import.
+        if filmcraft_media::cancel::cancelled() {
+            return Err(filmcraft_media::MediaError::Cancelled);
+        }
         timed_source(|| self.0.video_frame_unturned(req))
     }
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
@@ -400,6 +430,8 @@ impl GpuPlan {
 #[derive(Default)]
 struct PlanCache {
     map: HashMap<FrameKey, (Arc<GpuPlan>, u64, usize)>,
+    evicted: u64,
+    evicted_bytes: u64,
     clock: u64,
     bytes: usize,
 }
@@ -407,6 +439,21 @@ struct PlanCache {
 impl PlanCache {
     const MAX: usize = 96;
     const BUDGET: usize = 1 << 30;
+
+    /// Estimate the cost of one upcoming plan from the largest completed plan in this
+    /// window. A dissolve can use more inputs than either side. Ignore old shots after
+    /// the cut, except for one display step while the current picture is still arriving.
+    fn peak_bytes(&self, key: FrameKey, dir: i64, step: i64, span: i64) -> usize {
+        self.map
+            .iter()
+            .filter_map(|(k, (_, _, bytes))| {
+                let offset = k.frame.saturating_sub(key.frame).saturating_mul(dir);
+                let same = *k == FrameKey { frame: k.frame, ..key };
+                (same && (-step..=span).contains(&offset)).then_some(*bytes)
+            })
+            .max()
+            .unwrap_or_default()
+    }
 
     fn get(&mut self, k: &FrameKey) -> Option<Arc<GpuPlan>> {
         self.clock += 1;
@@ -433,6 +480,8 @@ impl PlanCache {
                 }
                 self.map.remove(&k);
                 self.bytes -= b;
+                self.evicted += 1;
+                self.evicted_bytes += b as u64;
             }
         }
     }
@@ -624,6 +673,7 @@ impl Cache {
 
 pub struct FrameServer {
     shared: Arc<Shared>,
+    plan_prefetch_budget: OnceLock<fn() -> usize>,
     pub pool: Arc<MediaPool>,
     pub services: Arc<dyn Services>,
     pub previews: Arc<PreviewStore>,
@@ -656,6 +706,14 @@ pub fn prefetch_depth(speed: f64) -> i64 {
 /// chance to produce them (a seek decodes from the previous keyframe). Frames that are not ready
 /// when the clock starts are dropped to keep to it.
 pub const PREROLL_FRAMES: i64 = 6;
+
+/// Inclusive last frame to prefetch before playback stops or restarts its preroll.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct PlaybackWindow {
+    pub speed: f64,
+    pub preroll: bool,
+    pub last: i64,
+}
 
 /// Frames from one of the [`preroll_frames`] to the next at `speed`, negative in reverse: the
 /// frames playback shows.
@@ -789,6 +847,13 @@ pub fn keeps_playback_job(off: i64, dir: i64, span: i64, behind: i64) -> bool {
 }
 
 impl FrameServer {
+    /// Install the decoder's current prefetch budget in bytes once at startup.
+    /// `usize::MAX` adds no limit, zero stops speculative GPU work. The monitor
+    /// still requests its foreground picture and every frame required for preroll.
+    pub fn set_plan_prefetch_budget(&self, budget: fn() -> usize) {
+        let _ = self.plan_prefetch_budget.set(budget);
+    }
+
     /// Let pending tile decodes wait for a stable view. Already-running work
     /// can complete, so moving back and forth cannot repeatedly restart it.
     pub(crate) fn defer_thumbnails(&self) {
@@ -853,7 +918,7 @@ impl FrameServer {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = workers;
-        Self { shared, pool, services, previews, repaint }
+        Self { shared, plan_prefetch_budget: OnceLock::new(), pool, services, previews, repaint }
     }
 
     /// The default number of frame workers for this machine.
@@ -906,6 +971,12 @@ impl FrameServer {
         };
         let p = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
         (n, b, p.map.len(), p.bytes)
+    }
+
+    /// Budget evictions and their logical plan sizes, including shared inputs.
+    pub(crate) fn plan_evictions(&self) -> (u64, u64) {
+        let p = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
+        (p.evicted, p.evicted_bytes)
     }
 
     pub fn get(&self, k: &FrameKey) -> Option<Arc<Rgba>> {
@@ -1106,11 +1177,35 @@ impl FrameServer {
     /// not be ready in time are not started and the workers get evenly spaced frames they can
     /// finish ([`playback_plan`]). While `preroll` (clock not started yet) every frame is wanted.
     pub fn schedule_playback(&self, key: FrameKey, rate: filmcraft_time::FrameRate, scale: f32, project: &Arc<Project>, speed: f64, preroll: bool) {
+        self.schedule_playback_window(key, rate, scale, project, PlaybackWindow { speed, preroll, last: i64::MAX });
+    }
+
+    pub(crate) fn schedule_playback_window(&self, key: FrameKey, rate: filmcraft_time::FrameRate, scale: f32, project: &Arc<Project>, window: PlaybackWindow) {
+        let PlaybackWindow { speed, preroll, last } = window;
         let dir = if speed < 0.0 { -1 } else { 1 };
         let step = speed.abs().max(1.0) as i64;
         let fps = rate.as_f64() * speed.abs().max(1.0) / step as f64;
         let (lead, stride) = if preroll { (1, 1) } else { playback_plan(self.render_cost(), fps, self.shared.workers) };
-        if lead <= 1 {
+        // Preroll requests exactly the frames that gate start. A serialized decoder
+        // also wants a short queue even when the cache could fit a longer one.
+        let shown_fps = rate.as_f64() * speed.abs() / step as f64;
+        let source_bound = !preroll && source_cannot_keep_up(self.source_cost(key.target), shown_fps);
+        let requested = if preroll {
+            (PREROLL_FRAMES - 1).max(0)
+        } else if source_bound {
+            SOURCE_BOUND_AHEAD
+        } else {
+            prefetch_depth(speed)
+        };
+        let distance = |count: i64| lead.saturating_add((count - 1).saturating_mul(stride)).saturating_mul(step);
+        let ahead = if !preroll && matches!(key.target, Target::SequencePlan(..)) {
+            let remaining = if dir > 0 { last.saturating_sub(key.frame) } else { key.frame };
+            let span = distance(requested).min(remaining);
+            self.plan_prefetch_depth(key, dir, step, span, requested)
+        } else {
+            requested
+        };
+        if lead <= 1 || ahead == 0 {
             // the frame due now; once the clock runs, the frames before it are late
             self.request_job(FrameRequest {
                 key,
@@ -1125,21 +1220,9 @@ impl FrameServer {
                 shown: true,
             });
         }
-        // During preroll the clock has not started: only the frames that gate start, not a
-        // prefetch run that walks the rest of a LongGOP and evicts the playhead pictures.
-        // the frames the monitor shows per second: below 1x that is fewer than the frame rate
-        let shown_fps = rate.as_f64() * speed.abs() / step as f64;
-        let source_bound = !preroll && source_cannot_keep_up(self.source_cost(key.target), shown_fps);
-        let ahead = if preroll {
-            (PREROLL_FRAMES - 1).max(0)
-        } else if source_bound {
-            SOURCE_BOUND_AHEAD
-        } else {
-            prefetch_depth(speed)
-        };
         for i in 0..ahead {
             let f = key.frame + (lead + i * stride) * dir * step;
-            if f >= 0 {
+            if (0..=last).contains(&f) {
                 // forward play: frames before the playhead are late (reverse play skips nothing)
                 let late = (!preroll && dir > 0).then(|| rate.tick_of(f) - rate.tick_of(key.frame));
                 self.request_job(FrameRequest {
@@ -1157,7 +1240,7 @@ impl FrameServer {
             }
         }
         let (target, rev, cur) = (key.target, key.revision, key.frame);
-        let span = playback_span(lead, ahead, stride, step, source_bound);
+        let span = playback_span(lead, requested, stride, step, source_bound);
         // Frames rendered ahead stay cached until the playhead reaches them, even past the budget
         // (a frame larger than it, #5670): with `lead` > 1 none of them was asked for as shown.
         // Preroll keeps exactly the frames `preroll_ready` waits for, or it could never be ready.
@@ -1170,7 +1253,18 @@ impl FrameServer {
         // revision on every pass, and cancelling those jobs each time left nothing ever ready.
         // A resolution or draft change invalidates the old prefetch run. A frame a
         // foreground view has claimed is no longer speculative and may still be needed.
-        let compatible = |k: &FrameKey, prefetch: bool| !prefetch || (k.size == key.size && k.draft == key.draft);
+        // A shorter prefetch window must also retire old speculative work within the
+        // scheduler's usual slack. Leave claimed jobs and the source lookback alone.
+        let horizon = if ahead == requested {
+            i64::MAX
+        } else if ahead == 0 {
+            0
+        } else {
+            distance(ahead)
+        };
+        let compatible = |k: &FrameKey, prefetch: bool| {
+            !prefetch || (k.size == key.size && k.draft == key.draft && k.frame <= last && k.frame.saturating_sub(cur).saturating_mul(dir) <= horizon)
+        };
         self.retain_requests(
             |k, prefetch| k.target != target || (compatible(k, prefetch) && k.revision == rev && wanted(k, 0)),
             |k, prefetch| {
@@ -1178,6 +1272,21 @@ impl FrameServer {
                     || (compatible(k, prefetch) && k.revision.saturating_add(PLAYING_REVISION_LAG) >= rev && k.revision <= rev && wanted(k, behind))
             },
         );
+    }
+
+    /// Reserve room for the playhead before scheduling speculative GPU plans.
+    /// Sample the decoder outside the cache lock. No size history means a cold start.
+    fn plan_prefetch_depth(&self, key: FrameKey, dir: i64, step: i64, span: i64, requested: i64) -> i64 {
+        let budget = self.plan_prefetch_budget.get().map_or(usize::MAX, |read| read()).min(PlanCache::BUDGET);
+        let bytes = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).peak_bytes(key, dir, step, span);
+        let depth = if budget == 0 { 0 } else { budget.checked_div(bytes).map_or(requested, |slots| requested.min(slots.saturating_sub(1) as i64)) };
+        let mut stats = self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner);
+        stats.plan_prefetch_requested = requested;
+        stats.plan_prefetch_depth = depth;
+        stats.plan_prefetch_bytes = bytes;
+        stats.plan_prefetch_budget_bytes = budget;
+        stats.plan_prefetch_limited += u64::from(depth < requested);
+        depth
     }
 
     /// Whether playback can start at `key`: the next [`PREROLL_FRAMES`] frames (up to `last`)
@@ -1533,6 +1642,8 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
     // cancelled one, its result is not cached (the caller retries it).
     let _ = filmcraft_media::pending::take();
     let mut loading = false;
+    let mut preparation = None;
+    let mut parallel_views = false;
     let preview = filmcraft_media::cancel::with_cancel(&job.cancel, || {
         filmcraft_media::cancel::with_catch_up(job.catch_up, || {
             filmcraft_media::cancel::with_draft(job.key.draft, || {
@@ -1541,12 +1652,16 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         return false;
                     }
                     if let Target::SequencePlan(seq, caps) = job.key.target {
-                        let (plan, pv) = plan_job(job, seq, caps, pool, services, previews);
+                        let (plan, pv, parallel) = plan_job(job, seq, caps, pool, services, previews);
+                        parallel_views = parallel;
                         loading = filmcraft_media::pending::take();
                         if !job.cancel.load(Ordering::Relaxed) && !loading {
                             // Convert texels for upload here, not on the UI thread when the frame is shown.
+                            let start = Instant::now();
                             let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
-                            if !job.cancel.load(Ordering::Relaxed) {
+                            let keep = !job.cancel.load(Ordering::Relaxed);
+                            preparation = Some((start.elapsed(), prepared.bytes() as u64, keep));
+                            if keep {
                                 sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
                             }
                         }
@@ -1582,9 +1697,18 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
         let (src_ms, render_ms) = (source.as_secs_f64() * 1e3, job_wall.saturating_sub(source).as_secs_f64() * 1e3);
         let mut st = sh.stats.lock().unwrap_or_else(PoisonError::into_inner);
         st.jobs += 1;
+        if let Some((elapsed, bytes, keep)) = preparation {
+            st.prepared_plans += 1;
+            st.prepared_bytes += bytes;
+            st.prepare_ns += elapsed.as_nanos() as u64;
+            if !keep {
+                st.discarded_prepared_bytes += bytes;
+            }
+        }
         st.cancelled += cancelled as u64;
         st.preview += preview as u64;
         st.prefetch += job.prefetch as u64;
+        st.parallel_views += u64::from(parallel_views);
         st.source_ms += src_ms;
         st.render_ms += render_ms;
         st.job_ms += job_wall.as_secs_f64() * 1e3;
@@ -1633,7 +1757,7 @@ fn plan_job(
     pool: &Arc<MediaPool>,
     services: &Arc<dyn Services>,
     previews: &PreviewStore,
-) -> (filmcraft_render::plan::FramePlan, bool) {
+) -> (filmcraft_render::plan::FramePlan, bool, bool) {
     let opts = filmcraft_render::RenderOptions { scale: job.scale, captions: true, ..Default::default() };
     if let Some(frame) = preview_frame(job, seq, pool, previews)
         && let Some(q) = job.project.sequence(seq)
@@ -1653,10 +1777,83 @@ fn plan_job(
                 input: None,
             });
         }
-        return (filmcraft_render::plan::FramePlan::Layers { width: w, height: h, layers }, true);
+        return (filmcraft_render::plan::FramePlan::Layers { width: w, height: h, layers }, true, false);
     }
     let provider = provider(job, pool, services);
-    (filmcraft_render::plan::plan_frame(&job.project, seq, job.time, opts, caps, &provider), false)
+    let plan = || filmcraft_render::plan::plan_frame(&job.project, seq, job.time, opts, caps, &provider);
+    #[cfg(windows)]
+    if job.prefetch && caps.resident_nv12 && !job.key.draft {
+        static PARALLEL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *PARALLEL.get_or_init(|| std::env::var("FILMCRAFT_MF_PARALLEL_VIEWS").as_deref() == Ok("1"))
+            && job.project.sequence(seq).is_some_and(|q| q.video_tracks.iter().filter(|tr| tr.enabled).nth(1).is_some())
+        {
+            let plan = filmcraft_frame::with_deferred_nv12_views(plan);
+            let parallel = timed_source(|| prepare_nv12_views(&plan, &job.cancel));
+            return (plan, false, parallel);
+        }
+    }
+    (plan(), false, false)
+}
+
+/// Resolve only surfaces that survived planning. No source or GOP lock may
+/// be held across the join. Keep decode, CPU recovery and draw order unchanged.
+#[cfg(any(windows, test))]
+fn prepare_nv12_views(plan: &filmcraft_render::plan::FramePlan, cancel: &AtomicBool) -> bool {
+    use filmcraft_frame::{Nv12Surface, PixelData};
+    use filmcraft_render::plan::{FramePlan, PlanLayer, PlanStep};
+
+    fn collect<'a>(layers: &'a [PlanLayer], views: &mut Vec<&'a dyn Nv12Surface>) {
+        for layer in layers {
+            if let PixelData::Nv12(surface) = &layer.frame.data {
+                views.push(surface.as_ref());
+            }
+        }
+    }
+
+    if cancel.load(Ordering::Relaxed) {
+        return false;
+    }
+    let mut views = Vec::new();
+    match plan {
+        FramePlan::Layers { layers, .. } => collect(layers, &mut views),
+        FramePlan::Composite { steps, .. } => {
+            for step in steps {
+                match step {
+                    PlanStep::Layers(layers) => collect(layers, &mut views),
+                    PlanStep::Transition { inputs, .. } => {
+                        for layers in inputs {
+                            collect(layers, &mut views);
+                        }
+                    }
+                    PlanStep::Adjust { .. } => {}
+                }
+            }
+        }
+        FramePlan::Image(_) => return false,
+    }
+    let warm = |batch: &[&dyn Nv12Surface]| {
+        filmcraft_frame::with_resident_nv12(true, || {
+            for surface in batch {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let _ = surface.textures();
+            }
+        });
+    };
+    // At most one helper per frame worker, borrowed from the existing pool.
+    // No detached work can retain a cancelled plan or outlive this call.
+    if views.len() > 1 && rayon::current_num_threads() > 1 {
+        let (first, second) = views.split_at(views.len().div_ceil(2));
+        rayon::in_place_scope(|scope| {
+            scope.spawn(|_| warm(second));
+            warm(first);
+        });
+        true
+    } else {
+        warm(&views);
+        false
+    }
 }
 
 /// Render a job to RGBA8; the flag says whether it came from a render preview.
@@ -1871,6 +2068,153 @@ mod tests {
         // playback stopped: the frames kept for it go back under the budget
         fs.shared.done.lock().unwrap().drop_stopped(super::Instant::now() + super::PLAYING_STALE);
         assert!(fs.cache_usage().0 <= budget, "frames of a playback that stopped stayed cached past the budget");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn nv12_view_preparation_warms_each_input_and_releases_the_plan() {
+        use filmcraft_frame::{Nv12Surface, PixelData, VideoFrame, wants_resident_nv12};
+        use filmcraft_render::plan::{FramePlan, PlanLayer, PlanStep};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        #[derive(Debug, Default)]
+        struct Unavailable(AtomicUsize);
+        impl Nv12Surface for Unavailable {
+            fn textures(&self) -> &dyn std::any::Any {
+                assert!(wants_resident_nv12());
+                self.0.fetch_add(1, Ordering::Relaxed);
+                &()
+            }
+            fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
+                panic!("import workers must not invoke CPU recovery");
+            }
+        }
+        let inputs = [Arc::new(Unavailable::default()), Arc::new(Unavailable::default())];
+        let layers = inputs.each_ref().map(|surface| {
+            let mut frame = VideoFrame::rgba8(2, 2, vec![0; 16]);
+            frame.data = PixelData::Nv12(surface.clone());
+            PlanStep::Layers(vec![PlanLayer::new(Arc::new(frame), filmcraft_geom::Affine::IDENTITY, 1.0, filmcraft_render::Blend::Normal)])
+        });
+        let plan = FramePlan::Composite { width: 2, height: 2, steps: layers.into() };
+        super::prepare_nv12_views(&plan, &AtomicBool::new(true));
+        assert!(inputs.iter().all(|s| s.0.load(Ordering::Relaxed) == 0));
+        super::prepare_nv12_views(&plan, &AtomicBool::new(false));
+        drop(plan);
+        assert!(!wants_resident_nv12());
+        assert!(inputs.iter().all(|s| s.0.load(Ordering::Relaxed) == 1 && Arc::strong_count(s) == 1));
+    }
+
+    #[test]
+    fn cancelled_jobs_stop_before_fetching_another_layer() {
+        use filmcraft_media::{FrameRequest, Generator, MediaError, MediaSource, cancel, generators::GeneratorSource};
+        use filmcraft_time::{FrameRate, Tick};
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+
+        let rate = FrameRate::FPS_24;
+        let source = super::TimedSource(Arc::new(GeneratorSource::new(Generator::BlackVideo, 8, 8, rate, rate.tick_of(2))), ItemId(1));
+        let request = || FrameRequest::full(Tick::ZERO);
+        assert!(source.video_frame_unturned(request()).is_ok());
+        cancel::with_cancel(&Arc::new(AtomicBool::new(true)), || {
+            assert!(matches!(source.video_frame_unturned(request()), Err(MediaError::Cancelled)));
+            assert!(matches!(source.video_frame(request()), Err(MediaError::Cancelled)));
+        });
+        assert!(source.video_frame(request()).is_ok());
+    }
+
+    #[test]
+    fn playback_and_preroll_discard_speculative_jobs_outside_the_window() {
+        use super::{FrameServer, PlaybackWindow};
+        use filmcraft_time::FrameRate;
+
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let key = |frame| FrameKey { target: Target::Sequence(ItemId(1)), frame, size: 1000, revision: 1, draft: false };
+        let rate = FrameRate::FPS_24;
+        for preroll in [false, true] {
+            // Tightening the loop while the clock is still on the same frame
+            // must also retire work from the previous, longer window.
+            fs.schedule_playback(key(8), rate, 1.0, &s.project, 1.0, preroll);
+            for (speed, due, next) in [(1.0, 8, 9), (-1.0, 1, 0)] {
+                fs.schedule_playback_window(key(due), rate, 1.0, &s.project, PlaybackWindow { speed, preroll, last: 9 });
+                let asked: Vec<_> = fs.shared.queue.lock().unwrap().drain(..).map(|job| job.key.frame).collect();
+                assert!(asked.contains(&due) && asked.contains(&next));
+                assert!(asked.iter().all(|f| (0..=9).contains(f)));
+            }
+        }
+    }
+
+    #[test]
+    fn gpu_prefetch_tracks_the_visible_plan_window() {
+        use super::{FrameServer, GpuPlan};
+        use filmcraft_frame::VideoFrame;
+        use filmcraft_render::plan::{DeviceCaps, FramePlan, PlanLayer};
+        use filmcraft_time::FrameRate;
+        use std::sync::Arc;
+
+        let s = filmcraft_engine::Session::default();
+        let key = |frame| FrameKey { target: Target::SequencePlan(ItemId(1), DeviceCaps::ALL), frame, size: 1000, revision: 1, draft: false };
+        let picture = |layers: usize| {
+            let layers = (0..layers)
+                .map(|_| {
+                    let frame = VideoFrame::rgba8(2, 2, vec![255; 16]);
+                    PlanLayer::new(Arc::new(frame), filmcraft_geom::Affine::IDENTITY, 0.5, filmcraft_render::Blend::Normal)
+                })
+                .collect();
+            let plan = FramePlan::Layers { width: 2, height: 2, layers };
+            GpuPlan { prepared: filmcraft_gpu::prepare(&plan), plan }
+        };
+        for dir in [1, -1] {
+            let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+            fs.set_plan_prefetch_budget(|| 6 * 16);
+            let schedule = |at| fs.schedule_playback(key(at), FrameRate::FPS_24, 1.0, &s.project, dir as f64, false);
+            // A cold start queues a full run. The next frame arrives with two
+            // visible inputs, leaving room for the playhead and two ahead.
+            schedule(100);
+            let dissolve = key(100 + dir);
+            fs.shared.queue.lock().unwrap().retain(|j| j.key != dissolve);
+            fs.shared.plans.lock().unwrap().insert(dissolve, picture(2));
+            schedule(100);
+            let asked: Vec<_> = fs.shared.queue.lock().unwrap().drain(..).map(|j| j.key.frame).collect();
+            assert!(asked.contains(&100) && asked.contains(&(100 + 2 * dir)));
+            assert!(asked.iter().all(|f| (0..=2).contains(&((f - 100) * dir))));
+            let limited = fs.stats();
+            assert!(limited.plan_prefetch_depth < limited.plan_prefetch_requested);
+            assert!(limited.plan_prefetch_limited > 0);
+
+            // Past the cut only one layer remains. An expensive stale revision
+            // next to the playhead must not shrink this revision's window.
+            let at = 100 + 4 * dir;
+            fs.shared.plans.lock().unwrap().insert(key(at), picture(1));
+            fs.shared.plans.lock().unwrap().insert(FrameKey { revision: 0, ..key(at + dir) }, picture(6));
+            schedule(at);
+            assert!(fs.shared.queue.lock().unwrap().iter().any(|j| j.key == key(at + 4 * dir)));
+            assert!(fs.stats().plan_prefetch_depth > limited.plan_prefetch_depth);
+        }
+    }
+
+    #[test]
+    fn gpu_prefetch_limits_leave_foreground_and_preroll_intact() {
+        use super::FrameServer;
+        use filmcraft_render::plan::DeviceCaps;
+        use filmcraft_time::FrameRate;
+
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let rate = FrameRate::FPS_24;
+        let key = |frame| FrameKey { target: Target::SequencePlan(ItemId(1), DeviceCaps::ALL), frame, size: 1000, revision: 1, draft: false };
+        fs.set_plan_prefetch_budget(|| 0);
+        fs.schedule_playback(key(10), rate, 1.0, &s.project, 1.0, true);
+        assert!(fs.shared.queue.lock().unwrap().iter().any(|j| j.key == key(11) && j.prefetch));
+        fs.request_in_view(key(12), rate.tick_of(12), 1.0, &s.project, 2);
+        fs.shared.queue.lock().unwrap().retain(|j| j.key != key(10));
+        *fs.shared.render_cost.lock().unwrap() = 0.5;
+        fs.schedule_playback(key(10), rate, 1.0, &s.project, 1.0, false);
+        let queue = fs.shared.queue.lock().unwrap();
+        assert!(queue.iter().any(|j| j.key == key(10)));
+        assert!(queue.iter().any(|j| j.key == key(12)));
+        assert!(queue.iter().all(|j| !j.prefetch));
     }
 
     #[test]

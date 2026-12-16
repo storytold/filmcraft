@@ -216,6 +216,15 @@ pub(crate) enum Layer {
 }
 
 impl Layer {
+    /// Only a resolved layer can prove that nothing below it contributes to the picture.
+    fn covers_canvas(&self, w: usize, h: usize) -> bool {
+        match self {
+            Layer::Full { image, opacity, blend: Blend::Normal, opaque: true } => *opacity == 1.0 && (image.w, image.h) == (w, h),
+            Layer::Frame { frame, n, opacity, blend: Blend::Normal } => *opacity == 1.0 && frame.decimated_size(*n) == (w, h) && complete_opaque_yuv(frame),
+            _ => false,
+        }
+    }
+
     /// The layer as an image the size of the output, with its opacity and blend mode.
     fn into_full(self, w: usize, h: usize) -> (Image, f32, Blend) {
         match self {
@@ -243,6 +252,49 @@ pub(crate) fn render_seq_tracks(project: &Project, seq: &Sequence, t: Tick, opts
     seq_canvas(project, seq, t, opts, sources, only).into_image()
 }
 
+/// A missing row can convert to transparent pixels even when there is no alpha plane.
+fn complete_opaque_yuv(frame: &VideoFrame) -> bool {
+    fn complete<T>(planes: &[Arc<Vec<T>>; 3], chroma: filmcraft_frame::Chroma, w: usize, h: usize) -> bool {
+        let (sx, sy) = chroma.shifts();
+        let samples = w.div_ceil(1 << sx).saturating_mul(h.div_ceil(1 << sy));
+        w > 0 && h > 0 && planes[0].len() >= w.saturating_mul(h) && planes[1].len() >= samples && planes[2].len() >= samples
+    }
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    match &frame.data {
+        PixelData::Yuv8 { planes, chroma, alpha: None } => complete(planes, *chroma, w, h),
+        PixelData::Yuv16 { planes, chroma, alpha: None, .. } => complete(planes, *chroma, w, h),
+        _ => false,
+    }
+}
+
+fn plain_media(kind: &ItemKind, item: &TrackItem, opts: RenderOptions) -> bool {
+    matches!(kind, ItemKind::Media(_) | ItemKind::Subclip { .. })
+        && !(opts.effects && item.has_standard_effects())
+        && !item.effect("opacity").is_some_and(|e| e.enabled && !e.masks.is_empty())
+}
+
+/// Plausible covers above V1, topmost first. Both renderers must still check the resolved layer.
+fn cover_candidates<'a>(project: &'a Project, seq: &'a Sequence, t: Tick, opts: RenderOptions) -> impl Iterator<Item = (usize, &'a TrackItem)> + 'a {
+    seq.video_tracks.iter().enumerate().skip(1).rev().filter_map(move |(ti, track)| {
+        if !track.enabled || track.transitions.iter().any(|tr| tr.range().contains(t)) {
+            return None;
+        }
+        let item = track.item_at(t)?;
+        if !item.enabled || !plain_media(&project.item(item.item)?.kind, item, opts) {
+            return None;
+        }
+        let mt = item.effect_time_at(t);
+        let size = source_size(project, item.item)?;
+        if size.0 == 0 || size.1 == 0 || opacity_blend(item, mt) != (1.0, Blend::Normal) {
+            return None;
+        }
+        // Include clips fitted exactly to the sequence, even at a different source resolution.
+        let motion = motion_matrix(seq, item, size, source_par(project, item.item), mt);
+        let fit = Affine::scale(size.0 as f64 / seq.settings.width as f64, size.1 as f64 / seq.settings.height as f64);
+        identity_placement(&motion.then_apply(&fit)).then_some((ti, item))
+    })
+}
+
 /// [`render_seq_tracks`] before its frame is converted to an image.
 fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider, only: Option<usize>) -> Canvas {
     let (w, h) = output_size(seq, opts.scale);
@@ -251,7 +303,18 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
         return canvas;
     }
     let tc = format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, TimeDisplay::Timecode, seq.settings.sample_rate as i64);
-    for (ti, track) in seq.video_tracks.iter().enumerate() {
+    let resolve = |item: &TrackItem| item_layer_ex(project, seq, item, t, opts, sources, LayerWant { tc: &tc, allow_region: true });
+    let mut candidate = if only.is_none() && !filmcraft_media::cancel::cancelled() {
+        // Retain at most one speculative image if the source turns out to have alpha.
+        cover_candidates(project, seq, t, opts).next().map(|(ti, item)| (ti, resolve(item)))
+    } else {
+        None
+    };
+    let first = match &candidate {
+        Some((ti, Some(layer))) if layer.covers_canvas(w, h) => *ti,
+        _ => 0,
+    };
+    for (ti, track) in seq.video_tracks.iter().enumerate().skip(first) {
         // A cancelled frame job (playback moved on) stops here; its result is discarded.
         if filmcraft_media::cancel::cancelled() {
             return canvas;
@@ -306,7 +369,12 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
             }
             continue;
         }
-        match item_layer_ex(project, seq, item, t, opts, sources, LayerWant { tc: &tc, allow_region: true }) {
+        // Keep the original bottom-up composition order, reusing even a failed fetch.
+        let layer = match candidate.take_if(|(index, _)| *index == ti) {
+            Some((_, layer)) => layer,
+            None => resolve(item),
+        };
+        match layer {
             Some(Layer::Full { image, opacity, blend: bl, opaque }) => {
                 if canvas.is_empty() && opaque && opacity == 1.0 && bl == Blend::Normal && (image.w, image.h) == (w, h) {
                     // mixing an opaque layer over transparent black gives the layer itself
@@ -613,8 +681,7 @@ pub(crate) fn item_layer_ex(
     let motion = motion_matrix(seq, item, src_size, source_par(project, item.item), mt);
     let motion = if opts.effects { reframe_cover(seq, item, src_size, motion) } else { motion };
     // How many output pixels one source pixel covers → request a reduced frame when possible.
-    let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
-    let want = (lin * opts.scale as f64).clamp(1.0 / 64.0, 1.0) as f32;
+    let want = source_scale(&motion, opts.scale);
     let pi = project.item(item.item)?;
     if matches!(pi.kind, ItemKind::Graphic { .. }) && !(item.has_opacity_masks() || opts.effects && item.has_standard_effects()) {
         // vectors straight to the output: no resampling, crisp at any Motion scale
@@ -625,11 +692,8 @@ pub(crate) fn item_layer_ex(
         return Some(Layer::Full { image: canvas, opacity: op, blend: bl, opaque: false });
     }
     // plain media: nothing but the frame itself reaches the output
-    let plain_media = matches!(pi.kind, ItemKind::Media(_) | ItemKind::Subclip { .. })
-        && !(opts.effects && item.has_standard_effects())
-        && !item.effect("opacity").is_some_and(|e| e.enabled && !e.masks.is_empty());
     let mut fetched = None;
-    if allow_region && plain_media {
+    if allow_region && plain_media(&pi.kind, item, opts) {
         let (src, frame, n) = media_frame(item, t, sources, want, src_size)?;
         let (lw, lh) = frame.decimated_size(n);
         let px_scale = lw as f32 / src_size.0.max(1) as f32;
@@ -703,7 +767,7 @@ fn plain_layer(frame: &Arc<VideoFrame>, n: usize, opacity: f32, blend: Blend) ->
         None if matches!(frame.data, PixelData::Yuv8 { alpha: None, .. }) => Layer::Frame { frame: Arc::clone(frame), n, opacity, blend },
         None => {
             let (w, h, px) = frame.to_linear_f32_decimated(n);
-            let opaque = matches!(frame.data, PixelData::Yuv8 { alpha: None, .. } | PixelData::Yuv16 { alpha: None, .. });
+            let opaque = complete_opaque_yuv(frame);
             Layer::Full { image: Image { w, h, px }, opacity, blend, opaque }
         }
     }
@@ -756,6 +820,16 @@ fn media_image(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, mf:
     }
 }
 
+fn source_scale(motion: &Affine, scale: f32) -> f32 {
+    let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
+    (lin * scale as f64).clamp(1.0 / 64.0, 1.0) as f32
+}
+
+/// Standard effects operate on the graphic raster before Motion, at the requested source scale.
+fn graphic_raster_size(src_size: (u32, u32), want: f32) -> (usize, usize) {
+    (((src_size.0 as f32 * want).ceil() as usize).max(1), ((src_size.1 as f32 * want).ceil() as usize).max(1))
+}
+
 /// A track item's picture at timeline `t` before any effect (decoded, colour managed, frame
 /// blended; nested sequences rendered; graphics rasterised), at `want` of its source size.
 pub(crate) fn base_layer(
@@ -797,7 +871,7 @@ pub(crate) fn base_layer(
         ItemKind::Script(_) => return None,
         ItemKind::Graphic { .. } => {
             // standard effects work on the graphic at source resolution, then Motion places it
-            let (gw, gh) = (((src_size.0 as f32 * want).ceil() as usize).max(1), ((src_size.1 as f32 * want).ceil() as usize).max(1));
+            let (gw, gh) = graphic_raster_size(src_size, want);
             let mut img = Image::new(gw, gh);
             graphic_clip::render_graphic(item, mt, src_size, &Affine::scale(want as f64, want as f64), &mut img);
             img
@@ -909,6 +983,9 @@ mod tests;
 
 #[cfg(test)]
 mod lumetri_hdr_tests;
+
+#[cfg(test)]
+mod occlusion_tests;
 
 #[cfg(test)]
 #[path = "adjustment_tests.rs"]

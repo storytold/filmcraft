@@ -1,0 +1,453 @@
+//! Opt-in 8-bit 4:2:0 export. The source must be the opaque, gamma-encoded export
+//! resolve. Applying the BT.709 matrix to the linear accumulator would be wrong.
+
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use craft_gpu_yuv::{Conversion, Converter, Format, Matrix, Planes, Range};
+use filmcraft_project::{ItemId, Project};
+use filmcraft_render::plan::{FramePlan, plan_frame};
+use filmcraft_render::{RenderOptions, SourceProvider};
+use filmcraft_time::Tick;
+
+use super::{ExportRenderer, timing};
+
+/// Only the renderer acquires buffers. The encode thread can return them
+/// concurrently, even after the renderer has changed format or resolution.
+#[derive(Default)]
+pub(super) struct Pool {
+    idle: Vec<wgpu::Buffer>,
+    held_bytes: u64,
+    held: usize,
+    size: u64,
+}
+
+impl Pool {
+    fn resize(&mut self, size: u64) {
+        if self.size != size {
+            self.idle.clear();
+            self.size = size;
+        }
+    }
+
+    /// Budget for the held views and the renderer's next staging buffer.
+    /// If either limit is reached we pack the already mapped frame instead.
+    fn replace(&mut self, device: &wgpu::Device, current: &mut wgpu::Buffer) -> Option<wgpu::Buffer> {
+        let size = current.size();
+        self.resize(size);
+        if self.held >= 32 || self.held_bytes.checked_add(size.checked_mul(2)?)? > 64 * 1024 * 1024 {
+            return None;
+        }
+        let next = if let Some(buffer) = self.idle.pop() {
+            buffer
+        } else {
+            let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let buffer = staging(device, size);
+            if !matches!(crate::poll_now(oom.pop()), Some(None)) {
+                return None;
+            }
+            buffer
+        };
+        self.held_bytes += size;
+        self.held += 1;
+        Some(std::mem::replace(current, next))
+    }
+}
+
+struct Lease {
+    buffer: wgpu::Buffer,
+    pool: std::sync::Weak<Mutex<Pool>>,
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.buffer.unmap();
+        if let Some(pool) = self.pool.upgrade() {
+            let mut pool = pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            pool.held -= 1;
+            pool.held_bytes -= self.buffer.size();
+            if pool.size == self.buffer.size() {
+                pool.idle.push(self.buffer.clone());
+            }
+        }
+    }
+}
+
+enum Readback {
+    Packed(Vec<u8>),
+    // Rust drops fields in declaration order. Release the view before the
+    // lease unmaps the buffer and makes it available to the render thread.
+    Mapped { view: wgpu::BufferView, stride: usize, _lease: Lease },
+}
+
+impl AsRef<[u8]> for Readback {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Self::Packed(data) => data,
+            Self::Mapped { view, .. } => view.as_ref(),
+        }
+    }
+}
+
+fn staging(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("filmcraft-yuv420-readback"),
+        size,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    })
+}
+
+fn nv12_stride(layout: &craft_gpu_yuv::FrameLayout) -> Option<usize> {
+    let [y, uv] = layout.planes.as_slice() else { return None };
+    let stride = u64::from(y.bytes_per_row);
+    let rows = u64::from(layout.height);
+    if layout.format != Format::Nv12
+        || y.offset != 0
+        || y.bytes_per_row != uv.bytes_per_row
+        || uv.offset != stride.checked_mul(rows)?
+        || layout.buffer_size != uv.offset.checked_add(stride.checked_mul(rows / 2)?)?
+        || layout.buffer_size > u64::from(layout.width).checked_mul(rows)?.checked_mul(4)?
+    {
+        return None;
+    }
+    usize::try_from(stride).ok()
+}
+
+/// One set per renderer. A failed map retires the whole target so it can
+/// never be overwritten by the next frame while the previous map is pending.
+pub(super) struct Target {
+    converter: Converter,
+    planes: Planes,
+    staging: wgpu::Buffer,
+}
+
+impl Target {
+    fn new(device: &wgpu::Device, w: u32, h: u32, format: Format) -> Option<Self> {
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let converter = Converter::new(device, Conversion::new(format, Matrix::Bt709, Range::Limited));
+        let target = converter.planes(device, w, h).map(|planes| {
+            let staging = staging(device, planes.layout().buffer_size);
+            Self { converter, planes, staging }
+        });
+        let errors = [crate::poll_now(validation.pop()), crate::poll_now(internal.pop())];
+        if errors.iter().any(|e| !matches!(e, Some(None))) {
+            log::warn!("{format:?} conversion unavailable on this device: {errors:?}");
+            return None;
+        }
+        target.map_err(|e| log::warn!("{format:?} target unavailable: {e}")).ok()
+    }
+
+    fn key(&self) -> (u32, u32, Format) {
+        let layout = self.planes.layout();
+        (layout.width, layout.height, layout.format)
+    }
+
+    fn map(&mut self, device: &wgpu::Device, submission: wgpu::SubmissionIndex, pool: Option<&Arc<Mutex<Pool>>>) -> Option<Readback> {
+        let started = Instant::now();
+        let slice = self.staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let mapped = crate::wait_submission_mapped(device, Some(submission), &rx);
+        timing::add_map_wait(started.elapsed());
+        mapped?;
+        let started = Instant::now();
+        let layout = self.planes.layout();
+        let data = slice.get_mapped_range().ok()?;
+        let bytes = layout.frame_bytes() as u64;
+        if let Some(pool) = pool
+            && let Some(stride) = nv12_stride(layout)
+            && let Some(buffer) = pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner).replace(device, &mut self.staging)
+        {
+            timing::add_convert(started.elapsed());
+            timing::yuv420_readback(layout.format, bytes, layout.buffer_size.saturating_sub(bytes));
+            timing::nv12_mapped(layout.buffer_size);
+            return Some(Readback::Mapped { view: data, stride, _lease: Lease { buffer, pool: Arc::downgrade(pool) } });
+        }
+        let mut frame = vec![0; layout.frame_bytes()];
+        let result = layout.unpack(&data, &mut frame);
+        drop(data);
+        self.staging.unmap();
+        timing::add_convert(started.elapsed());
+        result.ok()?;
+        timing::yuv420_readback(layout.format, bytes, layout.buffer_size.saturating_sub(bytes));
+        Some(Readback::Packed(frame))
+    }
+}
+
+type MapNv12<T> = fn(bool, usize, Box<dyn AsRef<[u8]> + Send + Sync>) -> T;
+
+/// A device handoff can decline before taking the pending plane copies.
+/// The mapped callback receives the original linked state, stride and byte lease.
+pub struct Nv12Handoff<T> {
+    pub device: fn(Nv12Pass<'_>) -> Option<T>,
+    pub mapped: MapNv12<T>,
+}
+
+/// Borrowed planes and pending conversion commands. The platform supplies a private
+/// destination buffer on this device. Both plane copies precede its release.
+pub struct Nv12Pass<'a> {
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+    planes: &'a Planes,
+    linked: bool,
+    encoder: &'a mut Option<wgpu::CommandEncoder>,
+    stride: u32,
+}
+
+impl<'a> Nv12Pass<'a> {
+    pub fn linked(&self) -> bool {
+        self.linked
+    }
+    pub fn device(&self) -> &'a wgpu::Device {
+        self.device
+    }
+    pub fn queue(&self) -> &'a wgpu::Queue {
+        self.queue
+    }
+    pub fn dimensions(&self) -> (u32, u32, u32) {
+        let l = self.planes.layout();
+        (l.width, l.height, self.stride)
+    }
+    pub fn copy(self, dst: &wgpu::Buffer) -> Result<wgpu::CommandBuffer, String> {
+        let encoder = self.encoder.as_mut().ok_or("NV12 pass already consumed")?;
+        self.planes.copy_to_buffer(encoder, dst, 0).map_err(|e| e.to_string())?;
+        Ok(self.encoder.take().ok_or("NV12 pass already consumed")?.finish())
+    }
+}
+
+impl ExportRenderer {
+    /// A successful YUV draw must include the installed external composition.
+    pub fn has_linear_filter(&self) -> bool {
+        self.filter.is_some()
+    }
+
+    /// Packed Y, U, V planes of an opaque 8-bit SDR picture. The caller must
+    /// check the output signal, geometry and encoder support before requesting.
+    pub fn render_i420(
+        &mut self,
+        project: &Project,
+        seq: ItemId,
+        t: Tick,
+        opts: RenderOptions,
+        sources: &dyn SourceProvider,
+    ) -> Option<(usize, usize, Vec<u8>)> {
+        self.packed_yuv420(Format::I420, project, seq, t, opts, sources)
+    }
+
+    /// Packed Y and interleaved CbCr planes of an opaque 8-bit SDR picture. The caller must
+    /// check the output signal, geometry and encoder support before requesting.
+    pub fn render_nv12(
+        &mut self,
+        project: &Project,
+        seq: ItemId,
+        t: Tick,
+        opts: RenderOptions,
+        sources: &dyn SourceProvider,
+    ) -> Option<(usize, usize, Vec<u8>)> {
+        self.packed_yuv420(Format::Nv12, project, seq, t, opts, sources)
+    }
+
+    /// Opaque limited-range BT.709 NV12. Rows of both planes use the returned
+    /// stride and the UV plane starts at stride * height. Drop the data after
+    /// encoding to release its staging slot. A packed fallback has stride = width.
+    pub fn render_nv12_mapped(
+        &mut self,
+        project: &Project,
+        seq: ItemId,
+        t: Tick,
+        opts: RenderOptions,
+        sources: &dyn SourceProvider,
+    ) -> Option<(usize, usize, usize, impl AsRef<[u8]> + Send + Sync + 'static + use<>)> {
+        let (w, h, data) = self.render_yuv420((Format::Nv12, true), project, seq, t, opts, sources)?;
+        let stride = match &data {
+            Readback::Mapped { stride, .. } => *stride,
+            Readback::Packed(_) => w,
+        };
+        Some((w, h, stride, data))
+    }
+
+    fn packed_yuv420(
+        &mut self,
+        format: Format,
+        project: &Project,
+        seq: ItemId,
+        t: Tick,
+        opts: RenderOptions,
+        sources: &dyn SourceProvider,
+    ) -> Option<(usize, usize, Vec<u8>)> {
+        let (w, h, Readback::Packed(data)) = self.render_yuv420((format, false), project, seq, t, opts, sources)? else { return None };
+        Some((w, h, data))
+    }
+
+    fn render_yuv420(
+        &mut self,
+        (format, mapped): (Format, bool),
+        project: &Project,
+        seq: ItemId,
+        t: Tick,
+        opts: RenderOptions,
+        sources: &dyn SourceProvider,
+    ) -> Option<(usize, usize, Readback)> {
+        if self.failed() {
+            timing::yuv420_miss(format);
+            return None;
+        }
+        let plan = plan_frame(project, seq, t, opts, self.caps(), sources);
+        // Layer exhaustion can still produce an already rendered CPU image
+        // after the inexpensive CPU-frame check. Preserve it without another
+        // pass through the planner or an upload just to convert pixel format.
+        if let FramePlan::Image(img) = &plan {
+            if self.filter.is_some() {
+                timing::yuv420_miss(format);
+                return None;
+            }
+            timing::cpu_plan();
+            timing::yuv420_miss(format);
+            let (w, h) = (u32::try_from(img.w).ok()?, u32::try_from(img.h).ok()?);
+            let conversion = Conversion::new(format, Matrix::Bt709, Range::Limited);
+            let started = Instant::now();
+            let planes = craft_gpu_yuv::cpu::convert(&img.over_black_rgba8(), w, h, conversion, w, h).ok()?;
+            timing::add_convert(started.elapsed());
+            return Some((img.w, img.h, Readback::Packed(planes)));
+        }
+        let result = self.draw_yuv420(&plan, format, mapped, t);
+        if result.is_none() {
+            timing::yuv420_miss(format);
+        }
+        result
+    }
+
+    fn convert_planes(&mut self, plan: &FramePlan, format: Format, tick: Option<Tick>) -> Option<(Target, wgpu::CommandEncoder)> {
+        let (w, h) = match plan {
+            FramePlan::Layers { width, height, .. } | FramePlan::Composite { width, height, .. } => (u32::try_from(*width).ok()?, u32::try_from(*height).ok()?),
+            FramePlan::Image(_) => return None,
+        };
+        let c = &mut self.compositor;
+        // Check the conversion target before recording any compositing work.
+        let target = match self.yuv420.take() {
+            Some(target) if target.key() == (w, h, format) => target,
+            _ => {
+                self.nv12_pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner).resize(0);
+                Target::new(&c.device, w, h, format)?
+            }
+        };
+        if let (Some(t), Some(filter)) = (tick, self.filter.as_mut()) {
+            let start = Instant::now();
+            let mut result = Err("missing composition".to_string());
+            timing::render(c, |c| result = filter(c, plan, t));
+            result.map_err(|e| log::error!("Linked export failed: {e}")).ok()?;
+            timing::linked(w, h, start.elapsed());
+        } else {
+            timing::render(c, |c| {
+                c.render_plan(plan, None, true, false);
+            });
+        }
+        let (_, view, size) = c.output.as_ref()?;
+        if *size != (w, h) {
+            return None;
+        }
+        let mut enc = c.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("filmcraft-yuv420-export") });
+        c.resolve_export_rgba8(&mut enc)?;
+        let source = target.converter.bind(&c.device, view);
+        target.converter.draw(&mut enc, &source, &target.planes).ok()?;
+        Some((target, enc))
+    }
+
+    /// Hand off NV12 on the render device, without mapping either plane.
+    pub fn render_nv12_device<T>(
+        &mut self,
+        project: &Project,
+        seq: ItemId,
+        t: Tick,
+        opts: RenderOptions,
+        sources: &dyn SourceProvider,
+        handoff: impl FnOnce(Nv12Pass<'_>) -> Option<T>,
+    ) -> Option<(usize, usize, T)> {
+        if self.failed() {
+            return None;
+        }
+        let plan = plan_frame(project, seq, t, opts, self.caps(), sources);
+        self.handoff_nv12(&plan, t, handoff, None)
+    }
+
+    /// Mapping on a declined device import must not run a linked filter twice.
+    pub fn render_nv12_or_mapped<T>(
+        &mut self,
+        project: &Project,
+        seq: ItemId,
+        t: Tick,
+        opts: RenderOptions,
+        sources: &dyn SourceProvider,
+        handoff: Nv12Handoff<T>,
+    ) -> Option<(usize, usize, T)> {
+        if self.failed() {
+            return None;
+        }
+        let plan = plan_frame(project, seq, t, opts, self.caps(), sources);
+        self.handoff_nv12(&plan, t, handoff.device, Some(handoff.mapped))
+    }
+
+    fn handoff_nv12<T>(
+        &mut self,
+        plan: &FramePlan,
+        t: Tick,
+        handoff: impl FnOnce(Nv12Pass<'_>) -> Option<T>,
+        mapped: Option<MapNv12<T>>,
+    ) -> Option<(usize, usize, T)> {
+        let started = Instant::now();
+        let (target, enc) = self.convert_planes(plan, Format::Nv12, Some(t))?;
+        let (w, h, _) = target.key();
+        let c = &self.compositor;
+        let linked = self.filter.is_some();
+        let mut pending = Some(enc);
+        let data = nv12_stride(target.planes.layout())
+            .and_then(|n| u32::try_from(n).ok())
+            .and_then(|stride| handoff(Nv12Pass { device: &c.device, queue: &c.queue, planes: &target.planes, stride, linked, encoder: &mut pending }));
+        // Only an untouched command encoder can be submitted to the fallback.
+        // Once copy() takes it, the platform owns completion and any late map.
+        if data.is_none()
+            && let (Some(map), Some(enc)) = (mapped, pending)
+        {
+            let (w, h, bytes) = self.read_planes(target, enc, true, started)?;
+            let stride = match &bytes {
+                Readback::Mapped { stride, .. } => *stride,
+                Readback::Packed(_) => w,
+            };
+            return Some((w, h, map(linked, stride, Box::new(bytes))));
+        }
+        timing::add_submit(started.elapsed());
+        self.yuv420 = Some(target);
+        let data = data?;
+        if self.failed() {
+            return None;
+        }
+        timing::add_frame();
+        Some((w as usize, h as usize, data))
+    }
+
+    fn draw_yuv420(&mut self, plan: &FramePlan, format: Format, mapped: bool, t: Tick) -> Option<(usize, usize, Readback)> {
+        let started = Instant::now();
+        let (target, enc) = self.convert_planes(plan, format, Some(t))?;
+        self.read_planes(target, enc, mapped, started)
+    }
+
+    fn read_planes(&mut self, mut target: Target, mut enc: wgpu::CommandEncoder, mapped: bool, started: Instant) -> Option<(usize, usize, Readback)> {
+        let (w, h, _) = target.key();
+        let c = &mut self.compositor;
+        target.planes.copy_to_buffer(&mut enc, &target.staging, 0).ok()?;
+        let submission = c.queue.submit([enc.finish()]);
+        timing::add_submit(started.elapsed());
+        let data = target.map(&c.device, submission, mapped.then_some(&self.nv12_pool))?;
+        c.note_readback_bytes(target.planes.layout().frame_bytes() as u64);
+        if self.failed() {
+            return None;
+        }
+        self.yuv420 = Some(target);
+        timing::add_frame();
+        Some((w as usize, h as usize, data))
+    }
+}

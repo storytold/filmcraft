@@ -50,6 +50,7 @@ pub mod nvenc;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub mod thread_priority;
+pub mod transfers;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub mod vaapi;
 #[cfg(target_os = "macos")]
@@ -272,7 +273,12 @@ pub fn media_foundation_factory(entry: &filmcraft_isobmff::SampleEntry) -> Optio
     }
     let info = media_foundation::stream_info(entry)?;
     match media_foundation::MfDecoder::new(info.clone()) {
-        Ok(mf) => Some(Ok(Box::new(HybridDecoder::new(Box::new(mf), entry.clone(), info)))),
+        Ok(mut mf) => {
+            if std::env::var("FILMCRAFT_MF_DEFER_NV12").as_deref() == Ok("1") && std::env::var("FILMCRAFT_MF_DX12").as_deref() != Ok("1") {
+                mf.defer_nv12_readback();
+            }
+            Some(Ok(Box::new(HybridDecoder::new(Box::new(mf), entry.clone(), info))))
+        }
         Err(why) => {
             log::info!("hardware decoding declined for {} video: {why}", entry.codec.name());
             filmcraft_codecs::hw::note_hw_declined();

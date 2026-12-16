@@ -9,6 +9,9 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+linked-preview = ["dep:craft-gpu-link"]
+
 [dependencies]
 craft-preview-policy = { workspace = true }
 # The framework, through its one facade at the workspace's one rev: each feature is a framework
@@ -71,6 +74,7 @@ image ={ version = "0.25", default-features = false, features = ["png"] }
 rustix = { version = "1", default-features = false, features = ["std", "time"] }
 # the same clocks on Windows (GetThreadTimes / GetProcessTimes behind a safe API; MIT OR Apache-2.0)
 [target.'cfg(windows)'.dependencies]
+craft-gpu-link = { workspace = true, optional = true, features = ["host"] }
 cpu-time = "1"
 
 [target.'cfg(all(not(target_arch = "wasm32"), any(not(unix), target_vendor = "apple", target_os = "android")))'.dependencies]

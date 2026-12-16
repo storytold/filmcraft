@@ -50,9 +50,15 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
 # Windows: Media Foundation decoder MFTs + Direct3D 11 / DXVA through the official `windows` bindings
 # (MIT OR Apache-2.0; already in the lockfile through wgpu / winit).
 [target.'cfg(target_os = "windows")'.dependencies]
+filmcraft-gpu = { workspace = true }
+ash = { version = "0.38", default-features = false }
+wgpu = { version = "30", default-features = false, features = ["std", "dx12", "vulkan", "wgsl"] }
 windows = { version = "0.62", features = [
+    "Win32_Graphics_Direct3D12",
+    "Win32_Security",
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D_Fxc",
     "Win32_Graphics_Direct3D11",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
@@ -79,5 +85,5 @@ ash = { version = "0.38", default-features = false }
 filmcraft-gpu = { workspace = true }
 wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "wgsl"] }
 
-[target.'cfg(all(target_os = "linux", target_pointer_width = "64"))'.dev-dependencies]
+[target.'cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))'.dev-dependencies]
 pollster = "1"

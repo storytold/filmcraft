@@ -11,21 +11,229 @@
 //! the CPU renderer; a `FramePlan::Image` plan (HDR / wide gamut / anything the plan sends to the
 //! CPU) is returned unchanged — it already is the CPU image.
 
-use crate::{GpuCompositor, prepare_with};
+mod yuv420;
+pub use yuv420::{Nv12Handoff, Nv12Pass};
+
+use crate::GpuCompositor;
 use filmcraft_project::{ItemId, Project};
 use filmcraft_render::plan::{DeviceCaps, FramePlan, plan_frame};
 use filmcraft_render::{Image, RenderOptions, SourceProvider};
 use filmcraft_time::Tick;
 
-/// Where export rendering spends its time (process-wide totals, for the bench).
+/// Where export rendering spends its time (process-wide totals for live diagnostics and benchmarks).
 pub mod timing {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
+
+    static UNAVAILABLE: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn unavailable() {
+        UNAVAILABLE.fetch_add(1, Ordering::Relaxed);
+    }
+
+    static ADAPTER_NS: AtomicU64 = AtomicU64::new(0);
+    static VULKAN_DEVICES: AtomicU64 = AtomicU64::new(0);
+    static DX12_DEVICES: AtomicU64 = AtomicU64::new(0);
+    static DEVICE_INIT_NS: AtomicU64 = AtomicU64::new(0);
+    static PROGRAM_BUILD_NS: AtomicU64 = AtomicU64::new(0);
+    static PROGRAM_BUILDS: AtomicU64 = AtomicU64::new(0);
+    static RENDERERS: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn initialized(backend: wgpu::Backend, selection: Duration, device: Duration, programs: Duration) {
+        if backend == wgpu::Backend::Vulkan {
+            VULKAN_DEVICES.fetch_add(1, Ordering::Relaxed);
+        } else if backend == wgpu::Backend::Dx12 {
+            DX12_DEVICES.fetch_add(1, Ordering::Relaxed);
+        }
+        // Selection is included in device initialization.
+        add(&ADAPTER_NS, selection);
+        add(&DEVICE_INIT_NS, device);
+        add(&PROGRAM_BUILD_NS, programs);
+        PROGRAM_BUILDS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn renderer() {
+        RENDERERS.fetch_add(1, Ordering::Relaxed);
+    }
 
     static SUBMIT_NS: AtomicU64 = AtomicU64::new(0);
     static MAP_WAIT_NS: AtomicU64 = AtomicU64::new(0);
     static CONVERT_NS: AtomicU64 = AtomicU64::new(0);
     static FRAMES: AtomicU64 = AtomicU64::new(0);
+
+    static PLANE_UPLOADS: AtomicU64 = AtomicU64::new(0);
+    static UPLOADED_BYTES: AtomicU64 = AtomicU64::new(0);
+    static UPLOAD_HITS: AtomicU64 = AtomicU64::new(0);
+    static RESIDENT_LAYERS: AtomicU64 = AtomicU64::new(0);
+    static CPU_TRANSITIONS: AtomicU64 = AtomicU64::new(0);
+    static GPU_TRANSITIONS: AtomicU64 = AtomicU64::new(0);
+    static CPU_ADJUSTMENTS: AtomicU64 = AtomicU64::new(0);
+    static GPU_ADJUSTMENTS: AtomicU64 = AtomicU64::new(0);
+    static READBACKS: AtomicU64 = AtomicU64::new(0);
+    static READBACK_BYTES: AtomicU64 = AtomicU64::new(0);
+    static LINK_STARTS: AtomicU64 = AtomicU64::new(0);
+    static LINK_START_NS: AtomicU64 = AtomicU64::new(0);
+    pub fn linked_start(elapsed: Duration) {
+        LINK_STARTS.fetch_add(1, Ordering::Relaxed);
+        add(&LINK_START_NS, elapsed);
+    }
+    static LINK_IPC: AtomicU64 = AtomicU64::new(0);
+    static LINK_HOST_UPLOAD: AtomicU64 = AtomicU64::new(0);
+    static LINK_SOURCE_READ: AtomicU64 = AtomicU64::new(0);
+    static LINK_SOURCE_UPLOAD: AtomicU64 = AtomicU64::new(0);
+    static LINK_GPU: AtomicU64 = AtomicU64::new(0);
+    static LINK_CPU: AtomicU64 = AtomicU64::new(0);
+    static LINK_HITS: AtomicU64 = AtomicU64::new(0);
+
+    /// Successful transfers of one finished foreground, separate from the
+    /// compositor's own uploads and the logical buffer spans.
+    pub fn linked_image(ipc: u64, host_upload: u64, source_read: u64, source_upload: u64, gpu: u64, cpu: u64, hits: u64) {
+        LINK_IPC.fetch_add(ipc, Ordering::Relaxed);
+        LINK_HOST_UPLOAD.fetch_add(host_upload, Ordering::Relaxed);
+        LINK_SOURCE_READ.fetch_add(source_read, Ordering::Relaxed);
+        LINK_SOURCE_UPLOAD.fetch_add(source_upload, Ordering::Relaxed);
+        LINK_GPU.fetch_add(gpu, Ordering::Relaxed);
+        LINK_CPU.fetch_add(cpu, Ordering::Relaxed);
+        LINK_HITS.fetch_add(hits, Ordering::Relaxed);
+    }
+    static LINKED: AtomicU64 = AtomicU64::new(0);
+    static LINKED_BYTES: AtomicU64 = AtomicU64::new(0);
+    static LINKED_NS: AtomicU64 = AtomicU64::new(0);
+    pub(super) fn linked(w: u32, h: u32, elapsed: Duration) {
+        LINKED.fetch_add(1, Ordering::Relaxed);
+        LINKED_BYTES.fetch_add(u64::from(w) * u64::from(h) * 16, Ordering::Relaxed);
+        add(&LINKED_NS, elapsed);
+    }
+    static NV12_MAPPED_FRAMES: AtomicU64 = AtomicU64::new(0);
+    static NV12_MAPPED_BYTES: AtomicU64 = AtomicU64::new(0);
+    static NV12_FRAMES: AtomicU64 = AtomicU64::new(0);
+    static NV12_BYTES: AtomicU64 = AtomicU64::new(0);
+    static NV12_PADDING: AtomicU64 = AtomicU64::new(0);
+    static NV12_MISSES: AtomicU64 = AtomicU64::new(0);
+    static I420_FRAMES: AtomicU64 = AtomicU64::new(0);
+    static I420_BYTES: AtomicU64 = AtomicU64::new(0);
+    static I420_PADDING: AtomicU64 = AtomicU64::new(0);
+    static I420_MISSES: AtomicU64 = AtomicU64::new(0);
+    static READBACK_PADDING_BYTES: AtomicU64 = AtomicU64::new(0);
+    static CPU_PLAN_FRAMES: AtomicU64 = AtomicU64::new(0);
+
+    // Sample the worker-local compositor on either side of rendering. Preview work
+    // uses separate instances and must never appear in export totals.
+    pub(crate) fn render(c: &mut crate::GpuCompositor, render: impl FnOnce(&mut crate::GpuCompositor)) {
+        let plane_uploads = c.plane_uploads;
+        let uploaded_bytes = c.uploaded_bytes;
+        let upload_hits = c.upload_hits;
+        let resident_layers = c.resident_layers;
+        let cpu_transitions = c.cpu_transitions;
+        let gpu_transitions = c.gpu_transitions;
+        let cpu_adjustments = c.cpu_adjustments;
+        let gpu_adjustments = c.gpu_adjustments;
+        render(c);
+        PLANE_UPLOADS.fetch_add(c.plane_uploads.saturating_sub(plane_uploads), Ordering::Relaxed);
+        UPLOADED_BYTES.fetch_add(c.uploaded_bytes.saturating_sub(uploaded_bytes), Ordering::Relaxed);
+        UPLOAD_HITS.fetch_add(c.upload_hits.saturating_sub(upload_hits), Ordering::Relaxed);
+        RESIDENT_LAYERS.fetch_add(c.resident_layers.saturating_sub(resident_layers), Ordering::Relaxed);
+        CPU_TRANSITIONS.fetch_add(c.cpu_transitions.saturating_sub(cpu_transitions), Ordering::Relaxed);
+        GPU_TRANSITIONS.fetch_add(c.gpu_transitions.saturating_sub(gpu_transitions), Ordering::Relaxed);
+        CPU_ADJUSTMENTS.fetch_add(c.cpu_adjustments.saturating_sub(cpu_adjustments), Ordering::Relaxed);
+        GPU_ADJUSTMENTS.fetch_add(c.gpu_adjustments.saturating_sub(gpu_adjustments), Ordering::Relaxed);
+    }
+
+    pub(crate) fn readback(w: u32, h: u32, bpp: u64, pitch: usize) {
+        let row = u64::from(w) * bpp;
+        READBACK_BYTES.fetch_add(row * u64::from(h), Ordering::Relaxed);
+        READBACK_PADDING_BYTES.fetch_add((pitch as u64).saturating_sub(row) * u64::from(h), Ordering::Relaxed);
+        READBACKS.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn yuv420_readback(format: craft_gpu_yuv::Format, bytes: u64, padding: u64) {
+        READBACKS.fetch_add(1, Ordering::Relaxed);
+        READBACK_BYTES.fetch_add(bytes, Ordering::Relaxed);
+        READBACK_PADDING_BYTES.fetch_add(padding, Ordering::Relaxed);
+        let (frames, payload, extra) = match format {
+            craft_gpu_yuv::Format::I420 => (&I420_FRAMES, &I420_BYTES, &I420_PADDING),
+            craft_gpu_yuv::Format::Nv12 => (&NV12_FRAMES, &NV12_BYTES, &NV12_PADDING),
+            craft_gpu_yuv::Format::P010 => return,
+        };
+        frames.fetch_add(1, Ordering::Relaxed);
+        payload.fetch_add(bytes, Ordering::Relaxed);
+        extra.fetch_add(padding, Ordering::Relaxed);
+    }
+
+    pub(super) fn nv12_mapped(bytes: u64) {
+        NV12_MAPPED_FRAMES.fetch_add(1, Ordering::Relaxed);
+        NV12_MAPPED_BYTES.fetch_add(bytes, Ordering::Relaxed);
+    }
+
+    pub(super) fn yuv420_miss(format: craft_gpu_yuv::Format) {
+        let misses = match format {
+            craft_gpu_yuv::Format::I420 => &I420_MISSES,
+            craft_gpu_yuv::Format::Nv12 => &NV12_MISSES,
+            craft_gpu_yuv::Format::P010 => return,
+        };
+        misses.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn cpu_plan() {
+        CPU_PLAN_FRAMES.fetch_add(1, Ordering::Relaxed);
+    }
+
+    const COUNTERS: &[(&str, &AtomicU64)] = &[
+        ("adapterSelectionNs", &ADAPTER_NS),
+        ("vulkanDevices", &VULKAN_DEVICES),
+        ("dx12Devices", &DX12_DEVICES),
+        ("deviceInitNs", &DEVICE_INIT_NS),
+        ("programBuildNs", &PROGRAM_BUILD_NS),
+        ("programBuilds", &PROGRAM_BUILDS),
+        ("renderers", &RENDERERS),
+        ("planeUploads", &PLANE_UPLOADS),
+        ("uploadedBytes", &UPLOADED_BYTES),
+        ("reusedUploads", &UPLOAD_HITS),
+        ("residentNv12Layers", &RESIDENT_LAYERS),
+        ("cpuTransitions", &CPU_TRANSITIONS),
+        ("gpuTransitions", &GPU_TRANSITIONS),
+        ("cpuAdjustments", &CPU_ADJUSTMENTS),
+        ("gpuAdjustments", &GPU_ADJUSTMENTS),
+        ("readbacks", &READBACKS),
+        ("readbackBytes", &READBACK_BYTES),
+        ("readbackPaddingBytes", &READBACK_PADDING_BYTES),
+        ("linkedWorkerStarts", &LINK_STARTS),
+        ("linkedWorkerStartNs", &LINK_START_NS),
+        ("linkedFrames", &LINKED),
+        ("linkedBytesPerDirection", &LINKED_BYTES),
+        ("linkedNs", &LINKED_NS),
+        ("linkedIpcImageBytes", &LINK_IPC),
+        ("linkedHostUploadBytes", &LINK_HOST_UPLOAD),
+        ("linkedSourceReadbackBytes", &LINK_SOURCE_READ),
+        ("linkedSourceUploadBytes", &LINK_SOURCE_UPLOAD),
+        ("linkedSourceGpuFrames", &LINK_GPU),
+        ("linkedSourceCpuFrames", &LINK_CPU),
+        ("linkedImageCacheHits", &LINK_HITS),
+        ("nv12MappedFrames", &NV12_MAPPED_FRAMES),
+        ("nv12MappedBytes", &NV12_MAPPED_BYTES),
+        ("nv12Readbacks", &NV12_FRAMES),
+        ("nv12ReadbackBytes", &NV12_BYTES),
+        ("nv12PaddingBytes", &NV12_PADDING),
+        ("nv12Misses", &NV12_MISSES),
+        ("i420Readbacks", &I420_FRAMES),
+        ("i420ReadbackBytes", &I420_BYTES),
+        ("i420PaddingBytes", &I420_PADDING),
+        ("i420Misses", &I420_MISSES),
+        ("cpuPlanFrames", &CPU_PLAN_FRAMES),
+        ("rendererUnavailable", &UNAVAILABLE),
+        ("submitNs", &SUBMIT_NS),
+        ("mapWaitNs", &MAP_WAIT_NS),
+        ("convertNs", &CONVERT_NS),
+        ("frames", &FRAMES),
+    ];
+
+    /// Cumulative successful pixel transfers and host timings. Live reads are
+    /// approximate across workers and never wait for the GPU.
+    pub fn counters() -> Vec<(&'static str, u64)> {
+        let mut out = COUNTERS.iter().map(|&(name, c)| (name, c.load(Ordering::Relaxed))).collect();
+        crate::timestamps::counters(&mut out);
+        out
+    }
 
     /// Totals since the last [`reset`].
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,7 +274,7 @@ pub mod timing {
     }
 
     pub fn reset() {
-        for c in [&SUBMIT_NS, &MAP_WAIT_NS, &CONVERT_NS, &FRAMES] {
+        for &(_, c) in COUNTERS {
             c.store(0, Ordering::Relaxed);
         }
     }
@@ -88,84 +296,176 @@ fn device_failed() -> bool {
     DEVICE_FAILED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-pub struct ExportRenderer {
-    _instance: wgpu::Instance,
-    #[expect(dead_code, reason = "kept for future frame-accuracy flows (readback fences)")]
+/// Offscreen compositor on the monitor's device. Its own targets and caches
+/// are independent, but decoder textures are valid without another upload.
+#[cfg(windows)]
+pub struct WindowExport {
     device: wgpu::Device,
-    #[expect(dead_code, reason = "kept for future frame-accuracy flows (readback fences)")]
+    queue: wgpu::Queue,
+    backend: wgpu::Backend,
+    decoder: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    broken: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    programs: std::sync::OnceLock<crate::CompositorPrograms>,
+}
+
+#[cfg(windows)]
+impl WindowExport {
+    pub fn new(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        backend: wgpu::Backend,
+        decoder: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        broken: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> Self {
+        Self { device, queue, backend, decoder, broken, programs: Default::default() }
+    }
+
+    pub fn renderer(&self) -> Option<ExportRenderer> {
+        if self.broken.load(std::sync::atomic::Ordering::Acquire) || device_failed() {
+            return None;
+        }
+        let programs = self.programs.get_or_init(|| {
+            let started = std::time::Instant::now();
+            let programs = crate::CompositorPrograms::new(&self.device, &self.queue);
+            timing::initialized(self.backend, std::time::Duration::ZERO, std::time::Duration::ZERO, started.elapsed());
+            programs
+        });
+        let mut renderer = ExportRenderer::from_shared(None, programs.clone(), Some(self.decoder.clone()))?;
+        renderer.window_error = Some(self.broken.clone());
+        (!renderer.failed()).then_some(renderer)
+    }
+}
+
+/// Replace the linear accumulator with an externally composited frame.
+type LinearFilter = Box<dyn FnMut(&mut GpuCompositor, &FramePlan, Tick) -> Result<(), String> + Send>;
+pub struct ExportRenderer {
+    filter: Option<LinearFilter>,
+    window_error: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    _instance: Option<wgpu::Instance>,
+    device: wgpu::Device,
+    decoder: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     queue: wgpu::Queue,
     compositor: GpuCompositor,
+    yuv420: Option<yuv420::Target>,
+    nv12_pool: std::sync::Arc<std::sync::Mutex<yuv420::Pool>>,
 }
 
 impl ExportRenderer {
+    /// Called only on the NV12 device path, before the final transfer function.
+    pub fn set_linear_filter(&mut self, filter: impl FnMut(&mut GpuCompositor, &FramePlan, Tick) -> Result<(), String> + Send + 'static) {
+        self.filter = Some(Box::new(filter));
+    }
     /// The off-screen device, or `None` when this host has no usable adapter or this build no
     /// wgpu backend.
     pub fn new() -> Option<Self> {
+        Self::with_device_opener(|_, _| None)
+    }
+
+    /// The headless host may enable platform interop on the first shared
+    /// device. An unsupported extension leaves normal adapter selection intact.
+    pub fn with_device_opener(open: impl FnOnce(&wgpu::Adapter, &wgpu::DeviceDescriptor<'_>) -> Option<(wgpu::Device, wgpu::Queue)>) -> Option<Self> {
+        let renderer = Self::try_new(open);
+        if renderer.is_none() {
+            timing::unavailable();
+        }
+        renderer
+    }
+
+    fn try_new(open: impl FnOnce(&wgpu::Adapter, &wgpu::DeviceDescriptor<'_>) -> Option<(wgpu::Device, wgpu::Queue)>) -> Option<Self> {
         // `None` is kept too: a machine without an adapter does not search again on every export
-        static SHARED: std::sync::OnceLock<Option<(wgpu::Instance, wgpu::Device, wgpu::Queue)>> = std::sync::OnceLock::new();
-        let (instance, device, queue) = SHARED
+        static SHARED: std::sync::OnceLock<Option<(wgpu::Instance, crate::CompositorPrograms)>> = std::sync::OnceLock::new();
+        let (instance, programs) = SHARED
             .get_or_init(|| {
-                // A build without a wgpu backend for this platform (`cargo build -p filmcraft-cli`
-                // alone: this crate asks for none) has no GPU to offer, and `Instance::default()`
-                // panics there.
+                let start = std::time::Instant::now();
+                // A library consumer may still build without any native backend.
                 if wgpu::Instance::enabled_backend_features().is_empty() {
+                    log::warn!("GPU export unavailable: no wgpu backend compiled");
                     return None;
                 }
-                let instance = crate::adapter::native_instance();
                 // The GPU the app's window asks for: the high-performance one (`WGPU_POWER_PREF`
                 // overrides it, as for the window). With no preference the first adapter listed
                 // can be an integrated GPU whose read-back memory is uncached.
                 let power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance);
-                // the adapter `request_adapter` would return, except where that one's driver is
-                // known to crash creating the device (`adapter::choose`); among the backends
-                // `WGPU_BACKEND` names, as for the window, when this instance has any of them
-                let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
-                if let Some(named) = wgpu::Backends::from_env()
-                    && adapters.iter().any(|a| named.contains(a.get_info().backend.into()))
-                {
-                    adapters.retain(|a| named.contains(a.get_info().backend.into()));
+                let (instance, adapter) = crate::adapter::export_adapter(power_preference)?;
+                let info = adapter.get_info();
+                let selection = start.elapsed();
+                log::info!("export rendering on {} ({:?})", info.name, info.backend);
+                let mut required_features = crate::optional_features(&adapter);
+                #[cfg(windows)]
+                if std::env::var_os("FILMCRAFT_MF_DX12").as_deref() == Some(std::ffi::OsStr::new("1")) && adapter.get_info().backend == wgpu::Backend::Dx12 {
+                    required_features |= adapter.features() & wgpu::Features::TEXTURE_FORMAT_NV12;
                 }
-                let adapter = crate::adapter::pick(&adapters, None, power_preference).ok()?;
-                log::info!("export rendering on {} ({:?})", adapter.get_info().name, adapter.get_info().backend);
-                let desc = wgpu::DeviceDescriptor { required_features: crate::optional_features(&adapter), ..Default::default() };
-                let (device, queue) = pollster::block_on(adapter.request_device(&desc)).ok()?;
+                if crate::timestamps::enabled() {
+                    required_features |= adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
+                }
+                let desc = wgpu::DeviceDescriptor { required_features, ..Default::default() };
+                let (device, queue) = open(&adapter, &desc).or_else(|| pollster::block_on(adapter.request_device(&desc)).ok())?;
                 // wgpu's default handler panics on a validation or out-of-memory error; log it and
                 // send the remaining frames to the CPU instead.
                 device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| mark_device_failed(&format!("GPU error: {e}"))));
                 device.set_device_lost_callback(|reason, msg| mark_device_failed(&format!("GPU device lost ({reason:?}): {msg}")));
-                Some((instance, device, queue))
+                let device_time = start.elapsed();
+                let build = std::time::Instant::now();
+                let programs = crate::CompositorPrograms::new(&device, &queue);
+                timing::initialized(info.backend, selection, device_time, build.elapsed());
+                Some((instance, programs))
             })
             .as_ref()?
             .clone();
         if device_failed() {
             return None;
         }
-        let compositor = GpuCompositor::new(&device, &queue);
-        Some(Self { _instance: instance, device, queue, compositor })
+        Self::from_shared(Some(instance), programs, None)
+    }
+
+    fn from_shared(
+        instance: Option<wgpu::Instance>,
+        programs: crate::CompositorPrograms,
+        decoder: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Option<Self> {
+        let device = programs.device.clone();
+        let queue = programs.queue.clone();
+        let mut compositor = GpuCompositor::from_programs(programs);
+        timing::renderer();
+        compositor.layer_clock = crate::timestamps::Clock::new(&device, &queue);
+        Some(Self { filter: None, window_error: None, _instance: instance, device, queue, compositor, decoder, yuv420: None, nv12_pool: Default::default() })
+    }
+
+    /// Attach the headless decoder to the shared export device. A desktop
+    /// process reserves its registration for the window's separate device.
+    pub fn attach_decoder(&mut self, install: impl FnOnce(&wgpu::Device, &wgpu::Queue) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) {
+        self.decoder = install(&self.device, &self.queue);
     }
 
     /// What this renderer's device runs: frames are planned with it, here and by the export
     /// before it takes this renderer.
     pub fn caps(&self) -> DeviceCaps {
-        self.compositor.caps()
+        let resident_nv12 = self.decoder.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire));
+        DeviceCaps { resident_nv12, ..self.compositor.caps() }
+    }
+
+    fn failed(&self) -> bool {
+        device_failed() || self.window_error.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
     }
 
     /// One frame as `render_sequence` would return it (premultiplied linear-light RGBA at the
     /// render size), or `None` when this frame must go to the CPU renderer.
     pub fn render(&mut self, project: &Project, seq: ItemId, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider) -> Option<Image> {
-        let plan = plan_frame(project, seq, t, opts, self.compositor.caps(), sources);
+        let plan = plan_frame(project, seq, t, opts, self.caps(), sources);
         match &plan {
             // Already the CPU image: return it unchanged instead of rendering it twice.
-            FramePlan::Image(img) => Some(img.clone()),
+            FramePlan::Image(img) => {
+                timing::cpu_plan();
+                Some(img.clone())
+            }
             FramePlan::Layers { .. } | FramePlan::Composite { .. } => {
-                if device_failed() {
+                if self.failed() {
                     return None;
                 }
-                // 10-bit planes as their codes where the device takes 16-bit normalized textures
-                let prep = prepare_with(&plan, self.compositor.uploads_raw_16bit());
-                let (w, h, px) = self.compositor.render_export_prepared(&plan, Some(&prep))?;
+                // Already on the export worker. Let upload check residency before converting any planes.
+                let (w, h, px) = self.compositor.render_export_prepared(&plan, None)?;
                 // an error reported while this frame was drawn leaves its pixels untrusted
-                if device_failed() {
+                if self.failed() {
                     return None;
                 }
                 timing::add_frame();
@@ -186,18 +486,20 @@ impl ExportRenderer {
         opts: RenderOptions,
         sources: &dyn SourceProvider,
     ) -> Option<(usize, usize, Vec<u8>)> {
-        let plan = plan_frame(project, seq, t, opts, self.compositor.caps(), sources);
+        let plan = plan_frame(project, seq, t, opts, self.caps(), sources);
         match &plan {
             // Already the CPU image: encode it here.
-            FramePlan::Image(img) => Some((img.w, img.h, img.over_black_rgba8())),
+            FramePlan::Image(img) => {
+                timing::cpu_plan();
+                Some((img.w, img.h, img.over_black_rgba8()))
+            }
             FramePlan::Layers { .. } | FramePlan::Composite { .. } => {
-                if device_failed() {
+                if self.failed() {
                     return None;
                 }
-                // 10-bit planes as their codes where the device takes 16-bit normalized textures
-                let prep = prepare_with(&plan, self.compositor.uploads_raw_16bit());
-                let (w, h, px) = self.compositor.render_export_rgba8_prepared(&plan, Some(&prep))?;
-                if device_failed() {
+                // Already on the export worker. Let upload check residency before converting any planes.
+                let (w, h, px) = self.compositor.render_export_rgba8_prepared(&plan, None)?;
+                if self.failed() {
                     return None;
                 }
                 timing::add_frame();
@@ -210,7 +512,7 @@ impl ExportRenderer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{f16_to_f32, f32_to_f16, prepare};
+    use crate::{f16_to_f32, f32_to_f16, prepare, prepare_with};
     use filmcraft_export::FrameRenderer;
     use filmcraft_media::generators::GeneratorSource;
     use filmcraft_media::{Generator, MediaSource};
@@ -307,6 +609,82 @@ mod tests {
         let mean = d.iter().sum::<u32>() as f64 / d.len() as f64;
         eprintln!("{what}: GPU vs CPU over-black p99 {p99}, mean {mean:.3}");
         assert!(p99 <= 6 && mean < 1.5, "{what}: GPU parity p99 {p99}, mean {mean:.3}");
+    }
+
+    #[test]
+    fn i420_matches_software_conversion_and_reads_only_planes() {
+        let Some(mut r) = ExportRenderer::new() else {
+            assert!(std::env::var_os("FILMCRAFT_REQUIRE_GPU").is_none(), "required I420 test could not initialize the export renderer");
+            eprintln!("SKIPPED (GPU I420): no adapter");
+            return;
+        };
+        // Same target with different content, then a size change. Rotated
+        // transparency exercises chroma taps straddling a black edge.
+        for (transform, scale) in [(false, 1.0), (true, 1.0), (true, 0.5)] {
+            let (p, seq, m) = project(transform);
+            let opts = RenderOptions { scale, ..Default::default() };
+            let (w, h, rgba) = r.render_rgba8(&p, seq, Tick::ZERO, opts, &m).expect("opaque reference");
+            let (mut y, mut u, mut v) = (Vec::new(), Vec::new(), Vec::new());
+            filmcraft_export::rgba_to_yuv420_8(&rgba, w, h, &mut y, &mut u, &mut v);
+            let expected = [y, u, v].concat();
+            let before = r.compositor.readback_stats();
+            let (rw, rh, actual) = r.render_i420(&p, seq, Tick::ZERO, opts, &m).expect("GPU I420");
+            let after = r.compositor.readback_stats();
+            assert_eq!((rw, rh, actual.len()), (w, h, expected.len()));
+            assert_eq!((after.0 - before.0, after.1 - before.1), (1, actual.len() as u64), "no extra color readback");
+            let worst = actual.iter().zip(&expected).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            assert!(worst <= 1, "I420 differs by {worst} codes at {w}x{h}");
+        }
+    }
+
+    #[test]
+    fn nv12_matches_i420_after_interleaving_and_switches_layout_on_reuse() {
+        let Some(mut r) = ExportRenderer::new() else {
+            assert!(std::env::var_os("FILMCRAFT_REQUIRE_GPU").is_none(), "required NV12 test could not initialize the export renderer");
+            eprintln!("SKIPPED (GPU NV12): no adapter");
+            return;
+        };
+        for transform in [false, true] {
+            let (p, seq, m) = project(transform);
+            let opts = RenderOptions::default();
+            let (w, h, reference) = r.render_i420(&p, seq, Tick::ZERO, opts, &m).expect("GPU I420");
+            let (y, chroma) = reference.split_at(w * h);
+            let (u, v) = chroma.split_at(w * h / 4);
+            let before = r.compositor.readback_stats();
+            let (rw, rh, nv12) = r.render_nv12(&p, seq, Tick::ZERO, opts, &m).expect("GPU NV12");
+            let after = r.compositor.readback_stats();
+            assert_eq!((rw, rh, nv12.len()), (w, h, reference.len()));
+            assert_eq!((after.0 - before.0, after.1 - before.1), (1, nv12.len() as u64));
+            let (luma, uv) = nv12.split_at(w * h);
+            assert!(luma == y);
+            assert!(uv.as_chunks::<2>().0.iter().zip(u.iter().zip(v)).all(|(pair, (&cb, &cr))| *pair == [cb, cr]));
+        }
+    }
+
+    #[test]
+    fn nv12_held_mapping_survives_reuse_and_renderer_drop() {
+        let Some(mut r) = ExportRenderer::new() else {
+            assert!(std::env::var_os("FILMCRAFT_REQUIRE_GPU").is_none(), "required NV12 test could not initialize the export renderer");
+            eprintln!("SKIPPED (GPU mapped NV12): no adapter");
+            return;
+        };
+        let (p, seq, m) = project(false);
+        let opts = RenderOptions::default();
+        let (w, h, expected) = r.render_nv12(&p, seq, Tick::ZERO, opts, &m).expect("packed frame");
+        let (rw, rh, stride, held) = r.render_nv12_mapped(&p, seq, Tick::ZERO, opts, &m).expect("held frame");
+        assert_eq!((rw, rh), (w, h));
+        assert!(stride > w, "this fixture has padded rows");
+        let visible = |data: &[u8]| data.chunks_exact(stride).flat_map(|row| row[..w].iter().copied()).collect::<Vec<_>>();
+        assert!(visible(held.as_ref()) == expected);
+        let (p, seq, m) = project(true);
+        for _ in 0..2 {
+            let (_, _, next_stride, other) = r.render_nv12_mapped(&p, seq, Tick::ZERO, opts, &m).expect("another frame");
+            assert_eq!(next_stride, stride);
+            assert!(visible(other.as_ref()) != expected);
+            std::thread::spawn(move || drop(other)).join().unwrap();
+        }
+        drop(r);
+        assert!(visible(held.as_ref()) == expected, "the encoder may outlive its renderer");
     }
 
     #[test]

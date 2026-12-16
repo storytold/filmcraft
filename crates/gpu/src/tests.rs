@@ -5,6 +5,60 @@ use filmcraft_render::Blend;
 use filmcraft_render::plan::execute_cpu;
 
 #[test]
+fn repeated_pixels_share_preparation_across_layer_runs() {
+    let frame = VideoFrame::rgba_f32(4, 4, vec![0.5; 64]);
+    let bytes = prepare_frame(&frame).unwrap().bytes();
+    let layer = |f| PlanLayer::new(Arc::new(f), Affine::IDENTITY, 1.0, Blend::Normal);
+    let distinct = VideoFrame::rgba_f32(4, 4, vec![0.25; 64]);
+    let steps = vec![PlanStep::Layers(vec![layer(frame.clone())]), PlanStep::Layers(vec![layer(frame), layer(distinct)])];
+    let plan = FramePlan::Composite { width: 4, height: 4, steps };
+    let prepared = prepare(&plan);
+    assert_eq!(prepared.bytes(), bytes * 2);
+    let first = prepared.children[0].layers[0].as_ref().unwrap();
+    let repeated = prepared.children[1].layers[0].as_ref().unwrap();
+    assert!(Arc::ptr_eq(first, repeated));
+    let Some((dev, q)) = device() else { return };
+    let mut gpu = GpuCompositor::new(&dev, &q);
+    let lazy = gpu.render_export_rgba8_prepared(&plan, None).unwrap();
+    assert_eq!(gpu.upload_hits, 1);
+    let warm = gpu.render_export_rgba8_prepared(&plan, None).unwrap();
+    assert_eq!(gpu.upload_hits, 4);
+    let eager = GpuCompositor::new(&dev, &q).render_export_rgba8_prepared(&plan, Some(&prepared)).unwrap();
+    assert_eq!(lazy, eager);
+    assert_eq!(warm, eager);
+}
+
+#[test]
+fn shared_luma_does_not_reuse_stale_chroma_or_alpha() {
+    let Some((dev, q)) = device() else { return };
+    let mut gpu = GpuCompositor::new(&dev, &q);
+    let y = Arc::new(vec![128u8; 16]);
+    let u = Arc::new(vec![128u8; 4]);
+    let v = Arc::new(vec![128u8; 4]);
+    let picture = |u, alpha| VideoFrame {
+        width: 4,
+        height: 4,
+        data: PixelData::Yuv8 { planes: [y.clone(), u, v.clone()], chroma: Chroma::C420, alpha },
+        color: filmcraft_color::ColorInfo::REC709,
+        par: (1, 1),
+        pts: Default::default(),
+    };
+    let mut render = |f| {
+        let layer = PlanLayer::new(Arc::new(f), Affine::IDENTITY, 1.0, Blend::Normal);
+        let plan = FramePlan::Layers { width: 4, height: 4, layers: vec![layer] };
+        gpu.render_export_rgba8_prepared(&plan, None).unwrap().2
+    };
+    let gray = picture(u.clone(), None);
+    let opaque = render(gray.clone());
+    assert_eq!(render(gray), opaque);
+    let blue = render(picture(Arc::new(vec![200; 4]), None));
+    assert!(blue[2] > opaque[2], "Cb changed under the same luma");
+    let clear = render(picture(u, Some(Arc::new(vec![0; 16]))));
+    assert!(clear[0] < opaque[0], "the added mask must take effect");
+    assert_eq!(gpu.upload_hits, 1);
+}
+
+#[test]
 fn yuv_code_range_uniforms() {
     let mut mismatches = Vec::new();
     for bits in [8, 10, 12, 16] {
@@ -658,6 +712,58 @@ fn hlg_to_sdr_in_the_shader_gives_the_shared_reference_light() {
         // accumulator round the light by up to about 1e-3
         let near = (0..3).all(|i| (f64::from(got[i]) - r.sdr[i]).abs() <= 1e-3 + 2e-3 * r.sdr[i]);
         assert!(near, "{}: the shader gives {:?}, the reference is {:?}", r.name, &got[..3], r.sdr);
+    }
+}
+
+/// The rectangle straddles the graphic's left edge. Motion moves that edge inside the
+/// output, so the real source boundary and the transparent margin of a tight crop both
+/// matter. Compare against the original clip renderer, which never sees the GPU plan.
+#[test]
+fn graphic_clip_gpu_effects_match_cpu_after_motion() {
+    use filmcraft_project::{ItemKind, Label, ParamValue, Project, SequenceSettings, TrackKind, find_effect, graphic::new_shape_layer};
+    use filmcraft_render::{RenderOptions, plan::plan_frame, render_sequence};
+    use filmcraft_time::{FrameRate, Tick, TimeRange};
+
+    let Some((dev, q)) = device() else { return };
+    let mut gpu = GpuCompositor::new(&dev, &q);
+    if gpu.fx.is_none() {
+        assert!(std::env::var_os("FILMCRAFT_REQUIRE_GPU").is_none(), "required GPU effect stage unavailable");
+        eprintln!("no GPU effect stage on this adapter; skipping");
+        return;
+    }
+    let rate = FrameRate::FPS_30;
+    let (width, height) = (384, 256);
+    let mut project = Project::new("Graphic clip effects");
+    let seq = project.new_sequence("Test", SequenceSettings { width, height, frame_rate: rate, ..Default::default() }, 1, 0, None);
+    let graphic = project.add_item("Rectangle", Label::Rose, ItemKind::Graphic { width, height, rate }, None);
+    let mut clip = project.make_track_item(graphic, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(30)), rate).unwrap();
+    clip.effects.push(new_shape_layer(0, Vec2::new(12.0, 112.0), Vec2::new(48.0, 64.0), vec![]));
+    clip.effect_mut("motion").unwrap().param_mut("position").unwrap().value = ParamValue::Vec2(Vec2::new(224.0, 144.0));
+    let opts = RenderOptions { scale: 0.5, ..Default::default() };
+    for (id, param, value, repeat) in
+        [("brightness_contrast", "brightness", 25.0, false), ("gaussian_blur", "blurriness", 12.0, false), ("gaussian_blur", "blurriness", 12.0, true)]
+    {
+        let mut effect = find_effect(id).unwrap().instance();
+        effect.param_mut(param).unwrap().value = ParamValue::Float(value);
+        if id == "gaussian_blur" {
+            effect.param_mut("repeat_edge").unwrap().value = ParamValue::Bool(repeat);
+        }
+        let mut item = clip.clone();
+        item.effects.push(effect);
+        project.sequence_mut(seq).unwrap().video_tracks[0].items = vec![item];
+        let cpu = render_sequence(&project, seq, Tick::ZERO, opts, &|_| None);
+        assert!(cpu.get(16, 64)[3] > cpu.get(15, 64)[3], "the translated left edge should be visible");
+        let plan = plan_frame(&project, seq, Tick::ZERO, opts, DeviceCaps::ALL, &|_| None);
+        let FramePlan::Layers { layers, .. } = &plan else { panic!("{id} should produce a layer plan") };
+        let [layer] = layers.as_slice() else { panic!("expected the graphic alone") };
+        assert!(layer.fx.as_ref().is_some_and(|fx| !fx.ops.is_empty()), "{id} fell back to the CPU");
+        assert!((layer.frame.width as usize) < cpu.w && (layer.frame.height as usize) < cpu.h, "{id} kept a full canvas");
+        let (w, h, px) = gpu.render_export_prepared(&plan, Some(&prepare(&plan))).expect("GPU readback");
+        assert_eq!((w as usize, h as usize), (cpu.w, cpu.h));
+        assert_eq!(px.len(), cpu.px.len());
+        for (i, (&a, &b)) in px.iter().zip(&cpu.px).enumerate() {
+            assert!((a - b).abs() < 0.02, "{id} repeat={repeat}, channel {i}: GPU {a}, CPU {b}");
+        }
     }
 }
 

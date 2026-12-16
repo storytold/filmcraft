@@ -60,6 +60,53 @@ impl Geometry {
         let render_scale = if settings.max_render_quality { 1.0f32.max(sy).max(sx / par) } else { sy.max(sx / par) }.clamp(0.01, 4.0);
         Geometry { w, h, render_scale, content: Some((cw, ch)), offset: ((w as i64 - cw as i64) / 2, (h as i64 - ch as i64) / 2) }
     }
+
+    /// Cropping and padding commute with encoding opaque pixels over black. Input
+    /// and output sizes have both passed frame validation before reaching here.
+    fn place_rgba8(self, mut pixels: Vec<u8>, (rw, rh): (usize, usize)) -> Option<Vec<u8>> {
+        let (w, h) = (self.w as usize, self.h as usize);
+        if pixels.len() != rw.checked_mul(rh)?.checked_mul(4)? {
+            return None;
+        }
+        let (ox, oy) = self.offset;
+        if (w, h) == (rw, rh) && (ox, oy) == (0, 0) {
+            return Some(pixels);
+        }
+        let (sx, sy) = ((-ox).max(0) as usize, (-oy).max(0) as usize);
+        let (dx, dy) = (ox.max(0) as usize, oy.max(0) as usize);
+        let cols = rw.checked_sub(sx)?.min(w.checked_sub(dx)?);
+        let rows = rh.checked_sub(sy)?.min(h.checked_sub(dy)?);
+        let len = w.checked_mul(h)?.checked_mul(4)?;
+        if (cols, rows) == (w, h) {
+            // Moving rows towards the front cannot overwrite a future source row.
+            if rw == w {
+                pixels.copy_within(sy * w * 4..sy * w * 4 + len, 0);
+            } else {
+                for y in 0..h {
+                    let start = ((sy + y) * rw + sx) * 4;
+                    pixels.copy_within(start..start + w * 4, y * w * 4);
+                }
+            }
+            pixels.truncate(len);
+            return Some(pixels);
+        }
+        // Write each output byte once. Reuse a single row of opaque black for
+        // both the letterbox bars and the sides of pillarboxed pictures.
+        let mut out = Vec::new();
+        out.try_reserve_exact(len).ok()?;
+        let black = [0, 0, 0, 255].repeat(w);
+        for y in 0..h {
+            if y < dy || y >= dy + rows {
+                out.extend_from_slice(&black);
+            } else {
+                let start = ((sy + y - dy) * rw + sx) * 4;
+                out.extend_from_slice(&black[..dx * 4]);
+                out.extend_from_slice(&pixels[start..start + cols * 4]);
+                out.extend_from_slice(&black[(dx + cols) * 4..]);
+            }
+        }
+        Some(out)
+    }
 }
 
 /// GPU renderers shared by the export workers: a worker takes a free one for a frame and puts it
@@ -69,6 +116,8 @@ struct RendererPool {
     capacity: usize,
     /// What every renderer of the pool runs: a frame is planned for whichever one it gets.
     caps: filmcraft_render::plan::DeviceCaps,
+    rgba8_placement: bool,
+    yuv420: bool,
     renderers: std::sync::Mutex<Vec<Box<dyn FrameRenderer>>>,
     available: std::sync::Condvar,
     /// A renderer panicked: the pool is retired and the rest of the export renders on the CPU.
@@ -81,6 +130,8 @@ impl RendererPool {
         let adjust_side = renderers.iter().map(|r| r.caps().adjust_side).min()?;
         Some(Self {
             capacity: renderers.len(),
+            rgba8_placement: renderers.iter().all(|r| r.supports_rgba8_placement()),
+            yuv420: renderers.iter().all(|r| r.supports_yuv420()),
             caps: filmcraft_render::plan::DeviceCaps { adjust_side, ..filmcraft_render::plan::DeviceCaps::NONE },
             renderers: std::sync::Mutex::new(renderers),
             available: std::sync::Condvar::new(),
@@ -155,10 +206,9 @@ pub(crate) struct Pipeline {
     /// Free the pool's float images when the export ends: a standalone export, not one part of a
     /// batch (`ExportSettings::part_of_batch`).
     trim_pool: bool,
-    /// Nothing is done to the picture after rendering (SDR, no alpha, rendered at the output size
-    /// with nothing to fit, no overlay): the renderers hand over the final 8-bit frame
-    /// ([`FrameRenderer::render_rgba8`]).
-    rgba8_direct: bool,
+    /// Expected render size when opaque RGBA8 is sufficient. Any remaining crop
+    /// or padding is an integer copy followed by the usual optional video limiter.
+    rgba8_direct: Option<(usize, usize)>,
 }
 
 impl Drop for Pipeline {
@@ -247,18 +297,20 @@ impl Pipeline {
             }
             RendererPool::new(list)
         };
-        // what `finish` would do to a rendered frame besides encoding it to 8-bit over black: nothing
-        // (an encoder that codes more than 8 bits needs the float picture, not the renderer's RGBA8)
+        // Placement in integer pixels needs no linear-light interpolation.
+        // Overlays, resampling, high bit depth and alpha still use the float path.
         let float_frames = hdr_out || settings.encodes_above_8_bit();
         let name_overlay = effects.name_overlay.enabled && !effects.name_overlay.text.trim().is_empty();
-        let rgba8_direct = !float_frames
+        let render_size = (w as usize, h as usize);
+        let fits = geom.offset == (0, 0) && (w, h) == (r.width, r.height);
+        let rgba8_direct = (!float_frames
             && !settings.keeps_alpha()
             && overlay.is_none()
             && !name_overlay
             && !effects.timecode_overlay.enabled
-            && geom.offset == (0, 0)
-            && (w, h) == (r.width, r.height)
-            && geom.content.is_none_or(|c| c == (w as usize, h as usize));
+            && (fits || renderer.as_ref().is_some_and(|pool| pool.rgba8_placement))
+            && geom.content.is_none_or(|c| c == render_size))
+        .then_some(render_size);
         Ok(Pipeline {
             renderer,
             seq_rate: q.settings.frame_rate,
@@ -282,6 +334,46 @@ impl Pipeline {
         })
     }
 
+    /// Avoid changing encoder input format for an ineligible export. A
+    /// sequence starting on a CPU-only frame conservatively stays on RGBA.
+    pub(crate) fn supports_yuv420(&self, f: i64) -> bool {
+        self.rgba8_direct == Some((self.w as usize, self.h as usize))
+            && self.geom.offset == (0, 0)
+            && self.w.is_multiple_of(2)
+            && self.h.is_multiple_of(2)
+            && !self.effects.video_limiter.enabled
+            && self
+                .renderer
+                .as_ref()
+                .is_some_and(|pool| pool.yuv420 && !filmcraft_render::plan::is_cpu_frame(&self.project, self.seq, self.rate.tick_of(f), self.opts, pool.caps))
+    }
+
+    pub(crate) fn try_yuv420(&self, layout: crate::Yuv420Layout, f: i64, sources: &dyn SourceProvider) -> Option<crate::Yuv420Frame> {
+        if !self.supports_yuv420(f) {
+            return None;
+        }
+        let (w, h) = (self.w as usize, self.h as usize);
+        let pool = self.renderer.as_ref()?;
+        let t = self.rate.tick_of(f);
+        let asked = web_time::Instant::now();
+        let (rw, rh, planes) = pool.with(|r| {
+            crate::note_lock_wait(asked.elapsed());
+            r.render_yuv420(layout, &self.project, self.seq, t, self.opts, sources)
+        })??;
+        if (rw, rh) != (w, h) || !planes.matches(layout, w, h) {
+            return None;
+        }
+        note_gpu_frame();
+        Some(planes)
+    }
+
+    /// A failed direct export draw must not re-enter the GPU planner.
+    pub(crate) fn cpu_fallback(&self, f: i64, sources: &dyn SourceProvider) -> (Vec<u8>, Vec<f32>) {
+        let t = self.rate.tick_of(f);
+        note_gpu_fallback();
+        self.finish(filmcraft_render::render_sequence(&self.project, self.seq, t, self.opts, sources), t)
+    }
+
     /// Output frame `f` as straight sRGB RGBA8 at the output size, or the encoded R'G'B' floats
     /// (3 per pixel) for HDR exports and SDR exports to an encoder that codes more than 8 bits. With
     /// alpha, an SDR float frame also carries the RGBA8 picture, for its alpha.
@@ -294,11 +386,7 @@ impl Pipeline {
         // inside the pool, as many frames at a time as there are renderers instead of one per
         // export thread.
         let pool = self.renderer.as_ref().filter(|pool| !filmcraft_render::plan::is_cpu_frame(&self.project, self.seq, t, self.opts, pool.caps));
-        if self.rgba8_direct
-            && let Some(pool) = pool
-        {
-            // Nothing is done to this export's picture after rendering: the renderer hands over
-            // the final 8-bit frame instead of a float one for the CPU to convert.
+        if let (Some(size), Some(pool)) = (self.rgba8_direct, pool) {
             let asked = web_time::Instant::now();
             let got = pool
                 .with(|r| {
@@ -306,8 +394,10 @@ impl Pipeline {
                     r.render_rgba8(&self.project, self.seq, t, self.opts, sources)
                 })
                 .flatten();
-            let (w, h) = (self.w as usize, self.h as usize);
-            if let Some((_, _, mut rgba)) = got.filter(|(gw, gh, px)| (*gw, *gh) == (w, h) && px.len() == w.saturating_mul(h).saturating_mul(4)) {
+            if let Some((gw, gh, pixels)) = got
+                && (gw, gh) == size
+                && let Some(mut rgba) = self.geom.place_rgba8(pixels, size)
+            {
                 note_gpu_frame();
                 let lim = &self.effects.video_limiter;
                 if lim.enabled {
@@ -316,8 +406,7 @@ impl Pipeline {
                 return (rgba, Vec::new());
             }
             // a frame the renderer did not draw (a transition, an error): the CPU reference renders it
-            note_gpu_fallback();
-            return self.finish(filmcraft_render::render_sequence(&self.project, self.seq, t, self.opts, sources), t);
+            return self.cpu_fallback(f, sources);
         }
         let gpu = match pool {
             Some(pool) => {

@@ -213,7 +213,14 @@ pub enum Submitted {
     NeedMoreInput,
 }
 
+#[cfg(windows)]
+mod bridge;
+#[cfg(windows)]
+pub use bridge::DevicePool;
+
 struct Slot {
+    #[cfg(windows)]
+    external: Option<bridge::Input>,
     input: *mut c_void,
     output: *mut c_void,
 }
@@ -267,6 +274,9 @@ impl Session {
     /// Open a session on the system's NVIDIA GPU, or say why not.
     pub fn open() -> Result<Session, String> {
         let api = api()?;
+        #[cfg(windows)]
+        let device = if let Some(ctx) = bridge::requested() { Device::Cuda(ctx) } else { Device::new()? };
+        #[cfg(not(windows))]
         let device = Device::new()?;
         // SAFETY: a zeroed parameter block with its version and the matching device pointer; the
         // device is kept in the session for as long as the encoder lives. On failure a non-null
@@ -274,7 +284,14 @@ impl Session {
         let enc = unsafe {
             let mut p: NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS = std::mem::zeroed();
             p.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER;
-            p.deviceType = Device::KIND;
+            #[cfg(windows)]
+            {
+                p.deviceType = device.kind();
+            }
+            #[cfg(not(windows))]
+            {
+                p.deviceType = Device::KIND;
+            }
             p.device = device.as_raw();
             p.apiVersion = NVENCAPI_VERSION;
             let open = api.list.nvEncOpenEncodeSessionEx.ok_or("the driver has no nvEncOpenEncodeSessionEx")?;
@@ -542,7 +559,12 @@ impl Session {
                 }
                 return Err(status("creating an output buffer", s, self.enc, self.api));
             }
-            self.slots.push(Slot { input: i.inputBuffer, output: o.bitstreamBuffer });
+            self.slots.push(Slot {
+                #[cfg(windows)]
+                external: None,
+                input: i.inputBuffer,
+                output: o.bitstreamBuffer,
+            });
         }
         Ok(())
     }
@@ -579,11 +601,8 @@ impl Session {
     pub fn submit(&mut self, slot: usize, pts: u64, fill: impl FnOnce(Locked<'_>)) -> Result<Submitted, String> {
         let s = self.slots.get(slot).ok_or("no such buffer slot")?;
         let (input, output) = (s.input, s.output);
-        let (lock, unlock, encode) = (
-            self.api.list.nvEncLockInputBuffer.ok_or("no nvEncLockInputBuffer")?,
-            self.api.list.nvEncUnlockInputBuffer.ok_or("no nvEncUnlockInputBuffer")?,
-            self.api.list.nvEncEncodePicture.ok_or("no nvEncEncodePicture")?,
-        );
+        let (lock, unlock) =
+            (self.api.list.nvEncLockInputBuffer.ok_or("no nvEncLockInputBuffer")?, self.api.list.nvEncUnlockInputBuffer.ok_or("no nvEncUnlockInputBuffer")?);
         let (w, h) = self.size;
         // SAFETY: the buffer handle is one this session created. `LockInputBuffer` returns a
         // writable block of `pitch * h * 3 / 2` bytes (NV12 or P010: luma rows then chroma rows, the pitch
@@ -593,7 +612,9 @@ impl Session {
             let mut l: NV_ENC_LOCK_INPUT_BUFFER = std::mem::zeroed();
             l.version = NV_ENC_LOCK_INPUT_BUFFER_VER;
             l.inputBuffer = input;
+            let started = std::time::Instant::now();
             let st = lock(self.enc, &mut l);
+            let lock_time = started.elapsed();
             if st != NV_ENC_SUCCESS || l.bufferDataPtr.is_null() || l.pitch == 0 {
                 return Err(status("locking an input buffer", st, self.enc, self.api));
             }
@@ -605,13 +626,23 @@ impl Session {
             }
             let rows = (l.pitch as usize).saturating_mul(h as usize);
             let len = if self.fmt == NV_ENC_BUFFER_FORMAT_ABGR { rows } else { rows.saturating_mul(3) / 2 };
+            let started = std::time::Instant::now();
             fill(Locked { data: std::slice::from_raw_parts_mut(l.bufferDataPtr.cast::<u8>(), len), pitch: l.pitch as usize });
+            let fill_time = started.elapsed();
             let st = unlock(self.enc, input);
             if st != NV_ENC_SUCCESS {
                 return Err(status("unlocking an input buffer", st, self.enc, self.api));
             }
+            let rows = if self.fmt == NV_ENC_BUFFER_FORMAT_ABGR { u64::from(h) } else { u64::from(h) * 3 / 2 };
+            crate::transfers::encoded(u64::from(w) * self.bytes_per_sample as u64, l.pitch, rows, lock_time, fill_time);
             l.pitch
         };
+        self.submit_handle(input, output, pitch, pts)
+    }
+
+    fn submit_handle(&mut self, input: *mut c_void, output: *mut c_void, pitch: u32, pts: u64) -> Result<Submitted, String> {
+        let (w, h) = self.size;
+        let encode = self.api.list.nvEncEncodePicture.ok_or("no nvEncEncodePicture")?;
         // IDR pictures (every `gop` pictures from the first, in submission = display order) carry the SEI messages
         let idr = !self.sei_array.is_empty() && self.submitted.is_multiple_of(self.gop);
         self.submitted = self.submitted.saturating_add(1);
@@ -685,6 +716,10 @@ impl Session {
             if st != NV_ENC_SUCCESS {
                 return Err(status("releasing a bitstream", st, self.enc, self.api));
             }
+            #[cfg(windows)]
+            if let Some(external) = self.slots[slot].external.as_mut() {
+                external.unmap()?;
+            }
             Ok(out)
         }
     }
@@ -692,9 +727,15 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        if self.slots.iter().any(|s| s.external.as_ref().is_some_and(bridge::Input::mapped)) {
+            let _ = self.end_of_stream();
+        }
         // SAFETY: every handle was created by this session and is destroyed once, buffers first.
         unsafe {
             for s in self.slots.drain(..) {
+                #[cfg(windows)]
+                drop(s.external);
                 if let Some(d) = self.api.list.nvEncDestroyInputBuffer {
                     d(self.enc, s.input);
                 }

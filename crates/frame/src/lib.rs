@@ -49,6 +49,11 @@ impl Chroma {
 /// A decoder's NV12 textures, with an explicit CPU materialization path.
 pub trait Nv12Surface: std::fmt::Debug + Send + Sync {
     fn textures(&self) -> &dyn std::any::Any;
+    /// Only confirmed views on the active renderer can hide lower tracks.
+    /// An unavailable surface can still fall back to a CPU picture.
+    fn has_gpu_views(&self) -> bool {
+        false
+    }
     fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String>;
 }
 
@@ -69,6 +74,10 @@ impl std::fmt::Debug for Recovering {
 }
 
 impl Nv12Surface for Recovering {
+    fn has_gpu_views(&self) -> bool {
+        self.inner.has_gpu_views()
+    }
+
     fn textures(&self) -> &dyn std::any::Any {
         self.inner.textures()
     }
@@ -92,6 +101,7 @@ impl Nv12Surface for Recovering {
 
 thread_local! {
     static RESIDENT_NV12: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static DEFER_NV12_VIEWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Only the GPU layer planner may request resident pictures from a media source.
@@ -108,6 +118,23 @@ pub fn with_resident_nv12<R>(enabled: bool, f: impl FnOnce() -> R) -> R {
 
 pub fn wants_resident_nv12() -> bool {
     RESIDENT_NV12.with(std::cell::Cell::get)
+}
+
+/// Let the caller prepare resident views after collecting the plan's inputs.
+/// The request still returns the same surface, including its CPU recovery path.
+pub fn with_deferred_nv12_views<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DEFER_NV12_VIEWS.with(|scope| scope.set(self.0));
+        }
+    }
+    let _restore = Restore(DEFER_NV12_VIEWS.with(|scope| scope.replace(true)));
+    f()
+}
+
+pub fn deferring_nv12_views() -> bool {
+    DEFER_NV12_VIEWS.with(std::cell::Cell::get)
 }
 
 #[derive(Clone, Debug)]

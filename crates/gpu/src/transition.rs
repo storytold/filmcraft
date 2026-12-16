@@ -1,13 +1,18 @@
 use filmcraft_project::{EffectInstance, ParamValue};
 use filmcraft_render::transitions::wipe::HalftoneWipe;
 
-pub(crate) struct TransitionStage {
+#[derive(Clone)]
+pub(crate) struct TransitionProgram {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
+}
+
+pub(crate) struct TransitionStage {
+    program: TransitionProgram,
     uniform: wgpu::Buffer,
 }
 
-impl TransitionStage {
+impl TransitionProgram {
     pub fn new(device: &wgpu::Device) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("transition"),
@@ -34,13 +39,19 @@ impl TransitionStage {
             cache: None,
         });
         let layout = pipeline.get_bind_group_layout(0);
+        Self { pipeline, layout }
+    }
+}
+
+impl TransitionStage {
+    pub fn new(device: &wgpu::Device, program: TransitionProgram) -> Self {
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("transition-params"),
             size: std::mem::size_of::<[f32; 8]>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { pipeline, layout, uniform }
+        Self { program, uniform }
     }
 
     pub fn draw(
@@ -70,7 +81,7 @@ impl TransitionStage {
         queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&values.map(f32::to_le_bytes)));
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("transition"),
-            layout: &self.layout,
+            layout: &self.program.layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(inputs[0]) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(inputs[1]) },
@@ -80,7 +91,7 @@ impl TransitionStage {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("transition") });
         {
             let mut pass = super::accum_pass(&mut encoder, canvas, load);
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(&self.program.pipeline);
             pass.set_bind_group(0, &bind, &[]);
             pass.draw(0..3, 0..1);
         }

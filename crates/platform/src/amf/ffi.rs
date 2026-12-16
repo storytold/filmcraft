@@ -331,7 +331,7 @@ pub struct AmfSurfaceVtbl {
     pub add_observer: *const c_void,
     pub remove_observer: *const c_void,
 
-    pub get_memory_type: *const c_void,
+    pub get_memory_type: unsafe extern "system" fn(*mut AmfSurface) -> u32,
     pub duplicate: *const c_void,
     pub convert: *const c_void,
     pub interop: *const c_void,

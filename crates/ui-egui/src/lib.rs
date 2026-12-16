@@ -408,6 +408,7 @@ pub struct FilmcraftApp {
     pub(crate) monitor_asked: HashMap<String, std::collections::VecDeque<FrameKey>>,
     /// The frame whose picture the Program monitor drew last: the frame due, or its stand-in.
     pub(crate) program_shown: Option<FrameKey>,
+    pub(crate) monitor_stats: perf::MonitorStats,
     /// A panic in the UI pass, shown in an error window until dismissed.
     pub ui_error: Option<String>,
     /// The window runs in a fallback graphics mode (set by the desktop host): a notice with a
@@ -468,7 +469,11 @@ pub struct FilmcraftApp {
     pub workspaces: craft::behavior::dock::WorkspaceSet<PanelKind>,
 }
 
+#[cfg(all(windows, feature = "linked-preview"))]
+mod linked_preview;
 pub struct GpuState {
+    #[cfg(all(windows, feature = "linked-preview"))]
+    pub(crate) link: linked_preview::Preview,
     pub render_state: eframe::egui_wgpu::RenderState,
     pub compositor: filmcraft_gpu::GpuCompositor,
     pub texture: Option<egui::TextureId>,
@@ -476,6 +481,9 @@ pub struct GpuState {
     pub size: (u32, u32),
     /// Composite time of the last frame (ms).
     pub last_ms: f32,
+    /// The actual view retained by the native egui binding. A different
+    /// picture can reuse the same view. A resized target needs a new binding.
+    pub(crate) bound_view: Option<eframe::wgpu::TextureView>,
     /// Set by the device's uncaptured-error handler: the GPU path failed (validation, lost
     /// device, out of memory). The app then drops it and composites on the CPU.
     pub broken: std::sync::Arc<std::sync::atomic::AtomicBool>,

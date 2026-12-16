@@ -1,0 +1,351 @@
+//! One export worker for the current composition. Preview retains its own
+//! session and never waits on the export lock. Both use the window device.
+use super::graphics::{LinkAdapter, LinkSource, LinkedPreview, linked_worker};
+use craft_gpu_link::{Client, Host};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+
+struct Config {
+    host: Host,
+    adapter: LinkAdapter,
+    worker: LinkSource,
+    project: PathBuf,
+    session: Mutex<Option<Arc<Session>>>,
+}
+struct Sample {
+    lane: usize,
+    tick: i64,
+    reply: u64,
+    submit: u64,
+    prepare: u64,
+    wait: u64,
+    publish: u64,
+}
+struct Session {
+    clients: OnceLock<Result<Vec<Mutex<Client>>, String>>,
+    lanes: Lanes,
+    modified: std::time::SystemTime,
+    contents: Vec<u8>,
+    diagnostics: bool,
+    timings: Mutex<Vec<Sample>>,
+}
+
+/// Only idle clients can accept a new frame. Each client owns its slot
+/// generation, while the export batch collects rendered frames in tick order.
+#[derive(Default)]
+struct Lanes {
+    state: Mutex<LaneState>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct LaneState {
+    idle: VecDeque<usize>,
+    retired: bool,
+}
+
+struct Lease<'a> {
+    lanes: &'a Lanes,
+    index: usize,
+    completed: bool,
+}
+
+impl Lanes {
+    /// Called once inside the client initialization, before any checkout.
+    fn register(&self, count: usize) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).idle.extend(0..count);
+    }
+
+    fn retired(&self) -> bool {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).retired
+    }
+
+    fn retire(&self) {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).retired = true;
+        self.ready.notify_all();
+    }
+
+    fn acquire(&self) -> Result<Lease<'_>, String> {
+        self.acquire_cancellable(filmcraft_export::render_cancelled)
+    }
+
+    fn acquire_cancellable(&self, cancelled: impl Fn() -> bool) -> Result<Lease<'_>, String> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if cancelled() {
+                return Err("linked export cancelled".into());
+            }
+            if state.retired {
+                return Err("linked session retired".into());
+            }
+            if let Some(index) = state.idle.pop_front() {
+                return Ok(Lease { lanes: self, index, completed: false });
+            }
+            // A lane release wakes us immediately. Cancellation only sets an
+            // atomic flag, so check it even while every worker is still busy.
+            state = self.ready.wait_timeout(state, std::time::Duration::from_millis(50)).unwrap_or_else(PoisonError::into_inner).0;
+        }
+    }
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        // A failed begin, finish or composition (including a panic) must
+        // never make an unfinished slot available to a waiting renderer.
+        if !self.completed {
+            self.lanes.retire();
+            return;
+        }
+        let mut state = self.lanes.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if !state.retired {
+            state.idle.push_back(self.index);
+            self.lanes.ready.notify_one();
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let timings = self.timings.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if timings.is_empty() {
+            return;
+        }
+        if let Some(path) = std::env::var_os("FILMCRAFT_LINK_EXPORT_TIMING") {
+            let path = PathBuf::from(path);
+            if path.is_absolute()
+                && let Some(f) = (1..=128).find_map(|i| {
+                    let ext = if i == 1 { "handoff.csv".into() } else { format!("{i}.handoff.csv") };
+                    std::fs::File::create_new(path.with_extension(ext)).ok()
+                })
+            {
+                use std::io::Write;
+                let mut writer = std::io::BufWriter::new(f);
+                let _ = writeln!(writer, "tick,reply_ns,submit_ns,prepare_ns,lock_ns,publish_ns,lane");
+                for Sample { lane, tick, reply, submit, prepare, wait, publish } in timings {
+                    if writeln!(writer, "{tick},{reply},{submit},{prepare},{wait},{publish},{lane}").is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+static CONFIG: OnceLock<Config> = OnceLock::new();
+
+pub(super) fn install(host: Host, adapter: LinkAdapter, worker: LinkSource, project: PathBuf) {
+    let _ = CONFIG.set(Config { host, adapter, worker, project, session: Default::default() });
+}
+
+pub(super) fn installed() -> bool {
+    CONFIG.get().is_some()
+}
+pub(super) fn resume() -> LinkedPreview {
+    shutdown();
+    let cfg = CONFIG.get().ok_or("linked preview unavailable")?;
+    let command = linked_worker(&cfg.worker, &cfg.project)?;
+    let client = Client::connect(cfg.host.clone(), command, cfg.adapter.admission()).map_err(|e| e.to_string())?;
+    Ok((client, cfg.project.clone()))
+}
+
+pub(super) fn shutdown() {
+    if let Some(cfg) = CONFIG.get()
+        && let Ok(mut current) = cfg.session.lock()
+    {
+        let retired = current.take();
+        drop(current);
+        if let Some(session) = retired {
+            session.lanes.retire();
+        }
+    }
+}
+
+fn snapshot(path: &std::path::Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let limit = 4 * 1024 * 1024;
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
+pub(super) fn attach(mut renderer: filmcraft_gpu::ExportRenderer) -> Option<filmcraft_gpu::ExportRenderer> {
+    if std::env::var("FILMCRAFT_LINK_EXPORT").as_deref() != Ok("1") {
+        return Some(renderer);
+    }
+    let cfg = CONFIG.get()?;
+    let session = {
+        let mut current = cfg.session.lock().ok()?;
+        let modified = cfg.project.metadata().ok()?.modified().ok()?;
+        let contents = snapshot(&cfg.project)?;
+        let reusable = current.as_ref().is_some_and(|s| !s.lanes.retired() && s.modified == modified && s.contents == contents);
+        if !reusable {
+            if let Some(old) = current.as_ref() {
+                old.lanes.retire();
+            }
+            *current = Some(Arc::new(Session {
+                clients: OnceLock::new(),
+                lanes: Lanes::default(),
+                modified,
+                contents,
+                diagnostics: std::env::var_os("FILMCRAFT_LINK_EXPORT_TIMING").is_some(),
+                timings: Mutex::new(Vec::new()),
+            }));
+        }
+        current.clone()?
+    };
+    renderer.set_linear_filter(move |compositor, plan, tick| {
+        let started = std::time::Instant::now();
+        if filmcraft_export::render_cancelled() {
+            return Err("linked export cancelled".into());
+        }
+        let write = compositor.prepare_linear_export(plan).ok_or("cannot prepare the linked frame")?;
+        let prepare = started.elapsed().as_nanos() as u64;
+        let check = || {
+            if filmcraft_export::render_cancelled() {
+                return Err("linked export cancelled".to_string());
+            }
+            if session.lanes.retired() {
+                return Err("linked session retired".to_string());
+            }
+            if cfg.project.metadata().and_then(|m| m.modified()).ok() != Some(session.modified) {
+                session.lanes.retire();
+                return Err("linked composition changed during export".to_string());
+            }
+            Ok(())
+        };
+        check()?;
+        let clients = session
+            .clients
+            .get_or_init(|| {
+                let started = std::time::Instant::now();
+                let double = std::env::var("FILMCRAFT_LINK_SLOTS").as_deref() == Ok("2");
+                let command = linked_worker(&cfg.worker, &cfg.project)?;
+                let host = cfg.host.clone().with_timing(std::env::var_os("FILMCRAFT_LINK_EXPORT_TIMING").map(PathBuf::from));
+                let clients = Client::connect_export(host, command, double, cfg.adapter.admission()).map_err(|e| e.to_string())?;
+                if clients.is_empty() || snapshot(&cfg.project).as_ref() != Some(&session.contents) {
+                    return Err("linked project changed at startup".into());
+                }
+                filmcraft_gpu::export_renderer::timing::linked_start(started.elapsed());
+                session.lanes.register(clients.len());
+                Ok(clients.into_iter().map(Mutex::new).collect())
+            })
+            .as_ref()
+            .map_err(|e| {
+                session.lanes.retire();
+                e.clone()
+            })?;
+        let asked = std::time::Instant::now();
+        // Finish any nested parallel planning before holding a lane. The
+        // remaining work submits GPU commands and waits for this client only.
+        let mut lease = session.lanes.acquire()?;
+        let lane = lease.index;
+        let mut client = clients.get(lane).ok_or("unknown linked lane")?.lock().map_err(|_| "linked session interrupted")?;
+        let wait = asked.elapsed().as_nanos() as u64;
+        check()?;
+        let published = std::time::Instant::now();
+        let (w, h) = client.begin(tick.0, 1, write).map_err(|e| e.to_string())?;
+        let publish = published.elapsed().as_nanos() as u64;
+        let mut composed = false;
+        let (reply, submit) = client
+            .finish_cancellable(
+                || filmcraft_export::render_cancelled() || session.lanes.retired(),
+                |src| {
+                    composed = compositor.composite_linear_buffer(w, h, src).is_some();
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        let t = client.last_transfers();
+        filmcraft_gpu::export_renderer::timing::linked_image(
+            t.ipc_image_bytes,
+            t.host_upload_bytes,
+            t.renderer_readback_bytes,
+            t.renderer_upload_bytes,
+            t.renderer_gpu_frames,
+            t.renderer_cpu_frames,
+            t.frame_cache_hits,
+        );
+        if session.diagnostics
+            && let Ok(mut timings) = session.timings.lock()
+            && timings.len() < 8192
+        {
+            timings.push(Sample { lane, tick: tick.0, reply: reply.as_nanos() as u64, submit: submit.as_nanos() as u64, prepare, wait, publish });
+        }
+        if !composed {
+            return Err("invalid linked output".into());
+        }
+        check()?;
+        // The client guard drops before the lease can wake another renderer.
+        lease.completed = true;
+        Ok(())
+    });
+    Some(renderer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Lanes;
+
+    #[test]
+    fn faster_lane_can_take_the_next_frame_while_its_peer_is_busy() {
+        let lanes = Lanes::default();
+        lanes.register(2);
+        let mut slow = lanes.acquire().unwrap();
+        let mut fast = lanes.acquire().unwrap();
+        let first = fast.index;
+        assert_ne!(slow.index, first);
+        fast.completed = true;
+        drop(fast);
+        let mut next = lanes.acquire().unwrap();
+        assert_eq!(next.index, first);
+        next.completed = true;
+        slow.completed = true;
+    }
+
+    #[test]
+    fn cancelled_waiter_leaves_the_busy_lane_with_its_owner() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let lanes = Lanes::default();
+        lanes.register(1);
+        let mut busy = lanes.acquire().unwrap();
+        let cancelled = AtomicBool::new(false);
+        let (entered, waiting) = std::sync::mpsc::sync_channel(1);
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let stopped = lanes.acquire_cancellable(|| {
+                    let flag = cancelled.load(Ordering::Acquire);
+                    let _ = entered.try_send(());
+                    flag
+                });
+                done.send(stopped.is_err()).unwrap();
+            });
+            let entered = waiting.recv_timeout(std::time::Duration::from_secs(5));
+            cancelled.store(true, Ordering::Release);
+            let stopped = result.recv_timeout(std::time::Duration::from_secs(5));
+            // Release before asserting so a regression cannot strand the thread.
+            busy.completed = true;
+            drop(busy);
+            assert!(entered.is_ok());
+            assert_eq!(stopped, Ok(true));
+        });
+        assert!(lanes.acquire().is_ok());
+    }
+
+    #[test]
+    fn interrupted_frame_retires_waiters_and_late_completions() {
+        let lanes = Lanes::default();
+        lanes.register(2);
+        let interrupted = lanes.acquire().unwrap();
+        let mut other = lanes.acquire().unwrap();
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| lanes.acquire().is_err());
+            drop(interrupted);
+            assert!(waiter.join().unwrap());
+        });
+        other.completed = true;
+        drop(other);
+        assert!(lanes.acquire().is_err());
+    }
+}

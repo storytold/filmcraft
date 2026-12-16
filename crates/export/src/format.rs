@@ -260,6 +260,15 @@ pub enum H264Pass {
     Second(craft_video::h264::PassStats),
 }
 
+/// Byte layout of an opaque, limited-range BT.709 8-bit 4:2:0 frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Yuv420Layout {
+    /// Y, Cb and Cr planes.
+    I420,
+    /// Y, then one interleaved CbCr plane.
+    Nv12,
+}
+
 /// Every Export-mode setting. Serialized in camelCase; every field is optional on input.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -393,6 +402,10 @@ pub struct ExportSettings {
     /// Colour signalling chosen by [`export`](crate::export) for the encoders (not set by callers).
     #[serde(skip)]
     pub signal: ColorSignal,
+    /// Negotiated after the GPU pool, output geometry and first frame are
+    /// known. Never read a renderer capability from a saved export preset.
+    #[serde(skip)]
+    pub gpu_yuv420: Option<Yuv420Layout>,
     /// Encode into memory and hand each finished file (path, bytes) to this sink instead of
     /// writing `path` (hosts without a filesystem: the web app offers the file as a download).
     #[serde(skip)]
@@ -505,6 +518,7 @@ impl Default for ExportSettings {
             reel_name: String::new(),
             h264_pass: H264Pass::Single,
             signal: ColorSignal::default(),
+            gpu_yuv420: None,
             sink: None,
             output_file: None,
         }

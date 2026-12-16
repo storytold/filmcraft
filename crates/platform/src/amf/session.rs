@@ -14,6 +14,9 @@ use super::ffi::{
 };
 use filmcraft_export::ColorSignal;
 
+mod device;
+pub use device::{device_frame, select_export_adapter, vulkan_luid};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Codec {
     H264,
@@ -70,6 +73,7 @@ pub struct Packet {
 pub struct Session {
     context: *mut AmfContext,
     component: *mut AmfComponent,
+    dx11: Option<windows::Win32::Graphics::Direct3D11::ID3D11Device>,
     codec: Codec,
     ten_bit: bool,
     width: u32,
@@ -96,6 +100,7 @@ impl Session {
         let rt = runtime()?;
         let factory = rt.factory();
 
+        let selected = if crate::media_foundation::selected_vendor() == 0x1002 { Some(crate::media_foundation::encoder_device()?) } else { None };
         let mut context: *mut AmfContext = std::ptr::null_mut();
         // SAFETY: `factory` is the non-null factory AMFInit returned, alive for the process (the DLL is
         // never unloaded); the out-pointer is a local, checked for null below.
@@ -104,9 +109,10 @@ impl Session {
             return Err(format!("AMF CreateContext failed ({res})"));
         }
 
-        // SAFETY: `context` was just created and checked non-null. A null device asks AMF to create its
-        // own D3D11 device on the default adapter; no pointer of ours is retained.
-        let res = unsafe { ((*(*context).vtbl).init_dx11)(context, std::ptr::null_mut(), AMF_DX11_1) };
+        let device = selected.as_ref().map_or(std::ptr::null_mut(), windows::core::Interface::as_raw);
+        // SAFETY: context is live, and the optional D3D11 device stays alive for
+        // initialization. AMF retains its own COM reference on success.
+        let res = unsafe { ((*(*context).vtbl).init_dx11)(context, device, AMF_DX11_1) };
         if res != AMF_OK {
             // SAFETY: our one reference to the context, released once; it is not used afterwards.
             unsafe { ((*(*context).vtbl).release)(context) };
@@ -292,7 +298,7 @@ impl Session {
             return Err(format!("AMF Component Init failed ({res})"));
         }
 
-        Ok(Session { context, component, codec, ten_bit, width: cfg.width, height: cfg.height })
+        Ok(Session { context, component, dx11: selected, codec, ten_bit, width: cfg.width, height: cfg.height })
     }
 
     pub fn codec(&self) -> Codec {
@@ -372,10 +378,14 @@ impl Session {
     /// A host-memory surface of the session's size, holding one reference, which
     /// [`Session::submit_filled`] releases.
     fn alloc_surface(&mut self, format: u32) -> Result<*mut AmfSurface, String> {
+        self.alloc_surface_in(AMF_MEMORY_HOST, format)
+    }
+
+    fn alloc_surface_in(&mut self, memory: u32, format: u32) -> Result<*mut AmfSurface, String> {
         let (w, h) = (self.width as i32, self.height as i32);
         let mut surface: *mut AmfSurface = std::ptr::null_mut();
         // SAFETY: `self.context` is the live context `open` initialised; the out-pointer is a local.
-        let res = unsafe { ((*(*self.context).vtbl).alloc_surface)(self.context, AMF_MEMORY_HOST, format, w, h, &mut surface) };
+        let res = unsafe { ((*(*self.context).vtbl).alloc_surface)(self.context, memory, format, w, h, &mut surface) };
         if res != AMF_OK || surface.is_null() {
             return Err(format!("AMF AllocSurface failed ({res})"));
         }

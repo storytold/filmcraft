@@ -5,12 +5,112 @@
 
 use serde_json::{Value, json};
 
-use crate::FilmcraftApp;
+use crate::{FilmcraftApp, FrameKey};
+
+/// A changed frame key starts a fresh request, including revision and scale.
+/// Matching the monitor texture is a submission proxy, not a display fence.
+#[derive(Default)]
+pub(crate) struct PictureStats {
+    key: Option<FrameKey>,
+    pending: Option<web_time::Instant>,
+    requests: u64,
+    matched: u64,
+    superseded: u64,
+    stand_in_passes: u64,
+    empty_passes: u64,
+    match_ns: u64,
+    last_match_ns: Option<u64>,
+}
+
+impl PictureStats {
+    pub(crate) fn request(&mut self, key: FrameKey) {
+        if self.key != Some(key) {
+            self.requests += 1;
+            self.superseded += u64::from(self.pending.is_some());
+            self.key = Some(key);
+            self.pending = Some(web_time::Instant::now());
+        }
+    }
+
+    pub(crate) fn picture(&mut self, shown: Option<FrameKey>) {
+        if shown.is_none() {
+            self.empty_passes += 1;
+        } else if shown != self.key {
+            self.stand_in_passes += 1;
+        } else if let Some(since) = self.pending.take() {
+            let ns = since.elapsed().as_nanos() as u64;
+            self.match_ns += ns;
+            self.last_match_ns = Some(ns);
+            self.matched += 1;
+        }
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "requests": self.requests, "matched": self.matched, "superseded": self.superseded,
+            "standInPasses": self.stand_in_passes, "emptyPasses": self.empty_passes,
+            "requestToTextureNs": self.match_ns, "lastRequestToTextureNs": self.last_match_ns,
+            "pendingNs": self.pending.map(|t| t.elapsed().as_nanos() as u64),
+        })
+    }
+}
+
+/// CPU payload queued through egui. This does not imply physical bus traffic.
+#[derive(Default)]
+struct TextureStats {
+    uploads: u64,
+    bytes: u64,
+    host_ns: u64,
+}
+
+impl TextureStats {
+    fn json(&self) -> Value {
+        json!({"uploads": self.uploads, "bytes": self.bytes, "hostNs": self.host_ns})
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct MonitorStats {
+    pub(crate) program: PictureStats,
+    pub(crate) source: PictureStats,
+    program_textures: TextureStats,
+    source_textures: TextureStats,
+    comparison_textures: TextureStats,
+    export_preview: TextureStats,
+    pub(crate) submits: u64,
+    pub(crate) submit_ns: u64,
+    pub(crate) cpu_images: u64,
+    pub(crate) bindings: u64,
+    pub(crate) binding_ns: u64,
+    pub(crate) binding_reuses: u64,
+    pub(crate) same_key_hits: u64,
+    pub(crate) gpu_failures: u64,
+}
+
+impl MonitorStats {
+    pub(crate) fn cpu_upload(&mut self, name: &str, bytes: usize, elapsed: std::time::Duration) {
+        let totals = if name == "export-preview" {
+            &mut self.export_preview
+        } else if name.contains("-ref") {
+            &mut self.comparison_textures
+        } else if name.starts_with("monitor-program") {
+            &mut self.program_textures
+        } else if name.starts_with("monitor-source") {
+            &mut self.source_textures
+        } else {
+            return;
+        };
+        totals.uploads += 1;
+        totals.bytes += bytes as u64;
+        totals.host_ns += elapsed.as_nanos() as u64;
+    }
+}
 
 pub fn stats(app: &FilmcraftApp) -> Value {
     let mut v = filmcraft_engine::perf::stats(&app.session);
     let (shown, dropped) = app.playback.meter.counts();
     let (images, image_bytes, plans, plan_bytes) = app.frames.cache_entries();
+    let (evicted, evicted_bytes) = app.frames.plan_evictions();
     v["playback"] = json!({
         "playing": app.playback.playing,
         "speed": app.playback.speed,
@@ -32,7 +132,10 @@ pub fn stats(app: &FilmcraftApp) -> Value {
     frames["workers"] = json!(app.frames.workers());
     frames["queued"] = json!(app.frames.queue_len());
     frames["renderCostMs"] = json!(app.frames.render_cost() * 1e3);
-    frames["cache"] = json!({"images": images, "imageMB": image_bytes as f64 / 1e6, "plans": plans, "planMB": plan_bytes as f64 / 1e6});
+    frames["cache"] = json!({
+        "images": images, "imageMB": image_bytes as f64 / 1e6, "plans": plans, "planMB": plan_bytes as f64 / 1e6,
+        "planEvictions": evicted, "evictedPlanBytes": evicted_bytes,
+    });
     v["frames"] = frames;
     v["gpu"] = app.gpu.as_ref().map_or(Value::Null, |g| {
         let (reads, bytes) = g.compositor.readback_stats();
@@ -50,8 +153,30 @@ pub fn stats(app: &FilmcraftApp) -> Value {
             "submitMs": g.last_ms,
         })
     });
+    if let Some(g) = &app.gpu {
+        let timing = g.compositor.preview_timing_counters();
+        if !timing.is_empty() {
+            v["gpu"]["previewTiming"] = timing.into_iter().map(|(key, value)| (key.to_owned(), Value::from(value))).collect::<serde_json::Map<_, _>>().into();
+        }
+    }
+    #[cfg(all(windows, feature = "linked-preview"))]
+    if let Some(g) = &app.gpu {
+        v["gpu"]["linkedPreview"] = g.link.stats();
+    }
     // the Program monitor's picture against what is due: how far a drag or a scrub is ahead of it
+    let m = &app.monitor_stats;
     v["monitor"] = json!({
+        "program": m.program.json(),
+        "source": m.source.json(),
+        "cpuTextures": {
+            "program": m.program_textures.json(), "source": m.source_textures.json(),
+            "comparison": m.comparison_textures.json(), "exportPreview": m.export_preview.json(),
+        },
+        "nativeTextures": {
+            "submits": m.submits, "submitNs": m.submit_ns, "cpuImagePlans": m.cpu_images,
+            "bindings": m.bindings, "bindingNs": m.binding_ns, "bindingReuses": m.binding_reuses,
+            "sameKeyHits": m.same_key_hits, "gpuFailures": m.gpu_failures,
+        },
         "frame": app.program_picture().map(|k| k.frame),
         "revision": app.program_picture().map(|k| k.revision),
         "projectRevision": app.session.render_revision(),

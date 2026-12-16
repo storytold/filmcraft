@@ -37,6 +37,8 @@ mod ffi;
 pub mod hevc;
 #[allow(unsafe_code)]
 mod session;
+#[cfg(windows)]
+pub use session::DevicePool;
 
 #[cfg(test)]
 mod abi_tests;
@@ -645,6 +647,19 @@ impl Nvenc {
         self.submit_picture(index, |l| fill_nv12(l, y, u, v, w, h))
     }
 
+    /// Submit limited-range 8-bit NV12 directly from mapped GPU rows. The caller
+    /// keeps the mapping alive for this call only. Padding is never sent to NVENC.
+    pub fn encode_nv12(&mut self, frame: &craft_video::h264::Nv12Frame<'_>, index: u64) -> Result<Vec<Packet>, String> {
+        if self.ten_bit || self.rgba_input {
+            return Err("NV12 needs an 8-bit planar-input encoder".into());
+        }
+        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+        if !valid_nv12(frame, w, h) {
+            return Err("invalid NV12 plane lengths or strides".into());
+        }
+        self.submit_picture(index, |l| copy_nv12(l, frame, w, h))
+    }
+
     /// Encode picture `index` from planar 10-bit 4:2:0 (code values 0..=1023 in `u16`, `u`, `v` at
     /// half size). The pictures that came out, as for [`Nvenc::encode`]. An error for a Main encoder.
     pub fn encode_10(&mut self, y: &[u16], u: &[u16], v: &[u16], index: u64) -> Result<Vec<Packet>, String> {
@@ -660,6 +675,10 @@ impl Nvenc {
     }
 
     fn submit_picture(&mut self, index: u64, fill: impl FnOnce(Locked<'_>)) -> Result<Vec<Packet>, String> {
+        self.submit_using(|session, slot| session.submit(slot, index, fill))
+    }
+
+    fn submit_using(&mut self, submit: impl FnOnce(&mut Session, usize) -> Result<Submitted, String>) -> Result<Vec<Packet>, String> {
         let mut out = Vec::new();
         let slot = match self.free.pop() {
             Some(s) => s,
@@ -672,7 +691,7 @@ impl Nvenc {
                 self.free.pop().ok_or("no free encoder buffer")?
             }
         };
-        let st = self.session.submit(slot, index, fill);
+        let st = submit(&mut self.session, slot);
         let st = match st {
             Ok(s) => s,
             Err(e) => {
@@ -716,6 +735,23 @@ impl Nvenc {
         self.emitted = self.emitted.saturating_add(1);
         let pts = i64::try_from(o.pts).unwrap_or(i64::MAX);
         Ok(Packet { data, key, pts, dts: k.saturating_sub(i64::from(self.delay)) })
+    }
+}
+
+fn valid_nv12(frame: &craft_video::h264::Nv12Frame<'_>, w: usize, h: usize) -> bool {
+    let fits = |stride: usize, rows: usize, len: usize| {
+        stride >= w && rows.checked_sub(1).and_then(|n| n.checked_mul(stride)).and_then(|n| n.checked_add(w)).is_some_and(|n| n <= len)
+    };
+    w > 0 && w.is_multiple_of(2) && h.is_multiple_of(2) && fits(frame.y_stride, h, frame.y.len()) && fits(frame.uv_stride, h / 2, frame.uv.len())
+}
+
+fn copy_nv12(l: Locked<'_>, frame: &craft_video::h264::Nv12Frame<'_>, w: usize, h: usize) {
+    // The session checks the destination pitch. The final input row may omit padding.
+    let rows = frame.y.chunks(frame.y_stride).take(h).chain(frame.uv.chunks(frame.uv_stride).take(h / 2));
+    for (src, dst) in rows.zip(l.data.chunks_exact_mut(l.pitch)) {
+        if let (Some(row), Some(out)) = (src.get(..w), dst.get_mut(..w)) {
+            out.copy_from_slice(row);
+        }
     }
 }
 
@@ -922,6 +958,21 @@ mod tests {
         assert_eq!(&buf[..4], &[0, 1, 2, 3]);
         assert_eq!(&buf[pitch..pitch + 4], &[4, 5, 6, 7]);
         assert_eq!(&buf[pitch * h..pitch * h + 4], &[100, 200, 101, 201]);
+    }
+
+    #[test]
+    fn nv12_ignores_row_padding_and_rejects_truncated_maps() {
+        use craft_video::h264::Nv12Frame;
+        let y = [1, 2, 99, 3, 4, 99, 5, 6, 99, 7, 8];
+        let uv = [9, 10, 99, 99, 11, 12];
+        let frame = Nv12Frame { y: &y, uv: &uv, y_stride: 3, uv_stride: 4 };
+        assert!(valid_nv12(&frame, 2, 4));
+        let mut buf = [0; 24];
+        copy_nv12(Locked { data: &mut buf, pitch: 4 }, &frame, 2, 4);
+        assert_eq!(buf, [1, 2, 0, 0, 3, 4, 0, 0, 5, 6, 0, 0, 7, 8, 0, 0, 9, 10, 0, 0, 11, 12, 0, 0]);
+        assert!(!valid_nv12(&Nv12Frame { uv: &uv[..5], ..frame }, 2, 4));
+        assert!(!valid_nv12(&Nv12Frame { y_stride: usize::MAX, ..frame }, 2, 4));
+        assert!(!valid_nv12(&Nv12Frame { uv_stride: 1, ..frame }, 2, 4));
     }
 
     #[test]

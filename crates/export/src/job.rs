@@ -88,8 +88,11 @@ pub const INTERLEAVE: i64 = 16;
 /// the one being rendered), see [`overlap_batch`].
 pub const IN_FLIGHT_BUDGET: u64 = 1 << 29;
 
-/// One rendered picture: straight RGBA8, or the encoded R'G'B' floats ([`Pipeline::frame`]).
-type Frame = (Vec<u8>, Vec<f32>);
+/// A rendered picture with its layout. The RGBA8 budget also bounds padded 4:2:0.
+enum Frame {
+    Color(Vec<u8>, Vec<f32>),
+    Yuv420(crate::Yuv420Frame),
+}
 
 /// Bytes of one [`Frame`] of a `w` x `h` export: RGBA8 (4 per pixel), three f32 per pixel for float
 /// frames, or both (16) for a float frame that also keeps its RGBA8 ([`Pipeline::keeps_rgba_with_floats`]).
@@ -122,23 +125,52 @@ struct Ahead {
 /// must be rendered again.
 /// `prepare` (the encoder's [`VideoEncoder::prepare_ahead`]) then works on each frame, numbered
 /// from `f0` like [`EncoderFrame::index`].
-fn render_batch(pipe: &Pipeline, f: i64, end: i64, sources: &dyn SourceProvider, prepare: Option<&PrepareAhead>, f0: i64) -> Option<Vec<Frame>> {
+fn render_batch(
+    pipe: &Pipeline,
+    range: std::ops::Range<i64>,
+    sources: &dyn SourceProvider,
+    prepare: Option<&PrepareAhead>,
+    f0: i64,
+    yuv420: Option<crate::Yuv420Layout>,
+    linked_cancel: Option<&Arc<AtomicBool>>,
+) -> Option<Vec<Frame>> {
     let pending = AtomicBool::new(false);
-    let frames: Vec<Frame> = (f..end)
+    let cancelled = || linked_cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
+    let frames: Option<Vec<Frame>> = range
         .into_par_iter()
         .map(|fi| {
-            let frame = pipe.frame(fi, sources);
+            if cancelled() {
+                return None;
+            }
+            // Install the job's flag on the actual Rayon worker, including
+            // batches rendered concurrently with the preceding encode.
+            let render = || yuv420.and_then(|layout| pipe.try_yuv420(layout, fi, sources));
+            let data = match linked_cancel {
+                Some(flag) => filmcraft_media::cancel::with_cancel(flag, render),
+                None => render(),
+            };
+            if cancelled() {
+                // A cancelled link must not start a replacement CPU render.
+                let _ = filmcraft_media::pending::take();
+                return None;
+            }
+            let frame = if let Some(data) = data {
+                Frame::Yuv420(data)
+            } else {
+                let (rgba, hdr) = if yuv420.is_some() { pipe.cpu_fallback(fi, sources) } else { pipe.frame(fi, sources) };
+                Frame::Color(rgba, hdr)
+            };
             if filmcraft_media::pending::take() {
                 pending.store(true, Ordering::Relaxed);
             }
-            if let Some(prepare) = prepare {
+            if let (Some(prepare), Frame::Color(rgba, hdr)) = (prepare, &frame) {
                 let index = u64::try_from(fi - f0).unwrap_or(u64::MAX);
-                prepare(&EncoderFrame { width: pipe.w, height: pipe.h, rgba: &frame.0, hdr: pipe.float_frames.then_some(frame.1.as_slice()), index });
+                prepare(&EncoderFrame { width: pipe.w, height: pipe.h, rgba, hdr: pipe.float_frames.then_some(hdr.as_slice()), index });
             }
-            frame
+            Some(frame)
         })
         .collect();
-    (!pending.load(Ordering::Relaxed)).then_some(frames)
+    frames.filter(|_| !pending.load(Ordering::Relaxed))
 }
 
 /// What encoding a batch came to.
@@ -332,6 +364,20 @@ impl Exporter {
             progress.total.store(nframes * if two_pass { 2 } else { 1 }, Ordering::Relaxed);
             progress.set_status(format!("Exporting {} frames ({})", nframes, settings.format.label()));
         }
+        let requested = if std::env::var("FILMCRAFT_GPU_NV12").as_deref() == Ok("1") {
+            Some(crate::Yuv420Layout::Nv12)
+        } else if std::env::var("FILMCRAFT_GPU_I420").as_deref() == Ok("1") {
+            Some(crate::Yuv420Layout::I420)
+        } else {
+            None
+        };
+        settings.gpu_yuv420 = requested.filter(|_| {
+            cfg!(windows)
+                && settings.gpu_rendering == crate::GpuRendering::Auto
+                && settings.signal == ColorSignal::default()
+                && !settings.alpha
+                && pipe.supports_yuv420(f0)
+        });
         let (venc, declined) = make_venc(&settings, pipe.w, pipe.h, pipe.rate)?;
         log::info!("{} export: {} encoder", settings.video_format().label(), venc.hardware().unwrap_or("software"));
         let warnings: Vec<String> = software_fallback(&settings, venc.as_ref(), declined).into_iter().collect();
@@ -685,18 +731,38 @@ impl Exporter {
     /// Encode (and mux) the batch starting at `self.next`, rendering the one after it meanwhile.
     fn step_batch(&mut self, sources: &dyn SourceProvider, progress: &Progress) -> Result<Step> {
         let prepare = self.venc.prepare_ahead();
+        let linked = std::env::var("FILMCRAFT_LINK_EXPORT").as_deref() == Ok("1");
+        let linked_cancel = linked.then_some(&progress.cancel);
+        let yuv420 = self.settings.gpu_yuv420.and_then(|layout| {
+            if self.venc.accepts_yuv420(layout) {
+                Some(layout)
+            } else if linked && self.venc.accepts_yuv420(crate::Yuv420Layout::I420) {
+                Some(crate::Yuv420Layout::I420)
+            } else {
+                None
+            }
+        });
         let f0 = self.f0;
         let (f, frames) = match self.ahead.take() {
             Some(a) if a.first == self.next => (a.first, a.frames),
             _ => {
                 let (f, end) = (self.next, self.next.saturating_add(self.batch_len()).min(self.f1));
                 let pipe = &self.pipe;
-                match timed(Stage::Render, || render_batch(pipe, f, end, sources, prepare.as_ref(), f0)) {
+                match timed(Stage::Render, || render_batch(pipe, f..end, sources, prepare.as_ref(), f0, yuv420, linked_cancel)) {
                     Some(frames) => (f, frames),
+                    None if progress.cancel.load(Ordering::Relaxed) => return Err(ExportError::Cancelled),
                     None => return Ok(Step::Pending),
                 }
             }
         };
+        // An explicitly requested external composition must never silently
+        // disappear on a CPU fallback, a worker error or an unsupported codec.
+        if linked && progress.cancel.load(Ordering::Relaxed) {
+            return Err(ExportError::Cancelled);
+        }
+        if linked && frames.iter().any(|frame| !matches!(frame, Frame::Yuv420(data) if data.linked())) {
+            return Err(ExportError::Encode("Linked composition unavailable for this frame or encoder".into()));
+        }
         let end = f.saturating_add(i64::try_from(frames.len()).unwrap_or(0));
         if end <= f {
             return Err(ExportError::Encode("internal: an empty batch was rendered".into()));
@@ -719,7 +785,9 @@ impl Exporter {
         let mut encode_done: Option<web_time::Instant> = None;
         let encoded = rayon::in_place_scope(|s| {
             s.spawn(|_| {
-                slot = Some(catch_unwind(AssertUnwindSafe(|| timed(Stage::Render, || render_batch(&pipe, a, b, sources, prepare.as_ref(), f0)))));
+                slot = Some(catch_unwind(AssertUnwindSafe(|| {
+                    timed(Stage::Render, || render_batch(&pipe, a..b, sources, prepare.as_ref(), f0, yuv420, linked_cancel))
+                })));
             });
             let r = self.encode_batch(f, frames, sources);
             encode_done = Some(web_time::Instant::now());
@@ -728,6 +796,9 @@ impl Exporter {
         // the scope returned only now: what is left since the encoding ended is waiting for the render
         if let Some(t) = encode_done {
             note_stage(Stage::Wait, t.elapsed());
+        }
+        if linked && progress.cancel.load(Ordering::Relaxed) {
+            return Err(ExportError::Cancelled);
         }
         match encoded? {
             Encoded::Pending => Ok(Step::Pending),
@@ -793,17 +864,17 @@ impl Exporter {
         Ok(Encoded::Done)
     }
 
-    fn encode(&mut self, frames: &[(Vec<u8>, Vec<f32>)], f: i64) -> Result<Vec<EncodedPacket>> {
+    fn encode(&mut self, frames: &[Frame], f: i64) -> Result<Vec<EncodedPacket>> {
         let mut packets = Vec::new();
-        for (k, (rgba, hdr)) in frames.iter().enumerate() {
-            let fr = EncoderFrame {
-                width: self.pipe.w,
-                height: self.pipe.h,
-                rgba,
-                hdr: self.pipe.float_frames.then_some(hdr.as_slice()),
-                index: (f - self.f0) as u64 + k as u64,
-            };
-            packets.extend(self.venc.encode(&fr)?);
+        for (k, frame) in frames.iter().enumerate() {
+            let index = (f - self.f0) as u64 + k as u64;
+            match frame {
+                Frame::Yuv420(frame) => packets.extend(self.venc.encode_yuv420(index, frame)?),
+                Frame::Color(rgba, hdr) => {
+                    let fr = EncoderFrame { width: self.pipe.w, height: self.pipe.h, rgba, hdr: self.pipe.float_frames.then_some(hdr.as_slice()), index };
+                    packets.extend(self.venc.encode(&fr)?);
+                }
+            }
         }
         Ok(packets)
     }
