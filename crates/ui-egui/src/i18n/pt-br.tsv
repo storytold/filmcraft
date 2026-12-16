@@ -1,3 +1,4 @@
+@id	language.name	Português (Brasil)
 # Brazilian Portuguese (pt-br) catalog. Same format as `es.tsv`: context <TAB> source <TAB> translation.
 #
 # Clean-room: every entry was written from the plain meaning of the English text using ordinary
@@ -582,6 +583,7 @@
 	Create a caption track or import a caption file.	Crie uma faixa de legendas ou importe um arquivo de legendas.
 	Create new caption track	Criar nova faixa de legendas
 	Import captions file…	Importar arquivo de legendas…
+	Import Captions…	Importar arquivo de legendas…
 	New {format} track	Nova faixa {format}
 	Add caption at playhead	Adicionar legenda no cursor de reprodução
 	Split caption at playhead	Dividir legenda no cursor de reprodução
@@ -730,6 +732,7 @@
 	Camera Angle Metadata	Metadados de ângulo de câmera
 	Move source clips to Processed Clips bin	Mover os clipes de origem para a pasta Clipes processados
 	Synchronized {n} clip group(s)	{n} grupo(s) de clipes sincronizado(s)
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	{n} grupo(s) de clipes sincronizado(s). {skipped} clipe(s) não se moveram porque o áudio não correspondia.
 	Merged clip created	Clipe mesclado criado
 	Multi-camera source sequence with {n} camera(s)	Sequência de origem multicâmera com {n} câmera(s)
 	No multi-camera clip at the playhead	Nenhum clipe multicâmera no cursor de reprodução

@@ -21,6 +21,23 @@ pub fn total_physical_memory() -> Option<u64> {
     None
 }
 
+/// Query physical memory available for new work in bytes, when the host can report it.
+/// Linux reads `MemAvailable`; other targets avoid adding platform FFI here.
+#[cfg(target_os = "linux")]
+pub fn available_physical_memory() -> Option<u64> {
+    let content = std::fs::read_to_string("/proc/meminfo").ok()?;
+    content
+        .lines()
+        .find_map(|line| line.strip_prefix("MemAvailable:"))
+        .and_then(|rest| rest.split_whitespace().next()?.parse::<u64>().ok())
+        .map(|kb| kb.saturating_mul(1024))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn available_physical_memory() -> Option<u64> {
+    None
+}
+
 /// Compute a recommended GOP frame cache budget (in bytes) scaled to total physical RAM.
 ///
 /// Default base budget is 1 GiB (`filmcraft_codecs::FRAME_BUDGET`).

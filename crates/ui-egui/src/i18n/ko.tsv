@@ -1,3 +1,4 @@
+@id	language.name	한국어
 # Korean (ko) catalog. Columns, separated by a TAB:  context <TAB> source <TAB> translation
 # (format documented in the header of es.tsv).
 #
@@ -1494,6 +1495,7 @@
 	Import a preset file…	사전 설정 파일 가져오기…
 	Import as Image Sequence	이미지 시퀀스로 가져오기
 	Import captions file…	자막 파일 가져오기…
+	Import Captions…	자막 파일 가져오기…
 	Import From	가져오기 위치
 	Import from Media Browser	미디어 브라우저에서 가져오기
 	Import Image Sequence…	이미지 시퀀스 가져오기…
@@ -3101,6 +3103,7 @@
 	Synchronize Clips	클립 동기화
 	Synchronize Point	동기화 지점
 	Synchronized {n} clip group(s)	클립 그룹 {n}개 동기화됨
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	클립 그룹 {n}개 동기화됨. 오디오가 일치하지 않아 클립 {skipped}개는 제자리에 남음.
 	Synchronize…	동기화…
 	Synthetic	합성
 	System Compatibility Report	시스템 호환성 보고서

@@ -4,8 +4,8 @@
 //   cargo xtask web --serve 8765 &            # build + serve target/web/dist
 //   node apps/filmcraft-web/tests/smoke.mjs --url http://127.0.0.1:8765/ --media clip.mp4 --out /tmp/fc-web
 //
-// Steps: load (timing), demo project, play 2 s (frames shown/dropped), import the media through
-// `filmcraft.importUrl`, put it on a new sequence, export H.264 (download), screenshots of each
+// Steps: load (timing), demo project, a save in a page hosting the app, play 2 s (frames
+// shown/dropped), import the media through `filmcraft.importUrl`, put it on a new sequence, export H.264 (download), screenshots of each
 // step; then every mode and a tiny window. `--media` must be reachable from the page (copy it next
 // to index.html). Prints a JSON report; exits non-zero on failure, including any Rust panic or
 // uncaught exception in the console.
@@ -13,6 +13,7 @@ import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync, readdirSync, statSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { checkHostSave } from "./host-save.mjs";
 import { checkImportBins } from "./import-bins.mjs";
 import { checkImportCollision } from "./import-collision.mjs";
 
@@ -33,7 +34,6 @@ mkdirSync(downloads, { recursive: true });
 const profile = mkdtempSync(join(tmpdir(), "fc-chrome-"));
 const proc = spawn(chrome, [
   ...(headless ? ["--headless=new"] : []),
-  ...(process.argv.includes("--language-fonts") || process.argv.includes("--language-fonts-only") ? ["--lang=en-US"] : []),
   `--remote-debugging-port=${port}`,
   `--user-data-dir=${profile}`,
   "--no-first-run",
@@ -122,40 +122,36 @@ try {
   report.info = await js("filmcraft.info()");
   // let the UI settle (fonts, first frames)
   await sleep(1500);
-  if (process.argv.includes("--language-fonts") || process.argv.includes("--language-fonts-only")) {
-    // Check the actual browser fetch and menu state, including a later language choice.
+  if (process.argv.includes("--language-fonts")) {
+    // Simplified Chinese is the one language the browser fetches (`filmcraft-cjk-sc.otf`). A failed
+    // download keeps the current language and says so; choosing Chinese again applies it.
     const checked = (id) => `filmcraft.request('ui.menu.list').then(items => items.some(i => i.id === '${id}' && i.checked === true))`;
     await js(`filmcraft.request('ui.menu.invoke', {command: 'app.language.english'})`);
     await until(checked("app.language.english"));
-    // A late failure from an older Korean request must not override a newer one.
-    await js(`window.originalFontFetch = window.fetch; window.fontFetchCount = 0; window.fetch = (url, ...args) => {
-      if (String(url).includes('filmcraft-hangul.ttf') && ++window.fontFetchCount === 1) return new Promise(resolve => { window.finishOldFontFetch = () => resolve(new Response('', {status: 503})); });
-      return window.originalFontFetch(url, ...args);
-    }`);
-    await js(`filmcraft.request('ui.menu.invoke', {command: 'app.language.korean'})`);
-    await until(`typeof window.finishOldFontFetch === 'function'`);
-    await js(`filmcraft.request('ui.menu.invoke', {command: 'app.language.english'})`);
-    await js(`filmcraft.request('ui.menu.invoke', {command: 'app.language.korean'})`);
-    await until(checked("app.language.korean"), 120000);
-    await js(`window.finishOldFontFetch(); window.fetch = window.originalFontFetch; delete window.originalFontFetch`);
-    await sleep(500);
-    if (!(await js(checked("app.language.korean"))) || await js(`filmcraft.inspect().then(i => String(i.ui.status).includes('Could not load the language font'))`)) throw new Error("superseded font request affected the current language");
-    await js(`filmcraft.request('ui.menu.invoke', {command: 'app.language.english'})`);
-    await until(checked("app.language.english"));
-    // A missing asset must leave the current language in place and allow a later retry.
     await js(`window.originalFontFetch = window.fetch; window.fetch = (url, ...args) => String(url).includes('filmcraft-cjk-sc.otf') ? Promise.resolve(new Response('', {status: 503})) : window.originalFontFetch(url, ...args)`);
     await js(`filmcraft.request('ui.menu.invoke', {command: 'app.language.chinese'})`);
     await until(`filmcraft.inspect().then(i => String(i.ui.status).includes('Could not load the language font'))`);
-    if (!(await js(checked("app.language.english")))) throw new Error("failed font load changed the language");
+    if (!(await js(checked("app.language.english")))) throw new Error("a failed language font download changed the language");
     await js(`window.fetch = window.originalFontFetch; delete window.originalFontFetch`);
-    for (const id of ["app.language.chinese", "app.language.korean", "app.language.japanese", "app.language.english"]) {
-      await js(`filmcraft.request('ui.menu.invoke', {command: '${id}'})`);
-      await until(checked(id), 120000);
-    }
-    report.steps.languageFonts = "Chinese, Korean, Japanese and English selected";
+    await js(`filmcraft.request('ui.menu.invoke', {command: 'app.language.chinese'})`);
+    await until(checked("app.language.chinese"), 120000);
+    await js(`filmcraft.request('ui.menu.invoke', {command: 'app.language.english'})`);
+    await until(checked("app.language.english"));
+    report.steps.languageFonts = "Simplified Chinese: failed download kept English; retry selected Chinese";
   }
-  if (!process.argv.includes("--language-fonts-only")) {
   report.steps.demo = { screenshot: await shot("01-demo"), inspect: await js("filmcraft.inspect().then(i => ({window: i.window, activeSequence: i.activeSequence, fps: i.fps}))") };
+
+  // a save in a page that hosts the app, then back to the normal app
+  const navigate = async (nextUrl) => {
+    await send("Page.navigate", { url: nextUrl });
+    await until("!!(window.filmcraftLoad && (window.filmcraftLoad.readyMs || window.filmcraftLoad.error))", 120000);
+    const load = await js("window.filmcraftLoad");
+    if (load.error) throw new Error(load.error);
+  };
+  report.steps.hostSave = await checkHostSave({ send, evaluate: js, navigate, url });
+  if (!report.steps.hostSave.ok) throw new Error("host save regression: " + JSON.stringify(report.steps.hostSave));
+  await navigate(url);
+  await sleep(1500);
 
   // play 2 seconds
   await js("filmcraft.request('ui.playback', {action: 'play'})");
@@ -200,18 +196,8 @@ try {
   report.steps.modes = { screenshot: await shot("05-modes") };
   report.steps.importBins = await checkImportBins({evaluate: js, media});
   if (!report.steps.importBins.ok) throw new Error("import bin regression: " + JSON.stringify(report.steps.importBins.gates));
-  report.steps.importCollision = await checkImportCollision({
-    evaluate: js,
-    url,
-    navigate: async (nextUrl) => {
-      await send("Page.navigate", { url: nextUrl });
-      await until("!!(window.filmcraftLoad && (window.filmcraftLoad.readyMs || window.filmcraftLoad.error))", 120000);
-      const load = await js("window.filmcraftLoad");
-      if (load.error) throw new Error(load.error);
-    },
-  });
+  report.steps.importCollision = await checkImportCollision({ evaluate: js, url, navigate });
   if (!report.steps.importCollision.ok) throw new Error("import collision regression: " + JSON.stringify(report.steps.importCollision.gates));
-  }
   // still alive? (a panicked app never answers)
   await Promise.race([js("filmcraft.inspect().then(() => true)"), sleep(5000).then(() => { throw new Error("app stopped answering"); })]);
   const fatal = logs.filter((l) => /panicked at|RuntimeError|EXCEPTION/.test(l));
