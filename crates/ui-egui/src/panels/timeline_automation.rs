@@ -100,6 +100,11 @@ fn lane_at(tr: &Track, key: &str, t: Tick) -> f64 {
 
 /// The line of lane `lane` of `tr`, named `label` (`A1`), from the start to `end` or the last key. A lane that holds
 /// its value (Mute) steps at its keys. `None` when the track has no such lane.
+/// Whether `lane` is a currently available automation lane on `tr` (e.g. rejects removed sends).
+pub(super) fn has_lane(tr: &Track, lane: &str) -> bool {
+    lane_options(tr).iter().any(|(k, _)| k == lane)
+}
+
 pub(super) fn track_line(tr: &Track, lane: &str, label: &str, end: Tick) -> Option<LineData> {
     let name = lane_options(tr).into_iter().find(|(k, _)| k == lane).map(|(_, l)| l)?;
     let hold = range(tr, lane).2;
@@ -254,6 +259,7 @@ pub(crate) fn header_menu(app: &mut FilmcraftApp, ui: &mut Ui, track: TrackId, _
             .automation_key(format!("timeline.track.{label}.keyframes.prev"))
             .show(ui);
         if prev.ran {
+            app.stop_for_scrub();
             step_clip_keyframe(&mut app.session, clip, spec, false);
         }
         let next = MenuItem::new(I18N.t(lang(), "Next Keyframe").to_owned())
@@ -261,6 +267,7 @@ pub(crate) fn header_menu(app: &mut FilmcraftApp, ui: &mut Ui, track: TrackId, _
             .automation_key(format!("timeline.track.{label}.keyframes.next"))
             .show(ui);
         if next.ran {
+            app.stop_for_scrub();
             step_clip_keyframe(&mut app.session, clip, spec, true);
         }
     }
