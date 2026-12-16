@@ -482,6 +482,154 @@ fn rotate_3d_tilts_like_the_reference_on_new_instances_only() {
     }
 }
 
+/// A saved Lens Distortion: no `reference_sign` flag and none of the Fill fields.
+fn saved_lens(curvature: f64) -> EffectInstance {
+    let mut e = inst("lens_distortion");
+    setf(&mut e, "curvature", curvature);
+    for k in ["reference_sign", "fill_alpha", "fill_color"] {
+        e.params.remove(k);
+    }
+    e
+}
+
+/// A picture whose red is x/w and green y/h (linear, opaque): what a pixel of the result holds says
+/// where it was sampled from.
+fn ramp(w: usize, h: usize) -> Image {
+    let mut img = Image::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            img.px[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&[x as f32 / w as f32, y as f32 / h as f32, 0.0, 1.0]);
+        }
+    }
+    img
+}
+
+/// The source point (in pixels) the output pixel `(x, y)` of a Lens Distortion on `ramp` came from.
+fn lens_source(e: &EffectInstance, x: usize, y: usize) -> (f32, f32) {
+    let (w, h) = (1920, 1080);
+    let o = run("lens_distortion", e, &ramp(w, h), &cx());
+    let p = o.get(x, y);
+    assert!(p[3] > 0.99 && p[2] == 0.0, "({x}, {y}) is not covered: {p:?}");
+    (p[0] * w as f32, p[1] * h as f32)
+}
+
+/// #6510: on a new Lens Distortion a positive Curvature is barrel: the picture shrinks, the corners
+/// are uncovered and Fill Color (white) takes their place, Fill Alpha off leaves them transparent.
+/// A negative Curvature is pincushion and keeps the corner covered.
+#[test]
+fn lens_distortion_new_instance_fills_the_uncovered_corners() {
+    let img = solid(64, 48, [1.0, 0.0, 0.0]);
+    let mut new = inst("lens_distortion");
+    setf(&mut new, "curvature", 50.0);
+    let n = run("lens_distortion", &new, &img, &cx());
+    let c = n.get(1, 1);
+    assert!(c[3] > 0.99 && c[0] > 0.9 && c[1] > 0.9 && c[2] > 0.9, "uncovered corner takes the white fill: {c:?}");
+    assert!(n.get(32, 24)[0] > 0.9 && n.get(32, 24)[1] < 0.1, "the middle still shows the picture");
+    set(&mut new, "fill_color", ParamValue::Color([0.0, 0.0, 1.0, 1.0]));
+    let c = run("lens_distortion", &new, &img, &cx()).get(1, 1);
+    assert!(c[2] > 0.9 && c[0] < 0.1, "Fill Color is used: {c:?}");
+    set(&mut new, "fill_alpha", ParamValue::Bool(false));
+    assert!(run("lens_distortion", &new, &img, &cx()).get(1, 1)[3] < 0.1, "Fill Alpha off: transparent");
+    setf(&mut new, "curvature", -50.0);
+    set(&mut new, "fill_alpha", ParamValue::Bool(true));
+    let c = run("lens_distortion", &new, &img, &cx()).get(1, 1);
+    assert!(c[0] > 0.9 && c[2] < 0.1, "pincushion keeps the corner covered by the picture: {c:?}");
+}
+
+/// #6510: an instance saved before the change has no flag and no Fill fields; it keeps its bend, its
+/// strength and its transparent corners, to the last bit.
+#[test]
+fn lens_distortion_saved_instance_is_unchanged() {
+    let img = picture(64, 48);
+    for curvature in [50.0, -50.0] {
+        let mut saved = saved_lens(curvature);
+        setf(&mut saved, "v_decentering", 10.0);
+        let o = run("lens_distortion", &saved, &img, &cx());
+        // the warp this effect had before #6510
+        let k = curvature / 100.0;
+        let (cxp, cyp) = (32.0 + 0.0 / 100.0 * 32.0, 24.0 + 10.0 / 100.0 * 24.0);
+        let norm = 32.0f64.hypot(24.0);
+        let mut expect = Image::new(64, 48);
+        for y in 0..48 {
+            for x in 0..64 {
+                let (dx, dy) = ((x as f64 + 0.5 - cxp) / norm, (y as f64 + 0.5 - cyp) / norm);
+                let s = 1.0 - k * (dx * dx + dy * dy);
+                let p = img.sample_bilinear((cxp + dx * s * norm) as f32, (cyp + dy * s * norm) as f32);
+                expect.px[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4].copy_from_slice(&p);
+            }
+        }
+        assert_eq!(o.px, expect.px, "curvature {curvature}");
+    }
+    let o = run("lens_distortion", &saved_lens(-50.0), &solid(64, 48, [1.0, 0.0, 0.0]), &cx());
+    assert!(o.get(1, 1)[3] < 0.1, "a saved instance keeps transparent corners");
+}
+
+/// #6510: the strength matches the reference on a 1920x1080 frame: at Curvature +50 the grid line
+/// of source x 120 is at output x 311 and the one of 720 at 742 (row 545); at -50 the lines of 720
+/// and 600 are at 686 and 506. A saved instance of the same value is nowhere near.
+#[test]
+fn lens_distortion_strength_matches_the_reference() {
+    let mut e = inst("lens_distortion");
+    setf(&mut e, "curvature", 50.0);
+    for (x, src) in [(311, 120.0), (742, 720.0)] {
+        let (sx, _) = lens_source(&e, x, 545);
+        assert!((sx - src).abs() < 4.0, "+50: output {x} came from {sx}, the reference has {src}");
+    }
+    setf(&mut e, "curvature", -50.0);
+    for (x, src) in [(686, 720.0), (506, 600.0)] {
+        let (sx, _) = lens_source(&e, x, 545);
+        assert!((sx - src).abs() < 4.0, "-50: output {x} came from {sx}, the reference has {src}");
+    }
+    let mut saved = saved_lens(50.0);
+    saved.params.insert("curvature".into(), Param::new(ParamValue::Float(50.0)));
+    let (sx, _) = lens_source(&saved, 311, 545);
+    assert!((sx - 120.0).abs() > 40.0, "a saved instance keeps its own strength: {sx}");
+}
+
+/// #6510: the reference's Vertical Decentering moves the picture along x and its Horizontal
+/// Decentering along y, at every Curvature (checked at 0, 50 and 100): at 50 a positive value pulls the
+/// source of a point left of the centre further on (right, down), a negative one back, the centre stays,
+/// and a point above the centre moves far less than one to its left.
+#[test]
+fn lens_distortion_decentering_moves_the_picture_like_the_reference() {
+    for curvature in [0.0, 50.0, 100.0] {
+        let mut e = inst("lens_distortion");
+        setf(&mut e, "curvature", curvature);
+        let base = lens_source(&e, 480, 540);
+        let above = lens_source(&e, 960, 300);
+        for (id, sign) in [("v_decentering", 50.0), ("v_decentering", -50.0), ("h_decentering", 50.0), ("h_decentering", -50.0)] {
+            setf(&mut e, id, sign);
+            let axis = |p: (f32, f32)| if id == "v_decentering" { (p.0, p.1) } else { (p.1, p.0) };
+            // along the decentred axis (first) and across it (second)
+            let (m, o) = axis(lens_source(&e, 480, 540));
+            let (m0, o0) = axis(base);
+            assert!((m - m0) as f64 * sign.signum() > 100.0, "{id} {sign} at {curvature}: moved by {}", m - m0);
+            assert!((o - o0).abs() < 20.0, "{id} {sign} at {curvature}: the other axis moved by {}", o - o0);
+            // 240 px above the centre the term is y² only: far less than what 480 px left of it gives (3x²),
+            // and not the 3y² the tangential model of lens calibration would have
+            let (m, _) = axis(lens_source(&e, 960, 300));
+            let (m0, _) = axis(above);
+            let (up, left) = ((m - m0) as f64 * sign.signum(), (axis(lens_source(&e, 480, 540)).0 - axis(base).0) as f64 * sign.signum());
+            assert!(up > 7.0 && up < 25.0 && up < left * 0.2, "{id} {sign} at {curvature}: above {up}, left {left}");
+            let (cx_, cy_) = lens_source(&e, 960, 540);
+            assert!((cx_ - 960.0).abs() < 3.0 && (cy_ - 540.0).abs() < 3.0, "the centre stays: {cx_}, {cy_}");
+            setf(&mut e, id, 0.0);
+        }
+    }
+}
+
+/// #6510: like the reference, a strong pincushion folds back: at Curvature -100 the grid line of source
+/// x 840 is at output x 823, and the lines of source x 720 are at both 606 and 212.
+#[test]
+fn lens_distortion_strong_pincushion_folds_like_the_reference() {
+    let mut e = inst("lens_distortion");
+    setf(&mut e, "curvature", -100.0);
+    for (x, src) in [(823, 840.0), (606, 720.0), (212, 720.0)] {
+        let (sx, _) = lens_source(&e, x, 545);
+        assert!((sx - src).abs() < 4.0, "-100: output {x} came from {sx}, the reference has {src}");
+    }
+}
+
 #[test]
 fn track_matte_uses_the_other_tracks_alpha_and_luma() {
     struct Env(Image);
