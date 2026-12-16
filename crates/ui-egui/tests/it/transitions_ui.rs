@@ -270,6 +270,37 @@ fn flicker_resets_hold_and_blend_separately_in_both_editors() {
     assert_eq!(d.transition(id).unwrap()["params"]["blend"], json!({"Float":25.0}));
 }
 
+#[test]
+fn liquid_dissolve_resets_without_changing_the_warp() {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition("Liquid Distortion", EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.params.remove("dissolve_duration");
+    let mut d = Driver::with_session(session);
+    let tid = format!("timeline.transition.{id}");
+    d.click(&tid);
+    assert!(d.value("effectControls.transition.param.dissolve_duration").unwrap().starts_with("40"));
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"amount":0,"scale":150,"seed":42,"dissolve_duration":100}}));
+    d.frames(4);
+    for panel in ["effectControls.transition", "timeline.transitionSettings"] {
+        if panel == "timeline.transitionSettings" {
+            d.ok("ui.click", json!({"id":tid,"button":"right"}));
+            d.frames(4);
+        }
+        d.click(&format!("{panel}.param.dissolve_duration.reset"));
+        let tr = d.transition(id).unwrap();
+        assert_eq!(tr["params"]["dissolve_duration"], json!({"Float":40.0}));
+        assert_eq!(tr["params"]["amount"], json!({"Float":0.0}));
+        assert_eq!(tr["params"]["scale"], json!({"Float":150.0}));
+        assert_eq!(tr["params"]["seed"], json!({"Float":42.0}));
+        d.exec("edit.undo", json!({}));
+        assert_eq!(d.transition(id).unwrap()["params"]["dissolve_duration"], json!({"Float":100.0}));
+    }
+}
+
 /// Fractional seeds in old projects must still identify the same pattern until deliberately edited.
 #[test]
 fn both_transition_editors_show_the_rendered_seed_and_commit_whole_numbers() {

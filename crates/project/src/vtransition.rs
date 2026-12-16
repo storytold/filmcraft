@@ -248,7 +248,12 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
             "Liquid Distortion",
             GRUNGE,
             m,
-            vec![num("amount", "Amount", 60.0, 500.0, "px"), num("scale", "Scale", 200.0, 2000.0, "px"), seed()],
+            vec![
+                num("amount", "Amount", 60.0, 500.0, "px"),
+                num("scale", "Scale", 200.0, 2000.0, "px"),
+                seed(),
+                num("dissolve_duration", "Dissolve Duration", 40.0, 100.0, "%"),
+            ],
         ),
         tr("tv_power", "TV Power", GRUNGE, m, vec![colour("glow_color", "Glow Color", [0.85, 0.95, 1.0, 1.0]), num("line", "Line Thickness", 4.0, 50.0, "px")]),
         // Earlier projects used a fixed 40% desaturation at full Amount.

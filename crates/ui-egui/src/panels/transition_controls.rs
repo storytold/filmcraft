@@ -229,6 +229,7 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             let mut reset = false;
             let mut field = Field::new(label.to_string());
             if (x.effect.effect == "flicker" && matches!(pd.id, "hold_frames" | "blend"))
+                || (x.effect.effect == "liquid_distortion" && pd.id == "dissolve_duration")
                 || (iris && matches!(pd.id, "center" | "roundness"))
                 || (plateau && matches!(pd.id, "lift_a" | "lift_b"))
             {
