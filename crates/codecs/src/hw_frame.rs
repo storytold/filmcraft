@@ -351,22 +351,28 @@ impl FrameStreamInfo {
 
     /// Whether `sample` declares parameters the hardware session was not set up for: an AV1
     /// sequence header whose picture format (profile, size, colour configuration) differs from
-    /// `av1C`'s, a VP9 key frame of another size, bit depth, chroma format or colour. The decoder
-    /// then hands the stream to our software decoder. VP9 colour counts only when the stream's
-    /// colour is known (`color` is `Some`): a VP9 entry carries none, so the first key frame's
-    /// colour must not read as a change against an assumed default. Backends that follow colour
-    /// changes themselves (Media Foundation) never set it; a deferred VideoToolbox baseline does,
-    /// after which later colour changes fall back.
+    /// `av1C`'s, or a VP9 key frame of another size, bit depth or chroma format. The decoder
+    /// then hands the stream to our software decoder. VP9 colour is not part of this: a backend
+    /// that follows colour changes itself (Media Foundation) must not fall back for one; see
+    /// [`FrameStreamInfo::vp9_color_changed`] for a backend that cannot.
     pub fn parameters_changed(&self, sample: &[u8]) -> bool {
         match self.codec {
             // Only what the picture format depends on counts: encoders such as SVT-AV1 put a
             // provisional sequence header in `av1C` whose coding tool flags (CDEF, restoration,
             // warped motion…) differ from the in-band one, and decoders follow the in-band one.
             FrameCodec::Av1 => obus(sample).any(|(t, p)| t == 1 && self.sequence_header.as_deref().is_none_or(|s| av1_format(s) != av1_format(p))),
-            FrameCodec::Vp9 => self.picture_params(sample).is_some_and(|p| {
-                p.size != self.size || p.bit_depth != self.bit_depth || p.subsampling != self.subsampling || self.color.is_some_and(|c| p.color != c)
-            }),
+            FrameCodec::Vp9 => {
+                self.picture_params(sample).is_some_and(|p| p.size != self.size || p.bit_depth != self.bit_depth || p.subsampling != self.subsampling)
+            }
         }
+    }
+
+    /// Whether `sample` is a VP9 key frame whose colour (matrix, transfer, primaries, range)
+    /// differs from the known baseline colour (`color`). For a backend that fixes the colour when
+    /// it makes its session (VideoToolbox, from the first key frame); false when no baseline
+    /// colour is known, and for AV1.
+    pub fn vp9_color_changed(&self, sample: &[u8]) -> bool {
+        self.codec == FrameCodec::Vp9 && self.color.is_some_and(|c| self.picture_params(sample).is_some_and(|p| p.color != c))
     }
 }
 
@@ -513,15 +519,17 @@ mod tests {
         let kf = vp9_keyframe_header(640, 360);
         let declared = info.picture_params(&kf).unwrap();
         assert_ne!(declared.color, ColorInfo::REC709, "the SD key frame is not BT.709");
-        // a VP9 entry carries no colour: its first key frame is not a change (a backend that
-        // follows colour itself, such as Media Foundation, must not fall back here)
+        // a backend that follows colour itself (Media Foundation) must not fall back for it,
+        // whatever colour the entry signals
         assert!(info.color.is_none());
         assert!(!info.parameters_changed(&kf), "unknown baseline colour");
-        // once a baseline colour is known, a different one is a change and the same one is not
+        assert!(!info.vp9_color_changed(&kf), "unknown baseline colour");
         info.color = Some(ColorInfo::REC709);
-        assert!(info.parameters_changed(&kf), "known baseline, other colour");
+        assert!(!info.parameters_changed(&kf), "colour is not part of the parameters");
+        // once a baseline colour is known, a different one is a colour change and the same one is not
+        assert!(info.vp9_color_changed(&kf), "known baseline, other colour");
         info.color = Some(declared.color);
-        assert!(!info.parameters_changed(&kf), "known baseline, same colour");
+        assert!(!info.vp9_color_changed(&kf), "known baseline, same colour");
         // a size change counts whatever the colour baseline
         info.color = None;
         assert!(info.parameters_changed(&vp9_keyframe_header(320, 360)), "another size");

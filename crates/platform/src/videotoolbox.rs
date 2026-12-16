@@ -652,7 +652,6 @@ impl VtDecoder {
 impl VideoDecoder for VtDecoder {
     fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
         self.fed += 1;
-        let first = self.first;
         if self.fail_after.is_some_and(|n| self.fed > n) {
             return Err(CodecError::Decode("VideoToolbox session failed (test hook)".into()));
         }
@@ -687,10 +686,11 @@ impl VideoDecoder for VtDecoder {
             } else {
                 None
             };
-            // A VP9 session is made from the key frame's header. An inter frame first (a run that
-            // does not start at a key frame) would make it from the entry's provisional values,
-            // so it is an error instead: the hybrid decoder continues in software.
-            if first && relaid.is_none() && matches!(&self.info, StreamInfo::Frame(info) if info.codec == FrameCodec::Vp9) {
+            // A VP9 session is made from the key frame's header. An inter frame while there is
+            // no session (a run that does not start at a key frame) would make it from the
+            // entry's provisional values, so it is an error instead: the hybrid decoder
+            // continues in software.
+            if relaid.is_none() && matches!(&self.info, StreamInfo::Frame(info) if info.codec == FrameCodec::Vp9) {
                 return Err(CodecError::Decode("a VP9 decoding run must start at a key frame".into()));
             }
             if let Some(l) = relaid {

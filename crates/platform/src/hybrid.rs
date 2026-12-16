@@ -141,8 +141,12 @@ impl HybridDecoder {
     /// the hardware session was set up from: the sample entry's, or, for a VP9 decoder deferred
     /// with [`HybridDecoder::defer_vp9_baseline`], the first key frame's (whose header is
     /// authoritative when the entry carries only provisional defaults).
+    ///
+    /// VP9 colour counts only for a deferred baseline: that decoder fixes the colour when it
+    /// makes its session, while one set up from the entry (Media Foundation) follows colour
+    /// changes itself.
     fn parameter_sets_changed(&self, sample: &[u8]) -> bool {
-        self.info.parameters_changed(sample)
+        self.info.parameters_changed(sample) || (self.vp9_baseline_deferred && matches!(&self.info, StreamInfo::Frame(i) if i.vp9_color_changed(sample)))
     }
 
     /// Software output after a fallback: pictures already returned are dropped, carried hardware
