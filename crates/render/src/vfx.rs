@@ -585,7 +585,6 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
         "alpha_glow" => lights::alpha_glow(img, e, cx),
         // Stylize / Perspective / Generate / Legacy & obsolete generators
         "brush_strokes" => stylize::brush_strokes(img, e, cx),
-        "color_emboss" => stylize::color_emboss(img, e, cx),
         "roughen_edges" => stylize::roughen_edges(img, e, cx),
         "long_shadow" => stylize::long_shadow(img, e, cx),
         "stroke" => stylize::stroke(img, e, cx),
