@@ -135,6 +135,10 @@ impl FilmcraftApp {
     }
 
     pub fn stop(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(worker) = self.gpu.as_ref().and_then(|gpu| gpu.worker.as_ref()) {
+            worker.reset();
+        }
         self.playback.playing = false;
         #[cfg(all(windows, feature = "linked-preview"))]
         if let Some(g) = self.gpu.as_mut() {

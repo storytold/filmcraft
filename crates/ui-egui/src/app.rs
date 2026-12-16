@@ -306,12 +306,20 @@ impl FilmcraftApp {
     /// Rebuild the frame server if the session's media pool was replaced (e.g. project opened).
     fn sync_pool(&mut self) {
         if !Arc::ptr_eq(&self.frames.pool, &self.session.media) || !Arc::ptr_eq(&self.frames.previews, &self.session.previews) {
-            self.frames = Arc::new(FrameServer::new(
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(gpu) = &mut self.gpu {
+                gpu.worker = None;
+                gpu.last_key = None;
+            }
+            let old = &self.frames;
+            let replacement = Arc::new(FrameServer::new(
                 self.session.media.clone(),
                 self.session.services.clone(),
                 self.session.previews.clone(),
                 FrameServer::default_workers(),
             ));
+            replacement.inherit_budget(old);
+            self.frames = replacement;
             // a new server starts with raw 16-bit planes off: keep what the live compositor takes
             self.frames.set_raw_16bit(self.gpu.as_ref().is_some_and(|g| g.compositor.uploads_raw_16bit()));
             self.clear_native_tiles();

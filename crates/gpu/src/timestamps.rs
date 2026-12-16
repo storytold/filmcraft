@@ -20,6 +20,8 @@ struct Totals {
     pending: AtomicU64,
     bytes: AtomicU64,
     gaps: Gaps,
+    next_preview: AtomicU64,
+    skipped_frames: AtomicU64,
 }
 
 #[derive(Clone, Copy)]
@@ -91,8 +93,7 @@ pub(crate) struct Clock {
     slots: [Slot; 3],
     period: f64,
     totals: Arc<Totals>,
-    next_preview: Option<AtomicU64>,
-    skipped_frames: AtomicU64,
+    preview: bool,
 }
 
 impl Clock {
@@ -102,6 +103,17 @@ impl Clock {
 
     pub(crate) fn preview(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Self> {
         Self::create(device, queue, true)
+    }
+
+    /// A separate query set and mapping ring for each writer. Shared frame
+    /// numbers keep preview gaps meaningful across a change of compositor.
+    pub(crate) fn playback_worker(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Self> {
+        if !self.preview {
+            return None;
+        }
+        let mut worker = Self::preview(device, queue)?;
+        worker.totals.clone_from(&self.totals);
+        Some(worker)
     }
 
     fn create(device: &wgpu::Device, queue: &wgpu::Queue, preview: bool) -> Option<Self> {
@@ -121,18 +133,18 @@ impl Clock {
             busy: Arc::new(AtomicBool::new(false)),
         });
         let totals = if preview { Arc::default() } else { EXPORT.get_or_init(Arc::default).clone() };
-        Some(Self { set, resolve, slots, period, totals, next_preview: preview.then(AtomicU64::default), skipped_frames: AtomicU64::default() })
+        Some(Self { set, resolve, slots, period, totals, preview })
     }
 
     pub(crate) fn skip_preview(&self) {
-        if let Some(seq) = &self.next_preview {
-            seq.fetch_add(1, Relaxed);
-            self.skipped_frames.fetch_add(1, Relaxed);
+        if self.preview {
+            self.totals.next_preview.fetch_add(1, Relaxed);
+            self.totals.skipped_frames.fetch_add(1, Relaxed);
         }
     }
 
     pub(crate) fn preview_counters(&self) -> Vec<(&'static str, u64)> {
-        if self.next_preview.is_none() {
+        if !self.preview {
             return Vec::new();
         }
         let t = &self.totals;
@@ -146,7 +158,7 @@ impl Clock {
             ("previewGapCount", t.gaps.count.load(Acquire)),
             ("previewGapNs", t.gaps.ns.load(Relaxed)),
             ("previewGapMaxNs", t.gaps.max_ns.load(Relaxed)),
-            ("previewFramesSkipped", self.skipped_frames.load(Relaxed)),
+            ("previewFramesSkipped", t.skipped_frames.load(Relaxed)),
         ]
     }
 }
@@ -161,8 +173,8 @@ pub(crate) struct Batch<'a> {
 
 impl<'a> Batch<'a> {
     pub(crate) fn new(clock: Option<&'a Clock>, preview: bool) -> Self {
-        let clock = clock.filter(|c| c.next_preview.is_some() == preview);
-        let preview_frame = clock.and_then(|c| c.next_preview.as_ref()).map(|seq| seq.fetch_add(1, Relaxed));
+        let clock = clock.filter(|c| c.preview == preview);
+        let preview_frame = clock.filter(|c| c.preview).map(|c| c.totals.next_preview.fetch_add(1, Relaxed));
         let slot = clock.and_then(|c| c.slots.iter().find(|s| !s.busy.load(Acquire)));
         Self { clock, slot, used: 0, preview_frame }
     }
@@ -172,7 +184,7 @@ impl<'a> Batch<'a> {
         if self.slot.is_none() || self.used >= QUERIES {
             clock.totals.skipped.fetch_add(1, Relaxed);
             if self.preview_frame.take().is_some() {
-                clock.skipped_frames.fetch_add(1, Relaxed);
+                clock.totals.skipped_frames.fetch_add(1, Relaxed);
             }
             return None;
         }

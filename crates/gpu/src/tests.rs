@@ -1106,21 +1106,58 @@ fn output_readback_retires_after_failed_wait_and_recovers() {
     assert_recovers(&mut compositor);
 }
 
-#[test]
-fn resident_nv12_matches_planar_yuv_colors() {
-    #[derive(Debug)]
-    struct Surface(Nv12Textures);
+#[derive(Debug)]
+struct Surface(Nv12Textures);
 
-    impl filmcraft_frame::Nv12Surface for Surface {
-        fn textures(&self) -> &dyn std::any::Any {
-            &self.0
-        }
-
-        fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
-            Err("The compositor must sample the resident planes".into())
-        }
+impl filmcraft_frame::Nv12Surface for Surface {
+    fn textures(&self) -> &dyn std::any::Any {
+        &self.0
     }
 
+    fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
+        Err("The compositor must sample the resident planes".into())
+    }
+}
+
+#[test]
+fn playback_worker_preserves_held_frames_without_pinning_decoder_surfaces() {
+    let Some((device, queue)) = device() else { return };
+    let mut monitor = GpuCompositor::new(&device, &queue);
+    let mut worker = monitor.playback_worker();
+    let mut draw = |luma| {
+        let surface = Arc::new(Surface(Nv12Textures {
+            device: device.clone(),
+            y: monitor.plane_texture(4, 2, wgpu::TextureFormat::R8Unorm, &[luma; 8], 1),
+            uv: monitor.plane_texture(2, 1, wgpu::TextureFormat::Rg8Unorm, &[128; 4], 2),
+        }));
+        let source = Arc::downgrade(&surface);
+        let frame =
+            VideoFrame { width: 4, height: 2, data: PixelData::Nv12(surface), color: filmcraft_color::ColorInfo::REC709, par: (1, 1), pts: Default::default() };
+        let plan = FramePlan::Layers { width: 4, height: 2, layers: vec![PlanLayer::new(Arc::new(frame), Affine::IDENTITY, 1.0, Blend::Normal)] };
+        let output = worker.composite_playback(&plan, &prepare(&plan));
+        drop(plan);
+        assert!(source.upgrade().is_none(), "retaining the output must not pin the source");
+        output
+    };
+    let (dark, (w, h)) = draw(32);
+    let (light, size) = draw(210);
+    assert_eq!(size, (w, h));
+    worker.release_playback_frames();
+    assert_eq!(worker.readback_stats(), (0, 0));
+    assert_eq!(worker.resident_layers, 2);
+    assert_eq!(monitor.resident_layers, 0);
+    // Both frames have been submitted before the first validation read.
+    let a = thumbnail_rgba(&device, &queue, &dark, w, h).unwrap();
+    let b = thumbnail_rgba(&device, &queue, &light, w, h).unwrap();
+    assert!(a.chunks_exact(4).zip(b.chunks_exact(4)).all(|(a, b)| a[0] < b[0]));
+    let totals = monitor.preview_timing_counters();
+    if !totals.is_empty() {
+        assert!(totals.iter().any(|&(key, n)| key == "previewTimestampBytes" && n > 0));
+    }
+}
+
+#[test]
+fn resident_nv12_matches_planar_yuv_colors() {
     let Some((device, queue)) = device() else {
         eprintln!("no GPU adapter; skipping");
         return;

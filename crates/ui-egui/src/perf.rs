@@ -156,6 +156,22 @@ pub fn stats(app: &FilmcraftApp) -> Value {
             "submitMs": g.last_ms,
         })
     });
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(worker) = app.gpu.as_ref().and_then(|g| g.worker.as_ref()) {
+        let c = worker.counts();
+        for (field, extra) in [
+            ("planeUploads", c.uploads),
+            ("reusedUploads", c.hits),
+            ("readbacks", c.reads),
+            ("readbackBytes", c.read_bytes),
+            ("uploadedBytes", c.bytes),
+            ("residentNv12Layers", c.layers),
+        ] {
+            v["gpu"][field] = json!(v["gpu"][field].as_u64().unwrap_or_default() + extra);
+        }
+        v["gpu"]["playbackWorker"] =
+            json!({"submitted":c.rendered,"displayed":c.used,"discarded":c.discarded,"declined":c.rejected,"submitNs":c.submit_ns,"residentLayers":c.layers});
+    }
     if let Some(g) = &app.gpu {
         let timing = g.compositor.preview_timing_counters();
         if !timing.is_empty() {

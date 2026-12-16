@@ -650,6 +650,34 @@ impl GpuCompositor {
         compositor
     }
 
+    fn shared_programs(&self) -> CompositorPrograms {
+        CompositorPrograms {
+            device: self.device.clone(),
+            queue: self.queue.clone(),
+            layer_pipeline: self.layer_pipeline.clone(),
+            blend_pipeline: self.blend_pipeline.clone(),
+            final_pipeline: self.final_pipeline.clone(),
+            layer_bgl: self.layer_bgl.clone(),
+            blend_bgl: self.blend_bgl.clone(),
+            final_bgl: self.final_bgl.clone(),
+            export_pipeline: self.export_pipeline.clone(),
+            export_bgl: self.export_bgl.clone(),
+            srgb_lut_buf: self.srgb_lut_buf.clone(),
+            dummy: self.dummy.clone(),
+            fx: self.fx.as_ref().map(|stage| stage.programs.clone()),
+            transition: self.transition.program.clone(),
+        }
+    }
+
+    /// Share the monitor's device, queue and immutable programs. Scratch images,
+    /// uniforms, upload caches and transfer statistics belong to the worker.
+    /// Timestamp totals continue to appear in the monitor's preview counters.
+    pub fn playback_worker(&self) -> Self {
+        let mut worker = Self::from_programs(self.shared_programs());
+        worker.layer_clock = self.layer_clock.as_ref().and_then(|clock| clock.playback_worker(&self.device, &self.queue));
+        worker
+    }
+
     /// Cumulative layer timings on this monitor, empty if timestamps are unavailable.
     /// Gaps between consecutive layer batches include pacing, resolves and unrelated GPU work.
     pub fn preview_timing_counters(&self) -> Vec<(&'static str, u64)> {
@@ -1053,6 +1081,32 @@ impl GpuCompositor {
     /// result is identical; only the upload work on this thread differs).
     pub fn composite_prepared(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>) -> (wgpu::TextureView, (u32, u32)) {
         self.draw_plan(plan, prep, true, DrawOutput::Monitor)
+    }
+
+    /// Submit a prepared plan of resident video layers and hand its texture
+    /// to the display. Later draws reuse the accumulator without overwriting the view.
+    pub fn composite_playback(&mut self, plan: &FramePlan, prep: &PreparedPlan) -> (wgpu::TextureView, (u32, u32)) {
+        let frame = self.composite_prepared(plan, Some(prep));
+        self.output = None;
+        // The decoder already caches these planes. Submitted commands retain
+        // their own references until the queue finishes sampling them.
+        self.uploads.clear();
+        frame
+    }
+
+    /// Return the worker's frame storage when playback yields to export.
+    /// Already submitted commands and views held by the display stay valid.
+    pub fn release_playback_frames(&mut self) {
+        self.accum = None;
+        self.backdrop = None;
+        self.output = None;
+        self.transition_inputs = [None, None];
+        self.transition_result = None;
+        self.preview_uniforms = None;
+        self.uploads.clear();
+        if let Some(stage) = &mut self.fx {
+            stage.release_targets();
+        }
     }
 
     fn render_plan(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>, clear: bool, resolve: bool) -> (wgpu::TextureView, (u32, u32)) {

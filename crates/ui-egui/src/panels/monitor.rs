@@ -208,8 +208,22 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     // behind the playhead in the play direction: in reverse playback the pictures still
     // finishing (kept running by `schedule_playback`) are above it
     let back = crate::frames::Lookback { frames: app.frames.plan_lookback(key.target, rate.as_f64()), dir: dir.unwrap_or(1) };
+    // Take the exact prediction just before the foreground fallback. A
+    // submit that finished during scheduling is still useful for this pass.
+    #[cfg(not(target_arch = "wasm32"))]
+    let predicted = if which == Which::Program {
+        let active = playing && speed == 1.0 && use_gpu && !linked && !paused_for_export && app.ui.mode != crate::state::Mode::Export;
+        app.predicted_picture(key, last, active)
+            .and_then(|picture| app.bind_gpu_frame(key, picture.view, picture.size, std::time::Duration::ZERO, false).map(|(id, _)| id))
+    } else {
+        None
+    };
+    #[cfg(target_arch = "wasm32")]
+    let predicted: Option<egui::TextureId> = None;
     let (shown, on_screen) = if paused_for_export && use_gpu && which == Which::Program {
         (app.gpu.as_ref().and_then(|g| g.texture), app.gpu.as_ref().and_then(|g| g.last_key))
+    } else if let Some(id) = predicted {
+        (Some(id), Some(key))
     } else if use_gpu {
         // The linked worker cannot use older revisions or paused lookbacks.
         // Avoid their extra cache probes while still polling on a miss.

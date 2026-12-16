@@ -201,22 +201,7 @@ pub struct Posters(crate::GpuCompositor);
 
 impl crate::GpuCompositor {
     pub fn posters(&self) -> Posters {
-        Posters(Self::from_programs(crate::CompositorPrograms {
-            device: self.device.clone(),
-            queue: self.queue.clone(),
-            layer_pipeline: self.layer_pipeline.clone(),
-            blend_pipeline: self.blend_pipeline.clone(),
-            final_pipeline: self.final_pipeline.clone(),
-            layer_bgl: self.layer_bgl.clone(),
-            blend_bgl: self.blend_bgl.clone(),
-            final_bgl: self.final_bgl.clone(),
-            export_pipeline: self.export_pipeline.clone(),
-            export_bgl: self.export_bgl.clone(),
-            srgb_lut_buf: self.srgb_lut_buf.clone(),
-            dummy: self.dummy.clone(),
-            fx: self.fx.as_ref().map(|stage| stage.programs.clone()),
-            transition: self.transition.program.clone(),
-        }))
+        Posters(Self::from_programs(self.shared_programs()))
     }
 }
 

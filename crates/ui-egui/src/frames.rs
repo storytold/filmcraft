@@ -178,6 +178,8 @@ struct Shared {
     /// The GPU compositor uploads 16-bit planes as they are: plans leave them unconverted
     /// ([`filmcraft_gpu::prepare_with`]).
     raw16: AtomicBool,
+    #[cfg(not(target_arch = "wasm32"))]
+    playback_wake: Mutex<Option<std::sync::mpsc::SyncSender<()>>>,
     tiles: Mutex<Option<Arc<thumbnails::Tiles>>>,
     /// Set (under the queue lock) when the [`FrameServer`] is dropped: the workers return.
     stop: AtomicBool,
@@ -866,6 +868,21 @@ impl FrameServer {
         let _ = self.plan_prefetch_budget.set(budget);
     }
 
+    pub(crate) fn inherit_budget(&self, old: &Self) {
+        if let Some(read) = old.plan_prefetch_budget.get() {
+            self.set_plan_prefetch_budget(*read);
+        }
+    }
+
+    pub(crate) fn playback_budget(&self) -> usize {
+        self.plan_prefetch_budget.get().map_or(usize::MAX, |read| read()).min(PlanCache::BUDGET)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn set_playback_wake(&self, wake: std::sync::mpsc::SyncSender<()>) {
+        *self.shared.playback_wake.lock().unwrap_or_else(PoisonError::into_inner) = Some(wake);
+    }
+
     /// Let pending tile decodes wait for a stable view. Already-running work
     /// can complete, so moving back and forth cannot repeatedly restart it.
     pub(crate) fn defer_thumbnails(&self) {
@@ -910,6 +927,8 @@ impl FrameServer {
             workers: workers.max(1),
             stats: Mutex::new(FrameStats::default()),
             raw16: AtomicBool::new(false),
+            #[cfg(not(target_arch = "wasm32"))]
+            playback_wake: Default::default(),
             tiles: Default::default(),
             stop: AtomicBool::new(false),
             taken: AtomicUsize::new(0),
@@ -1290,7 +1309,7 @@ impl FrameServer {
     /// Reserve room for the playhead before scheduling speculative GPU plans.
     /// Sample the decoder outside the cache lock. No size history means a cold start.
     fn plan_prefetch_depth(&self, key: FrameKey, dir: i64, step: i64, span: i64, requested: i64) -> i64 {
-        let budget = self.plan_prefetch_budget.get().map_or(usize::MAX, |read| read()).min(PlanCache::BUDGET);
+        let budget = self.playback_budget();
         let bytes = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).peak_bytes(key, dir, step, span);
         let depth = if budget == 0 { 0 } else { budget.checked_div(bytes).map_or(requested, |slots| requested.min(slots.saturating_sub(1) as i64)) };
         let mut stats = self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1320,13 +1339,19 @@ impl FrameServer {
     /// Only the most recent [`SOURCE_WINDOW`] jobs count, so a burst of scrubs (each seeking from a
     /// keyframe, seconds long) ages out instead of pinning the estimate at "cannot keep up".
     pub fn source_estimate(recent: &[(f32, f32)]) -> Option<(f64, f64)> {
-        let tail = recent.len().saturating_sub(SOURCE_WINDOW);
-        let mut v: Vec<f32> = recent.get(tail..)?.iter().map(|r| r.0).collect();
+        let mut times = [0.0; SOURCE_WINDOW];
+        let window = times.get_mut(..recent.len().min(SOURCE_WINDOW))?;
+        for (out, sample) in window.iter_mut().zip(recent.iter().rev()) {
+            *out = sample.0;
+        }
+        Self::source_quantiles(window)
+    }
+
+    fn source_quantiles(v: &mut [f32]) -> Option<(f64, f64)> {
         if v.is_empty() {
             return None;
         }
-        v.sort_by(|a, b| a.total_cmp(b));
-        // `.get` per AGENTS §0.4: a quantile of a sorted non-empty vector, never an index panic
+        v.sort_unstable_by(f32::total_cmp);
         let at = |q: f64| f64::from(v.get(((v.len() - 1) as f64 * q).round() as usize).copied().unwrap_or(0.0)) / 1e3;
         Some((at(0.1), at(0.5)))
     }
@@ -1335,10 +1360,19 @@ impl FrameServer {
     /// current source ([`current_source_samples`]): thumbnails, another monitor's frames or another
     /// clip of the sequence say nothing about the source being played.
     fn source_estimate_now(&self, target: Target) -> Option<(f64, f64)> {
+        // The two rings advance together. Filter before taking the window:
+        // other jobs can separate consecutive samples of this source.
+        let mut times = [0.0; SOURCE_WINDOW];
+        let mut count = 0;
         let st = self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner);
-        let (recent, origins): (Vec<(f32, f32)>, Vec<SampleOrigin>) = (st.recent.iter().copied().collect(), st.recent_origins.iter().copied().collect());
+        let latest = st.recent_origins.iter().rev().find(|o| o.target == target)?;
+        let matching = st.recent.iter().zip(&st.recent_origins).rev().filter(|(_, origin)| *origin == latest);
+        for (out, (sample, _)) in times.iter_mut().zip(matching) {
+            *out = sample.0;
+            count += 1;
+        }
         drop(st);
-        Self::source_estimate(&current_source_samples(&recent, &origins, target))
+        Self::source_quantiles(times.get_mut(..count)?)
     }
 
     /// The current per-frame source cost estimate (s) of `target`, see [`playback_plan`].
@@ -1679,6 +1713,10 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                             preparation = Some((start.elapsed(), prepared.bytes() as u64, keep));
                             if keep {
                                 sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
+                                #[cfg(not(target_arch = "wasm32"))]
+                                if let Some(wake) = sh.playback_wake.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+                                    let _ = wake.try_send(());
+                                }
                             }
                         }
                         pv
@@ -2673,6 +2711,33 @@ mod tests {
         assert!(keeps_playback_job(-10, 1, span, 40) && span < 10);
         // reverse play: "behind" is the other way
         assert!(keeps_playback_job(-1, -1, span, 0) && !keeps_playback_job(1, -1, span, 0));
+    }
+
+    #[test]
+    fn live_source_estimate_takes_the_newest_matching_jobs_across_a_wrapped_ring() {
+        use super::{FrameServer, SOURCE_WINDOW};
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let seq = Target::Sequence(ItemId(1));
+        let thumb = Target::Item(ItemId(2));
+        let mut stats = fs.shared.stats.lock().unwrap();
+        for i in 0..5 * SOURCE_WINDOW {
+            if stats.recent.len() == 4 * SOURCE_WINDOW {
+                stats.recent.pop_front();
+                stats.recent_origins.pop_front();
+            }
+            let target = if i % 2 == 0 { seq } else { thumb };
+            let source = (i % 3 != 0).then_some(ItemId(3));
+            stats.recent.push_back((i as f32, 1.0));
+            stats.recent_origins.push_back(SampleOrigin { target, source });
+        }
+        let recent: Vec<_> = stats.recent.iter().copied().collect();
+        let origins: Vec<_> = stats.recent_origins.iter().copied().collect();
+        drop(stats);
+        for target in [seq, thumb, Target::Item(ItemId(4))] {
+            let matching = current_source_samples(&recent, &origins, target);
+            assert_eq!(fs.source_estimate_now(target), FrameServer::source_estimate(&matching));
+        }
     }
 
     #[test]

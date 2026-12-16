@@ -41,6 +41,8 @@ impl FilmcraftApp {
                     max_texture,
                     resident_nv12: None,
                     tiles: Default::default(),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    worker: None,
                 });
             }
             _ => log::error!("GPU compositor failed to initialise; compositing on the CPU"),

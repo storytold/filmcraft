@@ -418,6 +418,11 @@ impl FxStage {
         Self { programs, pool: HashMap::new(), used: HashSet::new(), frames: 0, created: 0 }
     }
 
+    pub(super) fn release_targets(&mut self) {
+        self.pool.clear();
+        self.used.clear();
+    }
+
     /// Start a frame: pooled textures of sizes no layer uses by [`end_frame`](Self::end_frame)
     /// are released then. Frames nest (a composite of several steps is one frame around the
     /// layers of each step): the pool is trimmed when the outermost one ends.
