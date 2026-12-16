@@ -7,7 +7,7 @@
 
 use craft::behavior::GestureId;
 use craft::timeline::ValueKey;
-use filmcraft_project::{ClipId, Param, ParamValue, TrackItem};
+use filmcraft_project::{ClipId, Param, ParamKind, ParamValue, TrackItem};
 use filmcraft_time::{FrameRate, Tick};
 
 use super::mixer::{FADER_RANGE, FADER_SCALE};
@@ -126,11 +126,16 @@ impl VolumesDrag {
     }
 
     /// Each level with the pointer at `to` dB. A level outside the range from the start (a clip turned further down
-    /// than the line shows) is not pulled into it: it goes no further out, and moves with the others towards it.
+    /// than the line shows) is not pulled into it: it goes no further out, and moves with the others towards it. A level
+    /// past what Volume can hold (an imported timeline can carry -300 dB) comes back to that limit, so the edit is valid.
     pub(crate) fn moved(&self, to: f64) -> impl Iterator<Item = (ClipId, Option<Tick>, f64)> + '_ {
         let (floor, top) = (*FADER_RANGE.start(), *FADER_RANGE.end());
+        let (min, max) = match filmcraft_project::find_effect("volume").and_then(|d| d.param("level")).map(|p| &p.kind) {
+            Some(ParamKind::Float { min, max, .. }) => (*min, *max),
+            _ => (floor, top),
+        };
         let by = self.change(to);
-        self.levels.iter().map(move |(clip, (time, level))| (*clip, *time, (level + by).clamp(floor.min(*level), top.max(*level))))
+        self.levels.iter().map(move |(clip, (time, level))| (*clip, *time, (level + by).clamp(floor.min(*level), top.max(*level)).clamp(min, max)))
     }
 }
 
