@@ -329,6 +329,31 @@ fn fade_in_and_fade_out_add_up_on_one_clip() {
     assert_eq!(it.effect("opacity").unwrap().param("opacity").unwrap().keyframes.len(), 4);
 }
 
+/// A fade preset on Opacity keyframes the opacity only: the clip's blend mode and masks stay,
+/// whether it comes through `presets.apply` or `presets.applyEffect`.
+#[test]
+fn a_preset_on_an_intrinsic_keeps_the_clips_other_settings_and_masks() {
+    let (mut s, clips) = demo();
+    let c = clips[0];
+    s.execute("effects.setParam", json!({"clip": c.0, "effect": "opacity", "param": "blend", "value": 3})).unwrap();
+    s.execute("masks.add", json!({"clip": c.0, "effect": "opacity", "shape": "ellipse"})).unwrap();
+    let before = item(&s, c).effect("opacity").unwrap().clone();
+    let default = before.def().unwrap().param("blend").unwrap().default.clone();
+    assert_ne!(before.param("blend").unwrap().value, default, "the blend mode was changed");
+    assert!(!before.masks.is_empty());
+    s.execute("presets.apply", json!({"preset": "Fade In", "clips": [c.0]})).unwrap();
+    let op = item(&s, c).effect("opacity").unwrap().clone();
+    assert_eq!(op.param("blend"), before.param("blend"), "Fade In keeps the blend mode");
+    assert_eq!(op.masks.len(), before.masks.len(), "Fade In keeps the masks");
+    assert!(!op.param("opacity").unwrap().keyframes.is_empty(), "Fade In keyframes the opacity");
+    let index = item(&s, c).effects.iter().position(|e| e.effect == "opacity").unwrap();
+    s.execute("presets.applyEffect", json!({"preset": "Fade Out", "clip": c.0, "index": index})).unwrap();
+    let op2 = item(&s, c).effect("opacity").unwrap().clone();
+    assert_eq!(op2.param("blend"), before.param("blend"), "Fade Out on the effect keeps the blend mode");
+    assert_eq!(op2.masks.len(), before.masks.len(), "Fade Out on the effect keeps the masks");
+    assert!(op2.param("opacity").unwrap().keyframes.len() > op.param("opacity").unwrap().keyframes.len(), "both fades add up");
+}
+
 #[test]
 fn mask_geometry_scales_to_the_target_frame_size() {
     let (s, clips) = demo();

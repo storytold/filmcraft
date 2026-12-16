@@ -828,13 +828,34 @@ fn merge_keyframes(new: &mut EffectInstance, old: &EffectInstance) {
     }
 }
 
+/// Keep `old`'s settings the intrinsic preset effect `new` leaves alone: a parameter the preset
+/// neither animates nor moves from its default (an Opacity blend mode under Fade In) keeps the
+/// clip's value, and the clip's masks stay when the preset brings none.
+fn keep_clip_settings(new: &mut EffectInstance, old: &EffectInstance) {
+    let def = new.def();
+    for (id, p) in new.params.iter_mut() {
+        let untouched = p.keyframes.is_empty() && def.and_then(|d| d.param(id)).is_some_and(|q| q.default == p.value);
+        if untouched && let Some(o) = old.params.get(id) {
+            *p = o.clone();
+        }
+    }
+    for (id, o) in &old.params {
+        new.params.entry(id.clone()).or_insert_with(|| o.clone());
+    }
+    if new.masks.is_empty() {
+        new.masks = old.masks.clone();
+    }
+}
+
 /// Put preset effects on a clip: intrinsic ones replace the clip's instance (keeping its keyframes
-/// outside the span the preset animates), others are added at the end, like `effects.apply`.
+/// outside the span the preset animates and the settings the preset leaves alone), others are
+/// added at the end, like `effects.apply`.
 pub fn put_effects(it: &mut TrackItem, effects: Vec<EffectInstance>) {
     for mut e in effects {
         let intrinsic = e.def().is_some_and(|d| d.intrinsic);
         if intrinsic && let Some(slot) = it.effects.iter_mut().find(|x| x.effect == e.effect) {
             merge_keyframes(&mut e, slot);
+            keep_clip_settings(&mut e, slot);
             *slot = e;
             continue;
         }
@@ -1185,6 +1206,9 @@ fn apply_effect(s: &mut Session, p: &Value) -> Result<Value> {
         };
         // Keyframes outside the span the preset animates belong to the effect it replaces.
         merge_keyframes(&mut replacement, &*slot);
+        if replacement.def().is_some_and(|d| d.intrinsic) {
+            keep_clip_settings(&mut replacement, &*slot);
+        }
         *slot = replacement;
         slot.enabled = enabled;
         put_effects(it, batch.collect());
