@@ -103,6 +103,11 @@ fn scene<'a>(t: &Tx<'a>, focal: f32, blur: (f32, usize), build: impl Fn(f32) -> 
     })
 }
 
+// On very long strips the final f32 pixel centre can round up to the image extent.
+fn roll_coords(x: f32, y: f32, w: usize, h: usize) -> (usize, usize) {
+    ((x as usize).min(w.saturating_sub(1)), (y as usize).min(h.saturating_sub(1)))
+}
+
 /// Translate a repeating strip of alternating shots. Each extra roll adds a
 /// return to A and another pass to B, so even zero rolls travels one frame.
 fn straight_roll(t: &Tx) -> Image {
@@ -124,7 +129,7 @@ fn straight_roll(t: &Tx) -> Image {
         })
         .collect();
     paint(t.w, t.h, |x, y| {
-        let (x, y) = (x as usize, y as usize);
+        let (x, y) = roll_coords(x, y, t.w, t.h);
         let at = if horizontal { x } else { y };
         let sample = |i: usize| {
             let i = i % (2 * span);
@@ -725,6 +730,15 @@ fn page_peel(t: &Tx) -> Image {
 #[cfg(test)]
 mod unit {
     use super::*;
+
+    #[test]
+    fn roll_last_pixel_stays_in_bounds_when_its_centre_rounds_up() {
+        // Exercise the coordinates passed to the strip reader without allocating giant frames.
+        for (w, h) in [(1 << 24, 1), (1, 1 << 24), (641, 359)] {
+            let centre = |n: usize| (n - 1) as f32 + 0.5;
+            assert_eq!(roll_coords(centre(w), centre(h), w, h), (w - 1, h - 1));
+        }
+    }
 
     #[test]
     fn easings_hit_their_ends() {

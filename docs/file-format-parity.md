@@ -31,6 +31,17 @@ only). "Tested" names the evidence.
 | Export presets `.epr` | read + write | no | our presets (import / export) | — | 50% |
 | LUTs `.cube`, `.3dl` | read | yes (1D / 3D / shaper) | — | tetrahedral CPU = WGSL | 95% |
 
+### Roll in saved projects
+
+New Roll transitions use **Straight**, **From North** (downward travel), two extra rolls
+and 30% motion blur. Set **Rolls** to zero for a single pass from the first shot to the
+second. Each extra roll brings the first shot back once before returning to the second.
+
+Choose **Wheel** for the earlier tilted motion. It ignores the pass count. A project
+without a Roll style keeps Wheel and any saved direction and blur. If those settings
+are missing too, it uses **From West** and 50% motion blur. Reset returns the transition
+to the new defaults. Save a FilmCraft project to retain the style and settings.
+
 ## Video containers
 
 | Container | Premiere | Read | Write | Tested | % |
