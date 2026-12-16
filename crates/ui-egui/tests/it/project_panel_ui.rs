@@ -860,7 +860,10 @@ fn media_browser_count_of_one_file_is_singular() {
             std::fs::write(folder.join(name), &wav).unwrap();
         }
     }
-    let mut d = Driver::with(Session::default());
+    // the count line's words are English, whatever the host's language
+    let mut session = Session::default();
+    session.prefs.general.interface_language = "en".into();
+    let mut d = Driver::with(session);
     d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
     d.ok("ui.set", json!({"focused": "MediaBrowser"}));
     let (single, single_words) = media_browser_count_in(&mut d, &one, "a-take.wav");
