@@ -38,6 +38,10 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp"] }
 
+# AV1 still decoding needs panic recovery, unavailable on wasm32.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft-image-codecs = { workspace = true, features = ["avif-decode"] }
+
 [dev-dependencies]
 craft-zip = { workspace = true }
 filmcraft-testkit = { workspace = true }

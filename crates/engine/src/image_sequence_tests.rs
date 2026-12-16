@@ -178,6 +178,43 @@ fn invalid_image_sequence_rate_fails_before_replace() {
     assert_eq!(s.project.items.len(), before, "invalid import cannot discard the current project");
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn numbered_avif_stills_and_sequences_keep_colour_and_alpha_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("render_0001.AVIF");
+    std::fs::write(&first, include_bytes!("../tests/fixtures/avif/render_0001.avif")).unwrap();
+    std::fs::write(dir.path().join("render_0002.AVIF"), include_bytes!("../tests/fixtures/avif/render_0002.avif")).unwrap();
+    for (explicit, automatic) in [(false, false), (true, false), (false, true)] {
+        let mut s = demo();
+        s.execute("prefs.set", json!({"key": "media.importImageSequences", "value": automatic})).unwrap();
+        let result =
+            if explicit { s.execute("file.importImageSequence", json!({"path": first})) } else { s.execute("file.import", json!({"paths": [first]})) }.unwrap();
+        let id = item_of(&result);
+        let path = dir.path().join(format!("avif-{explicit}-{automatic}.fcproj"));
+        s.execute("file.saveAs", json!({"path": path})).unwrap();
+        let mut reopened = Session::default();
+        reopened.execute("file.open", json!({"path": path})).unwrap();
+        let src = reopened.media.source_for(&reopened.project, id, &*reopened.services).unwrap();
+        let sequence = explicit || automatic;
+        assert_eq!(src.info().kind, if sequence { MediaKind::ImageSequence } else { MediaKind::Still });
+        if sequence {
+            assert_eq!(src.info().duration, src.info().frame_rate().tick_of(2));
+        }
+        for frame in 0..=i64::from(sequence) {
+            let image = src.video_frame(FrameRequest::full(src.info().frame_rate().tick_of(frame))).unwrap();
+            let filmcraft_frame::PixelData::Rgba8(pixels) = &image.data else { panic!("expected RGBA frames") };
+            let (dominant, alpha) = if frame == 0 { (0, 64) } else { (2, 192) };
+            assert_eq!(pixels.len(), 16 * 16 * 4);
+            assert!(
+                pixels.as_chunks::<4>().0.iter().all(|p| p[dominant] > 240 && p[2 - dominant] < 15 && p[1] < 15 && p[3].abs_diff(alpha) <= 1),
+                "{:?}",
+                &pixels[..4]
+            );
+        }
+    }
+}
+
 #[test]
 fn import_numbered_webp_sequence_keeps_frames_and_alpha() {
     let dir = tmp_dir("webp-sequence-import");
