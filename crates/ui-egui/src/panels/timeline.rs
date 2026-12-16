@@ -19,6 +19,7 @@ use crate::FilmcraftApp;
 use crate::panels::labels;
 use crate::state::Tool;
 
+mod audio_units;
 mod clips;
 mod drops;
 mod edits;
@@ -28,6 +29,7 @@ mod menus;
 pub(super) mod model;
 mod preview;
 mod probe;
+mod switch_glyphs;
 mod toolbar;
 mod waveforms;
 
@@ -288,6 +290,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         (split.video_in, split.video_out) = (seq.split.video_in, seq.split.video_out);
         (split.audio_in, split.audio_out) = (seq.split.audio_in, seq.split.audio_out);
         let nest_on = !shared.session.state.sequences_as_clips;
+        let between_frames_on = shared.ui.extras.audio_between_frames;
         // A sequence with no saved view is fitted when it is first shown.
         let fit = tv.fit_requested;
         let output = craft::ui::runtime::env::with_env(
@@ -313,7 +316,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     .divider(tv.split)
                     .content(move |cx, face, visible, info| clips::paint(shared, cx, face, visible, info))
                     .wheel_scroll(wheel)
-                    .toolbar_lead(move |ui: &mut egui::Ui| vec![toolbar::nest(ui, nest_on)])
+                    .toolbar_lead(move |ui: &mut egui::Ui| vec![toolbar::nest(ui, nest_on), toolbar::audio_between_frames(ui, between_frames_on)])
                     .split_marks(split)
                     .render_bar(&render_bar)
                     .work_area_tooltip(work_area_tip(seq))

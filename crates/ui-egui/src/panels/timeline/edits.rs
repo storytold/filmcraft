@@ -175,6 +175,7 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
         _ => {}
     }
     let Some(edit) = committed(event) else { return };
+    let edit = &super::audio_units::held(app, edit);
     match edit {
         ClipEdit::Move { clips, delta, track_delta, new_track, copy, insert, .. } => {
             if *delta == Tick::ZERO && *track_delta == 0 && !*new_track {

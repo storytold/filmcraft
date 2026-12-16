@@ -1853,6 +1853,62 @@ fn applying_a_transition_respects_the_alignment() {
     assert_eq!(*s.project, before);
 }
 
+/// The lone clip of the demo's music track: (its track, the clip).
+fn lone_audio_clip(s: &Session) -> (filmcraft_project::TrackId, ClipId) {
+    let q = s.active_sequence().unwrap();
+    let track = q.audio_tracks.iter().find(|t| t.items.len() == 1).expect("a track with one clip");
+    (track.id, track.items[0].id)
+}
+
+/// A transition keeps to its cut where the cut stands between two frames (an audio clip cut with Edit Audio Between
+/// Frames): each alignment puts it where it puts one on a cut that stands on a frame, counted from the cut.
+#[test]
+fn a_transition_keeps_to_a_cut_that_stands_between_two_frames() {
+    let rate = demo().sequence_rate();
+    // where `align` puts a transition of `frames` on a cut made at `cut`: its start and its end from the cut
+    let placed = |cut: Tick, frames: i64, align: &str| {
+        let mut s = demo();
+        let (track, _) = lone_audio_clip(&s);
+        s.execute("timeline.razor", json!({"time": cut.0, "track": track.0})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let incoming = q.track(track).unwrap().items.iter().find(|i| i.start == cut).expect("the razor cuts where it was asked to").id;
+        let r = s.execute("sequence.applyAudioTransition", json!({"clip": incoming.0, "edge": "in", "align": align, "frames": frames})).unwrap();
+        let id = r["transition"].as_u64().unwrap();
+        let t = s.active_sequence().unwrap().all_tracks().flat_map(|t| t.transitions.iter()).find(|x| x.id.0 == id).unwrap().clone();
+        (t.start - cut, t.end() - cut, t.align)
+    };
+    let on_a_frame = rate.tick_of(300);
+    let between = on_a_frame + Tick(rate.frame_duration().0 / 3);
+    for frames in [24, 25] {
+        for align in ["start", "end", "center"] {
+            assert_eq!(placed(between, frames, align), placed(on_a_frame, frames, align), "{frames} frames, {align} at the cut");
+        }
+    }
+}
+
+/// A fade of an audio clip whose edges stand between two frames starts on the clip's start, or ends on its end.
+#[test]
+fn a_fade_sits_on_a_clip_edge_that_stands_between_two_frames() {
+    let mut s = demo();
+    let rate = s.sequence_rate();
+    let (_, clip) = lone_audio_clip(&s);
+    let off = rate.tick_of(30) + Tick(rate.frame_duration().0 / 3);
+    s.execute("timeline.trim", json!({"clip": clip.0, "edge": "in", "mode": "regular", "delta": off.0})).unwrap();
+    s.execute("timeline.trim", json!({"clip": clip.0, "edge": "out", "mode": "regular", "delta": -off.0})).unwrap();
+    let (start, end) = {
+        let item = s.active_sequence().unwrap().find_item(clip).unwrap().1;
+        (item.start, item.end())
+    };
+    assert!(rate.snap(start) != start && rate.snap(end) != end, "both edges stand between two frames");
+    let mut fade = |edge: &str| {
+        let r = s.execute("sequence.applyAudioTransition", json!({"clip": clip.0, "edge": edge})).unwrap();
+        let id = r["transition"].as_u64().unwrap();
+        s.active_sequence().unwrap().all_tracks().flat_map(|t| t.transitions.iter()).find(|x| x.id.0 == id).unwrap().clone()
+    };
+    assert_eq!(fade("in").start, start, "the fade in starts where the clip starts");
+    assert_eq!(fade("out").end(), end, "the fade out ends where the clip ends");
+}
+
 /// #484: Enable flips each selected clip on its own, as in Premiere. With one enabled and one
 /// disabled clip selected it swaps them, instead of first making both the same.
 #[test]

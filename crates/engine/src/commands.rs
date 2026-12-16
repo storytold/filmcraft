@@ -5737,18 +5737,26 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
         Some(a) => edit::transitions::Alignment::parse(a).ok_or_else(|| bad("transition", format!("`align` is center, start or end, not `{a}`")))?,
         None => edit::transitions::Alignment::Center,
     };
+    // The transition keeps to its cut, and a cut can stand between two frames (an audio clip cut on an audio sample).
+    // So nothing is rounded to the frames of the sequence. Only a centred one is rounded, from the cut: the part before
+    // the cut is a whole number of frames, which is where flooring its start put it on a cut that stands on a frame.
     let (start, align) = if from.is_some() && to.is_some() {
         match align {
             edit::transitions::Alignment::Start => (cut, TransitionAlign::StartAtCut),
             edit::transitions::Alignment::End => (cut - dur, TransitionAlign::EndAtCut),
-            _ => (cut - dur.mul_ratio(1, 2), TransitionAlign::CenterAtCut),
+            _ => {
+                let half = dur.mul_ratio(1, 2);
+                let frames = rate.frame_at(half);
+                let before = if rate.tick_of(frames) < half { rate.tick_of(frames + 1) } else { rate.tick_of(frames) };
+                ((cut - before).max(lo), TransitionAlign::CenterAtCut)
+            }
         }
     } else if to.is_some() {
         (cut, TransitionAlign::StartAtCut)
     } else {
         (cut - dur, TransitionAlign::EndAtCut)
     };
-    let tr = Transition { id: TransitionId(0), effect: instance, start: rate.snap(start), duration: dur, from, to, align, reverse };
+    let tr = Transition { id: TransitionId(0), effect: instance, start, duration: dur, from, to, align, reverse };
     Ok((track, tr))
 }
 
