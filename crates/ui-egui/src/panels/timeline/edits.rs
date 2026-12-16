@@ -429,7 +429,7 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
     let at = app.session.playhead();
     let set = |id: u64, value: bool| {
         let keyed = matches!(switch, TrackSwitch::Muted) && seq.track(TrackId(id)).is_some_and(mixer::mute_follows_automation);
-        if keyed { ("mixer.setValue", mixer::mute_key(TrackId(id), value, at)) } else { (command, json!({"track": id, key: value})) }
+        if keyed { mixer::mute_key(TrackId(id), value, at) } else { (command, json!({"track": id, key: value})) }
     };
     let changes: Vec<(&str, Value)> = std::iter::once(set(track.0, value)).chain(others.into_iter().map(|other| set(other, !value))).collect();
     for (command, params) in changes {

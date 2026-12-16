@@ -158,10 +158,11 @@ pub(crate) fn mute_follows_automation(tr: &Track) -> bool {
     tr.mixer.mode.reads() && tr.lane(LANE_MUTE).is_some_and(|lane| lane.is_animated())
 }
 
-/// The `mixer.setValue` parameters that make `strip` `muted` from `now` on: on a strip whose Mute follows its
-/// automation, a keyframe at `now`, as a typed fader value is.
-pub(crate) fn mute_key(strip: TrackId, muted: bool, now: filmcraft_time::Tick) -> Value {
-    json!({"strip": strip.0, "lane": LANE_MUTE, "value": if muted { 1.0 } else { 0.0 }, "time": now.0})
+/// The command and parameters that make `strip` `muted` from `now` on, on a strip whose Mute follows its automation: a
+/// Mute keyframe at `now`. An explicit keyframe, not `mixer.setValue`, which during playback in a reading mode only
+/// touches and releases the lane and keeps nothing.
+pub(crate) fn mute_key(strip: TrackId, muted: bool, now: filmcraft_time::Tick) -> (&'static str, Value) {
+    ("mixer.setKeyframe", json!({"strip": strip.0, "lane": LANE_MUTE, "value": if muted { 1.0 } else { 0.0 }, "time": now.0}))
 }
 
 /// The DSP-backed audio effects that can go in an insert slot.
@@ -592,8 +593,8 @@ fn mute_click(cx: &mut Ctx<'_>, tr: &Track, id: TrackId, value: bool) {
         cx.cmd("mixer.touch", json!({"strip": id.0, "lane": LANE_MUTE, "value": if value {1.0} else {0.0}, "time": cx.now.0}));
         cx.cmd("mixer.release", json!({"strip": id.0, "lane": LANE_MUTE, "time": cx.now.0}));
     } else if mute_follows_automation(tr) {
-        let params = mute_key(id, value, cx.now);
-        cx.cmd("mixer.setValue", params);
+        let (command, params) = mute_key(id, value, cx.now);
+        cx.cmd(command, params);
     } else {
         cx.cmd("mixer.setStrip", json!({"strip": id.0, "muted": value}));
     }
@@ -918,11 +919,7 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
 /// The command a click on a Clip Mixer strip's M or S (`field`: `muted` or `solo`) asking for `value` runs: a Mute
 /// keyframe at `now` when the track plays its Mute automation (its own Mute is not heard then), else the switch itself.
 fn clip_switch_command(tr: &Track, field: &'static str, value: bool, now: filmcraft_time::Tick) -> (&'static str, Value) {
-    if field == "muted" && mute_follows_automation(tr) {
-        ("mixer.setValue", mute_key(tr.id, value, now))
-    } else {
-        ("mixer.setStrip", json!({"strip": tr.id.0, (field): value}))
-    }
+    if field == "muted" && mute_follows_automation(tr) { mute_key(tr.id, value, now) } else { ("mixer.setStrip", json!({"strip": tr.id.0, (field): value})) }
 }
 
 struct ClipEdit<'a> {
