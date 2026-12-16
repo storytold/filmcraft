@@ -9,6 +9,13 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "cache-prune.yml"
 SHA_REF_RE = re.compile(r"@([0-9a-f]{40})$")
+EXPECTED_GUARD = (
+    "(github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')"
+    " && github.event.workflow_run.head_branch == 'main'"
+    " && github.event.workflow_run.head_repository.full_name == github.repository"
+)
+EXPECTED_HARDEN_RUNNER = "step-security/harden-runner@1d88384fd173af6ecb012dfd0264a306b711241a"
+EXPECTED_PRUNE = "storytold/craft-common-actions/actions/cache-prune@b2726eb1defb6eccdfad920cc6988e1e3ec1c3c9"
 
 
 class CachePruneWorkflowPolicyTests(unittest.TestCase):
@@ -33,24 +40,25 @@ class CachePruneWorkflowPolicyTests(unittest.TestCase):
     def test_permissions_are_least_privilege(self) -> None:
         self.assertEqual(self.doc["permissions"], {"contents": "read"})
         job = self.doc["jobs"]["cache-prune"]
-        self.assertEqual(job["permissions"]["actions"], "write")
+        self.assertEqual(job["permissions"], {"actions": "write", "contents": "read"})
 
-    def test_job_guard_allows_same_repo_main_only(self) -> None:
+    def test_job_guard_is_the_exact_same_repo_main_allowlist(self) -> None:
+        self.assertEqual(list(self.doc["jobs"]), ["cache-prune"])
         guard = self.doc["jobs"]["cache-prune"]["if"]
-        self.assertNotIn("!= 'pull_request'", guard)
-        self.assertIn("github.event.workflow_run.event == 'push'", guard)
-        self.assertIn("github.event.workflow_run.head_branch == 'main'", guard)
-        self.assertIn("github.event.workflow_run.head_repository.full_name == github.repository", guard)
+        self.assertEqual(guard, EXPECTED_GUARD, "the guard that admits actions: write runs must not widen")
+
+    def test_steps_are_the_reviewed_pins(self) -> None:
+        steps = self.doc["jobs"]["cache-prune"]["steps"]
+        self.assertEqual([s.get("name") for s in steps], ["Harden runner", "Prune replaced cache entries"])
+        self.assertEqual(steps[0]["uses"], EXPECTED_HARDEN_RUNNER)
+        self.assertEqual(steps[1]["uses"], EXPECTED_PRUNE)
 
     def test_steps_are_pinned_to_full_commit_shas(self) -> None:
         steps = self.doc["jobs"]["cache-prune"]["steps"]
-        uses_list = [s["uses"] for s in steps if "uses" in s]
-        self.assertEqual(len(uses_list), 2)
-        self.assertTrue(any(u.startswith("step-security/harden-runner@") for u in uses_list))
-        self.assertTrue(any(u.startswith("storytold/craft-common-actions/actions/cache-prune@") for u in uses_list))
-        for uses in uses_list:
-            with self.subTest(uses=uses):
-                self.assertRegex(uses, SHA_REF_RE)
+        self.assertEqual(len(steps), 2)
+        for step in steps:
+            with self.subTest(step=step.get("name")):
+                self.assertRegex(step["uses"].split(" ")[0], SHA_REF_RE)
 
 
 if __name__ == "__main__":
