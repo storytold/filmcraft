@@ -447,6 +447,34 @@ fn roundtrip_all_versions() {
     }
 }
 
+/// Review of #6463: an effect's on/off switches survive the round trip, and a file without them
+/// (as older builds wrote) reads like a saved instance without the field, not like a new one.
+#[test]
+fn effect_switches_round_trip() {
+    let rate = FrameRate::FPS_25;
+    let mut p = Project::new("P");
+    let wav = media(&mut p, "/y/vo.wav", false, true, rate);
+    let s = sequence(&mut p, "S", rate, false);
+    let id = clip(&mut p, s, TrackKind::Audio, 0, wav, 0..100, 0);
+    for on in [true, false] {
+        let mut fx = filmcraft_project::find_effect("dynamics_rack").unwrap().instance();
+        fx.param_mut("comp_on").unwrap().value = ParamValue::Bool(on);
+        let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(id).unwrap();
+        it.effects.retain(|e| e.effect != "dynamics_rack");
+        it.effects.push(fx);
+        let (imp, text, _) = roundtrip(&p, s, Format::Fcpxml, &ExportOptions::default());
+        let read = |imp: &filmcraft_interchange::Imported| {
+            let q = imp.project.sequence(only_seq(imp)).unwrap();
+            q.audio_tracks[0].items[0].effect("dynamics_rack").unwrap().param("comp_on").unwrap().value.clone()
+        };
+        assert_eq!(read(&imp), ParamValue::Bool(on), "{text}");
+        let older: String = text.lines().filter(|l| !l.contains("key=\"comp_on\"")).map(|l| format!("{l}\n")).collect();
+        assert_ne!(older.lines().count(), text.lines().count(), "{text}");
+        let (old, _) = import(older.as_bytes(), Format::Fcpxml, None).unwrap();
+        assert_eq!(read(&old), ParamValue::Bool(true), "{older}");
+    }
+}
+
 #[derive(Clone, Debug)]
 struct G {
     track: usize,

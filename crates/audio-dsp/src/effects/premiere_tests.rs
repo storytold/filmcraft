@@ -276,21 +276,23 @@ fn dynamics_gate_stays_open_through_a_tone_above_its_threshold() {
     assert!(closed < -60.0, "a −60 dBFS tone under the gate was only changed by {closed} dB");
 }
 
-/// #6402: the gate's hold and release run on a continuing signal. A loud tone keeps it open;
-/// when a quiet one follows, it closes once the detector's hold and the gate's release have
-/// run out.
+/// #6402: the gate's hold and release run on a continuing signal. A loud tone keeps it open; a
+/// quiet one that follows ends up cut as deeply as the same quiet tone through a gate that never
+/// heard the loud one.
 #[test]
 fn dynamics_gate_closes_after_a_loud_tone_gives_way_to_a_quiet_one() {
-    let mut g = fx("dynamics_rack", &[("comp_on", 0.0), ("gate_on", 1.0), ("gate_threshold", -50.0), ("gate_hold", 0.0)]);
+    let gate = || fx("dynamics_rack", &[("comp_on", 0.0), ("gate_on", 1.0), ("gate_threshold", -50.0), ("gate_hold", 0.0)]);
     let n = SR as usize;
-    let mut x = sine(1000.0, 1.0, SR as f64, n, 0.0);
-    x.extend(sine(1000.0, db_to_gain(-70.0) as f64, SR as f64, n, 0.0));
-    let (y, _) = run(g.as_mut(), &x, &x);
-    let head = db(tone_amplitude(&y[n / 2..n], 1000.0, SR as f64));
+    let loud = sine(1000.0, 1.0, SR as f64, n, 0.0);
+    let quiet = sine(1000.0, db_to_gain(-70.0) as f64, SR as f64, 3 * n, 0.0);
+    let (y, _) = run(gate().as_mut(), &[loud.clone(), quiet.clone()].concat(), &[loud.clone(), quiet.clone()].concat());
+    let head = db(tone_amplitude(&y[..n], 1000.0, SR as f64) / tone_amplitude(&loud, 1000.0, SR as f64));
     assert!(head.abs() < 0.5, "the loud head changed by {head} dB");
-    // half a second after the switch: well past the detector's 50 ms at most and the 100 ms release
-    let tail = db(tone_amplitude(&y[n + n / 2..], 1000.0, SR as f64) / db_to_gain(-70.0) as f64);
-    assert!(tail < -40.0, "the quiet tail was only changed by {tail} dB");
+    let (alone, _) = run(gate().as_mut(), &quiet, &quiet);
+    let settled = |v: &[f32]| db(tone_amplitude(&v[v.len() - n..], 1000.0, SR as f64));
+    assert!(settled(&alone) < settled(&quiet) - 40.0, "the quiet tone alone did not close the gate");
+    let left = settled(&y) - settled(&alone);
+    assert!(left.abs() < 1.0, "the quiet tail ended {left} dB away from the same tone alone");
 }
 
 /// #6402 (review of #6463): a tone that drops just under the gate's threshold closes it, as the
@@ -307,25 +309,46 @@ fn dynamics_gate_closes_after_a_small_drop_below_its_threshold() {
     assert!(tail < -40.0, "the tone just under the threshold was only changed by {tail} dB");
 }
 
+/// Review of #6463: a render chain can start anywhere (a seek, a range export), so after its
+/// pre-roll the gate's output must not depend on the sample it started at.
+#[test]
+fn dynamics_gate_output_does_not_depend_on_where_the_chain_started() {
+    let n = 4 * SR as usize;
+    let mut x = sine(1000.0, 0.01, SR as f64, n, 0.0);
+    let burst = 2 * SR as usize;
+    let len = SR as usize / 1000;
+    x[burst..burst + len].copy_from_slice(&sine(1000.0, 0.5, SR as f64, len, 0.0));
+    let render = |start: usize| {
+        let mut g = fx("dynamics_rack", &[("gate_on", 1.0), ("gate_threshold", -20.0), ("gate_hold", 0.0), ("gate_release", 1.0)]);
+        run(g.as_mut(), &x[start..], &x[start..]).0
+    };
+    let whole = render(0);
+    for start in [240, 600, 1000, 1150] {
+        let part = render(start);
+        let settled = SR as usize;
+        let worst = whole[settled..].iter().zip(&part[settled - start..]).fold(0.0f32, |w, (a, b)| w.max((a - b).abs()));
+        assert!(worst < 1e-6, "a chain started at sample {start} differs by {worst}");
+    }
+}
+
 /// #6402: the compressor reads each sample's level, not the gate and expander's held one, so
-/// after a loud burst it lets go on its own release time, without waiting out that hold.
+/// after a loud burst it lets go on its own release time. The bursts come close enough together
+/// that the hold would bridge them; the compressor lets go in between.
 #[test]
 fn dynamics_compressor_releases_on_its_own_time_after_a_burst() {
-    let mut e = fx("dynamics_rack", &[("comp_on", 1.0), ("comp_threshold", -20.0), ("comp_ratio", 2.0), ("comp_attack", 0.1), ("comp_release", 10.0)]);
-    let (loud, quiet) = (SR as usize / 5, SR as usize / 5);
-    let mut x = sine(1000.0, 1.0, SR as f64, loud, 0.0);
-    x.extend(sine(1000.0, db_to_gain(-40.0) as f64, SR as f64, quiet, 0.0));
+    let mut e = fx("dynamics_rack", &[("comp_on", 1.0), ("comp_threshold", -20.0), ("comp_ratio", 2.0), ("comp_attack", 0.1), ("comp_release", 2.0)]);
+    let (loud, period) = (SR as usize / 200, SR as usize / 50);
+    let quiet = db_to_gain(-40.0);
+    let tone = sine(1000.0, 1.0, SR as f64, SR as usize, 0.0);
+    let x: Vec<f32> = tone.iter().enumerate().map(|(i, v)| if i % period < loud { *v } else { v * quiet }).collect();
     let (y, _) = run(e.as_mut(), &x, &x);
-    let gain = |from_ms: usize, to_ms: usize| {
-        let (a, b) = (loud + from_ms * SR as usize / 1000, loud + to_ms * SR as usize / 1000);
-        let peak = |s: &[f32]| s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-        gain_db(peak(&y[a..b]) / peak(&x[a..b]))
-    };
-    let during = gain_db(y[loud - 48..loud].iter().fold(0.0f32, |m, v| m.max(v.abs())));
-    assert!(during < -8.0, "the burst was compressed only to {during} dB");
-    // 20 ms (two release time constants) after the burst most of the reduction has gone
-    let after = gain(20, 25);
-    assert!(after > -3.0, "20 ms after the burst the compressor still took {after} dB off");
+    let peak = |s: &[f32]| s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let last = x.len() - period;
+    let gain = |a: usize, b: usize| gain_db(peak(&y[last + a..last + b]) / peak(&x[last + a..last + b]));
+    let during = gain(loud / 2, loud);
+    let between = gain(loud + (period - loud) / 2, period);
+    assert!(during < -8.0, "the bursts were compressed only to {during} dB");
+    assert!(between > during / 2.0, "between bursts the compressor took {between} dB off, against {during} dB on them");
 }
 
 #[test]

@@ -223,7 +223,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             A_AMP,
             vec![
                 hz("frequency", "Frequency", 5000.0, 2000.0, 12000.0),
-                db("threshold", "Threshold", -30.0, -40.0, 0.0),
+                db("threshold", "Threshold", -12.0, -40.0, 0.0),
                 db("reduction", "Maximum Reduction", 8.0, 0.0, 24.0),
             ],
         ),
