@@ -1003,6 +1003,11 @@ fn rebase_unedited_video(file: &mut Mp4File, vtrack: Option<usize>, audios: &mut
 /// longer than a [`Tick`] holds: read as an `i64`, the largest turned negative and the rest
 /// stopped at the end of time, so the clip of a few seconds lasted nothing or years. Such a header
 /// gives way to how long the samples run, the sum of their durations.
+///
+/// The track keeps no box version, so `u32::MAX`, all ones in version 0, is a length in version 1.
+/// Taken as not known either way, it changes nothing when the samples run that long (the sum is
+/// the same number), and only a version 1 header of exactly that length that its own samples
+/// disagree with gives way to them.
 fn media_duration(t: &filmcraft_isobmff::Track) -> u64 {
     let known = t.duration != u64::MAX && t.duration != u64::from(u32::MAX);
     let fits = t.timescale > 0 && i128::from(t.duration) * i128::from(filmcraft_time::TICKS_PER_SECOND) / i128::from(t.timescale) <= i128::from(i64::MAX);

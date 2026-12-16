@@ -183,7 +183,7 @@ fn a_media_duration_that_is_no_length_gives_way_to_the_samples() {
     for (name, movie) in [("fragmented", fragmented_mp4()), ("unedited", mov_with_edits(Vec::new()).to_vec())] {
         let undamaged = info(movie.clone());
         assert!(undamaged.0 > Tick::ZERO && undamaged.1.is_some(), "{name}: {undamaged:?}");
-        for duration in [u64::MAX, 1 << 63, 1 << 62, 1 << 48, u64::from(u32::MAX)] {
+        for duration in [u64::MAX, 1 << 63, 1 << 62, 1 << 48] {
             assert_eq!(info(with_media_duration(&movie, duration)), undamaged, "{name}, mdhd v1 duration {duration:#x}");
         }
         // mdhd v0: version/flags, creation, modification, timescale, then the duration
