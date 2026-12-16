@@ -486,4 +486,16 @@ fn mute_buttons_agree_under_mute_automation() {
     d.exec("mixer.recordStop", json!({}));
     d.frames(2);
     assert_eq!(heard_muted(&mut d), during, "the clicks made during the pass are kept");
+    // in a Latch pass the Track Mixer's M records and holds; the header's M then records over that hold, as a second
+    // click on the mixer's M would
+    d.exec("mixer.setStrip", json!({"strip": "A1", "mode": "Latch"}));
+    d.exec("mixer.recordStart", json!({"time": sec(2.0)}));
+    for id in [mixer, header, mixer] {
+        let before = heard_muted(&mut d);
+        let [x, y, w, h] = d.expect_rect(id);
+        d.ok("ui.click", json!({"x": x + w / 2.0, "y": y + h * 0.3}));
+        d.frames(4);
+        assert_ne!(heard_muted(&mut d), before, "in a Latch pass, a click on {id} changes whether A1 is heard");
+    }
+    d.exec("mixer.recordStop", json!({}));
 }

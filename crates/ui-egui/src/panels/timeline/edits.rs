@@ -424,14 +424,15 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
     } else {
         Vec::new()
     };
-    // A track whose Mute is heard from its automation shows that in its header, and a click keys it there: its own
-    // Mute would not be heard.
+    // A Mute click in an automation pass on a track whose mode writes records like the Track Mixer's M, and on a track
+    // whose Mute is heard from its automation it keys Mute there (the header shows that): its own Mute would not be heard.
     let at = app.session.playhead();
+    let recording = app.session.mixrec.active();
     let set = |id: u64, value: bool| {
-        let keyed = matches!(switch, TrackSwitch::Muted) && seq.track(TrackId(id)).is_some_and(mixer::mute_follows_automation);
-        if keyed { mixer::mute_key(TrackId(id), value, at) } else { (command, json!({"track": id, key: value})) }
+        let mute = matches!(switch, TrackSwitch::Muted).then(|| seq.track(TrackId(id)).and_then(|t| mixer::mute_commands(recording, t, value, at))).flatten();
+        mute.unwrap_or_else(|| vec![(command, json!({"track": id, key: value}))])
     };
-    let changes: Vec<(&str, Value)> = std::iter::once(set(track.0, value)).chain(others.into_iter().map(|other| set(other, !value))).collect();
+    let changes: Vec<(&str, Value)> = std::iter::once(set(track.0, value)).chain(others.into_iter().map(|other| set(other, !value))).flatten().collect();
     for (command, params) in changes {
         exec(app, command, params);
     }

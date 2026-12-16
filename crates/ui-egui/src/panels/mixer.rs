@@ -153,16 +153,28 @@ pub(crate) fn mute_shown(app: &FilmcraftApp, tr: &Track, now: filmcraft_time::Ti
 }
 
 /// Whether playback hears a track's Mute from its automation: the Mute lane has keyframes and the mode reads them.
-/// Its own Mute is not heard then, so a click on an M button sets a keyframe instead ([`mute_key`]).
+/// Its own Mute is not heard then, so a click on an M button sets a keyframe instead ([`mute_commands`]).
 pub(crate) fn mute_follows_automation(tr: &Track) -> bool {
     tr.mixer.mode.reads() && tr.lane(LANE_MUTE).is_some_and(|lane| lane.is_animated())
 }
 
-/// The command and parameters that make `strip` `muted` from `now` on, on a strip whose Mute follows its automation: a
-/// Mute keyframe at `now`. An explicit keyframe, not `mixer.setValue`, which during playback in a reading mode only
-/// touches and releases the lane and keeps nothing.
-pub(crate) fn mute_key(strip: TrackId, muted: bool, now: filmcraft_time::Tick) -> (&'static str, Value) {
-    ("mixer.setKeyframe", json!({"strip": strip.0, "lane": LANE_MUTE, "value": if muted { 1.0 } else { 0.0 }, "time": now.0}))
+/// The commands a click on any M button of `tr` (Track Mixer, Clip Mixer, Timeline header) asking for `muted` runs,
+/// when it is not the plain Mute switch: in an automation pass (`recording`) on a track whose mode writes, a touch and
+/// release of Mute at `now`, as a fader gesture records; on a track that plays its Mute automation, a Mute keyframe at
+/// `now` (an explicit keyframe: `mixer.setValue` during a pass in a reading mode only touches and releases the lane and
+/// keeps nothing). `None` for the plain switch.
+pub(crate) fn mute_commands(recording: bool, tr: &Track, muted: bool, now: filmcraft_time::Tick) -> Option<Vec<(&'static str, Value)>> {
+    let value = if muted { 1.0 } else { 0.0 };
+    if recording && tr.mixer.mode.writes() {
+        Some(vec![
+            ("mixer.touch", json!({"strip": tr.id.0, "lane": LANE_MUTE, "value": value, "time": now.0})),
+            ("mixer.release", json!({"strip": tr.id.0, "lane": LANE_MUTE, "time": now.0})),
+        ])
+    } else if mute_follows_automation(tr) {
+        Some(vec![("mixer.setKeyframe", json!({"strip": tr.id.0, "lane": LANE_MUTE, "value": value, "time": now.0}))])
+    } else {
+        None
+    }
 }
 
 /// The DSP-backed audio effects that can go in an insert slot.
@@ -589,14 +601,9 @@ fn strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackI
 /// A click on a Track Mixer strip's M asking for `value`: recorded in a writing pass, a keyframe at the playhead when
 /// the strip plays its Mute automation (its own Mute is not heard then), else its own Mute.
 fn mute_click(cx: &mut Ctx<'_>, tr: &Track, id: TrackId, value: bool) {
-    if cx.recording && tr.mixer.mode.writes() {
-        cx.cmd("mixer.touch", json!({"strip": id.0, "lane": LANE_MUTE, "value": if value {1.0} else {0.0}, "time": cx.now.0}));
-        cx.cmd("mixer.release", json!({"strip": id.0, "lane": LANE_MUTE, "time": cx.now.0}));
-    } else if mute_follows_automation(tr) {
-        let (command, params) = mute_key(id, value, cx.now);
-        cx.cmd(command, params);
-    } else {
-        cx.cmd("mixer.setStrip", json!({"strip": id.0, "muted": value}));
+    match mute_commands(cx.recording, tr, value, cx.now) {
+        Some(commands) => commands.into_iter().for_each(|(command, params)| cx.cmd(command, params)),
+        None => cx.cmd("mixer.setStrip", json!({"strip": id.0, "muted": value})),
     }
 }
 
@@ -871,8 +878,9 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
                     .value()
                     .copied()
                 {
-                    let (command, params) = clip_switch_command(tr, field, value, now);
-                    acts.borrow_mut().cmd(command, params);
+                    for (command, params) in clip_switch_commands(gestures, tr, field, value, now) {
+                        acts.borrow_mut().cmd(command, params);
+                    }
                 }
             }
             if let Some(on) = ToggleButton::new("Write keyframes", Bind::given(keyframes))
@@ -916,10 +924,11 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
         .show(ui);
 }
 
-/// The command a click on a Clip Mixer strip's M or S (`field`: `muted` or `solo`) asking for `value` runs: a Mute
-/// keyframe at `now` when the track plays its Mute automation (its own Mute is not heard then), else the switch itself.
-fn clip_switch_command(tr: &Track, field: &'static str, value: bool, now: filmcraft_time::Tick) -> (&'static str, Value) {
-    if field == "muted" && mute_follows_automation(tr) { mute_key(tr.id, value, now) } else { ("mixer.setStrip", json!({"strip": tr.id.0, (field): value})) }
+/// The commands a click on a Clip Mixer strip's M or S (`field`: `muted` or `solo`) asking for `value` runs: for M,
+/// what [`mute_commands`] says on a track in a writing pass or playing its Mute automation, else the switch itself.
+fn clip_switch_commands(recording: bool, tr: &Track, field: &'static str, value: bool, now: filmcraft_time::Tick) -> Vec<(&'static str, Value)> {
+    let mute = (field == "muted").then(|| mute_commands(recording, tr, value, now)).flatten();
+    mute.unwrap_or_else(|| vec![("mixer.setStrip", json!({"strip": tr.id.0, (field): value}))])
 }
 
 struct ClipEdit<'a> {
