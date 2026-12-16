@@ -475,6 +475,29 @@ fn effect_switches_round_trip() {
     }
 }
 
+/// A file without the Notch Filter's switches (as main writes it) imports with the definition's
+/// defaults, notches on, not the off a saved instance without the field has.
+#[test]
+fn notch_without_switches_imports_with_the_definition_defaults() {
+    let rate = FrameRate::FPS_25;
+    let mut p = Project::new("P");
+    let wav = media(&mut p, "/y/vo.wav", false, true, rate);
+    let s = sequence(&mut p, "S", rate, false);
+    let id = clip(&mut p, s, TrackKind::Audio, 0, wav, 0..100, 0);
+    let fx = filmcraft_project::find_effect("notch").unwrap().instance();
+    let (_, it) = p.sequence_mut(s).unwrap().find_item_mut(id).unwrap();
+    it.effects.push(fx);
+    let (_, text, _) = roundtrip(&p, s, Format::Fcpxml, &ExportOptions::default());
+    let older: String = text.lines().filter(|l| !l.contains("_on\"")).map(|l| format!("{l}\n")).collect();
+    assert_ne!(older.lines().count(), text.lines().count(), "{text}");
+    let (old, _) = import(older.as_bytes(), Format::Fcpxml, None).unwrap();
+    let q = old.project.sequence(only_seq(&old)).unwrap();
+    let n = q.audio_tracks[0].items[0].effect("notch").unwrap();
+    for k in 1..=6 {
+        assert_eq!(n.param(&format!("n{k}_on")).unwrap().value, ParamValue::Bool(true), "n{k}_on in {older}");
+    }
+}
+
 #[derive(Clone, Debug)]
 struct G {
     track: usize,

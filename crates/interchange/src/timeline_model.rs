@@ -1425,7 +1425,8 @@ impl shared::Catalog for FcpxmlCatalog {
 }
 
 /// The other half of [`FcpxmlCatalog`]. A switch the file doesn't carry (files from older builds
-/// carry none) takes the value a saved instance without the field has, not a new instance's default.
+/// carry none) takes the definition's default, except Dynamics', which takes the value a saved
+/// instance without the field has (its Compressor switch started on).
 fn read_fcpxml_toggles(project: &mut film::Project) {
     for item in project.items.values_mut() {
         let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
@@ -1433,7 +1434,11 @@ fn read_fcpxml_toggles(project: &mut film::Project) {
             for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()).chain(track.transitions.iter_mut().map(|t| &mut t.effect)) {
                 let Some(def) = e.def() else { continue };
                 for pd in def.params.iter().filter(|pd| matches!(pd.default, film::ParamValue::Bool(_))) {
-                    let missing = e.missing_value(pd).clone();
+                    // Only Dynamics' Compressor switch changed its default here, and main's exports
+                    // carry none, so every other switch keeps the definition's default as on main
+                    // (the Notch Filter's `_on` and Lens Distortion's `fill_alpha` have saved-instance
+                    // fallbacks that must not apply to a file).
+                    let missing = if e.effect == "dynamics_rack" { e.missing_value(pd).clone() } else { pd.default.clone() };
                     if let Some(p) = e.param_mut(pd.id)
                         && let film::ParamValue::Float(x) = p.value
                     {
