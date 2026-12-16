@@ -322,7 +322,7 @@ impl Preview {
         }
         self.audio_jumps += 1;
         let overrun = audio - rate.snap(audio);
-        let grace = Tick((rate.frame_duration().0 / 3).min(Tick::from_seconds_f64(0.010).0));
+        let grace = crate::program_worker::boundary_grace(rate);
         if !current || prediction != rate.frame_at(before).saturating_add(1) || overrun > grace {
             return audio;
         }

@@ -293,10 +293,10 @@ impl FilmcraftApp {
         Tick::from_seconds_f64(next)
     }
 
-    // Only ordinary linked playback can use the prediction window.
+    // Only ordinary forward playback can use the prediction window.
     // End points, audio health, recording and the cursor keep the raw clock.
-    #[cfg(all(windows, feature = "linked-preview"))]
-    fn linked_picture_time(&mut self, before: Tick, t: Tick, rate: filmcraft_time::FrameRate) -> Tick {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn program_picture_time(&mut self, before: Tick, t: Tick, rate: filmcraft_time::FrameRate) -> Tick {
         if self.playback.audio_clock
                 && self.playback.speed == 1.0
                 && self.ui.mode != state::Mode::Export
@@ -306,7 +306,21 @@ impl FilmcraftApp {
                 && !self.session.mcrec.active()
                 && let Some(g) = self.gpu.as_mut()
         {
-            g.link.picture_time(before, t, rate)
+            #[cfg(all(windows, feature = "linked-preview"))]
+            if g.link.active() || g.link.suspended() {
+                return g.link.picture_time(before, t, rate);
+            }
+            if !self.playback.hidden
+                && rate.frames_between(before, t) == 2
+                && let Some(worker) = &g.worker
+                && let Some(shown) = self.program_shown
+                && shown.frame == rate.frame_at(before)
+                && shown.revision == self.session.render_revision()
+                && matches!(shown.target, crate::frames::Target::SequencePlan(id, _) if Some(id) == self.session.state.active_sequence)
+            {
+                return worker.picture_time(shown, self.session.document_epoch, t, rate);
+            }
+            t
         } else {
             t
         }
@@ -456,11 +470,11 @@ impl FilmcraftApp {
             self.session.set_playhead(reverse_end);
             self.stop_by_itself(ctx);
         } else {
-            #[cfg(all(windows, feature = "linked-preview"))]
+            #[cfg(not(target_arch = "wasm32"))]
             let before = self.session.playhead();
-            #[cfg(all(windows, feature = "linked-preview"))]
-            let picture = self.linked_picture_time(before, t, rate);
-            #[cfg(not(all(windows, feature = "linked-preview")))]
+            #[cfg(not(target_arch = "wasm32"))]
+            let picture = self.program_picture_time(before, t, rate);
+            #[cfg(target_arch = "wasm32")]
             let picture = t;
             self.session.set_playhead(picture);
             #[cfg(all(windows, feature = "linked-preview"))]

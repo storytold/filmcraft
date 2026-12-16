@@ -3,6 +3,7 @@
 use crate::frames::{FrameKey, FrameServer, Target};
 use filmcraft_gpu::GpuCompositor;
 use filmcraft_render::plan::FramePlan;
+use filmcraft_time::{FrameRate, Tick};
 use std::sync::{Arc, Mutex, PoisonError, Weak, atomic::Ordering, mpsc};
 use std::time::Instant;
 
@@ -31,6 +32,9 @@ impl Window {
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Counts {
     pub peak_ready: usize,
+    pub audio_jumps: u64,
+    pub retained: u64,
+    pub max_overrun: Tick,
     pub peak_bytes: usize,
     pub rendered: u64,
     pub used: u64,
@@ -60,7 +64,29 @@ impl<T> Default for State<T> {
     }
 }
 
+// An audio callback advances by a whole block. Allow an already prepared
+// intervening frame only just past its end. Never offset the next audio sample.
+pub(crate) fn boundary_grace(rate: FrameRate) -> Tick {
+    Tick((rate.frame_duration().0 / 3).min(Tick::from_seconds_f64(0.010).0))
+}
+
 impl<T> State<T> {
+    fn picture_time(&mut self, shown: FrameKey, epoch: u64, audio: Tick, rate: FrameRate) -> Tick {
+        let Some(w) = self.window else { return audio };
+        if w.epoch != epoch || w.due != shown || rate.frame_at(audio).saturating_sub(shown.frame) != 2 {
+            return audio;
+        }
+        self.counts.audio_jumps += 1;
+        let overrun = audio - rate.snap(audio);
+        let next = FrameKey { frame: shown.frame.saturating_add(1), ..shown };
+        if overrun > boundary_grace(rate) || !w.contains(next) || !self.ready.iter().any(|(key, _)| *key == next) {
+            return audio;
+        }
+        self.counts.retained += 1;
+        self.counts.max_overrun = self.counts.max_overrun.max(overrun);
+        rate.tick_of(next.frame)
+    }
+
     fn advance(&mut self, next: Option<Window>) -> Option<T> {
         if self.window == next {
             return None;
@@ -205,6 +231,10 @@ impl Worker {
         out
     }
 
+    pub fn picture_time(&self, shown: FrameKey, epoch: u64, audio: Tick, rate: FrameRate) -> Tick {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).picture_time(shown, epoch, audio, rate)
+    }
+
     pub fn reset(&self) {
         self.update(None);
     }
@@ -299,6 +329,27 @@ mod tests {
     fn at(frame: i64) -> Window {
         let caps = filmcraft_render::plan::DeviceCaps { resident_nv12: true, ..filmcraft_render::plan::DeviceCaps::NONE };
         Window { due: FrameKey { target: Target::SequencePlan(ItemId(1), caps), frame, size: 1000, revision: 7, draft: false }, epoch: 3, last: 59, depth: 2 }
+    }
+
+    #[test]
+    fn only_a_ready_intervening_picture_from_this_run_can_bridge_an_audio_step() {
+        let mut state = State::default();
+        let rate = FrameRate::FPS_30;
+        let w = at(10);
+        let audio = rate.tick_of(12) + Tick::from_seconds_f64(0.004);
+        state.advance(Some(w));
+        let (generation, key) = state.next(None).unwrap();
+        assert_eq!(state.picture_time(w.due, w.epoch, audio, rate), audio);
+        state.publish(generation, key, key.frame);
+        assert_eq!(state.picture_time(w.due, w.epoch + 1, audio, rate), audio);
+        let edited = FrameKey { revision: w.due.revision + 1, ..w.due };
+        assert_eq!(state.picture_time(edited, w.epoch, audio, rate), audio);
+        let late = audio + Tick::from_seconds_f64(0.018);
+        assert_eq!(state.picture_time(w.due, w.epoch, late, rate), late);
+        assert_eq!(state.picture_time(w.due, w.epoch, audio, rate), rate.tick_of(key.frame));
+        assert_eq!(state.advance(Some(at(11))), Some(key.frame));
+        assert_eq!(state.picture_time(key, w.epoch, late, rate), late);
+        assert!(state.counts.retained < state.counts.audio_jumps);
     }
 
     #[test]
