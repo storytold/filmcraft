@@ -694,3 +694,42 @@ fn the_top_right_curve_point_is_not_under_the_scroll_bar() {
     assert_eq!(after.len(), before.len(), "the white point moved, no point was added: {after:?}");
     assert!(after.iter().all(|p| p[1] < 0.9), "the white point came down: {after:?}");
 }
+
+/// A focused Color Grading number field took every wheel notch, wherever the pointer was, so scrolling
+/// the timeline or the Program monitor after typing a value stepped Contrast as a new undo step each time. The wheel
+/// goes to what is under the pointer; the focused field still takes it while the pointer is over the field.
+#[test]
+fn focused_lumetri_field_takes_the_wheel_only_under_the_pointer() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Color"}));
+    d.frames(3);
+    let clip = select_first_clip(&mut d);
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "lumetri"}));
+    d.frames(3);
+    d.wait_for("lumetri.param.contrast.field");
+    d.click("lumetri.param.contrast.field");
+    let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
+    assert!(
+        focus.as_array().is_some_and(|ids| ids.iter().any(|id| id == "lumetri.param.contrast.field")),
+        "the click gives the Contrast field the keyboard: {focus}"
+    );
+    let contrast = |d: &mut Driver| lumetri(d, clip)["params"]["contrast"]["value"].clone();
+    let undo_len = |d: &mut Driver| d.exec("history.list", json!({}))["undo"].as_array().map_or(0, Vec::len);
+    let wheel_over = |d: &mut Driver, id: &str| {
+        let r = d.expect_rect(id);
+        let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+        d.ok("ui.move", json!({"x": x, "y": y}));
+        d.frames(2);
+        d.ok("ui.scroll", json!({"x": x, "y": y, "dy": -40.0}));
+        d.frames(3);
+    };
+    let c0 = contrast(&mut d);
+    let u0 = undo_len(&mut d);
+    for over in ["timeline.tracks", "program.picture"] {
+        wheel_over(&mut d, over);
+        assert_eq!(contrast(&mut d), c0, "a notch over {over} leaves Contrast alone");
+        assert_eq!(undo_len(&mut d), u0, "a notch over {over} adds no undo step");
+    }
+    wheel_over(&mut d, "lumetri.param.contrast.field");
+    assert_ne!(contrast(&mut d), c0, "a notch over the focused field itself still steps Contrast");
+}
