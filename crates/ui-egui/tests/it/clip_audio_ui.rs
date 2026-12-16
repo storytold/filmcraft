@@ -394,3 +394,143 @@ fn a_shift_drag_moves_a_trimmed_off_keyframe_beside_the_playhead() {
     let moved: Vec<f64> = keys(&d).iter().zip(&before).map(|(a, b)| a - b).collect();
     assert!(by < -1.0 && moved.iter().zip([0.0, by, by]).all(|(a, b)| (a - b).abs() < 1e-6), "{moved:?}, the other clip by {by}");
 }
+
+/// Switching an audio clip to Panner exposes its Balance line, reports `kind: "panner"` (not
+/// `"volume"`) from `ui.timeline.hit`, supports Pen-tool keyframing and dragging, and resets on
+/// project change so clip IDs from one project never leak into the next.
+#[test]
+fn panner_and_opacity_clip_keyframes_and_project_reset() {
+    let (mut d, pair) = Driver::demo(&[]);
+
+    // 1. Switch audio clip to Panner via `timeline.clipLane`.
+    d.ok("ui.menu.invoke", json!({"command": "timeline.clipLane", "params": {"clips": [pair.audio], "lane": "panner"}}));
+    d.frames(3);
+    let pan_id = format!("timeline.clip.{}.panner", pair.audio);
+    let pan_line = d.rect(&pan_id);
+    let (px, py) = centre(pan_line);
+    let hit = d.ok("ui.timeline.hit", json!({"x": px, "y": py}));
+    assert_eq!((hit["hit"].as_str(), hit["clip"].as_u64(), hit["kind"].as_str()), (Some("clip"), Some(pair.audio), Some("panner")), "{hit}");
+
+    // Dragging the Panner line up pans right (> 0), and undoing restores 0.
+    d.drag((px, py), (0.0, -10.0));
+    let bal = d.item(pair.audio).effect("panner").unwrap().param("balance").unwrap().value.as_f64().unwrap();
+    assert!(bal > 5.0, "dragging panner line up moved balance right: {bal}");
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.item(pair.audio).effect("panner").unwrap().param("balance").unwrap().value.as_f64().unwrap(), 0.0);
+
+    // Pen tool adds a Panner keyframe, right-click Delete removes it.
+    let clip = d.rect(&format!("timeline.clip.{}", pair.audio));
+    let (_, py2) = centre(d.rect(&pan_id));
+    d.ok("ui.set", json!({"tool": "Pen"}));
+    d.ok("ui.click", json!({"x": clip[0] + clip[2] * 0.5, "y": py2}));
+    d.frames(3);
+    assert_eq!(d.item(pair.audio).effect("panner").unwrap().param("balance").unwrap().keyframes.len(), 1);
+    d.ok("ui.set", json!({"tool": "Selection"}));
+    d.ok("ui.click", json!({"id": format!("{pan_id}.kf.0"), "button": "right"}));
+    d.frames(3);
+    d.click(&format!("{pan_id}.kf.0.delete"));
+    assert!(d.item(pair.audio).effect("panner").unwrap().param("balance").unwrap().keyframes.is_empty());
+
+    // 2. Video clips default to no line; switching to Opacity shows `timeline.clip.<id>.opacity`
+    // and reports `kind: "opacity"` from `ui.timeline.hit`.
+    assert!(d.find(&format!("timeline.clip.{}.opacity", pair.video)).is_none(), "video clips default to None");
+    d.ok("ui.menu.invoke", json!({"command": "timeline.clipLane", "params": {"clips": [pair.video], "lane": "opacity"}}));
+    d.frames(3);
+    let op_id = format!("timeline.clip.{}.opacity", pair.video);
+    let op_line = d.rect(&op_id);
+    let (ox, oy) = centre(op_line);
+    let op_hit = d.ok("ui.timeline.hit", json!({"x": ox, "y": oy}));
+    assert_eq!((op_hit["hit"].as_str(), op_hit["clip"].as_u64(), op_hit["kind"].as_str()), (Some("clip"), Some(pair.video), Some("opacity")), "{op_hit}");
+    d.drag((ox, oy), (0.0, 12.0));
+    let op_val = d.item(pair.video).effect("opacity").unwrap().param("opacity").unwrap().value.as_f64().unwrap();
+    assert!(op_val < 95.0, "dragging opacity line down lowered opacity: {op_val}");
+
+    // 3. Replacing the project resets per-clip lane overrides (no ID leakage across projects).
+    d.exec("file.openDemoProject", json!({"force": true}));
+    d.frames(3);
+    assert!(d.harness.state().ui.timeline.audio_clip_lanes.is_empty());
+    assert!(d.harness.state().ui.timeline.video_clip_lanes.is_empty());
+}
+
+/// Header keyframes menu guards: rejects toggling keyframes on locked tracks or when the playhead
+/// is outside the clip's playable range, and skips trimmed-off keyframes during Next Keyframe.
+#[test]
+fn header_keyframes_menu_guards_and_visible_navigation() {
+    let (mut d, pair) = Driver::demo(&[]);
+    let audio = d.item(pair.audio);
+    d.exec("timeline.select", json!({"clips": [pair.audio], "linked": false}));
+    // Add two keyframes: one on a real frame inside the clip and one that will be trimmed past the out point.
+    d.exec("playhead.set", json!({"time": audio.start.0 + audio.duration.0 / 3}));
+    let inside = d.harness.state().session.playhead().0;
+    let trimmed = audio.start.0 + audio.duration.0 * 3 / 4;
+    d.exec("effects.addKeyframe", json!({"clip": pair.audio, "effect": "volume", "param": "level", "time": inside, "value": -6.0}));
+    d.exec("effects.addKeyframe", json!({"clip": pair.audio, "effect": "volume", "param": "level", "time": trimmed, "value": -12.0}));
+    // Trim the out point earlier than `trimmed`.
+    let trim_delta = -(audio.duration.0 / 2);
+    d.exec("timeline.trim", json!({"clip": pair.audio, "edge": "out", "mode": "regular", "delta": trim_delta, "linked": false}));
+    let trimmed_item = d.item(pair.audio);
+    assert!(trimmed_item.end().0 < trimmed, "premise: second keyframe is past the new out point");
+
+    // Place playhead at the visible inside keyframe: Next Keyframe must NOT jump to the trimmed-off key.
+    d.exec("playhead.set", json!({"time": inside}));
+    let at_inside = d.harness.state().session.playhead().0;
+    d.frames(2);
+    d.click("timeline.track.A1.keyframes");
+    assert!(d.find("timeline.track.A1.keyframes.next").is_some());
+    d.click("timeline.track.A1.keyframes.next");
+    assert_eq!(d.harness.state().session.playhead().0, at_inside, "Next Keyframe did not jump past the clip's out point");
+
+    // Place playhead strictly past the clip end: Add/Remove Keyframe must NOT add or delete a key.
+    let count_before = d.level(pair.audio).1.len();
+    d.exec("playhead.set", json!({"time": trimmed_item.end().0 + ticks(0.5)}));
+    assert!(d.harness.state().session.playhead() >= trimmed_item.end(), "premise: playhead is past clip end");
+    d.frames(2);
+    d.click("timeline.track.A1.keyframes");
+    d.click("timeline.track.A1.keyframes.toggle");
+    assert_eq!(d.level(pair.audio).1.len(), count_before, "playhead past clip end must not toggle keyframes");
+
+    // Place playhead inside clip on a locked track: Add/Remove Keyframe must NOT edit locked track.
+    d.exec("playhead.set", json!({"time": at_inside}));
+    d.exec("timeline.setTrack", json!({"track": "A1", "locked": true}));
+    d.frames(2);
+    d.click("timeline.track.A1.keyframes");
+    d.click("timeline.track.A1.keyframes.toggle");
+    assert_eq!(d.level(pair.audio).1.len(), count_before, "locked track must not toggle keyframes");
+
+    // Unlock track: Add/Remove Keyframe removes the keyframe at the playhead.
+    d.exec("timeline.setTrack", json!({"track": "A1", "locked": false}));
+    d.frames(2);
+    d.click("timeline.track.A1.keyframes");
+    d.click("timeline.track.A1.keyframes.toggle");
+    assert_eq!(d.level(pair.audio).1.len(), count_before - 1, "unlocked track toggled keyframe at playhead");
+}
+
+/// Timeline Display Settings All-Tracks height controls resize both video and audio tracks
+/// smoothly across the full supported height range.
+#[test]
+fn settings_all_tracks_height_controls_resize_both_halves() {
+    let (mut d, _) = Driver::demo(&[]);
+    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 80.0, "audioTrackHeight": 40.0}}));
+    d.frames(2);
+
+    // Open Timeline Display Settings popover.
+    d.click("timeline.toggle.settings");
+    d.click("timeline.trackHeight.equalize");
+    let (ve, ae) = (d.harness.state().ui.timeline.video_track_h, d.harness.state().ui.timeline.audio_track_h);
+    assert!((ve - ae).abs() < 0.5, "Equalize matched video ({ve}) and audio ({ae}) track heights");
+
+    d.click("timeline.trackHeight.plus");
+    let (vp, ap) = (d.harness.state().ui.timeline.video_track_h, d.harness.state().ui.timeline.audio_track_h);
+    assert!(vp > ve && ap > ae, "+ grew both track halves: ({ve},{ae}) -> ({vp},{ap})");
+
+    d.click("timeline.trackHeight.minus");
+    let (vm, am) = (d.harness.state().ui.timeline.video_track_h, d.harness.state().ui.timeline.audio_track_h);
+    assert!((vm - ve).abs() < 0.5 && (am - ae).abs() < 0.5, "− reversed +: ({vm},{am}) vs ({ve},{ae})");
+
+    // Clicking the right end of the slider reaches the full maximum (> 200 px, not capped at 160).
+    let slider = d.rect("timeline.trackHeight.slider");
+    d.ok("ui.click", json!({"x": slider[0] + slider[2] - 2.0, "y": slider[1] + slider[3] * 0.5}));
+    d.frames(3);
+    let (vs, as_) = (d.harness.state().ui.timeline.video_track_h, d.harness.state().ui.timeline.audio_track_h);
+    assert!(vs > 200.0 && (vs - as_).abs() < 0.5, "slider covers full height range up to MAX_TRACK_H: {vs}/{as_}");
+}

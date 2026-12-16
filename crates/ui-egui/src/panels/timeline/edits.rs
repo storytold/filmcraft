@@ -15,8 +15,9 @@ use serde_json::{Value, json};
 use super::preview::shift_track;
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
+use crate::panels::keyboard::{MAX_TRACK_H, MIN_TRACK_H};
 use crate::panels::mixer::{FADER_RANGE, FADER_SCALE};
-use crate::panels::timeline_volume::VolumesDrag;
+use crate::panels::timeline_volume::{self, ClipLaneSpec, VolumesDrag};
 use crate::state::Tool;
 
 /// Applies the edits of one pass, in the order the user made them.
@@ -72,20 +73,60 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
             let name = label.and_then(|c| filmcraft_project::Label::ALL.get(c.0 as usize).map(|l| l.name())).unwrap_or("");
             exec(app, "timeline.setTrack", json!({"track": track.0, "label": name}));
         }
-        // A cancelled drag goes back to the height the track had before it.
+        // A cancelled drag goes back to the height(s) before it. Holding Shift scales both video
+        // and audio tracks together by the drag delta.
         TimelineEdit::TrackHeight { track, height, from, .. } => {
-            let shown = match height {
-                DragEvent::Begin(h) | DragEvent::Update(h) | DragEvent::Commit(h) | DragEvent::Set(h) => Some(*h),
-                DragEvent::Cancel => Some(*from),
-                _ => None,
-            };
-            if let Some(h) = shown {
-                let video = app.session.active_sequence().and_then(|seq| seq.track(TrackId(track.0))).map(|t| t.kind == TrackKind::Video);
-                match video {
-                    Some(true) => app.ui.timeline.video_track_h = h,
-                    Some(false) => app.ui.timeline.audio_track_h = h,
-                    None => {}
+            let shift = ctx.input(|i| i.modifiers.shift);
+            match height {
+                DragEvent::Begin(h) => {
+                    if shift {
+                        let initial = (app.ui.timeline.video_track_h, app.ui.timeline.audio_track_h);
+                        app.tl.all_tracks_drag = Some(initial);
+                        let d = *h - *from;
+                        app.ui.timeline.video_track_h = (initial.0 + d).clamp(MIN_TRACK_H, MAX_TRACK_H);
+                        app.ui.timeline.audio_track_h = (initial.1 + d).clamp(MIN_TRACK_H, MAX_TRACK_H);
+                    } else {
+                        app.tl.all_tracks_drag = None;
+                        set_track_half_height(app, TrackId(track.0), *h);
+                    }
                 }
+                DragEvent::Update(h) => {
+                    if let Some((v0, a0)) = app.tl.all_tracks_drag {
+                        let d = *h - *from;
+                        app.ui.timeline.video_track_h = (v0 + d).clamp(MIN_TRACK_H, MAX_TRACK_H);
+                        app.ui.timeline.audio_track_h = (a0 + d).clamp(MIN_TRACK_H, MAX_TRACK_H);
+                    } else {
+                        set_track_half_height(app, TrackId(track.0), *h);
+                    }
+                }
+                DragEvent::Commit(h) => {
+                    if let Some((v0, a0)) = app.tl.all_tracks_drag.take() {
+                        let d = *h - *from;
+                        app.ui.timeline.video_track_h = (v0 + d).clamp(MIN_TRACK_H, MAX_TRACK_H);
+                        app.ui.timeline.audio_track_h = (a0 + d).clamp(MIN_TRACK_H, MAX_TRACK_H);
+                    } else {
+                        set_track_half_height(app, TrackId(track.0), *h);
+                    }
+                }
+                DragEvent::Set(h) => {
+                    app.tl.all_tracks_drag = None;
+                    if shift {
+                        let d = *h - *from;
+                        app.ui.timeline.video_track_h = (app.ui.timeline.video_track_h + d).clamp(MIN_TRACK_H, MAX_TRACK_H);
+                        app.ui.timeline.audio_track_h = (app.ui.timeline.audio_track_h + d).clamp(MIN_TRACK_H, MAX_TRACK_H);
+                    } else {
+                        set_track_half_height(app, TrackId(track.0), *h);
+                    }
+                }
+                DragEvent::Cancel => {
+                    if let Some((v0, a0)) = app.tl.all_tracks_drag.take() {
+                        app.ui.timeline.video_track_h = v0;
+                        app.ui.timeline.audio_track_h = a0;
+                    } else {
+                        set_track_half_height(app, TrackId(track.0), *from);
+                    }
+                }
+                _ => {}
             }
         }
         TimelineEdit::HeaderWidth(event) => {
@@ -442,6 +483,7 @@ fn volumes(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLine
     };
     if let (LineOwner::Clip(clip), true, EditEvent::Begin { id, before: Mixed::Same(edit), .. }) = (owner, shift, event)
         && let Some(from) = position(edit)
+        && app.session.active_sequence().and_then(|seq| timeline_volume::active_lane(&app.ui.timeline, seq, ClipId(clip.0))) == Some(ClipLaneSpec::AudioVolume)
     {
         app.volumes_drag = VolumesDrag::begin(&app.session, *id, ClipId(clip.0), db(from));
     }
@@ -477,28 +519,29 @@ fn volumes(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLine
 
 /// A value line's gesture: the engine command that sets what the line shows, as one undo step.
 fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdit>) {
-    let db = |position: f32| FADER_SCALE.value_at(&FADER_RANGE, f64::from(position));
+    let clip_spec = |app: &FilmcraftApp, clip: ClipId| app.session.active_sequence().and_then(|seq| timeline_volume::active_lane(&app.ui.timeline, seq, clip));
     match (owner, event) {
-        // a drag between two keyframes moves both by the change of the level under the pointer
+        // a drag between two keyframes moves both by the change of the value under the pointer
         (
             LineOwner::Clip(clip),
             EditEvent::Begin { id, before: craft::behavior::Mixed::Same(ValueLineEdit::Level { between: Some((a, b)), position, .. }), .. },
         ) => {
-            let keys = app
-                .session
-                .active_sequence()
-                .and_then(|seq| seq.find_item(ClipId(clip.0)))
-                .map(|(_, it)| crate::panels::timeline_volume::keys_at(it, &[*a, *b]));
-            app.line_grabs.insert(*id, (db(*position), keys.unwrap_or_default()));
+            if let Some(spec) = clip_spec(app, ClipId(clip.0)) {
+                let keys = app
+                    .session
+                    .active_sequence()
+                    .and_then(|seq| seq.find_item(ClipId(clip.0)))
+                    .map(|(_, it)| timeline_volume::keys_at_for(it, spec, &[*a, *b]));
+                app.line_grabs.insert(*id, (spec.value_at(*position), keys.unwrap_or_default()));
+            }
         }
         // a dragged key: the media time it sits at now, which each update moves on from
         (LineOwner::Clip(clip), EditEvent::Begin { id, before: craft::behavior::Mixed::Same(ValueLineEdit::MoveKey { from, position, .. }), .. }) => {
-            let keys = app
-                .session
-                .active_sequence()
-                .and_then(|seq| seq.find_item(ClipId(clip.0)))
-                .map(|(_, it)| crate::panels::timeline_volume::keys_at(it, &[*from]));
-            app.line_grabs.insert(*id, (db(*position), keys.unwrap_or_default()));
+            if let Some(spec) = clip_spec(app, ClipId(clip.0)) {
+                let keys =
+                    app.session.active_sequence().and_then(|seq| seq.find_item(ClipId(clip.0))).map(|(_, it)| timeline_volume::keys_at_for(it, spec, &[*from]));
+                app.line_grabs.insert(*id, (spec.value_at(*position), keys.unwrap_or_default()));
+            }
         }
         // a track's segment or keyframe: the lane's keys it grabbed, at their times (sequence ticks) and values
         (
@@ -535,12 +578,13 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
     // A key of its own for each gesture: the first update starts a new undo step instead of joining the one before.
     let gesture = |key: String| event.id().map_or(key.clone(), |id| format!("{key}:{id:?}"));
     if let (LineOwner::Clip(clip), ValueLineEdit::Level { between: Some(_), position, .. }) = (owner, edit) {
+        let Some(spec) = clip_spec(app, ClipId(clip.0)) else { return };
         let Some((from, keys)) = event.id().and_then(|id| app.line_grabs.get(&id)).cloned() else { return };
-        let key = gesture(format!("line:clip:{}", clip.0));
-        let delta = db(*position) - from;
+        let key = gesture(format!("line:clip:{}:{}", clip.0, spec.key_suffix()));
+        let delta = spec.value_at(*position) - from;
         for (time, level) in keys {
-            let value = (level + delta).clamp(*FADER_RANGE.start(), *FADER_RANGE.end());
-            let params = json!({"clip": clip.0, "effect": "volume", "param": "level", "mediaTime": time.0, "value": value});
+            let value = spec.clamp(level + delta);
+            let params = json!({"clip": clip.0, "effect": spec.effect(), "param": spec.param(), "mediaTime": time.0, "value": value});
             if let Err(error) = crate::value_edit::run(app, event, "effects.setKeyframe", params, &key) {
                 app.ui.status = error;
                 break;
@@ -552,18 +596,20 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
     if let LineOwner::Clip(clip) = owner
         && let ValueLineEdit::MoveKey { from: shown, .. } | ValueLineEdit::DeleteKey { at: shown, .. } = edit
     {
+        let Some(spec) = clip_spec(app, ClipId(clip.0)) else { return };
         let Some((_, it)) = app.session.active_sequence().and_then(|seq| seq.find_item(ClipId(clip.0))) else { return };
         let grabbed = event.id().and_then(|id| app.line_grabs.get(&id)).and_then(|(_, keys)| keys.first().copied());
-        let Some((now, _)) = grabbed.or_else(|| crate::panels::timeline_volume::keys_at(it, &[*shown]).first().copied()) else { return };
-        let base = json!({"clip": clip.0, "effect": "volume", "param": "level", "mediaTime": now.0});
+        let Some((now, _)) = grabbed.or_else(|| timeline_volume::keys_at_for(it, spec, &[*shown]).first().copied()) else { return };
+        let base = json!({"clip": clip.0, "effect": spec.effect(), "param": spec.param(), "mediaTime": now.0});
         let (command, params, moved) = match edit {
             ValueLineEdit::MoveKey { to, position, .. } => {
                 let to = it.moving_source_time_at(*to);
-                ("effects.moveKeyframe", with(base, json!({"to": to.0, "value": db(*position)})), Some((to, db(*position))))
+                let val = spec.value_at(*position);
+                ("effects.moveKeyframe", with(base, json!({"to": to.0, "value": val})), Some((to, val)))
             }
             _ => ("effects.deleteKeyframe", base, None),
         };
-        let key = gesture(format!("line:clip:{}", clip.0));
+        let key = gesture(format!("line:clip:{}:{}", clip.0, spec.key_suffix()));
         match crate::value_edit::run(app, event, command, params, &key) {
             Ok(_) => {
                 if let (Some(id), Some(moved)) = (event.id(), moved)
@@ -579,11 +625,14 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
     let Some(seq) = app.session.active_sequence() else { return };
     let (command, params, key) = match owner {
         LineOwner::Clip(clip) => {
-            let base = json!({"clip": clip.0, "effect": "volume", "param": "level"});
-            let key = format!("line:clip:{}", clip.0);
+            let Some(spec) = timeline_volume::active_lane(&app.ui.timeline, seq, ClipId(clip.0)) else { return };
+            let base = json!({"clip": clip.0, "effect": spec.effect(), "param": spec.param()});
+            let key = format!("line:clip:{}:{}", clip.0, spec.key_suffix());
             match edit {
-                ValueLineEdit::Level { between: None, position, .. } => ("effects.setParam", with(base, json!({"value": db(*position)})), key),
-                ValueLineEdit::AddKey { at, position, .. } => ("effects.addKeyframe", with(base, json!({"time": at.0, "value": db(*position)})), key),
+                ValueLineEdit::Level { between: None, position, .. } => ("effects.setParam", with(base, json!({"value": spec.value_at(*position)})), key),
+                ValueLineEdit::AddKey { at, position, .. } => {
+                    ("effects.addKeyframe", with(base, json!({"time": at.0, "value": spec.value_at(*position)})), key)
+                }
                 _ => return,
             }
         }
@@ -640,4 +689,14 @@ fn with(mut base: Value, more: Value) -> Value {
         base.extend(more);
     }
     base
+}
+
+fn set_track_half_height(app: &mut FilmcraftApp, track: TrackId, h: f32) {
+    let h = h.clamp(MIN_TRACK_H, MAX_TRACK_H);
+    let video = app.session.active_sequence().and_then(|seq| seq.track(track)).map(|t| t.kind == TrackKind::Video);
+    match video {
+        Some(true) => app.ui.timeline.video_track_h = h,
+        Some(false) => app.ui.timeline.audio_track_h = h,
+        None => {}
+    }
 }
