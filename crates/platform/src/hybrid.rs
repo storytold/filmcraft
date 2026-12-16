@@ -26,14 +26,38 @@ const EMITTED_MAX: usize = 4096;
 const REPLAY_OUTPUT_MAX: usize = 4096;
 
 /// A hardware decoder with a transparent software fallback.
+/// One entry of the fallback replay log.
+enum LogEntry {
+    /// A coded sample (possibly zero-length: a distinct type, so an empty sample
+    /// is never mistaken for a reload marker).
+    Sample(Vec<u8>, i64),
+    /// A header-reloading backend restarted at the next sample: replay drains
+    /// and resets the software decoder and feeds the configured sets here.
+    Reload(i64),
+}
+
+impl LogEntry {
+    fn pts(&self) -> i64 {
+        match self {
+            LogEntry::Sample(_, p) | LogEntry::Reload(p) => *p,
+        }
+    }
+    fn len(&self) -> usize {
+        match self {
+            LogEntry::Sample(s, _) => s.len(),
+            LogEntry::Reload(_) => 0,
+        }
+    }
+}
+
 pub struct HybridDecoder {
     hw: Option<Box<dyn VideoDecoder>>,
     sw: Option<Box<dyn VideoDecoder>>,
     entry: SampleEntry,
     info: StreamInfo,
     draft: bool,
-    /// Samples (and pts) since the last restart point; `None` once the bound was passed.
-    log: Option<Vec<(Vec<u8>, i64)>>,
+    /// Samples since the last restart point; `None` once the bound was passed.
+    log: Option<Vec<LogEntry>>,
     log_bytes: usize,
     /// Index in the log of the most recent restart point.
     last_irap: usize,
@@ -41,6 +65,43 @@ pub struct HybridDecoder {
     emitted: BTreeSet<i64>,
     /// Pictures the hardware had decoded but not returned when it failed.
     carry: BTreeMap<i64, DecodedFrame>,
+    /// The most recent in-band parameter sets the hardware decoder accepted, retained by
+    /// (type, id): a sample carrying only an SPS must not forget the PPS accepted earlier.
+    active_sets: Vec<Vec<u8>>,
+    /// `active_sets` as of the current replay restart point, snapshotted when the log
+    /// resets: a software replay seeds itself with these, so pictures decode with the
+    /// parameters hardware used at the restart (e.g. the PPS `init_qp`), and a set that
+    /// arrives after the restart cannot reach back into the replayed pictures.
+    seed_sets: Vec<Vec<u8>>,
+    /// The snapshot taken at the most recent CRA boundary, promoted to `seed_sets` when
+    /// a later CRA prunes the log up to that boundary.
+    cra_seed_sets: Vec<Vec<u8>>,
+    /// A flush on a backend that reloads its headers happened and no sample has been
+    /// remembered since: the next remembered sample is where the reload takes
+    /// effect, unless it restarts the log itself (see `remember`).
+    reload_pending: bool,
+    /// Log index of the first sample remembered after a reloading flush, set by
+    /// `remember` and consumed by `decode` only when the backend accepts that
+    /// sample (a distinct `Reload` entry is inserted there): the marker records
+    /// a restart the backend actually entered, never an anticipated one — a
+    /// backend that rejects the continuation sample before reloading (Media
+    /// Foundation after a drain) must keep continuous replay.
+    reload_at: Option<usize>,
+    /// The active sets as of the last reloading flush, stashed by the first
+    /// `remember` after it. Boundary snapshots taken at that sample anticipate
+    /// the backend accepting the reload (they snapshot the configured sets);
+    /// `record_reload` rebuilds the active sets from the accepted sample's own
+    /// sets on accept, and `fall_back` restores the snapshots from these on
+    /// rejection (the backend never reloaded, so the adopted sets are still
+    /// the effective ones).
+    reload_saved_active: Option<Vec<Vec<u8>>>,
+    /// Whether the pending reload's first sample restarted the log at a
+    /// non-CRA boundary (its seed snapshot is among those `fall_back` restores).
+    reload_restore_seed: bool,
+    /// Fall back instead of accepting an in-band SPS whose reorder depth exceeds the
+    /// configured one (backends that emit in decoding order and pace release by the
+    /// configured depth, such as VideoToolbox).
+    guard_reorder: bool,
 }
 
 impl HybridDecoder {
@@ -59,7 +120,22 @@ impl HybridDecoder {
             last_irap: 0,
             emitted: BTreeSet::new(),
             carry: BTreeMap::new(),
+            active_sets: Vec::new(),
+            seed_sets: Vec::new(),
+            cra_seed_sets: Vec::new(),
+            reload_pending: false,
+            reload_at: None,
+            reload_saved_active: None,
+            reload_restore_seed: false,
+            guard_reorder: false,
         }
+    }
+
+    /// Guard the reorder depth (see the field): on for VideoToolbox, whose pictures
+    /// arrive in decoding order and are released by the configured depth.
+    pub fn guard_reorder(mut self, on: bool) -> Self {
+        self.guard_reorder = on;
+        self
     }
 
     /// Whether the hardware decoder is still in use (false after a fallback).
@@ -68,6 +144,22 @@ impl HybridDecoder {
     }
 
     fn remember(&mut self, sample: &[u8], pts: i64) {
+        // A header reload at the last flush takes effect with the first sample decoded
+        // after it (the backend prepends/restores the configured sets for that sample).
+        // Note its log index in `reload_at` — unless the sample itself restarts the
+        // log, where the boundary snapshot anticipates the reload and already says
+        // "configured" (`reload_saved_active` keeps the adopted sets so a rejection
+        // can restore the snapshot). `decode` inserts the `Reload` entry there only
+        // if the backend accepts the sample, so a replay switches back to the
+        // configured sets at exactly the sample hardware restarted at, even when
+        // the log retains samples from before the flush (a CRA restart), and a
+        // backend rejecting the continuation before reloading keeps continuous
+        // replay with the adopted sets effective.
+        let reload = std::mem::take(&mut self.reload_pending);
+        if reload && self.reload_saved_active.is_none() {
+            self.reload_saved_active = Some(self.active_sets.clone());
+        }
+        let mut restarted = false;
         if self.info.is_irap(sample) {
             // An HEVC CRA keeps the previous restart point: replaying from the CRA itself would
             // treat it as a first picture and drop its RASL pictures, which the hardware decodes.
@@ -75,22 +167,70 @@ impl HybridDecoder {
             match self.log.as_mut() {
                 Some(log) if cra => {
                     log.drain(..self.last_irap.min(log.len()));
-                    self.log_bytes = log.iter().map(|s| s.0.len()).sum();
+                    self.log_bytes = log.iter().map(LogEntry::len).sum();
+                    // The retained CRA becomes the replay start: promote the snapshot
+                    // taken at its boundary, then snapshot this CRA's boundary for the
+                    // next prune. (Not the latest active sets: those may include updates
+                    // that arrived after the retained CRA.)
+                    self.seed_sets = std::mem::take(&mut self.cra_seed_sets);
+                    self.cra_seed_sets = if reload { Vec::new() } else { self.active_sets.clone() };
                 }
                 _ => {
+                    restarted = true;
                     self.log = Some(Vec::new());
                     self.log_bytes = 0;
+                    // Snapshot the sets active at this restart point (this sample's own
+                    // sets are in the log and need no seed). A pending reload
+                    // anticipates "configured" in the snapshot; `fall_back` restores
+                    // it from `reload_saved_active` if the backend rejects instead.
+                    self.seed_sets = if reload { Vec::new() } else { self.active_sets.clone() };
+                    self.cra_seed_sets = self.seed_sets.clone();
+                    if reload {
+                        self.reload_restore_seed = true;
+                    }
                 }
             }
             self.last_irap = self.log.as_ref().map_or(0, Vec::len);
         }
         let Some(log) = self.log.as_mut() else { return };
         self.log_bytes = self.log_bytes.saturating_add(sample.len());
-        if log.len() >= LOG_MAX_SAMPLES || self.log_bytes > LOG_MAX_BYTES {
+        // Only samples count toward the bound: reload markers are bookkeeping
+        // inserted by `record_reload`, and an accepted reload must not be able
+        // to push a fallback-sized log over the limit by itself.
+        let samples = log.iter().filter(|e| matches!(e, LogEntry::Sample(..))).count();
+        if samples >= LOG_MAX_SAMPLES || self.log_bytes > LOG_MAX_BYTES {
             self.log = None;
             return;
         }
-        log.push((sample.to_vec(), pts));
+        log.push(LogEntry::Sample(sample.to_vec(), pts));
+        if reload && !restarted {
+            self.reload_at = Some(log.len() - 1);
+        }
+    }
+
+    /// Record the header reload at the sample `remember` noted, now that the backend
+    /// accepted it: insert the `Reload` entry there (shifting the restart index
+    /// when the marker lands at or before it), and rebuild the active sets from
+    /// the accepted sample's own sets, adopted over the configured ones the
+    /// backend restored at the flush. A set the accepted sample repeats (the
+    /// same adopted PPS again) stays effective; sets it does not carry revert
+    /// to the configured ones hardware now uses.
+    fn record_reload(&mut self, accepted_sets: Vec<Vec<u8>>) {
+        if let Some(at) = self.reload_at.take()
+            && let Some(log) = self.log.as_mut()
+            && at <= log.len()
+        {
+            let pts = log.get(at).map_or(0, LogEntry::pts);
+            log.insert(at, LogEntry::Reload(pts));
+            if at <= self.last_irap {
+                self.last_irap += 1;
+            }
+        }
+        if self.reload_saved_active.take().is_some() {
+            self.active_sets.clear();
+            Self::adopt(&mut self.active_sets, accepted_sets, &self.info);
+        }
+        self.reload_restore_seed = false;
     }
 
     fn note_emitted(&mut self, out: &[DecodedFrame]) {
@@ -116,6 +256,112 @@ impl HybridDecoder {
     /// entry's (the hardware session was set up from those).
     fn parameter_sets_changed(&self, sample: &[u8]) -> bool {
         self.info.parameters_changed(sample)
+    }
+
+    /// Whether `sample` is an HEVC leading (RASL) access unit: a backend that
+    /// skips leading pictures returns without feeding it.
+    fn is_leading_picture(&self, sample: &[u8]) -> bool {
+        let StreamInfo::Nal(info) = &self.info else { return false };
+        info.codec == filmcraft_codecs::hw::NalCodec::Hevc && info.nal_types(sample).iter().any(|t| matches!(t, 8 | 9))
+    }
+
+    /// Whether `sample` is a leading (RASL) picture carrying parameter sets that
+    /// differ from the sets currently effective (adopted, else configured).
+    /// NVDEC, Media Foundation and VideoToolbox skip such access units without
+    /// feeding them to the hardware — their sets never take effect there —
+    /// while the tracker would adopt them, desyncing the replay seed from the
+    /// hardware tables. Byte-identical repeats are harmless outside a pending
+    /// reload (adopting them changes nothing; with a reload pending, `decode`
+    /// falls back before the backend can skip it), and VA-API processes sets
+    /// even on skipped leading pictures, but falling back only when the sets
+    /// differ keeps every backend correct.
+    fn leading_sets_may_desync(&self, sample: &[u8]) -> bool {
+        if !self.is_leading_picture(sample) {
+            return false;
+        }
+        let StreamInfo::Nal(info) = &self.info else { return false };
+        fn trimmed(b: &[u8]) -> &[u8] {
+            let end = b.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1);
+            b.get(..end).unwrap_or_default()
+        }
+        self.info.parameter_sets_in(sample).iter().any(|set| {
+            let key = self.info.parameter_set_key(set);
+            let expected = key
+                .and_then(|key| self.active_sets.iter().find(|old| self.info.parameter_set_key(old) == Some(key)))
+                .or_else(|| key.and_then(|key| info.parameter_sets.iter().find(|old| self.info.parameter_set_key(old) == Some(key))));
+            match expected {
+                Some(old) => trimmed(old) != trimmed(set),
+                None => !self.active_sets.iter().any(|old| trimmed(old) == trimmed(set)),
+            }
+        })
+    }
+
+    /// Retain freshly accepted parameter sets by (type, id): each new set replaces the
+    /// retained set with the same key and leaves the others (a PPS accepted earlier
+    /// survives a later SPS-only sample).
+    fn adopt(active: &mut Vec<Vec<u8>>, fresh: Vec<Vec<u8>>, info: &StreamInfo) {
+        for set in fresh {
+            match info.parameter_set_key(&set) {
+                Some(key) => {
+                    active.retain(|old| info.parameter_set_key(old) != Some(key));
+                    active.push(set);
+                }
+                None => {
+                    // Unkeyed sets (an HEVC PPS whose RBSP does not parse, H.264 SPS
+                    // extensions): skip byte-identical repeats and keep only the latest
+                    // unkeyed set per NAL type, so the collection cannot grow without
+                    // bound on a long decode. Keyed sets keep their identity: an
+                    // unparsable layer-1 PPS must never evict the layer-0 PPS (or any
+                    // other keyed set) the slices are decoded with.
+                    if active.contains(&set) {
+                        continue;
+                    }
+                    if let Some(kind) = info.nal_kind(&set) {
+                        active.retain(|old| !(info.parameter_set_key(old).is_none() && info.nal_kind(old) == Some(kind)));
+                    }
+                    active.push(set);
+                }
+            }
+        }
+    }
+
+    /// A length-prefixed sample carrying only the parameter sets snapshotted at the
+    /// replay restart point, when they differ from the configured ones and the stream
+    /// is length-prefixed NAL units.
+    fn active_seed(&self) -> Option<Vec<u8>> {
+        let StreamInfo::Nal(info) = &self.info else { return None };
+        if self.seed_sets.is_empty() || !(1..=4).contains(&info.length_size) {
+            return None;
+        }
+        fn trimmed(b: &[u8]) -> &[u8] {
+            let end = b.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1);
+            b.get(..end).unwrap_or_default()
+        }
+        if !self.seed_sets.iter().any(|s| !info.parameter_sets.iter().any(|c| trimmed(c) == trimmed(s))) {
+            return None;
+        }
+        let mut seed = Vec::new();
+        for set in &self.seed_sets {
+            seed.extend_from_slice(&(set.len() as u32).to_be_bytes()[4 - info.length_size..]);
+            seed.extend_from_slice(set);
+        }
+        Some(seed)
+    }
+
+    /// A length-prefixed sample carrying only the configured (sample-entry) parameter
+    /// sets: fed to the software decoder at a header-reload marker in the replay log,
+    /// where hardware switched back to the configured sets at a backend flush.
+    fn configured_seed(&self) -> Option<Vec<u8>> {
+        let StreamInfo::Nal(info) = &self.info else { return None };
+        if info.parameter_sets.is_empty() || !(1..=4).contains(&info.length_size) {
+            return None;
+        }
+        let mut seed = Vec::new();
+        for set in &info.parameter_sets {
+            seed.extend_from_slice(&(set.len() as u32).to_be_bytes()[4 - info.length_size..]);
+            seed.extend_from_slice(set);
+        }
+        Some(seed)
     }
 
     /// Software output after a fallback: pictures already returned are dropped, carried hardware
@@ -147,6 +393,19 @@ impl HybridDecoder {
     /// (its call returned long ago), and if the failed sample itself is rejected its error is this
     /// call's, while the pictures replayed before it are kept for the next output.
     fn fall_back(&mut self, err: CodecError) -> Result<Vec<DecodedFrame>> {
+        // The backend never entered a noted reload run (the failing sample is
+        // replayed continuously, as a pre-restart rejection requires): restore
+        // the snapshots `remember` anticipated with "configured" from the sets
+        // adopted before the flush, which are still the effective ones.
+        self.reload_at = None;
+        self.reload_pending = false;
+        if let Some(saved) = self.reload_saved_active.take() {
+            if self.reload_restore_seed {
+                self.seed_sets = saved.clone();
+            }
+            self.cra_seed_sets = saved;
+        }
+        self.reload_restore_seed = false;
         let Some(mut hw) = self.hw.take() else { return Err(err) };
         log::warn!("{} failed ({err}); continuing with the software decoder", hw.name());
         filmcraft_codecs::hw::note_hw_fallback_because(hw.name(), &self.entry, &err.to_string());
@@ -165,14 +424,56 @@ impl HybridDecoder {
             return Err(CodecError::Decode(format!("{err} (continuing in software after the next seek)")));
         };
         let mut frames = Vec::new();
+        // Seed the software decoder with the parameter sets hardware last accepted, when
+        // they differ from the configured ones it was built from: the sample that carried
+        // them may have left the replay log at an IDR reset, and pictures after it (the
+        // failing IDR included) must decode with the same sets hardware used.
+        if let Some(seed) = self.active_seed() {
+            let pts = log.first().map_or(0, LogEntry::pts);
+            if let Some(sw) = self.sw.as_mut() {
+                match sw.decode(&seed, pts) {
+                    Ok(out) => Self::retain_replay(&mut frames, out)?,
+                    Err(e) => log::warn!("seeding the software fallback with the active parameter sets: {e}"),
+                }
+            }
+        }
         let mut rejected = None;
         let last = log.len().saturating_sub(1);
-        for (i, (s, p)) in log.iter().enumerate() {
-            let Some(sw) = self.sw.as_mut() else { break };
-            match sw.decode(s, *p) {
-                Ok(out) => Self::retain_replay(&mut frames, out)?,
-                Err(e) if i == last => rejected = Some(e),
-                Err(e) => log::warn!("software replay after the hardware decoder failed: {e}"),
+        for (i, entry) in log.iter().enumerate() {
+            match entry {
+                LogEntry::Reload(p) => {
+                    // Header-reload marker: hardware restarted at the next sample —
+                    // configured sets restored, and stream state started over
+                    // (a CRA there is the backend's first picture, its RASL pictures
+                    // skipped). Reproduce the restart in the software decoder: drain
+                    // the pictures decoded before the boundary (kept, in order),
+                    // reset its state, then feed the configured sets. Feeding the
+                    // sets alone would leave first-picture state from the retained
+                    // pre-flush log and emit a leading picture hardware skipped.
+                    if let Some(sw) = self.sw.as_mut() {
+                        Self::retain_replay(&mut frames, sw.flush())?;
+                        sw.reset();
+                        // A reset decoder forgets draft mode (it rebuilds its inner
+                        // decoder with draft off); restore it, as at fallback start.
+                        sw.set_draft(self.draft);
+                    }
+                    if let Some(seed) = self.configured_seed()
+                        && let Some(sw) = self.sw.as_mut()
+                    {
+                        match sw.decode(&seed, *p) {
+                            Ok(out) => Self::retain_replay(&mut frames, out)?,
+                            Err(e) => log::warn!("reloading the configured parameter sets during fallback replay: {e}"),
+                        }
+                    }
+                }
+                LogEntry::Sample(s, p) => {
+                    let Some(sw) = self.sw.as_mut() else { break };
+                    match sw.decode(s, *p) {
+                        Ok(out) => Self::retain_replay(&mut frames, out)?,
+                        Err(e) if i == last => rejected = Some(e),
+                        Err(e) => log::warn!("software replay after the hardware decoder failed: {e}"),
+                    }
+                }
             }
         }
         self.log = Some(log);
@@ -196,15 +497,37 @@ impl VideoDecoder for HybridDecoder {
             let frames = sw.decode(sample, pts)?;
             return Ok(self.merge(frames));
         }
+        let reload_pending = self.reload_pending;
         self.remember(sample, pts);
         if self.parameter_sets_changed(sample) {
             return self.fall_back(CodecError::Decode("in-band parameter sets differ from the sample entry".into()));
+        }
+        if self.guard_reorder && self.info.reorder_grew(sample) {
+            return self.fall_back(CodecError::Decode("in-band reorder depth exceeds the configured depth".into()));
+        }
+        if self.leading_sets_may_desync(sample) {
+            return self.fall_back(CodecError::Decode("leading picture carries parameter sets a skipping backend would not feed".into()));
+        }
+        if reload_pending && self.is_leading_picture(sample) {
+            // A skipping backend (NVDEC, Media Foundation, VideoToolbox) returns
+            // without feeding a leading picture, so a reloading flush did not
+            // take effect at it: adopting its sets or recording the reload marker
+            // here would rebuild the active sets from sets hardware never took.
+            // Fall back rather than guess whether the backend fed the sample.
+            return self.fall_back(CodecError::Decode("leading picture after a header-reloading flush".into()));
+        }
+        let sets = self.info.parameter_sets_in(sample);
+        if !sets.is_empty() {
+            Self::adopt(&mut self.active_sets, sets.clone(), &self.info);
         }
         let Some(hw) = self.hw.as_mut() else {
             return Err(CodecError::Decode("no decoder".into()));
         };
         match hw.decode(sample, pts) {
             Ok(out) => {
+                // The backend accepted the sample: a reload noted by `remember`
+                // really happened at it, so record the marker now.
+                self.record_reload(sets);
                 filmcraft_codecs::hw::note_hw_frames(out.len());
                 self.note_emitted(&out);
                 Ok(out)
@@ -215,6 +538,20 @@ impl VideoDecoder for HybridDecoder {
 
     fn flush(&mut self) -> Vec<DecodedFrame> {
         if let Some(hw) = self.hw.as_mut() {
+            // A backend whose flush reloads the configured parameter sets (NVDEC, Media
+            // Foundation) forgets the sets it adopted in band at the flush — but only
+            // once it accepts the next sample with the reload. Until then the
+            // adopted sets stay effective in the tracker (a backend rejecting that
+            // sample before reloading never left them), and the next restart point
+            // snapshots the configured sets in anticipation (`remember`), restored
+            // by `fall_back` on rejection. The seed snapshots stay: the replay log
+            // still starts at the last restart point, and a fallback from it must
+            // seed with the sets hardware used there. The reload itself is recorded
+            // in the log with the accepted sample, so a replay that retains
+            // pre-flush samples switches sets at the same boundary hardware did.
+            if hw.flush_reloads_headers() {
+                self.reload_pending = true;
+            }
             let out = hw.flush();
             filmcraft_codecs::hw::note_hw_frames(out.len());
             self.note_emitted(&out);
@@ -238,6 +575,18 @@ impl VideoDecoder for HybridDecoder {
         self.last_irap = 0;
         self.emitted.clear();
         self.carry.clear();
+        // The tracker follows the backend reset: every backend forgets its in-band sets
+        // at a seek and decodes from the configured ones, exactly like a fresh decoder,
+        // so the adopted sets go too. (Retaining them here while the backend restored
+        // the configured tables would seed a later software replay with sets no decoder
+        // used after the seek.)
+        self.active_sets.clear();
+        self.seed_sets.clear();
+        self.cra_seed_sets.clear();
+        self.reload_pending = false;
+        self.reload_at = None;
+        self.reload_saved_active = None;
+        self.reload_restore_seed = false;
     }
 
     fn name(&self) -> &str {
@@ -272,6 +621,60 @@ mod tests {
 
     fn frame(pts: i64) -> DecodedFrame {
         DecodedFrame { pts, frame: VideoFrame::rgba8(1, 1, vec![0, 0, 0, 255]), draft: false }
+    }
+
+    #[test]
+    fn adopt_retains_sets_by_type_and_id() {
+        use filmcraft_codecs::hw::{NalCodec, NalStreamInfo};
+        let info = StreamInfo::Nal(NalStreamInfo {
+            codec: NalCodec::Hevc,
+            length_size: 4,
+            highest_tid: None,
+            parameter_sets: Vec::new(),
+            coded: (16, 16),
+            crop: (0, 0, 16, 16),
+            chroma_format_idc: 1,
+            bit_depth_luma: 8,
+            bit_depth_chroma: 8,
+            interlaced: false,
+            profile_idc: 1,
+            color: filmcraft_color::ColorInfo::REC709,
+            color_assumed: filmcraft_color::ColorAssumed::default(),
+            hint_color: None,
+            par: (1, 1),
+            reorder: 0,
+        });
+        fn unhex(h: &str) -> Vec<u8> {
+            (0..h.len()).step_by(2).map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap()).collect()
+        }
+        // Real Replay SPS/PPS (both id 0); the cfg SPS is a different encoding of SPS id 0.
+        let sps0 = unhex("420101016000000300b000000300000300b7a001402005a1624b924295a26a02020208000003000800000301e620");
+        let sps0_new = unhex("420101016000000300b000000300000300b7a001402005a1624b924da26a02020208000003000800000301e6be100820");
+        let pps0 = unhex("4401e077c089");
+        let mut active = Vec::new();
+        HybridDecoder::adopt(&mut active, vec![sps0.clone(), pps0.clone()], &info);
+        // An SPS-only sample replaces the SPS but must not forget the PPS.
+        HybridDecoder::adopt(&mut active, vec![sps0_new.clone()], &info);
+        assert_eq!(active, vec![pps0.clone(), sps0_new]);
+        // A layer-1 PPS (header byte 1 = 0x09) has a different key and must not evict
+        // the retained layer-0 PPS.
+        let pps0_layer1 = unhex("4409e077c089");
+        HybridDecoder::adopt(&mut active, vec![pps0_layer1.clone()], &info);
+        assert!(active.contains(&pps0) && active.contains(&pps0_layer1), "both layers retained: {active:02x?}");
+        // An unparsable PPS (truncated RBSP: no key) replaces only earlier unkeyed PPS
+        // sets; the keyed layer-0 and layer-1 PPSs and the SPS stay.
+        let broken_pps = unhex("4401");
+        HybridDecoder::adopt(&mut active, vec![broken_pps.clone()], &info);
+        assert!(
+            active.contains(&pps0) && active.contains(&pps0_layer1) && active.contains(&broken_pps),
+            "an unkeyed PPS must not evict keyed sets: {active:02x?}"
+        );
+        let broken_pps2 = unhex("4401ff");
+        HybridDecoder::adopt(&mut active, vec![broken_pps2.clone()], &info);
+        assert!(
+            active.contains(&pps0) && active.contains(&pps0_layer1) && active.contains(&broken_pps2) && !active.contains(&broken_pps),
+            "the latest unkeyed PPS replaces the earlier one: {active:02x?}"
+        );
     }
 
     #[test]
