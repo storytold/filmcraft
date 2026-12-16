@@ -2,15 +2,17 @@
 //! empty state and the track style strip.
 
 use super::{FilmcraftApp, Rect, Value, json, run};
-use craft::behavior::{DisplayOrder, EditEvent, ItemSource, Selection, SelectionChange};
+use craft::behavior::{DisplayOrder, EditEvent, IconId, ItemSource, Selection, SelectionChange};
 use craft::font_catalog::Catalog;
 use craft::font_manager::picker::FontPicker;
 use craft::timeline::{TimeFormat, ui::TimecodeField};
 use craft::ui::bars::{Bar, BarItem, BarItems, BarKind};
+use craft::ui::buttons::ToggleButton;
 use craft::ui::contract::{Bind, CollectionEvent, Entry, Pad, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{LeadAlign, LeadColumn, List, ListRow, RowEvent};
 use craft::ui::pickers::Select;
+use craft::ui::primitives::IconSpec;
 use craft::ui::style::SurfaceKind;
 use craft::ui::text::{FieldLook, TextField};
 use filmcraft_project::{CaptionAlign, CaptionAnchor, CaptionFormat};
@@ -83,6 +85,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let styles = StyleMenu {
         presets: app.session.caption_style_presets.all().iter().map(|preset| preset.name.clone()).collect(),
         can_paste: app.session.caption_style_clipboard.is_some(),
+        eyedropper: app.ui.eyedropper.as_ref().and_then(|armed| armed.caption),
     };
     let mut footer_actions = Vec::<(String, Value)>::new();
     let mut actions = Vec::<(String, Value)>::new();
@@ -257,9 +260,28 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             actions.extend(pending.borrow_mut().drain(..));
         });
     actions.extend(footer_actions);
-    let (save, actions): (Vec<_>, Vec<_>) = actions.into_iter().partition(|(cmd, _)| cmd == OPEN_PRESET_SAVE);
-    if let Some((_, p)) = save.into_iter().next_back() {
-        open_preset_save(app, ui.ctx(), p["track"].as_u64().unwrap_or_default());
+    let (special, actions): (Vec<_>, Vec<_>) = actions.into_iter().partition(|(cmd, _)| cmd == OPEN_PRESET_SAVE || cmd == OPEN_CAPTION_EYEDROPPER);
+    for (cmd, p) in special {
+        if cmd == OPEN_PRESET_SAVE {
+            open_preset_save(app, ui.ctx(), p["track"].as_u64().unwrap_or_default());
+        } else if p["arm"].as_bool().unwrap_or(false) {
+            let track = p["track"].as_u64().unwrap_or_default();
+            let target = crate::state::Eyedropper {
+                caption: Some(track),
+                caption_field: p.get("field").and_then(Value::as_str).map(str::to_owned),
+                graphic_layer: None,
+                graphic_char_key: None,
+                graphic_range: None,
+                template_control: None,
+                clip: 0,
+                effect: 0,
+                param: String::new(),
+                mask: None,
+            };
+            crate::panels::eyedropper::arm(app, target);
+        } else {
+            crate::panels::eyedropper::disarm(app);
+        }
     }
     run(app, ui, actions);
 }
@@ -267,10 +289,15 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
 /// The style strip's own action: open the Save Caption Style Preset form for a track.
 const OPEN_PRESET_SAVE: &str = "text.captions.stylePreset.openSave";
 
+/// The style strip's own action: arm or disarm the eyedropper for the track's text colour.
+const OPEN_CAPTION_EYEDROPPER: &str = "text.captions.style.color.eyedropper.toggle";
+
 /// What the style strip's Style menu lists: the saved presets, and whether a copied track style can be pasted.
 struct StyleMenu {
     presets: Vec<String>,
     can_paste: bool,
+    /// The caption track an armed eyedropper fills, so the strip shows its button lit.
+    eyedropper: Option<u64>,
 }
 
 /// The Save Caption Style Preset form, bound to the track it was opened for: picking another track meanwhile does not
@@ -392,6 +419,15 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
                 let [r, g, b, _] = after.color.to_rgba().0;
                 actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "color": [r, g, b, st.color[3]]})));
             }
+        }
+        let armed = menu.eyedropper == Some(tr.id.0);
+        let toggle = ToggleButton::new(tl!("Eyedropper (pick a color from the Program monitor)"), Bind::given(armed))
+            .icon(IconSpec::svg(IconId::new("eyedropper")))
+            .icon_only()
+            .automation_key("text.captions.style.color.eyedropper")
+            .show(ui);
+        if toggle.value().is_some() {
+            actions.push((OPEN_CAPTION_EYEDROPPER.into(), json!({"track": tr.id.0, "arm": !armed})));
         }
         let bg = craft::ui::choice::Checkbox::new(Bind::given(st.background)).label(tl!("Box")).automation_key("text.captions.style.background").show(ui);
         for event in &bg.events {

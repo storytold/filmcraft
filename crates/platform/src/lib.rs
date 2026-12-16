@@ -47,6 +47,8 @@ pub mod memory;
 pub mod nvdec;
 #[cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
 pub mod nvenc;
+#[allow(unsafe_code)]
+pub mod screen_sampler;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub mod thread_priority;

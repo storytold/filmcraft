@@ -34,6 +34,9 @@ filmcraft-time = { workspace = true }
 log = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSColor", "NSColorSampler", "NSColorSpace", "block2", "objc2-core-foundation", "NSApplication", "NSResponder", "NSWindow", "NSView", "objc2-quartz-core", "objc2-core-graphics"] }
 # pthread_set_qos_class_self_np for background job threads (thread_priority; MIT OR Apache-2.0,
 # already in the lockfile)
 libc = "0.2"
@@ -42,8 +45,6 @@ objc2-core-media = "0.3.2"
 objc2-core-video = "0.3.2"
 objc2-video-toolbox = "0.3.2"
 # display_color: tag the window's Metal layer with the colour space FilmCraft draws in
-objc2 = "0.6"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow", "NSView", "NSColorSpace", "objc2-quartz-core", "objc2-core-graphics"] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-graphics"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColorSpace"] }
 

@@ -76,6 +76,100 @@ fn bytes(color: PickedColor) -> [u8; 3] {
     [r, g, b]
 }
 
+#[cfg(target_os = "macos")]
+enum DialogSamplerEntry {
+    Pending(filmcraft_platform::screen_sampler::ScreenSampler),
+    /// Keeps a picked colour readable across every draw pass of the same frame so measuring or
+    /// duplicate layout draws cannot consume and discard the result before the real pass runs.
+    Picked { frame: u64, rgb: [u8; 3] },
+}
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    static DIALOG_SAMPLERS: RefCell<std::collections::HashMap<String, DialogSamplerEntry>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+/// Reusable native full-screen eyedropper button (macOS `NSColorSampler`) keyed by `automation_key`.
+/// Returns `Some([r, g, b])` on the frame a colour is picked.
+pub(crate) fn screen_eyedropper_button(ui: &mut egui::Ui, automation_key: &str, icon_only: bool) -> Option<[u8; 3]> {
+    use craft::ui::contract::{Props as _, Show as _};
+    let mut picked_rgb = None;
+    let mut sampling = false;
+    #[cfg(target_os = "macos")]
+    {
+        let sizing = ui.is_sizing_pass();
+        let frame = ui.ctx().cumulative_frame_nr();
+        DIALOG_SAMPLERS.with(|map| {
+            let mut map = map.borrow_mut();
+            if sizing {
+                sampling = matches!(map.get(automation_key), Some(DialogSamplerEntry::Pending(_)));
+                return;
+            }
+            let next_state = match map.get(automation_key) {
+                Some(DialogSamplerEntry::Pending(sampler)) => match sampler.poll() {
+                    Some(Some(rgb)) => {
+                        picked_rgb = Some(rgb);
+                        ui.ctx().request_repaint();
+                        Some(Some(DialogSamplerEntry::Picked { frame, rgb }))
+                    }
+                    Some(None) => {
+                        ui.ctx().request_repaint();
+                        Some(None)
+                    }
+                    None => {
+                        sampling = true;
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+                        None
+                    }
+                },
+                Some(DialogSamplerEntry::Picked { frame: picked_frame, rgb }) => {
+                    if *picked_frame == frame {
+                        picked_rgb = Some(*rgb);
+                        None
+                    } else {
+                        Some(None)
+                    }
+                }
+                None => None,
+            };
+            match next_state {
+                Some(Some(entry)) => {
+                    map.insert(automation_key.to_owned(), entry);
+                }
+                Some(None) => {
+                    map.remove(automation_key);
+                }
+                None => {}
+            }
+        });
+    }
+    let mut btn = craft::ui::buttons::ToggleButton::new(tl!("Eyedropper (pick a color from anywhere on screen)"), Bind::given(sampling))
+        .icon(craft::ui::primitives::IconSpec::svg(craft::behavior::IconId::new("eyedropper")))
+        .automation_key(automation_key.to_owned());
+    if icon_only {
+        btn = btn.icon_only();
+    }
+    if let Some(on) = btn.show(ui).value().copied() {
+        #[cfg(target_os = "macos")]
+        if !ui.is_sizing_pass() {
+            DIALOG_SAMPLERS.with(|map| {
+                let mut map = map.borrow_mut();
+                if on {
+                    if let Some(sampler) = filmcraft_platform::screen_sampler::start() {
+                        map.insert(automation_key.to_owned(), DialogSamplerEntry::Pending(sampler));
+                    }
+                } else {
+                    map.remove(automation_key);
+                }
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = on;
+    }
+    picked_rgb
+}
+
 /// Shows the editor over `value`, which takes its edits, in `layout` (`ColorPanelSource::layout` of the app's source,
 /// so no Choose Color button shows when no panel is offered). `panel` lends a system panel slot to the picker; a
 /// hosted dialog passes `None`: the app holds the panel, offered where the layout is `SystemPanel`, and the dialog
@@ -93,10 +187,14 @@ pub fn show(ui: &mut egui::Ui, prefix: &str, value: &mut PickedColor, panel: Opt
         // picker's own note line, not a words override around it: an override applied inside a dialog body would be
         // re-derived in each of the body's measuring runs.
         .incomplete_hex_note(tl!("Enter six hex digits, for example FF80C0."));
-    match panel {
+    let out = match panel {
         Some(panel) => picker.system_panel(panel).show(ui),
         None => picker.hosted_panel(layout == ColorPickerLayout::SystemPanel).show(ui),
+    };
+    if let Some(rgb) = screen_eyedropper_button(ui, &format!("{prefix}.eyedropper"), false) {
+        *value = picked(rgb);
     }
+    out
 }
 
 /// What a hosted colour editor reports to [`poll_hosted`] in one pass.

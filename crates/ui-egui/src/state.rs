@@ -521,6 +521,17 @@ pub struct RangeDraft {
 /// The colour parameter an armed eyedropper fills (`effects.setParam` arguments).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Eyedropper {
+    /// When set, the pick fills this caption track's colour (`captions.setStyle`) instead of an effect parameter.
+    pub caption: Option<u64>,
+    /// The caption style colour the pick fills (`color`, `shadowColor`, `outlineColor`); `None` is `color`.
+    pub caption_field: Option<String>,
+    /// When set, the pick fills this Essential Graphics layer's colour (`graphics.set` / `graphics.setCharStyle`).
+    pub graphic_layer: Option<usize>,
+    /// Character style key and selection range for Type-tool partial-text colouring.
+    pub graphic_char_key: Option<String>,
+    pub graphic_range: Option<(usize, usize)>,
+    /// When set, the pick fills this graphics template control (`graphics.template.set`).
+    pub template_control: Option<String>,
     pub clip: u64,
     pub effect: usize,
     pub param: String,

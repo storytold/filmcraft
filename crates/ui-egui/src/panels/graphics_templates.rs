@@ -351,9 +351,42 @@ pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
                         ControlKind::Color => {
                             let [r, g, b, _] = current.and_then(|value| value.as_color()).unwrap_or([1.0; 4]);
                             let mut value = PickedColor::rgb(craft::theme::Srgba::rgb(r, g, b));
-                            let row = Field::new(label.clone())
-                                .show(ui, |ui, _| ColorPopover::new(label.clone(), Bind::bound(&mut value)).automation_key(id.clone()).show(ui));
-                            if let Some(out) = row.inner {
+                            let drop_target = crate::state::Eyedropper {
+                                caption: None,
+                                caption_field: None,
+                                graphic_layer: None,
+                                graphic_char_key: None,
+                                graphic_range: None,
+                                template_control: Some(control.id.clone()),
+                                clip: clip.0,
+                                effect: 0,
+                                param: control.param.clone(),
+                                mask: None,
+                            };
+                            let armed = app.ui.eyedropper.as_ref() == Some(&drop_target);
+                            let mut toggle_val = None;
+                            let row = Field::new(label.clone()).show(ui, |ui, _| {
+                                let mut out = None;
+                                craft::ui::layout_components::Row::new().show(ui, |ui, _| {
+                                    out = Some(ColorPopover::new(label.clone(), Bind::bound(&mut value)).automation_key(id.clone()).show(ui));
+                                    let toggle =
+                                        craft::ui::buttons::ToggleButton::new(tl!("Eyedropper (pick a color from anywhere on screen)"), Bind::given(armed))
+                                            .icon(craft::ui::primitives::IconSpec::svg(craft::behavior::IconId::new("eyedropper")))
+                                            .icon_only()
+                                            .automation_key(format!("{id}.eyedropper"))
+                                            .show(ui);
+                                    toggle_val = toggle.value().copied();
+                                });
+                                out
+                            });
+                            if let Some(on) = toggle_val {
+                                if on {
+                                    crate::panels::eyedropper::arm(app, drop_target);
+                                } else {
+                                    crate::panels::eyedropper::disarm(app);
+                                }
+                            }
+                            if let Some(Some(out)) = row.inner {
                                 for event in out.events {
                                     let event = event.map(|color| color.color.to_rgba().0);
                                     let color = event.value().copied().unwrap_or(value.color.to_rgba().0);
