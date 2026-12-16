@@ -631,7 +631,7 @@ mod tests {
         let a = Prepared::new(frame(320, 240, &a_pose));
         let b = Prepared::new(frame(320, 240, &b_pose));
         let region = circle(Vec2::new(150.0, 120.0), 50.0);
-        let expected = a_pose.inverse().unwrap().then_apply(&b_pose);
+        let expected = b_pose.then_apply(&a_pose.inverse().unwrap());
         for method in [TrackMethod::PositionRotation, TrackMethod::PositionScaleRotation] {
             let result = track_mask_step(&a, &b, &region, method).expect("ordinary rotating subject");
             for probe in [Vec2::new(30.0, 0.0), Vec2::new(-20.0, 25.0), Vec2::new(0.0, -40.0)] {
@@ -666,15 +666,17 @@ mod tests {
             Vec2::new(90.0, 75.0),
             Vec2::new(230.0, 75.0),
             Vec2::new(230.0, 210.0),
-            Vec2::new(190.0, 210.0),
-            Vec2::new(190.0, 115.0),
-            Vec2::new(130.0, 115.0),
-            Vec2::new(130.0, 210.0),
+            Vec2::new(170.0, 210.0),
+            Vec2::new(170.0, 110.0),
+            Vec2::new(150.0, 110.0),
+            Vec2::new(150.0, 210.0),
             Vec2::new(90.0, 210.0),
         ];
         let candidates = mask_core_features(&g, &u);
-        assert!(!candidates.is_empty(), "concave fixture contains trackable core texture");
+        let inset = ((230.0_f64 - 90.0).min(210.0 - 75.0) * MASK_CORE_INSET).max(MASK_CORE_MIN_INSET);
+        assert!(candidates.len() >= 3, "concave fixture has {n} core candidates", n = candidates.len());
         assert!(candidates.iter().all(|p| point_in(&u, p[0] as f64, p[1] as f64)), "concave core samples stay inside the mask");
+        assert!(candidates.iter().all(|p| dist_to_poly(&u, Vec2::new(p[0] as f64, p[1] as f64)) >= inset), "core samples meet the {inset:.1}px boundary inset");
 
         let near_edge = vec![Vec2::new(118.0, 99.0), Vec2::new(190.0, 99.0), Vec2::new(190.0, 141.0), Vec2::new(118.0, 141.0)];
         let a = Prepared::new(g);
