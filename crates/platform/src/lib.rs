@@ -8,8 +8,8 @@
 //! Linux with neither) registration does nothing and reports [`Availability::Unavailable`]. It also registers a
 //! hardware H.264 encoder factory (`filmcraft_export::register_encoder`) that only acts when an
 //! export asks for it (`ExportSettings::hardware_encoding` = `Auto`), see `hardware_encode`; on
-//! macOS and on Windows (NVENC, [`nvenc`]) it also makes the H.265 export format available, and on Windows
-//! (Main 10) lets HDR sequences export as HDR H.265.
+//! macOS and on Windows (NVENC, AMD AMF and Intel QSV, [`nvenc`], [`amf`], [`qsv`]) it also makes
+//! the H.265 export format available, and on Windows (Main 10) lets HDR sequences export as HDR H.265.
 //!
 //! Hardware decoding never makes a file undecodable:
 //!
@@ -47,6 +47,8 @@ pub mod memory;
 pub mod nvdec;
 #[cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
 pub mod nvenc;
+#[cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
+pub mod qsv;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub mod thread_priority;
@@ -106,32 +108,36 @@ pub fn register() -> Availability {
         filmcraft_codecs::hw::set_hw_backend("VideoToolbox");
         Availability::Available("VideoToolbox")
     }
-    // Export ▸ H.265: NVENC and AMD AMF are FilmCraft's hardware encoders on Windows
+    // Export ▸ H.265: NVENC, AMD AMF and Intel QSV provide hardware encoding on Windows
     // (AMD AMF AV1 export is deferred to a follow-up pending RDNA 3/4 hardware verification).
     #[cfg(target_os = "windows")]
     {
         filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
         filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, amf::hevc_available);
+        filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, qsv::hevc_available);
+        filmcraft_export::register_format_probe(filmcraft_export::Format::Av1, qsv::av1_available);
         // HDR sequences export as HEVC Main 10 (PQ / HLG) only where an encoder has a 10-bit encoder
         filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, nvenc::hevc_hdr_available);
         filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, amf::hevc_hdr_available);
+        filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, qsv::hevc_hdr_available);
+        filmcraft_export::register_hdr_probe(filmcraft_export::Format::Av1, qsv::av1_hdr_available);
         filmcraft_export::register_format_probe(filmcraft_export::Format::Av1, nvenc::av1_available);
         filmcraft_export::register_hdr_probe(filmcraft_export::Format::Av1, nvenc::av1_hdr_available);
         filmcraft_export::register_cqp_probe(filmcraft_export::Format::H264, nvenc::available);
         filmcraft_export::register_cqp_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
         nvenc::warm_hevc_probe();
         amf::warm_hevc_probe();
+        qsv::warm_hevc_probe();
         nvenc::warm_av1_probe();
+        qsv::warm_av1_probe();
     }
     #[cfg(target_os = "windows")]
     {
         static ENCODERS: std::sync::Once = std::sync::Once::new();
-        // Hardware encoders in front of the software encoder. Each registration goes in front of
-        // the ones before it, so AMF is asked first; it steps aside for H.264 and H.265 where NVENC
-        // is present (`amf::export::factory`), so a machine with an AMD iGPU as its default adapter
-        // and an NVIDIA card encodes on the card. Asking NVENC first instead would count its
-        // "no NVIDIA GPU" answer as a declined hardware export on every AMD machine.
+        // Registration prepends. Preserve the AMF/NVENC order and let QSV handle exports
+        // that neither takes. AMF hands H.264 and H.265 off to NVENC on hybrid systems.
         ENCODERS.call_once(|| {
+            filmcraft_export::register_encoder(qsv::export::factory);
             filmcraft_export::register_encoder(nvenc::export::factory);
             filmcraft_export::register_encoder(amf::export::factory);
         });
