@@ -255,6 +255,23 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
     }
     // submixes (routing, inserts, automation) affect every segment
     global.json(&seq.submix_tracks);
+    // Live ducking works out its dip from the clips of the tracks it listens to, at every moment, so any edit on one
+    // of those clips can change every segment of the strip that listens (a blunt rule: it is always safe).
+    let listened: Vec<filmcraft_project::TrackId> = seq
+        .audio_tracks
+        .iter()
+        .chain(&seq.submix_tracks)
+        .flat_map(|t| &t.effects)
+        .chain(&seq.master_effects)
+        .filter(|e| e.enabled && e.effect == filmcraft_project::mixer::DUCKING_EFFECT)
+        .flat_map(filmcraft_project::mixer::ducking_listen)
+        .collect();
+    for (ti, tr) in seq.audio_tracks.iter().enumerate().filter(|(_, t)| listened.contains(&t.id)) {
+        global.json(&("ducking key", ti, &tr.transitions));
+        for it in tr.items.iter().filter(|i| i.enabled) {
+            hash_item(&mut global, project, it, Tick::ZERO, TrackKind::Audio, 0);
+        }
+    }
     let mut out = Vec::new();
     for w in cuts.windows(2) {
         let (a, b) = (w[0], w[1]);

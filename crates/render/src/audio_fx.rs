@@ -49,6 +49,28 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 d.set_param("release", f(e, "release", t));
             },
         },
+        // Live ducking. The mixer hands the ducker its key (`mixer::KeyTap`); the list of tracks is not a sound
+        // parameter. Attack, Hold and Release are read as their plain values, also when a lane has keyframes: the
+        // mixer's look-ahead and this pre-roll are built from them.
+        "ducking" => Mapping {
+            dsp: "ducker",
+            preroll: |e, _| {
+                // one that listens to no track never moves: there is nothing to settle
+                if filmcraft_project::mixer::ducking_listen(e).is_empty() {
+                    return 0.05;
+                }
+                let [attack, hold, release] = ["attack", "hold", "release"].map(|id| duck_number(e, id, None));
+                filmcraft_audio_dsp::ducking::settle_seconds(attack, hold, release).clamp(0.05, 3.0)
+            },
+            apply: |d, e, t| {
+                for id in ["amount", "threshold"] {
+                    set_sanitized(d, id, duck_number(e, id, Some(t)));
+                }
+                for id in ["attack", "hold", "release"] {
+                    set_sanitized(d, id, duck_number(e, id, None));
+                }
+            },
+        },
         "hard_limiter" => Mapping {
             dsp: "limiter",
             preroll: |e, t| (f(e, "release", t) as f64 / 1000.0 * 5.0).clamp(0.05, 2.0),
@@ -269,6 +291,24 @@ fn set_if_changed(d: &mut dyn AudioEffect, id: &str, v: f32) {
     if d.param(id) != Some(v) {
         d.set_param(id, v);
     }
+}
+
+/// [`set_if_changed`] with the value taken into the DSP parameter's range first, so a stored value outside it
+/// still compares equal on the next block.
+fn set_sanitized(d: &mut dyn AudioEffect, id: &str, v: f32) {
+    let v = d.params().iter().find(|s| s.id == id).map_or(v, |s| s.sanitize(v));
+    set_if_changed(d, id, v);
+}
+
+/// A number of a Ducking effect: at `t` when it may follow keyframes, else the plain value. A stored value that is
+/// not a number (text, or none at all) counts as the effect's default. The value is not clamped here: the ducker
+/// and `filmcraft_audio_dsp::ducking` clamp it, both the same way.
+pub(crate) fn duck_number(e: &EffectInstance, id: &str, t: Option<Tick>) -> f32 {
+    let stored = e.params.get(id).and_then(|p| match t {
+        Some(t) => p.value_at(t).as_f64(),
+        None => p.value.as_f64(),
+    });
+    stored.or_else(|| e.def().and_then(|d| d.param(id)).and_then(|p| p.default.as_f64())).unwrap_or(0.0) as f32
 }
 
 /// Copy every scalar project parameter (Float / Choice / Bool) to the DSP parameter of the
@@ -551,6 +591,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The project effect's sliders and the ducker must have the same ranges and defaults: the mixer reads the
+    /// attack from the project value to know how far ahead to listen, and the ducker clamps to its own range.
+    #[test]
+    fn ducking_ranges_match_the_ducker() {
+        let def = filmcraft_project::find_effect("ducking").unwrap();
+        let info = filmcraft_audio_dsp::effect_info(mapping("ducking").expect("ducking has a bridge").dsp).unwrap();
+        let mut numbers = 0;
+        for p in &def.params {
+            match &p.kind {
+                ParamKind::Float { min, max, .. } => {
+                    let s = info.params.iter().find(|s| s.id == p.id).unwrap_or_else(|| panic!("ducking.{} missing in the ducker", p.id));
+                    assert_eq!((*min, *max, p.default.as_f64().unwrap()), (s.min as f64, s.max as f64, s.default as f64), "ducking.{}", p.id);
+                    numbers += 1;
+                }
+                ParamKind::Text => assert!(info.params.iter().all(|s| s.id != p.id), "ducking.{}: the list is not a sound parameter", p.id),
+                k => panic!("ducking.{}: unsupported kind {k:?}", p.id),
+            }
+        }
+        assert_eq!(numbers, info.params.len(), "every ducker parameter has a control");
     }
 
     #[test]

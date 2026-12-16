@@ -716,6 +716,7 @@ pub fn strip_json(s: &Session, seq: &Sequence, id: TrackId, t: Tick) -> Value {
         "pans51": seq.pans_51(id),
         "pan51": {"x": shown(LANE_PAN51_X), "y": shown(LANE_PAN51_Y), "center": shown(pm::LANE_PAN51_CENTER), "lfeDb": shown(pm::LANE_PAN51_LFE)},
         "lanes": lanes,
+        "ducking": ducking_slot(&tr).map_or(Value::Null, |slot| ducking_json(seq, id, slot, &tr.effects[slot])),
     })
 }
 
@@ -844,12 +845,13 @@ fn slot_p(p: &Value, cmd: &str) -> Result<usize> {
     u64_p(p, "slot").map(|v| v as usize).ok_or_else(|| bad(cmd, "need `slot` (0-based)"))
 }
 
-/// An insert's scalar parameter values (numbers; toggles as booleans) for `mixer.inspect`.
+/// An insert's scalar parameter values (numbers; toggles as booleans; text as strings) for `mixer.inspect`.
 fn insert_params(e: &filmcraft_project::EffectInstance) -> Value {
     let mut m = serde_json::Map::new();
     for (k, p) in e.params.iter().filter(|(k, _)| e.def().is_none_or(|d| d.param(k).is_some())) {
         let v = match &p.value {
             ParamValue::Bool(b) => json!(b),
+            ParamValue::Text(t) => json!(t),
             v => v.as_f64().map_or(Value::Null, |x| json!(x)),
         };
         m.insert(k.clone(), v);
@@ -866,7 +868,12 @@ fn add_insert(s: &mut Session, p: &Value) -> Result<Value> {
     let mut inst = def.instance();
     inst.post_fader = bool_p(p, "postFader").unwrap_or(false);
     let slot = u64_p(p, "slot").map(|v| v as usize);
-    let n = active_seq(s)?.strip(id).map(|t| t.effects.len()).unwrap_or(0);
+    let strip = active_seq(s)?.strip(id);
+    // the Ducking commands and the Listen To menu address the Ducking of a strip: it has one
+    if eid == pm::DUCKING_EFFECT && strip.as_ref().is_some_and(|t| ducking_slot(t).is_some()) {
+        return Err(bad("mixer.addInsert", "this track already has Ducking"));
+    }
+    let n = strip.map(|t| t.effects.len()).unwrap_or(0);
     if n >= pm::MAX_INSERTS {
         return Err(bad("mixer.addInsert", format!("all {} effect slots are in use", pm::MAX_INSERTS)));
     }
@@ -909,6 +916,10 @@ fn set_insert(s: &mut Session, p: &Value) -> Result<Value> {
                         e.params.insert(k.clone(), filmcraft_project::Param::new(d.default.clone()));
                     }
                     let par = e.declared_param_mut(k).ok_or_else(|| bad("mixer.setInsert", format!("no parameter `{k}`")))?;
+                    // a text parameter (Ducking's track list) would be wiped by a number
+                    if matches!(par.value, ParamValue::Text(_)) {
+                        return Err(bad("mixer.setInsert", format!("`{k}` is text: use mixer.setDucking")));
+                    }
                     par.value = match (&par.value, v) {
                         (ParamValue::Bool(_), Value::Bool(b)) => ParamValue::Bool(*b),
                         (ParamValue::Choice(_), v) => ParamValue::Choice(v.as_u64().unwrap_or(0) as u32),
@@ -995,6 +1006,141 @@ fn remove_send(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("mixer.removeSend", "no such send"));
     }
     Ok(Value::Null)
+}
+
+// ------------------------------------------------------------------------------------- live ducking
+
+/// The settings of `mixer.setDucking` and their Ducking parameter ids.
+const DUCK_NUMBERS: [(&str, &str); 5] =
+    [("amountDb", "amount"), ("thresholdDb", "threshold"), ("attackMs", "attack"), ("holdMs", "hold"), ("releaseMs", "release")];
+
+/// A Ducking number as it is played: the plain stored value inside the effect's range; the default when the stored
+/// value is not a number.
+fn duck_value(e: &filmcraft_project::EffectInstance, id: &str) -> f64 {
+    let def = e.def().and_then(|d| d.param(id));
+    let stored = e.param(id).and_then(|p| p.value.as_f64()).filter(|v| !v.is_nan());
+    let v = stored.or_else(|| def.and_then(|d| d.default.as_f64())).unwrap_or(0.0);
+    match def.map(|d| &d.kind) {
+        Some(filmcraft_project::ParamKind::Float { min, max, .. }) => v.clamp(*min, *max),
+        _ => v,
+    }
+}
+
+/// What a Ducking effect on strip `id` does, for `mixer.setDucking` and `mixer.inspect`.
+fn ducking_json(seq: &Sequence, id: TrackId, slot: usize, e: &filmcraft_project::EffectInstance) -> Value {
+    let heard: Vec<&Track> = pm::ducking_listen(e).into_iter().filter(|&t| t != id).filter_map(|t| seq.audio_tracks.iter().find(|x| x.id == t)).collect();
+    let active = e.enabled && heard.iter().any(|t| !t.muted);
+    let mut v = json!({
+        "strip": strip_label(seq, id),
+        "slot": slot,
+        "on": e.enabled,
+        "active": active,
+        "listen": heard.iter().map(|t| strip_label(seq, t.id)).collect::<Vec<_>>(),
+    });
+    for (key, param) in DUCK_NUMBERS {
+        v[key] = json!(duck_value(e, param));
+    }
+    if e.enabled && !active {
+        v["note"] = json!("no track to listen to");
+    }
+    v
+}
+
+/// The first Ducking effect of a strip.
+fn ducking_slot(tr: &Track) -> Option<usize> {
+    tr.effects.iter().position(|e| e.effect == pm::DUCKING_EFFECT)
+}
+
+fn set_ducking(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "mixer.setDucking";
+    let id = strip_p(s, p, CMD)?;
+    let seq = active_seq(s)?;
+    let tr = seq.strip(id).ok_or_else(|| bad(CMD, "no such strip"))?;
+    // every check runs before the edit
+    let on = match p.get("on") {
+        None => None,
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad(CMD, "`on` must be true or false"))?),
+    };
+    let listen = match p.get("listen") {
+        None => None,
+        Some(v) => {
+            let list = v.as_array().ok_or_else(|| bad(CMD, "`listen` must be a list of audio tracks (\"A1\" or an id)"))?;
+            if list.len() > pm::MAX_DUCK_LISTEN {
+                return Err(bad(CMD, format!("Ducking listens to at most {} tracks", pm::MAX_DUCK_LISTEN)));
+            }
+            let mut ids = Vec::new();
+            for entry in list {
+                let t = strip_ref(seq, entry)
+                    .filter(|t| seq.audio_tracks.iter().any(|x| x.id == *t))
+                    .ok_or_else(|| bad(CMD, format!("{entry} is not an audio track of this sequence")))?;
+                if t == id {
+                    return Err(bad(CMD, "a track cannot listen to itself"));
+                }
+                ids.push(t);
+            }
+            Some(ids)
+        }
+    };
+    let def = find_effect(pm::DUCKING_EFFECT).ok_or_else(|| bad(CMD, "Ducking is not available"))?;
+    let mut numbers = Vec::new();
+    for (key, param) in DUCK_NUMBERS {
+        if let Some(v) = p.get(key) {
+            let v = v.as_f64().ok_or_else(|| bad(CMD, format!("`{key}` must be a number")))?;
+            // the amount is how far the strip goes down: "-12 dB" clamped to the range would duck nothing
+            if param == "amount"
+                && let Some(filmcraft_project::ParamKind::Float { min, max, .. }) = def.param(param).map(|d| &d.kind)
+                && v < *min
+            {
+                return Err(bad(CMD, format!("`{key}` is how far the strip goes down: {min} to {max} dB, not negative")));
+            }
+            numbers.push((param, v));
+        }
+    }
+    let existing = ducking_slot(&tr);
+    if existing.is_none() && tr.effects.len() >= pm::MAX_INSERTS {
+        return Err(bad(CMD, format!("no free effect slot: all {} are in use", pm::MAX_INSERTS)));
+    }
+    let (slot, created) = match existing {
+        Some(i) => (i, false),
+        None => (tr.effects.len(), true),
+    };
+    let mut e = existing.map_or_else(|| def.instance(), |i| tr.effects[i].clone());
+    if let Some(on) = on {
+        e.enabled = on;
+    }
+    if let Some(ids) = &listen {
+        pm::set_ducking_listen(&mut e, ids);
+    }
+    for (param, v) in numbers {
+        let v = match def.param(param).map(|d| &d.kind) {
+            Some(filmcraft_project::ParamKind::Float { min, max, .. }) if !v.is_nan() => v.clamp(*min, *max),
+            _ => continue,
+        };
+        e.params.insert(param.to_string(), Param::new(ParamValue::Float(v)));
+    }
+    let stored = e.clone();
+    s.edit_sequence("Ducking Settings", move |q, _, _| {
+        q.with_strip_mut(id, |t| {
+            if created {
+                t.effects.push(stored);
+            } else if let Some(slot) = t.effects.get_mut(slot) {
+                *slot = stored;
+            }
+        })
+        .ok_or_else(|| EngineError::Other("no such strip".into()))
+    })?;
+    let seq = active_seq(s)?;
+    let mut v = ducking_json(seq, id, slot, &e);
+    v["created"] = json!(created);
+    Ok(v)
+}
+
+fn remove_ducking(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "mixer.removeDucking";
+    let id = strip_p(s, p, CMD)?;
+    let slot = active_seq(s)?.strip(id).and_then(|t| ducking_slot(&t)).ok_or_else(|| bad(CMD, "no ducking on this strip"))?;
+    s.edit_sequence("Remove Ducking", move |q, _, _| Ok(q.with_strip_mut(id, |t| t.remove_insert(slot)).unwrap_or(false)))?;
+    Ok(json!({"slot": slot}))
 }
 
 /// The undo-step key a gesture sends (`merge`): edits under one key share an undo step, and
@@ -1553,6 +1699,26 @@ pub fn commands() -> Vec<CommandSpec> {
             params: r#"{"strip":"A1"|"S1"|"Mix"|id,"slot":n,"enabled":bool?,"postFader":bool?,"params":{id:value}?}"#,
             enabled: has_seq,
             run: set_insert,
+            journal: true,
+        }),
+        spec(CommandDefinition {
+            id: "mixer.setDucking",
+            label: "Ducking Settings",
+            menu: &[],
+            shortcut: None,
+            params: r#"{"strip":"A1"|"S1"|"Mix"|id,"on":bool?,"listen":["A1"|id]?,"amountDb":f64?,"thresholdDb":f64?,"attackMs":f64?,"holdMs":f64?,"releaseMs":f64?}"#,
+            enabled: has_seq,
+            run: set_ducking,
+            journal: true,
+        }),
+        spec(CommandDefinition {
+            id: "mixer.removeDucking",
+            label: "Remove Ducking",
+            menu: &[],
+            shortcut: None,
+            params: r#"{"strip":"A1"|"S1"|"Mix"|id}"#,
+            enabled: has_seq,
+            run: remove_ducking,
             journal: true,
         }),
         spec(CommandDefinition {

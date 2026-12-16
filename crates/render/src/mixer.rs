@@ -47,14 +47,16 @@ use std::sync::{Arc, Mutex, OnceLock};
 use filmcraft_audio_dsp::AudioEffect;
 use filmcraft_audio_dsp::channels::{self as chans, Layout, Mixdown, Pan51};
 use filmcraft_frame::AudioBuffer;
-use filmcraft_project::mixer::{LANE_MUTE, LANE_PAN, LANE_PAN51_CENTER, LANE_PAN51_LFE, LANE_PAN51_X, LANE_PAN51_Y, LANE_VOLUME, fx_lane, send_lane};
+use filmcraft_project::mixer::{
+    DUCKING_EFFECT, LANE_MUTE, LANE_PAN, LANE_PAN51_CENTER, LANE_PAN51_LFE, LANE_PAN51_X, LANE_PAN51_Y, LANE_VOLUME, ducking_listen, fx_lane, send_lane,
+};
 use filmcraft_project::{AudioChannels, EffectInstance, InputMap, Param, ParamValue, Project, Sequence, Track, TrackId};
 use filmcraft_time::Tick;
 use rayon::prelude::*;
 
 use crate::SourceProvider;
 use crate::audio::{pan_gains, track_input_at};
-use crate::audio_fx::{Mapping, mapping};
+use crate::audio_fx::{Mapping, duck_number, mapping};
 
 /// Strip id of the Mix (master) track in [`LiveMix`] and commands.
 pub const MASTER: TrackId = filmcraft_project::mixer::MASTER_STRIP;
@@ -304,7 +306,22 @@ struct Insert<'a> {
     slot: usize,
     effect: Cow<'a, EffectInstance>,
     map: Mapping,
+    /// Ducking only: what it listens to.
+    key: Option<KeyTap>,
 }
+
+/// The key of a Ducking insert: the level of other tracks' clips, read ahead of the sound it turns down.
+struct KeyTap {
+    /// The listened tracks, as indexes into the sequence's audio tracks: the ones that exist, are not the
+    /// insert's own strip and are not muted.
+    tracks: Vec<usize>,
+    /// The effect's plain Attack (ms): the key is read this far ahead, so the sound is down when the voice starts
+    /// and no strip is delayed. The ducker counts its attack from the same value.
+    attack_ms: f32,
+}
+
+/// The key of a tap for `frames` samples from timeline sample `start`: one level per sample.
+type KeyFn<'a> = dyn Fn(&KeyTap, i64, usize) -> Vec<f32> + Sync + 'a;
 
 struct Strip<'a> {
     track: Cow<'a, Track>,
@@ -342,7 +359,7 @@ fn inserts<'a>(track: &'a Track, post: bool) -> Vec<Insert<'a>> {
         .filter_map(|(slot, e)| mapping(&e.effect).map(|m| (slot, e, m)))
         .map(|(slot, e, map)| {
             let effect = if reads { Cow::Borrowed(e) } else { Cow::Owned(strip_keyframes(e)) };
-            Insert { slot, effect, map }
+            Insert { slot, effect, map, key: None }
         })
         .collect()
 }
@@ -392,7 +409,12 @@ impl<'a> Plan<'a> {
                     .take(filmcraft_project::mixer::MAX_INSERTS)
                     .filter(|(_, e)| e.enabled && e.post_fader == post)
                     .filter_map(|(slot, e)| {
-                        mapping(&e.effect).map(|map| Insert { slot, effect: if reads { Cow::Borrowed(e) } else { Cow::Owned(strip_keyframes(e)) }, map })
+                        mapping(&e.effect).map(|map| Insert {
+                            slot,
+                            effect: if reads { Cow::Borrowed(e) } else { Cow::Owned(strip_keyframes(e)) },
+                            map,
+                            key: None,
+                        })
                     })
                     .collect()
             };
@@ -414,6 +436,25 @@ impl<'a> Plan<'a> {
                         }
                     }
                 }
+            }
+        }
+        // what each Ducking listens to (after the live overrides, so a held Attack is the one in use). A track with
+        // Mute on is not listened to: the same test as the static-mute pruning in `solo`.
+        // Only a Ducking asks, so a mix without one reads no Mute lanes for it.
+        let has_ducking = strips.iter().any(|s| s.pre.iter().chain(s.post.iter()).any(|i| i.effect.effect == DUCKING_EFFECT));
+        let muted: Vec<bool> = if has_ducking {
+            seq.audio_tracks.iter().map(|t| Lane::new(t, t.id, LANE_MUTE, ovs).constant().is_some_and(|m| m >= 0.5)).collect()
+        } else {
+            Vec::new()
+        };
+        for (si, s) in strips.iter_mut().enumerate() {
+            for ins in s.pre.iter_mut().chain(s.post.iter_mut()).filter(|i| i.effect.effect == DUCKING_EFFECT) {
+                let tracks = ducking_listen(&ins.effect)
+                    .into_iter()
+                    .filter_map(|id| seq.audio_tracks.iter().position(|t| t.id == id))
+                    .filter(|&ti| ti != si && !muted[ti])
+                    .collect();
+                ins.key = Some(KeyTap { tracks, attack_ms: duck_number(&ins.effect, "attack", None) });
             }
         }
         // routes
@@ -672,18 +713,35 @@ fn convert_width(buf: &Bus, layout: Layout, to: usize) -> Bus {
 }
 
 /// Run `chain` over `buf` (input-time samples from `x0`) with parameters at content time
-/// `x - lat` updated on the absolute [`PARAM_BLOCK`] grid.
-fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus, x0: i64, lat: usize, sr: u32) {
+/// `x - lat` updated on the absolute [`PARAM_BLOCK`] grid. A Ducking insert gets its key from `key`.
+fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus, x0: i64, lat: usize, sr: u32, key: &KeyFn<'_>) {
     if chain.is_empty() {
         return;
     }
     let n = buf[0].len();
+    // The key of each Ducking for the whole buffer. Its input holds timeline sample `x - l`, where `l` is the
+    // latency up to it (the strip's so far and the effects before it in this chain); the key is the listened
+    // tracks one attack later than that.
+    let mut l = lat as i64;
+    let keys: Vec<Option<Vec<f32>>> = chain
+        .iter()
+        .zip(ins)
+        .map(|(d, e)| {
+            let k = e.key.as_ref().filter(|tap| !tap.tracks.is_empty()).map(|tap| {
+                let advance = filmcraft_audio_dsp::ducking::lookahead_samples(tap.attack_ms, sr as f32) as i64;
+                key(tap, x0 - l + advance, n)
+            });
+            l += d.latency() as i64;
+            k
+        })
+        .collect();
     // Reapply constant settings once per request (so live edits are picked up), not at every
     // 64-sample boundary. Animated inserts keep the absolute-grid evaluation below.
     let refresh: Vec<bool> = ins
         .iter()
         .map(|e| {
-            !matches!(e.effect.effect.as_str(), "parametric_eq" | "dynamics" | "studio_reverb") || e.effect.params.values().any(|p| !p.keyframes.is_empty())
+            !matches!(e.effect.effect.as_str(), "parametric_eq" | "dynamics" | "studio_reverb" | DUCKING_EFFECT)
+                || e.effect.params.values().any(|p| !p.keyframes.is_empty())
         })
         .collect();
     let mut i = 0usize;
@@ -698,8 +756,11 @@ fn run_inserts(chain: &mut [Box<dyn AudioEffect>], ins: &[Insert], buf: &mut Bus
             }
         }
         let mut ch: Vec<&mut [f32]> = buf.iter_mut().map(|c| &mut c[i..end]).collect();
-        for d in chain.iter_mut() {
-            d.process(&mut ch);
+        for (d, k) in chain.iter_mut().zip(&keys) {
+            match k {
+                Some(k) => d.process_keyed(&mut ch, &k[i..end]),
+                None => d.process(&mut ch),
+            }
         }
         i = end;
     }
@@ -780,16 +841,18 @@ fn pan51(buf: &Bus, layout: Layout, tr: &Track, id: TrackId, ovs: &HashMap<(Trac
     out
 }
 
-/// Where in time a strip is run: first sample, samples to skip, sample rate and live overrides.
+/// Where in time a strip is run: first sample, samples to skip, sample rate, live overrides, and where a
+/// Ducking insert gets its key.
 struct StripRun<'a> {
     x0: i64,
     skip: usize,
     sr: u32,
     ovs: &'a HashMap<(TrackId, String), Override>,
+    key: &'a KeyFn<'a>,
 }
 
 fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: StripRun<'_>) -> StripOut {
-    let StripRun { x0, skip, sr, ovs } = run;
+    let StripRun { x0, skip, sr, ovs, key } = run;
     let s = &plan.strips[si];
     let tr: &Track = &s.track;
     let id = tr.id;
@@ -825,7 +888,7 @@ fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: Str
         }
     }
     let lat_a = st.in_lat;
-    run_inserts(&mut st.pre, &s.pre, &mut buf, x0, lat_a, sr);
+    run_inserts(&mut st.pre, &s.pre, &mut buf, x0, lat_a, sr, key);
     let lat_b = st.in_lat + st.lat_pre;
     let c_b = x0 - lat_b as i64;
     let send = |tap: Tap, buf: &Bus, c0: i64, scratch: &mut [f32], st: &mut StripState, outs: &mut Vec<(usize, Bus)>| {
@@ -866,7 +929,7 @@ fn run_strip(plan: &Plan, si: usize, st: &mut StripState, mut buf: Bus, run: Str
     let g = vol.fill(c_b, sr, &mut scratch, db_gain);
     apply_gain(&mut buf, g, &scratch);
     let meter: Vec<f32> = buf.iter().map(|c| c[skip.min(n)..].iter().fold(0f32, |a, x| a.max(x.abs()))).collect();
-    run_inserts(&mut st.post, &s.post, &mut buf, x0, lat_b, sr);
+    run_inserts(&mut st.post, &s.post, &mut buf, x0, lat_b, sr, key);
     let lat_c = lat_b + st.lat_post;
     let c_c = x0 - lat_c as i64;
     send(Tap::Post, &buf, c_c, &mut scratch, st, &mut outs);
@@ -962,6 +1025,45 @@ pub(crate) fn mix_graph_at(
     let mut bus: Vec<Option<Bus>> = (0..ns).map(|_| None).collect();
     let mut meters: Vec<(TrackId, Vec<f32>)> = Vec::new();
     let range = filmcraft_time::TimeRange::from_bounds(Tick::from_units(x0, sr as i64), Tick::from_units(x0 + total as i64, sr as i64));
+    // The key of a Ducking insert: the loudest sample, over all channels, of the listened tracks' clips (after clip
+    // gain, clip effects and clip Volume; before the track's own effects, fader and pan). It is worked out from the
+    // clips at each request, so it is right after any edit. One track's part of it is read once in a request for
+    // each window asked: several Duckings that listen to one voice share that read (and the one state of the voice
+    // clips' effects it runs through) where they ask for the same samples.
+    let track_keys: Mutex<HashMap<(usize, i64, usize), Arc<Vec<f32>>>> = Mutex::new(HashMap::new());
+    let key_of = |tap: &KeyTap, start: i64, frames: usize| -> Vec<f32> {
+        let mut key = vec![0.0f32; frames];
+        let range = filmcraft_time::TimeRange::from_bounds(Tick::from_units(start, sr as i64), Tick::from_units(start + frames as i64, sr as i64));
+        for (ti, tr) in tap.tracks.iter().filter_map(|&ti| Some((ti, seq.audio_tracks.get(ti)?))) {
+            if !tr.items.iter().any(|i| i.enabled && i.range().overlaps(&range)) {
+                continue;
+            }
+            // The map is held only to look and to keep, never while the track is read: the read of a nested sequence
+            // mixes in parallel, and a thread that waits in there may be handed another strip of this mix that asks
+            // for this same key. Waiting on a read in progress would then wait on itself. Two strips that ask at the
+            // same moment both read instead, which is what every strip did before; the first read kept is the one
+            // both use.
+            let kept = lock(&track_keys).get(&(ti, start, frames)).cloned();
+            let peaks = kept.unwrap_or_else(|| {
+                let input = track_input_at(project, tr, crate::audio::Window { start, frames, sr }, sources, &ovs, depth);
+                let mut peaks = vec![0.0f32; frames];
+                for c in &input.channels {
+                    for (k, s) in peaks.iter_mut().zip(c) {
+                        *k = k.max(s.abs());
+                    }
+                }
+                Arc::clone(lock(&track_keys).entry((ti, start, frames)).or_insert_with(|| Arc::new(peaks)))
+            });
+            for (k, s) in key.iter_mut().zip(peaks.iter()) {
+                *k = k.max(*s);
+            }
+        }
+        key
+    };
+    // A strip that is not heard (Mute, or another strip's Solo) still runs its Duckings, over silence: a ducker's
+    // level follows what it listens to, so it has to go on listening to be at the right level when the strip is
+    // heard again. Nothing of that run is delivered.
+    let ducks = |si: usize| plan.strips[si].pre.iter().chain(plan.strips[si].post.iter()).any(|i| i.key.as_ref().is_some_and(|tap| !tap.tracks.is_empty()));
     // tracks: independent, in parallel
     let ntr = plan.strips.iter().take_while(|s| s.kind == Kind::Track).count();
     let (track_states, rest) = st.strips.split_at_mut(ntr);
@@ -971,6 +1073,9 @@ pub(crate) fn mix_graph_at(
         .map(|(si, ss)| {
             let s = &plan.strips[si];
             if s.silent {
+                if ducks(si) {
+                    run_strip(&plan, si, ss, silent(s.width, total), StripRun { x0, skip, sr, ovs: &ovs, key: &key_of });
+                }
                 ss.delays.iter_mut().for_each(DelayLine::clear);
                 return None;
             }
@@ -985,7 +1090,7 @@ pub(crate) fn mix_graph_at(
             } else {
                 silent(s.width, total)
             };
-            Some(run_strip(&plan, si, ss, input, StripRun { x0, skip, sr, ovs: &ovs }))
+            Some(run_strip(&plan, si, ss, input, StripRun { x0, skip, sr, ovs: &ovs, key: &key_of }))
         })
         .collect();
     let deliver = |o: StripOut, si: usize, bus: &mut Vec<Option<Bus>>, meters: &mut Vec<(TrackId, Vec<f32>)>| {
@@ -1012,11 +1117,14 @@ pub(crate) fn mix_graph_at(
         let si = ntr + k;
         let s = &plan.strips[si];
         if s.silent {
+            if ducks(si) {
+                run_strip(&plan, si, ss, silent(s.width, total), StripRun { x0, skip, sr, ovs: &ovs, key: &key_of });
+            }
             ss.delays.iter_mut().for_each(DelayLine::clear);
             continue;
         }
         let input = bus[si].take().unwrap_or_else(|| silent(s.width, total));
-        let o = run_strip(&plan, si, ss, input, StripRun { x0, skip, sr, ovs: &ovs });
+        let o = run_strip(&plan, si, ss, input, StripRun { x0, skip, sr, ovs: &ovs, key: &key_of });
         if let Some(fin) = deliver(o, si, &mut bus, &mut meters) {
             out = fin;
         }

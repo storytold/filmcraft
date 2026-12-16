@@ -3883,6 +3883,9 @@ fn build() -> Vec<CommandSpec> {
             if filmcraft_project::graphic::is_layer_id(def.id) {
                 return Err(bad("effects.apply", "graphic layers are added with graphics.newText / graphics.newShape"));
             }
+            if def.id == filmcraft_project::mixer::DUCKING_EFFECT {
+                return Err(bad("effects.apply", "Ducking works on a track: add it in the Audio Track Mixer"));
+            }
             if matches!(def.kind, filmcraft_project::EffectKind::VideoTransition | filmcraft_project::EffectKind::AudioTransition) {
                 let mut q = p.clone();
                 q["effect"] = json!(def.id);

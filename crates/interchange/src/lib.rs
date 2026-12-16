@@ -775,6 +775,14 @@ impl FragmentIds {
                 send.target = track_id(target, send.target);
             }
         }
+        // a Ducking names the tracks it listens to
+        {
+            let mut remap = |old| track_id(target, old);
+            filmcraft_project::mixer::remap_ducking_listen(&mut seq.master_effects, &mut remap);
+            for t in seq.video_tracks.iter_mut().chain(&mut seq.audio_tracks).chain(&mut seq.submix_tracks) {
+                filmcraft_project::mixer::remap_ducking_listen(&mut t.effects, &mut remap);
+            }
+        }
         self.effects(target, &mut seq.master_effects);
         for track in &mut seq.caption_tracks {
             track.id = TrackId(target.alloc_id());

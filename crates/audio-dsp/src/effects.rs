@@ -2,6 +2,7 @@
 
 pub(crate) mod channel;
 pub(crate) mod declick;
+pub(crate) mod ducker;
 pub(crate) mod dynamics;
 pub(crate) mod eq;
 pub(crate) mod essential;
@@ -18,6 +19,7 @@ pub(crate) mod util;
 
 pub(crate) use channel::{Amplify, Balance, ChannelVolume, Invert, Route, Routing};
 pub(crate) use declick::ClickRemover;
+pub(crate) use ducker::Ducker;
 pub(crate) use dynamics::Gate;
 pub use dynamics::{Compressor, Limiter};
 pub(crate) use eq::{ParametricEq, SimpleEq};
@@ -146,6 +148,7 @@ static REGISTRY: &[EffectInfo] = &[
     entry!("ambisonics_panner", "Panner - Ambisonics", Special, AmbisonicsPanner),
     entry!("loudness_meter", "Loudness Meter", Special, LoudnessMeterFx),
     entry!("mute", "Mute", Channel, Mute),
+    entry!("ducker", "Ducker", Dynamics, Ducker),
 ];
 
 /// All registered effects.

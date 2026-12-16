@@ -434,3 +434,91 @@ fn effect_and_send_slots_show_their_state_and_new_submix_sends_to_a_new_submix()
     d.click("mixer.A1.send.3");
     assert!(d.harness.query_by_label("Fill the slots above first").is_some());
 }
+
+/// A Ducking slot says what it listens to, its menu's Listen To rows change that (one check row per other audio
+/// track), and its settings open in the generic effect editor with named sliders.
+#[test]
+fn the_ducking_slot_says_what_it_listens_to_and_its_menu_changes_it() {
+    let described = |d: &mut Driver, text: &str| {
+        d.frames(2);
+        d.harness.query_all(egui_kittest::kittest::by().predicate(|node| node.description().is_some_and(|t| t.contains(text)))).count()
+    };
+    let listened = |d: &mut Driver| {
+        let seq = d.harness.state().session.active_sequence().unwrap();
+        let e = seq.audio_tracks[1].effects.iter().find(|e| e.effect == "ducking").expect("Ducking on A2").clone();
+        filmcraft_project::mixer::ducking_listen(&e)
+    };
+    let mut d = Driver::demo();
+    let slot = d.harness.state().session.active_sequence().unwrap().audio_tracks[1].effects.len();
+    let slot_key = format!("mixer.A2.fx.{slot}");
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.click("mixer.showEffects");
+    // the empty slot's menu opens by keyboard: focus the slot as Tab would, press Enter
+    let widget = d.find_element(&slot_key).unwrap_or_else(|| panic!("no element {slot_key}"))["widgetId"].clone();
+    d.ok("ui.focus", json!({"id": widget}));
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(4);
+    let folder = format!("{slot_key}.folder.Amplitude and Compression");
+    assert!(d.find_element(&folder).is_some(), "Enter on the slot opens its menu");
+    d.click(&folder);
+    d.click(&format!("{slot_key}.ducking"));
+    assert!(listened(&mut d).is_empty(), "added with nothing to listen to");
+    assert_eq!(described(&mut d, "No track to listen to"), 1, "the slot says it has nothing to listen to");
+    // Listen To ▸ A1: the menu has a row for each other audio track, not for the strip itself
+    d.click(&slot_key);
+    d.click(&format!("{slot_key}.listen"));
+    assert!(d.find_element(&format!("{slot_key}.listen.A3")).is_some());
+    assert!(d.find_element(&format!("{slot_key}.listen.A2")).is_none(), "a track does not listen to itself");
+    let a1_row = d.find_element(&format!("{slot_key}.listen.A1")).expect("a row for A1");
+    assert!(a1_row["label"].as_str().is_some_and(|l| l.starts_with("A1 ")), "the row names the track: {a1_row}");
+    d.snapshot("ducking-listen-menu", None);
+    d.click(&format!("{slot_key}.listen.A1"));
+    let a1_id = d.harness.state().session.active_sequence().unwrap().audio_tracks[0].id;
+    assert_eq!(listened(&mut d), vec![a1_id], "the row sent the track list");
+    assert_eq!(described(&mut d, "Listens to A1"), 1, "and the slot says so");
+    assert_eq!(described(&mut d, "No track to listen to"), 0);
+    // a muted track is not heard (as `mixer.inspect` says with `active: false`): the slot says so too
+    d.exec("mixer.setStrip", json!({"strip": "A1", "muted": true}));
+    assert_eq!(described(&mut d, "No track to listen to: A1 (muted)"), 1, "all listened tracks muted");
+    d.exec("mixer.setStrip", json!({"strip": "A1", "muted": false}));
+    assert_eq!(described(&mut d, "Listens to A1"), 1, "heard again");
+    assert_eq!(described(&mut d, "muted"), 0);
+    // the open menu with A1 checked
+    d.click(&slot_key);
+    d.click(&format!("{slot_key}.listen"));
+    d.snapshot("ducking-listen-menu-checked", None);
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+    // unchecking the last track is allowed and says so again; by keyboard only: focus the slot, Enter opens its
+    // menu, Down to Listen To (after Edit…, Bypass and Post-Fader), Right opens the submenu, Enter runs its first row (A1)
+    let widget = d.find_element(&slot_key).expect("the slot")["widgetId"].clone();
+    d.ok("ui.focus", json!({"id": widget}));
+    d.frames(2);
+    let keys = [("Enter", ".edit"), ("ArrowDown", ""), ("ArrowDown", ""), ("ArrowDown", ""), ("ArrowRight", ".listen.A1"), ("Enter", "")];
+    for (key, shows) in keys {
+        d.ok("ui.key", json!({"key": key}));
+        d.frames(4);
+        if !shows.is_empty() {
+            assert!(d.find_element(&format!("{slot_key}{shows}")).is_some(), "after {key}: {slot_key}{shows} shows");
+        }
+    }
+    assert!(listened(&mut d).is_empty());
+    assert_eq!(described(&mut d, "No track to listen to"), 1);
+    // bypassed: both are said
+    d.exec("mixer.setDucking", json!({"strip": "A2", "listen": ["A1", "A3"], "on": false}));
+    assert_eq!(described(&mut d, "Listens to A1, A3"), 1);
+    assert_eq!(described(&mut d, "Bypassed"), 1);
+    d.snapshot("ducking-slot", Some("mixer.A2"));
+    // Edit… opens the generic editor with a named slider for each setting
+    d.click(&slot_key);
+    d.click(&format!("{slot_key}.edit"));
+    for (param, name) in [("amount", "Amount"), ("threshold", "Threshold"), ("attack", "Attack"), ("hold", "Hold"), ("release", "Release")] {
+        let id = format!("fxEditor.ducking.param.{param}");
+        let e = d.find_element(&id).unwrap_or_else(|| panic!("no element {id}"));
+        assert!(e["label"].as_str().is_some_and(|l| l.starts_with(name)), "{id}: {e}");
+    }
+    d.snapshot("ducking-editor", None);
+}
