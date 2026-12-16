@@ -114,4 +114,14 @@ fn cpu_performance_auto_refines_on_pause_and_keeps_manual_resolution() {
     d.harness.state_mut().ui.program.res = PlaybackRes::Half;
     d.ok("ui.menu.invoke", json!({"id": "playback.toggle", "params": {"monitor": "program"}}));
     assert_eq!(d.program_size(500).0, w / 2);
+    d.ok("ui.menu.invoke", json!({"id": "playback.toggle", "params": {"monitor": "program"}}));
+
+    d.ok("ui.menu.invoke", json!({"id": "view.pausedRes.half", "params": {"monitor": "program"}}));
+    assert_eq!(d.program_size(500).0, w / 2);
+    d.ok("ui.menu.invoke", json!({"id": "view.playbackRes.auto", "params": {"monitor": "program"}}));
+    d.ok("ui.menu.invoke", json!({"id": "view.highQualityPlayback", "params": {"monitor": "program", "enabled": true}}));
+    assert_eq!(d.harness.state().ui.program.res, PlaybackRes::Auto);
+    d.ok("ui.menu.invoke", json!({"id": "playback.toggle", "params": {"monitor": "program"}}));
+    assert_eq!(d.program_size(1000).0, w, "High Quality Playback overrides Performance Auto");
+    assert_eq!(d.harness.state().ui.program.res, PlaybackRes::Auto);
 }
