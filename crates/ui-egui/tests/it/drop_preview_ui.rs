@@ -68,6 +68,32 @@ impl Driver {
     fn snapshot(&mut self, name: &str) {
         save_snapshot(self, 0, &format!("{name}.png"));
     }
+    /// Drag the Project selection from `from` to 60 px into A1's clip area and drop it: the drop preview boxes on A1
+    /// while the button was down (left to right) and the clips placed on A1 as `(start, duration)` ticks, two of each.
+    fn drag_selection_to_a1(&mut self, from: egui::Pos2, snapshot: &str) -> (Vec<egui::Rect>, Vec<(i64, i64)>) {
+        let row = self.rect("timeline.track.A1.target");
+        let panel = self.rect("panel.Timeline");
+        let to = egui::pos2(panel.min.x + self.harness.state().ui.timeline.header_w + 60.0, row.center().y);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        self.send(egui::Event::PointerMoved(from));
+        self.send(button(from, true));
+        for k in 1..=12 {
+            self.send(egui::Event::PointerMoved(from.lerp(to, k as f32 / 12.0)));
+        }
+        self.frames(2);
+        let mut boxes: Vec<egui::Rect> = self.elements("timeline.dropPreview.A1").iter().map(|e| egui_rect(crate::support::rect_of(e))).collect();
+        boxes.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        self.snapshot(snapshot);
+        self.send(button(to, false));
+        self.frames(4);
+
+        let q = self.harness.state().session.active_sequence().unwrap();
+        let mut placed: Vec<_> = q.audio_tracks[0].items.iter().map(|c| (c.start.0, c.duration.0)).collect();
+        placed.sort();
+        assert_eq!(placed.len(), 2, "the drop places two clips on A1: {placed:?}");
+        assert_eq!(boxes.len(), 2, "one box for each clip the drop places: {boxes:?}");
+        (boxes, placed)
+    }
     /// "V2" / "A1" labels of the active sequence's tracks that hold a clip of `item`.
     fn tracks_holding(&self, item: ItemId) -> BTreeSet<String> {
         let q = self.harness.state().session.active_sequence().unwrap();
@@ -192,27 +218,7 @@ fn drag_two_items(first_in_frames: Option<f64>) -> (Vec<egui::Rect>, Vec<(i64, i
     d.ok("engine.execute", json!({"command": "project.select", "params": {"items": [first.0, second.0]}}));
     d.frames(3);
 
-    let row = d.rect("timeline.track.A1.target");
-    let panel = d.rect("panel.Timeline");
-    let to = egui::pos2(panel.min.x + d.harness.state().ui.timeline.header_w + 60.0, row.center().y);
-    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-    d.send(egui::Event::PointerMoved(from));
-    d.send(button(from, true));
-    for k in 1..=12 {
-        d.send(egui::Event::PointerMoved(from.lerp(to, k as f32 / 12.0)));
-    }
-    d.frames(2);
-    let mut boxes: Vec<egui::Rect> = d.elements("timeline.dropPreview.A1").iter().map(|e| egui_rect(crate::support::rect_of(e))).collect();
-    boxes.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
-    d.snapshot(&format!("drop-preview-of-two-items{}", if first_in_frames.is_some() { "-coarse" } else { "" }));
-    d.send(button(to, false));
-    d.frames(4);
-
-    let q = d.harness.state().session.active_sequence().unwrap();
-    let mut placed: Vec<_> = q.audio_tracks[0].items.iter().map(|c| (c.start.0, c.duration.0)).collect();
-    placed.sort();
-    assert_eq!(placed.len(), 2, "the drop places both items on A1: {placed:?}");
-    assert_eq!(boxes.len(), 2, "one box for each clip the drop places: {boxes:?}");
+    let (boxes, placed) = d.drag_selection_to_a1(from, &format!("drop-preview-of-two-items{}", if first_in_frames.is_some() { "-coarse" } else { "" }));
     (boxes, placed, pps)
 }
 
@@ -234,6 +240,51 @@ fn several_dragged_items_preview_each_clip_one_after_the_other() {
 fn several_dragged_items_preview_each_clip_on_the_frame_grid() {
     let (boxes, placed, pps) = drag_two_items(Some(2.5));
     let px = |ticks: i64| (ticks as f64 * pps / filmcraft_time::TICKS_PER_SECOND as f64) as f32;
+    let (shown, real) = (boxes[1].min.x - boxes[0].min.x, px(placed[1].0 - placed[0].0));
+    assert!((shown - real).abs() < 1.5, "the second box starts where the second clip is placed: {shown} px shown, {real} px placed");
+}
+
+/// With the nest toggle off a sequence goes in as its picture and sound clips, as long as they are: captions that run
+/// past them are left out, and their end is not rounded to the frame grid. Dragged with another item onto a sequence
+/// whose frames are so long that those clips last 2.7 of them, the sequence's box ends where its clips end, not where
+/// its captions end or on a frame, and the second box starts where the drop puts the second clip.
+#[test]
+fn an_unnested_sequence_dragged_with_another_item_previews_its_clips_as_long_as_they_are() {
+    let mut d = Driver::demo();
+    d.ok("engine.execute", json!({"command": "sequence.nestSequences", "params": {"on": false}}));
+    let (media, _) = d.footage_item(false, true).or_else(|| d.footage_item(true, true)).expect("the demo has an item with sound");
+    let footage = {
+        let p = &d.harness.state().session.project;
+        p.root.children.iter().find_map(|e| if let BinEntry::Bin(b) = e { (b.name == "Footage").then_some(b.id) } else { None }).expect("the Footage bin")
+    };
+    // a sequence in the Footage bin holding the item from its start, with a caption running twice as long
+    let made =
+        d.ok("engine.execute", json!({"command": "file.newSequence", "params": {"name": "Captioned", "fps": 24, "fromItem": media.0, "bin": footage.0}}));
+    let source = ItemId(made["sequence"].as_u64().expect("a sequence"));
+    let clips_end = {
+        let q = d.harness.state().session.project.sequence(source).unwrap();
+        q.video_tracks.iter().chain(&q.audio_tracks).map(|t| t.end().0).max().unwrap()
+    };
+    let caption_seconds = 2.0 * clips_end as f64 / filmcraft_time::TICKS_PER_SECOND as f64;
+    d.ok("engine.execute", json!({"command": "captions.add", "params": {"time": 0, "durationSeconds": caption_seconds}}));
+    let source_len = d.harness.state().session.project.item(source).unwrap().duration().0;
+    assert!(source_len > clips_end * 3 / 2, "the captions run past the clips: {source_len} against {clips_end}");
+
+    let fps = 2.7 * filmcraft_time::TICKS_PER_SECOND as f64 / clips_end as f64;
+    d.ok("engine.execute", json!({"command": "file.newSequence", "params": {"name": "Coarse", "width": 1280, "height": 720, "fps": fps}}));
+    let media_len = d.harness.state().session.project.item(media).unwrap().duration().0;
+    let pps = 400.0 * filmcraft_time::TICKS_PER_SECOND as f64 / (clips_end + media_len) as f64;
+    let time = &mut d.harness.state_mut().ui.timeline.time;
+    (time.points_per_second, time.start) = (pps, filmcraft_time::Tick::ZERO);
+    d.ok("engine.execute", json!({"command": "project.select", "params": {"items": [source.0, media.0]}}));
+    d.frames(4);
+    let from = d.rect(&format!("project.item.{}", source.0)).center();
+    let (boxes, placed) = d.drag_selection_to_a1(from, "drop-preview-of-an-unnested-sequence-and-an-item");
+
+    let px = |ticks: i64| (ticks as f64 * pps / filmcraft_time::TICKS_PER_SECOND as f64) as f32;
+    assert_eq!(placed[0].1, clips_end, "the sequence's clip goes in as long as it is: {placed:?}");
+    let (shown, real) = (boxes[0].width(), px(placed[0].1));
+    assert!((shown - real).abs() < 1.5, "the sequence's box is as long as its placed clip: {shown} px shown, {real} px placed");
     let (shown, real) = (boxes[1].min.x - boxes[0].min.x, px(placed[1].0 - placed[0].0));
     assert!((shown - real).abs() < 1.5, "the second box starts where the second clip is placed: {shown} px shown, {real} px placed");
 }
