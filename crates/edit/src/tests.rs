@@ -1882,3 +1882,24 @@ fn a_group_rate_stretch_keeps_pictures_on_frames_and_a_zero_stretch_changes_noth
     assert_eq!(p.end(), f(34), "the dragged edge moves by the delta");
     assert_eq!(fx.seq.find_item(snd).unwrap().1.start, between, "the sound keeps its start, the block's fixed end");
 }
+
+/// A block that touches a clip it does not hold cannot grow: a request eight times as far costs about as many tries as a
+/// short one, so the caller's delta does not decide how long the edit keeps the session busy.
+#[test]
+fn a_blocked_group_rate_stretch_does_not_try_every_frame_of_the_request() {
+    let tries = |frames: i64| {
+        let mut fx = Fx::new();
+        let v1 = fx.v(0);
+        let a = fx.put(v1, 0, 48, 0);
+        let b = fx.put(v1, 48, 48, 0);
+        fx.put(v1, 96, 48, 0);
+        let before = fx.seq.clone();
+        let mut n = fx.next;
+        GROUP_STRETCH_TRIES.with(|t| t.set(0));
+        rate_stretch_group(&mut fx.seq, &[a, b], b, Edge::Out, f(frames), &mut Fx::ctx(&mut n)).unwrap();
+        assert_eq!(fx.seq, before, "the block touches the clip after it: nothing moves");
+        GROUP_STRETCH_TRIES.with(std::cell::Cell::get)
+    };
+    let (short, long) = (tries(100), tries(800));
+    assert!(long < 2 * short, "8x the request: {short} tries, then {long}");
+}

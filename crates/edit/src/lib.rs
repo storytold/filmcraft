@@ -1297,6 +1297,12 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
     Ok(speed)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The stretches `rate_stretch_group` has tried on this thread: a test compares how the count grows with the request.
+    static GROUP_STRETCH_TRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Rate stretch of several clips as a block (the Rate Stretch tool with Shift on a selection): `lead`'s edge moves by
 /// `delta`, and the block keeps its start when an Out edge is dragged and its end for an In edge. The factor is the new
 /// distance from that fixed end to the dragged edge over the old one; every clip of `clips` takes it on its own length
@@ -1361,6 +1367,8 @@ pub fn rate_stretch_group(seq: &mut Sequence, clips: &[ClipId], lead: ClipId, ed
     };
     let min_duration = ctx.min_duration;
     let plan = |d: Tick| -> Option<Vec<(ClipId, Tick, Tick)>> {
+        #[cfg(test)]
+        GROUP_STRETCH_TRIES.with(|n| n.set(n.get() + 1));
         let span = match edge {
             Edge::Out => reach + d,
             Edge::In => reach - d,
@@ -1374,12 +1382,37 @@ pub fn rate_stretch_group(seq: &mut Sequence, clips: &[ClipId], lead: ClipId, ed
     };
     // the largest stretch toward `delta` that fits. With a picture the edges round to frames, so a longer stretch can fit
     // where a shorter one does not (a short clip rounds to no frame at one length and to a frame at the next): every
-    // whole frame is tried, from `delta` back. Without a picture nothing rounds, and a halving search finds it.
+    // whole frame is tried, from `delta` (or the furthest the neighbours allow) back. Without a picture nothing rounds,
+    // and a halving search finds it.
     let step = grid.unwrap_or(Tick(1));
     let want = delta.0 / step.0;
     let toward = |k: i64| Tick(k.saturating_mul(want.signum()).saturating_mul(step.0));
     let found = if grid.is_some() {
-        (1..=want.abs()).rev().find_map(|k| plan(toward(k)))
+        // Every time of the block moves the way the dragged edge does, and rounding to frames keeps that order, so the
+        // limits ahead of the move (the block keeps a length, no clip reaches the next clip it does not hold) hold up to
+        // some stretch and not past it. A halving search finds that stretch first: the request's size alone does not
+        // decide how many frames are tried.
+        let ahead = |k: i64| -> bool {
+            #[cfg(test)]
+            GROUP_STRETCH_TRIES.with(|n| n.set(n.get() + 1));
+            let d = toward(k);
+            let span = match edge {
+                Edge::Out => reach + d,
+                Edge::In => reach - d,
+            };
+            span > Tick::ZERO
+                && items.iter().zip(&room).all(
+                    |(m, (from, to))| {
+                        if d > Tick::ZERO { to.is_none_or(|to| place(m.3, span) <= to) } else { place(m.2, span) >= *from }
+                    },
+                )
+        };
+        let (mut lo, mut hi) = (0_i64, want.abs());
+        while lo < hi {
+            let mid = lo + (hi - lo + 1) / 2;
+            if ahead(mid) { lo = mid } else { hi = mid - 1 }
+        }
+        (1..=lo).rev().find_map(|k| plan(toward(k)))
     } else {
         let (mut lo, mut hi) = (0_i64, want.abs());
         if plan(toward(hi)).is_some() {
