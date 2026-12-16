@@ -53,9 +53,146 @@ struct FrameRequest {
     compare: bool,
 }
 
+#[derive(Clone)]
+enum MonitorFrame {
+    Sdr(egui::TextureId),
+    Hdr { slot: u8, view: eframe::wgpu::TextureView, headroom: f32, content: filmcraft_color::DisplayContent, opaque: bool },
+}
+
 struct PreparedPicture {
-    shown: Option<egui::TextureId>,
-    reference: Option<egui::TextureId>,
+    shown: Option<MonitorFrame>,
+    reference: Option<MonitorFrame>,
+}
+
+struct FrameLookup<'a> {
+    key: FrameKey,
+    back: crate::frames::Lookback,
+    asked: &'a [FrameKey],
+    recent: Option<FrameKey>,
+}
+
+/// Whether a Program sequence needs the linear HDR presentation pipeline rather than the ordinary
+/// SDR resolve and egui texture-sampling path. Ordinary Rec. 709 SDR stays on the SDR path so
+/// texels are clamped and sRGB-encoded before filtering (identical to SDR mode, while egui still
+/// maps SDR white to the display's calibrated OS SDR white level on an HDR surface).
+fn sequence_needs_hdr_present(pipeline: &filmcraft_color::ColorPipeline) -> bool {
+    filmcraft_color::DisplayContent::from_pipeline(pipeline) != filmcraft_color::DisplayContent::Sdr
+}
+
+fn present_program_hdr(app: &mut FilmcraftApp, tex_name: &str, lookup: &FrameLookup<'_>, display_headroom: f32) -> (Option<MonitorFrame>, Option<FrameKey>) {
+    let found = app
+        .frames
+        .get_plan(&lookup.key)
+        .map(|p| (lookup.key, p))
+        .or_else(|| app.frames.nearest_plan(lookup.key, lookup.back))
+        .or_else(|| lookup.asked.iter().find_map(|k| app.frames.get_plan(k).map(|p| (*k, p))))
+        .or_else(|| lookup.recent.and_then(|k| app.frames.get_plan(&k).map(|p| (k, p))));
+    match found {
+        Some((k, plan)) if plan.content == filmcraft_color::DisplayContent::Sdr => {
+            app.gpu_present(k, &plan).map_or((None, None), |(id, _)| (Some(MonitorFrame::Sdr(id)), Some(k)))
+        }
+        Some((k, plan)) => match app.gpu_present_hdr(k, &plan) {
+            Some((view, _)) => (
+                Some(MonitorFrame::Hdr { slot: crate::app::hdr_monitor::SLOT_PROGRAM, view, headroom: display_headroom, content: plan.content, opaque: true }),
+                Some(k),
+            ),
+            None => (app.texture_existing(tex_name).map(|(id, _)| MonitorFrame::Sdr(id)), app.texture_key(tex_name)),
+        },
+        None => match app.gpu.as_ref().and_then(|g| g.program_hdr_view.clone().map(|v| (v, g.program_hdr_content, g.program_hdr_key))) {
+            Some((view, retained_content, retained_key)) => (
+                Some(MonitorFrame::Hdr {
+                    slot: crate::app::hdr_monitor::SLOT_PROGRAM,
+                    view,
+                    headroom: display_headroom,
+                    content: retained_content,
+                    opaque: true,
+                }),
+                retained_key,
+            ),
+            None => (app.gpu.as_ref().and_then(|g| g.texture).map(MonitorFrame::Sdr), app.gpu.as_ref().and_then(|g| g.last_key)),
+        },
+    }
+}
+
+fn present_source_hdr(
+    app: &mut FilmcraftApp,
+    ctx: &egui::Context,
+    tex_name: &str,
+    lookup: &FrameLookup<'_>,
+    display_headroom: f32,
+) -> (Option<MonitorFrame>, Option<FrameKey>) {
+    let found = app
+        .frames
+        .get_hdr_image(&lookup.key)
+        .map(|img| (lookup.key, img))
+        .or_else(|| app.frames.nearest_hdr_image(lookup.key, lookup.back))
+        .or_else(|| lookup.asked.iter().find_map(|k| app.frames.get_hdr_image(k).map(|img| (*k, img))))
+        .or_else(|| lookup.recent.and_then(|k| app.frames.get_hdr_image(&k).map(|img| (k, img))));
+    match found {
+        Some((k, hdr_img)) if hdr_img.content == filmcraft_color::DisplayContent::Sdr => {
+            // Keep ordinary Rec. 709 SDR Source frames on the SDR egui texture path so each texel
+            // is clamped and sRGB-encoded before filtering (matching non-HDR mode).
+            if let Some(g) = app.gpu.as_mut() {
+                g.clear_retained_source_hdr();
+            }
+            if app.texture_key(tex_name) == Some(k)
+                && let Some((id, _)) = app.texture_existing(tex_name)
+            {
+                return (Some(MonitorFrame::Sdr(id)), Some(k));
+            }
+            let rgba = crate::frames::Rgba { w: hdr_img.image.w, h: hdr_img.image.h, px: hdr_img.image.over_black_with_alpha_rgba8() };
+            let id = app.texture_for(ctx, tex_name, k, &rgba);
+            (Some(MonitorFrame::Sdr(id)), Some(k))
+        }
+        Some((k, hdr_img)) => match app.gpu_present_hdr_image(k, &hdr_img.image, hdr_img.content) {
+            Some((view, _)) => (
+                Some(MonitorFrame::Hdr {
+                    slot: crate::app::hdr_monitor::SLOT_SOURCE,
+                    view,
+                    headroom: display_headroom,
+                    content: hdr_img.content,
+                    opaque: true,
+                }),
+                Some(k),
+            ),
+            None => (app.texture_existing(tex_name).map(|(id, _)| MonitorFrame::Sdr(id)), app.texture_key(tex_name)),
+        },
+        None => match app.gpu.as_ref().and_then(|g| g.source_hdr_key.zip(g.source_hdr_tex.view()).map(|(k, v)| (v, g.source_hdr_content, Some(k)))) {
+            Some((view, retained_content, retained_key)) => (
+                Some(MonitorFrame::Hdr {
+                    slot: crate::app::hdr_monitor::SLOT_SOURCE,
+                    view,
+                    headroom: display_headroom,
+                    content: retained_content,
+                    opaque: true,
+                }),
+                retained_key,
+            ),
+            None => (app.texture_existing(tex_name).map(|(id, _)| MonitorFrame::Sdr(id)), app.texture_key(tex_name)),
+        },
+    }
+}
+
+fn present_program_sdr(app: &mut FilmcraftApp, lookup: &FrameLookup<'_>) -> (Option<MonitorFrame>, Option<FrameKey>) {
+    let found = app
+        .frames
+        .get_plan(&lookup.key)
+        .map(|p| (lookup.key, p))
+        .or_else(|| app.frames.nearest_plan(lookup.key, lookup.back))
+        .or_else(|| lookup.asked.iter().find_map(|k| app.frames.get_plan(k).map(|p| (*k, p))))
+        .or_else(|| lookup.recent.and_then(|k| app.frames.get_plan(&k).map(|p| (k, p))));
+    match found {
+        // a frame the GPU couldn't show (over its texture limit) is not on screen
+        Some((k, plan)) => app.gpu_present(k, &plan).map_or((None, None), |(id, _)| (Some(MonitorFrame::Sdr(id)), Some(k))),
+        None => (app.gpu.as_ref().and_then(|g| g.texture).map(MonitorFrame::Sdr), app.gpu.as_ref().and_then(|g| g.last_key)),
+    }
+}
+
+/// Choose [`HdrPresentParams`] (headroom + clamping mode) from `content` and `display_headroom`.
+#[cfg(test)]
+fn hdr_mode_for_content(content: filmcraft_color::DisplayContent, display_headroom: f32) -> (f32, filmcraft_gpu::hdr_present::HdrPresentMode) {
+    let p = filmcraft_gpu::hdr_present::HdrPresentParams::for_content(content, [0.0; 4], display_headroom, true);
+    (p.headroom, p.mode)
 }
 
 /// Request the frame and update playback state before painting the picture.
@@ -69,12 +206,19 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     // small monitor, so the setting did nothing (#1420).
     let frame = rate.frame_at(time);
     let rev = match target {
-        Target::Item(i) => app.item_revision(i),
+        Target::Item(i) | Target::ItemHdr(i, _) => app.item_revision(i),
         _ => app.session.render_revision(),
     };
     let channel = display.is_channel();
     // the GPU compositor's output is opaque, so the Transparency Grid takes the CPU frames
     let grid = mv.transparency_grid && !channel;
+    let hdr_headroom = app.hdr_display_headroom(ctx.viewport_id());
+    let needs_hdr = match target {
+        Target::Sequence(s) => app.session.project.sequence(s).is_some_and(|seq| sequence_needs_hdr_present(&seq.settings.color)),
+        _ => true,
+    };
+    let use_hdr =
+        hdr_headroom.is_some() && app.gpu.is_some() && needs_hdr && !channel && !grid && !pc.compare && !crate::panels::menu_commands::software_renderer(app);
     let use_gpu = monitor_view::uses_gpu_compositor(app, which, mv);
     let res = monitor_view::compositor_resolution(res, use_gpu);
     // A timeline scrub stops the clock. Track only drags that change the
@@ -93,16 +237,17 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     // render previews are opaque, so the grid and Display Mode ▸ Alpha take live renders
     let live = grid || display == DisplayMode::Alpha;
     let cpu_target = target;
-    let target = match (app.gpu.as_ref().filter(|_| use_gpu), target) {
-        (Some(g), Target::Sequence(s)) => {
-            let caps = filmcraft_render::plan::DeviceCaps {
-                resident_nv12: g.resident_nv12.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)),
-                ..g.compositor.caps()
-            };
-            Target::SequencePlan(s, caps)
-        }
-        (None, Target::Sequence(s)) if live => Target::SequenceLive(s),
-        (_, t) => t,
+    let caps_of = |g: &crate::GpuState| filmcraft_render::plan::DeviceCaps {
+        resident_nv12: g.resident_nv12.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Relaxed)),
+        ..g.compositor.caps()
+    };
+    let white_bits = crate::frames::hdr_graphics_white_key(app.session.prefs.color.hdr_graphics_white_nits());
+    let target = match (hdr_headroom.filter(|_| use_hdr), app.gpu.as_ref().filter(|_| use_gpu), target) {
+        (Some(_), Some(g), Target::Sequence(s)) => Target::SequencePlanHdr(s, caps_of(g), white_bits),
+        (Some(_), _, Target::Item(i)) => Target::ItemHdr(i, white_bits),
+        (None, Some(g), Target::Sequence(s)) => Target::SequencePlan(s, caps_of(g)),
+        (_, None, Target::Sequence(s)) if live => Target::SequenceLive(s),
+        (_, _, t) => t,
     };
     // Draft decoding (opt-in): only while playing at 1/2 resolution or lower.
     let draft = crate::frames::draft_playback(
@@ -138,25 +283,19 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     // behind the playhead in the play direction: in reverse playback the pictures still
     // finishing (kept running by `schedule_playback`) are above it
     let back = crate::frames::Lookback { frames: app.frames.plan_lookback(key.target, rate.as_f64()), dir: dir.unwrap_or(1) };
-    let (shown, on_screen) = if use_gpu {
-        let found = app
-            .frames
-            .get_plan(&key)
-            .map(|p| (key, p))
-            .or_else(|| app.frames.nearest_plan(key, back))
-            .or_else(|| asked.iter().find_map(|k| app.frames.get_plan(k).map(|p| (*k, p))))
-            .or_else(|| playing_recent(app, key, dir).and_then(|k| app.frames.get_plan(&k).map(|p| (k, p))));
-        match found {
-            // a frame the GPU couldn't show (over its texture limit) is not on screen
-            Some((k, plan)) => app.gpu_present(k, &plan).map_or((None, None), |(id, _)| (Some(id), Some(k))),
-            None => (app.gpu.as_ref().and_then(|g| g.texture), app.gpu.as_ref().and_then(|g| g.last_key)),
+    let recent = playing_recent(app, key, dir);
+    let lookup = FrameLookup { key, back, asked: &asked, recent };
+    let (shown, on_screen) = if let Some(headroom) = hdr_headroom.filter(|_| use_hdr) {
+        if which == Which::Program {
+            present_program_hdr(app, &tex_name, &lookup, headroom)
+        } else {
+            present_source_hdr(app, ctx, &tex_name, &lookup, headroom)
         }
-    } else if grid {
-        let recent = playing_recent(app, key, dir);
-        cpu_texture_as(app, ctx, &tex_name, key, &asked, recent, display, true, back)
+    } else if use_gpu {
+        present_program_sdr(app, &lookup)
     } else {
-        let recent = playing_recent(app, key, dir);
-        cpu_texture_as(app, ctx, &tex_name, key, &asked, recent, display, false, back)
+        let (tex, shown_key) = cpu_texture_as(app, ctx, &tex_name, key, &asked, recent, display, grid, back);
+        (tex.map(MonitorFrame::Sdr), shown_key)
     };
     let exact = on_screen == Some(key);
     if which == Which::Program {
@@ -181,12 +320,13 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
         };
         let rkey = FrameKey { target: rtarget, frame: rf, size: size_key, revision: rev, draft: false };
         app.frames.request_shown(rkey, rate.tick_of(rf), scale, &project, 1);
-        if mv.transparency_grid {
+        let tex = if mv.transparency_grid {
             cpu_texture_as(app, ctx, &format!("monitor-{prefix}-ref-grid"), rkey, &[], None, DisplayMode::Composite, true, crate::frames::Lookback::backward(6))
                 .0
         } else {
             cpu_texture(app, ctx, &format!("monitor-{prefix}-ref"), rkey, &[], None, DisplayMode::Composite).0
-        }
+        };
+        tex.map(MonitorFrame::Sdr)
     } else {
         None
     };
@@ -199,14 +339,14 @@ struct PicturePass<'a> {
     which: Which,
     mv: &'a crate::state::MonitorView,
     frame: (u32, u32),
-    texture: Option<egui::TextureId>,
+    frame_picture: Option<&'a MonitorFrame>,
     reference: bool,
     cinema: bool,
     name: &'a str,
 }
 
 fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePass<'_>) {
-    let PicturePass { area, which, mv, frame, texture, reference, cinema, name } = picture;
+    let PicturePass { area, which, mv, frame, frame_picture, reference, cinema, name } = picture;
     use craft::behavior::{
         Axis, PixelSize, ZoomScheme,
         geometry::{SnapOptions, SnapTargets},
@@ -367,8 +507,16 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                 if cinema {
                     painter.painter.rect_filled(view.rect, 0.0, egui::Color32::BLACK);
                 }
-                if let Some(texture) = texture {
-                    painter.picture(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
+                match frame_picture {
+                    Some(MonitorFrame::Sdr(texture)) => {
+                        painter.picture(*texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
+                    }
+                    Some(MonitorFrame::Hdr { slot, view, headroom, content, opaque }) if rect.width() > 0.0 && rect.height() > 0.0 => {
+                        let params = filmcraft_gpu::hdr_present::HdrPresentParams::for_content(*content, [0.0; 4], *headroom, *opaque);
+                        let cb = crate::app::hdr_monitor::HdrMonitorCallback::new(*slot, view.clone(), rect, params);
+                        painter.painter.add(egui::Shape::Callback(eframe::egui_wgpu::Callback::new_paint_callback(rect, cb)));
+                    }
+                    _ => {}
                 }
                 if let Some(path) = &path {
                     path_keys = path.paint(painter, &view);
@@ -733,9 +881,9 @@ fn picture_video(app: &mut FilmcraftApp, ui: &mut egui::Ui, video_area: Rect, da
                 let prepared = prepare_picture(&mut app.borrow_mut(), &ctx, which, &current, &request);
                 // Two equal cells the body's height, a tight gap apart, as production's: each picture fits its cell.
                 Row::new().fill().gap(Gap::Tight).show_at(ui, body.rect, |ui, _| {
-                    for (texture, reference) in [(prepared.reference, true), (prepared.shown, false)] {
+                    for (frame_picture, reference) in [(prepared.reference.as_ref(), true), (prepared.shown.as_ref(), false)] {
                         Stack::new().fill().show(ui, |ui, body| {
-                            let pass = PicturePass { area: body.rect, which, mv: &current, frame: frame_size, texture, reference, cinema: false, name };
+                            let pass = PicturePass { area: body.rect, which, mv: &current, frame: frame_size, frame_picture, reference, cinema: false, name };
                             picture_canvas(&mut app.borrow_mut(), ui, pass);
                         });
                     }
@@ -744,7 +892,11 @@ fn picture_video(app: &mut FilmcraftApp, ui: &mut egui::Ui, video_area: Rect, da
     } else {
         let request = FrameRequest { target, rate, time, duration, prefix, compare: false };
         let prepared = prepare_picture(app, &ctx, which, &mv, &request);
-        picture_canvas(app, ui, PicturePass { area: video_area, which, mv: &mv, frame: frame_size, texture: prepared.shown, reference: false, cinema, name });
+        picture_canvas(
+            app,
+            ui,
+            PicturePass { area: video_area, which, mv: &mv, frame: frame_size, frame_picture: prepared.shown.as_ref(), reference: false, cinema, name },
+        );
     }
 }
 
@@ -846,4 +998,68 @@ pub fn quantize_scale(s: f32) -> f32 {
 pub fn fit(area: Rect, w: f32, h: f32) -> Rect {
     let s = (area.width() / w).min(area.height() / h);
     Rect::from_center_size(area.center(), vec2(w * s, h * s))
+}
+
+#[cfg(test)]
+mod hdr_content_tests {
+    use super::*;
+    use filmcraft_color::{ColorPipeline, ColorSpace, DisplayContent, WorkingSpace};
+    use filmcraft_gpu::hdr_present::HdrPresentMode;
+
+    #[test]
+    fn hdr_mode_for_content_distinguishes_sdr_wide_gamut_and_hdr() {
+        assert_eq!(DisplayContent::from_pipeline(&ColorPipeline::REC709), DisplayContent::Sdr);
+        assert_eq!(DisplayContent::from_pipeline(&ColorPipeline { wide_gamut: true, ..ColorPipeline::REC709 }), DisplayContent::WideGamutSdr);
+        assert_eq!(DisplayContent::from_pipeline(&ColorPipeline { working: WorkingSpace::Rec2100Pq, ..ColorPipeline::REC709 }), DisplayContent::Hdr);
+        assert_eq!(DisplayContent::from_pipeline(&ColorPipeline { working: WorkingSpace::Rec2100Hlg, ..ColorPipeline::REC709 }), DisplayContent::Hdr);
+
+        assert_eq!(DisplayContent::from_color_space(ColorSpace::Rec709), DisplayContent::Sdr);
+        assert_eq!(DisplayContent::from_color_space(ColorSpace::SLog3SGamut3Cine), DisplayContent::Sdr);
+        assert_eq!(DisplayContent::from_color_space(ColorSpace::P3D65), DisplayContent::WideGamutSdr);
+        assert_eq!(DisplayContent::from_color_space(ColorSpace::Rec2020), DisplayContent::WideGamutSdr);
+        assert_eq!(DisplayContent::from_color_space(ColorSpace::Rec2100Pq), DisplayContent::Hdr);
+        assert_eq!(DisplayContent::from_color_space(ColorSpace::Rec2100Hlg), DisplayContent::Hdr);
+
+        // HDR content tracks live display headroom with HdrRollOff; wide-gamut SDR keeps headroom
+        // 1.0 with WideGamutSdrClip; ordinary Rec. 709 SDR stays on the SDR resolve/egui path.
+        assert!(!sequence_needs_hdr_present(&ColorPipeline::REC709));
+        assert!(sequence_needs_hdr_present(&ColorPipeline { wide_gamut: true, ..ColorPipeline::REC709 }));
+        assert!(sequence_needs_hdr_present(&ColorPipeline { working: WorkingSpace::Rec2100Pq, ..ColorPipeline::REC709 }));
+        assert!(sequence_needs_hdr_present(&ColorPipeline { working: WorkingSpace::Rec2100Hlg, ..ColorPipeline::REC709 }));
+        assert_eq!(hdr_mode_for_content(DisplayContent::Hdr, 4.0), (4.0, HdrPresentMode::HdrRollOff));
+        assert_eq!(hdr_mode_for_content(DisplayContent::Hdr, 2.0), (2.0, HdrPresentMode::HdrRollOff));
+        assert_eq!(hdr_mode_for_content(DisplayContent::WideGamutSdr, 4.0), (1.0, HdrPresentMode::WideGamutSdrClip));
+        assert_eq!(hdr_mode_for_content(DisplayContent::Sdr, 4.0), (1.0, HdrPresentMode::SdrClip));
+    }
+
+    #[test]
+    fn present_source_hdr_routes_sdr_to_egui_texture_and_clears_stale_fallback_across_documents() {
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        let key_a = FrameKey {
+            target: Target::ItemHdr(filmcraft_project::ItemId(1), crate::frames::hdr_graphics_white_key(203.0)),
+            frame: 0,
+            size: 1000,
+            revision: 1,
+            draft: false,
+        };
+        let sdr_img =
+            crate::frames::HdrImage { image: std::sync::Arc::new(filmcraft_render::Image::filled(4, 4, [1.5, 0.5, 0.0, 1.0])), content: DisplayContent::Sdr };
+        app.frames.insert_hdr_for_test(key_a, sdr_img);
+        let lookup = FrameLookup { key: key_a, back: crate::frames::Lookback::backward(0), asked: &[], recent: None };
+
+        // DisplayContent::Sdr must present via MonitorFrame::Sdr (clamped + sRGB-encoded before filtering).
+        let (frame, shown_key) = present_source_hdr(&mut app, &ctx, "monitor-source", &lookup, 2.0);
+        assert!(matches!(frame, Some(MonitorFrame::Sdr(_))), "ordinary SDR source frame must use SDR texture path");
+        assert_eq!(shown_key, Some(key_a));
+
+        // Opening a new document (file.newProject + sync_pool) clears the named texture and any
+        // retained HDR uploads so an uncached clip in the new project shows no pixels from project A.
+        app.session.execute("file.newProject", serde_json::json!({"name": "Project B"})).expect("new project");
+        app.sync_pool();
+        let key_b = FrameKey { frame: 1, ..key_a };
+        let lookup_b = FrameLookup { key: key_b, back: crate::frames::Lookback::backward(0), asked: &[], recent: None };
+        let (frame_b, shown_b) = present_source_hdr(&mut app, &ctx, "monitor-source", &lookup_b, 2.0);
+        assert!(frame_b.is_none() && shown_b.is_none(), "new project must not display previous project's Source frame");
+    }
 }

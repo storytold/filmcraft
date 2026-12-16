@@ -433,3 +433,97 @@ fn a_wrong_stored_media_width_does_not_blow_up_effect_sizes() {
     let _ = r.frame(s, Tick::ZERO);
     assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
 }
+
+#[test]
+fn nested_wide_gamut_and_rec709_sequences_convert_working_primaries_into_parent() {
+    use filmcraft_color::{ColorPipeline, DisplayTarget};
+    use filmcraft_geom::Vec2;
+    use filmcraft_project::graphic::new_shape_layer;
+
+    let mut r = Rig::new();
+    let rate = FrameRate::FPS_24;
+    let wide_pipe = ColorPipeline { wide_gamut: true, ..ColorPipeline::REC709 };
+
+    // Red graphic clip + red ColorMatte for parity check.
+    let gfx = r.p.add_item("red-gfx", Label::Rose, ItemKind::Graphic { width: 32, height: 32, rate }, None);
+    let matte = r.matte(RED, 32, 32);
+
+    let add_red_graphic = |rig: &mut Rig, seq: ItemId| {
+        let clip_id = rig.put(seq, gfx, 24);
+        let mut shape = new_shape_layer(0, Vec2::new(16.0, 16.0), Vec2::new(32.0, 32.0), vec![]);
+        shape.params.get_mut("fill_color").unwrap().value = ParamValue::Color(RED);
+        rig.clip(seq, clip_id).effects.push(shape);
+    };
+
+    // Case 1: wide-gamut (BT.2020) child nested inside plain Rec. 709 (BT.709) parent.
+    let child_wide_gfx =
+        r.p.new_sequence("child-wide-gfx", SequenceSettings { width: 32, height: 32, frame_rate: rate, color: wide_pipe, ..Default::default() }, 1, 0, None);
+    add_red_graphic(&mut r, child_wide_gfx);
+    let child_wide_matte =
+        r.p.new_sequence("child-wide-matte", SequenceSettings { width: 32, height: 32, frame_rate: rate, color: wide_pipe, ..Default::default() }, 1, 0, None);
+    r.put(child_wide_matte, matte, 24);
+
+    let parent_709_gfx = r.seq("parent-709-gfx", 32, 32, rate);
+    r.put(parent_709_gfx, child_wide_gfx, 24);
+    let parent_709_matte = r.seq("parent-709-matte", 32, 32, rate);
+    r.put(parent_709_matte, child_wide_matte, 24);
+
+    // Even with HDR monitoring disabled (DisplayTarget::Sdr), the red graphic and matte in a
+    // wide-gamut child must convert back from BT.2020 into the Rec. 709 parent as exact [1,0,0,1].
+    for opts in [RenderOptions::default(), RenderOptions { display_target: DisplayTarget::HdrScRgb { headroom: None }, ..Default::default() }] {
+        let gfx_px = render_sequence(&r.p, parent_709_gfx, Tick::ZERO, opts, &r.map).get(16, 16);
+        let matte_px = render_sequence(&r.p, parent_709_matte, Tick::ZERO, opts, &r.map).get(16, 16);
+        assert!(close(gfx_px, RED), "wide-gamut child graphic in Rec.709 parent must stay pure red: {gfx_px:?}");
+        assert!(close(matte_px, RED), "wide-gamut child matte in Rec.709 parent must stay pure red: {matte_px:?}");
+    }
+
+    // Case 2: plain Rec. 709 child nested inside wide-gamut (BT.2020) parent.
+    let child_709 = r.seq("child-709", 32, 32, rate);
+    add_red_graphic(&mut r, child_709);
+    let parent_wide =
+        r.p.new_sequence("parent-wide", SequenceSettings { width: 32, height: 32, frame_rate: rate, color: wide_pipe, ..Default::default() }, 1, 0, None);
+    r.put(parent_wide, child_709, 24);
+    let out_sdr = render_sequence(&r.p, parent_wide, Tick::ZERO, RenderOptions::default(), &r.map).get(16, 16);
+    let out_hdr = render_sequence(
+        &r.p,
+        parent_wide,
+        Tick::ZERO,
+        RenderOptions { display_target: DisplayTarget::HdrScRgb { headroom: None }, ..Default::default() },
+        &r.map,
+    )
+    .get(16, 16);
+    assert!(close(out_sdr, RED), "Rec.709 child in wide-gamut parent SDR output must stay pure red: {out_sdr:?}");
+    assert!(close(out_hdr, RED), "Rec.709 child in wide-gamut parent HDR scRGB output must stay pure red: {out_hdr:?}");
+
+    // Case 3: equal-pipeline nesting (wide-gamut inside wide-gamut) preserves exact colour too.
+    let parent_wide_eq =
+        r.p.new_sequence("parent-wide-eq", SequenceSettings { width: 32, height: 32, frame_rate: rate, color: wide_pipe, ..Default::default() }, 1, 0, None);
+    r.put(parent_wide_eq, child_wide_gfx, 24);
+    let eq_px = render_sequence(&r.p, parent_wide_eq, Tick::ZERO, RenderOptions::default(), &r.map).get(16, 16);
+    assert!(close(eq_px, RED), "equal wide-gamut nest must stay pure red: {eq_px:?}");
+
+    // Case 4: wide-gamut multicam child in a plain Rec. 709 parent with an effect-backed graphic
+    // (zero-strength Gaussian Blur) must not bypass the return conversion in `plan::plan_frame`.
+    let child_wide_mc =
+        r.p.new_sequence("child-wide-mc", SequenceSettings { width: 32, height: 32, frame_rate: rate, color: wide_pipe, ..Default::default() }, 1, 0, None);
+    let mc_gfx_clip = r.put(child_wide_mc, gfx, 24);
+    let mut shape = new_shape_layer(0, Vec2::new(16.0, 16.0), Vec2::new(32.0, 32.0), vec![]);
+    shape.params.get_mut("fill_color").unwrap().value = ParamValue::Color(RED);
+    r.clip(child_wide_mc, mc_gfx_clip).effects.push(shape);
+    let blur = filmcraft_project::find_effect("gaussian_blur").unwrap().instance();
+    r.clip(child_wide_mc, mc_gfx_clip).effects.push(blur);
+    {
+        let s = r.p.sequence_mut(child_wide_mc).unwrap();
+        s.multicam = Some(s.cameras());
+    }
+    let parent_709_mc = r.seq("parent-709-mc", 32, 32, rate);
+    let mc_clip_id = r.put(parent_709_mc, child_wide_mc, 24);
+    r.clip(parent_709_mc, mc_clip_id).multicam = Some(filmcraft_project::MulticamSel { enabled: true, angle: 0 });
+    for opts in [RenderOptions::default(), RenderOptions { display_target: DisplayTarget::HdrScRgb { headroom: None }, ..Default::default() }] {
+        let direct = render_sequence(&r.p, parent_709_mc, Tick::ZERO, opts, &r.map).get(16, 16);
+        let fp = plan::plan_frame(&r.p, parent_709_mc, Tick::ZERO, opts, plan::DeviceCaps::ALL, &r.map);
+        let planned = plan::execute_cpu(&fp).get(16, 16);
+        assert!(close(direct, RED), "direct multicam render must stay pure red: {direct:?}");
+        assert!(close(planned, RED), "planned multicam render must convert back to parent primaries: {planned:?}");
+    }
+}

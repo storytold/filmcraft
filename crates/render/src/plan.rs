@@ -316,8 +316,11 @@ pub fn is_cpu_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOpti
 }
 
 /// The frames [`plan_frame`] does not plan: an HDR / wide-gamut sequence composites and converts
-/// on the CPU, and so does a frame with an adjustment layer the device (`caps`) can't run or a
-/// complex transition anywhere at `t` (whole-frame fallback).
+/// on the CPU (producing [`FramePlan::Image`] with full linear scRGB float when
+/// `opts.display_target` is [`filmcraft_color::DisplayTarget::HdrScRgb`]), while plain Rec. 709
+/// sequences stay on the GPU layer path (`FramePlan::Layers` / `FramePlan::Composite`) unless an
+/// adjustment layer the device (`caps`) can't run or a complex transition forces a whole-frame
+/// fallback.
 fn whole_frame_on_cpu(project: &Project, seq: &Sequence, t: Tick, scale: f32, caps: DeviceCaps) -> bool {
     !seq.settings.color.is_plain() || !layered_at(project, seq, t, scale, caps)
 }
@@ -534,10 +537,11 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
     let mt = item.effect_time_at(t);
     let (op, own) = crate::opacity_blend(item, mt);
     let bl = blend.unwrap_or(own);
-    // A multi-camera clip that only shows its angle (no effects, untransformed, same frame size)
-    // draws the angle's clip directly: no CPU pass over the nested sequence.
+    // A multi-camera clip that only shows its angle (no effects, untransformed, same frame size
+    // and colour pipeline) draws the angle's clip directly: no CPU pass over the nested sequence.
     if let Some(ItemKind::Sequence(nested)) = project.item(item.item).map(|p| &p.kind)
         && nest < crate::MAX_NEST_DEPTH
+        && nested.settings.color == seq.settings.color
         && let Some(angle) = item.multicam_angle(nested)
         && !(opts.effects && item.has_standard_effects())
         && !item.has_opacity_masks()

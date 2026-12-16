@@ -230,6 +230,45 @@ impl Default for ColorPrefs {
     }
 }
 
+impl ColorPrefs {
+    /// Settings ▸ Color ▸ HDR Graphics White (cd/m²), defaulting to BT.2408 reference white (`203`).
+    pub fn hdr_graphics_white_nits(&self) -> f32 {
+        filmcraft_color::parse_hdr_graphics_white_nits(&self.hdr_graphics_white)
+    }
+}
+
+/// Environment variable overriding Settings ▸ Color ▸ Extended Dynamic Range Monitoring at startup
+/// (`"1"`/`"true"`/`"on"` forces on; `"0"`/`"false"`/`"off"` forces off).
+pub const HDR_DISPLAY_ENV: &str = "FILMCRAFT_HDR_DISPLAY";
+
+/// Whether Extended Dynamic Range display presentation should be enabled, honouring an optional
+/// [`HDR_DISPLAY_ENV`] override (`"0"`/`"false"`/`"off"` → `false`; `"1"`/`"true"`/`"on"` →
+/// `true`; `None`/other → `pref_extended_dynamic_range`).
+pub fn hdr_display_enabled(pref_extended_dynamic_range: bool, env_override: Option<&str>) -> bool {
+    let Some(raw) = env_override else {
+        return pref_extended_dynamic_range;
+    };
+    let s = raw.trim();
+    if s == "0" || s.eq_ignore_ascii_case("false") || s.eq_ignore_ascii_case("off") {
+        false
+    } else if s == "1" || s.eq_ignore_ascii_case("true") || s.eq_ignore_ascii_case("on") {
+        true
+    } else {
+        pref_extended_dynamic_range
+    }
+}
+
+/// Read `color.extendedDynamicRange` from `<data_dir>/preferences.json` using the same
+/// [`crate::autosave::Preferences::load`] decoder that [`crate::Session`] uses (returning `false`
+/// if `data_dir` is `None` or the file is missing or invalid), so the desktop host configures
+/// `prefer_hdr` consistently with Settings ▸ Color.
+pub fn read_extended_dynamic_range(data_dir: Option<&std::path::Path>) -> bool {
+    let Some(dir) = data_dir else {
+        return false;
+    };
+    crate::autosave::Preferences::load(&dir.join("preferences.json")).color.extended_dynamic_range
+}
+
 /// Settings ▸ Graphics (Text, Shapes, Closed Captions).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
