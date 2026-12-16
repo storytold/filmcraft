@@ -766,9 +766,10 @@ fn version_number_toggle_names_the_export() {
         json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "clip", "range": "custom", "customStart": 0.0, "customEnd": 0.25}}),
     );
     d.frames(3);
-    let output = |d: &mut Driver| d.find_element("export.summary.output").unwrap()["label"].as_str().unwrap().to_string();
-    let plain = d.path("clip.wav");
-    let version = |n: u32| Path::new(&plain).with_file_name(format!("clip_r{n}.wav")).to_string_lossy().to_string();
+    // paths, not strings: on Windows the page writes `\` where the test folder has `/`
+    let output = |d: &mut Driver| PathBuf::from(d.find_element("export.summary.output").unwrap()["label"].as_str().unwrap());
+    let plain = PathBuf::from(d.path("clip.wav"));
+    let version = |n: u32| plain.with_file_name(format!("clip_r{n}.wav"));
     // off: the name as it was typed, and no number to type
     assert_eq!(output(&mut d), plain);
     assert!(!version_number_ticked(&d));
@@ -798,7 +799,7 @@ fn version_number_toggle_names_the_export() {
     // Send to Queue queues that name, and the page moves on: the queue holds it now
     d.click("export.sendToQueue");
     let queued = d.queue();
-    assert_eq!((queued.len(), queued[0]["path"].clone()), (1, json!(version(2))), "{queued:?}");
+    assert_eq!((queued.len(), queued[0]["path"].as_str().map(PathBuf::from)), (1, Some(version(2))), "{queued:?}");
     d.wait_until("the version after the queued one", |d| output(d) == version(3));
     // a typed number names the file, for one export
     d.click("export.versionNumber.number");
@@ -817,7 +818,7 @@ fn version_number_toggle_names_the_export() {
     assert_eq!(d.app().ui.export.version_typed, None, "a typed number is used once");
     d.wait_until("the next free version after the typed one", |d| output(d) == version(8));
     assert_eq!(std::fs::read(version(1)).unwrap(), b"earlier", "no export wrote over the file that was there");
-    assert!(!Path::new(&plain).exists());
+    assert!(!plain.exists());
     // by keyboard: Tab goes from File Name to the check box and on to the number; Space switches
     let focused = |d: &Driver, check_box: bool| {
         d.harness.query_all_by_label_contains("Version Number").any(|node| {
@@ -839,6 +840,7 @@ fn version_number_toggle_names_the_export() {
     assert!(!version_number_ticked(&d), "Space switches it off");
     assert_eq!(output(&mut d), plain);
     assert!(!d.has("export.versionNumber.number"));
+    assert!(focused(&d, true), "the check box keeps the focus when the name above it changes");
     // an image sequence numbers its own files: the box is greyed and the page says why
     press(&mut d, "Space");
     d.ok("ui.set", json!({"export": {"preset": "PNG Sequence"}}));
@@ -846,7 +848,7 @@ fn version_number_toggle_names_the_export() {
     let check = d.find_element("export.versionNumber").unwrap();
     assert_eq!(check["enabled"], false, "{check}");
     assert!(d.has("export.versionNumber.reason"));
-    assert!(output(&mut d).ends_with("clip.png"), "{}", output(&mut d));
+    assert!(output(&mut d).ends_with("clip.png"), "{:?}", output(&mut d));
 }
 
 /// Quick Export follows the Media setting: its Version Number box starts ticked and the export
