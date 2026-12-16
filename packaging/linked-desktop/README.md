@@ -2,6 +2,12 @@
 
 This binary starts FilmCraft with a built-in EffectCraft composition renderer. The two applications retain independent workspaces. This packaging workspace is the only one that links both. It builds from source while the shared library and application changes are in review.
 
+## Standalone and linked builds
+
+FilmCraft builds independently with `cargo build --locked -p filmcraft`. Its workspace resolves the upstream dependency pin without a local override. Enabling `linked-preview` exposes the host interface. A standalone executable has no composition backend and rejects `--linked-composition` explicitly.
+
+The combined executable registers its backend with `filmcraft::run_with_link` before the window opens. Only this packaging workspace depends on `craft-gpu-link`. FilmCraft selects the device, limits the number of lanes and schedules them. The adapter passes the original queue, storage buffers, timing and cancellation callbacks through to the shared client. The EC provider retains a device cache for the lifetime of the desktop. No project selects a binary. A parameter-only worker can be requested by setting both `FILMCRAFT_LINK_PROJECT` and `FILMCRAFT_LINK_WORKER` in the launcher environment. An explicit composition argument always selects the built-in renderer.
+
 ## Build and run
 
 Use the Windows prerequisites of both apps. Place the matching checkouts side by side as `filmcraft`, `effectcraft` and `craft-libs`. The library checkout must provide `crates/gpu-link`. Build from the FilmCraft repository root.

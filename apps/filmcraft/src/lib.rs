@@ -197,41 +197,20 @@ fn reject_nightly_cli_overrides(nightly: bool, launch: &Launch) {
     }
 }
 
-/// Run the normal desktop with a suite-provided composition source. The
-/// provider can capture a device cache or project selection. Only a weak
-/// reference survives desktop shutdown. No project can install a provider.
+/// The embedding desktop supplies the GPU composition backend at startup.
+/// FilmCraft controls device selection, memory admission and scheduling.
 #[cfg(all(windows, feature = "linked-preview"))]
-pub fn run_with_frame_source<F>(open: F) -> eframe::Result
-where
-    F: Fn(&std::path::Path, &eframe::wgpu::Adapter, &eframe::wgpu::Device, &eframe::wgpu::Queue) -> Result<craft_gpu_link::FrameSource, String>
-        + Send
-        + Sync
-        + 'static,
-{
-    use eframe::wgpu;
-    type Provider = dyn Fn(&std::path::Path, &wgpu::Adapter, &wgpu::Device, &wgpu::Queue) -> Result<craft_gpu_link::FrameSource, String> + Send + Sync;
-    static PROVIDER: OnceLock<std::sync::Weak<Provider>> = OnceLock::new();
-    let owner: Arc<Provider> = Arc::new(open);
-    if PROVIDER.set(Arc::downgrade(&owner)).is_err() {
-        return Err(eframe::Error::AppCreation("frame source already registered".into()));
-    }
-    run_with_renderer(|path, adapter, device, queue| {
-        let open = PROVIDER.get().and_then(std::sync::Weak::upgrade).ok_or("composition provider unavailable")?;
-        Ok(Box::new(open(path, adapter, device, queue)?))
-    })
-}
+pub mod link;
 
-/// Register a statically linked renderer before device creation. No project
-/// can choose code to load or replace a registered provider.
 #[cfg(all(windows, feature = "linked-preview"))]
-pub fn run_with_renderer(open: craft_gpu_link::OpenRenderer) -> eframe::Result {
-    if RENDERER.set(open).is_err() {
-        return Err(eframe::Error::AppCreation("renderer already registered".into()));
+pub fn run_with_link(connect: link::Connect) -> eframe::Result {
+    if CONNECT.set(connect).is_err() {
+        return Err(eframe::Error::AppCreation("composition backend already registered".into()));
     }
     run()
 }
 #[cfg(all(windows, feature = "linked-preview"))]
-static RENDERER: OnceLock<craft_gpu_link::OpenRenderer> = OnceLock::new();
+static CONNECT: OnceLock<link::Connect> = OnceLock::new();
 
 /// Run the desktop inside an embedding executable with the same startup checks.
 pub fn run() -> eframe::Result {
@@ -264,7 +243,7 @@ pub fn run() -> eframe::Result {
         Ok(Cli::Run(l)) => l,
         Ok(Cli::Help) => {
             #[cfg(all(windows, feature = "linked-preview"))]
-            if RENDERER.get().is_some() {
+            if CONNECT.get().is_some() {
                 tell(
                     &format!(
                         "{}  --linked-composition <file>  overlay a saved composition in preview and encoded video exports for this session\n",
@@ -289,7 +268,7 @@ pub fn run() -> eframe::Result {
     reject_nightly_cli_overrides(nightly, &launch);
     #[cfg(all(windows, feature = "linked-preview"))]
     if let Some(path) = launch.linked_composition.as_mut() {
-        if RENDERER.get().is_none() {
+        if CONNECT.get().is_none() {
             return Err(eframe::Error::AppCreation("linked composition requires a registered renderer".into()));
         }
         *path = std::path::absolute(&*path).map_err(|e| eframe::Error::AppCreation(e.into()))?;

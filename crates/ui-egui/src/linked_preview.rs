@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 mod resume;
 mod worker;
 
-use craft_gpu_link::Client;
+use crate::link::{self, Client};
 
 // An older revision, a different scale or a direction change must never
 // trigger a prediction for the wrong frame.
@@ -222,8 +222,8 @@ impl Session {
         self.lanes.iter().all(|l| l.client.receives_frames())
     }
 
-    fn transfers(&self) -> craft_gpu_link::Transfers {
-        let mut total = craft_gpu_link::Transfers::default();
+    fn transfers(&self) -> link::Transfers {
+        let mut total = link::Transfers::default();
         for lane in &self.lanes {
             total.add(lane.client.transfers());
         }
@@ -520,7 +520,7 @@ impl FilmcraftApp {
             link.last_paint = None;
         }
         let mut finished = None;
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> craft_gpu_link::Result<()> {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> link::Result<()> {
             if g.broken.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err("GPU unavailable".into());
             }
@@ -558,7 +558,7 @@ impl FilmcraftApp {
                 let poll_started = Instant::now();
                 let mut phases = None;
                 if !lane.client.poll_timed(
-                    |buffer| {
+                    &mut |buffer| {
                         if current {
                             display = match &p.output {
                                 Some(output) => output.get().cloned(),
@@ -566,7 +566,7 @@ impl FilmcraftApp {
                             };
                         }
                     },
-                    |times| phases = Some(times),
+                    &mut |times| phases = Some(times),
                 )? {
                     continue;
                 }
@@ -692,10 +692,10 @@ impl FilmcraftApp {
                 let tick = rate.tick_of(request.frame).0;
                 if let Some(delivered) = lane.replies.submit() {
                     let repaint = ctx.clone();
-                    lane.client.on_preview_ready(move || {
+                    lane.client.on_preview_ready(Box::new(move || {
                         delivered();
                         repaint.request_repaint();
-                    });
+                    }));
                 }
                 let publish = Instant::now();
                 let (size, output) = if playing
@@ -708,8 +708,9 @@ impl FilmcraftApp {
                     let output = worker.submit(&mut lane.client, tick, link.revision, size, source.clone())?;
                     (size, Some(output))
                 } else {
-                    let size =
-                        lane.client.begin(tick, link.revision, |buffer| g.compositor.render_linear_prepared(&source.plan, Some(&source.prepared), buffer))?;
+                    let size = lane
+                        .client
+                        .begin(tick, link.revision, &mut |buffer| g.compositor.render_linear_prepared(&source.plan, Some(&source.prepared), buffer))?;
                     (size, None)
                 };
                 lane.pending = Some(Pending {

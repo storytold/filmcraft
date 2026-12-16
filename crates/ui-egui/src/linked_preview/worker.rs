@@ -1,7 +1,7 @@
 //! Submit both FilmCraft passes on the composition thread. Only that thread
 //! touches its private accumulator. The monitor receives an immutable view.
 use crate::frames::GpuPlan;
-use craft_gpu_link::Client;
+use crate::link::{self, Client};
 use eframe::wgpu::TextureView;
 use filmcraft_frame::PixelData;
 use filmcraft_gpu::GpuCompositor;
@@ -81,7 +81,7 @@ impl Renderer {
         Self { compositor: Arc::new(Mutex::new(monitor.playback_worker())), totals }
     }
 
-    pub(super) fn submit(&self, client: &mut Client, tick: i64, revision: u64, size: (u32, u32), plan: Arc<GpuPlan>) -> craft_gpu_link::Result<Output> {
+    pub(super) fn submit(&self, client: &mut Client, tick: i64, revision: u64, size: (u32, u32), plan: Arc<GpuPlan>) -> link::Result<Output> {
         let output = Output::default();
         let result = output.clone();
         let input = self.compositor.clone();
@@ -92,7 +92,7 @@ impl Renderer {
             tick,
             revision,
             size,
-            move |buffer| {
+            Box::new(move |buffer| {
                 let Ok(mut g) = input.try_lock() else { return false };
                 let start = Instant::now();
                 let before = counters(&g);
@@ -103,15 +103,15 @@ impl Renderer {
                 written.write_ns.fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
                 written.inputs.fetch_add(1, Relaxed);
                 actual == Some(size)
-            },
-            move |buffer| {
+            }),
+            Box::new(move |buffer| {
                 let Ok(mut g) = display.try_lock() else { return false };
                 let start = Instant::now();
                 let Some(view) = g.display_playback_buffer(size.0, size.1, buffer) else { return false };
                 finished.finish_ns.fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
                 finished.outputs.fetch_add(1, Relaxed);
                 result.set(view).is_ok()
-            },
+            }),
         )?;
         Ok(output)
     }

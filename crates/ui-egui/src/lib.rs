@@ -470,6 +470,8 @@ pub struct FilmcraftApp {
 }
 
 #[cfg(all(windows, feature = "linked-preview"))]
+pub mod link;
+#[cfg(all(windows, feature = "linked-preview"))]
 mod linked_preview;
 #[cfg(not(target_arch = "wasm32"))]
 mod program_worker;

@@ -105,52 +105,19 @@ pub fn enable_mf_vulkan(options: &mut eframe::NativeOptions) {
 }
 
 #[cfg(all(windows, feature = "linked-preview"))]
-pub(super) type LinkedPreview = Result<(Vec<craft_gpu_link::Client>, std::path::PathBuf), String>;
-
-/// The host chooses the integration at startup. An external worker can
-/// only service the separate parameter-only template.
-#[cfg(all(windows, feature = "linked-preview"))]
-pub(super) enum LinkSource {
-    Renderer(eframe::egui_wgpu::wgpu::Adapter, craft_gpu_link::OpenRenderer),
-    Worker(std::path::PathBuf),
-}
-
-#[cfg(all(windows, feature = "linked-preview"))]
-pub(super) fn linked_worker(source: &LinkSource, project: &Path) -> Result<craft_gpu_link::Source, String> {
-    let worker = match source {
-        LinkSource::Renderer(adapter, open) => {
-            if !project.is_absolute() || !project.is_file() {
-                return Err("invalid absolute composition path".into());
-            }
-            return Ok(craft_gpu_link::Source::Resident { adapter: adapter.clone(), open: *open, project: project.into() });
-        }
-        LinkSource::Worker(path) => path,
-    };
-    if !worker.is_absolute() || !project.is_absolute() || !worker.is_file() || !project.is_file() {
-        return Err("linked preview requires absolute worker and composition paths".into());
-    }
-    let mut command = std::process::Command::new(worker);
-    command
-        .arg("--linked-preview-worker")
-        .arg(project)
-        .env_remove("FILMCRAFT_CONTROL_TOKEN")
-        .env_remove("EFFECTCRAFT_CONTROL_TOKEN")
-        .env_remove("FILMCRAFT_LINK_TIMING")
-        .env_remove("FILMCRAFT_LINK_EXPORT_TIMING");
-    Ok(command.into())
-}
+pub(super) type LinkedPreview = Result<(Vec<crate::link::Client>, std::path::PathBuf), String>;
 
 /// Keep the same physical adapter for initial preview, export and resumed preview.
 #[cfg(all(windows, feature = "linked-preview"))]
 #[derive(Clone, Copy)]
-pub(super) struct LinkAdapter {
+pub struct LinkAdapter {
     luid: Option<[u8; 8]>,
     integrated: bool,
 }
 
 #[cfg(all(windows, feature = "linked-preview"))]
 impl LinkAdapter {
-    pub(super) fn parallel_foreground_admission(self) -> impl FnOnce(u64) -> Result<(usize, std::sync::Arc<dyn Send + Sync>), String> {
+    pub fn parallel_foreground_admission(self) -> impl FnOnce(u64) -> Result<(usize, std::sync::Arc<dyn Send + Sync>), String> {
         move |frame| {
             let free = craft::platform::usage::sample().map(|s| s.available.saturating_sub(s.used));
             if parallel_foreground_fits_ram(free, frame) {
@@ -161,11 +128,11 @@ impl LinkAdapter {
         }
     }
 
-    pub(super) fn foreground_admission(self) -> impl FnOnce(u64, bool) -> Result<(usize, std::sync::Arc<dyn Send + Sync>), String> {
+    pub fn foreground_admission(self) -> impl FnOnce(u64, bool) -> Result<(usize, std::sync::Arc<dyn Send + Sync>), String> {
         move |frame, double| filmcraft_platform::media_foundation::reserve_foreground_export(self.luid, self.integrated, frame, double)
     }
 
-    pub(super) fn admission(self) -> impl FnOnce((u64, u64), bool, bool) -> Result<(usize, std::sync::Arc<dyn Send + Sync>), String> {
+    pub fn admission(self) -> impl FnOnce((u64, u64), bool, bool) -> Result<(usize, std::sync::Arc<dyn Send + Sync>), String> {
         move |sizes, export, double| {
             let double = double && (export || std::env::var("FILMCRAFT_LINK_PREVIEW_SLOTS").as_deref() != Ok("1"));
             filmcraft_platform::media_foundation::reserve_link(self.luid, self.integrated, sizes, export, double)
@@ -184,7 +151,7 @@ fn parallel_foreground_fits_ram(free: Option<u64>, frame: u64) -> bool {
 /// Use only explicitly supplied local paths. Never start a program named by a project.
 #[cfg(all(windows, feature = "linked-preview"))]
 pub fn linked_preview(options: &mut eframe::NativeOptions, mode: Mode, requested: Option<&Path>) -> Option<LinkedPreview> {
-    use craft_gpu_link::{Client, Host};
+    use crate::link::{Host, Operation};
     use eframe::egui_wgpu::{WgpuSetup, WgpuSetupExisting, wgpu};
     let project = requested.map(Path::to_path_buf).or_else(|| std::env::var_os("FILMCRAFT_LINK_PROJECT").map(Into::into))?;
     Some((|| {
@@ -208,11 +175,10 @@ pub fn linked_preview(options: &mut eframe::NativeOptions, mode: Mode, requested
             return Err("unsupported legacy Intel Vulkan driver".into());
         }
         let desc = (create.device_descriptor)(&adapter);
-        let worker = match super::RENDERER.get() {
-            Some(open) => LinkSource::Renderer(adapter.clone(), *open),
-            None => LinkSource::Worker(std::env::var_os("FILMCRAFT_LINK_WORKER").ok_or("missing local worker")?.into()),
-        };
-        let command = linked_worker(&worker, &project)?;
+        let connect = *super::CONNECT.get().ok_or("linked preview requires the linked desktop package")?;
+        // A CLI composition always uses the built-in renderer. A separate
+        // parameter worker requires explicit host environment configuration.
+        let worker = if requested.is_none() { std::env::var_os("FILMCRAFT_LINK_WORKER").map(Into::into) } else { None };
         // Only the video paths need Win32 memory import.
         let video = ["FILMCRAFT_MF_VULKAN", "FILMCRAFT_NVENC_VULKAN", "FILMCRAFT_AMF_VULKAN"].iter().any(|key| std::env::var(key).as_deref() == Ok("1"));
         let selected = LinkAdapter { luid: filmcraft_platform::amf::vulkan_luid(&adapter), integrated: info.device_type == wgpu::DeviceType::IntegratedGpu };
@@ -225,13 +191,13 @@ pub fn linked_preview(options: &mut eframe::NativeOptions, mode: Mode, requested
         } else {
             request()?
         };
-        let host = Host::new(device.clone(), queue.clone()).with_timing(std::env::var_os("FILMCRAFT_LINK_TIMING").map(Into::into));
-        let clients = Client::connect_preview_cancellable(host.clone(), command, || false, selected.admission()).map_err(|e| e.to_string())?;
+        let host = Host { device: device.clone(), queue: queue.clone(), adapter: adapter.clone(), budget: selected, worker, connect };
+        let clients = host.open(&project, Operation::Preview, &|| false)?;
         if let Some(luid) = selected.luid {
             filmcraft_platform::media_foundation::select_video_adapter(luid)?;
         }
         if filmcraft_export::linked_composition_required() {
-            super::linked_export::install(host, selected, worker, project.clone());
+            super::linked_export::install(host, project.clone());
         }
         options.wgpu_options.wgpu_setup = WgpuSetupExisting { instance, adapter, device, queue }.into();
         Ok((clients, project))

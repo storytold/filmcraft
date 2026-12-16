@@ -1,7 +1,7 @@
 //! Budgeted export workers for the current composition. Preview retains its own
 //! session and never waits on the export lock. Both use the window device.
-use super::graphics::{LinkAdapter, LinkSource, LinkedPreview, linked_worker};
-use craft_gpu_link::{Client, Host};
+use super::graphics::LinkedPreview;
+use super::link::{Client, Host, Operation};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{
@@ -11,8 +11,6 @@ use std::sync::{
 
 struct Config {
     host: Host,
-    adapter: LinkAdapter,
-    worker: LinkSource,
     project: PathBuf,
     session: Mutex<Option<Arc<Session>>>,
 }
@@ -137,8 +135,8 @@ impl Drop for Session {
 
 static CONFIG: OnceLock<Config> = OnceLock::new();
 
-pub(super) fn install(host: Host, adapter: LinkAdapter, worker: LinkSource, project: PathBuf) {
-    let _ = CONFIG.set(Config { host, adapter, worker, project, session: Default::default() });
+pub(super) fn install(host: Host, project: PathBuf) {
+    let _ = CONFIG.set(Config { host, project, session: Default::default() });
 }
 
 pub(super) fn installed() -> bool {
@@ -162,9 +160,7 @@ pub(super) fn resume() -> Option<OpenJob> {
         if cancelled.load(Ordering::Acquire) {
             return Err("preview superseded by export".into());
         }
-        let command = linked_worker(&cfg.worker, &cfg.project)?;
-        let clients = Client::connect_preview_cancellable(cfg.host.clone(), command, || cancelled.load(Ordering::Acquire), cfg.adapter.admission())
-            .map_err(|e| e.to_string())?;
+        let clients = cfg.host.open(&cfg.project, Operation::Preview, &|| cancelled.load(Ordering::Acquire))?;
         Ok((clients, cfg.project.clone()))
     }))
 }
@@ -185,10 +181,7 @@ fn snapshot(cfg: &Config) -> Option<Vec<u8>> {
     use std::io::Read;
     // Match the selected EC loader. A finished scene can exceed the old
     // template limit and must still export after a successful preview.
-    let limit = match &cfg.worker {
-        LinkSource::Renderer(..) => 16 * 1024 * 1024,
-        LinkSource::Worker(_) => 4 * 1024 * 1024,
-    };
+    let limit = if cfg.host.worker.is_none() { 16 * 1024 * 1024 } else { 4 * 1024 * 1024 };
     let file = std::fs::File::open(&cfg.project).ok()?;
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() || metadata.len() > limit {
@@ -226,7 +219,7 @@ pub(super) fn attach(mut renderer: filmcraft_gpu::ExportRenderer) -> Option<film
     };
     // A resident renderer produces its own complete picture. The separate
     // parameter evaluator still operates on a copy of the host video.
-    let resident = matches!(cfg.worker, LinkSource::Renderer(..));
+    let resident = cfg.host.worker.is_none();
     let foreground = resident && std::env::var("FILMCRAFT_LINK_VIDEO_ROUNDTRIP").as_deref() != Ok("1");
     renderer.set_linear_filter(move |compositor, plan, tick| {
         let started = std::time::Instant::now();
@@ -258,20 +251,18 @@ pub(super) fn attach(mut renderer: filmcraft_gpu::ExportRenderer) -> Option<film
                     Ok("2") => true,
                     _ => resident,
                 };
-                let command = linked_worker(&cfg.worker, &cfg.project)?;
-                let host = cfg.host.clone().with_timing(std::env::var_os("FILMCRAFT_LINK_EXPORT_TIMING").map(PathBuf::from));
                 let cancelled = || filmcraft_export::render_cancelled() || session.lanes.retired();
                 // Keep the shared worker as the control. A second renderer
                 // owns another scene and is subject to separate admission.
                 let parallel = foreground && double && std::env::var("FILMCRAFT_LINK_RENDERERS").as_deref() == Ok("2");
-                let clients = if parallel {
-                    Client::connect_parallel_foreground_export_cancellable(host, command, cancelled, cfg.adapter.parallel_foreground_admission())
+                let operation = if parallel {
+                    Operation::ParallelForeground
                 } else if foreground {
-                    Client::connect_foreground_export_cancellable(host, command, double, cancelled, cfg.adapter.foreground_admission())
+                    Operation::Foreground { double }
                 } else {
-                    Client::connect_export_cancellable(host, command, double, cancelled, cfg.adapter.admission())
-                }
-                .map_err(|e| e.to_string())?;
+                    Operation::Export { double }
+                };
+                let clients = cfg.host.open(&cfg.project, operation, &cancelled)?;
                 if clients.is_empty() || snapshot(cfg).as_ref() != Some(&session.contents) {
                     return Err("linked project changed at startup".into());
                 }
@@ -296,16 +287,16 @@ pub(super) fn attach(mut renderer: filmcraft_gpu::ExportRenderer) -> Option<film
         if foreground {
             client.begin_foreground_export(tick.0, 1, frame.size()).map_err(|e| e.to_string())?;
         } else {
-            client.begin(tick.0, 1, |output| frame.publish(output)).map_err(|e| e.to_string())?;
+            client.begin(tick.0, 1, &mut |output| frame.publish(output)).map_err(|e| e.to_string())?;
         }
         let publish = published.elapsed().as_nanos() as u64;
         let mut composed = false;
         let (reply, submit) = client
             .finish_cancellable(
-                || filmcraft_export::render_cancelled() || session.lanes.retired(),
-                |src| {
+                &|| filmcraft_export::render_cancelled() || session.lanes.retired(),
+                Box::new(|src| {
                     composed = if foreground { frame.overlay(src) } else { frame.replace(src) };
-                },
+                }),
             )
             .map_err(|e| e.to_string())?;
         let t = client.last_transfers();

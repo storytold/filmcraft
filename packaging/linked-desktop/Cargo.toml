@@ -17,9 +17,6 @@ craft-gpu-link = { path = "../../../craft-libs/crates/gpu-link", features = ["ho
 wgpu = "30.0.1"
 effectcraft-linked-render = { path = "../../../effectcraft/crates/linked-render" }
 
-[patch."https://github.com/storytold/craft-libs"]
-craft-gpu-link = { path = "../../../craft-libs/crates/gpu-link" }
-
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
