@@ -29,6 +29,28 @@ pub const EASINGS: &[&str] = &["Linear", "Ease In", "Ease Out", "Ease In and Out
 pub const ECHO_OPERATORS: &[&str] = &["Add", "Maximum", "Minimum", "Screen", "Composite In Back", "Composite In Front", "Blend"];
 pub const SIMPLE_BLEND: &[&str] = &["Normal", "Add", "Screen", "Multiply", "Overlay"];
 
+/// Color, longitude and latitude IDs in point order. Inactive points retain their keys.
+pub const VR_GRADIENT_POINTS: [[&str; 3]; 8] = [
+    ["c1", "p1_lon", "p1_lat"],
+    ["c2", "p2_lon", "p2_lat"],
+    ["c3", "p3_lon", "p3_lat"],
+    ["c4", "p4_lon", "p4_lat"],
+    ["c5", "p5_lon", "p5_lat"],
+    ["c6", "p6_lon", "p6_lat"],
+    ["c7", "p7_lon", "p7_lat"],
+    ["c8", "p8_lon", "p8_lat"],
+];
+
+impl super::EffectInstance {
+    /// The count selector is zero-based. Projects made before it had three active points.
+    pub fn vr_gradient_point_count(&self) -> usize {
+        match self.param("point_count").map(|p| &p.value) {
+            Some(ParamValue::Choice(index)) => (*index as usize).min(VR_GRADIENT_POINTS.len() - 1) + 1,
+            _ => 3,
+        }
+    }
+}
+
 const LIGHT_TYPES: &[&str] = &["None", "Directional", "Omni", "Spotlight"];
 /// Per-light parameter ids of Lighting Effects: (type, color, center, major, minor, angle, intensity, focus).
 pub const LIGHT_IDS: [[&str; 8]; 5] = [
@@ -71,6 +93,7 @@ pub fn auto_point(effect: &str, param: &str) -> Option<(f64, f64)> {
         ("checkerboard", "anchor") => (0.0, 0.0),
         ("write_on", "brush") => (0.5, 0.5),
         ("volumetric_rays", "center") => (0.5, 0.25),
+        ("lens_flare", "center") => (0.3, 0.3),
         ("four_color_gradient", "p1") => (0.25, 0.25),
         ("four_color_gradient", "p2") => (0.75, 0.25),
         ("four_color_gradient", "p3") => (0.25, 0.75),
@@ -86,16 +109,16 @@ fn lighting_effects() -> EffectDef {
         ps.push(grp(ch(ids[0], "Light Type", LIGHT_TYPES, if i == 0 { 3 } else { 0 }), g));
         ps.push(grp(col(ids[1], "Light Color", [1.0, 1.0, 1.0, 1.0]), g));
         ps.push(grp(pt(ids[2], "Center", f64::NAN, f64::NAN), g));
-        ps.push(grp(fs(ids[3], "Major Radius", 20.0, (0.0, 100.0), (0.0, 100.0), "", 1), g));
+        ps.push(grp(fs(ids[3], "Major Radius", 30.0, (0.0, 100.0), (0.0, 100.0), "", 1), g));
         ps.push(grp(fs(ids[4], "Minor Radius", 20.0, (0.0, 100.0), (0.0, 100.0), "", 1), g));
-        ps.push(grp(ang(ids[5], "Angle", 0.0), g));
-        ps.push(grp(fs(ids[6], "Intensity", 20.0, (-100.0, 100.0), (-100.0, 100.0), "", 1), g));
+        ps.push(grp(ang(ids[5], "Angle", 225.0), g));
+        ps.push(grp(fs(ids[6], "Intensity", 30.0, (-100.0, 100.0), (-100.0, 100.0), "", 1), g));
         ps.push(grp(f(ids[7], "Focus", 50.0, 0.0, 100.0, ""), g));
     }
     ps.push(col("ambient_color", "Ambience Light Color", [1.0, 1.0, 1.0, 1.0]));
     ps.push(fs("ambient", "Ambience Intensity", 20.0, (-100.0, 100.0), (-100.0, 100.0), "", 1));
     ps.push(fs("gloss", "Surface Gloss", 0.0, (-100.0, 100.0), (-100.0, 100.0), "", 1));
-    ps.push(fs("material", "Surface Material", 0.0, (-100.0, 100.0), (-100.0, 100.0), "", 1));
+    ps.push(fs("material", "Surface Material", 45.0, (-100.0, 100.0), (-100.0, 100.0), "", 1));
     ps.push(fs("exposure", "Exposure", 0.0, (-100.0, 100.0), (-100.0, 100.0), "", 1));
     ps.push(fs("bump_height", "Bump Height", 0.0, (-100.0, 100.0), (-100.0, 100.0), "", 1));
     ps.push(b("white_high", "White Is High", true));
@@ -126,6 +149,7 @@ fn immersive() -> Vec<EffectDef> {
             "vr_color_gradients",
             "VR Color Gradients",
             vec![
+                ch("point_count", "Point Count", &["1", "2", "3", "4", "5", "6", "7", "8"], 2),
                 col("c1", "Point 1 Color", [1.0, 0.25, 0.25, 1.0]),
                 fs("p1_lon", "Point 1 Longitude", -120.0, (-180.0, 180.0), (-180.0, 180.0), "°", 1),
                 fs("p1_lat", "Point 1 Latitude", 20.0, (-90.0, 90.0), (-90.0, 90.0), "°", 1),
@@ -135,6 +159,21 @@ fn immersive() -> Vec<EffectDef> {
                 col("c3", "Point 3 Color", [0.3, 0.4, 1.0, 1.0]),
                 fs("p3_lon", "Point 3 Longitude", 120.0, (-180.0, 180.0), (-180.0, 180.0), "°", 1),
                 fs("p3_lat", "Point 3 Latitude", 20.0, (-90.0, 90.0), (-90.0, 90.0), "°", 1),
+                col("c4", "Point 4 Color", [1.0, 0.85, 0.1, 1.0]),
+                fs("p4_lon", "Point 4 Longitude", -60.0, (-180.0, 180.0), (-180.0, 180.0), "°", 1),
+                fs("p4_lat", "Point 4 Latitude", -40.0, (-90.0, 90.0), (-90.0, 90.0), "°", 1),
+                col("c5", "Point 5 Color", [0.2, 1.0, 1.0, 1.0]),
+                fs("p5_lon", "Point 5 Longitude", 60.0, (-180.0, 180.0), (-180.0, 180.0), "°", 1),
+                fs("p5_lat", "Point 5 Latitude", 40.0, (-90.0, 90.0), (-90.0, 90.0), "°", 1),
+                col("c6", "Point 6 Color", [1.0, 0.3, 0.9, 1.0]),
+                fs("p6_lon", "Point 6 Longitude", 180.0, (-180.0, 180.0), (-180.0, 180.0), "°", 1),
+                fs("p6_lat", "Point 6 Latitude", -40.0, (-90.0, 90.0), (-90.0, 90.0), "°", 1),
+                col("c7", "Point 7 Color", [1.0, 1.0, 1.0, 1.0]),
+                fs("p7_lon", "Point 7 Longitude", 0.0, (-180.0, 180.0), (-180.0, 180.0), "°", 1),
+                fs("p7_lat", "Point 7 Latitude", 70.0, (-90.0, 90.0), (-90.0, 90.0), "°", 1),
+                col("c8", "Point 8 Color", [0.0, 0.0, 0.0, 1.0]),
+                fs("p8_lon", "Point 8 Longitude", 0.0, (-180.0, 180.0), (-180.0, 180.0), "°", 1),
+                fs("p8_lat", "Point 8 Latitude", -70.0, (-90.0, 90.0), (-90.0, 90.0), "°", 1),
                 f("blend", "Blend", 50.0, 1.0, 100.0, ""),
                 pct("opacity", "Opacity", 100.0),
                 ch("mode", "Blending Mode", SIMPLE_BLEND, 0),
@@ -525,11 +564,11 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "Light Leaks",
             LIGHTS,
             vec![
-                col("c1", "Color 1", [1.0, 0.45, 0.1, 1.0]),
-                col("c2", "Color 2", [1.0, 0.15, 0.35, 1.0]),
-                pct("intensity", "Intensity", 70.0),
+                col("c1", "Color 1", [0.52, 0.45, 0.53, 1.0]),
+                col("c2", "Color 2", [0.28, 0.73, 0.8, 1.0]),
+                pct("intensity", "Intensity", 100.0),
                 fs("scale", "Scale", 100.0, (10.0, 1000.0), (20.0, 400.0), "%", 0),
-                ang("direction", "Direction", 30.0),
+                ang("direction", "Direction", 60.0),
                 fs("speed", "Speed", 1.0, (0.0, 20.0), (0.0, 5.0), "", 2),
                 seed(),
                 ch("mode", "Blending Mode", &["Screen", "Add", "Overlay"], 0),
@@ -1140,6 +1179,7 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
                 | "magnify"
                 | "twirl"
                 | "gradient"
+                | "fill"
                 | "channel_mix"
                 | "rounded_crop"
                 | "logo_cutout"
@@ -1162,7 +1202,7 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
         let accel = match e.category.first().copied() {
             Some("Legacy") => !matches!(id, "camera_blur"),
             _ if folder == "Obsolete" => false,
-            _ => !matches!(id, "clone" | "stroke"),
+            _ => !matches!(id, "clone" | "stroke" | "fill"),
         };
         e.accelerated = accel;
         e.float32 = a32;
@@ -1273,13 +1313,17 @@ mod tests {
         }
         assert_eq!(n, 93);
         assert_eq!(CATALOGUE.len(), 16);
-        // nothing else sits in the current folders
+        // Keep the 26 baseline above intact and check the additional Generate effect separately.
+        let fill = find_effect_by_name("Fill").unwrap();
+        assert_eq!(fill.kind, EffectKind::Video);
+        assert_eq!(fill.category, &["Video Effects", "Generate"]);
+        assert_eq!((fill.accelerated, fill.float32, fill.yuv), (false, true, false));
         for d in effect_defs().iter().filter(|d| d.kind == EffectKind::Video && d.category.first() == Some(&"Video Effects")) {
             let f = d.category[1];
             if f == "Obsolete" {
                 continue;
             }
-            let listed = CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
+            let listed = d.id == fill.id || CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
             assert!(listed, "{} in {f} is not in Premiere's list", d.name);
         }
         for name in LEGACY_NAMES {
@@ -1303,6 +1347,14 @@ mod tests {
         assert_eq!((v("upper_left").x, v("upper_left").y), (0.0, 0.0));
         assert_eq!((v("lower_right").x, v("lower_right").y), (1920.0, 1080.0));
         assert_eq!((v("upper_right").x, v("upper_right").y), (1920.0, 0.0));
+    }
+
+    #[test]
+    fn lens_flare_centre_resolves_to_three_tenths_of_the_frame() {
+        let mut e = find_effect("lens_flare").unwrap().instance();
+        crate::resolve_auto_points(&mut e, (1920, 1080), (1920, 1080));
+        let c = e.param("center").unwrap().value.as_vec2().unwrap();
+        assert_eq!((c.x, c.y), (576.0, 324.0));
     }
 
     #[test]

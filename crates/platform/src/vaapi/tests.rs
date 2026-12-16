@@ -128,6 +128,18 @@ impl Accel for Recorder {
         Ok(())
     }
 
+    fn decode_vp8(
+        &mut self,
+        _target: usize,
+        _pic: &ffi::VAPictureParameterBufferVP8,
+        _iq: &ffi::VAIQMatrixBufferVP8,
+        _prob: &ffi::VAProbabilityDataBufferVP8,
+        _slice: &ffi::VASliceParameterBufferVP8,
+        _data: &[u8],
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     fn read(&mut self, index: usize) -> Result<VideoFrame, String> {
         assert!(self.decoded[index], "read back a decoded surface");
         Ok(self.frame.clone())

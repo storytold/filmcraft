@@ -1,6 +1,9 @@
 //! Background media thumbnails share the monitor's device. Timeline tiles stay
 //! on that device. A ColorImage consumer receives only the reduced RGBA image.
-use super::*;
+use super::{
+    Arc, AtomicBool, FrameKey, FrameServer, ItemId, Job, JobProvider, MediaPool, Mutex, Ordering, PoisonError, Rgba, Services, Shared, Target, VecDeque,
+    provider,
+};
 use eframe::wgpu;
 use filmcraft_render::{SourceProvider, colorman};
 

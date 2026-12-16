@@ -17,6 +17,7 @@ With a custom Cargo target directory, run the executable from its `debug` folder
 
 - FilmCraft creates the device and queue. A registered callback opens the selected project with those exact handles. Project files cannot load a renderer or choose a program.
 - EffectCraft evaluates its own composition on a render thread. It writes one finished premultiplied linear RGBA32F picture to a host-owned storage buffer. The host composites it over video on the same queue. Decoded sources may require uploads.
+- When the device budget allows, two preview slots share one ordered renderer. Each slot reserves distinct source, foreground and output buffers. A second cached video plan can run before the first reply reaches the monitor. Tight or unknown budgets retain one slot. Set `FILMCRAFT_LINK_PREVIEW_SLOTS=1` for the single-slot control. This setting leaves export admission unchanged.
 - A session can relinquish its compiled pipelines to a single idle cache entry. A later open verifies device and queue identity, acquires a fresh scene and cannot reuse stale source pixels.
 - Export takes precedence over preview. A requested composition that cannot render must fail explicitly. The encoder and decoder may have independent transfer requirements.
 - The display still requires an application refresh. A linked session requires this one process and a compatible Vulkan device. Starting two standalone processes does not share their GPU storage.
@@ -24,5 +25,7 @@ With a custom Cargo target directory, run the executable from its `debug` folder
 ## Diagnostics
 
 Use the FilmCraft control channel and inspect `perf.stats`. For a live link, check `gpu.linkedPreview.active`, `transport` (`shared-device`), `transfers`, `shownRevision` and `failures`. Inspect `export.gpu` separately. GPU timestamps cover the recorded passes only. Transfer counters describe logical image payloads.
+
+Under `gpu.linkedPreview`, `previewSlots` counts admitted slots. `overlapSubmissions` counts new requests sent while another useful request occupied a slot. `pairedReady` counts presentations where both replies were already available at polling time. A reply indicates queue submission, not physical GPU completion. `cancelledRequests` counts requests marked obsolete before notification. A running render can finish after cancellation, but its result cannot reach the monitor. Preview counters for requests span reopens. Transfer totals belong to the current session.
 
 This source package is independent of nightly and installer distribution. Keep the application manifests on their existing upstream pins until the shared dependency is available upstream.
