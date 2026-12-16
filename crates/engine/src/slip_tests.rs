@@ -349,3 +349,48 @@ fn a_linked_slip_held_at_the_media_end_stops_on_a_whole_frame() {
         assert_eq!(again["delta"], json!(0), "{frames} frames: {again}");
     }
 }
+
+/// A keyboard slip of a linked pair whose sound plays at another speed, held back by the end of
+/// the media (which ends between two sequence frames): the picture stops on a whole frame and the
+/// sound moves the same distance in the sequence, so the pair stays in sync.
+#[test]
+fn a_keyboard_slip_at_the_media_end_keeps_a_pair_at_two_speeds_in_sync() {
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "Slip"})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Sequence", "fps": 25, "video": 1, "audio": 1, "width": 16, "height": 16})).unwrap();
+    let r = s.execute("file.newOfflineFile", json!({"name": "Media", "seconds": 4.1, "fps": 30, "video": true, "audio": true})).unwrap();
+    let item = r["item"].as_u64().unwrap();
+    let fr = frame(&s);
+    let r = s.execute("timeline.place", json!({"item": item, "track": "V1", "audioTrack": "A1", "time": 0, "sourceIn": fr * 20, "duration": fr * 60})).unwrap();
+    let (v, a) = (r["clips"][0].as_u64().unwrap(), r["clips"][1].as_u64().unwrap());
+    s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+    s.execute("clip.speedDuration", json!({"clips": [a], "speed": 30})).unwrap();
+    s.execute("sequence.linkedSelection", json!({"on": true})).unwrap();
+    let speed = clip(&s, a).speed;
+    assert!((speed - 0.3).abs() < 1e-9, "the sound plays at 30%: {speed}");
+    s.state.selection = vec![filmcraft_project::ClipId(v)];
+    let mut held = false;
+    for _ in 0..8 {
+        let (v0, a0) = (clip(&s, v).source_in.0, clip(&s, a).source_in.0);
+        s.execute("timeline.slipLeft5", json!({})).unwrap();
+        let (dv, da) = (clip(&s, v).source_in.0 - v0, clip(&s, a).source_in.0 - a0);
+        held |= dv != 5 * fr;
+        assert_eq!(dv % fr, 0, "the picture slips by whole frames: {dv}");
+        let sound_moved = da as f64 / speed;
+        assert!((sound_moved - dv as f64).abs() <= 2.0, "the sound moves as far as its picture in the sequence: picture {dv}, sound {sound_moved}");
+    }
+    assert!(held, "the slip reaches the end of the media");
+}
+
+/// A picture on a locked track stays where it is, so it does not hold the slip of its unlocked
+/// linked sound to whole frames: the sound slips by the delta asked.
+#[test]
+fn a_locked_picture_does_not_hold_its_sound_to_frames() {
+    let (mut s, v, a) = split_edit();
+    let fr = frame(&s);
+    s.execute("timeline.setTrack", json!({"track": "V1", "locked": true})).unwrap();
+    let (v0, a0) = (clip(&s, v).source_in.0, clip(&s, a).source_in.0);
+    s.execute("timeline.slip", json!({"clip": a, "delta": fr / 3})).unwrap();
+    assert_eq!(clip(&s, a).source_in.0 - a0, fr / 3, "the sound slips by the delta asked");
+    assert_eq!(clip(&s, v).source_in.0, v0, "the locked picture stays");
+}

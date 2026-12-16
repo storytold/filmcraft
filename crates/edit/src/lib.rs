@@ -1229,6 +1229,13 @@ pub fn slide_items(seq: &mut Sequence, clips: &[ClipId], delta: Tick, ctx: &mut 
     let picture = clips.iter().any(|c| seq.find_item(*c).and_then(|(t, _)| seq.track(t)).is_some_and(|t| t.kind != TrackKind::Audio));
     if picture && frame > Tick::ZERO {
         d = Tick(d.0 / frame.0 * frame.0);
+        // a clip whose limit does not shrink with the delta (an Out already past its media) would move by another
+        // amount: then nothing moves, so the group keeps its sync
+        for c in clips {
+            if d != Tick::ZERO && slide(&mut seq.clone(), *c, d, ctx)? != d {
+                d = Tick::ZERO;
+            }
+        }
     }
     if d != Tick::ZERO {
         for c in clips {
