@@ -161,13 +161,18 @@ fn item_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, s
 /// bands of the others end in the item's place in the drag (`dropPreview.A1.2`).
 fn items_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, items: &[ItemId]) -> Option<DropPreview> {
     let dest = destination(app, seq, spot, *items.first()?, None)?;
+    let rate = seq.settings.frame_rate;
     let mut all = Vec::new();
-    let mut at = spot.at;
+    let mut cursor = spot.at;
     for (n, item) in items.iter().enumerate() {
         let (dur, range) = spans(app, seq, *item, None);
         let lanes = app.session.placement_lanes(*item, range, true, true);
-        all.extend(bands(seq, &dest, lanes, TimeRange::new(at, dur), spot.cmd && n == 0, n));
-        at = Tick(at.0.saturating_add(dur.0));
+        // `timeline.place` snaps each clip's start and end to the frame grid, and the next item starts where the
+        // previous clip ended
+        let start = rate.snap_nearest(cursor);
+        let end = rate.snap_nearest(Tick(cursor.0.saturating_add(dur.0)));
+        cursor = end;
+        all.extend(bands(seq, &dest, lanes, TimeRange::new(start, end - start), spot.cmd && n == 0, n));
     }
     (!all.is_empty()).then_some(DropPreview::Bands(all))
 }

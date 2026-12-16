@@ -163,10 +163,11 @@ fn a_sequence_dropped_unnested_on_v2_previews_the_tracks_its_clips_land_on() {
     assert_eq!(shown, filled, "the previewed rows are the rows the clips land on");
 }
 
-/// Several Project items dragged together preview every clip the drop places: a box for each on the track, one after
-/// the other and as long as its own clip, where a single box stood for the first item alone.
-#[test]
-fn several_dragged_items_preview_each_clip_one_after_the_other() {
+/// Two Project items with sound, selected together, dragged over A1 and dropped: the drop preview boxes on A1 while
+/// the button was down (left to right), the clips placed on A1 as `(start, duration)` ticks, and the zoom in points
+/// per second. With `first_in_frames` the drop goes on a new sequence whose frame rate makes the first item that many
+/// frames long, else on a 24 fps one.
+fn drag_two_items(first_in_frames: Option<f64>) -> (Vec<egui::Rect>, Vec<(i64, i64)>, f64) {
     let mut d = Driver::demo();
     let (first, from) = d.footage_item(false, true).or_else(|| d.footage_item(true, true)).expect("the demo has an item with sound");
     let second = {
@@ -179,9 +180,15 @@ fn several_dragged_items_preview_each_clip_one_after_the_other() {
     };
     let second = second.expect("the demo's first bin has a second item with sound");
     let long = [first, second].map(|i| d.harness.state().session.project.item(i).unwrap().duration().0);
+    if let Some(frames) = first_in_frames {
+        let fps = frames * filmcraft_time::TICKS_PER_SECOND as f64 / long[0] as f64;
+        d.ok("engine.execute", json!({"command": "file.newSequence", "params": {"name": "Coarse", "width": 1280, "height": 720, "fps": fps}}));
+        d.frames(3);
+    }
     // zoomed out until both are about 400 px long together, so no preview is cut off by the view
+    let pps = 400.0 * filmcraft_time::TICKS_PER_SECOND as f64 / (long[0] + long[1]) as f64;
     let time = &mut d.harness.state_mut().ui.timeline.time;
-    (time.points_per_second, time.start) = (400.0 * filmcraft_time::TICKS_PER_SECOND as f64 / (long[0] + long[1]) as f64, filmcraft_time::Tick::ZERO);
+    (time.points_per_second, time.start) = (pps, filmcraft_time::Tick::ZERO);
     d.ok("engine.execute", json!({"command": "project.select", "params": {"items": [first.0, second.0]}}));
     d.frames(3);
 
@@ -197,15 +204,36 @@ fn several_dragged_items_preview_each_clip_one_after_the_other() {
     d.frames(2);
     let mut boxes: Vec<egui::Rect> = d.elements("timeline.dropPreview.A1").iter().map(|e| egui_rect(crate::support::rect_of(e))).collect();
     boxes.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
-    d.snapshot("drop-preview-of-two-items");
+    d.snapshot(&format!("drop-preview-of-two-items{}", if first_in_frames.is_some() { "-coarse" } else { "" }));
     d.send(button(to, false));
     d.frames(4);
 
     let q = d.harness.state().session.active_sequence().unwrap();
-    let placed: Vec<_> = q.audio_tracks[0].items.iter().map(|c| (c.start.0, c.duration.0)).collect();
+    let mut placed: Vec<_> = q.audio_tracks[0].items.iter().map(|c| (c.start.0, c.duration.0)).collect();
+    placed.sort();
     assert_eq!(placed.len(), 2, "the drop places both items on A1: {placed:?}");
     assert_eq!(boxes.len(), 2, "one box for each clip the drop places: {boxes:?}");
+    (boxes, placed, pps)
+}
+
+/// Several Project items dragged together preview every clip the drop places: a box for each on the track, one after
+/// the other and as long as its own clip, where a single box stood for the first item alone.
+#[test]
+fn several_dragged_items_preview_each_clip_one_after_the_other() {
+    let (boxes, placed, _) = drag_two_items(None);
     assert!((boxes[1].min.x - boxes[0].max.x).abs() < 1.5, "the second box starts where the first ends: {boxes:?}");
     let (shown, real) = (boxes[1].width() / boxes[0].width(), placed[1].1 as f32 / placed[0].1 as f32);
     assert!((shown / real - 1.0).abs() < 0.05, "each box is as long as its clip: {shown} shown, {real} placed");
+}
+
+/// Placement puts each clip's start and end on the frame grid and starts the next clip where that one ended, so the
+/// preview does too: on a sequence whose frames are so long that the first item lasts two and a half of them, its end
+/// rounds by half a frame, and the second box still starts as far after the first as the second clip starts after the
+/// first.
+#[test]
+fn several_dragged_items_preview_each_clip_on_the_frame_grid() {
+    let (boxes, placed, pps) = drag_two_items(Some(2.5));
+    let px = |ticks: i64| (ticks as f64 * pps / filmcraft_time::TICKS_PER_SECOND as f64) as f32;
+    let (shown, real) = (boxes[1].min.x - boxes[0].min.x, px(placed[1].0 - placed[0].0));
+    assert!((shown - real).abs() < 1.5, "the second box starts where the second clip is placed: {shown} px shown, {real} px placed");
 }
