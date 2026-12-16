@@ -588,10 +588,10 @@ impl AviSource {
                         match self.packet(a, j) {
                             Ok(prev) => {
                                 if let Err(e) = d.decode(&prev, 0) {
-                                    log::debug!("audio priming packet {j} failed: {e:?}");
+                                    log::debug!("audio stream {}: priming packet {j} failed: {e:?}", a.stream);
                                 }
                             }
-                            Err(e) => log::debug!("audio priming packet {j} unreadable: {e:?}"),
+                            Err(e) => log::debug!("audio stream {}: priming packet {j} unreadable: {e:?}", a.stream),
                         }
                     }
                 }

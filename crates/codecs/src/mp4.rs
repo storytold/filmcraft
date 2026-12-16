@@ -529,10 +529,10 @@ impl Mp4Source {
                         match self.read(ti, j) {
                             Ok(prev) => {
                                 if let Err(e) = d.decode(&prev, 0) {
-                                    log::debug!("audio priming packet {j} failed: {e:?}");
+                                    log::debug!("track {ti}: audio priming packet {j} failed: {e:?}");
                                 }
                             }
-                            Err(e) => log::debug!("audio priming packet {j} unreadable: {e:?}"),
+                            Err(e) => log::debug!("track {ti}: audio priming packet {j} unreadable: {e:?}"),
                         }
                     }
                 }

@@ -85,7 +85,7 @@ pub fn avc_presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = H>
             let hdr = match NalHeader::parse(nal[0]) {
                 Ok(hdr) => hdr,
                 Err(e) => {
-                    log::debug!("skipping NAL with bad header: {e:?}");
+                    log::debug!("access unit {i}: skipping NAL with bad header: {e:?}");
                     continue;
                 }
             };

@@ -134,10 +134,10 @@ impl OggSource {
                 match read(j) {
                     Ok(prev) => {
                         if let Err(e) = d.decode(&prev, 0) {
-                            log::debug!("audio priming packet {j} failed: {e:?}");
+                            log::debug!("stream {}: audio priming packet {j} failed: {e:?}", self.stream);
                         }
                     }
-                    Err(e) => log::debug!("audio priming packet {j} unreadable: {e:?}"),
+                    Err(e) => log::debug!("stream {}: audio priming packet {j} unreadable: {e:?}", self.stream),
                 }
             }
         }
