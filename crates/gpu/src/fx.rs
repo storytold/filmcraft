@@ -188,6 +188,15 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             boxes(rx, false, *repeat, &mut out);
             boxes(ry, true, *repeat, &mut out);
         }
+        FxOp::RotatedGaussian { rx, ry, radii, vertical, repeat, slope } => {
+            boxes(rx, false, *repeat, &mut out);
+            boxes(ry, true, *repeat, &mut out);
+            for &r in radii.iter().filter(|&&r| r > 0) {
+                let mut s = step(OP_BOX, [r, *repeat as u32, *vertical as u32, *slope as u32], &[]);
+                s.run = true;
+                out.push(s);
+            }
+        }
         FxOp::DirectionalBlur { dx, dy, steps } => {
             if *steps >= 2 {
                 out.push(step(OP_DIRECTIONAL, [*steps, 0, 0, 0], &[*dx, *dy]));
@@ -523,8 +532,10 @@ impl FxStage {
                 ],
             });
             let groups = if s.run {
-                let lines = if s.i1[2] != 0 { w } else { h };
-                (lines.div_ceil(64), 1)
+                let (lines, length) = if s.i1[2] != 0 { (w, h) } else { (h, w) };
+                let rise = (s.i1[3] as i32).unsigned_abs();
+                let extra = (length.saturating_sub(1) * rise + 8192) >> 14;
+                ((lines + extra).div_ceil(64), 1)
             } else {
                 (w.div_ceil(16), h.div_ceil(16))
             };

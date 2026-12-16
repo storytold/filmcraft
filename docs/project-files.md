@@ -937,6 +937,25 @@ Dialog ids: `pm.seq.<id>`, `pm.mode.<collect|consolidate>`, `pm.preset.<id>`, `p
 `pm.handles`, `pm.includeProxies`, `pm.includePreviews`, `pm.destination`, `pm.browse`,
 `pm.calculate`, `pm.sizes`, `pm.ok`, `pm.cancel`.
 
+## Gaussian Blur on clips
+
+New Gaussian Blur instances start with Uniform Blur on and Blurriness at 20.
+Turn Uniform Blur off to edit Thickness and Angle. At 0° Blurriness controls the
+vertical spread and Thickness controls the horizontal spread. At 90° they swap.
+Set one strength to zero to blur along a single line. Keep Blur Dimensions on
+Horizontal and Vertical to use the two strengths together.
+
+Linking again uses Blurriness along both axes. A static Thickness follows
+Blurriness. Keyed Thickness and Angle keep their own values and times while
+inactive, and unlinking restores their animation. Undo restores the prior settings.
+
+Projects and presets saved without `uniform_blur` keep the original single
+strength, axis choice, keys and reset to zero. Gaussian Blur (Legacy) is unchanged.
+
+FCP7 XML preserves static independent axes. The current FCPXML exporter warns
+when the link setting or independent axis keys would be lost. Save a FilmCraft
+project to keep the editable animation.
+
 ## Effect presets
 
 Effect presets (Effects panel ▸ Presets; Effect Controls ▸ right-click an effect ▸ Save Preset…) are

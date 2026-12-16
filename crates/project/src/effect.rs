@@ -270,7 +270,30 @@ impl EffectInstance {
     /// Whether parameter `id` does anything on this instance. Lens Distortion's Fill Alpha and Fill
     /// Color (#6510) belong to the reference model, so an instance saved before it (no flag) ignores them.
     pub fn param_applies(&self, id: &str) -> bool {
+        if self.effect == "gaussian_blur" && matches!(id, "uniform_blur" | "thickness" | "angle") {
+            return self.params.contains_key("uniform_blur");
+        }
         !(self.effect == "lens_distortion" && matches!(id, "fill_alpha" | "fill_color") && !self.has_reference_flag())
+    }
+
+    /// Only new current Gaussian Blur instances have the link switch. Old projects,
+    /// including sparse presets, keep the one-strength Blur Dimensions model.
+    pub fn uniform_blur(&self) -> bool {
+        self.effect == "gaussian_blur" && self.param("uniform_blur").and_then(|p| p.value.as_bool()) == Some(true)
+    }
+
+    /// Explicit horizontal-only and vertical-only settings select the old
+    /// dimensions path. Keep the independent axis values dormant until Both.
+    pub fn blur_control_inactive(&self, id: &str) -> bool {
+        self.effect == "gaussian_blur"
+            && matches!(id, "uniform_blur" | "angle" | "thickness")
+            && (matches!(self.param("dimensions").map(|p| &p.value), Some(ParamValue::Choice(1 | 2))) || (id != "uniform_blur" && self.uniform_blur()))
+    }
+
+    /// A linked static secondary follows Amount. Animated Thickness keeps its own
+    /// readout and key track even when the renderer temporarily ignores it.
+    pub fn follows_blur_amount(&self) -> bool {
+        self.uniform_blur() && self.param("thickness").is_some_and(|p| !p.is_animated())
     }
     /// Whether the Linear FFT Filter curve uses hertz rather than log frequency.
     pub fn uses_linear_fft_hz(&self) -> bool {
@@ -289,6 +312,7 @@ impl EffectInstance {
     /// sampled every frame and used only the shot chosen by the pattern.
     pub fn missing_value<'a>(&self, pd: &'a ParamDef) -> &'a ParamValue {
         match (self.effect.as_str(), pd.id) {
+            ("gaussian_blur", "blurriness") if !self.params.contains_key("uniform_blur") => &ParamValue::Float(0.0),
             ("light_leaks", _) if !self.uses_light_leak_washes() => match pd.id {
                 "c1" => &ParamValue::Color([1.0, 0.45, 0.1, 1.0]),
                 "c2" => &ParamValue::Color([1.0, 0.15, 0.35, 1.0]),
@@ -709,9 +733,13 @@ fn build_effects() -> Vec<EffectDef> {
             "Gaussian Blur",
             BLUR,
             vec![
-                fs("blurriness", "Blurriness", 0.0, (0.0, 3000.0), (0.0, 100.0), "", 1),
+                fs("blurriness", "Blurriness", 20.0, (0.0, 3000.0), (0.0, 1000.0), "", 1),
                 ch("dimensions", "Blur Dimensions", &["Horizontal and Vertical", "Horizontal", "Vertical"], 0),
                 b("repeat_edge", "Repeat Edge Pixels", false),
+                // Keep the first three positions stable for unnamed imported preset parameters.
+                b("uniform_blur", "Uniform Blur", true),
+                fs("thickness", "Thickness", 20.0, (0.0, 3000.0), (0.0, 1000.0), "", 1),
+                ang("angle", "Angle", 0.0),
             ],
         ),
         video(

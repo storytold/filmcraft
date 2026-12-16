@@ -1434,15 +1434,22 @@ fn lens_export_sequences(project: &film::Project, root: film::ItemId) -> Vec<&fi
     out
 }
 
+/// FCPXML currently writes static numeric filter values only. Warn when it drops the
+/// independent Gaussian Blur switch or keys, including keys dormant under the link.
+///
 /// Warns about what a Lens Distortion loses in an FCP7 XML or FCPXML export of `seq` (#6510), in every
 /// sequence the file holds. An instance saved before the reference model has no flag: the file carries
 /// its values, but a file read back is a new instance, which bends and decentres by the reference
 /// model, so the picture differs. FCPXML also carries number parameters only, so Fill Alpha and Fill
 /// Color do not come through: a file read back has Fill Alpha on with a white fill. A missing Fill
 /// Alpha counts as off, as it renders.
-fn warn_lens_export_loss(project: &film::Project, seq: film::ItemId, fcpxml: bool, report: &mut crate::Report) {
-    let (mut picture, mut fill, mut animated_fill) = (0u32, 0u32, 0u32);
+fn warn_filter_export_loss(project: &film::Project, seq: film::ItemId, fcpxml: bool, report: &mut crate::Report) {
+    let (mut picture, mut fill, mut animated_fill, mut axes) = (0u32, 0u32, 0u32, 0u32);
     for e in lens_export_sequences(project, seq).into_iter().flat_map(|s| s.all_tracks()).flat_map(|t| &t.items).flat_map(|it| &it.effects) {
+        if fcpxml && e.effect == "gaussian_blur" && e.param("uniform_blur").is_some() {
+            let keyed = ["thickness", "angle"].iter().any(|id| e.param(id).is_some_and(|p| p.is_animated()));
+            axes += u32::from(!e.uniform_blur() || keyed);
+        }
         if e.effect != "lens_distortion" {
             continue;
         }
@@ -1465,6 +1472,13 @@ fn warn_lens_export_loss(project: &film::Project, seq: film::ItemId, fcpxml: boo
             picture,
         );
     }
+    if axes > 0 {
+        report.push_n(
+            crate::Level::Warning,
+            "FCPXML export links Gaussian Blur axes on reimport and drops Thickness and Angle keyframes. Save a FilmCraft project to keep these settings.",
+            axes,
+        );
+    }
     if fcpxml && fill > 0 {
         report.push_n(crate::Level::Warning, "FCPXML cannot hold Lens Distortion's Fill Alpha or Fill Color: they come back as on and white.", fill);
     }
@@ -1484,7 +1498,7 @@ pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &c
         crate::FcpxmlVersion::V1_10 => craft_timeline::FcpxmlVersion::V1_10,
         crate::FcpxmlVersion::V1_11 => craft_timeline::FcpxmlVersion::V1_11,
     };
-    warn_lens_export_loss(project, seq, true, report);
+    warn_filter_export_loss(project, seq, true, report);
     let mut text = export_shared(project, seq, opts, version, report, craft_timeline::fcpxml::export_with_report_limit)?;
     write_fcpxml_adjust_conform(project, seq, &mut text);
     Ok(text)
@@ -1494,7 +1508,7 @@ pub(crate) fn import_fcp7(text: &str, opts: &crate::ImportOptions, report: &mut 
     import_shared(text, opts, report, craft_timeline::fcp7::import_with_report_limit)
 }
 pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
-    warn_lens_export_loss(project, seq, false, report);
+    warn_filter_export_loss(project, seq, false, report);
     export_shared(project, seq, opts, Default::default(), report, craft_timeline::fcp7::export_with_report_limit)
 }
 

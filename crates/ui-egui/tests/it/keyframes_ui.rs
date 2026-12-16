@@ -140,6 +140,36 @@ fn legacy_blur_keeps_distinct_typed_strengths_above_3000() {
     }
 }
 
+#[test]
+fn gaussian_blur_link_disables_axis_edits_without_removing_keys() {
+    let (mut d, clip) = Driver::demo();
+    let effect = "gaussian_blur";
+    let link = "effectControls.gaussian_blur.uniform_blur";
+    let angle = "effectControls.gaussian_blur.angle.stopwatch";
+    let thickness = "effectControls.gaussian_blur.thickness.stopwatch";
+    d.exec("effects.apply", json!({"clips": [clip.id], "effect": effect}));
+    d.reveal(thickness);
+    let count = |d: &Driver| ["angle", "thickness"].map(|id| d.parameter(&clip, effect, id).keyframes.len());
+    let start = d.undo_len();
+    d.click(angle);
+    d.click(thickness);
+    assert_eq!(count(&d), [0, 0]);
+    assert_eq!(d.undo_len(), start);
+    d.click(link);
+    d.click(angle);
+    d.click(thickness);
+    assert_eq!(count(&d), [1, 1]);
+    d.click(link);
+    let linked = d.undo_len();
+    d.click(angle);
+    d.click(thickness);
+    assert_eq!(count(&d), [1, 1]);
+    assert_eq!(d.undo_len(), linked);
+    d.click(link);
+    d.click(thickness);
+    assert_eq!(count(&d), [1, 0]);
+}
+
 /// Cycle length stays visible while inactive. Its field and keys become editable together.
 #[test]
 fn cycle_length_follows_cycle_evolution_without_losing_keys() {

@@ -29,6 +29,32 @@ pub struct Resample {
     pub opacity: f32,
 }
 
+/// At zero degrees Amount runs vertically and Thickness horizontally. Choose the
+/// longer projection as the scan axis so every step advances by at most one row.
+/// A circular kernel is invariant under rotation, including at the link boundary.
+fn gaussian_axes(w: usize, h: usize, amount: f32, thickness: f32, angle: f32, repeat: bool) -> FxOp {
+    let (sin, cos) = if amount == thickness || !angle.is_finite() { (0.0, 1.0) } else { angle.rem_euclid(180.0).to_radians().sin_cos() };
+    let (sx, sy, slope) = if sin.abs() > cos.abs() { (amount, thickness, -cos / sin) } else { (thickness, amount, sin / cos) };
+    let strength = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    let (sx, sy) = (strength(sx), strength(sy));
+    let slope = (slope * 16384.0).round() as i32;
+    if slope == 0 {
+        let (rx, ry) = gaussian_boxes(w, h, sx, sy);
+        return FxOp::Gaussian { rx, ry, repeat };
+    }
+
+    // Variances add under convolution. Apply the smaller spread on both axes
+    // first, then the excess variance only along the longer axis. Running two
+    // diagonal passes instead would skip alternate pixels at 45 degrees.
+    let base = sx.min(sy);
+    let (rx, ry) = gaussian_boxes(w, h, base, base);
+    let extra = ((sx - sy).abs() * (sx + sy)).sqrt() * sin.abs().max(cos.abs());
+    let vertical = sy > sx;
+    let length = if vertical { h } else { w };
+    let (radii, _) = gaussian_boxes(length, 1, extra, 0.0);
+    FxOp::RotatedGaussian { rx, ry, radii, vertical, slope: if vertical { -slope } else { slope }, repeat }
+}
+
 /// One evaluated effect.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FxOp {
@@ -108,6 +134,16 @@ pub enum FxOp {
     Gaussian {
         rx: Vec<u32>,
         ry: Vec<u32>,
+        repeat: bool,
+    },
+    /// Isotropic blur plus an oblique pass. The scan line advances
+    /// `slope / 16384` pixels per row (vertical) or column (horizontal).
+    RotatedGaussian {
+        rx: Vec<u32>,
+        ry: Vec<u32>,
+        radii: Vec<u32>,
+        vertical: bool,
+        slope: i32,
         repeat: bool,
     },
     /// `steps` bilinear (edge-clamped) taps along `(dx, dy)` centred on the pixel.
@@ -391,8 +427,14 @@ impl FxOp {
             "gaussian_blur" | "gaussian_blur_legacy" => {
                 let r = f(e, "blurriness", cx) * cx.px_scale * 0.5;
                 let dims = choice(e, "dimensions");
-                let (rx, ry) = gaussian_boxes(w, h, if dims == 2 { 0.0 } else { r }, if dims == 1 { 0.0 } else { r });
-                FxOp::Gaussian { rx, ry, repeat: b(e, "repeat_edge") }
+                let repeat = b(e, "repeat_edge");
+                if e.effect == "gaussian_blur" && dims == 0 && e.param("uniform_blur").is_some() && !e.uniform_blur() {
+                    let thickness = f(e, "thickness", cx) * cx.px_scale * 0.5;
+                    gaussian_axes(w, h, r, thickness, f(e, "angle", cx), repeat)
+                } else {
+                    let (rx, ry) = gaussian_boxes(w, h, if dims == 2 { 0.0 } else { r }, if dims == 1 { 0.0 } else { r });
+                    FxOp::Gaussian { rx, ry, repeat }
+                }
             }
             "camera_blur" => {
                 let r = f(e, "percent", cx) * cx.px_scale * 0.3;
@@ -689,6 +731,7 @@ impl FxOp {
             FxOp::Invert { blend, .. } => blend.is_finite(),
             FxOp::Posterize { n } => n.is_finite(),
             FxOp::Gaussian { .. } => true,
+            FxOp::RotatedGaussian { slope, .. } => (-16384..=16384).contains(slope),
             FxOp::DirectionalBlur { dx, dy, .. } => fin(&[*dx, *dy]),
             FxOp::Bokeh { boost, threshold, sides, rot, rr, rings, .. } => fin(&[*boost, *threshold, *rot, *rr]) && *sides <= 8 && *rings <= 12,
             FxOp::Unsharp { amount, threshold, .. } => fin(&[*amount, *threshold]),
@@ -892,6 +935,10 @@ impl FxOp {
                 img.map_rgb(|c, _, _| dec(enc(c).map(|v| (v * n).round() / n)));
             }
             FxOp::Gaussian { rx, ry, repeat } => crate::effects::box_blur(img, rx, ry, *repeat),
+            FxOp::RotatedGaussian { rx, ry, radii, vertical, slope, repeat } => {
+                crate::effects::box_blur(img, rx, ry, *repeat);
+                crate::effects::slanted_boxes(img, radii, *vertical, *slope, *repeat);
+            }
             FxOp::DirectionalBlur { dx, dy, steps } => crate::effects::directional_taps(img, *dx, *dy, *steps as usize),
             FxOp::Bokeh { levels, boost, threshold, sides, rot, rr, rings } => {
                 if *rings > 0 {
@@ -1223,6 +1270,102 @@ mod tests {
     use super::*;
     use filmcraft_project::{ParamValue, find_effect};
     use filmcraft_time::Tick;
+
+    fn blur_op(e: &EffectInstance, t: Tick, w: usize, h: usize) -> FxOp {
+        let cx = FxCtx {
+            t,
+            px_scale: 1.0,
+            mask_scale: 1.0,
+            seconds: 0.0,
+            timecode: "",
+            clip_name: "",
+            project: None,
+            env: None,
+            frame_rate: 30.0,
+            working: filmcraft_color::WorkingSpace::Rec709,
+        };
+        FxOp::eval(e, &cx, w, h).unwrap()
+    }
+
+    #[test]
+    fn gaussian_blur_independent_axes_rotate_through_the_diagonal() {
+        let mut e = find_effect("gaussian_blur").unwrap().instance();
+        let render = |e: &EffectInstance, t| {
+            let mut img = Image::new(65, 65);
+            img.px[(32 * 65 + 32) * 4..(32 * 65 + 33) * 4].fill(1.0);
+            let op = blur_op(e, Tick(t), 65, 65);
+            assert!(op.gpu_ok());
+            op.apply(&mut img);
+            img
+        };
+        let linked = render(&e, 0);
+        assert!(linked.get(28, 32)[3] > 0.0 && linked.get(32, 28)[3] > 0.0);
+        e.param_mut("uniform_blur").unwrap().value = ParamValue::Bool(false);
+        e.param_mut("thickness").unwrap().value = ParamValue::Float(0.0);
+        let angle = e.param_mut("angle").unwrap();
+        angle.put_keyframe(Tick(0), ParamValue::Float(0.0));
+        angle.put_keyframe(Tick(120), ParamValue::Float(90.0));
+        let vertical = render(&e, 0);
+        assert!(vertical.get(32, 28)[3] > 0.0);
+        assert_eq!(vertical.get(28, 32)[3], 0.0);
+        let diagonal = render(&e, 60);
+        assert!(diagonal.get(28, 36)[3] > 0.0 && diagonal.get(36, 28)[3] > 0.0);
+        assert_eq!(diagonal.get(28, 28)[3], 0.0);
+        let horizontal = render(&e, 120);
+        assert_eq!(horizontal.get(32, 28)[3], 0.0);
+        assert!(horizontal.get(28, 32)[3] > 0.0);
+        e.param_mut("thickness").unwrap().value = ParamValue::Float(5.0);
+        let diagonal = render(&e, 60);
+        assert!(diagonal.get(32, 31)[3] > 0.0, "positive thickness should fill the gaps between diagonals");
+        let rising = |img: &Image| img.get(28, 36)[3] + img.get(36, 28)[3];
+        let falling = |img: &Image| img.get(28, 28)[3] + img.get(36, 36)[3];
+        assert!(rising(&diagonal) > falling(&diagonal));
+        e.param_mut("angle").unwrap().put_keyframe(Tick(60), ParamValue::Float(-45.0));
+        let reversed = render(&e, 60);
+        assert!(falling(&reversed) > rising(&reversed));
+        let unequal = render(&e, 120);
+        assert!(unequal.get(32, 28)[3] > 0.0 && unequal.get(32, 28)[3] < unequal.get(28, 32)[3]);
+        e.param_mut("uniform_blur").unwrap().value = ParamValue::Bool(true);
+        assert_eq!(render(&e, 60).px, linked.px);
+    }
+
+    #[test]
+    fn gaussian_blur_rotated_edges_and_thin_images() {
+        let mut e = find_effect("gaussian_blur").unwrap().instance();
+        e.param_mut("uniform_blur").unwrap().value = ParamValue::Bool(false);
+        e.param_mut("thickness").unwrap().value = ParamValue::Float(6.4);
+        for (w, h) in [(1, 1), (2, 17), (31, 1), (51, 32)] {
+            for angle in [-37.0, 0.001, 45.0, 88.0, 116.0, 179.0] {
+                e.param_mut("angle").unwrap().value = ParamValue::Float(angle);
+                for repeat in [true, false] {
+                    e.param_mut("repeat_edge").unwrap().value = ParamValue::Bool(repeat);
+                    let mut img = Image::filled(w, h, [0.5, 0.25, 0.0, 1.0]);
+                    blur_op(&e, Tick::ZERO, w, h).apply(&mut img);
+                    let pixels = img.px.as_chunks::<4>().0;
+                    assert!(pixels.iter().all(|p| (p[0] * 2.0 - p[3]).abs() < 1e-5 && p[3].is_finite()));
+                    if repeat {
+                        assert!(pixels.iter().all(|p| (p[3] - 1.0).abs() < 1e-5));
+                    } else {
+                        assert!(img.get(0, 0)[3] < 1.0);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gaussian_blur_pre_link_and_legacy_keep_their_render_plans() {
+        for name in ["gaussian_blur", "gaussian_blur_legacy"] {
+            let mut e = find_effect(name).unwrap().instance();
+            e.params.retain(|id, _| matches!(id.as_str(), "blurriness" | "dimensions" | "repeat_edge"));
+            e.param_mut("blurriness").unwrap().value = ParamValue::Float(20.0);
+            for (dim, x, y) in [(0, 10.0, 10.0), (1, 10.0, 0.0), (2, 0.0, 10.0)] {
+                e.param_mut("dimensions").unwrap().value = ParamValue::Choice(dim);
+                let (rx, ry) = gaussian_boxes(100, 100, x, y);
+                assert_eq!(blur_op(&e, Tick::ZERO, 100, 100), FxOp::Gaussian { rx, ry, repeat: false });
+            }
+        }
+    }
 
     #[test]
     fn extract_zero_softness_has_no_fractional_edge() {

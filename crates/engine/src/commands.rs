@@ -4053,7 +4053,10 @@ fn build() -> Vec<CommandSpec> {
                     if !e.param_applies(&pid) {
                         return Err(bad(
                             "effects.setParam",
-                            format!("`{pid}` applies to new Lens Distortion instances only; this one was saved before it existed and ignores it"),
+                            format!(
+                                "`{pid}` applies to new {} instances only; this one was saved before it existed and ignores it",
+                                e.def().map_or(e.effect.as_str(), |d| d.name)
+                            ),
                         ));
                     }
                     // Warp Stabilizer runs only while its Stabilize flag is set: changing any other
@@ -4095,6 +4098,12 @@ fn build() -> Vec<CommandSpec> {
                     {
                         e.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
                     }
+                    if mask_arg.is_none() && e.blur_control_inactive(&pid) {
+                        return Err(bad("effects.setParam", "Gaussian Blur needs both dimensions and independent axes for this control"));
+                    }
+                    // On unlink, take the displayed amount at this edit time. Never
+                    // overwrite an independent track, even between its keys.
+                    let unlinking = pid == "uniform_blur" && e.uniform_blur();
                     let (keyframes, v) = {
                         let prm = crate::masks::target_param(e, &pq, &pid).ok_or_else(|| bad("effects.setParam", format!("no param `{pid}`")))?;
                         let v = json_to_param(&prm.value, &val).ok_or_else(|| bad("effects.setParam", "value has the wrong type"))?;
@@ -4121,6 +4130,9 @@ fn build() -> Vec<CommandSpec> {
                         (prm.keyframes.len(), v)
                     };
                     let accepted_value = param_value_to_json(&v);
+                    if mask_arg.is_none() && (unlinking || e.uniform_blur() && matches!(pid.as_str(), "uniform_blur" | "blurriness")) {
+                        sync_blur_thickness(e, mt);
+                    }
 
                     if e.effect == "ultra_key"
                         && pid == "setting"
@@ -4174,8 +4186,17 @@ fn build() -> Vec<CommandSpec> {
                     if !e.param_applies(&pid) {
                         return Err(bad(
                             "effects.toggleAnimation",
-                            format!("`{pid}` applies to new Lens Distortion instances only; this one was saved before it existed and ignores it"),
+                            format!(
+                                "`{pid}` applies to new {} instances only; this one was saved before it existed and ignores it",
+                                e.def().map_or(e.effect.as_str(), |d| d.name)
+                            ),
                         ));
+                    }
+                    if e.effect == "gaussian_blur" && pid == "uniform_blur" {
+                        return Err(bad("effects.toggleAnimation", "Uniform Blur cannot be animated"));
+                    }
+                    if e.blur_control_inactive(&pid) {
+                        return Err(bad("effects.toggleAnimation", "choose both dimensions and unlink Gaussian Blur before animating its axes"));
                     }
                     // a parameter an older instance lacks (added to the effect later) starts from the
                     // value it renders with (`missing_value`), without touching an existing one
@@ -4625,7 +4646,7 @@ fn build() -> Vec<CommandSpec> {
 fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, frame: (u32, u32), source: (u32, u32), mt: Tick) -> bool {
     let Some(d) = e.def() else { return false };
     let mut fresh = d.instance();
-    if e.effect == "light_leaks" && !e.uses_light_leak_washes() {
+    if (e.effect == "light_leaks" && !e.uses_light_leak_washes()) || (e.effect == "gaussian_blur" && !e.params.contains_key("uniform_blur")) {
         for pd in &d.params {
             if let Some(param) = fresh.params.get_mut(pd.id) {
                 param.value = e.missing_value(pd).clone();
@@ -4657,9 +4678,21 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
     // any reset of Warp Stabilizer changes what was analysed: the flag goes off and the analysis
     // goes with it, so the button has to be pressed again
     if any {
+        if e.follows_blur_amount() {
+            sync_blur_thickness(e, mt);
+        }
         crate::stabilizer::clear_analysis(e);
     }
     any
+}
+
+fn sync_blur_thickness(e: &mut filmcraft_project::EffectInstance, mt: Tick) {
+    if let Some(amount) = e.param("blurriness").map(|p| p.value_at(mt))
+        && let Some(thickness) = e.param_mut("thickness")
+        && !thickness.is_animated()
+    {
+        thickness.value = amount;
+    }
 }
 
 /// The `interpolation` parameter; a missing or unknown name is linear.
