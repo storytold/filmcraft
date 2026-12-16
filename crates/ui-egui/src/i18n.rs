@@ -299,6 +299,9 @@ pub fn apply_language(app: &mut crate::FilmcraftApp, ctx: &egui::Context, code: 
         request(wanted_code, id);
         app.ui.status = tl!("Loading language font…").into();
         // The interface stays in the language it had until the font arrives (`complete_web_font`).
+        // At launch `App::new` has already put the saved code in `ui.language`, so name the language
+        // actually shown: `ui.language` always matches what is drawn.
+        app.ui.language = self::code(lang()).to_owned();
         return;
     }
     let fonts = app.font_source.fonts(&I18nScripts, wanted_code);
