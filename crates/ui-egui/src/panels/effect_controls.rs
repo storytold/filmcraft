@@ -144,13 +144,13 @@ pub(crate) fn selected_clips(app: &FilmcraftApp) -> Vec<(ClipId, TrackItem, Trac
     selected_targets(app, false).0
 }
 
-/// A copy of the shown clip with the controls old gradients lack. Show the new controls on old
-/// gradients without rewriting the saved clip. The first edit stores the parameter through
-/// effects.setParam or toggleAnimation.
+/// A copy of the shown clip with the controls old gradients and Time Remapping (Remap Audio) lack.
+/// Show the new controls on them without rewriting the saved clip. The first edit stores the
+/// parameter through effects.setParam or toggleAnimation.
 fn shown_clip(it: &TrackItem) -> TrackItem {
     let mut selected = it.clone();
     for e in &mut selected.effects {
-        if e.effect == "vr_color_gradients"
+        if matches!(e.effect.as_str(), "vr_color_gradients" | "time_remap")
             && let Some(def) = e.def()
         {
             for pd in &def.params {
