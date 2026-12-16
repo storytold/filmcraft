@@ -169,10 +169,13 @@ and an entry without a `clip`, `track` or `time` is refused by its index. With L
 partners of a listed clip that are not listed themselves move by the same time offset and stay on
 their own tracks, so picture and sound stay in sync. Like a listed clip, a partner overwrites
 what is at its destination (or inserts, with `insert`). A partner on a locked track stays where it
-is, and so does one whose position would not change (the listed clip only changed track). `moved`
+is, and so does one whose position would not change (the listed clip only changed track). A clip
+that lands on a video track goes to the frame nearest its `time`, and the clips linked to it in the
+same call move by the same amount, so picture and sound stay in sync; sound on its own keeps the
+exact `time`, between two frames included, and a clip that only changes track keeps its time. `moved`
 lists every clip that moved, partners included. No clip is moved before the sequence
 start: if one would be, all clips of the call land later by the same amount (their spacing is
-kept). A `time` beyond the representable range is an "invalid parameters" error. The timeline
+kept; whole frames when a picture moves). A `time` beyond the representable range is an "invalid parameters" error. The timeline
 panel's drag passes `linked: false`, because it already lists exactly the clips it moves. With
 `copy: true` (Option-drag in the timeline) the clips stay where they are and copies land at the
 destinations instead (linked partners are copied too, unless `linked: false`); the result lists

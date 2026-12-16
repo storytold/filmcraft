@@ -537,6 +537,53 @@ fn hostile_times_are_refused_or_clamped_never_a_panic() {
     assert_eq!(*s.project, *before);
 }
 
+/// A picture stands on frames: a move that would leave a clip with a picture between two frames
+/// lands it on the nearest frame, and its linked sound moves by the same amount so the pair stays
+/// in sync. Sound on its own keeps the exact time asked for, between frames included.
+#[test]
+fn a_moved_picture_lands_on_a_frame_and_sound_alone_keeps_its_time() {
+    let mut s = demo();
+    let (v_track, v, a_track, a) = pair_in_an_empty_sequence(&mut s, 0.0);
+    let rate = s.sequence_rate();
+    let between = rate.tick_of(30) + Tick(rate.frame_duration().0 / 3);
+    let sync = a.start.0 - v.start.0;
+    let on_frame = |t: Tick| rate.snap_nearest(t) == t;
+    // the picture alone is asked to move; its sound follows
+    s.execute("timeline.move", json!({"moves": [{"clip": v.id.0, "track": v_track.0, "time": between.0}], "linked": true})).unwrap();
+    let (vs, as_) = (state(&s, v.id).1, state(&s, a.id).1);
+    assert!(on_frame(vs), "the picture lands on a frame: {vs:?}");
+    assert!(vs.0.abs_diff(between.0) <= rate.frame_duration().0.unsigned_abs() / 2, "on the nearest frame");
+    assert_eq!(as_.0 - vs.0, sync, "the sound stays in sync with its picture");
+    s.execute("edit.undo", json!({})).unwrap();
+    // both are listed with the same time, as a drag of the pair sends them
+    let both = json!({"moves": [{"clip": v.id.0, "track": v_track.0, "time": between.0}, {"clip": a.id.0, "track": a_track.0, "time": between.0}]});
+    s.execute("timeline.move", both).unwrap();
+    let (vs, as_) = (state(&s, v.id).1, state(&s, a.id).1);
+    assert!(on_frame(vs), "the listed picture lands on a frame: {vs:?}");
+    assert_eq!(as_.0 - vs.0, sync, "its listed sound stays in sync");
+    s.execute("edit.undo", json!({})).unwrap();
+    // the sound alone, unlinked from the move: its exact time, between frames
+    s.execute("timeline.move", json!({"moves": [{"clip": a.id.0, "track": a_track.0, "time": between.0}], "linked": false})).unwrap();
+    assert_eq!(state(&s, a.id), (a_track, between), "sound alone keeps the time asked for");
+    assert!(!on_frame(between));
+}
+
+/// A move that would put a picture before the sequence start shifts the whole call later by whole
+/// frames, so the picture still stands on a frame and the spacing between the clips is kept.
+#[test]
+fn a_move_held_at_the_sequence_start_keeps_the_picture_on_frames() {
+    let mut s = demo();
+    let (v_track, v, a_track, a) = pair_in_an_empty_sequence(&mut s, 10.0);
+    let rate = s.sequence_rate();
+    let before = Tick(-(rate.tick_of(3).0 + rate.frame_duration().0 / 3));
+    let moves = json!({"moves": [{"clip": a.id.0, "track": a_track.0, "time": before.0}, {"clip": v.id.0, "track": v_track.0, "time": rate.tick_of(10).0}], "linked": false});
+    s.execute("timeline.move", moves).unwrap();
+    let (vs, as_) = (state(&s, v.id).1, state(&s, a.id).1);
+    assert!(as_ >= Tick::ZERO, "nothing lands before the sequence start: {as_:?}");
+    assert_eq!(rate.snap_nearest(vs), vs, "the picture stands on a frame: {vs:?}");
+    assert_eq!(vs - as_, rate.tick_of(10) - before, "the spacing asked for is kept");
+}
+
 /// `time` takes ticks or a time object, as `timeline.place` does for `sourceIn`. An entry without a
 /// `clip`, `track` or `time` it can read is refused by its index and nothing moves. Such an entry
 /// used to be skipped: alone it failed with "need `moves`", next to other entries only those moved.
@@ -545,9 +592,12 @@ fn a_move_time_can_be_a_time_object_and_an_unusable_entry_is_named() {
     let mut s = demo();
     let (v_track, v, a_track, a) = pair_in_an_empty_sequence(&mut s, 60.0);
     let rate = s.sequence_rate();
-    for (time, at) in
-        [(json!({"seconds": 2}), Tick::from_seconds_f64(2.0)), (json!({"frame": 48}), rate.tick_of(48)), (json!(rate.tick_of(30).0), rate.tick_of(30))]
-    {
+    // a picture lands on the frame nearest the time asked for
+    for (time, at) in [
+        (json!({"seconds": 2}), rate.snap_nearest(Tick::from_seconds_f64(2.0))),
+        (json!({"frame": 48}), rate.tick_of(48)),
+        (json!(rate.tick_of(30).0), rate.tick_of(30)),
+    ] {
         s.execute("timeline.move", json!({"moves": [{"clip": v.id.0, "track": v_track.0, "time": time}], "linked": false})).unwrap();
         assert_eq!(state(&s, v.id), (v_track, at), "{time}");
         s.execute("edit.undo", json!({})).unwrap();

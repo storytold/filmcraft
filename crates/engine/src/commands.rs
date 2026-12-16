@@ -585,6 +585,35 @@ pub(crate) fn item_p(p: &Value, k: &str) -> Option<ItemId> {
     u64_p(p, k).map(ItemId)
 }
 
+/// A picture stands on frames: each planned move whose clip lands on a video track goes to the
+/// nearest frame, and the clips linked to it in the same move shift by the same amount, so picture
+/// and sound stay in sync. Sound on its own, and a clip that only changes track, keep their time.
+/// Says whether a picture was put on a frame.
+fn snap_pictures_to_frames(q: &filmcraft_project::Sequence, plan: &mut [(ClipId, TrackId, i128, Option<i128>, bool)], rate: FrameRate) -> bool {
+    let links: Vec<_> = plan.iter().map(|m| q.find_item(m.0).and_then(|(_, it)| it.link)).collect();
+    let mut shift: Vec<Option<i128>> = vec![None; plan.len()];
+    let mut picture = false;
+    for (i, m) in plan.iter().enumerate() {
+        // a clip that only changes track keeps its time
+        let stays = q.find_item(m.0).is_some_and(|(_, it)| i128::from(it.start.0) == m.2);
+        if stays || shift[i].is_some() || !q.track(m.1).is_some_and(|t| t.kind == TrackKind::Video) {
+            continue;
+        }
+        picture = true;
+        let Ok(start) = i64::try_from(m.2) else { continue }; // out of range: refused below
+        let d = i128::from(rate.snap_nearest(Tick(start)).0) - m.2;
+        for (j, link) in links.iter().enumerate() {
+            if shift[j].is_none() && (j == i || (link.is_some() && *link == links[i])) {
+                shift[j] = Some(d);
+            }
+        }
+    }
+    for (m, d) in plan.iter_mut().zip(shift) {
+        m.2 += d.unwrap_or(0);
+    }
+    picture
+}
+
 /// `timeline.move`: move the listed clips to (track, time). With Linked Selection on (or
 /// `linked: true`) the linked partners of a listed clip that are not listed themselves follow by
 /// the same time offset on their own tracks, so picture and sound stay in sync; a partner on a
@@ -654,7 +683,13 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    let picture = snap_pictures_to_frames(q, &mut plan, rate);
     let late = plan.iter().map(|m| -m.2).max().unwrap_or(0).max(0);
+    // with a picture in the move, the shift that keeps every clip after the sequence start is whole frames
+    let late = match i64::try_from(late) {
+        Ok(l) if picture && l > 0 => i128::from(rate.tick_of(rate.frame_at(Tick(l - 1)).saturating_add(1)).0),
+        _ => late,
+    };
     // `captions` ride along by the first listed clip's offset (shift above included), so subtitles
     // stay on the dialogue they belong to
     let caption_ids = caption_ids_p(p)?;
