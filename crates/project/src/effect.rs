@@ -759,6 +759,18 @@ fn build_effects() -> Vec<EffectDef> {
             ],
         ),
         video(
+            "hue_saturation",
+            "Hue/Saturation",
+            COLOR_CORR,
+            vec![
+                ang("hue", "Hue", 0.0),
+                f("saturation", "Saturation", 25.0, -100.0, 100.0, ""),
+                f("lightness", "Lightness", 0.0, -100.0, 100.0, ""),
+                b("colorize", "Colorize", false),
+                f("colorize_saturation", "Colorize Saturation", 50.0, 0.0, 100.0, ""),
+            ],
+        ),
+        video(
             "proc_amp",
             "ProcAmp",
             ADJUST,

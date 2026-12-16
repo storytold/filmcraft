@@ -937,6 +937,22 @@ Dialog ids: `pm.seq.<id>`, `pm.mode.<collect|consolidate>`, `pm.preset.<id>`, `p
 `pm.handles`, `pm.includeProxies`, `pm.includePreviews`, `pm.destination`, `pm.browse`,
 `pm.calculate`, `pm.sizes`, `pm.ok`, `pm.cancel`.
 
+## Hue/Saturation
+
+Use Video Effects → Color Correction → Hue/Saturation to adjust a clip.
+Hue turns the existing colours around the colour wheel. A full turn returns
+to the same hue. Saturation starts at +25. Set it to zero for the original
+strength or −100 for greyscale. Grey patches stay neutral in this mode.
+
+Turn on Colorize to give the picture one hue, including grey midtones.
+Colorize Saturation sets its strength from 0 to 100. The inactive saturation
+row is dimmed. Changing modes keeps the other row's value and keyframes.
+Lightness moves the result toward black at −100 or white at +100 in either
+mode. The clip keeps its original transparency.
+
+Save the FilmCraft project to keep all settings. FCPXML export omits the
+Colorize switch and the effect's animation.
+
 ## Effect presets
 
 Effect presets (Effects panel ▸ Presets; Effect Controls ▸ right-click an effect ▸ Save Preset…) are

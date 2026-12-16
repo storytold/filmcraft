@@ -1050,6 +1050,38 @@ mod tests {
     }
 
     #[test]
+    fn hue_saturation_rotates_wraps_and_colorizes_without_changing_coverage() {
+        let render = |p: [f32; 4], hue: f64, sat: f64, light: f64, colorize: bool, tint: f64| {
+            let mut e = find_effect("hue_saturation").unwrap().instance();
+            for (id, v) in [("hue", hue), ("saturation", sat), ("lightness", light), ("colorize_saturation", tint)] {
+                e.param_mut(id).unwrap().value = ParamValue::Float(v);
+            }
+            e.param_mut("colorize").unwrap().value = ParamValue::Bool(colorize);
+            let mut img = Image::filled(1, 1, p);
+            apply(&mut img, &e, &cx());
+            img.px
+        };
+        let red = [0.5, 0., 0., 0.5];
+        let grey = [0.15, 0.15, 0.15, 0.5];
+        assert_eq!(render(red, 0., 0., 0., false, 80.), red);
+        for angle in [120., -240., 480.] {
+            let g = render(red, angle, 25., 0., false, 0.);
+            assert!(g[1] > 0.499 && g[0].abs() < 0.001 && g[2].abs() < 0.001 && g[3] == 0.5);
+        }
+        let mono = render(red, 0., -100., 0., false, 100.);
+        assert_eq!(mono[0], mono[1]);
+        assert_eq!(mono[1], mono[2]);
+        let g = render(grey, 240., 100., 0., false, 0.);
+        assert_eq!(g[0], g[2]);
+        let blue = render(grey, 240., -100., 0., true, 75.);
+        assert!(blue[2] > blue[0] && blue[2] > blue[1] && blue[3] == 0.5);
+        assert_eq!(blue, render(grey, 240., 50., 0., true, 75.));
+        assert!(render(grey, 0., 0., 100., false, 50.)[0] > 0.499);
+        assert!(render(grey, 0., 0., -100., false, 50.)[0].abs() < 0.001);
+        assert_eq!(render([0.; 4], 180., 25., 70., true, 50.), [0.; 4]);
+    }
+
+    #[test]
     fn every_effect_runs_and_stays_finite() {
         for def in filmcraft_project::effect_defs() {
             if def.kind != filmcraft_project::EffectKind::Video || def.intrinsic {

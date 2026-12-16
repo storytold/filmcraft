@@ -21,6 +21,7 @@ struct U {
 @group(0) @binding(3) var aux: texture_2d<f32>;
 
 const OP_BRIGHTNESS_CONTRAST: u32 = 1u;
+const OP_HUE_SATURATION: u32 = 65u;
 const OP_PROC_AMP: u32 = 2u;
 const OP_TINT: u32 = 3u;
 const OP_BLACK_WHITE: u32 = 4u;
@@ -401,6 +402,17 @@ fn color_op(op: u32, c: vec3<f32>) -> vec3<f32> {
         case OP_BRIGHTNESS_CONTRAST: {
             let br = u.p0.x; let co = u.p0.y;
             return dec((enc(c) - 0.5) * co + 0.5 + br);
+        }
+        case OP_HUE_SATURATION: {
+            let colorize = u.i1.x != 0u;
+            if !colorize && all(u.p0.xyz == vec3(0.0)) {
+                return c;
+            }
+            let src = rgb_to_hsl(enc(c));
+            let hue = select(fract_euclid(src.x + u.p0.x), u.p0.x, colorize);
+            let sat = select(src.y * (1.0 + u.p0.y), u.p0.y, colorize);
+            let light = src.z * (1.0 - abs(u.p0.z)) + max(u.p0.z, 0.0);
+            return dec(hsl_to_rgb(hue, clamp(sat, 0.0, 1.0), light));
         }
         case OP_PROC_AMP: {
             let br = u.p0.x; let co = u.p0.y; let hue = u.p0.z; let sat = u.p0.w;

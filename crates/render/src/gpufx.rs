@@ -36,6 +36,12 @@ pub enum FxOp {
         br: f32,
         co: f32,
     },
+    HueSaturation {
+        hue: f32,
+        saturation: f32,
+        lightness: f32,
+        colorize: bool,
+    },
     ProcAmp {
         br: f32,
         co: f32,
@@ -224,6 +230,7 @@ pub enum FxOp {
 /// Effect ids [`FxOp::eval`] understands (the GPU-capable standard effects).
 pub const GPU_EFFECTS: &[&str] = &[
     "brightness_contrast",
+    "hue_saturation",
     "proc_amp",
     "tint",
     "black_white",
@@ -298,6 +305,16 @@ impl FxOp {
         }
         Some(match e.effect.as_str() {
             "brightness_contrast" => FxOp::BrightnessContrast { br: f(e, "brightness", cx) / 100.0 * 0.4, co: 1.0 + f(e, "contrast", cx) / 100.0 },
+            "hue_saturation" => {
+                let colorize = b(e, "colorize");
+                let amount = if colorize { "colorize_saturation" } else { "saturation" };
+                FxOp::HueSaturation {
+                    hue: (f(e, "hue", cx) / 360.0).rem_euclid(1.0),
+                    saturation: f(e, amount, cx) / 100.0,
+                    lightness: f(e, "lightness", cx) / 100.0,
+                    colorize,
+                }
+            }
             "proc_amp" => FxOp::ProcAmp {
                 br: f(e, "brightness", cx) / 100.0 * 0.4,
                 co: f(e, "contrast", cx) / 100.0,
@@ -675,6 +692,7 @@ impl FxOp {
         let fin = |v: &[f32]| v.iter().all(|x| x.is_finite());
         match self {
             FxOp::BrightnessContrast { br, co } => fin(&[*br, *co]),
+            FxOp::HueSaturation { hue, saturation, lightness, .. } => fin(&[*hue, *saturation, *lightness]),
             FxOp::ProcAmp { br, co, hue, sat } => fin(&[*br, *co, *hue, *sat]),
             FxOp::Tint { black, white, amount } => fin(black) && fin(white) && amount.is_finite(),
             FxOp::BlackWhite | FxOp::HFlip | FxOp::VFlip => true,
@@ -728,6 +746,19 @@ impl FxOp {
                 img.map_rgb(|c, _, _| {
                     let c = enc(c);
                     dec(c.map(|v| (v - 0.5) * co + 0.5 + br))
+                });
+            }
+            FxOp::HueSaturation { hue, saturation, lightness, colorize } => {
+                if !colorize && *hue == 0.0 && *saturation == 0.0 && *lightness == 0.0 {
+                    return;
+                }
+                img.map_rgb(|c, _, _| {
+                    let c = enc(c);
+                    let [h, s, l] = rgb_to_hsl(c[0], c[1], c[2]);
+                    // Adjustment scales existing chroma. Colorize assigns a hue even to greys.
+                    let (h, s) = if *colorize { (*hue, *saturation) } else { ((h + hue).rem_euclid(1.0), s * (1.0 + saturation)) };
+                    let l = l * (1.0 - lightness.abs()) + lightness.max(0.0);
+                    dec(hsl_to_rgb(h, s.clamp(0.0, 1.0), l))
                 });
             }
             FxOp::ProcAmp { br, co, hue, sat } => {

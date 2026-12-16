@@ -20,6 +20,56 @@ fn pick_clip(s: &mut Session) -> ClipId {
     id
 }
 
+#[test]
+fn hue_saturation_mode_and_dormant_keys_survive_reopening_reset_and_undo() {
+    let mut s = demo();
+    let c = pick_clip(&mut s);
+    let get = |s: &Session| s.active_sequence().unwrap().find_item(c).unwrap().1.effect("hue_saturation").unwrap().clone();
+    let name = "hue_saturation";
+    s.execute("effects.apply", json!({"clips":[c.0],"effect":name})).unwrap();
+    for command in ["effects.toggleAnimation", "effects.addKeyframe"] {
+        assert!(s.execute(command, json!({"clip":c.0,"effect":name,"param":"colorize"})).is_err(), "{command}");
+    }
+    let initial = get(&s);
+    let item = s.active_sequence().unwrap().find_item(c).unwrap().1;
+    let idx = item.effects.iter().position(|e| e.effect == name).unwrap();
+    let start = item.start.0;
+    let go = |s: &mut Session, sec| s.execute("playhead.set", json!({"time":start + filmcraft_time::TICKS_PER_SECOND * sec})).unwrap();
+    go(&mut s, 0i64);
+    s.execute("effects.toggleAnimation", json!({"clip":c.0,"effect":name,"param":"saturation"})).unwrap();
+    go(&mut s, 2);
+    for (id, value) in
+        [("saturation", json!(90)), ("hue", json!(-110)), ("lightness", json!(15)), ("colorize", json!(true)), ("colorize_saturation", json!(74))]
+    {
+        s.execute("effects.setParam", json!({"clip":c.0,"effect":name,"param":id,"value":value})).unwrap();
+    }
+    go(&mut s, 1);
+    let edited = get(&s);
+    assert_eq!(edited.params["colorize"].value, ParamValue::Bool(true));
+    assert_eq!(edited.params["colorize_saturation"].value, ParamValue::Float(74.0));
+    s.execute("effects.setParam", json!({"clip":c.0,"effect":name,"param":"colorize","value":false})).unwrap();
+    let off = get(&s);
+    assert_eq!(off.params["colorize_saturation"], edited.params["colorize_saturation"]);
+    assert_eq!(off.params["saturation"], edited.params["saturation"]);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(get(&s), edited);
+    assert_eq!(edited.params["saturation"].keyframes.len(), 2);
+    assert_ne!(edited.params["hue"], initial.params["hue"]);
+    let saved = serde_json::to_vec(&*s.project).unwrap();
+    s.project = std::sync::Arc::new(serde_json::from_slice(&saved).unwrap());
+    assert_eq!(get(&s), edited);
+    s.execute("effects.reset", json!({"clip":c.0,"index":idx})).unwrap();
+    let reset = get(&s);
+    assert_eq!(reset.params["saturation"].keyframes.len(), 3);
+    for id in ["hue", "lightness", "colorize", "colorize_saturation"] {
+        assert_eq!(reset.params[id], initial.params[id]);
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(get(&s), edited);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(get(&s), reset);
+}
+
 fn lumetri_text(s: &Session, clip: ClipId, p: &str) -> String {
     let q = s.active_sequence().unwrap();
     let (_, it) = q.find_item(clip).unwrap();
