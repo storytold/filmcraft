@@ -156,3 +156,35 @@ fn the_keyframe_arrows_land_on_a_remapped_clips_keyframes() {
     d.click("effectControls.time_remap.speed.nextKeyframe");
     assert!(on_keyframe(&d, &clip));
 }
+
+/// A clip saved before Remap Audio existed shows its check box, off, without being rewritten; turned on, the sound's
+/// copy of the curve is the picture's to edit and shows no rows of its own.
+#[test]
+fn an_older_clip_shows_remap_audio_and_the_sounds_copy_stays_hidden() {
+    const REMAP_AUDIO: &str = "effectControls.time_remap.audio";
+    let (mut d, clip) = Driver::demo();
+    let app = d.app();
+    let seq = app.session.state.active_sequence.unwrap();
+    let project = std::sync::Arc::make_mut(&mut app.session.project);
+    let item = project.sequence_mut(seq).unwrap().find_item_mut(ClipId(clip.id)).unwrap().1;
+    item.effect_mut("time_remap").unwrap().params.remove("audio");
+    d.frames(2);
+    d.reveal(REMAP_AUDIO);
+    let stored = |d: &Driver| {
+        let seq = d.harness.state().session.active_sequence().unwrap();
+        seq.find_item(ClipId(clip.id)).unwrap().1.effect("time_remap").unwrap().param("audio").and_then(|p| p.value.as_bool())
+    };
+    assert_eq!(stored(&d), None, "showing it stores nothing");
+    d.click(REMAP_AUDIO);
+    assert_eq!(stored(&d), Some(true));
+    d.seek(0.5);
+    d.reveal("effectControls.time_remap.speed.stopwatch");
+    d.click("effectControls.time_remap.speed.stopwatch");
+    let seq = d.harness.state().session.active_sequence().unwrap();
+    let sounds = seq.audio_tracks.iter().flat_map(|t| &t.items).filter(|i| i.is_remapped()).count();
+    assert_eq!(sounds, 1, "the linked sound follows");
+    d.ok("ui.key", json!({"key": "A", "ctrl": true}));
+    d.frames(2);
+    assert!(!d.app().ui.keyframe_selection.is_empty(), "Select All selects the picture's keyframes");
+    assert!(d.app().ui.keyframe_selection.iter().all(|k| k.clip == clip.id), "Select All leaves the sound's copy alone");
+}

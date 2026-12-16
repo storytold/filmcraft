@@ -10,15 +10,18 @@
 //! Either way a new speed keeps the media the clip showed and changes its length, as Speed/Duration
 //! does without ripple: a slower clip grows up to the next clip on its track and is cut there.
 //!
-//! **Sound.** With Remap Audio on (the default), the clip's linked sound from the same source
-//! follows: a keyframed curve is copied onto it (its keyframes sit at media times, which the
-//! picture and the sound of one source share, so the two stay in sync), a static speed becomes its
-//! speed, and it is retimed the same way. It plays varispeed, its pitch rising and falling with the
-//! speed. Turned off, the sound plays at normal speed, as Premiere's picture-only Time Remapping.
-//! The sound's copy of the curve is not edited on its own: it follows the picture.
+//! **Sound.** By default only the picture is remapped, as in Premiere, and the sound keeps its own
+//! speed. With Remap Audio turned on, the clip's linked sound from the same source follows: a
+//! keyframed curve is copied onto it (its keyframes sit at media times, which the picture and the
+//! sound of one source share, so the two stay in sync), a static speed becomes its speed, and it is
+//! retimed the same way. It plays varispeed, its pitch rising and falling with the speed. Turned off
+//! again, a sound that followed goes back to normal speed. The sound's copy of the curve is not
+//! edited on its own: it follows the picture.
 //!
 //! [`follow_time_remapping`] applies these rules after an edit, whichever command made it (the
-//! parameter itself, its keyframes and their interpolation, Paste/Remove Attributes, presets).
+//! parameter itself, its keyframes and their interpolation, Paste/Remove Attributes, presets), and
+//! when a project opens. Speed keyframes saved before Time Remapping played are kept but switched
+//! off there, so an older project opens as it played.
 
 use filmcraft_project::{ClipId, EffectInstance, ItemId, Param, ParamValue, Sequence, Track, TrackItem, time_remap};
 use filmcraft_time::Tick;
@@ -29,18 +32,20 @@ use filmcraft_time::Tick;
 /// clip may become, and the grid a new length snaps to when it is only rounding away from it.
 pub fn follow_time_remapping(before: Option<&Sequence>, seq: &mut Sequence, frame: Tick) {
     // pictures whose Time Remapping the edit changed, for their linked sound: (link, source, the
-    // picture). Only the edit's own change counts: the static speed showing a new clip speed
-    // (Speed/Duration of the picture alone) leaves the sound be.
-    let mut changed: Vec<(u64, ItemId, TrackItem)> = Vec::new();
+    // picture, the speed its sound followed before the edit if Remap Audio was on). Only the edit's
+    // own change counts: the static speed showing a new clip speed (Speed/Duration of the picture
+    // alone) leaves the sound be.
+    let mut changed: Vec<(u64, ItemId, TrackItem, Option<f64>)> = Vec::new();
     for tr in seq.video_tracks.iter_mut() {
-        follow_track(before, tr, frame, |it, edited| {
+        follow_track(before, tr, frame, |it, old, edited| {
             if let (Some(link), true) = (it.link, edited) {
-                changed.push((link, it.item, it.clone()));
+                let followed = old.filter(|o| o.remaps_audio()).map(|o| o.speed.abs());
+                changed.push((link, it.item, it.clone(), followed));
             }
         });
     }
     for tr in seq.audio_tracks.iter_mut() {
-        follow_track(before, tr, frame, |_, _| {});
+        follow_track(before, tr, frame, |_, _, _| {});
         if tr.locked {
             continue;
         }
@@ -48,9 +53,9 @@ pub fn follow_time_remapping(before: Option<&Sequence>, seq: &mut Sequence, fram
         for i in 0..tr.items.len() {
             let next_start = tr.items.get(i + 1).map_or(Tick::MAX, |n| n.start);
             let Some(it) = tr.items.get_mut(i) else { continue };
-            let Some((_, _, picture)) = changed.iter().find(|(link, item, _)| it.link == Some(*link) && it.item == *item) else { continue };
+            let Some((_, _, picture, followed)) = changed.iter().find(|(link, item, ..)| it.link == Some(*link) && it.item == *item) else { continue };
             let old = before.and_then(|b| b.find_item(it.id)).map(|(_, o)| o);
-            if sync_sound(it, old, picture, next_start, frame) {
+            if sync_sound(it, old, picture, *followed, next_start, frame) {
                 moved.push(it.id);
             }
         }
@@ -60,9 +65,9 @@ pub fn follow_time_remapping(before: Option<&Sequence>, seq: &mut Sequence, fram
     }
 }
 
-/// [`follow`] every clip of a track; `seen` gets each clip (after) and whether the edit changed
-/// its Time Remapping.
-fn follow_track(before: Option<&Sequence>, tr: &mut Track, frame: Tick, mut seen: impl FnMut(&TrackItem, bool)) {
+/// [`follow`] every clip of a track; `seen` gets each clip (after), the clip before the edit and
+/// whether the edit changed its Time Remapping.
+fn follow_track(before: Option<&Sequence>, tr: &mut Track, frame: Tick, mut seen: impl FnMut(&TrackItem, Option<&TrackItem>, bool)) {
     let mut moved: Vec<ClipId> = Vec::new();
     for i in 0..tr.items.len() {
         let next_start = tr.items.get(i + 1).map_or(Tick::MAX, |n| n.start);
@@ -72,16 +77,16 @@ fn follow_track(before: Option<&Sequence>, tr: &mut Track, frame: Tick, mut seen
         if follow(it, old, next_start, frame) {
             moved.push(it.id);
         }
-        seen(it, edited);
+        seen(it, old, edited);
     }
     for id in moved {
         crate::fades_follow_edges(tr, id);
     }
 }
 
-/// A linked sound follows its picture's new Time Remapping (see the module docs). True when its
-/// length changed.
-fn sync_sound(it: &mut TrackItem, old: Option<&TrackItem>, picture: &TrackItem, next_start: Tick, frame: Tick) -> bool {
+/// A linked sound follows its picture's new Time Remapping (see the module docs). `followed` is the
+/// picture's speed before the edit if Remap Audio was on then. True when the sound's length changed.
+fn sync_sound(it: &mut TrackItem, old: Option<&TrackItem>, picture: &TrackItem, followed: Option<f64>, next_start: Tick, frame: Tick) -> bool {
     let curve = picture.effect("time_remap").filter(|_| picture.is_remapped());
     match curve {
         Some(e) if picture.remaps_audio() => {
@@ -96,8 +101,9 @@ fn sync_sound(it: &mut TrackItem, old: Option<&TrackItem>, picture: &TrackItem, 
             it.effects.retain(|e| e.effect != "time_remap");
             if picture.remaps_audio() {
                 it.speed = picture.speed.abs();
-            } else if had_curve {
-                // Remap Audio turned off: the sound plays at normal speed again
+            } else if had_curve || followed.is_some_and(|v| (it.speed.abs() - v).abs() < 1e-9) {
+                // Remap Audio turned off: the sound plays at normal speed again (a static speed
+                // leaves no curve, only the picture's speed; another speed is the sound's own)
                 it.speed = 1.0;
             } else {
                 return false;
@@ -116,6 +122,7 @@ fn sync_sound(it: &mut TrackItem, old: Option<&TrackItem>, picture: &TrackItem, 
 
 /// One clip; true when its length changed.
 fn follow(it: &mut TrackItem, old: Option<&TrackItem>, next_start: Tick, frame: Tick) -> bool {
+    adopt_saved_before_playback(it, old);
     let Some(e) = it.effect("time_remap") else { return false };
     if !e.enabled {
         // off, the clip plays at its own (average) speed, which shows the media it did
@@ -146,6 +153,24 @@ fn follow(it: &mut TrackItem, old: Option<&TrackItem>, next_start: Tick, frame: 
     }
     mirror(it);
     false
+}
+
+/// Time Remapping saved before it played (#510) has no Remap Audio parameter, which came with
+/// playback. Its speed keyframes never changed the clip, so they are kept but switched off (the
+/// effect's fx off): the clip plays as it did, and turning the effect on applies them, to the
+/// picture only like a new ramp. Keyframes an edit adds now to such a clip (`old`, without any) are
+/// a new ramp, and play. Either way the parameter is then stored, which marks the keyframes as
+/// dealt with. A clip without keyframes is left as it was saved: opening an older project must not
+/// change clips nobody touched (a project folder would publish them), and a missing Remap Audio
+/// reads as off.
+fn adopt_saved_before_playback(it: &mut TrackItem, old: Option<&TrackItem>) {
+    let animated = |e: &EffectInstance| e.param("speed").is_some_and(Param::is_animated);
+    let Some(e) = it.effect_mut("time_remap").filter(|e| !e.params.contains_key("audio") && animated(e)) else { return };
+    let new_ramp = old.and_then(|o| o.effect("time_remap")).is_some_and(|o| !animated(o));
+    if !new_ramp {
+        e.enabled = false;
+    }
+    e.params.insert("audio".into(), Param::new(ParamValue::Bool(false)));
 }
 
 /// The static Time Remapping speed shows the clip's speed.
@@ -407,9 +432,21 @@ mod tests {
         &q.audio_tracks[0].items[0]
     }
 
+    /// Set the picture's Remap Audio.
+    fn remap_audio(q: &mut Sequence, on: bool) {
+        q.video_tracks[0].items[0].effect_mut("time_remap").unwrap().params.insert("audio".into(), Param::new(ParamValue::Bool(on)));
+    }
+
+    /// [`pair`] with Remap Audio turned on.
+    fn pair_remapping_audio() -> Sequence {
+        let mut q = pair();
+        remap_audio(&mut q, true);
+        q
+    }
+
     #[test]
     fn the_linked_sound_follows_the_ramp() {
-        let before = pair();
+        let before = pair_remapping_audio();
         let mut after = before.clone();
         ramp(&mut after.video_tracks[0].items[0]);
         let q = followed(&before, after);
@@ -432,7 +469,7 @@ mod tests {
 
     #[test]
     fn a_static_speed_moves_the_sound_too() {
-        let before = pair();
+        let before = pair_remapping_audio();
         let mut after = before.clone();
         speed(&mut after.video_tracks[0].items[0]).value = ParamValue::Float(50.0);
         let q = followed(&before, after);
@@ -440,26 +477,51 @@ mod tests {
     }
 
     #[test]
-    fn remap_audio_off_leaves_the_sound_at_normal_speed() {
-        let mut before = pair();
-        before.video_tracks[0].items[0].effect_mut("time_remap").unwrap().params.insert("audio".into(), Param::new(ParamValue::Bool(false)));
+    fn time_remapping_is_picture_only_by_default() {
+        let before = pair();
+        assert!(!before.video_tracks[0].items[0].remaps_audio());
         let mut after = before.clone();
         ramp(&mut after.video_tracks[0].items[0]);
         let q = followed(&before, after);
         assert!(q.video_tracks[0].items[0].is_remapped());
         assert_eq!(sound(&q), sound(&before));
-        // turned off after the fact: the sound drops the curve and plays at 100 % again
-        let before = pair();
+        // a static speed too
         let mut after = before.clone();
-        ramp(&mut after.video_tracks[0].items[0]);
-        let ramped = followed(&before, after);
-        assert!(sound(&ramped).is_remapped());
-        let mut after = ramped.clone();
-        after.video_tracks[0].items[0].effect_mut("time_remap").unwrap().params.insert("audio".into(), Param::new(ParamValue::Bool(false)));
-        let q = followed(&ramped, after);
-        let a = sound(&q);
-        assert!(a.effect("time_remap").is_none());
-        assert_eq!((a.speed, a.duration, a.source_in), (1.0, Tick(10 * S), Tick::ZERO));
+        speed(&mut after.video_tracks[0].items[0]).value = ParamValue::Float(200.0);
+        let q = followed(&before, after);
+        assert_eq!(q.video_tracks[0].items[0].duration, Tick(5 * S));
+        assert_eq!(sound(&q), sound(&before));
+    }
+
+    #[test]
+    fn turning_remap_audio_off_returns_the_sound_to_normal_speed() {
+        let before = pair_remapping_audio();
+        let edits: [fn(&mut TrackItem); 2] = [ramp, |it| speed(it).value = ParamValue::Float(200.0)];
+        for edit in edits {
+            let mut after = before.clone();
+            edit(&mut after.video_tracks[0].items[0]);
+            let on = followed(&before, after);
+            assert!(sound(&on).duration < Tick(10 * S), "the sound followed");
+            let mut after = on.clone();
+            remap_audio(&mut after, false);
+            let off = followed(&on, after);
+            let a = sound(&off);
+            assert!(a.effect("time_remap").is_none());
+            assert_eq!((a.speed, a.duration, a.source_in), (1.0, Tick(10 * S), Tick::ZERO));
+            assert_eq!(off.video_tracks[0].items[0].duration, on.video_tracks[0].items[0].duration, "the picture keeps its speed");
+        }
+    }
+
+    #[test]
+    fn turning_remap_audio_off_keeps_a_speed_the_sound_was_given_itself() {
+        // Speed/Duration on the sound alone, after it followed the picture
+        let mut before = pair_remapping_audio();
+        let mut n = 100;
+        crate::set_speed(&mut before, ClipId(2), 1.25, false, false, &mut ctx(&mut n)).unwrap();
+        let mut after = before.clone();
+        remap_audio(&mut after, false);
+        let q = followed(&before, after);
+        assert_eq!(sound(&q), sound(&before));
     }
 
     #[test]
@@ -477,7 +539,7 @@ mod tests {
 
     #[test]
     fn a_locked_sound_track_keeps_its_sound() {
-        let mut before = pair();
+        let mut before = pair_remapping_audio();
         before.audio_tracks[0].locked = true;
         let mut after = before.clone();
         ramp(&mut after.video_tracks[0].items[0]);
