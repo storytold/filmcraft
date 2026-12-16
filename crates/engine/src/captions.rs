@@ -259,6 +259,23 @@ fn one_caption(s: &Session, p: &Value, cmd: &str) -> Result<ClipId> {
     caption_ids(s, p).first().copied().ok_or_else(|| bad(cmd, "no caption (pass `caption` or select one)"))
 }
 
+/// Which caption field `captions.replaceText` rewrites.
+#[derive(Clone, Copy)]
+enum Field {
+    Text,
+    Speaker,
+    Both,
+}
+
+impl Field {
+    fn includes_text(self) -> bool {
+        matches!(self, Self::Text | Self::Both)
+    }
+    fn includes_speaker(self) -> bool {
+        matches!(self, Self::Speaker | Self::Both)
+    }
+}
+
 fn parse_color(v: &Value) -> Option<[u8; 4]> {
     if let Some(a) = v.as_array() {
         let c: Vec<u8> = a.iter().filter_map(|x| x.as_u64().map(|n| n.min(255) as u8)).collect();
@@ -738,6 +755,85 @@ pub fn commands() -> Vec<CommandSpec> {
             s.edit_sequence("Edit Caption", |q, _, _| Ok(edit::captions::set_caption(q, id, text.as_deref(), speaker.as_ref().map(|o| o.as_deref()))?))?;
             Ok(Value::Null)
         }),
+        spec(
+            "captions.replaceText",
+            "Find and Replace Caption Text",
+            &[],
+            None,
+            r#"{"find":str,"replace":str,"track"?:id|"C1","field"?:"text"|"speaker"|"both","case_sensitive"?:bool,"only_selected"?:bool,"count_only"?:bool}"#,
+            has_captions,
+            |s, p| {
+                let find = str_p(p, "find").ok_or_else(|| bad("captions.replaceText", "need `find`"))?.to_string();
+                if find.is_empty() {
+                    return Err(bad("captions.replaceText", "`find` is empty"));
+                }
+                let with = str_p(p, "replace").unwrap_or("").to_string();
+                let field = match p.get("field").and_then(Value::as_str) {
+                    None | Some("text") => Field::Text,
+                    Some("speaker") => Field::Speaker,
+                    Some("both") => Field::Both,
+                    Some(o) => return Err(bad("captions.replaceText", format!("unknown `field` `{o}`"))),
+                };
+                let case_sensitive = p.get("case_sensitive").and_then(Value::as_bool).unwrap_or(true);
+                let only_selected = p.get("only_selected").and_then(Value::as_bool).unwrap_or(false);
+                let count_only = p.get("count_only").and_then(Value::as_bool).unwrap_or(false);
+                let seq = s.active_sequence().ok_or_else(|| bad("captions.replaceText", "no sequence"))?;
+                let tracks: Vec<TrackId> = match p.get("track") {
+                    Some(_) => track_param(s, p).into_iter().collect(),
+                    None => seq.caption_tracks.iter().map(|t| t.id).collect(),
+                };
+                let selected = &s.state.caption_selection;
+                // Plan the edits first: `count_only` must not touch the project, and the plan is
+                // what the single undo step applies.
+                let mut plan: Vec<(ClipId, String, Option<String>)> = Vec::new();
+                let mut hits = 0usize;
+                let mut skipped = 0usize;
+                for t in seq.caption_tracks.iter().filter(|t| tracks.contains(&t.id)) {
+                    if t.locked {
+                        skipped += 1;
+                        continue;
+                    }
+                    for c in &t.captions {
+                        if only_selected && !selected.contains(&c.id) {
+                            continue;
+                        }
+                        let (text, n_text) = if field.includes_text() {
+                            filmcraft_project::caption::replace_text(&c.text, &find, &with, case_sensitive)
+                        } else {
+                            (c.text.clone(), 0)
+                        };
+                        let (speaker, n_speaker) = match (field.includes_speaker(), &c.speaker) {
+                            (true, Some(sp)) => {
+                                let (v, n) = filmcraft_project::caption::replace_text(sp, &find, &with, case_sensitive);
+                                (Some(v), n)
+                            }
+                            (true, None) => (None, 0),
+                            (false, _) => (c.speaker.clone(), 0),
+                        };
+                        let n = n_text + n_speaker;
+                        if n == 0 {
+                            continue;
+                        }
+                        hits += n;
+                        plan.push((c.id, text, speaker));
+                    }
+                }
+                let ids: Vec<u64> = plan.iter().map(|(c, _, _)| c.0).collect();
+                if count_only {
+                    return Ok(json!({"captions": ids, "hits": hits, "replaced": 0, "skipped": skipped}));
+                }
+                if plan.is_empty() {
+                    return Err(edit::EditError::Nothing.into());
+                }
+                s.edit_sequence("Replace Caption Text", |q, _, _| {
+                    for (id, text, speaker) in &plan {
+                        edit::captions::set_caption(q, *id, Some(text), Some(speaker.as_deref()))?;
+                    }
+                    Ok(plan.len())
+                })?;
+                Ok(json!({"captions": ids, "hits": hits, "replaced": plan.len(), "skipped": skipped}))
+            },
+        ),
         spec(
             "captions.setTimes",
             "Set Caption In/Out",

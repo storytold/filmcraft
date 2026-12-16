@@ -557,3 +557,46 @@ fn select_toggle_removes_a_selected_caption_and_keeps_the_rest() {
     s.execute("captions.select", json!({"captions": [a], "add": true, "toggle": true})).unwrap();
     assert_eq!(s.state.caption_selection, vec![ClipId(b), ClipId(a)], "and toggles back in");
 }
+
+#[test]
+fn captions_replace_text_supports_case_sensitivity_selection_count_only_and_undo() {
+    let mut s = demo();
+    s.execute("captions.newTrack", json!({"format": "Subtitle"})).unwrap();
+    let a = s.execute("captions.add", json!({"track": "C1", "text": "Hello Alpha", "time": Tick::from_seconds_f64(1.0).0, "durationSeconds": 1.0})).unwrap()
+        ["caption"]
+        .as_u64()
+        .unwrap();
+    let b = s.execute("captions.add", json!({"track": "C1", "text": "hello beta", "time": Tick::from_seconds_f64(3.0).0, "durationSeconds": 1.0})).unwrap()
+        ["caption"]
+        .as_u64()
+        .unwrap();
+    let before = s.project.clone();
+
+    // count_only reports matches without mutating the project or history
+    let undo_before = s.history.undo.len();
+    let r = s.execute("captions.replaceText", json!({"find": "hello", "replace": "hi", "case_sensitive": false, "count_only": true})).unwrap();
+    assert_eq!((r["replaced"].as_u64(), r["hits"].as_u64()), (Some(0), Some(2)));
+    assert_eq!(s.history.undo.len(), undo_before);
+
+    // only_selected rewrites just the selected caption
+    s.execute("captions.select", json!({"captions": [a]})).unwrap();
+    let r = s.execute("captions.replaceText", json!({"find": "hello", "replace": "Hi", "case_sensitive": false, "only_selected": true})).unwrap();
+    assert_eq!((r["replaced"].as_u64(), r["hits"].as_u64()), (Some(1), Some(1)));
+    let caps = &s.active_sequence().unwrap().caption_tracks[0].captions;
+    assert_eq!(caps.iter().find(|c| c.id == ClipId(a)).unwrap().text, "Hi Alpha");
+    assert_eq!(caps.iter().find(|c| c.id == ClipId(b)).unwrap().text, "hello beta");
+
+    // case-sensitive replace hits the remaining lowercase match
+    let r = s.execute("captions.replaceText", json!({"find": "hello", "replace": "Hi", "case_sensitive": true})).unwrap();
+    assert_eq!((r["replaced"].as_u64(), r["hits"].as_u64()), (Some(1), Some(1)));
+    assert_eq!(s.active_sequence().unwrap().caption_tracks[0].captions.iter().find(|c| c.id == ClipId(b)).unwrap().text, "Hi beta");
+
+    // undo restores both edits cleanly
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*s.project, *before);
+
+    // empty find or no hits is rejected
+    assert!(s.execute("captions.replaceText", json!({"find": "", "replace": "x"})).is_err());
+    assert!(s.execute("captions.replaceText", json!({"find": "absent", "replace": "x"})).is_err());
+}

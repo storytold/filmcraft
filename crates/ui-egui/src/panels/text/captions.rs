@@ -7,6 +7,7 @@ use craft::font_catalog::Catalog;
 use craft::font_manager::picker::FontPicker;
 use craft::timeline::{TimeFormat, ui::TimecodeField};
 use craft::ui::bars::{Bar, BarItem, BarItems, BarKind};
+use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, CollectionEvent, Entry, Pad, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
@@ -145,47 +146,48 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 // Find results, stepped: Previous takes the last match before the playhead and Next the first one
                 // after it, each wrapping round, so the list follows what the button landed on.
                 let find = app.ui.caption_search.clone();
-                let matches: Vec<(u64, filmcraft_time::Tick)> = if find.is_empty() {
+                let matches = find_caption_matches(&track.captions, &find);
+                let text_matches: Vec<filmcraft_project::ClipId> = if find.is_empty() {
                     Vec::new()
                 } else {
                     track
                         .captions
                         .iter()
                         .filter(|c| filmcraft_project::caption::replace_text(&c.text, &find, "", false).1 > 0)
-                        .map(|c| (c.id.0, c.start))
+                        .map(|c| c.id)
                         .collect()
                 };
                 let can_nav = !matches.is_empty();
-                let prev = ui.add_enabled(can_nav, egui::Button::new(tl!("Previous")));
-                app.auto.add("text.captions.findPrev", prev.rect, "Previous match");
-                if prev.clicked()
-                    && let Some((id, at)) = matches.iter().rfind(|(_, t)| *t < ph).or_else(|| matches.last())
+                if Button::new(tl!("Previous")).enabled(can_nav).automation_key("text.captions.findPrev").show(ui).clicked()
+                    && let Some((id, at)) = step_match(&matches, ph, false)
                 {
                     actions.push(("playhead.set".into(), json!({"time": at.0})));
                     actions.push(("captions.select".into(), json!({"captions": [id]})));
-                    app.ui.caption_reveal = Some(*id);
+                    app.ui.caption_reveal = Some(id);
                 }
-                let next = ui.add_enabled(can_nav, egui::Button::new(tl!("Next")));
-                app.auto.add("text.captions.findNext", next.rect, "Next match");
-                if next.clicked()
-                    && let Some((id, at)) = matches.iter().find(|(_, t)| *t > ph).or_else(|| matches.first())
+                if Button::new(tl!("Next")).enabled(can_nav).automation_key("text.captions.findNext").show(ui).clicked()
+                    && let Some((id, at)) = step_match(&matches, ph, true)
                 {
                     actions.push(("playhead.set".into(), json!({"time": at.0})));
                     actions.push(("captions.select".into(), json!({"captions": [id]})));
-                    app.ui.caption_reveal = Some(*id);
+                    app.ui.caption_reveal = Some(id);
                 }
-                let w = 120.0;
-                let resp = ui.add(egui::TextEdit::singleline(&mut app.ui.caption_replace).hint_text(tl!("Replace with")).desired_width(w));
-                app.auto.add("text.captions.replaceWith", resp.rect, "Replace with");
+                TextField::new(tl!("Replace with"), Bind::bound(&mut app.ui.caption_replace))
+                    .placeholder(tl!("Replace with"))
+                    .width_chars(14)
+                    .automation_key("text.captions.replaceWith")
+                    .show(ui);
                 let with = app.ui.caption_replace.clone();
-                let picked_row = ui.add_enabled(!matches.is_empty(), egui::Button::new(tl!("Replace Selected")));
-                app.auto.add("text.captions.replaceSelected", picked_row.rect, "Replace Selected");
-                if picked_row.clicked() {
+                let can_replace_selected = !sel.is_empty() && text_matches.iter().any(|id| sel.contains(id));
+                if Button::new(tl!("Replace Selected"))
+                    .enabled(can_replace_selected)
+                    .automation_key("text.captions.replaceSelected")
+                    .show(ui)
+                    .clicked()
+                {
                     actions.push(("captions.replaceText".into(), json!({"find": find, "replace": with, "case_sensitive": false, "only_selected": true})));
                 }
-                let all = ui.add_enabled(!matches.is_empty(), egui::Button::new(tl!("Replace All")));
-                app.auto.add("text.captions.replaceAll", all.rect, "Replace All");
-                if all.clicked() {
+                if Button::new(tl!("Replace All")).enabled(!text_matches.is_empty()).automation_key("text.captions.replaceAll").show(ui).clicked() {
                     actions.push(("captions.replaceText".into(), json!({"find": find, "replace": with, "case_sensitive": false})));
                 }
             });
@@ -197,7 +199,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             if let Some(id) = reveal {
                 app.ui.caption_followed = Some(id);
             }
-            // A find step, or a click on a caption block in the timeline, asks the list to scroll to that row once.
+            // A find step asks the list to scroll to that row once.
             let reveal = app.ui.caption_reveal.take().map(filmcraft_project::ClipId).or(reveal);
             let picked = Selection::new(sel.clone(), sel.last().copied(), sel.first().copied());
             let pending = std::rc::Rc::new(std::cell::RefCell::new(Vec::<(String, Value)>::new()));
@@ -538,5 +540,72 @@ fn outline_controls(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, act
         if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
             actions.push(("captions.setStyle".into(), json!({"track": track, "outlineColor": after.color.to_rgba().0})));
         }
+    }
+}
+
+/// Captions matching the search query in either text or speaker, matching the list filter.
+fn find_caption_matches(captions: &[filmcraft_project::Caption], query: &str) -> Vec<(u64, filmcraft_time::Tick)> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    captions
+        .iter()
+        .filter(|c| {
+            filmcraft_project::caption::replace_text(&c.text, query, "", false).1 > 0
+                || c.speaker.as_deref().is_some_and(|sp| filmcraft_project::caption::replace_text(sp, query, "", false).1 > 0)
+        })
+        .map(|c| (c.id.0, c.start))
+        .collect()
+}
+
+/// Steps to the next (`forward = true`) or previous match relative to `playhead`, wrapping around.
+fn step_match(matches: &[(u64, filmcraft_time::Tick)], playhead: filmcraft_time::Tick, forward: bool) -> Option<(u64, filmcraft_time::Tick)> {
+    if forward {
+        matches.iter().find(|(_, t)| *t > playhead).or_else(|| matches.first()).copied()
+    } else {
+        matches.iter().rfind(|(_, t)| *t < playhead).or_else(|| matches.last()).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{find_caption_matches, step_match};
+    use filmcraft_project::{Caption, ClipId};
+    use filmcraft_time::Tick;
+
+    fn cap(id: u64, start: i64, text: &str, speaker: Option<&str>) -> Caption {
+        Caption {
+            id: ClipId(id),
+            start: Tick(start),
+            duration: Tick(10),
+            text: text.to_owned(),
+            speaker: speaker.map(str::to_owned),
+            cue_id: None,
+            settings: String::new(),
+        }
+    }
+
+    #[test]
+    fn find_matches_text_and_speaker_and_steps_with_wrap_around() {
+        let caps = vec![
+            cap(1, 10, "Hello world", Some("Alice")),
+            cap(2, 30, "Second line", Some("Bob")),
+            cap(3, 50, "hello again", Some("Carol")),
+        ];
+        // Matches caption text case-insensitively.
+        let m = find_caption_matches(&caps, "HELLO");
+        assert_eq!(m, vec![(1, Tick(10)), (3, Tick(50))]);
+        // Forward stepping and wrap-around.
+        assert_eq!(step_match(&m, Tick(0), true), Some((1, Tick(10))));
+        assert_eq!(step_match(&m, Tick(10), true), Some((3, Tick(50))));
+        assert_eq!(step_match(&m, Tick(50), true), Some((1, Tick(10))));
+        // Backward stepping and wrap-around.
+        assert_eq!(step_match(&m, Tick(60), false), Some((3, Tick(50))));
+        assert_eq!(step_match(&m, Tick(50), false), Some((1, Tick(10))));
+        assert_eq!(step_match(&m, Tick(10), false), Some((3, Tick(50))));
+
+        // Speaker-only matches are included, matching the list filter.
+        assert_eq!(find_caption_matches(&caps, "bob"), vec![(2, Tick(30))]);
+        assert!(find_caption_matches(&caps, "").is_empty());
     }
 }

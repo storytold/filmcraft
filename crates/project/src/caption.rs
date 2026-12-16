@@ -137,6 +137,36 @@ pub struct Caption {
     pub settings: String,
 }
 
+/// Every literal occurrence of `find` in `hay` replaced by `with`, and how many were replaced.
+///
+/// With `case_sensitive` off the match ignores case when lowercasing keeps the byte layout — always
+/// true for the Latin text a caption is likely to hold. A string whose lowercase form changes length
+/// (rare) is matched exactly instead, rather than shifting the match off its bytes.
+pub fn replace_text(hay: &str, find: &str, with: &str, case_sensitive: bool) -> (String, usize) {
+    if find.is_empty() {
+        return (hay.to_string(), 0);
+    }
+    let lower = hay.to_lowercase();
+    let foldable = !case_sensitive && lower.len() == hay.len();
+    let needle = if foldable { find.to_lowercase() } else { find.to_string() };
+    let hay_fold = if foldable { lower.as_str() } else { hay };
+    let mut out = String::with_capacity(hay.len());
+    let mut from = 0usize;
+    let mut hits = 0usize;
+    while let Some(i) = hay_fold[from..].find(&needle) {
+        let at = from + i;
+        out.push_str(&hay[from..at]);
+        out.push_str(with);
+        from = at + needle.len();
+        hits += 1;
+    }
+    if hits == 0 {
+        return (hay.to_string(), 0);
+    }
+    out.push_str(&hay[from..]);
+    (out, hits)
+}
+
 impl Caption {
     pub fn end(&self) -> Tick {
         self.start + self.duration

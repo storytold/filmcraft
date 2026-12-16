@@ -589,7 +589,7 @@ pub struct UiState {
     /// Text panel ▸ Captions: the text the Replace buttons put in place of a match.
     #[serde(default)]
     pub caption_replace: String,
-    /// Text panel ▸ Captions: the caption the list should scroll to (a find step or a timeline click).
+    /// Text panel ▸ Captions: the caption a find step asks the list to scroll to once.
     #[serde(default)]
     pub caption_reveal: Option<u64>,
     /// Text panel ▸ Transcript: selected words of the sequence transcript (anchor, end; indices as
