@@ -684,7 +684,7 @@ impl Vp8Decoder {
         use filmcraft_frame::{Chroma, PixelData};
         use std::sync::Arc;
         // color_space 0 is BT.601 YUV (RFC 6386 9.2), studio swing; a container's Colour wins
-        let color = filmcraft_color::ColorInfo { matrix: filmcraft_color::Matrix::Bt601, ..filmcraft_color::ColorInfo::REC709 };
+        let color = crate::hw_frame::VP8_COLOR;
         let data = PixelData::Yuv8 { planes: [Arc::new(p.y), Arc::new(p.u), Arc::new(p.v)], chroma: Chroma::C420, alpha: None };
         let frame = VideoFrame { width: p.width, height: p.height, data, color, par: (1, 1), pts: filmcraft_time::Tick::ZERO };
         DecodedFrame { pts: p.pts, frame, draft: false }
@@ -1019,8 +1019,10 @@ impl Mpeg2Decoder {
         d
     }
     fn prime(&mut self) {
-        if !self.header.is_empty() {
-            let _ = self.dec.decode(&self.header, 0);
+        if !self.header.is_empty()
+            && let Err(e) = self.dec.decode(&self.header, 0)
+        {
+            log::debug!("MPEG-2 sequence header priming failed: {e:?}");
         }
     }
 }
