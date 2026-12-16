@@ -79,12 +79,55 @@ fn slices_in(sample: &[u8]) -> usize {
     n
 }
 
+/// `first_mb_in_slice` of a slice NAL unit: the first Exp-Golomb code after the one-byte header.
+fn first_mb_of(nal: &[u8]) -> Option<u32> {
+    let mut zeros = 0;
+    let mut bits = nal.get(1..)?.iter().flat_map(|b| (0..8).rev().map(move |i| (b >> i) & 1));
+    while bits.next()? == 0 {
+        zeros += 1;
+        if zeros > 31 {
+            return None;
+        }
+    }
+    let mut v = 1u32;
+    for _ in 0..zeros {
+        v = (v << 1) | u32::from(bits.next()?);
+    }
+    Some(v - 1)
+}
+
+/// The `first_mb_in_slice` of every slice in a length-prefixed H.264 sample.
+fn slice_starts(sample: &[u8]) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 4 <= sample.len() {
+        let len = u32::from_be_bytes([sample[i], sample[i + 1], sample[i + 2], sample[i + 3]]) as usize;
+        if let Some(nal) = sample.get(i + 4..(i + 4 + len).min(sample.len()))
+            && nal.first().is_some_and(|h| matches!(h & 0x1f, 1 | 5))
+        {
+            out.extend(first_mb_of(nal));
+        }
+        i += 4 + len;
+    }
+    out
+}
+
 #[test]
-fn h264_slices_follow_the_frame_size_not_the_cores() {
-    // 4096 lines = 256 macroblock rows: one slice per four rows on every machine, also on machines
-    // with fewer than 64 cores (the encoder's default caps the slices at the core count)
-    let path = tmp("tall.mp4");
-    let s = ExportSettings { format: Format::H264, path: path.clone(), frame_size: Some((64, 4096)), include_audio: false, ..Default::default() };
+fn h264_slices_never_exceed_what_hardware_decoders_keep() {
+    // 1080p is under the cap and keeps one slice per four macroblock rows
+    assert_eq!(encoders::h264_slices(1080), 17);
+    for height in [1, 16, 1080, 2048, 2160, 4320, 8640, u32::MAX] {
+        let n = encoders::h264_slices(height);
+        assert!((1..=encoders::H264_MAX_SLICES).contains(&n), "{height} lines give {n} slices");
+    }
+    assert!(encoders::h264_slices(4320) >= encoders::h264_slices(2160), "a taller frame never gets fewer slices");
+}
+
+#[test]
+fn a_2160_line_h264_export_has_at_most_32_slices_covering_the_picture() {
+    // 2160 lines = 135 macroblock rows = 34 slices of four rows without the cap (#5668)
+    let path = tmp("uhd-height.mp4");
+    let s = ExportSettings { format: Format::H264, path: path.clone(), frame_size: Some((64, 2160)), include_audio: false, ..Default::default() };
     let (p, seq, m) = project();
     export(&p, seq, &s, &m, &Progress::default()).unwrap();
     let bytes = std::fs::read(&path).unwrap();
@@ -93,7 +136,29 @@ fn h264_slices_follow_the_frame_size_not_the_cores() {
     assert_eq!(file.tracks[vt].samples.len(), 24);
     for i in 0..file.tracks[vt].samples.len() {
         let sample = file.read_sample(bytes.as_slice(), vt, i).unwrap();
-        assert_eq!(slices_in(&sample), 64, "picture {i}");
+        let starts = slice_starts(&sample);
+        assert!(starts.len() <= encoders::H264_MAX_SLICES, "picture {i}: {} slices", starts.len());
+        assert_eq!(starts.first(), Some(&0), "picture {i}: the first slice starts at the top");
+        assert!(starts.windows(2).all(|w| w[0] < w[1]), "picture {i}: slices start further down one after the other: {starts:?}");
+        assert_eq!(slices_in(&sample), starts.len(), "picture {i}: every slice header parsed");
+    }
+}
+
+#[test]
+fn h264_slices_follow_the_frame_size_not_the_cores() {
+    // 1024 lines = 64 macroblock rows: one slice per four rows on every machine, also on machines
+    // with fewer than 16 cores (the encoder's default caps the slices at the core count)
+    let path = tmp("tall.mp4");
+    let s = ExportSettings { format: Format::H264, path: path.clone(), frame_size: Some((64, 1024)), include_audio: false, ..Default::default() };
+    let (p, seq, m) = project();
+    export(&p, seq, &s, &m, &Progress::default()).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let file = filmcraft_isobmff::open(bytes.as_slice()).unwrap();
+    let vt = file.track_of_kind(filmcraft_isobmff::TrackKind::Video).unwrap();
+    assert_eq!(file.tracks[vt].samples.len(), 24);
+    for i in 0..file.tracks[vt].samples.len() {
+        let sample = file.read_sample(bytes.as_slice(), vt, i).unwrap();
+        assert_eq!(slices_in(&sample), 16, "picture {i}");
     }
 }
 
@@ -373,6 +438,59 @@ fn max_threads_does_not_change_the_file() {
             assert!(reference == capped, "{}: a cap of {cap} thread(s) gives a different file", format.label());
         }
     }
+}
+
+#[test]
+fn own_threads_are_a_pool_of_their_own() {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let (n, name) = on_own_threads(0, || (rayon::current_num_threads(), std::thread::current().name().map(str::to_owned)));
+    assert_eq!(n, cores, "one thread per core unless asked");
+    assert!(name.as_deref().is_some_and(|n| n.starts_with("filmcraft-export-")), "{name:?}");
+    assert_eq!(on_own_threads(2, rayon::current_num_threads), 2.min(cores));
+    assert_eq!(on_own_threads(u32::MAX, rayon::current_num_threads), cores, "never more threads than cores");
+}
+
+/// Two background jobs at once (an export and Render Previews) split the cores: each made a pool of
+/// one thread per core, so together they ran twice as many threads as there are cores.
+#[test]
+fn background_jobs_share_one_pool() {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    // a pool per job would run every job on a thread never seen before
+    let threads: std::collections::HashSet<_> = (0..=cores).map(|_| on_own_threads(0, || std::thread::current().id())).collect();
+    assert!(threads.len() <= cores, "{} threads for {} jobs on {cores} cores", threads.len(), cores + 1);
+    let together = std::thread::scope(|s| {
+        let jobs: Vec<_> = (0..2).map(|_| s.spawn(|| on_own_threads(0, rayon::current_num_threads))).collect();
+        jobs.into_iter().filter_map(|j| j.join().ok()).collect::<Vec<_>>()
+    });
+    assert_eq!(together, vec![cores, cores], "both jobs on the same pool of one thread per core");
+}
+
+/// A shared pool that could not be made (no threads to be had) was remembered as none for good, so
+/// every later background job rendered on the global pool beside the monitors.
+#[test]
+fn a_shared_pool_that_could_not_be_made_is_tried_again() {
+    let slot = std::sync::Mutex::new(None);
+    assert_eq!(crate::run::made_once(&slot, || None::<u32>), None);
+    assert_eq!(crate::run::made_once(&slot, || Some(7)).as_deref(), Some(&7), "tried again");
+    assert_eq!(crate::run::made_once(&slot, || Some(8)).as_deref(), Some(&7), "made once it worked");
+}
+
+#[test]
+fn own_threads_run_the_background_hook_as_they_start() {
+    static STARTED: std::sync::Mutex<Vec<std::thread::ThreadId>> = std::sync::Mutex::new(Vec::new());
+    fn note() {
+        STARTED.lock().unwrap().push(std::thread::current().id());
+    }
+    // a capped job makes its pool now, after the hook is in; the shared pool may have been made by
+    // another test before it
+    if std::thread::available_parallelism().map_or(1, |n| n.get()) < 2 {
+        return;
+    }
+    crate::register_background_thread_start(note);
+    let workers: std::collections::HashSet<_> = on_own_threads(1, || (0..64).into_par_iter().map(|_| std::thread::current().id()).collect());
+    let started = STARTED.lock().unwrap();
+    assert!(!workers.is_empty() && workers.iter().all(|w| started.contains(w)), "every thread of the pool ran the hook");
+    assert!(!started.contains(&std::thread::current().id()), "the calling thread keeps its priority");
 }
 
 #[test]

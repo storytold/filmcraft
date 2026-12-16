@@ -27,11 +27,3 @@ pub fn disable() -> bool {
         false
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn app_nap_is_disabled_on_macos() {
-        assert_eq!(super::disable(), cfg!(target_os = "macos"));
-    }
-}

@@ -1,20 +1,20 @@
-//! Video transitions: combine the outgoing (A) and incoming (B) layers at progress `p` ∈ [0,1].
+//! Video transitions: combine the outgoing (A) and incoming (B) layers at progress `p` ∈ `[0,1]`.
 //!
 //! Every transition is procedural maths written for FilmCraft (no third-party artwork, no masks
 //! or textures from other products). The folders follow Premiere 26's Effects panel (see
 //! `filmcraft_project::vtransition`). Shared building blocks:
 //!
-//! - [`Tx`]: the inputs plus typed parameter access (defaults come from the definition, so older
+//! - `Tx`: the inputs plus typed parameter access (defaults come from the definition, so older
 //!   projects that lack a newer parameter still render).
-//! - [`paint`]: evaluate a per-pixel function in parallel.
-//! - [`wipe::field_wipe`]: shape wipes from a scalar field (iris, clock, star, linear…) with
+//! - `paint`: evaluate a per-pixel function in parallel.
+//! - `wipe::field_wipe`: shape wipes from a scalar field (iris, clock, star, linear…) with
 //!   feather, border width/colour and anti-aliasing.
 //! - [`cards`]: textured 3D quads under a perspective camera (flips, spins, cubes, folds).
 //!
 //! Contract (tested for every transition): `p = 0` is exactly the outgoing frame, `p = 1` exactly
 //! the incoming frame, the output is finite and deterministic, and it changes continuously near
-//! both ends. There is no GPU transition path: the GPU plan pre-renders transition layers on the
-//! CPU (see `plan.rs`), so this module is the only implementation.
+//! both ends. Push and Halftone Wipe also run in the GPU compositor's two-input stage. The
+//! planner chooses the path for each frame (see `plan.rs`).
 //!
 //! Immersive (VR) transitions are flat approximations on the equirectangular frame: sampling wraps
 //! horizontally and the iris uses great-circle distance, but there is no sphere re-projection.
@@ -39,6 +39,30 @@ pub mod wipe;
 #[cfg(test)]
 mod tests;
 
+/// Sample the seeded pattern at the first frame of each hold. The two
+/// moving sources are still decoded at the actual playhead time.
+pub(crate) fn flicker_progress(tr: &filmcraft_project::Transition, t: Tick, frame: Tick) -> f32 {
+    let hold = tr.effect.f64_at("hold_frames", Tick::ZERO).round().clamp(1.0, 10.0) as i64;
+    let elapsed = (t - tr.start).0;
+    if hold <= 1 || frame.0 <= 0 || elapsed <= 0 || elapsed >= tr.duration.0 {
+        return tr.progress(t) as f32;
+    }
+    let block = frame.0.saturating_mul(hold);
+    tr.progress(tr.start + Tick(elapsed - elapsed % block)) as f32
+}
+
+/// Only the seeded pattern holds. Endpoints and envelopes follow live time.
+pub(crate) fn apply_timed(tr: &filmcraft_project::Transition, a: &Image, b: &Image, t: Tick, frame: Tick, scale: f32) -> Image {
+    let p = tr.progress(t) as f32;
+    let pattern = (tr.effect.effect == "flicker").then(|| flicker_progress(tr, t, frame));
+    // Play both clocks backwards and swap inputs so the cut still goes from A to B.
+    if tr.reverse {
+        apply_with_pattern(&tr.effect, b, a, 1.0 - p, pattern.map(|v| 1.0 - v), scale)
+    } else {
+        apply_with_pattern(&tr.effect, a, b, p, pattern, scale)
+    }
+}
+
 /// Render transition `e` at progress `p` (full-resolution parameters).
 pub fn apply(e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Image {
     apply_scaled(e, a, b, p, 1.0)
@@ -47,6 +71,10 @@ pub fn apply(e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Image {
 /// Render transition `e` at progress `p`; `scale` converts pixel parameters (border width, blur
 /// length, centre) from sequence pixels to working-image pixels (½ for half-resolution playback).
 pub fn apply_scaled(e: &EffectInstance, a: &Image, b: &Image, p: f32, scale: f32) -> Image {
+    apply_with_pattern(e, a, b, p, None, scale)
+}
+
+fn apply_with_pattern(e: &EffectInstance, a: &Image, b: &Image, p: f32, pattern: Option<f32>, scale: f32) -> Image {
     let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 };
     if a.w == 0 || a.h == 0 || (a.w, a.h) != (b.w, b.h) {
         return if p < 0.5 { a.clone() } else { b.clone() };
@@ -66,7 +94,7 @@ pub fn apply_scaled(e: &EffectInstance, a: &Image, b: &Image, p: f32, scale: f32
         .or_else(|| wipe::apply(id, &t))
         .or_else(|| motion::apply(id, &t))
         .or_else(|| lights::apply(id, &t))
-        .or_else(|| grunge::apply(id, &t))
+        .or_else(|| grunge::apply(id, &t, pattern.unwrap_or(p)))
         .or_else(|| special::apply(id, &t))
         .unwrap_or_else(|| paint(t.w, t.h, |x, y| mix(t.sa(x, y), t.sb(x, y), p)))
 }

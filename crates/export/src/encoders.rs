@@ -7,6 +7,9 @@ use super::stats::{Stage, timed};
 use super::{BitrateMode, ExportError, FrameRate, H264Profile, Result, SampleEntry, SampleFormat};
 use std::sync::{Arc, Mutex, PoisonError};
 
+#[path = "mjpeg.rs"]
+mod mjpeg;
+
 struct MjpegEncoder {
     w: u16,
     h: u16,
@@ -22,10 +25,7 @@ impl VideoEncoder for MjpegEncoder {
         self.rate.num as u32
     }
     fn encode(&mut self, f: &EncoderFrame) -> Result<Vec<EncodedPacket>> {
-        let rgb: Vec<u8> = f.rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
-        let mut out = Vec::new();
-        let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, self.quality);
-        enc.encode(&rgb, f.width, f.height, image::ExtendedColorType::Rgb8).map_err(|e| ExportError::Encode(e.to_string()))?;
+        let out = mjpeg::encode(f.rgba, f.width, f.height, self.quality).map_err(ExportError::Encode)?;
         Ok(vec![EncodedPacket { data: out, key: true, duration: self.rate.den as u32, composition_offset: 0 }])
     }
     fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
@@ -127,7 +127,7 @@ pub(crate) fn aac_factory(_format: Format, sample_rate: u32, channels: u32, s: &
     )
 }
 
-/// ProRes 422 encoder (HQ unless the settings pick another flavour): sRGB/709 RGBA8 → 10-bit limited-range BT.709 4:2:2.
+/// ProRes 422 encoder (HQ unless the settings pick another flavour): encoded floats → 10-bit limited-range 4:2:2.
 struct ProResEncoder {
     enc: craft_video::prores::Encoder,
     profile: craft_video::prores::Profile,
@@ -199,8 +199,8 @@ pub(crate) fn prores_factory(format: Format, w: u32, h: u32, rate: FrameRate, s:
 }
 
 /// The DNxHR profile named by [`ExportSettings::dnx_profile`].
-pub fn dnx_profile(name: &str) -> filmcraft_dnx::Profile {
-    use filmcraft_dnx::Profile;
+pub fn dnx_profile(name: &str) -> craft_video::dnx::Profile {
+    use craft_video::dnx::Profile;
     match name.to_ascii_lowercase().as_str() {
         "lb" => Profile::Lb,
         "sq" => Profile::Sq,
@@ -209,10 +209,10 @@ pub fn dnx_profile(name: &str) -> filmcraft_dnx::Profile {
     }
 }
 
-/// DNxHR encoder (RGBA8 or HDR floats → BT.709 / BT.2020 limited-range 4:2:2; 8-bit for
+/// DNxHR encoder (RGBA8 or encoded floats → BT.709 / BT.2020 limited-range 4:2:2; 8-bit for
 /// LB/SQ/HQ, 10-bit for HQX).
 struct DnxEncoder {
-    enc: filmcraft_dnx::Encoder,
+    enc: craft_video::dnx::Encoder,
     w: u32,
     h: u32,
     rate: FrameRate,
@@ -229,7 +229,7 @@ impl VideoEncoder for DnxEncoder {
         self.rate.num as u32
     }
     fn encode(&mut self, f: &EncoderFrame) -> Result<Vec<EncodedPacket>> {
-        let mut fr = filmcraft_dnx::Frame::new(f.width, f.height, filmcraft_dnx::ChromaFormat::Yuv422, 10, false);
+        let mut fr = craft_video::dnx::Frame::new(f.width, f.height, craft_video::dnx::ChromaFormat::Yuv422, 10, false);
         match f.hdr {
             Some(rgb) => {
                 let (kr, kb) = self.signal.kr_kb();
@@ -248,11 +248,11 @@ impl VideoEncoder for DnxEncoder {
 
 pub(crate) fn dnx_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
     (format == Format::DnxHr).then(|| {
-        let mut cfg = filmcraft_dnx::EncoderConfig::new(dnx_profile(&s.dnx_profile), w, h);
+        let mut cfg = craft_video::dnx::EncoderConfig::new(dnx_profile(&s.dnx_profile), w, h);
         if s.signal.primaries == 9 {
-            cfg.color_volume = filmcraft_dnx::ColorVolume::Bt2020Ncl;
+            cfg.color_volume = craft_video::dnx::ColorVolume::Bt2020Ncl;
         }
-        let enc = filmcraft_dnx::Encoder::with_config(cfg).map_err(|e| ExportError::Encode(e.to_string()))?;
+        let enc = craft_video::dnx::Encoder::with_config(cfg).map_err(|e| ExportError::Encode(e.to_string()))?;
         Ok(Box::new(DnxEncoder { enc, w, h, rate, signal: s.signal }) as Box<dyn VideoEncoder>)
     })
 }
@@ -487,11 +487,18 @@ impl VideoEncoder for H264Encoder {
     }
 }
 
-/// Slices per H.264 picture: one per four macroblock rows. The encoder's default follows the core
-/// count, which would make the stream (and every decoded picture) depend on the machine; this is
-/// what it picks on a machine with enough cores.
+/// The most slices a picture may have. Hardware H.264 decoders reached through FFmpeg's DXVA2 and
+/// D3D11VA paths keep at most 32 slices per picture and drop the rest, which shows as a green or
+/// rainbow band at the bottom of the frame (#5668).
+pub(crate) const H264_MAX_SLICES: usize = 32;
+
+/// Slices per H.264 picture: one per four macroblock rows, at most [`H264_MAX_SLICES`]. The
+/// encoder's default follows the core count, which would make the stream (and every decoded
+/// picture) depend on the machine; this is what it picks on a machine with enough cores. From
+/// 2048 lines up the cap leaves fewer slices, so less slice-level parallelism (frame-level
+/// parallelism is #3198).
 pub(crate) fn h264_slices(height: u32) -> usize {
-    (height.div_ceil(16) as usize).div_ceil(4).max(1)
+    (height.div_ceil(16) as usize).div_ceil(4).clamp(1, H264_MAX_SLICES)
 }
 
 pub(crate) fn h264_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
@@ -512,6 +519,7 @@ pub(crate) fn h264_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &
         BitrateMode::Cbr => craft_video::h264::RateControl::Cbr { kbps },
         // the encoder clamps to 0..=51; a NaN from a hand-edited preset becomes the default
         BitrateMode::Crf => craft_video::h264::RateControl::Crf(if s.crf.is_finite() { s.crf } else { DEFAULT_CRF }),
+        BitrateMode::Cqp => return Some(Err(ExportError::Unsupported("the software H.264 encoder does not support CQP: choose CBR, VBR or CRF".into()))),
         _ => craft_video::h264::RateControl::Vbr { target_kbps: kbps, max_kbps: max },
     };
     cfg.pass = match &s.h264_pass {
@@ -548,4 +556,31 @@ pub(crate) fn h264_factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &
             })
             .map_err(|e| ExportError::Encode(e.to_string())),
     )
+}
+
+#[cfg(test)]
+mod mjpeg_adapter_tests {
+    use super::*;
+
+    #[test]
+    fn mjpeg_packet_timing_and_quality_clamp_stay_in_the_adapter() {
+        for rate in [FrameRate::FPS_24, FrameRate::FPS_29_97] {
+            for (requested, clamped) in [(0, 1), (75, 75), (255, 100)] {
+                let settings = ExportSettings { quality: requested, ..Default::default() };
+                let mut encoder = mjpeg_factory(Format::Mjpeg, 1, 1, rate, &settings).unwrap().unwrap();
+                assert_eq!(encoder.timescale(), rate.num as u32);
+                let rgba = [25, 80, 195, 123];
+                for index in [0, 1, 99] {
+                    let packets = encoder.encode(&EncoderFrame { width: 1, height: 1, rgba: &rgba, hdr: None, index }).unwrap();
+                    assert_eq!(packets.len(), 1);
+                    let packet = &packets[0];
+                    assert!(packet.key);
+                    assert_eq!(packet.duration, rate.den as u32);
+                    assert_eq!(packet.composition_offset, 0);
+                    assert_eq!(packet.data, mjpeg::encode(&rgba, 1, 1, clamped).unwrap());
+                }
+                assert!(encoder.flush().unwrap().is_empty());
+            }
+        }
+    }
 }

@@ -148,6 +148,39 @@ fn keyframes_by_command_and_pen_edits() {
     assert!(a1(&s).automated_lanes().contains(&"fx.0.gain".to_string()));
 }
 
+/// A dragged segment writes both its ends at their own times in one step, wherever the playhead
+/// is; a dragged keyframe moves to `newTime`, says where it landed, and a gesture's updates under
+/// one `merge` key are one undo step.
+#[test]
+fn segment_and_keyframe_drags_are_one_step_each() {
+    let mut s = demo();
+    s.execute("mixer.setKeyframe", json!({"strip": "A1", "time": sec(1.0), "value": -10.0})).unwrap();
+    s.execute("mixer.setKeyframe", json!({"strip": "A1", "time": sec(3.0), "value": -20.0})).unwrap();
+    s.execute("playhead.set", json!({"seconds": 5.0})).unwrap();
+    let steps = |s: &Session| s.history.undo.len();
+    let before = steps(&s);
+    for (n, delta) in [(0, 2.0), (1, 4.0)] {
+        let keys = json!([[sec(1.0), -10.0 + delta], [sec(3.0), -20.0 + delta]]);
+        s.execute("mixer.setKeyframe", json!({"strip": "A1", "keys": keys, "merge": "segment", "begin": n == 0})).unwrap();
+    }
+    assert_eq!(steps(&s), before + 1, "one gesture, one step");
+    assert_eq!((vol_at(&s, 1.0), vol_at(&s, 3.0)), (-6.0, -16.0), "both ends moved");
+    assert_eq!(a1(&s).lane_keyframes(LANE_VOLUME).len(), 2, "no keyframe at the playhead");
+    assert!(s.execute("mixer.setKeyframe", json!({"strip": "A1", "keys": [[-1, 0.0]]})).is_err());
+    assert!(s.execute("mixer.setKeyframe", json!({"strip": "A1", "keys": []})).is_err());
+
+    // a keyframe dragged later over several updates: each moves on from where the last left it
+    let before = steps(&s);
+    let mut at = sec(3.0);
+    for (n, to) in [3.5, 4.0].into_iter().enumerate() {
+        let r = s.execute("mixer.moveKeyframe", json!({"strip": "A1", "time": at, "newTime": sec(to), "merge": "key", "begin": n == 0})).unwrap();
+        at = r["time"].as_i64().unwrap();
+        assert_eq!(at, sec(to));
+    }
+    assert_eq!(steps(&s), before + 1, "one gesture, one step");
+    assert_eq!(vol_at(&s, 4.0), -16.0, "the keyframe sits at 4 s");
+}
+
 /// Simulate a fader gesture: `(seconds, dB)` samples as the UI would send them each frame.
 fn gesture(s: &mut Session, strip: &str, pts: &[(f64, f64)]) {
     for &(t, v) in pts {
@@ -196,6 +229,48 @@ fn touch_over_existing_automation_and_custom_automatch() {
     assert!((vol_at(&s, 2.5) + 10.0).abs() < 0.05, "{}", vol_at(&s, 2.5));
     assert_eq!(vol_at(&s, 4.0), -20.0);
     assert_eq!(vol_at(&s, 7.0), -20.0);
+}
+
+/// Escape on a touch takes back only that touch: its samples and its live override go, an
+/// earlier touch of the same lane and other lanes stay, and nothing is committed.
+#[test]
+fn a_cancelled_touch_drops_only_its_own_samples() {
+    let mut s = demo();
+    set_mode(&mut s, "A1", "Touch");
+    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+    // a first touch, released: kept
+    gesture(&mut s, "A1", &[(1.0, -10.0), (1.5, -10.0)]);
+    s.execute("mixer.release", json!({"strip": "A1", "time": sec(1.5)})).unwrap();
+    // a pan touch on the same strip, still held: another lane
+    s.execute("mixer.touch", json!({"strip": "A1", "lane": "pan", "value": -40.0, "time": sec(3.5)})).unwrap();
+    // a second volume touch, cancelled by Escape
+    gesture(&mut s, "A1", &[(4.0, -30.0), (4.5, -30.0)]);
+    assert_eq!(s.previews.live.get(a1(&s).id, LANE_VOLUME).map(|o| o.value), Some(-30.0));
+    let r = s.execute("mixer.release", json!({"strip": "A1", "time": sec(4.5), "cancel": true})).unwrap();
+    assert_eq!(r["cancelled"], true);
+    assert!(s.previews.live.get(a1(&s).id, LANE_VOLUME).is_none(), "the cancelled touch's override goes");
+    s.execute("mixer.release", json!({"strip": "A1", "lane": "pan", "time": sec(4.5)})).unwrap();
+    s.execute("mixer.recordStop", json!({"time": sec(8.0)})).unwrap();
+    assert_eq!(vol_at(&s, 1.25), -10.0, "the earlier touch is recorded");
+    assert!(vol_at(&s, 4.25) > -30.0, "the cancelled touch is not: {}", vol_at(&s, 4.25));
+    assert_eq!(vol_at(&s, 6.0), 0.0);
+    assert!(!a1(&s).lane_keyframes("pan").is_empty(), "the other lane is recorded");
+
+    // a touch that started a lane's only gesture: cancelled, nothing is written for it
+    let mut s = demo();
+    set_mode(&mut s, "A1", "Latch");
+    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+    gesture(&mut s, "A1", &[(1.0, -12.0), (2.0, -12.0)]);
+    s.execute("mixer.release", json!({"strip": "A1", "time": sec(2.0), "cancel": true})).unwrap();
+    s.execute("mixer.recordStop", json!({"time": sec(4.0)})).unwrap();
+    assert!(a1(&s).lane_keyframes(LANE_VOLUME).is_empty(), "{:?}", a1(&s).lane_keyframes(LANE_VOLUME));
+
+    // without a pass, Escape commits nothing
+    let mut s = demo();
+    gesture(&mut s, "A1", &[(1.0, -12.0)]);
+    s.execute("mixer.release", json!({"strip": "A1", "cancel": true})).unwrap();
+    assert_eq!(a1(&s).volume_db, 0.0);
+    assert!(!s.previews.live.is_active());
 }
 
 #[test]
@@ -429,6 +504,35 @@ fn clip_level(s: &Session, clip: filmcraft_project::ClipId, t: Tick) -> f64 {
 fn clip_level_kfs(s: &Session, clip: filmcraft_project::ClipId) -> usize {
     let (_, c) = s.active_sequence().unwrap().find_item(clip).unwrap();
     c.effect("volume").unwrap().param("level").unwrap().keyframes.len()
+}
+
+/// Typed Clip Mixer values (no `merge`) are each their own undo step, while the updates of one drag
+/// under a merge key are one step and `begin` starts the next drag's step.
+#[test]
+fn clip_mixer_set_merges_only_under_a_merge_key() {
+    let mut s = demo();
+    let (clip, t0, _) = a1_clip(&s);
+    let set = |s: &mut Session, value: f64, extra: Value| {
+        let mut p = json!({"clip": clip.0, "effect": "volume", "param": "level", "value": value, "time": t0.0});
+        if let (Value::Object(p), Value::Object(extra)) = (&mut p, extra) {
+            p.extend(extra);
+        }
+        s.execute("clipMixer.set", p).unwrap();
+    };
+    let base = s.history.undo.len();
+    set(&mut s, -3.0, json!({}));
+    set(&mut s, -4.0, json!({}));
+    assert_eq!(s.history.undo.len(), base + 2, "two typed values, two steps");
+
+    let typed = s.history.undo.len();
+    let key = format!("clipMixer:{}:volume:level", clip.0);
+    set(&mut s, -5.0, json!({"merge": key, "begin": true}));
+    set(&mut s, -6.0, json!({"merge": key, "begin": false}));
+    set(&mut s, -7.0, json!({"merge": key, "begin": false}));
+    assert_eq!(s.history.undo.len(), typed + 1, "one drag, one step");
+    set(&mut s, -8.0, json!({"merge": key, "begin": true}));
+    assert_eq!(s.history.undo.len(), typed + 2, "the next drag begins its own step");
+    assert!((clip_level(&s, clip, t0) + 8.0).abs() < 1e-6);
 }
 
 #[test]
