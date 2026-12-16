@@ -77,8 +77,16 @@ fn bytes(color: PickedColor) -> [u8; 3] {
 }
 
 #[cfg(target_os = "macos")]
+enum DialogSamplerEntry {
+    Pending(filmcraft_platform::screen_sampler::ScreenSampler),
+    /// Keeps a picked colour readable across every draw pass of the same frame so measuring or
+    /// duplicate layout draws cannot consume and discard the result before the real pass runs.
+    Picked { frame: u64, rgb: [u8; 3] },
+}
+
+#[cfg(target_os = "macos")]
 thread_local! {
-    static DIALOG_SAMPLERS: RefCell<std::collections::HashMap<String, filmcraft_platform::screen_sampler::ScreenSampler>> =
+    static DIALOG_SAMPLERS: RefCell<std::collections::HashMap<String, DialogSamplerEntry>> =
         RefCell::new(std::collections::HashMap::new());
 }
 
@@ -89,26 +97,53 @@ pub(crate) fn screen_eyedropper_button(ui: &mut egui::Ui, automation_key: &str, 
     let mut picked_rgb = None;
     let mut sampling = false;
     #[cfg(target_os = "macos")]
-    DIALOG_SAMPLERS.with(|map| {
-        let mut map = map.borrow_mut();
-        if let Some(sampler) = map.get(automation_key) {
-            match sampler.poll() {
-                Some(Some(rgb)) => {
-                    picked_rgb = Some(rgb);
-                    map.remove(automation_key);
-                    ui.ctx().request_repaint();
+    {
+        let sizing = ui.is_sizing_pass();
+        let frame = ui.ctx().cumulative_frame_nr();
+        DIALOG_SAMPLERS.with(|map| {
+            let mut map = map.borrow_mut();
+            if sizing {
+                sampling = matches!(map.get(automation_key), Some(DialogSamplerEntry::Pending(_)));
+                return;
+            }
+            let next_state = match map.get(automation_key) {
+                Some(DialogSamplerEntry::Pending(sampler)) => match sampler.poll() {
+                    Some(Some(rgb)) => {
+                        picked_rgb = Some(rgb);
+                        ui.ctx().request_repaint();
+                        Some(Some(DialogSamplerEntry::Picked { frame, rgb }))
+                    }
+                    Some(None) => {
+                        ui.ctx().request_repaint();
+                        Some(None)
+                    }
+                    None => {
+                        sampling = true;
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+                        None
+                    }
+                },
+                Some(DialogSamplerEntry::Picked { frame: picked_frame, rgb }) => {
+                    if *picked_frame == frame {
+                        picked_rgb = Some(*rgb);
+                        None
+                    } else {
+                        Some(None)
+                    }
+                }
+                None => None,
+            };
+            match next_state {
+                Some(Some(entry)) => {
+                    map.insert(automation_key.to_owned(), entry);
                 }
                 Some(None) => {
                     map.remove(automation_key);
-                    ui.ctx().request_repaint();
                 }
-                None => {
-                    sampling = true;
-                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
-                }
+                None => {}
             }
-        }
-    });
+        });
+    }
     let mut btn = craft::ui::buttons::ToggleButton::new(tl!("Eyedropper (pick a color from anywhere on screen)"), Bind::given(sampling))
         .icon(craft::ui::primitives::IconSpec::svg(craft::behavior::IconId::new("eyedropper")))
         .automation_key(automation_key.to_owned());
@@ -117,16 +152,18 @@ pub(crate) fn screen_eyedropper_button(ui: &mut egui::Ui, automation_key: &str, 
     }
     if let Some(on) = btn.show(ui).value().copied() {
         #[cfg(target_os = "macos")]
-        DIALOG_SAMPLERS.with(|map| {
-            let mut map = map.borrow_mut();
-            if on {
-                if let Some(sampler) = filmcraft_platform::screen_sampler::start() {
-                    map.insert(automation_key.to_owned(), sampler);
+        if !ui.is_sizing_pass() {
+            DIALOG_SAMPLERS.with(|map| {
+                let mut map = map.borrow_mut();
+                if on {
+                    if let Some(sampler) = filmcraft_platform::screen_sampler::start() {
+                        map.insert(automation_key.to_owned(), DialogSamplerEntry::Pending(sampler));
+                    }
+                } else {
+                    map.remove(automation_key);
                 }
-            } else {
-                map.remove(automation_key);
-            }
-        });
+            });
+        }
         #[cfg(not(target_os = "macos"))]
         let _ = on;
     }
