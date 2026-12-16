@@ -139,6 +139,11 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     // the monitors' wrench menus only, as in the reference app
     uic!("view.transparencyGrid", "Transparency Grid", [], None),
     uic!("view.safeMargins", "Safe Margins", ["View", "Guide Templates"], None),
+    uic!("view.safeZone", "Show Safe Zones", ["View", "Safe Zones"], None),
+    uic!("view.safeZone.next", "Next Safe Zone Layout", ["View", "Safe Zones"], None),
+    uic!("view.safeZone.reload", "Reload Safe Zone Files", ["View", "Safe Zones"], None),
+    uic!("view.safeZone.choose", "Choose Safe Zone Layout", [], None),
+    uic!("view.safeZone.strength", "Safe Zone Strength", [], None),
     uic!("view.guideTemplates.save", "Save Guides as Template…", ["View", "Guide Templates"], None),
     uic!("view.guideTemplates.manage", "Manage Guides…", ["View", "Guide Templates"], None),
     uic!("view.guideTemplates.apply", "Apply Guide Template", [], None),

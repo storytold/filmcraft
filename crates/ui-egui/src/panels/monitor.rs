@@ -303,6 +303,8 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
         runtime_mut(app, which).drag_tool.payload = payload;
     }
     let path = if which == Which::Program && !reference && !cinema && !armed { crate::panels::motion_path::path(app) } else { None };
+    // the safe zones, owned for the paint closure; never in the cinema view or the comparison reference
+    let zones = if reference || cinema { None } else { crate::panels::safe_zones::plan(app, which) };
     let mut hosted = None;
     let mut background = false;
     let mut source_double_click = false;
@@ -358,6 +360,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             }
             // the motion path's keyframe squares, registered for automation once the picture is painted
             let mut path_keys: Vec<(Rect, String)> = Vec::new();
+            let mut zone_marks: Vec<crate::panels::safe_zones::Region> = Vec::new();
             // The picture's rectangle on screen, captured from the same quad that paints it: the
             // grid follows the letterbox, zoom and pan instead of marking the viewport's thirds.
             let mut picture_rect = None;
@@ -373,6 +376,9 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                 if let Some(path) = &path {
                     path_keys = path.paint(painter, &view);
                 }
+                if let Some(zones) = &zones {
+                    zone_marks = zones.paint(painter, &view, rect);
+                }
             });
             let key = if reference { "program.compare.reference".to_owned() } else { format!("{prefix}.picture") };
             let mut raster = RasterDisplay::painted(tl!("Picture"), size, paint).automation_key(key).picture();
@@ -382,6 +388,9 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             raster.show_at(ui, body.rect);
             for (rect, id) in path_keys {
                 crate::automation::access_region(ui, &id, rect, "motion path keyframe");
+            }
+            for (rect, id, label) in zone_marks {
+                crate::automation::access_region(ui, &id, rect, &label);
             }
             if mv.safe_margins && !reference && !cinema {
                 SafeMargins::new(tl!("Safe Margins")).cross().show_at(ui, body.rect);
