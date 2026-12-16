@@ -419,6 +419,25 @@ fn main() -> eframe::Result {
     started
 }
 
+/// The message for the status bar (and the log) when a start-up step failed; the launch goes on
+/// with what it has, but never silently. A step that partly worked (an import where some files
+/// came in and others did not) reports the ones that failed from its `errors` list.
+fn startup_error(result: filmcraft_engine::Result<serde_json::Value>) -> Option<String> {
+    let message = match result {
+        Err(e) => e.to_string(),
+        Ok(value) => {
+            let errors: Vec<&str> =
+                value.get("errors").and_then(serde_json::Value::as_array).map(|a| a.iter().filter_map(serde_json::Value::as_str).collect()).unwrap_or_default();
+            if errors.is_empty() {
+                return None;
+            }
+            errors.join("; ")
+        }
+    };
+    log::error!("{message}");
+    Some(message)
+}
+
 fn lock_graphics(graphics: &Mutex<Start>) -> MutexGuard<'_, Start> {
     graphics.lock().unwrap_or_else(|error| error.into_inner())
 }
@@ -531,7 +550,7 @@ fn app_creator(
     session_notice: Option<SessionNotice>,
     os_requests: OsRequests,
 ) -> eframe::AppCreator<'static> {
-    let Launch { control, control_input_only, mut files, demo, startup_flag, recover, data_dir, graphics: _ } = launch;
+    let Launch { control, control_input_only, mut files, demo, project_folders, startup_flag, recover, data_dir, graphics: _ } = launch;
     Box::new(move |cc| {
         let wake = cc.egui_ctx.clone();
         let (files_service, panels): (craft::dialogs::service::FileService, craft::dialogs::service::FilePanels) =
@@ -573,7 +592,7 @@ fn app_creator(
                 filmcraft_platform::display_color::tag_windows_srgb();
             }),
         );
-        let mut session = Session::default();
+        let mut session = if project_folders { Session::local_folder_editor() } else { Session::default() };
         if let Some(dir) = data_dir.clone().or_else(default_data_dir) {
             let mut cfg = AutosaveConfig::new(dir);
             cfg.local_offset = local_offset;
@@ -593,7 +612,7 @@ fn app_creator(
         // share can take a while, and other launches never use the answer
         let at_startup = session.prefs.general.at_startup.clone();
         let recent = (project.is_none() && media.is_empty() && !startup_flag && at_startup == "openMostRecent")
-            .then(|| session.prefs.general.recent_projects.iter().find(|p| std::path::Path::new(p).exists()).cloned())
+            .then(|| args::recent_project(&session.prefs.general.recent_projects, project_folders))
             .flatten();
         let start = args::startup(project.as_deref(), !media.is_empty(), demo, startup_flag, &at_startup, recent.as_deref());
         let mut open_error = None;
@@ -605,7 +624,7 @@ fn app_creator(
                 }
             }
             args::Startup::Demo => {
-                let _ = session.execute("file.openDemoProject", json!({}));
+                open_error = startup_error(session.execute("file.openDemoProject", json!({})));
             }
             args::Startup::Empty | args::Startup::Home => {}
         }
@@ -613,7 +632,7 @@ fn app_creator(
         let mut show_home = start == args::Startup::Home;
         // what came with a project that can't be opened isn't for another one
         if !media.is_empty() && open_error.is_none() {
-            let _ = session.import_startup_media(&media);
+            open_error = startup_error(session.import_startup_media(&media));
         }
         if recover == Some(true) && !session.recovery_candidates().is_empty() {
             let id = session.recovery_candidates()[0].id.clone();
@@ -867,6 +886,62 @@ mod tests {
         let expected = cfg!(any(target_os = "macos", target_os = "windows"))
             || (cfg!(target_os = "linux") && matches!(hardware, filmcraft_platform::Availability::Available(_)));
         assert_eq!(filmcraft_platform::registered(), expected, "{hardware:?}");
+    }
+}
+
+#[cfg(test)]
+mod startup_error_tests {
+    use serde_json::json;
+
+    /// `filmcraft --empty bad.mp4 missing.mov` used to open an empty project with no message at all.
+    #[test]
+    fn media_that_cannot_be_imported_at_launch_is_reported() {
+        let mut session = filmcraft_engine::Session::default();
+        let bad = std::env::temp_dir().join(format!("filmcraft-startup-missing-{}.mov", std::process::id()));
+        let paths = vec![bad.to_string_lossy().to_string()];
+        let message = super::startup_error(session.import_startup_media(&paths));
+        assert!(message.is_some_and(|m| !m.is_empty()));
+        assert!(super::startup_error(Ok(json!({}))).is_none());
+    }
+
+    /// A 16-bit mono PCM WAV file of `samples` silent samples.
+    fn wav(samples: u32) -> Vec<u8> {
+        let data = samples * 2;
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&48_000u32.to_le_bytes());
+        b.extend_from_slice(&96_000u32.to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data.to_le_bytes());
+        b.resize(b.len() + data as usize, 0);
+        b
+    }
+
+    /// `filmcraft --empty good.wav missing.mov`: the good file came in, `file.import` succeeded
+    /// with an `errors` list, and the missing file was never mentioned (UI-4 follow-up).
+    #[test]
+    fn a_launch_import_that_partly_fails_reports_the_files_that_failed() {
+        let dir = std::env::temp_dir().join(format!("filmcraft-startup-partial-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.wav");
+        std::fs::write(&good, wav(4800)).unwrap();
+        let missing = dir.join("missing.mov");
+        let paths = vec![good.to_string_lossy().to_string(), missing.to_string_lossy().to_string()];
+        let mut session = filmcraft_engine::Session::default();
+        let result = session.import_startup_media(&paths);
+        let _ = std::fs::remove_dir_all(&dir);
+        let imported = result.as_ref().map(|r| r["items"].as_array().map_or(0, Vec::len)).unwrap_or(0);
+        assert_eq!(imported, 1, "the good file imports: {result:?}");
+        let message = super::startup_error(result).expect("the failed file is reported");
+        assert!(message.contains("missing.mov"), "{message}");
+        assert!(!message.contains("good.wav"), "{message}");
     }
 }
 

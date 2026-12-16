@@ -76,12 +76,15 @@ use registry::{audio_factories, video_factories};
 pub(crate) use registry::{keep_idle_renderers, take_frame_renderer};
 #[cfg(test)]
 use run::gif_delay_cs;
+pub(crate) use run::sound_span;
 pub use run::{export, export_range, frame_span, on_own_threads, validate_range};
+#[cfg(test)]
+pub(crate) use stats::take_hw_encode_decline;
 pub use stats::{
     GpuRenderStats, HwEncodeStats, Stage, export_lock_wait, gpu_render_stats, hw_encode_stats, note_gpu_fallback, note_gpu_frame, note_hw_encode_declined,
     note_hw_encode_declined_by, note_hw_encode_frame, note_hw_encode_session, note_stage, reset_export_lock_wait, stage_times, timed,
 };
-pub(crate) use stats::{note_lock_wait, take_hw_encode_decline};
+pub(crate) use stats::{HwEncodeWalk, note_lock_wait};
 pub use still_encode::{encode_png, encode_still, encode_still_with, encode_still_with_quality};
 
 #[derive(Debug, thiserror::Error)]
@@ -205,6 +208,9 @@ mod determinism_tests;
 
 #[cfg(test)]
 mod hdr_tests;
+
+#[cfg(test)]
+mod uncompressed_tests;
 
 #[cfg(test)]
 mod ten_bit_tests;
