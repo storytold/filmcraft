@@ -467,13 +467,24 @@ fn param_slider(
     };
     let factor = 10f64.powi(decimals as i32);
     for event in &output.edit.events {
-        let value = (event.value().copied().unwrap_or(value) * factor).round() / factor;
+        let value = event_value(event, value, factor);
         let key = format!("param:{}:{idx}:{id}", clip.0);
         if let Err(err) = crate::value_edit::run(app, event, "effects.setParam", json!({"clip": clip.0, "effect": idx, "param": id, "value": value}), &key) {
             app.ui.status = err;
         }
     }
     output.edit.response.rect
+}
+
+/// The value an edit event sends. Begin and Update stay unrounded: the slider gets the sent value back as the bound one, and a
+/// rounded value there reads as a change made under the gesture, which ends the drag. Set and Commit are one-off, so they round.
+fn event_value(event: &craft::behavior::EditEvent<f64>, fallback: f64, factor: f64) -> f64 {
+    let value = event.value().copied().unwrap_or(fallback);
+    if matches!(event, craft::behavior::EditEvent::Begin { .. } | craft::behavior::EditEvent::Update { .. }) {
+        value
+    } else {
+        (value * factor).round() / factor
+    }
 }
 
 fn lerp_col(a: Color32, b: Color32, f: f32) -> Color32 {
@@ -619,5 +630,23 @@ fn match_controls(ui: &mut egui::Ui, app: &mut FilmcraftApp, clip: ClipId) {
         if let Err(err) = app.session.execute("lumetri.applyMatch", params) {
             app.ui.status = err.to_string();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use craft::behavior::{EditEvent, GestureId, Mixed};
+
+    use super::event_value;
+
+    #[test]
+    fn drag_values_stay_unrounded_and_one_off_values_round() {
+        let id = GestureId::new(1);
+        let update = EditEvent::update(id, 1.234);
+        let set = EditEvent::set(Mixed::Same(0.0), 1.234, "Exposure".into(), None);
+        let commit = EditEvent::commit(id, Mixed::Same(0.0), 1.234);
+        assert_eq!(event_value(&update, 0.0, 10.0), 1.234);
+        assert_eq!(event_value(&set, 0.0, 10.0), 1.2);
+        assert_eq!(event_value(&commit, 0.0, 10.0), 1.2);
     }
 }
