@@ -117,6 +117,8 @@ impl FilmcraftApp {
     }
 
     pub fn show_panel(&mut self, p: PanelKind) {
+        let side_panel =
+            matches!(p, PanelKind::TextToSpeech | PanelKind::LumetriColor | PanelKind::EssentialGraphics | PanelKind::EssentialSound | PanelKind::Properties);
         // closed while floating: it floats again where it was (#1985); taken before the Timeline's
         // own restore below docks it
         let open = self.ui.dock.contains(&p);
@@ -130,12 +132,11 @@ impl FilmcraftApp {
             self.ui.dock.restore_timeline();
         }
         if !self.ui.dock.contains(&p) {
-            let side_panel = matches!(
-                p,
-                PanelKind::TextToSpeech | PanelKind::LumetriColor | PanelKind::EssentialGraphics | PanelKind::EssentialSound | PanelKind::Properties
-            );
             if side_panel {
-                self.ui.dock.open_side_panel(p);
+                if let Err(error) = self.ui.dock.open_side_panel(p) {
+                    self.ui.status = error.to_string();
+                    return;
+                }
             } else {
                 let near = match p {
                     PanelKind::Source
@@ -150,7 +151,7 @@ impl FilmcraftApp {
                     | PanelKind::Timecode => PanelKind::Source,
                     _ => PanelKind::Project,
                 };
-                self.ui.dock.open_near(p, near);
+                let _ = self.ui.dock.open_near(p, near);
             }
         }
         if let Some(rect) = refloat.filter(|r| r.iter().all(|v| v.is_finite())) {
@@ -162,7 +163,7 @@ impl FilmcraftApp {
                 self.ui.closed_floating.push((p, rect));
             }
         }
-        if let Some(maximized) = self.ui.keys.maximized {
+        if side_panel && let Some(maximized) = self.ui.keys.maximized {
             if self.ui.dock.place(&maximized) != self.ui.dock.place(&p) {
                 self.ui.keys.maximized = None;
             }

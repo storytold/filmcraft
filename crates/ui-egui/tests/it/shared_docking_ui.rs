@@ -238,6 +238,11 @@ fn opening_a_panel_outside_the_maximized_group_restores_the_full_layout() {
     app.show_panel(PanelKind::EssentialSound);
     assert_eq!(app.ui.keys.maximized, None, "a newly opened independent panel must not remain hidden by Program maximization");
     assert!(!same_group(&app.ui.dock, PanelKind::EssentialSound, PanelKind::Program));
+
+    app.ui.dock = root(split(false, SplitSize::Ratio(0.5), tabs(&[PanelKind::Program], 0), tabs(&[PanelKind::Project], 0)));
+    app.ui.keys.maximized = Some(PanelKind::Program);
+    app.show_panel(PanelKind::Info);
+    assert_eq!(app.ui.keys.maximized, Some(PanelKind::Program), "unrelated panel openings keep their existing maximization behavior");
 }
 
 #[test]
