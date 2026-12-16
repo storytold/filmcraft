@@ -93,8 +93,8 @@ fn multiband() -> Vec<ParamDef> {
             vec![
                 db(i[0], "Threshold", -18.0, -60.0, 0.0),
                 num(i[1], "Ratio", 3.0, 1.0, 30.0, ":1", 1),
-                ms(i[2], "Attack", 10.0, 0.1, 500.0),
-                ms(i[3], "Release", 100.0, 1.0, 5000.0),
+                ms(i[2], "Attack", 10.0, 0.0, 500.0),
+                ms(i[3], "Release", 100.0, 0.0, 5000.0),
                 db(i[4], "Gain", 0.0, -18.0, 18.0),
                 b(i[5], "Solo", false),
                 b(i[6], "Bypass", false),
@@ -189,7 +189,7 @@ fn fft_filter() -> Vec<ParamDef> {
         let name = ["Point 1", "Point 2", "Point 3", "Point 4", "Point 5", "Point 6", "Point 7", "Point 8"][k];
         v.extend(group(name, vec![hz(i[0], "Frequency", freqs[k], 20.0, 20000.0), db(i[1], "Gain", 0.0, -60.0, 20.0)]));
     }
-    v.push(ch("interp", "Interpolation", &["Linear", "Smooth"], 1));
+    v.push(ch("interp", "Interpolation", &["Linear", "Smooth"], 0));
     v
 }
 
@@ -248,6 +248,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 db("boost", "Input Boost", 0.0, -30.0, 30.0),
                 db_ms_lookahead(),
                 fs("release", "Release Time", 100.0, (1.0, 1000.0), (1.0, 1000.0), "ms", 0),
+                b("link", "Link Channels", true),
             ],
         ),
         audio("multiband_compressor", "Multiband Compressor", A_AMP, multiband()),
@@ -270,8 +271,8 @@ pub(super) fn defs() -> Vec<EffectDef> {
             vec![
                 db("threshold", "Threshold", -20.0, -60.0, 0.0),
                 num("ratio", "Ratio", 4.0, 1.0, 30.0, ":1", 1),
-                ms("attack", "Attack", 10.0, 0.1, 500.0),
-                ms("release", "Release", 100.0, 1.0, 5000.0),
+                ms("attack", "Attack", 10.0, 0.0, 500.0),
+                ms("release", "Release", 100.0, 0.0, 5000.0),
                 db("output", "Output Gain", 0.0, -30.0, 30.0),
             ],
         ),
@@ -327,8 +328,8 @@ pub(super) fn defs() -> Vec<EffectDef> {
         audio("graphic_eq", "Graphic Equalizer (10 Bands)", A_FILTER, geq(&GEQ10_LABELS)),
         audio("graphic_eq_20", "Graphic Equalizer (20 Bands)", A_FILTER, geq(&GEQ20_LABELS)),
         audio("graphic_eq_30", "Graphic Equalizer (30 Bands)", A_FILTER, geq(&GEQ30_LABELS)),
-        audio("highpass", "Highpass", A_FILTER, vec![fs("cutoff", "Cutoff", 80.0, (20.0, 20000.0), (20.0, 2000.0), "Hz", 0)]),
-        audio("lowpass", "Lowpass", A_FILTER, vec![fs("cutoff", "Cutoff", 8000.0, (20.0, 20000.0), (500.0, 20000.0), "Hz", 0)]),
+        audio("highpass", "Highpass", A_FILTER, vec![fs("cutoff", "Cutoff", 1495.0, (20.0, 20000.0), (20.0, 2000.0), "Hz", 0)]),
+        audio("lowpass", "Lowpass", A_FILTER, vec![fs("cutoff", "Cutoff", 1495.0, (20.0, 20000.0), (500.0, 20000.0), "Hz", 0)]),
         audio("notch", "Notch Filter", A_FILTER, notch_filter()),
         audio("parametric_eq", "Parametric Equalizer", A_FILTER, parametric_eq()),
         audio(
@@ -503,10 +504,10 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "GuitarSuite",
             A_SPECIAL,
             vec![
-                pct("compressor", "Compressor", 30.0, 0.0, 100.0),
-                pct("distortion", "Distortion", 40.0, 0.0, 100.0),
+                pct("compressor", "Compressor", 0.0, 0.0, 100.0),
+                pct("distortion", "Distortion", 0.0, 0.0, 100.0),
                 ch("dist_type", "Distortion Type", &["Soft", "Hard", "Fuzz"], 0),
-                ch("amp", "Amplifier", &["None", "Clean Combo", "British Stack", "Tweed", "Modern High Gain"], 1),
+                ch("amp", "Amplifier", &["None", "Clean Combo", "British Stack", "Tweed", "Modern High Gain"], 0),
                 ch("filter", "Filter", &["None", "Low Pass", "High Pass", "Band Pass"], 0),
                 hz("filter_freq", "Filter Frequency", 2000.0, 100.0, 10000.0),
                 pct("filter_res", "Filter Resonance", 20.0, 0.0, 100.0),
@@ -515,7 +516,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             ],
         ),
         audio("invert_a", "Invert", A_SPECIAL, vec![]),
-        audio("loudness_radar", "Loudness Meter", A_SPECIAL, vec![num("target", "Target Loudness", -23.0, -36.0, -5.0, "LUFS", 1)]),
+        audio("loudness_radar", "Loudness Meter", A_SPECIAL, vec![num("target", "Target Loudness", -24.0, -36.0, -5.0, "LUFS", 1)]),
         audio(
             "mastering",
             "Mastering",

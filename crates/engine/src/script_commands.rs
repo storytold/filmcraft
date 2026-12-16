@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use filmcraft_project::{
-    BinId, ItemId, ItemKind, Label, MediaIdentity, MediaRef, Project, ScriptColor, ScriptDocument, ScriptLine, ScriptLineColor, ScriptLineId, ScriptMark,
-    ScriptMarkId, ScriptSlate, ScriptSlateId, ScriptTake, ScriptTakeId,
+    BinId, ItemId, ItemKind, Label, MediaIdentity, MediaRef, Project, ScriptColor, ScriptDocument, ScriptElement, ScriptLine, ScriptLineColor, ScriptLineId,
+    ScriptMark, ScriptMarkId, ScriptSlate, ScriptSlateId, ScriptTake, ScriptTakeId,
 };
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
@@ -65,8 +65,10 @@ fn create(s: &mut Session, p: &Value, import: bool) -> Result<Value> {
         ScriptDocument::from_text(text(p, "text", cmd, ScriptDocument::MAX_TEXT_BYTES)?).map_err(|e| bad(cmd, e))?
     } else {
         let mut doc = ScriptDocument::new();
-        let id = ScriptLineId(doc.alloc_id().map_err(|e| bad(cmd, e))?);
-        doc.lines.push(ScriptLine { id, text: String::new(), scene: None, page: None });
+        for _ in 0..=ScriptDocument::LEADING_SETUP_ROWS {
+            let id = ScriptLineId(doc.alloc_id().map_err(|e| bad(cmd, e))?);
+            doc.lines.push(ScriptLine { id, text: String::new(), element: None, scene: None, page: None });
+        }
         doc
     };
     let count = doc.lines.len();
@@ -249,6 +251,7 @@ fn paste_text(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(cmd, "pasted text exceeds the 50,000-line limit"));
     }
     let mut created = Vec::with_capacity(count);
+    let mut element = original.and_then(|_| draft.lines[insert_at].element);
     for (index, row) in rows.split('\n').enumerate() {
         if row.len() > ScriptDocument::MAX_LINE_BYTES {
             return Err(bad(cmd, "a pasted script line exceeds the 16 KiB limit"));
@@ -260,8 +263,15 @@ fn paste_text(s: &mut Session, p: &Value) -> Result<Value> {
         } else {
             ScriptLineId(draft.alloc_id().map_err(|e| bad(cmd, e))?)
         };
-        let old = (index == 0).then(|| original.and_then(|id| draft.lines.iter().find(|line| line.id == id))).flatten();
-        created.push(ScriptLine { id, text: row.to_owned(), scene: old.and_then(|line| line.scene.clone()), page: old.and_then(|line| line.page.clone()) });
+        let old = original.filter(|_| index == 0).map(|_| &draft.lines[insert_at]);
+        created.push(ScriptLine {
+            id,
+            text: row.to_owned(),
+            element,
+            scene: old.and_then(|line| line.scene.clone()),
+            page: old.and_then(|line| line.page.clone()),
+        });
+        element = element.map(ScriptElement::following);
     }
     let first = created.first().ok_or_else(|| bad(cmd, "there is no text to paste"))?.id;
     let last = created.last().ok_or_else(|| bad(cmd, "there is no text to paste"))?;
@@ -330,8 +340,10 @@ fn split_line(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(cmd, "script text would exceed the 4 MiB limit"));
         }
         let created = ScriptLineId(doc.alloc_id().map_err(|e| bad(cmd, e))?);
+        let role = doc.lines[index].element;
+        let element = if after.is_empty() { role.map(ScriptElement::following) } else { role };
         doc.lines[index].text = before.to_owned();
-        doc.lines.insert(index + 1, ScriptLine { id: created, text: after.to_owned(), scene: None, page: None });
+        doc.lines.insert(index + 1, ScriptLine { id: created, text: after.to_owned(), element, scene: None, page: None });
         for take in doc.slates.iter_mut().flat_map(|slate| &mut slate.takes) {
             if take.end_line == line {
                 take.end_line = created;
@@ -371,6 +383,9 @@ fn merge_with_previous(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(cmd, "script text would exceed the 4 MiB limit"));
         }
         let previous = prior.id;
+        if prior.text.is_empty() {
+            doc.lines[index - 1].element = doc.lines[index].element;
+        }
         doc.lines[index - 1].text = merged.clone();
         // delete_line removes the old row's marks and keeps marks already on
         // the preceding row, while adjusting candle endpoints atomically.
@@ -438,15 +453,32 @@ fn move_take(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "script.moveTake";
     let item = item(p, cmd)?;
     let take = ScriptTakeId(id(p, "take", cmd)?);
-    let direction = p.get("direction").and_then(Value::as_i64).filter(|value| matches!(value, -1 | 1)).ok_or_else(|| bad(cmd, "direction must be -1 or 1"))?;
     let index = s.edit("Reorder Script Candle", |project, _| {
         let doc = script_mut(project, item, cmd)?;
-        let slate =
-            doc.slates.iter_mut().find(|slate| slate.takes.iter().any(|candidate| candidate.id == take)).ok_or_else(|| bad(cmd, "take does not exist"))?;
-        let index = slate.takes.iter().position(|candidate| candidate.id == take).ok_or_else(|| bad(cmd, "take does not exist"))?;
-        let next =
-            index.checked_add_signed(direction as isize).filter(|index| *index < slate.takes.len()).ok_or_else(|| bad(cmd, "take is already at that edge"))?;
-        slate.takes.swap(index, next);
+        let (slate, index) = doc
+            .slates
+            .iter_mut()
+            .find_map(|slate| {
+                let index = slate.takes.iter().position(|candidate| candidate.id == take)?;
+                Some((slate, index))
+            })
+            .ok_or_else(|| bad(cmd, "take does not exist"))?;
+        let next = match (p.get("toTake"), p.get("direction")) {
+            (Some(_), None) => {
+                let target = ScriptTakeId(id(p, "toTake", cmd)?);
+                slate.takes.iter().position(|candidate| candidate.id == target).ok_or_else(|| bad(cmd, "target must be in the same setup"))?
+            }
+            (None, Some(direction)) => {
+                let direction = direction.as_i64().filter(|n| matches!(n, -1 | 1)).ok_or_else(|| bad(cmd, "direction must be -1 or 1"))?;
+                index
+                    .checked_add_signed(direction as isize)
+                    .filter(|index| *index < slate.takes.len())
+                    .ok_or_else(|| bad(cmd, "take is already at that edge"))?
+            }
+            _ => return Err(bad(cmd, "provide either toTake or direction")),
+        };
+        let moved = slate.takes.remove(index);
+        slate.takes.insert(next, moved);
         Ok(next)
     })?;
     Ok(json!({"index":index}))
@@ -463,6 +495,19 @@ fn set_thumbnail_time(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(json!({"time":time}))
+}
+
+fn set_tree_outline_color(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "script.setTreeOutlineColor";
+    let item = item(p, cmd)?;
+    let id = ScriptSlateId(id(p, "slate", cmd)?);
+    let color = p.get("color").and_then(Value::as_str).and_then(ScriptColor::from_name).ok_or_else(|| bad(cmd, "color must be a known script color"))?;
+    s.edit("Set Tree Outline Color", |project, _| {
+        let slate = script_mut(project, item, cmd)?.slates.iter_mut().find(|slate| slate.id == id).ok_or_else(|| bad(cmd, "setup does not exist"))?;
+        slate.outline_color = color;
+        Ok(())
+    })?;
+    Ok(Value::Null)
 }
 
 fn move_thumbnail(s: &mut Session, p: &Value) -> Result<Value> {
@@ -508,7 +553,8 @@ fn insert_line(s: &mut Session, p: &Value) -> Result<Value> {
             None => 0,
         };
         let created = ScriptLineId(doc.alloc_id().map_err(|e| bad(cmd, e))?);
-        doc.lines.insert(index, ScriptLine { id: created, text: value, scene: None, page: None });
+        let element = index.checked_sub(1).and_then(|i| doc.lines[i].element).map(ScriptElement::following);
+        doc.lines.insert(index, ScriptLine { id: created, text: value, element, scene: None, page: None });
         Ok(created)
     })?;
     Ok(json!({"line":created.0}))
@@ -600,7 +646,7 @@ fn add_slate(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(cmd, "script already has the maximum number of slates"));
         }
         let slate = ScriptSlateId(doc.alloc_id().map_err(|e| bad(cmd, e))?);
-        doc.slates.push(ScriptSlate { id: slate, name, thumbnail_line: None, thumbnail_x: None, takes: Vec::new() });
+        doc.slates.push(ScriptSlate { id: slate, outline_color: ScriptColor::Default, name, thumbnail_line: None, thumbnail_x: None, takes: Vec::new() });
         Ok(slate)
     })?;
     Ok(json!({"slate":slate.0}))
@@ -647,7 +693,14 @@ fn add_take(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad(cmd, "script already has the maximum number of slates"));
             }
             let slate = ScriptSlateId(doc.alloc_id().map_err(|e| bad(cmd, e))?);
-            doc.slates.push(ScriptSlate { id: slate, name: source_name.clone(), thumbnail_line: None, thumbnail_x: x, takes: Vec::new() });
+            doc.slates.push(ScriptSlate {
+                id: slate,
+                outline_color: ScriptColor::Default,
+                name: source_name.clone(),
+                thumbnail_line: None,
+                thumbnail_x: x,
+                takes: Vec::new(),
+            });
             slate
         };
         let take = ScriptTakeId(doc.alloc_id().map_err(|e| bad(cmd, e))?);
@@ -872,7 +925,7 @@ fn add_mark(s: &mut Session, p: &Value) -> Result<Value> {
     let take = script(&s.project, item, cmd)?.take(take_id).ok_or_else(|| bad(cmd, "take does not exist"))?;
     let source = take.source.ok_or_else(|| bad(cmd, "take is unlinked"))?;
     let view = crate::clip_ops::source_view(s, source).ok_or_else(|| bad(cmd, "source item is gone"))?;
-    if source_time < view.start || source_time >= view.end {
+    if !view.contains(source_time) {
         return Err(bad(cmd, "sourceTime is outside the source monitor span"));
     }
     let mark = s.edit("Add Script Mark", |project, _| {
@@ -909,7 +962,7 @@ fn set_mark_time(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let source = take.source.ok_or_else(|| bad(cmd, "take is unlinked"))?;
     let view = crate::clip_ops::source_view(s, source).ok_or_else(|| bad(cmd, "source item is gone"))?;
-    if source_time < view.start || source_time >= view.end {
+    if !view.contains(source_time) {
         return Err(bad(cmd, "sourceTime is outside the source monitor span"));
     }
     s.edit("Set Script Mark Time", |project, _| {
@@ -960,6 +1013,15 @@ fn move_mark(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// The Source monitor clamps to the visible source span and snaps down to its frame grid.
+fn open_script_cue(s: &mut Session, source: ItemId, at: Tick, focus: bool) -> Result<Value> {
+    let lead = Tick::from_seconds_f64(s.prefs.playback.lined_script_preroll_seconds);
+    let time = at.0.saturating_sub(lead.0);
+    s.execute("source.open", json!({"item":source.0,"focus":focus}))?;
+    s.execute("source.setPlayhead", json!({"time":time}))?;
+    Ok(json!({"item":source.0,"time":s.state.source_playhead.0}))
+}
+
 fn cue_mark(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "script.cueMark";
     let doc = script(&s.project, item(p, cmd)?, cmd)?;
@@ -973,13 +1035,11 @@ fn cue_mark(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let at = mark.source_time;
     let view = crate::clip_ops::source_view(s, source).ok_or_else(|| bad(cmd, "source item is gone"))?;
-    if at < view.start || at >= view.end {
+    if !view.contains(at) {
         return Err(bad(cmd, "mark is outside the linked source's visible span after relink; review the footage or rebind the take"));
     }
     let focus = p.get("focus").and_then(Value::as_bool).unwrap_or(true);
-    s.execute("source.open", json!({"item":source.0,"focus":focus}))?;
-    s.execute("source.setPlayhead", json!({"time":at.0}))?;
-    Ok(json!({"item":source.0,"time":s.state.source_playhead.0}))
+    open_script_cue(s, source, at, focus)
 }
 
 /// Cue a take at a script row. Marks anchor the source time; rows between two marks use
@@ -1018,12 +1078,10 @@ fn cue_line(s: &mut Session, p: &Value) -> Result<Value> {
         (Some((_, time)), _) | (_, Some((_, time))) => time,
         (None, None) => view.start,
     };
-    if at < view.start || at >= view.end {
+    if !view.contains(at) {
         return Err(bad(cmd, "cue is outside the linked source's visible span after relink; review the footage or rebind the take"));
     }
-    s.execute("source.open", json!({"item":source.0}))?;
-    s.execute("source.setPlayhead", json!({"time":at.0}))?;
-    Ok(json!({"item":source.0,"time":s.state.source_playhead.0}))
+    open_script_cue(s, source, at, true)
 }
 
 pub fn commands() -> Vec<CommandSpec> {
@@ -1044,6 +1102,7 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("script.splitLine", "Split Script Line", r#"{"item":id,"line":id,"text":str,"at":number}"#, split_line, true),
         spec("script.mergeWithPrevious", "Join Script Lines", r#"{"item":id,"line":id,"text":str}"#, merge_with_previous, true),
         spec("script.shiftSlate", "Move Script Setup", r#"{"item":id,"slate":id,"delta":number,"x":number?}"#, shift_slate, true),
+        spec("script.setTreeOutlineColor", "Set Tree Outline Color", r#"{"item":id,"slate":id,"color":name}"#, set_tree_outline_color, true),
         spec("script.moveThumbnail", "Move Script Thumbnail", r#"{"item":id,"slate":id,"line":id,"x":number?}"#, move_thumbnail, true),
         spec("script.insertLine", "Insert Script Line", r#"{"item":id,"after":id?,"text":str}"#, insert_line, true),
         spec("script.deleteLine", "Delete Script Line", r#"{"item":id,"line":id}"#, delete_line, true),
@@ -1052,7 +1111,7 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("script.deleteSlate", "Delete Script Setup", r#"{"item":id,"slate":id}"#, delete_slate, true),
         spec("script.addTake", "Add Script Take", r#"{"item":id,"slate":id?,"source":id,"startLine":id,"endLine":id,"x":number?}"#, add_take, true),
         spec("script.deleteTake", "Delete Script Take", r#"{"item":id,"take":id}"#, delete_take, true),
-        spec("script.moveTake", "Reorder Script Take", r#"{"item":id,"take":id,"direction":-1|1}"#, move_take, true),
+        spec("script.moveTake", "Reorder Script Take", r#"{"item":id,"take":id,"direction":-1|1?, "toTake":id?}"#, move_take, true),
         spec("script.setThumbnailTime", "Set Script Thumbnail Frame", r#"{"item":id,"take":id,"time":ticks}"#, set_thumbnail_time, true),
         spec("script.rebindTake", "Rebind Script Take", r#"{"item":id,"take":id,"source":id,"discardMarks":bool?,"allMatching":bool?}"#, rebind_take, true),
         spec("script.setCoverage", "Set Script Take Coverage", r#"{"item":id,"take":id,"startLine":id,"endLine":id}"#, set_coverage, true),
@@ -1095,10 +1154,41 @@ mod tests {
                 markers: Vec::new(),
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: Some(MediaIdentity { size: 10, fingerprint }),
+                last_read: None,
             })),
             None,
         )
+    }
+
+    #[test]
+    fn screenplay_elements_survive_save_and_section_copy_and_follow_edits() {
+        use ScriptElement::{Action, Character, Dialogue, Parenthetical, SceneHeading, Transition};
+        let mut s = Session::default();
+        let mut doc = ScriptDocument::from_text("INT. ROOM - DAY\nA door opens.\nUSER\n(quietly)\nCome in.\nCUT TO:").unwrap();
+        let roles = [SceneHeading, Action, Character, Parenthetical, Dialogue, Transition];
+        for (line, role) in doc.lines.iter_mut().zip(roles) {
+            line.element = Some(role);
+        }
+        doc.lines[0].scene = Some("12A".into());
+        doc.lines[4].page = Some("9B".into());
+        let cue = doc.lines[2].id.0;
+        let item = Arc::make_mut(&mut s.project).add_item("Scene", Label::Blue, ItemKind::Script(Arc::new(doc.clone())), None).0;
+        let reopened = filmcraft_format::decode(&filmcraft_format::encode(&s.project, false)).unwrap();
+        assert_eq!(reopened.project.item(ItemId(item)).unwrap().as_script().unwrap(), &doc);
+        let section = s.execute("script.copySection", json!({"item":item,"startLine":doc.lines[0].id,"endLine":doc.lines[5].id,"slates":[]})).unwrap();
+        s.execute("script.pasteSection", json!({"item":item,"section":section})).unwrap();
+        let copy = &s.project.item(ItemId(item)).unwrap().as_script().unwrap().lines[6..];
+        for (row, old) in copy.iter().zip(&doc.lines) {
+            assert_eq!((&row.element, &row.scene, &row.page), (&old.element, &old.scene, &old.page));
+            assert_ne!(row.id, old.id);
+        }
+        let result = s.execute("script.splitLine", json!({"item":item,"line":cue,"text":"USER","at":4})).unwrap();
+        s.execute("script.pasteText", json!({"item":item,"line":result["line"],"baseText":"","start":0,"end":0,"text":"One\nTwo"})).unwrap();
+        let edited = &s.project.item(ItemId(item)).unwrap().as_script().unwrap().lines;
+        assert_eq!(edited[2].element, Some(Character));
+        assert!(edited[3..5].iter().all(|row| row.element == Some(Dialogue) && row.page.is_none() && row.scene.is_none()));
     }
 
     #[test]
@@ -1210,6 +1300,10 @@ mod tests {
             "lineColors":[{"line":rows[1],"color":"Rose"}],"offscreenLines":[rows[2]]}),
         )
         .unwrap();
+        s.execute("script.setTreeOutlineColor", json!({"item":origin,"slate":slate,"color":"Blue"})).unwrap();
+        s.execute("script.setTreeOutlineColor", json!({"item":origin,"slate":slate,"color":"Default"})).unwrap();
+        assert_eq!(s.project.item(ItemId(origin)).unwrap().as_script().unwrap().slates[0].outline_color, ScriptColor::Default);
+        s.execute("edit.undo", json!({})).unwrap();
         let section = s.execute("script.copySection", json!({"item":origin,"startLine":rows[1],"endLine":rows[2],"slates":[slate]})).unwrap();
         assert_eq!(section["lines"].as_array().unwrap().len(), 2);
         assert_eq!(section["slates"][0]["takes"][0]["marks"].as_array().unwrap().len(), 1);
@@ -1221,6 +1315,7 @@ mod tests {
         assert_eq!(doc.lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["Before", "B", "C", "After"]);
         assert_eq!(doc.lines[1].scene.as_deref(), Some("2A"));
         assert_eq!(doc.lines[1].id.0, result["startLine"].as_u64().unwrap());
+        assert_eq!(doc.slates[0].outline_color, ScriptColor::Blue);
         let pasted = &doc.slates[0].takes[0];
         assert_eq!(pasted.source, Some(media));
         assert_eq!(pasted.start_line, doc.lines[1].id);
@@ -1750,6 +1845,12 @@ mod tests {
         assert!(s.execute("script.addMark", json!({"item":script,"take":take,"line":line,"sourceTime":rate.tick_of(23).0})).is_err());
         let mark =
             s.execute("script.addMark", json!({"item":script,"take":take,"line":line,"sourceTime":rate.tick_of(30).0})).unwrap()["mark"].as_u64().unwrap();
+        let cued = s.execute("script.cueMark", json!({"item":script,"take":take,"mark":mark})).unwrap();
+        assert_eq!(cued["time"], rate.tick_of(24).0, "pre-roll stops at the subclip In");
+        s.execute("prefs.set", json!({"key":"playback.linedScriptPrerollSeconds","value":0.1})).unwrap();
+        let cued = s.execute("script.cueLine", json!({"item":script,"take":take,"line":line})).unwrap();
+        assert_eq!(cued["time"], rate.tick_of(27).0, "a fractional-frame lead-in rounds down");
+        s.execute("prefs.set", json!({"key":"playback.linedScriptPrerollSeconds","value":0.0})).unwrap();
         let cued = s.execute("script.cueMark", json!({"item":script,"take":take,"mark":mark})).unwrap();
         assert_eq!(cued["time"], rate.tick_of(30).0);
         Arc::make_mut(&mut s.project).shift_media_time(parent, rate.tick_of(5));

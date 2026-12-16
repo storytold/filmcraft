@@ -704,3 +704,32 @@ fn replacing_still_with_normal_orientation_swapped_dimensions_does_not_migrate_m
     assert_eq!(placed_motion_param(&s, item, "position"), want_pos);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn folder_save_publishes_legacy_still_size_and_edited_anchor_together() {
+    use filmcraft_format::project_folder::{ROOT, pack};
+    let temp = tempfile::tempdir().unwrap();
+    let (mut original, item) = legacy_built(temp.path(), 6);
+    set_anchor(&mut original, item, 4.0, 6.0, 30.0, 15.0);
+    let source = temp.path().join("legacy.fcproj");
+    original.execute("file.save", json!({"path":source})).unwrap();
+    let folder = temp.path().join("folder");
+    pack(&source, &folder, filmcraft_format::atomic_write_new).unwrap();
+    let open = || {
+        let mut s = Session::local_folder_editor();
+        s.execute("file.open", json!({"path":folder.join(ROOT)})).unwrap();
+        s
+    };
+    let mut s = open();
+    assert_eq!(placed_anchor(&s, item), turned_anchor(6, 4.0, 6.0));
+    set_anchor_value(&mut s, item, 7.0, 12.0);
+    s.execute("file.save", json!({})).unwrap();
+    let (_, stored) = filmcraft_format::project_folder::FolderSnapshot::open(&folder.join(ROOT)).unwrap();
+    let video = stored.project.item(item).unwrap().as_media().unwrap().info.video.as_ref().unwrap();
+    assert_eq!((video.width, video.height), (20, 40));
+    let mut reopened = open();
+    assert_eq!(placed_anchor(&reopened, item), (7.0, 12.0));
+    assert_eq!(placed_anchor_keyframes(&reopened, item), vec![turned_anchor(6, 30.0, 15.0)]);
+    assert_eq!(reopened.execute("file.save", json!({})).unwrap()["bytes"], 0);
+}
