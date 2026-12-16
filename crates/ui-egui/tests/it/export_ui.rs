@@ -714,3 +714,32 @@ fn the_export_range_follows_the_sequence_marks() {
     d.frames(2);
     assert_eq!(d.app().ui.export.range, "inOut");
 }
+
+/// A custom range that ends before it starts is refused by the export: the page says so where the length goes, and
+/// Export and Send to Queue are greyed out until End is after Start again.
+#[test]
+fn a_custom_range_ending_before_it_starts_cannot_be_exported() {
+    let mut d = Driver::new("range-backwards");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(2);
+    let loc = d.dir.to_string_lossy().to_string();
+    d.ok(
+        "ui.set",
+        json!({"export": {"preset": "Waveform Audio 48 kHz 16-bit", "location": loc, "fileName": "backwards", "range": "custom", "customStart": 5.0, "customEnd": 2.0}}),
+    );
+    d.frames(3);
+    let greyed = |d: &mut Driver, id: &str| d.find_element(id).unwrap_or_else(|| panic!("no element {id}"))["enabled"] == json!(false);
+    let length = |d: &mut Driver| d.find_element("export.range.duration").expect("the range's length")["label"].as_str().unwrap_or_default().to_string();
+    assert!(greyed(&mut d, "export.button"), "Export is greyed out");
+    assert!(greyed(&mut d, "export.sendToQueue"), "Send to Queue is greyed out");
+    let said = length(&mut d);
+    assert!(!said.contains("frame"), "no length for a range that ends before it starts: {said}");
+    assert!(d.queue().is_empty(), "nothing is queued");
+    // End after Start again: both buttons work and the length is back
+    d.ok("ui.set", json!({"export": {"customEnd": 6.0}}));
+    d.frames(3);
+    assert!(!greyed(&mut d, "export.button"), "Export is usable again");
+    assert!(!greyed(&mut d, "export.sendToQueue"), "Send to Queue is usable again");
+    let said = length(&mut d);
+    assert!(said.contains("frames"), "the range's length: {said}");
+}
