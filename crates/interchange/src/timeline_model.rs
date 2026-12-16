@@ -1418,8 +1418,13 @@ fn warn_gradient_tint(e: &film::EffectInstance, fcpxml: bool, report: &mut crate
     let Some(def) = e.def() else { return };
     let changed = |id| e.param(id).is_some_and(|p| def.param(id).is_some_and(|pd| p.value != pd.default));
     if fcpxml {
-        if ["tone", "ambient", "blend_mode"].into_iter().any(changed) || e.params.values().any(|p| p.is_animated()) {
-            report.warn("FCPXML export loses custom Gradient Tint colours, blend mode and keyframes. Keep the FilmCraft project for these settings.");
+        if ["tone", "ambient", "blend_mode", "type"].into_iter().any(changed) || e.params.values().any(|p| p.is_animated()) {
+            report.warn("FCPXML export omits custom Gradient Tint colours, type, blend mode and keyframes. Keep the FilmCraft project for these settings.");
+        }
+        if ["invert", "mirror"].into_iter().any(changed) {
+            report.warn(
+                "Gradient Tint Invert and Mirror require FCPXML switch support on both export and import. Check the result against the FilmCraft project.",
+            );
         }
     } else if ["tone", "ambient"].into_iter().any(|id| e.param(id).is_some_and(|p| p.is_animated())) {
         report.warn("FCP7 XML exports the stored Gradient Tint colours without their keyframes.");

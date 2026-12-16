@@ -25,6 +25,8 @@ pub const BOX_PER_PIXEL_MAX: u32 = 32;
 const OP_BRIGHTNESS_CONTRAST: u32 = 1;
 const OP_PROC_AMP: u32 = 2;
 const OP_GRADIENT_TINT: u32 = 64;
+const OP_TINT_ROW: u32 = 67;
+const OP_TINT_BOUNDS: u32 = 68;
 const OP_TINT: u32 = 3;
 const OP_BLACK_WHITE: u32 = 4;
 const OP_COLOR_BALANCE: u32 = 5;
@@ -99,10 +101,10 @@ struct Step {
     code: u32,
     i1: [u32; 4],
     p: [f32; 24],
-    /// Unsharp combine: reads the blurred image and the original.
+    /// Read the intermediate result and the original.
     combine: bool,
-    /// A blur pass of Unsharp Mask (the original stays untouched until the combine).
-    unsharp_blur: bool,
+    /// Keep the original untouched until the combine (Unsharp Mask and Gradient Tint).
+    keep_source: bool,
     /// Bokeh Blur's gather: its kernel (`filmcraft_render::vfx::bokeh_kernel`), read as the aux
     /// texture.
     kernel: Vec<(i32, i32, f32)>,
@@ -113,7 +115,7 @@ fn step(code: u32, i1: [u32; 4], p: &[f32]) -> Step {
     for (d, s) in q.iter_mut().zip(p) {
         *d = *s;
     }
-    Step { run: false, code, i1, p: q, combine: false, unsharp_blur: false, kernel: Vec::new() }
+    Step { run: false, code, i1, p: q, combine: false, keep_source: false, kernel: Vec::new() }
 }
 
 /// Texels a row of a kernel texture holds.
@@ -167,12 +169,24 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
         FxOp::Tint { black, white, amount } => {
             out.push(step(OP_TINT, [0; 4], &[black[0], black[1], black[2], *amount, white[0], white[1], white[2]]));
         }
-        FxOp::GradientTint { tone, ambient, axis, feather, amount, mode } => {
-            out.push(step(
+        FxOp::GradientTint { tone, ambient, axis, center, strength, feather, kind, invert, mirror, blend } => {
+            // Reuse the original-image slot used by Unsharp Mask. Only the
+            // spatial modes need an alpha extent, and neither needs readback.
+            if *kind != 2 {
+                for code in [OP_TINT_ROW, OP_TINT_BOUNDS] {
+                    let mut pass = step(code, [0; 4], &[]);
+                    pass.run = true;
+                    pass.keep_source = true;
+                    out.push(pass);
+                }
+            }
+            let mut color = step(
                 OP_GRADIENT_TINT,
-                [*mode, 0, 0, 0],
-                &[tone[0], tone[1], tone[2], *amount, ambient[0], ambient[1], ambient[2], *feather, axis[0], axis[1]],
-            ));
+                [blend.map_or(u32::MAX, |m| m.index()), *kind, u32::from(*invert), u32::from(*mirror)],
+                &[tone[0], tone[1], tone[2], strength[1], ambient[0], ambient[1], ambient[2], strength[0], axis[0], axis[1], center[0], center[1], *feather],
+            );
+            color.combine = *kind != 2;
+            out.push(color);
         }
         FxOp::BlackWhite => out.push(step(OP_BLACK_WHITE, [0; 4], &[])),
         FxOp::ColorBalance { sh, md, hi, preserve } => {
@@ -231,7 +245,7 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             boxes(rx, false, true, &mut out);
             boxes(ry, true, true, &mut out);
             for s in &mut out {
-                s.unsharp_blur = true;
+                s.keep_source = true;
             }
             let mut s = step(OP_UNSHARP, [0; 4], &[*amount, *threshold]);
             s.combine = true;
@@ -491,14 +505,14 @@ impl FxStage {
         let views: Vec<wgpu::TextureView> = targets.iter().map(|t| t.1.clone()).collect();
         let mut dispatches = Vec::with_capacity(all.len());
         let mut cur = 0usize;
-        // Unsharp: the image its blur started from (kept while its blur passes run)
+        // Keep the input while intermediate passes use the other two textures.
         let mut orig: Option<usize> = None;
         for s in &all {
             // (an Unsharp without blur passes, radius 0, combines the original with itself)
-            if (s.unsharp_blur || s.combine) && orig.is_none() {
+            if (s.keep_source || s.combine) && orig.is_none() {
                 orig = Some(cur);
             }
-            let keep = if s.unsharp_blur || s.combine { orig } else { None };
+            let keep = if s.keep_source || s.combine { orig } else { None };
             let dst = (0..n).find(|k| *k != cur && Some(*k) != keep)?;
             let kernel = (!s.kernel.is_empty()).then(|| kernel_texture(device, queue, &s.kernel));
             let aux = match (s.combine, orig, &kernel) {
@@ -530,7 +544,9 @@ impl FxStage {
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(aux) },
                 ],
             });
-            let groups = if s.run {
+            let groups = if s.code == OP_TINT_BOUNDS {
+                (1, 1)
+            } else if s.run {
                 let lines = if s.i1[2] != 0 { w } else { h };
                 (lines.div_ceil(64), 1)
             } else {

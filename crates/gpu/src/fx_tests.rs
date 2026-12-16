@@ -113,7 +113,7 @@ fn compare(cpu: &[f32], gpu: &[f32]) -> (f32, f64) {
 
 /// Effect cases: (effect id, parameters, whether a threshold may flip pixels).
 fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
-    vec![
+    let mut cases = vec![
         ("brightness_contrast", vec![("brightness", fl(30.0)), ("contrast", fl(40.0))], false),
         ("brightness_contrast", vec![("brightness", fl(-100.0)), ("contrast", fl(-100.0))], false),
         ("brightness_contrast", vec![("brightness", fl(100.0)), ("contrast", fl(100.0))], false),
@@ -121,6 +121,8 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("proc_amp", vec![("brightness", fl(10.0)), ("contrast", fl(130.0)), ("hue", fl(200.0)), ("saturation", fl(150.0))], false),
         ("proc_amp", vec![("hue", fl(-400.0)), ("saturation", fl(0.0))], false),
         ("gradient_tint", vec![], false),
+        ("gradient_tint", vec![("mirror", ParamValue::Bool(true)), ("angle", fl(405.0)), ("feather", fl(0.0))], false),
+        ("gradient_tint", vec![("type", ch(1)), ("scale", fl(0.0))], false),
         ("gradient_tint", vec![("angle", fl(135.0)), ("feather", fl(0.0)), ("blend_mode", ParamValue::Choice(1))], false),
         ("gradient_tint", vec![("angle", fl(-27.0)), ("tone", col(0.1, 0.5, 0.3)), ("amount", fl(40.0)), ("blend_mode", ParamValue::Choice(2))], false),
         ("gradient_tint", vec![("angle", fl(90.0)), ("feather", fl(13.0)), ("blend_mode", ParamValue::Choice(3))], false),
@@ -363,7 +365,23 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
             ],
             false,
         ),
-    ]
+    ];
+    for mode in 4..=10 {
+        cases.push((
+            "gradient_tint",
+            vec![
+                ("blend_mode", ch(mode)),
+                ("type", ch((mode - 4) % 3)),
+                ("offset_x", fl(-36.0)),
+                ("tone_amount", fl(55.0)),
+                ("ambient_amount", fl(80.0)),
+                ("invert", ParamValue::Bool(mode % 2 == 0)),
+                ("mirror", ParamValue::Bool(true)),
+            ],
+            false,
+        ));
+    }
+    cases
 }
 
 /// Every effect case on the GPU against its CPU reference, on the working image read back as f32.
@@ -476,7 +494,43 @@ fn effects_match_cpu_exactly(dev: &wgpu::Device, q: &wgpu::Queue) {
             failures.push(format!("{id} {params:?}: {worst:.2e}, flips {flips:.4}"));
         }
     }
+    // The hard mirrored seam lies between two rows on an even frame. Only one
+    // may light up, including after the projected span is normalised on device.
+    for angle in [0.0, 405.0] {
+        let e = effect("gradient_tint", &[("blend_mode", ch(1)), ("feather", fl(0.0)), ("mirror", ParamValue::Bool(true)), ("angle", fl(angle))]);
+        let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), 192, 108).unwrap();
+        let mut cpu = filmcraft_render::Image::filled(192, 108, [0.1, 0.1, 0.1, 1.0]);
+        let frame = VideoFrame::rgba_f32(192, 108, cpu.px.clone());
+        op.apply(&mut cpu);
+        let fx = LayerFx { size: (192, 108), decimation: 1, turns: 0, ops: vec![op] };
+        let (_, _, gpu) = c.effect_image(&frame, &fx).expect("hard mirror");
+        let (error, flips) = compare(&cpu.px, &gpu);
+        assert!(error <= EXACT && flips == 0.0, "seam at {angle}: {error}, flips {flips}");
+        for x in 60..132 {
+            assert_eq!((0..108).filter(|&y| gpu[4 * (192 * y + x)] > 0.9).count(), 1);
+        }
+    }
     assert!(failures.is_empty(), "GPU effects differ from the CPU:\n{}", failures.join("\n"));
+    // Unequal transparent margins, an empty gap and partial coverage.
+    // Verify that reducing the coverage and then sampling the original works
+    // on both adapters, including the half-alpha pixels.
+    let mut pixels = vec![0.0; 4 * (w * h) as usize];
+    for (i, p) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let x = i % w as usize;
+        let y = i / w as usize;
+        if ((7..21).contains(&x) || (38..55).contains(&x)) && (9..30).contains(&y) {
+            *p = [0.25, 0.25, 0.25, 0.5];
+        }
+    }
+    let tint = effect("gradient_tint", &[("type", ch(1)), ("blend_mode", ch(1)), ("offset_x", fl(50.0))]);
+    let op = FxOp::eval(&tint, &cx(Tick::ZERO, 1.0), w as usize, h as usize).unwrap();
+    let mut cpu = filmcraft_render::Image { w: w as usize, h: h as usize, px: pixels.clone() };
+    op.apply(&mut cpu);
+    let fx = LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] };
+    let frame = VideoFrame::rgba_f32(w, h, pixels);
+    let (_, _, gpu) = c.effect_image(&frame, &fx).expect("transparent margins");
+    let (error, flips) = compare(&cpu.px, &gpu);
+    assert!(error <= EXACT && flips == 0.0, "offset radial gradient over transparent gaps: {error}, flips {flips}");
 }
 
 /// #3465 review: a neutral Three-Way Color Corrector leaves every value alone on both paths,

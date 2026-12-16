@@ -365,14 +365,14 @@ fn fs_export(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 
 impl GpuCompositor {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        Self::with_fx_source(device, queue, include_str!("fx.wgsl"))
+        Self::with_fx_source(device, queue, concat!(include_str!("separable.wgsl"), include_str!("fx.wgsl")))
     }
 
     /// Builds the effect stage from `fx_source`, so a test can give it a shader that won't compile.
     fn with_fx_source(device: &wgpu::Device, queue: &wgpu::Queue, fx_source: &str) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("filmcraft-composite"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("composite.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("separable.wgsl"), include_str!("composite.wgsl")).into()),
         });
         let export_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("filmcraft-export-resolve"),

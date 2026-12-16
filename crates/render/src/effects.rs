@@ -1084,6 +1084,184 @@ mod tests {
     }
 
     #[test]
+    fn gradient_tint_axes_strengths_and_invert_are_independent() {
+        let mut e = find_effect("gradient_tint").unwrap().instance();
+        let src = [0.23, 0.23, 0.23, 1.0];
+        let render = |e: &EffectInstance| {
+            let mut img = Image::filled(9, 5, src);
+            apply(&mut img, e, &cx());
+            img
+        };
+        let set = |e: &mut EffectInstance, id: &str, v| e.param_mut(id).unwrap().value = v;
+        let tone = |p: [f32; 4]| p[0] > p[2];
+        let top = render(&e);
+        assert!(tone(top.get(4, 0)) && !tone(top.get(4, 4)));
+        assert_eq!(top.get(0, 2), top.get(8, 2));
+        set(&mut e, "angle", ParamValue::Float(90.0));
+        set(&mut e, "feather", ParamValue::Float(0.0));
+        let split = render(&e);
+        set(&mut e, "angle", ParamValue::Float(405.0));
+        let diagonal = render(&e);
+        assert!(tone(diagonal.get(5, 0)) && !tone(diagonal.get(3, 4)));
+        assert_eq!(diagonal.get(3, 0), diagonal.get(5, 2));
+        assert_ne!(diagonal.get(3, 0), diagonal.get(3, 2));
+        set(&mut e, "angle", ParamValue::Float(90.0));
+        assert_eq!(split.get(6, 1), top.get(4, 0));
+        assert_eq!(split.get(2, 1), top.get(4, 4));
+        set(&mut e, "tone_amount", ParamValue::Float(0.0));
+        assert_eq!(render(&e).get(7, 1), src);
+        assert_eq!(render(&e).get(2, 1), split.get(2, 1));
+        set(&mut e, "ambient_amount", ParamValue::Float(0.0));
+        assert!(render(&e).px.as_chunks::<4>().0.iter().all(|p| *p == src));
+        set(&mut e, "tone_amount", ParamValue::Float(100.0));
+        set(&mut e, "ambient_amount", ParamValue::Float(100.0));
+        set(&mut e, "mirror", ParamValue::Bool(true));
+        let mirrored = render(&e);
+        assert_eq!(mirrored.get(3, 2), mirrored.get(0, 2), "zero feather leaves only the centre line");
+        assert!(tone(mirrored.get(4, 2)) && !tone(mirrored.get(8, 2)));
+        assert_eq!(mirrored.get(0, 2), mirrored.get(8, 2));
+        set(&mut e, "invert", ParamValue::Bool(true));
+        let reversed = render(&e);
+        assert_eq!(reversed.get(4, 2), mirrored.get(0, 2));
+        assert_eq!(reversed.get(0, 2), mirrored.get(4, 2));
+    }
+
+    #[test]
+    fn gradient_tint_zero_feather_mirror_lights_one_sample_across_the_seam() {
+        let mut e = find_effect("gradient_tint").unwrap().instance();
+        e.param_mut("blend_mode").unwrap().value = ParamValue::Choice(1);
+        e.param_mut("feather").unwrap().value = ParamValue::Float(0.0);
+        for (angle, offset) in [(0.0, 0.0), (33.0, 3.2), (405.0, -4.8)] {
+            e.param_mut("angle").unwrap().value = ParamValue::Float(angle);
+            e.param_mut("offset_y").unwrap().value = ParamValue::Float(offset);
+            for mirrored in [true, false] {
+                e.param_mut("mirror").unwrap().value = ParamValue::Bool(mirrored);
+                let mut img = Image::filled(192, 108, [0.1, 0.1, 0.1, 1.0]);
+                apply(&mut img, &e, &cx());
+                for x in 60..132 {
+                    let count = (0..108).filter(|&y| img.get(x, y)[0] > 0.9).count();
+                    if mirrored {
+                        assert_eq!(count, 1, "{x} at {angle}");
+                    } else if angle == 0.0 {
+                        assert_eq!(count, 54);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn gradient_tint_uses_both_blocks_and_leaves_the_backing_visible() {
+        let render = |e: &EffectInstance, value: f32| {
+            let mut img = Image::new(1280, 720);
+            for row in img.px.as_chunks_mut::<{ 1280 * 4 }>().0.iter_mut().skip(170).take(380) {
+                let px = row.as_chunks_mut::<4>().0;
+                for start in [140, 740] {
+                    px[start..start + 400].fill([value, value, value, 1.0]);
+                }
+            }
+            apply(&mut img, e, &FxCtx { frame_rate: 30000.0 / 1001.0, ..cx() });
+            let mut bg = Image::filled(1280, 720, [0.02, 0.72, 0.26, 1.0]);
+            crate::blend::composite(&mut bg, &img, 1.0, crate::blend::Blend::Normal);
+            assert_eq!(bg.get(640, 360), [0.02, 0.72, 0.26, 1.0]);
+            bg
+        };
+        let mut e = find_effect("gradient_tint").unwrap().instance();
+        let gray = render(&e, filmcraft_color::srgb_to_linear(0.5));
+        assert_eq!(gray.get(180, 170), gray.get(900, 170));
+        assert!(gray.get(180, 170)[0] > gray.get(180, 549)[0]);
+        e.param_mut("type").unwrap().value = ParamValue::Choice(2);
+        e.param_mut("blend_mode").unwrap().value = ParamValue::Choice(1);
+        let tone = render(&e, 1.0).get(240, 330);
+        let ambient = render(&e, 0.0).get(240, 330);
+        assert!(tone[0] > tone[2] && ambient[2] > ambient[0]);
+        e.param_mut("type").unwrap().value = ParamValue::Choice(1);
+        e.param_mut("feather").unwrap().value = ParamValue::Float(0.0);
+        e.param_mut("offset_x").unwrap().value = ParamValue::Float(60.0);
+        e.param_mut("scale").unwrap().value = ParamValue::Float(20.0);
+        let ring = render(&e, 1.0);
+        assert!(ring.get(940, 360)[2] > 0.8);
+        assert!(ring.get(1010, 360)[0] > 0.9);
+        assert!(ring.get(900, 320)[0] > 0.9);
+    }
+
+    #[test]
+    fn gradient_tint_radial_and_luma_use_different_inputs() {
+        let mut e = find_effect("gradient_tint").unwrap().instance();
+        let render = |e: &EffectInstance| {
+            let mut img = Image::filled(17, 13, [0.1, 0.1, 0.1, 1.0]);
+            img.px[..4].copy_from_slice(&[0.9, 0.9, 0.9, 1.0]);
+            apply(&mut img, e, &cx());
+            img
+        };
+        e.param_mut("blend_mode").unwrap().value = ParamValue::Choice(1);
+        e.param_mut("type").unwrap().value = ParamValue::Choice(1);
+        let radial = render(&e);
+        e.param_mut("scale").unwrap().value = ParamValue::Float(0.0);
+        let zero = render(&e);
+        assert_eq!(zero.get(8, 6), zero.get(16, 12));
+        e.param_mut("scale").unwrap().value = ParamValue::Float(100.0);
+        e.param_mut("mirror").unwrap().value = ParamValue::Bool(true);
+        let ring = render(&e);
+        assert!(ring.get(13, 6)[0] > ring.get(8, 6)[0]);
+        assert!(ring.get(13, 6)[0] > ring.get(16, 12)[0]);
+        e.param_mut("mirror").unwrap().value = ParamValue::Bool(false);
+        assert!(radial.get(8, 6)[2] > radial.get(8, 6)[0]);
+        assert!(radial.get(0, 0)[0] > radial.get(0, 0)[2]);
+        assert_eq!(radial.get(5, 6), radial.get(8, 9));
+        e.param_mut("scale").unwrap().value = ParamValue::Float(50.0);
+        assert!(render(&e).get(5, 6)[0] > radial.get(5, 6)[0]);
+        e.param_mut("offset_x").unwrap().value = ParamValue::Float(50.0);
+        e.param_mut("offset_y").unwrap().value = ParamValue::Float(50.0);
+        assert_eq!(render(&e).get(12, 9), radial.get(8, 6));
+        e.param_mut("type").unwrap().value = ParamValue::Choice(2);
+        let luma = render(&e);
+        assert_ne!(luma.get(0, 0), luma.get(1, 0));
+        assert_eq!(luma.get(1, 0), luma.get(8, 6));
+        e.param_mut("mirror").unwrap().value = ParamValue::Bool(true);
+        e.param_mut("offset_x").unwrap().value = ParamValue::Float(-100.0);
+        assert_eq!(render(&e).px, luma.px);
+        e.param_mut("invert").unwrap().value = ParamValue::Bool(true);
+        assert_ne!(render(&e).px, luma.px);
+    }
+
+    #[test]
+    fn gradient_tint_luma_polarity_and_neutral_screen_on_thin_frames() {
+        let mut e = find_effect("gradient_tint").unwrap().instance();
+        e.param_mut("type").unwrap().value = ParamValue::Choice(2);
+        e.param_mut("blend_mode").unwrap().value = ParamValue::Choice(1);
+        let mut wedge = Image::filled(3, 1, [0.0, 0.0, 0.0, 1.0]);
+        wedge.px[4..8].copy_from_slice(&[0.107, 0.107, 0.107, 0.5]);
+        wedge.px[8..].copy_from_slice(&[1.0; 4]);
+        let mut tint = wedge.clone();
+        apply(&mut tint, &e, &cx());
+        assert!(tint.get(0, 0)[2] > tint.get(0, 0)[0]);
+        assert!(tint.get(2, 0)[0] > tint.get(2, 0)[2]);
+        assert_eq!(tint.get(1, 0)[3], 0.5);
+        e.param_mut("invert").unwrap().value = ParamValue::Bool(true);
+        let mut reverse = wedge.clone();
+        apply(&mut reverse, &e, &cx());
+        for i in 0..3 {
+            assert!((reverse.get(2, 0)[i] - tint.get(0, 0)[i]).abs() < 1e-5);
+        }
+        for id in ["tone", "ambient"] {
+            e.param_mut(id).unwrap().value = ParamValue::Color([0.0, 0.0, 0.0, 1.0]);
+        }
+        e.param_mut("blend_mode").unwrap().value = ParamValue::Choice(3);
+        let mut neutral = wedge.clone();
+        apply(&mut neutral, &e, &cx());
+        assert!(neutral.px.iter().zip(wedge.px).all(|(a, b)| (a - b).abs() < 1e-5));
+        e.param_mut("type").unwrap().value = ParamValue::Choice(1);
+        e.param_mut("scale").unwrap().value = ParamValue::Float(0.0);
+        e.param_mut("blend_mode").unwrap().value = ParamValue::Choice(2);
+        for (w, h) in [(1, 1), (1, 7), (7, 1)] {
+            let mut img = Image::filled(w, h, [0.42, 0.42, 0.42, 1.0]);
+            apply(&mut img, &e, &cx());
+            assert!(img.px.as_chunks::<4>().0.iter().all(|p| *p == [0.0, 0.0, 0.0, 1.0]));
+        }
+    }
+
+    #[test]
     fn every_effect_runs_and_stays_finite() {
         for def in filmcraft_project::effect_defs() {
             if def.kind != filmcraft_project::EffectKind::Video || def.intrinsic {

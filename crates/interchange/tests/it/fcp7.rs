@@ -520,11 +520,19 @@ fn gradient_tint_export_preserves_static_fcp7_colours_and_reports_unsupported_se
         report.warnings().any(|w| w.message.contains("Gradient Tint"))
     };
     assert!(!warns(&p, Format::Fcpxml));
-    let item = &mut p.sequence_mut(s).unwrap().video_tracks[0].items[0];
-    item.effect_mut("gradient_tint").unwrap().param_mut("tone").unwrap().value = ParamValue::Color([0.1, 0.2, 0.8, 1.0]);
+    let tint = p.sequence_mut(s).unwrap().video_tracks[0].items[0].effect_mut("gradient_tint").unwrap();
+    tint.param_mut("type").unwrap().value = ParamValue::Choice(1);
+    assert!(warns(&p, Format::Fcpxml));
+    let tint = p.sequence_mut(s).unwrap().video_tracks[0].items[0].effect_mut("gradient_tint").unwrap();
+    tint.param_mut("scale").unwrap().value = ParamValue::Float(123.0);
+    tint.param_mut("mirror").unwrap().value = ParamValue::Bool(true);
+    tint.param_mut("tone").unwrap().value = ParamValue::Color([0.1, 0.2, 0.8, 1.0]);
     let (imp, _, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
     let q = imp.project.sequence(only_seq(&imp)).unwrap();
     let after = q.video_tracks[0].items[0].effect("gradient_tint").unwrap();
+    assert_eq!(after.params["type"].value, ParamValue::Choice(1));
+    assert_eq!(after.params["scale"].value, ParamValue::Float(123.0));
+    assert_eq!(after.params["mirror"].value, ParamValue::Bool(true));
     let tone = after.params["tone"].value.as_color().unwrap();
     assert!((tone[2] - 0.8).abs() < 0.01 && tone[2] > tone[0]);
     assert!(!warns(&p, Format::Fcp7Xml));
