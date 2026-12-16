@@ -192,10 +192,31 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
         "convolution_reverb" => Mapping {
             dsp: "convolution_reverb",
             preroll: |e, t| {
-                let rt = [0.45, 0.8, 1.9, 3.2, 1.6, 0.3, 0.2][(e.f64_at("impulse", t) as usize).min(6)];
-                (rt * 1.1 * e.f64_at("room_size", t) / 100.0 + e.f64_at("predelay", t) / 1000.0).clamp(0.12, 4.0)
+                let preset = e.f64_at("impulse", t) as usize;
+                let size = e.f64_at("room_size", t);
+                let tail = if e.uses_convolution_room_decay() {
+                    filmcraft_audio_dsp::effects::convolution_room_preroll(preset, size as f32)
+                } else {
+                    let rt = [0.45, 0.8, 1.9, 3.2, 1.6, 0.3, 0.2][preset.min(6)];
+                    rt * 1.1 * size / 100.0
+                };
+                (tail + e.f64_at("predelay", t) / 1000.0).clamp(0.12, 4.0)
             },
-            apply: direct,
+            apply: |d, e, t| {
+                direct(d, e, t);
+                // a new instance convolves each channel with its own impulse channel (#6503); one saved before keeps the mono sum
+                let stereo = matches!(e.param(filmcraft_project::effect::REFERENCE_STEREO).map(|p| &p.value), Some(filmcraft_project::ParamValue::Bool(true)));
+                set_if_changed(d, "stereo_in", if stereo { 1.0 } else { 0.0 });
+                set_if_changed(d, filmcraft_project::effect::CONVOLUTION_ROOM_DECAY, if e.uses_convolution_room_decay() { 1.0 } else { 0.0 });
+            },
+        },
+        "fft_filter" => Mapping {
+            dsp: "fft_filter",
+            preroll: |_, _| direct_preroll("fft_filter"),
+            apply: |d, e, t| {
+                direct(d, e, t);
+                set_if_changed(d, filmcraft_project::effect::FFT_LINEAR_HZ, if e.uses_linear_fft_hz() { 1.0 } else { 0.0 });
+            },
         },
         "surround_reverb" => {
             Mapping { dsp: "surround_reverb", preroll: |e, t| (e.f64_at("decay", t) + e.f64_at("predelay", t) / 1000.0).clamp(0.12, 8.0), apply: direct }
@@ -215,7 +236,6 @@ pub const DIRECT: &[(&str, &str, f64)] = &[
     ("dynamics_rack", "dynamics_rack", 1.0),
     ("multiband_compressor", "multiband_compressor", 1.0),
     ("tube_compressor", "tube_compressor", 1.5),
-    ("fft_filter", "fft_filter", 0.1),
     ("graphic_eq", "graphic_eq_10", 0.1),
     ("graphic_eq_20", "graphic_eq_20", 0.1),
     ("graphic_eq_30", "graphic_eq_30", 0.1),
@@ -264,7 +284,7 @@ fn set_if_changed(d: &mut dyn AudioEffect, id: &str, v: f32) {
 fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
     let Some(def) = e.def() else { return };
     for p in &def.params {
-        let v = e.params.get(p.id).map_or_else(|| p.default.as_f64().unwrap_or(0.0), |q| q.scalar_at(t));
+        let v = e.params.get(p.id).map_or_else(|| e.missing_value(p).as_f64().unwrap_or(0.0), |q| q.scalar_at(t));
         // sanitise like the DSP would, so unchanged values compare equal
         let v = d.params().iter().find(|s| s.id == p.id).map_or(v as f32, |s| s.sanitize(v as f32));
         set_if_changed(d, p.id, v);
@@ -350,6 +370,12 @@ fn structure_hash(item: &TrackItem) -> u64 {
     for (e, m) in active(item) {
         e.effect.hash(&mut h);
         m.dsp.hash(&mut h);
+        if e.effect == "convolution_reverb" {
+            e.uses_convolution_room_decay().hash(&mut h);
+        }
+        if e.effect == "fft_filter" {
+            e.uses_linear_fft_hz().hash(&mut h);
+        }
     }
     h.finish()
 }
@@ -456,6 +482,95 @@ mod tests {
             assert!(l.iter().chain(&r).all(|v| v.is_finite()), "{}", d.id);
         }
         assert_eq!(filmcraft_project::effect::PREMIERE_AUDIO_EFFECTS.len(), 53);
+    }
+
+    /// #6503: a new Convolution Reverb keeps a left-only source out of the right channel; one
+    /// saved without the `reference_stereo` flag still hears the mono sum, as the DSP's own default.
+    #[test]
+    fn convolution_reverb_is_true_stereo_only_for_new_instances() {
+        let new = filmcraft_project::find_effect("convolution_reverb").unwrap().instance();
+        assert!(new.param(filmcraft_project::effect::REFERENCE_STEREO).is_some(), "a new instance has no flag");
+        let mut saved = new.clone();
+        saved.params.remove(filmcraft_project::effect::REFERENCE_STEREO);
+        let left: Vec<f32> = (0..24_000).map(|i| if i < 2_000 { ((i * 7919 % 1000) as f32 / 1000.0 - 0.5) * 0.5 } else { 0.0 }).collect();
+        let run = |e: &EffectInstance| {
+            let mut fx = configured(e, Tick::ZERO, 48000).unwrap();
+            let (mut l, mut r) = (left.clone(), vec![0.0f32; left.len()]);
+            fx.process(&mut [&mut l, &mut r]);
+            (l, r)
+        };
+        let energy = |x: &[f32]| x.iter().map(|&v| (v as f64) * (v as f64)).sum::<f64>();
+        let (nl, nr) = run(&new);
+        let (sl, sr) = run(&saved);
+        assert!(energy(&nr) < energy(&nl) * 1e-9, "the new instance leaked the left source to the right");
+        assert!(energy(&sr) > 1e-6, "the saved instance lost the mono sum");
+        assert!(energy(&nr) < energy(&sr) * 1e-6, "the saved instance does not spread to the right");
+        // the saved instance is the DSP's plain default
+        let mut plain = filmcraft_audio_dsp::create_effect("convolution_reverb", 48000.0, 2).unwrap();
+        plain.set_param("mix", 30.0);
+        let (mut pl, mut pr) = (left.clone(), vec![0.0f32; left.len()]);
+        plain.process(&mut [&mut pl, &mut pr]);
+        assert!(pl.iter().zip(&sl).chain(pr.iter().zip(&sr)).all(|(a, b)| a.to_bits() == b.to_bits()), "a saved instance changed");
+    }
+
+    /// #6466: Room Size changes the late energy while preserving the early reflections.
+    /// A saved effect keeps the earlier behavior of resampling the whole impulse.
+    #[test]
+    fn convolution_room_size_keeps_early_reflection_times() {
+        use filmcraft_project::{ParamValue, effect::CONVOLUTION_ROOM_DECAY};
+
+        let definition = filmcraft_project::find_effect("convolution_reverb").unwrap();
+        let mut effect = definition.instance();
+        effect.param_mut("impulse").unwrap().value = ParamValue::Choice(2);
+        effect.param_mut("mix").unwrap().value = ParamValue::Float(100.0);
+        let wet = |effect: &EffectInstance| {
+            let mut dsp = configured(effect, Tick::ZERO, 48_000).unwrap();
+            dsp.reset();
+            let latency = dsp.latency();
+            let mut signal = vec![0.0; 48_000];
+            signal[0] = 1.0;
+            dsp.process(&mut [&mut signal]);
+            drop(signal.drain(..latency));
+            signal
+        };
+        let full = wet(&effect);
+        effect.param_mut("room_size").unwrap().value = ParamValue::Float(25.0);
+        let small = wet(&effect);
+        effect.params.remove(CONVOLUTION_ROOM_DECAY);
+        let saved = wet(&effect);
+
+        let energy = |x: &[f32]| x.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>();
+        let difference_of_early_shapes = |left: &[f32], right: &[f32]| {
+            let (left, right) = (&left[..2400], &right[..2400]);
+            let scale = (energy(left) / energy(right)).sqrt();
+            left.iter().zip(right).map(|(&l, &r)| (f64::from(l) - f64::from(r) * scale).powi(2)).sum::<f64>() / energy(left)
+        };
+        assert!(difference_of_early_shapes(&full, &small) < 1e-5, "early reflections kept their timings");
+        assert!(energy(&small[14_400..]) < 0.6 * energy(&full[14_400..]), "a smaller room loses late energy");
+        assert!(difference_of_early_shapes(&full, &saved) > 0.05, "an older instance still resamples the impulse");
+    }
+
+    /// #6500: the midpoint in Hz has the mean dB gain on a new linear curve.
+    /// An old linear curve still measures its intervals on a logarithmic axis.
+    #[test]
+    fn fft_filter_new_linear_curve_interpolates_in_hertz() {
+        use filmcraft_project::{ParamValue, effect::FFT_LINEAR_HZ};
+
+        let mut effect = filmcraft_project::find_effect("fft_filter").unwrap().instance();
+        effect.param_mut("p4_gain").unwrap().value = ParamValue::Float(6.0);
+        effect.param_mut("p5_freq").unwrap().value = ParamValue::Float(2400.0);
+        effect.param_mut("p5_gain").unwrap().value = ParamValue::Float(-12.0);
+        let gain = |e: &EffectInstance, frequency| configured(e, Tick::ZERO, 48_000).unwrap().response_db(frequency).unwrap();
+        let midpoint = gain(&effect, 1500.0);
+        let mean = (gain(&effect, 600.0) + gain(&effect, 2400.0)) * 0.5;
+        assert!((midpoint - mean).abs() < 0.01, "midpoint {midpoint}, end gains average {mean}");
+
+        let mut saved = effect.clone();
+        saved.params.remove(FFT_LINEAR_HZ);
+        assert!(gain(&saved, 1500.0) < midpoint - 2.0);
+        effect.param_mut("interp").unwrap().value = ParamValue::Choice(1);
+        saved.params.remove("interp");
+        assert_eq!(gain(&saved, 1500.0), gain(&effect, 1500.0), "saved instances missing Interpolation keep the earlier Smooth default");
     }
 
     #[test]
@@ -576,5 +691,66 @@ mod tests {
         }
         assert!(resp("hp_on", Bool(true), Some(("hp_freq", Float(10000.0)))) < -20.0);
         assert!(resp("lp_on", Bool(true), Some(("lp_freq", Float(100.0)))) < -20.0);
+    }
+
+    /// Level change (dB) of a steady tone at `hz` through `e`, measured on the second half second.
+    fn tone_db(e: &EffectInstance, hz: f64) -> f64 {
+        let mut fx = configured(e, Tick::ZERO, 48000).unwrap();
+        let n = 48000;
+        let x: Vec<f32> = (0..n).map(|i| (0.25 * (std::f64::consts::TAU * hz * i as f64 / 48000.0).sin()) as f32).collect();
+        let (mut l, mut r) = (x.clone(), x.clone());
+        fx.process(&mut [&mut l, &mut r]);
+        let rms = |v: &[f32]| (v.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
+        20.0 * (rms(&l[n / 2..]) / rms(&x[n / 2..])).log10()
+    }
+
+    /// #6500: a new Notch Filter starts with its notches on and cuts 60 Hz hum; an instance saved
+    /// before, without the on-fields, keeps passing it.
+    #[test]
+    fn new_notch_filter_cuts_hum_and_a_saved_one_does_not() {
+        let new = filmcraft_project::find_effect("notch").unwrap().instance();
+        let cut = tone_db(&new, 60.0);
+        assert!(cut < -10.0, "60 Hz through a new Notch Filter: {cut} dB");
+        let mut saved = new.clone();
+        saved.params.retain(|k, _| !k.ends_with("_on"));
+        let kept = tone_db(&saved, 60.0);
+        assert!(kept > cut + 10.0 && kept.abs() < 1.0, "60 Hz through a saved Notch Filter: {kept} dB");
+        // a saved preset that turns notch 2 on but omits where it sits keeps the old 120 Hz notch, not the new 180 Hz one
+        let mut sparse = saved.clone();
+        sparse.params.retain(|k, _| !k.starts_with('n'));
+        sparse.params.insert("n2_on".into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Bool(true)));
+        let (at120, at180) = (tone_db(&sparse, 120.0), tone_db(&sparse, 180.0));
+        assert!(at120 < at180 - 10.0, "sparse preset notch 2: {at120} dB at 120 Hz, {at180} dB at 180 Hz");
+    }
+
+    /// #6467: a GuitarSuite or Loudness Meter saved before the defaults moved, without those fields,
+    /// still sounds (and aims) like the old defaults, not the new neutral ones.
+    #[test]
+    fn saved_guitar_suite_and_loudness_meter_keep_the_old_defaults() {
+        use filmcraft_project::{Param, ParamValue};
+        let render = |e: &EffectInstance| {
+            let mut fx = configured(e, Tick::ZERO, 48000).unwrap();
+            let mut l: Vec<f32> = (0..9600).map(|i| 0.6 * (std::f32::consts::TAU * 220.0 * i as f32 / 48000.0).sin()).collect();
+            let mut r = l.clone();
+            fx.process(&mut [&mut l, &mut r]);
+            (l, fx.param("target"))
+        };
+        let new = filmcraft_project::find_effect("guitar_suite").unwrap().instance();
+        let mut saved = new.clone();
+        for id in ["compressor", "distortion", "amp"] {
+            saved.params.remove(id);
+        }
+        let mut explicit = new.clone();
+        explicit.params.insert("compressor".into(), Param::new(ParamValue::Float(30.0)));
+        explicit.params.insert("distortion".into(), Param::new(ParamValue::Float(40.0)));
+        explicit.params.insert("amp".into(), Param::new(ParamValue::Choice(1)));
+        let (kept, _) = render(&saved);
+        assert_eq!(kept, render(&explicit).0, "saved GuitarSuite renders like main's old defaults");
+        assert_ne!(kept, render(&new).0, "a new GuitarSuite is neutral, so differs from a saved one");
+        let meter = filmcraft_project::find_effect("loudness_radar").unwrap().instance();
+        let mut saved = meter.clone();
+        saved.params.remove("target");
+        assert_eq!(render(&saved).1, Some(-23.0));
+        assert_eq!(render(&meter).1, Some(-24.0));
     }
 }

@@ -285,7 +285,10 @@ pub(crate) fn tv(e: &EffectInstance, id: &str) -> String {
 /// (`filmcraft_project::effect::auto_point`) or the layer centre.
 pub(crate) fn pv(e: &EffectInstance, id: &str, cx: &FxCtx, img: &Image) -> Vec2 {
     let v = e.param(id).map(|p| p.vec2_at(cx.t)).or_else(|| def_value(e, id).and_then(|v| v.as_vec2())).unwrap_or(Vec2::new(f64::NAN, f64::NAN));
-    let (fx, fy) = filmcraft_project::effect::auto_point(&e.effect, id).unwrap_or((0.5, 0.5));
+    // Lens Flare's centre only moved to (0.3, 0.3) for new instances (resolved when applied); a
+    // saved instance that is still unresolved keeps the frame centre it always rendered at.
+    let auto = filmcraft_project::effect::auto_point(&e.effect, id).filter(|_| e.effect != "lens_flare");
+    let (fx, fy) = auto.unwrap_or((0.5, 0.5));
     Vec2::new(if v.x.is_nan() { img.w as f64 * fx } else { v.x * cx.px_scale as f64 }, if v.y.is_nan() { img.h as f64 * fy } else { v.y * cx.px_scale as f64 })
 }
 /// A point offset parameter (no auto position) in working pixels.
