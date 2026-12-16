@@ -19,6 +19,83 @@ impl Driver {
         let tracks = &self.app().session.active_sequence().unwrap().audio_tracks;
         tracks.iter().map(|track| if track.muted { '1' } else { '0' }).collect()
     }
+
+    /// `switch` of every video track and of every audio track, as ones and noughts.
+    fn states(&mut self, switch: fn(&filmcraft_project::Track) -> bool) -> (String, String) {
+        let seq = self.app().session.active_sequence().unwrap();
+        let of = |tracks: &[filmcraft_project::Track]| tracks.iter().map(|track| if switch(track) { '1' } else { '0' }).collect();
+        (of(&seq.video_tracks), of(&seq.audio_tracks))
+    }
+}
+
+/// Shift on an eye or a mute gives every track of that kind the clicked value, and a second one gives them all back;
+/// the other kind keeps its own.
+#[test]
+fn shift_on_an_eye_or_a_mute_reaches_every_track_of_its_kind() {
+    let mut d = Driver::open(demo_session(), builder());
+    // a header of one line: on one of two, Mute takes no clicks yet (#6039)
+    d.app().ui.timeline.audio_track_h = 32.0;
+    d.frames(5);
+    let shift = || json!({"shift": true});
+    let eyes = |d: &mut Driver| d.states(|t| t.enabled);
+    let mutes = |d: &mut Driver| d.states(|t| t.muted);
+    let (on, heard) = (eyes(&mut d), mutes(&mut d));
+    assert!(on.0.len() > 1 && on.0.chars().all(|c| c == '1'), "premise: {on:?}");
+    assert!(heard.1.len() > 1 && heard.1.chars().all(|c| c == '0'), "premise: {heard:?}");
+
+    d.press_switch("timeline.track.V1.enabled", shift());
+    let off = eyes(&mut d);
+    assert!(off.0.chars().all(|c| c == '0'), "every video track hidden: {off:?}");
+    assert_eq!(mutes(&mut d), heard, "no audio track changed");
+    d.press_switch("timeline.track.V1.enabled", shift());
+    assert_eq!(eyes(&mut d), on);
+
+    d.press_switch("timeline.track.A1.muted", shift());
+    let muted = mutes(&mut d);
+    assert!(muted.1.chars().all(|c| c == '1'), "every audio track muted: {muted:?}");
+    assert_eq!(eyes(&mut d), on, "no video track changed");
+    d.press_switch("timeline.track.A1.muted", shift());
+    assert_eq!(mutes(&mut d), heard);
+}
+
+/// Shift on a track's lock or on its target button reaches every track of its kind and no other.
+#[test]
+fn shift_on_a_lock_or_a_target_button_reaches_every_track_of_its_kind() {
+    let mut d = Driver::open(demo_session(), builder());
+    d.app().ui.timeline.audio_track_h = 32.0;
+    d.frames(5);
+    let shift = || json!({"shift": true});
+    let locks = |d: &mut Driver| d.states(|t| t.locked);
+    // how many video and audio tracks are targeted
+    let targets = |d: &mut Driver| {
+        let targeted = d.app().session.targeting().targeted;
+        let seq = d.app().session.active_sequence().unwrap();
+        let of = |tracks: &[filmcraft_project::Track]| tracks.iter().filter(|t| targeted.contains(&t.id)).count();
+        (of(&seq.video_tracks), of(&seq.audio_tracks))
+    };
+    let seq = d.app().session.active_sequence().unwrap();
+    let (video, audio) = (seq.video_tracks.len(), seq.audio_tracks.len());
+    assert!(video > 1 && audio > 1, "premise: {video} {audio}");
+
+    for (track, kind) in [("V1", 0), ("A1", 1)] {
+        let unlocked = locks(&mut d);
+        d.press_switch(&format!("timeline.track.{track}.locked"), shift());
+        let (v, a) = locks(&mut d);
+        let (all, other) = if kind == 0 { (v, a == unlocked.1) } else { (a, v == unlocked.0) };
+        assert!(all.chars().all(|c| c == '1') && other, "{track}: {all}");
+        d.press_switch(&format!("timeline.track.{track}.locked"), shift());
+        assert_eq!(locks(&mut d), unlocked);
+
+        let before = targets(&mut d);
+        d.press_switch(&format!("timeline.track.{track}.target"), shift());
+        let first = targets(&mut d);
+        d.press_switch(&format!("timeline.track.{track}.target"), shift());
+        let second = targets(&mut d);
+        let (reached, kept, every) =
+            if kind == 0 { ([first.0, second.0], [first.1, second.1], video) } else { ([first.1, second.1], [first.0, second.0], audio) };
+        assert!(reached == [0, every] || reached == [every, 0], "{track}: all off then all on, or the other way: {reached:?}");
+        assert_eq!(kept, [if kind == 0 { before.1 } else { before.0 }; 2], "{track}: the other kind keeps its own");
+    }
 }
 
 #[test]

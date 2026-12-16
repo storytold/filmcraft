@@ -66,7 +66,14 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
             MarkerEdit::Delete(id) => exec(app, "markers.delete", json!({"marker": id.0})),
             _ => {}
         },
-        TimelineEdit::Switch { track, switch, value, exclusive, .. } => switch_track(app, *track, *switch, *value, *exclusive),
+        TimelineEdit::Switch { track, switch, value, exclusive, every, .. } => {
+            let reach = match (exclusive, every) {
+                (true, _) => Reach::Only,
+                (_, true) => Reach::Every,
+                _ => Reach::One,
+            };
+            switch_track(app, *track, *switch, *value, reach);
+        }
         TimelineEdit::Label { track, label, .. } => {
             // A `MarkerColor` is an index into `Label::ALL`.
             let name = label.and_then(|c| filmcraft_project::Label::ALL.get(c.0 as usize).map(|l| l.name())).unwrap_or("");
@@ -452,7 +459,17 @@ fn show_only(app: &mut FilmcraftApp, key: &'static str, now: &[Shown], track: u6
     now.iter().map(|t| Shown { value: t.value.map(|_| (t.track == track) == on), solo: t.solo && t.track == track, ..*t }).collect()
 }
 
-fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch: TrackSwitch, value: bool, exclusive: bool) {
+/// Which tracks a click on a track switch changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    One,
+    /// Alt: the clicked track against the others of its kind.
+    Only,
+    /// Shift: every track of its kind.
+    Every,
+}
+
+fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch: TrackSwitch, value: bool, reach: Reach) {
     let Some(seq) = app.session.active_sequence() else { return };
     if seq.caption_tracks.iter().any(|t| t.id.0 == track.0) {
         let key = match switch {
@@ -477,10 +494,12 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
     let same_kind: Vec<&filmcraft_project::Track> = seq.all_tracks().filter(|t| Some(t.kind) == kind).collect();
     // the command and its parameters for everything this click changes
     let set = |id: u64, value: bool| (command, json!({"track": id, key: value}));
-    let changes: Vec<(&str, Value)> = match switch {
-        _ if !exclusive => vec![set(track.0, value)],
+    let changes: Vec<(&str, Value)> = match (reach, switch) {
+        // A source goes to one track only, so a source patch is never set on all of them.
+        (Reach::One, _) | (Reach::Every, TrackSwitch::SourcePatch) => vec![set(track.0, value)],
+        (Reach::Every, _) => same_kind.iter().map(|t| set(t.id.0, value)).collect(),
         // Not the click's value: on a mute that would mute the track that was clicked.
-        TrackSwitch::Enabled | TrackSwitch::Muted => {
+        (Reach::Only, TrackSwitch::Enabled | TrackSwitch::Muted) => {
             let mute = matches!(switch, TrackSwitch::Muted);
             let tracks = same_kind.iter().map(|t| Shown { track: t.id.0, value: Some(if mute { t.muted } else { t.enabled }), solo: mute && t.solo });
             let submixes = seq.submix_tracks.iter().filter(|_| mute).map(|t| Shown { track: t.id.0, value: None, solo: t.solo });
@@ -494,7 +513,7 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
             changed.collect()
         }
         // this track takes the value and every other track of its kind the opposite
-        _ => same_kind.iter().map(|t| set(t.id.0, if t.id.0 == track.0 { value } else { !value })).collect(),
+        (Reach::Only, _) => same_kind.iter().map(|t| set(t.id.0, if t.id.0 == track.0 { value } else { !value })).collect(),
     };
     let grouped = app.session.edit_group("Track Settings", |session| {
         for (command, params) in changes {
@@ -750,13 +769,13 @@ mod switch_tests {
         let v2 = video(&app, 1);
 
         // the clicked eye was on, so the click would turn it off: with Alt it stays on
-        switch_track(&mut app, v2, TrackSwitch::Enabled, false, true);
+        switch_track(&mut app, v2, TrackSwitch::Enabled, false, Reach::Only);
         let now = switches(&app);
         assert!(now.0[1], "the clicked track stays on");
         assert_eq!(now.0.iter().filter(|on| **on).count(), 1, "the others are off: {:?}", now.0);
         assert_eq!(now.1, before.1, "audio untouched");
 
-        switch_track(&mut app, v2, TrackSwitch::Enabled, false, true);
+        switch_track(&mut app, v2, TrackSwitch::Enabled, false, Reach::Only);
         assert!(switches(&app).0.iter().all(|on| *on), "a second Alt click turns every video track on");
 
         app.session.execute("edit.undo", json!({})).unwrap();
@@ -770,13 +789,13 @@ mod switch_tests {
             let before = switches(&app);
             let a2 = audio(&app, 1);
 
-            switch_track(&mut app, a2, TrackSwitch::Muted, value, true);
+            switch_track(&mut app, a2, TrackSwitch::Muted, value, Reach::Only);
             let now = switches(&app);
             assert!(!now.1[1], "the clicked track is audible");
             assert_eq!(now.1.iter().filter(|muted| !**muted).count(), 1, "the others are muted: {:?}", now.1);
             assert_eq!(now.0, before.0, "video untouched");
 
-            switch_track(&mut app, a2, TrackSwitch::Muted, value, true);
+            switch_track(&mut app, a2, TrackSwitch::Muted, value, Reach::Only);
             assert!(switches(&app).1.iter().all(|muted| !*muted), "a second Alt click makes every audio track audible");
         }
     }
@@ -793,9 +812,9 @@ mod switch_tests {
         let before = switches(&app);
         assert!(before.1.iter().any(|muted| !muted), "premise: one track muted, not all: {:?}", before.1);
 
-        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
         assert_ne!(switches(&app), before);
-        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
         assert_eq!(switches(&app), before, "the track muted before is muted again");
     }
 
@@ -806,11 +825,11 @@ mod switch_tests {
         set(&mut app, v1, "enabled", false);
         let before = switches(&app);
 
-        switch_track(&mut app, v2, TrackSwitch::Enabled, false, true);
-        switch_track(&mut app, v1, TrackSwitch::Enabled, true, true);
+        switch_track(&mut app, v2, TrackSwitch::Enabled, false, Reach::Only);
+        switch_track(&mut app, v1, TrackSwitch::Enabled, true, Reach::Only);
         let only = switches(&app).0;
         assert!(only[0] && only[1..].iter().all(|on| !on), "only V1 on: {only:?}");
-        switch_track(&mut app, v1, TrackSwitch::Enabled, false, true);
+        switch_track(&mut app, v1, TrackSwitch::Enabled, false, Reach::Only);
         assert_eq!(switches(&app), before, "V1 hidden again, as before the first click");
     }
 
@@ -819,13 +838,13 @@ mod switch_tests {
         let mut app = demo();
         let (a1, a2) = (audio(&app, 0), audio(&app, 1));
         set(&mut app, a1, "muted", true);
-        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
         app.session.execute("edit.undo", json!({})).unwrap();
         set(&mut app, a1, "muted", false);
         let before = switches(&app);
 
-        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
-        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
         assert_eq!(switches(&app), before, "the state before the last Alt click, not before the undone one");
     }
 
@@ -839,12 +858,12 @@ mod switch_tests {
         let before = (switches(&app), solos(&app));
         let steps = app.session.history.undo.len();
 
-        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
         assert!(switches(&app).1.iter().enumerate().all(|(i, muted)| *muted == (i != 1)), "only A2 is unmuted");
         assert!(solos(&app).iter().all(|solo| !solo), "and no other track is soloed over it");
         assert_eq!(app.session.history.undo.len(), steps + 1, "one undo step");
 
-        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
         assert_eq!((switches(&app), solos(&app)), before, "the second click puts the solo back too");
     }
 
@@ -861,12 +880,12 @@ mod switch_tests {
         let before = switches(&app);
         let steps = app.session.history.undo.len();
 
-        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
         assert!(switches(&app).1.iter().enumerate().all(|(i, muted)| *muted == (i != 1)), "only A2 is unmuted");
         assert_eq!(submix(&app), [(false, true)], "the submix is not soloed over it, and keeps its own mute");
         assert_eq!(app.session.history.undo.len(), steps + 1, "one undo step");
 
-        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
         assert_eq!((switches(&app), submix(&app)), (before, vec![(true, true)]), "the second click puts its solo back");
     }
 
@@ -876,18 +895,18 @@ mod switch_tests {
         let (a1, a2, a3) = (audio(&app, 0), audio(&app, 1), audio(&app, 2));
         set(&mut app, a1, "muted", true);
         let before = switches(&app);
-        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
-        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
         assert_eq!(switches(&app), before, "premise");
         app.session.execute("edit.undo", json!({})).unwrap();
-        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
         assert_eq!(switches(&app), before, "only A2 was on again, so this puts the others back");
 
         // the same after undoing an Alt click on another track
-        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
-        switch_track(&mut app, a3, TrackSwitch::Muted, true, true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
+        switch_track(&mut app, a3, TrackSwitch::Muted, true, Reach::Only);
         app.session.execute("edit.undo", json!({})).unwrap();
-        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
         assert_eq!(switches(&app), before);
     }
 
@@ -897,7 +916,7 @@ mod switch_tests {
         let mut app = demo();
         let (a1, a2) = (audio(&app, 0), audio(&app, 1));
         set(&mut app, a1, "muted", true);
-        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
         let only = switches(&app).1;
 
         app.session.execute("file.openDemoProject", json!({"force": true})).unwrap();
@@ -906,8 +925,44 @@ mod switch_tests {
             let track = audio(&app, i);
             set(&mut app, track, "muted", *muted);
         }
-        switch_track(&mut app, a2, TrackSwitch::Muted, true, true);
+        switch_track(&mut app, a2, TrackSwitch::Muted, true, Reach::Only);
         assert!(switches(&app).1.iter().all(|muted| !muted), "what was before is not known here: all on");
+    }
+
+    #[test]
+    fn shift_gives_every_track_of_the_same_kind_the_clicked_value() {
+        let mut app = demo();
+        let before = switches(&app);
+        assert!(before.0.len() > 1 && before.1.len() > 1, "several tracks of each kind");
+        let v1 = video(&app, 0);
+
+        switch_track(&mut app, v1, TrackSwitch::Enabled, false, Reach::Every);
+        let now = switches(&app);
+        assert!(now.0.iter().all(|on| !on), "every video track off: {:?}", now.0);
+        assert_eq!(now.1, before.1, "audio untouched");
+
+        app.session.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(switches(&app), before, "one undo step");
+
+        let a1 = audio(&app, 0);
+        switch_track(&mut app, a1, TrackSwitch::Muted, true, Reach::Every);
+        let now = switches(&app);
+        assert!(now.1.iter().all(|muted| *muted), "every audio track muted: {:?}", now.1);
+        assert_eq!(now.0, before.0, "video untouched");
+
+        switch_track(&mut app, v1, TrackSwitch::Locked, true, Reach::Every);
+        let seq = app.session.active_sequence().unwrap();
+        assert!(seq.video_tracks.iter().all(|t| t.locked), "every video track locked");
+        assert!(seq.audio_tracks.iter().all(|t| !t.locked), "no audio track locked");
+    }
+
+    #[test]
+    fn shift_on_a_source_patch_patches_the_clicked_track() {
+        let mut app = demo();
+        let v1 = video(&app, 0);
+        assert!(app.session.active_sequence().unwrap().video_tracks.len() > 1);
+        switch_track(&mut app, v1, TrackSwitch::SourcePatch, true, Reach::Every);
+        assert_eq!(app.session.targeting().video_dest, Some(TrackId(v1.0)), "one source goes to one track: the clicked one");
     }
 
     #[test]
@@ -915,7 +970,7 @@ mod switch_tests {
         let mut app = demo();
         let before = switches(&app);
         let v1 = video(&app, 0);
-        switch_track(&mut app, v1, TrackSwitch::Enabled, false, false);
+        switch_track(&mut app, v1, TrackSwitch::Enabled, false, Reach::One);
         let now = switches(&app);
         assert!(!now.0[0]);
         assert_eq!(now.0[1..], before.0[1..]);
