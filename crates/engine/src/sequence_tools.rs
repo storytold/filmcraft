@@ -1115,13 +1115,15 @@ pub fn ripple_markers(markers: &mut Vec<Marker>, from: Tick, shift: Tick) {
 
 /// Move sequence markers after ripples made one after another in one edit, each moving the later
 /// material on its own tracks. A marker follows each track's ripples in order, as that track's
-/// later clips do, and goes as far as the track that moves it farthest: ripples on one track add
-/// up, and ripples at one place on separate tracks move it once. A marker in the span a speed-up
-/// removes on a track is deleted, as [`ripple_markers`] deletes it. With one ripple this is
-/// [`ripple_markers`].
+/// later clips do, from the point that track's clips moved from, and goes as far as the track that
+/// moves it farthest: ripples on one track add up, and ripples at one place on separate tracks move
+/// it once. A split edit's tracks move from their own members' ends, so a marker one ripple left
+/// short of a later member end on a track stays put there. A marker in the span a speed-up removes
+/// before the earliest member end is deleted, as [`ripple_markers`] deletes it. With one ripple
+/// this is [`ripple_markers`].
 pub fn ripple_markers_by_track(markers: &mut Vec<Marker>, ripples: &[edit::SpeedRipple]) {
     let mut tracks: Vec<TrackId> = Vec::new();
-    for t in ripples.iter().flat_map(|r| &r.tracks) {
+    for (t, _) in ripples.iter().flat_map(|r| &r.tracks) {
         if !tracks.contains(t) {
             tracks.push(*t);
         }
@@ -1130,11 +1132,12 @@ pub fn ripple_markers_by_track(markers: &mut Vec<Marker>, ripples: &[edit::Speed
         let mut farthest = Tick::ZERO;
         for t in &tracks {
             let mut at = m.start;
-            for r in ripples.iter().filter(|r| r.tracks.contains(t)) {
+            for r in ripples {
+                let Some(&(_, from)) = r.tracks.iter().find(|e| e.0 == *t) else { continue };
                 if r.shift < Tick::ZERO && at >= r.from + r.shift && at < r.from {
                     return false;
                 }
-                if at >= r.from {
+                if at >= from {
                     at += r.shift;
                 }
             }

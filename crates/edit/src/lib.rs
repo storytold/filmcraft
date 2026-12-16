@@ -1196,13 +1196,15 @@ pub fn set_speed_group(seq: &mut Sequence, clips: &[ClipId], speed: f64, reverse
     set_speed_group_in(seq, clips, clips, speed, reverse, ripple, ctx).map(|_| ())
 }
 
-/// The later material a [`set_speed_group_in`] ripple moved: from `from` by `shift`, on `tracks`.
-/// A member's own track moves from that member's old end, which is never before `from`.
+/// The later material a [`set_speed_group_in`] ripple moved by `shift`, on `tracks`, each with the
+/// point its later clips moved from. A member's own track moves from that member's old end, which
+/// is never before `from`, the earliest old end of a member. A sync-locked track with no member
+/// moves from `from`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpeedRipple {
     pub from: Tick,
     pub shift: Tick,
-    pub tracks: Vec<TrackId>,
+    pub tracks: Vec<(TrackId, Tick)>,
 }
 
 /// [`set_speed_group`] for one group of a command that changes speed on every clip of `selection`,
@@ -1293,7 +1295,7 @@ pub fn set_speed_group_in(
                 }
             }
             let from = member.unwrap_or(main_from);
-            moved.push(tr.id);
+            moved.push((tr.id, from));
             for i in &mut tr.items {
                 if !clips.contains(&i.id) && i.start >= from {
                     // later clips must still end on the representable timeline

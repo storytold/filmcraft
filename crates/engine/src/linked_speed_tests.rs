@@ -583,3 +583,36 @@ fn slow_down_with_ripple_on_two_clips_of_one_track_moves_a_later_marker_by_both(
         assert_eq!(marker, Some(f(420)), "Sync Lock {sync_lock}: the marker moves with it");
     }
 }
+
+/// An A1-only slow-down and a linked pair slowed down together with Sync Lock off. With the A1 clip
+/// first, its ripple moves the pair's sound and not its picture, so the pair's members end at 150
+/// on V1 and 250 on A1 when the pair changes. The A1 clip between them stays at 200, but the marker
+/// on it moved on to 240, from the picture's end. The marker stays on the clip, whichever clip
+/// comes first.
+#[test]
+fn slow_down_with_ripple_on_a_staggered_pair_after_an_unlinked_clip_moves_a_marker_once() {
+    for reversed in [false, true] {
+        let mut s = Session::default();
+        let c = unlinked_clips_sync(&mut s, &[("A1", 0, 100), ("A1", 100, 110)], false);
+        let rate = s.sequence_rate();
+        let f = |n: i64| rate.tick_of(n);
+        let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+        s.execute("timeline.place", json!({"item": item.0, "frame": 110, "sourceIn": f(48).0, "duration": f(40).0})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let picture = q.video_tracks[0].items[0].id;
+        let sound = q.audio_tracks[0].items.iter().find(|i| i.link.is_some()).map(|i| i.id).unwrap();
+        let link = |c: ClipId| q.find_item(c).and_then(|(_, i)| i.link);
+        assert_eq!(link(picture), link(sound), "the picture and its sound are linked");
+        s.state.ripple_sequence_markers = true;
+        s.execute("markers.add", json!({"time": f(100).0, "name": "on A1"})).unwrap();
+        let order: Vec<u64> = if reversed { vec![picture.0, c[0].0] } else { vec![c[0].0, picture.0] };
+        s.execute("clip.speedDuration", json!({"clips": order, "speed": 50, "ripple": true})).unwrap();
+        let q = s.active_sequence().unwrap();
+        q.check().unwrap();
+        let marker = q.markers.iter().find(|m| m.name == "on A1").map(|m| m.start);
+        let label = format!("reversed {reversed}");
+        assert_eq!((range(&s, c[0]), range(&s, c[1]).0), ((f(0), f(200)), f(200)), "{label}: the A1 clip moves on by 100 frames");
+        assert_eq!((range(&s, picture), range(&s, sound)), ((f(110), f(190)), (f(210), f(290))), "{label}: only the sound follows the A1 ripple");
+        assert_eq!(marker, Some(f(200)), "{label}: the marker stays on the A1 clip");
+    }
+}
