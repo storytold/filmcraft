@@ -45,7 +45,7 @@ pub enum MarkerColor {
 impl MarkerColor {
     pub fn matches(self, m: &Marker) -> bool {
         match self {
-            MarkerColor::Preset(label) => m.custom_color.is_none() && m.color == label,
+            MarkerColor::Preset(label) => m.custom_color.is_none() && m.color.as_marker() == label.as_marker(),
             MarkerColor::Custom(hex) => m.custom_color == Some(hex),
         }
     }
@@ -176,5 +176,14 @@ mod tests {
         let palette = [HexColor([1, 0, 0])];
         assert!(!custom_colors(&p, &palette, usize::MAX).contains(&palette[0]), "the palette is not repeated");
         assert_eq!(custom_colors(&p, &palette, 2).len(), 2, "the list has its own limit");
+    }
+
+    #[test]
+    fn a_marker_colour_finds_the_markers_that_show_in_it() {
+        let stored = |label: Label| Marker { custom_color: None, color: label, ..marker(1, [0; 3]) };
+        assert!(MarkerColor::Preset(Label::Green).matches(&stored(Label::Forest)), "an older Forest marker shows, and is found, as Green");
+        assert!(MarkerColor::Preset(Label::Forest).matches(&stored(Label::Green)), "either name of the colour finds it");
+        assert!(!MarkerColor::Preset(Label::Rose).matches(&stored(Label::Green)));
+        assert!(!MarkerColor::Preset(Label::Green).matches(&marker(1, [1, 2, 3])), "a custom colour is not a marker colour");
     }
 }
