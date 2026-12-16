@@ -413,6 +413,9 @@ pub(crate) struct ShownOnly {
     key: &'static str,
     track: u64,
     before: Vec<Shown>,
+    /// The undo steps there were before the click: undo back past it leaves this one out, undo back to a later
+    /// state finds this one again.
+    at: usize,
 }
 
 /// What an Alt click on the switch `key` of `track` makes of the tracks in `now` (`on` is the value of a track that is
@@ -430,9 +433,11 @@ fn show_only(app: &mut FilmcraftApp, key: &'static str, now: &[Shown], track: u6
             && kept.before.len() == now.len()
             && kept.before.iter().zip(now).all(|(a, b)| a.track == b.track)
     };
-    // What an earlier Alt click kept, when the tracks stand as it left them. It stays kept, one for each track: undo can
-    // bring that state back.
-    let before = app.shown_only.iter().find(|kept| same_tracks(kept) && only(kept.track)).map(|kept| kept.before.clone());
+    // What the latest Alt click that the undo history still holds kept, when the tracks stand as it left them. Each one
+    // stays kept: undo can bring the state it left back.
+    let at = app.session.history.undo.len();
+    let before =
+        app.shown_only.iter().filter(|kept| kept.at < at && same_tracks(kept) && only(kept.track)).max_by_key(|kept| kept.at).map(|kept| kept.before.clone());
     if only(track) {
         return match before {
             Some(before) if before != now => before,
@@ -441,8 +446,9 @@ fn show_only(app: &mut FilmcraftApp, key: &'static str, now: &[Shown], track: u6
     }
     // from one track to the next, the state before the first click is the one to go back to
     let before = before.unwrap_or_else(|| now.to_vec());
-    app.shown_only.retain(|kept| std::sync::Arc::ptr_eq(&kept.project, &project) && !(kept.sequence == sequence && kept.key == key && kept.track == track));
-    app.shown_only.push(ShownOnly { project, sequence, key, track, before });
+    // an Alt click from where an earlier one was undone replaces it, and those of another project go
+    app.shown_only.retain(|kept| std::sync::Arc::ptr_eq(&kept.project, &project) && kept.at < at);
+    app.shown_only.push(ShownOnly { project, sequence, key, track, before, at });
     now.iter().map(|t| Shown { value: t.value.map(|_| (t.track == track) == on), solo: t.solo && t.track == track, ..*t }).collect()
 }
 
