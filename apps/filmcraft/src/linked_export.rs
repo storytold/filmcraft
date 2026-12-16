@@ -200,7 +200,7 @@ fn snapshot(cfg: &Config) -> Option<Vec<u8>> {
 }
 
 pub(super) fn attach(mut renderer: filmcraft_gpu::ExportRenderer) -> Option<filmcraft_gpu::ExportRenderer> {
-    if std::env::var("FILMCRAFT_LINK_EXPORT").as_deref() != Ok("1") {
+    if !filmcraft_export::linked_composition_required() {
         return Some(renderer);
     }
     let cfg = CONFIG.get()?;

@@ -15,6 +15,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::core::Interface;
 
 const MIB: u64 = 1024 * 1024;
+const FALLBACK_ROOM: u64 = 512 * MIB;
 #[derive(Clone, Copy)]
 struct Sample {
     budget: u64,
@@ -93,20 +94,39 @@ impl Charges {
     fn read() -> Self {
         Self { planes: MF_IMPORT_LIVE.load(Relaxed), deferred: MF_HELD_BYTES.load(Relaxed), shared: LINK_SHARED.load(Relaxed) }
     }
+    fn total(self, work: u64) -> u64 {
+        work.saturating_add(self.shared).saturating_add(self.deferred).saturating_add(self.planes)
+    }
+
+    // Without a DXGI sample the link and decoder must share one allowance.
+    // Keep the existing 1:2 split for new copies and their imported planes.
+    fn fallback_limits(self, work: u64) -> (u64, u64) {
+        let spare = FALLBACK_ROOM.saturating_sub(self.total(work));
+        if spare == 0 {
+            return (0, 0);
+        }
+        let copies = spare / 3;
+        (self.deferred.saturating_add(copies).min(64 * MIB), self.planes.saturating_add(spare - copies).min(128 * MIB))
+    }
 }
 
 impl Sample {
     // The OS reading includes existing allocations. Charge growth since that
     // reading immediately, without treating a release as newly available room
     // until the driver observes it. Never add the same plane twice.
-    fn limits(self, sampled: Charges, live: Charges, work: u64, cap: u64) -> (u64, u64) {
+    fn limits(self, sampled: &mut Charges, live: Charges, work: u64, cap: u64) -> (u64, u64) {
+        // Only surviving allocations are still covered by this sample. Keep
+        // the low point until the next reading so replacements cost room too.
+        sampled.shared = sampled.shared.min(live.shared);
+        sampled.planes = sampled.planes.min(live.planes);
+        sampled.deferred = sampled.deferred.min(live.deferred);
         let work = work.saturating_add(live.shared.saturating_sub(sampled.shared));
         let imports = live.planes.saturating_sub(sampled.planes);
         let deferred = live.deferred.saturating_sub(sampled.deferred);
         let cache = self.cache(work.saturating_add(imports), sampled.deferred, cap);
         // Keep space for the transient split, render targets and in-flight work.
         let available = self.room().saturating_sub(work).saturating_sub(deferred);
-        let planes = sampled.planes.saturating_add(available / 2).min(self.budget / 6);
+        let planes = if available == 0 { 0 } else { sampled.planes.saturating_add(available / 2).min(self.budget / 6) };
         (cache, planes)
     }
 }
@@ -131,7 +151,11 @@ pub(super) fn limits(gpu: &Gpu) -> (u64, u64) {
     // These are estimates for upcoming GPU work, not an extra charge for
     // all live shared buffers already included in the OS usage reading.
     let work = LINK_WORK.load(Relaxed);
-    let (limit, planes) = current.map_or((64 * MIB, 128 * MIB), |s| s.limits(monitor.sampled, Charges::read(), work, cap));
+    let live = Charges::read();
+    let (limit, planes) = match current {
+        Some(s) => s.limits(&mut monitor.sampled, live, work, cap),
+        None => live.fallback_limits(work),
+    };
     MF_IMPORT_LIMIT.store(planes, Relaxed);
     MF_BUDGET.store(limit, Relaxed);
     crate::transfers::MF_FRAME_CAP.store(frame_limit(limit) as u64, Relaxed);
@@ -205,10 +229,10 @@ fn choose(local: Option<Sample>, storage: Option<u64>, active: u64, (frame, allo
     // Program monitor: two working images. Export: four renderers,
     // compositing and conversion targets, and a ring of smaller NV12 images.
     let work = frame.checked_mul(if export { 10 } else { 2 })?;
-    let room = local.map_or(512 * MIB, Sample::room).saturating_sub(active);
+    let room = local.map_or(FALLBACK_ROOM, Sample::room).saturating_sub(active);
     // The device and effect pipelines already exist. Protect a fraction
     // of what is still available, even on a small integrated carve-out.
-    let storage_limit = storage.map_or(512 * MIB, |free| free.saturating_sub((free / 4).clamp(24 * MIB, 128 * MIB)));
+    let storage_limit = storage.map_or(FALLBACK_ROOM, |free| free.saturating_sub((free / 4).clamp(24 * MIB, 128 * MIB)));
     let two = export && double && local.is_some() && storage.is_some();
     for lanes in (1..=1 + usize::from(two)).rev() {
         let shared = allocation.checked_mul(2 * lanes as u64)?;
@@ -234,7 +258,10 @@ pub fn reserve_link(
     let local = window.map(|(sample, _)| sample);
     // Keep at least three quarters of unified memory available to the system.
     let local = local.map(|s| if unified { Sample { budget: s.budget.saturating_sub(s.usage) / 4, usage: 0, ..s } } else { s });
-    let active = LINK_WORK.load(Relaxed).saturating_add(LINK_SHARED.load(Relaxed));
+    let live = Charges::read();
+    let pending = LINK_WORK.load(Relaxed);
+    // A real sample already includes decoder allocations in CurrentUsage.
+    let active = if local.is_some() { pending.saturating_add(live.shared) } else { live.total(pending) };
     let storage = local.map(|s| s.budget.saturating_sub(s.usage));
     let (lanes, shared, work) = choose(local, storage, active, (frame, allocation), export, double).ok_or_else(|| {
         format!(
@@ -279,15 +306,48 @@ mod tests {
     #[test]
     fn freshly_imported_planes_and_new_link_sessions_reduce_speculative_room() {
         let card = Sample { budget: 2048 * MIB, usage: 1280 * MIB, dedicated: 2048 * MIB };
-        let empty = Charges::default();
-        let base = card.limits(empty, empty, 0, u64::MAX);
+        let mut empty = Charges::default();
+        let base = card.limits(&mut empty, Charges::default(), 0, u64::MAX);
         let live = Charges { planes: 128 * MIB, shared: 64 * MIB, deferred: 32 * MIB };
-        let busy = card.limits(empty, live, 0, u64::MAX);
+        let busy = card.limits(&mut empty, live, 0, u64::MAX);
         assert!(busy.0 < base.0 && busy.1 < base.1);
-        let exporting = card.limits(empty, live, 512 * MIB, u64::MAX);
+        let exporting = card.limits(&mut empty, live, 512 * MIB, u64::MAX);
         assert_eq!(exporting, (0, 0));
-        let sampled = card.limits(live, live, 0, u64::MAX);
+        let mut reading = live;
+        let sampled = card.limits(&mut reading, live, 0, u64::MAX);
         assert!(sampled.1 >= base.1 && sampled.0 >= base.0);
+    }
+
+    #[test]
+    fn retired_buffers_cannot_fund_new_imports_before_the_next_os_sample() {
+        let card = Sample { budget: 2048 * MIB, usage: 1280 * MIB, dedicated: 2048 * MIB };
+        let mut sampled = Charges { planes: 128 * MIB, deferred: 64 * MIB, shared: 48 * MIB };
+        let held = sampled;
+        assert_eq!(card.limits(&mut sampled, held, card.room(), u64::MAX), (0, 0));
+        let pending = card.room() - 32 * MIB;
+        let room = card.limits(&mut sampled, Charges::default(), pending, u64::MAX);
+        assert!(room.0 + room.1 <= card.room() - pending);
+        let first = Charges { planes: room.1, ..Charges::default() };
+        let next = card.limits(&mut sampled, first, pending, u64::MAX);
+        assert_eq!(next.1, first.planes);
+        assert!(next.0 < room.0);
+        let restarted = Charges { shared: held.shared, ..first };
+        assert_eq!(card.limits(&mut sampled, restarted, pending, u64::MAX), (0, 0));
+    }
+
+    #[test]
+    fn without_dxgi_decoder_and_export_fit_one_fallback_allowance() {
+        let frame = 1920 * 1080 * 16;
+        let export = |live: Charges| choose(None, None, live.total(0), (frame, frame + frame / 2), true, true);
+        let idle = Charges::default();
+        let (copies, planes) = idle.fallback_limits(0);
+        assert!(export(Charges { deferred: copies, planes, ..idle }).is_none());
+        let (_, shared, work) = export(idle).unwrap();
+        let active = Charges { shared, ..idle };
+        let (limited, imports) = active.fallback_limits(work);
+        assert!(limited < copies && imports < planes);
+        assert!(limited + imports + shared + work <= super::FALLBACK_ROOM);
+        assert_eq!(active.fallback_limits(u64::MAX), (0, 0));
     }
 
     #[test]

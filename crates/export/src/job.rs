@@ -120,6 +120,12 @@ struct Ahead {
     frames: Vec<Frame>,
 }
 
+type RenderedBatch = Result<Option<Vec<Frame>>>;
+
+fn missing_composition() -> ExportError {
+    ExportError::Encode("Linked composition unavailable for this frame or encoder".into())
+}
+
 /// Render frames `f..end` in parallel. `None` when a source was not ready for one of them (the
 /// pending flag, taken after every frame because it is per thread): the batch is incomplete and
 /// must be rendered again.
@@ -133,13 +139,14 @@ fn render_batch(
     f0: i64,
     yuv420: Option<crate::Yuv420Layout>,
     linked_cancel: Option<&Arc<AtomicBool>>,
-) -> Option<Vec<Frame>> {
+) -> RenderedBatch {
+    let missing = AtomicBool::new(false);
     let pending = AtomicBool::new(false);
     let cancelled = || linked_cancel.is_some_and(|flag| flag.load(Ordering::Relaxed));
     let frames: Option<Vec<Frame>> = range
         .into_par_iter()
         .map(|fi| {
-            if cancelled() {
+            if cancelled() || missing.load(Ordering::Relaxed) {
                 return None;
             }
             // Install the job's flag on the actual Rayon worker, including
@@ -152,6 +159,16 @@ fn render_batch(
             if cancelled() {
                 // A cancelled link must not start a replacement CPU render.
                 let _ = filmcraft_media::pending::take();
+                return None;
+            }
+            if linked_cancel.is_some() && !data.as_ref().is_some_and(crate::Yuv420Frame::linked) {
+                // A plain CPU frame cannot contain the required composition.
+                // Keep a pending source retryable and drain the worker flag.
+                if filmcraft_media::pending::take() {
+                    pending.store(true, Ordering::Relaxed);
+                } else {
+                    missing.store(true, Ordering::Relaxed);
+                }
                 return None;
             }
             let frame = if let Some(data) = data {
@@ -170,7 +187,13 @@ fn render_batch(
             Some(frame)
         })
         .collect();
-    frames.filter(|_| !pending.load(Ordering::Relaxed))
+    if cancelled() {
+        return Err(ExportError::Cancelled);
+    }
+    if missing.load(Ordering::Relaxed) {
+        return Err(missing_composition());
+    }
+    Ok(frames.filter(|_| !pending.load(Ordering::Relaxed)))
 }
 
 /// What encoding a batch came to.
@@ -368,6 +391,8 @@ impl Exporter {
             Some(crate::Yuv420Layout::Nv12)
         } else if std::env::var("FILMCRAFT_GPU_I420").as_deref() == Ok("1") {
             Some(crate::Yuv420Layout::I420)
+        } else if crate::linked_composition_required() {
+            Some(crate::Yuv420Layout::Nv12)
         } else {
             None
         };
@@ -731,7 +756,7 @@ impl Exporter {
     /// Encode (and mux) the batch starting at `self.next`, rendering the one after it meanwhile.
     fn step_batch(&mut self, sources: &dyn SourceProvider, progress: &Progress) -> Result<Step> {
         let prepare = self.venc.prepare_ahead();
-        let linked = std::env::var("FILMCRAFT_LINK_EXPORT").as_deref() == Ok("1");
+        let linked = crate::linked_composition_required();
         let linked_cancel = linked.then_some(&progress.cancel);
         let yuv420 = self.settings.gpu_yuv420.and_then(|layout| {
             if self.venc.accepts_yuv420(layout) {
@@ -742,13 +767,16 @@ impl Exporter {
                 None
             }
         });
+        if linked && yuv420.is_none() {
+            return Err(if progress.cancel.load(Ordering::Relaxed) { ExportError::Cancelled } else { missing_composition() });
+        }
         let f0 = self.f0;
         let (f, frames) = match self.ahead.take() {
             Some(a) if a.first == self.next => (a.first, a.frames),
             _ => {
                 let (f, end) = (self.next, self.next.saturating_add(self.batch_len()).min(self.f1));
                 let pipe = &self.pipe;
-                match timed(Stage::Render, || render_batch(pipe, f..end, sources, prepare.as_ref(), f0, yuv420, linked_cancel)) {
+                match timed(Stage::Render, || render_batch(pipe, f..end, sources, prepare.as_ref(), f0, yuv420, linked_cancel))? {
                     Some(frames) => (f, frames),
                     None if progress.cancel.load(Ordering::Relaxed) => return Err(ExportError::Cancelled),
                     None => return Ok(Step::Pending),
@@ -761,7 +789,7 @@ impl Exporter {
             return Err(ExportError::Cancelled);
         }
         if linked && frames.iter().any(|frame| !matches!(frame, Frame::Yuv420(data) if data.linked())) {
-            return Err(ExportError::Encode("Linked composition unavailable for this frame or encoder".into()));
+            return Err(missing_composition());
         }
         let end = f.saturating_add(i64::try_from(frames.len()).unwrap_or(0));
         if end <= f {
@@ -781,7 +809,7 @@ impl Exporter {
             };
         };
         let pipe = self.pipe.clone();
-        let mut slot: Option<std::thread::Result<Option<Vec<Frame>>>> = None;
+        let mut slot: Option<std::thread::Result<RenderedBatch>> = None;
         let mut encode_done: Option<web_time::Instant> = None;
         let encoded = rayon::in_place_scope(|s| {
             s.spawn(|_| {
@@ -807,9 +835,10 @@ impl Exporter {
                 progress.done.fetch_add((end - f) as u64, Ordering::Relaxed);
                 self.next = end;
                 match slot {
-                    Some(Ok(Some(frames))) => self.ahead = Some(Ahead { first: a, frames }),
+                    Some(Ok(Err(e))) => return Err(e),
+                    Some(Ok(Ok(Some(frames)))) => self.ahead = Some(Ahead { first: a, frames }),
                     // a source was not ready: the next step renders this batch again
-                    Some(Ok(None)) | None => {}
+                    Some(Ok(Ok(None))) | None => {}
                     Some(Err(_)) => return Err(ExportError::Encode("internal error while rendering a frame (the panic was logged by the panic hook)".into())),
                 }
                 Ok(Step::Progress)

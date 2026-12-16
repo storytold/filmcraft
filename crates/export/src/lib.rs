@@ -102,6 +102,21 @@ pub enum ExportError {
 
 pub type Result<T> = std::result::Result<T, ExportError>;
 
+// A desktop host can require a saved composition for its entire lifetime.
+// Set before registering the frame renderer. Losing the device must not
+// silently turn the next export into a video without its foreground.
+static REQUIRED_COMPOSITION: OnceLock<()> = OnceLock::new();
+
+/// Require a completed linked frame for each frame of encoded video.
+pub fn require_linked_composition() {
+    let _ = REQUIRED_COMPOSITION.set(());
+}
+
+/// Also honor existing automation profiles that explicitly request the link.
+pub fn linked_composition_required() -> bool {
+    REQUIRED_COMPOSITION.get().is_some() || std::env::var("FILMCRAFT_LINK_EXPORT").as_deref() == Ok("1")
+}
+
 /// Whether the linked render currently running on this worker was cancelled.
 pub use filmcraft_media::cancel::cancelled as render_cancelled;
 

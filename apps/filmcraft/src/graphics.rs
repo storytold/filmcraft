@@ -157,10 +157,10 @@ impl LinkAdapter {
 
 /// Use only explicitly supplied local paths. Never start a program named by a project.
 #[cfg(all(windows, feature = "linked-preview"))]
-pub fn linked_preview(options: &mut eframe::NativeOptions, mode: Mode) -> Option<LinkedPreview> {
+pub fn linked_preview(options: &mut eframe::NativeOptions, mode: Mode, requested: Option<&Path>) -> Option<LinkedPreview> {
     use craft_gpu_link::{Client, Host};
     use eframe::egui_wgpu::{WgpuSetup, WgpuSetupExisting, wgpu};
-    let project = std::path::PathBuf::from(std::env::var_os("FILMCRAFT_LINK_PROJECT")?);
+    let project = requested.map(Path::to_path_buf).or_else(|| std::env::var_os("FILMCRAFT_LINK_PROJECT").map(Into::into))?;
     Some((|| {
         if mode != Mode::Default || std::env::var_os("FILMCRAFT_CPU_COMPOSITE").is_some() {
             return Err("GPU preview unavailable in this graphics mode".into());
@@ -204,7 +204,7 @@ pub fn linked_preview(options: &mut eframe::NativeOptions, mode: Mode) -> Option
         if let Some(luid) = selected.luid {
             filmcraft_platform::media_foundation::select_video_adapter(luid)?;
         }
-        if std::env::var("FILMCRAFT_LINK_EXPORT").as_deref() == Ok("1") {
+        if filmcraft_export::linked_composition_required() {
             super::linked_export::install(host, selected, worker, project.clone());
         }
         options.wgpu_options.wgpu_setup = WgpuSetupExisting { instance, adapter, device, queue }.into();

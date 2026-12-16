@@ -52,6 +52,8 @@ pub struct Launch {
     pub data_dir: Option<std::path::PathBuf>,
     /// `--graphics <mode>`: start with this graphics mode and keep it (see `graphics.rs`).
     pub graphics: Option<craft::gpu::startup::Mode>,
+    #[cfg(all(windows, feature = "linked-preview"))]
+    pub linked_composition: Option<PathBuf>,
 }
 
 /// Parse the arguments after the program name.
@@ -75,6 +77,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, String> {
         recover: None,
         data_dir: None,
         graphics: None,
+        #[cfg(all(windows, feature = "linked-preview"))]
+        linked_composition: None,
     };
     let (mut help, mut version) = (false, false);
     let mut args = args.into_iter();
@@ -96,6 +100,14 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, String> {
             "--recover" => l.recover = Some(true),
             "--no-recover" => l.recover = Some(false),
             "--data-dir" => l.data_dir = Some(args.next().map(PathBuf::from).ok_or("--data-dir needs a folder")?),
+            #[cfg(all(windows, feature = "linked-preview"))]
+            "--linked-composition" => {
+                if l.linked_composition.is_some() {
+                    return Err("only one --linked-composition can be active".into());
+                }
+                let path = args.next().filter(|v| !v.is_empty()).ok_or("--linked-composition needs a project file")?;
+                l.linked_composition = Some(PathBuf::from(path));
+            }
             "--graphics" => {
                 let name = args.next().ok_or_else(|| format!("--graphics needs a mode: {}", graphics_modes()))?;
                 l.graphics = Some(graphics_mode(&name.to_string_lossy())?);
@@ -330,6 +342,16 @@ mod tests {
         assert!(parse_args(&["--help", "--control"]).is_err());
     }
 
+    #[cfg(all(windows, feature = "linked-preview"))]
+    #[test]
+    fn linked_composition_is_separate_from_media_and_respects_the_delimiter() {
+        let start = launch(&["--linked-composition", "title.ecproj", "cut.fcproj", "--", "--linked-composition"]);
+        assert_eq!(start.linked_composition.as_deref(), Some(Path::new("title.ecproj")));
+        assert_eq!(start.files, ["cut.fcproj", "--linked-composition"]);
+        assert!(parse_args(&["--linked-composition", "one", "--linked-composition", "two"]).is_err());
+        assert!(parse_args(&["--linked-composition"]).is_err());
+    }
+
     #[test]
     fn known_options_and_files_parse_as_before() {
         let none = launch(&[]);
@@ -344,7 +366,9 @@ mod tests {
                 startup_flag: false,
                 recover: None,
                 data_dir: None,
-                graphics: None
+                graphics: None,
+                #[cfg(all(windows, feature = "linked-preview"))]
+                linked_composition: None,
             }
         );
         let l = launch(&["--control", "9886", "--empty", "--no-recover", "--data-dir", "/tmp/fc", "cut.fcproj", "a.mp4"]);

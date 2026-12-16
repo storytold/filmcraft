@@ -239,6 +239,17 @@ pub fn run() -> eframe::Result {
     let mut launch = match args::parse(arguments.clone()) {
         Ok(Cli::Run(l)) => l,
         Ok(Cli::Help) => {
+            #[cfg(all(windows, feature = "linked-preview"))]
+            if RENDERER.get().is_some() {
+                tell(
+                    &format!(
+                        "{}  --linked-composition <file>  overlay a saved composition in preview and encoded video exports for this session\n",
+                        args::USAGE
+                    ),
+                    false,
+                );
+                return Ok(());
+            }
             tell(args::USAGE, false);
             return Ok(());
         }
@@ -252,6 +263,14 @@ pub fn run() -> eframe::Result {
         }
     };
     reject_nightly_cli_overrides(nightly, &launch);
+    #[cfg(all(windows, feature = "linked-preview"))]
+    if let Some(path) = launch.linked_composition.as_mut() {
+        if RENDERER.get().is_none() {
+            return Err(eframe::Error::AppCreation("linked composition requires a registered renderer".into()));
+        }
+        *path = std::path::absolute(&*path).map_err(|e| eframe::Error::AppCreation(e.into()))?;
+        filmcraft_export::require_linked_composition();
+    }
     if !nightly && let Err(e) = args::resolve_control(&mut launch) {
         tell(&format!("filmcraft: {e}\n\n{}", args::USAGE), true);
         std::process::exit(2);
@@ -365,7 +384,13 @@ pub fn run() -> eframe::Result {
         }
         let app_created = Arc::new(AtomicBool::new(false));
         #[cfg(all(windows, feature = "linked-preview"))]
-        let preview = graphics::linked_preview(&mut options, mode);
+        let preview = graphics::linked_preview(&mut options, mode, launch.linked_composition.as_deref());
+        #[cfg(all(windows, feature = "linked-preview"))]
+        if launch.linked_composition.is_some()
+            && let Some(Err(message)) = &preview
+        {
+            return Err(eframe::Error::AppCreation(message.clone().into()));
+        }
         #[cfg(windows)]
         if mode == Mode::Default {
             graphics::enable_mf_vulkan(&mut options);
@@ -584,17 +609,21 @@ fn install_preview_gpu(app: &mut FilmcraftApp, cc: &eframe::CreationContext<'_>)
         #[cfg(windows)]
         let resident_nv12 = filmcraft_platform::media_foundation::install_vulkan(&rs.device, &rs.queue)
             .or_else(|| filmcraft_platform::media_foundation::install_dx12(&rs.device));
+        #[cfg(windows)]
+        let resident_nv12_available = resident_nv12.is_some();
         app.set_wgpu(rs);
         #[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
         if let Some(enabled) = resident_nv12 {
             app.set_resident_nv12(enabled);
-            #[cfg(windows)]
-            if std::env::var("FILMCRAFT_MF_VULKAN").as_deref() == Ok("1")
+        }
+        #[cfg(windows)]
+        if (filmcraft_export::linked_composition_required()
+            || (std::env::var("FILMCRAFT_MF_VULKAN").as_deref() == Ok("1")
                 && std::env::var("FILMCRAFT_GPU_NV12").as_deref() == Ok("1")
-                && let Some(export) = app.window_export()
-            {
-                let _ = WINDOW_EXPORT.set(export);
-            }
+                && resident_nv12_available))
+            && let Some(export) = app.window_export()
+        {
+            let _ = WINDOW_EXPORT.set(export);
         }
     }
 }
@@ -610,7 +639,7 @@ fn app_creator(
     os_requests: OsRequests,
     #[cfg(all(windows, feature = "linked-preview"))] preview: Option<graphics::LinkedPreview>,
 ) -> eframe::AppCreator<'static> {
-    let Launch { control, control_input_only, mut files, demo, project_folders, startup_flag, recover, data_dir, graphics: _ } = launch;
+    let Launch { control, control_input_only, mut files, demo, project_folders, startup_flag, recover, data_dir, .. } = launch;
     Box::new(move |cc| {
         let wake = cc.egui_ctx.clone();
         let (files_service, panels): (craft::dialogs::service::FileService, craft::dialogs::service::FilePanels) =

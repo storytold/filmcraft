@@ -8,7 +8,10 @@ use crate::{
 use filmcraft_time::{FrameRate, Tick};
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
 use std::time::{Duration, Instant, SystemTime};
 
 mod resume;
@@ -102,9 +105,36 @@ impl Pending {
             && (self.key == due || (self.run == run && self.direction == playback.map(|back| back.dir) && useful(self.key, due, shown, playback)))
     }
 }
+// The worker queues its reply before it wakes us. A paint may already have
+// consumed that reply and submitted another request by the time the wake
+// arrives. Count the ordered notifications instead of reusing a ready flag.
+#[derive(Default)]
+struct Replies {
+    submitted: u64,
+    delivered: Arc<AtomicU64>,
+}
+
+impl Replies {
+    // Install one callback for this single-lane client. A failed submission
+    // retires the entire session, including these counters.
+    fn submit(&mut self) -> Option<impl Fn() + Send + Sync + 'static + use<>> {
+        self.submitted = self.submitted.wrapping_add(1);
+        (self.submitted == 1).then(|| {
+            let delivered = self.delivered.clone();
+            move || {
+                delivered.fetch_add(1, Ordering::Release);
+            }
+        })
+    }
+
+    fn ready(&self) -> bool {
+        self.delivered.load(Ordering::Acquire) == self.submitted
+    }
+}
+
 struct Session {
     client: Client,
-    wake_installed: bool,
+    replies: Replies,
     pending: Option<Pending>,
     path: PathBuf,
     modified: SystemTime,
@@ -113,7 +143,7 @@ struct Session {
 impl Session {
     fn open((client, path): (Client, PathBuf)) -> Result<Self, String> {
         let modified = path.metadata().and_then(|m| m.modified()).map_err(|e| e.to_string())?;
-        Ok(Self { client, wake_installed: false, path, modified, checked: Instant::now(), pending: None })
+        Ok(Self { client, replies: Replies::default(), path, modified, checked: Instant::now(), pending: None })
     }
 }
 type OpenJob = Box<dyn FnOnce(&AtomicBool) -> Result<(Client, PathBuf), String> + Send>;
@@ -138,6 +168,7 @@ pub(crate) struct Preview {
     missed_steps: u64,
     audio_jumps: u64,
     retained_predictions: u64,
+    unfinished_predictions: u64,
     max_boundary_overrun: Tick,
     replies_without_plan: u64,
     no_plan: u64,
@@ -173,11 +204,13 @@ impl Preview {
     /// Allow a single intervening prediction a short grace period. Always use
     /// absolute device time for the limit so corrections cannot accumulate.
     pub(crate) fn picture_time(&mut self, before: Tick, audio: Tick, rate: FrameRate) -> Tick {
-        let Some(p) = self.session.as_ref().and_then(|s| s.pending.as_ref()) else { return audio };
-        self.retime_prediction(before, audio, rate, p.predicted && p.run == self.run && p.revision == self.revision && p.direction == Some(1), p.key.frame)
+        let Some(s) = &self.session else { return audio };
+        let Some(p) = &s.pending else { return audio };
+        let current = p.predicted && p.run == self.run && p.revision == self.revision && p.direction == Some(1);
+        self.retime_prediction(before, audio, rate, current, p.key.frame, s.replies.ready())
     }
 
-    fn retime_prediction(&mut self, before: Tick, audio: Tick, rate: FrameRate, current: bool, prediction: i64) -> Tick {
+    fn retime_prediction(&mut self, before: Tick, audio: Tick, rate: FrameRate, current: bool, prediction: i64, ready: bool) -> Tick {
         if self.clock.map(|(_, expected)| expected) != Some(before) || rate.frames_between(before, audio) != 2 {
             return audio;
         }
@@ -185,6 +218,12 @@ impl Preview {
         let overrun = audio - rate.snap(audio);
         let grace = Tick((rate.frame_duration().0 / 3).min(Tick::from_seconds_f64(0.010).0));
         if !current || prediction != rate.frame_at(before).saturating_add(1) || overrun > grace {
+            return audio;
+        }
+        // Grace is for a picture we can present now. A slow composition
+        // should finish normally while the playhead follows the device.
+        if !ready {
+            self.unfinished_predictions += 1;
             return audio;
         }
         self.retained_predictions += 1;
@@ -234,7 +273,7 @@ impl Preview {
         demand.is_some() && !repeated
     }
     pub fn stats(&self) -> Value {
-        json!({"audioTwoFrameSteps":self.audio_jumps,"retainedPredictions":self.retained_predictions,"maxBoundaryOverrunMs":self.max_boundary_overrun.seconds()*1000.0,
+        json!({"audioTwoFrameSteps":self.audio_jumps,"retainedPredictions":self.retained_predictions,"unfinishedPredictions":self.unfinished_predictions,"maxBoundaryOverrunMs":self.max_boundary_overrun.seconds()*1000.0,
                "discardedTiming":self.discarded.stats(),"coalescedSchedules":self.coalesced_schedules,"noPlanPolls":self.no_plan,"inexactPlanPolls":self.no_exact_plan,
                "repliesWithoutPlan":self.replies_without_plan,"maxPaintGapNs":self.max_paint_gap_ns,"suspended":self.suspended,"reopening":self.opening.is_some(),"pauses":self.pauses,"resumes":self.resumes,"late":self.late,"missedSteps":self.missed_steps,"playbackTiming":self.playback.stats(),"recoveryRequests":self.recoveries,"active":self.active(),"prefetched":self.prefetched,"submitted":self.submitted,"completed":self.completed,"shown":self.shown,
                "skipped":self.skipped,"failures":self.failures,"revision":self.revision,"shownRevision":self.shown_revision,
@@ -491,10 +530,12 @@ impl FilmcraftApp {
                 return Ok(());
             };
             let tick = rate.tick_of(request.frame).0;
-            if !s.wake_installed {
+            if let Some(delivered) = s.replies.submit() {
                 let repaint = ctx.clone();
-                s.client.on_preview_ready(move || repaint.request_repaint());
-                s.wake_installed = true;
+                s.client.on_preview_ready(move || {
+                    delivered();
+                    repaint.request_repaint();
+                });
             }
             let publish = Instant::now();
             let size = s.client.begin(tick, link.revision, |buffer| g.compositor.render_linear_prepared(&source.plan, Some(&source.prepared), buffer))?;
@@ -552,28 +593,47 @@ mod tests {
     }
 
     #[test]
+    fn slow_prediction_and_late_wake_from_previous_frame_cannot_hold_clock() {
+        let rate = FrameRate::FPS_30;
+        let mut link = Preview::default();
+        let start = rate.tick_of(22);
+        link.reset_clock(Some(start));
+        let audio = rate.tick_of(24) + Tick::from_seconds_f64(0.004);
+        let mut replies = Replies::default();
+        let notify = replies.submit().unwrap();
+        // Another paint consumed 22 and asked for 23 before the callback
+        // for 22 ran. The first notification must not grant grace for 23.
+        assert!(replies.submit().is_none());
+        notify();
+        assert_eq!(link.retime_prediction(start, audio, rate, true, 23, replies.ready()), audio);
+        notify();
+        assert_eq!(link.retime_prediction(start, audio, rate, true, 23, replies.ready()), rate.tick_of(23));
+        assert!(link.unfinished_predictions > 0);
+    }
+
+    #[test]
     fn buffered_audio_keeps_the_intervening_picture_without_accumulating_delay() {
         let rate = FrameRate::FPS_30;
         let mut link = Preview::default();
         let start = rate.tick_of(22);
         link.reset_clock(Some(start));
         let audio = rate.tick_of(24) + Tick::from_seconds_f64(0.004);
-        let picture = link.retime_prediction(start, audio, rate, true, 23);
+        let picture = link.retime_prediction(start, audio, rate, true, 23, true);
         assert_eq!(picture, rate.tick_of(23));
         link.advance_clock(start, picture, 1.0);
         // The next refresh is still within frame 24. Return to the unmodified clock.
         let next = rate.tick_of(24) + Tick::from_seconds_f64(0.028);
-        assert_eq!(link.retime_prediction(picture, next, rate, true, 24), next);
+        assert_eq!(link.retime_prediction(picture, next, rate, true, 24, true), next);
         for (clock, current, frame) in [
             (rate.tick_of(25) + Tick::from_seconds_f64(0.020), true, 24),
             (rate.tick_of(26), true, 24),
             (rate.tick_of(25), false, 24),
             (rate.tick_of(25), true, 22),
         ] {
-            assert_eq!(link.retime_prediction(picture, clock, rate, current, frame), clock);
+            assert_eq!(link.retime_prediction(picture, clock, rate, current, frame, true), clock);
         }
         link.reset_clock(None);
-        assert_eq!(link.retime_prediction(start, audio, rate, true, 23), audio);
+        assert_eq!(link.retime_prediction(start, audio, rate, true, 23, true), audio);
     }
 
     #[test]

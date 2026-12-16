@@ -60,7 +60,14 @@ impl FilmcraftApp {
         if backend != eframe::wgpu::Backend::Vulkan {
             return None;
         }
-        Some(filmcraft_gpu::export_renderer::WindowExport::new(rs.device.clone(), rs.queue.clone(), backend, gpu.resident_nv12.clone()?, gpu.broken.clone()))
+        Some(filmcraft_gpu::export_renderer::WindowExport::new(
+            rs.device.clone(),
+            rs.queue.clone(),
+            backend, // A linked renderer can run on the window device even if the
+            // decoder cannot import surfaces. Keep that capability disabled.
+            gpu.resident_nv12.clone().unwrap_or_default(),
+            gpu.broken.clone(),
+        ))
     }
 
     /// Drop the GPU compositor after a GPU error; the monitors composite on the CPU from then on.
