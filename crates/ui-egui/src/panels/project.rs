@@ -137,6 +137,20 @@ pub struct ProjectPanelUi {
     /// selection and `selected_bin`.
     selection: Selection<ProjectKey>,
     menu: Option<HeldMenu>,
+    /// The project all this is of.
+    project: Option<std::sync::Arc<()>>,
+}
+
+impl ProjectPanelUi {
+    /// The panels start afresh when another project opens: it may number its bins and items as the one before did, so
+    /// a bin shown or selected in that one would pass for one of its own.
+    pub(crate) fn sync_project(&mut self, project: &std::sync::Arc<()>) {
+        if self.project.as_ref().is_some_and(|previous| !std::sync::Arc::ptr_eq(previous, project)) {
+            // a bin panel still docked keeps its number until the dock closes it
+            *self = Self { next_bin: self.next_bin, ..Self::default() };
+        }
+        self.project = Some(project.clone());
+    }
 }
 
 pub type Actions = Vec<(String, Value)>;
@@ -950,7 +964,7 @@ fn show_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel, response: 
     let shown = shown_bin_of(app, panel);
     let bin = (shown != app.session.project.root.id).then_some(shown.0);
     let freeform = view_state(app, panel).is_some_and(|(view, ..)| view == BinView::Freeform);
-    let nodes: Vec<Node> = match &held.target {
+    let mut nodes: Vec<Node> = match &held.target {
         MenuTarget::Entry(ProjectKey::Bin(b)) if app.session.project.search_bins.iter().any(|sb| sb.id.0 == *b) => {
             crate::panels::project_views::search_bin_nodes(&prefix, *b)
         }
@@ -968,6 +982,16 @@ fn show_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel, response: 
         MenuTarget::Background => crate::panels::project_views::background_nodes(&prefix, bin),
         MenuTarget::NewItem => crate::panels::project_views::new_item_nodes(&prefix, bin),
     };
+    if app.session.is_enabled("project.recoveryVersions") && !matches!(held.target, MenuTarget::NewItem) {
+        nodes.push(Node::Separator);
+        for (command, label, key) in [
+            ("project.recoveryVersions", "Sequence Recovery…", "recovery"),
+            ("project.recoveryRetention", "Bin Backup Limits…", "limits"),
+            ("project.previewCleanup", "Preview Backup Cleanup…", "cleanup"),
+        ] {
+            nodes.push(super::project_views::row(command, json!({}), label, format!("{prefix}.backups.{key}")));
+        }
+    }
     let mut open = true;
     let shown_menu =
         Menu::context(tl!("Project"), response).anchor(held.anchor).open(Bind::bound(&mut open)).show(ui, |ui, _| craft::menu::context::rows(ui, &nodes));
@@ -1549,6 +1573,7 @@ mod tests {
                     audio_streams: Vec::new(),
                     container: "mov".into(),
                     start_timecode: None,
+                    drop_frame_timecode: false,
                     file_size: Some(*bytes),
                 };
                 let clip = filmcraft_project::MediaClip {
@@ -1560,7 +1585,9 @@ mod tests {
                     markers: vec![],
                     offline: false,
                     proxy: None,
+                    proxy_made_from: None,
                     identity: None,
+                    last_read: None,
                 };
                 project.add_item(name, filmcraft_project::Label::Iris, filmcraft_project::ItemKind::Media(Box::new(clip)), None)
             })

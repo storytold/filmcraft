@@ -56,10 +56,10 @@ Methods (handlers in `crates/ui-egui/src/control.rs`):
 |---|---|---|
 | `engine.execute` / `ui.menu.invoke` | `{command, params}` | any engine or UI command id |
 | `engine.commands` / `ui.menu.list` | – | command registry / menu tree |
-| `ui.inspect` | – | UI state (tool, workspace, dock, timeline view, playback, fps…); `control` reports the control listener `{port, listening, error}` (`null` when neither `--control` nor a non-empty `FILMCRAFT_CONTROL_PORT` was given) |
+| `ui.inspect` | – | UI state (tool, workspace, dock, timeline view, playback, fps…); `frameNumber` and `passNumber` count the UI frames and passes drawn so far, so a client can tell whether the window has drawn since an action; `control` reports the control listener `{port, listening, error}` (`null` when neither `--control` nor a non-empty `FILMCRAFT_CONTROL_PORT` was given) |
 | `ui.docking` | – | the panel layout (craft-ui `Layout`), the focused and maximized panel, and `hitRects`: each docking gesture source drawn last frame (`{hit, rect}`) |
 | `ui.elements` | `{prefix?}` | every on-screen interactive element: id, `widgetId` (its widget ID as `ui.focus` and `ui.click` take it), label, value, rect (`status.text` carries the status bar's whole message or hint, even when the bar shows it shortened); `window` (the `n` of `panel.float.<n>`) marks an element drawn in a floating panel's own OS window, whose rect is in that window's coordinates |
-| `ui.set` | `{tool, workspace, mode, theme, focused, playbackRes, timeline:{pps,scroll,fit}, program:{…}, source:{…}, panels:{scopes, timecode, reference, events, progress}, mediaBrowser:{…}, export:{…}, keyframeSelection:[…]}` | `keyframeSelection` replaces the Effect Controls keyframe selection (`[{clip, effect, param, mask?, time}]`, `time` in media ticks; read back as `ui.inspect` → `ui.keyframe_selection`; a click on a lane keyframe selects just that one). `program` and `source` merge monitor view state (see [monitors.md](monitors.md)); `panels` merges into the panel settings (`ui.inspect` → `ui.panels`): Video Scopes `{shown: ["vectorscopeYuv"\|"vectorscopeHls"\|"histogram"\|"parade"\|"waveform"], waveformType, paradeType, colorSpace, brightness, scale, clamp, targets}`, Timecode `{rows: [{source, mode, display?}], showName}` (`display` is optional and is the Sequence Display when absent), Reference Monitor `{ganged, time, display: "composite"\|"scopes", scopes}`, Events `{level, selected}`, Progress `{showFinished}`. `export` merges Export mode state including `preset`, `settings`, `fileName`, `location`, `range`, `customStart`, `customEnd`, `openSections`, `quickOpen`, `quickPath` and `quickPreset`. `mediaBrowser` accepts `treeWidth`, `expanded`, and `hover`. Direct UI state keys are `showHeader`, `showStatusBar`, `showMenuBar`, `status`, `graphicsNotice`, and `failedLink`. `gfxEdit` edits graphics. Capture holds include `meters`, `voiceover`, `ttsHold`, `colorPanel`, `projectName`, `prefsSetError`, `aboutCredits`, `audio`, `recoveryCandidates`, `updater`, `playback`, `sourceWaveform`, and `renderBar`. `log: {level, source, message, count?}` pushes an event 1–100000 times; `holdPerf: {fps, queued} \| null` holds performance values; `speechAvailable: bool \| null` overrides the speech check for `transcript.generate` enablement shared by the menu, control channel and Text panel. |
+| `ui.set` | `{tool, workspace, mode, theme, focused, playbackRes, cpuPreview, timeline:{pps,scroll,fit}, program:{…}, source:{…}, panels:{scopes, timecode, reference, events, progress}, mediaBrowser:{…}, export:{…}, keyframeSelection:[…], projectTranscriptQuery}` | `cpuPreview` (`adaptive`, `performance` or `accuracy`; a label or case also works) sets the Program monitor's CPU Preview mode, like `playbackRes` sets its playback resolution; `projectTranscriptQuery` sets the Text ▸ Search query (read back as `ui.inspect` → `ui.project_transcript_query`); `keyframeSelection` replaces the Effect Controls keyframe selection (`[{clip, effect, param, mask?, time}]`, `time` in media ticks; read back as `ui.inspect` → `ui.keyframe_selection`; a click on a lane keyframe selects just that one). `program` and `source` merge monitor view state (see [monitors.md](monitors.md)); `panels` merges into the panel settings (`ui.inspect` → `ui.panels`): Video Scopes `{shown: ["vectorscopeYuv"\|"vectorscopeHls"\|"histogram"\|"parade"\|"waveform"], waveformType, paradeType, colorSpace, brightness, scale, clamp, targets}`, Timecode `{rows: [{source, mode, display?}], showName}` (`display` is optional and is the Sequence Display when absent), Reference Monitor `{ganged, time, display: "composite"\|"scopes", scopes}`, Events `{level, selected}`, Progress `{showFinished}`. `export` merges Export mode state including `preset`, `settings`, `fileName`, `location`, `range`, `customStart`, `customEnd`, `openSections`, `quickOpen`, `quickPath` and `quickPreset`. `mediaBrowser` accepts `treeWidth`, `expanded`, and `hover`. Direct UI state keys are `showHeader`, `showStatusBar`, `showMenuBar`, `status`, `graphicsNotice`, and `failedLink`. `gfxEdit` edits graphics. `transcriptExport` merges the choices Transcript Export Settings offers next: `{format: "txt"\|"docx"\|"hwpx", timecodes, speakers}`. Capture holds include `meters`, `voiceover`, `ttsHold`, `colorPanel`, `projectName`, `prefsSetError`, `aboutCredits`, `audio`, `recoveryCandidates`, `updater`, `playback`, `sourceWaveform`, and `renderBar`. `log: {level, source, message, count?}` pushes an event 1–100000 times; `holdPerf: {fps, queued} \| null` holds performance values; `speechAvailable: bool \| null` overrides the speech check for `transcript.generate` enablement shared by the menu, control channel and Text panel. |
 | `ui.dialog.set` | `{dialog, field, value}` | Set a dialog field; `presetManager` accepts `query`, `favoritesOnly`, `selected`, and `saveName`. |
 | `ui.debug.job` | `{id, label?, status?, done?, total?, error?, etaSeconds?, kind?, queueItem?}` or `{id, clear: true}` | Holds a stand-in job. `kind` is `export`, `quickExport`, `queue`, `preview`, `audioPreview`, or `other` (default); unknown names return an error listing them. `queueItem` places the named queue item in Encoding; clearing returns its items to Ready. |
 | `ui.fileDrag` | `{paths, at?, phase: hover\|drop\|cancel}` | Adapts file drag phases to held hover and release. |
@@ -75,7 +75,7 @@ Methods (handlers in `crates/ui-egui/src/control.rs`):
 | `ui.screenshot` | `{path?, panel?}` | PNG of the window or one panel; fails after 10 s when no frame is presented (window hidden, display asleep) |
 | `ui.resize`, `app.quit` | `{width,height}` / `{}` | resize or close the native window; `ui.resize` answers `{width,height}` once the window has presented a frame at that size, so the next request reads the new layout, and an error when the window has not reached it within 3 s; `app.quit` quits without the save prompt (unsaved changes stay in the recovery journal), while the command `app.quit` asks first |
 | `ui.focus` | `{}` / `{id}` | empty parameters activate the native window; a widget ID requests egui focus without OS activation |
-| `perf.stats` | – | performance counters (also the command `perf.stats`, so `engine.execute` and MCP `command_run` reach it; headless sessions return the engine part). `decode`: GOP-cache requests / hits / `cacheHitRate`, decoder seeks, samples decoded and skipped while catching up, `draftFrames` (decoded in draft mode), `h264Threads` (frame-threading workers per H.264 decoder), `liveDecoders` (sources holding a decoder now), `cacheMB` / `cacheBudgetMB` (decoded frames all sources hold, and the shared budget), `planePoolMB` / `planesReused` (idle buffers of the frame pool, the planes of evicted frames and the compositor's float images, which a standalone export frees when it ends; and buffers taken from it instead of allocated), decoder ms (total and per sample), `framesDecoded`, `hardware` (Settings ▸ Playback ▸ Hardware decoding: `enabled`, pictures from hardware decoders `frames` vs `softwareFrames`, `sessions`, `declined` streams, mid-stream `fallbacks`); `playback`: playing, shown / dropped frames and `dropRate` of the current or last play, resolution, `draftDecode` (Settings ▸ Playback ▸ Draft decoding), `audio` (desktop: sound is mixed 200 ms ahead of the device; device `callbacks`, `underruns` and `missingFrames` played as silence because the mixer fell behind, `minLeadMs` the least sound left buffered); `frames`: frame-worker jobs, cancelled (while running), `replaced` (dropped while waiting for a newer frame in their view), `requestHitRate`, `decodeMs` / `renderMs` (mean, p50, p95 of the last 256 jobs), queue, render-cost estimate, cache use; `monitor`: the `frame` and `revision` of the picture the Program monitor shows against `playheadFrame` and `projectRevision` (how far a drag or a scrub is ahead of the picture); `ui`: fps and frame ms; `process`: CPU seconds; `media`, `jobs`. Counters are cumulative: diff two readings to measure an interval ([performance.md](performance.md)) |
+| `perf.stats` | – | performance counters (also the command `perf.stats`, so `engine.execute` and MCP `command_run` reach it; headless sessions return the engine part). `decode`: GOP-cache requests / hits / `cacheHitRate`, decoder seeks, samples decoded and skipped while catching up, `draftFrames` (decoded in draft mode), `h264Threads` (frame-threading workers per H.264 decoder), `liveDecoders` (sources holding a decoder now), `cacheMB` / `cacheBudgetMB` (decoded frames all sources hold, and the shared budget), `planePoolMB` / `planesReused` (idle buffers of the frame pool, the planes of evicted frames and the compositor's float images, which a standalone export frees when it ends; and buffers taken from it instead of allocated), decoder ms (total and per sample), `framesDecoded`, `hardware` (Settings ▸ Playback ▸ Hardware decoding: `enabled`, pictures from hardware decoders `frames` vs `softwareFrames`, `sessions`, `declined` streams, mid-stream `fallbacks`, and why: `reasons`, one entry per distinct cause with `backend`, `codec`, `width`, `height`, `reason` (the decoder's own text), `midStream` and `count`, first seen first, 64 causes at most, with the events past that in `reasonsOmitted`); `playback`: playing, shown / dropped frames and `dropRate` of the current or last play, resolution, `cpuPreview` (the Program monitor's CPU Preview mode), `shownScale` and `shownDraft` (the scale and draft flag of the picture the Program monitor drew last), `draftDecode` (Settings ▸ Playback ▸ Draft decoding), `audio` (desktop: sound is mixed 200 ms ahead of the device; device `callbacks`, `underruns` and `missingFrames` played as silence because the mixer fell behind, `minLeadMs` the least sound left buffered); `frames`: frame-worker jobs, cancelled (while running), `replaced` (dropped while waiting for a newer frame in their view), `requestHitRate`, `decodeMs` / `renderMs` (mean, p50, p95 of the last 256 jobs), queue, render-cost estimate, cache use; `monitor`: the `frame` and `revision` of the picture the Program monitor shows against `playheadFrame` and `projectRevision` (how far a drag or a scrub is ahead of the picture); `ui`: fps and frame ms; `process`: CPU seconds; `gpu`: `planeUploads` (planes uploaded), `reusedUploads` (uploads served by a texture already resident), `readbacks` and `readbackBytes` (GPU-to-CPU reads), alongside the upload, resident NV12 layer and transition counters; `media`, `jobs`. Counters are cumulative: diff two readings to measure an interval ([performance.md](performance.md)) |
 
 For `ui.click` and `ui.drag`, omitted or null counts/steps use the defaults. Out-of-range or
 non-integer values return `{"ok": false, "error": "…"}` before queuing any pointer input.
@@ -145,7 +145,10 @@ Essential Sound: `essentialSound.inspect`, `essentialSound.setType {type: dialog
 `creative.reverbPreset`, `ducking.against`, `ducking.reduceDb`, `ducking.fadeS`, `pan.value`,
 `volume.levelDb`, `mute`, section switches `<section>.enabled`), `essentialSound.applyPreset {preset, type?}`,
 `essentialSound.savePreset {name}`, `essentialSound.deletePreset {name}`, `essentialSound.autoMatch {target?}`,
-`essentialSound.generateDucking`; all take `clips` (default: the selected audio clips). UI ids:
+`essentialSound.generateDucking` (replaces the clip's Volume level keyframes; each clip's result has
+`triggers`, `regions`, the new `keyframes` `{time, seconds, levelDb}`, and `replacedKeyframes`, always
+present: the `{mediaTime, levelDb}` keyframes the clip had before and lost, empty when it had none. With
+nothing to duck under, the clip is left with no keyframes); all take `clips` (default: the selected audio clips). UI ids:
 `essentialSound.tab.<Browse|Edit>`, `essentialSound.type.<Dialogue|Music|SFX|Ambience>`,
 `essentialSound.clearType`, `essentialSound.preset[.save|.delete|.name|.ok]`,
 `essentialSound.section.<Name>[.toggle]`, a row per setting key (`essentialSound.repair.noise.on`,
@@ -235,7 +238,10 @@ sequence as tone-mapped SDR.
 `shortcuts.undo` / `shortcuts.redo`, `shortcuts.conflicts {platform?}`, `shortcuts.forKey {key}`,
 `shortcuts.resolve {keys, panel?}`, `shortcuts.presets`, `shortcuts.loadPreset` / `savePreset` /
 `deletePreset {name}`, `shortcuts.export` / `import {path}`, `shortcuts.audit`. Keys use `Cmd` (⌘ /
-Ctrl), `Ctrl` (macOS ⌃), `Alt`, `Shift`. The dialog (Edit ▸ Keyboard Shortcuts…, ⌥⌘K) uses ids
+Ctrl), `Ctrl` (macOS ⌃), `Alt`, `Shift`. Off macOS `Cmd` and `Ctrl` are one key, so a built-in `Ctrl`
+shortcut in a saved or imported set gives way to another command's `Cmd` one there: `shortcuts.import`
+answers with those it took out, `dropped: [{set, command, keys, panel, runs}]`. The dialog (Edit ▸
+Keyboard Shortcuts…, ⌥⌘K) uses ids
 `shortcuts.*` engine commands remain available. Set the shortcuts dialog through `ui.dialog.set` fields `search`, `command`, `pressed`, and `assign`.
 
 ## Agents in the open window
@@ -267,12 +273,16 @@ Annotations, argument checking, errors and export progress / cancellation:
 [agents.md § Conventions](agents.md#conventions).
 
 Time is in ticks (254 016 000 000 per second); commands also accept `seconds`, `frame` or `timecode`.
+A `timecode` that sets a media file's own start (`clip.modifyTimecode`, `file.newOfflineFile`) is read
+in that file's count: drop-frame when the clip counts drop-frame, and for a new offline file when the
+label uses `;` at 29.97 or 59.94 fps. A field that overflows carries into the next one first, so
+`01;00;00;30` is `01;00;01;00`.
 
 ## Parameter dialogs
 
 From a menu, a shortcut or `ui.menu.invoke`, a command sent without parameters opens the dialog
 that asks for them (Sequence Settings…, Add Tracks…, Audio Gain…, Interpret Footage…, Remix
-Properties…, New Sequence…, Color Management…, Find…, Media Properties…, Simplify Sequence…, Link
+Properties…, New Project…, New Sequence…, Color Management…, Find…, Media Properties…, Simplify Sequence…, Link
 Media…, Make Offline…, Create Proxies…, Project Manager… and the other dialog commands).
 `engine.execute` never does (#1540): an agent can neither see nor close a dialog. The engine command runs with the parameters given (so `sequence.addTracks {}`
 adds its default one video track, `clip.audioGain {}` answers "need `db`"), and
@@ -280,8 +290,10 @@ adds its default one video track, `clip.audioGain {}` answers "need `db`"), and
 reports them, instead of showing them. The same goes for the Clip Mismatch Warning (the clip goes into
 the sequence as it is), and for the export settings dialogs and file pickers of commands sent without a
 `path`: the engine command runs as given, which is an error for most of them, while `file.save` saves a
-project that already has a path to that path. Confirmations (`file.revert`, `file.recover`, Close
-Project and Quit with unsaved changes) still ask.
+project that already has a path to that path, and `file.newProject` starts an unsaved "Untitled".
+Confirmations (`file.revert`, `file.recover`, Close Project and Quit with unsaved changes) still ask, except
+New Project's and Demo Project's: the [copy they keep](project-files.md#auto-save) of the unsaved changes, or
+their refusal when no copy can be kept, stands in for the question.
 
 ## Panel docking commands
 
@@ -315,6 +327,18 @@ resizes the root split; path entries use `false` for the first child and `true` 
 the second. `{"action":{"MoveFloating":{"panel":"Info","rect":[45,65,420,320]}}}`
 repositions and resizes the floating group containing Info. Invalid actions leave the
 layout unchanged. Pointer gestures dispatch through this same catalog command.
+
+### Edit clip log fields together
+
+Use **Clip → Edit Metadata…** or right-click selected media clips or subclips in Project.
+Mixed fields show “mixed”. Leave an input blank to keep each clip’s value, or check
+Clear to remove it. Undo reverses the whole edit.
+
+`clip.editMetadata` accepts `{"items":[1,2],"fields":{"Scene":"42A","Take":""}}`.
+Omit `items` to use the Project selection. Omitted fields stay unchanged and an empty
+string removes a field. Use Description, Scene, Shot, Take, Log Note, Comment, Tape Name,
+Client or Camera Angle. Invalid clips or fields and more than 16 MiB of new values
+reject the entire edit. The result reports the number of changed clips in `changed`.
 
 ### Stored metadata field identity
 

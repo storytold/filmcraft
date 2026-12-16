@@ -111,12 +111,19 @@ fn the_save_prompt_saves_a_never_saved_project_in_a_browser() {
                 d.click(&format!("home.file.{command}"));
             }
             d.frames(3);
+            if command == "newProject" {
+                // a browser has no folder to choose
+                assert!(d.has("newProject.name") && !d.has("newProject.location"));
+                d.click("newProject.create");
+                d.frames(3);
+            }
         };
         let save = |d: &mut Driver| {
             d.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": "save"}));
             d.frames(3);
         };
-        let prompt = |d: &mut Driver| d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|ds| ds.iter().any(|d| d["key"] == command));
+        let key = if command == "newProject" { "newProject.save" } else { command };
+        let prompt = |d: &mut Driver| d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|ds| ds.iter().any(|d| d["key"] == key));
         // a save that fails keeps the project and the prompt
         table.1.store(true, Ordering::Relaxed);
         start(&mut d);

@@ -218,9 +218,13 @@ pub struct FilmcraftApp {
     pub(crate) fired: Vec<craft::ui::runtime::commands::Fired>,
     /// The undo mark of each running value gesture, forgotten when it ends.
     pub(crate) edit_marks: HashMap<craft::behavior::GestureId, filmcraft_engine::UndoMark>,
+    /// Selection follows ordinary keyframe moves through the session's undo history.
+    pub(crate) key_moves: panels::effect_controls::keys::KeyMoves,
     /// Each running drag of a clip's Volume line between two keyframes: the level (dB) under the
     /// pointer when it began, and the media time and level of the two keyframes then.
     pub(crate) line_grabs: HashMap<craft::behavior::GestureId, (f64, Vec<(filmcraft_time::Tick, f64)>)>,
+    /// The running Shift drag of a Volume line, which moves every selected audio clip's level.
+    pub(crate) volumes_drag: Option<panels::timeline_volume::VolumesDrag>,
     /// The mask corners as the running roundness drag shows them: the mask is rounded once, on
     /// release, so the widget is bound to its own live radius until then.
     pub(crate) corner_drag: Option<Vec<craft::draw::ui::corner::CornerTarget>>,
@@ -258,6 +262,13 @@ pub struct FilmcraftApp {
     pub native_menu: Option<craft::menu::NativeMenu>,
     /// The intake of OS open requests, set by the web `start` (`None` by default).
     pub(crate) intake: Option<craft::platform::open::IntakeSender>,
+    /// What the OS asks of the desktop app from outside (macOS: files opened from Finder, the Dock's Quit), read every
+    /// logic pass.
+    pub(crate) os_requests: Option<std::rc::Rc<craft::platform::open::FileIntake>>,
+    /// The files of each request to open some, waiting for the save prompt's answer.
+    pub(crate) os_files: std::collections::VecDeque<Vec<std::path::PathBuf>>,
+    /// The last frame of a Quit the OS asked for: the one its close request arrives in.
+    pub(crate) quit_frame: Option<u64>,
     /// Where the app colour editor gets its system panel from.
     pub color_panel: widgets::color_picker::ColorPanelSource,
     /// The one app-held system colour panel the app colour editor lends to its picker.
@@ -305,6 +316,7 @@ pub struct FilmcraftApp {
     /// Audio during scrubbing (#211).
     pub scrub: scrub::ScrubAudio,
     pub dialog: Option<Dialog>,
+    pub(crate) system_info: Option<panels::info_dialogs::SystemInfo>,
     pub(crate) updates_rt: updates_ui::Runtime,
     /// The native file dialog the host is showing ([`Self::pick`]).
     native_dialog: Option<native_dialogs::PendingDialog>,
@@ -356,6 +368,9 @@ pub struct FilmcraftApp {
     pub(crate) dock_frame_input: bool,
     /// Whether the previous frame's first pass had input events.
     pub(crate) dock_last_frame_input: bool,
+    /// The frame whose forwarded floating-window keys were last replayed: a later pass or
+    /// repeated body run of that frame forwards the same batch again, and it must fire once.
+    pub(crate) dock_forwarded_keys_frame: Option<u64>,
     /// Explicit automation mode: native widget input and native menu commands are excluded.
     pub(crate) control_input_only: bool,
     /// Set while a control-channel `engine.execute` runs: a command whose menu form opens a
@@ -401,6 +416,9 @@ pub struct FilmcraftApp {
     /// A plain notice the host posts (Nightly session health), shown above the status bar
     /// until dismissed (see [`notices`]). Not a modal: a Launcher start has nobody to dismiss one.
     pub notice: Option<notices::Notice>,
+    /// The card that tells the keys taken out of the saved shortcut sets, while one is posted (see
+    /// [`panels::shortcuts`]), with how many of the pending keys it names.
+    pub(crate) shortcuts_notice: Option<(craft::ui::runtime::toast::ToastId, usize)>,
     /// Fault injection for robustness tests: the next UI pass panics.
     #[doc(hidden)]
     pub panic_next_frame: bool,
@@ -417,11 +435,18 @@ pub struct FilmcraftApp {
     /// the panels have drawn, so they are imported next frame.
     window_files: Vec<craft::ui::runtime::drag::OsFile>,
     timeline_view_last: Option<filmcraft_engine::project::SequenceView>,
+    /// The Timeline's setup as it was last read from or written to its file (see `keep_timeline_setup`); `None` before it
+    /// is read.
+    timeline_setup: Option<state::TimelineSetup>,
+    /// That write failed. It is tried again at the next change and when the app closes, not in every frame.
+    timeline_setup_unsaved: bool,
     pub fps: f32,
     last_time: f64,
     pub tl: panels::timeline::TlState,
     /// The audio meters' levels per strip.
     pub meters: std::collections::HashMap<u64, Vec<craft::audio::ui::meter::ChannelLevel>>,
+    /// Text ▸ Search: the project-wide transcript search running for the current query.
+    pub(crate) media_search: panels::text::search::Search,
     pub(crate) transcript_cache: panels::transcript_cache::TranscriptCache,
     /// GPU compositor (when running on wgpu): device state + compositor + the egui texture it feeds.
     pub gpu: Option<GpuState>,
@@ -456,4 +481,5 @@ pub struct GpuState {
     pub broken: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Largest texture side the device accepts.
     pub max_texture: u32,
+    pub resident_nv12: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 }

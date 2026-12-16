@@ -388,3 +388,149 @@ fn presets_bin_drag_and_save_dialog() {
     assert_eq!(mine["masks"], 1);
     d.rect("effects.preset.My Vignette");
 }
+
+/// Effect Controls ▸ right-click an effect offers both Save Preset and Apply Preset, and a preset
+/// chosen there configures that effect in place instead of adding a duplicate below it.
+#[test]
+fn effect_context_menu_applies_a_saved_preset_in_place() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Effects"}));
+    let seq = d.exec("sequence.inspect", json!({}));
+    let items = seq["video"][0]["items"].as_array().unwrap().clone();
+    let (a, b) = (items[0]["clip"].as_u64().unwrap(), items[1]["clip"].as_u64().unwrap());
+    d.exec("timeline.select", json!({"clips": [a]}));
+    d.exec("effects.apply", json!({"clips": [a], "effect": "brightness_contrast"}));
+    d.exec("effects.setParam", json!({"clip": a, "effect": "brightness_contrast", "param": "contrast", "value": 60.0}));
+    d.exec("presets.save", json!({"clip": a, "name": "Punchy", "keyframes": "none"}));
+
+    d.exec("timeline.select", json!({"clips": [b]}));
+    d.exec("effects.apply", json!({"clips": [b], "effect": "brightness_contrast"}));
+    // collapse the intrinsic effect so its rows and the new effect are on screen
+    d.ok("ui.click", json!({"id": "effectControls.effect.motion.twirl"}));
+    d.frames(3);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let before = seq["video"][0]["items"][1]["effects"].as_array().unwrap().clone();
+    let bc = before.iter().find(|e| e["effect"] == "brightness_contrast").expect("effect added: {before:?}");
+    assert_eq!(bc["params"]["contrast"]["value"], json!("Float(0.0)"));
+
+    d.ok("ui.click", json!({"id": "effectControls.effect.brightness_contrast", "button": "right"}));
+    d.frames(2);
+    d.rect("effectControls.effect.brightness_contrast.savePreset");
+    d.rect("effectControls.effect.brightness_contrast.applyPreset");
+    d.rect("effectControls.effect.brightness_contrast.resetEffect");
+    d.ok("ui.click", json!({"id": "effectControls.effect.brightness_contrast.applyPreset"}));
+    d.frames(2);
+    d.harness.check_accessibility();
+    d.rect("effectControls.effect.brightness_contrast.applyPreset.Punchy");
+    d.ok("ui.click", json!({"id": "effectControls.effect.brightness_contrast.applyPreset.Punchy"}));
+    d.frames(3);
+
+    let seq = d.exec("sequence.inspect", json!({}));
+    let after = seq["video"][0]["items"][1]["effects"].as_array().unwrap().clone();
+    assert_eq!(after.len(), before.len(), "configured in place, no duplicate: {after:?}");
+    let bc = after.iter().find(|e| e["effect"] == "brightness_contrast").unwrap();
+    assert_eq!(bc["params"]["contrast"]["value"], json!("Float(60.0)"), "{bc}");
+    // one undo step puts the old settings back
+    d.ok("ui.key", json!({"key": "Cmd+Z"}));
+    d.frames(2);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let undone = seq["video"][0]["items"][1]["effects"].as_array().unwrap().clone();
+    let bc = undone.iter().find(|e| e["effect"] == "brightness_contrast").unwrap();
+    assert_eq!(bc["params"]["contrast"]["value"], json!("Float(0.0)"), "{bc}");
+
+    // the same menu resets the effect to its defaults
+    d.exec("effects.setParam", json!({"clip": b, "effect": "brightness_contrast", "param": "contrast", "value": 30.0}));
+    d.frames(2);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let changed = seq["video"][0]["items"][1]["effects"].as_array().unwrap().clone();
+    let bc = changed.iter().find(|e| e["effect"] == "brightness_contrast").unwrap();
+    assert_eq!(bc["params"]["contrast"]["value"], json!("Float(30.0)"), "the temporary value is in place: {bc}");
+    d.ok("ui.click", json!({"id": "effectControls.effect.brightness_contrast", "button": "right"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "effectControls.effect.brightness_contrast.resetEffect"}));
+    d.frames(3);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let reset = seq["video"][0]["items"][1]["effects"].as_array().unwrap().clone();
+    let bc = reset.iter().find(|e| e["effect"] == "brightness_contrast").unwrap();
+    assert_eq!(bc["params"]["contrast"]["value"], json!("Float(0.0)"), "Reset Effect restored the default: {bc}");
+}
+
+#[test]
+fn mask_shortcuts_edit_a_closed_path_in_the_program_monitor() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = &seq["video"][0]["items"][0];
+    let id = clip["clip"].as_u64().unwrap();
+    d.exec("playhead.set", json!({"time": clip["start"].as_i64().unwrap() + clip["duration"].as_i64().unwrap() / 2}));
+    d.exec("timeline.select", json!({"clips": [id]}));
+    d.exec("masks.add", json!({"clip": id, "effect": "opacity", "shape": "polygon", "center": [800, 540], "size": [600, 400]}));
+    d.frames(3);
+    let mask = d.masks().len() - 1;
+    let vertices = |d: &mut Driver| d.masks()[mask]["path"]["vertices"].as_array().unwrap().clone();
+    let original = vertices(&mut d);
+    let (x, y) = d.center("program.mask.vertex.0");
+    let (u, v) = d.center("program.mask.vertex.1");
+    d.ok("ui.click", json!({"x": x + (u-x)*0.35, "y": y + (v-y)*0.35, "modifiers": {"command": true}}));
+    d.frames(3);
+    let added = vertices(&mut d);
+    assert_eq!(added.len(), original.len() + 1, "command click adds one point on the edge");
+    let (px, py) = d.center("program.mask.vertex.1");
+    assert!((px - x - (u - x) * 0.35).hypot(py - y - (v - y) * 0.35) < 3.0, "point added at the click");
+    d.ok("ui.click", json!({"id": "program.mask.vertex.1", "modifiers": {"command": true}}));
+    d.frames(3);
+    assert_eq!(vertices(&mut d), original);
+    for smooth in [true, false] {
+        d.ok("ui.click", json!({"id":"program.mask.vertex.0","modifiers":{"alt":true}}));
+        d.frames(3);
+        let edited = vertices(&mut d);
+        assert_eq!(edited.len(), original.len());
+        assert_eq!(edited[0]["out"] != original[0]["out"], smooth);
+    }
+    d.exec("edit.undo", json!({}));
+    assert_ne!(vertices(&mut d)[0]["out"], original[0]["out"]);
+
+    // A drag that starts with the same modifier must not delete its anchor.
+    let (x, y) = d.center("program.mask.vertex.2");
+    d.ok("ui.drag", json!({"from":{"x":x, "y":y}, "to":{"x":x+16.0, "y":y+8.0}, "steps":6, "modifiers":{"command":true}}));
+    d.frames(2);
+    assert_eq!(vertices(&mut d).len(), original.len());
+
+    // A short drag, past the overlay's slop but inside egui's click distance, is still a drag.
+    for modifiers in [json!({"command": true}), json!({"alt": true})] {
+        let before = vertices(&mut d);
+        let (x, y) = d.center("program.mask.vertex.2");
+        d.ok("ui.drag", json!({"from":{"x":x, "y":y}, "to":{"x":x+4.5, "y":y}, "steps":3, "modifiers": modifiers}));
+        d.frames(2);
+        let after = vertices(&mut d);
+        assert_eq!(after.len(), before.len(), "a short modified drag keeps the vertex count");
+        assert_eq!(after[2]["out"], before[2]["out"], "a short modified drag does not convert the vertex");
+    }
+}
+
+#[test]
+fn command_click_splits_the_ellipse_without_flattening_it() {
+    let mut d = Driver::demo();
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = &seq["video"][0]["items"][0];
+    let id = clip["clip"].as_u64().unwrap();
+    d.exec("playhead.set", json!({"time": clip["start"].as_i64().unwrap() + clip["duration"].as_i64().unwrap() / 2}));
+    d.exec("timeline.select", json!({"clips": [id]}));
+    d.exec("masks.add", json!({"clip": id, "effect": "opacity", "shape": "ellipse", "center": [800, 540], "size": [600, 400]}));
+    d.frames(3);
+    let mask = d.masks().len() - 1;
+    let original = d.masks()[mask]["path"].clone();
+    let (x, y) = d.center("program.mask.vertex.0");
+    let (u, v) = d.center("program.mask.vertex.1");
+    let k = std::f64::consts::FRAC_1_SQRT_2;
+    d.ok("ui.click", json!({"x": x + (u-x)*k, "y": v - (v-y)*k, "modifiers": {"command": true}}));
+    d.frames(3);
+    let path = d.masks()[mask]["path"].clone();
+    let points = path["vertices"].as_array().unwrap();
+    assert_eq!(points.len(), 5);
+    assert_ne!(points[1]["in"], json!([0.0, 0.0]));
+    assert_ne!(points[1]["out"], json!([0.0, 0.0]));
+    assert_ne!(points[0]["out"], original["vertices"][0]["out"]);
+    assert_ne!(points[2]["in"], original["vertices"][1]["in"]);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(d.masks()[mask]["path"], original);
+}

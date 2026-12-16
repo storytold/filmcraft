@@ -149,6 +149,23 @@ fn the_source_waveform_shades_the_span_the_ruler_marks() {
     );
 }
 
+/// The monitors' zoom bar stands clear of the ruler's ticks over it, by more than half its own height.
+#[test]
+fn the_monitors_zoom_bar_stands_clear_of_the_ruler() {
+    let mut d = Driver::demo();
+    let item = d.app().session.project.items.values().find(|i| i.name == "Ocean_Sunset.mp4").map(|i| i.id.0).expect("a video clip in the demo");
+    for monitor in ["program", "source"] {
+        if monitor == "source" {
+            d.exec("source.open", json!({"item": item}));
+            d.frames(3);
+        }
+        d.shot(&format!("bar-{monitor}"));
+        let (ruler, bar) = (d.rect(&format!("{monitor}.scrubBar")), d.rect(&format!("{monitor}.zoomBar.track")));
+        let gap = bar[1] - (ruler[1] + ruler[3]);
+        assert!(gap > bar[3] / 2.0, "{monitor}: {gap} points between the ruler and its zoom bar");
+    }
+}
+
 #[test]
 fn time_zoom_bar_zooms_and_scrolls_the_monitor_ruler() {
     let mut d = Driver::demo();
@@ -306,6 +323,26 @@ fn elements_answer_promptly_once_the_timeline_is_at_rest() {
         d.frames(120);
         let n = elements_latency(&mut d);
         assert!(n <= 3, "ui.elements took {n} frames at rest after zooming to {pps} px/s");
+    }
+}
+
+/// In a window where the monitors' height limits the picture, the picture stands clear of the timecode row under it, by
+/// more than a quarter of the row's height.
+#[test]
+fn the_monitors_picture_stands_clear_of_the_timecode_row() {
+    let mut d = Driver::demo();
+    d.harness.set_size(egui::vec2(1440.0, 870.0));
+    let item = d.app().session.project.items.values().find(|i| i.name == "Ocean_Sunset.mp4").map(|i| i.id.0).expect("a video clip in the demo");
+    for (monitor, panel) in [("program", "panel.Program"), ("source", "panel.Source")] {
+        if monitor == "source" {
+            d.exec("source.open", json!({"item": item}));
+        }
+        d.frames(4);
+        let (picture, panel) = (d.rect(&format!("{monitor}.picture")), d.rect(panel));
+        assert!(picture[2] < panel[2], "{monitor}: the height limits the picture");
+        let row = d.rect(&format!("{monitor}.timecode"));
+        let gap = row[1] - (picture[1] + picture[3]);
+        assert!(gap > row[3] / 4.0, "{monitor}: {gap} points between the picture and the timecode row");
     }
 }
 
