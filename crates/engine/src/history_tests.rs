@@ -182,3 +182,29 @@ fn history_commands_ignore_unexpected_parameters() {
         assert_eq!(s.execute("history.list", json!({})).unwrap(), json!({"undo": [], "redo": []}), "{p}");
     }
 }
+
+/// The labels of the undo steps, oldest first.
+fn undo_labels(s: &Session) -> Vec<String> {
+    s.history.undo.iter().map(|h| h.0.clone()).collect()
+}
+
+/// Reset Effect and Toggle Effect with an index past the clip's effects are refused with an error
+/// that names the index, and leave the project and its history as they were.
+#[test]
+fn an_effect_index_past_the_end_is_an_error_and_adds_no_step() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.newBin", json!({"name": "A"})).unwrap();
+    let it = &s.active_sequence().unwrap().video_tracks[0].items[0];
+    let (clip, n) = (it.id.0, it.effects.len());
+    let labels = undo_labels(&s);
+    let project = s.project.clone();
+    for cmd in ["effects.reset", "effects.toggleEnabled"] {
+        for index in [n, n + 90] {
+            let e = s.execute(cmd, json!({"clip": clip, "index": index})).unwrap_err().to_string();
+            assert!(e.contains(&format!("no effect {index}")), "{cmd} {index}: {e}");
+            assert_eq!(undo_labels(&s), labels, "{cmd} {index}");
+            assert_eq!(*s.project, *project, "{cmd} {index}");
+        }
+    }
+}

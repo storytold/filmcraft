@@ -4207,9 +4207,8 @@ fn build() -> Vec<CommandSpec> {
             let idx = u64_p(p, "index").unwrap_or(0) as usize;
             s.edit_sequence("Toggle Effect", |q, _, _| {
                 let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                if let Some(e) = it.effects.get_mut(idx) {
-                    e.enabled = !e.enabled;
-                }
+                let e = it.effects.get_mut(idx).ok_or_else(|| bad("effects.toggleEnabled", format!("clip {} has no effect {idx}", c.0)))?;
+                e.enabled = !e.enabled;
                 Ok(())
             })?;
             Ok(Value::Null)
@@ -4223,9 +4222,8 @@ fn build() -> Vec<CommandSpec> {
             s.edit_sequence("Reset Effect", |q, _, _| {
                 let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
                 let mt = it.effect_time_at(ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)));
-                if let Some(e) = it.effects.get_mut(idx) {
-                    reset_params(e, None, frame, source, mt);
-                }
+                let e = it.effects.get_mut(idx).ok_or_else(|| bad("effects.reset", format!("clip {} has no effect {idx}", c.0)))?;
+                reset_params(e, None, frame, source, mt);
                 Ok(())
             })?;
             crate::stabilizer::cancel(s, c, idx);
