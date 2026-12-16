@@ -277,7 +277,10 @@ impl TimelineSetup {
     }
 
     /// The setup in `path`, the default when there is none. The file is not trusted: a number out of range is brought
-    /// into it, and a file that does not read gives the default.
+    /// into it, and a file that does not read gives the default. The ranges are the Timeline's own, so what the user
+    /// can set there comes back: the line between video and audio goes to either end (a pane dragged shut), and the
+    /// headers have no widest width of their own (the limit here only keeps an edited file from giving a Timeline
+    /// that is all header).
     pub fn load(path: &std::path::Path) -> Self {
         // the heights the track height commands keep to
         use crate::panels::keyboard::{MAX_TRACK_H, MIN_TRACK_H};
@@ -285,8 +288,8 @@ impl TimelineSetup {
         let d = Self::default();
         let within = |x: f32, or: f32, lo: f32, hi: f32| if x.is_finite() { x.clamp(lo, hi) } else { or };
         Self {
-            split: within(read.split, d.split, 0.05, 0.95),
-            header_width: within(read.header_width, d.header_width, 120.0, 800.0),
+            split: within(read.split, d.split, 0.0, 1.0),
+            header_width: within(read.header_width, d.header_width, 120.0, 4096.0),
             video_track_height: within(read.video_track_height, d.video_track_height, MIN_TRACK_H, MAX_TRACK_H),
             audio_track_height: within(read.audio_track_height, d.audio_track_height, MIN_TRACK_H, MAX_TRACK_H),
             ..read

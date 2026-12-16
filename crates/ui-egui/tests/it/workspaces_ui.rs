@@ -366,6 +366,56 @@ fn a_projects_own_track_heights_win_over_the_kept_setup() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// What the Timeline lets the user set comes back as it was set: a pane dragged shut (the line between video and
+/// audio at an end) and headers wider than most.
+#[test]
+fn a_timeline_pane_dragged_shut_and_wide_headers_come_back() {
+    let data = data_dir("timeline-ends");
+    for (split, header) in [(1.0, 900.0), (0.0, 260.0)] {
+        let mut d = Driver::launch(&data);
+        d.frames(2);
+        {
+            let tv = &mut d.app().ui.timeline;
+            (tv.split, tv.header_w) = (split, header);
+        }
+        d.frames(3);
+        let kept = (d.app().ui.timeline.split, d.app().ui.timeline.header_w);
+        assert_eq!(kept, (split, header), "premise: the Timeline itself takes this set-up");
+        eframe::App::on_exit(d.app());
+        drop(d);
+        let mut d = Driver::launch(&data);
+        d.frames(3);
+        assert_eq!((d.app().ui.timeline.split, d.app().ui.timeline.header_w), (split, header));
+    }
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// A set-up that changes in every frame (the wheel over the headers, a held key) is not written to its file in every
+/// frame: the first change is written at once, the ones right after it wait, and the last one is written in the end.
+#[test]
+fn a_timeline_setup_that_keeps_changing_is_not_written_in_every_frame() {
+    let data = data_dir("timeline-wheel");
+    let mut session = demo_session();
+    session.prefs_path = Some(data.join("preferences.json"));
+    let mut d = Driver::open(session, builder().with_step_dt(1.0 / 60.0));
+    d.frames(2);
+    let written = |data: &Path| serde_json::from_slice::<Value>(&std::fs::read(data.join("timeline.json")).unwrap()).unwrap()["split"].as_f64().unwrap();
+    d.app().ui.timeline.split = 0.25;
+    d.frames(1);
+    assert!((written(&data) - 0.25).abs() < 1e-6, "the first change is written at once");
+    const FRAMES: usize = 12;
+    let mut writes = std::collections::BTreeSet::new();
+    for step in 1..=FRAMES {
+        d.app().ui.timeline.split = 0.25 + step as f32 * 0.01;
+        d.frames(1);
+        writes.insert((written(&data) * 1000.0).round() as i64);
+    }
+    assert!(writes.len() < FRAMES / 2, "{} frames of changes wrote the file {} times", FRAMES, writes.len());
+    let last = f64::from(d.app().ui.timeline.split);
+    d.wait_until("the last change to be written once the changes stop", |_| (written(&data) - last).abs() < 1e-6);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 /// A setup that could not be written is not written again in every frame, but once more when the app closes.
 #[test]
 fn a_timeline_setup_that_could_not_be_saved_is_saved_at_exit() {
