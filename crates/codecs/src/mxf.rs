@@ -1479,6 +1479,10 @@ mod tests {
         assert_eq!(src.atracks[0].1, 2 * 1920);
         assert_eq!(src.aframes, 4 * 1920);
         assert_eq!(src.info.start_timecode, Some(10 * 3600 * 25 + 2));
+        // and it reports what it left out, as long as the timecode moved, so media times saved
+        // against the first stored picture can be moved onto its own
+        assert_eq!(src.dropped_lead_in(), FrameRate::FPS_25.tick_of(src.info.start_timecode.unwrap() - 10 * 3600 * 25));
+        assert!(src.dropped_lead_in() > Tick::ZERO);
         // an IDR key picture: nothing presents before it, nothing is skipped
         let src = avc_b_mxf(false);
         assert_eq!(src.vpts, [0, 3, 1, 2, 6, 4, 5]);
@@ -1487,6 +1491,7 @@ mod tests {
         assert_eq!(src.atracks[0].1, 0);
         assert_eq!(src.aframes, 7 * 1920);
         assert_eq!(src.info.start_timecode, Some(10 * 3600 * 25));
+        assert_eq!(src.dropped_lead_in(), Tick::ZERO);
     }
 
     #[test]
