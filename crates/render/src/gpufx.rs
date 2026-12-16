@@ -104,6 +104,12 @@ pub enum FxOp {
     Posterize {
         n: f32,
     },
+    /// Per-channel median of the (2r+1)² edge-clamped window, ordered like `f32::total_cmp`;
+    /// `gpu`: the window fits [`MEDIAN_GPU_BUDGET`] at this image size.
+    Median {
+        r: u32,
+        gpu: bool,
+    },
     /// Three box passes per axis approximating a Gaussian (radii per pass; empty: axis untouched).
     Gaussian {
         rx: Vec<u32>,
@@ -238,6 +244,7 @@ pub const GPU_EFFECTS: &[&str] = &[
     "invert",
     "posterize",
     "gaussian_blur",
+    "median",
     "gaussian_blur_legacy",
     "camera_blur",
     "directional_blur",
@@ -260,6 +267,11 @@ pub const GPU_EFFECTS: &[&str] = &[
     "video_limiter",
     "lumetri",
 ];
+
+/// The most pixels × window size one Median pass may take on the GPU. The shader reads the
+/// window about 33 times per pixel in a single submission, so past this a slow GPU risks the
+/// driver's hang timeout (2 s on Windows). A mid-range desktop GPU takes about 0.25 s at the budget.
+pub const MEDIAN_GPU_BUDGET: u64 = 1_000_000_000;
 
 /// `Image::transformed` without the mip path: the destination rectangle it writes and the inverse.
 fn resample(w: usize, h: usize, m: &Affine, opacity: f32) -> Resample {
@@ -388,6 +400,12 @@ impl FxOp {
             }
             "invert" => FxOp::Invert { channel: choice(e, "channel"), blend: f(e, "blend", cx) / 100.0 },
             "posterize" => FxOp::Posterize { n: f(e, "levels", cx).max(2.0) - 1.0 },
+            "median" => {
+                let r = crate::effects::median_radius(f(e, "radius", cx), cx.px_scale, w.max(h)) as u64;
+                let side = r.saturating_mul(2).saturating_add(1);
+                let work = (w as u64).saturating_mul(h as u64).saturating_mul(side.saturating_mul(side));
+                FxOp::Median { r: r as u32, gpu: work <= MEDIAN_GPU_BUDGET }
+            }
             "gaussian_blur" | "gaussian_blur_legacy" => {
                 let r = f(e, "blurriness", cx) * cx.px_scale * 0.5;
                 let dims = choice(e, "dimensions");
@@ -688,6 +706,7 @@ impl FxOp {
             FxOp::Extract { lo, hi, soft, .. } => fin(&[*lo, *hi, *soft]),
             FxOp::Invert { blend, .. } => blend.is_finite(),
             FxOp::Posterize { n } => n.is_finite(),
+            FxOp::Median { gpu, .. } => *gpu,
             FxOp::Gaussian { .. } => true,
             FxOp::DirectionalBlur { dx, dy, .. } => fin(&[*dx, *dy]),
             FxOp::Bokeh { boost, threshold, sides, rot, rr, rings, .. } => fin(&[*boost, *threshold, *rot, *rr]) && *sides <= 8 && *rings <= 12,
@@ -890,6 +909,11 @@ impl FxOp {
             FxOp::Posterize { n } => {
                 let n = *n;
                 img.map_rgb(|c, _, _| dec(enc(c).map(|v| (v * n).round() / n)));
+            }
+            FxOp::Median { r, .. } => {
+                if *r > 0 {
+                    crate::effects::median(img, *r as isize);
+                }
             }
             FxOp::Gaussian { rx, ry, repeat } => crate::effects::box_blur(img, rx, ry, *repeat),
             FxOp::DirectionalBlur { dx, dy, steps } => crate::effects::directional_taps(img, *dx, *dy, *steps as usize),
@@ -1299,5 +1323,33 @@ mod tests {
         e.params.get_mut("shutter_override").unwrap().value = ParamValue::Bool(false);
         e.params.get_mut("shutter_angle").unwrap().value = ParamValue::Float(360.0);
         assert!(on_gpu(&e), "the angle counts only with the override");
+    }
+
+    /// Median runs on the GPU only while pixels × window stays within the budget; past it (a
+    /// large radius on a 4K frame) it stays on the CPU instead of risking a GPU hang.
+    #[test]
+    fn median_stays_on_the_cpu_past_its_gpu_budget() {
+        let cx = FxCtx {
+            t: Tick::ZERO,
+            px_scale: 1.0,
+            mask_scale: 1.0,
+            seconds: 0.0,
+            timecode: "",
+            clip_name: "",
+            project: None,
+            env: None,
+            frame_rate: 24.0,
+            working: filmcraft_color::WorkingSpace::Rec709,
+        };
+        let mut e = find_effect("median").unwrap().instance();
+        let on_gpu = |e: &EffectInstance, w, h| FxOp::eval(e, &cx, w, h).is_some_and(|op| op.gpu_ok());
+        e.params.get_mut("radius").unwrap().value = ParamValue::Float(10.0);
+        assert!(on_gpu(&e, 1920, 1080), "1080p at radius 10 fits the budget");
+        assert!(!on_gpu(&e, 3840, 2160), "4K at radius 10 does not");
+        e.params.get_mut("radius").unwrap().value = ParamValue::Float(100.0);
+        assert!(on_gpu(&e, 64, 36), "a small image fits at any radius");
+        assert!(!on_gpu(&e, 1920, 1080));
+        e.params.get_mut("radius").unwrap().value = ParamValue::Float(1e9);
+        assert!(!on_gpu(&e, usize::MAX / 2, usize::MAX / 2), "the work estimate saturates instead of overflowing");
     }
 }
