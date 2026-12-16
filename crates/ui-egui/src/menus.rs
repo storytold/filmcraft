@@ -145,6 +145,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("view.guideTemplates.delete", "Delete Guide Template", [], None),
     uic!("view.compare.setReference", "Set Comparison Reference", [], None),
     uic!("view.dynamicAudioWaveforms", "Dynamic Audio Waveforms", ["View"], None),
+    uic!("view.boostQuietWaveforms", "Boost Quiet Audio Waveforms", ["View"], None),
     uic!("multicam.toggleView", "Multi-Camera View", ["View"], Some("Shift+0")),
     uic!("multicam.recordToggle", "Multi-Camera Record On/Off Toggle", [], Some("0")),
     uic!("multicam.editCamerasDialog", "Edit Cameras…", [], None),
@@ -831,6 +832,11 @@ fn route_command(
         ctx.request_repaint();
         return Ok(Value::Null);
     }
+    // Export keeps the last Edit panel's focus for the return trip. With no
+    // text field taking Select All, don't pass it on to that hidden panel.
+    if !app.engine_call && app.ui.mode == Mode::Export && id == "edit.selectAll" {
+        return Ok(Value::Null);
+    }
     // Select All / Deselect All act on the Project panel's items when it has focus (#168), only
     // what the shown bin lists (#456). Here and not in the key handling: on macOS the native menu
     // takes Cmd+A once Select All is enabled (a sequence is open) and sends the id here (#1752).
@@ -1396,6 +1402,12 @@ fn route_command(
         if let Some(path) = path {
             saved_status(app, id, &path);
         }
+    }
+    if r.is_ok() && id == "playhead.set" {
+        // A playhead move while playback runs continues from the new position (the pump would
+        // otherwise overwrite it on the next tick: #1622). Use the playback clock: a control
+        // request can run on a hidden logic tick, where egui's input time is stale.
+        app.reanchor_playback(app.now());
     }
     if r.is_ok() && matches!(id, "playhead.start" | "playhead.end") {
         reveal_playhead(app, ctx);

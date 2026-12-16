@@ -119,11 +119,7 @@ fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channe
         let flac = flac.filter(|d| d.flac_stream_info().is_some_and(|s| i64::from(s.sample_rate) == rate));
         let frames = |i: usize| {
             let Some(d) = &flac else { return Ok(None) };
-            match sample_head(file, bytes, ti, i, FLAC_HEADER_BYTES) {
-                Ok(head) => Ok(head.and_then(|h| d.flac_packet_frames(&h))),
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(CodecError::Container(e.to_string())),
-                Err(_) => Ok(None),
-            }
+            crate::unless_fetching(sample_head(file, bytes, ti, i, FLAC_HEADER_BYTES)).map(|head| head.flatten().and_then(|h| d.flac_packet_frames(&h)))
         };
         let packets = t.samples.iter().enumerate().map(|(i, s)| -> crate::Result<PacketTime> {
             Ok(PacketTime { stamp: at(s.pts), stamped: own_stamp(s), samples: frames(i)?.and_then(|k| i64::try_from(k).ok()) })
@@ -145,11 +141,7 @@ fn audio_starts(file: &MkvFile, bytes: &crate::Src, ti: usize, rate: i64, channe
         };
         let block = |i: usize| {
             let Some(m) = &modes else { return Ok(None) };
-            match sample_head(file, bytes, ti, i, 1) {
-                Ok(head) => Ok(head.and_then(|h| h.first().and_then(|&first| m.blocksize(first)))),
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(CodecError::Container(e.to_string())),
-                Err(_) => Ok(None),
-            }
+            crate::unless_fetching(sample_head(file, bytes, ti, i, 1)).map(|head| head.flatten().and_then(|h| h.first().and_then(|&first| m.blocksize(first))))
         };
         let blocks = (0..t.samples.len()).map(block).collect::<crate::Result<Vec<_>>>()?;
         let mut packets: Vec<PacketTime> =
@@ -811,14 +803,30 @@ impl VideoSamples for MkvVideo<'_> {
         self.src.file.tracks.get(self.track)?.sample_size(i)
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        self.decoder(make_video_decoder)
+    }
+    fn make_exact_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        self.decoder(crate::exact_video_decoder)
+    }
+}
+
+impl MkvVideo<'_> {
+    /// The track's decoder, with `registered` making the colour decoder from the registered
+    /// factories ([`make_video_decoder`], or [`crate::exact_video_decoder`] for exact pictures).
+    fn decoder(&self, registered: fn(&SampleEntry) -> crate::Result<Box<dyn VideoDecoder>>) -> crate::Result<Box<dyn VideoDecoder>> {
         let Some(e) = &self.src.ventry else {
             return Err(CodecError::Unsupported(format!("no decoder for {} video", codec_label(&self.src.file.tracks[self.track].codec))));
         };
-        let color = make_video_decoder(e)?;
+        let color = registered(e)?;
         let Some(layer) = &self.src.alpha else { return Ok(color) };
         // the alpha layer always goes through our own decoder (it is luma only)
         match crate::software_video_decoder(e) {
-            Ok(alpha) => Ok(Box::new(crate::webm_alpha::AlphaDecoder::new(color, alpha, layer.clone()))),
+            Ok(alpha) => {
+                let tolerance = color.tolerance();
+                let both: Box<dyn VideoDecoder> = Box::new(crate::webm_alpha::AlphaDecoder::new(color, alpha, layer.clone()));
+                // the colour planes are still the registered decoder's
+                Ok(if tolerance { Box::new(crate::video::WithTolerance(both)) } else { both })
+            }
             Err(_) => Ok(color),
         }
     }

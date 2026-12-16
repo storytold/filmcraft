@@ -301,6 +301,93 @@ fn the_layout_in_use_at_close_comes_back_without_saving() {
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// The Timeline comes back after a restart as the user set it up: the line between video and audio, the headers'
+/// width, the track heights a new sequence opens with, and what the wrench menu shows.
+#[test]
+fn the_timeline_comes_back_as_it_was_set_up() {
+    let data = data_dir("timeline");
+    let mut d = Driver::launch(&data);
+    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 44.0, "audioTrackHeight": 88.0}}));
+    {
+        let tv = &mut d.app().ui.timeline;
+        (tv.split, tv.header_w, tv.show_thumbnails, tv.show_waveforms) = (0.25, 240.0, false, false);
+    }
+    d.frames(3);
+    drop(d);
+
+    let mut d = Driver::launch(&data);
+    d.frames(3);
+    let tv = &d.app().ui.timeline;
+    assert_eq!((tv.split, tv.header_w, tv.show_thumbnails, tv.show_waveforms, tv.show_video_names), (0.25, 240.0, false, false, true));
+    assert_eq!((tv.video_track_h, tv.audio_track_h), (44.0, 88.0));
+    drop(d);
+
+    // a damaged or edited file never gives a Timeline that cannot be used
+    let damaged = [
+        "not json",
+        r#"{"split": 7.0, "headerWidth": -3.0, "videoTrackHeight": 1e9, "audioTrackHeight": null}"#,
+        r#"{"videoTrackHeight": 1e9, "audioTrackHeight": 1.0}"#,
+        r#"{"split": "x"}"#,
+    ];
+    for text in damaged {
+        std::fs::write(data.join("timeline.json"), text).unwrap();
+        let mut d = Driver::launch(&data);
+        d.frames(3);
+        let tv = &d.app().ui.timeline;
+        assert!((0.0..=1.0).contains(&tv.split) && (100.0..=1000.0).contains(&tv.header_w), "{text}: {} {}", tv.split, tv.header_w);
+        // no taller or lower than the track height commands go
+        let heights = 24.0..=240.0;
+        assert!(heights.contains(&tv.video_track_h) && heights.contains(&tv.audio_track_h), "{text}: {} {}", tv.video_track_h, tv.audio_track_h);
+    }
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// A project's own track heights win over the setup kept beside the preferences: after a restart the Timeline opens
+/// with the heights last used, and opening the project shows the heights it was saved with.
+#[test]
+fn a_projects_own_track_heights_win_over_the_kept_setup() {
+    let data = data_dir("timeline-project");
+    let path = data.join("own.fcproj").to_string_lossy().to_string();
+    let heights = |d: &mut Driver| (d.app().ui.timeline.video_track_h, d.app().ui.timeline.audio_track_h);
+    let mut d = Driver::launch(&data);
+    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 96.0, "audioTrackHeight": 72.0}}));
+    d.frames(3);
+    d.exec("file.saveAs", json!({"path": path}));
+    d.ok("ui.set", json!({"timeline": {"videoTrackHeight": 44.0, "audioTrackHeight": 40.0}}));
+    d.frames(3);
+    drop(d);
+
+    let mut d = Driver::launch(&data);
+    d.frames(3);
+    assert_eq!(heights(&mut d), (44.0, 40.0), "premise: the heights last used come back");
+    d.exec("file.open", json!({"path": path}));
+    d.frames(3);
+    assert_eq!(heights(&mut d), (96.0, 72.0), "the project's own heights");
+    let _ = std::fs::remove_dir_all(&data);
+}
+
+/// A setup that could not be written is not written again in every frame, but once more when the app closes.
+#[test]
+fn a_timeline_setup_that_could_not_be_saved_is_saved_at_exit() {
+    let data = data_dir("timeline-retry");
+    let mut d = Driver::launch(&data);
+    d.frames(2);
+    let (file, in_the_way) = (data.join("timeline.json"), data.join("timeline.json.tmp"));
+    std::fs::create_dir_all(&in_the_way).unwrap();
+    d.app().ui.timeline.split = 0.25;
+    d.frames(3);
+    assert!(!file.exists(), "premise: it can't be written");
+    std::fs::remove_dir(&in_the_way).unwrap();
+    d.frames(3);
+    assert!(!file.exists(), "nothing changed since, so no frame tries again");
+    eframe::App::on_exit(d.app());
+    drop(d);
+    let mut d = Driver::launch(&data);
+    d.frames(2);
+    assert_eq!(d.app().ui.timeline.split, 0.25);
+    let _ = std::fs::remove_dir_all(&data);
+}
+
 /// A window closed before its first frame has not brought the workspace back yet: what the last
 /// launch remembered stays, not the default workspace's layout.
 #[test]

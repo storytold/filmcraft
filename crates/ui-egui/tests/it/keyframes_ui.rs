@@ -101,6 +101,45 @@ impl Driver {
     }
 }
 
+#[test]
+fn legacy_blur_keeps_distinct_typed_strengths_above_3000() {
+    let (mut d, clip) = Driver::demo();
+    let effect = "gaussian_blur_legacy";
+    let field = "effectControls.gaussian_blur_legacy.blurriness";
+    d.exec("effects.apply", json!({"clips": [clip.id], "effect": effect}));
+    let start = d.seek(0.0);
+    d.exec("effects.toggleAnimation", json!({"clip": clip.id, "effect": effect, "param": "blurriness", "time": start}));
+    for (time, value) in [(start, 25), (d.seek(2.0), 100)] {
+        d.exec("effects.setParam", json!({"clip": clip.id, "effect": effect, "param": "blurriness", "time": time, "value": value}));
+    }
+    d.reveal(field);
+    let check = |d: &Driver, expected| {
+        let p = d.parameter(&clip, effect, "blurriness");
+        assert_eq!(p.keyframes.len(), 2);
+        assert_eq!(p.keyframes[0].value.as_f64(), Some(25.0));
+        assert_eq!(p.keyframes[1].value.as_f64(), Some(expected));
+    };
+    check(&d, 100.0);
+    for (text, expected) in [("3001", 3001.0), ("9999", 9999.0), ("-1", 0.0)] {
+        d.click(field);
+        d.ok("ui.key", json!({"key": "A", "ctrl": true}));
+        d.frames(2);
+        d.ok("ui.type", json!({"text": text}));
+        d.frames(2);
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(3);
+        check(&d, expected);
+    }
+    for expected in [9999.0, 3001.0, 100.0] {
+        d.exec("edit.undo", json!({}));
+        check(&d, expected);
+    }
+    for expected in [3001.0, 9999.0, 0.0] {
+        d.exec("edit.redo", json!({}));
+        check(&d, expected);
+    }
+}
+
 /// Cycle length stays visible while inactive. Its field and keys become editable together.
 #[test]
 fn cycle_length_follows_cycle_evolution_without_losing_keys() {
@@ -255,6 +294,33 @@ fn delete_in_effect_controls_keeps_the_sequence_selected_in_project() {
     d.ok("ui.key", json!({"key": "Delete"}));
     d.frames(2);
     assert!(d.harness.state().session.project.item(seq).is_none(), "Delete in the Project panel clears the selected sequence");
+}
+
+/// Select All from the Motion heading selects keys across lanes without giving the
+/// lane widget keyboard focus. The panel must handle the next key itself.
+#[test]
+fn delete_after_select_all_from_motion_clears_the_keys_in_one_edit() {
+    for key in ["Delete", "Backspace"] {
+        let (mut d, clip) = Driver::demo();
+        three_keyframes_first_easing_in(&mut d, &clip);
+        let seq = d.harness.state().session.state.active_sequence.unwrap();
+        d.exec("project.select", json!({"items": [seq.0]}));
+        d.click("effectControls.effect.motion");
+        d.ok("ui.key", json!({"key": "Cmd+A"}));
+        d.frames(3);
+        assert_eq!(d.harness.state().ui.keyframe_selection.len(), 3);
+        let undo = d.undo_len();
+        d.ok("ui.key", json!({"key": key}));
+        d.frames(3);
+        let s = &d.harness.state().session;
+        assert!(s.project.item(seq).is_some() && s.state.project_selection.contains(&seq));
+        assert!(d.scale(&clip).0.is_empty(), "{key} left the Scale keys");
+        assert!(d.parameter(&clip, "motion", "position").keyframes.is_empty());
+        assert!(d.harness.state().ui.keyframe_selection.is_empty());
+        assert_eq!(d.undo_len(), undo + 1);
+        d.exec("edit.undo", json!({}));
+        assert_eq!((d.scale(&clip).0.len(), d.parameter(&clip, "motion", "position").keyframes.len()), (2, 1));
+    }
 }
 
 fn lane_keys(d: &mut Driver, clip: &Clip, specs: &[(&str, f64)]) -> Vec<filmcraft_ui_egui::state::KeyframeRef> {

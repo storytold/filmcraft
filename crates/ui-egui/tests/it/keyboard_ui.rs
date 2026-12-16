@@ -82,8 +82,96 @@ fn premiere_table_has_no_dangling_ids_or_new_conflicts() {
     for (id, keys, panel) in presets::premiere() {
         assert!(known(id), "Premiere table: `{id}` ({keys} {panel}) is not a command");
     }
+    for (id, keys, panel) in presets::RESOLVE {
+        assert!(known(id), "Edit table: `{id}` ({keys} {panel}) is not a command");
+    }
     for (id, _, _) in presets::FILMCRAFT_PANEL.iter().chain(presets::PREMIERE_PANEL) {
         assert!(known(id), "panel table: `{id}` is not a command");
+    }
+}
+
+/// The tool commands arrive from the frontend after the engine has built its preset catalog.
+#[test]
+fn edit_preset_routes_tools_after_frontend_registration() {
+    use filmcraft_ui_egui::state::Tool;
+    let mut d = Driver::new();
+    d.exec("shortcuts.loadPreset", json!({"name": filmcraft_engine::shortcuts::RESOLVE_PRESET}));
+    d.focus("Timeline");
+    for (key, tool) in [("B", Tool::Razor), ("T", Tool::Ripple), ("A", Tool::Selection)] {
+        d.key(key);
+        assert_eq!(d.app().ui.tool, tool, "{key}");
+    }
+    d.exec("shortcuts.loadPreset", json!({"name": filmcraft_engine::shortcuts::DEFAULT_PRESET}));
+    d.key("B");
+    assert_eq!(d.app().ui.tool, Tool::Ripple);
+}
+
+#[test]
+fn edit_preset_zooms_without_changing_video_track_height() {
+    let mut d = Driver::new();
+    d.exec("shortcuts.loadPreset", json!({"name": filmcraft_engine::shortcuts::RESOLVE_PRESET}));
+    d.focus("Timeline");
+    let before = d.app().ui.timeline.time.points_per_second;
+    let height = d.app().ui.timeline.video_track_h;
+    d.key("Cmd+=");
+    let zoomed = d.app().ui.timeline.time.points_per_second;
+    assert!(zoomed > before);
+    assert_eq!(d.app().ui.timeline.video_track_h, height);
+    d.key("Cmd+-");
+    assert!(d.app().ui.timeline.time.points_per_second < zoomed);
+    assert_eq!(d.app().ui.timeline.video_track_h, height);
+}
+
+#[test]
+fn export_select_all_leaves_the_hidden_timeline_alone() {
+    use filmcraft_ui_egui::state::Mode;
+
+    let mut d = Driver::new();
+    d.exec("file.newSequence", json!({"fps":30,"video":1,"audio":1}));
+    let item = d.exec("file.newColorMatte", json!({"seconds":1,"color":"#408080"}))["item"].clone();
+    for second in 0..3 {
+        d.exec("timeline.place", json!({"item":item,"track":"V1","seconds":second}));
+    }
+    let selected = d.app().session.active_sequence().unwrap().video_tracks[0].items[1].id;
+    d.exec("timeline.select", json!({"clips":[selected.0]}));
+    d.focus("Timeline");
+    d.key("Cmd+M");
+    assert_eq!(d.app().ui.mode, Mode::Export);
+    assert_eq!(d.app().session.state.selection, vec![selected]);
+    d.key("Cmd+A");
+    assert_eq!(d.app().session.state.selection, vec![selected]);
+
+    d.click("export.fileName");
+    d.key("Cmd+A");
+    d.ok("ui.type", json!({"text":"New name"}));
+    d.frames(2);
+    assert_eq!(d.app().ui.export.file_name, "New name");
+    d.click("header.mode.edit");
+    assert_eq!(d.app().ui.mode, Mode::Edit);
+    assert_eq!(d.app().session.state.selection, vec![selected]);
+    d.key("Cmd+A");
+    assert_eq!(d.app().session.state.selection.len(), 3);
+}
+
+#[test]
+fn edit_preset_routes_timeline_delete_keys_and_undo() {
+    let mut d = Driver::new();
+    d.exec("shortcuts.loadPreset", json!({"name":filmcraft_engine::shortcuts::RESOLVE_PRESET}));
+    d.exec("file.newSequence", json!({"fps":25,"video":1,"audio":0}));
+    let item = d.exec("file.newColorMatte", json!({"seconds":1,"color":"#408080"}))["item"].clone();
+    for second in 0..3 {
+        d.exec("timeline.place", json!({"item":item,"track":"V1","seconds":second}));
+    }
+    let clips = |d: &Driver| d.app().session.active_sequence().unwrap().video_tracks[0].items.iter().map(|c| (c.id.0, c.start)).collect::<Vec<_>>();
+    let before = clips(&d);
+    assert_eq!(before.len(), 3);
+    for (key, last) in [("Backspace", before[2].1), ("Delete", before[1].1)] {
+        d.exec("timeline.select", json!({"clips":[before[1].0]}));
+        d.focus("Timeline");
+        d.key(key);
+        assert_eq!(clips(&d), [before[0], (before[2].0, last)], "{key}");
+        d.key("Cmd+Z");
+        assert_eq!(clips(&d), before);
     }
 }
 
