@@ -852,6 +852,28 @@ impl MediaPool {
         }
     }
 
+    /// The info the file behind MXF media `item` reads as now, and the lead-in its source leaves
+    /// out at the front ([`filmcraft_media::MediaSource::dropped_lead_in`]), for the load-time
+    /// lead-in migration. The original file is opened anew as the pool opens it (never a proxy,
+    /// under the same path policy) and the source is not kept. `None`, with nothing read, when
+    /// the item is not file media of an MXF movie in a coding the first-key floor applies to
+    /// (MPEG-1 and MPEG-2 video, long-GOP AVC), or was made offline; `None` too when its file does
+    /// not open.
+    pub(crate) fn mxf_lead_in(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<(filmcraft_time::Tick, MediaInfo)> {
+        let (root, m, _) = p.resolve_media(item)?;
+        if root != item || m.offline || m.info.kind != filmcraft_media::MediaKind::Movie || !m.info.container.starts_with("MXF") {
+            return None;
+        }
+        let codec = m.info.video.as_ref().map(|v| v.codec.as_str())?;
+        if !(codec.starts_with("MPEG-1") || codec.starts_with("MPEG-2") || codec == "H.264") {
+            return None;
+        }
+        let MediaRef::File { path } = &m.media else { return None };
+        let file = self.follow_media(path).ok()?;
+        let src = self.open_media_file(m, &file, &file_name(&file), services).ok()?;
+        Some((src.dropped_lead_in(), src.info().clone()))
+    }
+
     fn resolve(&self, p: &Project, item: ItemId, services: &dyn Services, proxies: bool) -> Option<SharedSource> {
         let (item, m, _) = p.resolve_media(item)?;
         let it = p.item(item)?;

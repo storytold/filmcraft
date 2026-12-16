@@ -6008,7 +6008,12 @@ fn install_with_migration(s: &mut Session, mut proj: Project, path: Option<Strin
     s.media.add_stored(&proj, path.as_deref());
     // Projects saved before stills applied EXIF Orientation keep a portrait still's
     // unturned size and the anchors baked from it (#4613).
-    crate::still_migration::migrate_legacy_still_sizes(&mut proj, &s.media, &*s.services, before_change);
+    // `before_change` sees the project as loaded, before either migration changes it.
+    let mut before_change = Some(before_change);
+    crate::still_migration::migrate_legacy_still_sizes(&mut proj, &s.media, &*s.services, |p| before_change.take().into_iter().for_each(|f| f(p)));
+    // Projects saved before MXF sources dropped an undecodable lead-in count their media times
+    // from the first stored picture (#5004, #5730).
+    crate::lead_in_migration::migrate_dropped_lead_ins(&mut proj, &s.media, &*s.services, |p| before_change.take().into_iter().for_each(|f| f(p)));
     s.project = std::sync::Arc::new(proj);
     s.begin_document();
     s.history = Default::default();

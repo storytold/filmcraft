@@ -314,6 +314,15 @@ pub trait MediaSource: Send + Sync {
     fn reel(&self) -> Option<String> {
         None
     }
+    /// Media time at the front of the file that this source leaves out because no decoder can
+    /// show it: the leading pictures of an open GOP that a cut file starts in, and the sound
+    /// stored beside them. What the file stores at `t` past its start, this source presents at
+    /// `t - dropped_lead_in()`, so media times kept from a reading that counted the lead-in (a
+    /// project saved by an older build) are this much later than this source's. Zero for most
+    /// sources; wrappers report zero.
+    fn dropped_lead_in(&self) -> Tick {
+        Tick::ZERO
+    }
 }
 
 /// Longest reel name kept, in characters (a damaged file can name one of any size).
