@@ -323,6 +323,58 @@ fn delete_after_select_all_from_motion_clears_the_keys_in_one_edit() {
     }
 }
 
+/// Pressing an effect or mask row replaces the earlier lane target, so Delete acts on that row.
+#[test]
+fn selecting_an_effect_or_mask_row_supersedes_old_keyframe_selection() {
+    // Reproduce the reported case: a Motion key is selected, then Blur is explicitly selected.
+    let (mut effect_driver, clip) = Driver::demo();
+    effect_driver.exec("effects.apply", json!({"clips": [clip.id], "effect": "gaussian_blur_legacy"}));
+    effect_driver.exec("effects.select", json!({"clip": clip.id, "effect": "motion"}));
+    let keys = lane_keys(&mut effect_driver, &clip, &[("scale", 1.0)]);
+    select_keys(&mut effect_driver, &keys);
+    effect_driver.reveal("effectControls.effect.gaussian_blur_legacy");
+    effect_driver.click("effectControls.effect.gaussian_blur_legacy");
+    assert!(effect_driver.harness.state().ui.keyframe_selection.is_empty());
+
+    let undo = effect_driver.undo_len();
+    effect_driver.ok("ui.key", json!({"key": "Delete"}));
+    effect_driver.frames(3);
+    let item = effect_driver.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1;
+    assert!(item.effect("gaussian_blur_legacy").is_none(), "Delete removes the explicitly selected effect");
+    assert_eq!(effect_driver.scale(&clip).0.len(), 1, "the previous Motion key remains");
+    assert_eq!(effect_driver.undo_len(), undo + 1);
+    effect_driver.exec("edit.undo", json!({}));
+    effect_driver.frames(2);
+    let item = effect_driver.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1;
+    assert!(item.effect("gaussian_blur_legacy").is_some(), "Undo restores the effect");
+    assert_eq!(effect_driver.scale(&clip).0.len(), 1, "Undo does not change the earlier Motion key");
+
+    // The same rule applies to an explicit mask-row selection and preserves mask deletion routing.
+    let (mut mask_driver, clip) = Driver::demo();
+    mask_driver.exec("effects.apply", json!({"clips": [clip.id], "effect": "transform"}));
+    mask_driver.exec("masks.add", json!({"clip": clip.id, "effect": "transform", "shape": "ellipse"}));
+    mask_driver.exec("masks.select", json!({"none": true}));
+    let keys = lane_keys(&mut mask_driver, &clip, &[("scale", 1.0)]);
+    select_keys(&mut mask_driver, &keys);
+    mask_driver.reveal("effectControls.transform.mask0");
+    mask_driver.click("effectControls.transform.mask0");
+    assert!(mask_driver.harness.state().ui.keyframe_selection.is_empty());
+    assert!(mask_driver.harness.state().session.state.selected_mask.is_some());
+
+    let undo = mask_driver.undo_len();
+    mask_driver.ok("ui.key", json!({"key": "Delete"}));
+    mask_driver.frames(3);
+    let item = mask_driver.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1;
+    assert!(item.effect("transform").unwrap().masks.is_empty(), "Delete removes the explicitly selected mask");
+    assert_eq!(mask_driver.scale(&clip).0.len(), 1, "the previous Motion key remains");
+    assert_eq!(mask_driver.undo_len(), undo + 1);
+    mask_driver.exec("edit.undo", json!({}));
+    mask_driver.frames(2);
+    let item = mask_driver.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1;
+    assert_eq!(item.effect("transform").unwrap().masks.len(), 1, "Undo restores the mask");
+    assert_eq!(mask_driver.scale(&clip).0.len(), 1, "Undo does not change the earlier Motion key");
+}
+
 fn lane_keys(d: &mut Driver, clip: &Clip, specs: &[(&str, f64)]) -> Vec<filmcraft_ui_egui::state::KeyframeRef> {
     specs
         .iter()

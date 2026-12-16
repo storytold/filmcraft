@@ -341,10 +341,15 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
             }
             _ => None,
         };
-        if let Some((name, args)) = command
-            && let Err(err) = app.session.execute(name, args)
-        {
-            app.ui.status = err.to_string();
+        if let Some((name, args)) = command {
+            if let Err(err) = app.session.execute(name, args) {
+                app.ui.status = err.to_string();
+            } else if matches!(name, "effects.select" | "masks.select") {
+                // A pressed effect or mask row is a newer target choice than any keys left selected
+                // in the lane. Clear those old keys only after the row selection succeeds; Select All
+                // after the press still creates a fresh keyframe selection for the panel's Delete path.
+                app.ui.keyframe_selection.clear();
+            }
         }
     }
 }
