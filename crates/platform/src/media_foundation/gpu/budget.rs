@@ -224,6 +224,7 @@ impl Drop for Lease {
 #[derive(Clone, Copy, Debug)]
 enum Buffers {
     Pair { frame: u64, allocation: u64 },
+    BufferedPreview { frame: u64, allocation: u64 },
     Foreground { frame: u64 },
     ParallelForeground { frame: u64 },
 }
@@ -239,7 +240,7 @@ fn choose(local: Option<Sample>, storage: Option<u64>, active: u64, buffers: imp
     // counters still use the logical pixel size.
     let buffers = buffers.into();
     let (frame, lane) = match buffers {
-        Buffers::Pair { frame, allocation } if allocation >= frame => (frame, allocation.checked_mul(2)?),
+        Buffers::Pair { frame, allocation } | Buffers::BufferedPreview { frame, allocation } if allocation >= frame => (frame, allocation.checked_mul(2)?),
         Buffers::Foreground { frame } | Buffers::ParallelForeground { frame } if export => (frame, frame),
         _ => return None,
     };
@@ -265,6 +266,10 @@ fn choose(local: Option<Sample>, storage: Option<u64>, active: u64, buffers: imp
     for lanes in (1..=1 + usize::from(two)).rev() {
         let renderers = if matches!(buffers, Buffers::ParallelForeground { .. }) { lanes } else { 1 };
         let Some(work) = work.checked_mul(renderers as u64) else { continue };
+        // Two additional immutable RGBA8 views can outlive the producer
+        // slots. A single slot never detaches a view ahead of presentation.
+        let extra = if lanes == 2 && matches!(buffers, Buffers::BufferedPreview { .. }) { frame.div_ceil(2) } else { 0 };
+        let Some(work) = work.checked_add(extra) else { continue };
         let Some(shared) = lane.checked_mul(lanes as u64) else { continue };
         if shared.checked_add(work).is_some_and(|total| total <= room) && shared <= storage_limit {
             return Some((lanes, shared, work));
@@ -282,7 +287,8 @@ pub fn reserve_link(
     export: bool,
     double: bool,
 ) -> Result<(usize, Arc<dyn Send + Sync>), String> {
-    reserve(luid, integrated, (frame, allocation).into(), export, double)
+    let buffers = if !export && double { Buffers::BufferedPreview { frame, allocation } } else { (frame, allocation).into() };
+    reserve(luid, integrated, buffers, export, double)
 }
 
 /// Reserve one finished foreground image per export lane. The consumer
@@ -471,6 +477,20 @@ mod tests {
         assert_eq!(preview(0, Some(pair.1), true), Some(single));
         assert_eq!(preview(0, None, true), Some(single));
         assert_eq!(choose(None, None, 0, sizes, false, true), Some(single));
+    }
+
+    #[test]
+    fn buffered_preview_yields_its_views_and_second_lane_together() {
+        let card = Sample { budget: 2048 * MIB, usage: 512 * MIB, dedicated: 2048 * MIB };
+        let frame = 1920 * 1080 * 16;
+        let buffers = super::Buffers::BufferedPreview { frame, allocation: frame + frame / 2 };
+        let request = |active, two| choose(Some(card), Some(card.budget), active, buffers, false, two);
+        let pair = request(0, true).unwrap();
+        let single = request(0, false).unwrap();
+        assert!(pair.0 > single.0 && pair.2 > single.2);
+        let room = card.room() - pair.1 - pair.2;
+        assert_eq!(request(room, true), Some(pair));
+        assert_eq!(request(room + 1, true), Some(single));
     }
 
     #[test]

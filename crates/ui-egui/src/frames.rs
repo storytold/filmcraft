@@ -1625,22 +1625,38 @@ impl PlaybackMeter {
 
     /// Record one display refresh: `frame` is due now and `exact` says whether it is on screen.
     pub fn refresh(&mut self, frame: i64, exact: bool) {
-        let step = if self.step == 0 { 1 } else { self.step };
         match self.current {
             Some((f, seen)) if f == frame => self.current = Some((f, seen || exact)),
             Some((f, seen)) => {
                 self.close(seen);
-                let moved = (frame - f) / step;
-                // Forward progress: count frames passed over without a refresh. A jump backwards
-                // (loop restart) or a huge jump is a discontinuity, not a drop.
-                if moved > 1 && moved < 1000 {
-                    self.no_refresh += (moved - 1) as u64;
-                    self.dropped += (moved - 1) as u64;
-                }
+                self.count_gap(f, frame, true);
                 self.current = Some((frame, exact));
             }
             None => self.current = Some((frame, exact)),
         }
+    }
+
+    fn count_gap(&mut self, from: i64, to: i64, refreshed: bool) {
+        let step = if self.step == 0 { 1 } else { self.step };
+        let moved = to.saturating_sub(from).saturating_div(step);
+        // A loop restart or a huge jump is a discontinuity. A normal refresh
+        // owns the destination interval, but a clock that stopped missed it too.
+        if (1..1000).contains(&moved) {
+            let missed = moved as u64 - u64::from(refreshed);
+            self.no_refresh += missed;
+            self.dropped += missed;
+        }
+    }
+
+    /// The clock crossed its endpoint before another monitor refresh. Count
+    /// only the elapsed tail of this run, never a seek or a paused repaint.
+    pub(crate) fn finish_through(&mut self, playhead: i64, last_due: i64) {
+        if let Some((frame, _)) = self.current
+            && frame == playhead
+        {
+            self.count_gap(frame, last_due, false);
+        }
+        self.finish();
     }
 
     fn close(&mut self, seen: bool) {
@@ -2934,6 +2950,32 @@ mod tests {
         // frame 1 arrived late but was on screen while due → shown; frame 2 never → dropped.
         assert_eq!((m.shown, m.dropped), (3, 1));
         assert_eq!(m.no_refresh, 0);
+    }
+
+    #[test]
+    fn playback_tail_counts_only_elapsed_intervals_without_a_refresh() {
+        for (speed, frame, last) in [(1.0, 97, 99), (-1.0, 2, 0), (2.0, 94, 99), (-2.0, 5, 0)] {
+            let mut m = PlaybackMeter::default();
+            m.start(speed);
+            m.refresh(frame, false);
+            m.refresh(frame, true);
+            m.finish_through(frame, last);
+            m.finish();
+            assert_eq!(m.counts(), (1, 2));
+            assert_eq!(m.no_refresh, 2);
+        }
+    }
+
+    #[test]
+    fn playback_tail_excludes_seeks_discontinuities_and_already_accounted_frames() {
+        for (playhead, last) in [(10, 10), (10, 0), (10, 10_000), (91, 99)] {
+            let mut m = PlaybackMeter::default();
+            m.start(1.0);
+            m.refresh(10, false);
+            m.finish_through(playhead, last);
+            assert_eq!(m.counts(), (0, 1));
+            assert_eq!(m.no_refresh, 0);
+        }
     }
 
     #[test]

@@ -109,7 +109,7 @@ struct Pending {
     cpu: bool,
 }
 impl Pending {
-    fn hold(&self, revision: u64, run: u64, direction: Option<i64>, ahead: [Option<FrameKey>; 2]) -> bool {
+    fn hold<const N: usize>(&self, revision: u64, run: u64, direction: Option<i64>, ahead: [Option<FrameKey>; N]) -> bool {
         !self.cancelled && self.predicted && self.run == run && self.direction == direction && self.revision == revision && ahead.contains(&Some(self.key))
     }
 
@@ -146,6 +146,50 @@ impl Replies {
     }
 }
 
+// A submitted display view owns its texture independently of the link
+// buffer. Only worker output has that guarantee. Foreground submissions
+// must continue to hold their lane until the monitor consumes the result.
+#[derive(Default)]
+struct Ready {
+    pictures: Vec<Pending>,
+}
+
+impl Ready {
+    fn take_due(
+        &mut self,
+        revision: u64,
+        run: u64,
+        key: FrameKey,
+        shown: Option<FrameKey>,
+        completion: Option<Lookback>,
+        ahead: [Option<FrameKey>; 4],
+    ) -> Option<Pending> {
+        let mut best: Option<Pending> = None;
+        let mut i = 0;
+        while i < self.pictures.len() {
+            if self.pictures[i].hold(revision, run, completion.map(|back| back.dir), ahead) {
+                i += 1;
+                continue;
+            }
+            let p = self.pictures.swap_remove(i);
+            if p.can_show(revision, run, key, best.as_ref().map(|p| p.key).or(shown), completion) {
+                best = Some(p);
+            }
+        }
+        best
+    }
+}
+
+// Never let a recovery request and a second prediction occupy both slots
+// while an exact plan is available. If still decoding, keep a slot free
+// after sending the first prediction. A single slot retains catch-up.
+fn prediction_index(covered: bool, recover: bool, two: bool, exact_plan: bool, queued: [bool; 4]) -> Option<usize> {
+    if !covered && ((!recover && !queued[0]) || (two && (exact_plan || queued[0]))) {
+        return None;
+    }
+    queued.iter().position(|v| !*v)
+}
+
 struct Lane {
     client: Client,
     replies: Replies,
@@ -155,6 +199,8 @@ struct Session {
     lanes: Vec<Lane>,
     worker: Option<worker::Renderer>,
     offload: bool,
+    buffer_views: bool,
+    ready: Ready,
     path: PathBuf,
     modified: SystemTime,
     checked: Instant,
@@ -168,7 +214,8 @@ impl Session {
         let modified = path.metadata().and_then(|m| m.modified()).map_err(|e| e.to_string())?;
         let lanes: Vec<_> = clients.into_iter().map(|client| Lane { client, replies: Replies::default(), pending: None }).collect();
         let offload = lanes.len() == 2 && std::env::var("FILMCRAFT_LINK_UI_SUBMIT").as_deref() != Ok("1");
-        Ok(Self { lanes, path, modified, checked: Instant::now(), worker: None, offload })
+        let buffer_views = offload && std::env::var("FILMCRAFT_LINK_READY_QUEUE").as_deref() != Ok("0");
+        Ok(Self { lanes, path, modified, checked: Instant::now(), worker: None, offload, buffer_views, ready: Ready::default() })
     }
 
     fn receives_frames(&self) -> bool {
@@ -184,7 +231,7 @@ impl Session {
     }
 
     fn pending(&self) -> impl Iterator<Item = &Pending> {
-        self.lanes.iter().filter_map(|l| l.pending.as_ref())
+        self.lanes.iter().filter_map(|l| l.pending.as_ref()).chain(&self.ready.pictures)
     }
 }
 type OpenJob = Box<dyn FnOnce(&AtomicBool) -> Connection + Send>;
@@ -208,6 +255,10 @@ pub(crate) struct Preview {
     prefetched: u64,
     overlapping: u64,
     paired_ready: u64,
+    buffered: u64,
+    buffered_used: u64,
+    peak_buffered: usize,
+    exact_retries: u64,
     cancelled: u64,
     late: u64,
     missed_steps: u64,
@@ -255,6 +306,7 @@ impl Preview {
             .lanes
             .iter()
             .filter_map(|l| l.pending.as_ref().map(|p| (p, l.replies.ready())))
+            .chain(s.ready.pictures.iter().map(|p| (p, true)))
             .filter(|(p, _)| !p.cancelled)
             .min_by_key(|(p, _)| p.key.frame.abs_diff(desired))
         else {
@@ -331,7 +383,7 @@ impl Preview {
         self.worker_totals.report(gpu);
     }
     pub fn stats(&self) -> Value {
-        json!({"previewSlots":self.session.as_ref().map_or(0, |s| s.lanes.len()),"overlapSubmissions":self.overlapping,
+        let mut stats = json!({"previewSlots":self.session.as_ref().map_or(0, |s| s.lanes.len()),"overlapSubmissions":self.overlapping,
                "pairedReady":self.paired_ready,"cancelledRequests":self.cancelled,"audioTwoFrameSteps":self.audio_jumps,"retainedPredictions":self.retained_predictions,"unfinishedPredictions":self.unfinished_predictions,"maxBoundaryOverrunMs":self.max_boundary_overrun.seconds()*1000.0,
                "discardedTiming":self.discarded.stats(),"coalescedSchedules":self.coalesced_schedules,"noPlanPolls":self.no_plan,"inexactPlanPolls":self.no_exact_plan,
                "repliesWithoutPlan":self.replies_without_plan,"maxPaintGapNs":self.max_paint_gap_ns,"suspended":self.suspended,"reopening":self.opening.is_some(),"pauses":self.pauses,"resumes":self.resumes,"late":self.late,"missedSteps":self.missed_steps,"playbackTiming":self.playback.stats(),"recoveryRequests":self.recoveries,"active":self.active(),"prefetched":self.prefetched,"submitted":self.submitted,"completed":self.completed,"shown":self.shown,
@@ -339,7 +391,9 @@ impl Preview {
                "bytesPerDirection":self.bytes,"transport":self.session.as_ref().map(|s| if s.receives_frames() {"shared-device"}else{"local-wgpu"}),
                "ipcPayload":self.session.as_ref().map(|s| if s.receives_frames() {"none"}else{"parameters"}),
                "transfers":self.session.as_ref().map(Session::transfers),"responseNs":self.elapsed_ns,"maxResponseNs":self.max_ns,
-               "frame":self.frame,"size":self.size,"validationHash":self.validation_hash,"validationReads":self.validation_reads})
+               "frame":self.frame,"size":self.size,"validationHash":self.validation_hash,"validationReads":self.validation_reads});
+        stats["readyQueue"] = json!({"buffered":self.buffered,"presented":self.buffered_used,"peak":self.peak_buffered,"exactRetries":self.exact_retries});
+        stats
     }
 }
 impl FilmcraftApp {
@@ -446,12 +500,12 @@ impl FilmcraftApp {
         rate: filmcraft_time::FrameRate,
         found: Option<(FrameKey, &Arc<GpuPlan>)>,
         playback: Option<Lookback>,
-        ahead: [Option<FrameKey>; 2],
+        ahead: [Option<FrameKey>; 4],
     ) -> (Option<egui::TextureId>, Option<FrameKey>) {
         let Some(g) = self.gpu.as_mut() else { return (None, None) };
         let started = Instant::now();
         let link = &mut g.link;
-        let [next, following] = ahead;
+        let next = ahead[0];
         let playing = playback.is_some();
         let direction = playback.map(|back| back.dir);
         let completion = link.completion_window(playing.then(|| self.session.playhead()), rate, key.frame, playback);
@@ -479,18 +533,23 @@ impl FilmcraftApp {
                     s.modified = modified;
                 }
             }
+            let shown = g.last_key.filter(|_| link.shown_revision == link.revision);
+            let held = s.ready.pictures.len();
+            let buffered = s.ready.take_due(link.revision, link.run, key, shown, completion, ahead);
+            link.skipped += (held - s.ready.pictures.len() - usize::from(buffered.is_some())) as u64;
             // Consume the closest useful result first. A late older reply must
             // never overwrite it. Hold future outputs until the clock is due.
             s.lanes.sort_unstable_by_key(|l| l.pending.as_ref().map_or(u64::MAX, |p| p.key.frame.abs_diff(key.frame)));
             let mut ready = s.lanes.iter().filter(|l| l.pending.as_ref().is_some_and(|p| !p.cancelled) && l.replies.ready()).count();
             for lane in &mut s.lanes {
                 let Some(p) = &mut lane.pending else { continue };
-                if p.hold(link.revision, link.run, direction, ahead) {
+                let park = p.hold(link.revision, link.run, direction, ahead);
+                if park && !(s.buffer_views && s.ready.pictures.len() < 2 && p.output.is_some() && lane.replies.ready()) {
                     continue;
                 }
-                let shown = g.last_key.filter(|_| link.shown_revision == link.revision);
-                let current = finished.is_none() && p.can_show(link.revision, link.run, key, shown, completion);
-                if !current && !p.cancelled && !lane.replies.ready() {
+                let visible = buffered.as_ref().map(|p| p.key).or(shown);
+                let current = !park && finished.is_none() && p.can_show(link.revision, link.run, key, visible, completion);
+                if !park && !current && !p.cancelled && !lane.replies.ready() {
                     lane.client.cancel_preview();
                     p.cancelled = true;
                     link.cancelled += 1;
@@ -511,7 +570,7 @@ impl FilmcraftApp {
                 )? {
                     continue;
                 }
-                if current && ready == 2 {
+                if (current || park) && ready == 2 {
                     link.paired_ready += 1;
                 }
                 ready = ready.saturating_sub(1);
@@ -520,7 +579,7 @@ impl FilmcraftApp {
                 if (!current || p.direction.is_some())
                     && let Some((sent, received, ready)) = phases
                 {
-                    let timings = if current { &mut link.playback } else { &mut link.discarded };
+                    let timings = if current || park { &mut link.playback } else { &mut link.discarded };
                     timings.record([
                         p.publish_ns,
                         latency,
@@ -539,6 +598,12 @@ impl FilmcraftApp {
                 if phases.is_some() {
                     link.bytes += u64::from(p.size.0) * u64::from(p.size.1) * 16;
                 }
+                if park {
+                    s.ready.pictures.push(lane.pending.take().ok_or("missing buffered picture")?);
+                    link.buffered += 1;
+                    link.peak_buffered = link.peak_buffered.max(s.ready.pictures.len());
+                    continue;
+                }
                 if current {
                     let view = display.ok_or("invalid returned image")?;
                     // Optional parity check, once per saved edit while paused. The
@@ -552,20 +617,31 @@ impl FilmcraftApp {
                         link.validation_hash = Some(hash.finish());
                         link.validation_reads += 1;
                     }
-                    let behind = next.map_or(0, |n| lag(p.key, key, n));
-                    if playing && behind > 0 {
-                        link.late += u64::from(behind == 1);
-                        link.missed_steps = link.missed_steps.saturating_add(behind);
-                    }
-                    link.shown += 1;
-                    link.shown_revision = p.revision;
-                    link.size = p.size;
-                    link.frame = Some(p.key.frame);
                     finished = Some((p.key, view, p.size, p.cpu));
                 } else {
                     link.skipped += 1;
                 }
                 lane.pending = None;
+            }
+            if let Some(p) = buffered {
+                if finished.is_some() {
+                    link.skipped += 1;
+                } else {
+                    let view = p.output.and_then(|out| out.get().cloned()).ok_or("missing buffered display view")?;
+                    finished = Some((p.key, view, p.size, p.cpu));
+                    link.buffered_used += 1;
+                }
+            }
+            if let Some((done, _, size, _)) = &finished {
+                if playing && *done != key {
+                    let behind = done.frame.abs_diff(key.frame);
+                    link.late += u64::from(behind == 1);
+                    link.missed_steps = link.missed_steps.saturating_add(behind);
+                }
+                link.shown += 1;
+                link.shown_revision = link.revision;
+                link.size = *size;
+                link.frame = Some(done.frame);
             }
             let shown = finished.as_ref().map(|(k, _, _, _)| *k).or(g.last_key);
             // The frame server already prepares the next plan. Use it as soon
@@ -582,35 +658,33 @@ impl FilmcraftApp {
             // not been polled. Only the current plan may be a lookback.
             let queued = |target| s.pending().any(|p| !p.cancelled && p.key == target);
             let mut covered = exact || queued(key);
-            let mut predicted = next.is_some_and(queued);
-            let mut second = following.is_some_and(queued);
+            let mut predicted = ahead.map(|target| target.is_some_and(queued));
+            let exact_plan = found.is_some_and(|(k, _)| k == key);
+            let two = s.lanes.len() == 2;
             let mut busy = s.pending().any(|p| !p.cancelled);
             for lane in &mut s.lanes {
                 if lane.pending.is_some() {
                     continue;
                 }
                 let cached;
-                let want_next = covered || recover || predicted;
-                let (request, source) = if want_next
-                    && let Some(target) = if predicted { following.filter(|_| !second) } else { next }
+                let index = prediction_index(covered, recover, two, exact_plan, predicted);
+                let (request, source) = if let Some(i) = index
+                    && let Some(target) = ahead[i]
                     && let Some(plan) = self.frames.get_plan(&target)
                 {
                     cached = plan;
                     link.prefetched += 1;
-                    if recover && !predicted {
+                    if recover && i == 0 {
                         link.recoveries += 1;
                     }
-                    if predicted {
-                        second = true;
-                    } else {
-                        predicted = true;
-                    }
+                    predicted[i] = true;
                     (target, &cached)
                 } else if !covered
                     && let Some((candidate, plan)) = found
                     && can_start(candidate, key, busy, shown.filter(|_| link.shown_revision == link.revision), request_window)
                 {
                     covered = candidate == key;
+                    link.exact_retries += u64::from(covered && (recover || predicted[0]));
                     (candidate, plan)
                 } else {
                     break;
@@ -675,7 +749,9 @@ impl FilmcraftApp {
         if let Some((shown, view, size, cpu)) = finished {
             return self.bind_gpu_frame(shown, view, size, started.elapsed(), cpu).map_or((None, None), |(id, _)| (Some(id), Some(shown)));
         }
-        (g.texture, g.last_key)
+        // The texture can stay visible while the saved edit renders, but
+        // its old revision cannot satisfy the new playback interval.
+        (g.texture, g.last_key.filter(|_| link.shown_revision == link.revision))
     }
 }
 
@@ -695,6 +771,40 @@ mod tests {
             output: None,
             cancelled: false,
             cpu: false,
+        }
+    }
+
+    #[test]
+    fn recovery_reserves_the_due_picture_before_filling_both_slots() {
+        let none = [false; 4];
+        let first = [true, false, false, false];
+        assert_eq!(prediction_index(false, true, true, true, none), None);
+        assert_eq!(prediction_index(false, true, true, false, none), Some(0));
+        assert_eq!(prediction_index(false, true, true, false, first), None);
+        assert_eq!(prediction_index(false, false, true, true, first), None);
+        assert_eq!(prediction_index(true, false, true, true, first), Some(1));
+        assert_eq!(prediction_index(false, true, false, true, none), Some(0));
+    }
+
+    #[test]
+    fn detached_views_follow_the_clock_and_never_cross_edits() {
+        for dir in [1, -1] {
+            let frame = |n| pending(20 + n * dir, 7, dir);
+            let back = Some(Lookback { frames: 10, dir });
+            let ahead = [2, 3, 4, 5].map(|n| Some(frame(n).key));
+            let mut queue = Ready { pictures: vec![frame(2), frame(1)] };
+            let first = queue.take_due(2, 7, frame(1).key, None, back, ahead).unwrap();
+            assert_eq!(first.key, frame(1).key);
+            assert_eq!(queue.pictures.len(), 1);
+            let due = frame(5).key;
+            queue.pictures.push(frame(3));
+            let last = queue.take_due(2, 7, due, Some(first.key), back, [None; 4]).unwrap();
+            assert_eq!(last.key, frame(3).key);
+            assert!(queue.pictures.is_empty());
+            queue.pictures.push(frame(5));
+            assert!(queue.take_due(3, 7, due, None, back, [None; 4]).is_none());
+            queue.pictures.push(frame(4));
+            assert!(queue.take_due(2, 8, due, None, back, [None; 4]).is_none());
         }
     }
 

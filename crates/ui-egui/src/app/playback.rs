@@ -312,6 +312,27 @@ impl FilmcraftApp {
         }
     }
 
+    fn finish_at_stop(&mut self, ctx: &egui::Context, end: Tick, hi: Tick) {
+        self.finish_playback_tail(if self.session.voiceover.recording() { end } else { end.min(hi) });
+        let rest = self.playback.rest_at;
+        self.session.set_playhead(rest.unwrap_or(end));
+        self.playback.stop_end = rest.is_none().then_some(end);
+        self.stop_by_itself(ctx);
+    }
+
+    // Called before moving to a rest frame or restarting a loop. The forward
+    // stop is exclusive. Reverse playback includes the frame at the lower bound.
+    fn finish_playback_tail(&mut self, boundary: Tick) {
+        let speed = self.playback.speed;
+        if self.playback.hidden || self.playback.preroll.is_some() || !speed.is_finite() || (speed.abs() > 1.0 && speed.fract() != 0.0) {
+            self.playback.meter.finish();
+            return;
+        }
+        let rate = self.session.sequence_rate();
+        let last = if speed > 0.0 { Tick(boundary.0.saturating_sub(1)) } else { boundary };
+        self.playback.meter.finish_through(rate.frame_at(self.session.playhead()), rate.frame_at(last));
+    }
+
     /// Advance the Program playhead only while playing; owns preroll completion, audio-clock anchoring, output retry and the fallback to wall time when audio
     /// is lost or stalls.
     pub(crate) fn advance_playback(&mut self, ctx: &egui::Context) {
@@ -419,12 +440,10 @@ impl FilmcraftApp {
         };
         let reverse_end = if exporting { lo } else { Tick::ZERO };
         if let Some(end) = self.playback.stop_at.filter(|e| !exporting && t >= *e && self.playback.speed > 0.0 && !looping) {
-            let rest = self.playback.rest_at;
-            self.session.set_playhead(rest.unwrap_or(end));
-            self.playback.stop_end = rest.is_none().then_some(end);
-            self.stop_by_itself(ctx);
+            self.finish_at_stop(ctx, end, hi);
         } else if t >= hi && self.playback.speed > 0.0 && (exporting || looping || !self.session.voiceover.recording()) {
             // a voice-over take keeps playing (and recording) into the empty timeline past the end
+            self.finish_playback_tail(hi);
             if looping {
                 self.session.set_playhead(lo);
                 self.play(self.playback.speed);
@@ -433,6 +452,7 @@ impl FilmcraftApp {
                 self.stop_by_itself(ctx);
             }
         } else if t <= reverse_end && self.playback.speed < 0.0 {
+            self.finish_playback_tail(reverse_end);
             self.session.set_playhead(reverse_end);
             self.stop_by_itself(ctx);
         } else {
@@ -604,6 +624,25 @@ mod smooth_playhead_tests {
         app.set_now_for_test(now);
         app.advance_playback(&egui::Context::default());
         app
+    }
+
+    #[test]
+    fn playback_tail_uses_the_exclusive_stop_before_resting_and_ignores_hidden_time() {
+        for (hidden, extra_tick, misses) in [(false, 0, 2), (false, 1, 3), (true, 0, 0)] {
+            let mut app = playing_at(0.0);
+            let rate = app.session.sequence_rate();
+            app.playback.meter.start(1.0);
+            app.playback.meter.refresh(0, true);
+            app.playback.hidden = hidden;
+            app.playback.stop_at = Some(rate.tick_of(3) + Tick(extra_tick));
+            app.playback.rest_at = Some(rate.tick_of(1));
+            app.set_now_for_test(rate.tick_of(5).seconds());
+            app.advance_playback(&egui::Context::default());
+            assert!(!app.playback.playing);
+            assert_eq!(app.session.playhead(), rate.tick_of(1));
+            assert_eq!(app.playback.meter.counts(), (1, misses));
+            assert_eq!(app.playback.meter.no_refresh, misses);
+        }
     }
 
     /// The playhead line follows the playback clock between frame boundaries, so it glides at the
