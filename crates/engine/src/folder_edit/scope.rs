@@ -170,16 +170,15 @@ fn split_ownership(saved: &Project, working: &Project, ids: &BTreeSet<ItemId>) -
 
 // A source and consumers can change together even if their IDs and membership stay fixed.
 // Check both directions, including indirect media references through subclips and script takes.
-fn check_dependencies(saved: &Project, working: &Project, next: &Project, ids: &BTreeSet<ItemId>) -> Result<()> {
+fn check_dependencies(saved: &Project, working: &Project, next: &Project, ids: &BTreeSet<ItemId>, rereads: &Rereads) -> Result<()> {
     let mut changed = BTreeSet::new();
     for (&id, old) in &saved.items {
-        if let Some(current) = working.item(id)
-            && (old
-                .as_media()
-                .zip(current.as_media())
-                .is_some_and(|(a, b)| a.media != b.media || a.info != b.info || a.identity != b.identity || a.offline != b.offline)
-                || saved.source_graphics.get(&id) != working.source_graphics.get(&id))
-        {
+        let Some(current) = working.item(id) else { continue };
+        // Match dirty tracking: metadata refreshed by the watcher alone is not a relink.
+        let media_changed = old.as_media().zip(current.as_media()).is_some_and(|(a, b)| {
+            a.media != b.media || a.offline != b.offline || ((a.info != b.info || a.identity != b.identity) && !same_edit(Some(old), Some(current), rereads))
+        });
+        if media_changed || saved.source_graphics.get(&id) != working.source_graphics.get(&id) {
             changed.insert(id);
         }
     }
@@ -218,13 +217,15 @@ fn check_dependencies(saved: &Project, working: &Project, next: &Project, ids: &
     if changed.is_empty() {
         return Ok(());
     }
-    for (&id, item) in &working.items {
-        if saved.item(id) == Some(item) {
+    // Outside the selected bin, the published cut still contains any clips that were
+    // removed or replaced only in memory. Check the references that would reopen.
+    for (&id, item) in &next.items {
+        if saved.item(id) == working.item(id) {
             continue;
         }
         let mut split = false;
         item.visit_source_items(|source| {
-            let root = working.resolve_media(source).map_or(source, |m| m.0);
+            let root = next.resolve_media(source).map_or(source, |m| m.0);
             split |= changed.contains(&root) && ids.contains(&root) != ids.contains(&id);
         });
         if split {
@@ -236,7 +237,7 @@ fn check_dependencies(saved: &Project, working: &Project, next: &Project, ids: &
 
 /// `saved` with the bin `id` and its direct items as `working` has them. Bins inside it keep their
 /// saved contents.
-pub(super) fn with_saved_bin(saved: &Project, working: &Project, id: BinId) -> Result<Project> {
+pub(super) fn with_saved_bin(saved: &Project, working: &Project, id: BinId, rereads: &Rereads) -> Result<Project> {
     let old = Index::new(&saved.root);
     let new = Index::new(&working.root);
     let dest = old.bins.get(&id).copied();
@@ -294,7 +295,7 @@ pub(super) fn with_saved_bin(saved: &Project, working: &Project, id: BinId) -> R
         next.root.remove_bin(id).ok_or_else(|| conflict("cannot remove the project root"))?;
     }
 
-    check_dependencies(saved, working, &next, &ids)?;
+    check_dependencies(saved, working, &next, &ids, rereads)?;
     if saved.luts != working.luts {
         for seq in next.sequences().filter_map(|item| item.as_sequence()) {
             let tracks = seq.all_tracks().chain(&seq.submix_tracks);

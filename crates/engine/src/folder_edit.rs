@@ -157,7 +157,7 @@ impl Session {
                 "Opening corrected still sizes and timeline positions. Use Save to save the whole project before saving a bin.".into(),
             ));
         }
-        let partial = Arc::new(scope::with_saved_bin(&folder.project, &self.project, id)?);
+        let partial = Arc::new(scope::with_saved_bin(&folder.project, &self.project, id, &folder.rereads)?);
         if !scope::status(&folder.project, &partial, &folder.rereads).dirty() {
             // Allocations in other bins must not advance this revision. Still verify the saved records.
             folder.snapshot.while_current(|| Ok(())).map_err(io_error)?;

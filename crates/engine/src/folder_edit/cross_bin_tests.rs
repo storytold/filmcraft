@@ -383,3 +383,140 @@ fn relinking_a_script_take_saves_its_identity_and_media_together() {
     assert_eq!(identity(&disk), identity(&s));
     assert_eq!(identity(&disk), disk.project.item(source).unwrap().as_media().unwrap().identity);
 }
+
+fn new_cut(s: &mut Session, owner: BinId) -> ItemId {
+    s.execute("file.newSequence", json!({"video": 1, "audio": 0})).unwrap();
+    let id = s.state.active_sequence.unwrap();
+    s.execute("project.moveToBin", json!({"items": [id], "bin": owner})).unwrap();
+    id
+}
+
+fn folder_with_cut(dir: &Path, file: &Path) -> (PathBuf, Session, BinId, BinId, ItemId, ItemId) {
+    let mut s = Session::default();
+    let (rushes, cuts) = (bin(&mut s, "Rushes"), bin(&mut s, "Cuts"));
+    let source = ItemId(s.execute("file.import", json!({"paths": [file]})).unwrap()["items"][0].as_u64().unwrap());
+    s.execute("project.moveToBin", json!({"items": [source], "bin": rushes})).unwrap();
+    let seq = new_cut(&mut s, cuts);
+    s.execute("timeline.place", json!({"item": source, "track": "V1", "seconds": 0.0})).unwrap();
+    let (path, mut s) = to_folder(&mut s, dir);
+    s.execute("sequence.open", json!({"item": seq})).unwrap();
+    (path, s, rushes, cuts, source, seq)
+}
+
+fn clear_video(s: &mut Session, seq: ItemId) {
+    let clip = s.project.sequence(seq).unwrap().video_tracks[0].items[0].id;
+    s.execute("timeline.select", json!({"clips": [clip]})).unwrap();
+    s.execute("edit.clear", json!({})).unwrap();
+    assert!(s.project.sequence(seq).unwrap().video_tracks[0].items.is_empty());
+}
+
+enum Removal {
+    Clip,
+    Cut,
+    Replace,
+}
+
+fn relink_then_remove(what: Removal) {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a.mxf"), dir.path().join("b.mxf"));
+    let rate = FrameRate::FPS_24;
+    make_movie_at(&a, DemoScene::Aurora, 64, 36, rate, 48, 86400);
+    make_movie_at(&b, DemoScene::Aurora, 64, 36, rate, 96, 86376);
+    let (path, mut s, rushes, cuts, source, seq) = folder_with_cut(dir.path(), &a);
+    let first_frame = |s: &Session| {
+        let clip = &s.project.sequence(seq).unwrap().video_tracks[0].items[0];
+        s.project.item(clip.item).unwrap().as_media().unwrap().info.start_timecode.unwrap() + rate.frame_at(clip.source_in)
+    };
+    assert_eq!(first_frame(&s), 86400);
+    s.execute("media.relink", json!({"item":source,"path":b,"alignTimecode":true,"force":true,"relinkOthers":false})).unwrap();
+    assert_eq!(first_frame(&s), 86400);
+    assert_eq!(rate.frame_at(s.project.sequence(seq).unwrap().video_tracks[0].items[0].source_in), 24);
+    match what {
+        Removal::Clip => clear_video(&mut s, seq),
+        Removal::Cut => {
+            s.execute("project.delete", json!({"items":[seq]})).unwrap();
+            assert!(s.project.sequence(seq).is_none());
+        }
+        Removal::Replace => {
+            let matte = s.execute("file.newColorMatte", json!({"color":"#3377bb","width":64,"height":36,"seconds":2.0})).unwrap()["item"].clone();
+            s.execute("timeline.place", json!({"item": matte,"track":"V1","seconds":0.0})).unwrap();
+            assert!(s.project.sequence(seq).unwrap().video_tracks[0].items.iter().all(|c| c.item != source));
+        }
+    }
+    // Rushes alone would change the old clip on disk. Removing its use first is safe.
+    refused(&mut s, &path, rushes, "whole project");
+    assert_eq!(first_frame(&reopen(&path)), 86400);
+    if !matches!(what, Removal::Replace) {
+        save_bin(&mut s, cuts).unwrap();
+        save_bin(&mut s, rushes).unwrap();
+    } else {
+        // The newly created matte is also in the root.
+        s.execute("file.save", json!({})).unwrap();
+    }
+    let disk = reopen(&path);
+    assert_eq!(disk.project.sequence(seq), s.project.sequence(seq));
+    assert_eq!(disk.project.item(source).unwrap().as_media().unwrap().info.start_timecode, Some(86376));
+}
+
+#[test]
+fn removing_a_clip_does_not_detach_its_saved_cut_from_a_relink() {
+    relink_then_remove(Removal::Clip);
+}
+
+#[test]
+fn removing_a_cut_does_not_detach_its_saved_clips_from_a_relink() {
+    relink_then_remove(Removal::Cut);
+}
+
+#[test]
+fn replacing_a_clip_does_not_detach_its_saved_cut_from_a_relink() {
+    relink_then_remove(Removal::Replace);
+}
+
+#[test]
+fn removing_a_graphic_copy_keeps_its_saved_text_in_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::default();
+    let (a, b) = (bin(&mut s, "A"), bin(&mut s, "B"));
+    let first = new_cut(&mut s, a);
+    s.execute("graphics.newText", json!({"text":"Draft"})).unwrap();
+    let clip = s.project.sequence(first).unwrap().video_tracks[0].items[0].id;
+    let source = ItemId(s.execute("graphics.upgradeToSourceGraphic", json!({"clip":clip})).unwrap()["item"].as_u64().unwrap());
+    s.execute("project.moveToBin", json!({"items":[source],"bin":a})).unwrap();
+    let second = new_cut(&mut s, b);
+    s.execute("timeline.place", json!({"item":source,"track":"V1","seconds":0.0})).unwrap();
+    let (path, mut s) = to_folder(&mut s, dir.path());
+    s.execute("sequence.open", json!({"item":first})).unwrap();
+    s.execute("graphics.setText", json!({"clip":clip,"text":"Final"})).unwrap();
+    s.execute("sequence.open", json!({"item":second})).unwrap();
+    clear_video(&mut s, second);
+    refused(&mut s, &path, a, "whole project");
+    save_bin(&mut s, b).unwrap();
+    save_bin(&mut s, a).unwrap();
+    let disk = reopen(&path);
+    assert_eq!(disk.project.source_graphics[&source], s.project.source_graphics[&source]);
+    assert_eq!(disk.project.sequence(second), s.project.sequence(second));
+}
+
+#[test]
+fn trimming_after_a_watched_still_refresh_saves_only_the_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("photo.png");
+    crate::still_migration_tests::oriented_png(&file, 40, 20, 1);
+    let (path, mut s, rushes, cuts, source, seq) = folder_with_cut(dir.path(), &file);
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    crate::still_migration_tests::oriented_png(&file, 60, 20, 1);
+    let stamp = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+    std::fs::File::options().write(true).open(&file).unwrap().set_modified(stamp).unwrap();
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([source]));
+    let clip = s.project.sequence(seq).unwrap().video_tracks[0].items[0].id;
+    s.execute("timeline.trim", json!({"clip":clip,"edge":"out","deltaFrames":-1})).unwrap();
+    assert_eq!(s.execute("project.binStatus", json!({})).unwrap()["dirtyBins"], json!([cuts]));
+    save_bin(&mut s, cuts).unwrap();
+    assert!(!s.is_dirty());
+    assert_eq!(save_bin(&mut s, rushes).unwrap()["bytes"], 0);
+    let mut disk = reopen(&path);
+    assert_eq!(disk.project.sequence(seq), s.project.sequence(seq));
+    disk.execute("media.refreshChanged", json!({})).unwrap();
+    assert_eq!(disk.project.item(source).unwrap().as_media().unwrap().info.video.as_ref().unwrap().width, 60);
+}
