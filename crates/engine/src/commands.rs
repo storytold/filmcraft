@@ -3656,8 +3656,8 @@ fn build() -> Vec<CommandSpec> {
         }),
         cmd!("trim.edit", "Trim Edit", ["Sequence"], Some("Shift+T"), "{}", has_seq, |s, _| {
             if s.trimming() {
+                crate::trim::stop(s, &Value::Null)?;
                 crate::trim::clear_selection(&mut s.state);
-                s.trim_play.around = None;
                 Ok(json!({"editPoints": []}))
             } else if s.state.edit_points.is_empty() {
                 crate::trim::select_nearest(s, &json!({"kind": "roll"}))
@@ -3667,8 +3667,8 @@ fn build() -> Vec<CommandSpec> {
             }
         }),
         cmd!("trim.clear", "Clear Edit Point Selection", [], None, "{}", has_edit_points, |s, _| {
+            crate::trim::stop(s, &Value::Null)?;
             crate::trim::clear_selection(&mut s.state);
-            s.trim_play.around = None;
             Ok(Value::Null)
         }),
         cmd!("trim.toggleType", "Toggle Trim Type", [], Some("Ctrl+T"), "{}", has_edit_points, |s, _| crate::trim::toggle_type(s)),

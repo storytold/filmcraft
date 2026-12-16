@@ -771,6 +771,32 @@ fn double_click_opens_trim_mode_and_timeline_background_leaves_it() {
 }
 
 #[test]
+fn explicit_trim_exit_commits_dynamic_trim() {
+    // Drive both exit commands with the same clock as the shuttle. The shortcut and
+    // toolbar routing are covered separately by trim_mode_toggles_and_leaves_space_for_normal_playback.
+    let execute = |d: &mut Driver, id, params| d.harness.state_mut().session.execute(id, params).expect("trim command");
+    for exit in ["trim.edit", "trim.clear"] {
+        let mut d = Driver::demo_snap_off();
+        let clip = d.v1_clip(CITY);
+        let before = d.span(clip);
+        let undo = d.undo_steps();
+        execute(&mut d, "trim.selectEditPoint", json!({"clip": clip, "edge": "out", "kind": "roll"}));
+        execute(&mut d, "trim.shuttle", json!({"direction": "forward", "clock": 0.0}));
+        execute(&mut d, "trim.tick", json!({"clock": 0.5}));
+        let trimmed = d.span(clip);
+        assert_ne!(trimmed, before);
+        execute(&mut d, exit, json!({}));
+        assert!(!d.app().session.trimming());
+        execute(&mut d, "trim.tick", json!({"clock": 0.75}));
+        assert_eq!(d.span(clip), trimmed, "{exit} must preserve the final cut on the next tick");
+        assert!(d.app().session.trim_play.dynamic.is_none());
+        assert_eq!(d.undo_steps(), undo + 1);
+        execute(&mut d, "edit.undo", json!({}));
+        assert_eq!(d.span(clip), before);
+    }
+}
+
+#[test]
 fn escape_first_cancels_dynamic_trim_then_closes_the_monitor() {
     let mut d = Driver::demo_snap_off();
     let clip = d.v1_clip(CITY);
