@@ -11,7 +11,7 @@ build = "build.rs"
 workspace = true
 
 [features]
-linked-preview = ["dep:craft-gpu-link", "filmcraft-ui-egui/linked-preview"]
+linked-preview = ["dep:craft-gpu-link", "craft/platform-usage", "filmcraft-ui-egui/linked-preview"]
 # Speech-to-text is on in release builds (G19): the model itself is not bundled, it is
 # downloaded once after the user confirms (size, source and licence shown).
 default = ["whisper"]

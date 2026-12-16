@@ -332,7 +332,7 @@ impl Readback {
 mod deferred;
 pub(super) use deferred::DeferredCache;
 mod budget;
-pub use budget::{reserve_foreground_export, reserve_link};
+pub use budget::{reserve_foreground_export, reserve_link, reserve_parallel_foreground_export};
 mod resident;
 pub(super) use resident::try_resident;
 pub use resident::{install_dx12, install_vulkan, open_vulkan};

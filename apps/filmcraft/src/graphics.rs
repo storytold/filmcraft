@@ -150,6 +150,17 @@ pub(super) struct LinkAdapter {
 
 #[cfg(all(windows, feature = "linked-preview"))]
 impl LinkAdapter {
+    pub(super) fn parallel_foreground_admission(self) -> impl FnOnce(u64) -> Result<(usize, std::sync::Arc<dyn Send + Sync>), String> {
+        move |frame| {
+            let free = craft::platform::usage::sample().map(|s| s.available.saturating_sub(s.used));
+            if parallel_foreground_fits_ram(free, frame) {
+                filmcraft_platform::media_foundation::reserve_parallel_foreground_export(self.luid, self.integrated, frame)
+            } else {
+                self.foreground_admission()(frame, false)
+            }
+        }
+    }
+
     pub(super) fn foreground_admission(self) -> impl FnOnce(u64, bool) -> Result<(usize, std::sync::Arc<dyn Send + Sync>), String> {
         move |frame, double| filmcraft_platform::media_foundation::reserve_foreground_export(self.luid, self.integrated, frame, double)
     }
@@ -160,6 +171,14 @@ impl LinkAdapter {
             filmcraft_platform::media_foundation::reserve_link(self.luid, self.integrated, sizes, export, double)
         }
     }
+}
+
+// Each headless renderer can retain 1 GiB of media plus working images.
+// Leave half the available physical memory for the project, host and other caches.
+#[cfg(all(windows, feature = "linked-preview"))]
+fn parallel_foreground_fits_ram(free: Option<u64>, frame: u64) -> bool {
+    let both = (2_u64 << 30).saturating_add(frame.saturating_mul(4));
+    free.is_some_and(|bytes| both <= bytes / 2)
 }
 
 /// Use only explicitly supplied local paths. Never start a program named by a project.

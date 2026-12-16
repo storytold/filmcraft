@@ -1,4 +1,4 @@
-//! One export worker for the current composition. Preview retains its own
+//! Budgeted export workers for the current composition. Preview retains its own
 //! session and never waits on the export lock. Both use the window device.
 use super::graphics::{LinkAdapter, LinkSource, LinkedPreview, linked_worker};
 use craft_gpu_link::{Client, Host};
@@ -261,7 +261,12 @@ pub(super) fn attach(mut renderer: filmcraft_gpu::ExportRenderer) -> Option<film
                 let command = linked_worker(&cfg.worker, &cfg.project)?;
                 let host = cfg.host.clone().with_timing(std::env::var_os("FILMCRAFT_LINK_EXPORT_TIMING").map(PathBuf::from));
                 let cancelled = || filmcraft_export::render_cancelled() || session.lanes.retired();
-                let clients = if foreground {
+                // Keep the shared worker as the control. A second renderer
+                // owns another scene and is subject to separate admission.
+                let parallel = foreground && double && std::env::var("FILMCRAFT_LINK_RENDERERS").as_deref() == Ok("2");
+                let clients = if parallel {
+                    Client::connect_parallel_foreground_export_cancellable(host, command, cancelled, cfg.adapter.parallel_foreground_admission())
+                } else if foreground {
                     Client::connect_foreground_export_cancellable(host, command, double, cancelled, cfg.adapter.foreground_admission())
                 } else {
                     Client::connect_export_cancellable(host, command, double, cancelled, cfg.adapter.admission())

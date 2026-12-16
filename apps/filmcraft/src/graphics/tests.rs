@@ -5,6 +5,20 @@ use std::path::PathBuf;
 const LINUX: &[Mode] = &[Mode::Default, Mode::LowPower, Mode::Software];
 const MACOS: &[Mode] = &[Mode::Default];
 
+#[cfg(all(windows, feature = "linked-preview"))]
+#[test]
+fn parallel_foreground_export_requires_known_ram_for_both_caches_and_images() {
+    use super::parallel_foreground_fits_ram as fits;
+
+    let hd = 1920 * 1080 * 16;
+    let free = Some(5 << 30);
+    assert!(!fits(None, hd));
+    assert!(!fits(Some(2 << 30), hd));
+    assert!(fits(free, hd));
+    assert!(!fits(free, 16 * hd));
+    assert!(!fits(Some(u64::MAX), u64::MAX));
+}
+
 #[test]
 fn the_failure_message_lists_each_mode_how_to_choose_one_and_the_log() {
     let log = PathBuf::from("filmcraft.log");

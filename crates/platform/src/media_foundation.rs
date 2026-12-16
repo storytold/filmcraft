@@ -29,7 +29,7 @@
 #[allow(unsafe_code)]
 pub(crate) mod gpu;
 pub(crate) use gpu::selected_vendor;
-pub use gpu::{reserve_foreground_export, reserve_link, select_video_adapter};
+pub use gpu::{reserve_foreground_export, reserve_link, reserve_parallel_foreground_export, select_video_adapter};
 pub(crate) fn encoder_device() -> std::result::Result<windows::Win32::Graphics::Direct3D11::ID3D11Device, String> {
     gpu::encoder_device(mft::api()?)
 }

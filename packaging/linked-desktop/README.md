@@ -38,6 +38,16 @@ Use `FILMCRAFT_LINK_SLOTS=1` for the one-lane control. Set `FILMCRAFT_LINK_VIDEO
 
 The device encoder path allocates a host-readable staging buffer only on demand. A device handoff that declines before consuming the commands can map the conversion already recorded for that frame. A late failure cannot replay the linked render.
 
+### Parallel foreground export
+
+Set `FILMCRAFT_LINK_RENDERERS=2` to request an independent EffectCraft renderer for each of two export slots. The default retains one renderer for both slots. Compare using the same build with `FILMCRAFT_LINK_SLOTS=2` and `FILMCRAFT_LINK_RENDERERS=1`. The two-renderer option only changes the direct foreground path. A single slot always uses one renderer. Preview still uses one renderer.
+
+Each independent worker opens the saved project on its own thread. The paired cache can keep two idle GPU contexts to reuse pipelines between exports. Returning a healthy context clears uploaded media, temporary targets and particle state. Failed renders do not return their contexts. Both submit to the same device queue. Each writes only its own output. The host checks both extents and its project snapshot before accepting frames. The first free worker takes the next job. A failed lane retires the session. Use immutable source media throughout the export. An edit to an external asset is outside the saved project snapshot.
+
+FilmCraft checks available RAM once at export setup. The two media allowances plus four full-size RGBA32F images must fit half the free physical memory. Each worker also needs a full GPU working allowance plus one shared output. A missing reading or insufficient room for a pair keeps one worker when it fits. The paired launcher partitions EffectCraft's upload cache between two contexts, subject to the existing minimum per context. This partition also applies to the preview and to a single-worker fallback within that process. The ordinary launcher retains its usual allowance. Memory reservations are estimates, not physical measurements.
+
+With `FILMCRAFT_LINK_EXPORT_TIMING` set to an absolute file path such as `export-worker.jsonl`, the second worker writes a sibling `export-worker.parallel.jsonl`. A second export uses `export-worker.2.jsonl` and `export-worker.parallel.2.jsonl`. Match their final records to lanes 0 and 1 of the handoff CSV. With one worker both lanes use the same trace. Worker queue time starts after the host obtains a slot. The renderer interval includes host submission. Summing overlapping intervals can exceed wall time.
+
 ### Counters
 
 In `export.gpu`, `linkedForegroundFrames` and `linkedForegroundBytes` describe direct foreground draws. `linkedBytesPerDirection` counts the logical video span in each direction on the round-trip path. All three are logical payloads on one GPU. Use the separate upload, readback and IPC counters for transfers involving the CPU. Input assets can still require uploads.

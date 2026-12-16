@@ -225,6 +225,7 @@ impl Drop for Lease {
 enum Buffers {
     Pair { frame: u64, allocation: u64 },
     Foreground { frame: u64 },
+    ParallelForeground { frame: u64 },
 }
 
 impl From<(u64, u64)> for Buffers {
@@ -239,7 +240,7 @@ fn choose(local: Option<Sample>, storage: Option<u64>, active: u64, buffers: imp
     let buffers = buffers.into();
     let (frame, lane) = match buffers {
         Buffers::Pair { frame, allocation } if allocation >= frame => (frame, allocation.checked_mul(2)?),
-        Buffers::Foreground { frame } if export => (frame, frame),
+        Buffers::Foreground { frame } | Buffers::ParallelForeground { frame } if export => (frame, frame),
         _ => return None,
     };
     if frame == 0 {
@@ -250,7 +251,7 @@ fn choose(local: Option<Sample>, storage: Option<u64>, active: u64, buffers: imp
     // A direct foreground also needs a second RGBA16F render target per
     // renderer for full-precision blending, even on a simple timeline.
     let work = frame.checked_mul(match buffers {
-        Buffers::Foreground { .. } => 12,
+        Buffers::Foreground { .. } | Buffers::ParallelForeground { .. } => 12,
         _ if export => 10,
         _ => 2,
     })?;
@@ -258,12 +259,14 @@ fn choose(local: Option<Sample>, storage: Option<u64>, active: u64, buffers: imp
     // The device and effect pipelines already exist. Protect a fraction
     // of what is still available, even on a small integrated carve-out.
     let storage_limit = storage.map_or(FALLBACK_ROOM, |free| free.saturating_sub((free / 4).clamp(24 * MIB, 128 * MIB)));
-    // Both lanes share one working set. Charge each lane's own storage
-    // separately. Never speculate on an unknown budget.
+    // Buffered lanes share a renderer. Independent renderers each need
+    // their own full working set. Never speculate on an unknown budget.
     let two = double && local.is_some() && storage.is_some();
     for lanes in (1..=1 + usize::from(two)).rev() {
-        let shared = lane.checked_mul(lanes as u64)?;
-        if shared.checked_add(work)? <= room && shared <= storage_limit {
+        let renderers = if matches!(buffers, Buffers::ParallelForeground { .. }) { lanes } else { 1 };
+        let Some(work) = work.checked_mul(renderers as u64) else { continue };
+        let Some(shared) = lane.checked_mul(lanes as u64) else { continue };
+        if shared.checked_add(work).is_some_and(|total| total <= room) && shared <= storage_limit {
             return Some((lanes, shared, work));
         }
     }
@@ -287,6 +290,12 @@ pub fn reserve_link(
 /// The export renderers still need their full working set.
 pub fn reserve_foreground_export(luid: Option<[u8; 8]>, integrated: bool, frame: u64, double: bool) -> Result<(usize, Arc<dyn Send + Sync>), String> {
     reserve(luid, integrated, Buffers::Foreground { frame }, true, double)
+}
+
+/// Reserve up to two independent foreground renderers and their finished images.
+/// The caller checks host memory before requesting parallel GPU work.
+pub fn reserve_parallel_foreground_export(luid: Option<[u8; 8]>, integrated: bool, frame: u64) -> Result<(usize, Arc<dyn Send + Sync>), String> {
+    reserve(luid, integrated, Buffers::ParallelForeground { frame }, true, true)
 }
 
 fn reserve(luid: Option<[u8; 8]>, integrated: bool, buffers: Buffers, export: bool, double: bool) -> Result<(usize, Arc<dyn Send + Sync>), String> {
@@ -483,6 +492,24 @@ mod tests {
         assert_eq!(request(0, Some(pair.1)), Some(single));
         assert_eq!(request(0, None), Some(single));
         assert_eq!(choose(None, None, 0, buffers, true, true), Some(single));
+    }
+
+    #[test]
+    fn parallel_foreground_export_requires_two_complete_renderers_or_charges_only_one() {
+        let card = Sample { budget: 4 * 1024 * MIB, usage: 512 * MIB, dedicated: 4 * 1024 * MIB };
+        let frame = 1920 * 1080 * 16;
+        let single = choose(Some(card), Some(card.budget), 0, super::Buffers::Foreground { frame }, true, false).unwrap();
+        let buffers = super::Buffers::ParallelForeground { frame };
+        let request = |active, storage| choose(Some(card), storage, active, buffers, true, true);
+        let pair = request(0, Some(card.budget)).unwrap();
+        assert_eq!(pair, (2, single.1 * 2, single.2 * 2));
+        let available = card.room() - pair.1 - pair.2;
+        assert_eq!(request(available, Some(card.budget)), Some(pair));
+        assert_eq!(request(available + 1, Some(card.budget)), Some(single));
+        assert_eq!(request(0, Some(pair.1)), Some(single));
+        assert_eq!(request(0, None), Some(single));
+        assert_eq!(choose(None, None, 0, buffers, true, true), Some(single));
+        assert!(request(card.room() - single.1 - single.2 + 1, Some(card.budget)).is_none());
     }
 
     #[test]
