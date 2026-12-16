@@ -836,6 +836,41 @@ fn media_browser_navigation_import_and_columns() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The Media Browser opened on `folder` (whose `last` file shows once it is listed): its count line's numbers, and its
+/// words with the numbers taken out.
+fn media_browser_count_in(d: &mut Driver, folder: &std::path::Path, last: &str) -> (Vec<usize>, String) {
+    d.exec("mediaBrowser.navigate", json!({"path": folder.to_string_lossy()}));
+    d.frames(3);
+    d.wait_for(&format!("mediaBrowser.entry.{last}"));
+    let label = d.label("mediaBrowser.count");
+    let numbers = label.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+    (numbers, label.chars().filter(|c| !c.is_ascii_digit()).collect())
+}
+
+/// One listed file is counted in the singular: the words of the count line for one file differ from those for two.
+#[test]
+fn media_browser_count_of_one_file_is_singular() {
+    let dir = std::env::temp_dir().join(format!("fc-mb-ui-singular-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (one, two) = (dir.join("One"), dir.join("Two"));
+    let wav = filmcraft_media::wav::write_wav16(&[0.0; 9600], 2, 48_000);
+    for (folder, names) in [(&one, &["a-take.wav"][..]), (&two, &["a-take.wav", "b-take.wav"][..])] {
+        std::fs::create_dir_all(folder).unwrap();
+        for name in names {
+            std::fs::write(folder.join(name), &wav).unwrap();
+        }
+    }
+    let mut d = Driver::with(Session::default());
+    d.ok("ui.panel.show", json!({"panel": "MediaBrowser"}));
+    d.ok("ui.set", json!({"focused": "MediaBrowser"}));
+    let (single, single_words) = media_browser_count_in(&mut d, &one, "a-take.wav");
+    let (double, double_words) = media_browser_count_in(&mut d, &two, "b-take.wav");
+    assert_eq!(single, [1], "nothing selected: one file listed");
+    assert_eq!(double, [2], "nothing selected: two files listed");
+    assert_ne!(single_words, double_words, "one file is not counted as several: {single_words:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn media_browser_column_dragged_past_the_header_is_still_saved() {
     let dir = media_dir("resize-out");
