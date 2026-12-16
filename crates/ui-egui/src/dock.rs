@@ -984,22 +984,7 @@ impl LayoutExt for Layout {
     }
 
     fn open_side_panel(&mut self, panel: PanelKind) {
-        let docked = Layout::new(self.root.clone(), Vec::new());
-        let program_group = self.root.as_ref().and_then(|root| {
-            let mut group = None;
-            fn find(node: &Node<PanelKind>, group: &mut Option<Vec<PanelKind>>) {
-                match node {
-                    Node::Tabs { panels, .. } if panels.contains(&PanelKind::Program) => *group = Some(panels.clone()),
-                    Node::Split { first, second, .. } => {
-                        find(first, group);
-                        find(second, group);
-                    }
-                    _ => {}
-                }
-            }
-            find(root, &mut group);
-            group
-        });
+        let program_place = self.place(&PanelKind::Program);
         let anchor = [
             PanelKind::Properties,
             PanelKind::EssentialSound,
@@ -1011,8 +996,14 @@ impl LayoutExt for Layout {
             PanelKind::Timeline,
         ]
         .into_iter()
-        .filter(|candidate| *candidate != panel && docked.contains(candidate))
-        .find(|candidate| !program_group.as_ref().is_some_and(|group| group.contains(candidate)));
+        .filter(|candidate| *candidate != panel && self.is_docked(*candidate))
+        .find(|candidate| {
+            let Some(place) = self.place(candidate) else { return false };
+            if Some(&place) == program_place.as_ref() || self.opens_in_flyout(candidate) {
+                return false;
+            }
+            self.group(&place).is_none_or(|group| !group.minimized)
+        });
 
         if let Some(anchor) = anchor {
             self.open_near(panel, anchor);
@@ -1090,6 +1081,43 @@ mod tests {
         assert!(program_only.contains(&PanelKind::Program));
         assert!(program_only.contains(&PanelKind::Properties));
         assert!(!same_group(program_only.root.as_ref().unwrap(), PanelKind::Program, PanelKind::Properties));
+    }
+
+    #[test]
+    fn side_panels_skip_program_and_iconic_dock_groups_for_project() {
+        let dock_root: Node<PanelKind> = serde_json::from_value(serde_json::json!({
+            "Split": {
+                "axis": "X",
+                "size": {"Ratio": 0.5},
+                "first": {"Dock": {"side": "End", "columns": [{
+                    "groups": [{"panels": ["Program", "Properties"], "active": 0}],
+                    "iconic": false
+                }]}},
+                "second": {"Tabs": {"panels": ["Project"], "active": 0}}
+            }
+        }))
+        .unwrap();
+        let mut layout = Layout::new(Some(dock_root), Vec::new());
+        layout.open_side_panel(PanelKind::TextToSpeech);
+        assert_eq!(layout.place(&PanelKind::TextToSpeech), layout.place(&PanelKind::Project));
+        assert_ne!(layout.place(&PanelKind::TextToSpeech), layout.place(&PanelKind::Program));
+
+        let iconic_root: Node<PanelKind> = serde_json::from_value(serde_json::json!({
+            "Split": {
+                "axis": "X",
+                "size": {"Ratio": 0.5},
+                "first": {"Dock": {"side": "End", "columns": [{
+                    "groups": [{"panels": ["Properties"], "active": 0}],
+                    "iconic": true
+                }]}},
+                "second": {"Tabs": {"panels": ["Program", "Project"], "active": 0}}
+            }
+        }))
+        .unwrap();
+        let mut layout = Layout::new(Some(iconic_root), Vec::new());
+        layout.open_side_panel(PanelKind::TextToSpeech);
+        assert_eq!(layout.place(&PanelKind::TextToSpeech), layout.place(&PanelKind::Project));
+        assert_ne!(layout.place(&PanelKind::TextToSpeech), layout.place(&PanelKind::Properties));
     }
 
     #[test]
