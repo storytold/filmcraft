@@ -465,3 +465,38 @@ fn program_out_alone_back_times_the_source_range() {
         }
     }
 }
+
+/// A Program Out alone back-times a split edit by the channel the edit places that reaches
+/// furthest: with sound running past the picture, the sound ends at the end of the Out frame, and
+/// with sound not patched the picture does.
+#[test]
+fn program_out_alone_back_times_by_the_channels_placed() {
+    for sound_patched in [true, false] {
+        let mut s = Session::default();
+        s.execute("file.newSequence", json!({"name": "Test"})).unwrap();
+        let bars = s.execute("file.newBarsAndTone", json!({"seconds": 20.0})).unwrap()["item"].as_u64().unwrap();
+        s.execute("source.open", json!({"item": bars})).unwrap();
+        let r = s.sequence_rate();
+        s.execute("project.setMarks", json!({"item": bars, "in": r.tick_of(48).0, "out": r.tick_of(95).0})).unwrap();
+        // L-cut: the sound runs on past the picture's Out
+        s.execute("markers.markSplitAudioOut", json!({"target": "source", "time": r.tick_of(120).0})).unwrap();
+        s.execute("markers.markOut", json!({"frame": 300, "target": "program"})).unwrap();
+        s.execute("playhead.set", json!({"frame": 0})).unwrap();
+        if !sound_patched {
+            s.execute("timeline.toggleAllSourceAudio", json!({})).unwrap();
+        }
+        let q = s.active_sequence().unwrap();
+        let end = marked_end(q.mark_out, q.settings.frame_rate).unwrap();
+        s.execute("source.overwrite", json!({})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let v = q.video_tracks[0].items.first().unwrap();
+        let a = q.audio_tracks[0].items.first();
+        assert_eq!(a.is_some(), sound_patched);
+        if let Some(a) = a {
+            assert!(a.end() > v.end(), "the sound runs past the picture");
+            assert_eq!(a.end(), end, "the sound ends at the end of the Out frame");
+        } else {
+            assert_eq!(v.end(), end, "with sound not patched the picture ends at the end of the Out frame");
+        }
+    }
+}
