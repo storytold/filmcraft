@@ -193,4 +193,11 @@ fn a_mixed_selection_changes_only_its_unlocked_clips() {
         assert_ne!(q.find_item(open).unwrap().1.effects, before, "{id} changes the unlocked clip");
         assert_eq!(q.find_item(locked).unwrap().1.effects, kept, "{id} leaves the locked clip alone");
     }
+    // a Color Grading preset on a locked video clip and an unlocked sound clip has no clip left to
+    // change: it is refused without an undo step
+    let sound = s.active_sequence().unwrap().audio_tracks[0].items[0].id;
+    let (snap, undo_len) = (s.project.clone(), s.history.undo.len());
+    s.execute("lumetri.applyPreset", json!({"name": "Neutral Mono", "clips": [locked.0, sound.0]})).unwrap_err();
+    assert_eq!(*s.project, *snap, "the refused preset leaves the project unchanged");
+    assert_eq!(s.history.undo.len(), undo_len, "the refused preset adds no undo step");
 }
