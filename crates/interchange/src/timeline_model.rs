@@ -856,6 +856,17 @@ fn normalize_otio_clip(clip: &mut serde_json::Value, kind: film::TrackKind, bana
                     intrinsic.enabled = enabled;
                 } else {
                     let mut instance = def.instance();
+                    if def.id == "gaussian_blur" {
+                        // OTIO gives only a name here. Keep the original three controls
+                        // and neutral strength instead of opting into the new editor defaults.
+                        // Native metadata bypasses this path and keeps its values and keys.
+                        for id in ["uniform_blur", "thickness", "angle"] {
+                            instance.params.remove(id);
+                        }
+                        if let Some(amount) = instance.param_mut("blurriness") {
+                            amount.value = film::ParamValue::Float(0.0);
+                        }
+                    }
                     instance.enabled = enabled;
                     list.push(instance);
                 }
@@ -1689,6 +1700,34 @@ mod tests {
         let seq = imported.project.sequence(imported.sequences[0]).unwrap();
         let track = if kind == "Audio" { &seq.audio_tracks[0] } else { &seq.video_tracks[0] };
         (track.items[0].clone(), report)
+    }
+
+    #[test]
+    fn otio_name_only_blur_is_neutral_and_native_axes_remain_authoritative() {
+        use serde_json::json;
+        let mut fresh = film::find_effect("gaussian_blur").unwrap().instance();
+        assert_eq!(fresh.f64_at("blurriness", Tick::ZERO), 20.0);
+        assert!(fresh.uniform_blur());
+        let named = json!([{"OTIO_SCHEMA":"Effect.1","effect_name":"Gaussian Blur"}]);
+        let (clip, _) = import_external_otio(0, "Video", json!(null), named.clone(), json!({}));
+        let blur = clip.effect("gaussian_blur").unwrap();
+        assert!(blur.enabled);
+        assert_eq!(blur.f64_at("blurriness", Tick::ZERO), 0.0);
+        assert_eq!(blur.params.len(), 3);
+        assert!(blur.param("uniform_blur").is_none());
+        assert_eq!(blur.params["dimensions"].value, film::ParamValue::Choice(0));
+        assert_eq!(blur.params["repeat_edge"].value, film::ParamValue::Bool(false));
+
+        fresh.param_mut("uniform_blur").unwrap().value = film::ParamValue::Bool(false);
+        fresh.param_mut("thickness").unwrap().put_keyframe(Tick::ZERO, film::ParamValue::Float(39.0));
+        fresh.param_mut("angle").unwrap().value = film::ParamValue::Float(65.0);
+        let (native, _) = import_external_otio(0, "Video", json!(null), named, json!({"effects":[fresh]}));
+        assert_eq!(native.effect("gaussian_blur"), Some(&fresh));
+        let (disabled, _) =
+            import_external_otio(0, "Video", json!(null), json!([{"OTIO_SCHEMA":"Effect.1","effect_name":"gaussian_blur","enabled":false}]), json!({}));
+        let bypassed = disabled.effect("gaussian_blur").unwrap();
+        assert!(!bypassed.enabled);
+        assert_eq!(bypassed.params, blur.params);
     }
 
     #[test]

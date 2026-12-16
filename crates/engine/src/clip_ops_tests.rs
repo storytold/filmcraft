@@ -2033,6 +2033,67 @@ fn gaussian_blur_old_clip_keeps_its_dimensions_and_reset_model() {
 }
 
 #[test]
+fn gaussian_blur_dormant_keys_reject_direct_and_mixed_lane_edits() {
+    let mut s = demo();
+    let c = v1(&s)[0].id.0;
+    let start = clip(&s, c).start.0;
+    let name = "gaussian_blur";
+    s.execute("effects.apply", json!({"clips":[c],"effect":name})).unwrap();
+    let index = clip(&s, c).effects.iter().position(|e| e.effect == name).unwrap();
+    let set = |s: &mut Session, param: &str, value: serde_json::Value| {
+        s.execute("effects.setParam", json!({"clip":c,"effect":name,"param":param,"value":value})).unwrap();
+    };
+    set(&mut s, "uniform_blur", json!(false));
+    for param in ["thickness", "angle", "blurriness"] {
+        s.execute("effects.addKeyframe", json!({"clip":c,"effect":name,"param":param,"time":start})).unwrap();
+    }
+    let effect = |s: &Session| clip(s, c).effect(name).unwrap().clone();
+    let original = effect(&s);
+    let mt = original.params["angle"].keyframes[0].time.0;
+    let dt = TICKS_PER_SECOND / 2;
+    let lane = |param: &str| json!({"clip":c,"effect":index,"param":param,"time":mt});
+    for (control, disabled, enabled) in [("uniform_blur", json!(true), json!(false)), ("dimensions", json!(1), json!(0)), ("dimensions", json!(2), json!(0))] {
+        set(&mut s, control, disabled.clone());
+        let before = effect(&s);
+        let undo = s.history.undo.len();
+        for param in ["angle", "thickness"] {
+            let args = json!({"clip":c,"effect":name,"param":param,"time":start+dt,"mediaTime":mt,"to":mt+dt,"value":35.0,"interpolation":"hold"});
+            for cmd in [
+                "effects.addKeyframe",
+                "effects.setKeyframe",
+                "effects.moveKeyframe",
+                "effects.setInterpolation",
+                "effects.deleteKeyframe",
+                "effects.resetParam",
+            ] {
+                assert!(s.execute(cmd, args.clone()).is_err(), "{cmd} accepted {param} with {control} = {disabled}");
+            }
+            let keys = json!([lane("blurriness"), lane(param)]);
+            for (cmd, args) in [
+                ("effects.moveKeyframes", json!({"keyframes":keys,"delta":dt,"copy":true})),
+                ("effects.moveKeyframes", json!({"keyframes":keys,"delta":dt})),
+                ("effects.setInterpolation", json!({"keyframes":keys,"interpolation":"hold"})),
+                ("effects.deleteKeyframes", json!({"keyframes":keys})),
+            ] {
+                assert!(s.execute(cmd, args).is_err(), "{cmd} accepted {param} with {control} = {disabled}");
+            }
+            assert_eq!(effect(&s), before);
+            assert_eq!(s.history.undo.len(), undo);
+        }
+        set(&mut s, control, enabled);
+        assert_eq!(effect(&s), original);
+    }
+    s.execute("effects.setKeyframe", json!({"clip":c,"effect":index,"param":"angle","mediaTime":mt,"value":35.0})).unwrap();
+    assert_eq!(effect(&s).f64_at("angle", Tick(mt)), 35.0);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(effect(&s), original);
+    s.execute("effects.moveKeyframes", json!({"keyframes":[lane("angle"),lane("thickness")],"delta":dt})).unwrap();
+    assert_ne!(effect(&s), original);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(effect(&s), original);
+}
+
+#[test]
 fn gaussian_blur_link_is_one_undo_and_preserves_secondary_keys() {
     use filmcraft_project::ParamValue::{Bool, Float};
     let mut s = demo();

@@ -4273,6 +4273,9 @@ fn build() -> Vec<CommandSpec> {
                     _ => None,
                 }
                 .ok_or_else(|| bad("effects.resetParam", "no such effect on clip"))?;
+                if e.blur_control_inactive(&pid) {
+                    return Err(bad("effects.resetParam", "cannot reset an inactive Gaussian Blur control"));
+                }
                 if !reset_params(e, Some(&pid), frame, source, mt) {
                     return Err(bad("effects.resetParam", format!("no param `{pid}`")));
                 }
@@ -4756,8 +4759,11 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         } else {
             None
         };
-        let static_switch =
-            u64_p(p, "mask").is_none() && matches!((e.effect.as_str(), pid.as_str()), ("lens_distortion", "fill_alpha") | ("gaussian_blur", "uniform_blur"));
+        let effect_lane = u64_p(p, "mask").is_none();
+        if effect_lane {
+            crate::keyframe_move::check_axis_edit(e, &pid, "keyframe")?;
+        }
+        let static_switch = effect_lane && matches!((e.effect.as_str(), pid.as_str()), ("lens_distortion", "fill_alpha") | ("gaussian_blur", "uniform_blur"));
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
         match op {
             "add" => {

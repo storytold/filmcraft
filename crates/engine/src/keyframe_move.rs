@@ -26,12 +26,24 @@ struct Key {
 
 type Lane = (u64, usize, Option<usize>, String);
 
+/// Direct commands and multi-lane operations must preserve dormant tracks alike.
+/// A mask parameter belongs to the mask, regardless of its parent effect.
+pub(crate) fn check_axis_edit(effect: &filmcraft_project::EffectInstance, param: &str, command: &str) -> Result<()> {
+    if matches!(param, "angle" | "thickness") && effect.blur_control_inactive(param) {
+        return Err(bad(command, "choose both dimensions and unlink Gaussian Blur before editing its axis keys"));
+    }
+    Ok(())
+}
+
 fn param_mut<'a>(sequence: &'a mut Sequence, lane: &Lane, command: &str) -> Result<&'a mut Param> {
     let (_, it) = sequence.find_item_mut(ClipId(lane.0)).ok_or_else(|| bad(command, "clip does not exist"))?;
     let effect = it.effects.get_mut(lane.1).ok_or_else(|| bad(command, "effect does not exist"))?;
     match lane.2 {
         Some(mask) => effect.masks.get_mut(mask).and_then(|m| m.param_mut(&lane.3)),
-        None => effect.params.get_mut(&lane.3),
+        None => {
+            check_axis_edit(effect, &lane.3, command)?;
+            effect.params.get_mut(&lane.3)
+        }
     }
     .ok_or_else(|| bad(command, "parameter does not exist"))
 }
