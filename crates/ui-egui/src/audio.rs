@@ -52,7 +52,6 @@ const PREWARM_QUEUE_CAP: usize = 64;
 
 #[cfg(not(target_arch = "wasm32"))]
 struct WarmReq {
-    project: std::sync::Arc<filmcraft_project::Project>,
     item: filmcraft_project::ItemId,
     stream: usize,
     start_sample: i64,
@@ -90,7 +89,7 @@ fn should_warm_req(req: &WarmReq, state: &PrewarmState) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl AudioPrewarmer {
-    fn spawn(mut provider: filmcraft_engine::media_pool::PoolProvider) -> Option<Self> {
+    fn spawn(mut provider: filmcraft_engine::media_pool::PoolProvider, previews: std::sync::Arc<filmcraft_engine::previews::PreviewStore>) -> Option<Self> {
         let (tx, rx) = std::sync::mpsc::sync_channel::<WarmReq>(PREWARM_QUEUE_CAP);
         let state = std::sync::Arc::new(PrewarmState { cursor_ticks: std::sync::atomic::AtomicI64::new(0), stop: std::sync::atomic::AtomicBool::new(false) });
         let worker_state = std::sync::Arc::clone(&state);
@@ -106,8 +105,10 @@ impl AudioPrewarmer {
                     if !should_warm_req(&req, &worker_state) {
                         continue;
                     }
-                    if !std::sync::Arc::ptr_eq(&req.project, &provider.project) {
-                        provider.project = req.project;
+                    if let Some(latest) = previews.live.project()
+                        && !std::sync::Arc::ptr_eq(&latest, &provider.project)
+                    {
+                        provider.project = latest;
                     }
                     if let Some(src) = provider.source(req.item)
                         && src.info().has_audio()
@@ -120,7 +121,7 @@ impl AudioPrewarmer {
         Some(Self { tx, sent: std::collections::HashSet::new(), state })
     }
 
-    fn warm_upcoming(&mut self, project: &std::sync::Arc<filmcraft_project::Project>, seq: &filmcraft_project::Sequence, cursor_samples: i64, sr: u32) {
+    fn warm_upcoming(&mut self, seq: &filmcraft_project::Sequence, cursor_samples: i64, sr: u32) {
         if sr == 0 {
             return;
         }
@@ -141,14 +142,7 @@ impl AudioPrewarmer {
                 if self.sent.contains(&key) {
                     continue;
                 }
-                let req = WarmReq {
-                    project: std::sync::Arc::clone(project),
-                    item: it.item,
-                    stream: it.audio_stream,
-                    start_sample,
-                    sample_rate: sr,
-                    clip_end: it.end(),
-                };
+                let req = WarmReq { item: it.item, stream: it.audio_stream, start_sample, sample_rate: sr, clip_end: it.end() };
                 if self.tx.try_send(req).is_ok() {
                     self.sent.insert(key);
                 }
@@ -178,26 +172,26 @@ fn playback_mix_with_sources(
     update_sources: bool,
 ) -> impl FnMut(i64, &mut [f32], usize) + Send + 'static {
     let project = session.project.clone();
+    let previews = session.previews.clone();
+    previews.live.publish_project(project.clone());
     let mut provider = session.media.provider(project.clone(), session.services.clone());
     #[cfg(not(target_arch = "wasm32"))]
     let mut prewarmer = if update_sources {
-        let mut w = AudioPrewarmer::spawn(session.media.provider(project.clone(), session.services.clone()));
+        let mut w = AudioPrewarmer::spawn(session.media.provider(project.clone(), session.services.clone()), previews.clone());
         if let (Some(w), Some(seq)) = (w.as_mut(), project.sequence(seq_id)) {
             let seq_sr = seq.settings.sample_rate;
             let ph = session.playhead().to_units_floor(i64::from(seq_sr));
-            w.warm_upcoming(&project, seq, ph, seq_sr);
+            w.warm_upcoming(seq, ph, seq_sr);
         }
         w
     } else {
         None
     };
-    let previews = session.previews.clone();
     // Settings ▸ Audio Hardware ▸ Output Mapping
     let map = [session.prefs.audio_hardware.map_left, session.prefs.audio_hardware.map_right];
     // Preferences ▸ Audio ▸ 5.1 Mixdown Type: how a 5.1 Mix plays on a stereo device
     let mixdown = filmcraft_audio_dsp::channels::Mixdown::from_id(&session.prefs.audio.mixdown_type).unwrap_or_default();
     let cues = panels::voiceover::cues(session, sr);
-    previews.live.publish_project(project.clone());
     let mut resampler = None;
     move |cursor: i64, buf: &mut [f32], ch: usize| {
         // the newest project snapshot: mixer moves and other edits are heard while playing
@@ -216,7 +210,7 @@ fn playback_mix_with_sources(
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(w) = prewarmer.as_mut() {
             let seq_cursor = if seq_sr == sr || sr == 0 { cursor } else { (cursor as i128 * i128::from(seq_sr) / i128::from(sr)) as i64 };
-            w.warm_upcoming(&project, seq, seq_cursor, seq_sr);
+            w.warm_upcoming(seq, seq_cursor, seq_sr);
         }
         // a 5.1 Mix plays as six channels (L, R, C, LFE, Ls, Rs) on a device with at least six
         use filmcraft_audio_dsp::channels::Layout;
@@ -431,9 +425,9 @@ mod tests {
         let state = Arc::new(PrewarmState { cursor_ticks: AtomicI64::new(0), stop: AtomicBool::new(false) });
         let mut prewarmer = AudioPrewarmer { tx, sent: std::collections::HashSet::new(), state: Arc::clone(&state) };
         let seq = session.project.sequence(seq_id).unwrap();
-        prewarmer.warm_upcoming(&session.project, seq, 0, RATE);
+        prewarmer.warm_upcoming(seq, 0, RATE);
         // Second call at the same cursor must not enqueue duplicates.
-        prewarmer.warm_upcoming(&session.project, seq, 0, RATE);
+        prewarmer.warm_upcoming(seq, 0, RATE);
 
         let mut reqs = Vec::new();
         while let Ok(r) = rx.try_recv() {
