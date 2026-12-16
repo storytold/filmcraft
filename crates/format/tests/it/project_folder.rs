@@ -11,8 +11,46 @@ pub(super) fn fixture(name: &str) -> Vec<u8> {
     fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)).unwrap()
 }
 
+/// A pack/unpack move may need a different spelling for a file path to keep naming the same
+/// target. Leave every other field, and every path that needs no rebase or cannot be followed,
+/// subject to the exact migration comparison below.
+#[cfg(windows)]
+fn preserve_rebased_file_targets(actual: &Value, expected: &mut Value, source: &Path, output: &Path) {
+    use std::path::{Component, Prefix};
+
+    let drive = |path: &Path| {
+        path.components().find_map(|component| match component {
+            Component::Prefix(prefix) => match prefix.kind() {
+                Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => Some(drive.to_ascii_uppercase()),
+                _ => None,
+            },
+            _ => None,
+        })
+    };
+    if !matches!((drive(source), drive(output)), (Some(source), Some(output)) if source != output) {
+        return;
+    }
+    let item_ids: Vec<_> = expected["project"]["items"].as_object().unwrap().keys().cloned().collect();
+    for id in item_ids {
+        for field in ["media", "proxy"] {
+            let pointer = format!("/project/items/{id}/kind/Media/{field}/File/path");
+            let Some(expected_path) = expected.pointer(&pointer).and_then(Value::as_str) else { continue };
+            let Ok(source_target) = craft_docpath::resolve(expected_path, Some(source)) else { continue };
+            if craft_docpath::resolve(expected_path, Some(output)) == Ok(source_target.clone())
+                || craft_docpath::classify(expected_path) == craft_docpath::PathKind::Network
+            {
+                continue;
+            }
+
+            let actual_path = actual.pointer(&pointer).and_then(Value::as_str).unwrap_or_else(|| panic!("roundtrip removed rebased file path {pointer}"));
+            assert_eq!(craft_docpath::resolve(actual_path, Some(output)), Ok(source_target), "roundtrip changed the target of {pointer}");
+            *expected.pointer_mut(&pointer).unwrap() = Value::String(actual_path.to_owned());
+        }
+    }
+}
+
 #[test]
-fn legacy_roundtrips_match_ordinary_migration() {
+fn legacy_roundtrips_match_migration_and_preserve_file_targets() {
     let tmp = tempdir().unwrap();
     for entry in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")).unwrap() {
         let src = entry.unwrap().path();
@@ -24,11 +62,14 @@ fn legacy_roundtrips_match_ordinary_migration() {
         let bytes = fs::read(&src).unwrap();
         pack(&src, &folder, atomic_write_new).unwrap();
         unpack(&folder, &out).unwrap();
-        let result = fs::read(out).unwrap();
+        let result = fs::read(&out).unwrap();
         let schema = craft_fcproj_format::detect_bytes(&bytes).unwrap();
-        let expected = craft_fcproj_format::migrate_with(craft_fcproj_format::MIGRATIONS, serde_json::from_slice(&bytes).unwrap(), schema).unwrap();
-        assert_eq!(serde_json::from_slice::<Value>(&result).unwrap(), expected);
-        assert_eq!(filmcraft_format::decode(&result).unwrap().project, filmcraft_format::decode(&bytes).unwrap().project);
+        let mut expected = craft_fcproj_format::migrate_with(craft_fcproj_format::MIGRATIONS, serde_json::from_slice(&bytes).unwrap(), schema).unwrap();
+        assert_eq!(filmcraft_format::decode(&serde_json::to_vec(&expected).unwrap()).unwrap().project, filmcraft_format::decode(&bytes).unwrap().project);
+        let actual: Value = serde_json::from_slice(&result).unwrap();
+        #[cfg(windows)]
+        preserve_rebased_file_targets(&actual, &mut expected, &src, &out);
+        assert_eq!(actual, expected);
     }
 }
 
