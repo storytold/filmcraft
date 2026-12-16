@@ -640,11 +640,11 @@ fn install_preview_gpu(app: &mut FilmcraftApp, cc: &eframe::CreationContext<'_>)
         if let Some(enabled) = resident_nv12 {
             app.set_resident_nv12(enabled);
         }
+        // The source planes belong to the monitor device regardless of the
+        // encoder's output format. Even a software encoder can avoid uploading
+        // all source layers again. window_export checks for a Vulkan device.
         #[cfg(windows)]
-        if (filmcraft_export::linked_composition_required()
-            || (std::env::var("FILMCRAFT_MF_VULKAN").as_deref() == Ok("1")
-                && std::env::var("FILMCRAFT_GPU_NV12").as_deref() == Ok("1")
-                && resident_nv12_available))
+        if (filmcraft_export::linked_composition_required() || resident_nv12_available)
             && let Some(export) = app.window_export()
         {
             let _ = WINDOW_EXPORT.set(export);
