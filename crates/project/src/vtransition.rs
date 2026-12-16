@@ -48,6 +48,12 @@ pub const DIR_OPTS: &[&str] = &["From North", "From East", "From South", "From W
 const STRETCH_DIRECTIONS: &[&str] = &[DIR_OPTS[0], DIR_OPTS[1], DIR_OPTS[2], DIR_OPTS[3], "Custom"];
 /// Direction index that enables Stretch Wipe's angle.
 pub const STRETCH_CUSTOM: u32 = 4;
+
+/// Only an explicit Straight style switches from the historical wheel path.
+pub fn straight_roll(effect: &crate::EffectInstance) -> bool {
+    matches!(effect.param("style").map(|p| &p.value), Some(crate::ParamValue::Choice(1)))
+}
+
 /// Only an explicit perspective style opts a Plateau Wipe into projection.
 /// Earlier projects and presets have no style field.
 pub fn plateau_lift(effect: &crate::EffectInstance) -> bool {
@@ -307,7 +313,18 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
             vec![direction(), num("gap", "Gap", 40.0, 400.0, "px"), colour("gap_color", "Gap Color", [0.03, 0.03, 0.03, 1.0]), motion_blur()],
         ),
         tr("push", "Push", SLIDE, m, vec![direction(), motion_blur()]),
-        tr("roll", "Roll", SLIDE, m, vec![direction(), motion_blur()]),
+        tr(
+            "roll",
+            "Roll",
+            SLIDE,
+            m,
+            vec![
+                ch("style", "Style", &["Wheel", "Straight"], 1),
+                ch("direction", "Direction", DIR_OPTS, 0),
+                range("rolls", "Rolls", 2.0, 0.0, 5.0, ""),
+                num("motion_blur", "Motion Blur", 30.0, 100.0, "%"),
+            ],
+        ),
         tr("slide", "Slide", SLIDE, m, vec![direction(), motion_blur()]),
         tr("split", "Split", SLIDE, m, vec![ch("orientation", "Orientation", AXIS_OPTS, 0), motion_blur()]),
         tr("stretch", "Stretch", SLIDE, m, vec![direction()]),

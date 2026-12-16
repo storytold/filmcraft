@@ -141,7 +141,7 @@ pub(super) fn popup(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId,
 fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'static str) {
     use filmcraft_project::{
         ParamValue::{Bool, Choice},
-        vtransition::{STRETCH_CUSTOM, plateau_lift, plateau_step_field},
+        vtransition::{STRETCH_CUSTOM, plateau_lift, plateau_step_field, straight_roll},
     };
     let Some((x, align, max_frames)) = lookup(app, id) else { return };
     let Some(seq) = app.session.active_sequence() else { return };
@@ -215,6 +215,9 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
         Divider::horizontal().show(ui);
         let plateau = x.effect.effect == "plateau_wipe";
         for pd in def.map(|d| d.params.as_slice()).unwrap_or(&[]) {
+            if x.effect.effect == "roll" && pd.id == "rolls" && !straight_roll(&x.effect) {
+                continue;
+            }
             if plateau && pd.id != "style" && plateau_step_field(pd.id) == plateau_lift(&x.effect) {
                 continue;
             }
@@ -231,6 +234,7 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             if (x.effect.effect == "flicker" && matches!(pd.id, "hold_frames" | "blend"))
                 || (iris && matches!(pd.id, "center" | "roundness"))
                 || (plateau && matches!(pd.id, "lift_a" | "lift_b"))
+                || (x.effect.effect == "roll" && pd.id == "rolls")
             {
                 field = field.trailing(|ui, _| {
                     let name = format!("{} {label}", tl!("Reset"));
