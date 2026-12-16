@@ -596,6 +596,17 @@ impl VideoSamples for MxfVideo<'_> {
         self.src.file.read_sample(&self.src.bytes, self.track, i).map_err(|e| CodecError::Container(e.to_string()))
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        self.decoder(make_video_decoder)
+    }
+    fn make_exact_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        self.decoder(crate::exact_video_decoder)
+    }
+}
+
+impl MxfVideo<'_> {
+    /// The track's decoder, with `registered` making the ones that go through the registered
+    /// factories ([`make_video_decoder`], or [`crate::exact_video_decoder`] for exact pictures).
+    fn decoder(&self, registered: fn(&SampleEntry) -> crate::Result<Box<dyn VideoDecoder>>) -> crate::Result<Box<dyn VideoDecoder>> {
         if let Some(why) = &self.src.unsupported {
             return Err(CodecError::Unsupported(why.clone()));
         }
@@ -605,8 +616,8 @@ impl VideoSamples for MxfVideo<'_> {
         match t.codec {
             Codec::Avc { .. } => Ok(Box::new(crate::video::H264Decoder::annexb())),
             Codec::Mpeg2 => Ok(Box::new(crate::video::Mpeg2Decoder::new(self.src.mpeg2_header.clone()))),
-            Codec::Vc3 => make_video_decoder(&SampleEntry::dnx(FourCc(*b"AVdh"), w, h)),
-            Codec::ProRes { profile } => make_video_decoder(&SampleEntry::prores(prores_fourcc(profile), w, h)),
+            Codec::Vc3 => registered(&SampleEntry::dnx(FourCc(*b"AVdh"), w, h)),
+            Codec::ProRes { profile } => registered(&SampleEntry::prores(prores_fourcc(profile), w, h)),
             other => Err(CodecError::Unsupported(format!("{} video in MXF", other.name()))),
         }
     }

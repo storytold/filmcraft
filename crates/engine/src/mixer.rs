@@ -911,10 +911,7 @@ fn set_insert(s: &mut Session, p: &Value) -> Result<Value> {
                         e.params.insert(k.clone(), filmcraft_project::Param::new(d.default.clone()));
                     }
                     // a hidden per-instance flag is not a parameter, so an edit can't flip it
-                    if e.def().is_some_and(|d| d.param(k).is_none()) {
-                        return Err(bad("mixer.setInsert", format!("no parameter `{k}`")));
-                    }
-                    let par = e.param_mut(k).ok_or_else(|| bad("mixer.setInsert", format!("no parameter `{k}`")))?;
+                    let par = e.declared_param_mut(k).ok_or_else(|| bad("mixer.setInsert", format!("no parameter `{k}`")))?;
                     par.value = match (&par.value, v) {
                         (ParamValue::Bool(_), Value::Bool(b)) => ParamValue::Bool(*b),
                         (ParamValue::Choice(_), v) => ParamValue::Choice(v.as_u64().unwrap_or(0) as u32),
@@ -1186,7 +1183,7 @@ fn clip_set(s: &mut Session, p: &Value) -> Result<Value> {
         let (_, it) = seq.find_item_mut(clip).ok_or_else(|| bad("clipMixer.set", "no such clip"))?;
         let mt = it.source_time_at(t.clamp(it.start, it.end()));
         let e = it.effect_mut(&effect).ok_or_else(|| bad("clipMixer.set", format!("the clip has no `{effect}` effect")))?;
-        let par = e.param_mut(&param).ok_or_else(|| bad("clipMixer.set", format!("no parameter `{param}`")))?;
+        let par = e.declared_param_mut(&param).ok_or_else(|| bad("clipMixer.set", format!("no parameter `{param}`")))?;
         let v = if param == "level" { v.clamp(FADER_MIN_DB, FADER_MAX_DB) } else { v.clamp(-100.0, 100.0) };
         if kf || par.is_animated() {
             par.put_keyframe(mt, ParamValue::Float(v));

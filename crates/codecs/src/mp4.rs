@@ -102,7 +102,8 @@ pub struct Mp4Source {
 }
 
 pub fn sniff(b: &[u8]) -> bool {
-    b.len() >= 12 && matches!(&b[4..8], b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free" | b"skip")
+    // The streaming and in-memory openers both run before the built-in still decoder.
+    b.len() >= 12 && matches!(&b[4..8], b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free" | b"skip") && !filmcraft_media::still::avif::sniff(b)
 }
 
 /// How many of a track's samples, in decode order, the file holds: all of them up to the last whose
@@ -572,10 +573,18 @@ impl VideoSamples for Mp4Video<'_> {
         Some(u64::from(self.src.file.tracks.get(self.track)?.samples.get(i)?.size))
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
-        // Made from the same description the information is read from: the one the samples name
-        let track = &self.src.file.tracks[self.track];
-        let entry = track.decoded_entry().ok_or_else(|| CodecError::Container("video track without a sample description".into()))?;
-        make_video_decoder(entry)
+        make_video_decoder(self.entry()?)
+    }
+    fn make_exact_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        crate::exact_video_decoder(self.entry()?)
+    }
+}
+
+impl Mp4Video<'_> {
+    /// The sample description a decoder is made from: the same one the information is read from,
+    /// which is the one the samples name.
+    fn entry(&self) -> crate::Result<&filmcraft_isobmff::SampleEntry> {
+        self.src.file.tracks[self.track].decoded_entry().ok_or_else(|| CodecError::Container("video track without a sample description".into()))
     }
 }
 
