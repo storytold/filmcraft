@@ -668,6 +668,7 @@ impl VideoDecoder for VtDecoder {
                 return Ok(Vec::new());
             }
         }
+        let first = self.first;
         self.first = false;
         if self.session.is_none() {
             // The key frame's own header is authoritative for a frame-coded stream: it fixes the
@@ -700,6 +701,18 @@ impl VideoDecoder for VtDecoder {
         }
         let Some(session) = self.session.as_ref() else {
             return Err(CodecError::Decode("no VideoToolbox session".into()));
+        };
+        // A run may start at an AV1 key frame without a sequence header of its own: `av1C`'s goes
+        // in front, as in the Media Foundation decoder.
+        let with_header;
+        let sample = match &self.info {
+            StreamInfo::Frame(info)
+                if first && info.codec == FrameCodec::Av1 && !sample.is_empty() && !info.config_obus.is_empty() && !info.carries_sequence_header(sample) =>
+            {
+                with_header = [info.config_obus.as_slice(), sample].concat();
+                with_header.as_slice()
+            }
+            _ => sample,
         };
         session.submit(sample, pts).map_err(CodecError::Decode)?;
         self.in_flight.push(pts);

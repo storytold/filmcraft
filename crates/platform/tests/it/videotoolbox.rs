@@ -113,6 +113,61 @@ fn a_keyframe_seek_returns_its_picture_without_later_samples() {
     }
 }
 
+/// The OBUs of an AV1 sample, `(type, bytes with header and size field)`.
+fn av1_obus(data: &[u8]) -> Vec<(u8, &[u8])> {
+    let mut out = Vec::new();
+    let mut pos = 0;
+    while let Some(&h) = data.get(pos) {
+        let mut p = pos + 1 + usize::from(h & 4 != 0);
+        let end = if h & 2 != 0 {
+            let (mut size, mut shift) = (0usize, 0u32);
+            loop {
+                let b = data[p];
+                p += 1;
+                size |= usize::from(b & 0x7f) << shift;
+                shift += 7;
+                if b & 0x80 == 0 {
+                    break;
+                }
+            }
+            p + size
+        } else {
+            data.len()
+        };
+        out.push(((h >> 3) & 0xf, &data[pos..end]));
+        pos = end;
+    }
+    out
+}
+
+/// A run that starts at a key frame without a sequence header of its own decodes from `av1C`'s:
+/// the header is stripped from every sample and put in the sample entry instead. (The test
+/// follows the one in #2608 by monomadic.)
+#[test]
+fn av1_key_frame_without_a_sequence_header_decodes_from_av1c() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    let Some(path) = named(&ff, "av1_main.mp4") else { return };
+    let s = read_stream(&path);
+    if hardware(&s).is_none() {
+        return;
+    }
+    // The stream's own header: an encoder's `av1C` may hold a provisional one (SVT-AV1's does).
+    let header = av1_obus(&s.samples[0].0).into_iter().find(|o| o.0 == 1).expect("the first sample has a sequence header").1.to_vec();
+    let mut entry = s.entry.clone();
+    let filmcraft_isobmff::CodecConfig::Av1(c) = &mut entry.codec else { panic!("an av1C entry") };
+    c.config_obus = header;
+    let stripped: Vec<(Vec<u8>, i64)> =
+        s.samples.iter().map(|(smp, pts)| (av1_obus(smp).into_iter().filter(|o| o.0 != 1).flat_map(|o| o.1.iter().copied()).collect(), *pts)).collect();
+    // without the hybrid decoder, so a software fallback cannot hide a failure
+    let mut hw = VtDecoder::new(stream_info(&entry)).unwrap();
+    let mut sw = software(&s);
+    assert_same("stripped av1_main.mp4", &decode_all(&mut hw, &stripped), &decode_all(sw.as_mut(), &s.samples));
+    let k = (1..s.samples.len()).find(|&i| s.sync[i]).expect("more than one GOP");
+    hw.reset();
+    sw.reset();
+    assert_same(&format!("stripped av1_main.mp4 from sample {k}"), &decode_all(&mut hw, &stripped[k..]), &decode_all(sw.as_mut(), &s.samples[k..]));
+}
+
 #[test]
 fn mid_stream_failure_continues_in_software() {
     let ff = filmcraft_testkit::require_ffmpeg!();
