@@ -5700,6 +5700,11 @@ pub fn preview_transition(s: &Session, p: &Value, kind: TrackKind) -> Result<(Tr
     if q.track(track).is_some_and(|tr| tr.locked) {
         return Err(edit::EditError::Locked.into());
     }
+    // dropped over a transition on this cut: the new one keeps that one's length unless a length is asked for
+    let dur = match q.track(track).and_then(|tr| tr.transitions.iter().find(|old| old.from == from && old.to == to)) {
+        Some(old) if p.get("frames").and_then(Value::as_i64).is_none() => old.duration,
+        _ => dur,
+    };
     // A transition has to fit the clips around its cut: `edit::transitions::set_span` keeps that
     // invariant when one is resized, but nothing limited the duration when a transition was
     // created, so a default longer than a short clip can hold went in unchecked (#3455). Clamp
