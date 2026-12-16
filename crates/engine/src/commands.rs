@@ -2629,10 +2629,10 @@ fn build() -> Vec<CommandSpec> {
                             return Err(edit::EditError::Locked.into());
                         }
                         // a Time Remapped clip's dialog shows its average speed (to two decimals): OK
-                        // without changing it (to pick a Time Interpolation) leaves the ramp alone
-                        let unchanged = unlocked
-                            .iter()
-                            .all(|c| q.find_item(*c).is_some_and(|(_, it)| it.is_remapped() && (it.speed.abs() - speed).abs() < 5e-5 && it.reverse == reverse));
+                        // without changing it (to pick a Time Interpolation) leaves the ramp alone, and
+                        // a linked sound that doesn't follow the ramp at its own speed
+                        let mut remapped = unlocked.iter().filter_map(|c| q.find_item(*c)).map(|(_, it)| it).filter(|it| it.is_remapped()).peekable();
+                        let unchanged = remapped.peek().is_some() && remapped.all(|it| (it.speed.abs() - speed).abs() < 5e-5 && it.reverse == reverse);
                         if !unchanged {
                             edit::set_speed_group(q, &unlocked, speed, reverse, ripple, ctx)?;
                         }

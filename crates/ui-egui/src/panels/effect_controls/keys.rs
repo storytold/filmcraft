@@ -197,7 +197,7 @@ pub(crate) fn apply(app: &mut FilmcraftApp, keys: &KeyEvents, refs: &[KeyframeRe
     if let Some(r) = keys.clicked.and_then(find)
         && let Some((_, it)) = app.session.active_sequence().and_then(|s| s.find_item(ClipId(r.clip)))
     {
-        let time = super::timeline_time_of(it, r.time);
+        let time = super::playhead_at_key(app, it, r.time);
         if let Err(e) = app.session.execute("playhead.set", json!({"time": time.0})) {
             app.ui.status = e.to_string();
         }

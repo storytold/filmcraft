@@ -7,7 +7,7 @@
 
 use craft::behavior::GestureId;
 use craft::timeline::ValueKey;
-use filmcraft_project::{ClipId, Param, ParamValue, TrackItem};
+use filmcraft_project::{ClipId, EffectInstance, Param, ParamValue, TrackItem};
 use filmcraft_time::{FrameRate, Tick};
 
 use super::mixer::{FADER_RANGE, FADER_SCALE};
@@ -18,24 +18,35 @@ fn level(it: &TrackItem) -> Option<&Param> {
 }
 
 /// The level (dB) the clip plays at timeline time `t`.
+#[cfg(test)]
 fn level_at(it: &TrackItem, t: Tick) -> f64 {
     level(it).map_or(0.0, |p| p.f64_at(it.source_time_at(t)))
+}
+
+/// The clip's Volume, unless it is off or bypassed.
+fn playing_volume(it: &TrackItem) -> Option<&EffectInstance> {
+    it.effect("volume").filter(|e| e.enabled && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false))
 }
 
 /// The clip's Volume as a gain at timeline time `t`, for its waveform (1 when Volume is off or
 /// bypassed, as the mixer plays it).
 pub fn gain_at(it: &TrackItem, t: Tick) -> f32 {
-    match it.effect("volume").filter(|e| e.enabled && !e.param("bypass").and_then(|p| p.value.as_bool()).unwrap_or(false)) {
+    match playing_volume(it) {
         Some(e) => filmcraft_render::audio::db_to_gain(e.f64_at("level", it.source_time_at(t))),
         None => 1.0,
     }
 }
 
 /// Evaluate unanimated gain once per visible waveform. For animated
-/// volume, preserve source-time mapping, interpolation and bypass rules.
+/// volume, preserve source-time mapping, interpolation and bypass rules, with
+/// one clock for all its pixels (a remapped clip's speed curve is costly to build).
 pub(super) fn waveform_gain(it: &TrackItem) -> impl Fn(Tick) -> f32 + '_ {
     let constant = level(it).is_none_or(|p| p.keyframes.is_empty()).then(|| gain_at(it, it.start));
-    move |t| constant.unwrap_or_else(|| gain_at(it, t))
+    let animated = playing_volume(it).filter(|_| constant.is_none()).map(|e| (e, it.source_clock()));
+    move |t| match &animated {
+        Some((e, clock)) => filmcraft_render::audio::db_to_gain(e.f64_at("level", clock.at(t))),
+        None => constant.unwrap_or(1.0),
+    }
 }
 
 /// Timeline time of media time `m`, the inverse of [`TrackItem::moving_source_time_at`].
@@ -73,7 +84,7 @@ pub(super) fn clip_line(it: &TrackItem) -> Option<LineData> {
     // Two endpoints exactly describe a constant level. Check the source
     // curve, since keys outside the trim can still shape the visible line.
     if param.keyframes.is_empty() {
-        let y = position(level_at(it, it.start));
+        let y = position(param.f64_at(it.source_time_at(it.start)));
         let mut points = vec![(it.start, y)];
         if end != it.start {
             points.push((end, y));
@@ -83,7 +94,8 @@ pub(super) fn clip_line(it: &TrackItem) -> Option<LineData> {
     let keys: Vec<ValueKey> = shown_keys(it).map(|(t, k)| ValueKey::new(t, position(k.value.as_f64().unwrap_or(0.0)))).collect();
     let mut anchors = vec![it.start, end];
     anchors.extend(keys.iter().map(|k| k.at));
-    let points = sampled(anchors, |t| position(level_at(it, t)));
+    let clock = it.source_clock();
+    let points = sampled(anchors, |t| position(param.f64_at(clock.at(t))));
     Some(LineData { points, keys, name: None, key: format!("timeline.clip.{}.volume", it.id.0) })
 }
 

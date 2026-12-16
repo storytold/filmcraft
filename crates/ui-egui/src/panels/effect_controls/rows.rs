@@ -61,7 +61,7 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
     for idx in order {
         let e = &it.effects[idx];
         let Some(def) = e.def() else { continue };
-        if super::follows_picture(kind, e) {
+        if super::follows_picture(app, it, kind, e) {
             continue;
         }
         let separator = if def.intrinsic {
@@ -93,6 +93,10 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
         // Emit each group at its first member. Extensions can append more members after other groups.
         let mut seen = std::collections::HashSet::new();
         for pd in &def.params {
+            // Remap Audio is the picture's choice: a sound with a speed curve of its own has no use for it
+            if kind == TrackKind::Audio && e.effect == "time_remap" && pd.id == "audio" {
+                continue;
+            }
             let Some(group) = pd.group else {
                 param_row(app, b, ParamAt { clip, it, idx, e, mask: None, pd }, mt);
                 continue;

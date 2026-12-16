@@ -88,10 +88,13 @@ pub(crate) fn key_or_now(app: &FilmcraftApp, it: &TrackItem, param: &filmcraft_p
     it.keyframe_near(param, mt, app.session.sequence_rate().frame_duration()).unwrap_or(mt)
 }
 
-/// Whether the panel leaves effect `e` of a clip on a `kind` track out: a sound's copy of its picture's Time Remapping
-/// follows the picture's and is edited there.
-pub(crate) fn follows_picture(kind: TrackKind, e: &EffectInstance) -> bool {
-    kind == TrackKind::Audio && e.def().is_some_and(|d| d.kind == filmcraft_project::EffectKind::Video)
+/// Whether the panel leaves effect `e` of clip `it` on a `kind` track out: a sound's copy of its picture's Time Remapping
+/// follows the picture's and is edited there. A sound unlinked from that picture keeps the curve as its own.
+pub(crate) fn follows_picture(app: &FilmcraftApp, it: &TrackItem, kind: TrackKind, e: &EffectInstance) -> bool {
+    let Some(link) = it.link.filter(|_| kind == TrackKind::Audio && e.effect == "time_remap") else { return false };
+    app.session
+        .active_sequence()
+        .is_some_and(|q| q.video_tracks.iter().flat_map(|t| &t.items).any(|p| p.link == Some(link) && p.item == it.item && p.is_remapped() && p.remaps_audio()))
 }
 
 /// The clip's media time the panel shows its values at: the playhead's, held inside the clip.
@@ -110,7 +113,7 @@ pub(crate) fn select_all_keyframes(app: &mut FilmcraftApp) -> bool {
     let ph = app.session.playhead();
     for (clip, it, kind) in selected_clips(app) {
         let mt = effect_time_now(&it, ph);
-        for (effect, e) in it.effects.iter().enumerate().filter(|(_, e)| !follows_picture(kind, e)) {
+        for (effect, e) in it.effects.iter().enumerate().filter(|(_, e)| !follows_picture(app, &it, kind, e)) {
             let key = |param: &str, mask, time| KeyframeRef { clip: clip.0, effect, param: param.to_string(), mask, time };
             for (param, p) in &e.params {
                 if p.keyframes.is_empty() {

@@ -64,8 +64,9 @@ fn on_keyframe(d: &Driver, clip: &Clip) -> bool {
 }
 
 /// Press on the Speed value and drag it `px` to the left in `steps` moves, checking after every move
-/// that the speed only went down; returns the keyframe values seen.
-fn drag_speed_left(d: &mut Driver, clip: &Clip, px: f32, steps: usize) -> Vec<f64> {
+/// that the speed being dragged, the last keyframe's, only went down from `from_value`; returns the
+/// values seen.
+fn drag_speed_left(d: &mut Driver, clip: &Clip, from_value: f64, px: f32, steps: usize) -> Vec<f64> {
     let r = d.rect(VALUE);
     let from = egui::pos2((r[0] + r[2] / 2.0) as f32, (r[1] + r[3] / 2.0) as f32);
     let none = egui::Modifiers::NONE;
@@ -78,11 +79,10 @@ fn drag_speed_left(d: &mut Driver, clip: &Clip, px: f32, steps: usize) -> Vec<f6
         d.harness.input_mut().events.push(egui::Event::PointerMoved(from - egui::vec2(px * i as f32 / steps as f32, 0.0)));
         d.frames(2);
         let p = speed(d, clip);
-        let lowest = p.keyframes.iter().filter_map(|k| k.value.as_f64()).fold(f64::MAX, f64::min);
-        if let Some(&last) = seen.last() {
-            assert!(lowest <= last + 1e-9, "step {i}: the speed went back up from {last} to {lowest}");
-        }
-        seen.push(lowest);
+        let now = p.keyframes.last().and_then(|k| k.value.as_f64()).unwrap();
+        let last = seen.last().copied().unwrap_or(from_value);
+        assert!(now <= last + 1e-9, "step {i}: the speed went back up from {last} to {now}");
+        seen.push(now);
     }
     let to = from - egui::vec2(px, 0.0);
     d.harness.input_mut().events.push(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: none });
@@ -100,7 +100,7 @@ fn dragging_the_speed_edits_one_keyframe_and_keeps_the_playhead_on_it() {
     assert_eq!(speed(&d, &clip).keyframes.len(), 1);
     d.seek(2.0);
     let undo = d.undo_len();
-    let seen = drag_speed_left(&mut d, &clip, 120.0, 12);
+    let seen = drag_speed_left(&mut d, &clip, 100.0, 120.0, 12);
     let p = speed(&d, &clip);
     assert_eq!(p.keyframes.len(), 2, "one keyframe for the whole drag: {:?}", p.keyframes);
     assert!(*seen.last().unwrap() < 60.0, "the drag slowed it down: {seen:?}");
@@ -108,10 +108,10 @@ fn dragging_the_speed_edits_one_keyframe_and_keeps_the_playhead_on_it() {
     assert!(on_keyframe(&d, &clip), "the playhead stayed on the keyframe it changed");
     // a second drag carries on from that keyframe's value instead of starting a new keyframe
     let before = p.keyframes[1].value.as_f64().unwrap();
-    let seen = drag_speed_left(&mut d, &clip, 40.0, 4);
+    let seen = drag_speed_left(&mut d, &clip, before, 40.0, 4);
     let p = speed(&d, &clip);
     assert_eq!(p.keyframes.len(), 2, "{:?}", p.keyframes);
-    assert!(seen.iter().all(|v| *v <= before + 1e-9) && p.keyframes[1].value.as_f64().unwrap() < before);
+    assert!(seen.len() == 4 && p.keyframes[1].value.as_f64().unwrap() < before);
     assert!(on_keyframe(&d, &clip));
     // and the ◆ there removes it rather than adding one beside it
     d.click("effectControls.time_remap.speed.addKeyframe");
@@ -187,4 +187,30 @@ fn an_older_clip_shows_remap_audio_and_the_sounds_copy_stays_hidden() {
     d.frames(2);
     assert!(!d.app().ui.keyframe_selection.is_empty(), "Select All selects the picture's keyframes");
     assert!(d.app().ui.keyframe_selection.iter().all(|k| k.clip == clip.id), "Select All leaves the sound's copy alone");
+}
+
+/// A sound unlinked from its remapped picture keeps the speed curve as its own, so Effect Controls shows it; it has no
+/// Remap Audio, which is a picture's choice about its sound.
+#[test]
+fn an_unlinked_sound_shows_its_speed_curve() {
+    const GROUP: &str = "effectControls.effect.time_remap";
+    let (mut d, clip) = Driver::demo();
+    d.exec("effects.setParam", json!({"clip": clip.id, "effect": "time_remap", "param": "audio", "value": true}));
+    d.seek(0.5);
+    d.exec("effects.setParam", json!({"clip": clip.id, "effect": "time_remap", "param": "speed", "value": 80.0, "keyframe": true}));
+    let sound = {
+        let q = d.harness.state().session.active_sequence().unwrap();
+        q.audio_tracks.iter().flat_map(|t| &t.items).find(|i| i.is_remapped()).expect("the sound follows").id.0
+    };
+    // only the sound selected, still linked: its copy is the picture's to edit
+    d.exec("sequence.linkedSelection", json!({"on": false}));
+    d.exec("timeline.select", json!({"clips": [sound]}));
+    d.frames(3);
+    assert!(d.element_rect(GROUP).is_none(), "a linked sound's copy is hidden");
+    d.exec("clip.link", json!({"clips": [clip.id, sound]}));
+    d.exec("timeline.select", json!({"clips": [sound]}));
+    d.frames(3);
+    d.reveal(VALUE);
+    assert!(d.element_rect(GROUP).is_some(), "an unlinked sound's curve is shown");
+    assert!(d.element_rect("effectControls.time_remap.audio").is_none(), "no Remap Audio on a sound");
 }

@@ -8,10 +8,13 @@ use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Result, Session, commands::bad};
+use crate::{Result, Session, commands::bad, keyframe_remap::RemapMove};
 
 const COMMAND: &str = "effects.moveKeyframes";
 const MAX_KEYS: usize = 4096;
+/// Times a move is shortened to keep speed keys on the clip's media (each one takes off what was
+/// too much, so one or two do).
+const MAX_HOLD_BACKS: usize = 8;
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq, Hash)]
 #[serde(deny_unknown_fields)]
@@ -71,13 +74,16 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let a = it.moving_source_time_at(it.start);
         let b = it.moving_source_time_at(it.end() - frame);
-        if key.time < a.min(b) || key.time > a.max(b) {
+        // a speed change moves a remapped clip's keyframes off the frames, so one can sit past the
+        // start of the last frame
+        let last = if it.is_remapped() { it.moving_source_time_at(it.end() - Tick(1)) } else { b };
+        if key.time < a.min(last) || key.time > a.max(last) {
             return Err(bad(COMMAND, "keyframe is outside the visible clip range"));
         }
         // a remapped clip's keyframes move along its speed curve
         let (da, db) = if it.is_remapped() {
             let at = it.timeline_time_of(key.time);
-            ((it.start - at).0 as f64, (it.end() - frame - at).0 as f64)
+            ((it.start - at).0.min(0) as f64, (it.end() - frame - at).0.max(0) as f64)
         } else {
             ((a - key.time).0 as f64 / speed, (b - key.time).0 as f64 / speed)
         };
@@ -88,35 +94,82 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
     if low > high {
         return Err(bad(COMMAND, "keyframes have no common movement range"));
     }
-    let delta = requested.clamp(low, high);
-    if delta == 0 {
+    // the keys of each remapped clip, by their place in `keys`
+    let mut remapped: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    for (i, key) in keys.iter().enumerate() {
+        if q.find_item(ClipId(key.clip)).is_some_and(|(_, it)| it.is_remapped()) {
+            remapped.entry(key.clip).or_default().push(i);
+        }
+    }
+    let mut remaps = Vec::with_capacity(remapped.len());
+    for (clip, at) in &remapped {
+        let Some((_, it)) = q.find_item(ClipId(*clip)) else { continue };
+        let speed_effect = it.effects.iter().position(|e| e.effect == "time_remap");
+        let moved = at
+            .iter()
+            .filter_map(|&i| {
+                let (key, (k, _)) = (keys.get(i)?, saved.get(i)?);
+                Some((i, k.clone(), Some(key.effect) == speed_effect && key.mask.is_none() && key.param == "speed"))
+            })
+            .collect();
+        remaps.extend(RemapMove::new(it, frame, moved, copy));
+    }
+    // a speed key stays on media the clip shows, which can hold the whole selection back further
+    let mut delta = requested.clamp(low, high);
+    let mut fits = false;
+    for _ in 0..MAX_HOLD_BACKS {
+        let Some(less) = remaps.iter_mut().find_map(|r| r.place(delta).err()) else {
+            fits = true;
+            break;
+        };
+        // towards no move at all, never past it
+        delta = if delta > 0 { less.clamp(0, delta - 1) } else { less.clamp(delta + 1, 0) };
+        if delta == 0 {
+            break;
+        }
+    }
+    if delta == 0 || !fits {
         return Ok(json!({"delta":0,"keyframes":keys}));
     }
-    let mut lanes: BTreeMap<Lane, Vec<(Tick, Keyframe)>> = BTreeMap::new();
-    for (key, (mut k, speed)) in keys.iter_mut().zip(saved) {
-        let from = key.time;
-        k.time = match q.find_item(ClipId(key.clip)).map(|(_, it)| it).filter(|it| it.is_remapped()) {
-            Some(it) => it.moving_source_time_at(it.timeline_time_of(from) + Tick(delta)),
-            None => k.time + Tick((delta as f64 * speed).round() as i64),
-        };
-        key.time = k.time;
-        lanes.entry((key.clip, key.effect, key.mask, key.param.clone())).or_default().push((from, k));
+    let mut to: Vec<Tick> = saved.iter().map(|(k, speed)| k.time + Tick((delta as f64 * speed).round() as i64)).collect();
+    for (i, time) in remaps.iter().flat_map(RemapMove::placed) {
+        if let Some(t) = to.get_mut(i) {
+            *t = time;
+        }
+    }
+    let mut lanes: BTreeMap<Lane, Vec<(Tick, usize, Keyframe)>> = BTreeMap::new();
+    for (i, ((key, (k, _)), time)) in keys.iter().zip(saved).zip(to).enumerate() {
+        lanes.entry((key.clip, key.effect, key.mask, key.param.clone())).or_default().push((k.time, i, Keyframe { time, ..k }));
+    }
+    for moved in lanes.values_mut() {
+        // keys a tick or so apart can round to one media time where the clip plays slower: keep each
+        moved.sort_by_key(|(from, ..)| *from);
+        let mut last = None;
+        for (_, i, k) in moved.iter_mut() {
+            if let Some(last) = last.filter(|l| k.time <= *l) {
+                k.time = last + Tick(1);
+            }
+            last = Some(k.time);
+            if let Some(key) = keys.get_mut(*i) {
+                key.time = k.time;
+            }
+        }
     }
     let action = if copy { "Copy Keyframes" } else { "Move Keyframes" };
     s.edit_sequence(action, |sequence, _, _| {
         for (lane, moved) in lanes {
             let param = param_mut(sequence, &lane, COMMAND)?;
-            let to: HashSet<_> = moved.iter().map(|(_, k)| k.time).collect();
+            let to: HashSet<_> = moved.iter().map(|(_, _, k)| k.time).collect();
             if copy {
                 // When copying, keep originals intact and overwrite any colliding keyframes at destination.
                 param.keyframes.retain(|k| !to.contains(&k.time));
             } else {
-                let from: HashSet<_> = moved.iter().map(|(t, _)| *t).collect();
+                let from: HashSet<_> = moved.iter().map(|(t, ..)| *t).collect();
                 // Remove all originals before inserting any destination: selected keys can move into
                 // each other's old positions without overwriting a key still waiting to be moved.
                 param.keyframes.retain(|k| !from.contains(&k.time) && !to.contains(&k.time));
             }
-            param.keyframes.extend(moved.into_iter().map(|(_, k)| k));
+            param.keyframes.extend(moved.into_iter().map(|(_, _, k)| k));
             param.keyframes.sort_by_key(|k| k.time);
         }
         Ok(())

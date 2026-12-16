@@ -23,6 +23,8 @@
 //! when a project opens. Speed keyframes saved before Time Remapping played are kept but switched
 //! off there, so an older project opens as it played.
 
+use std::collections::HashMap;
+
 use filmcraft_project::{ClipId, EffectInstance, ItemId, Param, ParamValue, Sequence, Track, TrackItem, time_remap};
 use filmcraft_time::Tick;
 
@@ -31,13 +33,16 @@ use filmcraft_time::Tick;
 /// brought in line with their speeds). `frame` is the sequence's frame duration: the shortest a
 /// clip may become, and the grid a new length snaps to when it is only rounding away from it.
 pub fn follow_time_remapping(before: Option<&Sequence>, seq: &mut Sequence, frame: Tick) {
+    // the clips as they were, by id: this runs after every edit, on every clip
+    let before: HashMap<ClipId, &TrackItem> =
+        before.into_iter().flat_map(|b| b.video_tracks.iter().chain(&b.audio_tracks)).flat_map(|t| &t.items).map(|i| (i.id, i)).collect();
     // pictures whose Time Remapping the edit changed, for their linked sound: (link, source, the
     // picture, the speed its sound followed before the edit if Remap Audio was on). Only the edit's
     // own change counts: the static speed showing a new clip speed (Speed/Duration of the picture
     // alone) leaves the sound be.
     let mut changed: Vec<(u64, ItemId, TrackItem, Option<f64>)> = Vec::new();
     for tr in seq.video_tracks.iter_mut() {
-        follow_track(before, tr, frame, |it, old, edited| {
+        follow_track(&before, tr, frame, |it, old, edited| {
             if let (Some(link), true) = (it.link, edited) {
                 let followed = old.filter(|o| o.remaps_audio()).map(|o| o.speed.abs());
                 changed.push((link, it.item, it.clone(), followed));
@@ -45,7 +50,7 @@ pub fn follow_time_remapping(before: Option<&Sequence>, seq: &mut Sequence, fram
         });
     }
     for tr in seq.audio_tracks.iter_mut() {
-        follow_track(before, tr, frame, |_, _, _| {});
+        follow_track(&before, tr, frame, |_, _, _| {});
         if tr.locked {
             continue;
         }
@@ -54,33 +59,37 @@ pub fn follow_time_remapping(before: Option<&Sequence>, seq: &mut Sequence, fram
             let next_start = tr.items.get(i + 1).map_or(Tick::MAX, |n| n.start);
             let Some(it) = tr.items.get_mut(i) else { continue };
             let Some((_, _, picture, followed)) = changed.iter().find(|(link, item, ..)| it.link == Some(*link) && it.item == *item) else { continue };
-            let old = before.and_then(|b| b.find_item(it.id)).map(|(_, o)| o);
+            let old = before.get(&it.id).copied();
             if sync_sound(it, old, picture, *followed, next_start, frame) {
                 moved.push(it.id);
             }
         }
-        for id in moved {
-            crate::fades_follow_edges(tr, id);
-        }
+        transitions_follow(tr, moved, frame);
     }
 }
 
 /// [`follow`] every clip of a track; `seen` gets each clip (after), the clip before the edit and
 /// whether the edit changed its Time Remapping.
-fn follow_track(before: Option<&Sequence>, tr: &mut Track, frame: Tick, mut seen: impl FnMut(&TrackItem, Option<&TrackItem>, bool)) {
+fn follow_track(before: &HashMap<ClipId, &TrackItem>, tr: &mut Track, frame: Tick, mut seen: impl FnMut(&TrackItem, Option<&TrackItem>, bool)) {
     let mut moved: Vec<ClipId> = Vec::new();
     for i in 0..tr.items.len() {
         let next_start = tr.items.get(i + 1).map_or(Tick::MAX, |n| n.start);
         let Some(it) = tr.items.get_mut(i) else { continue };
-        let old = before.and_then(|b| b.find_item(it.id)).map(|(_, o)| o);
+        let old = before.get(&it.id).copied();
         let edited = old.is_some_and(|o| o.effect("time_remap").is_some() && o.effect("time_remap") != it.effect("time_remap"));
         if follow(it, old, next_start, frame) {
             moved.push(it.id);
         }
         seen(it, old, edited);
     }
+    transitions_follow(tr, moved, frame);
+}
+
+/// Fit the transitions of the clips whose length changed, as Speed/Duration without ripple does.
+fn transitions_follow(tr: &mut Track, moved: Vec<ClipId>, frame: Tick) {
     for id in moved {
         crate::fades_follow_edges(tr, id);
+        crate::transitions_stay_within_clips(tr, id, frame);
     }
 }
 

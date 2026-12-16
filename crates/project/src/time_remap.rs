@@ -21,10 +21,16 @@ pub const MIN_SPEED_PERCENT: f64 = 1.0;
 /// Fastest Time Remapping speed, in percent.
 pub const MAX_SPEED_PERCENT: f64 = 10_000.0;
 
-/// Straight pieces an eased segment between two keyframes is split into.
+/// Straight pieces an eased segment between two keyframes is split into, before the steep ones are
+/// split further.
 const STEPS: usize = 64;
 /// Most pieces in one curve, so a project with a great many keyframes stays cheap to play.
 const MAX_PIECES: usize = 16_384;
+/// A piece whose speed changes by more than this factor is halved: 1 / speed bends so sharply at
+/// the slow end of a steep ramp (1 % to 10 000 %) that even pieces miss most of its time there.
+const MAX_PIECE_RATIO: f64 = 1.1;
+/// Most times one piece is halved (a ramp over the whole speed range needs about 12).
+const MAX_HALVINGS: u32 = 20;
 
 /// The speed (media per timeline tick) a Time Remapping value in percent plays at.
 pub fn rate_of_percent(percent: f64) -> f64 {
@@ -66,6 +72,9 @@ impl TimeMap {
         let last = keys.last()?;
         let segments = keys.len() - 1;
         let steps = (MAX_PIECES / segments.max(1)).clamp(1, STEPS);
+        // pieces left for halving the steep ones
+        let mut spare = MAX_PIECES.saturating_sub(segments.saturating_mul(steps));
+        let mut halves: Vec<(f64, f64, u32)> = Vec::new();
         let mut knots = Vec::with_capacity(segments * steps + 1);
         let mut phi = 0.0;
         knots.push((first.time.0 as f64, phi));
@@ -81,9 +90,21 @@ impl TimeMap {
             for j in 1..=steps {
                 let m0 = ma + (mb - ma) * (j - 1) as f64 / steps as f64;
                 let m1 = if j == steps { mb } else { ma + (mb - ma) * j as f64 / steps as f64 };
-                // Simpson's rule for the integral of 1 / speed over the piece
-                phi += (m1 - m0) / 6.0 * (1.0 / rate(m0) + 4.0 / rate((m0 + m1) / 2.0) + 1.0 / rate(m1));
-                knots.push((m1, phi));
+                halves.push((m0, m1, 0));
+                while let Some((m0, m1, depth)) = halves.pop() {
+                    let mid = (m0 + m1) / 2.0;
+                    let (v0, v, v1) = (rate(m0), rate(mid), rate(m1));
+                    let ratio = v0.max(v).max(v1) / v0.min(v).min(v1);
+                    if ratio > MAX_PIECE_RATIO && depth < MAX_HALVINGS && spare > 0 {
+                        spare -= 1;
+                        halves.push((mid, m1, depth + 1));
+                        halves.push((m0, mid, depth + 1));
+                        continue;
+                    }
+                    // Simpson's rule for the integral of 1 / speed over the piece
+                    phi += (m1 - m0) / 6.0 * (1.0 / v0 + 4.0 / v + 1.0 / v1);
+                    knots.push((m1, phi));
+                }
             }
         }
         // tiny pieces can round to no step in media or in Φ: keep the knots strictly increasing
@@ -188,6 +209,18 @@ mod tests {
         let want = 2.0 * S as f64 * 3f64.ln() / 2.0;
         let got = m.span(Tick(0), Tick(2 * S));
         assert!((got - want).abs() / want < 1e-6, "{got} vs {want}");
+    }
+
+    #[test]
+    fn steep_ramps_match_their_integral() {
+        for (a, b) in [(1.0, 10_000.0), (10_000.0, 1.0), (1.0, 1000.0), (5.0, 2000.0), (10.0, 1000.0)] {
+            let m = TimeMap::from_param(&curve(&[(0, a, Interpolation::Linear), (10 * S, b, Interpolation::Linear)])).unwrap();
+            let (va, vb) = (a / 100.0, b / 100.0);
+            let want = 10.0 * S as f64 * (vb / va).ln() / (vb - va);
+            let got = m.span(Tick(0), Tick(10 * S));
+            assert!((got - want).abs() / want < 1e-5, "{a} % to {b} %: {got} vs {want}");
+            assert!(m.knots.len() < 512, "{a} % to {b} %: {} knots", m.knots.len());
+        }
     }
 
     #[test]

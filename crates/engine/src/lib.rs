@@ -30,6 +30,7 @@ pub mod graphics;
 pub mod interchange;
 pub mod keyboard;
 mod keyframe_move;
+mod keyframe_remap;
 pub mod marker_color_commands;
 mod marker_edit;
 mod marker_export;
@@ -1169,6 +1170,7 @@ impl Session {
         if outermost {
             self.command_origin = Some(id.to_string());
         }
+        let playhead = self.playhead();
         self.exec_depth += 1;
         // Last-resort guard: a panic in a command (a bug that escaped the never-crash rules)
         // becomes an error for the caller (UI, CLI, control channel, MCP) instead of taking the
@@ -1176,6 +1178,11 @@ impl Session {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, &params)))
             .unwrap_or_else(|_| Err(EngineError::Other(format!("internal error in `{id}` (see the crash log); the command did not complete"))));
         self.exec_depth -= 1;
+        // the user went elsewhere: the next speed change there is a keyframe of its own (a speed
+        // drag moves the playhead itself, and playback moves it without a command)
+        if id != "effects.setParam" && self.playhead() != playhead {
+            self.history.remap_anchor = None;
+        }
         if outermost {
             self.command_origin = None;
         }
