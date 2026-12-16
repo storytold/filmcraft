@@ -996,6 +996,9 @@ pub struct QueueItem {
     /// The version number in the file name, when Version Number put one there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version_number: Option<u32>,
+    /// An export of the item has started: a file at its path may be its own.
+    #[serde(skip)]
+    pub started: bool,
     /// The project as it was when the item was queued.
     #[serde(skip)]
     pub project: Arc<Project>,
@@ -1113,8 +1116,8 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
         };
         let it = s.export_queue.items[i].clone();
         // An automatic version number writes over no file: one that took the name while the item waited fails it, and
-        // the file stays as it is.
-        if s.export_queue.given.iter().any(|(_, item)| *item == Some(it.id)) && version_taken(s, &it.settings.path) {
+        // the file stays as it is. Once the item has started, the file there may be its own, and a retry writes it again.
+        if !it.started && s.export_queue.given.iter().any(|(_, item)| *item == Some(it.id)) && version_taken(s, &it.settings.path) {
             let x = &mut s.export_queue.items[i];
             x.status = QueueStatus::Failed;
             x.error = Some(format!("{} was made while the export waited in the queue; it is left as it is", file_name(&it.settings.path)));
@@ -1127,6 +1130,7 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
                 x.status = QueueStatus::Encoding;
                 x.job = Some(job);
                 x.error = None;
+                x.started = true;
             }
             Err(e) => {
                 let x = &mut s.export_queue.items[i];
@@ -1366,6 +1370,7 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
             error: None,
             reached: None,
             version_number: version.map(|version| version.number),
+            started: false,
             project: project.clone(),
         });
         ids.push(id);

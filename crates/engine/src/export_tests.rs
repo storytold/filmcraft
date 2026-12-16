@@ -1681,6 +1681,25 @@ fn a_queued_automatic_version_does_not_write_over_a_file_made_while_it_waited() 
     assert_eq!(item["status"], json!("failed"), "{item}");
 }
 
+/// A queued export with an automatic version number that has run is retried under its own name: the file it wrote is
+/// its own, not one made while it waited.
+#[test]
+fn a_finished_automatic_version_can_be_retried() {
+    let mut s = demo();
+    let dir = Scratch::new("version-queue-retry-own");
+    s.execute("export.queue.add", wav(dir.path("clip.wav"), json!({"versionNumber": true}))).unwrap();
+    let id = queue(&mut s).pop().unwrap()["id"].as_u64().unwrap();
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    let item = queue(&mut s).pop().unwrap();
+    assert_eq!(item["status"], json!("done"), "premise: it ran: {item}");
+    let path = item["path"].as_str().unwrap().to_string();
+    std::fs::write(&path, b"written before the retry").unwrap();
+    s.execute("export.queue.retry", json!({"id": id, "start": true, "wait": true})).unwrap();
+    let item = queue(&mut s).pop().unwrap();
+    assert_eq!((item["status"].clone(), item["path"].clone()), (json!("done"), json!(path)), "{item}");
+    assert_ne!(std::fs::read(&path).unwrap(), b"written before the retry", "the retry wrote its file again");
+}
+
 /// A name that fits without the version ending and not with it is refused before anything starts, with the reason;
 /// it is not reported as started and then failed when the file is made.
 #[test]
