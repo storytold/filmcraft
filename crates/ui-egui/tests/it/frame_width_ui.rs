@@ -163,3 +163,20 @@ fn the_width_key_is_changed_in_keyboard_shortcuts() {
     d.frames(3);
     assert!(d.timeline()[0] < 40.0 && d.tab("Program").is_some(), "the new key widens the frame");
 }
+
+/// A workspace change or a float of the widened frame ends the width maximize without the command: what automation
+/// reads then says no frame is maximized, across the width or whole.
+#[test]
+fn a_width_maximize_ended_another_way_leaves_no_width_mode() {
+    let ends = [("window.workspace.color", json!({})), ("window.panel.float", json!({"panel": "Timeline"}))];
+    for (end, params) in ends {
+        let mut d = Driver::demo();
+        d.toggle(COMMAND);
+        assert_eq!(d.ok("ui.docking", json!({}))["maximizedWidth"], true, "{end}: the Timeline is widened first");
+        d.ok("ui.menu.invoke", json!({"id": end, "params": params}));
+        d.frames(3);
+        let state = d.ok("ui.docking", json!({}));
+        assert_eq!(state["maximized"], Value::Null, "{end}: {state}");
+        assert_eq!(state["maximizedWidth"], false, "{end} ends the width mode too: {state}");
+    }
+}

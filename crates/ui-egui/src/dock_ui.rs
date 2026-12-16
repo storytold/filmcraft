@@ -296,7 +296,7 @@ impl FilmcraftApp {
         let _ = Arc::make_mut(&mut self.dock_live).apply_all(actions, false, |_| Permissions::ALL);
         self.sync_live();
         if relocating || self.ui.keys.maximized.is_some_and(|panel| !self.ui.dock.is_docked(panel)) {
-            self.ui.keys.maximized = None;
+            self.ui.keys.unmaximize();
         }
         Ok(())
     }

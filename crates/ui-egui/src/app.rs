@@ -400,7 +400,7 @@ impl FilmcraftApp {
                     let focused = self.ui.focused;
                     // a closed Source panel reopens, and another panel's maximize would hide it
                     if !cue && self.ui.keys.maximized.is_some_and(|p| p != PanelKind::Source) {
-                        self.ui.keys.maximized = None;
+                        self.ui.keys.unmaximize();
                     }
                     self.show_panel(PanelKind::Source);
                     // an opened clip takes the keys too, so Space plays it (#3669): key focus moves

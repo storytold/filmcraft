@@ -46,10 +46,18 @@ pub struct KeysState {
     /// `DockArea` prop `maximized`.
     pub maximized: Option<PanelKind>,
     /// The maximized frame takes the whole width of the window only (Maximize or Restore Active Frame Width): the
-    /// panels above and below it stay, the ones beside it step aside. Read only while `maximized` is set.
+    /// panels above and below it stay, the ones beside it step aside. False while `maximized` is not set.
     pub maximized_width: bool,
     /// Track heights before Expand / Minimize All Tracks (pressing again restores them).
     pub saved_heights: Option<[f32; 2]>,
+}
+
+impl KeysState {
+    /// The normal layout: no frame maximized, whole or across the width.
+    pub(crate) fn unmaximize(&mut self) {
+        self.maximized = None;
+        self.maximized_width = false;
+    }
 }
 
 macro_rules! uic {
