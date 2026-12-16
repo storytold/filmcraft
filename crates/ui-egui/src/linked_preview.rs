@@ -1,4 +1,4 @@
-//! Experimental Program monitor. Only metadata crosses the control pipe.
+//! Linked Program monitor. Preview never waits for a new renderer after export.
 //! Retain at most one submitted frame. While it runs, later paints simply
 //! replace the demand. A stale seek is retired without touching the display.
 use crate::{
@@ -8,7 +8,10 @@ use crate::{
 use filmcraft_time::{FrameRate, Tick};
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant, SystemTime};
+
+mod resume;
 
 use craft_gpu_link::Client;
 
@@ -107,10 +110,18 @@ struct Session {
     modified: SystemTime,
     checked: Instant,
 }
-type Reopen = fn() -> Result<(Client, PathBuf), String>;
+impl Session {
+    fn open((client, path): (Client, PathBuf)) -> Result<Self, String> {
+        let modified = path.metadata().and_then(|m| m.modified()).map_err(|e| e.to_string())?;
+        Ok(Self { client, wake_installed: false, path, modified, checked: Instant::now(), pending: None })
+    }
+}
+type OpenJob = Box<dyn FnOnce(&AtomicBool) -> Result<(Client, PathBuf), String> + Send>;
+type Reopen = fn() -> Option<OpenJob>;
 #[derive(Default)]
 pub(crate) struct Preview {
     reopen: Option<Reopen>,
+    opening: Option<resume::Opening<Session>>,
     suspended: bool,
     pauses: u64,
     resumes: u64,
@@ -225,7 +236,7 @@ impl Preview {
     pub fn stats(&self) -> Value {
         json!({"audioTwoFrameSteps":self.audio_jumps,"retainedPredictions":self.retained_predictions,"maxBoundaryOverrunMs":self.max_boundary_overrun.seconds()*1000.0,
                "discardedTiming":self.discarded.stats(),"coalescedSchedules":self.coalesced_schedules,"noPlanPolls":self.no_plan,"inexactPlanPolls":self.no_exact_plan,
-               "repliesWithoutPlan":self.replies_without_plan,"maxPaintGapNs":self.max_paint_gap_ns,"suspended":self.suspended,"pauses":self.pauses,"resumes":self.resumes,"late":self.late,"missedSteps":self.missed_steps,"playbackTiming":self.playback.stats(),"recoveryRequests":self.recoveries,"active":self.active(),"prefetched":self.prefetched,"submitted":self.submitted,"completed":self.completed,"shown":self.shown,
+               "repliesWithoutPlan":self.replies_without_plan,"maxPaintGapNs":self.max_paint_gap_ns,"suspended":self.suspended,"reopening":self.opening.is_some(),"pauses":self.pauses,"resumes":self.resumes,"late":self.late,"missedSteps":self.missed_steps,"playbackTiming":self.playback.stats(),"recoveryRequests":self.recoveries,"active":self.active(),"prefetched":self.prefetched,"submitted":self.submitted,"completed":self.completed,"shown":self.shown,
                "skipped":self.skipped,"failures":self.failures,"revision":self.revision,"shownRevision":self.shown_revision,
                "bytesPerDirection":self.bytes,"transport":self.session.as_ref().map(|s| if s.client.receives_frames() {"shared-device"}else{"local-wgpu"}),
                "ipcPayload":self.session.as_ref().map(|s| if s.client.receives_frames() {"none"}else{"parameters"}),
@@ -239,11 +250,8 @@ impl FilmcraftApp {
     pub(crate) fn prioritize_export(&mut self, exporting: bool, ctx: &egui::Context) {
         let Some(g) = self.gpu.as_mut() else { return };
         let Some(reopen) = g.link.reopen else { return };
-        if exporting == g.link.suspended {
-            return;
-        }
-        g.link.suspended = exporting;
-        if exporting {
+        if exporting && !g.link.suspended {
+            g.link.suspended = true;
             self.frames.stop_prefetch();
             g.link.last_paint = None;
             g.link.scheduled = None;
@@ -254,25 +262,64 @@ impl FilmcraftApp {
                 }
                 drop(s);
             }
-        } else {
-            // The callback retires the export worker before allocating the
-            // preview pair. Reopen from disk even if the playhead did not move.
-            g.last_key = None;
-            g.link.shown_revision = 0;
-            g.link.validation_hash = None;
-            let result = reopen();
-            if result.is_ok() {
-                g.link.resumes += 1;
-            }
-            self.install_preview(result, Some(reopen));
+            ctx.request_repaint();
         }
+        if !g.link.suspended {
+            return;
+        }
+
+        // Retain the last texture until the new session is ready. If another
+        // export starts during setup, drain that job before starting a fresh
+        // one. Never install a session opened for an earlier export.
+        let result = if let Some(opening) = &g.link.opening {
+            match opening.poll(exporting) {
+                resume::Progress::Pending => {
+                    ctx.request_repaint_after(Duration::from_millis(200));
+                    return;
+                }
+                resume::Progress::Superseded => {
+                    g.link.opening = None;
+                    ctx.request_repaint();
+                    return;
+                }
+                resume::Progress::Complete(result) => {
+                    g.link.opening = None;
+                    result
+                }
+            }
+        } else {
+            if exporting {
+                return;
+            }
+            let Some(work) = reopen() else {
+                // A background export still holds the session lock.
+                ctx.request_repaint_after(Duration::from_millis(50));
+                return;
+            };
+            let wake = ctx.clone();
+            match resume::Opening::start(move |cancelled| work(cancelled).and_then(Session::open), move || wake.request_repaint()) {
+                Ok(opening) => {
+                    g.link.opening = Some(opening);
+                    ctx.request_repaint_after(Duration::from_millis(200));
+                    return;
+                }
+                Err(error) => Err(error.to_string()),
+            }
+        };
+        g.link.suspended = false;
+        g.last_key = None;
+        g.link.shown_revision = 0;
+        g.link.validation_hash = None;
+        if result.is_ok() {
+            g.link.resumes += 1;
+        }
+        self.install_session(result, Some(reopen));
         ctx.request_repaint();
     }
     pub fn install_preview(&mut self, link: Result<(Client, PathBuf), String>, reopen: Option<Reopen>) {
-        let session = link.and_then(|(client, path)| {
-            let modified = path.metadata().and_then(|m| m.modified()).map_err(|e| e.to_string())?;
-            Ok(Session { client, wake_installed: false, path, modified, checked: Instant::now(), pending: None })
-        });
+        self.install_session(link.and_then(Session::open), reopen);
+    }
+    fn install_session(&mut self, session: Result<Session, String>, reopen: Option<Reopen>) {
         match (self.gpu.as_mut(), session) {
             (Some(g), Ok(s)) => {
                 g.link.session = Some(s);

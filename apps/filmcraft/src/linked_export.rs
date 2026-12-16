@@ -4,7 +4,10 @@ use super::graphics::{LinkAdapter, LinkSource, LinkedPreview, linked_worker};
 use craft_gpu_link::{Client, Host};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::{
+    Arc, Condvar, Mutex, OnceLock, PoisonError, TryLockError,
+    atomic::{AtomicBool, Ordering},
+};
 
 struct Config {
     host: Host,
@@ -141,12 +144,29 @@ pub(super) fn install(host: Host, adapter: LinkAdapter, worker: LinkSource, proj
 pub(super) fn installed() -> bool {
     CONFIG.get().is_some()
 }
-pub(super) fn resume() -> LinkedPreview {
-    shutdown();
-    let cfg = CONFIG.get().ok_or("linked preview unavailable")?;
-    let command = linked_worker(&cfg.worker, &cfg.project)?;
-    let client = Client::connect(cfg.host.clone(), command, cfg.adapter.admission()).map_err(|e| e.to_string())?;
-    Ok((client, cfg.project.clone()))
+type OpenJob = Box<dyn FnOnce(&AtomicBool) -> LinkedPreview + Send>;
+
+/// Detach the finished export before returning to the UI. A delayed worker
+/// must never call shutdown() on an export started after this frame.
+pub(super) fn resume() -> Option<OpenJob> {
+    let cfg = CONFIG.get()?;
+    let retired = match cfg.session.try_lock() {
+        Ok(mut current) => current.take(),
+        Err(TryLockError::WouldBlock) => return None,
+        Err(TryLockError::Poisoned(err)) => err.into_inner().take(),
+    };
+    Some(Box::new(move |cancelled| {
+        if let Some(session) = retired {
+            session.lanes.retire();
+        }
+        if cancelled.load(Ordering::Acquire) {
+            return Err("preview superseded by export".into());
+        }
+        let command = linked_worker(&cfg.worker, &cfg.project)?;
+        let client =
+            Client::connect_cancellable(cfg.host.clone(), command, || cancelled.load(Ordering::Acquire), cfg.adapter.admission()).map_err(|e| e.to_string())?;
+        Ok((client, cfg.project.clone()))
+    }))
 }
 
 pub(super) fn shutdown() {
@@ -161,10 +181,19 @@ pub(super) fn shutdown() {
     }
 }
 
-fn snapshot(path: &std::path::Path) -> Option<Vec<u8>> {
+fn snapshot(cfg: &Config) -> Option<Vec<u8>> {
     use std::io::Read;
-    let limit = 4 * 1024 * 1024;
-    let file = std::fs::File::open(path).ok()?;
+    // Match the selected EC loader. A finished scene can exceed the old
+    // template limit and must still export after a successful preview.
+    let limit = match &cfg.worker {
+        LinkSource::Renderer(..) => 16 * 1024 * 1024,
+        LinkSource::Worker(_) => 4 * 1024 * 1024,
+    };
+    let file = std::fs::File::open(&cfg.project).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > limit {
+        return None;
+    }
     let mut bytes = Vec::new();
     file.take(limit + 1).read_to_end(&mut bytes).ok()?;
     (bytes.len() as u64 <= limit).then_some(bytes)
@@ -178,7 +207,7 @@ pub(super) fn attach(mut renderer: filmcraft_gpu::ExportRenderer) -> Option<film
     let session = {
         let mut current = cfg.session.lock().ok()?;
         let modified = cfg.project.metadata().ok()?.modified().ok()?;
-        let contents = snapshot(&cfg.project)?;
+        let contents = snapshot(cfg)?;
         let reusable = current.as_ref().is_some_and(|s| !s.lanes.retired() && s.modified == modified && s.contents == contents);
         if !reusable {
             if let Some(old) = current.as_ref() {
@@ -223,8 +252,15 @@ pub(super) fn attach(mut renderer: filmcraft_gpu::ExportRenderer) -> Option<film
                 let double = std::env::var("FILMCRAFT_LINK_SLOTS").as_deref() == Ok("2");
                 let command = linked_worker(&cfg.worker, &cfg.project)?;
                 let host = cfg.host.clone().with_timing(std::env::var_os("FILMCRAFT_LINK_EXPORT_TIMING").map(PathBuf::from));
-                let clients = Client::connect_export(host, command, double, cfg.adapter.admission()).map_err(|e| e.to_string())?;
-                if clients.is_empty() || snapshot(&cfg.project).as_ref() != Some(&session.contents) {
+                let clients = Client::connect_export_cancellable(
+                    host,
+                    command,
+                    double,
+                    || filmcraft_export::render_cancelled() || session.lanes.retired(),
+                    cfg.adapter.admission(),
+                )
+                .map_err(|e| e.to_string())?;
+                if clients.is_empty() || snapshot(cfg).as_ref() != Some(&session.contents) {
                     return Err("linked project changed at startup".into());
                 }
                 filmcraft_gpu::export_renderer::timing::linked_start(started.elapsed());
