@@ -885,8 +885,20 @@ fn fx_run(@builtin(global_invocation_id) id: vec3<u32>) {
     let r = i32(u.i1.x);
     let repeat = u.i1.y != 0u;
     let inv = 1.0 / f32(2 * r + 1);
+    if n <= 0 { return; }
     var acc = vec4(0.0);
-    for (var i = -r; i <= r; i++) {
+    // Match box_row: bound initialization by the clipped line length.
+    var lo = -r;
+    var hi = r;
+    if rise > 0 && r >= n {
+        if repeat {
+            acc = ld(scan_point(start, line, lines, slope, vertical)) * f32(r)
+                + ld(scan_point(start + n - 1, line, lines, slope, vertical)) * f32(r + 1 - n);
+        }
+        lo = 0;
+        hi = n - 1;
+    }
+    for (var i = lo; i <= hi; i++) {
         if repeat || (i >= 0 && i < n) {
             let j = clamp(i, 0, n - 1);
             acc += ld(scan_point(start + j, line, lines, slope, vertical));

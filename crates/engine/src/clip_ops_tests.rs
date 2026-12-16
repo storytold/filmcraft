@@ -2047,6 +2047,9 @@ fn gaussian_blur_link_is_one_undo_and_preserves_secondary_keys() {
     let initial = get(&s);
     assert_eq!(initial.params["blurriness"].value, Float(20.0));
     assert_eq!(initial.params["uniform_blur"].value, Bool(true));
+    let key = json!({"clip":c,"effect":"gaussian_blur","param":"uniform_blur","value":false});
+    assert!(s.execute("effects.addKeyframe", key).is_err());
+    assert_eq!(get(&s), initial);
     for name in ["thickness", "angle", "uniform_blur"] {
         assert!(s.execute("effects.toggleAnimation", json!({"clip":c,"effect":"gaussian_blur","param":name})).is_err());
     }

@@ -32,6 +32,13 @@ impl Driver {
     pub(crate) fn masks(&mut self) -> Vec<Value> {
         self.exec("masks.list", json!({}))["masks"].as_array().unwrap().clone()
     }
+    fn add_blur_ellipse(&mut self) {
+        // The link and both axis controls can put the tool row outside the viewport.
+        let button = "effectControls.gaussian_blur.mask.ellipse";
+        reveal_in_effect_controls(self, button, Driver::rect);
+        self.ok("ui.click", json!({"id":button}));
+        self.frames(3);
+    }
     pub(crate) fn shot(&mut self, name: &str) {
         save_settled_shot(self, &format!("{name}.png"));
     }
@@ -66,8 +73,7 @@ fn create_and_edit_masks_on_the_monitor() {
         d.ok("ui.click", json!({"id": format!("effectControls.effect.{fx}.twirl")}));
         d.frames(2);
     }
-    d.ok("ui.click", json!({"id": "effectControls.gaussian_blur.mask.ellipse"}));
-    d.frames(3);
+    d.add_blur_ellipse();
     let m = d.masks();
     assert_eq!(m.len(), 1, "{m:?}");
     assert_eq!(m[0]["selected"], true);
@@ -133,8 +139,8 @@ fn a_masks_properties_line_up_with_their_effects_properties() {
         d.ok("ui.click", json!({"id": format!("effectControls.effect.{fx}.twirl")}));
         d.frames(2);
     }
-    d.ok("ui.click", json!({"id": "effectControls.gaussian_blur.mask.ellipse"}));
-    d.frames(3);
+    d.add_blur_ellipse();
+    reveal_in_effect_controls(&mut d, "effectControls.gaussian_blur.blurriness.stopwatch", Driver::rect);
     let own = d.rect("effectControls.gaussian_blur.blurriness.stopwatch");
     reveal_in_effect_controls(&mut d, "effectControls.gaussian_blur.mask0.feather.stopwatch", Driver::rect);
     let mask = d.rect("effectControls.gaussian_blur.mask0.feather.stopwatch");

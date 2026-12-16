@@ -467,11 +467,10 @@ fn parse_component<'a, 'input>(
 
     let mut dropped: Vec<String> = Vec::new();
     let mut used: HashSet<String> = HashSet::new();
-    let Some(params) = component.descendants().find(|n| n.tag_name().name() == "Params") else {
-        return Ok((instance, dropped));
-    };
+    let params = component.descendants().find(|n| n.tag_name().name() == "Params");
+    let mut explicit_amount = false;
     let is_adbe = match_name.starts_with("AE.ADBE") || match_name.starts_with("ADBE");
-    for param in params.children().filter(|n| n.tag_name().name() == "Param") {
+    for param in params.into_iter().flat_map(|p| p.children()).filter(|n| n.tag_name().name() == "Param") {
         let index = param.attribute("Index").and_then(parse_usize).unwrap_or(0);
         let Some(node) = param.attribute("ObjectRef").and_then(|r| objects.get(r)).copied() else { continue };
         let Some(raw) = RawParam::read(node) else { continue };
@@ -485,6 +484,17 @@ fn parse_component<'a, 'input>(
             dropped.push(label());
             continue;
         };
+        if effect_id == "gaussian_blur" {
+            if target == "uniform_blur"
+                && !matches!(raw.static_value().map(str::to_ascii_lowercase).as_deref(), Some("0" | "1" | "false" | "true" | "yes" | "no"))
+            {
+                dropped.push(label());
+                continue;
+            }
+            if target == "blurriness" {
+                explicit_amount = raw.static_value().and_then(parse_f64).is_some();
+            }
+        }
         used.insert(target.to_string());
         let Some(pdef) = def.param(target) else {
             dropped.push(label());
@@ -494,6 +504,19 @@ fn parse_component<'a, 'input>(
             instance.params.insert(target.to_string(), value);
         } else {
             dropped.push(label());
+        }
+    }
+    // Old components (including those without Params) must not opt in through
+    // the fresh-instance defaults. The switch may follow the axis values.
+    if effect_id == "gaussian_blur" && !used.contains("uniform_blur") {
+        for id in ["uniform_blur", "angle", "thickness"] {
+            instance.params.remove(id);
+            if used.contains(id) {
+                dropped.push(id.to_string());
+            }
+        }
+        if !explicit_amount && let Some(amount) = instance.param_mut("blurriness") {
+            amount.value = ParamValue::Float(0.);
         }
     }
     Ok((instance, dropped))
@@ -1299,6 +1322,33 @@ fn sanitize_name(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gaussian_presets_require_an_explicit_link_to_change_model() {
+        let parse = |params: &str, amount: &str| {
+            let xml = format!(
+                r#"<Component>{params}
+                <P ObjectID="1"><Name>Blurriness</Name><CurrentValue>{amount}</CurrentValue></P>
+                <P ObjectID="2"><Name>Thickness</Name><CurrentValue>62</CurrentValue></P>
+                <P ObjectID="3"><Name>Uniform Blur</Name><CurrentValue>false</CurrentValue></P>
+                </Component>"#
+            );
+            let doc = Document::parse(&xml).unwrap();
+            let refs = doc.descendants().filter_map(|n| Some((n.attribute("ObjectID")?, n))).collect();
+            parse_component("gaussian_blur", "", doc.root_element(), 0, &refs).unwrap().0
+        };
+        let one = r#"<Params><Param Index="0" ObjectRef="1"/></Params>"#;
+        for (params, value, expected) in [("", "", 0.), ("<Params/>", "", 0.), (one, "", 0.), (one, "77", 77.)] {
+            let old = parse(params, value);
+            assert_eq!(old.params["blurriness"].value, ParamValue::Float(expected));
+            assert_eq!(old.params.len(), 3);
+            assert!(!old.param_applies("uniform_blur"));
+        }
+        let current = parse(r#"<Params><Param Index="4" ObjectRef="2"/><Param Index="3" ObjectRef="3"/></Params>"#, "");
+        assert_eq!(current.params["uniform_blur"].value, ParamValue::Bool(false));
+        assert_eq!(current.params["thickness"].value, ParamValue::Float(62.));
+        assert_eq!(current.params["blurriness"].value, ParamValue::Float(20.));
+    }
 
     #[test]
     fn gaussian_blur_does_not_guess_the_link_from_unnamed_preset_data() {

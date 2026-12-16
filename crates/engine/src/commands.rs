@@ -4756,12 +4756,13 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         } else {
             None
         };
-        let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
+        let static_switch =
+            u64_p(p, "mask").is_none() && matches!((e.effect.as_str(), pid.as_str()), ("lens_distortion", "fill_alpha") | ("gaussian_blur", "uniform_blur"));
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
         match op {
             "add" => {
-                // Toggle an existing key off even on Fill Alpha, which otherwise takes no keys.
-                if fill_alpha && !prm.keyframes.iter().any(|k| k.time == mt_now) {
+                // Allow cleanup of an existing key even on a static switch.
+                if static_switch && !prm.keyframes.iter().any(|k| k.time == mt_now) {
                     return Err(bad("keyframe", format!("`{pid}` cannot be animated")));
                 }
                 let added = !prm.remove_keyframe_at(mt_now);

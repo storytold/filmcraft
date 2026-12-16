@@ -851,18 +851,30 @@ fn box_rows(px: &mut [f32], w: usize, r: usize, repeat: bool) {
     px.par_chunks_mut(w * 4).for_each_init(
         || vec![0f32; w * 4],
         |tmp, row| {
-            box_row(row, tmp, r, repeat);
+            box_row(row, tmp, r, repeat, false);
         },
     );
 }
 
-fn box_row(row: &mut [f32], tmp: &mut [f32], r: usize, repeat: bool) {
+fn box_row(row: &mut [f32], tmp: &mut [f32], r: usize, repeat: bool, slanted: bool) {
     let w = row.len() / 4;
     tmp.copy_from_slice(row);
     let inv = 1.0 / (2 * r + 1) as f32;
     let fetch = |i: isize| -> usize { if repeat { i.clamp(0, w as isize - 1) as usize } else { i as usize } };
     let mut acc = [0f32; 4];
-    for i in -(r as isize)..=(r as isize) {
+    // Oblique scans can be much shorter than the radius. Count repeated
+    // endpoints in bulk on those lines. Keep the usual summation order otherwise.
+    let (lo, hi) = if slanted && r >= w {
+        if repeat {
+            for k in 0..4 {
+                acc[k] = tmp[k] * r as f32 + tmp[(w - 1) * 4 + k] * (r + 1 - w) as f32;
+            }
+        }
+        (0, w as isize)
+    } else {
+        (-(r as isize), r as isize + 1)
+    };
+    for i in lo..hi {
         if repeat || (i >= 0 && (i as usize) < w) {
             let j = fetch(i);
             for k in 0..4 {
@@ -921,7 +933,7 @@ pub(crate) fn slanted_boxes(img: &mut Image, radii: &[u32], vertical: bool, slop
             }
             scratch.resize(row.len(), 0.0);
             for &r in radii.iter().filter(|&&r| r != 0) {
-                box_row(&mut row, scratch, r as usize, repeat);
+                box_row(&mut row, scratch, r as usize, repeat, true);
             }
             (start, row)
         })
@@ -1117,6 +1129,23 @@ mod tests {
             }
             apply(&mut img, &e, &cx());
             assert!(img.px.iter().all(|v| v.is_finite()), "{}", def.id);
+        }
+    }
+
+    #[test]
+    fn short_slanted_windows_match_explicit_endpoint_padding() {
+        for widths in [1, 2, 5] {
+            let pixels: Vec<f32> = (0..widths).flat_map(|i| [i as f32 * 0.125, 0.25, 0., 1.]).collect();
+            for repeat in [true, false] {
+                for radius in [1, widths, 4096] {
+                    let mut direct = pixels.clone();
+                    let mut clipped = pixels.clone();
+                    let mut tmp = pixels.clone();
+                    box_row(&mut direct, &mut tmp, radius, repeat, false);
+                    box_row(&mut clipped, &mut tmp, radius, repeat, true);
+                    assert_eq!(clipped, direct);
+                }
+            }
         }
     }
 
