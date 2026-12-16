@@ -281,6 +281,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                             .range(1.0..=9999.0)
                             .scrub_step(1.0)
                             .fixed_decimals(0)
+                            .whole_only(true)
                             .derived(ex.version_typed.is_none())
                             .automation_key("export.versionNumber.number");
                         match field.show(ui).value().copied() {

@@ -85,3 +85,10 @@ fn next_number_is_one_more_than_the_highest() {
     assert_eq!(with_number("/out/G08-V2.mov", 3), "/out/G08-V3.mov");
     assert_eq!(with_number("/out.dir/G08", 4), "/out.dir/G08_r4");
 }
+
+/// A backslash is part of a file name where it does not separate folders: the number goes before the extension.
+#[cfg(not(windows))]
+#[test]
+fn a_backslash_in_a_file_name_stays_in_the_name() {
+    assert_eq!(with_number("/out/clip\\.wav", 1), "/out/clip\\_r1.wav");
+}

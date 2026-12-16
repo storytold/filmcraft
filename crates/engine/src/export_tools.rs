@@ -937,7 +937,8 @@ fn keep_version_name(s: &mut Session, version: &Option<Versioned>) {
 /// Queued exports were taken off the queue: nothing will write their names, so the automatic numbers they held are
 /// free again.
 fn release_version_names(s: &mut Session, removed: &[QueueItem]) {
-    let keys: Vec<String> = removed.iter().map(|item| queue_path_key(&item.settings.path)).collect();
+    // only the names these items hold: an export that has started may hold the same name
+    let keys: Vec<String> = removed.iter().filter(|item| item.automatic_version).map(|item| queue_path_key(&item.settings.path)).collect();
     s.export_queue.given.retain(|key| !keys.contains(key));
 }
 
@@ -985,6 +986,10 @@ pub struct QueueItem {
     /// The version number in the file name, when Version Number put one there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version_number: Option<u32>,
+    /// The version number was given automatically: its name is held in [`ExportQueue::given`] until the item is
+    /// taken off the queue.
+    #[serde(skip)]
+    pub automatic_version: bool,
     /// The project as it was when the item was queued.
     #[serde(skip)]
     pub project: Arc<Project>,
@@ -1345,6 +1350,7 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
             job: None,
             error: None,
             reached: None,
+            automatic_version: version.as_ref().is_some_and(|version| version.automatic),
             version_number: version.map(|version| version.number),
             project: project.clone(),
         });
@@ -1431,7 +1437,14 @@ fn queue_retry(s: &mut Session, p: &Value) -> Result<Value> {
     let renamed = QueueClaims::of(s, Some(it.id)).free_path(s, &it.project, it.sequence, &it.settings);
     let Some(it) = s.export_queue.items.get_mut(i) else { return Err(bad(cmd, "no such item")) };
     if let Some(path) = renamed {
+        // the new name has no version ending of its own, and the automatic name is let go
+        if it.automatic_version {
+            let key = queue_path_key(&it.settings.path);
+            s.export_queue.given.retain(|given| *given != key);
+        }
         it.settings.path = path;
+        it.version_number = None;
+        it.automatic_version = false;
         warnings.push(RENAMED_WARNING);
     }
     it.status = QueueStatus::Ready;
