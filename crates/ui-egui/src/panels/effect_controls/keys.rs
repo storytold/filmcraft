@@ -291,6 +291,13 @@ pub(crate) fn key_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui:
 
 /// Keep value editing, key selection and keyframe gestures in sync for inactive parameters.
 pub(crate) fn param_disabled(it: &TrackItem, e: &EffectInstance, param: &str, mt: Tick) -> bool {
+    if e.effect == "bevel_emboss" {
+        return match param {
+            "detail" => e.f64_at("distortion", mt) <= 0.0,
+            "edge_lighting" => e.param("composite").and_then(|p| p.value.as_bool()).unwrap_or(false),
+            _ => false,
+        };
+    }
     if e.effect == "vr_color_gradients" {
         return filmcraft_project::effect::VR_GRADIENT_POINTS[e.vr_gradient_point_count()..].iter().any(|ids| ids.contains(&param));
     }
@@ -318,6 +325,27 @@ pub(crate) fn uniform_scale_ignores(it: &TrackItem, e: &EffectInstance, param: &
         return value.and_then(|v| v.as_bool()).unwrap_or(false);
     }
     uniform.and_then(|p| p.value.as_bool()).unwrap_or(e.effect == "motion")
+}
+
+#[test]
+fn bevel_emboss_dependencies_follow_the_playhead_without_erasing_values() {
+    use filmcraft_project::ParamValue;
+    let mut session = filmcraft_engine::Session::default();
+    session.execute("file.openDemoProject", json!({})).unwrap();
+    let it = &session.active_sequence().unwrap().video_tracks[0].items[0];
+    let mut e = filmcraft_project::find_effect("bevel_emboss").unwrap().instance();
+    let p = e.param_mut("distortion").unwrap();
+    p.put_keyframe(Tick(0), ParamValue::Float(0.0));
+    p.put_keyframe(Tick(2), ParamValue::Float(10.0));
+    assert!(param_disabled(it, &e, "detail", Tick(0)));
+    assert!(!param_disabled(it, &e, "detail", Tick(1)));
+    assert_eq!(e.f64_at("detail", Tick(1)), 25.);
+    e.param_mut("edge_lighting").unwrap().value = ParamValue::Float(47.);
+    for on in [true, false] {
+        e.param_mut("composite").unwrap().value = ParamValue::Bool(on);
+        assert_eq!(param_disabled(it, &e, "edge_lighting", Tick(0)), on);
+        assert_eq!(e.f64_at("edge_lighting", Tick(0)), 47.);
+    }
 }
 
 #[test]

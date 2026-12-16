@@ -42,6 +42,7 @@ const OP_COLOR_REPLACE: u32 = 17;
 const OP_ALPHA_ADJUST: u32 = 18;
 const OP_VIGNETTE: u32 = 19;
 const OP_BOX: u32 = 20;
+const OP_BEVEL_EMBOSS: u32 = 66;
 const OP_DIRECTIONAL: u32 = 22;
 const OP_UNSHARP: u32 = 23;
 const OP_CROP: u32 = 24;
@@ -188,6 +189,7 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             boxes(rx, false, *repeat, &mut out);
             boxes(ry, true, *repeat, &mut out);
         }
+        FxOp::BevelEmboss(b) => out.push(step(OP_BEVEL_EMBOSS, [b.blend, b.composite as u32, 0, 0], &b.params())),
         FxOp::DirectionalBlur { dx, dy, steps } => {
             if *steps >= 2 {
                 out.push(step(OP_DIRECTIONAL, [*steps, 0, 0, 0], &[*dx, *dy]));

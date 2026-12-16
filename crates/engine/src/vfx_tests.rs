@@ -68,7 +68,71 @@ fn effects_list_reports_folders_and_badges() {
     let n =
         arr.iter().filter(|e| e["kind"] == "Video" && e["category"][0] == "Video Effects" && e["folder"] != "Obsolete" && e["folder"] != Value::Null).count();
     assert_eq!(find("fill")["folder"], "Generate");
-    assert_eq!(n, 94, "the 93 existing Video Effects plus Fill");
+    assert_eq!(n, 95, "the 94 existing Video Effects plus Bevel & Emboss");
+}
+
+#[test]
+fn bevel_emboss_mode_and_relief_keys_survive_reopening_reset_and_undo() {
+    let mut s = demo();
+    let c = ClipId(first_v1_clip(&s));
+    let get = |s: &Session| s.active_sequence().unwrap().find_item(c).unwrap().1.effect("bevel_emboss").unwrap().clone();
+    let name = "bevel_emboss";
+    let all = s.execute("effects.list", json!({})).unwrap();
+    let folder = |id: &str| all.as_array().unwrap().iter().find(|e| e["id"] == id).unwrap()["folder"].as_str().unwrap();
+    assert_eq!(folder(name), "Stylize");
+    for (old, id) in [("Bevel Alpha", "bevel_alpha"), ("Emboss", "emboss")] {
+        assert_eq!(folder(id), "Obsolete");
+        s.execute("effects.apply", json!({"clips":[c.0],"effect":old})).unwrap();
+    }
+    let previous = s.active_sequence().unwrap().find_item(c).unwrap().1.effects.clone();
+    s.execute("effects.apply", json!({"clips":[c.0],"effect":"Bevel & Emboss"})).unwrap();
+    for cmd in ["effects.addKeyframe", "effects.toggleAnimation"] {
+        for id in ["blend_mode", "reverse", "composite"] {
+            assert!(s.execute(cmd, json!({"clip":c.0,"effect":name,"param":id})).is_err());
+        }
+    }
+    let initial = get(&s);
+    let item = s.active_sequence().unwrap().find_item(c).unwrap().1;
+    let idx = item.effects.iter().position(|e| e.effect == name).unwrap();
+    let start = item.start.0;
+    let go = |s: &mut Session, sec| s.execute("playhead.set", json!({"time":start + filmcraft_time::TICKS_PER_SECOND * sec})).unwrap();
+    go(&mut s, 0i64);
+    s.execute("effects.toggleAnimation", json!({"clip":c.0,"effect":name,"param":"angle"})).unwrap();
+    go(&mut s, 2);
+    for (id, value) in [
+        ("angle", json!(90)),
+        ("softness", json!(4.5)),
+        ("amount", json!(75)),
+        ("edge_lighting", json!(45)),
+        ("blend_mode", json!(1)),
+        ("composite", json!(true)),
+        ("reverse", json!(true)),
+        ("detail", json!(35)),
+    ] {
+        s.execute("effects.setParam", json!({"clip":c.0,"effect":name,"param":id,"value":value})).unwrap();
+    }
+    go(&mut s, 1);
+    let edited = get(&s);
+    assert_eq!(edited.params["angle"].keyframes.len(), 2);
+    assert_ne!(edited.params["blend_mode"], initial.params["blend_mode"]);
+    assert_eq!(initial.params["blend_mode"].value, filmcraft_project::ParamValue::Choice(8));
+    assert_eq!(initial.params["amount"].value, filmcraft_project::ParamValue::Float(5.));
+    let saved = serde_json::to_vec(&*s.project).unwrap();
+    s.project = std::sync::Arc::new(serde_json::from_slice(&saved).unwrap());
+    assert_eq!(get(&s), edited);
+    s.execute("effects.reset", json!({"clip":c.0,"index":idx})).unwrap();
+    let reset = get(&s);
+    assert_eq!(reset.params["angle"].keyframes.len(), 3);
+    for id in ["blend_mode", "softness", "amount", "edge_lighting", "composite", "reverse", "detail"] {
+        assert_eq!(reset.params[id], initial.params[id]);
+    }
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(get(&s), edited);
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(get(&s), reset);
+    let mut rest = s.active_sequence().unwrap().find_item(c).unwrap().1.effects.clone();
+    rest.remove(idx);
+    assert_eq!(rest, previous);
 }
 
 #[test]

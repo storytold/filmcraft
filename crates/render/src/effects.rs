@@ -1071,6 +1071,205 @@ mod tests {
     }
 
     #[test]
+    fn bevel_emboss_scales_with_preview_and_clamps_thin_frames() {
+        let mut e = find_effect("bevel_emboss").unwrap().instance();
+        e.param_mut("angle").unwrap().value = ParamValue::Float(90.);
+        for (w, h) in [(0, 0), (1, 1), (1, 17), (17, 1)] {
+            let mut img = Image::filled(w, h, [0.2, 0.2, 0.2, 0.5]);
+            apply(&mut img, &e, &cx());
+            assert!(img.px.as_chunks::<4>().0.iter().all(|p| p[3] == 0.5 && p[0] > 0. && p[0] < 0.2));
+        }
+        let mut stripe = Image::filled(17, 1, [0.25, 0.25, 0.25, 1.]);
+        stripe.px[4 * 8..4 * 8 + 3].fill(0.8);
+        let mut half = stripe.clone();
+        apply(&mut half, &e, &FxCtx { px_scale: 0.5, ..cx() });
+        apply(&mut stripe, &e, &cx());
+        assert!(half.get(7, 0)[0] < stripe.get(7, 0)[0]);
+        assert!(half.get(9, 0)[0] > stripe.get(9, 0)[0]);
+    }
+
+    #[test]
+    fn bevel_emboss_lights_texture_and_silhouette_without_changing_coverage() {
+        for pattern in [false, true] {
+            for cutout in [false, true] {
+                let mut src = Image::new(33, 3);
+                for (i, p) in src.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let x = i % src.w;
+                    let a = if !cutout || x > 4 {
+                        1.
+                    } else if x == 4 {
+                        0.5
+                    } else {
+                        0.
+                    };
+                    let v = if pattern && x >= 16 { 0.75 } else { 0.25 };
+                    p.copy_from_slice(&[v * a, v * a, v * a, a]);
+                }
+                let render = |amount, reverse| {
+                    let mut e = find_effect("bevel_emboss").unwrap().instance();
+                    e.param_mut("amount").unwrap().value = ParamValue::Float(amount);
+                    e.param_mut("reverse").unwrap().value = ParamValue::Bool(reverse);
+                    let mut out = src.clone();
+                    apply(&mut out, &e, &cx());
+                    for (a, b) in src.px.as_chunks::<4>().0.iter().zip(out.px.as_chunks::<4>().0) {
+                        assert_eq!(a[3], b[3]);
+                        assert!(b[..3].iter().all(|v| (0.0..=a[3]).contains(v)));
+                    }
+                    out
+                };
+                let flat = render(0., false);
+                assert_eq!(flat, render(0., true));
+                assert!(flat.get(10, 1)[0] < src.get(10, 1)[0]);
+                let normal = render(5., false);
+                let reverse = render(5., true);
+                for (x, active) in [(16, pattern), (4, cutout)] {
+                    assert_eq!(normal.get(x, 1)[0] > flat.get(x, 1)[0] + 0.001, active);
+                    assert_eq!(reverse.get(x, 1)[0] < flat.get(x, 1)[0] - 0.001, active);
+                    if active {
+                        assert!(render(80., false).get(x + 2, 1)[0] > normal.get(x + 2, 1)[0]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bevel_emboss_zero_angle_lights_bottom_and_composite_ignores_edge_lighting() {
+        let mut src = Image::filled(11, 17, [0.1, 0.1, 0.1, 1.]);
+        for y in 4..13 {
+            for x in 0..11 {
+                src.px[(y * 11 + x) * 4..(y * 11 + x) * 4 + 3].fill(0.5);
+            }
+        }
+        let render = |composite, lighting| {
+            let mut e = find_effect("bevel_emboss").unwrap().instance();
+            e.param_mut("angle").unwrap().value = ParamValue::Float(0.);
+            e.param_mut("composite").unwrap().value = ParamValue::Bool(composite);
+            e.param_mut("edge_lighting").unwrap().value = ParamValue::Float(lighting);
+            let mut out = src.clone();
+            apply(&mut out, &e, &cx());
+            out
+        };
+        let default = render(false, 0.);
+        assert!(default.get(5, 12)[0] > default.get(5, 8)[0]);
+        assert!(default.get(5, 4)[0] < default.get(5, 8)[0]);
+        assert!(render(false, 100.).get(5, 8)[0] > default.get(5, 8)[0]);
+        let plate = render(true, 0.);
+        assert_eq!(plate, render(true, 100.));
+        assert_eq!(plate.get(5, 8), [0.; 4]);
+        assert!(plate.get(5, 12)[3] > 0.);
+        assert!(plate.get(5, 12)[0] > 0.);
+    }
+
+    #[test]
+    fn bevel_emboss_black_cutout_has_no_relief_until_the_first_pass_is_bypassed() {
+        let mut src = Image::new(64, 1);
+        src.px[16 * 4..48 * 4].fill(1.);
+        let mut first = find_effect("bevel_emboss").unwrap().instance();
+        first.param_mut("blend_mode").unwrap().value = ParamValue::Choice(0);
+        let mut second = first.clone();
+        first.param_mut("amount").unwrap().value = ParamValue::Float(0.);
+        first.param_mut("edge_lighting").unwrap().value = ParamValue::Float(100.);
+        second.param_mut("amount").unwrap().value = ParamValue::Float(100.);
+        second.param_mut("angle").unwrap().value = ParamValue::Float(90.);
+        for enabled in [true, false, true] {
+            first.enabled = enabled;
+            let mut out = src.clone();
+            apply(&mut out, &first, &cx());
+            apply(&mut out, &second, &cx());
+            assert_eq!(out.get(15, 0), [0.; 4]);
+            assert_eq!(out.get(16, 0)[3], 1.);
+            if enabled {
+                assert_eq!(out.get(16, 0), out.get(32, 0));
+                assert_eq!(out.get(47, 0), out.get(32, 0));
+            } else {
+                assert!(out.get(16, 0)[0] > out.get(32, 0)[0]);
+                assert!(out.get(47, 0)[0] < out.get(32, 0)[0]);
+            }
+        }
+    }
+
+    #[test]
+    fn bevel_emboss_matte_lighting_darkens_the_fill_without_punching_through() {
+        let render = |lighting| {
+            let mut e = find_effect("bevel_emboss").unwrap().instance();
+            e.param_mut("blend_mode").unwrap().value = ParamValue::Choice(0);
+            e.param_mut("edge_lighting").unwrap().value = ParamValue::Float(lighting);
+            let mut out = Image::filled(5, 5, [1.; 4]);
+            apply(&mut out, &e, &cx());
+            out.get(2, 2)
+        };
+        let (grey, darker, black) = (render(0.), render(50.), render(100.));
+        assert!(grey[0] > darker[0] && darker[0] > black[0]);
+        assert_eq!(black, [0., 0., 0., 1.]);
+    }
+
+    #[test]
+    fn bevel_emboss_composite_blend_changes_the_rim_but_keeps_the_centre_clear() {
+        let mut src = Image::new(96, 96);
+        for y in 20..76 {
+            src.px[(y * 96 + 20) * 4..(y * 96 + 76) * 4].fill(1.);
+        }
+        let render = |mode| {
+            let mut e = find_effect("bevel_emboss").unwrap().instance();
+            e.param_mut("amount").unwrap().value = ParamValue::Float(100.);
+            e.param_mut("composite").unwrap().value = ParamValue::Bool(true);
+            e.param_mut("blend_mode").unwrap().value = ParamValue::Choice(mode);
+            let mut out = src.clone();
+            apply(&mut out, &e, &cx());
+            assert_eq!(out.get(48, 48), [0.; 4]);
+            assert_eq!(out.get(16, 48), [0.; 4]);
+            out
+        };
+        let screen = render(4);
+        let multiply = render(2);
+        let matte = render(0);
+        for (x, y) in [(20, 48), (48, 75)] {
+            assert!(screen.get(x, y)[0] > multiply.get(x, y)[0] + 0.2);
+            assert_eq!(screen.get(x, y)[3], multiply.get(x, y)[3]);
+            assert!(matte.get(x, y)[0] > matte.get(75, 48)[0] + 0.2);
+        }
+        assert!(screen.get(48, 20)[0] < screen.get(48, 75)[0]);
+    }
+
+    #[test]
+    fn bevel_emboss_detail_needs_distortion_and_amount_has_no_threshold() {
+        let mut src = Image::filled(47, 25, [0.08, 0.2, 0.5, 1.]);
+        for row in src.px.as_chunks_mut::<{ 47 * 4 }>().0 {
+            for px in row[23 * 4..].as_chunks_mut::<4>().0 {
+                px.copy_from_slice(&[0.85, 0.45, 0.15, 1.]);
+            }
+        }
+        let render = |values: &[(&str, f64)]| {
+            let mut e = find_effect("bevel_emboss").unwrap().instance();
+            for &(id, value) in values {
+                e.param_mut(id).unwrap().value = ParamValue::Float(value);
+            }
+            let mut out = src.clone();
+            apply(&mut out, &e, &cx());
+            out
+        };
+        let baseline = render(&[]);
+        assert_eq!(baseline, render(&[("detail", 100.)]));
+        let rough = render(&[("distortion", 60.)]);
+        assert_ne!(rough, baseline);
+        assert_ne!(rough, render(&[("distortion", 60.), ("detail", 100.)]));
+        for (id, value) in [("softness", 100.), ("colorize", 100.), ("refraction", 100.), ("contrast", -100.), ("exposure", -100.)] {
+            assert_ne!(baseline, render(&[(id, value)]), "{id}");
+        }
+        let zero = render(&[("amount", 0.)]);
+        let small = render(&[("amount", 0.1)]);
+        let diff = small.get(23, 12)[1] - zero.get(23, 12)[1];
+        assert!(diff > 0. && diff < 0.001, "{diff}");
+        let mut bypass = find_effect("bevel_emboss").unwrap().instance();
+        bypass.enabled = false;
+        let mut original = src.clone();
+        apply(&mut original, &bypass, &cx());
+        assert_eq!(original, src);
+        assert_ne!(zero, src);
+    }
+
+    #[test]
     fn gaussian_preserves_mean_and_blurs() {
         let mut img = Image::new(64, 64);
         for y in 28..36 {

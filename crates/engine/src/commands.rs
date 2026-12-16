@@ -4185,10 +4185,10 @@ fn build() -> Vec<CommandSpec> {
                     {
                         e.params.insert(pid.clone(), filmcraft_project::Param::new(v));
                     }
-                    // Fill Alpha has no stopwatch. Other effects keep their existing command behavior.
-                    let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
+                    // Keep static controls editable while allowing cleanup of stale keys.
+                    let static_param = static_effect_param(p, e, &pid);
                     let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?;
-                    if fill_alpha && !prm.is_animated() {
+                    if static_param && !prm.is_animated() {
                         return Err(bad("effects.toggleAnimation", format!("`{pid}` cannot be animated")));
                     }
                     prm.toggle_animation(mt);
@@ -4679,6 +4679,12 @@ fn parse_interpolation(name: &str) -> filmcraft_project::Interpolation {
     }
 }
 
+/// These static switches and menu choices apply to the entire clip. Masks keep their own key rules.
+fn static_effect_param(p: &Value, e: &filmcraft_project::EffectInstance, pid: &str) -> bool {
+    u64_p(p, "mask").is_none()
+        && matches!((e.effect.as_str(), pid), ("lens_distortion", "fill_alpha") | ("bevel_emboss", "blend_mode" | "reverse" | "composite"))
+}
+
 /// `effects.addKeyframe` / `deleteKeyframe` / `moveKeyframe` / `setKeyframe` / `setKeyframeInterpolation`.
 /// An explicit `time` keeps its place, outside the clip too (#1055, as in `effects.setParam`); only
 /// the playhead fallback is pinned to the clip's last tick. `add` replies `{added, mediaTime}`:
@@ -4723,12 +4729,12 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         } else {
             None
         };
-        let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
+        let static_param = static_effect_param(p, e, &pid);
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
         match op {
             "add" => {
-                // Toggle an existing key off even on Fill Alpha, which otherwise takes no keys.
-                if fill_alpha && !prm.keyframes.iter().any(|k| k.time == mt_now) {
+                // A previously stored key can still be removed.
+                if static_param && !prm.keyframes.iter().any(|k| k.time == mt_now) {
                     return Err(bad("keyframe", format!("`{pid}` cannot be animated")));
                 }
                 let added = !prm.remove_keyframe_at(mt_now);

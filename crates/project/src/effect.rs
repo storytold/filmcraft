@@ -911,6 +911,32 @@ fn build_effects() -> Vec<EffectDef> {
             ],
         ),
         video(
+            "bevel_emboss",
+            "Bevel & Emboss",
+            STYLIZE,
+            vec![
+                f("amount", "Amount", 5.0, 0.0, 100.0, "%"),
+                f("edge_lighting", "Edge Lighting", 0.0, 0.0, 100.0, "%"),
+                ang("angle", "Angle", 45.0),
+                b("reverse", "Reverse Direction", false),
+                f("refraction", "Refraction", 0.0, 0.0, 100.0, "%"),
+                f("distortion", "Distortion", 0.0, 0.0, 100.0, "%"),
+                f("detail", "Detail", 25.0, 1.0, 100.0, "%"),
+                f("softness", "Softness", 2.0, 0.0, 100.0, "%"),
+                col("color", "Color", [1.0, 113.0 / 255.0, 110.0 / 255.0, 1.0]),
+                f("colorize", "Colorize", 0.0, 0.0, 100.0, "%"),
+                f("contrast", "Contrast", 0.0, -100.0, 100.0, "%"),
+                f("exposure", "Exposure", 0.0, -100.0, 100.0, "%"),
+                ch(
+                    "blend_mode",
+                    "Blend Mode",
+                    &["Matte", "Darken", "Multiply", "Lighten", "Screen", "Additive", "Overlay", "SoftLight", "HardLight", "VividLight", "Tint"],
+                    8,
+                ),
+                b("composite", "Composite Mode", false),
+            ],
+        ),
+        video(
             "bevel_alpha",
             "Bevel Alpha",
             vfx::OBSOLETE,
@@ -1125,6 +1151,7 @@ pub fn search_aliases(def: &EffectDef) -> &'static [&'static str] {
     match def.id {
         "lumetri" => &["Lumetri", "Lumetri Color", "Color Grade"],
         "channel_mix" => &["Color Mixer"],
+        "bevel_emboss" => &["Bevel and Emboss", "Bevel Emboss"],
         "clone" => &["Motion Tile"],
         _ => &[],
     }

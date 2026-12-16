@@ -1415,7 +1415,7 @@ pub(crate) fn import_fcpxml(text: &str, opts: &crate::ImportOptions, report: &mu
 /// The sequences an export of `root` writes: `root` and the sequences nested in it, each once. The XML
 /// writers write a nested child at any depth, so the visited set is the only limit. A sequence nothing
 /// reachable uses is not written.
-fn lens_export_sequences(project: &film::Project, root: film::ItemId) -> Vec<&film::Sequence> {
+fn xml_export_sequences(project: &film::Project, root: film::ItemId) -> Vec<&film::Sequence> {
     let mut seen = std::collections::BTreeSet::new();
     let mut out = Vec::new();
     let mut level = vec![root];
@@ -1434,15 +1434,26 @@ fn lens_export_sequences(project: &film::Project, root: film::ItemId) -> Vec<&fi
     out
 }
 
-/// Warns about what a Lens Distortion loses in an FCP7 XML or FCPXML export of `seq` (#6510), in every
-/// sequence the file holds. An instance saved before the reference model has no flag: the file carries
+/// Check effects in every sequence the XML writers will visit. FCPXML omits choices and effect keys.
+/// For Lens Distortion (#6510), an instance saved before the reference model has no flag: the file carries
 /// its values, but a file read back is a new instance, which bends and decentres by the reference
 /// model, so the picture differs. FCPXML also carries number parameters only, so Fill Alpha and Fill
 /// Color do not come through: a file read back has Fill Alpha on with a white fill. A missing Fill
 /// Alpha counts as off, as it renders.
-fn warn_lens_export_loss(project: &film::Project, seq: film::ItemId, fcpxml: bool, report: &mut crate::Report) {
+fn warn_effect_export_loss(project: &film::Project, seq: film::ItemId, fcpxml: bool, report: &mut crate::Report) {
     let (mut picture, mut fill, mut animated_fill) = (0u32, 0u32, 0u32);
-    for e in lens_export_sequences(project, seq).into_iter().flat_map(|s| s.all_tracks()).flat_map(|t| &t.items).flat_map(|it| &it.effects) {
+    for e in xml_export_sequences(project, seq).into_iter().flat_map(|s| s.all_tracks()).flat_map(|t| &t.items).flat_map(|it| &it.effects) {
+        if e.effect == "bevel_emboss" {
+            let changed = |id| e.param(id).is_some_and(|p| e.def().and_then(|d| d.param(id)).is_some_and(|pd| p.value != pd.default));
+            if fcpxml {
+                if ["color", "blend_mode", "reverse", "composite"].into_iter().any(changed) || e.params.values().any(|p| p.is_animated()) {
+                    report
+                        .warn("FCPXML omits Bevel & Emboss colour, blend mode, switches and animation. Keep the FilmCraft project to preserve these settings.");
+                }
+            } else if e.param("color").is_some_and(|p| p.is_animated()) {
+                report.warn("FCP7 XML exports the stored Bevel & Emboss colour without its keyframes.");
+            }
+        }
         if e.effect != "lens_distortion" {
             continue;
         }
@@ -1484,7 +1495,7 @@ pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &c
         crate::FcpxmlVersion::V1_10 => craft_timeline::FcpxmlVersion::V1_10,
         crate::FcpxmlVersion::V1_11 => craft_timeline::FcpxmlVersion::V1_11,
     };
-    warn_lens_export_loss(project, seq, true, report);
+    warn_effect_export_loss(project, seq, true, report);
     let mut text = export_shared(project, seq, opts, version, report, craft_timeline::fcpxml::export_with_report_limit)?;
     write_fcpxml_adjust_conform(project, seq, &mut text);
     Ok(text)
@@ -1494,7 +1505,7 @@ pub(crate) fn import_fcp7(text: &str, opts: &crate::ImportOptions, report: &mut 
     import_shared(text, opts, report, craft_timeline::fcp7::import_with_report_limit)
 }
 pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
-    warn_lens_export_loss(project, seq, false, report);
+    warn_effect_export_loss(project, seq, false, report);
     export_shared(project, seq, opts, Default::default(), report, craft_timeline::fcp7::export_with_report_limit)
 }
 
