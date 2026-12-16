@@ -459,6 +459,9 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let waiting: Option<(filmcraft_project::ItemId, filmcraft_project::ClipId)> = child.data(|d| d.get_temp(follow_id));
     let mut follow =
         added.map(|clip| (sequence, clip)).or_else(|| waiting.filter(|&(seq, clip)| seq == sequence && sel_clips.contains(&clip) && listed(&clip)));
+    // When the layer clip's selected layers are all shapes, none of its text rows is selected; the
+    // reveal then takes the clip's first listed row instead of waiting for a row that cannot match.
+    let layer_clip_has_selected_row = layer_clip.is_some_and(|clip| entries.iter().any(|g| g.clip == clip && sel_layers.contains(&g.layer)));
     egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("graphics-text-scroll").show(&mut child, |ui| {
         ui.set_width(list.width() - 12.0);
         let mut shown = 0;
@@ -494,6 +497,10 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         app.auto.add(&format!("text.graphics.{key}.goto"), goto.rect, "Go to graphic");
                         if goto.clicked() {
                             ui.data_mut(|d| d.insert_temp(chosen_id, g.clip));
+                            // The user chose this clip themselves: a reveal still waiting for it (a field held the keyboard) is dropped.
+                            if follow.is_some_and(|target| target.1 == g.clip) {
+                                follow = None;
+                            }
                             actions.push(("playhead.set".into(), json!({"time": g.start.0})));
                             select(&mut actions);
                         }
@@ -538,7 +545,7 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             });
             if let Some(target) = follow
                 && target.1 == g.clip
-                && selected
+                && (selected || Some(g.clip) == layer_clip && !layer_clip_has_selected_row)
                 && !crate::framework::field_focused(ui.ctx(), None)
             {
                 // Follow once when the chosen clip has a listed row. A filter or another field's focus can defer the scroll.

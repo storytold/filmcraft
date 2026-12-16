@@ -782,6 +782,42 @@ fn graphics_list_does_not_announce_a_row_chosen_with_its_timecode() {
 }
 
 #[test]
+fn graphics_list_drops_a_waiting_reveal_when_its_timecode_is_clicked() {
+    let mut d = Driver::demo();
+    let clips = many_titles(&mut d);
+    let chosen = clips[3];
+    // the search field holds the keyboard, so the reveal of the added clip waits
+    d.ok("ui.click", json!({"id": "text.graphics.search"}));
+    d.ok("ui.type", json!({"text": "Title"}));
+    d.frames(3);
+    d.exec("timeline.select", json!({"clips": [chosen], "add": true}));
+    d.frames(3);
+    let text = follow_announcement(&mut d, chosen);
+    d.ok("ui.click", json!({"id": format!("text.graphics.{chosen}.0.goto")}));
+    let mut seen = announced_within(&mut d, &[&text], 3)[0];
+    if d.harness.ctx.memory(|m| m.focused()).is_some() {
+        release_focus(&mut d);
+    }
+    seen |= announced_within(&mut d, &[&text], 5)[0];
+    assert!(!seen, "the waiting reveal of the clip the user just chose is not announced once the field lets go");
+}
+
+#[test]
+fn graphics_list_reveals_a_clip_whose_selected_layer_is_a_shape() {
+    let mut d = Driver::demo();
+    let clips = many_titles(&mut d);
+    let mixed = clips[23];
+    let shape = d.exec("graphics.newShape", json!({"clip": mixed, "shape": "ellipse"}))["layer"].as_u64().unwrap() as usize;
+    d.exec("graphics.selectLayer", json!({"clip": mixed, "layers": [shape]}));
+    d.exec("timeline.select", json!({"clips": []}));
+    d.frames(3);
+    let text = follow_announcement(&mut d, mixed);
+    d.exec("timeline.select", json!({"clips": [mixed]}));
+    assert_eq!(d.app().session.state.graphic_layers, vec![shape], "the selected shape layer stays selected");
+    assert_eq!(announced_within(&mut d, &[&text], 5), [true], "the clip is revealed although none of its text rows is selected");
+}
+
+#[test]
 fn graphics_list_follows_a_clip_reselected_while_the_tab_was_hidden() {
     let mut d = Driver::demo();
     let clips = many_titles(&mut d);
