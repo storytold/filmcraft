@@ -82,7 +82,13 @@ pub fn avc_presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = H>
     for (i, h) in heads.into_iter().enumerate() {
         let mut key = None;
         for nal in annexb_nals(h.as_ref()) {
-            let Ok(hdr) = NalHeader::parse(nal[0]) else { continue };
+            let hdr = match NalHeader::parse(nal[0]) {
+                Ok(hdr) => hdr,
+                Err(e) => {
+                    log::debug!("access unit {i}: skipping NAL with bad header: {e:?}");
+                    continue;
+                }
+            };
             let rbsp = unescape_rbsp(&nal[1..]);
             match hdr.nal_unit_type {
                 7 => {
@@ -692,7 +698,20 @@ impl MediaSource for MxfSource {
     fn with_raw_settings(&self, settings: &filmcraft_media::raw::RawSettings) -> Option<SharedSource> {
         self.dng.as_ref()?;
         // a fresh source over the same reader (the index and metadata are read again)
-        let mut s = MxfSource::open_reader(&self.info.name, self.bytes.0.clone()).ok()?;
+        let mut s = match MxfSource::open_reader(&self.info.name, self.bytes.0.clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                // only the variant: the media name and the error text can repeat input
+                let category = match e {
+                    CodecError::Unsupported(_) => "unsupported",
+                    CodecError::Decode(_) => "decode",
+                    CodecError::Container(_) => "container",
+                    CodecError::Cancelled => "cancelled",
+                };
+                log::debug!("MXF reopening for raw settings failed: {category}");
+                return None;
+            }
+        };
         s.dng.as_mut()?.settings = *settings;
         Some(Arc::new(s))
     }

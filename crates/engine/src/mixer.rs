@@ -304,7 +304,7 @@ pub fn touch(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -> Re
     let v = clamp_lane(lane, v);
     let seq_id = s.mixrec.seq.or(s.state.active_sequence).ok_or(EngineError::NoSequence)?;
     let tr = seq_of(s, seq_id)?.strip(strip).ok_or_else(|| bad("mixer.touch", "no such strip"))?;
-    let (strip_mode, fixed) = (tr.mixer.mode, fixed_lane(tr, lane));
+    let (strip_mode, fixed) = (tr.mixer.mode, fixed_lane(&tr, lane));
     let mode = if is_clip_lane(lane) { clip_mode(s, strip) } else { strip_mode };
     s.previews.live.hold(strip, lane, v);
     if is_clip_lane(lane) {
@@ -377,7 +377,7 @@ pub fn release(s: &mut Session, strip: TrackId, lane: &str, t: Tick) -> Result<V
         // the fader is a plain control, so the new level is kept (#2857, as in Premiere Pro, where a
         // move over a track with no keyframes changes the whole track); an automated lane in Read
         // returns to its automation.
-        let fixed = s.mixrec.seq.or(s.state.active_sequence).and_then(|id| s.project.sequence(id)?.strip(strip)).is_some_and(|tr| fixed_lane(tr, lane));
+        let fixed = s.mixrec.seq.or(s.state.active_sequence).and_then(|id| s.project.sequence(id)?.strip(strip)).is_some_and(|tr| fixed_lane(&tr, lane));
         if !fixed && reads_automation(s, strip, lane, t, clip) {
             s.previews.live.clear(strip, lane);
             return Ok(json!({"recording": false}));
@@ -606,6 +606,7 @@ fn lane_p(s: &Session, p: &Value, strip: TrackId, cmd: &str) -> Result<String> {
     let seq = active_seq(s)?;
     let tr = seq.strip(strip).ok_or_else(|| bad(cmd, "no such strip"))?;
     let ok = match parse_fx_lane(&lane) {
+        // a declared parameter only: a hidden flag such as `reference_sign` has no lane
         Some((slot, param)) => tr
             .effects
             .get(slot)
@@ -627,7 +628,7 @@ fn lane_p(s: &Session, p: &Value, strip: TrackId, cmd: &str) -> Result<String> {
 /// refused.
 fn automated_lane_p(s: &Session, p: &Value, strip: TrackId, cmd: &str) -> Result<String> {
     let lane = lane_p(s, p, strip, cmd)?;
-    if active_seq(s)?.strip(strip).is_some_and(|tr| fixed_lane(tr, &lane)) {
+    if active_seq(s)?.strip(strip).is_some_and(|tr| fixed_lane(&tr, &lane)) {
         return Err(bad(cmd, format!("`{lane}` is a fixed setting and takes no automation: set it with mixer.setInsert")));
     }
     Ok(lane)
@@ -863,7 +864,8 @@ fn slot_p(p: &Value, cmd: &str) -> Result<usize> {
     u64_p(p, "slot").map(|v| v as usize).ok_or_else(|| bad(cmd, "need `slot` (0-based)"))
 }
 
-/// An insert's scalar parameter values (numbers; toggles as booleans; text as strings) for `mixer.inspect`.
+/// An insert's scalar parameter values (numbers; toggles as booleans; text as strings) for
+/// `mixer.inspect`. Hidden flags (not declared parameters) are left out.
 fn insert_params(e: &filmcraft_project::EffectInstance) -> Value {
     let mut m = serde_json::Map::new();
     for (k, p) in e.params.iter().filter(|(k, _)| e.def().is_none_or(|d| d.param(k).is_some())) {
@@ -933,6 +935,7 @@ fn set_insert(s: &mut Session, p: &Value) -> Result<Value> {
                     {
                         e.params.insert(k.clone(), filmcraft_project::Param::new(d.default.clone()));
                     }
+                    // a hidden per-instance flag is not a parameter, so an edit can't flip it
                     let par = e.declared_param_mut(k).ok_or_else(|| bad("mixer.setInsert", format!("no parameter `{k}`")))?;
                     // a text parameter (Ducking's track list) would be wiped by a number
                     if matches!(par.value, ParamValue::Text(_)) {
