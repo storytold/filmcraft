@@ -637,6 +637,80 @@ mod tests {
     }
 
     #[test]
+    fn dynamics_keeps_its_compressor_time_limits() {
+        // a saved Dynamics instance with times past the compressor's range renders as it did
+        // at the range's ends: attack up to 300 ms, release up to 3000 ms
+        use filmcraft_project::ParamValue;
+        let render = |attack: f64, release: f64| {
+            let mut inst = filmcraft_project::find_effect("dynamics").unwrap().instance();
+            inst.param_mut("attack").unwrap().value = ParamValue::Float(attack);
+            inst.param_mut("release").unwrap().value = ParamValue::Float(release);
+            let mut fx = configured(&inst, Tick::ZERO, 48000).unwrap();
+            let mut l = vec![0.01_f32; 48000];
+            l[1000..24000].fill(0.9);
+            let mut r = l.clone();
+            fx.process(&mut [&mut l, &mut r]);
+            l
+        };
+        assert_eq!(render(500.0, 5000.0), render(300.0, 3000.0));
+    }
+
+    /// Render a loud 6 kHz tone over low-level noise through `inst`.
+    fn render_tone(inst: &EffectInstance) -> Vec<f32> {
+        let mut fx = configured(inst, Tick::ZERO, 48000).unwrap();
+        let mut l: Vec<f32> =
+            (0..24000).map(|i| (i as f32 * std::f32::consts::TAU * 6000.0 / 48000.0).sin() * 0.8 + ((i * 7919 % 1000) as f32 / 1000.0 - 0.5) * 0.02).collect();
+        let mut r = l.clone();
+        fx.process(&mut [&mut l, &mut r]);
+        l
+    }
+
+    #[test]
+    fn saved_dynamics_and_deesser_without_the_new_fields_keep_their_old_values() {
+        use filmcraft_project::ParamValue::{Bool, Float};
+        let strip = |id: &str, fields: &[&str], old: &[(&str, filmcraft_project::ParamValue)]| {
+            let def = filmcraft_project::find_effect(id).unwrap();
+            let mut saved = def.instance();
+            for f in fields {
+                saved.params.remove(*f);
+            }
+            let mut explicit = def.instance();
+            for (k, v) in old {
+                explicit.param_mut(k).unwrap().value = v.clone();
+            }
+            (def.instance(), saved, explicit)
+        };
+        let cases = [
+            (
+                "dynamics_rack",
+                strip(
+                    "dynamics_rack",
+                    &["gate_threshold", "gate_attack", "gate_hold", "comp_on", "comp_ratio", "comp_attack", "comp_release", "exp_threshold", "exp_ratio"],
+                    &[
+                        ("gate_threshold", Float(-50.0)),
+                        ("gate_attack", Float(2.0)),
+                        ("gate_hold", Float(50.0)),
+                        ("comp_on", Bool(true)),
+                        ("comp_ratio", Float(2.0)),
+                        ("comp_attack", Float(10.0)),
+                        ("comp_release", Float(100.0)),
+                        ("exp_threshold", Float(-60.0)),
+                        ("exp_ratio", Float(2.0)),
+                    ],
+                ),
+            ),
+            ("deesser", strip("deesser", &["frequency", "threshold"], &[("frequency", Float(6000.0)), ("threshold", Float(-12.0))])),
+        ];
+        for (id, (fresh, saved, explicit)) in &cases {
+            assert_eq!(render_tone(saved), render_tone(explicit), "{id}: absent fields render as before");
+            assert_ne!(render_tone(saved), render_tone(fresh), "{id}: a new instance keeps the panel defaults");
+        }
+        // the saved Dynamics compressor still acts on a loud steady tone
+        let peak = |v: &[f32]| v[12000..].iter().fold(0.0_f32, |m, x| m.max(x.abs()));
+        assert!(peak(&render_tone(&cases[0].1.1)) < 0.8 * 0.9, "compressor on at 2:1 pulls the tone down");
+    }
+
+    #[test]
     fn editor_curves_follow_project_parameters() {
         let def = filmcraft_project::find_effect("graphic_eq").unwrap();
         let mut inst = def.instance();
@@ -644,7 +718,10 @@ mod tests {
         let fx = configured(&inst, Tick::ZERO, 48000).unwrap();
         assert!((fx.response_db(1000.0).unwrap() - 9.0).abs() < 1.0);
         let def = filmcraft_project::find_effect("dynamics_rack").unwrap();
-        let fx = configured(&def.instance(), Tick::ZERO, 48000).unwrap();
+        let mut inst = def.instance();
+        inst.param_mut("comp_on").unwrap().value = filmcraft_project::ParamValue::Bool(true);
+        inst.param_mut("comp_ratio").unwrap().value = filmcraft_project::ParamValue::Float(2.0);
+        let fx = configured(&inst, Tick::ZERO, 48000).unwrap();
         assert!((fx.transfer_db(0, 0.0).unwrap() + 10.0).abs() < 1e-3, "−20 dB threshold, 2:1");
         assert_eq!(latency("fft_filter", 48000), 2048);
         assert_eq!(latency("amplify", 48000), 0);

@@ -119,27 +119,27 @@ fn dynamics() -> Vec<ParamDef> {
         "Auto Gate",
         vec![
             b("gate_on", "Auto Gate", false),
-            db("gate_threshold", "Threshold", -50.0, -80.0, 0.0),
-            ms("gate_attack", "Attack", 2.0, 0.1, 100.0),
+            db("gate_threshold", "Threshold", -20.0, -80.0, 0.0),
+            ms("gate_attack", "Attack", 1.0, 0.1, 100.0),
             ms("gate_release", "Release", 100.0, 1.0, 3000.0),
-            ms("gate_hold", "Hold", 50.0, 0.0, 1000.0),
+            ms("gate_hold", "Hold", 1.0, 0.0, 1000.0),
         ],
     );
     v.extend(group(
         "Compressor",
         vec![
-            b("comp_on", "Compressor", true),
+            b("comp_on", "Compressor", false),
             db("comp_threshold", "Threshold", -20.0, -60.0, 0.0),
-            num("comp_ratio", "Ratio", 2.0, 1.0, 30.0, ":1", 1),
-            ms("comp_attack", "Attack", 10.0, 0.1, 300.0),
-            ms("comp_release", "Release", 100.0, 1.0, 3000.0),
+            num("comp_ratio", "Ratio", 1.0, 1.0, 30.0, ":1", 1),
+            ms("comp_attack", "Attack", 1.0, 0.1, 300.0),
+            ms("comp_release", "Release", 50.0, 1.0, 3000.0),
             b("comp_auto", "Auto Makeup", false),
             db("comp_makeup", "Makeup", 0.0, 0.0, 30.0),
         ],
     ));
     v.extend(group(
         "Expander",
-        vec![b("exp_on", "Expander", false), db("exp_threshold", "Threshold", -60.0, -80.0, 0.0), num("exp_ratio", "Ratio", 2.0, 1.0, 30.0, ":1", 1)],
+        vec![b("exp_on", "Expander", false), db("exp_threshold", "Threshold", -20.0, -80.0, 0.0), num("exp_ratio", "Ratio", 1.0, 1.0, 30.0, ":1", 1)],
     ));
     v.extend(group(
         "Limiter",
@@ -228,7 +228,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "DeEsser",
             A_AMP,
             vec![
-                hz("frequency", "Frequency", 6000.0, 2000.0, 12000.0),
+                hz("frequency", "Frequency", 5000.0, 2000.0, 12000.0),
                 db("threshold", "Threshold", -12.0, -40.0, 0.0),
                 db("reduction", "Maximum Reduction", 8.0, 0.0, 24.0),
             ],
