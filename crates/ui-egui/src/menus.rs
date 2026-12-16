@@ -720,6 +720,17 @@ fn route(
     result
 }
 
+/// Imports from the window leave out files the project holds already and show where they are, unless
+/// the caller said otherwise.
+fn skip_imported_files(id: &str, params: &mut Value) {
+    if matches!(id, "file.import" | "file.importFromMediaBrowser" | "mediaBrowser.import")
+        && params.get("skipImported").is_none()
+        && let Some(object) = params.as_object_mut()
+    {
+        object.insert("skipImported".into(), json!(true));
+    }
+}
+
 fn route_command(
     app: &mut FilmcraftApp,
     ctx: &egui::Context,
@@ -887,6 +898,7 @@ fn route_command(
     {
         object.insert("bin".into(), json!(bin));
     }
+    skip_imported_files(id, &mut params);
     if filmcraft_engine::source_monitor::source_command(id) && targets_source(app, &params) && params.get("target").is_none() {
         let object = params.as_object_mut().ok_or("command parameters must be an object")?;
         object.insert("target".into(), json!("source"));
@@ -1428,7 +1440,11 @@ fn route_command(
 // effect in the UI. An unrelated status message is not necessarily about this write.
 fn execute_engine(app: &mut FilmcraftApp, id: &str, params: Value) -> Result<Value, filmcraft_engine::EngineError> {
     let writes_language = id == "prefs.set" && (params["key"] == "general.interfaceLanguage" || params["values"].get("general.interfaceLanguage").is_some());
+    let skips_imported = params.get("skipImported").and_then(Value::as_bool) == Some(true);
     let executed = app.session.execute(id, params);
+    if skips_imported && let Ok(result) = &executed {
+        crate::panels::project::show_held(app, result);
+    }
     if writes_language {
         match &executed {
             Ok(_) => app.hindi_pref_save_error = None,

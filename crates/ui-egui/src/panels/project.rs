@@ -133,6 +133,9 @@ pub struct ProjectPanelUi {
     pub rename: Option<ProjectKey>,
     /// Reveal in Project: the item the Project panel scrolls into view in its next pass.
     pub reveal: Option<u64>,
+    /// Where Back returns the Project panel: the bin it showed (`None`: its top) before an import of files the project
+    /// held already opened the bin that holds them ([`show_held`]). Back shows only while this is set.
+    pub back_to: Option<Option<u64>>,
     /// The panels' selection with its lead and anchor; its keys follow the engine's item
     /// selection and `selected_bin`.
     selection: Selection<ProjectKey>,
@@ -365,6 +368,37 @@ fn open_rule(app: &FilmcraftApp) -> impl Fn(Mods) -> OpenHow + use<> {
             plain
         }
     }
+}
+
+/// After an import with `skipImported` (`result`, the import's): the files the project held already were not imported
+/// again. The Project panel opens the bin holding the first of them with those it holds selected, Back returning to the
+/// bin it showed, and the status line names them.
+pub(crate) fn show_held(app: &mut FilmcraftApp, result: &Value) {
+    let Some(held) = result.get("alreadyImported").and_then(Value::as_array).filter(|held| !held.is_empty()) else { return };
+    let root = app.session.project.root.id.0;
+    let bin_of = |held: &Value| held.get("bin").and_then(Value::as_u64).unwrap_or(root);
+    let bin = bin_of(&held[0]);
+    let items: Vec<u64> = held.iter().filter(|h| bin_of(h) == bin).filter_map(|h| h.get("item").and_then(Value::as_u64)).collect();
+    let shown = shown_bin_of(app, Panel::Main).0;
+    if shown != bin || app.ui.project_panel.active_tab.is_some() {
+        app.ui.project_panel.back_to = Some((shown != top_of(app, Panel::Main).0).then_some(shown));
+        app.ui.project_panel.active_tab = None;
+        navigate(app, Panel::Main, Some(bin));
+    }
+    if let Err(e) = app.session.execute("project.select", json!({"items": items})) {
+        app.ui.status = e.to_string();
+        return;
+    }
+    app.ui.project_panel.reveal = items.first().copied();
+    let names: Vec<String> = held
+        .iter()
+        .filter_map(|h| h.get("item").and_then(Value::as_u64))
+        .filter_map(|i| app.session.project.item(ItemId(i)).map(|it| it.name.clone()))
+        .collect();
+    app.ui.status = match names.as_slice() {
+        [name] => tlf!("Already in the project: {name}", name = name),
+        _ => tlf!("{n} files already in the project: {names}", n = names.len(), names = names.join(", ")),
+    };
 }
 
 /// Hand dock actions to the dock area's pass, or apply them when no pass runs.
@@ -871,6 +905,10 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
         if let Some(key) = rename {
             bin = bin.start_rename(key);
         }
+        // Back, while an import of files the project held already has opened their bin (`show_held`)
+        if panel == Panel::Main && app.ui.project_panel.back_to.is_some() {
+            bin = bin.back_command(CommandRef::new("projectPanel.back"));
+        }
         if let Some(preview) = &preview {
             let (thumbnails, source) = (&thumbnails, &source);
             let key = format!("{prefix}.previewArea");
@@ -888,7 +926,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel) {
     let zone = DropZone::new(ui.layer_id(), out.response.rect);
     if let Some(paths) = zone_target::<DragPayload, _>(ui, ui.scope_id().with(("project-files-drop", prefix.as_str())), zone, &FilesTarget(out.response.rect)) {
         let bin = shown_bin_of(app, panel).0;
-        actions.push(("mediaBrowser.import".into(), json!({"paths": paths, "bin": bin, "includeProjects": false})));
+        actions.push(("mediaBrowser.import".into(), json!({"paths": paths, "bin": bin, "includeProjects": false, "skipImported": true})));
     }
     match panel {
         // the settings are the preferences', written through the events
@@ -1285,6 +1323,14 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
             };
             open_bin(app, ctx, panel, bin, how)
         }
+        "back" => match app.ui.project_panel.back_to.take() {
+            Some(bin) => {
+                app.ui.project_panel.active_tab = None;
+                navigate(app, Panel::Main, bin.filter(|b| app.session.project.root.find_bin(BinId(*b)).is_some()));
+                Ok(json!({"bin": shown_bin_of(app, Panel::Main).0}))
+            }
+            None => Err(tl!("There is no folder to go back to").into()),
+        },
         "up" => {
             let shown = shown_bin_of(app, panel);
             let parent = if shown == top_of(app, panel) { None } else { parent_bin(&app.session.project.root, shown) };

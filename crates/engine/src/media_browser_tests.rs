@@ -281,6 +281,52 @@ fn importing_a_folder_mirrors_its_sub_folders_as_bins() {
     assert_eq!(tree(&sub(&day, "Cam A")), ["take1.wav", "take2.wav"]);
 }
 
+/// The bins in `bin`, at every depth.
+fn bins_in(bin: &filmcraft_project::Bin) -> usize {
+    bin.children.iter().map(|c| if let filmcraft_project::BinEntry::Bin(b) = c { 1 + bins_in(b) } else { 0 }).sum()
+}
+
+/// With `skipImported` a file the project already holds is not imported again: the result names the
+/// item that holds it and that item's bin, so the window can show it, and the other files import as usual. Without it a
+/// second import still makes a second item.
+#[test]
+fn skip_imported_leaves_out_a_file_the_project_already_holds() {
+    let mut s = session();
+    let first = s.execute("file.import", json!({"paths": ["/home/me/Movies/b-roll.wav"]})).unwrap();
+    let held = first["items"][0].as_u64().expect("the first import makes an item");
+    let n = s.project.items.len();
+    let both = json!({"paths": ["/home/me/Movies/b-roll.wav", "/home/me/Movies/A-interview.wav"], "skipImported": true});
+    let r = s.execute("file.import", both).unwrap();
+    assert_eq!(r["items"].as_array().map(Vec::len), Some(1), "only the new file imports: {r}");
+    assert_eq!(s.project.items.len(), n + 1);
+    let already = r["alreadyImported"].as_array().unwrap_or_else(|| panic!("the held file is named: {r}"));
+    assert_eq!(already.len(), 1, "{r}");
+    assert_eq!(already[0]["item"].as_u64(), Some(held), "{r}");
+    assert_eq!(already[0]["bin"].as_u64(), s.project.root.parent_of(filmcraft_project::ItemId(held)).map(|b| b.0), "{r}");
+    // every file held already: nothing imports, and that is no error
+    let again = s.execute("file.import", json!({"paths": ["/home/me/Movies/b-roll.wav"], "skipImported": true})).unwrap();
+    assert_eq!(again["items"].as_array().map(Vec::len), Some(0), "{again}");
+    assert_eq!(s.project.items.len(), n + 1);
+    // the Media Browser's import passes it on
+    let browsed = s.execute("mediaBrowser.import", json!({"paths": ["/home/me/Movies/A-interview.wav"], "skipImported": true})).unwrap();
+    assert_eq!(s.project.items.len(), n + 1, "{browsed}");
+    // asked without it, a second copy as before
+    s.execute("file.import", json!({"paths": ["/home/me/Movies/b-roll.wav"]})).unwrap();
+    assert_eq!(s.project.items.len(), n + 2);
+}
+
+/// A folder imported again with `skipImported` makes no bin for files the project holds already.
+#[test]
+fn skip_imported_makes_no_bin_for_a_folder_already_imported() {
+    let mut s = session();
+    s.execute("mediaBrowser.import", json!({"paths": ["/Volumes/Card/DCIM"]})).unwrap();
+    let (items, bins) = (s.project.items.len(), bins_in(&s.project.root));
+    assert!(items == 1 && bins == 1, "premise: the folder came in as a bin with its file: {items} {bins}");
+    let r = s.execute("mediaBrowser.import", json!({"paths": ["/Volumes/Card/DCIM"], "skipImported": true})).unwrap();
+    assert_eq!((s.project.items.len(), bins_in(&s.project.root)), (items, bins), "{r}");
+    assert_eq!(r["alreadyImported"].as_array().map(Vec::len), Some(1), "{r}");
+}
+
 #[test]
 fn import_with_ingest_settings() {
     let mut s = session();
