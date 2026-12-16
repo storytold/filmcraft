@@ -213,8 +213,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
         kurbo::{Point, Rect as DocRect},
     };
     use craft::ui::canvas::{
-        AppPaint, Canvas, HandTool, NavigationOptions, RasterDisplay, Rulers, Snap, ToolHost, ViewCommands, ViewFit, WheelScheme, canvas_space,
-        pass_momentary_keys_on, tool_pass,
+        AppPaint, Canvas, HandTool, NavigationOptions, RasterDisplay, Rulers, Snap, ToolHost, ViewCommands, ViewFit, WheelScheme, canvas_space, tool_pass,
     };
     use craft::ui::canvas_controls::{Guides, SafeMargins};
     use craft::ui::contract::{Bind, Pad, RowAlign};
@@ -356,14 +355,6 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                         hosted = Some(ToolHost::new().run(ui, &pass, tool));
                     }
                 }
-            }
-            // No tool host ran on this picture: a timeline tool (Razor, Ripple, Slip) hosts nothing here, and the
-            // reference and cinema views host none. The host is what passes the canvas's hold keys on, so without one
-            // Space would stay the canvas's Hand and play nothing.
-            if hosted.is_none()
-                && let Some(pass) = tool_pass(&body.env)
-            {
-                pass_momentary_keys_on(ui, &pass);
             }
             // the motion path's keyframe squares, registered for automation once the picture is painted
             let mut path_keys: Vec<(Rect, String)> = Vec::new();
