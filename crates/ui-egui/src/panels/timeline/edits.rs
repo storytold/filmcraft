@@ -24,11 +24,15 @@ pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<Time
     // a Rate Stretch drag with Shift stretches the selection: read from the pass's input, which the runtime has already
     // cleared of the window system's events when only control input counts
     app.shift_held = ctx.input(|i| i.modifiers.shift);
+    let block = app.tl.preview.stretch_block();
     app.tl.preview = app.tl.preview.next(app, &edits);
     // The lanes drew this pass before their gesture edits arrived: the clips follow the pointer from the framework's own
     // gesture, the transitions from the preview just folded. The pass runs again, with no gesture edits, to draw them together.
     if edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(_) | TimelineEdit::Line { .. })) {
         ctx.request_discard("the timeline preview follows the gesture");
+    } else if app.tl.preview.stretch_block() != block {
+        // Shift changed a running Rate Stretch between the block and the clip alone: drawn again as it now stands
+        ctx.request_discard("the rate stretch preview follows Shift");
     }
     for edit in &edits {
         apply_one(app, ctx, edit);

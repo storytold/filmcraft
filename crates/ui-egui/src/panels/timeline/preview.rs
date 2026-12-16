@@ -39,6 +39,8 @@ struct ClipGesture {
     tip: Option<String>,
     /// The clips of a move past the outer row, each as it would stand on the track it adds: kind, start, duration.
     new_tracks: Vec<(ClipId, TrackKind, Tick, Tick)>,
+    /// A running Rate Stretch: its last update, the dragged clip, and whether it shows the selection as a block.
+    stretch: Option<(ClipEdit, ClipId, bool)>,
 }
 
 /// What a running value-line drag shows: its tip. The drag runs its command live, so the line
@@ -103,7 +105,7 @@ impl Preview {
 
     /// The preview after folding this frame's `edits` into it: an `Update` sets the preview of its
     /// gesture, a `Commit`, `Cancel` or one-step `Set` ends it. A pass without gesture edits
-    /// leaves it as it was. The caller assigns `app.tl.preview = app.tl.preview.next(app, &edits)`.
+    /// leaves it as it was, except that a running Rate Stretch follows Shift. The caller assigns `app.tl.preview = app.tl.preview.next(app, &edits)`.
     pub(crate) fn next(&self, app: &FilmcraftApp, edits: &[TimelineEdit]) -> Preview {
         let mut next = self.clone();
         for edit in edits {
@@ -122,7 +124,21 @@ impl Preview {
                 _ => {}
             }
         }
+        // Shift pressed or let go with the pointer still brings no `Update`: the Rate Stretch shows the block, or the
+        // clip alone, as the release will stretch it
+        let updated = edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(EditEvent::Update { .. })));
+        if !updated
+            && let Some((edit, clip, block)) = next.clip.stretch.clone()
+            && stretch_group(app, clip).is_some() != block
+        {
+            next.clip = ClipGesture::of(app, &edit);
+        }
         next
+    }
+
+    /// Whether a running Rate Stretch shows the selection as a block: `None` when none runs.
+    pub(crate) fn stretch_block(&self) -> Option<bool> {
+        self.clip.stretch.as_ref().map(|(_, _, block)| *block)
     }
 
     /// The clips of a running move past the outer row: each with the kind of track it adds, its start and duration.
@@ -281,9 +297,11 @@ impl ClipGesture {
                     }
                 }
                 g.deltas.push((clip, *delta));
+                g.stretch = Some((edit.clone(), clip, true));
             }
             ClipEdit::Trim { clip, edge, kind: TrimKind::Stretch, delta, linked } => {
                 let clip = &app_clip(*clip);
+                g.stretch = Some((edit.clone(), *clip, false));
                 // a rate stretch keeps the same media in a new length: that one squeezes
                 for c in Self::partners(app, *clip, *linked) {
                     if let Some((_, it)) = seq.find_item(c) {
@@ -463,6 +481,26 @@ mod tests {
         // Rate Stretch keeps the same media in a new length: drawn from the original item
         let p = update(&app, ClipEdit::Trim { clip: fw_clip(left.id), edge: ClipEdge::Out, kind: TrimKind::Stretch, delta, linked: true });
         assert!(p.item(left.id).is_none() && p.span(left.id).is_some());
+    }
+
+    /// Shift let go, or pressed, while the pointer stands still brings no new `Update`: the Rate Stretch preview still
+    /// follows the key, as the release reads it, instead of showing a block the release no longer stretches.
+    #[test]
+    fn a_rate_stretch_preview_follows_shift_without_a_pointer_move() {
+        let (mut app, seq) = demo();
+        let (left, right) = seq.video_tracks.iter().find_map(|t| t.items.windows(2).find(|w| w[0].end() == w[1].start).map(|w| (w[0].id, w[1].id))).unwrap();
+        app.session.execute("timeline.select", serde_json::json!({"clips": [left.0, right.0]})).unwrap();
+        app.shift_held = true;
+        let delta = Tick(-TICKS_PER_SECOND / 2);
+        let p = update(&app, ClipEdit::Trim { clip: fw_clip(left), edge: ClipEdge::Out, kind: TrimKind::Stretch, delta, linked: false });
+        assert!(p.span(right).is_some(), "fixture: with Shift the block carries the second clip");
+        app.shift_held = false;
+        let p = p.next(&app, &[]);
+        assert_eq!(p.span(right), None, "Shift let go: the dragged clip stretches alone");
+        assert!(p.span(left).is_some() && p.is_running(), "the drag still runs");
+        app.shift_held = true;
+        let p = p.next(&app, &[]);
+        assert!(p.span(right).is_some(), "Shift again: the block");
     }
 
     /// Rate Stretch with Shift on a selection of two touching clips: the cut between them moves, and the preview draws
