@@ -1668,3 +1668,16 @@ fn a_timed_motion_camera_blurs_more_in_a_shorter_transition() {
     assert!(long > 0.0, "no blur at 36 frames");
     assert!(short > long * 1.5, "9 frames differ from sharp by {short}, 36 frames by {long}");
 }
+
+/// The shutter samples of a timed, blurred Motion Camera mix A into B where its Dissolve
+/// Position puts the dissolve (#6391), not at a fixed share of the transition.
+#[test]
+fn a_timed_motion_camera_blur_follows_the_dissolve_position() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("motion_camera").unwrap().instance();
+    e.param_mut("motion_blur").unwrap().value = ParamValue::Float(50.0);
+    let at = |e: &EffectInstance| apply_framed(e, &a, &b, 0.25, 1.0, Some(9.0));
+    let centred = at(&e);
+    e.param_mut("dissolve_position").unwrap().value = ParamValue::Float(0.0);
+    assert!(mean_abs(&at(&e), &centred) > 0.01);
+}
