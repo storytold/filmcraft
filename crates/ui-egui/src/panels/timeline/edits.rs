@@ -227,7 +227,15 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
             match kind {
                 TrimKind::Trim => exec(app, "timeline.trim", json!({"clip": clip.0, "edge": edge, "mode": "regular", "delta": delta.0, "linked": linked})),
                 TrimKind::Ripple => exec(app, "timeline.trim", json!({"clip": clip.0, "edge": edge, "mode": "ripple", "delta": delta.0, "linked": linked})),
-                TrimKind::Stretch => exec(app, "timeline.rateStretch", json!({"clip": clip.0, "edge": edge, "delta": delta.0, "linked": linked})),
+                TrimKind::Stretch => {
+                    // Shift on a selection: every selected clip by the dragged clip's factor, as a block
+                    let group = super::preview::stretch_group(app, ClipId(clip.0));
+                    let mut params = json!({"clip": clip.0, "edge": edge, "delta": delta.0, "linked": linked});
+                    if let Some(group) = group {
+                        params["clips"] = json!(group.iter().map(|c| c.0).collect::<Vec<_>>());
+                    }
+                    exec(app, "timeline.rateStretch", params);
+                }
                 TrimKind::Remix => {
                     let duration = app.session.active_sequence().and_then(|seq| seq.find_item(ClipId(clip.0))).map(|(_, it)| it.duration + *delta);
                     if let Some(duration) = duration {

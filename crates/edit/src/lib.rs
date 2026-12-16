@@ -1297,6 +1297,94 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
     Ok(speed)
 }
 
+/// Rate stretch of several clips as a block (the Rate Stretch tool with Shift on a selection): `lead`'s edge moves by
+/// `delta`, and the factor that changes its length changes every clip of `clips` the same way, each on its own length
+/// and speed. The block keeps its start when an Out edge is dragged and its end for an In edge; every clip's place in
+/// it scales by the factor, so clips that touched still touch. With a picture in the block the edges stay on frames.
+/// The block stops where it would run into a clip it does not hold, before the sequence start, or where a clip would
+/// get shorter than `ctx.min_duration`. Returns `lead`'s new speed.
+pub fn rate_stretch_group(seq: &mut Sequence, clips: &[ClipId], lead: ClipId, edge: Edge, delta: Tick, ctx: &mut EditCtx) -> Result<f64> {
+    let mut open = Vec::with_capacity(clips.len());
+    for &c in clips {
+        match unlocked_track(seq, c) {
+            Ok(_) => open.push(c),
+            Err(EditError::Locked) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if !open.contains(&lead) {
+        return Err(if seq.find_item(lead).is_some() { EditError::Locked } else { EditError::NoItem(lead) });
+    }
+    let items: Vec<(ClipId, TrackId, Tick, Tick, f64)> =
+        open.iter().filter_map(|&c| seq.find_item(c).map(|(t, it)| (c, t, it.start, it.end(), it.speed))).collect();
+    let (_, _, lead_start, lead_end, lead_speed) = items.iter().copied().find(|m| m.0 == lead).ok_or(EditError::NoItem(lead))?;
+    let lead_len = lead_end - lead_start;
+    if lead_len <= Tick::ZERO {
+        return Ok(lead_speed);
+    }
+    let picture = items.iter().any(|m| seq.track(m.1).is_some_and(|t| t.kind != TrackKind::Audio));
+    let frame = seq.settings.frame_rate.frame_duration();
+    let grid = (picture && frame > Tick::ZERO).then_some(frame);
+    let anchor = match edge {
+        Edge::Out => items.iter().map(|m| m.2).min().unwrap_or(lead_start),
+        Edge::In => items.iter().map(|m| m.3).max().unwrap_or(lead_end),
+    };
+    // the new place of time `t` of the block for a lead `len` long: its distance from the anchor scaled, in whole frames
+    // with a picture, so edges that met still meet
+    let place = |t: Tick, len: Tick| -> Tick {
+        let scaled = (i128::from((t - anchor).0) * i128::from(len.0)) / i128::from(lead_len.0);
+        let scaled = i64::try_from(scaled).unwrap_or(if scaled < 0 { i64::MIN } else { i64::MAX });
+        let off = grid.map_or(scaled, |f| (scaled + scaled.signum() * f.0 / 2) / f.0 * f.0);
+        anchor + Tick(off)
+    };
+    let plan = |d: Tick| -> Option<Vec<(ClipId, Tick, Tick)>> {
+        let len = match edge {
+            Edge::Out => lead_len + d,
+            Edge::In => lead_len - d,
+        };
+        if len < ctx.min_duration {
+            return None;
+        }
+        let moved: Vec<(ClipId, Tick, Tick)> = items.iter().map(|m| (m.0, place(m.2, len), place(m.3, len))).collect();
+        let fits = moved.iter().zip(&items).all(|((c, s, e), m)| {
+            *s >= Tick::ZERO
+                && *e - *s >= ctx.min_duration
+                && seq.track(m.1).is_some_and(|tr| tr.items.iter().all(|o| o.id == *c || open.contains(&o.id) || o.end() <= *s || o.start >= *e))
+        });
+        fits.then_some(moved)
+    };
+    // the largest stretch toward `delta` that fits, in whole frames with a picture
+    let step = grid.unwrap_or(Tick(1));
+    let want = delta.0 / step.0;
+    let (mut lo, mut hi) = (0_i64, want.abs());
+    if plan(Tick(want * step.0)).is_some() {
+        lo = hi;
+    }
+    while lo < hi {
+        let mid = lo + (hi - lo + 1) / 2;
+        if plan(Tick(mid * want.signum() * step.0)).is_some() { lo = mid } else { hi = mid - 1 }
+    }
+    let Some(moved) = plan(Tick(lo * want.signum() * step.0)) else { return Ok(lead_speed) };
+    let before = seq.clone();
+    let mut lead_speed_now = lead_speed;
+    for ((c, start, end), m) in moved.into_iter().zip(&items) {
+        let old = m.3 - m.2;
+        let (_, it) = seq.find_item_mut(c).ok_or(EditError::NoItem(c))?;
+        let len = end - start;
+        if old > Tick::ZERO && len > Tick::ZERO {
+            it.speed = m.4 * old.0 as f64 / len.0 as f64;
+        }
+        it.start = start;
+        it.duration = len;
+        if c == lead {
+            lead_speed_now = it.speed;
+        }
+    }
+    // the cuts inside the block moved: their transitions go with them
+    transitions_follow_cuts(&before, seq);
+    Ok(lead_speed_now)
+}
+
 /// Set speed/duration (Clip ▸ Speed/Duration…). `ripple` shifts following material.
 pub fn set_speed(seq: &mut Sequence, clip: ClipId, speed: f64, reverse: bool, ripple: bool, ctx: &mut EditCtx) -> Result<()> {
     set_speed_group(seq, &[clip], speed, reverse, ripple, ctx)

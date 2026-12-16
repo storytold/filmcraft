@@ -76,6 +76,17 @@ fn engine_edge(edge: ClipEdge) -> filmcraft_edit::Edge {
     }
 }
 
+/// The selection a Rate Stretch drag of `clip` stretches as a block: with Shift held and `clip` among several selected
+/// clips (more than it and its linked partners). `None` stretches the clip alone.
+pub(crate) fn stretch_group(app: &FilmcraftApp, clip: ClipId) -> Option<Vec<ClipId>> {
+    let selection = &app.session.state.selection;
+    if !app.shift_held || !selection.contains(&clip) {
+        return None;
+    }
+    let own = filmcraft_engine::commands::with_links(&app.session, &[clip]);
+    selection.iter().any(|c| !own.contains(c)).then(|| selection.clone())
+}
+
 impl Preview {
     /// Keeps the preview only while `sequence` (the active one) is the sequence it was made on: a switch to
     /// another sequence ends what the gesture showed, the Slip Monitor's frames and the tip included.
@@ -246,6 +257,21 @@ impl ClipGesture {
                     g.items.insert(*clip, e);
                 }
                 g.deltas.push((*clip, *delta));
+            }
+            ClipEdit::Trim { clip, edge, kind: TrimKind::Stretch, delta, linked } if stretch_group(app, app_clip(*clip)).is_some() => {
+                let clip = app_clip(*clip);
+                // Shift: the selection stretches as a block, every clip where the release puts it
+                let group = stretch_group(app, clip).unwrap_or_default();
+                let stretched = filmcraft_engine::commands::rate_stretch_group_preview(&app.session, &group, clip, engine_edge(*edge), *delta, *linked);
+                if let Ok(after) = stretched {
+                    let moved = if *linked { filmcraft_engine::commands::with_links(&app.session, &group) } else { group };
+                    for c in moved {
+                        if let Some((_, it)) = after.find_item(c) {
+                            g.spans.insert(c, (it.start, it.duration, None));
+                        }
+                    }
+                }
+                g.deltas.push((clip, *delta));
             }
             ClipEdit::Trim { clip, edge, kind: TrimKind::Stretch, delta, linked } => {
                 let clip = &app_clip(*clip);
