@@ -23,8 +23,8 @@ release notes (Premiere does not run on Linux).
 | HEVC Main / Main 10 4:2:0 | yes | **yes** | yes | **yes** | **yes** (NVDEC 8/10; VA-API Main / Main 10) |
 | HEVC 4:2:2 10-bit | Apple silicon | **yes** where supported | Intel; NVIDIA Blackwell | no | no |
 | VP8 | — | software | — | software | **yes** (VA-API) |
-| VP9 profile 0 / 2 | — | software | — | **yes** | **yes** (VA-API Profile 0 / 2, 4:2:0 8- / 10-bit) |
-| AV1 main 8 / 10 | — | software | yes | **yes** | **yes** (VA-API Main 8 / 10-bit 4:2:0; NVDEC software) |
+| VP9 profile 0 / 2 | — | **yes** where the chip decodes it | — | **yes** | **yes** (VA-API Profile 0 / 2, 4:2:0 8- / 10-bit) |
+| AV1 main 8 / 10 | — | **yes** where the chip decodes it (M3 and later) | yes | **yes** | **yes** (VA-API Main 8 / 10-bit 4:2:0; NVDEC software) |
 | ProRes | Apple silicon (M1 Pro / Max and later) | software (fast: 318 fps) | software | software | software |
 | Field-coded H.264 | yes | no | yes | no | no |
 
