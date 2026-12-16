@@ -810,6 +810,32 @@ fn graphics_list_follows_a_clip_reselected_while_the_tab_was_hidden() {
 }
 
 #[test]
+fn graphics_list_stays_put_when_the_tab_returns_with_the_selection_unchanged() {
+    let mut d = Driver::demo();
+    let clips = many_titles(&mut d);
+    let last = clips[23];
+    let (panel, search) = (d.rect("panel.Text"), d.rect("text.graphics.search"));
+    let (top, bottom) = (search[1] + search[3], panel[1] + panel[3]);
+    let last_row = format!("text.graphics.{last}.0.row");
+    d.exec("timeline.select", json!({"clips": [last]}));
+    d.frames(30);
+    d.ok("ui.scroll", json!({"x": search[0] + 30.0, "y": (top + bottom) / 2.0, "dy": 2000.0}));
+    d.frames(10);
+    let text = follow_announcement(&mut d, last);
+    let center = |d: &mut Driver| {
+        let row = d.rect(&last_row);
+        row[1] + row[3] / 2.0
+    };
+    assert!(center(&mut d) > bottom, "the selected title scrolled out below the list");
+    d.ok("ui.click", json!({"id": "text.tab.Captions"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.tab.Graphics"}));
+    assert_eq!(announced_within(&mut d, &[&text], 5), [false], "returning to the tab does not announce an unchanged selection");
+    d.frames(30);
+    assert!(center(&mut d) > bottom, "returning to the tab keeps the user's scroll position");
+}
+
+#[test]
 fn graphics_list_narrows_only_the_first_graphic_clips_layers() {
     let mut d = Driver::demo();
     d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
