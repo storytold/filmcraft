@@ -778,3 +778,73 @@ fn find_dialog_marker_colors_are_translated_and_search_by_their_stable_name() {
     let start = s.project.sequence(seq).unwrap().markers.iter().find(|m| m.id.0 == marker).unwrap().start;
     assert_eq!(s.playhead(), start, "the Cerulean marker is found, not the Rose one before it");
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn save_bin_in_a_project_folder_leaves_other_bins_and_open_timelines_alone() {
+    use crate::support::Launch;
+    use filmcraft_engine::Session;
+    use filmcraft_format::project_folder::{ROOT, pack};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Production.fcproj");
+    let folder = dir.path().join("Production");
+    let mut project = filmcraft_project::Project::new("Production");
+    let bin = project.add_bin("Rushes", None);
+    let cut = project.new_sequence("Cut", Default::default(), 1, 1, Some(bin));
+    let child = project.add_bin("Rushes", Some(bin));
+    project.new_sequence("Alternate", Default::default(), 1, 1, Some(bin));
+    let other = project.add_bin("Sound", None);
+    std::fs::write(&file, filmcraft_format::encode(&project, false)).unwrap();
+    pack(&file, &folder, filmcraft_format::atomic_write_new).unwrap();
+    let open = || {
+        let mut session = Session::local_folder_editor();
+        session.execute("file.open", json!({"path":folder.join(ROOT)})).unwrap();
+        session
+    };
+    let mut d = Driver::open(open(), builder());
+    let menu = |d: &mut Driver| {
+        d.exec("project.view.set", json!({"view":"list"}));
+        d.ok("ui.panel.show", json!({"panel":"Project"}));
+        d.frames(3);
+        d.ok("ui.click", json!({"id":format!("project.bin.{}",bin.0),"button":"right"}));
+        d.frames(2);
+    };
+    assert_eq!(d.app().session.project.root, project.root);
+    d.ok("ui.menu.invoke", json!({"id":"projectPanel.openBin","params":{"bin":bin,"how":"newTab"}}));
+    d.exec("sequence.open", json!({"item":cut}));
+    d.exec("project.renameBin", json!({"bin":child,"name":"Child edit"}));
+    d.frames(3);
+    d.ok("ui.menu.invoke", json!({"id":"projectPanel.closeBinTab","params":{"tab":0}}));
+    d.frames(2);
+    assert!(d.app().ui.project_panel.tabs.is_empty());
+    assert_eq!(d.app().session.state.active_sequence, Some(cut));
+    d.exec("project.renameBin", json!({"bin":bin,"name":"New rushes"}));
+    d.exec("project.renameBin", json!({"bin":other,"name":"Mix"}));
+    menu(&mut d);
+    d.click("project.binMenu.save");
+    let saved = open();
+    assert_eq!(saved.project.root.find_bin(bin).unwrap().name, "New rushes");
+    assert_eq!(saved.project.root.find_bin(other).unwrap().name, "Sound");
+    assert_eq!(saved.project.root.find_bin(child).unwrap().name, "Rushes");
+    assert_eq!(d.app().session.project.root.find_bin(other).unwrap().name, "Mix");
+    assert_eq!(d.app().session.project.root.find_bin(child).unwrap().name, "Child edit");
+    assert_eq!(d.app().session.state.active_sequence, Some(cut));
+
+    // A first title creates a hidden source in the root. A refused save must tell the
+    // editor how to proceed and leave both the edit and the published revision intact.
+    let before = std::fs::read(folder.join(ROOT)).unwrap();
+    d.exec("graphics.newText", json!({"text":"New title"}));
+    menu(&mut d);
+    d.click("project.binMenu.save");
+    let message = d.app().ui.status.clone();
+    assert!(message.contains("graphic source") && message.contains("whole project"), "{message}");
+    assert!(d.app().session.is_dirty());
+    assert_eq!(std::fs::read(folder.join(ROOT)).unwrap(), before);
+
+    d.exec("file.open", json!({"path":file}));
+    d.frames(2);
+    d.click("openProject.dontSave");
+    menu(&mut d);
+    assert!(d.has("project.binMenu.newTab"));
+    assert!(!d.has("project.binMenu.save"));
+}

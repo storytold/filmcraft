@@ -430,6 +430,10 @@ impl Session {
                     m.identity = record.identity;
                 }
                 m.last_read = Some(record);
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(folder) = &mut self.folder {
+                    folder.rereads.insert(id, (&*m).into());
+                }
                 self.media.insert_reopened_file(id, &path, src, m.interpret.raw);
                 *self.media_revisions.entry(id).or_default() += 1;
                 refreshed.push(id);
@@ -692,6 +696,10 @@ impl Session {
         for (id, read) in newer {
             if let Some(m) = p.item_mut(id).and_then(|it| it.as_media_mut()) {
                 m.last_read = Some(read);
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(seen) = self.folder.as_ref().and_then(|f| f.rereads.get(&id)) {
+                    seen.restore(m);
+                }
                 self.media.drop_sources(id, OfflineChange::Keep);
             }
         }

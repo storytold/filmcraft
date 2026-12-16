@@ -1,7 +1,7 @@
 //! Opt-in native editor backing. A standard session never opens a folder directly.
 use crate::{EngineError, Result, Session};
 use filmcraft_format::project_folder::FolderSnapshot;
-use filmcraft_project::{Project, ProjectView};
+use filmcraft_project::{BinId, Project, ProjectView};
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
 
@@ -9,6 +9,9 @@ pub(crate) struct OpenFolder {
     pub(super) snapshot: FolderSnapshot,
     pub(super) project: Arc<Project>,
     view: ProjectView,
+    // Migration may change both source dimensions and placements in other bins.
+    repaired_on_open: bool,
+    pub(super) rereads: scope::Rereads,
 }
 
 pub(crate) fn is_manifest(path: &str) -> bool {
@@ -68,8 +71,13 @@ impl Session {
     }
 
     pub(crate) fn attach_folder(&mut self, snapshot: FolderSnapshot, baseline: Option<Project>) {
-        self.folder =
-            Some(Box::new(OpenFolder { snapshot, project: baseline.map(Arc::new).unwrap_or_else(|| self.project.clone()), view: self.project_view() }));
+        self.folder = Some(Box::new(OpenFolder {
+            snapshot,
+            repaired_on_open: baseline.is_some(),
+            rereads: Default::default(),
+            project: baseline.map(Arc::new).unwrap_or_else(|| self.project.clone()),
+            view: self.project_view(),
+        }));
     }
 
     pub(crate) fn save_folder(&mut self, path: &str) -> Result<Value> {
@@ -79,12 +87,106 @@ impl Session {
         let doc = std::path::absolute(path).map_err(|e| EngineError::Other(e.to_string()))?;
         let stored = folder.for_save(&self.project, &doc, &self.media);
         let saved = folder.snapshot.save(&folder.project, &folder.view, &stored, &view).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+        folder.repaired_on_open = false;
+        // Older undo steps can still refer to the version before a watcher refresh.
+        folder.rereads.retain(|id, seen| self.project.item(*id).and_then(|i| i.as_media()).is_some_and(|m| seen.matches(m)));
         folder.project = self.project.clone();
         folder.view = view;
         self.saved_revision = self.revision;
         self.loaded_schema = filmcraft_format::SCHEMA_VERSION;
         self.note_recent_project();
         Ok(json!({"path":path,"bytes":saved.bytes,"ms":start.elapsed().as_secs_f64()*1000.0,"backup":null,"folderRevision":saved.revision}))
+    }
+}
+
+#[cfg(test)]
+mod cross_bin_tests;
+mod scope;
+#[cfg(test)]
+mod tests;
+
+fn bin_id(p: &Value, saved: &Project, working: &Project) -> Result<BinId> {
+    let id = BinId(p.get("bin").and_then(Value::as_u64).ok_or_else(|| EngineError::Other("expected a numeric bin id".into()))?);
+    if saved.root.find_bin(id).is_none() && working.root.find_bin(id).is_none() {
+        return Err(EngineError::Other(format!("unknown bin {}", id.0)));
+    }
+    Ok(id)
+}
+
+fn io_error(e: std::io::Error) -> EngineError {
+    EngineError::Other(e.to_string())
+}
+
+impl Session {
+    fn open_folder(&self) -> Result<&OpenFolder> {
+        self.folder.as_deref().ok_or_else(|| EngineError::Other("Open a project folder first".into()))
+    }
+
+    pub(crate) fn bin_status(&mut self, _: &Value) -> Result<Value> {
+        let folder = self.open_folder()?;
+        let status = scope::status(&folder.project, &self.project, &folder.rereads);
+        Ok(json!({"dirtyBins":status.bins,"projectSettingsDirty":status.settings,"unfiledItemsDirty":status.unfiled}))
+    }
+
+    pub(crate) fn refresh_folder_dirty(&mut self) {
+        if let Some(folder) = &self.folder {
+            if self.project.next_id < folder.project.next_id {
+                Arc::make_mut(&mut self.project).next_id = folder.project.next_id;
+            }
+            if !scope::status(&folder.project, &self.project, &folder.rereads).dirty() {
+                self.saved_revision = self.revision;
+            }
+        }
+    }
+
+    /// Wait until the recovery journal, if it is on, holds every unsaved edit.
+    fn confirm_recovery_draft(&mut self) -> Result<()> {
+        self.sync_persistence();
+        let Some(worker) = self.persistence.as_ref().filter(|_| self.prefs.auto_save.recovery_journal && self.is_dirty()) else { return Ok(()) };
+        match worker.flush() {
+            Ok(Some(revision)) if revision == self.revision => Ok(()),
+            Ok(_) => Err(EngineError::Other("the recovery copy does not match the open project, so the bin was not saved".into())),
+            Err(e) => Err(EngineError::Other(format!("the other unsaved changes have no recovery copy, so the bin was not saved: {e}"))),
+        }
+    }
+
+    pub(crate) fn save_bin(&mut self, p: &Value) -> Result<Value> {
+        let folder = self.open_folder()?;
+        let id = bin_id(p, &folder.project, &self.project)?;
+        if folder.repaired_on_open {
+            return Err(EngineError::Other(
+                "Opening corrected still sizes and timeline positions. Use Save to save the whole project before saving a bin.".into(),
+            ));
+        }
+        let partial = Arc::new(scope::with_saved_bin(&folder.project, &self.project, id, &folder.rereads)?);
+        if !scope::status(&folder.project, &partial, &folder.rereads).dirty() {
+            // Allocations in other bins must not advance this revision. Still verify the saved records.
+            folder.snapshot.while_current(|| Ok(())).map_err(io_error)?;
+            let result = json!({"bin":id,"bytes":0,"folderRevision":folder.snapshot.revision()});
+            self.refresh_folder_dirty();
+            return Ok(result);
+        }
+        let remaining = scope::status(&partial, &self.project, &folder.rereads).dirty();
+        // Do not publish a partial save while the rest of the edit is unprotected.
+        if remaining {
+            self.confirm_recovery_draft()?;
+        }
+        let folder = self.folder.as_mut().ok_or_else(|| EngineError::Other("Open a project folder first".into()))?;
+        let mut view = folder.view.clone();
+        view.open_sequences.retain(|id| partial.sequence(*id).is_some());
+        view.active_sequence = view.active_sequence.filter(|id| partial.sequence(*id).is_some());
+        view.sequences.retain(|id, _| partial.sequence(*id).is_some());
+        view.playheads.retain(|id, _| partial.sequence(*id).is_some());
+        let path = self.path.as_deref().ok_or_else(|| EngineError::Other("Missing project folder path".into()))?;
+        let doc = std::path::absolute(path).map_err(io_error)?;
+        let stored = folder.for_save(&partial, &doc, &self.media);
+        let saved = folder.snapshot.save(&folder.project, &folder.view, &stored, &view).map_err(io_error)?;
+        folder.project = partial;
+        folder.view = view;
+        if !remaining {
+            self.saved_revision = self.revision;
+        }
+        Ok(json!({"bin":id,"bytes":saved.bytes,"folderRevision":saved.revision}))
     }
 }
 
@@ -284,6 +386,16 @@ fn folder_autosave_keeps_the_manifest_and_recovers_a_detached_draft() {
 
 #[test]
 fn folder_relink_keeps_relative_paths_and_independent_fallbacks_after_a_move() {
+    relink_after_move(false);
+}
+
+#[test]
+fn partial_save_relink_keeps_media_and_proxy_portable() {
+    relink_after_move(true);
+}
+
+#[cfg(test)]
+fn relink_after_move(partial: bool) {
     use filmcraft_format::project_folder::{ROOT, pack};
     use filmcraft_project::{ItemId, MediaRef};
     use std::fs;
@@ -297,6 +409,14 @@ fn folder_relink_keeps_relative_paths_and_independent_fallbacks_after_a_move() {
     let file = |dir: &Path, name: &str| MediaRef::File { path: dir.join(name).to_str().unwrap().into() };
     let mut s = Session::local_folder_editor();
     s.execute("file.open", json!({"path":path})).unwrap();
+    let save = |s: &mut Session| {
+        if partial {
+            let bin = s.project.root.parent_of(id).unwrap();
+            s.execute("project.saveBin", json!({"bin":bin})).unwrap();
+        } else {
+            s.execute("file.save", json!({})).unwrap();
+        }
+    };
     s.edit("Relink both paths", |p, _| {
         let m = p.item_mut(id).unwrap().as_media_mut().unwrap();
         m.media = file(&folder, "first.mov");
@@ -304,13 +424,13 @@ fn folder_relink_keeps_relative_paths_and_independent_fallbacks_after_a_move() {
         Ok(())
     })
     .unwrap();
-    s.execute("file.save", json!({})).unwrap();
+    save(&mut s);
     s.edit("Replace only the original", |p, _| {
         p.item_mut(id).unwrap().as_media_mut().unwrap().media = file(&folder, "second.mov");
         Ok(())
     })
     .unwrap();
-    s.execute("file.save", json!({})).unwrap();
+    save(&mut s);
     assert_eq!(s.execute("file.save", json!({})).unwrap()["bytes"], 0);
     let (_, saved) = FolderSnapshot::open(&path).unwrap();
     let m = saved.project.item(id).unwrap().as_media().unwrap();

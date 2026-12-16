@@ -36,7 +36,7 @@ fn orientation_exif(o: u16) -> Vec<u8> {
 }
 
 /// A flat `w` x `h` PNG carrying EXIF Orientation `o`.
-fn oriented_png(path: &Path, w: u32, h: u32, o: u16) {
+pub(crate) fn oriented_png(path: &Path, w: u32, h: u32, o: u16) {
     use image::ImageEncoder;
     let px: Vec<u8> = (0..w * h).flat_map(|i| [(i % 256) as u8, 90, 160]).collect();
     let mut out = Vec::new();
