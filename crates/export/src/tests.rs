@@ -512,6 +512,7 @@ fn gpu_hook_scenarios() {
     reuse_scenario();
     gpu_hook_rgba8_direct_bypasses();
     gpu_hook_rgba8_direct_hdr_limiter_and_fallbacks();
+    gpu_hook_hevc_off_never_requests_a_renderer();
     crate::reset_frame_renderers_for_tests();
 }
 
@@ -545,6 +546,27 @@ fn gpu_hook_declining_and_producing() {
     mk(&tmp("fake-off.png"), Some(false));
     assert_eq!(gpu_render_stats().fallbacks, 0, "Off must not count as fallback");
     assert_ne!(std::fs::read(tmp("fake-gpu000.png")).unwrap(), std::fs::read(tmp("fake-off000.png")).unwrap(), "the fake GPU picture must reach the export");
+}
+
+/// GPU Rendering Off is honoured for H.265 too: building the pipeline must not even
+/// request a GPU frame renderer (hardware encoding takes CPU-composited frames).
+fn gpu_hook_hevc_off_never_requests_a_renderer() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static REQUESTS: AtomicUsize = AtomicUsize::new(0);
+    crate::reset_frame_renderers_for_tests();
+    crate::register_frame_renderer(|| {
+        REQUESTS.fetch_add(1, Ordering::SeqCst);
+        Some(Box::new(FakeRenderer(filmcraft_render::plan::DeviceCaps::ALL)) as Box<dyn FrameRenderer>)
+    });
+    REQUESTS.store(0, Ordering::SeqCst);
+    let (p, seq, _m) = project();
+    let mut s = ExportSettings { format: Format::Hevc, path: tmp("hevc-off.mp4"), gpu_rendering: crate::GpuRendering::Off, ..Default::default() };
+    let _pipe = crate::pipeline::Pipeline::new(p.clone(), seq, &s, false).expect("HEVC pipeline with GPU Rendering Off builds");
+    assert_eq!(REQUESTS.load(Ordering::SeqCst), 0, "Off must never request a GPU frame renderer, even for H.265");
+    s.gpu_rendering = crate::GpuRendering::Auto;
+    let _pipe = crate::pipeline::Pipeline::new(p, seq, &s, false).expect("HEVC pipeline with GPU Rendering Auto builds");
+    assert!(REQUESTS.load(Ordering::SeqCst) > 0, "Auto does request GPU frame renderers (control case)");
+    crate::reset_frame_renderers_for_tests();
 }
 
 fn gpu_hook_hostile_frame_sizes() {

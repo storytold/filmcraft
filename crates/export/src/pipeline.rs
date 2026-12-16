@@ -14,7 +14,9 @@ use filmcraft_time::FrameRate;
 use rayon::prelude::*;
 
 use crate::settings::{ExportEffects, Placement, Scaling, TextOverlay};
-use crate::{ExportError, ExportSettings, FrameRenderer, GpuRendering, Result, keep_idle_renderers, note_gpu_fallback, note_gpu_frame, take_frame_renderer};
+use crate::{
+    ExportError, ExportSettings, FrameRenderer, GpuRendering, Result, keep_idle_renderers, note_gpu_fallback, note_gpu_frame, take_frame_renderer,
+};
 
 /// Image overlays originate outside the project and are expanded to f32 working images. This
 /// admits ordinary 4K artwork while keeping both source decode and resampling bounded.
@@ -231,6 +233,9 @@ impl Pipeline {
         } else {
             None
         };
+        // GPU Rendering Off keeps the CPU reference renderer for every format, H.265
+        // included: hardware encoding and GPU compositing are separate choices, and a
+        // hardware encoder takes the CPU-composited pictures just as well.
         let renderer = if settings.gpu_rendering == GpuRendering::Off {
             None
         } else {

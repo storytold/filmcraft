@@ -49,6 +49,8 @@ struct Api {
     render_picture: ffi::vaRenderPicture,
     end_picture: ffi::vaEndPicture,
     sync_surface: ffi::vaSyncSurface,
+    /// Waits for a coded buffer; optional (older libva).
+    sync_buffer: Option<ffi::vaSyncBuffer>,
     create_image: ffi::vaCreateImage,
     destroy_image: ffi::vaDestroyImage,
     get_image: ffi::vaGetImage,
@@ -111,6 +113,7 @@ fn load() -> Result<Api, String> {
         render_picture: sym!(va, vaRenderPicture),
         end_picture: sym!(va, vaEndPicture),
         sync_surface: sym!(va, vaSyncSurface),
+        sync_buffer: sym_opt!(va, vaSyncBuffer),
         create_image: sym!(va, vaCreateImage),
         destroy_image: sym!(va, vaDestroyImage),
         get_image: sym!(va, vaGetImage),
@@ -142,6 +145,8 @@ pub struct Display {
     api: &'static Api,
     dpy: ffi::VADisplay,
     vendor: String,
+    /// The render node number (`/dev/dri/renderD<node>`).
+    node: u32,
     /// The render node; open for as long as the display uses it.
     _device: File,
 }
@@ -190,23 +195,64 @@ fn replace_shared(old: &Arc<Display>, new: Arc<Display>) {
     }
 }
 
+/// The shared display (see [`SHARED`]), opened on first use.
+pub fn shared_display() -> Result<Arc<Display>, String> {
+    shared()
+}
+
+/// Every DRM render node with a working VA-API driver, the shared display first, opened once and
+/// kept for the life of the process. Encoding tries them in order ([`EncSession::new`]): the
+/// first GPU may decode everything yet encode no HEVC, while a second GPU encodes it fine.
+pub fn all_displays() -> &'static [Arc<Display>] {
+    static ALL: OnceLock<Vec<Arc<Display>>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut out = Vec::new();
+        let mut skip = None;
+        if let Ok(d) = shared() {
+            skip = Some(d.node);
+            out.push(d);
+        }
+        for n in 128..144 {
+            if Some(n) == skip {
+                continue;
+            }
+            if let Ok(d) = Display::open_node(n) {
+                out.push(Arc::new(d));
+            }
+        }
+        out
+    })
+}
+
 impl Display {
     /// The first DRM render node with a working VA-API driver.
     pub fn open() -> Result<Self, String> {
-        let api = api()?;
         let mut why = "no DRM render node (/dev/dri/renderD*)".to_string();
         for n in 128..144 {
-            let path = format!("/dev/dri/renderD{n}");
-            let Ok(file) = OpenOptions::new().read(true).write(true).open(&path) else { continue };
-            match Self::init(api, file) {
+            match Self::open_node(n) {
                 Ok(d) => return Ok(d),
-                Err(e) => why = format!("{path}: {e}"),
+                Err(e) => why = e,
             }
         }
         Err(why)
     }
 
-    fn init(api: &'static Api, device: File) -> Result<Self, String> {
+    /// A display on one DRM render node (`/dev/dri/renderD{node}`), or why it has no working
+    /// VA-API driver. Encoding tries the nodes one by one ([`all_displays`]): a machine whose
+    /// first GPU cannot encode a profile may have a second that can.
+    pub fn open_node(node: u32) -> Result<Self, String> {
+        let api = api()?;
+        let path = format!("/dev/dri/renderD{node}");
+        let file = OpenOptions::new().read(true).write(true).open(&path).map_err(|e| format!("{path}: {e}"))?;
+        Self::init(api, file, node).map_err(|e| format!("{path}: {e}"))
+    }
+
+    /// The render node this display is on.
+    pub fn node(&self) -> u32 {
+        self.node
+    }
+
+    fn init(api: &'static Api, device: File, node: u32) -> Result<Self, String> {
         // SAFETY: the descriptor is an open render node, kept open by `device` (moved into the
         // returned display) for as long as the display exists.
         let dpy = unsafe { (api.get_display_drm)(device.as_raw_fd()) };
@@ -214,7 +260,7 @@ impl Display {
             return Err("vaGetDisplayDRM failed".into());
         }
         // From here on `Drop` terminates the display.
-        let mut d = Self { api, dpy, vendor: String::new(), _device: device };
+        let mut d = Self { api, dpy, vendor: String::new(), node, _device: device };
         // SAFETY: `dpy` is a display from vaGetDisplayDRM; a null info callback turns libva's info
         // messages off, and `on_error` matches `VAMessageCallback` and never unwinds.
         unsafe {
@@ -707,6 +753,655 @@ impl Drop for Session {
     }
 }
 
+/// One stream's encoder: an `EncSlice` configuration of a profile (packed headers supplied by
+/// the caller, at rate-control mode `rc`), its context, one input surface and the reconstruction surfaces
+/// pictures are encoded from. The first display in [`all_displays`] whose driver takes the
+/// configuration wins, so an AMD card encodes HEVC on a machine whose Intel iGPU does not.
+///
+/// Pictures go in as biplanar rows ([`write`](Self::write), through `vaPutImage`); the coded
+/// bitstream comes back in [`read_coded`](Self::read_coded) as Annex B bytes.
+pub struct EncSession {
+    display: Arc<Display>,
+    config: ffi::VAConfigID,
+    context: ffi::VAContextID,
+    /// Surface 0 is the input; the rest are reconstruction surfaces, in rotation.
+    surfaces: Vec<VASurfaceID>,
+    image: Option<VAImage>,
+    rgba_image: Option<VAImage>,
+    size: (u32, u32),
+    bits: u32,
+    /// Buffers (parameter buffers of begun pictures, and coded buffers whose encoding
+    /// synchronised) destroyed by the cleanup worker.
+    pending_destroy: std::sync::Mutex<Vec<ffi::VABufferID>>,
+    /// Coded buffers whose encoding never synchronised. The cleanup worker synchronises
+    /// each one boundedly before destroying it, so no destroy collects outstanding
+    /// feedback untimed on any thread.
+    pending_unsynced_coded: std::sync::Mutex<Vec<ffi::VABufferID>>,
+}
+
+impl EncSession {
+    /// An encoder for `profile` at `rc` (a `VA_RC_*` value) and `bits`-bit 4:2:0, on the first
+    /// display whose driver takes it, with `size` pictures. Each attempt opens a fresh
+    /// display handle on the node (the cached [`all_displays`] list only supplies node
+    /// order): session teardown runs encoder cleanup on this session's own display,
+    /// never on the shared display the decoder uses.
+    pub fn new(profile: ffi::VAProfile, rc: u32, bits: u32, size: (u32, u32)) -> Result<Self, String> {
+        let (rt_format, _, _) = formats(bits)?;
+        let mut why = "no VA-API display".to_string();
+        for listed in all_displays() {
+            let node = listed.node;
+            let display = match Display::open_node(node) {
+                Ok(d) => Arc::new(d),
+                Err(e) => {
+                    why = format!("/dev/dri/renderD{node}: {e}");
+                    continue;
+                }
+            };
+            match Self::on(display, profile, rc, rt_format, bits, size) {
+                Ok(s) => return Ok(s),
+                Err(e) => why = format!("/dev/dri/renderD{node}: {e}"),
+            }
+        }
+        Err(why)
+    }
+
+    /// An encoder session on one given display (the node loop in `VaEncoder::new` tries each
+    /// display in turn and keeps the first that encodes a trial picture).
+    pub(crate) fn new_on_display(display: Arc<Display>, profile: ffi::VAProfile, rc: u32, bits: u32, size: (u32, u32)) -> Result<Self, String> {
+        let (rt_format, _, _) = formats(bits)?;
+        Self::on(display, profile, rc, rt_format, bits, size)
+    }
+
+    fn on(display: Arc<Display>, profile: ffi::VAProfile, rc: u32, rt_format: c_uint, bits: u32, size: (u32, u32)) -> Result<Self, String> {
+        let api = display.api;
+        let dpy = display.dpy;
+        // The render-target format and the rate-control mode must be offered for EncSlice.
+        // Packed headers are the application's (sequence, picture and slice; the Mesa and
+        // Intel drivers write no SPS/PPS of their own without them), so those modes must be
+        // offered too.
+        // Raw-data buffers are not used (only packed sequence, picture and slice headers), so
+        // they are not wanted: a driver that offers the three used modes without raw data
+        // (Intel HEVC) must still qualify.
+        let packed_want = ffi::VA_ENC_PACKED_HEADER_SEQUENCE | ffi::VA_ENC_PACKED_HEADER_PICTURE | ffi::VA_ENC_PACKED_HEADER_SLICE;
+        for (type_, want) in
+            [(ffi::VAConfigAttribRTFormat, rt_format), (ffi::VAConfigAttribRateControl, rc), (ffi::VAConfigAttribEncPackedHeaders, packed_want)]
+        {
+            let mut attr = VAConfigAttrib { type_, value: 0 };
+            // SAFETY: `dpy` is initialised; `attr` is one live attribute (count 1).
+            let st = unsafe { (api.get_config_attributes)(dpy, profile, ffi::VAEntrypointEncSlice, &mut attr, 1) };
+            display.check(st, "vaGetConfigAttributes")?;
+            if attr.value & want != want {
+                return Err(format!("profile {profile} does not encode {bits}-bit ({want:#x} not offered, {attr:#x} is)", attr = attr.value));
+            }
+        }
+        let mut attribs = [
+            VAConfigAttrib { type_: ffi::VAConfigAttribRTFormat, value: rt_format },
+            VAConfigAttrib { type_: ffi::VAConfigAttribRateControl, value: rc },
+            VAConfigAttrib { type_: ffi::VAConfigAttribEncPackedHeaders, value: packed_want },
+        ];
+        let mut config = ffi::VA_INVALID_ID;
+        // SAFETY: `dpy` is initialised; `attribs` are live attributes (count 3); `config` is a live output.
+        let st = unsafe { (api.create_config)(dpy, profile, ffi::VAEntrypointEncSlice, attribs.as_mut_ptr(), 3, &mut config) };
+        display.check(st, "vaCreateConfig")?;
+        // From here on `Drop` releases what was made.
+        let mut s = Self {
+            display: display.clone(),
+            config,
+            context: ffi::VA_INVALID_ID,
+            surfaces: Vec::new(),
+            image: None,
+            rgba_image: None,
+            size,
+            bits,
+            pending_destroy: std::sync::Mutex::new(Vec::new()),
+            pending_unsynced_coded: std::sync::Mutex::new(Vec::new()),
+        };
+        s.surfaces = s.display.create_surfaces(rt_format, size, 3)?;
+        let (w, h) = (c_int::try_from(size.0).map_err(|_| "picture too wide")?, c_int::try_from(size.1).map_err(|_| "picture too tall")?);
+        let mut context = ffi::VA_INVALID_ID;
+        // SAFETY: `config` and the surfaces were made on this display; `context` is a live output.
+        let st = unsafe { (api.create_context)(dpy, s.config, w, h, ffi::VA_PROGRESSIVE, s.surfaces.as_mut_ptr(), 3, &mut context) };
+        s.display.check(st, "vaCreateContext")?;
+        s.context = context;
+        Ok(s)
+    }
+
+    pub fn vendor(&self) -> &str {
+        self.display.vendor()
+    }
+
+    /// The input surface pictures are written into ([`write`](Self::write)).
+    pub fn input_surface(&self) -> VASurfaceID {
+        self.surfaces.first().copied().unwrap_or(ffi::VA_INVALID_SURFACE)
+    }
+
+    /// Reconstruction surface `index` (0 or 1): where the driver writes the decoded picture the
+    /// next pictures reference.
+    pub fn recon_surface(&self, index: usize) -> Result<VASurfaceID, String> {
+        self.surfaces.get(index + 1).copied().ok_or_else(|| "reconstruction surface out of range".to_string())
+    }
+
+    fn buffer(&self, ty: ffi::VABufferType, data: *const c_void, len: usize) -> Result<ffi::VABufferID, String> {
+        let size = c_uint::try_from(len).map_err(|_| "buffer too large")?;
+        let mut id = ffi::VA_INVALID_ID;
+        // SAFETY: `data` points to `len` readable bytes (the callers pass a live value or slice);
+        // libva copies them into the new buffer and never writes through the pointer.
+        let st = unsafe { (self.display.api.create_buffer)(self.display.dpy, self.context, ty, size, 1, data.cast_mut(), &mut id) };
+        self.display.check(st, "vaCreateBuffer")?;
+        Ok(id)
+    }
+
+    fn value_buffer<T>(&self, ty: ffi::VABufferType, value: &T) -> Result<ffi::VABufferID, String> {
+        self.buffer(ty, (value as *const T).cast(), std::mem::size_of::<T>())
+    }
+
+    /// A buffer of `ty` holding a copy of `data`.
+    pub fn data_buffer(&self, ty: ffi::VABufferType, data: &[u8]) -> Result<ffi::VABufferID, String> {
+        self.buffer(ty, data.as_ptr().cast(), data.len())
+    }
+
+    /// An empty buffer of `ty` (a coded buffer the driver fills).
+    pub fn empty_buffer(&self, ty: ffi::VABufferType, size: u32) -> Result<ffi::VABufferID, String> {
+        let mut id = ffi::VA_INVALID_ID;
+        // SAFETY: `id` is a live output; null data makes libva allocate `size` uninitialised bytes.
+        let st = unsafe { (self.display.api.create_buffer)(self.display.dpy, self.context, ty, size, 1, std::ptr::null_mut(), &mut id) };
+        self.display.check(st, "vaCreateBuffer")?;
+        Ok(id)
+    }
+
+    /// A parameter buffer of `ty` holding `value`.
+    pub fn param_buffer<T>(&self, ty: ffi::VABufferType, value: &T) -> Result<ffi::VABufferID, String> {
+        self.value_buffer(ty, value)
+    }
+
+    /// The H.264 sequence-parameter buffer for this session's context.
+    pub(crate) fn sequence_buffer_h264(&self, value: &ffi::VAEncSequenceParameterBufferH264) -> Result<ffi::VABufferID, String> {
+        self.param_buffer(ffi::VAEncSequenceParameterBufferType, value)
+    }
+
+    /// The HEVC sequence-parameter buffer for this session's context.
+    pub(crate) fn sequence_buffer_hevc(&self, value: &ffi::VAEncSequenceParameterBufferHEVC) -> Result<ffi::VABufferID, String> {
+        self.param_buffer(ffi::VAEncSequenceParameterBufferType, value)
+    }
+
+    /// Destroy a buffer this session made, once.
+    pub fn destroy_buffer(&self, id: ffi::VABufferID) {
+        if id != ffi::VA_INVALID_ID {
+            // SAFETY: `id` was made on this context and is destroyed once, by this session only;
+            // the encoding that read it has been synchronised ([`sync_coded`](Self::sync_coded)).
+            unsafe { (self.display.api.destroy_buffer)(self.display.dpy, id) };
+        }
+    }
+
+    pub fn begin(&self, surface: VASurfaceID) -> Result<(), String> {
+        // SAFETY: `surface` is one of this session's surfaces.
+        let st = unsafe { (self.display.api.begin_picture)(self.display.dpy, self.context, surface) };
+        self.display.check(st, "vaBeginPicture")
+    }
+
+    pub fn render(&self, buffers: &mut [ffi::VABufferID]) -> Result<(), String> {
+        let n = c_int::try_from(buffers.len()).map_err(|_| "too many buffers")?;
+        // SAFETY: `buffers` are live buffer ids made on this context, `n` of them.
+        let st = unsafe { (self.display.api.render_picture)(self.display.dpy, self.context, buffers.as_mut_ptr(), n) };
+        self.display.check(st, "vaRenderPicture")
+    }
+
+    pub fn end(&self) -> Result<(), String> {
+        // SAFETY: the picture was begun on this context by [`begin`](Self::begin).
+        let st = unsafe { (self.display.api.end_picture)(self.display.dpy, self.context) };
+        self.display.check(st, "vaEndPicture")
+    }
+
+    fn image(&mut self) -> Result<VAImage, String> {
+        if let Some(image) = self.image {
+            return Ok(image);
+        }
+        let (_, fourcc, bits_per_pixel) = formats(self.bits)?;
+        let mut format = VAImageFormat { fourcc, byte_order: 1, bits_per_pixel, ..Default::default() };
+        let mut image = VAImage { image_id: ffi::VA_INVALID_ID, buf: ffi::VA_INVALID_ID, ..Default::default() };
+        let (w, h) = (c_int::try_from(self.size.0).map_err(|_| "picture too wide")?, c_int::try_from(self.size.1).map_err(|_| "picture too tall")?);
+        // SAFETY: `format` and `image` are live; the driver fills `image` in.
+        let st = unsafe { (self.display.api.create_image)(self.display.dpy, &mut format, w, h, &mut image) };
+        self.display.check(st, "vaCreateImage")?;
+        self.image = Some(image);
+        Ok(image)
+    }
+
+    /// Write one biplanar picture into the input surface: `luma` rows of `luma_stride` bytes
+    /// (`width * sample_bytes` used) and the interleaved chroma rows likewise, `sample_bytes`
+    /// 1 (NV12) or 2 (P010). Goes through an image and `vaPutImage`, as the decoder's fill does.
+    pub fn write(&mut self, luma: &[u8], luma_stride: usize, chroma: &[u8], chroma_stride: usize, sample_bytes: usize) -> Result<(), String> {
+        let (w, h) = self.size;
+        let expected = match self.bits {
+            8 => 1,
+            10 => 2,
+            bits => return Err(format!("{bits}-bit pictures are not encoded through VA-API")),
+        };
+        if sample_bytes != expected {
+            return Err(format!("sample stride is {sample_bytes} bytes but this session encodes {}-bit samples", self.bits));
+        }
+        let used = usize::try_from(w).ok().and_then(|w| w.checked_mul(sample_bytes)).ok_or("picture size overflows")?;
+        if luma_stride < used || chroma_stride < used {
+            return Err("row stride smaller than the picture width".into());
+        }
+        let image = self.image()?;
+        let api = self.display.api;
+        let mut ptr: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `image.buf` is the data buffer of an image made on this display; `ptr` is a live output.
+        let st = unsafe { (api.map_buffer)(self.display.dpy, image.buf, &mut ptr) };
+        self.display.check(st, "vaMapBuffer")?;
+        let written = if ptr.is_null() {
+            Err("vaMapBuffer returned no data".to_string())
+        } else {
+            // SAFETY: a mapped image buffer holds `data_size` writable bytes at `ptr` until it is
+            // unmapped below; the slice does not outlive this block.
+            let data = unsafe { std::slice::from_raw_parts_mut(ptr.cast::<u8>(), image.data_size as usize) };
+            let src = Biplanar { luma, chroma, stride: luma_stride, chroma_stride, rows: h as usize };
+            write_biplanar(image, data, &src, used)
+        };
+        // SAFETY: the buffer was mapped above; `data` is no longer used.
+        let st = unsafe { (api.unmap_buffer)(self.display.dpy, image.buf) };
+        written?;
+        self.display.check(st, "vaUnmapBuffer")?;
+        let surface = self.input_surface();
+        // SAFETY: the image and the input surface were made on this display, with the same size.
+        let st = unsafe { (api.put_image)(self.display.dpy, surface, image.image_id, 0, 0, w, h, 0, 0, w, h) };
+        self.display.check(st, "vaPutImage")
+    }
+
+    fn rgba_image(&mut self) -> Result<VAImage, String> {
+        if let Some(image) = self.rgba_image {
+            return Ok(image);
+        }
+        let mut format = VAImageFormat { fourcc: ffi::VA_FOURCC_RGBA, byte_order: 1, bits_per_pixel: 32, ..Default::default() };
+        let mut image = VAImage { image_id: ffi::VA_INVALID_ID, buf: ffi::VA_INVALID_ID, ..Default::default() };
+        let (w, h) = (c_int::try_from(self.size.0).map_err(|_| "picture too wide")?, c_int::try_from(self.size.1).map_err(|_| "picture too tall")?);
+        // SAFETY: `format` and `image` are live; the driver fills `image` in.
+        let st = unsafe { (self.display.api.create_image)(self.display.dpy, &mut format, w, h, &mut image) };
+        self.display.check(st, "vaCreateImage")?;
+        self.rgba_image = Some(image);
+        Ok(image)
+    }
+
+    /// Write one packed RGBA8888 picture into the input surface. Unlike [`write`](Self::write)
+    /// no colour conversion happens on the CPU: `vaPutImage` hands the driver an RGBA image for
+    /// an NV12 surface and the driver converts (on the GPU) as it copies.
+    pub fn write_rgba(&mut self, rgba: &[u8], stride: usize) -> Result<(), String> {
+        let image = self.rgba_image()?;
+        let (w, h) = self.size;
+        let used = usize::try_from(w).ok().and_then(|w| w.checked_mul(4)).ok_or("picture size overflows")?;
+        if stride < used {
+            return Err("RGBA row stride smaller than the picture".into());
+        }
+        let api = self.display.api;
+        let mut ptr: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `image.buf` is the data buffer of an image made on this display; `ptr` is a live output.
+        let st = unsafe { (api.map_buffer)(self.display.dpy, image.buf, &mut ptr) };
+        self.display.check(st, "vaMapBuffer")?;
+        let written = if ptr.is_null() {
+            Err("vaMapBuffer returned no data".to_string())
+        } else {
+            // SAFETY: a mapped image buffer holds `data_size` writable bytes at `ptr` until it is
+            // unmapped below; the slice does not outlive this block.
+            let data = unsafe { std::slice::from_raw_parts_mut(ptr.cast::<u8>(), image.data_size as usize) };
+            let (pitch, offset) = (image.pitches[0] as usize, image.offsets[0] as usize);
+            let mut rows = Ok(());
+            for y in 0..h as usize {
+                let (Some(src), Some(dst)) = (rgba.get(y * stride..y * stride + used), data.get_mut(offset + y * pitch..offset + y * pitch + used)) else {
+                    rows = Err("RGBA picture or image smaller than the picture size".into());
+                    break;
+                };
+                dst.copy_from_slice(src);
+            }
+            rows
+        };
+        // SAFETY: the buffer was mapped above; `data` is no longer used.
+        let st = unsafe { (api.unmap_buffer)(self.display.dpy, image.buf) };
+        written?;
+        self.display.check(st, "vaUnmapBuffer")?;
+        let surface = self.input_surface();
+        // SAFETY: the image and the input surface were made on this display, with the same size.
+        let st = unsafe { (api.put_image)(self.display.dpy, surface, image.image_id, 0, 0, w, h, 0, 0, w, h) };
+        self.display.check(st, "vaPutImage")
+    }
+
+    /// Wait until the encoding into `coded` is complete, collecting the driver's
+    /// feedback, with a finite bound. Finite `vaSyncBuffer` timeouts are the bounded
+    /// completion path (Mesa 24.3+ and iHD accept them). Mesa up to 24.2 has no finite
+    /// completion signal at all: zero timeouts report `TIMEDOUT` before any completion
+    /// check, finite nonzero timeouts return `UNIMPLEMENTED`, and mapping a coded
+    /// buffer does not collect encoder feedback there (`coded_size` stays zero, so a
+    /// map looks like an empty encode). The only completion that version offers is an
+    /// unbounded wait, so a driver answering `UNIMPLEMENTED` here is declined (the
+    /// caller falls back to the next node or the software encoder) rather than risk
+    /// hanging an export or a probe on a stalled picture. A driver without
+    /// `vaSyncBuffer` declines the same way.
+    pub fn sync_coded(&self, coded: ffi::VABufferID, _surface: VASurfaceID) -> Result<(), String> {
+        let api = self.display.api;
+        let Some(sync) = api.sync_buffer else {
+            return Err("vaSyncBuffer missing: cannot wait boundedly for the encoding".into());
+        };
+        for _ in 0..30 {
+            // SAFETY: `coded` is a live coded buffer of this context.
+            let st = unsafe { sync(self.display.dpy, coded, 100_000_000) };
+            if st == ffi::VA_STATUS_ERROR_TIMEDOUT {
+                continue;
+            }
+            if st == ffi::VA_STATUS_ERROR_UNIMPLEMENTED {
+                return Err("vaSyncBuffer finite timeouts unimplemented: this driver offers no bounded completion, declining it".into());
+            }
+            return self.display.check(st, "vaSyncBuffer");
+        }
+        Err("vaSyncBuffer: timed out waiting for the encoding".into())
+    }
+
+    /// Retain a buffer for destruction by the cleanup worker (never on the caller
+    /// thread: an untimed `vaDestroyBuffer` there could wait on the driver mutex a
+    /// concurrent cleanup holds, past every bound the trial promises).
+    pub fn defer_destroy(&self, coded: ffi::VABufferID) {
+        if let Ok(mut pending) = self.pending_destroy.lock() {
+            pending.push(coded);
+        }
+    }
+
+    /// Retain a coded buffer whose encoding did not synchronise. It is destroyed only
+    /// after a synchronisation: a later picture's successful sync on this context (the
+    /// worker then destroys it with the other retained buffers), or — if the session
+    /// ends first — a bounded sync by the cleanup worker itself before the destroy.
+    /// Destroying it unsynchronised could block untimed in the driver's feedback
+    /// collection (Mesa's destroy path), and libva requires the client to destroy
+    /// coded buffers itself: context teardown does not release them.
+    pub fn defer_unsynced_coded(&self, coded: ffi::VABufferID) {
+        if let Ok(mut pending) = self.pending_unsynced_coded.lock() {
+            pending.push(coded);
+        }
+    }
+
+    /// Hand every retained buffer to the cleanup worker for destruction (called after a
+    /// successful sync, when their encodings are known complete — a later picture's
+    /// sync on this context completes the earlier ones too). Destroying them here
+    /// would still be an untimed driver call on the caller thread — it can wait on the
+    /// driver mutex a concurrent cleanup holds — so the worker destroys them instead;
+    /// `vaDestroyBuffer` needs only the display, which the queued item retains.
+    pub fn queue_pending_destroy(&self) {
+        let mut pending: Vec<ffi::VABufferID> = match self.pending_destroy.lock() {
+            Ok(mut pending) => pending.drain(..).collect(),
+            Err(_) => Vec::new(),
+        };
+        if let Ok(mut unsynced) = self.pending_unsynced_coded.lock() {
+            pending.append(&mut unsynced);
+        }
+        if pending.is_empty() {
+            return;
+        }
+        defer_teardown(DeferredTeardown {
+            display: self.display.clone(),
+            buffers: pending,
+            sync_first: Vec::new(),
+            context: ffi::VA_INVALID_ID,
+            surfaces: Vec::new(),
+            config: ffi::VA_INVALID_ID,
+            image: None,
+            rgba_image: None,
+        });
+    }
+
+    /// The coded bitstream of `coded` (after [`sync_coded`](Self::sync_coded)) as Annex B
+    /// bytes: the segments concatenated, each at its byte-aligned `bit_offset`.
+    pub fn read_coded(&self, coded: ffi::VABufferID) -> Result<Vec<u8>, String> {
+        let api = self.display.api;
+        let mut ptr: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `coded` is a live coded buffer of this context; `ptr` is a live output.
+        let st = unsafe { (api.map_buffer)(self.display.dpy, coded, &mut ptr) };
+        self.display.check(st, "vaMapBuffer")?;
+        let read = if ptr.is_null() {
+            Err("vaMapBuffer returned no data".to_string())
+        } else {
+            // SAFETY: the mapped coded buffer is a `VACodedBufferSegment` list (va.h) that stays
+            // valid until it is unmapped below; each segment's `buf` holds `size` bytes of
+            // bitstream. The walk is bounded and every pointer is checked before use.
+            unsafe { read_segments(ptr.cast::<ffi::VACodedBufferSegment>()) }
+        };
+        // SAFETY: the buffer was mapped above; the segments are no longer used.
+        let st = unsafe { (api.unmap_buffer)(self.display.dpy, coded) };
+        let bytes = read?;
+        self.display.check(st, "vaUnmapBuffer")?;
+        Ok(bytes)
+    }
+}
+
+/// Copy biplanar rows (`src`: luma rows of `stride` bytes, interleaved chroma rows of
+/// `chroma_stride` bytes, `rows` luma rows) into a mapped image buffer at the image's own
+/// pitches and offsets, `used` bytes per row.
+fn write_biplanar(image: VAImage, data: &mut [u8], src: &Biplanar<'_>, used: usize) -> Result<(), String> {
+    let planes = [
+        (image.offsets[0] as usize, image.pitches[0] as usize, src.luma, src.stride, src.rows),
+        (image.offsets[1] as usize, image.pitches[1] as usize, src.chroma, src.chroma_stride, src.rows / 2),
+    ];
+    for (offset, pitch, src, stride, rows) in planes {
+        if pitch == 0 && rows > 0 {
+            return Err("the image has no pitch".into());
+        }
+        for row in 0..rows {
+            let dst = data.get_mut(offset + pitch * row..offset + pitch * row + used).ok_or("image row out of range")?;
+            let from = src.get(stride * row..stride * row + used).ok_or("picture row out of range")?;
+            dst.copy_from_slice(from);
+        }
+    }
+    Ok(())
+}
+
+/// Concatenate the segments of a mapped coded buffer; see [`EncSession::read_coded`].
+///
+/// # Safety
+/// `head` is the first segment of a mapped coded buffer (or null); the list and the segment
+/// buffers stay valid for the call.
+unsafe fn read_segments(head: *const ffi::VACodedBufferSegment) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut seg = head;
+    // A coded buffer holds one picture; more segments than this is a corrupt driver list.
+    for _ in 0..4096 {
+        if seg.is_null() {
+            return Ok(out);
+        }
+        // SAFETY: `seg` was checked non-null and walks the caller's list (see the fn contract).
+        let seg_ref = unsafe { &*seg };
+        if seg_ref.status & (ffi::VA_CODED_BUF_STATUS_FRAME_SIZE_OVERFLOW | ffi::VA_CODED_BUF_STATUS_BAD_BITSTREAM) != 0 {
+            return Err(format!("the driver reports a bad coded buffer (status {:#x})", seg_ref.status));
+        }
+        if seg_ref.bit_offset % 8 != 0 {
+            return Err(format!("coded segment starts at bit {} (not byte-aligned)", seg_ref.bit_offset));
+        }
+        let skip = (seg_ref.bit_offset / 8) as usize;
+        // Read at most up to `buf + size`: whether a driver counts `size` from the buffer
+        // start or from the first data byte, the read stays inside the segment. (Drivers
+        // measured so far report bit_offset 0 for our byte-aligned headers, where the two
+        // readings agree.) An offset past the segment end is a corrupt segment, not an
+        // empty one: reject it rather than return a shorter bitstream as success.
+        if skip > seg_ref.size as usize {
+            return Err(format!("coded segment offset {} past its size {}", seg_ref.bit_offset, seg_ref.size));
+        }
+        let size = seg_ref.size as usize - skip;
+        if size > 0 {
+            if seg_ref.buf.is_null() {
+                return Err("coded segment has no buffer".into());
+            }
+            // SAFETY: `buf` holds the segment's `size` bytes at `skip` (the fn contract).
+            let bytes = unsafe { std::slice::from_raw_parts((seg_ref.buf as *const u8).add(skip), size) };
+            out.extend_from_slice(bytes);
+        }
+        seg = seg_ref.next.cast_const().cast::<ffi::VACodedBufferSegment>();
+    }
+    Err("coded buffer segment list is too long".into())
+}
+
+/// A dropped session's remains, destroyed off the caller's path (see `Drop for EncSession`).
+struct DeferredTeardown {
+    display: Arc<Display>,
+    buffers: Vec<ffi::VABufferID>,
+    /// Coded buffers whose encoding never synchronised: the worker synchronises each
+    /// boundedly, then destroys it, before the buffers above.
+    sync_first: Vec<ffi::VABufferID>,
+    context: ffi::VAContextID,
+    surfaces: Vec<VASurfaceID>,
+    config: ffi::VAConfigID,
+    image: Option<VAImage>,
+    rgba_image: Option<VAImage>,
+}
+
+/// One render node's cleanup queue: its worker's sender (once spawned) and the
+/// teardowns retained while no worker could be started. Ownership stays in `retained`
+/// until a worker runs an item, so a failed spawn never drops the IDs.
+struct DisplayCleanup {
+    tx: Option<std::sync::mpsc::Sender<DeferredTeardown>>,
+    retained: Vec<DeferredTeardown>,
+}
+
+/// Cleanup workers, one per render node. A stalled destroy on one node's display then
+/// blocks only that node's reclamation — another node keeps freeing its buffers —
+/// while FIFO order within a node still destroys a session's buffers before its
+/// context. Workers are daemon threads for the life of the process (a handful of
+/// render nodes at most); the map lock is held across each spawn attempt, so a
+/// concurrent deferral always sees the spawn result and can retry a transient
+/// failure itself instead of skipping its own attempt.
+static CLEANUP_WORKERS: std::sync::LazyLock<Mutex<std::collections::HashMap<u32, DisplayCleanup>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+/// Poll `vaSyncBuffer` for `coded` with the same finite bound as
+/// [`EncSession::sync_coded`], ignoring the outcome. On the cleanup worker nothing
+/// counts the time but the queue behind this item (a stalled driver delays only this
+/// node's reclamation), and a buffer whose sync still times out is destroyed anyway:
+/// retaining it forever would leak it to the context destroy that follows.
+fn sync_bounded(api: &Api, dpy: ffi::VADisplay, coded: ffi::VABufferID) {
+    let Some(sync) = api.sync_buffer else { return };
+    for _ in 0..30 {
+        // SAFETY: `coded` is a live coded buffer of a session on this display.
+        let st = unsafe { sync(dpy, coded, 100_000_000) };
+        if st != ffi::VA_STATUS_ERROR_TIMEDOUT {
+            return;
+        }
+    }
+}
+
+fn run_teardown(mut item: DeferredTeardown) {
+    let (api, dpy) = (item.display.api, item.display.dpy);
+    // Unsynchronised coded buffers first: synchronise boundedly (collecting the
+    // feedback a destroy would otherwise collect untimed), then destroy. Destroying
+    // them here — not at the context destroy below — is what releases them: libva
+    // requires the client to call `vaDestroyBuffer`.
+    for id in &item.sync_first {
+        if *id != ffi::VA_INVALID_ID {
+            sync_bounded(api, dpy, *id);
+        }
+    }
+    // SAFETY: each object was made on this display by the dropped session and is destroyed
+    // once, here; the display `Arc` keeps the display initialised until they are gone.
+    unsafe {
+        for id in &item.sync_first {
+            if *id != ffi::VA_INVALID_ID {
+                (api.destroy_buffer)(dpy, *id);
+            }
+        }
+        for id in &item.buffers {
+            if *id != ffi::VA_INVALID_ID {
+                (api.destroy_buffer)(dpy, *id);
+            }
+        }
+        if let Some(image) = item.image.take() {
+            (api.destroy_image)(dpy, image.image_id);
+        }
+        if let Some(image) = item.rgba_image.take() {
+            (api.destroy_image)(dpy, image.image_id);
+        }
+        if item.context != ffi::VA_INVALID_ID {
+            (api.destroy_context)(dpy, item.context);
+        }
+        if !item.surfaces.is_empty() {
+            let n = c_int::try_from(item.surfaces.len()).unwrap_or(0);
+            (api.destroy_surfaces)(dpy, item.surfaces.as_mut_ptr(), n);
+        }
+        if item.config != ffi::VA_INVALID_ID {
+            (api.destroy_config)(dpy, item.config);
+        }
+    }
+}
+
+/// Queue a teardown for its node's cleanup worker, starting that worker if needed.
+/// Bounded: the map lock, at most one spawn attempt, and channel sends. If the spawn
+/// fails the item stays retained (ownership kept) and the next deferral to this node
+/// retries; the lock is held across the attempt, so no concurrent deferral can miss
+/// a failed start.
+fn defer_teardown(item: DeferredTeardown) {
+    let node = item.display.node();
+    let mut workers = CLEANUP_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
+    let entry = workers.entry(node).or_insert(DisplayCleanup { tx: None, retained: Vec::new() });
+    if entry.tx.is_none() {
+        let (tx, rx) = std::sync::mpsc::channel::<DeferredTeardown>();
+        match std::thread::Builder::new().name(format!("vaapi-cleanup-{node}")).spawn(move || {
+            while let Ok(item) = rx.recv() {
+                run_teardown(item);
+            }
+        }) {
+            Ok(_) => entry.tx = Some(tx),
+            Err(_) => {
+                entry.retained.push(item);
+                return;
+            }
+        }
+    }
+    // Send everything retained while no worker ran (oldest first), then this item. A
+    // broken channel (the worker thread died) retains the failed item and everything
+    // behind it for the next spawn retry instead of dropping the IDs.
+    let mut pending: std::collections::VecDeque<DeferredTeardown> = entry.retained.drain(..).collect();
+    pending.push_back(item);
+    let Some(tx) = entry.tx.take() else {
+        // Unreachable after the spawn check above; retain rather than drop, anyway.
+        entry.retained.extend(pending);
+        return;
+    };
+    while let Some(it) = pending.pop_front() {
+        if let Err(e) = tx.send(it) {
+            let mut rest = vec![e.0];
+            rest.extend(pending);
+            entry.retained = rest;
+            return;
+        }
+    }
+    entry.tx = Some(tx);
+}
+
+impl Drop for EncSession {
+    fn drop(&mut self) {
+        // The whole teardown goes to the cleanup worker, always: even with nothing
+        // pending, destroying the context can collect outstanding feedback or wait on
+        // the driver mutex a concurrent cleanup holds, and Drop must return boundedly
+        // (a trial encode dropping its encoder must not hang node selection, and an
+        // export session dropped while an earlier cleanup runs must not wait on it).
+        // The worker destroys in order — buffers, images, context, surfaces, config —
+        // holding an `Arc` clone of the display until done.
+        let pending: Vec<ffi::VABufferID> = match self.pending_destroy.lock() {
+            Ok(mut pending) => pending.drain(..).collect(),
+            Err(_) => Vec::new(),
+        };
+        // Coded buffers that never synchronised travel separately: the worker
+        // synchronises each boundedly before destroying it (see `run_teardown`).
+        let unsynced: Vec<ffi::VABufferID> = match self.pending_unsynced_coded.lock() {
+            Ok(mut pending) => pending.drain(..).collect(),
+            Err(_) => Vec::new(),
+        };
+        defer_teardown(DeferredTeardown {
+            display: self.display.clone(),
+            buffers: pending,
+            sync_first: unsynced,
+            context: std::mem::replace(&mut self.context, ffi::VA_INVALID_ID),
+            surfaces: std::mem::take(&mut self.surfaces),
+            config: std::mem::replace(&mut self.config, ffi::VA_INVALID_ID),
+            image: self.image.take(),
+            rgba_image: self.rgba_image.take(),
+        });
+    }
+}
+
 /// One DMABUF object of an exported surface: its file descriptor (owned: closed on drop), its size
 /// in bytes and the DRM format modifier the driver decoded the surface with.
 #[derive(Debug)]
@@ -755,6 +1450,59 @@ pub fn probe() -> &'static Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `read_segments` over synthetic segments: pins the `size`/`bit_offset` semantics
+    /// (bytes are read from `buf + bit_offset/8` up to `buf + size` for byte-aligned
+    /// offsets; other offsets, bad statuses and missing buffers are errors, not misreads).
+    #[test]
+    fn read_segments_honours_offset_status_and_buffer() {
+        fn seg(data: &[u8], size: u32, bit_offset: u32, status: u32, next: *mut ffi::VACodedBufferSegment) -> *mut ffi::VACodedBufferSegment {
+            let buf = Box::leak(data.to_vec().into_boxed_slice()).as_mut_ptr().cast::<c_void>();
+            Box::leak(Box::new(ffi::VACodedBufferSegment {
+                size,
+                bit_offset,
+                status,
+                reserved: 0,
+                buf,
+                next: next.cast::<c_void>(),
+                va_reserved: [0; ffi::VA_PADDING_LOW],
+            }))
+        }
+        let null = std::ptr::null_mut();
+        // SAFETY: the segments and buffers are leaked synthetics that outlive every call;
+        // `read_segments` only reads them.
+        unsafe {
+            let tail = seg(&[0xEE, 1, 2, 3], 3, 8, 0, null);
+            let head = seg(&[9, 8, 7], 3, 0, 0, tail);
+            assert_eq!(read_segments(head).unwrap(), vec![9, 8, 7, 1, 2], "bytes from buf + bit_offset/8 up to buf + size, segments concatenated");
+            let odd = seg(&[1, 2, 3], 3, 4, 0, null);
+            assert!(read_segments(odd).is_err(), "a non-byte-aligned offset is rejected");
+            let past = seg(&[1], 1, 16, 0, null);
+            assert!(read_segments(past).is_err(), "an offset past the segment size is rejected, not skipped");
+            let bad = seg(&[1], 1, 0, ffi::VA_CODED_BUF_STATUS_FRAME_SIZE_OVERFLOW, null);
+            assert!(read_segments(bad).is_err(), "an overflow status is rejected");
+            let mut missing = seg(&[1, 2], 2, 0, 0, null);
+            (*missing).buf = std::ptr::null_mut();
+            assert!(read_segments(missing).is_err(), "a missing buffer with nonzero size is rejected");
+            let _ = &mut missing;
+        }
+    }
+
+    /// `EncSession::new` never lands on the shared decoder display: its teardown cleanup
+    /// runs on its own handle. Skips without a driver that encodes H.264.
+    #[test]
+    fn enc_session_new_uses_its_own_display() {
+        if probe().is_err() {
+            eprintln!("no VA-API driver, skipping");
+            return;
+        }
+        let Ok(session) = EncSession::new(ffi::VAProfileH264Main, ffi::VA_RC_CQP, 8, (320, 240)) else {
+            eprintln!("no H.264 encode session here, skipping");
+            return;
+        };
+        let shared = shared().expect("probe opened the shared display");
+        assert!(!Arc::ptr_eq(&session.display, &shared), "encoder session must not sit on the shared decoder display");
+    }
 
     /// The DMABUF export describes a decoded surface's planes and hands over its objects: the first
     /// half of the zero-copy path, checked on the real driver. Skips without one (and without

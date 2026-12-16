@@ -62,6 +62,11 @@ pub struct Front<A: Accel> {
     bits: u32,
     spss: Vec<Option<Arc<Sps>>>,
     ppss: Vec<Option<Arc<Pps>>>,
+    /// The tables as built from the configured parameter sets, restored by `reset`:
+    /// after a seek the decoder starts from them, exactly like a fresh session, even
+    /// when an in-band set replaced one of them mid-stream.
+    configured_spss: Vec<Option<Arc<Sps>>>,
+    configured_ppss: Vec<Option<Arc<Pps>>>,
     dpb: Dpb<Surface>,
     poc_state: PocState,
     active_sps: Option<Arc<Sps>>,
@@ -91,6 +96,8 @@ impl<A: Accel> Front<A> {
             bits,
             spss: vec![None; 16],
             ppss: vec![None; 64],
+            configured_spss: Vec::new(),
+            configured_ppss: Vec::new(),
             dpb: Dpb::default(),
             poc_state: PocState::default(),
             active_sps: None,
@@ -103,6 +110,8 @@ impl<A: Accel> Front<A> {
         for nal in parameter_sets {
             f.handle_nal(nal, 0, &mut frames)?;
         }
+        f.configured_spss = f.spss.clone();
+        f.configured_ppss = f.ppss.clone();
         Ok(f)
     }
 
@@ -133,8 +142,12 @@ impl<A: Accel> Front<A> {
         Ok(frames)
     }
 
-    /// Forget every picture (after a seek).
+    /// Forget every picture (after a seek) and restore the configured parameter-set
+    /// tables: a seek target that relies on the sample entry's sets must decode with
+    /// them, not with an in-band replacement accepted earlier in the stream.
     pub fn reset(&mut self) {
+        self.spss.clone_from(&self.configured_spss);
+        self.ppss.clone_from(&self.configured_ppss);
         self.dpb = Dpb::default();
         self.poc_state = PocState::default();
         self.active_sps = None;

@@ -90,6 +90,26 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
   NVENC declines (CRF, all-intra H.264, two-pass, non-square pixels, interlacing, other colour
   signals, odd or zero sizes), and leaves H.264 and H.265 to NVENC where an NVIDIA GPU has it. The bindings are private (`amf::ffi`,
   `amf::session`); see the AMF addendum of [ADR 0001](../../docs/adr/0001-platform-ffi.md).
+- **Linux (64-bit): VA-API H.264 and H.265 (HEVC Main / Main 10) encoding** (`vaapi/encode/`):
+  `EncSlice` sessions through libva on whichever render node takes them (Mesa radeonsi on AMD,
+  iHD on Intel; every node in `/dev/dri/renderD*` is tried in turn), registered behind NVENC's
+  factory so an NVIDIA GPU still encodes on NVENC. H.264 only when Export ▸ Hardware encoding
+  is Auto (the software encoder otherwise); H.265 whenever the format is chosen, with the
+  format and HDR probes OR-ed with NVENC's. Pictures go in as NV12 (8-bit) or P010 (10-bit,
+  samples left-justified in the 16-bit words) biplanar rows through `vaPutImage`; one slice
+  per picture, no B-frames. The caller supplies packed SPS / PPS (and VPS) and packed slice
+  headers on every IDR / picture, because these drivers write no parameter sets of their own
+  (Mesa regenerates them from the parameters the packed headers name); the parameter sets in
+  the coded buffer go into `avcC` / `hvcC` and the slices are length-prefixed. Two driver
+  quirks are handled: Intel's media driver ends its SPS RBSP with `rbsp_trailing_bits` where
+  `sps_extension_present_flag` belongs, which strict parsers (ffmpeg's and ours) reject, so
+  `nvenc::hevc::hevc_config` accepts that shape only when a syntax walker proves the RBSP
+  complete and stores the SPS with the missing flag bit inserted; and Intel's IDR HEVC slice
+  headers end exactly on a byte boundary with no `alignment_bit_equal_to_one` after them, so
+  `pps_loop_filter_across_slices_enabled_flag` is off (irrelevant with one slice per picture),
+  which shortens the IDR header by a bit and gets the alignment bit written. The factory
+  declines for H.264 what NVENC declines (CRF is taken as CQP where the driver offers it);
+  for H.265 what it cannot take ends the export with the reason.
 - **Linux: NVDEC, H.264 (`avcC`) and HEVC (`hvcC`)** on NVIDIA's proprietary driver (`nvdec/`): H.264
   8-bit and HEVC 8- / 10-bit, 4:2:0 progressive. `libnvcuvid.so.1` and `libcuda.so.1` are loaded at
   run time; without them (or without a device) nothing is registered. NVIDIA's own parser takes the
@@ -362,6 +382,7 @@ opens keep their priority. Windows and Linux are not covered yet ([ADR 0002](../
 | `tests/nvdec.rs` (Linux, NVIDIA driver) | H.264 High, HEVC Main (open GOP: CRA + RASL) and Main 10 at 640x360, H.264 and HEVC Main 10 at 1080p: bit-exact with the software decoders over the whole stream, after `reset` + reseek to every sync sample and again after the resets; a forced mid-stream failure continues in software with identical output; interlaced and 10-bit H.264 and 4:2:2 HEVC are declined, as is everything while Hardware decoding is Off; damaged samples (bit flips, truncation, corrupt lengths) never crash or hang |
 | `src/nvdec/abi_tests.rs` | FFI structs' sizes, alignments, field offsets and constants against a C compiler's view of NVIDIA's `cuviddec.h` / `nvcuvid.h` (nv-codec-headers) |
 | `tests/vaapi.rs` (Linux, VA-API) | HEVC Main (open GOP: CRA + RASL), Main 10, scaling lists, 3 slices with WPP (10-bit), weighted prediction with 4 references, transform skip + AMP + B-pyramid (10-bit, open GOP), Main / Main 10 at 1080p and 2160p (compared picture by picture, little memory); H.264 High (B-pyramid), Constrained Baseline with 3 slices per picture, Main with explicit weighted prediction (P and B) and 4 references, temporal direct, custom scaling matrices (JVT) with the 8x8 transform and 2 slices, an open-GOP stream, and 1080p / 2160p, 640×360 (coded 368: cropping): every picture **bit-exact** with our software decoder, same pts order, count, colour and aspect, also after `reset` + reseek to every later sync sample (after an open-GOP I picture, from the seek point on), a mid-stream `flush` with decoding carrying on, and a full pass after resets; forced mid-stream failures (`VaDecoder::fail_after`) at five points continue with the software decoder's exact output; interlaced and 10-bit H.264, 4:2:2 HEVC and the Off setting are declined; an HEVC mid-GOP flush is not checked (it ends the stream, as in software); seeded mutation of samples (through the hybrid and straight into the hardware decoder) and of `avcC` records never panics or hangs; 40 decoders created and dropped; concurrent decoders; a decoder moving between threads |
+| `tests/vaapi_encode.rs` (Linux, VA-API) | H.264 (hardware encoding asked for), HEVC Main and Main 10 HDR exports through the real export pipeline on AMD (Mesa radeonsi) and Intel (iHD): the report names VA-API, every picture goes through one session, ffprobe reads `avc1` / `hvc1` at the export size (`yuv420p10le` for Main 10), ffmpeg decodes without errors and our own (software) importer reads the frames back; skips where NVENC encodes HEVC or no VA-API driver does |
 | `src/vaapi/tests.rs` (every OS) | The H.264 and HEVC front ends with a recording stand-in for the hardware, on x264 streams (B-pyramid, weighted prediction, 4 slices, open GOP with temporal direct) and x265 streams (open GOP with RASL, B-pyramid, Main 10 with 2 slices and weighted prediction): output order and pts are the software decoder's, also after seeks and a mid-stream flush; every buffer is consistent (current surface free, references decoded and listed once, reference lists of the active length, slice data offsets inside the slice); damaged samples are errors |
 | `src/vaapi/abi_tests.rs` | FFI structs' sizes, alignments, field offsets, constants and bit-field positions against a C compiler's view of libva's `va.h` and `va_dec_hevc.h` (VA-API 1.23) |
 

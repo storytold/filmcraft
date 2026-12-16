@@ -258,15 +258,51 @@ impl StreamInfo {
     /// with (parameter sets, a sequence header, a key frame of another format).
     pub fn parameters_changed(&self, sample: &[u8]) -> bool {
         match self {
-            Self::Nal(i) => {
-                let configured: HashSet<&[u8]> = i.parameter_sets.iter().map(|p| without_trailing_zeros(p)).collect();
-                let mut checked = HashSet::new();
-                i.nals(sample).into_iter().any(|n| {
-                    let n = without_trailing_zeros(n);
-                    n.first().is_some_and(|&h| i.is_parameter_set(i.nal_type(h))) && checked.insert(n) && !configured.contains(n)
-                })
-            }
+            Self::Nal(i) => i.parameters_changed(sample),
             Self::Frame(i) => i.parameters_changed(sample),
+        }
+    }
+
+    /// The parameter-set NAL units carried by `sample`, as owned copies in the same form
+    /// the configured sets are stored; empty for non-NAL streams and set-free samples. A
+    /// decoder that accepts a sample semantically (see [`StreamInfo::parameters_changed`])
+    /// can adopt these as the active sets, so a later software replay starts from the
+    /// parameters the hardware decoder actually used.
+    pub fn parameter_sets_in(&self, sample: &[u8]) -> Vec<Vec<u8>> {
+        match self {
+            Self::Nal(i) => i.parameter_sets_in(sample),
+            Self::Frame(_) => Vec::new(),
+        }
+    }
+
+    /// Whether an in-band H.264 SPS needs a deeper reorder buffer than the configured
+    /// stream info carries (`reorder`). Backends that emit pictures in decoding order
+    /// and pace release by the configured depth (VideoToolbox) must not accept such a
+    /// sample; backends that recompute from the active SPS (VA-API) may.
+    pub fn reorder_grew(&self, sample: &[u8]) -> bool {
+        match self {
+            Self::Nal(i) => i.reorder_grew(sample),
+            Self::Frame(_) => false,
+        }
+    }
+
+    /// The (NAL type, id, layer) a parameter set answers to, for retaining sets by
+    /// identity (the HEVC layer matters: decoders ignore non-base layers, so a layer-1
+    /// PPS must never evict the retained layer-0 PPS with the same id);
+    /// `None` for non-parameter NAL units and non-NAL streams.
+    pub fn parameter_set_key(&self, nal: &[u8]) -> Option<(u8, u32, u32)> {
+        match self {
+            Self::Nal(i) => i.parameter_set_key(nal),
+            Self::Frame(_) => None,
+        }
+    }
+
+    /// The NAL unit type of `nal` under this stream's codec, for grouping sets the
+    /// identity key does not cover (H.264 SPS extensions).
+    pub fn nal_kind(&self, nal: &[u8]) -> Option<u8> {
+        match self {
+            Self::Nal(i) => nal.first().map(|&h| i.nal_type(h)),
+            Self::Frame(_) => None,
         }
     }
 
@@ -293,6 +329,385 @@ impl StreamInfo {
 fn without_trailing_zeros(nal: &[u8]) -> &[u8] {
     let end = nal.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
     nal.get(..end).unwrap_or_default()
+}
+
+/// The RBSP of a parameter-set NAL (header stripped, emulation prevention removed), as the
+/// software decoders' parsers take it.
+fn param_rbsp(nal: &[u8], header: usize) -> Option<Vec<u8>> {
+    nal.get(header..).map(filmcraft_bitstream::unescape_rbsp)
+}
+
+/// Field-by-field equality over the listed fields.
+macro_rules! fields_eq {
+    ($a:expr, $b:expr, [$($f:ident),+ $(,)?]) => {
+        true $(&& $a.$f == $b.$f)+
+    };
+}
+
+/// H.264 SPS tables by id, for PPS parsing: (configured sets only, configured sets with the
+/// sample's own SPSs over them). Built once per `parameters_changed` call.
+type H264SpsTables = (Vec<Option<craft_video::h264::decode::params::Sps>>, Vec<Option<craft_video::h264::decode::params::Sps>>);
+
+impl NalStreamInfo {
+    /// Whether `sample` carries a parameter set that differs from the configured ones in a
+    /// field decoding depends on. Byte equality is only the fast path: capture muxers repeat
+    /// the SPS in band with a fuller VUI (or a different level) than the sample entry kept, and
+    /// that alone must not retire hardware decoding for the whole stream.
+    pub fn parameter_sets_in(&self, sample: &[u8]) -> Vec<Vec<u8>> {
+        self.nals(sample)
+            .into_iter()
+            .filter(|n| n.first().is_some_and(|&h| self.is_parameter_set(self.nal_type(h))))
+            .map(|n| without_trailing_zeros(n).to_vec())
+            .collect()
+    }
+
+    pub fn reorder_grew(&self, sample: &[u8]) -> bool {
+        if self.codec != NalCodec::H264 {
+            return false;
+        }
+        type H264Sps = craft_video::h264::decode::params::Sps;
+        self.nals(sample).into_iter().any(|n| {
+            n.first().is_some_and(|&h| self.nal_type(h) == 7)
+                && param_rbsp(n, 1).and_then(|r| H264Sps::parse(&r).ok()).is_some_and(|s| s.max_num_reorder_frames().min(s.max_dpb_frames()) > self.reorder)
+        })
+    }
+
+    pub fn parameter_set_key(&self, nal: &[u8]) -> Option<(u8, u32, u32)> {
+        type H264Pps = craft_video::h264::decode::params::Pps;
+        type H264Sps = craft_video::h264::decode::params::Sps;
+        type HevcPps = craft_video::hevc::decode::params::Pps;
+        type HevcSps = craft_video::hevc::decode::params::Sps;
+        type HevcVps = craft_video::hevc::decode::params::Vps;
+        let ty = self.nal_type(*nal.first()?);
+        if !self.is_parameter_set(ty) {
+            return None;
+        }
+        let id = match (self.codec, ty) {
+            (NalCodec::H264, 7) => param_rbsp(nal, 1).and_then(|r| H264Sps::parse(&r).ok())?.id,
+            (NalCodec::H264, 8) => {
+                // A PPS parses against the configured SPS table.
+                let mut table: Vec<Option<H264Sps>> = vec![None; 32];
+                for n in self.sets_of_type(7) {
+                    if let Some(s) = param_rbsp(n, 1).and_then(|r| H264Sps::parse(&r).ok()) {
+                        let at = s.id as usize;
+                        table[at] = Some(s);
+                    }
+                }
+                param_rbsp(nal, 1).and_then(|r| H264Pps::parse(&r, &table).ok())?.id
+            }
+            (NalCodec::Hevc, 32) => u32::from(param_rbsp(nal, 2).and_then(|r| HevcVps::parse(&r).ok())?.id),
+            (NalCodec::Hevc, 33) => param_rbsp(nal, 2).and_then(|r| HevcSps::parse(&r).ok())?.id,
+            (NalCodec::Hevc, 34) => param_rbsp(nal, 2).and_then(|r| HevcPps::parse(&r).ok())?.id,
+            _ => return None,
+        };
+        // nuh_layer_id: HEVC packs it across the two header bytes (1 + 6 + 6 bits);
+        // H.264 has no layers.
+        let layer = match self.codec {
+            NalCodec::Hevc => u32::from(((nal.first()? & 1) << 5) | (nal.get(1)? >> 3)),
+            NalCodec::H264 => 0,
+        };
+        Some((ty, id, layer))
+    }
+
+    fn parameters_changed(&self, sample: &[u8]) -> bool {
+        let configured: HashSet<&[u8]> = self.parameter_sets.iter().map(|p| without_trailing_zeros(p)).collect();
+        // Split the sample once, and (for H.264) build the SPS tables once: a sample with
+        // many byte-distinct PPS NALs must not rescan the sample or rebuild the tables for
+        // each of them.
+        let nals: Vec<&[u8]> = self.nals(sample).into_iter().map(without_trailing_zeros).collect();
+        let tables = (self.codec == NalCodec::H264).then(|| self.h264_sps_tables(&nals));
+        let mut checked = HashSet::new();
+        nals.iter().copied().any(|n| {
+            n.first().is_some_and(|&h| self.is_parameter_set(self.nal_type(h)))
+                && checked.insert(n)
+                && !configured.contains(n)
+                && !self.same_parameters(n, tables.as_ref())
+        })
+    }
+
+    /// The SPS tables an H.264 PPS parses against: the configured sets alone, and the
+    /// configured sets with the sample's own SPSs over them (for the in-band PPS).
+    fn h264_sps_tables(&self, sample_nals: &[&[u8]]) -> H264SpsTables {
+        type H264Sps = craft_video::h264::decode::params::Sps;
+        let parse_sps = |n: &[u8]| param_rbsp(n, 1).and_then(|r| H264Sps::parse(&r).ok());
+        let table = |extra: &[&[u8]]| -> Vec<Option<H264Sps>> {
+            let mut table: Vec<Option<H264Sps>> = vec![None; 32];
+            for n in self.sets_of_type(7).chain(extra.iter().copied()) {
+                if let Some(s) = parse_sps(n) {
+                    let id = s.id as usize;
+                    table[id] = Some(s);
+                }
+            }
+            table
+        };
+        let inband_sps: Vec<&[u8]> = sample_nals.iter().copied().filter(|n| n.first().is_some_and(|&h| h & 0x1f == 7)).collect();
+        (table(&[]), table(&inband_sps))
+    }
+
+    /// Whether the in-band set `nal` (not byte-equal to any configured set) parses to the same
+    /// decoding-relevant parameters as the configured set of the same kind and id. Anything
+    /// unparsable counts as changed, so doubt keeps the software fallback.
+    fn same_parameters(&self, nal: &[u8], tables: Option<&H264SpsTables>) -> bool {
+        match self.codec {
+            NalCodec::H264 => self.same_h264_parameters(nal, tables),
+            NalCodec::Hevc => self.same_hevc_parameters(nal),
+        }
+    }
+
+    fn sets_of_type(&self, ty: u8) -> impl Iterator<Item = &[u8]> {
+        let codec = self.codec;
+        self.parameter_sets.iter().map(|n| without_trailing_zeros(n)).filter(move |n| n.first().is_some_and(|&h| nal_type_of(codec, h) == ty))
+    }
+
+    fn same_h264_parameters(&self, nal: &[u8], tables: Option<&H264SpsTables>) -> bool {
+        type H264Sps = craft_video::h264::decode::params::Sps;
+        type H264Pps = craft_video::h264::decode::params::Pps;
+        let parse_sps = |n: &[u8]| param_rbsp(n, 1).and_then(|r| H264Sps::parse(&r).ok());
+        match nal.first().map(|&h| h & 0x1f) {
+            Some(7) => {
+                let Some(inband) = parse_sps(nal) else { return false };
+                // Constraint flags, level and the VUI signal the stream; they do not change
+                // how its slices decode, so they are not compared.
+                // The VUI also signals colour and aspect, which the stream info (and so the
+                // hardware decoder's output) carries: a change there is a changed stream
+                // even though no slice decodes differently.
+                let appearance = |s: &H264Sps| {
+                    let vui = s.vui.clone().unwrap_or_default();
+                    let crop = s.crop_rect();
+                    (vui_color(crop.2, crop.3, vui.colour_primaries, vui.matrix_coefficients, vui.transfer_characteristics, vui.full_range), sar_par(vui.sar))
+                };
+                // Reorder depth paces picture release in decoders that keep the configured
+                // stream info, so two depths that are both signalled must agree. An absent
+                // bitstream restriction signals nothing (the shortened container SPS of a
+                // capture derives reorder 0 where its fuller in-band twin signals 4, and
+                // VA-API recomputes from the active SPS and decodes it correctly). The DPB
+                // depth is derived on both sides (level, reference count, restriction), so
+                // it must not grow in band: that is the level-change case, and a hardware
+                // session sized from the configured SPS would under-allocate.
+                let signalled = |s: &H264Sps| s.vui.as_ref().and_then(|v| v.bitstream_restriction.as_ref()).map(|br| br.max_num_reorder_frames);
+                self.sets_of_type(7).filter_map(&parse_sps).any(|c| {
+                    c.id == inband.id
+                        && appearance(&c) == appearance(&inband)
+                        && match (signalled(&c), signalled(&inband)) {
+                            (Some(a), Some(b)) => a == b,
+                            _ => true,
+                        }
+                        && inband.max_dpb_frames() <= c.max_dpb_frames()
+                        && fields_eq!(
+                            c,
+                            inband,
+                            [
+                                profile_idc,
+                                chroma_format_idc,
+                                separate_colour_plane,
+                                bit_depth_luma,
+                                bit_depth_chroma,
+                                qpprime_y_zero_transform_bypass,
+                                scaling,
+                                log2_max_frame_num,
+                                pic_order_cnt_type,
+                                log2_max_poc_lsb,
+                                delta_pic_order_always_zero,
+                                offset_for_non_ref_pic,
+                                offset_for_top_to_bottom_field,
+                                offset_for_ref_frame,
+                                max_num_ref_frames,
+                                gaps_in_frame_num_allowed,
+                                pic_width_in_mbs,
+                                pic_height_in_map_units,
+                                frame_mbs_only,
+                                mb_adaptive_frame_field,
+                                direct_8x8_inference,
+                                frame_crop
+                            ]
+                        )
+                })
+            }
+            Some(8) => {
+                // A PPS parses against its SPS table: the configured one for the configured
+                // sets, and the sample's own SPSs over it for the in-band one. `tables`
+                // carries both, built once for the whole sample.
+                let Some((configured_table, inband_table)) = tables else { return false };
+                let parse_pps = |n: &[u8], spss: &[Option<H264Sps>]| param_rbsp(n, 1).and_then(|r| H264Pps::parse(&r, spss).ok());
+                let Some(inband) = parse_pps(nal, inband_table) else { return false };
+                self.sets_of_type(8).filter_map(|n| parse_pps(n, configured_table)).any(|c| {
+                    c.id == inband.id
+                        && fields_eq!(
+                            c,
+                            inband,
+                            [
+                                sps_id,
+                                entropy_coding_mode,
+                                bottom_field_pic_order_in_frame_present,
+                                num_slice_groups,
+                                slice_group_map_type,
+                                num_ref_idx_l0_default_active,
+                                num_ref_idx_l1_default_active,
+                                weighted_pred,
+                                weighted_bipred_idc,
+                                pic_init_qp,
+                                pic_init_qs,
+                                chroma_qp_index_offset,
+                                deblocking_filter_control_present,
+                                constrained_intra_pred,
+                                redundant_pic_cnt_present,
+                                transform_8x8_mode,
+                                pic_scaling_matrix_present,
+                                second_chroma_qp_index_offset,
+                                scaling
+                            ]
+                        )
+                })
+            }
+            // SPS extensions and subset SPS: no semantic comparison, byte equality (already
+            // failed) is the only pass.
+            _ => false,
+        }
+    }
+
+    fn same_hevc_parameters(&self, nal: &[u8]) -> bool {
+        type HevcSps = craft_video::hevc::decode::params::Sps;
+        type HevcPps = craft_video::hevc::decode::params::Pps;
+        type HevcVps = craft_video::hevc::decode::params::Vps;
+        match nal.first().map(|&h| (h >> 1) & 0x3f) {
+            Some(32) => {
+                let parse = |n: &[u8]| param_rbsp(n, 2).and_then(|r| HevcVps::parse(&r).ok());
+                let Some(inband) = parse(nal) else { return false };
+                // Tier, level and compatibility flags signal capabilities; they do not change
+                // how the slices decode.
+                self.sets_of_type(32).filter_map(&parse).any(|c| {
+                    c.id == inband.id
+                        && c.max_sub_layers_minus1 == inband.max_sub_layers_minus1
+                        && c.ptl.profile_space == inband.ptl.profile_space
+                        && c.ptl.profile_idc == inband.ptl.profile_idc
+                })
+            }
+            Some(33) => {
+                let parse = |n: &[u8]| param_rbsp(n, 2).and_then(|r| HevcSps::parse(&r).ok());
+                let Some(inband) = parse(nal) else { return false };
+                // The VUI signals the stream and is not compared as a whole, but its colour
+                // and aspect values are carried by the stream info, so they count (see the
+                // H.264 SPS above); the PTL counts only by profile (see the VPS above).
+                let appearance = |s: &HevcSps| {
+                    let vui = s.vui.clone().unwrap_or_default();
+                    let crop = s.crop_rect();
+                    (vui_color(crop.2, crop.3, vui.colour_primaries, vui.matrix_coefficients, vui.transfer_characteristics, vui.full_range), sar_par(vui.sar))
+                };
+                self.sets_of_type(33).filter_map(&parse).any(|c| {
+                    c.id == inband.id
+                        && appearance(&c) == appearance(&inband)
+                        && c.ptl.profile_space == inband.ptl.profile_space
+                        && c.ptl.profile_idc == inband.ptl.profile_idc
+                        && fields_eq!(
+                            c,
+                            inband,
+                            [
+                                vps_id,
+                                max_sub_layers_minus1,
+                                chroma_format_idc,
+                                separate_colour_plane,
+                                width,
+                                height,
+                                conf_win,
+                                bit_depth_luma,
+                                bit_depth_chroma,
+                                log2_max_poc_lsb,
+                                max_dec_pic_buffering,
+                                max_num_reorder,
+                                max_latency_increase_plus1,
+                                log2_min_cb,
+                                log2_ctb,
+                                log2_min_tb,
+                                log2_max_tb,
+                                // max_th_depth_inter/intra are not compared: they only signal
+                                // the deepest transform hierarchy the encoder may use, which
+                                // the slice data itself carries, and Replay-style muxers
+                                // rewrite the container SPS with 0 there.
+                                scaling_list_enabled,
+                                scaling_list,
+                                amp,
+                                sao,
+                                pcm,
+                                pcm_bit_depth_luma,
+                                pcm_bit_depth_chroma,
+                                log2_min_pcm,
+                                log2_max_pcm,
+                                pcm_loop_filter_disabled,
+                                st_rps,
+                                long_term_refs_present,
+                                lt_ref_pics,
+                                temporal_mvp,
+                                strong_intra_smoothing,
+                                range_extension,
+                                extension_flags
+                            ]
+                        )
+                })
+            }
+            Some(34) => {
+                let parse = |n: &[u8]| param_rbsp(n, 2).and_then(|r| HevcPps::parse(&r).ok());
+                let Some(inband) = parse(nal) else { return false };
+                self.sets_of_type(34).filter_map(&parse).any(|c| {
+                    c.id == inband.id
+                        && fields_eq!(
+                            c,
+                            inband,
+                            [
+                                sps_id,
+                                // dependent_slice_segments_enabled, init_qp and
+                                // diff_cu_qp_delta_depth are not compared: slice parsing
+                                // takes them from the in-band PPS the driver parses itself,
+                                // and Replay-style muxers rewrite the container PPS with
+                                // different values (verified decodable on VA-API).
+                                output_flag_present,
+                                num_extra_slice_header_bits,
+                                sign_data_hiding,
+                                cabac_init_present,
+                                num_ref_idx_l0_default,
+                                num_ref_idx_l1_default,
+                                constrained_intra_pred,
+                                transform_skip,
+                                cu_qp_delta_enabled,
+                                cb_qp_offset,
+                                cr_qp_offset,
+                                slice_chroma_qp_offsets_present,
+                                weighted_pred,
+                                weighted_bipred,
+                                transquant_bypass,
+                                tiles_enabled,
+                                entropy_coding_sync,
+                                num_tile_columns,
+                                num_tile_rows,
+                                uniform_spacing,
+                                column_widths,
+                                row_heights,
+                                loop_filter_across_tiles,
+                                loop_filter_across_slices,
+                                deblocking_control_present,
+                                deblocking_override_enabled,
+                                deblocking_disabled,
+                                beta_offset_div2,
+                                tc_offset_div2,
+                                scaling_list,
+                                lists_modification_present,
+                                log2_parallel_merge_level,
+                                slice_header_extension_present,
+                                range_extension,
+                                extension_flags
+                            ]
+                        )
+                })
+            }
+            _ => false,
+        }
+    }
+}
+
+fn nal_type_of(codec: NalCodec, header: u8) -> u8 {
+    match codec {
+        NalCodec::H264 => header & 0x1f,
+        NalCodec::Hevc => (header >> 1) & 0x3f,
+    }
 }
 
 /// Length-prefixed parameter-set entries (`u16` length + bytes) starting at `pos`.
@@ -619,7 +1034,132 @@ mod tests {
         assert!(!info.parameters_changed(&sample(&hvcc_pps[..7])), "a trailing zero byte is not part of the NAL unit");
         assert!(!info.parameters_changed(&sample(&[&hvcc_pps[..], &[0, 0]].concat())), "nor are several");
         assert!(info.parameters_changed(&sample(&hvcc_pps[..6])), "a missing byte that is not zero is a change");
-        assert!(info.parameters_changed(&sample(&[0x44, 0x01, 0xe0, 0xf7, 0xc0, 0x4c, 0x91])), "another PPS is a change");
+        assert!(!info.parameters_changed(&sample(&[0x44, 0x01, 0xe0, 0xf7, 0xc0, 0x4c, 0x91])), "a trailing-bit difference parses to the same PPS");
+    }
+
+    #[test]
+    fn h264_inband_sps_with_fuller_vui_is_not_a_change() {
+        // A capture file whose first sample repeats the SPS with its full VUI; the avcC kept
+        // a shorter one (the PPS is the same in both). The decoding parameters agree, so
+        // hardware decoding must not retire over the byte difference.
+        let configured_sps: Vec<u8> = vec![0x67, 0x4d, 0x04, 0x2a, 0xe8, 0xa0, 0x3c, 0x01, 0x13, 0xf2, 0xc0, 0x3c, 0x22, 0x11, 0x96];
+        let inband_sps: Vec<u8> = vec![
+            0x67, 0x4d, 0x04, 0x2a, 0xe8, 0xa0, 0x3c, 0x01, 0x13, 0xf2, 0xff, 0xe0, 0x00, 0x20, 0x00, 0x28, 0x40, 0x40, 0x50, 0x00, 0x00, 0x00, 0x30, 0x01,
+            0x00, 0x00, 0x00, 0xf0, 0x8f, 0x08, 0x84, 0x65, 0x8,
+        ];
+        let pps: Vec<u8> = vec![0x68, 0xee, 0x3c, 0x80];
+        let info = StreamInfo::Nal(NalStreamInfo {
+            codec: NalCodec::H264,
+            length_size: 4,
+            highest_tid: None,
+            parameter_sets: vec![configured_sps.clone(), pps.clone()],
+            coded: (1920, 1080),
+            crop: (0, 0, 1920, 1080),
+            chroma_format_idc: 1,
+            bit_depth_luma: 8,
+            bit_depth_chroma: 8,
+            interlaced: false,
+            profile_idc: 77,
+            color: filmcraft_color::ColorInfo::REC709,
+            color_assumed: filmcraft_color::ColorAssumed::default(),
+            hint_color: None,
+            par: (1, 1),
+            reorder: 0,
+        });
+        let sample = |nal: &[u8]| {
+            let mut v = (nal.len() as u32).to_be_bytes().to_vec();
+            v.extend_from_slice(nal);
+            v
+        };
+        assert!(!info.parameters_changed(&sample(&inband_sps)), "the fuller in-band VUI is not a change");
+        assert!(info.reorder_grew(&sample(&inband_sps)), "the in-band SPS signals reorder 4 over the configured derived 0");
+        assert!(!info.reorder_grew(&sample(&configured_sps)), "the configured SPS grows nothing");
+        assert!(!info.parameters_changed(&sample(&pps)), "the same PPS");
+        let mut level = inband_sps.clone();
+        level[3] = 0x1e;
+        assert!(!info.parameters_changed(&sample(&level)), "a level-only difference is not a change");
+        assert!(info.parameters_changed(&sample(&[0x68, 0xce, 0x3c, 0x80])), "entropy coding mode is a change");
+    }
+
+    #[test]
+    fn hevc_replay_inband_sets_are_not_a_change() {
+        // A Replay capture whose hvcC sets differ in bytes from the first sample's in-band
+        // sets (both parse to the same parameters per ffmpeg's trace_headers).
+        let unhex = |s: &str| (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect::<Vec<u8>>();
+        let cfg_sps = unhex("420101016000000300b000000300000300b7a001402005a1624b924da26a02020208000003000800000301e6be100820");
+        let cfg_pps = unhex("4401c06219302240");
+        let vps = unhex("40010c01ffff016000000300b000000300000300b72c0c000003000400000300f3a0");
+        let in_sps = unhex("420101016000000300b000000300000300b7a001402005a1624b924295a26a02020208000003000800000301e620");
+        let in_pps = unhex("4401e077c089");
+        let info = StreamInfo::Nal(hevc_info(vec![vps, cfg_sps, cfg_pps]));
+        for (name, nal) in [("SPS", &in_sps), ("PPS", &in_pps)] {
+            let mut sample = (nal.len() as u32).to_be_bytes().to_vec();
+            sample.extend_from_slice(nal);
+            assert!(!info.parameters_changed(&sample), "the Replay in-band {name} is not a change");
+            assert_eq!(info.parameter_sets_in(&sample), vec![nal.clone()], "the in-band {name} is an active set");
+            assert_eq!(info.parameter_set_key(nal), Some((if name == "SPS" { 33 } else { 34 }, 0, 0)), "the in-band {name} key");
+            let mut layer1 = nal.clone();
+            layer1[1] |= 0x08; // nuh_layer_id 1 (HEVC header bytes 0-1)
+            assert_eq!(info.parameter_set_key(&layer1), Some((if name == "SPS" { 33 } else { 34 }, 0, 1)), "layer distinguishes the {name} key");
+        }
+    }
+
+    #[test]
+    fn many_distinct_pps_variants_do_not_rescan_the_sample() {
+        // Many byte-distinct PPS NALs in one sample: each is checked against the SPS
+        // tables built once for the call (the sample split and the tables must not be
+        // rebuilt per variant). These variants carry trailing junk the parser rejects,
+        // so the sample counts as changed.
+        let configured_sps: Vec<u8> = vec![0x67, 0x4d, 0x04, 0x2a, 0xe8, 0xa0, 0x3c, 0x01, 0x13, 0xf2, 0xc0, 0x3c, 0x22, 0x11, 0x96];
+        let pps: Vec<u8> = vec![0x68, 0xce, 0x3c, 0x80];
+        let info = StreamInfo::Nal(NalStreamInfo {
+            codec: NalCodec::H264,
+            length_size: 4,
+            highest_tid: None,
+            parameter_sets: vec![configured_sps, pps.clone()],
+            coded: (1920, 1080),
+            crop: (0, 0, 1920, 1080),
+            chroma_format_idc: 1,
+            bit_depth_luma: 8,
+            bit_depth_chroma: 8,
+            interlaced: false,
+            profile_idc: 77,
+            color: filmcraft_color::ColorInfo::REC709,
+            color_assumed: filmcraft_color::ColorAssumed::default(),
+            hint_color: None,
+            par: (1, 1),
+            reorder: 0,
+        });
+        let mut sample = Vec::new();
+        for i in 1..200u32 {
+            let mut variant = pps.clone();
+            variant.extend_from_slice(&i.to_be_bytes());
+            sample.extend_from_slice(&(variant.len() as u32).to_be_bytes());
+            sample.extend_from_slice(&variant);
+        }
+        assert!(info.parameters_changed(&sample), "unparsable PPS variants count as changed");
+        let mut changed = pps.clone();
+        changed[1] = 0xee;
+        let mut sample = (changed.len() as u32).to_be_bytes().to_vec();
+        sample.extend_from_slice(&changed);
+        assert!(info.parameters_changed(&sample), "entropy coding mode is a change");
+    }
+
+    #[test]
+    fn many_equivalent_pps_variants_are_each_checked() {
+        // Byte-distinct PPSs that parse to the configured PPS (trailing-bit differences in
+        // the last byte): every variant is checked against the configured set, so none of
+        // them counts as a change and the loop does not stop early.
+        let pps = vec![0x44, 0x01, 0xe0, 0xf7, 0xc0, 0x4c, 0x90];
+        let info = StreamInfo::Nal(hevc_info(vec![pps.clone()]));
+        let mut sample = Vec::new();
+        for i in 1..16u8 {
+            let mut variant = pps.clone();
+            *variant.last_mut().unwrap() |= i;
+            sample.extend_from_slice(&(variant.len() as u32).to_be_bytes());
+            sample.extend_from_slice(&variant);
+        }
+        assert!(!info.parameters_changed(&sample), "trailing-bit PPS variants parse to the configured PPS");
     }
 
     #[test]
