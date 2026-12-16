@@ -402,6 +402,35 @@ fn ducking_again_with_nothing_to_duck_under_removes_the_earlier_duck() {
     assert_eq!(r["clips"][0]["replacedKeyframes"], json!(ducked), "{r}");
 }
 
+/// The clip's Volume level: its static value and its keyframes.
+fn level_state(s: &Session, c: ClipId) -> (Option<f64>, Vec<Value>) {
+    let lvl = item(s, c).effect("volume").and_then(|e| e.param("level")).and_then(|p| p.value.as_f64());
+    (lvl, level_keys(s, c))
+}
+
+/// Clip Volume on then off gives back the Volume level the clip had, also when the clip sits near
+/// the ceiling: the offset takes only what fits, and the setting shows what it really added. One
+/// clip has a static level, the other a keyframed shape.
+#[test]
+fn clip_volume_on_then_off_gives_back_the_level_near_the_ceiling() {
+    let (mut s, c) = session_with(&[(tone(10.0, 220.0, 0.2), 0.0), (tone(10.0, 330.0, 0.2), 0.0)]);
+    s.execute("essentialSound.setType", json!({"clips": [c[0].0, c[1].0], "type": "dialogue"})).unwrap();
+    s.execute("clipMixer.set", json!({"clip": c[0].0, "effect": "volume", "param": "level", "value": 12.0})).unwrap();
+    for (seconds, db) in [(8.0, 12.0), (9.0, -6.0)] {
+        s.execute("clipMixer.set", json!({"clip": c[1].0, "effect": "volume", "param": "level", "value": db, "keyframe": true, "seconds": seconds})).unwrap();
+    }
+    let before = [level_state(&s, c[0]), level_state(&s, c[1])];
+    s.execute("essentialSound.set", json!({"clips": [c[0].0, c[1].0], "values": {"volume.on": true, "volume.levelDb": 15.0}})).unwrap();
+    // what the setting says was added is what the static level gained
+    let added = item(&s, c[0]).essential.map(|e| e.volume.level_db);
+    let on_static = level_state(&s, c[0]).0;
+    assert!(added.is_some_and(|a| a < 15.0), "the ceiling leaves less room than asked: {added:?}");
+    assert_eq!(on_static.zip(before[0].0).map(|(on, b)| on - b), added, "the setting shows the offset really added");
+    s.execute("essentialSound.set", json!({"clips": [c[0].0, c[1].0], "key": "volume.on", "value": false})).unwrap();
+    assert_eq!(level_state(&s, c[0]), before[0], "the static level comes back");
+    assert_eq!(level_state(&s, c[1]), before[1], "every keyframe comes back");
+}
+
 /// Ducking several clips in one call lists, for each clip, the keyframes that clip had.
 #[test]
 fn ducking_several_clips_lists_each_clips_own_replaced_keyframes() {

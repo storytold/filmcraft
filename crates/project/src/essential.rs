@@ -523,6 +523,8 @@ fn rank(id: &str) -> usize {
 /// whose derived value did not change are left alone; changed ones are written at media time `mt`
 /// (as a keyframe when the parameter is animated).
 pub fn apply(item: &mut TrackItem, old: Option<&EssentialSound>, mt: Tick) {
+    let v_old = old.map(EssentialSound::volume_offset_db).unwrap_or(0.0);
+    cap_volume_offset(item, v_old);
     let new = item.essential.clone();
     let want = new.as_ref().map(EssentialSound::effects).unwrap_or_default();
     let had = old.map(EssentialSound::effects).unwrap_or_default();
@@ -557,7 +559,6 @@ pub fn apply(item: &mut TrackItem, old: Option<&EssentialSound>, mt: Tick) {
     if (g_new - g_old).abs() > 1e-12 {
         item.gain_db = (item.gain_db + g_new - g_old).clamp(-96.0, 96.0);
     }
-    let v_old = old.map(EssentialSound::volume_offset_db).unwrap_or(0.0);
     let v_new = new.as_ref().map(EssentialSound::volume_offset_db).unwrap_or(0.0);
     if (v_new - v_old).abs() > 1e-12
         && let Some(p) = item.effect_mut("volume").and_then(|e| e.param_mut("level"))
@@ -573,11 +574,29 @@ pub fn apply(item: &mut TrackItem, old: Option<&EssentialSound>, mt: Tick) {
     }
 }
 
+/// Highest Volume level (dB) a clip can have.
+const VOLUME_MAX_DB: f64 = 15.0;
+
+/// Lower `item`'s Clip Volume to the most that fits under the Volume ceiling, given the offset
+/// `v_old` already in the level. An offset the ceiling cut could not be taken back in full when
+/// Clip Volume is turned off, so the setting keeps only what is really added.
+fn cap_volume_offset(item: &mut TrackItem, v_old: f64) {
+    let Some(p) = item.effect("volume").and_then(|e| e.param("level")) else { return };
+    let top = p.keyframes.iter().map(|k| &k.value).chain(std::iter::once(&p.value)).filter_map(ParamValue::as_f64).fold(f64::NEG_INFINITY, f64::max);
+    if !top.is_finite() {
+        return;
+    }
+    let room = (VOLUME_MAX_DB - (top - v_old)).max(0.0);
+    if let Some(st) = item.essential.as_mut().filter(|st| st.volume.on && st.volume.level_db > room) {
+        st.volume.level_db = room;
+    }
+}
+
 /// Add `db` to a level parameter: the static value, or every keyframe (keeps ducking shapes).
 pub fn offset_param(p: &mut Param, db: f64) {
     let add = |v: &mut ParamValue| {
         if let ParamValue::Float(x) = v {
-            *x = (*x + db).clamp(-287.5, 15.0);
+            *x = (*x + db).clamp(-287.5, VOLUME_MAX_DB);
         }
     };
     add(&mut p.value);
