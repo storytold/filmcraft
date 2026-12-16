@@ -1213,8 +1213,9 @@ fn label_presets_import_export_and_delete() {
 }
 
 /// Importing over a preset of the same name keeps the old one until the new one is written: a
-/// failed write leaves it, a good one replaces it with every file of that name, and a file named
-/// like it in another case or Unicode form is written over, never deleted after the write.
+/// failed write leaves it, a good one replaces it with every file of that name (copies included),
+/// and a file named like it in another case or Unicode form is written over, never deleted after
+/// the write.
 #[test]
 fn importing_over_a_preset_keeps_it_until_the_new_one_is_written() {
     let dir = tmp_dir("label-preset-reimport");
@@ -1240,6 +1241,14 @@ fn importing_over_a_preset_keeps_it_until_the_new_one_is_written() {
     assert_eq!(color_of(&s, "Team"), ["#405060"], "a good write replaces it");
     assert!(!folder.join("kept.json").exists(), "the old file goes once the new one is written");
     assert!(!folder.join("stale.json").exists(), "and so does a hidden one with the same name");
+
+    // a separate file that already holds the imported preset goes too (where file identity can be read)
+    std::fs::write(folder.join("copy.json"), preset_json("Team", 16, "#405060")).unwrap();
+    s.import_label_preset(&src).unwrap();
+    if cfg!(unix) {
+        assert!(!folder.join("copy.json").exists(), "a copy with the same contents is another file");
+    }
+    assert_eq!(color_of(&s, "Team"), ["#405060"]);
 
     // the same file in another case (one file on a case-insensitive disk) is replaced, not lost
     std::fs::remove_file(folder.join("Team.json")).unwrap();

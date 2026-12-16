@@ -348,6 +348,26 @@ fn preset_file_stem(name: &str) -> String {
     safe.trim().to_owned()
 }
 
+/// Whether `file` is the file `written` that preset `p` was just written to: the same device and
+/// inode on Unix. Where that can't be read, a file that reads back as `p` counts, so a separate
+/// file with the same contents is kept.
+fn is_written_preset(file: &Path, written: &Path, p: &LabelPreset) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = p;
+        match (std::fs::metadata(file), std::fs::metadata(written)) {
+            (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = written;
+        LabelPreset::read(file).ok().as_ref() == Some(p)
+    }
+}
+
 impl Session {
     /// The label colour presets folder (None without a data directory, e.g. tests and the web).
     pub fn label_presets_dir(&self) -> Option<PathBuf> {
@@ -398,10 +418,9 @@ impl Session {
             self.saved_label_presets().into_iter().filter(|(old, _)| old.name.eq_ignore_ascii_case(&p.name)).map(|(_, file)| file).collect();
         let target = dir.join(format!("{}.json", preset_file_stem(&p.name)));
         p.write(&target)?;
-        // An old file that now reads as the new preset can be the new file under another spelling
-        // of its name (case or Unicode form, on a disk that ignores them): removing it would remove
-        // the new preset.
-        for file in old.iter().filter(|f| **f != target && LabelPreset::read(f).ok().as_ref() != Some(&p)) {
+        // An old file can be the new file under another spelling of its name (case or Unicode
+        // form, on a disk that ignores them): removing it would remove the new preset.
+        for file in old.iter().filter(|f| **f != target && !is_written_preset(f, &target, &p)) {
             std::fs::remove_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
         }
         Ok(p)
