@@ -559,7 +559,7 @@ fn alt_click_isolates_already_selected_linked_clip_before_delete() {
         assert!(q.find_item(selected).is_none());
         assert!(q.find_item(partner).is_some(), "Delete keeps the unselected linked partner");
         d.key("Cmd+Z");
-        assert_eq!(*d.app().session.project, *before, "one undo restores both sides");
+        assert_eq!(**d.app().session.project, *before, "one undo restores both sides");
     }
 }
 
@@ -583,7 +583,7 @@ fn shift_alt_click_toggles_only_the_clicked_linked_side() {
         d.frames(3);
         assert_eq!(d.app().session.state.selection, vec![partner, clicked], "Shift+Alt adds that side back");
         assert!(d.app().session.state.linked_selection);
-        assert_eq!(*d.app().session.project, *before, "selection does not edit the document");
+        assert_eq!(**d.app().session.project, *before, "selection does not edit the document");
     }
 }
 

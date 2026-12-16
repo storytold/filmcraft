@@ -532,7 +532,7 @@ fn alt_drag_copies_keyframes_in_effect_controls() {
     assert_eq!(serde_json::to_value(&d.harness.state().session.project).unwrap(), before);
     assert_eq!(d.parameter(&clip, "motion", "scale").keyframes.len(), 2);
     d.exec("edit.redo", json!({}));
-    assert_eq!(serde_json::to_value(&d.harness.state().session.project).unwrap(), after);
+    assert_eq!(serde_json::to_value(&*d.harness.state().session.project).unwrap(), after);
 }
 
 /// #1916: with three Scale keyframes selected, the interpolation chosen in the right-click menu

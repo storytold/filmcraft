@@ -62,7 +62,7 @@ Methods (handlers in `crates/ui-egui/src/control.rs`):
 | Method | Params | |
 |---|---|---|
 | `engine.execute` / `ui.menu.invoke` | `{command, params}` | any engine or UI command id |
-| `engine.commands` / `ui.menu.list` | – | command registry / menu tree |
+| `engine.commands` / `ui.menu.list` | – | command registry / menu tree. `engine.commands` is `command.list`. Each row includes `schema`, the JSON Schema from the registry, with `x-craft-source` of `doc`, `derived`, or `opaque`. Plug-in commands registered on the session are in this list. |
 | `link.focus`, `link.refresh` | `{link_id, place?, activation?}` / `{link_id, epoch?}` | Craft Link requests from EffectCraft. Each runs the engine command of the same name. `link.focus` opens the sequence that holds the link, moves the playhead, selection and view to `place`, and takes focus when `activation.token` is given. `link.refresh` records the epoch, deletes the render previews that cover the linked clips and bumps the view. Both answer `link_unknown` for an id no media item carries |
 | `ui.inspect` | – | UI state (tool, workspace, dock, timeline view, playback, fps…); `frameNumber` and `passNumber` count the UI frames and passes drawn so far, so a client can tell whether the window has drawn since an action; `control` reports the control listener `{port, listening, error}` (`null` when neither `--control` nor a non-empty `FILMCRAFT_CONTROL_PORT` was given) |
 | `ui.docking` | – | the panel layout (craft-ui `Layout`), the focused and maximized panel, and `hitRects`: each docking gesture source drawn last frame (`{hit, rect}`) |

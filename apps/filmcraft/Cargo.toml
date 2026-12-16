@@ -24,6 +24,7 @@ neural-voices = ["filmcraft-engine/neural-voices"]
 craft = { workspace = true, features = ["ui-app", "automation", "automation-agents", "control-protocol", "dialogs", "gpu-startup", "platform-clipboard-system", "font-catalog", "update", "nightly"] }
 filmcraft-engine = { workspace = true }
 filmcraft-link = { workspace = true }
+filmcraft-plugins = { workspace = true }
 filmcraft-export = { workspace = true }
 # The durable no-follow session record (nightly_session.rs).
 filmcraft-format = { workspace = true }

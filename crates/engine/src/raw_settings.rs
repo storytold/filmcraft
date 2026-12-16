@@ -21,7 +21,7 @@ use filmcraft_media::raw::{self, DemosaicQuality, Highlights, OutputSpace, RawSe
 use filmcraft_project::{ItemId, ItemKind};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, NamedKeys, always, bad, bool_p, f64_p, item_p, str_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, item_p, str_p};
 use crate::{Result, Session};
 
 const CMD: &str = "clip.sourceSettings";
@@ -37,22 +37,22 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             label: "Source Settings…",
             menu: &["Clip"],
             shortcut: None,
+            alt_shortcuts: &[],
             params: r#"{"items":[id]?,"item":id?,"whiteBalance":"asShot"|"custom"?,"temperature":kelvin?,"tint":n?,"exposure":stops?,"highlights":"clip"?,"demosaic":"fast"|"high"?,"output":"sceneLinearRec709"?,"reset":bool?}"#,
             enabled: has_footage,
             run: source_settings,
             journal: true,
-            named: NamedKeys::NONE,
         },
         CommandSpec {
             id: "media.rawInfo",
             label: "Camera Raw Info",
             menu: &[],
             shortcut: None,
+            alt_shortcuts: &[],
             params: r#"{"item":id}"#,
             enabled: always,
             run: raw_info,
             journal: false,
-            named: NamedKeys::NONE,
         },
     ]
 }

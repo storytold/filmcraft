@@ -18,30 +18,11 @@ use serde_json::{Value, json};
 use crate::rolls::RollLimits;
 use crate::{EngineError, Result, Session};
 
-type Run = fn(&mut Session, &Value) -> Result<Value>;
-type Enabled = fn(&Session) -> std::result::Result<(), String>;
+pub type Run = fn(&mut Session, &Value) -> Result<Value>;
+pub type Enabled = fn(&Session) -> std::result::Result<(), String>;
 
-/// Metadata + implementation for one command.
-pub struct CommandSpec {
-    pub id: &'static str,
-    pub label: &'static str,
-    /// Menu placement, e.g. `["Sequence"]` or `["File", "New"]`. Empty = not in menus.
-    pub menu: &'static [&'static str],
-    /// Default shortcut (egui-style names, `Cmd` = ⌘ on macOS / Ctrl elsewhere).
-    pub shortcut: Option<&'static str>,
-    /// Parameter description (JSON-ish, for agents and the MCP schema).
-    pub params: &'static str,
-    pub enabled: Enabled,
-    pub run: Run,
-    /// Record in the journal (false for pure queries).
-    pub journal: bool,
-    /// The keys through which a caller may name this command's targets instead of selecting them
-    /// (see [`Session::execute`]). Set once for the whole registry by [`command_specs`] from the
-    /// parameter doc, and checked against what each command really reads by the
-    /// `named_targets_are_read_by_the_commands_that_declare_them` test; a command that documents
-    /// a key but reads only the selection is listed in `SELECTION_ONLY`.
-    pub named: NamedKeys,
-}
+/// Built-in command row. `enabled` is `fn(&Session)`. Named params are applied in `Session::enabled_for`.
+pub type CommandSpec = craft_command::CommandSpec<Session, EngineError>;
 
 /// Which target keys a command accepts (#65): `clips` (list of clip ids), `clip` (one clip id),
 /// `items` (list of project item ids), `item` (one project item id).
@@ -81,24 +62,27 @@ const SELECTION_ONLY: &[&str] = &[];
 
 macro_rules! cmd {
     ($id:literal, $label:literal, [$($m:literal),*], $sc:expr, $params:expr, $en:expr, $run:expr) => {
-        CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, params: $params, enabled: $en, run: $run, journal: true, named: NamedKeys::NONE }
+        CommandSpec { id: $id, label: $label, menu: &[$($m),*], shortcut: $sc, alt_shortcuts: &[], params: $params, enabled: $en, run: $run, journal: true }
     };
 }
 macro_rules! query {
     ($id:literal, $label:literal, $params:literal, $run:expr) => {
-        CommandSpec { id: $id, label: $label, menu: &[], shortcut: None, params: $params, enabled: always, run: $run, journal: false, named: NamedKeys::NONE }
+        CommandSpec { id: $id, label: $label, menu: &[], shortcut: None, alt_shortcuts: &[], params: $params, enabled: always, run: $run, journal: false }
     };
+}
+
+/// The keys through which a caller may name this command's targets instead of selecting them (see
+/// [`Session::execute`]). Read from the parameter doc, and checked against what each command really
+/// reads by the `named_targets_are_read_by_the_commands_that_declare_them` test; a command that
+/// documents a key but reads only the selection is listed in [`SELECTION_ONLY`]. The shared
+/// `craft_command::CommandSpec` row has no such field, so it is derived here, not stored.
+pub fn named_keys(spec: &CommandSpec) -> NamedKeys {
+    if SELECTION_ONLY.contains(&spec.id) { NamedKeys::NONE } else { NamedKeys::from_doc(spec.params) }
 }
 
 pub fn command_specs() -> &'static [CommandSpec] {
     static SPECS: OnceLock<Vec<CommandSpec>> = OnceLock::new();
-    SPECS.get_or_init(|| {
-        let mut v = build();
-        for c in &mut v {
-            c.named = if SELECTION_ONLY.contains(&c.id) { NamedKeys::NONE } else { NamedKeys::from_doc(c.params) };
-        }
-        v
-    })
+    SPECS.get_or_init(build)
 }
 
 pub fn find(id: &str) -> Option<&'static CommandSpec> {
@@ -221,11 +205,11 @@ fn has_clipboard(s: &Session) -> std::result::Result<(), String> {
 /// The ids a caller named under `many` (a list) or `one` (a single id), when the command documents
 /// that key as ids (`"clips":[id]`, `"item":id`); `None` when it named none.
 fn named_ids(spec: &CommandSpec, p: &Value, many: (&str, NamedKeys), one: (&str, NamedKeys)) -> Option<Vec<u64>> {
-    let ids: Vec<u64> = if spec.named.contains(many.1)
+    let ids: Vec<u64> = if named_keys(spec).contains(many.1)
         && let Some(a) = p.get(many.0).and_then(Value::as_array)
     {
         a.iter().filter_map(Value::as_u64).collect()
-    } else if spec.named.contains(one.1) {
+    } else if named_keys(spec).contains(one.1) {
         u64_p(p, one.0).into_iter().collect()
     } else {
         Vec::new()
@@ -245,11 +229,11 @@ pub(crate) fn named_clips(s: &Session, spec: &CommandSpec, p: &Value) -> Option<
 /// `None` when the caller named nothing or no sequence is open, so the selection's reason stands.
 pub(crate) fn named_clips_missing(s: &Session, spec: &CommandSpec, p: &Value) -> Option<String> {
     s.active_sequence()?;
-    let first = if spec.named.contains(NamedKeys::CLIPS)
+    let first = if named_keys(spec).contains(NamedKeys::CLIPS)
         && let Some(a) = p.get("clips").and_then(Value::as_array)
     {
         a.first()?
-    } else if spec.named.contains(NamedKeys::CLIP) {
+    } else if named_keys(spec).contains(NamedKeys::CLIP) {
         p.get("clip").filter(|v| !v.is_null())?
     } else {
         return None;
@@ -1849,7 +1833,7 @@ fn build() -> Vec<CommandSpec> {
         cmd!("file.openDemoProject", "Demo Project", ["File", "New"], None, r#"{"force":bool?}"#, always, |s, p| {
             let snapshot = snapshot_if_dirty(s, bool_p(p, "force").unwrap_or(false))?;
             let (p, seq) = crate::demo::demo_project(&s.media);
-            s.project = std::sync::Arc::new(p);
+            s.set_project(std::sync::Arc::new(p));
             s.begin_document();
             s.demo_epoch = Some(s.document_epoch);
             s.history = Default::default();
@@ -1861,9 +1845,9 @@ fn build() -> Vec<CommandSpec> {
             if s.path.take().is_some() {
                 s.previews.reset_temp();
             }
-            s.revision += 1;
+            let hooks = s.hooks.clone();
+            hooks.with_cause(craft_command::Cause::Load, || s.bump());
             s.saved_revision = s.revision;
-            s.events.push(crate::Event::ProjectChanged { revision: s.revision });
             s.events.push(crate::Event::OpenSequence(seq));
             Ok(json!({"sequence": seq.0, "snapshot": snapshot}))
         }),
@@ -3692,11 +3676,11 @@ fn build() -> Vec<CommandSpec> {
             label: "Advance Trim Playback",
             menu: &[],
             shortcut: None,
+            alt_shortcuts: &[],
             params: r#"{"clock":seconds}"#,
             enabled: has_seq,
             run: |s, p| crate::trim::tick(s, p.get("clock").and_then(Value::as_f64).unwrap_or(0.0)),
             journal: false,
-            named: crate::commands::NamedKeys::NONE,
         },
         query!("trim.monitor", "Trim Monitor State", "{}", |s, _| Ok(crate::trim::monitor_info(s))),
         cmd!("trim.nudge", "Trim by Frames", [], None, r#"{"frames":i64}"#, has_edit_points, |s, p| crate::trim::nudge(s, p)),
@@ -3971,11 +3955,11 @@ fn build() -> Vec<CommandSpec> {
             label: "Select Effect",
             menu: &[],
             shortcut: None,
+            alt_shortcuts: &[],
             params: r#"{"clip":id,"effect":index|id}|{"none":true}"#,
             enabled: has_seq,
             run: select_effect,
             journal: false,
-            named: crate::commands::NamedKeys::NONE,
         },
         cmd!(
             "effects.setParam",
@@ -4508,16 +4492,36 @@ fn build() -> Vec<CommandSpec> {
         }),
         // ================= Queries =================
         query!("command.list", "List Commands", "{}", |s, _| {
-            Ok(Value::Array(
-                command_specs()
-                    .iter()
-                    .map(|c| {
-                        let bound = s.shortcuts.for_command(c.id);
-                        let all: Vec<&str> = bound.iter().map(|b| b.0.as_str()).collect();
-                        json!({"id": c.id, "label": c.label, "menu": c.menu, "shortcut": s.shortcuts.primary(c.id), "shortcuts": all, "defaultShortcut": c.shortcut, "params": c.params, "enabled": (c.enabled)(s).is_ok()})
+            // Copy the rows first. `for_each` borrows the registry, and enablement
+            // resolves the same registry again.
+            let mut rows = Vec::new();
+            s.registry.for_each(|view| {
+                let menu = match view.menu {
+                    craft_command::Menu::Static(path) => path.iter().map(|part| (*part).to_string()).collect::<Vec<_>>(),
+                    craft_command::Menu::Shared(path) => path.iter().map(|part| part.to_string()).collect(),
+                };
+                rows.push((view.id.to_string(), view.label.to_string(), menu, view.shortcut.map(str::to_string), view.params.to_string()));
+            });
+            let out = rows
+                .into_iter()
+                .map(|(id, label, menu, default_shortcut, params)| {
+                    let bound = s.shortcuts.for_command(&id);
+                    let all: Vec<&str> = bound.iter().map(|b| b.0.as_str()).collect();
+                    let schema = s.registry.schema(&id).map(|value| (*value).clone());
+                    json!({
+                        "id": id,
+                        "label": label,
+                        "menu": menu,
+                        "shortcut": s.shortcuts.primary(&id),
+                        "shortcuts": all,
+                        "defaultShortcut": default_shortcut,
+                        "params": params,
+                        "enabled": s.is_enabled(&id),
+                        "schema": schema,
                     })
-                    .collect(),
-            ))
+                })
+                .collect();
+            Ok(Value::Array(out))
         }),
         query!("project.inspect", "Inspect Project", "{}", |s, _| Ok(crate::commands::inspect_project(s))),
         query!("sequence.inspect", "Inspect Sequence", r#"{"item":id?,"from":ticks|time?,"to":ticks|time?}"#, |s, p| {
@@ -5294,8 +5298,10 @@ fn list_effects(p: &Value) -> Value {
     let kind = str_p(p, "kind");
     let folder = str_p(p, "folder");
     let detail = p.get("detail").and_then(Value::as_bool).unwrap_or(false);
+    let plugins = filmcraft_project::plugin_effect_defs();
     let out = filmcraft_project::effect_defs()
         .iter()
+        .chain(plugins.iter().copied())
         .filter(|d| kind.is_none_or(|k| format!("{:?}", d.kind).eq_ignore_ascii_case(k)))
         .filter(|d| folder.is_none_or(|f| d.category.join("/").starts_with(f)))
         .map(|d| {
@@ -5878,7 +5884,7 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
         && let Some(name) = project_name_for(path)
         && s.project.name != name
     {
-        let p = std::sync::Arc::make_mut(&mut s.project);
+        let p = s.project_mut();
         renamed_from = Some((p.name.clone(), p.root.name.clone()));
         name_project(p, name);
     }
@@ -6002,16 +6008,14 @@ fn install_with_migration(s: &mut Session, mut proj: Project, path: Option<Strin
     // Stored paths become the files they name at load; what cannot be followed keeps its stored
     // path and the pool refuses it (#3067).
     crate::doc_path::absolutize(&mut proj, path.as_deref(), crate::doc_path::FindMedia::of(s));
-    let proxies = s.media.use_proxies();
-    s.media = std::sync::Arc::new(crate::MediaPool::default());
-    s.media.set_use_proxies(proxies);
+    s.media = std::sync::Arc::new(s.media.successor());
     s.offline = Default::default();
     let first = proj.sequences().next().map(|i| i.id);
     s.media.add_stored(&proj, path.as_deref());
     // Projects saved before stills applied EXIF Orientation keep a portrait still's
     // unturned size and the anchors baked from it (#4613).
     crate::still_migration::migrate_legacy_still_sizes(&mut proj, &s.media, &*s.services, before_change);
-    s.project = std::sync::Arc::new(proj);
+    s.set_project(std::sync::Arc::new(proj));
     s.begin_document();
     s.history = Default::default();
     s.history.limit = 200;
@@ -6033,11 +6037,11 @@ fn install_with_migration(s: &mut Session, mut proj: Project, path: Option<Strin
         s.previews.set_dir(Some(crate::project_tools::previews_dir_for(&s.project, p, &s.prefs.auto_save.scratch_folders)));
     }
     s.path = path;
-    s.revision += 1;
+    let hooks = s.hooks.clone();
+    hooks.with_cause(craft_command::Cause::Load, || s.bump());
     // A recovered project is unsaved: its saved revision is one that never existed.
     s.saved_revision = if clean { s.revision } else { 0 };
     s.loaded_schema = filmcraft_format::SCHEMA_VERSION;
-    s.events.push(crate::Event::ProjectChanged { revision: s.revision });
     crate::project_tools::warn_untrusted_scratch(s);
 }
 

@@ -353,7 +353,7 @@ fn hostile_parameters_change_nothing() {
     ];
     for p in bad {
         assert!(s.execute("clip.sourceSettings", p.clone()).is_err(), "{p} was accepted");
-        assert!(std::sync::Arc::ptr_eq(&project, &s.project) || *project == *s.project, "{p} changed the project");
+        assert!(std::sync::Arc::ptr_eq(&project, &s.project) || *project == **s.project, "{p} changed the project");
         assert_eq!(s.history.undo.len(), undo, "{p} added an undo step");
     }
     assert!(s.execute("media.rawInfo", json!({})).is_err());

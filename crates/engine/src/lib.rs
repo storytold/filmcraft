@@ -9,6 +9,7 @@
 //! thanks to structural sharing of untouched items).
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable))]
+#![allow(clippy::disallowed_methods)]
 
 pub mod aaf_omf;
 pub mod autosave;
@@ -83,6 +84,7 @@ pub mod transcript_export;
 pub mod transcript_long;
 pub mod transcript_search;
 pub mod trim;
+pub mod ui_ids;
 pub mod voiceover;
 
 use std::sync::Arc;
@@ -187,9 +189,18 @@ pub enum EngineError {
     UnsavedChanges(String),
     #[error("{0}")]
     Other(String),
+    #[error(transparent)]
+    Command(#[from] craft_command::CommandError),
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl From<craft_plugin_host::invoke::CallError> for EngineError {
+    fn from(e: craft_plugin_host::invoke::CallError) -> Self {
+        EngineError::Other(format!("plug-in: {e}"))
+    }
+}
 
 /// Host services (file access, clipboard…) injected by the frontend.
 pub trait Services: Send + Sync {
@@ -410,6 +421,13 @@ struct Checkpoint {
     redo: Vec<HistoryStep>,
 }
 
+/// What [`History::set_aside`] took out of a history.
+pub struct Aside {
+    redo: Vec<HistoryStep>,
+    merge_key: Option<String>,
+    selection_memo: Vec<(Arc<Project>, Vec<ClipId>)>,
+}
+
 /// Undo history of whole-project snapshots. Each step is its label, the project before (undo) or
 /// after (redo) it, and the id of the command that made it (None for an edit made outside
 /// [`Session::execute`]); the History panel draws that command's icon.
@@ -454,11 +472,51 @@ impl History {
     pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
+
+    /// Select `selection` when undo or redo switches to `snapshot` (a project in `undo` or `redo`).
+    /// The clips that no longer exist then are dropped. Replaces an earlier entry for `snapshot` and
+    /// forgets entries whose snapshot left both stacks.
+    pub fn remember_selection(&mut self, snapshot: &Arc<Project>, selection: Vec<ClipId>) {
+        let (undo, redo) = (&self.undo, &self.redo);
+        self.selection_memo
+            .retain(|(kept, _)| !Arc::ptr_eq(kept, snapshot) && undo.iter().chain(redo.iter()).any(|(_, project, _)| Arc::ptr_eq(project, kept)));
+        self.selection_memo.push((Arc::clone(snapshot), selection));
+    }
+
+    /// Forget the selections of snapshots that left both stacks. A memo entry holds its snapshot, so
+    /// one left behind keeps a whole discarded project alive. Call after any step is removed.
+    fn prune_selection_memo(&mut self) {
+        let (undo, redo) = (&self.undo, &self.redo);
+        self.selection_memo.retain(|(kept, _)| undo.iter().chain(redo.iter()).any(|(_, project, _)| Arc::ptr_eq(project, kept)));
+    }
+
+    /// The selection remembered for `snapshot`, which is not remembered again.
+    fn take_selection(&mut self, snapshot: &Arc<Project>) -> Option<Vec<ClipId>> {
+        let at = self.selection_memo.iter().position(|(kept, _)| Arc::ptr_eq(kept, snapshot))?;
+        Some(self.selection_memo.swap_remove(at).1)
+    }
+
+    /// Take what a temporary [`Session::edit`] would disturb: the redo steps (the edit clears them),
+    /// the merge key and the remembered selections (the edit prunes those of the snapshots it
+    /// cleared). [`History::restore`] puts all of it back, so a step made and popped leaves the
+    /// history as it was.
+    pub fn set_aside(&mut self) -> Aside {
+        Aside { redo: std::mem::take(&mut self.redo), merge_key: self.merge_key.clone(), selection_memo: self.selection_memo.clone() }
+    }
+
+    /// Put back what [`History::set_aside`] took.
+    pub fn restore(&mut self, aside: Aside) {
+        self.redo = aside.redo;
+        self.merge_key = aside.merge_key;
+        self.selection_memo = aside.selection_memo;
+    }
+
     /// The History panel's Delete Redoable Actions: removes every step that Redo would bring
     /// back. The project and the undo steps stay as they are. Returns how many steps were removed.
     pub fn delete_redoable(&mut self) -> usize {
         let n = self.redo.len();
         self.redo.clear();
+        self.prune_selection_memo();
         n
     }
     /// The History panel's Clear History: removes every undo and redo step. The project stays as
@@ -660,7 +718,7 @@ pub enum Event {
 }
 
 pub struct Session {
-    pub project: Arc<Project>,
+    pub project: craft_command::Tracked<Arc<Project>>,
     /// Runtime identity of the opened project, stable across edits/undo and renewed on replacement.
     pub project_instance: Arc<()>,
     pub history: History,
@@ -683,6 +741,8 @@ pub struct Session {
     pub state: EditorState,
     pub media: Arc<MediaPool>,
     pub services: Arc<dyn Services>,
+    /// Time source for the gate budgets (2 ms per call, 6 ms per 16 ms window). Tests inject a fixed one.
+    pub clock: Arc<dyn craft_command::Clock + Send + Sync>,
     pub events: Vec<Event>,
     /// Commands executed (for macros/debugging): (id, params).
     pub journal: Vec<(String, Value)>,
@@ -772,7 +832,14 @@ pub struct Session {
     /// Media Browser navigation (directory, back / forward history, selected files).
     pub browser: media_browser::BrowserState,
     /// Nesting depth of [`Session::execute`] (commands that run other commands).
-    exec_depth: u32,
+    pub exec_depth: u32,
+    /// Monotonic id for [`craft_command::Call::seq`].
+    pub call_seq: u64,
+    /// Set by a merged edit, consumed by [`Session::bump`].
+    pub pending_merged: bool,
+    /// `Arc` so the plug-in host (`filmcraft-plugins`) registers into the same table.
+    pub registry: Arc<craft_command::Registry<Session, EngineError>>,
+    pub hooks: craft_command::Hooks<Session>,
     /// Id of the outermost command [`Session::execute`] is running, stored with each undo step
     /// it makes.
     pub(crate) command_origin: Option<String>,
@@ -857,6 +924,27 @@ impl Job {
     }
 }
 
+struct SystemClock;
+
+/// Result class for a UI-only command. The egui crate does not name `craft_command`.
+pub enum UiOutcome {
+    Ok,
+    Err,
+    Panicked,
+}
+
+/// An open UI-only gate. [`Session::close_ui`] finishes it.
+pub struct UiGate {
+    info: craft_command::CallInfo,
+    pub params: Value,
+}
+
+impl craft_command::Clock for SystemClock {
+    fn now_ms(&self) -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+    }
+}
+
 impl Default for Session {
     fn default() -> Self {
         Self::new(Arc::new(FsServices))
@@ -876,7 +964,7 @@ impl Session {
 
     pub fn new(services: Arc<dyn Services>) -> Self {
         Self {
-            project: Arc::new(Project::new("Untitled")),
+            project: craft_command::Tracked::new(Arc::new(Project::new("Untitled"))),
             project_instance: Arc::new(()),
             history: History { limit: 200, ..Default::default() },
             revision: 1,
@@ -898,6 +986,7 @@ impl Session {
             },
             media: Arc::new(MediaPool::default()),
             services,
+            clock: Arc::new(SystemClock),
             events: Vec::new(),
             journal: Vec::new(),
             jobs: Vec::new(),
@@ -939,6 +1028,10 @@ impl Session {
             log: Default::default(),
             browser: Default::default(),
             exec_depth: 0,
+            call_seq: 0,
+            pending_merged: false,
+            registry: Arc::new(craft_command::Registry::new(commands::command_specs())),
+            hooks: craft_command::Hooks::new(),
             command_origin: None,
             media_stamps: Default::default(),
             media_scan: None,
@@ -1140,9 +1233,51 @@ impl Session {
         self.revision != self.saved_revision
     }
 
+    /// Mutable project. Marks the document dirty until [`Session::bump`].
+    pub fn project_mut(&mut self) -> &mut Project {
+        Arc::make_mut(self.project.write())
+    }
+
+    pub fn set_project(&mut self, project: Arc<Project>) {
+        *self.project.write() = project;
+    }
+
+    pub fn replace_project(&mut self, project: Arc<Project>) -> Arc<Project> {
+        std::mem::replace(self.project.write(), project)
+    }
+
     /// Run a command by id.
     pub fn execute(&mut self, id: &str, params: Value) -> Result<Value> {
-        let spec = commands::find(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
+        self.execute_as(id, params, craft_command::Origin::Execute)
+    }
+
+    /// Run a command by id for `origin`, which the gates see on the `Call`. A plug-in's `cmd.execute`
+    /// passes `Origin::Plugin`.
+    pub fn execute_as(&mut self, id: &str, params: Value, origin: craft_command::Origin) -> Result<Value> {
+        let Some(cmd) = self.registry.resolve(id) else {
+            return Err(EngineError::UnknownCommand(id.to_string()));
+        };
+        // Idle fast path: nothing can observe this call, so skip the id allocation, the Hooks clone, cause, gates and depth.
+        if self.hooks.is_idle() {
+            return self.execute_resolved(id, None, params, cmd, origin);
+        }
+        let id_arc: Arc<str> = Arc::from(id);
+        let hooks = self.hooks.clone();
+        let depth = self.exec_depth.saturating_add(1);
+        hooks.with_cause(craft_command::Cause::Command { id: Arc::clone(&id_arc), depth, origin }, || {
+            self.execute_resolved(id, Some((id_arc, hooks.clone())), params, cmd, origin)
+        })
+    }
+
+    /// `hooked` is `None` on the idle fast path: no `Call`, gates, enter/leave or `after`.
+    fn execute_resolved(
+        &mut self,
+        id: &str,
+        hooked: Option<(Arc<str>, craft_command::Hooks<Session>)>,
+        params: Value,
+        cmd: craft_command::CommandEntry<'static, Session, EngineError>,
+        origin: craft_command::Origin,
+    ) -> Result<Value> {
         // headless sessions (CLI, MCP, control channel) have no UI frame loop calling
         // `poll_persistence`: apply background mask tracking before each command (#3302)
         if self.exec_depth == 0 && !self.mask_jobs.is_empty() {
@@ -1168,7 +1303,27 @@ impl Session {
         if self.exec_depth == 0 && !self.transcribe_jobs.is_empty() && id != "jobs.cancel" {
             transcript::poll(self);
         }
-        let journal = spec.journal && !commands::reports_only(id, &params);
+        let declared_journal = match &cmd {
+            craft_command::CommandEntry::Static(spec) => spec.journal,
+            craft_command::CommandEntry::Dynamic(cmd) => cmd.journal,
+        };
+        let journal = declared_journal && !commands::reports_only(id, &params);
+        let clock = Arc::clone(&self.clock);
+        let seq = self.next_call_seq();
+        let (params, ctx) = match hooked {
+            Some((id_arc, hooks)) => {
+                let mut call = craft_command::Call { id: id_arc, params, depth: self.exec_depth.saturating_add(1), origin, seq };
+                // Nested execute does not flush. An inner flush would report a write the outer command still bumps.
+                let verdict = hooks.before(self, &mut call, &*clock);
+                let params = call.params.clone();
+                let info = call.info();
+                if let craft_command::Verdict::Veto { reason, by } = verdict {
+                    return self.finish_call(&hooks, &info, craft_command::Outcome::Vetoed, Err(craft_command::CommandError::Vetoed { reason, by }.into()));
+                }
+                (params, Some((hooks, info)))
+            }
+            None => (params, None),
+        };
         if self.exec_depth == 0 && journal && self.trim_play.active() {
             self.settle_trim_playback(id);
         }
@@ -1176,17 +1331,17 @@ impl Session {
         if self.exec_depth == 0 && journal && !multicam::keeps_held_pass(id) {
             self.close_held_pass();
         }
-        if let Err(why) = self.enabled_for(spec, &params) {
+        if let Err(why) = self.command_enabled(&cmd, &params) {
             let e = EngineError::Disabled(id.to_string(), why);
             if self.exec_depth == 0 {
                 self.log.push(panels::Level::Warning, id, e.to_string());
             }
-            return Err(e);
+            return self.finish_execute(ctx, craft_command::Outcome::Disabled, Err(e));
         }
         // Only an editing command can introduce clips for the sequence-only scope. Loading a
         // document or restoring an undo snapshot must not run recognition or change that snapshot.
         let transcription_before = (self.exec_depth == 0
-            && spec.journal
+            && declared_journal
             && self.prefs.media_analysis.auto_transcribe
             && self.prefs.media_analysis.auto_transcribe_scope == "sequenceClips"
             && !matches!(id, "edit.undo" | "edit.redo" | "file.newProject" | "file.openDemoProject" | "file.open" | "file.revert" | "file.recover"))
@@ -1196,25 +1351,34 @@ impl Session {
             self.command_origin = Some(id.to_string());
         }
         self.exec_depth += 1;
+        let _depth = ctx.as_ref().map(|(hooks, _)| hooks.enter());
         // Last-resort guard: a panic in a command (a bug that escaped the never-crash rules)
         // becomes an error for the caller (UI, CLI, control channel, MCP) instead of taking the
         // session and its unsaved project down. The panic hook has logged where it happened.
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, &params)))
-            .unwrap_or_else(|_| Err(EngineError::Other(format!("internal error in `{id}` (see the crash log); the command did not complete"))));
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run_resolved(&cmd, &params)));
         self.exec_depth -= 1;
+        let _depth = ctx.as_ref().map(|(hooks, _)| hooks.leave());
         if outermost {
             self.command_origin = None;
         }
+        let (outcome, result) = match ran {
+            Ok(Ok(value)) => (craft_command::Outcome::Ok, Ok(value)),
+            Ok(Err(err)) => (craft_command::Outcome::Err, Err(err)),
+            Err(_) => (
+                craft_command::Outcome::Panicked,
+                Err(EngineError::Other(format!("internal error in `{id}` (see the crash log); the command did not complete"))),
+            ),
+        };
         if self.exec_depth == 0 {
             source_monitor::track_history(self);
         }
         // source graphics: an edited instance updates the shared layers and the other instances;
         // the clip the command names identifies that instance
-        if r.is_ok() && journal && (id.starts_with("graphics.") || id == "presets.applyEffect") && !self.project.source_graphics.is_empty() {
+        if result.is_ok() && journal && (id.starts_with("graphics.") || id == "presets.applyEffect") && !self.project.source_graphics.is_empty() {
             let edited = commands::clip_p(&params, "clip");
             graphic_templates::sync_source_graphics(self, edited);
         }
-        if r.is_ok()
+        if result.is_ok()
             && let Some(before) = transcription_before
             && !Arc::ptr_eq(&before, &self.project)
             && let Err(e) = transcript::auto_transcribe_sequence_clips(self, &before)
@@ -1224,20 +1388,118 @@ impl Session {
             self.events.push(Event::Toast { message, error: true });
         }
         if self.exec_depth == 0
-            && let Err(e) = &r
+            && let Err(e) = &result
         {
             self.log.push(panels::Level::Error, id, e.to_string());
         }
         self.sync_persistence();
-        // playback reads the newest snapshot (mixer moves, mutes… are heard while playing)
-        self.previews.live.publish_project(self.project.clone());
-        if r.is_ok() && journal {
+        // playback reads the newest snapshot (mixer moves, mutes... are heard while playing)
+        self.previews.live.publish_project(Arc::clone(&self.project));
+        if result.is_ok() && journal {
             self.journal.push((id.to_string(), params));
             if self.journal.len() > 10_000 {
                 self.journal.drain(..1000);
             }
         }
-        r
+        self.finish_execute(ctx, outcome, result)
+    }
+
+    /// Close an `execute` call. The idle path (`ctx` is `None`) still flushes so the dirty flag clears.
+    fn finish_execute(
+        &mut self,
+        ctx: Option<(craft_command::Hooks<Session>, craft_command::CallInfo)>,
+        outcome: craft_command::Outcome,
+        result: Result<Value>,
+    ) -> Result<Value> {
+        match ctx {
+            Some((hooks, info)) => self.finish_call(&hooks, &info, outcome, result),
+            None => {
+                if self.exec_depth == 0 {
+                    self.hooks.flush(&mut self.project, self.revision);
+                }
+                result
+            }
+        }
+    }
+
+    fn finish_call(
+        &mut self,
+        hooks: &craft_command::Hooks<Session>,
+        info: &craft_command::CallInfo,
+        outcome: craft_command::Outcome,
+        result: Result<Value>,
+    ) -> Result<Value> {
+        hooks.after(info, &outcome, &*self.clock);
+        if self.exec_depth == 0 {
+            hooks.flush(&mut self.project, self.revision);
+        }
+        result
+    }
+
+    /// The `seq` of the next gated call. `execute` and `open_ui` share this counter, so no two
+    /// calls of one session have the same `seq`.
+    fn next_call_seq(&mut self) -> u64 {
+        let seq = self.call_seq;
+        self.call_seq = self.call_seq.saturating_add(1);
+        seq
+    }
+
+    /// Gate a command `execute` does not resolve. A veto returns `Err` after `after` has run.
+    /// The caller runs the UI body, then [`Session::close_ui`]. Nested `execute` does not flush
+    /// until this gate closes and `exec_depth` is 0.
+    pub fn open_ui(&mut self, id: &str, params: &Value) -> std::result::Result<UiGate, String> {
+        let hooks = self.hooks.clone();
+        let mut call = craft_command::Call {
+            id: Arc::from(id),
+            params: params.clone(),
+            depth: self.exec_depth.saturating_add(1),
+            origin: craft_command::Origin::Ui,
+            seq: self.next_call_seq(),
+        };
+        let clock = Arc::clone(&self.clock);
+        let verdict = hooks.before(self, &mut call, &*clock);
+        let info = call.info();
+        if let craft_command::Verdict::Veto { reason, by } = verdict {
+            let err = craft_command::CommandError::Vetoed { reason, by };
+            let message = err.to_string();
+            let _ = self.finish_call(&hooks, &info, craft_command::Outcome::Vetoed, Err(err.into()));
+            return Err(message);
+        }
+        self.exec_depth = self.exec_depth.saturating_add(1);
+        let _depth = hooks.enter();
+        Ok(UiGate { info, params: call.params })
+    }
+
+    /// Pair of [`Session::open_ui`]. `after` runs, then `flush` when this call is the outermost one.
+    pub fn close_ui(&mut self, gate: UiGate, outcome: UiOutcome) {
+        let hooks = self.hooks.clone();
+        self.exec_depth = self.exec_depth.saturating_sub(1);
+        let _depth = hooks.leave();
+        let outcome = match outcome {
+            UiOutcome::Ok => craft_command::Outcome::Ok,
+            UiOutcome::Err => craft_command::Outcome::Err,
+            UiOutcome::Panicked => craft_command::Outcome::Panicked,
+        };
+        let _ = self.finish_call(&hooks, &gate.info, outcome, Ok(Value::Null));
+    }
+
+    fn command_enabled(&mut self, cmd: &craft_command::CommandEntry<'static, Session, EngineError>, params: &Value) -> std::result::Result<(), String> {
+        match cmd {
+            craft_command::CommandEntry::Static(spec) => self.enabled_for(spec, params),
+            craft_command::CommandEntry::Dynamic(cmd) => match &cmd.enablement {
+                // A FilmCraft session always has a project.
+                craft_command::Enablement::Always | craft_command::Enablement::HasDocument => Ok(()),
+                craft_command::Enablement::HasSelection => commands::has_selection(self),
+                craft_command::Enablement::Cached(state) => state.clone(),
+            },
+        }
+    }
+
+    fn run_resolved(&mut self, cmd: &craft_command::CommandEntry<'static, Session, EngineError>, params: &Value) -> Result<Value> {
+        match cmd {
+            craft_command::CommandEntry::Static(spec) => (spec.run)(self, params),
+            craft_command::CommandEntry::Dynamic(cmd) => (cmd.run)(self, params),
+        }
     }
 
     /// Another command arrives while trim-mode playback runs: a dynamic trim is committed first
@@ -1286,7 +1548,38 @@ impl Session {
 
     /// Whether the command can run on the current selection (what the menus show).
     pub fn is_enabled(&self, id: &str) -> bool {
-        commands::find(id).is_some_and(|c| (c.enabled)(self).is_ok())
+        self.enabled_state(id).is_ok()
+    }
+
+    /// [`Session::is_enabled`] with the reason: `Err` holds the text a menu shows as the hover
+    /// hint of a greyed entry.
+    pub fn enabled_state(&self, id: &str) -> std::result::Result<(), String> {
+        match self.registry.resolve(id) {
+            Some(craft_command::CommandEntry::Static(spec)) => (spec.enabled)(self),
+            Some(craft_command::CommandEntry::Dynamic(cmd)) => match &cmd.enablement {
+                craft_command::Enablement::Always | craft_command::Enablement::HasDocument => Ok(()),
+                craft_command::Enablement::HasSelection => commands::has_selection(self),
+                craft_command::Enablement::Cached(state) => state.clone(),
+            },
+            None => Err("unknown command".to_string()),
+        }
+    }
+
+    /// Menu commands in registry order. Dynamic plugin rows are included.
+    /// Each row is `(id, label, menu path)`.
+    pub fn menu_command_rows(&self) -> Vec<(String, String, Vec<String>)> {
+        let mut rows = Vec::new();
+        self.registry.for_each(|view| {
+            let path = match view.menu {
+                craft_command::Menu::Static(parts) => parts.iter().map(|part| (*part).to_string()).collect::<Vec<_>>(),
+                craft_command::Menu::Shared(parts) => parts.iter().map(|part| part.to_string()).collect(),
+            };
+            if path.is_empty() {
+                return;
+            }
+            rows.push((view.id.to_string(), view.label.to_string(), path));
+        });
+        rows
     }
 
     /// What is open, to store beside the project when it is saved.
@@ -1366,7 +1659,7 @@ impl Session {
     }
 
     fn edit_with_display_flag<R>(&mut self, label: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<(R, bool)>) -> Result<R> {
-        let mut p = (*self.project).clone();
+        let mut p = (**self.project).clone();
         let mut st = self.state.clone();
         let (r, display_only) = f(&mut p, &mut st)?;
         self.refuse_self_nesting(&p)?;
@@ -1374,7 +1667,7 @@ impl Session {
         if !display_only {
             self.drop_orphan_transitions(&mut p);
         }
-        let old = std::mem::replace(&mut self.project, Arc::new(p));
+        let old = self.replace_project(Arc::new(p));
         self.note_transcript_changes(&old);
         // in `one_undo_step`, only the project from before its first edit is kept
         if self.history.one_step_from.is_none_or(|n| self.history.undo.len() <= n) {
@@ -1386,6 +1679,7 @@ impl Session {
             step.3 = None; // The step includes several edits.
         }
         self.history.redo.clear();
+        self.history.prune_selection_memo();
         self.history.merge_key = None;
         self.state = st;
         self.drop_stale_gap();
@@ -1402,15 +1696,16 @@ impl Session {
             self.history.merge_key = Some(key.to_string());
             return Ok(r);
         }
-        let mut p = (*self.project).clone();
+        let mut p = (**self.project).clone();
         let mut st = self.state.clone();
         let r = f(&mut p, &mut st)?;
         self.refuse_self_nesting(&p)?;
         self.drop_orphan_transitions(&mut p);
-        let before = std::mem::replace(&mut self.project, Arc::new(p));
+        let before = self.replace_project(Arc::new(p));
         self.note_transcript_changes(&before);
         self.state = st;
         self.drop_stale_gap();
+        self.pending_merged = true;
         self.bump();
         Ok(r)
     }
@@ -1433,6 +1728,7 @@ impl Session {
                 if self.history.undo.len() > limit {
                     self.history.undo.remove(0);
                 }
+                self.history.prune_selection_memo();
                 self.history.merge_key = None;
                 Ok(v)
             }
@@ -1494,7 +1790,7 @@ impl Session {
         self.history.undo.truncate(to.undo);
         self.history.redo = to.redo;
         self.history.merge_key = None;
-        let previous = std::mem::replace(&mut self.project, to.project);
+        let previous = self.replace_project(to.project);
         self.note_transcript_changes(&previous);
         self.take_latest_reads();
         self.fix_media_after_history_change(None, &previous);
@@ -1524,7 +1820,7 @@ impl Session {
             n += 1;
         }
         if let Some(prev) = earliest {
-            let cur = std::mem::replace(&mut self.project, prev);
+            let cur = self.replace_project(prev);
             self.note_transcript_changes(&cur);
             self.take_latest_reads();
             self.fix_media_after_history_change(None, &cur);
@@ -1587,22 +1883,28 @@ impl Session {
 
     pub fn undo(&mut self) -> Option<String> {
         self.close_held_pass();
-        let step = self.history.undo.pop()?;
-        let (inverse, selection) = self.restore_history_step_selecting(step);
-        let label = inverse.0.clone();
-        self.history.redo.push(inverse);
-        self.select_after_history(selection);
-        Some(label)
+        let hooks = self.hooks.clone();
+        hooks.with_cause(craft_command::Cause::Undo, || {
+            let step = self.history.undo.pop()?;
+            let (inverse, selection) = self.restore_history_step_selecting(step);
+            let label = inverse.0.clone();
+            self.history.redo.push(inverse);
+            self.select_after_history(selection);
+            Some(label)
+        })
     }
 
     pub fn redo(&mut self) -> Option<String> {
         self.close_held_pass();
-        let step = self.history.redo.pop()?;
-        let (inverse, selection) = self.restore_history_step_selecting(step);
-        let label = inverse.0.clone();
-        self.history.undo.push(inverse);
-        self.select_after_history(selection);
-        Some(label)
+        let hooks = self.hooks.clone();
+        hooks.with_cause(craft_command::Cause::Redo, || {
+            let step = self.history.redo.pop()?;
+            let (inverse, selection) = self.restore_history_step_selecting(step);
+            let label = inverse.0.clone();
+            self.history.undo.push(inverse);
+            self.select_after_history(selection);
+            Some(label)
+        })
     }
 
     /// [`Session::restore_history_step`], and the selection the step remembered for the project it
@@ -1628,7 +1930,7 @@ impl Session {
 
     fn restore_history_step(&mut self, (label, snapshot, origin, display_peer): HistoryStep) -> HistoryStep {
         self.history.merge_key = None;
-        let cur = std::mem::replace(&mut self.project, snapshot);
+        let cur = self.replace_project(snapshot);
         self.note_transcript_changes(&cur);
         // A display-only step can reuse frames while both snapshots still match. A newer media
         // read or an edit outside the history may have replaced either of them.
@@ -1730,6 +2032,13 @@ impl Session {
     fn bump(&mut self) {
         self.revision += 1;
         self.events.push(Event::ProjectChanged { revision: self.revision });
+        let merged = self.pending_merged;
+        self.pending_merged = false;
+        let hooks = self.hooks.clone();
+        let cause = hooks.current_cause();
+        let snapshot = Arc::clone(&self.project);
+        hooks.changed(self.revision, cause, merged, snapshot);
+        self.project.mark_bumped();
     }
 
     fn bump_edit(&mut self, display_only: bool) {
@@ -2065,6 +2374,8 @@ mod work_area_tests;
 #[cfg(test)]
 mod source_placement_tests;
 
+#[cfg(test)]
+mod enabled_state_tests;
 #[cfg(test)]
 mod frame_export_tests;
 #[cfg(test)]

@@ -110,6 +110,7 @@ mod transition_drop_ui;
 mod transitions_ui;
 mod trim_monitor_frames_ui;
 mod tts_ui;
+mod ui_command_ids;
 mod ui_control_input;
 mod ui_keyboard_focus;
 mod unlink_ui;

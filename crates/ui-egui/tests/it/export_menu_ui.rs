@@ -168,7 +168,7 @@ fn marker_csv_menu_exports_sequence_review_notes() {
     let csv = String::from_utf8(bytes).unwrap();
     assert!(csv.contains("\"Review, 日本語\",\"Change \"\"this\"\"\nNext line\""));
     assert_eq!(csv.matches("\"Review, 日本語\"").count(), 1);
-    assert_eq!(*d.harness.state().session.project, *before);
+    assert_eq!(**d.harness.state().session.project, *before);
     assert_eq!(d.harness.state().session.history.undo.len(), undo);
     assert!(d.harness.state().ui.status.starts_with("Exported "));
     let direct = dir.join("direct, 字幕.csv");

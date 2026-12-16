@@ -419,6 +419,26 @@ fn main() -> eframe::Result {
     started
 }
 
+/// The plug-in host (craft-abi 1). Plug-ins live in `<data dir>/Plug-ins`; without a data directory
+/// they are kept for this run only. A failure leaves the app running without plug-ins.
+fn start_plugins(session: &mut Session, data_dir: Option<std::path::PathBuf>) -> Option<std::sync::Arc<filmcraft_plugins::PluginHost>> {
+    let cfg = filmcraft_plugins::HostConfig {
+        store_dir: data_dir.map(|d| d.join("Plug-ins")),
+        link: filmcraft_plugins::host::system_link_client(),
+        ..Default::default()
+    };
+    match filmcraft_plugins::PluginHost::start(session, cfg) {
+        Ok(host) => {
+            host.set_file_picker(Box::new(|| rfd::FileDialog::new().add_filter("FilmCraft plug-in", &["wasm"]).pick_file()));
+            Some(host)
+        }
+        Err(e) => {
+            log::error!("plug-ins are unavailable: {e}");
+            None
+        }
+    }
+}
+
 /// The message for the status bar (and the log) when a start-up step failed; the launch goes on
 /// with what it has, but never silently. A step that partly worked (an import where some files
 /// came in and others did not) reports the ones that failed from its `errors` list.
@@ -597,6 +617,7 @@ fn app_creator(
             }),
         );
         let mut session = if project_folders { Session::local_folder_editor() } else { Session::default() };
+        let plugins = start_plugins(&mut session, data_dir.clone().or_else(default_data_dir));
         if let Some(dir) = data_dir.clone().or_else(default_data_dir) {
             let mut cfg = AutosaveConfig::new(dir);
             cfg.local_offset = local_offset;
@@ -725,6 +746,15 @@ fn app_creator(
             None => {}
         }
         app.hooks.on_exit = Some(Box::new(|| control_server::emit("app.closing", serde_json::json!({}))));
+        let frame_plugins = plugins.clone();
+        app.hooks.per_frame = Some(Box::new(move |ctx, session| {
+            filmcraft_link::ui::show_translated(ctx, session, &|text| filmcraft_ui_egui::i18n::t(text).to_string());
+            if let Some(host) = &frame_plugins {
+                filmcraft_plugins::ui::frame(host, ctx, session);
+            }
+        }));
+        app.hooks.dialog_label =
+            Some(Box::new(move || filmcraft_link::prompt::dialog_name().or_else(|| plugins.as_ref().and_then(|host| host.dialog_label()))));
         // From here the app drains the queue on its first pass: stop rejecting link requests.
         link_ready.store(true, Ordering::Relaxed);
         app.agents = agents(control_port, data_dir.clone().or_else(default_data_dir), &cc.egui_ctx);
