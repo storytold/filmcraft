@@ -686,7 +686,7 @@ impl GpuCompositor {
         self.layer_clock.as_ref().map_or_else(Vec::new, timestamps::Clock::preview_counters)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     fn with_fx_source(device: &wgpu::Device, queue: &wgpu::Queue, source: &str) -> Self {
         Self::from_programs(CompositorPrograms::with_fx_source(device, queue, source))
     }
