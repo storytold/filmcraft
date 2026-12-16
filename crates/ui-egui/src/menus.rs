@@ -1269,6 +1269,11 @@ fn route_command(
             filmcraft_engine::find_command("clip.audioGain").map_or(Ok(()), |c| (c.enabled)(&app.session))?;
             return crate::panels::dialogs::open_audio_gain(app, ctx);
         }
+        // Level Speech… from the menu opens the dialog with its dry run; with params it applies directly.
+        "clip.levelSpeech" if menu && params.as_object().is_none_or(|m| m.is_empty()) => {
+            filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
+            return crate::panels::level_speech::open(app, ctx);
+        }
         // Colour dialogs from the menus; with params the engine command applies directly.
         "clip.interpretFootage" if menu && params.get("colorSpace").is_none() && params.get("pixelAspect").is_none() => {
             filmcraft_engine::find_command(id).map_or(Ok(()), |c| (c.enabled)(&app.session))?;
