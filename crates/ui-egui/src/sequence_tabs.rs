@@ -7,15 +7,22 @@ use serde_json::{Value, json};
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 
-/// Shows the strip of the `open` sequences (id and name) with `active` selected, and returns what the user did.
+/// Shows the strip of the `open` sequences (id and name) with `active` selected for `pane`, and
+/// returns what the user did.
 pub fn show(ui: &mut egui::Ui, _app: &FilmcraftApp, open: &[(u64, String)], active: Option<u64>) -> Vec<DocumentTabsEvent<u64>> {
+    show_for(ui, _app, open, active, PanelKind::Timeline)
+}
+
+/// Shows the sequence tab strip for `pane` (`Timeline` or `Timeline2`).
+pub fn show_for(ui: &mut egui::Ui, _app: &FilmcraftApp, open: &[(u64, String)], active: Option<u64>, pane: PanelKind) -> Vec<DocumentTabsEvent<u64>> {
+    let prefix = if pane == PanelKind::Timeline2 { "timeline2" } else { "timeline" };
     let tabs: Vec<DocumentTab<u64>> =
-        open.iter().map(|(id, name)| DocumentTab::new(*id, name.clone()).closable(true).key(format!("timeline.tab.{id}")).list_key(id.to_string())).collect();
+        open.iter().map(|(id, name)| DocumentTab::new(*id, name.clone()).closable(true).key(format!("{prefix}.tab.{id}")).list_key(id.to_string())).collect();
     // The tabs follow the Timeline tab at the header's start, so a sequence's name reads after "Timeline" (a review
     // asked for it over production's tabs at the header's end); the shown tab alone shows its ×, before its name, as
     // production's did.
     let strip = DocumentTabs::new(tl!("Sequences"), &tabs)
-        .automation_key("timeline.tabs")
+        .automation_key(format!("{prefix}.tabs"))
         .reorderable(true)
         .wheel_selects(true)
         .closes(TabCloses::ShownBeforeTitle)
@@ -36,17 +43,14 @@ pub fn label(open: &[(u64, String)], active: Option<u64>) -> String {
         .unwrap_or_else(|| tl!("Timeline: (no sequences)").into())
 }
 
-/// Shows sequence `id` in the Timeline: activates the panel, focuses it, and opens the sequence unless it is shown.
-fn show_sequence(app: &mut FilmcraftApp, id: u64) -> Result<Value, String> {
-    if let Err(error) = app.apply_dock(craft::behavior::dock::Action::activate(PanelKind::Timeline)) {
+/// Shows sequence `id` in `pane`: activates the panel, focuses it, and opens the sequence unless
+/// it is shown.
+fn show_sequence(app: &mut FilmcraftApp, pane: PanelKind, id: u64) -> Result<Value, String> {
+    if let Err(error) = app.apply_dock(craft::behavior::dock::Action::activate(pane)) {
         app.ui.status = error;
     }
-    app.ui.focused = PanelKind::Timeline;
-    if app.session.state.active_sequence.map(|item| item.0) == Some(id) {
-        Ok(Value::Null)
-    } else {
-        app.session.execute("sequence.open", json!({"item": id})).map_err(|error| error.to_string())
-    }
+    app.focus_timeline_pane(pane, Some(filmcraft_project::ItemId(id)));
+    Ok(Value::Null)
 }
 
 /// Moves `documents`, in display order, to sit before `before` (last when `None`). Each goes just before `before`
@@ -62,16 +66,25 @@ fn move_tabs(app: &mut FilmcraftApp, documents: &[u64], before: Option<u64>) -> 
     Ok(Value::Null)
 }
 
-/// Applies the events the sequence tabs reported.
-pub fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, events: Vec<DocumentTabsEvent<u64>>) {
-    for event in events {
+/// Applies the events the sequence tabs reported for `Timeline` or `Timeline2`.
+pub fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, events: Vec<(PanelKind, DocumentTabsEvent<u64>)>) {
+    for (pane, event) in events {
         let result = match event {
-            DocumentTabsEvent::Selected(id) | DocumentTabsEvent::Picked(id) | DocumentTabsEvent::DragStarted(id) => show_sequence(app, id),
+            DocumentTabsEvent::Selected(id) | DocumentTabsEvent::Picked(id) => show_sequence(app, pane, id),
+            DocumentTabsEvent::DragStarted(id) => {
+                // Remember the sequence previously shown in `pane` before switching, so dragging a
+                // primary Timeline tab downward can keep `Timeline` on its previous sequence and
+                // open the dragged sequence in `Timeline2` without touching `Timeline` when a tab
+                // is dragged from `Timeline2`.
+                let prev = app.timeline_pane_sequence(pane);
+                app.tab_split_drag = Some((pane, filmcraft_project::ItemId(id), prev));
+                show_sequence(app, pane, id)
+            }
             DocumentTabsEvent::CloseRequested(id) => app.session.execute("sequence.close", json!({"item": id})).map_err(|error| error.to_string()),
             DocumentTabsEvent::Reordered { documents, before, .. } => move_tabs(app, &documents, before),
             DocumentTabsEvent::ContextMenu(request) => {
-                let shown = show_sequence(app, request.key);
-                docking::open_panel_menu(ctx, PanelKind::Timeline, request.at);
+                let shown = show_sequence(app, pane, request.key);
+                docking::open_panel_menu(ctx, pane, request.at);
                 shown
             }
             // The old strip had no such events: tabs neither activate, take drops, tear off nor take files.
@@ -80,6 +93,38 @@ pub fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, events: Vec<DocumentTa
         if let Err(error) = result {
             app.ui.status = error;
         }
+    }
+}
+
+/// Complete a downward sequence-tab drag off the primary Timeline's tab strip by opening
+/// `Timeline2` below `Timeline` with the dragged sequence while keeping `Timeline` on its previous
+/// sequence. Dragging from `Timeline2` never overwrites `Timeline`'s sequence.
+pub fn finish_split_drag(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    use crate::dock::LayoutExt as _;
+    let Some((source_pane, dragged, prev_seq)) = app.tab_split_drag else {
+        return;
+    };
+    if ctx.input(|i| i.pointer.primary_down()) {
+        return;
+    }
+    app.tab_split_drag = None;
+    if source_pane != PanelKind::Timeline || app.ui.dock.is_visible(PanelKind::Timeline2) {
+        return;
+    }
+    let Some(pos) = ctx.pointer_latest_pos() else {
+        return;
+    };
+    let Some(tl_rect) = app.tl.panel_rect else {
+        return;
+    };
+    if pos.x >= tl_rect.min.x && pos.x <= tl_rect.max.x && pos.y >= tl_rect.center().y && pos.y <= tl_rect.max.y {
+        let keep = prev_seq.filter(|&p| p != dragged).unwrap_or(dragged);
+        app.ui.timeline1_sequence = Some(keep.0);
+        app.ui.timeline2_sequence = Some(dragged.0);
+        app.ui.dock.open_second_timeline(craft::behavior::DockSide::Bottom);
+        app.focus_timeline_pane(PanelKind::Timeline2, Some(dragged));
+        let _ = app.apply_dock(craft::behavior::dock::Action::activate(PanelKind::Timeline2));
+        ctx.request_repaint();
     }
 }
 

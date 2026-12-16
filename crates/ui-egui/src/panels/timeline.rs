@@ -16,6 +16,7 @@ use filmcraft_project::{ItemId, Label, Sequence};
 use filmcraft_time::TimeRange;
 
 use crate::FilmcraftApp;
+use crate::dock::PanelKind;
 use crate::panels::labels;
 use crate::state::Tool;
 
@@ -38,6 +39,19 @@ pub(crate) use waveforms::request_peaks;
 
 /// Waveform peaks are kept per audio stream: (item, index into the media's `audio_streams`).
 pub type PeakKey = (ItemId, usize);
+
+/// Live cross-sequence clip drag preview shown on the destination Timeline pane.
+#[derive(Clone, Debug)]
+pub struct CrossDragState {
+    pub source_pane: PanelKind,
+    pub dest_pane: PanelKind,
+    pub from_seq: ItemId,
+    pub to_seq: ItemId,
+    pub at: filmcraft_time::Tick,
+    pub items: Vec<filmcraft_engine::cross_sequence::CrossDropPreviewItem>,
+    pub insert: bool,
+    pub rejected: bool,
+}
 
 /// Session state of the Timeline.
 #[derive(Default)]
@@ -66,6 +80,10 @@ pub struct TlState {
     pub zones: Option<craft::timeline::EdgeZones>,
     /// The sequence the cached rows, axis and zones lay out.
     pub laid_out: Option<ItemId>,
+    /// Last drawn panel rectangle, in `viewport`'s coordinates.
+    pub panel_rect: Option<Rect>,
+    /// Viewport this pane was last drawn in (prevents mismatched coordinate-space comparisons).
+    pub viewport: Option<egui::ViewportId>,
     /// The image sequence length of the numbered still being dragged.
     pub(crate) sequence_probe: Option<drops::SequenceProbe>,
     /// The OS files of the current drag whose older probe was dropped, so each is probed anew.
@@ -252,30 +270,47 @@ fn render_bar(app: &mut FilmcraftApp, seq: ItemId) -> Vec<RenderSpan> {
         .collect()
 }
 
-/// Draw the Timeline over `rect` and apply what the user did. With no (or a damaged) active
-/// sequence it shows the empty state.
-pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+/// Draw `pane` (`Timeline` or `Timeline2`) over `rect` and apply what the user did. With no (or a
+/// damaged) sequence for `pane`, shows the empty state.
+pub fn show_pane(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, pane: PanelKind) {
+    let secondary = pane == PanelKind::Timeline2;
     let ctx = ui.ctx().clone();
     clips::pump(app, &ctx);
     drops::pump_probes(app, &ctx);
     // The project snapshot is an `Arc` clone: the sequence stays readable while commands mutate the session.
     let project = app.session.project.clone();
-    app.tl.preview.keep_for(app.session.state.active_sequence);
-    let Some((seq_id, seq)) = app.session.state.active_sequence.and_then(|id| Some((id, project.sequence(id)?))) else {
+    let shown_seq = app.timeline_pane_sequence(pane);
+    if secondary {
+        app.tl2.preview.keep_for(shown_seq);
+        app.tl2.panel_rect = Some(rect);
+        app.tl2.viewport = Some(ctx.viewport_id());
+    } else {
+        app.tl.preview.keep_for(shown_seq);
+        app.tl.panel_rect = Some(rect);
+        app.tl.viewport = Some(ctx.viewport_id());
+    }
+    let Some((seq_id, seq)) = shown_seq.and_then(|id| Some((id, project.sequence(id)?))) else {
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| empty::show(app, ui));
         return;
     };
     let wheel_input = ctx.plugin_or_default::<HeaderWheel>();
-    wheel_input.lock().apply(app, &ctx, seq_id);
-    refit_after_first_clip(&mut app.ui.timeline, seq.duration().seconds() <= 0.0);
-    let tip = app.tl.preview.tip();
+    if !secondary {
+        wheel_input.lock().apply(app, &ctx, seq_id);
+    }
+    {
+        let tv = if secondary { &mut app.ui.timeline2 } else { &mut app.ui.timeline };
+        refit_after_first_clip(tv, seq.duration().seconds() <= 0.0);
+    }
+    let tip = if secondary { app.tl2.preview.tip() } else { app.tl.preview.tip() };
     let palette = label_palette(app);
     let render_bar = render_bar(app, seq_id);
-    let storage = model::Storage::new(app, seq);
+    let storage = model::Storage::new_for(app, seq, seq_id, pane);
+    let pane_key = if secondary { "timeline2" } else { "timeline" };
     let (output, (view, v_scroll, a_scroll)) = {
         let shared: &FilmcraftApp = app;
-        let mut model = model::SequenceModel::new(shared, seq, &storage);
-        let tv = &shared.ui.timeline;
+        let mut model = model::SequenceModel::new_for(shared, seq, seq_id, pane, &storage);
+        let tv = if secondary { &shared.ui.timeline2 } else { &shared.ui.timeline };
+        let pane_tl = if secondary { &shared.tl2 } else { &shared.tl };
         let prefs = &shared.session.prefs;
         let follow = match prefs.timeline.auto_scroll.as_str() {
             _ if !tv.follow => FollowMode::None,
@@ -283,6 +318,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             "smoothScroll" => FollowMode::Center,
             _ => FollowMode::Page,
         };
+        // Only follow playback in panes showing the playing sequence, so an inactive second
+        // timeline never scrolls to another sequence's playhead.
+        let playing_this = shared.playback.playing && shared.session.state.active_sequence == Some(seq_id);
         let wheel = if prefs.timeline.mouse_scrolling == "horizontal" { WheelScroll::Time } else { WheelScroll::Tracks };
         let mut split = UiSplitMarks::default();
         (split.video_in, split.video_out) = (seq.split.video_in, seq.split.video_out);
@@ -290,6 +328,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         let nest_on = !shared.session.state.sequences_as_clips;
         // A sequence with no saved view is fitted when it is first shown.
         let fit = tv.fit_requested;
+        let bands = match &shared.cross_drag {
+            Some(drag) if drag.dest_pane == pane && drag.to_seq == seq_id => drops::cross_drag_bands(seq, drag),
+            _ => drops::move_bands(pane_tl.preview.new_tracks()),
+        };
         let output = craft::ui::runtime::env::with_env(
             ui,
             |scope| {
@@ -299,8 +341,8 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 scope.values.set(craft::ui::style::ScrollFades::Slight);
             },
             |ui| {
-                let timeline = Timeline::new(tl!("Timeline"), &mut model)
-                    .automation_key("timeline")
+                let timeline = Timeline::new(if secondary { tl!("Second Timeline") } else { tl!("Timeline") }, &mut model)
+                    .automation_key(pane_key)
                     .fit(fit)
                     // The ids scripts read a track's lock, output and mute switches by (timeline.track.V1.locked).
                     .switch_parts([(stack::LOCK, "locked"), (stack::OUTPUT, "enabled"), (stack::MUTE, "muted")])
@@ -308,7 +350,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     .snap(shared.session.state.snapping)
                     .linked_selection(shared.session.state.linked_selection)
                     .no_modifier_trims(prefs.trim.selection_tool_roll_ripple)
-                    .follow(follow, shared.playback.playing)
+                    .follow(follow, playing_this)
                     .header_width(ColumnWidth::Fixed(tv.header_w))
                     .divider(tv.split)
                     .content(move |cx, face, visible, info| clips::paint(shared, cx, face, visible, info))
@@ -317,7 +359,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     .split_marks(split)
                     .render_bar(&render_bar)
                     .work_area_tooltip(work_area_tip(seq))
-                    .gesture_bands(drops::move_bands(shared.tl.preview.new_tracks()))
+                    .gesture_bands(bands)
                     .drops::<crate::drag::DragPayload>(drops::rule(shared))
                     .drops::<craft::ui::runtime::drag::OsFiles>(drops::files_rule(shared));
                 match tip {
@@ -329,46 +371,56 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         );
         (output, model.finish())
     };
-    let tv = &mut app.ui.timeline;
-    (tv.time, tv.v_scroll, tv.a_scroll) = (view, v_scroll, a_scroll);
+    {
+        let tv = if secondary { &mut app.ui.timeline2 } else { &mut app.ui.timeline };
+        (tv.time, tv.v_scroll, tv.a_scroll) = (view, v_scroll, a_scroll);
+    }
 
     let response = output.response;
     if output.axis.is_some() {
-        let tv = &mut app.ui.timeline;
+        let tv = if secondary { &mut app.ui.timeline2 } else { &mut app.ui.timeline };
         if tv.fit_requested {
             // An empty sequence fits its 1 s minimum: remember that zoom, so its first clip fits again.
             tv.fit_empty = (seq.duration().seconds() <= 0.0).then_some(tv.time.points_per_second);
         }
-        app.ui.timeline.fit_requested = false;
-        let mut wheel = wheel_input.lock();
-        wheel.pending.clear();
-        wheel.last = (!app.control_input_only).then_some((ctx.viewport_id(), ctx.cumulative_frame_nr(), ui.layer_id(), seq_id));
-        wheel.pointer = ctx.pointer_hover_pos();
-        wheel.headers.clear();
-        let clip = rect.intersect(ui.clip_rect());
-        wheel.headers.extend(output.rows.iter().filter_map(|row| {
-            if !matches!(row.kind, craft::timeline::TrackKind::Video | craft::timeline::TrackKind::Audio) {
-                return None;
-            }
-            let mut header = row.visible.intersect(clip);
-            header.max.x = header.max.x.min(row.lane_left);
-            header.is_positive().then_some((header, row.kind))
-        }));
-        app.tl.rows = output.rows;
-        app.tl.axis = output.axis;
-        app.tl.zones = Some(output.zones);
-        app.tl.laid_out = Some(seq_id);
+        tv.fit_requested = false;
+        if !secondary {
+            let mut wheel = wheel_input.lock();
+            wheel.pending.clear();
+            wheel.last = (!app.control_input_only).then_some((ctx.viewport_id(), ctx.cumulative_frame_nr(), ui.layer_id(), seq_id));
+            wheel.pointer = ctx.pointer_hover_pos();
+            wheel.headers.clear();
+            let clip = rect.intersect(ui.clip_rect());
+            wheel.headers.extend(output.rows.iter().filter_map(|row| {
+                if !matches!(row.kind, craft::timeline::TrackKind::Video | craft::timeline::TrackKind::Audio) {
+                    return None;
+                }
+                let mut header = row.visible.intersect(clip);
+                header.max.x = header.max.x.min(row.lane_left);
+                header.is_positive().then_some((header, row.kind))
+            }));
+        }
+        let tl = if secondary { &mut app.tl2 } else { &mut app.tl };
+        tl.rows = output.rows;
+        tl.axis = output.axis;
+        tl.zones = Some(output.zones);
+        tl.laid_out = Some(seq_id);
     }
     if let Some(toolbar) = &output.toolbar {
         toolbar::after(app, ui.ctx(), toolbar);
-        toolbar::settings(app, ui, &toolbar.settings);
+        if !secondary {
+            toolbar::settings(app, ui, &toolbar.settings);
+        }
     }
     if let Some(error) = &output.timecode_error {
         app.ui.status = craft::ui::runtime::env::Env::of(ui).words::<craft::timeline::ui::TimecodeWords>().message(error);
     }
-    edits::apply(app, &ctx, output.edits);
+    edits::apply_pane(app, &ctx, pane, seq_id, output.edits);
+    edits::refresh_cross_drag(app, &ctx, pane, seq_id);
     if let Some(time) = output.toolbar.as_ref().and_then(|toolbar| menus::time_field(ui, response.rect, toolbar)) {
-        super::time_display::menu(app, ui, &time, "timeline.timecode");
+        super::time_display::menu(app, ui, &time, &format!("{pane_key}.timecode"));
     }
-    menus::show(app, ui, &response);
+    if !secondary {
+        menus::show(app, ui, &response);
+    }
 }

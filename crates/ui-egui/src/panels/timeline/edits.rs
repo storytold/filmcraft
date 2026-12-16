@@ -8,31 +8,285 @@ use craft::behavior::{ColumnWidth, EditEvent, SelectionChange};
 use craft::timeline::ui::{DragEvent, LineOwner, MarkerEdit, TimelineEdit, TrackSwitch, TransitionEdit, ValueLineEdit};
 use craft::timeline::{ClipEdge, ClipEdit, TrimKind};
 use filmcraft_project::mixer::LANE_VOLUME;
-use filmcraft_project::{ClipId, ItemKind, Sequence, TrackId, TrackKind, TransitionId};
+use filmcraft_project::{ClipId, ItemId, ItemKind, Sequence, TrackId, TrackKind, TransitionId};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
+use super::CrossDragState;
 use super::preview::shift_track;
 use crate::FilmcraftApp;
-use crate::dock::PanelKind;
+use crate::dock::{LayoutExt as _, PanelKind};
 use crate::panels::mixer::{FADER_RANGE, FADER_SCALE};
 use crate::panels::timeline_volume::VolumesDrag;
 use crate::state::Tool;
 
-/// Applies the edits of one pass, in the order the user made them.
-pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<TimelineEdit>) {
-    app.tl.preview = app.tl.preview.next(app, &edits);
+/// Applies the edits of one pass for `pane` (`Timeline` or `Timeline2`) showing `seq_id`.
+pub(crate) fn apply_pane(app: &mut FilmcraftApp, ctx: &egui::Context, pane: PanelKind, seq_id: ItemId, edits: Vec<TimelineEdit>) {
+    if edits.is_empty() {
+        return;
+    }
+    // Check for cross-sequence clip move hover/commit BEFORE running same-pane preview or move.
+    if let Some(handled) = intercept_cross_sequence_move(app, ctx, pane, seq_id, &edits)
+        && handled
+    {
+        ctx.request_discard("cross-sequence drag preview");
+        return;
+    }
+    if app.session.state.active_sequence != Some(seq_id) || app.ui.focused != pane {
+        app.focus_timeline_pane(pane, Some(seq_id));
+    }
+    let secondary = pane == PanelKind::Timeline2;
+    let next_preview = if secondary { app.tl2.preview.next(app, &edits) } else { app.tl.preview.next(app, &edits) };
+    if secondary {
+        app.tl2.preview = next_preview;
+    } else {
+        app.tl.preview = next_preview;
+    }
     // The lanes drew this pass before their gesture edits arrived: the clips follow the pointer from the framework's own
     // gesture, the transitions from the preview just folded. The pass runs again, with no gesture edits, to draw them together.
     if edits.iter().any(|edit| matches!(edit, TimelineEdit::Clip(_) | TimelineEdit::Line { .. })) {
         ctx.request_discard("the timeline preview follows the gesture");
     }
     for edit in &edits {
-        apply_one(app, ctx, edit);
+        apply_one(app, ctx, pane, edit);
     }
 }
 
-fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
+struct CrossDropHit {
+    dest_pane: PanelKind,
+    to_seq: ItemId,
+    target_track: Option<TrackId>,
+    anchor_track: Option<(TrackKind, usize)>,
+    target_time: Tick,
+    clips: Vec<ClipId>,
+    anchor_clip: Option<ClipId>,
+    insert: bool,
+    preview: Result<Vec<filmcraft_engine::cross_sequence::CrossDropPreviewItem>, String>,
+}
+
+/// Hit-test the current pointer position against the opposite Timeline pane in a matching
+/// coordinate space (rejecting floating native viewports whose coordinates differ).
+fn resolve_cross_drop(
+    app: &FilmcraftApp,
+    ctx: &egui::Context,
+    source_pane: PanelKind,
+    from_seq: ItemId,
+    raw_clips: &[craft::timeline::ClipId],
+    insert: bool,
+) -> Option<CrossDropHit> {
+    if !app.ui.dock.is_visible(PanelKind::Timeline2) {
+        return None;
+    }
+    let dest_pane = if source_pane == PanelKind::Timeline { PanelKind::Timeline2 } else { PanelKind::Timeline };
+    if !app.ui.dock.is_visible(dest_pane) {
+        return None;
+    }
+    let to_seq = app.timeline_pane_sequence(dest_pane)?;
+    if to_seq == from_seq {
+        return None;
+    }
+    let dest_tl = if dest_pane == PanelKind::Timeline2 { &app.tl2 } else { &app.tl };
+    // Never compare pointer coordinates across different OS viewports (floating native window).
+    if dest_tl.viewport != Some(ctx.viewport_id()) {
+        return None;
+    }
+    let dest_rect = dest_tl.panel_rect?;
+    let pos = ctx.pointer_latest_pos()?;
+    if !dest_rect.contains(pos) {
+        return None;
+    }
+    let axis = dest_tl.axis.as_ref()?;
+    let src = app.session.project.sequence(from_seq)?;
+    let dst = app.session.project.sequence(to_seq)?;
+    let row = dest_tl.rows.iter().find(|r| r.visible.min.y <= pos.y && pos.y < r.visible.max.y && pos.x >= r.lane_left);
+    let lane_left = row.map(|r| r.lane_left).or_else(|| dest_tl.rows.first().map(|r| r.lane_left))?;
+    let target_time = axis.tick_at(pos.x, lane_left).max(Tick::ZERO);
+    let (target_track, anchor_track) = match row.and_then(|r| dst.track(TrackId(r.track.0))) {
+        Some(tr) => {
+            let idx = dst.tracks(tr.kind).iter().position(|t| t.id == tr.id);
+            (Some(tr.id), idx.map(|i| (tr.kind, i)))
+        }
+        None => (None, None),
+    };
+    let mut seen = std::collections::HashSet::new();
+    let base_ids: Vec<ClipId> = raw_clips.iter().map(|c| ClipId(c.0)).filter(|c| seen.insert(*c)).collect();
+    let anchor_clip = base_ids.first().copied();
+    let clips = if app.session.state.linked_selection {
+        let mut expanded = base_ids.clone();
+        let mut links: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        for c in &base_ids {
+            if let Some((_, it)) = src.find_item(*c)
+                && let Some(l) = it.link
+            {
+                links.insert(l);
+            }
+        }
+        if !links.is_empty() {
+            for tr in src.all_tracks() {
+                for it in &tr.items {
+                    if it.link.is_some_and(|l| links.contains(&l)) && seen.insert(it.id) {
+                        expanded.push(it.id);
+                    }
+                }
+            }
+        }
+        expanded
+    } else {
+        base_ids
+    };
+    let targeted = filmcraft_engine::cross_sequence::sequence_targeted(&app.session, to_seq);
+    let preview =
+        filmcraft_engine::cross_sequence::preview_cross_copy(src, dst, &targeted, &clips, anchor_clip, anchor_track, target_time).map_err(|e| e.to_string());
+    Some(CrossDropHit { dest_pane, to_seq, target_track, anchor_track, target_time, clips, anchor_clip, insert, preview })
+}
+
+/// Commit a cross-sequence copy at the live release pointer position if it lands inside the
+/// opposite Timeline pane (matching viewport). Returns `true` if the release was over the
+/// opposite pane (whether accepted or rejected due to a lock).
+fn commit_cross_drop(app: &mut FilmcraftApp, ctx: &egui::Context, pane: PanelKind, seq_id: ItemId, clips: &[craft::timeline::ClipId], insert: bool) -> bool {
+    let ins = insert || ctx.input(|i| i.modifiers.command);
+    let Some(hit) = resolve_cross_drop(app, ctx, pane, seq_id, clips, ins) else {
+        return false;
+    };
+    if pane == PanelKind::Timeline2 {
+        app.tl2.preview = Default::default();
+    } else {
+        app.tl.preview = Default::default();
+    }
+    match hit.preview {
+        Ok(_) => {
+            let mut params = json!({
+                "fromSequence": seq_id.0,
+                "toSequence": hit.to_seq.0,
+                "clips": hit.clips.iter().map(|c| c.0).collect::<Vec<_>>(),
+                "time": hit.target_time.0,
+                "insert": hit.insert,
+            });
+            if let Some(ac) = hit.anchor_clip {
+                params["anchorClip"] = json!(ac.0);
+            }
+            if let Some(tid) = hit.target_track {
+                params["targetTrack"] = json!(tid.0);
+            } else if let Some((kind, _)) = hit.anchor_track {
+                params["targetKind"] = json!(if kind == TrackKind::Audio { "audio" } else { "video" });
+            }
+            exec(app, "timeline.copyToSequence", params);
+        }
+        Err(err) => {
+            app.ui.status = err;
+        }
+    }
+    true
+}
+
+/// Refresh `app.cross_drag` every frame while a clip-move gesture owned by `pane` is active, so
+/// purely vertical drags into the opposite Timeline pane update the hover preview even when the
+/// source pane's `ClipEdit::Move` delta did not change, and commit at the release position if the
+/// source pane suppressed `Commit` when the pointer left its rect.
+pub(crate) fn refresh_cross_drag(app: &mut FilmcraftApp, ctx: &egui::Context, pane: PanelKind, seq_id: ItemId) {
+    let Some((src_pane, src_seq, clips)) = app.cross_move_source.clone() else {
+        return;
+    };
+    if src_pane != pane || src_seq != seq_id {
+        return;
+    }
+    if !ctx.input(|i| i.pointer.primary_down()) {
+        app.cross_move_source = None;
+        app.cross_drag = None;
+        if commit_cross_drop(app, ctx, pane, seq_id, &clips, false) {
+            ctx.request_repaint();
+        }
+        return;
+    }
+    let ins = ctx.input(|i| i.modifiers.command);
+    if let Some(hit) = resolve_cross_drop(app, ctx, pane, seq_id, &clips, ins) {
+        let (items, rejected) = match hit.preview {
+            Ok(items) => (items, false),
+            Err(_) => (Vec::new(), true),
+        };
+        let next = CrossDragState {
+            source_pane: pane,
+            dest_pane: hit.dest_pane,
+            from_seq: seq_id,
+            to_seq: hit.to_seq,
+            at: hit.target_time,
+            items,
+            insert: hit.insert,
+            rejected,
+        };
+        let changed = app.cross_drag.as_ref().is_none_or(|prev| prev.dest_pane != next.dest_pane || prev.rejected != next.rejected || prev.items != next.items);
+        app.cross_drag = Some(next);
+        if pane == PanelKind::Timeline2 {
+            app.tl2.preview = Default::default();
+        } else {
+            app.tl.preview = Default::default();
+        }
+        if changed {
+            ctx.request_repaint();
+        }
+    } else if app.cross_drag.take().is_some() {
+        ctx.request_repaint();
+    }
+}
+
+/// Intercept a `ClipEdit::Move` when the pointer hovers or releases over the opposite Timeline
+/// pane. Returns `Some(true)` if the pass's clip move was handled as a cross-sequence hover/drop.
+fn intercept_cross_sequence_move(app: &mut FilmcraftApp, ctx: &egui::Context, pane: PanelKind, seq_id: ItemId, edits: &[TimelineEdit]) -> Option<bool> {
+    let mut handled = false;
+    for edit in edits {
+        let TimelineEdit::Clip(event) = edit else { continue };
+        match event {
+            EditEvent::Begin { before: craft::behavior::Mixed::Same(ClipEdit::Move { clips, .. }), .. } => {
+                app.cross_move_source = Some((pane, seq_id, clips.clone()));
+            }
+            EditEvent::Update { value: ClipEdit::Move { clips, insert, .. }, .. } => {
+                app.cross_move_source = Some((pane, seq_id, clips.clone()));
+                let ins = *insert || ctx.input(|i| i.modifiers.command);
+                if let Some(hit) = resolve_cross_drop(app, ctx, pane, seq_id, clips, ins) {
+                    let (items, rejected) = match hit.preview {
+                        Ok(items) => (items, false),
+                        Err(_) => (Vec::new(), true),
+                    };
+                    app.cross_drag = Some(CrossDragState {
+                        source_pane: pane,
+                        dest_pane: hit.dest_pane,
+                        from_seq: seq_id,
+                        to_seq: hit.to_seq,
+                        at: hit.target_time,
+                        items,
+                        insert: hit.insert,
+                        rejected,
+                    });
+                    if pane == PanelKind::Timeline2 {
+                        app.tl2.preview = Default::default();
+                    } else {
+                        app.tl.preview = Default::default();
+                    }
+                    handled = true;
+                } else {
+                    app.cross_drag = None;
+                }
+            }
+            EditEvent::Commit { after: ClipEdit::Move { clips, insert, .. }, .. } => {
+                app.cross_move_source = None;
+                app.cross_drag = None;
+                // Resolve from the release position itself (never a stale last hover) so returning
+                // over the source pane before release falls through to a normal same-pane move.
+                if commit_cross_drop(app, ctx, pane, seq_id, clips, *insert) {
+                    handled = true;
+                }
+            }
+            EditEvent::Cancel { reason, .. } if *reason == craft::behavior::CancelReason::Escape => {
+                app.cross_move_source = None;
+                app.cross_drag = None;
+            }
+            _ => {}
+        }
+    }
+    Some(handled)
+}
+
+fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, pane: PanelKind, edit: &TimelineEdit) {
     match edit {
         TimelineEdit::Clip(event) => clip(app, event),
         TimelineEdit::Playhead(event) => playhead(app, event),
@@ -81,21 +335,24 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
             };
             if let Some(h) = shown {
                 let video = app.session.active_sequence().and_then(|seq| seq.track(TrackId(track.0))).map(|t| t.kind == TrackKind::Video);
+                let tv = if pane == PanelKind::Timeline2 { &mut app.ui.timeline2 } else { &mut app.ui.timeline };
                 match video {
-                    Some(true) => app.ui.timeline.video_track_h = h,
-                    Some(false) => app.ui.timeline.audio_track_h = h,
+                    Some(true) => tv.video_track_h = h,
+                    Some(false) => tv.audio_track_h = h,
                     None => {}
                 }
             }
         }
         TimelineEdit::HeaderWidth(event) => {
             if let Some(ColumnWidth::Fixed(w)) = event.landed() {
-                app.ui.timeline.header_w = *w;
+                let tv = if pane == PanelKind::Timeline2 { &mut app.ui.timeline2 } else { &mut app.ui.timeline };
+                tv.header_w = *w;
             }
         }
         TimelineEdit::Divider(event) => {
             if let Some(share) = event.landed() {
-                app.ui.timeline.split = *share;
+                let tv = if pane == PanelKind::Timeline2 { &mut app.ui.timeline2 } else { &mut app.ui.timeline };
+                tv.split = *share;
             }
         }
         TimelineEdit::Select { change, unlinked, .. } => select(app, change, *unlinked),

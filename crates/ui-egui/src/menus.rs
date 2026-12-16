@@ -1551,7 +1551,7 @@ fn paste_clipboard_media(
             Err(e) => return Some(Err(e)),
         },
     };
-    let params = json!({"paths": paths, "insert": insert, "place": app.ui.focused == PanelKind::Timeline, "bin": app.import_bin().0});
+    let params = json!({"paths": paths, "insert": insert, "place": app.ui.focused.is_timeline(), "bin": app.import_bin().0});
     let result = app.session.execute("edit.pasteMedia", params).map_err(|e| e.to_string());
     if let Ok(value) = &result
         && let Some(errors) = value.get("errors").and_then(Value::as_array)
@@ -1564,7 +1564,7 @@ fn paste_clipboard_media(
 /// Whether the command `id` pastes files or an image from the system clipboard in the focused panel, so its key runs
 /// it even while the command is disabled.
 pub(crate) fn pastes_system_media(app: &FilmcraftApp, id: &str) -> bool {
-    matches!(id, "edit.paste" | "edit.pasteInsert") && matches!(app.ui.focused, PanelKind::Timeline | PanelKind::Project)
+    matches!(id, "edit.paste" | "edit.pasteInsert") && (app.ui.focused.is_timeline() || app.ui.focused == PanelKind::Project)
 }
 
 /// Upper bound on the RGBA copy made from a clipboard image, matching the screenshot per-image

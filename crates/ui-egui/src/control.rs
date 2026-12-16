@@ -734,11 +734,20 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
     if let Some(st) = p.get("settings") {
         crate::panels::settings::patch(app, st)?;
     }
+    // Resolve `timeline` and `timeline2` sequence assignments BEFORE applying `focused`, so a
+    // request that sets both `focused: "Timeline2"` and `timeline2.sequence: C` activates C.
+    let (tl1_seq_changed, tl2_seq_changed) = set_timeline(app, p)?;
     // The focused panel's keys are the ones that apply: the dock's next pass moves the key focus into it, as a press
     // in its body would.
     if let Some(f) = s("focused").and_then(PanelKind::from_name) {
-        app.ui.focused = f;
+        if f.is_timeline() {
+            app.focus_timeline_pane(f, None);
+        } else {
+            app.ui.focused = f;
+        }
         app.dock_focus = Some(f);
+    } else if (tl1_seq_changed && app.ui.focused == PanelKind::Timeline) || (tl2_seq_changed && app.ui.focused == PanelKind::Timeline2) {
+        app.focus_timeline_pane(app.ui.focused, None);
     }
     if let Some(name) = s("cpuPreview") {
         app.ui.program.cpu_preview = crate::panels::monitor_view::cpu_preview_named(name).ok_or_else(|| format!("unknown CPU preview mode `{name}`"))?;
@@ -747,7 +756,6 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
         app.ui.program.res =
             PlaybackRes::ALL.into_iter().find(|x| x.label().eq_ignore_ascii_case(r) || format!("{x:?}").eq_ignore_ascii_case(r)).unwrap_or(app.ui.program.res);
     }
-    set_timeline(app, p)?;
     if let Some(q) = s("effectsSearch") {
         app.ui.effects_search = q.to_string();
     }
@@ -845,33 +853,53 @@ fn set_chrome(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Result<
     Ok(())
 }
 
-/// The `timeline` part of a `ui.set` payload: zoom and scroll, fit, track heights, clip names, the
-/// waveforms and the thumbnail mode.
-fn set_timeline(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
-    let Some(tl) = p.get("timeline") else { return Ok(()) };
+/// The `timeline` and `timeline2` parts of a `ui.set` payload: zoom and scroll, fit, track
+/// heights, sequence pin, clip names, waveforms and thumbnail mode. Returns whether
+/// `(timeline1_sequence, timeline2_sequence)` was explicitly set.
+fn set_timeline(app: &mut FilmcraftApp, p: &Value) -> Result<(bool, bool), String> {
+    let mut seq1_changed = false;
+    let mut seq2_changed = false;
+    if let Some(tl) = p.get("timeline") {
+        if let Some(seq) = tl.get("sequence").and_then(Value::as_u64) {
+            app.ui.timeline1_sequence = Some(seq);
+            seq1_changed = true;
+        }
+        apply_timeline_view_patch(&mut app.ui.timeline, tl)?;
+    }
+    if let Some(tl2) = p.get("timeline2") {
+        if let Some(seq) = tl2.get("sequence").and_then(Value::as_u64) {
+            app.ui.timeline2_sequence = Some(seq);
+            seq2_changed = true;
+        }
+        apply_timeline_view_patch(&mut app.ui.timeline2, tl2)?;
+    }
+    Ok((seq1_changed, seq2_changed))
+}
+
+fn apply_timeline_view_patch(view: &mut crate::state::TimelineView, tl: &Value) -> Result<(), String> {
     if let Some(v) = tl.get("pps").and_then(Value::as_f64) {
-        app.ui.timeline.time.points_per_second = v.clamp(craft::timeline::TimeView::MIN_ZOOM, craft::timeline::TimeView::MAX_ZOOM);
+        view.time.points_per_second = v.clamp(craft::timeline::TimeView::MIN_ZOOM, craft::timeline::TimeView::MAX_ZOOM);
     }
     if let Some(v) = tl.get("scroll").and_then(Value::as_f64) {
-        app.ui.timeline.time.start = filmcraft_time::Tick::from_seconds_f64(v);
+        view.time.start = filmcraft_time::Tick::from_seconds_f64(v);
     }
     if tl.get("fit").and_then(Value::as_bool) == Some(true) {
-        app.ui.timeline.fit_requested = true;
+        view.fit_requested = true;
     }
     if let Some(v) = tl.get("videoTrackHeight").and_then(Value::as_f64) {
-        app.ui.timeline.video_track_h = v as f32;
+        view.video_track_h = v as f32;
     }
     if let Some(v) = tl.get("audioTrackHeight").and_then(Value::as_f64) {
-        app.ui.timeline.audio_track_h = v as f32;
+        view.audio_track_h = v as f32;
     }
     if let Some(v) = tl.get("showVideoNames").and_then(Value::as_bool) {
-        app.ui.timeline.show_video_names = v;
+        view.show_video_names = v;
     }
     if let Some(v) = tl.get("showAudioNames").and_then(Value::as_bool) {
-        app.ui.timeline.show_audio_names = v;
+        view.show_audio_names = v;
     }
     if let Some(v) = tl.get("showWaveforms").and_then(Value::as_bool) {
-        app.ui.timeline.show_waveforms = v;
+        view.show_waveforms = v;
     }
     // Show Video Thumbnails: "off" or a mode. The names are the control protocol's; the saved
     // names are the framework enum's own, and its `Off` is `show_thumbnails` here.
@@ -884,9 +912,9 @@ fn set_timeline(app: &mut FilmcraftApp, p: &Value) -> Result<(), String> {
             "continuous" => Some(ThumbnailMode::Continuous),
             _ => return Err(format!("unknown thumbnail mode `{m}` (off, head, headAndTail, continuous)")),
         };
-        app.ui.timeline.show_thumbnails = mode.is_some();
+        view.show_thumbnails = mode.is_some();
         if let Some(mode) = mode {
-            app.ui.timeline.thumbnail_mode = mode;
+            view.thumbnail_mode = mode;
         }
     }
     Ok(())
