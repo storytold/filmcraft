@@ -4315,9 +4315,9 @@ fn build() -> Vec<CommandSpec> {
             "Edit Keyframe",
             [],
             None,
-            r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks,"value":any?,"inInfluence":0..1?,"outInfluence":0..1?,"spatial":"linear"|"bezier"?,"spatialIn":[x,y]?,"spatialOut":[x,y]?,"resetSpatial":bool?,"merge":bool?,"begin":bool?}"#,
+            r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks,"value":any?,"inInfluence":0..1?,"outInfluence":0..1?,"spatial":"linear"|"bezier"?,"spatialIn":[x,y]?,"spatialOut":[x,y]?,"resetSpatial":bool?,"merge":bool?,"begin":bool?}|{"keyframes":[...],"spatial":"linear"|"bezier"}"#,
             has_seq,
-            |s, p| keyframe_op(s, p, "set")
+            |s, p| if p.get("keyframes").is_some() { crate::keyframe_move::spatial_many(s, p) } else { keyframe_op(s, p, "set") }
         ),
         cmd!(
             "effects.setVolumes",

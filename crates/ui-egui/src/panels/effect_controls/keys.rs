@@ -300,7 +300,7 @@ pub(crate) fn key_menu(
                 [(tl!("Spatial: Linear"), "linear", SpatialInterpolation::Linear), (tl!("Spatial: Bezier"), "bezier", SpatialInterpolation::Bezier)]
             {
                 if MenuItem::new(label).automation_key(format!("effectControls.keyframeMenu.spatial.{key}")).check(cur_spatial == mode).show(ui).ran {
-                    let mut p = params.clone();
+                    let mut p = selected.clone();
                     p["spatial"] = json!(key);
                     if let Err(e) = app.session.execute("effects.setKeyframe", p) {
                         app.ui.status = e.to_string();

@@ -55,8 +55,8 @@ struct KeyPoint {
     spatial_out: Option<GeomVec2>,
     /// Keyframe time in clip media ticks.
     time: i64,
-    /// Timeline time where this keyframe plays, for click-to-seek.
-    tl_time: i64,
+    /// Timeline time where this keyframe plays, for click-to-seek (`None` when outside the clip).
+    tl_time: Option<i64>,
 }
 
 /// One selected clip's path, in sequence pixels.
@@ -100,6 +100,7 @@ pub(crate) fn path(app: &FilmcraftApp) -> Option<MotionPath> {
             .take(MAX_KEYFRAMES)
             .filter_map(|k| {
                 let v = k.value.as_vec2()?;
+                let tl = timeline_time_of(it, k.time);
                 finite(v).then_some(KeyPoint {
                     pos: Point::new(v.x, v.y),
                     interp: k.interp,
@@ -107,7 +108,7 @@ pub(crate) fn path(app: &FilmcraftApp) -> Option<MotionPath> {
                     spatial_in: k.spatial_in.filter(|t| finite(*t)),
                     spatial_out: k.spatial_out.filter(|t| finite(*t)),
                     time: k.time.0,
-                    tl_time: timeline_time_of(it, k.time).0,
+                    tl_time: (tl >= it.start && tl < it.end()).then_some(tl.0),
                 })
             })
             .collect();
@@ -294,9 +295,9 @@ impl MotionPath {
             for (idx, (p, kp)) in screen_pts.iter().enumerate() {
                 if kp.spatial == SpatialInterpolation::Bezier {
                     let r = (side * 0.55).max(3.5);
-                    if idx > 0
-                        && let Some(ti) = kp.spatial_in
-                    {
+                    let in_active = idx > 0 && clip.points[idx - 1].interp != Interpolation::Hold;
+                    let out_active = idx + 1 < n_pts && kp.interp != Interpolation::Hold;
+                    if in_active && let Some(ti) = kp.spatial_in {
                         let h = self.to_screen(view, Point::new(kp.pos.x + ti.x, kp.pos.y + ti.y));
                         if h.is_finite() {
                             cx.painter.line_segment([*p, h], arm_stroke);
@@ -304,9 +305,7 @@ impl MotionPath {
                             cx.painter.circle_stroke(h, r, Stroke::new(cx.stroke_width(StrokeWidth::Thin), fill));
                         }
                     }
-                    if idx + 1 < n_pts
-                        && let Some(to) = kp.spatial_out
-                    {
+                    if out_active && let Some(to) = kp.spatial_out {
                         let h = self.to_screen(view, Point::new(kp.pos.x + to.x, kp.pos.y + to.y));
                         if h.is_finite() {
                             cx.painter.line_segment([*p, h], arm_stroke);
@@ -346,21 +345,24 @@ impl MotionPath {
 
                 // Spatial Bezier tangent handles (in / out) are interacted with first so handles
                 // close to a keyframe remain grabbable.
+                let in_active = idx > 0 && clip.points[idx - 1].interp != Interpolation::Hold;
+                let out_active = idx + 1 < n_pts && kp.interp != Interpolation::Hold;
                 if kp.spatial == SpatialInterpolation::Bezier {
-                    for (is_out, show, tangent) in [(false, idx > 0, kp.spatial_in), (true, idx + 1 < n_pts, kp.spatial_out)] {
+                    for (is_out, show, tangent) in [(false, in_active, kp.spatial_in), (true, out_active, kp.spatial_out)] {
                         let Some(t_off) = tangent.filter(|_| show) else { continue };
                         let h_scr = self.to_screen(view, Point::new(kp.pos.x + t_off.x, kp.pos.y + t_off.y));
-                        if !h_scr.is_finite() || !clip_rect.contains(h_scr) {
-                            continue;
-                        }
                         let suffix = if is_out { "out" } else { "in" };
                         let handle_id = format!("{base_id}.{suffix}");
+                        let egui_id = ui.scope_id().with(&handle_id);
+                        let active_drag = interactive && ui.ctx().is_being_dragged(egui_id);
+                        if !h_scr.is_finite() || (!clip_rect.contains(h_scr) && !active_drag) {
+                            continue;
+                        }
                         let hit = Rect::from_center_size(h_scr, vec2(side, side));
                         if !interactive {
                             crate::automation::access_region(ui, &handle_id, hit, "motion path tangent handle");
                             continue;
                         }
-                        let egui_id = ui.scope_id().with(&handle_id);
                         let resp = ui.interact(hit, egui_id, Sense::drag());
                         ui.ctx().accesskit_node_builder(resp.id, |builder| {
                             builder.set_role(egui::accesskit::Role::Button);
@@ -376,7 +378,7 @@ impl MotionPath {
                             let grab_offset = origin.map_or(Vec2::ZERO, |o| h_scr - o);
                             ui.ctx().data_mut(|d| d.insert_temp(off_id, grab_offset));
                         }
-                        if resp.dragged()
+                        if (resp.dragged() || resp.drag_stopped())
                             && let Some(ptr) = resp.interact_pointer_pos()
                         {
                             let grab_offset = ui.ctx().data(|d| d.get_temp::<Vec2>(off_id)).unwrap_or(Vec2::ZERO);
@@ -393,29 +395,31 @@ impl MotionPath {
                                 });
                                 if is_out {
                                     params["spatialOut"] = json!([off.x, off.y]);
-                                    if !alt && idx > 0 {
+                                    if !alt && in_active {
                                         params["spatialIn"] = json!([-off.x, -off.y]);
                                     }
                                 } else {
                                     params["spatialIn"] = json!([off.x, off.y]);
-                                    if !alt && idx + 1 < n_pts {
+                                    if !alt && out_active {
                                         params["spatialOut"] = json!([-off.x, -off.y]);
                                     }
                                 }
                                 actions.push(("effects.setKeyframe", params));
                             }
-                        } else if !resp.dragged() {
+                        }
+                        if !resp.dragged() {
                             ui.ctx().data_mut(|d| d.remove::<Vec2>(off_id));
                         }
                     }
                 }
 
                 let hit = Rect::from_center_size(p, vec2(side, side));
-                if !interactive || !clip_rect.contains(p) {
+                let egui_id = ui.scope_id().with(&base_id);
+                let active_drag = interactive && ui.ctx().is_being_dragged(egui_id);
+                if !interactive || (!clip_rect.contains(p) && !active_drag) {
                     crate::automation::access_region(ui, &base_id, hit, "motion path keyframe");
                     continue;
                 }
-                let egui_id = ui.scope_id().with(&base_id);
                 let resp = ui.interact(hit, egui_id, Sense::click_and_drag());
                 ui.ctx().accesskit_node_builder(resp.id, |builder| {
                     builder.set_role(egui::accesskit::Role::Button);
@@ -433,7 +437,7 @@ impl MotionPath {
                     let grab_offset = origin.map_or(Vec2::ZERO, |o| p - o);
                     ui.ctx().data_mut(|d| d.insert_temp(off_id, grab_offset));
                 }
-                if resp.dragged()
+                if (resp.dragged() || resp.drag_stopped())
                     && let Some(ptr) = resp.interact_pointer_pos()
                 {
                     let grab_offset = ui.ctx().data(|d| d.get_temp::<Vec2>(off_id)).unwrap_or(Vec2::ZERO);
@@ -451,11 +455,14 @@ impl MotionPath {
                             }),
                         ));
                     }
-                } else if !resp.dragged() {
+                }
+                if !resp.dragged() {
                     ui.ctx().data_mut(|d| d.remove::<Vec2>(off_id));
                 }
-                if resp.clicked() {
-                    actions.push(("playhead.set", json!({"time": kp.tl_time})));
+                if resp.clicked()
+                    && let Some(tl_time) = kp.tl_time
+                {
+                    actions.push(("playhead.set", json!({"time": tl_time})));
                 }
                 let base_params = json!({
                     "clip": clip.clip,
@@ -529,8 +536,10 @@ impl MotionPath {
         }
 
         for (cmd, params) in actions {
-            if let Err(e) = app.session.execute(cmd, params) {
-                app.ui.status = e.to_string();
+            match app.session.execute(cmd, params) {
+                Ok(_) if cmd == "playhead.set" => app.reanchor_playback(app.now()),
+                Ok(_) => {}
+                Err(e) => app.ui.status = e.to_string(),
             }
         }
     }
