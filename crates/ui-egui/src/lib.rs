@@ -348,6 +348,8 @@ pub struct FilmcraftApp {
     /// The panel the app asked to take key focus since the last dock pass (`ui.set {focused}`, a
     /// cue that moves into Source's group): the next pass asks the dock area to focus it once.
     pub(crate) dock_focus: Option<PanelKind>,
+    /// Looks for missing media files coming back (a drive plugged back in): `panels::media_dialogs::poll_missing_media`.
+    pub(crate) missing_watch: crate::panels::media_dialogs::MissingWatch,
     /// The panel this pass asks the dock area to focus: `dock_focus` as the pass began. The
     /// request belongs to the whole pass, and the shell can run its body more than once in a pass
     /// (a measuring run before the real one), so every run passes it.

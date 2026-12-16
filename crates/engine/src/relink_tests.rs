@@ -428,6 +428,48 @@ fn reimport_clears_offline_list_after_path_resolves() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Files missing because their drive was unplugged come back at the same path: `media.reloadMissing`
+/// finds them again, the monitors show them, no undo step is made and the project stays clean; a file made offline on
+/// purpose stays offline, and a file still missing stays listed.
+#[test]
+fn reload_missing_brings_back_files_found_again_at_their_path() {
+    let root = tmp_dir("relink-reload-missing");
+    let (path, items) = saved_project(&root);
+    let (a, b) = (root.join("Media/a.mov"), root.join("Media/b.mov"));
+    let online = frame_rgba(&mut open(&path), 3, 1.0);
+    let parked = root.join("parked");
+    std::fs::create_dir_all(&parked).unwrap();
+    std::fs::rename(&a, parked.join("a.mov")).unwrap();
+    std::fs::rename(&b, parked.join("b.mov")).unwrap();
+    let mut s = open(&path);
+    assert!(items.iter().all(|i| s.offline.missing.contains(i)), "setup: both missing on open");
+    let undo = s.history.undo.len();
+
+    // nothing back yet: nothing changes
+    let r = s.execute("media.reloadMissing", json!({})).unwrap();
+    assert_eq!(r["back"].as_array().map(Vec::len), Some(0), "{r}");
+    assert_eq!(r["missing"], json!(2), "{r}");
+
+    // the drive is back with a.mov; b.mov is still away
+    std::fs::rename(parked.join("a.mov"), &a).unwrap();
+    let r = s.execute("media.reloadMissing", json!({})).unwrap();
+    assert_eq!(r["back"], json!([items[0].0]), "{r}");
+    assert_eq!(r["missing"], json!(1), "{r}");
+    assert!(!s.offline.missing.contains(&items[0]) && s.offline.missing.contains(&items[1]));
+    assert_eq!(frame_rgba(&mut s, 3, 1.0), online, "the monitors show the file again");
+    assert_eq!(s.history.undo.len(), undo, "not an undo step");
+    assert!(!s.is_dirty(), "the project stays clean");
+
+    // b.mov made offline on purpose does not come back by itself
+    s.execute("project.select", json!({"items": [items[1].0]})).unwrap();
+    s.execute("media.makeOffline", json!({"items": [items[1].0]})).unwrap();
+    std::fs::rename(parked.join("b.mov"), &b).unwrap();
+    let r = s.execute("media.reloadMissing", json!({})).unwrap();
+    assert_eq!(r["back"].as_array().map(Vec::len), Some(0), "an offline file stays offline: {r}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn explicit_folder_remaps_normalize_both_prefixes_and_respect_boundaries() {
     assert_eq!(apply_remap(r"C:\shoot\Media\a.mov", r"C:\shoot\Media\", r"D:\archive\Media\"), Some("D:/archive/Media/a.mov".into()));

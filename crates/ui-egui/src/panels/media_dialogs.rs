@@ -435,7 +435,9 @@ impl LinkMedia {
             .search_line(RelinkSearchLine::Single)
             .rows_shown(LINK_ROWS)
             // Production's preview box was 192 by 108 points.
-            .preview_size(192, 108);
+            .preview_size(192, 108)
+            // Reload looks again where the files were: a drive plugged back in.
+            .reload(true);
         let preview = FileThumbSource::new(Arc::new(FramePreview { media: Arc::clone(&app.session.media), services: Arc::clone(&app.session.services) }), None);
         let counted = rows.len();
         let dialog = RelinkDialog::new(rows, Arc::new(EngineReads), options).automation_key(LINK_KEY).words(link_words(counted)).preview(preview);
@@ -663,6 +665,9 @@ pub(crate) fn poll_link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if rows.is_empty() {
         host.with(|h| h.close_by_id(dialog_id(LINK_KEY)));
         app.session.offline.prompt = false;
+        if app.session.offline.missing.is_empty() {
+            app.ui.status = tl!("All media is online.").into();
+        }
         return;
     }
     let work = host.with(|h| {
@@ -740,9 +745,77 @@ fn run_link_request(app: &mut FilmcraftApp, request: RelinkRequest<u64>, mut par
             Ok(_) => Update { clear: true, skip: Some(key), ..Update::default() },
             Err(e) => Update { message: Some(e.to_string()), ..Update::default() },
         },
+        RelinkRequest::Reload => reload(app),
         // `poll_link_media` runs Offline All and closes the dialog.
         _ => Update::default(),
     }
+}
+
+/// Reload: look again for every missing file where the project names it. The rows that came back leave the list on the
+/// next pass; with none back, the dialog says so.
+fn reload(app: &mut FilmcraftApp) -> Update {
+    match app.session.execute("media.reloadMissing", json!({})) {
+        Ok(v) if v["back"].as_array().is_some_and(|back| !back.is_empty()) => Update { clear: true, ..Update::default() },
+        Ok(_) => Update { message: Some(tl!("The missing files are still not where the project names them.").into()), ..Update::default() },
+        Err(e) => Update { message: Some(e.to_string()), ..Update::default() },
+    }
+}
+
+/// While files are missing (not made offline on purpose), look for them on a worker thread every
+/// [`MISSING_LOOK_EVERY`] and as soon as the window comes to the front, so a drive plugged back in is noticed without a
+/// button: when one is back, run `media.reloadMissing`. A slow or absent drive never holds up the
+/// window, and a project with nothing missing starts no thread.
+pub(crate) fn poll_missing_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let focused = ctx.input(|i| i.focused);
+    let came_to_front = focused && !app.missing_watch.focused;
+    app.missing_watch.focused = focused;
+    if let Some(found) = app.missing_watch.look.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        app.missing_watch.look = None;
+        if found {
+            match app.session.execute("media.reloadMissing", json!({})) {
+                Ok(v) if v["back"].as_array().is_some_and(|back| !back.is_empty()) => {
+                    let back = v["back"].as_array().map_or(0, Vec::len);
+                    app.ui.status = if v["missing"] == json!(0) {
+                        tl!("All media is online.").into()
+                    } else {
+                        tlf!("{n} missing file(s) found again.", n = back).to_string()
+                    };
+                }
+                Ok(_) => {}
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+    }
+    if app.missing_watch.look.is_some() {
+        return;
+    }
+    let paths = filmcraft_engine::relink::missing_paths(&app.session);
+    if paths.is_empty() {
+        return;
+    }
+    let now = std::time::Instant::now();
+    if came_to_front || app.missing_watch.last.is_none_or(|last| now.duration_since(last) >= MISSING_LOOK_EVERY) {
+        app.missing_watch.last = Some(now);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let spawned = std::thread::Builder::new().name("missing-media-look".into()).spawn(move || {
+            let _ = tx.send(paths.iter().any(|path| std::fs::metadata(path).is_ok()));
+        });
+        if spawned.is_ok() {
+            app.missing_watch.look = Some(rx);
+        }
+    }
+    ctx.request_repaint_after(MISSING_LOOK_EVERY);
+}
+
+/// How often [`poll_missing_media`] looks for missing files.
+const MISSING_LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// [`poll_missing_media`]'s state: the look running, when the last one started, and whether the window had the focus.
+#[derive(Default)]
+pub(crate) struct MissingWatch {
+    look: Option<std::sync::mpsc::Receiver<bool>>,
+    last: Option<std::time::Instant>,
+    focused: bool,
 }
 
 fn search(app: &mut FilmcraftApp, params: Value) -> Update {

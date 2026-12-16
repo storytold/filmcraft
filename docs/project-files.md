@@ -636,6 +636,7 @@ are recorded as this build reads their files.
 | `media.search {folder, item?, exactName?=true}` | ranked candidates with `ok`, `identityMatch`, `problems` |
 | `media.replaceFootage {item, path}` | force relink (Replace Footage); still checks Script marks |
 | `media.offlineAll` | close the dialog and leave the rest offline |
+| `media.reloadMissing` | look again for every missing file at the path the project names, as after a drive is plugged back in; reads the files found anew and returns `{back: [item], missing: n}`. Not an undo step; media made offline on purpose stays offline. Link Media's Reload button runs it, and while files are missing the app runs it by itself when one of them is there again (it looks every two seconds and when the window comes to the front) |
 
 `match` selects which properties must agree. Each defaults as shown:
 
@@ -669,7 +670,7 @@ Link Media dialog automation ids: `linkMedia.row.<n>`,
 `linkMedia.match.<fileName|extension|clipId|duration|mediaStart|metadata>`, `linkMedia.alignTimecode`,
 `linkMedia.relinkOthers`, `linkMedia.folder`, `linkMedia.browse`, `linkMedia.exactName`,
 `linkMedia.search`, `linkMedia.candidate.<n>`, `linkMedia.preview`, `linkMedia.link`,
-`linkMedia.locate`, `linkMedia.offline`, `linkMedia.offlineAll`, `linkMedia.cancel`,
+`linkMedia.locate`, `linkMedia.reload`, `linkMedia.offline`, `linkMedia.offlineAll`, `linkMedia.cancel`,
 `linkMedia.scriptMarks.cancel`, `linkMedia.scriptMarks.confirm`.
 Make Offline: `makeOffline.deleteFiles.keep|delete`, `makeOffline.ok|cancel`. In the Project panel, offline items get a
 broken-link badge (`project.item.<id>.offline` in Icon and List view), and items with a proxy get
