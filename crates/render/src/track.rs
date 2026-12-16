@@ -538,13 +538,17 @@ mod tests {
     /// A weakly textured moving subject inside a mask and a stronger independently moving patch
     /// near its edge. The test owns the scene generation; no external media or fixture is used.
     fn frame_with_edge_distractor(t: f64) -> Gray {
+        frame_with_edge_distractor_at(t, 205.0)
+    }
+
+    fn frame_with_edge_distractor_at(t: f64, patch_center_x: f64) -> Gray {
         let (w, h) = (320, 240);
         let px = (0..w * h)
             .into_par_iter()
             .map(|i| {
                 let p = Vec2::new((i % w) as f64, (i / w) as f64);
                 let subject = p - Vec2::new(150.0 + 2.0 * t, 120.0 - t);
-                let patch = p - Vec2::new(205.0 - 3.0 * t, 120.0 + 2.0 * t);
+                let patch = p - Vec2::new(patch_center_x - 3.0 * t, 120.0 + 2.0 * t);
                 if subject.length() < 31.0 {
                     0.5 + 0.12 * (texture(subject.x + 200.0, subject.y + 300.0) - 0.5)
                 } else if patch.x.abs() < 23.0 && patch.y.abs() < 23.0 {
@@ -607,8 +611,10 @@ mod tests {
 
     #[test]
     fn mask_tracking_prefers_inner_subject_over_edge_distractor() {
-        let a = Prepared::new(frame_with_edge_distractor(0.0));
-        let b = Prepared::new(frame_with_edge_distractor(1.0));
+        // The 68px mask has a 43.52px core radius; at t=1 the patch's nearest point is 49px away,
+        // inside the mask but outside the core, while the 31px-radius subject stays inside it.
+        let a = Prepared::new(frame_with_edge_distractor_at(0.0, 225.0));
+        let b = Prepared::new(frame_with_edge_distractor_at(1.0, 225.0));
         let region = circle(Vec2::new(150.0, 120.0), 68.0);
         let expected = Affine::translate(2.0, -1.0);
         let core = mask_core_features(a.base(), &region);
