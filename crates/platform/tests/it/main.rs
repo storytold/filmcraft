@@ -11,3 +11,4 @@ mod nvenc_hevc_probe;
 mod nvenc_rgba_input;
 mod qsv_export;
 mod videotoolbox;
+mod videotoolbox_prores;

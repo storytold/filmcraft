@@ -860,6 +860,66 @@ impl VideoDecoder for ProResDecoder {
     }
 }
 
+/// What a hardware decoder needs from the header of a ProRes 422 frame to hand back the picture
+/// [`ProResDecoder`] would: its size and the colour description, read the way the software decoder
+/// reads it. `None` for what hardware decoding is not used for: 4:4:4, an alpha plane, two fields,
+/// or a frame that does not parse.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProRes422Header {
+    pub width: u32,
+    pub height: u32,
+    pub color: filmcraft_color::ColorInfo,
+}
+
+/// See [`ProRes422Header`].
+pub fn prores_422_header(sample: &[u8]) -> Option<ProRes422Header> {
+    use craft_video::prores::{AlphaType, ChromaFormat, FrameHeader, Interlace};
+    let (h, _, _) = FrameHeader::parse(sample).ok()?;
+    if h.chroma != ChromaFormat::Yuv422 || h.alpha != AlphaType::None || h.interlace != Interlace::Progressive {
+        return None;
+    }
+    let mut color = filmcraft_color::ColorInfo::REC709;
+    if let Some(m) = filmcraft_color::Matrix::from_code(h.color.matrix) {
+        color.matrix = m;
+    }
+    if let Some(t) = filmcraft_color::Transfer::from_code(h.color.transfer) {
+        color.transfer = t;
+    }
+    Some(ProRes422Header { width: u32::from(h.width), height: u32::from(h.height), color })
+}
+
+#[cfg(test)]
+mod prores_header_tests {
+    use super::*;
+    use craft_video::prores::{ChromaFormat, Encoder, Frame, Profile};
+
+    fn frame_of(profile: Profile, chroma: ChromaFormat, alpha: bool) -> Vec<u8> {
+        let mut f = Frame::new(64, 32, chroma, 10, alpha).unwrap();
+        f.y.fill(512);
+        f.cb.fill(512);
+        f.cr.fill(512);
+        Encoder::new(profile, 64, 32).encode(&f).unwrap()
+    }
+
+    #[test]
+    fn a_progressive_422_frame_reports_its_size_and_the_software_decoders_colour() {
+        let sample = frame_of(Profile::Hq, ChromaFormat::Yuv422, false);
+        let h = prores_422_header(&sample).expect("422 without alpha");
+        assert_eq!((h.width, h.height), (64, 32));
+        let mut sw = ProResDecoder;
+        let decoded = sw.decode(&sample, 0).unwrap().remove(0);
+        assert_eq!(h.color, decoded.frame.color);
+    }
+
+    #[test]
+    fn what_hardware_decoding_is_not_used_for_has_no_header() {
+        assert!(prores_422_header(&frame_of(Profile::P4444, ChromaFormat::Yuv444, false)).is_none());
+        assert!(prores_422_header(&frame_of(Profile::P4444, ChromaFormat::Yuv444, true)).is_none());
+        assert!(prores_422_header(&[0; 40]).is_none());
+        assert!(prores_422_header(&[]).is_none());
+    }
+}
+
 pub fn prores_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
     matches!(e.codec, CodecConfig::ProRes { .. }).then(|| Ok(Box::new(ProResDecoder) as Box<dyn VideoDecoder>))
 }
