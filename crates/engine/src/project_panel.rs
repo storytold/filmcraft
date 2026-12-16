@@ -30,13 +30,13 @@ use serde_json::{Value, json};
 use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_project_selection, item_p, str_p, u64_p};
 use crate::{Result, Session};
 
-/// Retain an item and its bounded parent chain so an uncut subclip or Timeline clip cannot be
-/// disconnected when another Project-panel item is cut. The local seen-set also stops malformed
-/// cyclic project data without looping.
+/// Retain an item and its whole parent chain so an uncut subclip or Timeline clip cannot be
+/// disconnected when another Project-panel item is cut. The local seen-set stops malformed
+/// cyclic project data without looping, however deep the chain is.
 fn retain_item_and_parents(project: &Project, start: ItemId, retained: &mut BTreeSet<ItemId>) {
     let mut id = start;
     let mut seen = BTreeSet::new();
-    for _ in 0..16 {
+    loop {
         if !seen.insert(id) {
             break;
         }

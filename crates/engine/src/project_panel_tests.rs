@@ -477,6 +477,33 @@ fn project_cut_retains_the_complete_parent_chain_of_an_uncut_nested_subclip() {
 }
 
 #[test]
+fn project_cut_retains_a_parent_chain_deeper_than_sixteen_subclips() {
+    let mut s = demo();
+    let root = media(&s)[0];
+    let mut chain = vec![root];
+    for depth in 0..20 {
+        let parent = *chain.last().unwrap();
+        let id = std::sync::Arc::make_mut(&mut s.project).add_item(
+            &format!("Nested {depth}"),
+            Label::Iris,
+            ItemKind::Subclip { parent, range: TimeRange::new(Tick::ZERO, Tick(100)), restrict_trims: false },
+            None,
+        );
+        chain.push(id);
+    }
+    let leaf = *chain.last().unwrap();
+
+    // cut every ancestor but not the leaf: the leaf must still resolve all the way up
+    s.state.project_selection = chain[..chain.len() - 1].to_vec();
+    s.execute("project.cut", json!({})).unwrap();
+
+    for id in &chain {
+        assert!(s.project.item(*id).is_some(), "ancestor {id:?} of the uncut leaf must remain");
+    }
+    assert!(s.project.item(leaf).is_some());
+}
+
+#[test]
 fn select_all_in_a_bin_skips_closed_bins_and_other_bins() {
     // #456: Cmd+A in the Project panel selected every item in the project, closed bins included
     let mut s = demo();
