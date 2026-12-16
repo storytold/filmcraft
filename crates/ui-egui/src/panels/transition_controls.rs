@@ -214,11 +214,15 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
         });
         Divider::horizontal().show(ui);
         let plateau = x.effect.effect == "plateau_wipe";
+        let slide = x.effect.effect == "slide";
         for pd in def.map(|d| d.params.as_slice()).unwrap_or(&[]) {
             if plateau && pd.id != "style" && plateau_step_field(pd.id) == plateau_lift(&x.effect) {
                 continue;
             }
             if x.effect.effect == "stretch_wipe" && pd.id == "angle" && !matches!(x.effect.param("direction").map(|p| &p.value), Some(Choice(STRETCH_CUSTOM))) {
+                continue;
+            }
+            if slide && pd.id == "amplitude" && !filmcraft_engine::project::vtransition::slide_overshoots(&x.effect) {
                 continue;
             }
             if radial && ((iris && pd.id == "corner") || (!iris && matches!(pd.id, "center" | "angle" | "roundness"))) {
@@ -229,6 +233,7 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
             let mut reset = false;
             let mut field = Field::new(label.to_string());
             if (x.effect.effect == "flicker" && matches!(pd.id, "hold_frames" | "blend"))
+                || (slide && pd.id == "amplitude")
                 || (iris && matches!(pd.id, "center" | "roundness"))
                 || (plateau && matches!(pd.id, "lift_a" | "lift_b"))
             {
@@ -243,7 +248,7 @@ fn fields(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: TransitionId, key: &'st
                         > 0;
                 });
             }
-            let disabled = plateau && pd.id == "motion_blur" && matches!(x.effect.param("blur_enabled").map(|p| &p.value), Some(Bool(false)));
+            let disabled = (plateau || slide) && pd.id == "motion_blur" && matches!(x.effect.param("blur_enabled").map(|p| &p.value), Some(Bool(false)));
             let draw = |ui: &mut egui::Ui| {
                 field.show(ui, |ui, _| {
                     let target = super::effect_controls::values::ParamTarget::Transition { id, key, bound_center: iris };

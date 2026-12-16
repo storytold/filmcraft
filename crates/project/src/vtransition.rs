@@ -91,6 +91,12 @@ fn direction() -> ParamDef {
 fn motion_blur() -> ParamDef {
     num("motion_blur", "Motion Blur", 50.0, 100.0, "%")
 }
+
+/// A Slide saved without a path uses its original ease-in/out motion.
+pub fn slide_overshoots(effect: &crate::EffectInstance) -> bool {
+    matches!(effect.param("path").map(|p| &p.value), Some(crate::ParamValue::Choice(1)))
+}
+
 fn seed() -> ParamDef {
     range("seed", "Random Seed", 1.0, 0.0, 9999.0, "")
 }
@@ -308,7 +314,19 @@ pub(crate) fn video_transition_defs() -> Vec<EffectDef> {
         ),
         tr("push", "Push", SLIDE, m, vec![direction(), motion_blur()]),
         tr("roll", "Roll", SLIDE, m, vec![direction(), motion_blur()]),
-        tr("slide", "Slide", SLIDE, m, vec![direction(), motion_blur()]),
+        tr(
+            "slide",
+            "Slide",
+            SLIDE,
+            m,
+            vec![
+                ch("path", "Path", &["Ease In/Out", "Overshoot"], 1),
+                ch("direction", "Direction", DIR_OPTS, 0),
+                num("amplitude", "Amplitude", 70.0, 100.0, "%"),
+                b("blur_enabled", "Enable Motion Blur", true),
+                num("motion_blur", "Motion Blur", 65.0, 100.0, "%"),
+            ],
+        ),
         tr("split", "Split", SLIDE, m, vec![ch("orientation", "Orientation", AXIS_OPTS, 0), motion_blur()]),
         tr("stretch", "Stretch", SLIDE, m, vec![direction()]),
         tr("whip", "Whip", SLIDE, m, vec![direction(), num("blur", "Blur", 80.0, 100.0, "%")]),
