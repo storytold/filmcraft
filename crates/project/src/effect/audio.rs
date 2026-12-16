@@ -163,10 +163,16 @@ fn notch_filter() -> Vec<ParamDef> {
         ["n5_on", "n5_freq", "n5_gain"],
         ["n6_on", "n6_freq", "n6_gain"],
     ];
+    // #6500: defaults read from the reference's panel, all six on at the odd harmonics of 60 Hz hum
+    // (`EffectInstance::missing_value` keeps a saved instance without `n*_on` off)
+    let gains = [-25.0, -18.0, -12.0, -8.0, -3.0, -2.0];
     let mut v = Vec::new();
     for (k, i) in ids.iter().enumerate() {
         let name = ["Notch 1", "Notch 2", "Notch 3", "Notch 4", "Notch 5", "Notch 6"][k];
-        v.extend(group(name, vec![b(i[0], "On", false), hz(i[1], "Frequency", 60.0 * (k + 1) as f64, 20.0, 20000.0), db(i[2], "Gain", -30.0, -90.0, 0.0)]));
+        v.extend(group(
+            name,
+            vec![b(i[0], "On", true), hz(i[1], "Frequency", 60.0 * (2 * k + 1) as f64, 20.0, 20000.0), db(i[2], "Gain", gains[k], -90.0, 0.0)],
+        ));
     }
     v.push(ch("width", "Notch Width", &["Narrow", "Very Narrow", "Super Narrow"], 0));
     v
@@ -189,7 +195,7 @@ fn fft_filter() -> Vec<ParamDef> {
         let name = ["Point 1", "Point 2", "Point 3", "Point 4", "Point 5", "Point 6", "Point 7", "Point 8"][k];
         v.extend(group(name, vec![hz(i[0], "Frequency", freqs[k], 20.0, 20000.0), db(i[1], "Gain", 0.0, -60.0, 20.0)]));
     }
-    v.push(ch("interp", "Interpolation", &["Linear", "Smooth"], 1));
+    v.push(ch("interp", "Interpolation", &["Linear", "Smooth"], 0));
     v
 }
 
@@ -328,8 +334,8 @@ pub(super) fn defs() -> Vec<EffectDef> {
         audio("graphic_eq", "Graphic Equalizer (10 Bands)", A_FILTER, geq(&GEQ10_LABELS)),
         audio("graphic_eq_20", "Graphic Equalizer (20 Bands)", A_FILTER, geq(&GEQ20_LABELS)),
         audio("graphic_eq_30", "Graphic Equalizer (30 Bands)", A_FILTER, geq(&GEQ30_LABELS)),
-        audio("highpass", "Highpass", A_FILTER, vec![fs("cutoff", "Cutoff", 80.0, (20.0, 20000.0), (20.0, 2000.0), "Hz", 0)]),
-        audio("lowpass", "Lowpass", A_FILTER, vec![fs("cutoff", "Cutoff", 8000.0, (20.0, 20000.0), (500.0, 20000.0), "Hz", 0)]),
+        audio("highpass", "Highpass", A_FILTER, vec![fs("cutoff", "Cutoff", 1495.0, (20.0, 20000.0), (20.0, 2000.0), "Hz", 0)]),
+        audio("lowpass", "Lowpass", A_FILTER, vec![fs("cutoff", "Cutoff", 1495.0, (20.0, 20000.0), (500.0, 20000.0), "Hz", 0)]),
         audio("notch", "Notch Filter", A_FILTER, notch_filter()),
         audio("parametric_eq", "Parametric Equalizer", A_FILTER, parametric_eq()),
         audio(

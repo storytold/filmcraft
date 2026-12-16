@@ -4050,6 +4050,12 @@ fn build() -> Vec<CommandSpec> {
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.setParam", "no such effect on clip"))?;
+                    if !e.param_applies(&pid) {
+                        return Err(bad(
+                            "effects.setParam",
+                            format!("`{pid}` applies to new Lens Distortion instances only; this one was saved before it existed and ignores it"),
+                        ));
+                    }
                     // Warp Stabilizer runs only while its Stabilize flag is set: changing any other
                     // parameter stops the analysis (the caller cancels the job) and needs the
                     // Stabilize button again, as Premiere does.
@@ -4165,6 +4171,12 @@ fn build() -> Vec<CommandSpec> {
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.toggleAnimation", "no such effect"))?;
+                    if !e.param_applies(&pid) {
+                        return Err(bad(
+                            "effects.toggleAnimation",
+                            format!("`{pid}` applies to new Lens Distortion instances only; this one was saved before it existed and ignores it"),
+                        ));
+                    }
                     // a parameter an older instance lacks (added to the effect later) starts from the
                     // value it renders with (`missing_value`), without touching an existing one
                     if p.get("mask").is_none_or(Value::is_null)
@@ -4173,7 +4185,12 @@ fn build() -> Vec<CommandSpec> {
                     {
                         e.params.insert(pid.clone(), filmcraft_project::Param::new(v));
                     }
+                    // Fill Alpha has no stopwatch. Other effects keep their existing command behavior.
+                    let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
                     let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?;
+                    if fill_alpha && !prm.is_animated() {
+                        return Err(bad("effects.toggleAnimation", format!("`{pid}` cannot be animated")));
+                    }
                     prm.toggle_animation(mt);
                     if let Some(interp) = interp
                         && let Some(key) = prm.keyframes.first_mut()
@@ -4608,11 +4625,25 @@ fn build() -> Vec<CommandSpec> {
 fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, frame: (u32, u32), source: (u32, u32), mt: Tick) -> bool {
     let Some(d) = e.def() else { return false };
     let mut fresh = d.instance();
+    if e.effect == "light_leaks" && !e.uses_light_leak_washes() {
+        for pd in &d.params {
+            if let Some(param) = fresh.params.get_mut(pd.id) {
+                param.value = e.missing_value(pd).clone();
+            }
+        }
+    }
+    if e.effect == "fft_filter"
+        && !e.uses_linear_fft_hz()
+        && let Some(pd) = d.param("interp")
+        && let Some(param) = fresh.params.get_mut(pd.id)
+    {
+        param.value = e.missing_value(pd).clone();
+    }
     resolve_auto_points(&mut fresh, if d.intrinsic { frame } else { source }, source);
     let mut any = false;
     for (id, prm) in fresh.params {
         // a hidden flag such as `reference_sign` is not a parameter: it stays as the instance has it
-        if only.is_some_and(|o| o != id) || d.param(&id).is_none() {
+        if only.is_some_and(|o| o != id) || d.param(&id).is_none() || !e.param_applies(&id) {
             continue;
         }
         any = true;
@@ -4692,10 +4723,14 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         } else {
             None
         };
+        let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
         match op {
             "add" => {
-                // toggle: remove if a keyframe sits at the playhead, else add
+                // Toggle an existing key off even on Fill Alpha, which otherwise takes no keys.
+                if fill_alpha && !prm.keyframes.iter().any(|k| k.time == mt_now) {
+                    return Err(bad("keyframe", format!("`{pid}` cannot be animated")));
+                }
                 let added = !prm.remove_keyframe_at(mt_now);
                 if added {
                     prm.add_keyframe(mt_now);
@@ -5317,6 +5352,9 @@ fn set_transition_params(e: &mut filmcraft_project::EffectInstance, params: &Val
     for (k, v) in obj {
         let pd = def.param(k).ok_or_else(|| bad(cmd, format!("`{}` has no param `{k}`", def.name)))?;
         let val = match (&pd.kind, v) {
+            (K::Float { .. }, Value::Number(n)) if k == "tile_count" && e.effect == "mosaic_transition" => {
+                V::Float(n.as_f64().ok_or_else(|| bad(cmd, "invalid tile count"))?.round())
+            }
             (K::Choice(opts), Value::String(sv)) => {
                 V::Choice(opts.iter().position(|o| o.eq_ignore_ascii_case(sv)).ok_or_else(|| bad(cmd, format!("`{k}` must be one of {opts:?}")))? as u32)
             }
@@ -5324,8 +5362,12 @@ fn set_transition_params(e: &mut filmcraft_project::EffectInstance, params: &Val
         };
         let val = match (&pd.kind, val) {
             (K::Choice(opts), V::Choice(c)) if c as usize >= opts.len() => return Err(bad(cmd, format!("`{k}` must be < {}", opts.len()))),
-            // Seeds and frame holds are discrete. Other zero-decimal controls can still have meaningful fractions.
-            (K::Float { min, max, .. }, V::Float(f)) if k == "seed" || (e.effect == "flicker" && k == "hold_frames") => V::Float(f.round().clamp(*min, *max)),
+            // Counts are discrete. Other zero-decimal controls can still have meaningful fractions.
+            (K::Float { min, max, .. }, V::Float(f))
+                if k == "seed" || matches!((e.effect.as_str(), k.as_str()), ("flicker", "hold_frames") | ("roll_3d", "rolls")) =>
+            {
+                V::Float(f.round().clamp(*min, *max))
+            }
             (K::Float { min, max, .. }, V::Float(f)) => V::Float(f.clamp(*min, *max)),
             (_, v) => v,
         };

@@ -202,6 +202,14 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 set_if_changed(d, "stereo_in", if stereo { 1.0 } else { 0.0 });
             },
         },
+        "fft_filter" => Mapping {
+            dsp: "fft_filter",
+            preroll: |_, _| direct_preroll("fft_filter"),
+            apply: |d, e, t| {
+                direct(d, e, t);
+                set_if_changed(d, filmcraft_project::effect::FFT_LINEAR_HZ, if e.uses_linear_fft_hz() { 1.0 } else { 0.0 });
+            },
+        },
         "surround_reverb" => {
             Mapping { dsp: "surround_reverb", preroll: |e, t| (e.f64_at("decay", t) + e.f64_at("predelay", t) / 1000.0).clamp(0.12, 8.0), apply: direct }
         }
@@ -220,7 +228,6 @@ pub const DIRECT: &[(&str, &str, f64)] = &[
     ("dynamics_rack", "dynamics_rack", 1.0),
     ("multiband_compressor", "multiband_compressor", 1.0),
     ("tube_compressor", "tube_compressor", 1.5),
-    ("fft_filter", "fft_filter", 0.1),
     ("graphic_eq", "graphic_eq_10", 0.1),
     ("graphic_eq_20", "graphic_eq_20", 0.1),
     ("graphic_eq_30", "graphic_eq_30", 0.1),
@@ -355,6 +362,9 @@ fn structure_hash(item: &TrackItem) -> u64 {
     for (e, m) in active(item) {
         e.effect.hash(&mut h);
         m.dsp.hash(&mut h);
+        if e.effect == "fft_filter" {
+            e.uses_linear_fft_hz().hash(&mut h);
+        }
     }
     h.finish()
 }
@@ -492,6 +502,29 @@ mod tests {
         assert!(pl.iter().zip(&sl).chain(pr.iter().zip(&sr)).all(|(a, b)| a.to_bits() == b.to_bits()), "a saved instance changed");
     }
 
+    /// #6500: the midpoint in Hz has the mean dB gain on a new linear curve.
+    /// An old linear curve still measures its intervals on a logarithmic axis.
+    #[test]
+    fn fft_filter_new_linear_curve_interpolates_in_hertz() {
+        use filmcraft_project::{ParamValue, effect::FFT_LINEAR_HZ};
+
+        let mut effect = filmcraft_project::find_effect("fft_filter").unwrap().instance();
+        effect.param_mut("p4_gain").unwrap().value = ParamValue::Float(6.0);
+        effect.param_mut("p5_freq").unwrap().value = ParamValue::Float(2400.0);
+        effect.param_mut("p5_gain").unwrap().value = ParamValue::Float(-12.0);
+        let gain = |e: &EffectInstance, frequency| configured(e, Tick::ZERO, 48_000).unwrap().response_db(frequency).unwrap();
+        let midpoint = gain(&effect, 1500.0);
+        let mean = (gain(&effect, 600.0) + gain(&effect, 2400.0)) * 0.5;
+        assert!((midpoint - mean).abs() < 0.01, "midpoint {midpoint}, end gains average {mean}");
+
+        let mut saved = effect.clone();
+        saved.params.remove(FFT_LINEAR_HZ);
+        assert!(gain(&saved, 1500.0) < midpoint - 2.0);
+        effect.param_mut("interp").unwrap().value = ParamValue::Choice(1);
+        saved.params.remove("interp");
+        assert_eq!(gain(&saved, 1500.0), gain(&effect, 1500.0), "saved instances missing Interpolation keep the earlier Smooth default");
+    }
+
     #[test]
     fn direct_mappings_match_dsp_parameters() {
         for &(pid, dsp, _) in DIRECT {
@@ -610,6 +643,36 @@ mod tests {
         }
         assert!(resp("hp_on", Bool(true), Some(("hp_freq", Float(10000.0)))) < -20.0);
         assert!(resp("lp_on", Bool(true), Some(("lp_freq", Float(100.0)))) < -20.0);
+    }
+
+    /// Level change (dB) of a steady tone at `hz` through `e`, measured on the second half second.
+    fn tone_db(e: &EffectInstance, hz: f64) -> f64 {
+        let mut fx = configured(e, Tick::ZERO, 48000).unwrap();
+        let n = 48000;
+        let x: Vec<f32> = (0..n).map(|i| (0.25 * (std::f64::consts::TAU * hz * i as f64 / 48000.0).sin()) as f32).collect();
+        let (mut l, mut r) = (x.clone(), x.clone());
+        fx.process(&mut [&mut l, &mut r]);
+        let rms = |v: &[f32]| (v.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
+        20.0 * (rms(&l[n / 2..]) / rms(&x[n / 2..])).log10()
+    }
+
+    /// #6500: a new Notch Filter starts with its notches on and cuts 60 Hz hum; an instance saved
+    /// before, without the on-fields, keeps passing it.
+    #[test]
+    fn new_notch_filter_cuts_hum_and_a_saved_one_does_not() {
+        let new = filmcraft_project::find_effect("notch").unwrap().instance();
+        let cut = tone_db(&new, 60.0);
+        assert!(cut < -10.0, "60 Hz through a new Notch Filter: {cut} dB");
+        let mut saved = new.clone();
+        saved.params.retain(|k, _| !k.ends_with("_on"));
+        let kept = tone_db(&saved, 60.0);
+        assert!(kept > cut + 10.0 && kept.abs() < 1.0, "60 Hz through a saved Notch Filter: {kept} dB");
+        // a saved preset that turns notch 2 on but omits where it sits keeps the old 120 Hz notch, not the new 180 Hz one
+        let mut sparse = saved.clone();
+        sparse.params.retain(|k, _| !k.starts_with('n'));
+        sparse.params.insert("n2_on".into(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Bool(true)));
+        let (at120, at180) = (tone_db(&sparse, 120.0), tone_db(&sparse, 180.0));
+        assert!(at120 < at180 - 10.0, "sparse preset notch 2: {at120} dB at 120 Hz, {at180} dB at 180 Hz");
     }
 
     /// #6467: a GuitarSuite or Loudness Meter saved before the defaults moved, without those fields,

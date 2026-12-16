@@ -1003,6 +1003,8 @@ fn export_shared(
 ) -> crate::Result<String> {
     crate::warn_marker_metadata_loss(project, seq, report);
     warn_mono_convolution_reverb(project, seq, report);
+    warn_saved_light_leaks(project, seq, report);
+    warn_saved_fft_curves(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
     let catalog = FilmCatalog;
@@ -1022,7 +1024,9 @@ fn export_shared(
 
 /// FCP7 XML and FCPXML hold the reference's directions (`film::effect::REFERENCE_SIGN`), as files
 /// from the reference do. An instance saved before FilmCraft took them (no flag) is written with
-/// its affected values negated, keyframes included, so the file shows the same picture. The flag
+/// its affected values negated, keyframes included, so the file turns the same way (for Lens
+/// Distortion the strength and decentering also differ, which the export warns about). Such a Lens
+/// Distortion is written with Fill Alpha off, as it renders. The flag
 /// itself is not written: these formats carry declared parameters only. OTIO keeps the whole
 /// instance, flag and all, and does not come through here.
 fn write_reference_signs(project: &mut shared::Project) {
@@ -1032,6 +1036,9 @@ fn write_reference_signs(project: &mut shared::Project) {
             for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
                 if matches!(e.params.get(film::effect::REFERENCE_SIGN).map(|p| &p.value), Some(shared::ParamValue::Bool(true))) {
                     continue;
+                }
+                if e.effect == "lens_distortion" {
+                    e.params.entry("fill_alpha".to_string()).or_insert_with(|| shared::Param::new(shared::ParamValue::Bool(false)));
                 }
                 for id in film::effect::reference_sign_params(&e.effect) {
                     let Some(p) = e.params.get_mut(*id) else { continue };
@@ -1047,8 +1054,8 @@ fn write_reference_signs(project: &mut shared::Project) {
 }
 
 /// The other half of [`write_reference_signs`]: FCP7 XML, FCPXML and Premiere projects hold the
-/// reference's directions, so every instance read from them carries the flag (and a Convolution
-/// Reverb the true-stereo flag; its mono sum has no values to turn round on the way out).
+/// reference's directions, so every instance read from them carries the flag. Convolution Reverb
+/// and Light Leaks also load with their current processing model.
 fn read_reference_signs(project: &mut film::Project) {
     for item in project.items.values_mut() {
         let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
@@ -1060,6 +1067,12 @@ fn read_reference_signs(project: &mut film::Project) {
                 // the reference keeps the channels of a Convolution Reverb apart (#6503)
                 if e.effect == "convolution_reverb" {
                     e.params.insert(film::effect::REFERENCE_STEREO.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+                if e.effect == "light_leaks" {
+                    e.params.insert(film::effect::REFERENCE_LIGHT_LEAKS.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+                if e.effect == "fft_filter" {
+                    e.params.insert(film::effect::FFT_LINEAR_HZ.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
             }
         }
@@ -1077,6 +1090,30 @@ fn warn_mono_convolution_reverb(project: &film::Project, seq: film::ItemId, repo
     });
     if mono {
         report.warn("A Convolution Reverb in this project sums its input to mono. This format cannot keep that: the file's reader keeps the channels apart. Use a FilmCraft project or OTIO to retain the mono sum.");
+    }
+}
+
+fn warn_saved_light_leaks(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let legacy = written_sequences(project, seq)
+        .into_iter()
+        .filter_map(|id| project.sequence(id))
+        .any(|q| q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| e.effect == "light_leaks" && !e.uses_light_leak_washes()));
+    if legacy {
+        report.warn("A saved Light Leaks effect will look different when this file is opened. Use a FilmCraft project or OTIO to keep its original look.");
+    }
+}
+
+fn warn_saved_fft_curves(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let legacy = written_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|q| {
+        q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| {
+            e.effect == "fft_filter"
+                && !e.uses_linear_fft_hz()
+                && e.param("interp")
+                    .is_none_or(|p| p.value == film::ParamValue::Choice(0) || p.keyframes.iter().any(|key| key.value == film::ParamValue::Choice(0)))
+        })
+    });
+    if legacy {
+        report.warn("A saved FFT Filter curve may change when this file is opened. Use a FilmCraft project or OTIO to keep its original sound.");
     }
 }
 
@@ -1358,12 +1395,79 @@ pub(crate) fn import_fcpxml(text: &str, opts: &crate::ImportOptions, report: &mu
     apply_fcpxml_adjust_conform(text, &mut imported, report);
     Ok(imported)
 }
+/// The sequences an export of `root` writes: `root` and the sequences nested in it, each once. The XML
+/// writers write a nested child at any depth, so the visited set is the only limit. A sequence nothing
+/// reachable uses is not written.
+fn lens_export_sequences(project: &film::Project, root: film::ItemId) -> Vec<&film::Sequence> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    let mut level = vec![root];
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        for id in level {
+            if !seen.insert(id) {
+                continue;
+            }
+            let Some(film::ItemKind::Sequence(s)) = project.item(id).map(|i| &i.kind) else { continue };
+            next.extend(s.all_tracks().flat_map(|t| &t.items).map(|it| it.item));
+            out.push(&**s);
+        }
+        level = next;
+    }
+    out
+}
+
+/// Warns about what a Lens Distortion loses in an FCP7 XML or FCPXML export of `seq` (#6510), in every
+/// sequence the file holds. An instance saved before the reference model has no flag: the file carries
+/// its values, but a file read back is a new instance, which bends and decentres by the reference
+/// model, so the picture differs. FCPXML also carries number parameters only, so Fill Alpha and Fill
+/// Color do not come through: a file read back has Fill Alpha on with a white fill. A missing Fill
+/// Alpha counts as off, as it renders.
+fn warn_lens_export_loss(project: &film::Project, seq: film::ItemId, fcpxml: bool, report: &mut crate::Report) {
+    let (mut picture, mut fill, mut animated_fill) = (0u32, 0u32, 0u32);
+    for e in lens_export_sequences(project, seq).into_iter().flat_map(|s| s.all_tracks()).flat_map(|t| &t.items).flat_map(|it| &it.effects) {
+        if e.effect != "lens_distortion" {
+            continue;
+        }
+        let used = |id: &str| e.param(id).is_some_and(|p| p.is_animated() || p.value.as_f64().is_some_and(|v| v != 0.0));
+        let old = !e.has_reference_flag();
+        let moves = ["curvature", "v_decentering", "h_decentering"].into_iter().any(used);
+        picture += u32::from(old && moves);
+        let alpha_off = e.param("fill_alpha").map_or(old, |p| p.value.as_bool() == Some(false));
+        // the stored colour and every key: a colour animated from white to red is tinted though its stored value is white
+        let tinted = e
+            .param("fill_color")
+            .is_some_and(|p| std::iter::once(&p.value).chain(p.keyframes.iter().map(|k| &k.value)).any(|v| v.as_color().is_some_and(|c| c != [1.0; 4])));
+        fill += u32::from(if old { moves } else { alpha_off || tinted });
+        animated_fill += u32::from(!old && tinted && e.param("fill_color").is_some_and(|p| p.is_animated()));
+    }
+    if picture > 0 {
+        report.push_n(
+            crate::Level::Warning,
+            "A Lens Distortion saved before FilmCraft matched the reference keeps its values in this file, but a file read back bends and decentres by the reference model: the picture differs.",
+            picture,
+        );
+    }
+    if fcpxml && fill > 0 {
+        report.push_n(crate::Level::Warning, "FCPXML cannot hold Lens Distortion's Fill Alpha or Fill Color: they come back as on and white.", fill);
+    }
+    // FCP7 XML keeps a static Fill Color, but writes no keys for a colour: it comes back as the stored value, not animated
+    if !fcpxml && animated_fill > 0 {
+        report.push_n(
+            crate::Level::Warning,
+            "FCP7 XML cannot hold Lens Distortion's animated Fill Color: the file keeps the stored colour without its keyframes.",
+            animated_fill,
+        );
+    }
+}
+
 pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
     let version = match opts.fcpxml_version {
         crate::FcpxmlVersion::V1_9 => craft_timeline::FcpxmlVersion::V1_9,
         crate::FcpxmlVersion::V1_10 => craft_timeline::FcpxmlVersion::V1_10,
         crate::FcpxmlVersion::V1_11 => craft_timeline::FcpxmlVersion::V1_11,
     };
+    warn_lens_export_loss(project, seq, true, report);
     let mut text = export_shared(project, seq, opts, version, report, craft_timeline::fcpxml::export_with_report_limit)?;
     write_fcpxml_adjust_conform(project, seq, &mut text);
     Ok(text)
@@ -1373,6 +1477,7 @@ pub(crate) fn import_fcp7(text: &str, opts: &crate::ImportOptions, report: &mut 
     import_shared(text, opts, report, craft_timeline::fcp7::import_with_report_limit)
 }
 pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
+    warn_lens_export_loss(project, seq, false, report);
     export_shared(project, seq, opts, Default::default(), report, craft_timeline::fcp7::export_with_report_limit)
 }
 
