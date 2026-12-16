@@ -510,6 +510,19 @@ fn mpeg2_bitstream_order(r: &dyn filmcraft_media::ByteReader, samples: &[craft_m
     }
 }
 
+/// [`mpeg2_bitstream_order`], where a picture that can't be read means stored order (`Ok(None)`):
+/// it fails when it is decoded, and the rest of the file, its sound too, still opens. Only a
+/// deferred read (bytes still loading) is an error, for the caller to retry.
+fn mpeg2_readable_order(name: &str, r: &dyn filmcraft_media::ByteReader, samples: &[craft_media::mxf::Sample]) -> crate::Result<Option<Vec<i64>>> {
+    match mpeg2_bitstream_order(r, samples) {
+        Err(e) if !filmcraft_media::pending::is_set() => {
+            log::warn!("{name}: {e}: using stored order");
+            Ok(None)
+        }
+        order => order,
+    }
+}
+
 /// Apply [`mpeg2_bitstream_order`] to a track being opened: when its index
 /// carries no usable temporal offsets, the presentation order comes from the
 /// picture headers instead (#5004). An excerpt cut with `ffmpeg -c copy`
@@ -526,7 +539,7 @@ fn apply_mpeg2_bitstream_order(
     if track.temporal_offsets || !matches!(track.codec, Codec::Mpeg2) {
         return Ok(false);
     }
-    match mpeg2_bitstream_order(reader, &track.samples)? {
+    match mpeg2_readable_order(name, reader, &track.samples)? {
         Some(pts) => {
             *vorder = vec![0; pts.len()];
             for (s, &d) in pts.iter().enumerate() {
@@ -1317,6 +1330,24 @@ mod tests {
         // parity), so the B fields cannot be placed and the track keeps stored order
         let heads = [(0u16, 1u8), (0, 2)].into_iter().chain((1..1024).map(|r| (r, 3))).map(|(r, t)| mpeg2_field_head(r, t, 1));
         assert_eq!(mpeg2_presentation_order(heads), None);
+    }
+
+    #[test]
+    fn unreadable_mpeg2_pictures_keep_stored_order_and_a_deferred_one_is_retried() {
+        let samples = [craft_media::mxf::Sample { offset: 0, size: 100, pts: 0, key: true, b_picture: false }];
+        let _ = filmcraft_media::pending::take();
+        assert_eq!(mpeg2_readable_order("t", &Failing, &samples).unwrap(), None);
+        struct Loading;
+        impl filmcraft_media::ByteReader for Loading {
+            fn len(&self) -> u64 {
+                1 << 20
+            }
+            fn read_at(&self, _: u64, _: &mut [u8]) -> std::io::Result<()> {
+                Err(filmcraft_media::pending::would_block())
+            }
+        }
+        assert!(mpeg2_readable_order("t", &Loading, &samples).is_err());
+        assert!(filmcraft_media::pending::take(), "the deferred read is left for the caller to retry");
     }
 
     #[test]
