@@ -1,6 +1,6 @@
 //! Build-time channel is distinct from a launch selector. A runtime environment cannot promote a stable build.
 
-pub use craft_nightly::BuildFlavor;
+pub use craft::nightly::BuildFlavor;
 
 pub const COMPILED: BuildFlavor = if cfg!(filmcraft_nightly_v1) { BuildFlavor::NightlyV1 } else { BuildFlavor::Stable };
 
