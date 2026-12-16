@@ -1002,6 +1002,17 @@ fn clamp_trim_linked(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Ed
     Ok(d)
 }
 
+/// How far a trim of `edge` moved the trimmed clip, from its range `before` and its length `after`:
+/// an edge already past the end of its media is pulled back to it, further than the delta asked for,
+/// so the reply names the move that was made. `fallback` when the clip is not found.
+fn applied_trim_delta(before: Option<TimeRange>, after: Option<Tick>, edge: Edge, fallback: Tick) -> Tick {
+    match (before, after, edge) {
+        (Some(b), Some(a), Edge::In) => b.duration - a,
+        (Some(b), Some(a), Edge::Out) => a - b.duration,
+        _ => fallback,
+    }
+}
+
 /// The delta `timeline.trim` would apply for `delta`, without editing anything: the Timeline's
 /// trim drag shows this, so the edge stops at the end of the media or the neighbouring clip
 /// instead of following the pointer past it (#653).
@@ -1550,6 +1561,7 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
     let rate = s.sequence_rate();
     let end = rate.snap_nearest(Tick(at.0.saturating_add(dur.0)));
     let at = rate.snap_nearest(at);
+    let end = sound_end_inside_media(v.is_none(), rate, (at, end), dur, full - sin);
     let dur = end - at;
     let ids = place_item(
         s,
@@ -1565,6 +1577,19 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
         },
     )?;
     Ok(json!({"clips": ids.iter().map(|c| c.0).collect::<Vec<_>>()}))
+}
+
+/// Where a placed clip that starts at `at` (on a frame) ends, given `end`, its end rounded to the
+/// nearest frame. A sound alone (`sound_only`) whose length is not a whole number of frames rounds
+/// up past the end of its media, which then holds silence: when the range asked for (`dur`) fits in
+/// the media left after the source In (`room`), it ends on the last frame inside the media instead.
+/// A picture, and a sound shorter than a frame, keep `end`.
+fn sound_end_inside_media(sound_only: bool, rate: FrameRate, (at, end): (Tick, Tick), dur: Tick, room: Tick) -> Tick {
+    if !sound_only || dur > room || end - at <= room {
+        return end;
+    }
+    let inside = rate.snap(Tick(at.0.saturating_add(room.0)));
+    if inside > at { inside } else { end }
 }
 
 /// Most items one `timeline.place` with `items` takes: a larger list is refused, not cut.
@@ -3639,7 +3664,8 @@ fn build() -> Vec<CommandSpec> {
                             }
                         }
                     }
-                    Ok(dd)
+                    let after = q.find_item(c).map(|(_, i)| i.duration);
+                    Ok(applied_trim_delta(before, after, edge, dd))
                 });
                 s.command_origin = outer;
                 Ok(json!({"delta": applied?.0}))

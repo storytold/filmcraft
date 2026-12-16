@@ -229,3 +229,54 @@ fn hostile_track_counts_are_an_error_not_a_crash() {
     assert!(ensure_audio_tracks(&mut p, seq, 0, 1_000_000, "test").is_err());
     assert!(ensure_audio_tracks(&mut p, ItemId(u64::MAX), 0, 1, "test").is_err());
 }
+
+/// A sound whose length is not a whole number of frames (the score: 60 s at 23.976) used to be
+/// placed one rounded-up frame long, past the end of its media, and a later trim of its Out edge
+/// then pulled the edge back to the media end while replying with the smaller delta it was asked
+/// for. The clip now ends inside its media, and the trim replies with how far the edge moved.
+#[test]
+fn placed_sound_ends_inside_its_media_and_trim_replies_the_delta_it_applied() {
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Score", "fps": 23.976, "video": 1, "audio": 1})).unwrap();
+    let rate = s.sequence_rate();
+    let music = s.project.items.values().find(|i| i.name == "Ambient_Score.wav").map(|i| i.id).unwrap();
+    let media = s.project.item(music).unwrap().duration();
+    assert_ne!(rate.snap(media), media, "fixture: the score is not a whole number of frames long");
+    let placed = s.execute("timeline.place", json!({"item": music.0, "track": "A1", "time": 0})).unwrap();
+    let clip = filmcraft_project::ClipId(placed["clips"][0].as_u64().unwrap());
+    let get = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    let first = get(&s);
+    assert!(first.source_out() <= media, "the clip ends at {:?}, past its media's end {media:?}", first.source_out());
+    assert_eq!(rate.snap(first.end()), first.end(), "a placed clip still ends on a frame");
+    for delta in [Tick(-1_234_567_891), rate.tick_of(2)] {
+        let before = get(&s);
+        let r = s.execute("timeline.trim", json!({"clip": clip.0, "edge": "out", "mode": "regular", "delta": delta.0})).unwrap();
+        let after = get(&s);
+        assert_eq!(Tick(r["delta"].as_i64().unwrap()), after.end() - before.end(), "trim by {delta:?}: the reply is the move made");
+        assert!(after.source_out() <= media, "trim by {delta:?} ends at {:?}, past {media:?}", after.source_out());
+    }
+}
+
+/// A sound clip saved by an earlier build one rounded-up frame past the end of its media: a trim of
+/// its Out edge pulls the edge back to the media end, further than the delta asked for, and the
+/// reply names that move, not the delta asked for.
+#[test]
+fn trim_of_a_sound_past_its_media_replies_the_move_it_made() {
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Score", "fps": 23.976, "video": 1, "audio": 1})).unwrap();
+    let rate = s.sequence_rate();
+    let music = s.project.items.values().find(|i| i.name == "Ambient_Score.wav").map(|i| i.id).unwrap();
+    let media = s.project.item(music).unwrap().duration();
+    let placed = s.execute("timeline.place", json!({"item": music.0, "track": "A1", "time": 0})).unwrap();
+    let clip = filmcraft_project::ClipId(placed["clips"][0].as_u64().unwrap());
+    let seq = active(&s);
+    let (_, it) = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap();
+    it.duration = rate.snap_nearest(media);
+    let get = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    assert!(get(&s).source_out() > media, "fixture: the clip ends past its media");
+    let before = get(&s);
+    let r = s.execute("timeline.trim", json!({"clip": clip.0, "edge": "out", "mode": "regular", "delta": -1_234_567_891})).unwrap();
+    let after = get(&s);
+    assert_eq!(after.source_out(), media, "the trim pulls the edge back to the media end");
+    assert_eq!(Tick(r["delta"].as_i64().unwrap()), after.end() - before.end(), "the reply is the move made");
+}
