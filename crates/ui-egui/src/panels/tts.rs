@@ -331,7 +331,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                         });
                         // The caption above, then the slider and its number at the end of one line, the step's decimals ("1.00×")
                         Field::new(tl!("Pace")).layout(FieldLayout::Above).show(ui, |ui, _| {
-                            SliderField::new(tl!("Pace"), Bind::bound(&mut d.pace), filmcraft_tts::MIN_PACE..=filmcraft_tts::MAX_PACE)
+                            SliderField::new(tl!("Pace"), Bind::bound(&mut d.pace), filmcraft_tts::MIN_PACE..=filmcraft_tts::MAX_PACE).select_on_focus()
                                 .step(0.05).unit("×").layout(SliderFieldLayout::Inline).field_decimals(FieldDecimals::Step).thumb(SliderThumb::Tab)
                                 .marks_labelled([(0.5, "0.5×"), (1.0, "1×"), (2.0, "2×")]).automation_key("tts.pace").show(ui);
                         });

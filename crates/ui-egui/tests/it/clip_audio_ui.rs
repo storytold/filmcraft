@@ -4,7 +4,7 @@
 //!
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the tests also render the UI with wgpu and write PNGs there.
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls, save_shot, with_shots};
+use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls, reveal_in_panel, save_shot, with_shots};
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable;
 use filmcraft_project::{ClipId, TrackItem};
@@ -393,4 +393,95 @@ fn a_shift_drag_moves_a_trimmed_off_keyframe_beside_the_playhead() {
     let by = d.level(clips[1]).0 - still;
     let moved: Vec<f64> = keys(&d).iter().zip(&before).map(|(a, b)| a - b).collect();
     assert!(by < -1.0 && moved.iter().zip([0.0, by, by]).all(|(a, b)| (a - b).abs() < 1e-6), "{moved:?}, the other clip by {by}");
+}
+
+/// The Level field is typed into as a plain number, in Properties and in Effect Controls: the edit starts without
+/// " dB", so a sum typed after the number is worked out (-6 and "+2" give -4), and the unit is back once the value is
+/// entered.
+#[test]
+fn the_level_field_is_typed_as_a_plain_number_that_takes_a_sum() {
+    for (panel, field) in [("Properties", "properties.volume.level.value"), ("EffectControls", "effectControls.volume.level")] {
+        let (mut d, pair) = Driver::demo(&[panel]);
+        d.exec("timeline.select", json!({"clips": [pair.audio]}));
+        d.exec("effects.setParam", json!({"clip": pair.audio, "effect": "volume", "param": "level", "value": -6.0}));
+        d.frames(3);
+        if panel == "EffectControls" {
+            reveal_in_effect_controls(&mut d, field, Driver::rect);
+        }
+        let shown = |d: &mut Driver| d.find_element(field).map(|e| e["value"].to_string()).unwrap_or_else(|| panic!("no element {field}"));
+        assert!(shown(&mut d).contains("dB"), "{panel}: at rest the field shows its unit: {}", shown(&mut d));
+        d.ok("ui.click", json!({"id": field}));
+        d.frames(2);
+        assert!(d.harness.ctx.text_edit_focused(), "{panel}: the click starts an edit");
+        let editing = shown(&mut d);
+        assert!(editing.contains("-6"), "{panel}: the edit starts from the number: {editing}");
+        assert!(!editing.contains("dB"), "{panel}: and without its unit: {editing}");
+        d.ok("ui.key", json!({"key": "End"}));
+        d.ok("ui.type", json!({"text": "+2"}));
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(3);
+        assert!((d.level(pair.audio).0 - -4.0).abs() < 1e-6, "{panel}: -6 + 2 is entered as -4, not {}", d.level(pair.audio).0);
+        assert!(shown(&mut d).contains("dB"), "{panel}: the unit is back: {}", shown(&mut d));
+    }
+}
+
+/// An angle in Effect Controls is typed as a plain number, as the other number fields are: the edit starts without the
+/// degree sign, so a sum typed after the number is worked out (30 and "+2" give 32).
+#[test]
+fn an_angle_in_effect_controls_is_typed_as_a_plain_number_that_takes_a_sum() {
+    const FIELD: &str = "effectControls.motion.rotation";
+    let (mut d, pair) = Driver::demo(&["EffectControls"]);
+    d.exec("timeline.select", json!({"clips": [pair.video]}));
+    d.exec("effects.setParam", json!({"clip": pair.video, "effect": "motion", "param": "rotation", "value": 30.0}));
+    d.frames(3);
+    reveal_in_effect_controls(&mut d, FIELD, Driver::rect);
+    let shown = |d: &mut Driver| d.find_element(FIELD).map(|e| e["value"].to_string()).unwrap_or_else(|| panic!("no element {FIELD}"));
+    let rotation = |d: &Driver| d.item(pair.video).effect("motion").unwrap().param("rotation").unwrap().value.as_f64().unwrap();
+    assert!(shown(&mut d).contains('°'), "at rest the field shows its unit: {}", shown(&mut d));
+    d.ok("ui.click", json!({"id": FIELD}));
+    d.frames(2);
+    assert!(d.harness.ctx.text_edit_focused(), "the click starts an edit");
+    let editing = shown(&mut d);
+    assert!(editing.contains("30") && !editing.contains('°'), "the edit starts from the number, without its unit: {editing}");
+    d.ok("ui.key", json!({"key": "End"}));
+    d.ok("ui.type", json!({"text": "+2"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+    assert!((rotation(&d) - 32.0).abs() < 1e-6, "30 + 2 is entered as 32, not {}", rotation(&d));
+    assert!(shown(&mut d).contains('°'), "the unit is back: {}", shown(&mut d));
+}
+
+/// A mouse press on the Level value selects it for typing: a number typed next replaces the level,
+/// also a negative one, and text starting with + * / is a sum on the level that was there.
+#[test]
+fn a_mouse_click_on_the_level_lets_typing_replace_it_or_work_on_it() {
+    for (panel, field) in [("Properties", "properties.volume.level.value"), ("EffectControls", "effectControls.volume.level")] {
+        let (mut d, pair) = Driver::demo(&[panel]);
+        d.exec("timeline.select", json!({"clips": [pair.audio]}));
+        d.frames(3);
+        if panel == "EffectControls" {
+            reveal_in_effect_controls(&mut d, field, Driver::rect);
+        } else {
+            reveal_in_panel(&mut d, field);
+        }
+        for (typed, want) in [("-24", -24.0), ("3", 3.0), ("+3", 9.0), ("/3", 2.0), ("*2", 12.0)] {
+            d.exec("effects.setParam", json!({"clip": pair.audio, "effect": "volume", "param": "level", "value": 6.0}));
+            d.frames(3);
+            // As a hand does it: down, held for a few frames, up.
+            let at = d.rect(field);
+            let pos = egui::pos2((at[0] + at[2] / 2.0) as f32, (at[1] + at[3] / 2.0) as f32);
+            for pressed in [true, false] {
+                crate::support::step(&mut d.harness, |raw| {
+                    raw.events.push(egui::Event::PointerMoved(pos));
+                    raw.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+                });
+                d.frames(6);
+            }
+            assert!(d.harness.ctx.text_edit_focused(), "{panel}: the click starts an edit");
+            d.ok("ui.type", json!({"text": typed}));
+            d.ok("ui.key", json!({"key": "Enter"}));
+            d.frames(3);
+            assert!((d.level(pair.audio).0 - want).abs() < 1e-6, "{panel}: 6 then \"{typed}\" is {want}, not {}", d.level(pair.audio).0);
+        }
+    }
 }

@@ -448,6 +448,7 @@ fn param_slider(
     let Some(output) = Field::new(label.to_string())
         .show(ui, |ui, _| {
             let mut field = SliderField::new(label.to_string(), Bind::given(value).reset(default), soft_min..=soft_max)
+                .select_on_focus()
                 .layout(SliderFieldLayout::Inline)
                 .numeric_range(min..=max)
                 .typed_decimals(decimals as usize)

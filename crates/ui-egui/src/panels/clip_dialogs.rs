@@ -276,7 +276,8 @@ fn frames_row(key: &str, label: &str, fps: f64) -> Param {
     let name = label.to_owned();
     Param::custom(key, label.to_owned(), move |ui, fields, cx| {
         let value = Some(fields.int(&key_owned).unwrap_or(0) as f64);
-        let mut field = NumberField::new(name.clone(), Bind::given(value)).range(0.0..=(i64::MAX / 4) as f64).unit_kind(UnitKind::Frames).unit(tl!("fr"));
+        let mut field =
+            NumberField::new(name.clone(), Bind::given(value)).select_on_focus().range(0.0..=(i64::MAX / 4) as f64).unit_kind(UnitKind::Frames).unit(tl!("fr"));
         if let Some(key) = cx.part_key(&key_owned) {
             field = field.automation_key(key);
         }

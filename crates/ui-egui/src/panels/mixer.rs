@@ -381,6 +381,7 @@ fn sends(ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackId, tr: &Track, key: &str
             if let Some(send) = send {
                 // The level's slider and its value in dB on one line, as production's menu wrote it.
                 let level = SliderField::new(tl!("Send level"), Bind::given(send.level_db), FADER_RANGE)
+                    .select_on_focus()
                     .layout(SliderFieldLayout::Inline)
                     .unit("dB".to_owned())
                     .automation_key(format!("{slot_key}.level"))
