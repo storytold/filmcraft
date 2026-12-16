@@ -80,6 +80,43 @@ What remains per live decoder is unchanged: the H.264 decoder publishes each mac
 picture as its own allocations (`Frame::make_row`, five per row), which is where the 290 MB per
 decoder comes from.
 
+## Results (#6439: the draft plan's box filter, before → after)
+
+With Settings ▸ Playback ▸ Draft decoding on, a draft plan box-filters every decoded picture down
+to the size drawn before the upload (`VideoFrame::box_decimated`). That filter cost more CPU than
+it and the draft decoder saved: 17–30 ms of a 4K frame, which the hardware-decoding sections
+below already show as the main CPU cost of draft playback. A 10 s profile of 4K H.264 at 1/2 with
+VideoToolbox had the filter's inner loop on top of the stack in 4,046 samples and rayon's idle
+yield (`swtch_pri`) in 1,138. Each output row was its own rayon task with two fresh `Vec`s, and
+each sample went through a generic sum and a fallible conversion.
+
+Now the filter adds each block with a fixed-size loop, reuses one row of sums, and runs on the
+calling thread for planes up to 4K (larger planes are still split across rayon, in bands of rows).
+The same profile: 434 samples in the filter and fewer than 5 in `swtch_pri`. The picture is unchanged, sample
+for sample.
+
+Apple M2 Max, macOS 27.2.1, `cargo xtask bench --sections playback`, 3840×2160 at 23.976 fps,
+Program monitor, 8 s, whole-process CPU ms per frame, two runs each. No run dropped a frame.
+"Before" is `main` at `16d5654b87`; "after" and the "draft off" column are this change on
+`74a76e4202` (the filter and its caller are the same in both).
+
+| case | draft off | draft on, before | draft on, after |
+|---|---|---|---|
+| H.264, VideoToolbox, 1/2 | 11.6, 11.8 | 40.6, 39.5 | **13.0, 13.2** |
+| H.264, VideoToolbox, 1/4 | 11.8, 11.8 | 29.6, 28.4 | **11.5, 11.5** |
+| HEVC, VideoToolbox, 1/2 | 12.0, 11.8 | 41.8, 41.7 | **12.9, 12.4** |
+| H.264, software, 1/2 | 123.4, 123.0 | 137.5, 139.3 | **112.6, 113.8** |
+| H.264, software, 1/4 | 123.1, 122.5 | 129.0, 127.7 | **118.1, 115.1** |
+| HEVC, software, 1/2 | 70.0, 71.9 | 89.4, 89.7 | **62.8, 64.2** |
+| VP9, software, 1/2 | 91.9, 91.8 | 115.3, 110.6 | **92.9, 95.2** |
+| AV1, software, 1/2 | 68.6, 69.7 | 91.2, 92.8 | **67.9, 68.3** |
+
+With a hardware decoder, draft playback now costs about what full-quality playback does (the
+decoder has no draft mode, so what draft saves is upload: 597 MB instead of 2,389 MB over the run,
+and a median present of 2.8 ms instead of 6.5 ms on the UI thread). With the software H.264 and
+HEVC decoders it now saves 5–11 % of the CPU instead of adding 6–25 %. Not measured: Windows,
+Linux, 10-bit sources, and a plane above 4K (the path that still uses rayon).
+
 ## Results (VideoToolbox export takes the RGBA pictures as they are, #3030, before → after)
 
 Export ▸ Hardware encoding on macOS handed VideoToolbox NV12 planes converted on the CPU by the

@@ -10,6 +10,7 @@ use crate::Session;
 pub fn decode_json() -> Value {
     let g = filmcraft_codecs::gop_stats();
     let hw = filmcraft_codecs::hw::hw_stats();
+    let declines = filmcraft_codecs::hw::hw_declines();
     json!({
         "requests": g.hits + g.misses,
         "cacheHits": g.hits,
@@ -47,6 +48,18 @@ pub fn decode_json() -> Value {
             "sessions": hw.sessions,
             "declined": hw.declined,
             "fallbacks": hw.fallbacks,
+            // why: one entry per distinct cause of `declined` and `fallbacks`, first seen first
+            "reasons": declines.causes.iter().map(|c| json!({
+                "backend": c.backend,
+                "codec": c.codec,
+                "width": c.width,
+                "height": c.height,
+                "reason": c.reason,
+                "midStream": c.mid_stream,
+                "count": c.count,
+            })).collect::<Vec<_>>(),
+            // events whose cause is not listed: the list keeps a fixed number of distinct causes
+            "reasonsOmitted": declines.omitted,
         },
     })
 }
@@ -108,7 +121,7 @@ mod tests {
         ] {
             assert!(v["decode"][k].is_number(), "decode.{k} in {v}");
         }
-        for k in ["frames", "softwareFrames", "sessions", "declined", "fallbacks"] {
+        for k in ["frames", "softwareFrames", "sessions", "declined", "fallbacks", "reasonsOmitted"] {
             assert!(v["decode"]["hardware"][k].is_number(), "decode.hardware.{k} in {v}");
         }
         assert!(v["decode"]["hardware"]["enabled"].is_boolean());
@@ -122,5 +135,38 @@ mod tests {
         assert!(v["media"]["openSources"].is_number());
         assert_eq!(v["jobs"]["running"], json!(0));
         assert_eq!(s.history.undo.len(), undo, "a query adds no undo step");
+    }
+
+    /// `decode.hardware.reasons` says why a stream was decoded in software: what the decoder
+    /// that turned it down gave as its reason, with the stream it was. The list is the
+    /// process's and bounded; an event past the bound is in `reasonsOmitted`.
+    #[test]
+    fn perf_stats_reports_why_a_stream_was_decoded_in_software() {
+        use filmcraft_isobmff::{CodecConfig, FourCc, SampleEntry};
+        let mut s = Session::default();
+        // a picture size nothing else in this process decodes
+        let entry = SampleEntry::video(FourCc(*b"avc1"), CodecConfig::Avc(Default::default()), 1234, 678);
+        let read = |s: &mut Session| {
+            let v = s.execute("perf.stats", json!({})).unwrap();
+            let hw = &v["decode"]["hardware"];
+            let mine: Vec<_> = hw["reasons"].as_array().unwrap().iter().filter(|r| r["width"] == json!(1234) && r["height"] == json!(678)).cloned().collect();
+            (mine, hw["reasonsOmitted"].as_u64().unwrap(), hw["declined"].as_u64().unwrap())
+        };
+        let (mine, omitted, declined) = read(&mut s);
+        assert!(mine.is_empty(), "{mine:?}");
+        filmcraft_codecs::hw::note_hw_declined_because("A decoder", &entry, "profile not supported");
+        let (mine, omitted_after, declined_after) = read(&mut s);
+        assert!(declined_after > declined);
+        match &mine[..] {
+            [r] => {
+                assert_eq!(r["backend"], json!("A decoder"));
+                assert_eq!(r["codec"], json!("h264"));
+                assert_eq!(r["reason"], json!("profile not supported"));
+                assert_eq!(r["midStream"], json!(false));
+                assert_eq!(r["count"], json!(1));
+            }
+            [] => assert!(omitted_after > omitted, "not listed: counted as omitted"),
+            more => panic!("one cause, listed once: {more:?}"),
+        }
     }
 }

@@ -48,6 +48,7 @@ impl FilmcraftApp {
             session,
             script_practice: None,
             fired: Vec::new(),
+            cut_chords: [false; 2],
             edit_marks: Default::default(),
             key_moves: Default::default(),
             line_grabs: Default::default(),
@@ -536,6 +537,7 @@ impl eframe::App for FilmcraftApp {
     /// (`WindowInput::Dropped`).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         crate::framework::before_input(ctx, self);
+        self.cut_chords = [self.cut_chords[1], keys::is_cut_chord(&raw_input.events)];
         self.native_window_focused = Some(raw_input.focused);
         crate::framework::restore_dropped_paste_press(ctx, raw_input);
         crate::framework::note_press_suffix(ctx, &raw_input.events);

@@ -87,7 +87,7 @@ pub mod voiceover;
 use std::sync::Arc;
 
 use filmcraft_edit::EditCtx;
-use filmcraft_project::{ClipId, ItemId, Project, Sequence, TrackId, TrackKind};
+use filmcraft_project::{ClipId, ItemId, Project, Sequence, Track, TrackId, TrackItem, TrackKind};
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -203,6 +203,14 @@ pub trait Services: Send + Sync {
         Ok(bytes)
     }
     fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()>;
+    /// [`Services::write_file`] with the contents written by `fill` as they are made, for files
+    /// too large to build in memory first. The default collects them and calls `write_file`
+    /// (hosts without a filesystem keep the file in memory anyway); `fill` failing writes nothing.
+    fn write_file_with(&self, path: &str, fill: &mut dyn FnMut(&mut dyn std::io::Write) -> std::io::Result<()>) -> std::io::Result<()> {
+        let mut data = Vec::new();
+        fill(&mut data)?;
+        self.write_file(path, &data)
+    }
     /// Publish a complete new file only when the final path is unoccupied. Publication must
     /// reject a concurrent collision; a prior existence check alone is insufficient.
     /// Return `ErrorKind::AlreadyExists` for an occupied final path so the importer can retry
@@ -299,6 +307,14 @@ impl Services for FsServices {
     fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         // Atomic + durable: temp file in the same directory, fsync, rename, fsync the directory.
         filmcraft_format::atomic_write(std::path::Path::new(path), data)
+    }
+    fn write_file_with(&self, path: &str, fill: &mut dyn FnMut(&mut dyn std::io::Write) -> std::io::Result<()>) -> std::io::Result<()> {
+        // Streamed into the same atomic temp file, so a failure leaves the old file in place.
+        filmcraft_format::atomic_write_with(std::path::Path::new(path), |file| {
+            let mut out = std::io::BufWriter::new(file);
+            fill(&mut out)?;
+            std::io::Write::flush(&mut out)
+        })
     }
     fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         let path = std::path::Path::new(path);
@@ -1741,6 +1757,14 @@ impl Session {
         }
     }
 
+    /// The clip under the playhead on a targeted track, from top video track down, then audio.
+    pub fn targeted_clip_at_playhead(&self) -> Option<(&Track, &TrackItem)> {
+        let seq = self.active_sequence()?;
+        let t = self.playhead();
+        let targeted = self.targeting().targeted;
+        seq.video_tracks.iter().rev().chain(&seq.audio_tracks).filter(|tr| targeted.contains(&tr.id)).find_map(|tr| tr.item_at(t).map(|clip| (tr, clip)))
+    }
+
     /// The media source for an item (creating it on first use).
     pub fn source(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
         self.media.source_for(&self.project, item, &*self.services)
@@ -1869,6 +1893,8 @@ mod essential_sound_tests;
 #[cfg(test)]
 mod explicit_targets_tests;
 #[cfg(test)]
+mod export_routing_tests;
+#[cfg(test)]
 mod export_tests;
 #[cfg(test)]
 mod file_tests;
@@ -1982,6 +2008,8 @@ mod transcript_cache_tests;
 mod transcript_tests;
 #[cfg(test)]
 mod trim_tests;
+#[cfg(test)]
+mod unreadable_targets_tests;
 #[cfg(test)]
 mod vfx_tests;
 #[cfg(test)]

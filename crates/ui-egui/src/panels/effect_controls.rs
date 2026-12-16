@@ -125,7 +125,21 @@ pub(crate) fn selected_clips(app: &FilmcraftApp) -> Vec<(ClipId, TrackItem, Trac
         })
         .collect();
     let Some(&(clip, it, kind)) = picked.iter().find(|p| p.2 == TrackKind::Video).or(picked.first()) else { return Vec::new() };
-    let mut out = vec![(clip, it.clone(), kind)];
+    let mut selected = it.clone();
+    // Show the new controls on old gradients without rewriting the saved clip. The
+    // first edit stores the parameter through effects.setParam or toggleAnimation.
+    for e in &mut selected.effects {
+        if e.effect == "vr_color_gradients"
+            && let Some(def) = e.def()
+        {
+            for pd in &def.params {
+                if !e.params.contains_key(pd.id) {
+                    e.params.insert(pd.id.to_owned(), filmcraft_project::Param::new(pd.default.clone()));
+                }
+            }
+        }
+    }
+    let mut out = vec![(clip, selected, kind)];
     if kind == TrackKind::Video {
         let linked = picked.iter().find(|p| p.2 == TrackKind::Audio && p.1.link.is_some() && p.1.link == it.link).copied().or_else(|| {
             if !app.session.state.linked_selection {
