@@ -1249,7 +1249,8 @@ pub fn rate_stretch(seq: &mut Sequence, clip: ClipId, edge: Edge, delta: Tick, c
 
 /// Rate stretch a clip and its linked partners as one edit: the tightest neighbour on any member
 /// clamps them all, so they keep one speed. A neighbour on the sound track cannot leave the picture
-/// stretching further (and the pair still linked at different rates).
+/// stretching further (and the pair still linked at different rates). With a picture among them
+/// the delta is whole frames.
 pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delta: Tick, ctx: &mut EditCtx) -> Result<f64> {
     // clips on locked tracks are left as they are; with every clip locked the edit is refused
     let mut open = Vec::with_capacity(clips.len());
@@ -1272,6 +1273,14 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
         } else if x.abs() < d.abs() {
             d = x;
         }
+    }
+    // A picture in the group stands on frames: a delta asked between two frames, or a partner's limit between two
+    // frames (sound trimmed apart with Alt), stops the whole group on the frame inside it, so the picture's edge stays
+    // on the grid and its sound keeps its offset.
+    let frame = seq.settings.frame_rate.frame_duration();
+    let picture = clips.iter().any(|c| seq.find_item(*c).and_then(|(t, _)| seq.track(t)).is_some_and(|t| t.kind != TrackKind::Audio));
+    if picture && frame > Tick::ZERO {
+        d = Tick(d.0 / frame.0 * frame.0);
     }
     if d == Tick::ZERO {
         // Recomputing from rounded source ticks can change the rate without moving either edge.
