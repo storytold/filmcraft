@@ -87,12 +87,69 @@ fn keyframe_modes_retime_onto_the_target() {
                 ib.source_in + Tick((rel2.0 as i128 * lb.0 as i128 / la.0 as i128) as i64),
             ),
         };
-        assert_eq!(p.keyframes[0].time, e1, "{key}");
-        assert_eq!(p.keyframes[1].time, e2, "{key}");
+        // Scale lands on the target's nearest frame
+        let rate = s.active_sequence().unwrap().settings.frame_rate;
+        let on_frame = |m: Tick| ib.moving_source_time_at(rate.snap_nearest(ib.start + (m - ib.source_in)));
+        let (f1, f2) = if mode == KeyframeMode::Scale { (on_frame(e1), on_frame(e2)) } else { (e1, e2) };
+        assert_eq!(p.keyframes[0].time, f1, "{key}");
+        assert_eq!(p.keyframes[1].time, f2, "{key}");
         assert_eq!(p.keyframes[0].value, ParamValue::Float(20.0));
         assert_eq!(retime(rel1, mode, la, &ib), e1);
         s.undo();
         assert_eq!(item(&s, b).effects.len(), before, "apply is one undo step");
+    }
+}
+
+/// A Scale preset applied to a clip of another length puts every keyframe on a frame of the target,
+/// so the playhead can park on each one and Add/Remove Keyframe removes it.
+#[test]
+fn scale_preset_keyframes_land_on_target_frames() {
+    let (mut s, clips) = demo();
+    let (a, b) = (clips[0], clips[2]);
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let frame = rate.frame_duration();
+    let (ia, ib) = (item(&s, a), item(&s, b));
+    assert!(ia.speed == 1.0 && ib.speed == 1.0 && !ia.reverse && !ib.reverse, "plain clips");
+    let (la, lb) = (media_len(&ia), media_len(&ib));
+    assert_ne!(la, lb, "the demo clips differ in length");
+    let on_b_frame = |m: Tick| {
+        let t = ib.start + (m - ib.source_in);
+        rate.snap_nearest(t) == t
+    };
+    s.state.selection = vec![a];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    s.set_playhead(ia.start + secs(0.5));
+    let k1 = s.playhead();
+    s.set_playhead(ia.end() - secs(1.0));
+    let k3 = s.playhead();
+    // a middle frame whose scaled position falls between two frames of B
+    let mut k2 = k1 + frame * 4;
+    while k2 < k3 - frame * 4 && on_b_frame(retime(ia.source_time_at(k2) - ia.source_in, KeyframeMode::Scale, la, &ib)) {
+        k2 += frame;
+    }
+    assert!(k2 < k3 - frame * 4, "a middle keyframe between frames of B exists");
+    s.set_playhead(k1);
+    s.execute("effects.toggleAnimation", json!({"clip": a.0, "effect": "gaussian_blur", "param": "blurriness", "time": k1.0})).unwrap();
+    for (t, v) in [(k1, 20.0), (k2, 40.0), (k3, 0.0)] {
+        s.execute("effects.setParam", json!({"clip": a.0, "effect": "gaussian_blur", "param": "blurriness", "value": v, "time": t.0})).unwrap();
+    }
+    let ai = item(&s, a).effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    assert_eq!(item(&s, a).effects[ai].param("blurriness").unwrap().keyframes.len(), 3);
+    s.execute("presets.save", json!({"clip": a.0, "name": "blur-3", "keyframes": "scale", "effects": [ai]})).unwrap();
+    s.execute("presets.apply", json!({"preset": "blur-3", "clips": [b.0]})).unwrap();
+
+    let it = item(&s, b);
+    let bi = it.effects.iter().rposition(|e| e.effect == "gaussian_blur").unwrap();
+    let keys: Vec<Tick> = it.effects[bi].param("blurriness").unwrap().keyframes.iter().map(|k| k.time).collect();
+    assert_eq!(keys.len(), 3, "{keys:?}");
+    assert!(keys.iter().all(|m| on_b_frame(*m)), "every keyframe sits on a frame of B: {keys:?}");
+    let mut left = keys.len();
+    for m in keys {
+        s.set_playhead(ib.start + (m - ib.source_in));
+        let r = s.execute("effects.addKeyframe", json!({"clip": b.0, "effect": bi, "param": "blurriness"})).unwrap();
+        assert_eq!(r["added"], json!(false), "the playhead parks on the keyframe at {m:?} and removes it");
+        left -= 1;
+        assert_eq!(item(&s, b).effects[bi].param("blurriness").unwrap().keyframes.len(), left);
     }
 }
 
@@ -334,7 +391,8 @@ fn mask_geometry_scales_to_the_target_frame_size() {
     let (s, clips) = demo();
     let it = item(&s, clips[0]);
     let p = crate::presets::builtin_presets().into_iter().find(|p| p.name == "Spotlight").unwrap();
-    let fx = crate::presets::instantiate(&p, &it, (960, 540));
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let fx = crate::presets::instantiate(&p, &it, (960, 540), rate);
     let m = &fx[0].masks[0];
     let path = m.path_at(it.source_in);
     let c = path.centroid();
