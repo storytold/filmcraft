@@ -201,7 +201,8 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
     });
 }
 
-fn choices(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, source_drag: bool) {
+/// The zoom select of `which`.
+fn zoom(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
     let prefix = monitor_view::prefix(which);
     let rt = &app.ui.monitors[which as usize].view;
     let zoom = rt.device_zoom() as f32;
@@ -221,9 +222,11 @@ fn choices(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, source_drag:
             ZoomPick::Other => {}
         }
     }
-    if source_drag {
-        super::source_drag::buttons(app, ui);
-    }
+}
+
+/// The playback resolution select of `which` and its settings (wrench) menu.
+fn resolution(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
+    let prefix = monitor_view::prefix(which);
     let view = monitor_view::view(app, which);
     let resolution = view.res;
     let use_gpu = monitor_view::uses_gpu_compositor(app, which, view);
@@ -312,9 +315,10 @@ fn status_fits(ui: &egui::Ui, room: f32, field: f32, strip: &StripCtx) -> bool {
     room >= needed
 }
 
-/// The controls `Bar` of `which` over the time strip `strip`: the current time at the start, the duration at the end
-/// and the view choices between them, on a centred line of their own when the three do not fit one line. The Program
-/// bar also holds the playback status in a slot after the current time, in words where they fit beside the time and the
+/// The controls `Bar` of `which` over the time strip `strip`: the current time and the zoom at the start, the
+/// resolution, the settings and the duration at the end, and Source's drag buttons between them. When they do not fit
+/// one line the times keep it and the choices move, together, to a centred line of their own. The Program bar also
+/// holds the playback status in a slot after the current time, in words where they fit beside the time and the
 /// duration and as a mark otherwise. It stands close under the picture and over the strip, as production's controls
 /// row did, so the picture keeps its height.
 pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, strip: &StripCtx) {
@@ -322,7 +326,8 @@ pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
     let room = ui.available_width();
     let mut compact = false;
     let mut slot = None;
-    Bar::new(tl!("Monitor controls"), BarKind::Options).under_picture().show_middle_drops(ui, |ui, group| match group {
+    let source = which == Which::Source;
+    Bar::new(tl!("Monitor controls"), BarKind::Options).under_picture().show_middle_drops_moving(ui, |ui, group, one_line| match group {
         BarGroup::Start => {
             let field = timecode(app, ui, which, strip);
             if which == Which::Program {
@@ -331,9 +336,27 @@ pub(crate) fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, 
                 compact = !status_fits(ui, room, field.x, strip);
                 slot = Some(craft::ui::layout::place_in_flow(ui, egui::vec2(status_width(ui, compact), field.y)));
             }
+            if one_line {
+                zoom(app, ui, which);
+            }
         }
-        BarGroup::Middle => choices(app, ui, which, which == Which::Source),
-        _ => duration(ui, strip),
+        BarGroup::Middle => {
+            if !one_line {
+                zoom(app, ui, which);
+            }
+            if source {
+                super::source_drag::buttons(app, ui);
+            }
+            if !one_line {
+                resolution(app, ui, which);
+            }
+        }
+        _ => {
+            if one_line {
+                resolution(app, ui, which);
+            }
+            duration(ui, strip);
+        }
     });
     if let Some(rect) = slot
         && app.program_playing()
