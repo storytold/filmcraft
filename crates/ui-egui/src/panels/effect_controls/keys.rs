@@ -84,7 +84,7 @@ fn keyframe_exists(it: &TrackItem, k: &KeyframeRef) -> bool {
     let Some(e) = it.effects.get(k.effect) else { return false };
     let param = match k.mask {
         Some(m) => e.masks.get(m).and_then(|m| m.param(&k.param)),
-        None => e.params.get(&k.param),
+        None => e.keyframe_param(&k.param),
     };
     param.is_some_and(|p| p.keyframes.iter().any(|kf| kf.time == k.time))
 }
@@ -322,6 +322,46 @@ pub(crate) fn uniform_scale_ignores(it: &TrackItem, e: &EffectInstance, param: &
         return value.and_then(|v| v.as_bool()).unwrap_or(false);
     }
     uniform.and_then(|p| p.value.as_bool()).unwrap_or(e.effect == "motion")
+}
+
+#[test]
+fn hue_saturation_selection_keeps_legacy_colorize_keys_without_editing_the_project() {
+    use filmcraft_project::ParamValue;
+    let mut s = filmcraft_engine::Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let mut it = s.active_sequence().unwrap().video_tracks[0].items[0].clone();
+    let index = it.effects.len();
+    let mut legacy = filmcraft_project::find_effect("hue_saturation").unwrap().instance();
+    legacy.params.remove("colorize_hue");
+    legacy.param_mut("colorize").unwrap().value = ParamValue::Bool(true);
+    let mt = it.effect_time_at(it.start);
+    legacy.param_mut("hue").unwrap().put_keyframe(mt, ParamValue::Float(125.0));
+    it.effects.push(legacy.clone());
+    let mut display = legacy.clone();
+    display.split_colorize_hue();
+    let keys = lane_keys(it.id, &it, index, None, "colorize_hue", &display.params["colorize_hue"]);
+    let key = &keys.refs[0];
+    assert!(keyframe_exists(&it, key));
+    assert!(!keyframe_disabled(&it, key, it.start));
+    assert_eq!(it.effects[index], legacy);
+    let clip = it.id;
+    let seq = s.state.active_sequence.unwrap();
+    Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.effects = it.effects;
+    s.execute("timeline.select", json!({"clips":[clip.0]})).unwrap();
+    let mut app = FilmcraftApp::new(s, &egui::Context::default());
+    app.ui.focused = crate::dock::PanelKind::EffectControls;
+    app.ui.keyframe_selection = keys.refs.clone();
+    prune(&mut app, &[clip]);
+    assert_eq!(app.ui.keyframe_selection.len(), 1);
+    let item = |app: &FilmcraftApp| app.session.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    assert_eq!(item(&app).effects[index], legacy);
+    delete_selection(&mut app);
+    let after = item(&app);
+    assert!(!keyframe_exists(&after, key));
+    assert!(after.effects[index].params["colorize_hue"].keyframes.is_empty());
+    assert_eq!(after.effects[index].params["hue"], legacy.params["hue"]);
+    app.session.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(item(&app).effects[index], legacy);
 }
 
 #[test]

@@ -337,6 +337,15 @@ impl EffectInstance {
             _ => &pd.default,
         }
     }
+    /// Read the same logical track that the panel shows, without changing a saved
+    /// project during key selection or validation. A separate, empty track counts.
+    pub fn keyframe_param(&self, id: &str) -> Option<&Param> {
+        if self.effect == "hue_saturation" && id == "colorize_hue" && !self.params.contains_key(id) {
+            return self.param("hue");
+        }
+        self.param(id)
+    }
+
     /// An early Hue/Saturation had a single hue track. On an editable copy
     /// split that track once, retaining its interpolation in either mode.
     pub fn split_colorize_hue(&mut self) {
