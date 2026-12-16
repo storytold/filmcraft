@@ -179,7 +179,7 @@ pub fn stats(app: &FilmcraftApp) -> Value {
     }
     #[cfg(all(windows, feature = "linked-preview"))]
     if let Some(g) = &app.gpu {
-        v["gpu"]["linkedPreview"] = g.link.stats();
+        g.link.report(&mut v["gpu"]);
     }
     // the Program monitor's picture against what is due: how far a drag or a scrub is ahead of it
     let m = &app.monitor_stats;

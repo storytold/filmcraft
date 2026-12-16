@@ -180,6 +180,15 @@ impl GpuCompositor {
         Some(out)
     }
 
+    /// Hand a linked playback frame to the monitor. The view owns its display
+    /// texture while the worker reuses the linear accumulator for the next job.
+    pub fn display_playback_buffer(&mut self, width: u32, height: u32, input: &wgpu::Buffer) -> Option<wgpu::TextureView> {
+        let view = self.display_linear_buffer(width, height, input)?;
+        self.output = None;
+        self.uploads.clear();
+        Some(view)
+    }
+
     /// Draw a tightly packed linear premultiplied RGBA32F storage buffer from
     /// this device over transparent black. The returned RGBA16F view borrows the
     /// compositor's working image and its contents change on the next draw.

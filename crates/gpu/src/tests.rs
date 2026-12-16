@@ -1120,6 +1120,39 @@ impl filmcraft_frame::Nv12Surface for Surface {
 }
 
 #[test]
+fn linked_playback_preserves_queued_views_after_reusing_the_input() {
+    let Some((device, queue)) = device() else { return };
+    let mut worker = GpuCompositor::new(&device, &queue);
+    let input = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("linked playback test"),
+        size: 4 * 2 * 16,
+        usage: wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
+    let mut draw = |color: [u8; 4]| {
+        let frame = VideoFrame::rgba8(4, 2, color.repeat(8));
+        let PixelData::Rgba8(pixels) = &frame.data else { unreachable!() };
+        let source = Arc::downgrade(pixels);
+        let layer = PlanLayer::new(Arc::new(frame), Affine::IDENTITY, 1.0, Blend::Normal);
+        let plan = FramePlan::Layers { width: 4, height: 2, layers: vec![layer] };
+        let (w, h) = worker.render_linear_into(&plan, &input).unwrap();
+        drop(plan);
+        let view = worker.display_playback_buffer(w, h, &input).unwrap();
+        assert!(source.upgrade().is_none(), "a queued view must not retain its source pixels");
+        view
+    };
+    let red = draw([255, 0, 0, 255]);
+    let blue = draw([0, 0, 255, 255]);
+    worker.release_playback_frames();
+    assert_eq!(worker.readback_stats(), (0, 0));
+    // Validate only after both submissions and retirement of the worker targets.
+    let first = thumbnail_rgba(&device, &queue, &red, 4, 2).unwrap();
+    let second = thumbnail_rgba(&device, &queue, &blue, 4, 2).unwrap();
+    assert!(first.as_chunks::<4>().0.iter().all(|p| p[0] > p[2]));
+    assert!(second.as_chunks::<4>().0.iter().all(|p| p[2] > p[0]));
+}
+
+#[test]
 fn playback_worker_preserves_held_frames_without_pinning_decoder_surfaces() {
     let Some((device, queue)) = device() else { return };
     let mut monitor = GpuCompositor::new(&device, &queue);
@@ -1150,7 +1183,7 @@ fn playback_worker_preserves_held_frames_without_pinning_decoder_surfaces() {
     // Both frames have been submitted before the first validation read.
     let a = thumbnail_rgba(&device, &queue, &dark, w, h).unwrap();
     let b = thumbnail_rgba(&device, &queue, &light, w, h).unwrap();
-    assert!(a.chunks_exact(4).zip(b.chunks_exact(4)).all(|(a, b)| a[0] < b[0]));
+    assert!(a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).all(|(a, b)| a[0] < b[0]));
     let totals = monitor.preview_timing_counters();
     if !totals.is_empty() {
         assert!(totals.iter().any(|&(key, n)| key == "previewTimestampBytes" && n > 0));

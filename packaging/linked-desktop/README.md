@@ -22,6 +22,12 @@ With a custom Cargo target directory, run the executable from its `debug` folder
 - Export takes precedence over preview. A requested composition that cannot render must fail explicitly. The encoder and decoder may have independent transfer requirements.
 - The display still requires an application refresh. A linked session requires this one process and a compatible Vulkan device. Starting two standalone processes does not share their GPU storage.
 
+## Playback submission
+
+Once the current revision is visible, eligible two-slot playback queues the video input, composition and display conversion on the same render thread. The UI supplies plans and presents finished views. It still needs to refresh to refill the slots. Resident NV12 and 8-bit planar YUV are eligible. Each plan can reserve at most one quarter of available headroom for source uploads, charged at four full planes. Paused, single-slot, over-budget, effect and destination-dependent plans retain foreground submission.
+
+Set `FILMCRAFT_LINK_UI_SUBMIT=1` before launch to run the foreground control. In `gpu.linkedPreview.worker`, compare `inputs` and `outputs` with `inputSubmitNs` and `displaySubmitNs`. These cumulative host times include submission overhead. GPU execution and display latency require separate measurements. The worker transfer counters also contribute to FilmCraft totals. Do not add them twice.
+
 ## Diagnostics
 
 Use the FilmCraft control channel and inspect `perf.stats`. For a live link, check `gpu.linkedPreview.active`, `transport` (`shared-device`), `transfers`, `shownRevision` and `failures`. Inspect `export.gpu` separately. GPU timestamps cover the recorded passes only. Transfer counters describe logical image payloads.

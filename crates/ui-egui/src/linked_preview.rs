@@ -15,6 +15,7 @@ use std::sync::{
 use std::time::{Duration, Instant, SystemTime};
 
 mod resume;
+mod worker;
 
 use craft_gpu_link::Client;
 
@@ -103,6 +104,7 @@ struct Pending {
     publish_ns: u64,
     direction: Option<i64>,
     predicted: bool,
+    output: Option<worker::Output>,
     cancelled: bool,
     cpu: bool,
 }
@@ -151,6 +153,8 @@ struct Lane {
 }
 struct Session {
     lanes: Vec<Lane>,
+    worker: Option<worker::Renderer>,
+    offload: bool,
     path: PathBuf,
     modified: SystemTime,
     checked: Instant,
@@ -162,8 +166,9 @@ impl Session {
             return Err("invalid linked preview slot count".into());
         }
         let modified = path.metadata().and_then(|m| m.modified()).map_err(|e| e.to_string())?;
-        let lanes = clients.into_iter().map(|client| Lane { client, replies: Replies::default(), pending: None }).collect();
-        Ok(Self { lanes, path, modified, checked: Instant::now() })
+        let lanes: Vec<_> = clients.into_iter().map(|client| Lane { client, replies: Replies::default(), pending: None }).collect();
+        let offload = lanes.len() == 2 && std::env::var("FILMCRAFT_LINK_UI_SUBMIT").as_deref() != Ok("1");
+        Ok(Self { lanes, path, modified, checked: Instant::now(), worker: None, offload })
     }
 
     fn receives_frames(&self) -> bool {
@@ -192,6 +197,7 @@ pub(crate) struct Preview {
     pauses: u64,
     resumes: u64,
     session: Option<Session>,
+    worker_totals: Arc<worker::Totals>,
     run: u64,
     // Start and latest snapped playhead written by the transport, not the
     // smoothed timeline cursor. A seek can occur between any two paints.
@@ -320,6 +326,10 @@ impl Preview {
         self.coalesced_schedules += u64::from(repeated);
         demand.is_some() && !repeated
     }
+    pub(crate) fn report(&self, gpu: &mut Value) {
+        gpu["linkedPreview"] = self.stats();
+        self.worker_totals.report(gpu);
+    }
     pub fn stats(&self) -> Value {
         json!({"previewSlots":self.session.as_ref().map_or(0, |s| s.lanes.len()),"overlapSubmissions":self.overlapping,
                "pairedReady":self.paired_ready,"cancelledRequests":self.cancelled,"audioTwoFrameSteps":self.audio_jumps,"retainedPredictions":self.retained_predictions,"unfinishedPredictions":self.unfinished_predictions,"maxBoundaryOverrunMs":self.max_boundary_overrun.seconds()*1000.0,
@@ -434,7 +444,7 @@ impl FilmcraftApp {
         ctx: &egui::Context,
         key: FrameKey,
         rate: filmcraft_time::FrameRate,
-        found: Option<(FrameKey, &GpuPlan)>,
+        found: Option<(FrameKey, &Arc<GpuPlan>)>,
         playback: Option<Lookback>,
         ahead: [Option<FrameKey>; 2],
     ) -> (Option<egui::TextureId>, Option<FrameKey>) {
@@ -491,7 +501,10 @@ impl FilmcraftApp {
                 if !lane.client.poll_timed(
                     |buffer| {
                         if current {
-                            display = g.compositor.display_linear_buffer(p.size.0, p.size.1, buffer);
+                            display = match &p.output {
+                                Some(output) => output.get().cloned(),
+                                None => g.compositor.display_linear_buffer(p.size.0, p.size.1, buffer),
+                            };
                         }
                     },
                     |times| phases = Some(times),
@@ -592,7 +605,7 @@ impl FilmcraftApp {
                     } else {
                         predicted = true;
                     }
-                    (target, cached.as_ref())
+                    (target, &cached)
                 } else if !covered
                     && let Some((candidate, plan)) = found
                     && can_start(candidate, key, busy, shown.filter(|_| link.shown_revision == link.revision), request_window)
@@ -611,10 +624,23 @@ impl FilmcraftApp {
                     });
                 }
                 let publish = Instant::now();
-                let size =
-                    lane.client.begin(tick, link.revision, |buffer| g.compositor.render_linear_prepared(&source.plan, Some(&source.prepared), buffer))?;
+                let (size, output) = if playing
+                    && s.offload
+                    && lane.client.receives_frames()
+                    && link.shown_revision == link.revision
+                    && let Some(size) = worker::size(&source.plan, || self.frames.playback_budget())
+                {
+                    let worker = s.worker.get_or_insert_with(|| worker::Renderer::new(&g.compositor, link.worker_totals.clone()));
+                    let output = worker.submit(&mut lane.client, tick, link.revision, size, source.clone())?;
+                    (size, Some(output))
+                } else {
+                    let size =
+                        lane.client.begin(tick, link.revision, |buffer| g.compositor.render_linear_prepared(&source.plan, Some(&source.prepared), buffer))?;
+                    (size, None)
+                };
                 lane.pending = Some(Pending {
                     key: request,
+                    output,
                     size,
                     revision: link.revision,
                     run: link.run,
@@ -666,6 +692,7 @@ mod tests {
             publish_ns: 0,
             direction: Some(dir),
             predicted: true,
+            output: None,
             cancelled: false,
             cpu: false,
         }
