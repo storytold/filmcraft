@@ -547,13 +547,25 @@ fn shown_percent(speed: f64) -> f64 {
     (speed.abs() * 100.0 * 100.0).round() / 100.0
 }
 
-/// Speed/Duration seeds Speed with the first clip's speed rounded to 2 decimals; left as seeded,
-/// the exact speed goes back, so OK without a change keeps the clip's speed and length.
+/// The Duration field's seed: the clip's duration in `info` as timecode at its frame rate, as `defaults` shows it.
+fn shown_duration(info: &Value) -> String {
+    let fps = info["fps"].as_f64().unwrap_or(24.0);
+    let rate = filmcraft_time::FrameRate::from_f64(if fps.is_finite() && fps > 0.0 { fps } else { 24.0 });
+    let duration = filmcraft_time::Tick(info["duration"].as_i64().unwrap_or(0));
+    filmcraft_time::format_timecode_frames(rate.frame_at(duration).max(1), rate, false)
+}
+
+/// Speed/Duration seeds Speed with the first clip's speed rounded to 2 decimals; with Speed and
+/// Duration both left as seeded, the exact speed goes back, so OK without a change keeps the
+/// clip's speed and length. A Duration edit keeps the speed it worked out, even when that rounds
+/// to the seed.
 fn keep_exact_speed(m: &mut serde_json::Map<String, Value>, info: &Value) {
     let Some(exact) = info["speed"].as_f64().filter(|s| s.is_finite()) else {
         return;
     };
-    if m.get("speed").and_then(Value::as_f64).is_some_and(|v| (v - shown_percent(exact)).abs() < 1e-9) {
+    let speed_as_seeded = m.get("speed").and_then(Value::as_f64).is_some_and(|v| (v - shown_percent(exact)).abs() < 1e-9);
+    let duration_as_seeded = m.get("duration").and_then(Value::as_str).is_some_and(|d| d == shown_duration(info));
+    if speed_as_seeded && duration_as_seeded {
         m.insert("speed".into(), json!(exact.abs() * 100.0));
     }
 }
@@ -579,6 +591,7 @@ fn finish(command: &str, fields: &Value, info: &Value) -> Value {
         }
         "clip.speedDuration" => {
             if let Some(m) = p.as_object_mut() {
+                keep_exact_speed(m, info);
                 m.remove("duration");
                 m.remove(DURATION_ERROR);
                 // Maintain Audio Pitch is sent only when the checkbox changed: left out, every
@@ -586,7 +599,6 @@ fn finish(command: &str, fields: &Value, info: &Value) -> Value {
                 if m.get("maintainPitch") == info.get("maintainPitch") {
                     m.remove("maintainPitch");
                 }
-                keep_exact_speed(m, info);
             }
         }
         "file.newOfflineFile" if p["name"].as_str().is_some_and(str::is_empty) => {
@@ -643,7 +655,8 @@ pub(crate) mod tests {
         use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue};
 
         let exact = 131.0 / 96.0;
-        let info = json!({"speed": exact, "maintainPitch": false});
+        // a 4 s clip at 24 fps
+        let info = json!({"speed": exact, "maintainPitch": false, "fps": 24.0, "duration": filmcraft_time::FrameRate::FPS_24.tick_of(96).0});
         let shown = shown_percent(exact);
         assert!((shown / 100.0 - exact).abs() > 1e-9, "the field shows a rounded speed");
         let mut fields = DialogFields::from_pairs([
@@ -659,6 +672,10 @@ pub(crate) mod tests {
         // an edited Speed is sent as typed
         fields.set("speed", 150.0);
         assert_eq!(finish("clip.speedDuration", &serde_json::to_value(&fields).unwrap(), &info)["speed"], json!(150.0));
+        // a Duration edit whose worked-out speed rounds to the seed keeps that speed, not the clip's
+        fields.set("speed", shown);
+        fields.set("duration", FieldValue::Text("00:00:04:01".into()));
+        assert_eq!(finish("clip.speedDuration", &serde_json::to_value(&fields).unwrap(), &info)["speed"], json!(shown), "the Duration edit is kept");
     }
 
     /// Asserts that every undoable engine command that `opens` says opens a dialog of `table` (run
