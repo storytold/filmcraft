@@ -1242,12 +1242,10 @@ fn importing_over_a_preset_keeps_it_until_the_new_one_is_written() {
     assert!(!folder.join("kept.json").exists(), "the old file goes once the new one is written");
     assert!(!folder.join("stale.json").exists(), "and so does a hidden one with the same name");
 
-    // a separate file that already holds the imported preset goes too (where file identity can be read)
+    // a separate file that already holds the imported preset goes too
     std::fs::write(folder.join("copy.json"), preset_json("Team", 16, "#405060")).unwrap();
     s.import_label_preset(&src).unwrap();
-    if cfg!(unix) {
-        assert!(!folder.join("copy.json").exists(), "a copy with the same contents is another file");
-    }
+    assert!(!folder.join("copy.json").exists(), "a copy with the same contents is another file");
     assert_eq!(color_of(&s, "Team"), ["#405060"]);
 
     // the same file in another case (one file on a case-insensitive disk) is replaced, not lost

@@ -348,14 +348,13 @@ fn preset_file_stem(name: &str) -> String {
     safe.trim().to_owned()
 }
 
-/// Whether `file` is the file `written` that preset `p` was just written to: the same device and
-/// inode on Unix. Where that can't be read, a file that reads back as `p` counts, so a separate
-/// file with the same contents is kept.
-fn is_written_preset(file: &Path, written: &Path, p: &LabelPreset) -> bool {
+/// Whether `file` is the file `written` under another spelling of its name: the same device and
+/// inode on Unix. Elsewhere (Windows, whose disks ignore case but not Unicode form) the same name
+/// ignoring case.
+fn is_same_file(file: &Path, written: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        let _ = p;
         match (std::fs::metadata(file), std::fs::metadata(written)) {
             (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
             _ => false,
@@ -363,8 +362,8 @@ fn is_written_preset(file: &Path, written: &Path, p: &LabelPreset) -> bool {
     }
     #[cfg(not(unix))]
     {
-        let _ = written;
-        LabelPreset::read(file).ok().as_ref() == Some(p)
+        let name = |f: &Path| f.file_name().map(|n| n.to_string_lossy().to_lowercase());
+        name(file) == name(written)
     }
 }
 
@@ -420,7 +419,7 @@ impl Session {
         p.write(&target)?;
         // An old file can be the new file under another spelling of its name (case or Unicode
         // form, on a disk that ignores them): removing it would remove the new preset.
-        for file in old.iter().filter(|f| **f != target && !is_written_preset(f, &target, &p)) {
+        for file in old.iter().filter(|f| **f != target && !is_same_file(f, &target)) {
             std::fs::remove_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
         }
         Ok(p)
