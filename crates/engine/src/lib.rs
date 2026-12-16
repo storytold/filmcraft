@@ -39,6 +39,7 @@ pub mod media_browser;
 pub mod media_pool;
 
 use media_pool::OfflineChange;
+pub mod lead_in_migration;
 #[cfg(not(target_arch = "wasm32"))]
 mod media_queue;
 pub mod media_watch;
@@ -1906,6 +1907,8 @@ mod interchange_bin_tests;
 mod job_spawn_tests;
 #[cfg(test)]
 mod keyboard_tests;
+#[cfg(test)]
+mod lead_in_migration_tests;
 #[cfg(test)]
 mod linked_speed_tests;
 #[cfg(test)]
