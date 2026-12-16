@@ -69,10 +69,10 @@ impl Driver {
     }
 }
 
-/// While a caption is dragged its bar follows the pointer and the caption it will overwrite is already cut,
-/// instead of everything jumping when the button is released.
+/// While a caption is dragged its bar follows the pointer instead of standing still until release,
+/// and resting neighbours stay intact since a plain caption drag clamps rather than overwriting.
 #[test]
-fn a_dragged_caption_follows_the_pointer_and_shows_what_it_overwrites() {
+fn a_dragged_caption_follows_the_pointer_before_release() {
     let mut d = Driver::demo_snap_off();
     let first = d.exec("captions.add", json!({"seconds": 1.0, "durationSeconds": 1.0, "text": "first"}))["caption"].as_u64().expect("id");
     let second = d.exec("captions.add", json!({"seconds": 4.0, "durationSeconds": 1.0, "text": "second"}))["caption"].as_u64().expect("id");
@@ -83,13 +83,13 @@ fn a_dragged_caption_follows_the_pointer_and_shows_what_it_overwrites() {
     d.hold_drag(ra.center(), to, 12, Modifiers::NONE);
     let mid = d.rect(&format!("timeline.caption.{first}")).expect("first block while dragged");
     assert!((mid.center().x - to.x).abs() < 14.0, "the bar follows the pointer before release: {ra:?} -> {mid:?}");
-    let other = d.rect(&format!("timeline.caption.{second}"));
-    assert!(other.is_none_or(|r| r.width() < rb.width() / 2.0), "the bar the drag will overwrite is already cut: {other:?}");
+    let other = d.rect(&format!("timeline.caption.{second}")).expect("resting neighbour stays intact during plain drag");
+    assert!((other.width() - rb.width()).abs() < 1.0, "plain drag preview does not cut resting neighbour: {rb:?} -> {other:?}");
     d.release(to, Modifiers::NONE);
     let caps = d.captions();
     let moved = caps.iter().find(|(_, _, t)| t == "first").expect("the dragged caption");
     for c in caps.iter().filter(|(_, _, t)| t != "first") {
-        assert!(c.1 <= moved.0 || c.0 >= moved.1, "the release overwrites the second caption, nothing overlaps: {caps:?}");
+        assert!(c.1 <= moved.0 || c.0 >= moved.1, "captions do not overlap after release: {caps:?}");
     }
 }
 

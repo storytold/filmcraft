@@ -206,16 +206,20 @@ impl ClipGesture {
                     }
                 }
             }
-            ClipEdit::Move { clips, delta, track_delta, copy, .. } => {
+            ClipEdit::Move { clips, delta, track_delta, copy, insert, .. } => {
                 g.copy = *copy;
                 let clips: Vec<ClipId> = clips.iter().map(|c| app_clip(*c)).collect();
+                // Release (`edits.rs`) drops captions from mixed drags when copying or inserting,
+                // so only add caption spans when release will actually move or duplicate them.
+                let has_clips = clips.iter().any(|c| seq.find_item(*c).is_some());
+                let carries_captions = !has_clips || (!*copy && !*insert);
                 for c in &clips {
                     if let Some((tid, it)) = seq.find_item(*c) {
                         let dest = shift_track(seq, tid, *track_delta);
                         g.spans.insert(*c, ((it.start + *delta).max(Tick::ZERO), it.duration, dest));
-                    } else if let Some((_, cap)) = seq.find_caption(*c) {
-                        // A dragged caption follows the pointer like a clip does; the overwrite only happens on
-                        // release, so without this span the bar would sit still until the drop.
+                    } else if carries_captions
+                        && let Some((_, cap)) = seq.find_caption(*c)
+                    {
                         g.spans.insert(*c, ((cap.start + *delta).max(Tick::ZERO), cap.duration, None));
                     }
                 }
@@ -254,7 +258,11 @@ impl ClipGesture {
                     // A caption's edge is its own command (`captions.trim`), so the preview gives it the
                     // same edge move the commit will make: In moves the start (and shortens), Out extends.
                     let (start, dur) = match edge {
-                        ClipEdge::In => ((cap.start + *delta).max(Tick::ZERO), (cap.duration - *delta).max(Tick::ZERO)),
+                        ClipEdge::In => {
+                            let end = cap.end();
+                            let start = (cap.start + *delta).clamp(Tick::ZERO, end);
+                            (start, end - start)
+                        }
                         ClipEdge::Out => (cap.start, (cap.duration + *delta).max(Tick::ZERO)),
                     };
                     g.spans.insert(*clip, (start, dur, None));
