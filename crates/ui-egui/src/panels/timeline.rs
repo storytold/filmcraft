@@ -23,6 +23,7 @@ mod clips;
 mod drops;
 mod edits;
 mod empty;
+mod fades;
 pub(super) mod lines;
 mod menus;
 pub(super) mod model;
@@ -31,6 +32,7 @@ mod probe;
 mod toolbar;
 mod waveforms;
 
+pub(crate) use fades::FadeHandles;
 #[cfg(test)]
 pub(crate) use menus::{CLIP_MENU, EDIT_POINT_TYPES};
 pub(crate) use probe::{hit_json, locate};
@@ -367,6 +369,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         app.ui.status = craft::ui::runtime::env::Env::of(ui).words::<craft::timeline::ui::TimecodeWords>().message(error);
     }
     edits::apply(app, &ctx, output.edits);
+    fades::after_timeline(app, ui, rect, seq_id, seq);
     if let Some(time) = output.toolbar.as_ref().and_then(|toolbar| menus::time_field(ui, response.rect, toolbar)) {
         super::time_display::menu(app, ui, &time, "timeline.timecode");
     }

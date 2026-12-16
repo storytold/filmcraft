@@ -394,3 +394,56 @@ fn a_shift_drag_moves_a_trimmed_off_keyframe_beside_the_playhead() {
     let moved: Vec<f64> = keys(&d).iter().zip(&before).map(|(a, b)| a - b).collect();
     assert!(by < -1.0 && moved.iter().zip([0.0, by, by]).all(|(a, b)| (a - b).abs() < 1e-6), "{moved:?}, the other clip by {by}");
 }
+
+#[test]
+fn quick_fade_handles_drag_menu_timecode_and_begin_undo_split() {
+    use filmcraft_time::Tick;
+    let (mut d, clips) = Driver::three_clips();
+    d.ok("ui.set", json!({"tool": "Selection", "timeline": {"pps": 80.0, "scroll": 0.0}}));
+    d.frames(3);
+    let v_clip = clips[0];
+    let fades = |d: &Driver| d.harness.state().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(v_clip)).unwrap().1.fades;
+
+    // 1. Vertical-only drag from zero-duration handle must NOT commit a positive fade.
+    let in_id = format!("timeline.clip.{v_clip}.fadeIn");
+    let r = d.rect(&in_id);
+    d.drag(centre(r), (0.0, 20.0));
+    assert_eq!(fades(&d).fade_in, Tick::ZERO, "vertical drag on zero fade handle must not add a fade");
+
+    // 2. Horizontal drag on Fade In handle creates a fade-in in 1 undo step.
+    let undo0 = d.harness.state().session.history.undo.len();
+    let r = d.rect(&in_id);
+    d.drag(centre(r), (60.0, 0.0));
+    assert!(fades(&d).fade_in > Tick::ZERO, "horizontal drag adds fade-in: {:?}", fades(&d));
+    assert_eq!(
+        d.harness.state().session.history.undo.len(),
+        undo0 + 1,
+        "drag is 1 undo step, got: {:?}",
+        d.harness.state().session.history.undo.iter().map(|s| s.0.as_str()).collect::<Vec<_>>()
+    );
+
+    // 3. Right-click handle -> switch curve to Smooth, then Remove Fade.
+    d.ok("ui.click", json!({"id": in_id, "button": "right"}));
+    d.frames(3);
+    let smooth_rect = d.rect("timeline.fadeMenu.smooth");
+    let _ = smooth_rect;
+    d.ok("ui.click", json!({"id": "timeline.fadeMenu.smooth"}));
+    d.frames(3);
+    assert_eq!(fades(&d).in_curve, filmcraft_project::FadeCurve::Smooth);
+
+    d.ok("ui.click", json!({"id": in_id, "button": "right"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "timeline.fadeMenu.remove"}));
+    d.frames(3);
+    assert_eq!(fades(&d).fade_in, Tick::ZERO);
+
+    // 4. `clip.setFade` accepts `timecode` via shared `time_p` and splits undo on unchanged `begin:true`.
+    d.exec("clip.setFade", json!({"clip": v_clip, "edge": "in", "timecode": "00:00:01:00", "merge": true, "begin": true}));
+    let one_s = fades(&d).fade_in;
+    assert!(one_s > Tick::ZERO);
+    let undo_after_first = d.harness.state().session.history.undo.len();
+    // Unchanged `begin:true` must still clear `merge_key` so the next `merge:true` edit is a separate undo step.
+    d.exec("clip.setFade", json!({"clip": v_clip, "edge": "in", "duration": one_s.0, "merge": true, "begin": true}));
+    d.exec("clip.setFade", json!({"clip": v_clip, "edge": "in", "seconds": 0.5, "merge": true}));
+    assert_eq!(d.harness.state().session.history.undo.len(), undo_after_first + 1, "unchanged begin:true starts a new undo gesture");
+}
