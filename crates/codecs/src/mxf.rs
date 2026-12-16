@@ -65,6 +65,8 @@ pub struct MxfSource {
     atracks: Vec<(usize, u64)>,
     /// Presented sample frames.
     aframes: u64,
+    /// Media time the first-key floor left out at the front ([`MediaSource::dropped_lead_in`]).
+    lead_in: Tick,
 }
 
 /// Picture order counts of AVC access units (Annex B), in stored order, as presentation
@@ -854,6 +856,7 @@ impl MxfSource {
         let fr = info.frame_rate();
         let skipped = i64::try_from(sound_frames_in(vskip_secs, fr.num as i128, fr.den as i128)).unwrap_or(i64::MAX);
         info.start_timecode = file.timecode.as_ref().map(|tc| start_frames(tc, fr).saturating_add(skipped));
+        let lead_in = fr.tick_of(skipped);
         info.drop_frame_timecode = file.timecode.as_ref().is_some_and(|tc| tc.drop_frame) && info.frame_rate().supports_drop_frame();
         Ok(Self {
             info,
@@ -868,6 +871,7 @@ impl MxfSource {
             mpeg2_header,
             dng,
             atracks: combined,
+            lead_in,
             aframes,
             file,
         })
@@ -952,6 +956,10 @@ impl MxfVideo<'_> {
 impl MediaSource for MxfSource {
     fn info(&self) -> &MediaInfo {
         &self.info
+    }
+
+    fn dropped_lead_in(&self) -> Tick {
+        self.lead_in
     }
 
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>, MediaError> {

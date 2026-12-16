@@ -10,7 +10,7 @@ use std::sync::Arc;
 use common::*;
 use filmcraft_codecs::MxfSource;
 use filmcraft_media::{FrameRequest, MediaKind, MediaSource};
-use filmcraft_time::FrameRate;
+use filmcraft_time::{FrameRate, Tick};
 
 const V25: &[&str] = &["-f", "lavfi", "-i", "testsrc2=size=320x240:rate=25"];
 const TONE: &[&str] = &["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"];
@@ -372,6 +372,13 @@ fn mpeg2_rewrapped_excerpt_keeps_display_order() {
     let tc = src.file().timecode.expect("ffmpeg writes a timecode track");
     assert_eq!(src.info().start_timecode, Some(tc.start + 2));
     let cam_src = open(&cam);
+    // The source reports what it left out, so media times saved against the first stored
+    // picture can be moved onto its own: as long as the timecode moved, and nothing for the
+    // camera file, which starts on its key picture.
+    let moved = src.info().start_timecode.unwrap() - tc.start;
+    assert!(src.dropped_lead_in() > Tick::ZERO);
+    assert_eq!(src.dropped_lead_in(), rate.tick_of(moved));
+    assert_eq!(cam_src.dropped_lead_in(), Tick::ZERO);
     let check = |src: &MxfSource, i: i64| {
         // The cut also drops one picture at the tail: the B picture that would present
         // at the camera file's frame 359 is stored past the excerpt's last packet, so
