@@ -171,7 +171,7 @@ impl FilmcraftApp {
     /// - writes a change made in the panel to the session,
     /// - and takes over a view that was changed in the session (by a command or the control
     ///   channel).
-    pub(super) fn sync_timeline_view(&mut self) {
+    pub(crate) fn sync_timeline_view(&mut self) {
         use crate::dock::LayoutExt as _;
         // Detect an external change to `active_sequence` (e.g. `file.newSequence` or `sequence.open`
         // without an event) while both timelines are visible and update the active timeline pane's
@@ -189,15 +189,24 @@ impl FilmcraftApp {
             }
         }
         let seq1 = self.timeline_pane_sequence(crate::dock::PanelKind::Timeline);
-        sync_one_timeline_view(&mut self.session.state.timeline_views, &mut self.ui.timeline, &mut self.timeline_view_of, &mut self.timeline_view_last, seq1);
+        sync_one_timeline_view(
+            &mut self.session.state.timeline_views,
+            &mut self.ui.timeline,
+            &mut self.timeline_view_of,
+            &mut self.timeline_view_last,
+            seq1,
+            false,
+        );
         if self.ui.dock.is_visible(crate::dock::PanelKind::Timeline2) {
             let seq2 = self.timeline_pane_sequence(crate::dock::PanelKind::Timeline2);
+            let same_seq = seq2.is_some() && seq2 == seq1;
             sync_one_timeline_view(
                 &mut self.session.state.timeline_views,
                 &mut self.ui.timeline2,
                 &mut self.timeline2_view_of,
                 &mut self.timeline2_view_last,
                 seq2,
+                same_seq,
             );
         }
     }
@@ -209,6 +218,7 @@ fn sync_one_timeline_view(
     view_of: &mut Option<filmcraft_engine::project::ItemId>,
     view_last: &mut Option<filmcraft_engine::project::SequenceView>,
     seq: Option<filmcraft_engine::project::ItemId>,
+    independent_local: bool,
 ) {
     let Some(active) = seq else {
         *view_of = None;
@@ -244,9 +254,11 @@ fn sync_one_timeline_view(
     } else if v.fit_requested {
         // the panel has not fitted the sequence yet: nothing to keep
     } else if *view_last != Some(shown) {
-        views.insert(active, shown);
+        if !independent_local {
+            views.insert(active, shown);
+        }
         *view_last = Some(shown);
-    } else if let Some(s) = stored.filter(|s| *s != shown).and_then(|s| s.checked()) {
+    } else if !independent_local && let Some(s) = stored.filter(|s| *s != shown).and_then(|s| s.checked()) {
         show(v, s);
         *view_last = Some(s);
         views.insert(active, s);

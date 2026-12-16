@@ -125,8 +125,8 @@ fn collect_source(src: &Sequence, clip_ids: &[ClipId]) -> Result<(Vec<(TrackKind
             }
         }
     }
-    if found == 0 {
-        return Err(bad(CMD, "no matching clips in source sequence"));
+    if found != want.len() {
+        return Err(bad(CMD, "clip not found in source sequence"));
     }
     let copied = |c: Option<ClipId>| c.is_none_or(|id| want.contains(&id));
     let mut items = Vec::with_capacity(found);
@@ -170,7 +170,11 @@ pub(crate) fn plan_cross_copy(
             let min_src = items.iter().filter(|(k, _, _)| *k == kind).map(|(_, ti, _)| *ti).min();
             let anchor_src = anchor_clip.and_then(|ac| items.iter().find(|(k, _, it)| *k == kind && it.id == ac).map(|(_, ti, _)| *ti)).or(min_src);
             let mapped = match (min_src, anchor_src) {
-                (Some(ms), Some(asrc)) => Some(dest_ti.saturating_sub(asrc.saturating_sub(ms))),
+                (Some(ms), Some(asrc)) => {
+                    let offset = asrc.saturating_sub(ms);
+                    let base = dest_ti.checked_sub(offset).ok_or_else(|| bad(CMD, "anchor track cannot fit copied tracks"))?;
+                    Some(base)
+                }
                 _ => None,
             };
             match kind {

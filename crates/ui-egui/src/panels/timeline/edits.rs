@@ -98,10 +98,9 @@ fn resolve_cross_drop(
     let axis = dest_tl.axis.as_ref()?;
     let src = app.session.project.sequence(from_seq)?;
     let dst = app.session.project.sequence(to_seq)?;
-    let row = dest_tl.rows.iter().find(|r| r.visible.min.y <= pos.y && pos.y < r.visible.max.y && pos.x >= r.lane_left);
-    let lane_left = row.map(|r| r.lane_left).or_else(|| dest_tl.rows.first().map(|r| r.lane_left))?;
-    let target_time = axis.tick_at(pos.x, lane_left).max(Tick::ZERO);
-    let (target_track, anchor_track) = match row.and_then(|r| dst.track(TrackId(r.track.0))) {
+    let row = dest_tl.rows.iter().find(|r| r.visible.min.y <= pos.y && pos.y < r.visible.max.y && pos.x >= r.lane_left)?;
+    let target_time = axis.tick_at(pos.x, row.lane_left).max(Tick::ZERO);
+    let (target_track, anchor_track) = match dst.track(TrackId(row.track.0)) {
         Some(tr) => {
             let idx = dst.tracks(tr.kind).iter().position(|t| t.id == tr.id);
             (Some(tr.id), idx.map(|i| (tr.kind, i)))
@@ -356,13 +355,13 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, pane: PanelKind, edit:
             }
         }
         TimelineEdit::Select { change, unlinked, .. } => select(app, change, *unlinked),
-        TimelineEdit::ContextMenu { .. } | TimelineEdit::RulerMenu { .. } | TimelineEdit::MarkerMenu { .. } => super::menus::request(app, edit),
+        TimelineEdit::ContextMenu { .. } | TimelineEdit::RulerMenu { .. } | TimelineEdit::MarkerMenu { .. } => super::menus::request(app, pane, edit),
         TimelineEdit::OpenClip(clip) => open_clip(app, *clip),
         TimelineEdit::OpenEditPoint(point) => open_clip(app, point.clip),
         TimelineEdit::MasterVolume(event) => master_volume(app, event),
         TimelineEdit::TrackAction { track, action, .. } => match action.0 {
             "voiceover" | "voiceover.settings" => crate::panels::voiceover::on_action(app, ctx, TrackId(track.0), *action),
-            "keyframes" => super::menus::request(app, edit),
+            "keyframes" => super::menus::request(app, pane, edit),
             _ => {}
         },
         TimelineEdit::Drop(drop) => super::drops::apply(app, ctx, drop),
@@ -389,7 +388,7 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, pane: PanelKind, edit:
             }
         }
         TimelineEdit::Line { owner, edit, .. } if volumes(app, *owner, edit, ctx.input(|i| i.modifiers.shift)) => {}
-        TimelineEdit::Line { owner, edit, .. } => line(app, *owner, edit),
+        TimelineEdit::Line { owner, edit, .. } => line(app, pane, *owner, edit),
         _ => {}
     }
 }
@@ -733,7 +732,8 @@ fn volumes(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLine
 }
 
 /// A value line's gesture: the engine command that sets what the line shows, as one undo step.
-fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdit>) {
+fn line(app: &mut FilmcraftApp, pane: PanelKind, owner: LineOwner, event: &EditEvent<ValueLineEdit>) {
+    let secondary = pane == PanelKind::Timeline2;
     let db = |position: f32| FADER_SCALE.value_at(&FADER_RANGE, f64::from(position));
     match (owner, event) {
         // a drag between two keyframes moves both by the change of the level under the pointer
@@ -770,7 +770,8 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
             },
         ) => {
             let grabbed = app.session.active_sequence().and_then(|seq| seq.track(TrackId(track.0))).map(|tr| {
-                let lane = app.ui.timeline.track_lanes.get(&track.0).cloned().unwrap_or_else(|| LANE_VOLUME.to_string());
+                let track_lanes = if secondary { &app.ui.timeline2.track_lanes } else { &app.ui.timeline.track_lanes };
+                let lane = track_lanes.get(&track.0).cloned().unwrap_or_else(|| LANE_VOLUME.to_string());
                 let level = super::super::timeline_automation::denorm(tr, &lane, *position);
                 let keys =
                     tr.lane_keyframes(&lane).iter().filter(|k| k.time == *a || k.time == *b).map(|k| (k.time, k.value.as_f64().unwrap_or(level))).collect();
@@ -846,7 +847,8 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
         }
         LineOwner::Track(track) => {
             let Some(tr) = seq.track(TrackId(track.0)) else { return };
-            let lane = app.ui.timeline.track_lanes.get(&track.0).cloned().unwrap_or_else(|| LANE_VOLUME.to_string());
+            let track_lanes = if secondary { &app.ui.timeline2.track_lanes } else { &app.ui.timeline.track_lanes };
+            let lane = track_lanes.get(&track.0).cloned().unwrap_or_else(|| LANE_VOLUME.to_string());
             let value = |position: f32| super::super::timeline_automation::denorm(tr, &lane, position);
             // the track by its id: a name can be another strip's ("Mix", "A2")
             let base = json!({"strip": tr.id.0, "lane": lane});
