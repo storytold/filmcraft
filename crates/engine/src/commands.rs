@@ -811,8 +811,14 @@ pub(crate) fn slip_together(q: &mut filmcraft_project::Sequence, ctx: &mut edit:
     if !any && deltas.iter().any(|(_, d)| d.0 != 0) {
         return Err(edit::EditError::Locked.into());
     }
+    // held back by a media end, a group with picture stops on a whole frame: the scaled delta is
+    // cut toward zero to whole frames (inside every clip's limit), so the picture's source In stays
+    // on its frames and linked sound stops with it
+    let rate = q.settings.frame_rate;
+    let whole_frames = scale < 1.0 && !audio_only(q, deltas.iter().map(|(c, _)| *c));
     for (c, d) in deltas {
         let dd = if scale < 1.0 { Tick((d.0 as f64 * scale).round() as i64) } else { *d };
+        let dd = if whole_frames { frames_toward_zero(rate, dd) } else { dd };
         match edit::slip(q, *c, dd, ctx) {
             Err(edit::EditError::Locked) => continue,
             Err(e) => return Err(e.into()),
@@ -827,8 +833,26 @@ pub(crate) fn slip_together(q: &mut filmcraft_project::Sequence, ctx: &mut edit:
 /// function on a copy of the sequence ([`crate::slip::preview`]), so the drag shows what the
 /// release commits.
 pub(crate) fn slip_linked(q: &mut filmcraft_project::Sequence, ctx: &mut edit::EditCtx<'_>, clips: &[ClipId], delta: Tick) -> Result<()> {
+    let delta = slip_step(q, clips, delta);
     let deltas: Vec<(ClipId, Tick)> = clips.iter().map(|c| (*c, delta)).collect();
     slip_together(q, ctx, &deltas)
+}
+
+/// The media delta [`slip_linked`] applies to `clips`: whole sequence frames unless every one of
+/// them is sound, so a picture's source In stays on its frames and linked sound moves the same
+/// (the Timeline snaps a drag the same way); sound alone slips between frames.
+pub(crate) fn slip_step(q: &filmcraft_project::Sequence, clips: &[ClipId], delta: Tick) -> Tick {
+    if audio_only(q, clips.iter().copied()) { delta } else { q.settings.frame_rate.snap_nearest(delta) }
+}
+
+/// Whether every clip of `clips` is on an audio track.
+fn audio_only(q: &filmcraft_project::Sequence, mut clips: impl Iterator<Item = ClipId>) -> bool {
+    clips.all(|c| q.find_item(c).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.kind == TrackKind::Audio))
+}
+
+/// `t` cut toward zero to whole frames of `rate`.
+fn frames_toward_zero(rate: FrameRate, t: Tick) -> Tick {
+    if t.0 < 0 { -rate.snap(Tick(t.0.saturating_neg())) } else { rate.snap(t) }
 }
 
 /// The media delta of `timeline.slip` / `timeline.slipPreview`: `delta` ticks, else `deltaFrames`

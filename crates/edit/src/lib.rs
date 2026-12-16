@@ -1210,8 +1210,8 @@ pub fn slide(seq: &mut Sequence, clip: ClipId, delta: Tick, ctx: &mut EditCtx) -
 }
 
 /// Slide several items (a linked picture/sound pair, a selection) by one common delta: the most
-/// restrictive item's neighbour limit clamps them all, so their relative timing is kept.
-/// Returns the delta applied.
+/// restrictive item's neighbour limit clamps them all, so their relative timing is kept. With a
+/// picture among them the delta is whole frames. Returns the delta applied.
 pub fn slide_items(seq: &mut Sequence, clips: &[ClipId], delta: Tick, ctx: &mut EditCtx) -> Result<Tick> {
     let mut d = delta;
     for c in clips {
@@ -1221,6 +1221,14 @@ pub fn slide_items(seq: &mut Sequence, clips: &[ClipId], delta: Tick, ctx: &mut 
         } else if x.abs() < d.abs() {
             d = x;
         }
+    }
+    // A picture in the group stands on frames: a delta asked between two frames, or a partner's limit between two
+    // frames (sound trimmed apart with Alt), stops the whole group on the frame inside it, so the picture and the
+    // neighbours' cuts stay on the grid.
+    let frame = seq.settings.frame_rate.frame_duration();
+    let picture = clips.iter().any(|c| seq.find_item(*c).and_then(|(t, _)| seq.track(t)).is_some_and(|t| t.kind != TrackKind::Audio));
+    if picture && frame > Tick::ZERO {
+        d = Tick(d.0 / frame.0 * frame.0);
     }
     if d != Tick::ZERO {
         for c in clips {

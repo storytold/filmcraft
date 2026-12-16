@@ -424,7 +424,9 @@ mod tests {
         let p = update(&app, ClipEdit::Roll { left: fw_clip(left.id), right: fw_clip(right.id), delta });
         assert_same_media(&left, p.item(left.id).unwrap());
         assert_same_media(&right, p.item(right.id).unwrap());
-        assert_eq!(p.item(right.id).unwrap().start, right.start + delta);
+        // the demo's sound is linked to pictures, so the roll stops on the whole frame inside the half second
+        let frame = seq.settings.frame_rate.frame_duration();
+        assert_eq!(p.item(right.id).unwrap().start, right.start + Tick(delta.0 / frame.0 * frame.0));
         // Rate Stretch keeps the same media in a new length: drawn from the original item
         let p = update(&app, ClipEdit::Trim { clip: fw_clip(left.id), edge: ClipEdge::Out, kind: TrimKind::Stretch, delta, linked: true });
         assert!(p.item(left.id).is_none() && p.span(left.id).is_some());

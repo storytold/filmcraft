@@ -277,3 +277,75 @@ fn hostile_slip_preview_params_are_errors_or_clamped_never_panics() {
     }
     let _ = a;
 }
+
+/// Both clips' source Ins, sorted by clip id as [`source_ins`] gives a preview's.
+fn committed(s: &Session, v: u64, a: u64) -> Vec<(u64, i64)> {
+    let mut c = vec![(v, clip(s, v).source_in.0), (a, clip(s, a).source_in.0)];
+    c.sort();
+    c
+}
+
+/// A slip by part of a frame (ticks from a script, or sound with linked picture slipped between
+/// frames) keeps the picture's source In on its frames and the sound in sync with it; sound with no
+/// picture still slips by exactly the delta asked.
+#[test]
+fn a_slip_by_part_of_a_frame_keeps_the_linked_picture_on_its_frames() {
+    let (mut s, v, a) = split_edit();
+    let fr = frame(&s);
+    for (dragged, delta) in [(a, fr / 2), (v, 1000), (a, -fr / 3), (v, fr + fr / 3), (a, -(2 * fr - fr / 4))] {
+        let (v0, a0) = (clip(&s, v).source_in.0, clip(&s, a).source_in.0);
+        let p = s.execute("timeline.slipPreview", json!({"clip": dragged, "delta": delta})).unwrap();
+        s.execute("timeline.slip", json!({"clip": dragged, "delta": delta})).unwrap();
+        let (dv, da) = (clip(&s, v).source_in.0 - v0, clip(&s, a).source_in.0 - a0);
+        assert_eq!(dv % fr, 0, "the picture slips by whole frames: {delta} ticks on clip {dragged} moved it {dv}");
+        assert_eq!(da, dv, "the sound stays in sync with its picture: {delta} ticks on clip {dragged}");
+        assert!((dv - delta).abs() <= fr / 2, "the whole frame nearest the request: {delta} ticks gave {dv}");
+        assert_eq!(source_ins(&p), committed(&s, v, a), "the preview shows what the slip commits: {delta} ticks on clip {dragged}");
+        assert_eq!(p["atLimit"], json!(false), "the media has room for {delta} ticks: {p}");
+    }
+    // sound with no picture slips between frames
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "Slip"})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Sequence", "fps": 25, "video": 1, "audio": 1, "width": 16, "height": 16})).unwrap();
+    let r = s.execute("file.newOfflineFile", json!({"name": "Sound", "seconds": 4, "video": false, "audio": true})).unwrap();
+    let item = r["item"].as_u64().unwrap();
+    let r = s.execute("timeline.place", json!({"item": item, "track": "A1", "time": 0, "sourceIn": fr * 10, "duration": fr * 25})).unwrap();
+    let sound = r["clips"][0].as_u64().unwrap();
+    let before = clip(&s, sound).source_in.0;
+    s.execute("timeline.slip", json!({"clip": sound, "delta": fr / 2 + 7})).unwrap();
+    assert_eq!(clip(&s, sound).source_in.0 - before, fr / 2 + 7, "sound alone slips by the exact delta");
+}
+
+/// A linked slip held back by the end of the media stops on a whole frame of the picture, the sound
+/// with it, even when the media ends between two sequence frames and the sound's Out was trimmed
+/// between frames on its own.
+#[test]
+fn a_linked_slip_held_at_the_media_end_stops_on_a_whole_frame() {
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "Slip"})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Sequence", "fps": 25, "video": 1, "audio": 1, "width": 16, "height": 16})).unwrap();
+    // 4.1 s of 30 fps media: its end falls halfway between two 25 fps frames
+    let r = s.execute("file.newOfflineFile", json!({"name": "Media", "seconds": 4.1, "fps": 30, "video": true, "audio": true})).unwrap();
+    let item = r["item"].as_u64().unwrap();
+    let fr = frame(&s);
+    let r = s.execute("timeline.place", json!({"item": item, "track": "V1", "audioTrack": "A1", "time": 0, "sourceIn": fr * 20, "duration": fr * 60})).unwrap();
+    let (v, a) = (r["clips"][0].as_u64().unwrap(), r["clips"][1].as_u64().unwrap());
+    // the sound's Out a tenth of a frame earlier, on its own
+    s.execute("timeline.trim", json!({"clip": a, "edge": "out", "mode": "regular", "delta": -fr / 10, "linked": false})).unwrap();
+    assert_ne!(clip(&s, a).duration, clip(&s, v).duration, "the sound was trimmed between frames");
+    s.execute("sequence.linkedSelection", json!({"on": true})).unwrap();
+    for frames in [5000, -5000] {
+        let (v0, a0) = (clip(&s, v).source_in.0, clip(&s, a).source_in.0);
+        let p = preview(&mut s, v, frames);
+        s.execute("timeline.slip", json!({"clip": v, "deltaFrames": frames})).unwrap();
+        let (dv, da) = (clip(&s, v).source_in.0 - v0, clip(&s, a).source_in.0 - a0);
+        assert_ne!(dv, 0, "{frames} frames: the picture slips up to the media's end");
+        assert_eq!(dv % fr, 0, "{frames} frames: the picture stops on a whole frame, moved {dv}");
+        assert_eq!(da, dv, "{frames} frames: the sound stops with its picture");
+        assert_eq!(p["atLimit"], json!(true), "{frames} frames: {p}");
+        assert_eq!(source_ins(&p), committed(&s, v, a), "{frames} frames: the preview shows what the slip commits");
+        // held at the media's end: not one more whole frame of media is left that way
+        let again = preview(&mut s, v, frames.signum());
+        assert_eq!(again["delta"], json!(0), "{frames} frames: {again}");
+    }
+}

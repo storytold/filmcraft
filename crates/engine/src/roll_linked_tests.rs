@@ -17,15 +17,26 @@ fn source_in(s: &Session, c: ClipId) -> Tick {
 
 /// Two consecutive 48-frame A/V clips (picture on V1, linked sound on A1).
 fn two_clips(s: &mut Session) -> [(ClipId, ClipId); 2] {
+    in_a_row(s)
+}
+
+/// `N` consecutive 48-frame A/V clips (picture on V1, linked sound on A1).
+fn in_a_row<const N: usize>(s: &mut Session) -> [(ClipId, ClipId); N] {
     s.execute("file.openDemoProject", json!({})).unwrap();
     s.execute("file.newSequence", json!({"name": "Roll", "video": 1, "audio": 1})).unwrap();
     let rate = s.sequence_rate();
     let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
-    for n in 0..2 {
+    for n in 0..N {
         s.execute("timeline.place", json!({"item": item.0, "frame": 48 * n, "sourceIn": rate.tick_of(48).0, "duration": rate.tick_of(48).0})).unwrap();
     }
     let q = s.active_sequence().unwrap();
-    [0, 1].map(|n| (q.video_tracks[0].items[n].id, q.audio_tracks[0].items[n].id))
+    std::array::from_fn(|n| (q.video_tracks[0].items[n].id, q.audio_tracks[0].items[n].id))
+}
+
+/// Trims the Out of the sound `clip` alone (Alt held) a tenth of a frame earlier, so its end stands between two frames.
+fn sound_out_between_frames(s: &mut Session, clip: ClipId) {
+    let tenth = s.sequence_rate().frame_duration().0 / 10;
+    s.execute("timeline.trim", json!({"clip": clip.0, "edge": "out", "mode": "regular", "delta": -tenth, "linked": false})).unwrap();
 }
 
 /// #855: rolling the V1 cut +12 frames used to leave A1, so export played the second clip's audio
@@ -165,4 +176,103 @@ fn roll_linked_reversed_clips_keeps_media_mapping() {
     // reversed right: source_in stays so the clip's Out still shows the same media
     assert_eq!(source_in(&s, v1), right_in);
     assert_eq!(source_in(&s, a1), right_in);
+}
+
+/// A linked roll to its limit stops on a frame: with the sound's Out a tenth of a frame short of the picture's, the
+/// sound's limit stands between two frames, and the roll stops on the frame inside it, the sound's cut on the picture's.
+#[test]
+fn a_linked_roll_to_its_limit_keeps_the_picture_on_frames() {
+    for frames in [300, -300] {
+        let mut s = Session::default();
+        let [(v0, _), (v1, a1)] = two_clips(&mut s);
+        sound_out_between_frames(&mut s, a1);
+        let rate = s.sequence_rate();
+        let frame = rate.frame_duration();
+        let before = source_in(&s, v1);
+        let r = s.execute("timeline.roll", json!({"left": v0.0, "right": v1.0, "deltaFrames": frames})).unwrap();
+        assert_eq!(r["pairs"], json!(2), "{r}");
+        let delta = Tick(r["delta"].as_i64().unwrap());
+        assert!(delta != Tick::ZERO, "{frames}: the cut has room to roll: {r}");
+        assert_eq!(delta.0 % frame.0, 0, "{frames}: the roll moves whole frames: {r}");
+        let cut = range(&s, v1).0;
+        assert_eq!(rate.snap(cut), cut, "{frames}: the picture's cut stays on a frame");
+        assert_eq!(range(&s, v0).1, cut, "{frames}: the left picture ends on the cut");
+        assert_eq!(range(&s, a1).0, cut, "{frames}: the sound's cut stays on the picture's");
+        assert_eq!(source_in(&s, v1) - before, delta, "{frames}: the right picture's In moves with the cut");
+    }
+}
+
+/// A roll asked between two frames (a tick delta through the control protocol) moves a picture's cut by whole frames,
+/// its linked sound with it, and the Timeline's preview agrees. A roll of sound alone keeps the delta asked, so a
+/// sound cut can still stand between two frames.
+#[test]
+fn a_roll_between_two_frames_keeps_the_picture_on_frames() {
+    let half = |s: &Session| Tick(s.sequence_rate().frame_duration().0 / 2);
+    for sign in [1, -1] {
+        let mut s = Session::default();
+        let [(v0, a0), (v1, a1)] = two_clips(&mut s);
+        let rate = s.sequence_rate();
+        let frame = rate.frame_duration();
+        let asked = Tick(sign * (rate.tick_of(3) + half(&s)).0);
+        let shown = crate::commands::roll_delta(&s, v0, v1, asked).unwrap();
+        let r = s.execute("timeline.roll", json!({"left": v0.0, "right": v1.0, "delta": asked.0})).unwrap();
+        assert_eq!(r["delta"], json!(shown.0), "{asked:?}: the preview and the roll agree");
+        let delta = Tick(r["delta"].as_i64().unwrap());
+        assert!(delta != Tick::ZERO && delta.abs() < asked.abs(), "{asked:?}: the roll stops on the frame before the delta: {r}");
+        assert_eq!(delta.0 % frame.0, 0, "{asked:?}: the roll moves whole frames: {r}");
+        let cut = range(&s, v1).0;
+        assert_eq!(rate.snap(cut), cut, "{asked:?}: the picture's cut stays on a frame");
+        assert_eq!((range(&s, v0).1, range(&s, a0).1, range(&s, a1).0), (cut, cut, cut), "{asked:?}: the sound's cut rolls with the picture's");
+    }
+    let mut s = Session::default();
+    let [(v0, a0), (v1, a1)] = two_clips(&mut s);
+    let (cut, half) = (range(&s, v1).0, half(&s));
+    let r = s.execute("timeline.roll", json!({"left": a0.0, "right": a1.0, "delta": half.0, "followLinks": false})).unwrap();
+    assert_eq!(r["delta"], json!(half.0), "{r}: sound alone rolls by the delta asked");
+    assert_eq!(range(&s, a1).0, cut + half, "the sound's cut stands between two frames");
+    assert_eq!((range(&s, v0).1, range(&s, v1).0), (cut, cut), "the picture's cut stays");
+}
+
+/// A linked slide stopped by a gap under one frame after its sound (the sound's Out trimmed apart with Alt) does not
+/// move the picture by that gap: the slide moves whole frames, the sound with the picture, and the neighbours' cuts
+/// stay on the grid.
+#[test]
+fn a_linked_slide_moves_the_picture_by_whole_frames() {
+    for frames in [30, -30] {
+        let mut s = Session::default();
+        let [(v0, _), (v1, a1), (v2, _)] = in_a_row(&mut s);
+        sound_out_between_frames(&mut s, a1);
+        let rate = s.sequence_rate();
+        let frame = rate.frame_duration();
+        let (video, sound) = (range(&s, v1).0, range(&s, a1).0);
+        s.execute("timeline.slide", json!({"clip": v1.0, "deltaFrames": frames})).unwrap();
+        let moved = range(&s, v1).0 - video;
+        assert_eq!(moved.0 % frame.0, 0, "{frames}: the picture slides by whole frames: {moved:?}");
+        assert_eq!(range(&s, a1).0 - sound, moved, "{frames}: the sound slides with the picture");
+        for edge in [range(&s, v0).1, range(&s, v1).0, range(&s, v1).1, range(&s, v2).0] {
+            assert_eq!(rate.snap(edge), edge, "{frames}: every picture cut stays on a frame");
+        }
+    }
+}
+
+/// A slide asked between two frames (a tick delta through the control protocol) moves the picture by whole frames,
+/// its linked sound with it.
+#[test]
+fn a_slide_between_two_frames_keeps_the_picture_on_frames() {
+    for sign in [1, -1] {
+        let mut s = Session::default();
+        let [(v0, _), (v1, a1), (v2, _)] = in_a_row(&mut s);
+        let rate = s.sequence_rate();
+        let frame = rate.frame_duration();
+        let asked = Tick(sign * (rate.tick_of(3).0 + frame.0 / 2));
+        let (video, sound) = (range(&s, v1).0, range(&s, a1).0);
+        s.execute("timeline.slide", json!({"clip": v1.0, "delta": asked.0})).unwrap();
+        let moved = range(&s, v1).0 - video;
+        assert!(moved != Tick::ZERO && moved.abs() < asked.abs(), "{asked:?}: the slide stops on the frame before the delta: {moved:?}");
+        assert_eq!(moved.0 % frame.0, 0, "{asked:?}: the picture slides by whole frames: {moved:?}");
+        assert_eq!(range(&s, a1).0 - sound, moved, "{asked:?}: the sound slides with the picture");
+        for edge in [range(&s, v0).1, range(&s, v1).0, range(&s, v1).1, range(&s, v2).0] {
+            assert_eq!(rate.snap(edge), edge, "{asked:?}: every picture cut stays on a frame");
+        }
+    }
 }
