@@ -88,7 +88,8 @@ impl Session {
         let stored = folder.for_save(&self.project, &doc, &self.media);
         let saved = folder.snapshot.save(&folder.project, &folder.view, &stored, &view).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
         folder.repaired_on_open = false;
-        folder.rereads.clear();
+        // Older undo steps can still refer to the version before a watcher refresh.
+        folder.rereads.retain(|id, seen| self.project.item(*id).and_then(|i| i.as_media()).is_some_and(|m| seen.matches(m)));
         folder.project = self.project.clone();
         folder.view = view;
         self.saved_revision = self.revision;
@@ -161,7 +162,9 @@ impl Session {
         if !scope::status(&folder.project, &partial, &folder.rereads).dirty() {
             // Allocations in other bins must not advance this revision. Still verify the saved records.
             folder.snapshot.while_current(|| Ok(())).map_err(io_error)?;
-            return Ok(json!({"bin":id,"bytes":0,"folderRevision":folder.snapshot.revision()}));
+            let result = json!({"bin":id,"bytes":0,"folderRevision":folder.snapshot.revision()});
+            self.refresh_folder_dirty();
+            return Ok(result);
         }
         let remaining = scope::status(&partial, &self.project, &folder.rereads).dirty();
         // Do not publish a partial save while the rest of the edit is unprotected.

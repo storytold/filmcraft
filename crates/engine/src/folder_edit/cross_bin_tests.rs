@@ -210,6 +210,22 @@ fn a_saved_picture_only_nest_allows_further_edits() {
         trim(&mut s, seq);
         save_bin(&mut s, cuts).unwrap();
         assert_eq!(reopen(&path).project.sequence(seq), s.project.sequence(seq));
+
+        if !locked {
+            // The saved sound and nested picture share a link number. Removing
+            // sound in Cuts does not transfer ownership of any clip to Nests.
+            s.execute("sequence.open", json!({"item": seq})).unwrap();
+            let sound = s.project.sequence(seq).unwrap().audio_tracks[0].items[0].id;
+            s.execute("timeline.select", json!({"clips": [sound]})).unwrap();
+            s.execute("edit.clear", json!({})).unwrap();
+            assert!(s.project.sequence(seq).unwrap().audio_tracks[0].items.is_empty());
+            trim(&mut s, nest);
+            save_bin(&mut s, nests).unwrap();
+            let disk = reopen(&path);
+            assert_eq!(disk.project.sequence(nest), s.project.sequence(nest));
+            assert_eq!(disk.project.sequence(seq).unwrap().audio_tracks[0].items[0].id, sound);
+            assert_eq!(s.execute("project.binStatus", json!({})).unwrap()["dirtyBins"], json!([cuts]));
+        }
     }
 }
 
@@ -519,4 +535,71 @@ fn trimming_after_a_watched_still_refresh_saves_only_the_cut() {
     assert_eq!(disk.project.sequence(seq), s.project.sequence(seq));
     disk.execute("media.refreshChanged", json!({})).unwrap();
     assert_eq!(disk.project.item(source).unwrap().as_media().unwrap().info.video.as_ref().unwrap().width, 60);
+}
+
+#[test]
+fn saving_a_reverted_rename_clears_the_dirty_flag_without_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::default();
+    let a = bin(&mut s, "A");
+    let (path, mut s) = to_folder(&mut s, dir.path());
+    let before = std::fs::read(&path).unwrap();
+    for name in ["B", "A"] {
+        s.execute("project.renameBin", json!({"bin": a, "name": name})).unwrap();
+    }
+    assert_eq!(save_bin(&mut s, a).unwrap()["bytes"], 0);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(!s.is_dirty());
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.is_dirty());
+}
+
+#[test]
+fn undo_keeps_watched_dimensions_and_only_redoes_the_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("photo.png");
+    crate::still_migration_tests::oriented_png(&file, 40, 20, 1);
+    let (path, mut s, _, cuts, source, _) = folder_with_cut(dir.path(), &file);
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    s.execute("project.renameBin", json!({"bin": cuts, "name": "Updated"})).unwrap();
+    crate::still_migration_tests::oriented_png(&file, 60, 20, 1);
+    let stamp = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+    std::fs::File::options().write(true).open(&file).unwrap().set_modified(stamp).unwrap();
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([source]));
+    let refreshed = s.project.item(source).unwrap().clone();
+    assert_eq!(refreshed.as_media().unwrap().info.video.as_ref().unwrap().width, 60);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.item(source), Some(&refreshed));
+    assert!(!s.is_dirty());
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.project.item(source), Some(&refreshed));
+    assert_eq!(s.execute("project.binStatus", json!({})).unwrap()["dirtyBins"], json!([cuts]));
+    save_bin(&mut s, cuts).unwrap();
+    assert!(!s.is_dirty());
+    assert_eq!(reopen(&path).project.root, s.project.root);
+}
+
+#[test]
+fn undo_relink_does_not_apply_a_watched_replacement_to_the_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("original.png");
+    let other = dir.path().join("replacement.png");
+    crate::still_migration_tests::oriented_png(&file, 40, 20, 1);
+    crate::still_migration_tests::oriented_png(&other, 50, 20, 1);
+    let (_, mut s, _, _, source, _) = folder_with_cut(dir.path(), &file);
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    let original = s.project.item(source).unwrap().clone();
+    s.execute("media.relink", json!({"item":source,"path":other,"force":true,"relinkOthers":false})).unwrap();
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    crate::still_migration_tests::oriented_png(&other, 60, 20, 1);
+    let stamp = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+    std::fs::File::options().write(true).open(&other).unwrap().set_modified(stamp).unwrap();
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([source]));
+    s.execute("file.save", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.item(source), Some(&original));
+    assert!(s.is_dirty());
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(s.project.item(source).unwrap().as_media().unwrap().info.video.as_ref().unwrap().width, 60);
+    assert!(!s.is_dirty());
 }

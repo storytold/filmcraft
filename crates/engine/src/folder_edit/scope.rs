@@ -1,7 +1,7 @@
 //! Selective saves combine one bin from one project with the rest of another.
 //! Bin children are independent records even though Project represents them as a tree.
 use crate::{EngineError, Result};
-use filmcraft_project::{Bin, BinEntry, BinId, ItemId, ItemKind, Project, ProjectItem};
+use filmcraft_project::{Bin, BinEntry, BinId, ItemId, ItemKind, MediaClip, Project, ProjectItem};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -56,19 +56,57 @@ impl Status {
 
 // Only the values actually observed by the background watcher are exempt from dirty tracking.
 // Keep the disk baseline intact so an ordinary save can still persist the refreshed metadata.
-pub(crate) type Rereads = BTreeMap<ItemId, (filmcraft_media::MediaInfo, Option<filmcraft_project::MediaIdentity>, Option<filmcraft_project::FileRecord>)>;
+pub(crate) type Rereads = BTreeMap<ItemId, Reread>;
+
+pub(crate) struct Reread {
+    source: filmcraft_project::MediaRef,
+    raw: Option<filmcraft_media::raw::RawSettings>,
+    info: filmcraft_media::MediaInfo,
+    identity: Option<filmcraft_project::MediaIdentity>,
+    read: Option<filmcraft_project::FileRecord>,
+}
+
+impl From<&MediaClip> for Reread {
+    fn from(m: &MediaClip) -> Self {
+        Self { source: m.media.clone(), raw: m.interpret.raw, info: m.info.clone(), identity: m.identity, read: m.last_read.clone() }
+    }
+}
+
+impl Reread {
+    pub(super) fn matches(&self, m: &MediaClip) -> bool {
+        self.source == m.media && self.raw == m.interpret.raw && self.info == m.info && self.identity == m.identity && self.read == m.last_read
+    }
+
+    // Only bring the metadata along with the exact read the watcher supplied.
+    // A relink, a different RAW decode or a different sequence rate may use the same item ID.
+    pub(crate) fn restore(&self, m: &mut MediaClip) {
+        if self.read != m.last_read || self.source != m.media || self.raw != m.interpret.raw || self.info.kind != m.info.kind {
+            return;
+        }
+        if self.info.kind == filmcraft_media::MediaKind::ImageSequence
+            && self.info.video.as_ref().map(|v| v.frame_rate) != m.info.video.as_ref().map(|v| v.frame_rate)
+        {
+            return;
+        }
+        m.info.clone_from(&self.info);
+        m.identity = self.identity;
+    }
+}
 
 fn same_edit(old: Option<&ProjectItem>, new: Option<&ProjectItem>, rereads: &Rereads) -> bool {
     if old == new {
         return true;
     }
     let (Some(old), Some(new)) = (old, new) else { return false };
-    let Some((info, identity, read)) = rereads.get(&new.id) else { return false };
+    let Some(seen) = rereads.get(&new.id) else { return false };
+    if !new.as_media().is_some_and(|m| seen.matches(m)) {
+        return false;
+    }
     let mut expected = old.clone();
     let Some(m) = expected.as_media_mut() else { return false };
-    m.info.clone_from(info);
-    m.identity = *identity;
-    m.last_read.clone_from(read);
+    m.last_read.clone_from(&seen.read);
+    m.info.clone_from(&seen.info);
+    m.identity = seen.identity;
     expected == *new
 }
 
@@ -136,19 +174,31 @@ fn copy_item(project: &mut Project, from: &Project, id: ItemId) {
 /// A link number or marker already shared in the working project is not a new collision.
 fn split_ownership(saved: &Project, working: &Project, ids: &BTreeSet<ItemId>) -> bool {
     let mut selected = std::collections::HashSet::new();
+    let mut previous = std::collections::HashSet::new();
     for id in ids {
-        if let Some(item) = working.item(*id)
-            && saved.item(*id) != Some(item)
-        {
-            item.kind.visit_ids(|n| {
-                selected.insert(n);
+        let Some(item) = working.item(*id) else { continue };
+        let old = saved.item(*id);
+        if old == Some(item) {
+            continue;
+        }
+        // An existing shared link can lose its other endpoint in a pending edit.
+        // Only newly acquired IDs could duplicate an owner left on disk.
+        previous.clear();
+        if let Some(old) = old {
+            old.kind.visit_ids(|n| {
+                previous.insert(n);
             });
         }
+        item.kind.visit_ids(|n| {
+            if !previous.contains(&n) {
+                selected.insert(n);
+            }
+        });
     }
     if selected.is_empty() {
         return false;
     }
-    let mut retained = std::collections::HashSet::new();
+    let mut retained = previous;
     for (&id, old) in &saved.items {
         if ids.contains(&id) || working.item(id) == Some(old) {
             continue;
