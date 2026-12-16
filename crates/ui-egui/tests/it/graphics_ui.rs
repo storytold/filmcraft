@@ -660,7 +660,7 @@ fn graphics_list_reveals_timeline_selection_once_without_moving_focus() {
     assert_eq!(d.harness.ctx.memory(|m| m.focused()), focus, "following leaves keyboard focus alone");
     assert!(d.app().session.state.graphic_layers.is_empty(), "following a clip does not select a layer");
     let goto = d.harness.get_by_role_and_label(Role::Button, label.as_str());
-    assert_eq!(goto.accesskit_node().is_selected(), Some(true));
+    assert_eq!(goto.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
     assert!(!goto.is_focused(), "following timeline selection leaves keyboard focus alone");
 
     d.ok("ui.scroll", json!({"x": search[0] + 30.0, "y": (top + bottom) / 2.0, "dy": 2000.0}));
@@ -771,6 +771,76 @@ fn graphics_list_does_not_follow_a_row_chosen_by_editing_it() {
 }
 
 #[test]
+fn graphics_list_does_not_announce_a_row_chosen_with_its_timecode() {
+    let mut d = Driver::demo();
+    let clips = many_titles(&mut d);
+    let chosen = clips[3];
+    let text = follow_announcement(&mut d, chosen);
+    d.ok("ui.click", json!({"id": format!("text.graphics.{chosen}.0.goto")}));
+    assert_eq!(d.app().session.state.selection, vec![filmcraft_project::ClipId(chosen)], "the timecode selects its clip");
+    assert_eq!(announced_within(&mut d, &[&text], 5), [false], "the list does not announce the user's own click");
+}
+
+#[test]
+fn graphics_list_follows_a_clip_reselected_while_the_tab_was_hidden() {
+    let mut d = Driver::demo();
+    let clips = many_titles(&mut d);
+    let last = clips[23];
+    let (panel, search) = (d.rect("panel.Text"), d.rect("text.graphics.search"));
+    let (top, bottom) = (search[1] + search[3], panel[1] + panel[3]);
+    let last_row = format!("text.graphics.{last}.0.row");
+    d.exec("timeline.select", json!({"clips": [last]}));
+    d.frames(30);
+    d.ok("ui.scroll", json!({"x": search[0] + 30.0, "y": (top + bottom) / 2.0, "dy": 2000.0}));
+    d.frames(10);
+    let center = |d: &mut Driver| {
+        let row = d.rect(&last_row);
+        row[1] + row[3] / 2.0
+    };
+    assert!(center(&mut d) > bottom, "the last title scrolled out below the list");
+    d.ok("ui.click", json!({"id": "text.tab.Captions"}));
+    d.frames(3);
+    d.exec("timeline.select", json!({"clips": []}));
+    d.frames(3);
+    d.exec("timeline.select", json!({"clips": [last]}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.tab.Graphics"}));
+    d.frames(30);
+    assert!((top..bottom).contains(&center(&mut d)), "the clip selected again while the tab was hidden is brought into view");
+}
+
+#[test]
+fn graphics_list_narrows_only_the_first_graphic_clips_layers() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    let shape = d.exec("graphics.newShape", json!({"shape": "rectangle"}))["clip"].as_u64().unwrap();
+    let title = d.exec("graphics.newText", json!({"text": "First layer"}))["clip"].as_u64().unwrap();
+    d.exec("graphics.newText", json!({"clip": title, "text": "Second layer"}));
+    assert_eq!(d.exec("graphics.newShape", json!({"clip": title, "shape": "ellipse"}))["layer"].as_u64(), Some(2));
+    d.ok("ui.click", json!({"id": "text.tab.Graphics"}));
+    let toggled = |d: &mut Driver, layer| {
+        let r = d.rect(&format!("text.graphics.{title}.{layer}.goto"));
+        d.harness
+            .query_all_by_role(Role::Button)
+            .find(|node| node.accesskit_node().toggled().is_some() && (r[1]..r[1] + r[3]).contains(&f64::from(node.rect().center().y)))
+            .expect("the layer's timecode button")
+            .accesskit_node()
+            .toggled()
+    };
+    // a selected shape layer of the clip's own selects none of its text rows
+    d.exec("graphics.selectLayer", json!({"clip": title, "layers": [2]}));
+    d.frames(3);
+    assert_eq!(toggled(&mut d, 0), Some(egui::accesskit::Toggled::False));
+    assert_eq!(toggled(&mut d, 1), Some(egui::accesskit::Toggled::False));
+    // a shape-only clip selected first owns the layer selection; the text clip stays whole
+    d.exec("graphics.selectLayer", json!({"clip": shape, "layers": [0]}));
+    d.exec("timeline.select", json!({"clips": [title], "add": true}));
+    d.frames(3);
+    assert_eq!(toggled(&mut d, 0), Some(egui::accesskit::Toggled::True));
+    assert_eq!(toggled(&mut d, 1), Some(egui::accesskit::Toggled::True));
+}
+
+#[test]
 fn graphics_list_distinguishes_the_explicitly_selected_text_layer() {
     let mut d = Driver::demo();
     d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
@@ -790,16 +860,16 @@ fn graphics_list_distinguishes_the_explicitly_selected_text_layer() {
             .find(|node| node.accesskit_node().role() == Role::Button && (r[1]..r[1] + r[3]).contains(&f64::from(node.rect().center().y)))
             .expect("the layer's timecode button")
             .accesskit_node()
-            .is_selected()
+            .toggled()
     };
     d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [second]}));
     d.frames(3);
-    assert_eq!(selected(&mut d, 0), Some(false));
-    assert_eq!(selected(&mut d, second), Some(true));
+    assert_eq!(selected(&mut d, 0), Some(egui::accesskit::Toggled::False));
+    assert_eq!(selected(&mut d, second), Some(egui::accesskit::Toggled::True));
     d.exec("graphics.selectLayer", json!({"clip": clip, "layers": []}));
     d.frames(3);
-    assert_eq!(selected(&mut d, 0), Some(true));
-    assert_eq!(selected(&mut d, second), Some(true));
+    assert_eq!(selected(&mut d, 0), Some(egui::accesskit::Toggled::True));
+    assert_eq!(selected(&mut d, second), Some(egui::accesskit::Toggled::True));
 }
 
 /// Keyframed text: the Graphics tab shows a clip's text at the clip's start when the playhead is

@@ -396,18 +396,38 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let sel_layers = app.session.state.graphic_layers.clone();
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(4.0)).id_salt("graphics-text-list"));
     let follow_id = child.make_persistent_id("follow-selection");
-    let listed = |clip: &filmcraft_project::ClipId| entries.iter().any(|g| g.clip == *clip);
-    // Selected layers belong to the first selected graphic clip, the one graphics commands act on.
-    let primary_clip = sel_clips.iter().copied().find(listed);
-    let layer_clip = primary_clip.filter(|&clip| entries.iter().any(|g| g.clip == clip && sel_layers.contains(&g.layer)));
+    let listed_clips: std::collections::HashSet<filmcraft_project::ClipId> = entries.iter().map(|g| g.clip).collect();
+    let listed = |clip: &filmcraft_project::ClipId| listed_clips.contains(clip);
+    // Selected layers belong to the first selected graphic clip, the one graphics commands act on
+    // (it may hold only shape layers, in which case no text row is narrowed to a layer).
+    let primary_clip = sel_clips.iter().copied().find(|&clip| filmcraft_engine::graphics::is_graphic(&app.session, seq, clip));
+    let layer_clip = primary_clip.filter(|&clip| {
+        let layers = seq.find_item(clip).map_or(0, |(_, it)| filmcraft_project::graphic::layer_indices(&it.effects).len());
+        sel_layers.iter().any(|&layer| layer < layers)
+    });
     // The selection seen last frame is recorded every frame, apart from the pending reveal below,
-    // so a clip that joined the selection while a reveal waits still counts as new.
+    // so a clip that joined the selection while a reveal waits still counts as new. After frames
+    // in which the tab was not shown the record is stale, so it starts over, as on the first show.
     let previous_id = follow_id.with("previous-selection");
-    let previous: Vec<filmcraft_project::ClipId> = child.data(|d| d.get_temp(previous_id)).unwrap_or_default();
-    let added = sel_clips.iter().copied().filter(|clip| !previous.contains(clip)).find(listed);
+    let seen_id = follow_id.with("last-frame");
+    let chosen_id = follow_id.with("chosen-here");
+    let frame = child.ctx().cumulative_frame_nr();
+    let continuous = child.data(|d| d.get_temp::<u64>(seen_id)).is_some_and(|last| frame.saturating_sub(last) <= 1);
+    let previous: std::sync::Arc<Vec<filmcraft_project::ClipId>> =
+        if continuous { child.data(|d| d.get_temp(previous_id)).unwrap_or_default() } else { Default::default() };
+    // A row picked in this list (its timecode) is not announced or scrolled to afterwards.
+    let chosen: Option<filmcraft_project::ClipId> = child.data_mut(|d| d.remove_temp(chosen_id));
+    let unchanged = *previous == sel_clips;
+    let added = if unchanged {
+        None
+    } else {
+        let before: std::collections::HashSet<filmcraft_project::ClipId> = previous.iter().copied().collect();
+        let joined: Vec<filmcraft_project::ClipId> = sel_clips.iter().copied().filter(|clip| !before.contains(clip)).collect();
+        if chosen.is_some_and(|clip| joined.contains(&clip)) { None } else { joined.into_iter().find(listed) }
+    };
     // Follow a graphic clip that joined the selection (a click, or one added with Shift). A newer
     // one replaces a reveal that is still waiting for its row to show or a text field to let go.
-    let waiting: Option<(filmcraft_project::ItemId, filmcraft_project::ClipId)> = child.data(|d| d.get_temp(follow_id));
+    let waiting: Option<(filmcraft_project::ItemId, filmcraft_project::ClipId)> = if continuous { child.data(|d| d.get_temp(follow_id)) } else { None };
     let mut follow =
         added.map(|clip| (sequence, clip)).or_else(|| waiting.filter(|&(seq, clip)| seq == sequence && sel_clips.contains(&clip) && listed(&clip)));
     egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt("graphics-text-scroll").show(&mut child, |ui| {
@@ -438,9 +458,13 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     ui.vertical(|ui| {
                         ui.set_width(92.0);
                         let goto = ui.add(egui::Button::new(egui::RichText::new(tc(g.start)).font(Tokens::mono(11.0)).color(t.hot_text)).frame(false));
-                        ui.ctx().accesskit_node_builder(goto.id, |node| node.set_selected(selected));
+                        // A button shows its state as on or off; only list items and the like carry "selected".
+                        ui.ctx().accesskit_node_builder(goto.id, |node| {
+                            node.set_toggled(if selected { egui::accesskit::Toggled::True } else { egui::accesskit::Toggled::False });
+                        });
                         app.auto.add(&format!("text.graphics.{key}.goto"), goto.rect, "Go to graphic");
                         if goto.clicked() {
+                            ui.data_mut(|d| d.insert_temp(chosen_id, g.clip));
                             actions.push(("playhead.set".into(), json!({"time": g.start.0})));
                             select(&mut actions);
                         }
@@ -508,7 +532,10 @@ fn graphics(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         }
     });
     child.data_mut(|d| {
-        d.insert_temp(previous_id, sel_clips);
+        d.insert_temp(seen_id, frame);
+        if !unchanged || !continuous {
+            d.insert_temp(previous_id, std::sync::Arc::new(sel_clips));
+        }
         match follow {
             Some(target) => {
                 d.insert_temp(follow_id, target);
