@@ -352,11 +352,21 @@ fn settings(s: &mut Session, p: &Value) -> Result<Value> {
         vo.postroll_seconds = v.clamp(0.0, 60.0);
     }
     if vo != s.prefs.voice_over {
+        let before = s.prefs.voice_over.clone();
         let mut prefs = s.prefs.clone();
         prefs.voice_over = vo.clone();
-        s.set_prefs(prefs).map_err(|e| EngineError::Other(format!("saving preferences: {e}")))?;
-        // Toggling the record-track mute mid-take applies (or restores) it now (#6418).
-        if let Some(rec) = s.voiceover.rec.clone() {
+        if let Err(e) = s.set_prefs(prefs) {
+            // Nothing was persisted (`set_prefs` assigns before saving): put the in-memory
+            // preference back, so resubmitting the same setting retries the save — and the
+            // mid-take mute change below — instead of comparing equal and skipping both.
+            s.prefs.voice_over = before;
+            return Err(EngineError::Other(format!("saving preferences: {e}")));
+        }
+        // Toggling the record-track mute mid-take applies (or restores) it now (#6418). A take
+        // of a replaced project must not write its mute into the new one (see `stop`).
+        if let Some(rec) = s.voiceover.rec.clone()
+            && rec.epoch == s.document_epoch
+        {
             match (vo.mute_record_track, rec.muted_before) {
                 (true, None) => {
                     let prev = set_track_muted(s, rec.seq, rec.track, true);
@@ -388,11 +398,46 @@ fn set_track_muted(s: &mut Session, seq_id: filmcraft_project::ItemId, track: Tr
     Some(prev)
 }
 
-/// Restore the record track's pre-take mute, if this recording muted it (see `set_track_muted`).
+/// Restore the record track's pre-take mute, if this recording muted it (see `set_track_muted`),
+/// clearing the recording's mute ownership. A take of a replaced project (`epoch` behind)
+/// restores nothing: its sequence and track ids name other tracks now.
 fn restore_record_track_mute(s: &mut Session) {
     let Some(rec) = s.voiceover.rec.clone() else { return };
+    if rec.epoch != s.document_epoch {
+        return;
+    }
     if let Some(prev) = rec.muted_before {
         set_track_muted(s, rec.seq, rec.track, prev);
+        if let Some(rec) = s.voiceover.rec.as_mut() {
+            rec.muted_before = None;
+        }
+    }
+}
+
+/// The record track's pre-take mute while this recording owns a temporary mute in the current
+/// document: the mute saved projects and history snapshots must carry, so the temporary mute
+/// itself never leaks into a file or an undo snapshot (#6502).
+pub(crate) fn record_mute_prior(s: &Session) -> Option<(filmcraft_project::ItemId, TrackId, bool)> {
+    let rec = s.voiceover.rec.as_ref()?;
+    if rec.epoch != s.document_epoch {
+        return None;
+    }
+    rec.muted_before.map(|prev| (rec.seq, rec.track, prev))
+}
+
+/// Write `prev` back as the mute of `track` in `seq` within `project` (see `record_mute_prior`).
+pub(crate) fn restore_prior_mute(project: &mut filmcraft_project::Project, seq_id: filmcraft_project::ItemId, track: TrackId, prev: bool) {
+    let Some(seq) = project.sequence_mut(seq_id) else { return };
+    if let Some(t) = seq.audio_tracks.iter_mut().find(|t| t.id == track) {
+        t.muted = prev;
+    }
+}
+
+/// Re-apply the temporary record-track mute to the live project after a history restore while
+/// recording continues (snapshots carry the pre-take mute, see `record_mute_prior`).
+pub(crate) fn reapply_record_mute(s: &mut Session) {
+    if let Some((seq_id, track, _prev)) = record_mute_prior(s) {
+        set_track_muted(s, seq_id, track, true);
     }
 }
 
@@ -545,6 +590,10 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
         s.voiceover.captured.clear();
         return Err(bad("audio.voiceover.stop", format!("input failed: {error}; check Settings > Audio Hardware and select a working input, then retry")));
     }
+    // Capture has stopped: restore the record track's mute now, before the fallible saving
+    // below, and clear mute ownership. `pending_stop` and the captured samples stay, so a
+    // failed save remains retryable with the track already unmuted.
+    restore_record_track_mute(s);
     s.voiceover.captured.resize(want, 0.0);
     let skip = r0.saturating_sub(c0).clamp(0, want as i64) as usize;
     let samples = s.voiceover.captured.get(skip..).ok_or_else(|| bad("audio.voiceover.stop", "invalid recording trim range"))?;
@@ -570,9 +619,8 @@ fn stop(s: &mut Session, p: &Value) -> Result<Value> {
     let samples = s.voiceover.captured.get(skip..).ok_or_else(|| bad("audio.voiceover.stop", "invalid recording trim range"))?;
     let bytes = write_wav_f32(samples, sr as u32);
     s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    // Restore the record track's mute before placing the take, so the placement's undo
-    // snapshot already carries the restored state (undoing the take must not re-mute it).
-    restore_record_track_mute(s);
+    // The mute was restored when capture stopped (above), so the placement's undo snapshot
+    // already carries the restored state (undoing the take must not re-mute it).
     // import + place as one undo step
     let dur = Tick::from_units(sample_count as i64, sr);
     let at = rec.record_start;

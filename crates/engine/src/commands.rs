@@ -5817,7 +5817,12 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let view = s.project_view();
     // media paths are stored relative to the file when they can be (#3067): the session's project
     // keeps its own paths
-    let stored = crate::doc_path::project_for_document(&s.project, Some(path), |p| s.media.follow(p));
+    let mut stored = crate::doc_path::project_for_document(&s.project, Some(path), |p| s.media.follow(p));
+    // A save during a voice-over take writes the record track's pre-take mute, not the
+    // temporary recording mute (#6502).
+    if let Some((seq_id, track, prev)) = crate::voiceover::record_mute_prior(s) {
+        crate::voiceover::restore_prior_mute(stored.to_mut(), seq_id, track, prev);
+    }
     let bytes = filmcraft_format::encode_with_view(&stored, Some(&view), false);
     let mut backup = None;
     let written = (|| -> Result<()> {
