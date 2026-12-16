@@ -418,7 +418,11 @@ pub fn mpeg2_presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = 
         } else {
             unwrapped
         };
+        // only a frame's second field may share a reference with the picture before it
         let share = taken.entry(key).or_insert(0);
+        if *share > 0 && !p.second_field {
+            return None;
+        }
         *share += if p.whole_frame { 2 } else { 1 };
         if *share > 2 {
             return None;
@@ -1303,6 +1307,15 @@ mod tests {
         // stored I(0) P(1024) B(1)..B(1023) with no GOP header: the P picture's reference wraps to
         // the I picture's, so the B pictures cannot be placed and the track keeps stored order
         let heads = [(0u16, 1u8), (0, 2)].into_iter().chain((1..1024).map(|r| (r, 3))).map(|(r, t)| mpeg2_head(None, r, t));
+        assert_eq!(mpeg2_presentation_order(heads), None);
+    }
+
+    #[test]
+    fn two_first_fields_on_one_reference_keep_stored_order() {
+        // heads cut after their first field: stored I(0) P(1024) B(1)..B(1023), all top fields.
+        // The P field wraps onto the I field's reference but cannot be its second field (same
+        // parity), so the B fields cannot be placed and the track keeps stored order
+        let heads = [(0u16, 1u8), (0, 2)].into_iter().chain((1..1024).map(|r| (r, 3))).map(|(r, t)| mpeg2_field_head(r, t, 1));
         assert_eq!(mpeg2_presentation_order(heads), None);
     }
 
