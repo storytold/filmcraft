@@ -282,6 +282,47 @@ fn render_selection_and_audio_previews() {
     let _ = std::fs::remove_dir_all(s.previews.dir().unwrap());
 }
 
+/// #6660: the render plays both sides of an audio transition, so editing a switched-off side must
+/// change the segment hashes.
+#[test]
+fn audio_hash_covers_switched_off_transition_side() {
+    let (mut s, _) = session("xfade-off");
+    let seq = s.state.active_sequence.unwrap();
+    let r = FrameRate::FPS_24;
+    {
+        let q = Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap();
+        let mut a = q.audio_tracks[0].items[0].clone();
+        a.id = ClipId(9001);
+        a.duration = r.tick_of(24);
+        a.enabled = false;
+        let mut b = a.clone();
+        b.id = ClipId(9002);
+        b.start = r.tick_of(24);
+        b.enabled = true;
+        q.audio_tracks[0].items = vec![a, b];
+        q.audio_tracks[0].transitions.push(filmcraft_project::Transition {
+            id: filmcraft_project::TransitionId(9003),
+            effect: crate::presets::effect_instance("constant_power"),
+            start: r.tick_of(18),
+            duration: r.tick_of(12),
+            from: Some(ClipId(9001)),
+            to: Some(ClipId(9002)),
+            align: Default::default(),
+            reverse: false,
+        });
+    }
+    let before = s.previews.audio_segments(&s.project, seq);
+    assert!(!before.is_empty());
+    s.edit_sequence("gain", |q, _, _| {
+        q.audio_tracks[0].items[0].gain_db = -6.0;
+        Ok(())
+    })
+    .unwrap();
+    let after = s.previews.audio_segments(&s.project, seq);
+    assert_ne!(before.iter().map(|g| g.hash.clone()).collect::<Vec<_>>(), after.iter().map(|g| g.hash.clone()).collect::<Vec<_>>());
+    let _ = std::fs::remove_dir_all(s.previews.dir().unwrap());
+}
+
 /// #1220: Enter (Render Effects In to Out) renders red segments only, as in Premiere. Yellow
 /// segments play in real time; rendering them made Enter on a 49-minute 4K sequence of plain phone
 /// clips encode 126 000 frames of ProRes.
