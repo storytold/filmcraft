@@ -303,7 +303,9 @@ fn preview_details(
         }
         let (start, end) = range_ticks(ex, q);
         let span = filmcraft_time::TimeRange::from_bounds(start, end);
-        let frames = rate.frame_at(end - Tick(1)).saturating_add(1).saturating_sub(rate.frame_at(start)).max(0);
+        // the frames the file holds: the export's own frame span, at the export's frame rate
+        let (first, past) = filmcraft_engine::export::frame_span(resolved.rate, span);
+        let frames = past.saturating_sub(first).max(0);
         let seconds = format!("{:.3}", span.duration.seconds());
         let duration = if frames == 1 {
             tlf!("1 frame ({seconds} s)", seconds = seconds)
