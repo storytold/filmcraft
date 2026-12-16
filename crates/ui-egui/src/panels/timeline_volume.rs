@@ -124,6 +124,14 @@ impl VolumesDrag {
         let up = levels().filter(|l| *l < top).map(|l| top - l).fold(top - floor, f64::min);
         (to - self.from).clamp(down, up)
     }
+
+    /// Each level with the pointer at `to` dB. A level outside the range from the start (a clip turned further down
+    /// than the line shows) is not pulled into it: it goes no further out, and moves with the others towards it.
+    pub(crate) fn moved(&self, to: f64) -> impl Iterator<Item = (ClipId, Option<Tick>, f64)> + '_ {
+        let (floor, top) = (*FADER_RANGE.start(), *FADER_RANGE.end());
+        let by = self.change(to);
+        self.levels.iter().map(move |(clip, (time, level))| (*clip, *time, (level + by).clamp(floor.min(*level), top.max(*level))))
+    }
 }
 
 /// The levels of `it` that a Shift drag moves with the playhead at `playhead`: the keyframe on the playhead's frame, or

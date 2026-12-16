@@ -322,6 +322,21 @@ fn a_shift_drag_leaves_a_selected_clip_on_a_locked_track_alone() {
     assert_eq!(after[1], before[1], "the locked track's clip stays");
 }
 
+/// A clip turned further down than the line shows (by the volume keys, or silence from an imported timeline) is not
+/// pulled up to the line's lowest level by a Shift drag of the others, whichever way they go.
+#[test]
+fn a_shift_drag_leaves_a_level_under_the_lines_range_where_it_is() {
+    let (mut d, clips) = Driver::three_clips();
+    d.exec("effects.setParam", json!({"clip": clips[1], "effect": "volume", "param": "level", "value": -200.0}));
+    let levels = |d: &Driver| clips.map(|c| d.level(c).0);
+    let before = levels(&d);
+    assert_eq!(before[1], -200.0, "premise: the level is under the line's range");
+    d.shift_drag(clips[0], 0.75, -10.0);
+    let after = levels(&d);
+    assert!(after[0] < before[0] - 1.0, "premise: the others went down: {before:?} to {after:?}");
+    assert_eq!(after[1], before[1], "the clip under the range is as quiet as it was: {before:?} to {after:?}");
+}
+
 /// Clips with volume keyframes move at the playhead, wherever the line was grabbed: the keyframe on the playhead, or
 /// the two around it. A clip the playhead is not on moves as a whole.
 #[test]
