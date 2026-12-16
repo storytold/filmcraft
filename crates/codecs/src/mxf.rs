@@ -1280,6 +1280,19 @@ mod tests {
     }
 
     #[test]
+    fn a_field_pair_never_spans_two_gops() {
+        // whole field pairs, each head cut after its first field, no GOP headers: I(0) P(1) top
+        // field first, then a GOP of I(1) B(0) bottom field first. The I field after the P field
+        // shares its reference and parity pairing, but a P first field takes only a P second field,
+        // so the I field opens the second GOP and its B picture presents before it
+        let heads = [(0, 1, 1), (1, 2, 1), (1, 1, 2), (0, 3, 2)].map(|(r, t, s)| mpeg2_field_head(r, t, s));
+        assert_eq!(mpeg2_presentation_order(heads), Some(vec![0, 1, 3, 2]));
+        // stored one field per sample, an I frame's second field may still be a P field
+        let heads = [(1, 1, 1), (1, 2, 2), (0, 3, 1), (0, 3, 2)].map(|(r, t, s)| mpeg2_field_head(r, t, s));
+        assert_eq!(mpeg2_presentation_order(heads), Some(vec![2, 3, 0, 1]));
+    }
+
+    #[test]
     fn references_past_1023_keep_counting() {
         let heads = (0..1030u16).map(|r| mpeg2_head(None, r % 1024, if r == 0 { 1 } else { 2 }));
         assert_eq!(mpeg2_presentation_order(heads), Some((0..1030).collect()));
