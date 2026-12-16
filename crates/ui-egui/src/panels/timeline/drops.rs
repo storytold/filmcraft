@@ -139,11 +139,13 @@ pub(crate) fn move_bands(ghosts: &[(ClipId, TrackKind, Tick, Tick)]) -> Vec<Drop
 
 /// The duration the item takes as a drop, and the source range placement counts lanes over: the
 /// Source monitor's dragged range, else the range `timeline.place` takes of the item (its In to
-/// Out marks, where it has them).
+/// Out marks, where it has them). The duration goes on the sequence's frame grid, at least one
+/// frame, as placement puts the clip.
 fn spans(app: &FilmcraftApp, seq: &Sequence, item: ItemId, source: Option<SourceDrag>) -> (Tick, TimeRange) {
-    let still = app.session.prefs.timeline.still_duration(seq.settings.frame_rate);
+    let rate = seq.settings.frame_rate;
+    let still = app.session.prefs.timeline.still_duration(rate);
     let range = source.map(|s| s.range).or_else(|| app.session.placed_range(item).filter(|r| r.duration.0 > 0)).unwrap_or(TimeRange::new(Tick::ZERO, still));
-    (range.duration, range)
+    (rate.snap_nearest(range.duration).max(rate.frame_duration()), range)
 }
 
 fn item_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, item: ItemId, source: Option<SourceDrag>) -> Option<DropPreview> {

@@ -13,8 +13,12 @@ driver!(Driver);
 impl Driver {
     /// The demo project with a new, empty sequence open.
     fn demo() -> Self {
+        Self::demo_at(24.0)
+    }
+    /// The demo project with a new, empty sequence at `fps` open.
+    fn demo_at(fps: f64) -> Self {
         let mut session = demo_session();
-        session.execute("file.newSequence", json!({"name": "Drop preview", "width": 1280, "height": 720, "fps": 24})).expect("sequence");
+        session.execute("file.newSequence", json!({"name": "Drop preview", "width": 1280, "height": 720, "fps": fps})).expect("sequence");
         session.prefs.timeline.clip_mismatch_warning = false;
         let (harness, tx) = launch(session, with_snapshots(builder()));
         start(Driver { harness, tx })
@@ -213,4 +217,28 @@ fn an_item_with_in_and_out_marks_previews_the_part_the_drop_places() {
         (previewed - placed).abs() < 0.05,
         "the preview shrinks to the marked part as the placed clip does: preview {marked_preview} px of {whole_preview} px, clip {placed} of the file"
     );
+}
+
+/// Review on #6616: a marked part shorter than half a sequence frame is placed one sequence frame
+/// long (the clip goes on the frame grid, at least one frame), so its preview is that long too.
+#[test]
+fn a_marked_part_under_half_a_sequence_frame_previews_the_one_frame_clip_the_drop_places() {
+    let mut d = Driver::demo_at(10.0);
+    let (item, from) = d.footage_item(true, true).expect("the demo has a clip with picture and sound");
+    let source_frame = d.harness.state().session.project.item(item).unwrap().frame_rate().frame_duration().0;
+    let sequence_frame = d.harness.state().session.sequence_rate().frame_duration().0;
+    assert!(2 * source_frame < sequence_frame, "one source frame is under half a sequence frame: {source_frame} vs {sequence_frame}");
+    // In and Out on the first frame: one source frame
+    d.ok("engine.execute", json!({"command": "project.setMarks", "params": {"item": item.0, "in": 0, "out": 0}}));
+    // zoomed in until one sequence frame is 200 px long
+    let pps = 2000.0;
+    let time = &mut d.harness.state_mut().ui.timeline.time;
+    (time.points_per_second, time.start) = (pps, filmcraft_time::Tick::ZERO);
+    d.frames(2);
+    let previewed = d.previewed_width(from, "V1");
+    let q = d.harness.state().session.active_sequence().unwrap();
+    let placed = q.video_tracks[0].items.iter().find(|c| c.item == item).expect("the drop placed the clip on V1").duration;
+    assert_eq!(placed.0, sequence_frame, "the drop places one sequence frame");
+    let expected = (placed.0 as f64 / filmcraft_time::TICKS_PER_SECOND as f64 * pps) as f32;
+    assert!((previewed - expected).abs() < expected * 0.05, "the preview is as long as the placed clip: {previewed} px, clip {expected} px");
 }
