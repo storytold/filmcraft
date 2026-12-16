@@ -43,6 +43,8 @@ pub const APP_ID: &str = "filmcraft";
 const STUDIO: &str = "craft.studio";
 /// The suite theme FilmCraft's Dark (Medium) and Light looks pin.
 const PRO: &str = "craft.pro";
+/// The suite theme FilmCraft's Charcoal look pins: one flat grey, near-black gaps, a blue accent.
+const CHARCOAL: &str = "craft.charcoal";
 
 /// The egui family the medium-weight labels draw with.
 const MEDIUM: &str = "medium";
@@ -102,6 +104,7 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     };
     let slot = chosen.theme.slot(mode);
     let theme = if slot.is_app_default() { defaults.theme.slot(mode).clone() } else { slot.clone() };
+    let charcoal = theme == theme_id(CHARCOAL);
     let mut env = RootEnv::new().mode(chosen.mode).contrast(chosen.contrast).density(chosen.size).theme(theme).set(chosen.set).accent(accent(highlight));
     env.motion = chosen.motion;
     env.text_size = chosen.text_size;
@@ -279,6 +282,10 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::timeline::ui::TimelineLook::Video);
     // Production's locked tracks still let a click or the menu pick a clip; only its drags were refused.
     env.values.set(craft::timeline::ui::LockedClips::Pickable);
+    // Charcoal's clips carry a thin light edge: its lanes are as dark as its panels.
+    if charcoal {
+        env.values.set(craft::timeline::ui::ClipEdges::Lit);
+    }
     // Production's transport: its own media glyphs, larger than a tool strip's on roomier buttons set apart, lit toggles in
     // the accent ink, a More menu when narrow.
     env.values.set(craft::timeline::ui::TransportLook::Media);
@@ -413,7 +420,8 @@ pub fn covers_language(ctx: &egui::Context, code: &str) -> bool {
 /// saved name (`appearance.darkTheme`, `appearance.lightTheme`, `appearance.favoriteThemes`) and the
 /// English label. View ▸ Appearance and Settings ▸ Appearance list this table; [`theme_for`] gives
 /// each name's suite theme and mode.
-pub const COLOR_THEMES: [(&str, &str, &str); 3] = [("dark", "darkest", "Darkest"), ("medium", "dark", "Dark"), ("light", "light", "Light")];
+pub const COLOR_THEMES: [(&str, &str, &str); 4] =
+    [("dark", "darkest", "Darkest"), ("charcoal", "charcoal", "Charcoal"), ("medium", "dark", "Dark"), ("light", "light", "Light")];
 
 /// The saved Color Theme name a theme's given name stands for: a [`COLOR_THEMES`] command suffix
 /// (`dark`, `medium`, `light`, as the control channel's `ui.set {theme}` and `view.theme.<suffix>`
@@ -432,6 +440,7 @@ pub fn saved_theme_name(name: &str) -> Option<&'static str> {
 /// value is the default Color Theme, `darkest`.
 pub fn theme_for(saved: &str) -> (ThemeId, Mode) {
     match saved {
+        "charcoal" => (theme_id(CHARCOAL), Mode::Dark),
         "dark" => (theme_id(PRO), Mode::Dark),
         "light" => (theme_id(PRO), Mode::Light),
         _ => (theme_id(STUDIO), Mode::Dark),
@@ -579,6 +588,7 @@ mod tests {
         assert_eq!(theme_for(saved_theme_name("dark").unwrap_or_default()), theme_for("darkest"));
         assert_eq!(theme_for(saved_theme_name("Gray").unwrap_or_default()), theme_for("dark"));
         assert_ne!(theme_for("darkest"), theme_for("dark"), "the two dark looks differ");
+        assert_ne!(theme_for("charcoal"), theme_for("darkest"), "Charcoal is a look of its own");
         assert_eq!(saved_theme_name("sepia"), None);
     }
 
