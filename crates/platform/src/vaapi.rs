@@ -6,10 +6,12 @@
 //! drives libva (loaded at run time; no libva means no hardware decoder, never a failure to start),
 //! and [`VaDecoder`] puts them together as a [`filmcraft_codecs::VideoDecoder`]. H.264 8-bit 4:2:0
 //! progressive (Constrained Baseline / Main / High), HEVC 4:2:0 (Main, Main 10, Main Still Picture)
-//! through [`hevc`] the same way, and VP8 through [`vp8`]; everything else stays in software.
+//! through [`hevc`] the same way, VP8 through [`vp8`] and AV1 Main 4:2:0 8- and 10-bit through
+//! [`av1`]; everything else (VP9 among it) stays in software.
 //!
 //! The FFI is in [`ffi`] (declarations) and `va` (calls); the rest of this module is safe code.
 
+pub mod av1;
 pub mod ffi;
 pub mod h264;
 pub mod hevc;
@@ -30,8 +32,9 @@ pub(crate) use linux::stream_info;
 
 use filmcraft_frame::VideoFrame;
 
-/// The hardware a front end ([`h264::Front`], [`hevc::Front`], [`vp8::Front`]) drives: a fixed set
-/// of surfaces, picture decoding into one of them, and reading one back or filling it.
+/// The hardware a front end ([`h264::Front`], [`hevc::Front`], [`vp8::Front`], [`av1::Front`])
+/// drives: a fixed set of surfaces, picture decoding into one of them, and reading one back or
+/// filling it.
 ///
 /// Crate-private: its methods pass libva parameter structures, which ADR 0001 rule 3 keeps out of
 /// the public API. The public decoder ([`linux::VaDecoder`]) drives it internally.
@@ -55,6 +58,14 @@ pub(crate) trait Accel: Send {
         pic: &ffi::VAPictureParameterBufferHEVC,
         iq: Option<&ffi::VAIQMatrixBufferHEVC>,
         slices: &[(ffi::VASliceParameterBufferHEVC, Vec<u8>)],
+    ) -> std::result::Result<(), String>;
+    /// Decode one AV1 picture (its tile groups: parameters and the OBU as stored) into
+    /// surface `target`. The coded data is borrowed from the input sample.
+    fn decode_av1(
+        &mut self,
+        target: usize,
+        pic: &ffi::VAPictureParameterBufferAV1,
+        slices: &[(ffi::VASliceParameterBufferAV1, &[u8])],
     ) -> std::result::Result<(), String>;
     /// Decode one VP8 frame into surface `target`.
     fn decode_vp8(
@@ -81,17 +92,16 @@ mod linux {
     use filmcraft_codecs::{CodecError, DecodedFrame, Result, VideoDecoder};
 
     use super::va::Session;
-    use super::{ffi, h264, hevc, vp8};
+    use super::{av1, ffi, h264, hevc, vp8};
     use crate::biplanar::Geometry;
 
     pub(crate) fn stream_info(entry: &filmcraft_isobmff::SampleEntry) -> Option<StreamInfo> {
         if let Some(nal) = NalStreamInfo::from_entry(entry) {
             return nal.ok().map(StreamInfo::Nal);
         }
-        if entry.format.0 != *b"vp08" {
-            return None;
-        }
-        FrameStreamInfo::from_entry(entry)?.ok().map(StreamInfo::Frame)
+        // VP9 has no VA-API front end: this backend never tries it, so it is not a decline of
+        // the driver's (the software decoder keeps the stream).
+        FrameStreamInfo::from_entry(entry)?.ok().filter(|info| info.codec != FrameCodec::Vp9).map(StreamInfo::Frame)
     }
 
     /// The VA-API profiles that decode an H.264 stream of `profile_idc`, best fit first (a Main or
@@ -116,13 +126,22 @@ mod linux {
         })
     }
 
+    /// The VA-API profiles that decode an AV1 stream of `profile` at `bits`, best fit first.
+    pub(crate) fn av1_profiles(profile: u8, bits: u32) -> Option<&'static [ffi::VAProfile]> {
+        Some(match (profile, bits) {
+            (0, 8) | (0, 10) => &[ffi::VAProfileAV1Profile0],
+            _ => return None,
+        })
+    }
+
     enum Front {
         H264(Box<h264::Front<Session>>),
         Hevc(Box<hevc::Front<Session>>),
+        Av1(Box<av1::Front<Session>>),
         Vp8 { front: Box<vp8::Front>, session: Box<Session> },
     }
 
-    /// A VA-API decoder for one H.264, HEVC, or VP8 stream.
+    /// A VA-API decoder for one H.264, HEVC, VP8 or AV1 stream.
     pub struct VaDecoder {
         front: Front,
         info: StreamInfo,
@@ -192,23 +211,54 @@ mod linux {
                         }
                     }
                 }
-                StreamInfo::Frame(frame) => {
-                    if frame.codec != FrameCodec::Vp8 || frame.bit_depth != 8 || frame.subsampling != (1, 1) || frame.mono {
-                        return Err(format!("VA-API does not take {:?} ({}-bit)", frame.codec, frame.bit_depth));
+                StreamInfo::Frame(frame) => match frame.codec {
+                    FrameCodec::Vp8 => {
+                        if frame.bit_depth != 8 || frame.subsampling != (1, 1) || frame.mono {
+                            return Err(format!("VA-API does not take {:?} ({}-bit)", frame.codec, frame.bit_depth));
+                        }
+                        let geometry = Geometry {
+                            crop: (0, 0, frame.size.0, frame.size.1),
+                            bits: 8,
+                            color: frame.color.unwrap_or(filmcraft_color::ColorInfo::REC709),
+                            par: (1, 1),
+                        };
+                        let session = Session::new(&[ffi::VAProfileVP8Version0_3], frame.size, vp8::SURFACES, geometry)?;
+                        let vendor = session.vendor().to_string();
+                        (Front::Vp8 { front: Box::new(vp8::Front::new(frame.size.0, frame.size.1)), session: Box::new(session) }, "VP8", vendor)
                     }
-                    let geometry = Geometry {
-                        crop: (0, 0, frame.size.0, frame.size.1),
-                        bits: 8,
-                        color: frame.color.unwrap_or(filmcraft_color::ColorInfo::REC709),
-                        par: (1, 1),
-                    };
-                    let session = Session::new(&[ffi::VAProfileVP8Version0_3], frame.size, vp8::SURFACES, geometry)?;
-                    let vendor = session.vendor().to_string();
-                    (Front::Vp8 { front: Box::new(vp8::Front::new(frame.size.0, frame.size.1)), session: Box::new(session) }, "VP8", vendor)
-                }
+                    FrameCodec::Av1 => Self::open_av1(frame)?,
+                    FrameCodec::Vp9 => return Err("VA-API VP9 is not implemented".into()),
+                },
             };
             let name = format!("VA-API {codec} ({vendor})");
             Ok(Self { front, info, name, fed: 0, fail_after: None })
+        }
+
+        /// The front end and session for a frame-coded AV1 stream.
+        fn open_av1(info: &FrameStreamInfo) -> std::result::Result<(Front, &'static str, String), String> {
+            let bits = info.bit_depth;
+            // Monochrome is one plane, not the three-plane 4:2:0 layout this path decodes; the
+            // software decoder supplies the neutral chroma instead.
+            if info.mono {
+                return Err("monochrome AV1 is not taken".into());
+            }
+            // AV1 is 4:2:0 only through VA-API (4:2:2/4:4:4 not taken).
+            if info.subsampling != (1, 1) {
+                return Err(format!("AV1 chroma subsampling {:?} is not taken", info.subsampling));
+            }
+            let geometry = Geometry { crop: (0, 0, info.size.0, info.size.1), bits, color: info.color.unwrap_or_default(), par: (1, 1) };
+            // 8 reference slots + the picture being decoded + one spare.
+            let count = 10usize;
+            let profiles = av1_profiles(info.profile, bits).ok_or_else(|| format!("AV1 profile {} at {bits}-bit is not taken", info.profile))?;
+            // Turn down what the front end cannot take (film grain, a mismatched header)
+            // before a VA session is made.
+            av1::Front::<Session>::config_sequence_header(info.profile, info.size, bits, std::slice::from_ref(&info.config_obus)).map_err(|e| e.to_string())?;
+            let session = Session::new(profiles, info.size, count, geometry)?;
+            let vendor = session.vendor().to_string();
+            let front = Front::Av1(Box::new(
+                av1::Front::new(session, info.profile, info.size, bits, std::slice::from_ref(&info.config_obus)).map_err(|e| e.to_string())?,
+            ));
+            Ok((front, "AV1", vendor))
         }
 
         /// Test hook: fail every decode call after the first `n` (a GPU lost mid-stream).
@@ -226,6 +276,7 @@ mod linux {
             match &mut self.front {
                 Front::H264(f) => f.decode(sample, pts),
                 Front::Hevc(f) => f.decode(sample, pts),
+                Front::Av1(f) => f.decode(sample, pts),
                 Front::Vp8 { front, session } => {
                     let frame = front.decode_frame(session.as_mut(), sample).map_err(CodecError::Decode)?;
                     Ok(frame.into_iter().map(|frame| DecodedFrame { frame, pts, draft: false }).collect())
@@ -237,6 +288,7 @@ mod linux {
             let flushed = match &mut self.front {
                 Front::H264(f) => f.flush(),
                 Front::Hevc(f) => f.flush(),
+                Front::Av1(f) => f.flush(),
                 Front::Vp8 { .. } => Ok(Vec::new()),
             };
             match flushed {
@@ -252,6 +304,7 @@ mod linux {
             match &mut self.front {
                 Front::H264(f) => f.reset(),
                 Front::Hevc(f) => f.reset(),
+                Front::Av1(f) => f.reset(),
                 Front::Vp8 { front, .. } => front.reset(),
             }
         }
@@ -261,11 +314,17 @@ mod linux {
         }
 
         fn is_random_access(&self, sample: &[u8]) -> Option<bool> {
-            self.info.is_random_access(sample)
+            match &self.info {
+                StreamInfo::Nal(i) => i.is_random_access(sample),
+                StreamInfo::Frame(i) => Some(i.is_random_access(sample)),
+            }
         }
 
         fn is_disposable(&self, sample: &[u8]) -> bool {
-            self.info.is_disposable(sample)
+            match &self.info {
+                StreamInfo::Nal(i) => i.is_disposable(sample),
+                StreamInfo::Frame(_) => false,
+            }
         }
     }
 }

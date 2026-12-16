@@ -24,7 +24,7 @@ release notes (Premiere does not run on Linux).
 | HEVC 4:2:2 10-bit | Apple silicon | **yes** where supported | Intel; NVIDIA Blackwell | no | no |
 | VP8 | — | software | — | software | **yes** (VA-API) |
 | VP9 profile 0 / 2 | — | software | — | **yes** | software (VA-API VP9 not yet) |
-| AV1 main 8 / 10 | — | software | yes | **yes** | software |
+| AV1 main 8 / 10 | — | software | yes | **yes** | **yes** (VA-API Main 8 / 10-bit 4:2:0; NVDEC software) |
 | ProRes | Apple silicon (M1 Pro / Max and later) | software (fast: 318 fps) | software | software | software |
 | Field-coded H.264 | yes | no | yes | no | no |
 

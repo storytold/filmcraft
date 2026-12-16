@@ -20,7 +20,7 @@ use super::h264::Front;
 use crate::biplanar::{self, Biplanar, Geometry};
 
 /// Records what it is asked to do and checks it; "decodes" nothing.
-struct Recorder {
+pub struct Recorder {
     ids: Vec<ffi::VASurfaceID>,
     decoded: Vec<bool>,
     pictures: usize,
@@ -28,7 +28,7 @@ struct Recorder {
 }
 
 impl Recorder {
-    fn new(count: usize) -> Self {
+    pub(super) fn new(count: usize) -> Self {
         let g = Geometry { crop: (0, 0, 2, 2), bits: 8, color: Default::default(), par: (1, 1) };
         let frame = biplanar::to_frame(&Biplanar { luma: &[128; 4], chroma: &[128; 2], stride: 2, chroma_stride: 2, rows: 2 }, &g).unwrap();
         Self { ids: (0..count as u32).map(|i| 0x100 + i).collect(), decoded: vec![false; count], pictures: 0, frame }
@@ -122,6 +122,16 @@ impl Accel for Recorder {
                 assert!(list[n..].iter().all(|p| !valid(p)), "nothing past the active entries");
                 assert!(list[..n].iter().all(|p| ref_ids.contains(&p.picture_id)), "list entries are reference frames");
             }
+        }
+        self.decoded[target] = true;
+        self.pictures += 1;
+        Ok(())
+    }
+
+    fn decode_av1(&mut self, target: usize, _pic: &ffi::VAPictureParameterBufferAV1, slices: &[(ffi::VASliceParameterBufferAV1, &[u8])]) -> Result<(), String> {
+        assert!(!slices.is_empty());
+        for (_s, data) in slices {
+            assert!(!data.is_empty());
         }
         self.decoded[target] = true;
         self.pictures += 1;
