@@ -370,6 +370,8 @@ impl FilmcraftApp {
             .close_others_item(true)
             .float_on_empty_drop(false)
             .title_bar_docks(false)
+            // A group too narrow for its tabs lists the rest in a menu; no name is cut.
+            .whole_tab_titles(true)
             .wheel_selects_tabs(true);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("filmcraft-dock-area"));
         child.set_clip_rect(body.intersect(ui.clip_rect()));

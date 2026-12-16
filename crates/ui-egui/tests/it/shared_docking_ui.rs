@@ -611,3 +611,47 @@ fn close_panel_group_keeps_the_timeline_and_closes_the_sequence() {
     assert!(state.ui.dock.is_visible(PanelKind::Timeline), "the Timeline closed");
     assert!(!state.ui.dock.contains(&PanelKind::Info), "Info stays open");
 }
+
+/// The widths of the Project group's tabs that show in a window `width` wide, by panel.
+fn tab_widths(width: f32) -> (Harness<'static, FilmcraftApp>, Vec<(PanelKind, f32)>) {
+    let app = FilmcraftApp::new(demo_session(), &egui::Context::default());
+    let panels = tabs_containing(&app.ui.dock, PanelKind::Project);
+    let mut h = harness(vec2(width, 900.0), app);
+    for _ in 0..4 {
+        step(&mut h);
+    }
+    let tree = WindowHost::of(&h.ctx).access_tree_view(egui::ViewportId::ROOT).expect("an access tree");
+    let shown = |panel: &PanelKind| {
+        let key = format!("panel.tab.{}", panel.id());
+        tree.keys().into_iter().filter(|node| tree.key_of(*node) == Some(key.as_str())).find_map(|node| tree.bounds_of(node)).map(|r| (*panel, r.width()))
+    };
+    let widths = panels.iter().filter_map(shown).collect();
+    (h, widths)
+}
+
+/// A group too narrow for its tabs cuts no name: the tabs that do not fit go to a menu after the others.
+#[test]
+fn a_narrow_group_keeps_whole_tab_names_and_lists_the_rest_in_a_menu() {
+    let (_, wide) = tab_widths(3200.0);
+    let (mut h, narrow) = tab_widths(1200.0);
+    assert!(narrow.len() > 1 && narrow.len() < wide.len(), "{narrow:?} of {wide:?}");
+    for (panel, width) in &narrow {
+        let whole = wide.iter().find(|(p, _)| p == panel).unwrap().1;
+        assert!((width - whole).abs() < 1.0, "{panel:?}: {width} of {whole}");
+    }
+    assert!(!narrow.iter().any(|(panel, _)| *panel == PanelKind::History), "{narrow:?}");
+
+    let more = h.get_by_label("More tabs").rect().center();
+    for pressed in [true, false] {
+        h.event(Event::PointerMoved(more));
+        h.event(Event::PointerButton { pos: more, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        step(&mut h);
+    }
+    step(&mut h);
+    h.get_by_label("History").click_accesskit();
+    for _ in 0..4 {
+        step(&mut h);
+    }
+    assert!(h.state().ui.dock.is_visible(PanelKind::History), "a panel picked in the menu is shown");
+    rect(&h, "panel.tab.History");
+}
