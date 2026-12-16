@@ -859,8 +859,8 @@ fn route_command(
     // because macOS hands the Edit menu's key equivalents to the native menu before the panel sees a key.
     // Paste is routed below, after files on the system clipboard have had their turn. An explicit target
     // (clips, items) is a request for that target and stays as given.
-    if project_focused && matches!(id, "edit.copy" | "edit.cut" | "edit.clear") && params.as_object().is_none_or(|object| object.is_empty()) {
-        return project_edit_command(app, ctx, id);
+    if let Some(result) = project_edit_command(app, ctx, id, &params) {
+        return result;
     }
     if id == "edit.selectAll" && crate::panels::effect_controls::select_all_keyframes(app) {
         return Ok(Value::Null);
@@ -1335,11 +1335,7 @@ fn route_command(
         // *after* them still wins; while the clipboard still holds those names, Paste of
         // cut/copied clips works (#697).
         _ if params.as_object().is_none_or(|m| m.is_empty()) && pastes_system_media(app, id) => {
-            if let Some(r) = paste_clipboard_media(app, ctx, id == "edit.pasteInsert", pasted) {
-                return r;
-            }
-            // nothing on the system clipboard: Paste in the Project panel pastes the Project items copied there
-            if let Some(r) = paste_project_items(app, id) {
+            if let Some(r) = paste_into_focused_panel(app, ctx, id, pasted) {
                 return r;
             }
         }
@@ -1492,6 +1488,17 @@ enum Media {
     Image { width: usize, height: usize, rgba: Vec<u8> },
 }
 
+/// Paste for the Timeline or the Project panel: files or an image on the system clipboard first, else (Project panel
+/// only) the Project items copied there. None when neither applies.
+fn paste_into_focused_panel(
+    app: &mut FilmcraftApp,
+    ctx: &egui::Context,
+    id: &str,
+    pasted: Option<craft::ui::runtime::commands::ClipContent>,
+) -> Option<Result<Value, String>> {
+    paste_clipboard_media(app, ctx, id == "edit.pasteInsert", pasted).or_else(|| paste_project_items(app, id))
+}
+
 /// Paste in the focused Project panel: the Project items copied there go into the shown bin. None when `id` is not a
 /// plain Paste or the Project panel does not have focus.
 fn paste_project_items(app: &mut FilmcraftApp, id: &str) -> Option<Result<Value, String>> {
@@ -1508,7 +1515,11 @@ fn paste_project_items(app: &mut FilmcraftApp, id: &str) -> Option<Result<Value,
 }
 
 /// Copy, Cut and Clear of the focused Project panel: its selected items, else (for Clear) its selected bin.
-fn project_edit_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Result<Value, String> {
+fn project_edit_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    let focused = matches!(app.ui.focused, PanelKind::Project | PanelKind::Bin(_));
+    if !focused || !matches!(id, "edit.copy" | "edit.cut" | "edit.clear") || params.as_object().is_some_and(|object| !object.is_empty()) {
+        return None;
+    }
     let result = match id {
         "edit.copy" | "edit.cut" => {
             let command = if id == "edit.copy" { "project.copy" } else { "project.cut" };
@@ -1526,7 +1537,7 @@ fn project_edit_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -
         _ => {
             app.ui.project_panel.rename = None;
             let Some(params) = crate::panels::project_views::clear_params(&app.session.state.project_selection, app.ui.project_panel.selected_bin) else {
-                return report_project_command(app, Err("select an item or bin in the Project panel".into()));
+                return Some(report_project_command(app, Err("select an item or bin in the Project panel".into())));
             };
             let result = app.session.execute("project.delete", params).map_err(|e| e.to_string());
             // what was deleted is gone; a later Clear must not send its id again
@@ -1536,7 +1547,7 @@ fn project_edit_command(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -
             result
         }
     };
-    report_project_command(app, result)
+    Some(report_project_command(app, result))
 }
 
 /// Put a focused Project command's error where the user can see it while preserving the error for callers that
