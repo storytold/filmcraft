@@ -110,6 +110,9 @@ struct FrameInfo {
     gm_params: [[i32; 6]; 8],
     /// Bytes of the uncompressed header: where an OBU_FRAME's tile data starts.
     header_bytes: usize,
+    /// The cross-frame header state this frame leaves behind. The caller saves it into the
+    /// slots the frame refreshes once the frame has been decoded.
+    header_state: HeaderState,
 }
 
 /// AV1 spec constants the header parser needs.
@@ -276,7 +279,9 @@ fn decode_signed_subexp_with_ref(r: &mut BitReader, low: i32, high: i32, rr: i32
 /// Parse an AV1 frame header OBU (spec 5.9.2). Returns the fields VA-API needs.
 /// `temporal_id` / `spatial_id` come from the OBU extension header and select the buffer removal
 /// times to skip; `slots` is the per-reference-slot cross-frame header state (segmentation,
-/// loop filter, global motion) and `ref_order_hint` the order hints of the eight reference slots.
+/// loop filter, global motion), read only: the state this frame leaves behind comes back in
+/// [`FrameInfo::header_state`] for the caller to save once the frame is decoded.
+/// `ref_order_hint` holds the order hints of the eight reference slots.
 /// An error-resilient frame signals every slot's hint explicitly: those values replace the stored
 /// ones here, before short ref signaling and skip mode derive this frame's references from them.
 fn parse_frame_header(
@@ -284,7 +289,7 @@ fn parse_frame_header(
     seq: &SequenceHeader,
     temporal_id: u8,
     spatial_id: u8,
-    slots: &mut [Option<HeaderState>; NUM_REFS],
+    slots: &[Option<HeaderState>; NUM_REFS],
     ref_order_hint: &mut [u32; NUM_REFS],
 ) -> Result<FrameInfo> {
     let mut r = BitReader::new(data);
@@ -374,13 +379,8 @@ fn parse_frame_header(
     let mi_cols = 2 * ((info.frame_width + 7) >> 3);
     let mi_rows = 2 * ((info.frame_height + 7) >> 3);
     tile_info(&mut r, seq, mi_cols, mi_rows, &mut info)?;
-    let info = parse_frame_tail(&mut r, seq, &mut state, &mut info, ref_order_hint)?;
-    // Every reference slot this frame refreshes keeps the frame's resulting header state.
-    for slot in 0..NUM_REFS {
-        if info.refresh_frame_flags & (1 << slot) != 0 {
-            slots[slot] = Some(state.clone());
-        }
-    }
+    let mut info = parse_frame_tail(&mut r, seq, &mut state, &mut info, ref_order_hint)?;
+    info.header_state = state;
     Ok(info)
 }
 
@@ -1157,14 +1157,10 @@ impl<A: Accel> Front<A> {
                         return Err(unsupported("AV1 without a sequence header"));
                     };
                     let frame_obu = &obus[i];
-                    let frame_info = parse_frame_header(
-                        frame_obu.payload,
-                        &seq_info,
-                        frame_obu.temporal_id,
-                        frame_obu.spatial_id,
-                        &mut self.header,
-                        &mut self.ref_order_hint,
-                    )?;
+                    let hints_before = self.ref_order_hint;
+                    let frame_info =
+                        parse_frame_header(frame_obu.payload, &seq_info, frame_obu.temporal_id, frame_obu.spatial_id, &self.header, &mut self.ref_order_hint)?;
+                    self.invalidate_mismatched_slots(&hints_before);
                     if frame_info.show_existing_frame {
                         self.decode_frame(&seq_info, frame_info, &[], pts, &mut frames)?;
                         i += 1;
@@ -1339,6 +1335,14 @@ impl<A: Accel> Front<A> {
 
         self.accel.decode_av1(target, &pic, &slices).map_err(decode_err)?;
 
+        // Every reference slot this frame refreshes keeps the frame's resulting header state;
+        // saved only now, so a frame that failed above leaves the slots as they were.
+        for slot in 0..NUM_REFS {
+            if frame_info.refresh_frame_flags & (1 << slot) != 0 {
+                self.header[slot] = Some(frame_info.header_state.clone());
+            }
+        }
+
         // Update reference slots based on refresh_frame_flags.
         // A hidden showable picture waits in its slots for a later show_existing_frame; a shown
         // one was already output, and a hidden non-showable one (an alt-ref) never is.
@@ -1361,6 +1365,21 @@ impl<A: Accel> Front<A> {
         }
 
         Ok(())
+    }
+
+    /// An error-resilient frame signals every slot's order hint; a slot whose stored hint
+    /// differs (a lost frame) no longer holds the picture the stream means, so it is emptied and
+    /// a frame that references it falls back to software.
+    fn invalidate_mismatched_slots(&mut self, before: &[u32; NUM_REFS]) {
+        for slot in 0..NUM_REFS {
+            if before[slot] != self.ref_order_hint[slot] {
+                self.refs[slot] = ffi::VA_INVALID_SURFACE;
+                self.slot_surfaces[slot] = None;
+                self.slot_is_key[slot] = false;
+                self.slot_pending[slot] = false;
+                self.header[slot] = None;
+            }
+        }
     }
 
     /// Output every showable picture still held for a later show_existing_frame, in display
@@ -1763,8 +1782,8 @@ mod tests {
         // Frame header payload (without OBU wrapper): show_existing_frame=1, map_idx=3
         // Conforming AV1: show_existing_frame(1)=1 | frame_to_show_map_idx(3)=011 -> 1011_0000 = 0xB0
         let frame_data: &[u8] = &[0xB0];
-        let mut state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
-        let info = parse_frame_header(frame_data, &SequenceHeader::default(), 0, 0, &mut state, &mut [0; NUM_REFS]).unwrap();
+        let state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
+        let info = parse_frame_header(frame_data, &SequenceHeader::default(), 0, 0, &state, &mut [0; NUM_REFS]).unwrap();
         assert!(info.show_existing_frame);
         assert_eq!(info.frame_to_show_map_idx, 3);
         assert!(split_obus(&[0x1e]).is_err());
@@ -1797,8 +1816,8 @@ mod tests {
         w.write_bits(160 - 1, seq.frame_width_bits);
         w.write_bits(92 - 1, seq.frame_height_bits);
         key_tail(&mut w, false);
-        let mut state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
-        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &mut state, &mut [0; NUM_REFS]).unwrap();
+        let state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
+        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &state, &mut [0; NUM_REFS]).unwrap();
         assert_eq!((info.frame_width, info.frame_height), (160, 92));
     }
 
@@ -1812,8 +1831,8 @@ mod tests {
         w.write_bit(true); // disable_cdf_update
         w.write_bit(false); // frame_size_override_flag
         key_tail(&mut w, true);
-        let mut state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
-        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &mut state, &mut [0; NUM_REFS]).unwrap();
+        let state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
+        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &state, &mut [0; NUM_REFS]).unwrap();
         assert!(info.reduced_tx_set);
         // mode_control_fields bit 10 is reduced_tx_set_used (va_dec_av1.h).
         assert_eq!((pack_av1_mode_control(&info) >> 10) & 1, 1);
@@ -1853,8 +1872,8 @@ mod tests {
         for _ in 0..REFS_PER_FRAME {
             w.write_bit(false); // global motion: IDENTITY
         }
-        let mut state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
-        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &mut state, &mut [0; NUM_REFS]).unwrap();
+        let state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
+        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &state, &mut [0; NUM_REFS]).unwrap();
         assert!(info.allow_high_precision_mv, "the first bit after found_ref");
         assert_eq!(info.interpolation_filter, 4, "SWITCHABLE");
         // IDENTITY refs keep the default warp: diagonal at indices 2 and 5 (not beta/delta).
@@ -1977,9 +1996,9 @@ mod tests {
         for _ in 0..REFS_PER_FRAME {
             w.write_bit(false); // global motion: IDENTITY
         }
-        let mut state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
+        let state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
         let mut stored = [7u32, 6, 5, 4, 3, 2, 1, 0];
-        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &mut state, &mut stored).unwrap();
+        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &state, &mut stored).unwrap();
         assert_eq!(stored, signalled, "the signalled hints replace the stored ones");
         // With the signalled hints the shifted hints are [4, 5, 6, 7, 0, 1, 2, 3] at cur = 4, so
         // short signaling from last 0 / gold 1 derives ALTREF 3, BWDREF 2, then the forward
@@ -2027,13 +2046,92 @@ mod tests {
         for _ in 0..REFS_PER_FRAME {
             w.write_bit(false); // global motion: IDENTITY
         }
-        let mut state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
-        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &mut state, &mut [0; NUM_REFS]).unwrap();
+        let state: [Option<HeaderState>; NUM_REFS] = std::array::from_fn(|_| None);
+        let info = parse_frame_header(&w.finish(), &seq, 0, 0, &state, &mut [0; NUM_REFS]).unwrap();
         assert!(!info.show_existing_frame);
         assert_eq!((info.frame_width, info.frame_height), (160, 92));
         assert_eq!(info.ref_frame_idx, [0, 1, 2, 3, 4, 5, 6]);
         assert!(info.allow_high_precision_mv);
         assert_eq!(info.interpolation_filter, 4, "SWITCHABLE");
+    }
+
+    /// An OBU_FRAME of a shown inter frame for the `test_front` session (no order hint, lossless,
+    /// primary_ref_frame NONE), predicted from the slots `refs` names and refreshing slot 0, with
+    /// one tile of dummy data.
+    fn inter_frame_sample(refs: [u32; REFS_PER_FRAME]) -> Vec<u8> {
+        let mut w = filmcraft_bitstream::BitWriter::new();
+        w.write_bit(false); // show_existing_frame
+        w.write_bits(1, 2); // frame_type = INTER
+        w.write_bit(true); // show_frame
+        w.write_bit(false); // error_resilient_mode
+        w.write_bit(false); // disable_cdf_update
+        w.write_bit(false); // frame_size_override_flag
+        w.write_bits(PRIMARY_REF_NONE, 3); // primary_ref_frame
+        w.write_bits(0x01, 8); // refresh_frame_flags
+        for r in refs {
+            w.write_bits(r, 3); // ref_frame_idx[i]
+        }
+        w.write_bit(false); // render_size
+        w.write_bit(false); // allow_high_precision_mv
+        w.write_bit(true); // interpolation filter: SWITCHABLE
+        w.write_bit(false); // is_motion_mode_switchable
+        w.write_bit(false); // disable_frame_end_update_cdf
+        w.write_bit(true); // uniform_tile_spacing_flag
+        w.write_bit(false); // no extra tile columns
+        w.write_bit(false); // no extra tile rows
+        w.write_bits(0, 8); // base_q_idx = 0 (lossless)
+        w.write_bit(false); // y_dc_delta_q
+        w.write_bit(false); // u_dc_delta_q
+        w.write_bit(false); // u_ac_delta_q
+        w.write_bit(false); // using_qmatrix
+        w.write_bit(false); // segmentation enabled
+        w.write_bit(false); // reference_select
+        w.write_bit(false); // reduced_tx_set
+        for _ in 0..REFS_PER_FRAME {
+            w.write_bit(false); // global motion: IDENTITY
+        }
+        let mut payload = w.finish();
+        payload.push(0x00); // one tile of dummy data
+        obu(6, payload)
+    }
+
+    #[test]
+    fn av1_inter_frame_with_an_empty_reference_slot_is_declined() {
+        let mut front = test_front();
+        let inter = inter_frame_sample([0, 1, 2, 3, 4, 5, 6]);
+        assert!(front.decode(&inter, 1).is_err(), "no slot holds a picture yet");
+        // After a shown key frame every slot holds one.
+        front.decode(&shown_key_frame_sample(), 2).unwrap();
+        assert_eq!(front.decode(&inter, 3).unwrap().len(), 1);
+        // A slot that was emptied is a hole again.
+        front.refs[5] = ffi::VA_INVALID_SURFACE;
+        assert!(front.decode(&inter_frame_sample([0, 1, 2, 3, 4, 5, 6]), 4).is_err());
+        assert!(front.decode(&inter_frame_sample([0, 1, 2, 3, 4, 4, 6]), 5).is_ok(), "slot 5 is not named");
+    }
+
+    #[test]
+    fn av1_slots_whose_signalled_order_hint_differs_are_emptied() {
+        let mut front = test_front();
+        front.decode(&shown_key_frame_sample(), 2).unwrap();
+        let before = front.ref_order_hint;
+        front.ref_order_hint[2] = 5; // the stream signalled another hint for slot 2
+        front.invalidate_mismatched_slots(&before);
+        assert_eq!(front.refs[2], ffi::VA_INVALID_SURFACE);
+        assert!(front.slot_surfaces[2].is_none() && front.header[2].is_none());
+        assert_ne!(front.refs[1], ffi::VA_INVALID_SURFACE, "the other slots keep their pictures");
+    }
+
+    #[test]
+    fn av1_failed_frame_does_not_save_header_state() {
+        let mut front = test_front();
+        // A hidden key frame without tile data fails after its header parsed.
+        let failing = obu(6, key_frame_payload(false, true));
+        assert!(front.decode(&failing, 1).is_err());
+        assert!(front.header.iter().all(Option::is_none), "no slot has header state");
+        // The same frame with its tile data refreshes slots 0 and 1 only.
+        front.decode(&hidden_key_frame_sample(true), 2).unwrap();
+        assert!(front.header[0].is_some() && front.header[1].is_some());
+        assert!(front.header[2].is_none());
     }
 
     #[test]
