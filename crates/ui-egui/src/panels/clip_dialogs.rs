@@ -117,7 +117,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
         let dialog = if form_command == attributes_dialog::PASTE { dialog.ok_label(tl!("Paste").into()) } else { dialog };
         dialog.ok_enabled(!refused).values(Bind::bound(fields)).opens_on_field(typed_in).shaped(command_forms::width(command_forms::CLIP_DIALOG))
     });
-    Some(command_forms::open(app, ctx, form, Box::new(Owner { command, info })))
+    Some(command_forms::open(app, ctx, form, Box::new(Owner { command, info, duration_base: None })))
 }
 
 /// The field Speed/Duration keeps its refused duration's reason in: a row of its own under Duration while it is set.
@@ -476,6 +476,10 @@ fn params_for(command: &str, info: &Value, fields: &DialogFields) -> Vec<Param> 
 struct Owner {
     command: String,
     info: Value,
+    /// Speed/Duration: the frames a signed Duration (+10, -00:00:01:00) counts from, set when a Speed edit rewrites
+    /// Duration; until then the clip's duration as the dialog opened. Not the live Speed field, which each Duration
+    /// keystroke rewrites, so the base would drift while typing.
+    duration_base: Option<i64>,
 }
 impl FormOwner for Owner {
     fn edited(&mut self, _app: &mut FilmcraftApp, form: &mut HostedParamDialog, keys: &[String]) {
@@ -504,10 +508,13 @@ impl FormOwner for Owner {
             if keys.iter().any(|k| k == "speed") {
                 let speed = form.fields().number("speed").unwrap_or(100.0) / 100.0;
                 let ticks = filmcraft_time::Tick((span / speed).round() as i64);
-                form.set_field("duration", FieldValue::Text(filmcraft_time::format_timecode_frames(rate.frame_at(ticks).max(1), rate, false)));
+                let frames = rate.frame_at(ticks).max(1);
+                self.duration_base = Some(frames);
+                form.set_field("duration", FieldValue::Text(filmcraft_time::format_timecode_frames(frames, rate, false)));
                 form.set_field(DURATION_ERROR, FieldValue::Text(String::new()));
             } else if keys.iter().any(|k| k == "duration") {
-                let speed = filmcraft_time::parse_timecode(form.fields().text("duration").unwrap_or_default(), rate, false, 0)
+                let base = self.duration_base.unwrap_or_else(|| rate.frame_at(filmcraft_time::Tick(self.info["duration"].as_i64().unwrap_or(0))).max(1));
+                let speed = filmcraft_time::parse_timecode(form.fields().text("duration").unwrap_or_default(), rate, false, base)
                     .ok()
                     .filter(|f| *f > 0)
                     .map(|f| rate.tick_of(f))
