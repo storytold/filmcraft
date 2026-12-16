@@ -703,9 +703,16 @@ impl Nvenc {
     fn read_oldest(&mut self) -> Result<Packet, String> {
         let slot = self.pending.pop_front().ok_or("no picture in flight")?;
         self.ready = self.ready.saturating_sub(1);
-        let r = self.session.read(slot);
+        // a slot the driver did not give back may still be encoding: it is not reused, and the
+        // session leaves its buffers to the driver
+        let o = match self.session.read(slot) {
+            Ok(o) => o,
+            Err(e) => {
+                self.session.abandon();
+                return Err(e);
+            }
+        };
         self.free.push(slot);
-        let o = r?;
         let key = o.pic_type == ffi::NV_ENC_PIC_TYPE_IDR;
         let data = match self.codec {
             Codec::Av1 if key && !self.av1_metadata.is_empty() => av1::insert_metadata(&o.data, &self.av1_metadata)?,
@@ -716,6 +723,31 @@ impl Nvenc {
         self.emitted = self.emitted.saturating_add(1);
         let pts = i64::try_from(o.pts).unwrap_or(i64::MAX);
         Ok(Packet { data, key, pts, dts: k.saturating_sub(i64::from(self.delay)) })
+    }
+}
+
+impl Drop for Nvenc {
+    fn drop(&mut self) {
+        if self.pending.is_empty() {
+            return;
+        }
+        // without end of stream, pictures held for reordering never finish and reading them would
+        // wait forever
+        if let Err(e) = self.session.end_of_stream() {
+            log::warn!("NVENC cleanup failed: {e}");
+            self.session.abandon();
+            return;
+        }
+        let mut drained = true;
+        while let Some(slot) = self.pending.pop_front() {
+            if let Err(e) = self.session.read(slot) {
+                log::warn!("NVENC cleanup failed: {e}");
+                drained = false;
+            }
+        }
+        if !drained {
+            self.session.abandon();
+        }
     }
 }
 
