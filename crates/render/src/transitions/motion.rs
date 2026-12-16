@@ -139,10 +139,22 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 Layer::new(Card::flat().translate([dx * travel * (e - 1.0), dy * travel * (e - 1.0), 0.0]), t.b),
             ]
         }),
-        "slide" => scene(t, far, shutter(t, 0.12), |q| {
-            let e = ease_in_out(q);
-            vec![Layer::new(Card::flat(), t.a), Layer::new(Card::flat().translate([dx * travel * (e - 1.0), dy * travel * (e - 1.0), 0.0]), t.b)]
-        }),
+        "slide" => {
+            let overshoot = filmcraft_project::vtransition::slide_overshoots(t.e);
+            let amplitude = t.frac("amplitude").clamp(0.0, 1.0);
+            let blur = if t.flag("blur_enabled") { shutter(t, 0.12) } else { (0.0, 1) };
+            scene(t, far, blur, |q| {
+                let remaining = if overshoot {
+                    // Blend an approach from above with a damped oscillation. Negative
+                    // distance carries B past its resting edge while A stays in place.
+                    let u = 1.0 - q;
+                    u.powi(4) * ((1.0 - amplitude) * u + amplitude * (3.0 * PI * q).cos())
+                } else {
+                    1.0 - ease_in_out(q)
+                };
+                vec![Layer::new(Card::flat(), t.a), Layer::new(Card::flat().translate([-dx * travel * remaining, -dy * travel * remaining, 0.0]), t.b)]
+            })
+        }
         "split" => {
             let vertical_cut = t.choice("orientation") == 0;
             scene(t, far, shutter(t, 0.12), move |q| {

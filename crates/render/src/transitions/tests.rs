@@ -319,6 +319,56 @@ fn endpoints_are_exact_outgoing_and_incoming() {
 }
 
 #[test]
+fn slide_amplitude_and_blur_are_independent_and_saved_directions_survive() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("slide").unwrap().instance();
+    e.param_mut("blur_enabled").unwrap().value = ParamValue::Bool(false);
+    let sharp = apply(&e, &a, &b, 0.1);
+    e.param_mut("motion_blur").unwrap().value = ParamValue::Float(92.);
+    assert_eq!(apply(&e, &a, &b, 0.1).px, sharp.px);
+    e.param_mut("blur_enabled").unwrap().value = ParamValue::Bool(true);
+    assert!(mean_abs(&apply(&e, &a, &b, 0.1), &sharp) > 0.001);
+    e.param_mut("motion_blur").unwrap().value = ParamValue::Float(0.);
+    e.param_mut("amplitude").unwrap().value = ParamValue::Float(0.);
+    for i in 1..30 {
+        let m = apply(&e, &a, &b, i as f32 / 30.);
+        // Without overshoot, the incoming shot never travels beyond the top edge.
+        assert!(m.get(50, 1)[2] > 0.4);
+    }
+    let mut tr = timed_flicker(e.clone());
+    tr.reverse = true;
+    assert_eq!(apply_timed(&tr, &a, &b, tr.start + Tick(450), Tick(20), 1.).px, apply(&e, &b, &a, 0.25).px);
+    e.param_mut("path").unwrap().value = ParamValue::Choice(0);
+    for i in 0..4 {
+        e.param_mut("direction").unwrap().value = ParamValue::Choice(i);
+        let mut saved = e.clone();
+        saved.params.retain(|key, _| matches!(key.as_str(), "direction" | "motion_blur"));
+        let reopened: EffectInstance = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        assert_eq!(apply(&reopened, &a, &b, 0.42).px, apply(&e, &a, &b, 0.42).px);
+    }
+}
+
+#[test]
+fn slide_brings_b_from_above_then_recoils_over_stationary_a() {
+    let mut e = filmcraft_project::find_effect("slide").unwrap().instance();
+    e.param_mut("motion_blur").unwrap().value = ParamValue::Float(0.);
+    let a = paint(96, 64, |x, y| [x / 96., y / 64., 0., 1.]);
+    let b = paint(96, 64, |x, y| [x / 96., y / 64., 1., 1.]);
+    let first = apply(&e, &a, &b, 2. / 30.);
+    for x in [4, 48, 91] {
+        assert!(first.get(x, 3)[2] > 0.99, "incoming top at x={x}");
+        assert!(first.get(x, 3)[1] > b.get(x, 3)[1]);
+        assert_eq!(first.get(x, 61), a.get(x, 61));
+    }
+    // Once B passes its destination, the top of A is briefly uncovered.
+    let frames = (7..30).map(|i| apply(&e, &a, &b, i as f32 / 30.)).collect::<Vec<_>>();
+    let past = frames.iter().position(|m| m.get(48, 1)[2] < 0.01).expect("B goes beyond its destination");
+    assert_eq!(frames[past].get(48, 1), a.get(48, 1));
+    assert!(frames[past + 1..].iter().any(|m| m.get(48, 63)[2] < 0.01), "B returns past its destination");
+    assert!(frames.last().unwrap().get(48, 32)[2] > 0.99);
+}
+
+#[test]
 fn continuous_near_both_ends() {
     let (a, b) = (frame_a(), frame_b());
     for d in transitions() {
@@ -920,6 +970,11 @@ fn golden_path() -> std::path::PathBuf {
 fn golden_fingerprints() {
     let (a, b) = (frame_a(), frame_b());
     let mut lines = Vec::new();
+    let mut original_slide = filmcraft_project::find_effect("slide").unwrap().instance();
+    original_slide.params.clear();
+    for p in [0.25f32, 0.5, 0.75] {
+        lines.push(format!("slide_ease {p:.2} {}", fingerprint(&apply(&original_slide, &a, &b, p))));
+    }
     for d in transitions() {
         let e = d.instance();
         for p in [0.25f32, 0.5, 0.75] {

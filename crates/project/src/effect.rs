@@ -266,6 +266,9 @@ impl EffectInstance {
             ("fft_filter", "interp") if !self.uses_linear_fft_hz() => &ParamValue::Choice(1),
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
+            ("slide", "path") => &ParamValue::Choice(0),
+            ("slide", "direction") if !crate::vtransition::slide_overshoots(self) => &ParamValue::Choice(3),
+            ("slide", "motion_blur") if !crate::vtransition::slide_overshoots(self) => &ParamValue::Float(50.0),
             // Before Direction was available this transition always turned about the centre.
             ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
             ("plateau_wipe", "style") => &ParamValue::Choice(0),

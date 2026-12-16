@@ -11,6 +11,14 @@ only). "Tested" names the evidence.
 
 ## Project and interchange
 
+**Slide in saved projects.** A new Slide brings the second shot down from the top over the
+stationary first shot, then lets it recoil. In Effect Controls choose **Path → Overshoot**
+and reduce **Amplitude** from 70% to 0% to stop it at its destination. **Enable Motion Blur**
+can be turned off without losing the amount (initially 65%). **Direction** names the entry edge.
+Older Slide transitions without a Path keep **Ease In/Out** and their saved settings. Missing
+direction and blur on that path fall back to From West and 50%. Reset restores the new defaults.
+Use a FilmCraft project to keep these settings. A transition name alone cannot carry them.
+
 | Format | Premiere | Read | Write | Tested | % |
 |---|---|---|---|---|---|
 | **Premiere project `.prproj`** | native | import only (sequences, bins, media, clips, transitions, markers, Motion, audio levels, basic Color Grading) | **no** | unit tests | not measured ([G2](gaps.md#g2-premieres-prproj-cannot-be-opened)) |

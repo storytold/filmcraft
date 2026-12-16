@@ -479,6 +479,51 @@ fn a_right_click_on_a_transition_opens_its_settings() {
 /// transition over their cut. Dragging its end changes its duration from that end, dragging its
 /// middle slides it over the cut, each drag one undo step; the ruler moves the playhead.
 #[test]
+fn slide_reopens_both_paths_and_preserves_disabled_blur_and_amplitude() {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq_id = session.state.active_sequence.unwrap();
+    let slide = find_transition("slide", EffectKind::VideoTransition).unwrap();
+    let mut id = 0;
+    for sparse in [false, true] {
+        let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(seq_id).unwrap();
+        let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+        id = tr.id.0;
+        tr.effect = slide.instance();
+        if sparse {
+            tr.effect.params.clear();
+        }
+        let reopened = filmcraft_format::decode(&filmcraft_format::encode(&session.project, false)).unwrap();
+        let seq = reopened.project.sequence(seq_id).unwrap();
+        let effect = &seq.video_tracks.iter().flat_map(|t| &t.transitions).find(|t| t.id.0 == id).unwrap().effect;
+        let values = ["path", "direction", "motion_blur"].map(|key| effect.f64_at(key, Default::default()));
+        assert_eq!(values, if sparse { [0., 3., 50.] } else { [1., 0., 65.] });
+    }
+    let mut d = Driver::with_session(session);
+    d.click(&format!("timeline.transition.{id}"));
+    let path = "effectControls.transition.param.path";
+    let amp = "effectControls.transition.param.amplitude";
+    assert!(d.find(amp).is_none());
+    d.click(path);
+    d.click("effectControls.transition.param.path.option.1");
+    assert!(d.find(amp).is_some());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"amplitude":20,"motion_blur":37,"blur_enabled":false}}));
+    d.frames(3);
+    d.click("effectControls.transition.param.amplitude.reset");
+    let params = &d.transition(id).unwrap()["params"];
+    assert_eq!(params["amplitude"], json!({"Float":70.0}));
+    assert_eq!(params["motion_blur"], json!({"Float":37.0}));
+    assert_eq!(params["blur_enabled"], json!({"Bool":false}));
+    d.exec("edit.undo", json!({}));
+    d.click(path);
+    d.click("effectControls.transition.param.path.option.0");
+    assert!(d.find(amp).is_none());
+    assert_eq!(d.transition(id).unwrap()["params"]["amplitude"], json!({"Float":20.0}));
+    d.click("effectControls.transition.reset");
+    assert_eq!(d.transition(id).unwrap()["params"]["blur_enabled"], json!({"Bool":true}));
+}
+
+#[test]
 fn transition_timeline_in_effect_controls() {
     let mut d = Driver::demo();
     let c = d.crossing();
