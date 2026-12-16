@@ -226,6 +226,21 @@ fn reopening_program_side_panels_keeps_the_monitor_in_its_own_group() {
 }
 
 #[test]
+fn opening_a_panel_outside_the_maximized_group_restores_the_full_layout() {
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
+    app.ui.dock = root(split(false, SplitSize::Ratio(0.5), tabs(&[PanelKind::Program, PanelKind::Properties], 0), tabs(&[PanelKind::Project], 0)));
+    app.ui.keys.maximized = Some(PanelKind::Program);
+    app.show_panel(PanelKind::Properties);
+    assert_eq!(app.ui.keys.maximized, Some(PanelKind::Program), "an activation within the maximized frame keeps it maximized");
+
+    app.ui.dock = root(split(false, SplitSize::Ratio(0.5), tabs(&[PanelKind::Program], 0), tabs(&[PanelKind::Project], 0)));
+    app.ui.keys.maximized = Some(PanelKind::Program);
+    app.show_panel(PanelKind::EssentialSound);
+    assert_eq!(app.ui.keys.maximized, None, "a newly opened independent panel must not remain hidden by Program maximization");
+    assert!(!same_group(&app.ui.dock, PanelKind::EssentialSound, PanelKind::Program));
+}
+
+#[test]
 fn docking_commands_reject_bad_geometry_and_targets_without_partial_changes() {
     let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.ui.dock = layout();

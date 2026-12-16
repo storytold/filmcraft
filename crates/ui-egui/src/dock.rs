@@ -1008,9 +1008,10 @@ impl LayoutExt for Layout {
         if let Some(anchor) = anchor {
             self.open_near(panel, anchor);
         } else if let Some(root) = self.root.take() {
-            // With only Program available, preserve it as a visible region and give the new panel
-            // its own neighboring region instead of hiding the monitor behind a tab.
-            self.root = Some(vsplit(SplitSize::Ratio(0.7), root, tabs(&[panel], 0)));
+            self.root = Some(root);
+            if self.open_at_edge(panel).is_err() {
+                self.open_near(panel, PanelKind::Program);
+            }
         } else {
             self.open_near(panel, PanelKind::Project);
         }
@@ -1126,6 +1127,52 @@ mod tests {
         assert!(layout.opens_in_flyout(&PanelKind::Properties));
         assert!(layout.is_visible(PanelKind::Program));
         assert!(layout.is_visible(PanelKind::TextToSpeech));
+
+        let minimized_root: Node<PanelKind> = serde_json::from_value(serde_json::json!({
+            "Split": {
+                "axis": "X",
+                "size": {"Ratio": 0.5},
+                "first": {"Dock": {"side": "End", "columns": [{
+                    "groups": [{"panels": ["Properties"], "active": 0, "minimized": true}],
+                    "iconic": false
+                }]}},
+                "second": {"Split": {
+                    "axis": "Y",
+                    "size": {"Ratio": 0.5},
+                    "first": {"Tabs": {"panels": ["Program"], "active": 0}},
+                    "second": {"Tabs": {"panels": ["Project"], "active": 0}}
+                }}
+            }
+        }))
+        .unwrap();
+        let mut layout = Layout::new(Some(minimized_root), Vec::new());
+        layout.open_side_panel(PanelKind::TextToSpeech);
+        assert_eq!(layout.place(&PanelKind::TextToSpeech), layout.place(&PanelKind::Project));
+        assert_ne!(layout.place(&PanelKind::TextToSpeech), layout.place(&PanelKind::Properties));
+    }
+
+    #[test]
+    fn program_only_fallback_uses_validated_edge_open_around_an_iconic_dock() {
+        let root: Node<PanelKind> = serde_json::from_value(serde_json::json!({
+            "Split": {
+                "axis": "X",
+                "size": {"Ratio": 0.7},
+                "first": {"Tabs": {"panels": ["Program"], "active": 0}},
+                "second": {"Dock": {"side": "End", "columns": [{
+                    "groups": [{"panels": ["Properties"], "active": 0}],
+                    "iconic": true
+                }]}}
+            }
+        }))
+        .unwrap();
+        let mut layout = Layout::new(Some(root), Vec::new());
+        layout.validate().unwrap();
+        layout.open_side_panel(PanelKind::TextToSpeech);
+        layout.validate().unwrap();
+        assert!(layout.contains(&PanelKind::Program));
+        assert!(layout.contains(&PanelKind::TextToSpeech));
+        assert!(layout.opens_in_flyout(&PanelKind::Properties));
+        assert_ne!(layout.place(&PanelKind::Program), layout.place(&PanelKind::TextToSpeech));
     }
 
     #[test]

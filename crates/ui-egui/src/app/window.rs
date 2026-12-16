@@ -162,6 +162,11 @@ impl FilmcraftApp {
                 self.ui.closed_floating.push((p, rect));
             }
         }
+        if let Some(maximized) = self.ui.keys.maximized {
+            if self.ui.dock.place(&maximized) != self.ui.dock.place(&p) {
+                self.ui.keys.maximized = None;
+            }
+        }
         let _ = self.apply_dock(craft::behavior::dock::Action::activate(p));
         self.ui.focused = p;
     }
