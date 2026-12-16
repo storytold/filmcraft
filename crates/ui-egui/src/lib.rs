@@ -340,6 +340,9 @@ pub struct FilmcraftApp {
     pub(crate) dock_live: Arc<dock::Workspace>,
     /// The panels' specs the dock area reads (titles, window kinds).
     pub(crate) dock_specs: craft::ui::contract::Tracked<dock_ui::FilmSpecs>,
+    /// The panels the dock area keeps while a frame is maximized across the window's width: all but the ones beside
+    /// it (`dock::LayoutExt::panels_beside`). Written only when the set changes.
+    pub(crate) dock_width_keep: craft::ui::contract::Tracked<std::collections::BTreeSet<craft::ui::docking::PanelKey>>,
     /// The OS windows the floating windows showed in last pass, by a panel of each.
     pub(crate) dock_windows: Vec<(PanelKind, egui::ViewportId)>,
     pub(crate) dock_id: Option<egui::Id>,
@@ -348,6 +351,8 @@ pub struct FilmcraftApp {
     /// The panel the app asked to take key focus since the last dock pass (`ui.set {focused}`, a
     /// cue that moves into Source's group): the next pass asks the dock area to focus it once.
     pub(crate) dock_focus: Option<PanelKind>,
+    /// The last frame in which key focus the dock area reports is not a move: a maximize or restore moved the panels.
+    pub(crate) dock_layout_moved_until: u64,
     /// The panel this pass asks the dock area to focus: `dock_focus` as the pass began. The
     /// request belongs to the whole pass, and the shell can run its body more than once in a pass
     /// (a measuring run before the real one), so every run passes it.
