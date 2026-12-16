@@ -111,6 +111,8 @@ struct NoiseState {
     frames_in_sub: usize,
     gains: Vec<f32>,
     started: bool,
+    /// Frames still to skip after digital silence: they overlap the silent samples.
+    hold: usize,
 }
 
 impl NoiseState {
@@ -123,6 +125,7 @@ impl NoiseState {
             frames_in_sub: 0,
             gains: vec![1.0; bins],
             started: false,
+            hold: 0,
         }
     }
     fn reset(&mut self) {
@@ -133,6 +136,7 @@ impl NoiseState {
         self.ring_pos = 0;
         self.frames_in_sub = 0;
         self.started = false;
+        self.hold = 0;
     }
 }
 
@@ -210,18 +214,33 @@ impl AudioEffect for DeNoise {
         stream(&mut self.stft, &mut self.spec, channels, len, Plan { hop, scale, pairing: Pairing::SynthesisOnly }, &mut |ch, _, re, im| {
             let st = &mut states[ch];
             let bins = n / 2 + 1;
-            let mut accepted = true;
-            for k in 0..bins {
-                let p = re[k] * re[k] + im[k] * im[k];
-                let psd = if st.started { PSD_SMOOTH * st.psd[k] + (1.0 - PSD_SMOOTH) * p } else { p };
-                // A frame with a NaN or inf input sample would leave the recursion non-finite
-                // for good; skip it instead, also for the minimum statistics (a rejected bin
-                // would otherwise record its stale zero as the noise floor).
-                if psd.is_finite() {
-                    st.psd[k] = psd;
-                    st.cur_min[k] = st.cur_min[k].min(psd);
-                } else {
-                    accepted = false;
+            // Digital silence (e.g. the pre-roll before a clip) says nothing about the noise:
+            // it must not be learned as the floor. The next n / hop frames can still hold some of
+            // the silent samples, so they are skipped too.
+            let silent = re[..bins].iter().chain(im[..bins].iter()).all(|v| *v == 0.0);
+            let learn = if silent {
+                st.hold = n / hop;
+                false
+            } else if st.hold > 0 {
+                st.hold -= 1;
+                false
+            } else {
+                true
+            };
+            let mut accepted = learn;
+            if learn {
+                for k in 0..bins {
+                    let p = re[k] * re[k] + im[k] * im[k];
+                    let psd = if st.started { PSD_SMOOTH * st.psd[k] + (1.0 - PSD_SMOOTH) * p } else { p };
+                    // A frame with a NaN or inf input sample would leave the recursion non-finite
+                    // for good; skip it instead, also for the minimum statistics (a rejected bin
+                    // would otherwise record its stale zero as the noise floor).
+                    if psd.is_finite() {
+                        st.psd[k] = psd;
+                        st.cur_min[k] = st.cur_min[k].min(psd);
+                    } else {
+                        accepted = false;
+                    }
                 }
             }
             // the recursion starts with the first frame that was accepted
@@ -348,6 +367,23 @@ mod tests {
         let tail = n - SR as usize / 2..n;
         assert!(y[tail.clone()].iter().all(|v| v.is_finite()));
         let red = db(rms(&y[tail.clone()]) / rms(&x[tail]));
+        assert!(red < -10.0, "noise reduction only {red} dB");
+    }
+
+    #[test]
+    fn denoise_learns_nothing_from_leading_silence() {
+        let mut d = DeNoise::new(SR, 1);
+        d.set_param("reduction", 20.0);
+        let lat = d.latency();
+        let cut = SR as usize;
+        let n = cut + SR as usize * 2;
+        let mut rng = Rng::new(21);
+        let x: Vec<f32> = (0..n).map(|i| if i < cut { 0.0 } else { rng.uniform() * 0.02 }).collect();
+        let mut y = x.clone();
+        d.process(&mut [&mut y]);
+        // 0.2 s after the cut the noise is already reduced
+        let seg = cut + lat + SR as usize / 5..cut + lat + SR as usize / 5 + SR as usize / 10;
+        let red = db(rms(&y[seg.clone()]) / rms(&x[seg.start - lat..seg.end - lat]));
         assert!(red < -10.0, "noise reduction only {red} dB");
     }
 }
