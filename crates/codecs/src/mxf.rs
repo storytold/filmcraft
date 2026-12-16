@@ -391,13 +391,15 @@ fn cinema_dng_codec(probe: Option<&DngProbe>, dng: &mut Option<DngPictures>, uns
 ///
 /// References count modulo 1024: a P picture's is read as the first value at or above the highest
 /// so far, a B picture's as the first value at or below the anchor stored before it, and an I
-/// picture's as the value nearest the highest so far. A stream that runs past 1023 without a GOP
-/// header keeps its order.
+/// picture's as the value nearest the highest so far, so a count that runs on past 1023 keeps
+/// counting. When a GOP runs so long that a picture reads as a reference another picture of the
+/// GOP already holds (other than the two fields of one frame), the references have wrapped past
+/// what they can tell apart: `None`, and the stream keeps its stored order.
 ///
-/// `heads` is consumed one access unit at a time, as in [`avc_presentation_order`]. Each must
+/// `heads` is consumed one access unit at a time. Each must
 /// reach the end of its first picture's coding extension, which alone says whether the picture is
 /// a field (MPEG-1 has none: the first slice's start code). `None` when a head has no picture
-/// header or stops short of this.
+/// header or stops short of this, or when references wrap as above.
 pub fn mpeg2_presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = H>) -> Option<Vec<i64>> {
     let mut pictures: Vec<StoredPicture> = Vec::new();
     // Field pictures, and how many of them complete the one stored just before.
@@ -419,6 +421,8 @@ pub fn mpeg2_presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = 
             structure,
             gop_header: au.gop.is_some(),
             second_field: false,
+            // a frame picture, or a sample that holds both fields of a frame
+            whole_frame: structure == 3 || au.pictures.len() > 1,
         };
         if structure != 3 {
             fields += 1;
@@ -441,6 +445,8 @@ pub fn mpeg2_presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = 
     // The anchor (I or P picture) stored last in this GOP: the B pictures stored after it present
     // before it, and after the anchor stored before it.
     let mut anchor: Option<i64> = None;
+    // How much of each reference this GOP holds: a frame takes all of it, a field half.
+    let mut taken: std::collections::HashMap<i64, u8> = std::collections::HashMap::new();
     for p in &pictures {
         let unwrapped = match (max_reference, anchor) {
             (None, _) => p.reference,
@@ -456,10 +462,16 @@ pub fn mpeg2_presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = 
             gop += 1;
             max_reference = None;
             anchor = None;
+            taken.clear();
             p.reference
         } else {
             unwrapped
         };
+        let share = taken.entry(key).or_insert(0);
+        *share += if p.whole_frame { 2 } else { 1 };
+        if *share > 2 {
+            return None;
+        }
         max_reference = Some(max_reference.map_or(key, |m| m.max(key)));
         if p.coding_type != craft_video::mpeg2::PictureType::B {
             anchor = Some(key);
@@ -482,14 +494,19 @@ struct StoredPicture {
     structure: u8,
     gop_header: bool,
     second_field: bool,
+    /// The sample holds a whole frame: a frame picture or both fields of one.
+    whole_frame: bool,
 }
 
 impl StoredPicture {
     /// Whether this field picture can be the second field of the frame `first` begins. A GOP header
-    /// never stands between the two, and both are B fields or neither is.
+    /// never stands between the two, and their coding types pair as ISO/IEC 13818-2 allows: an I
+    /// first field takes an I or P second field, a P one a P, and a B one a B. An I field after a P
+    /// field opens the next GOP instead; a pair never spans two GOPs.
     fn completes(&self, first: &Self) -> bool {
-        let b = |p: &Self| p.coding_type == craft_video::mpeg2::PictureType::B;
-        !first.second_field && !self.gop_header && first.reference == self.reference && first.structure + self.structure == 3 && b(first) == b(self)
+        use craft_video::mpeg2::PictureType::{B, I, P};
+        let types = matches!((first.coding_type, self.coding_type), (I, I | P) | (P, P) | (B, B));
+        !first.second_field && !self.gop_header && first.reference == self.reference && first.structure + self.structure == 3 && types
     }
 }
 
@@ -527,8 +544,8 @@ const MPEG2_ORDER_HEAD_MAX: usize = 16 << 10;
 
 /// Presentation positions for an MPEG-2 track whose index carries no usable
 /// temporal offsets, from the picture headers' temporal references
-/// ([`mpeg2_presentation_order`]). `Ok(None)` when the headers cannot be read:
-/// the caller keeps stored order. The short head is tried first, the long one
+/// ([`mpeg2_presentation_order`]). `Ok(None)` when the headers cannot be read
+/// or their references wrap: the caller keeps stored order. The short head is tried first, the long one
 /// only when some picture's header and coding extension do not fit in it.
 fn mpeg2_bitstream_order(r: &dyn filmcraft_media::ByteReader, samples: &[craft_media::mxf::Sample]) -> crate::Result<Option<Vec<i64>>> {
     match mpeg2_order_from_samples(r, samples, MPEG2_ORDER_HEAD)? {
@@ -564,7 +581,7 @@ fn apply_mpeg2_bitstream_order(
             Ok(true)
         }
         None => {
-            log::warn!("{name}: no usable temporal offsets and unreadable temporal references: using stored order");
+            log::warn!("{name}: no usable temporal offsets and no usable temporal references: using stored order");
             Ok(false)
         }
     }
@@ -849,12 +866,9 @@ impl MxfSource {
         };
         // the source timecode names the first presented picture: when the first-key floor skips
         // pictures, it starts that many frames later than the material
-        let skipped = {
-            let fr = info.frame_rate();
-            let (n, d) = (vskip_secs.0 * fr.num as i128, vskip_secs.1 * fr.den as i128);
-            if n > 0 && d > 0 { ((n + d / 2) / d) as i64 } else { 0 }
-        };
-        info.start_timecode = file.timecode.as_ref().map(|tc| start_frames(tc, info.frame_rate()) + skipped);
+        let fr = info.frame_rate();
+        let skipped = i64::try_from(sound_frames_in(vskip_secs, fr.num as i128, fr.den as i128)).unwrap_or(i64::MAX);
+        info.start_timecode = file.timecode.as_ref().map(|tc| start_frames(tc, fr).saturating_add(skipped));
         info.drop_frame_timecode = file.timecode.as_ref().is_some_and(|tc| tc.drop_frame) && info.frame_rate().supports_drop_frame();
         Ok(Self {
             info,
@@ -1298,9 +1312,39 @@ mod tests {
     }
 
     #[test]
+    fn a_field_pair_never_spans_two_gops() {
+        // whole field pairs, each head cut after its first field, no GOP headers: I(0) P(1) top
+        // field first, then a GOP of I(1) B(0) bottom field first. The I field after the P field
+        // shares its reference and parity pairing, but a P first field takes only a P second field,
+        // so the I field opens the second GOP and its B picture presents before it
+        let heads = [(0, 1, 1), (1, 2, 1), (1, 1, 2), (0, 3, 2)].map(|(r, t, s)| mpeg2_field_head(r, t, s));
+        assert_eq!(mpeg2_presentation_order(heads), Some(vec![0, 1, 3, 2]));
+        // stored one field per sample, an I frame's second field may still be a P field
+        let heads = [(1, 1, 1), (1, 2, 2), (0, 3, 1), (0, 3, 2)].map(|(r, t, s)| mpeg2_field_head(r, t, s));
+        assert_eq!(mpeg2_presentation_order(heads), Some(vec![2, 3, 0, 1]));
+    }
+
+    #[test]
     fn references_past_1023_keep_counting() {
         let heads = (0..1030u16).map(|r| mpeg2_head(None, r % 1024, if r == 0 { 1 } else { 2 }));
         assert_eq!(mpeg2_presentation_order(heads), Some((0..1030).collect()));
+    }
+
+    #[test]
+    fn a_gop_whose_references_wrap_keeps_stored_order() {
+        // stored I(0) P(1024) B(1)..B(1023) with no GOP header: the P picture's reference wraps to
+        // the I picture's, so the B pictures cannot be placed and the track keeps stored order
+        let heads = [(0u16, 1u8), (0, 2)].into_iter().chain((1..1024).map(|r| (r, 3))).map(|(r, t)| mpeg2_head(None, r, t));
+        assert_eq!(mpeg2_presentation_order(heads), None);
+    }
+
+    #[test]
+    fn whole_field_pairs_whose_references_wrap_keep_stored_order() {
+        // each sample holds both fields of a frame: stored I(0) P(1024) B(1)..B(1023) with no GOP
+        // header, so the P pair wraps onto the I pair's reference and the track keeps stored order
+        let pair = |r, t| [mpeg2_field_head(r, t, 1), mpeg2_field_head(r, t, 2)].concat();
+        let heads = [(0u16, 1u8), (0, 2)].into_iter().chain((1..1024).map(|r| (r, 3))).map(|(r, t)| pair(r, t));
+        assert_eq!(mpeg2_presentation_order(heads), None);
     }
 
     #[test]

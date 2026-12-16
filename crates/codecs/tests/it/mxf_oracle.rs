@@ -338,7 +338,7 @@ fn mpeg2_long_gop_decodes() {
 /// #5004: an excerpt cut from a camera file with `ffmpeg -c copy` carries index temporal
 /// offsets that reach past the cut, the demuxer counts the table inconsistent and hands
 /// back stored order, and the frames come back I B B instead of B B I. Presentation order
-/// must come from the MPEG-2 picture headers instead, as it does for AVC.
+/// must come from the MPEG-2 picture headers instead.
 #[test]
 fn mpeg2_rewrapped_excerpt_keeps_display_order() {
     let ff = filmcraft_testkit::require_ffmpeg!();
@@ -367,13 +367,12 @@ fn mpeg2_rewrapped_excerpt_keeps_display_order() {
     // file's frames 120..360.
     let rate = FrameRate::new(24_000, 1_001);
     assert_eq!(src.info().duration, rate.tick_of(240));
+    // The source timecode names the first presented picture: two frames after the excerpt's
+    // first stored one.
+    let tc = src.file().timecode.expect("ffmpeg writes a timecode track");
+    assert_eq!(src.info().start_timecode, Some(tc.start + 2));
     let cam_src = open(&cam);
-    let mut rng = Rng(0x5004);
-    let mut positions: Vec<i64> = (0..240).collect();
-    for _ in 0..12 {
-        positions.push(rng.below(240) as i64);
-    }
-    for i in positions {
+    let check = |src: &MxfSource, i: i64| {
         // The cut also drops one picture at the tail: the B picture that would present
         // at the camera file's frame 359 is stored past the excerpt's last packet, so
         // the excerpt's last frame is the next GOP's I picture, the camera's frame 360.
@@ -382,6 +381,16 @@ fn mpeg2_rewrapped_excerpt_keeps_display_order() {
         let c = cam_src.video_frame(FrameRequest::full(rate.tick_of(want))).unwrap();
         let d = max_diff(&planes(&f), &planes(&c));
         assert!(d <= MPEG2_TOL, "excerpt frame {i} differs from camera frame {want} by {d}");
+    };
+    for i in 0..240 {
+        check(&src, i);
+    }
+    // Random positions on a fresh open, so each one seeks instead of reading from what the
+    // sequential pass left cached.
+    let fresh = open(&out);
+    let mut rng = Rng(0x5004);
+    for _ in 0..12 {
+        check(&fresh, rng.below(240) as i64);
     }
     // The sound skips the same two frames: the excerpt's first sample frame is the camera's at
     // frame 120 (2002 sample frames per frame at 48 kHz and 24000/1001), not at frame 118.
