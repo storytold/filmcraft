@@ -228,14 +228,21 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         .lead_key(format!("text.captions.{}.goto", c.id.0))
                         .automation_key(format!("text.captions.{}.row", c.id.0))
                         .label_field(field, move |out| {
-                            let mods = out.response.ctx.input(|i| i.modifiers);
-                            let modified = modified_pick(caption, mods.shift, mods.command);
+                            let response = &out.response;
+                            let pointer = craft::ui::runtime::pointer::frame(&response.ctx);
+                            let modified = modified_pick(caption, pointer.click_mods.shift, pointer.click_mods.cmd);
                             if let Some(action) = modified {
-                                if out.response.clicked() {
-                                    out.response.surrender_focus();
-                                    actions.borrow_mut().push(action);
+                                // The text editor consumes Shift-click when it changes the caret selection.
+                                // Check the primary click at the field itself to pick the caption row.
+                                let click = response.ctx.input(|i| i.pointer.primary_clicked());
+                                if click && let Some(at) = pointer.pick_pos {
+                                    let local = response.ctx.layer_transform_from_global(response.layer_id).map_or(at, |map| map * at);
+                                    if response.ctx.layer_id_at(at) == Some(response.layer_id) && response.interact_rect.contains(local) {
+                                        response.surrender_focus();
+                                        actions.borrow_mut().push(action);
+                                    }
                                 }
-                            } else if out.response.gained_focus() && !selected {
+                            } else if response.gained_focus() && !selected {
                                 actions.borrow_mut().push(("captions.select".into(), json!({"captions": [caption.0]})));
                             }
                             for event in &out.events {
