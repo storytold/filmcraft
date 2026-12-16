@@ -31,6 +31,11 @@ const LEVELS: usize = 4;
 const FB_MAX: f32 = 0.5;
 const RANSAC_THRESHOLD: f64 = 1.0;
 const RANSAC_ITERS: usize = 300;
+const MASK_FEATURE_CANDIDATES: usize = MAX_FEATURES * 16;
+const MASK_FEATURE_GRID: usize = 4;
+const MASK_CORE_INSET: f64 = 0.18;
+const MASK_CORE_MIN_INSET: f64 = (WIN + 3) as f64;
+const MASK_CORE_MIN_FEATURES: usize = 12;
 
 /// A single-channel f32 image (0..1, display-referred luma).
 #[derive(Clone, Debug, PartialEq)]
@@ -132,6 +137,11 @@ fn dist_to_poly(poly: &[Vec2], p: Vec2) -> f64 {
 
 /// Shi–Tomasi corners inside `region` (a polygon in `g`'s pixels), strongest first.
 pub fn features(g: &Gray, region: &[Vec2], max: usize, min_dist: f32) -> Vec<[f32; 2]> {
+    features_with_inset(g, region, max, min_dist, 3.0)
+}
+
+/// As [`features`], with an optional polygon-boundary inset applied before scoring.
+fn features_with_inset(g: &Gray, region: &[Vec2], max: usize, min_dist: f32, boundary_inset: f64) -> Vec<[f32; 2]> {
     if region.len() < 3 {
         return Vec::new();
     }
@@ -153,7 +163,7 @@ pub fn features(g: &Gray, region: &[Vec2], max: usize, min_dist: f32) -> Vec<[f3
         .map(|i| {
             let (x, y) = (x0 + (i % bw) as i32, y0 + (i / bw) as i32);
             let p = Vec2::new(x as f64, y as f64);
-            if !point_in(region, p.x, p.y) || dist_to_poly(region, p) < r as f64 {
+            if !point_in(region, p.x, p.y) || dist_to_poly(region, p) < boundary_inset {
                 return 0.0;
             }
             let (mut a, mut b, mut c) = (0.0f32, 0.0f32, 0.0f32);
@@ -207,6 +217,53 @@ pub fn features(g: &Gray, region: &[Vec2], max: usize, min_dist: f32) -> Vec<[f3
                 break;
             }
         }
+    }
+    out
+}
+
+/// Feature candidates spread over the polygon's inner core. If the core is too small to track,
+/// callers should fall back to the full polygon so thin masks and edge-only subjects still work.
+fn mask_core_features(g: &Gray, region: &[Vec2]) -> Vec<[f32; 2]> {
+    if region.len() < 3 {
+        return Vec::new();
+    }
+    let (lo, hi) = region.iter().fold((Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY)), |(lo, hi), p| {
+        (Vec2::new(lo.x.min(p.x), lo.y.min(p.y)), Vec2::new(hi.x.max(p.x), hi.y.max(p.y)))
+    });
+    let inset = ((hi.x - lo.x).min(hi.y - lo.y) * MASK_CORE_INSET).max(MASK_CORE_MIN_INSET);
+    let candidates = features_with_inset(g, region, MASK_FEATURE_CANDIDATES, 5.0, inset);
+    spread_features(&candidates, region, MAX_FEATURES)
+}
+
+/// Select strong candidates from each spatial cell before filling any remaining capacity.
+fn spread_features(candidates: &[[f32; 2]], region: &[Vec2], max: usize) -> Vec<[f32; 2]> {
+    if candidates.is_empty() || region.len() < 3 || max == 0 {
+        return Vec::new();
+    }
+    let lo = region.iter().fold(Vec2::new(f64::INFINITY, f64::INFINITY), |a, p| Vec2::new(a.x.min(p.x), a.y.min(p.y)));
+    let hi = region.iter().fold(Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY), |a, p| Vec2::new(a.x.max(p.x), a.y.max(p.y)));
+    let span_x = (hi.x - lo.x).max(1.0);
+    let span_y = (hi.y - lo.y).max(1.0);
+    let quota = (max / (MASK_FEATURE_GRID * MASK_FEATURE_GRID)).max(1);
+    let mut counts = [0usize; MASK_FEATURE_GRID * MASK_FEATURE_GRID];
+    let mut out = Vec::with_capacity(max.min(candidates.len()));
+    let mut deferred = Vec::new();
+    for &p in candidates {
+        let x = (((p[0] as f64 - lo.x) / span_x * MASK_FEATURE_GRID as f64) as usize).min(MASK_FEATURE_GRID - 1);
+        let y = (((p[1] as f64 - lo.y) / span_y * MASK_FEATURE_GRID as f64) as usize).min(MASK_FEATURE_GRID - 1);
+        let cell = y * MASK_FEATURE_GRID + x;
+        if counts[cell] < quota && out.len() < max {
+            counts[cell] += 1;
+            out.push(p);
+        } else {
+            deferred.push(p);
+        }
+    }
+    for p in deferred {
+        if out.len() == max {
+            break;
+        }
+        out.push(p);
     }
     out
 }
@@ -404,6 +461,23 @@ impl Prepared {
 /// Track the picture inside `region` (polygon in frame pixels) from `a` to `b`.
 pub fn track_step(a: &Prepared, b: &Prepared, region: &[Vec2], method: TrackMethod) -> Option<Step> {
     let feats = features(a.base(), region, MAX_FEATURES, 5.0);
+    track_with_features(a, b, &feats, method)
+}
+
+/// Track a mask with a spatially spread inner-core sample, falling back to the legacy polygon
+/// sample when the core is too small or does not produce a usable motion estimate.
+pub fn track_mask_step(a: &Prepared, b: &Prepared, region: &[Vec2], method: TrackMethod) -> Option<Step> {
+    let core = mask_core_features(a.base(), region);
+    if core.len() >= MASK_CORE_MIN_FEATURES
+        && let Some(step) = track_with_features(a, b, &core, method)
+    {
+        return Some(step);
+    }
+    let fallback = features(a.base(), region, MAX_FEATURES, 5.0);
+    track_with_features(a, b, &fallback, method)
+}
+
+fn track_with_features(a: &Prepared, b: &Prepared, feats: &[[f32; 2]], method: TrackMethod) -> Option<Step> {
     if feats.len() < 3 {
         return None;
     }
@@ -461,6 +535,29 @@ mod tests {
         Gray::new(w, h, px)
     }
 
+    /// A weakly textured moving subject inside a mask and a stronger independently moving patch
+    /// near its edge. The test owns the scene generation; no external media or fixture is used.
+    fn frame_with_edge_distractor(t: f64) -> Gray {
+        let (w, h) = (320, 240);
+        let px = (0..w * h)
+            .into_par_iter()
+            .map(|i| {
+                let p = Vec2::new((i % w) as f64, (i / w) as f64);
+                let subject = p - Vec2::new(150.0 + 2.0 * t, 120.0 - t);
+                let patch = p - Vec2::new(205.0 - 3.0 * t, 120.0 + 2.0 * t);
+                if subject.length() < 31.0 {
+                    0.5 + 0.12 * (texture(subject.x + 200.0, subject.y + 300.0) - 0.5)
+                } else if patch.x.abs() < 23.0 && patch.y.abs() < 23.0 {
+                    let busy = ((patch.x * 1.7).sin() * (patch.y * 1.9).cos() + (patch.x + patch.y).sin()) as f32;
+                    (0.5 + 0.32 * busy).clamp(0.0, 1.0)
+                } else {
+                    0.5 + 0.01 * texture(p.x * 0.2 + 900.0, p.y * 0.2)
+                }
+            })
+            .collect();
+        Gray::new(w, h, px)
+    }
+
     fn pose(t: f64, rot_per: f64, scale_per: f64) -> Affine {
         Affine::motion(Vec2::new(150.0 + 3.2 * t, 120.0 - 1.7 * t), Vec2::new(1.0 + scale_per * t, 1.0 + scale_per * t), rot_per * t, Vec2::ZERO)
     }
@@ -506,6 +603,85 @@ mod tests {
     fn tracks_similarity() {
         let e = run(TrackMethod::PositionScaleRotation, -1.5, 0.012, 10);
         assert!(e < 0.75, "max drift {e} px");
+    }
+
+    #[test]
+    fn mask_tracking_prefers_inner_subject_over_edge_distractor() {
+        let a = Prepared::new(frame_with_edge_distractor(0.0));
+        let b = Prepared::new(frame_with_edge_distractor(1.0));
+        let region = circle(Vec2::new(150.0, 120.0), 68.0);
+        let expected = Affine::translate(2.0, -1.0);
+        let core = mask_core_features(a.base(), &region);
+        assert!(core.len() >= MASK_CORE_MIN_FEATURES, "fixture must exercise inner-core tracking");
+        let mask_step = track_mask_step(&a, &b, &region, TrackMethod::Position).expect("subject motion");
+        let probe = Vec2::new(150.0, 120.0);
+        let error = (mask_step.transform.apply(probe) - expected.apply(probe)).length();
+        assert!(error < 1.0, "mask transform missed the subject by {error} px");
+
+        // The unchanged default path is still used by full-frame stabilizer callers.
+        let default_step = track_step(&a, &b, &region, TrackMethod::Position).expect("legacy region motion");
+        let default_error = (default_step.transform.apply(probe) - expected.apply(probe)).length();
+        assert!(default_error > error, "fixture must distinguish mask sampling from the default path");
+    }
+
+    #[test]
+    fn mask_tracking_keeps_ordinary_rotation_and_similarity_motion() {
+        let a_pose = pose(0.0, 0.08, 0.01);
+        let b_pose = pose(1.0, 0.08, 0.01);
+        let a = Prepared::new(frame(320, 240, &a_pose));
+        let b = Prepared::new(frame(320, 240, &b_pose));
+        let region = circle(Vec2::new(150.0, 120.0), 50.0);
+        let expected = a_pose.inverse().unwrap().then_apply(&b_pose);
+        for method in [TrackMethod::PositionRotation, TrackMethod::PositionScaleRotation] {
+            let result = track_mask_step(&a, &b, &region, method).expect("ordinary rotating subject");
+            for probe in [Vec2::new(30.0, 0.0), Vec2::new(-20.0, 25.0), Vec2::new(0.0, -40.0)] {
+                let p = Vec2::new(150.0, 120.0) + probe;
+                let error = (result.transform.apply(p) - expected.apply(p)).length();
+                assert!(error < 1.0, "{method:?} control error {error} px");
+            }
+        }
+    }
+
+    #[test]
+    fn mask_tracking_falls_back_when_the_inner_core_is_empty_or_too_thin() {
+        let a = Prepared::new(frame_with_edge_distractor(0.0));
+        let b = Prepared::new(frame_with_edge_distractor(1.0));
+        let thin = vec![Vec2::new(125.0, 110.0), Vec2::new(175.0, 110.0), Vec2::new(175.0, 130.0), Vec2::new(125.0, 130.0)];
+        let core = mask_core_features(a.base(), &thin);
+        let mask_step = track_mask_step(&a, &b, &thin, TrackMethod::Position).expect("thin mask fallback");
+        let legacy_step = track_step(&a, &b, &thin, TrackMethod::Position).expect("legacy thin-mask tracking");
+        assert!(core.len() < MASK_CORE_MIN_FEATURES, "fixture must take the legacy fallback");
+        let probe = Vec2::new(150.0, 120.0);
+        assert!(
+            (mask_step.transform.apply(probe) - legacy_step.transform.apply(probe)).length() < 0.5,
+            "fallback must preserve the legacy thin-mask transform"
+        );
+        assert!(track_mask_step(&a, &b, &[], TrackMethod::Position).is_none(), "degenerate masks remain untrackable");
+    }
+
+    #[test]
+    fn mask_core_candidates_stay_inside_concave_and_near_edge_regions() {
+        let g = frame_with_edge_distractor(0.0);
+        let u = vec![
+            Vec2::new(90.0, 75.0),
+            Vec2::new(230.0, 75.0),
+            Vec2::new(230.0, 210.0),
+            Vec2::new(190.0, 210.0),
+            Vec2::new(190.0, 115.0),
+            Vec2::new(130.0, 115.0),
+            Vec2::new(130.0, 210.0),
+            Vec2::new(90.0, 210.0),
+        ];
+        let candidates = mask_core_features(&g, &u);
+        assert!(!candidates.is_empty(), "concave fixture contains trackable core texture");
+        assert!(candidates.iter().all(|p| point_in(&u, p[0] as f64, p[1] as f64)), "concave core samples stay inside the mask");
+
+        let near_edge = vec![Vec2::new(118.0, 99.0), Vec2::new(190.0, 99.0), Vec2::new(190.0, 141.0), Vec2::new(118.0, 141.0)];
+        let a = Prepared::new(g);
+        let b = Prepared::new(frame_with_edge_distractor(1.0));
+        let result = track_mask_step(&a, &b, &near_edge, TrackMethod::Position).expect("near-edge subject remains trackable");
+        let error = (result.transform.apply(Vec2::new(150.0, 120.0)) - Affine::translate(2.0, -1.0).apply(Vec2::new(150.0, 120.0))).length();
+        assert!(error < 1.0, "near-edge subject tracking error {error} px");
     }
 
     #[test]
