@@ -829,6 +829,18 @@ fn save_bin_in_a_project_folder_leaves_other_bins_and_open_timelines_alone() {
     assert_eq!(d.app().session.project.root.find_bin(other).unwrap().name, "Mix");
     assert_eq!(d.app().session.project.root.find_bin(child).unwrap().name, "Child edit");
     assert_eq!(d.app().session.state.active_sequence, Some(cut));
+
+    // A first title creates a hidden source in the root. A refused save must tell the
+    // editor how to proceed and leave both the edit and the published revision intact.
+    let before = std::fs::read(folder.join(ROOT)).unwrap();
+    d.exec("graphics.newText", json!({"text":"New title"}));
+    menu(&mut d);
+    d.click("project.binMenu.save");
+    let message = d.app().ui.status.clone();
+    assert!(message.contains("graphic source") && message.contains("whole project"), "{message}");
+    assert!(d.app().session.is_dirty());
+    assert_eq!(std::fs::read(folder.join(ROOT)).unwrap(), before);
+
     d.exec("file.open", json!({"path":file}));
     d.frames(2);
     d.click("openProject.dontSave");
