@@ -122,10 +122,8 @@ impl FilmcraftApp {
         // closed while floating: it floats again where it was (#1985); taken before the Timeline's
         // own restore below docks it
         let open = self.ui.dock.contains(&p);
-        let refloat = match self.ui.closed_floating.iter().position(|(k, _)| *k == p) {
-            Some(i) if !open => Some(self.ui.closed_floating.remove(i).1),
-            _ => None,
-        };
+        let refloat_index = (!open).then(|| self.ui.closed_floating.iter().position(|(k, _)| *k == p)).flatten();
+        let refloat = refloat_index.map(|i| self.ui.closed_floating[i].1);
         // a bin panel opens as a window of its own
         let refloat = refloat.or_else(|| (matches!(p, PanelKind::Bin(_)) && !open).then_some(dock::BIN_WINDOW));
         if p == PanelKind::Timeline {
@@ -153,6 +151,9 @@ impl FilmcraftApp {
                 };
                 let _ = self.ui.dock.open_near(p, near);
             }
+        }
+        if let Some(i) = refloat_index {
+            self.ui.closed_floating.remove(i);
         }
         if let Some(rect) = refloat.filter(|r| r.iter().all(|v| v.is_finite())) {
             let rect = [rect[0], rect[1], rect[2].max(160.0), rect[3].max(120.0)];

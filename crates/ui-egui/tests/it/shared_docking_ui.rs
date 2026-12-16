@@ -246,6 +246,29 @@ fn opening_a_panel_outside_the_maximized_group_restores_the_full_layout() {
 }
 
 #[test]
+fn rejected_side_panel_reopen_keeps_its_floating_geometry_for_retry() {
+    let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
+    let invalid_edge: Node<PanelKind> = serde_json::from_value(json!({
+        "Split": {
+            "axis": "X",
+            "size": {"Ratio": 0.5},
+            "first": {"Dock": {"side": "End", "columns": [{
+                "groups": [{"panels": ["Program"], "active": 0}],
+                "iconic": false
+            }]}},
+            "second": {"Tabs": {"panels": ["Project"], "active": 0}}
+        }
+    }))
+    .unwrap();
+    app.ui.dock = root(invalid_edge);
+    let rect = [80.0, 90.0, 420.0, 320.0];
+    app.ui.closed_floating.push((PanelKind::Properties, rect));
+    app.show_panel(PanelKind::Properties);
+    assert!(!app.ui.dock.contains(&PanelKind::Properties), "the invalid placement must remain rejected");
+    assert_eq!(app.ui.closed_floating, vec![(PanelKind::Properties, rect)], "retry retains the remembered floating position");
+}
+
+#[test]
 fn docking_commands_reject_bad_geometry_and_targets_without_partial_changes() {
     let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
     app.ui.dock = layout();
