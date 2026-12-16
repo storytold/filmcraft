@@ -666,6 +666,10 @@ pub fn handle(app: &mut FilmcraftApp, ctx: &egui::Context, req: &ControlRequest)
             app.engine_call = false;
             Reply::from_result(r)
         }
+        // Craft Link wire methods (`link.focus`, `link.refresh`) are engine commands of the same name.
+        m if m.starts_with("link.") && filmcraft_engine::commands::find(m).is_some() => {
+            Reply::from_result(crate::menus::invoke_command(app, ctx, m, p.clone()))
+        }
         "engine.commands" => Reply::from_result(app.session.execute("command.list", json!({})).map_err(|e| e.to_string())),
         "ui.menu.list" => ok(menu_list(app)),
         "ui.inspect" => ok(inspect(app, ctx)),
@@ -817,6 +821,8 @@ pub fn inspect(app: &FilmcraftApp, ctx: &egui::Context) -> Value {
         "activeSequence": app.session.state.active_sequence.map(|i| i.0),
         "selection": app.session.state.selection.iter().map(|c| c.0).collect::<Vec<_>>(),
         "dialogs": dialogs,
+        // The prompt Craft Link draws itself (an embedding app's `dialog_label` hook).
+        "linkDialog": app.hooks.dialog_label.as_ref().and_then(|label| label()),
     })
 }
 

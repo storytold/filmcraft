@@ -4613,6 +4613,8 @@ fn build() -> Vec<CommandSpec> {
     crate::project_tools::apply_layout(&mut v);
     // Markers ▸ Add Colored Marker ▸ <color>, after the Add Marker commands
     crate::marker_color_commands::insert(&mut v);
+    // Craft Link: Edit in EffectCraft, Unlink, and the wire methods of its peer.
+    v.extend(crate::link_commands::rows());
     v.shrink_to_fit();
     v
 }

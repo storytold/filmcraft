@@ -116,6 +116,34 @@ impl FilmcraftApp {
         panels::project::import_bin(self)
     }
 
+    /// The Save As dialog of `file.save`, `file.saveAs` or `file.saveCopy`, then the save itself.
+    ///
+    /// A host that shows the dialog without blocking answers later, so work that needs the saved
+    /// project goes in `after`. It runs once the dialog has answered, with the result of the save
+    /// command, or `None` when the user cancelled. Without `after` an error goes to the status line.
+    pub(crate) fn save_project_dialog(&mut self, ctx: &egui::Context, id: &str, after: Option<AfterSave>) -> Result<Value, String> {
+        let suggested =
+            if id == "file.saveCopy" { format!("{} copy.fcproj", self.session.project.name) } else { format!("{}.fcproj", self.session.project.name) };
+        let cmd = if id == "file.saveCopy" { "file.saveCopy" } else { "file.saveAs" };
+        let request =
+            PickRequest::save("project").filter(tl!("FilmCraft Project"), &["fcproj"]).file_name(suggested).suggested_extension("fcproj").save_as(true);
+        self.pick_save(ctx, request, "/projects", move |app, picked| {
+            let saved = picked_paths(&picked).into_iter().next().map(|path| {
+                let r = app.session.execute(cmd, json!({"path": path})).map_err(|e| e.to_string());
+                match &r {
+                    Ok(_) => crate::menus::saved_status(app, cmd, &path),
+                    Err(e) => app.ui.status = e.clone(),
+                }
+                r
+            });
+            match (after, saved) {
+                (Some(after), saved) => after(app, saved),
+                (None, Some(saved)) => report(app, saved),
+                (None, None) => {}
+            }
+        })
+    }
+
     pub fn file_dialog(&mut self, ctx: &egui::Context, id: &str, params: &Value) -> Result<Value, String> {
         match id {
             "file.import" => {
@@ -146,22 +174,7 @@ impl FilmcraftApp {
                     run_on_first(app, &picked, "file.importImageSequence", json!({"bin": bin}));
                 })
             }
-            "file.saveAs" | "file.save" | "file.saveCopy" => {
-                let suggested =
-                    if id == "file.saveCopy" { format!("{} copy.fcproj", self.session.project.name) } else { format!("{}.fcproj", self.session.project.name) };
-                let cmd = if id == "file.saveCopy" { "file.saveCopy" } else { "file.saveAs" };
-                let request =
-                    PickRequest::save("project").filter(tl!("FilmCraft Project"), &["fcproj"]).file_name(suggested).suggested_extension("fcproj").save_as(true);
-                self.pick_save(ctx, request, "/projects", move |app, picked| {
-                    let Some(path) = picked_paths(&picked).into_iter().next() else { return };
-                    let r = app.session.execute(cmd, json!({"path": path})).map_err(|e| e.to_string());
-                    match &r {
-                        Ok(_) => crate::menus::saved_status(app, cmd, &path),
-                        Err(e) => app.ui.status = e.clone(),
-                    }
-                    report(app, r);
-                })
-            }
+            "file.saveAs" | "file.save" | "file.saveCopy" => self.save_project_dialog(ctx, id, None),
             "file.open" => {
                 // where the system's type database lacks `.fcproj`, "All files" keeps saved projects reachable
                 // By reference: a browser answers with the file's handle, which opens like a dropped project.
@@ -242,6 +255,10 @@ fn export_to(app: &mut FilmcraftApp, id: &str, mut params: serde_json::Map<Strin
     };
     r
 }
+
+/// Work that follows a save dialog. Its argument is the result of the save command, or `None` when
+/// the user cancelled the dialog.
+pub(crate) type AfterSave = Box<dyn FnOnce(&mut FilmcraftApp, Option<Result<Value, String>>) + Send>;
 
 #[cfg(test)]
 mod tests {

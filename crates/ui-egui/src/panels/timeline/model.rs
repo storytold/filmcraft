@@ -209,7 +209,8 @@ fn clip_names(app: &FilmcraftApp, seq: &Sequence) -> HashMap<u64, String> {
     let audio = seq.audio_tracks.iter().map(|tr| (tr, view.show_audio_names));
     for (tr, names) in video.chain(audio) {
         for it in &tr.items {
-            if names && !it.multicam.is_some_and(|m| m.enabled) && (it.speed - 1.0).abs() <= 1e-6 && !it.reverse {
+            let link = app.session.link_badges.get(&it.item);
+            if names && !it.multicam.is_some_and(|m| m.enabled) && (it.speed - 1.0).abs() <= 1e-6 && !it.reverse && link.is_none() {
                 continue;
             }
             let mut label = if names { it.name.clone() } else { String::new() };
@@ -220,6 +221,9 @@ fn clip_names(app: &FilmcraftApp, seq: &Sequence) -> HashMap<u64, String> {
             if (it.speed - 1.0).abs() > 1e-6 || it.reverse {
                 let speed = format!("[{}%]", ((if it.reverse { -1.0 } else { 1.0 }) * it.speed * 100.0).round());
                 label = if label.is_empty() { speed } else { format!("{label} {speed}") };
+            }
+            if let Some(link) = link {
+                label = if label.is_empty() { format!("[{link}]") } else { format!("{label} [{link}]") };
             }
             if label != it.name {
                 out.insert(it.id.0, label);
