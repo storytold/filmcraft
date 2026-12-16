@@ -114,4 +114,5 @@ mod ui_keyboard_focus;
 mod unlink_ui;
 mod view_ui;
 mod voiceover_ui;
+mod volume_line_words_ui;
 mod workspaces_ui;

@@ -57,7 +57,7 @@ fn meter_scale() -> craft::audio::ui::meter::MeterScale {
 pub(crate) const FLOOR_LABEL: &str = "−∞";
 
 /// A level in dB as text: the floor label at the floor, else one decimal.
-fn db_text(db: f64) -> String {
+pub(crate) fn db_text(db: f64) -> String {
     if db <= FADER_MIN_DB { FLOOR_LABEL.to_owned() } else { format!("{db:.1}") }
 }
 

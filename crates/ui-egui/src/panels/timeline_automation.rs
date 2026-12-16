@@ -112,7 +112,7 @@ pub(super) fn track_line(tr: &Track, lane: &str, label: &str, end: Tick) -> Opti
         anchors.extend(keys.iter().map(|k| Tick(k.at.0.saturating_sub(1)).max(Tick::ZERO)));
     }
     let points = sampled(anchors, |t| position(lane_at(tr, lane, t)));
-    Some(LineData { points, keys, name: Some(name), key: format!("timeline.track.{label}.lane") })
+    Some(LineData { points, keys, name: Some(name), text: None, key: format!("timeline.track.{label}.lane") })
 }
 
 /// The rows of the `keyframes` track action's menu of `track`: Clip Keyframes, then one row per lane of the track.

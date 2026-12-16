@@ -70,18 +70,22 @@ pub(super) fn clip_line(it: &TrackItem) -> Option<LineData> {
     // Two endpoints exactly describe a constant level. Check the source
     // curve, since keys outside the trim can still shape the visible line.
     if param.keyframes.is_empty() {
-        let y = position(level_at(it, it.start));
+        let db = level_at(it, it.start);
+        let y = position(db);
         let mut points = vec![(it.start, y)];
         if end != it.start {
             points.push((end, y));
         }
-        return Some(LineData { points, keys: Vec::new(), name: None, key: format!("timeline.clip.{}.volume", it.id.0) });
+        // A level that is not animated reads in dB, worded as the mixer words a level ("-6.0 dB"), not as its place on
+        // the fader.
+        let text = db.is_finite().then(|| format!("{} dB", super::mixer::db_text(db)));
+        return Some(LineData { points, keys: Vec::new(), name: None, text, key: format!("timeline.clip.{}.volume", it.id.0) });
     }
     let keys: Vec<ValueKey> = shown_keys(it).map(|(t, k)| ValueKey::new(t, position(k.value.as_f64().unwrap_or(0.0)))).collect();
     let mut anchors = vec![it.start, end];
     anchors.extend(keys.iter().map(|k| k.at));
     let points = sampled(anchors, |t| position(level_at(it, t)));
-    Some(LineData { points, keys, name: None, key: format!("timeline.clip.{}.volume", it.id.0) })
+    Some(LineData { points, keys, name: None, text: None, key: format!("timeline.clip.{}.volume", it.id.0) })
 }
 
 /// The media time and level (dB) of each keyframe of `it` that the Volume line shows at one of the timeline times `at`.
