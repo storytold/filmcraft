@@ -797,7 +797,13 @@ file.exportMedia {path, preset?, settings?, format?, range?, …}     export.qui
   `<data dir>/export-presets.json` (`export.presets.*`). A `bitrateKbps` in `settings` turns the
   adaptive bitrate off, as the flat parameter does, unless `adaptiveBitrate` comes with it.
 - **Queue.** `export.queue.add` snapshots the project and the resolved settings (several sequences
-  or ranges add several items); `export.queue.start` encodes ready items one after another as
+  or ranges add several items). `export.queue.addBin` adds one item for each media clip, subclip
+  or nonempty sequence in a Project bin, each under its own name in the output folder; these
+  items create their files exclusively and keep other queue exports off their names. A media
+  clip or subclip is wrapped in a source-matched sequence that exists only in the item's snapshot
+  of the project; a sequence queues as itself. A bin item that fails or is cancelled removes the
+  caption sidecar it wrote, and its retry picks another name when the old one is now occupied.
+  `export.queue.start` encodes ready items one after another as
   ordinary jobs, advanced by `Session::poll_persistence` / `pump_jobs` (or synchronously with
   `wait`). Cancel, retry, reorder, remove and clear work per item. The queue is session state, not
   part of the project file.
