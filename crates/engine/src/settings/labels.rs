@@ -380,6 +380,8 @@ impl Session {
 
     /// Copy the preset file at `path` into the presets folder, replacing a preset of the same
     /// name, and return it. One named like a built-in preset becomes "`<name>` (imported)".
+    /// The new file is written first and the old one removed only after that, so a failed write
+    /// keeps the old preset.
     pub fn import_label_preset(&self, path: &Path) -> std::result::Result<LabelPreset, String> {
         let mut p = LabelPreset::read(path)?;
         if is_builtin_label_preset(&p.name) {
@@ -387,12 +389,19 @@ impl Session {
         }
         let dir = self.label_presets_dir().ok_or("there is no presets folder in this session")?;
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        for (old, file) in self.label_presets() {
-            if let Some(file) = file.filter(|_| old.name.eq_ignore_ascii_case(&p.name)) {
-                std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-            }
+        let old: Vec<PathBuf> =
+            self.label_presets().into_iter().filter(|(old, _)| old.name.eq_ignore_ascii_case(&p.name)).filter_map(|(_, file)| file).collect();
+        let mut target = dir.join(format!("{}.json", preset_file_stem(&p.name)));
+        // An old file named like the new one in another case is the same file on a case-insensitive
+        // disk: write over it, so removing it afterwards can't remove the new preset.
+        let lower = |f: &Path| f.file_name().map(|n| n.to_string_lossy().to_lowercase());
+        if let Some(same) = old.iter().find(|f| lower(f) == lower(&target)) {
+            target = same.clone();
         }
-        p.write(&dir.join(format!("{}.json", preset_file_stem(&p.name))))?;
+        p.write(&target)?;
+        for file in old.iter().filter(|f| **f != target) {
+            std::fs::remove_file(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        }
         Ok(p)
     }
 
