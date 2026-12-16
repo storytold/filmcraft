@@ -84,4 +84,11 @@ fn next_number_is_one_more_than_the_highest() {
     assert_eq!(with_number("/out/G08_r002.mov", 3), "/out/G08_r3.mov");
     assert_eq!(with_number("/out/G08-V2.mov", 3), "/out/G08-V3.mov");
     assert_eq!(with_number("/out.dir/G08", 4), "/out.dir/G08_r4");
+    // the name is cut from its folder as the host does: on Unix a backslash is part of the name
+    if cfg!(windows) {
+        assert_eq!(with_number("C:\\out\\G08_r2.mov", 3), "C:\\out\\G08_r3.mov");
+    } else {
+        assert_eq!(with_number("/out/a\\G08_r2.wav", 3), "/out/a\\G08_r3.wav");
+        assert_eq!(with_number("/out/a\\.wav", 1), "/out/a\\_r1.wav");
+    }
 }

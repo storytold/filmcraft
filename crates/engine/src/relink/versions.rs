@@ -133,7 +133,8 @@ fn checked(s: &Session, item: ItemId, path: &str) -> Result<Candidate> {
         // a still has no length of its own
         if info.kind != MediaKind::Still
             && let Some(used) = used_end(&s.project, item)
-            && info.duration + info.frame_rate().frame_duration() < used
+            // half a frame of slack for a length the file's container rounds; a whole missing frame is refused
+            && info.duration + Tick(info.frame_rate().frame_duration().0 / 2) < used
         {
             candidate.problems.push(format!("shorter than the part in use ({:.2}s, the clips show {:.2}s)", info.duration.seconds(), used.seconds()));
         }

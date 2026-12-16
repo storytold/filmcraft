@@ -179,6 +179,22 @@ fn a_new_version_shorter_than_the_part_in_use_is_refused_with_its_reason() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A new version one frame shorter than the part in use lacks that frame: refused. One of the same length fits.
+#[test]
+fn a_new_version_one_frame_short_is_refused() {
+    let root = tmp_dir("versions-one-frame-short");
+    let old = movie(&root.join("Media/a_r1.mov"), DemoScene::Aurora, FRAMES);
+    movie(&root.join("Short/a_r2.mov"), DemoScene::Dunes, FRAMES - 1);
+    movie(&root.join("Same/a_r2.mov"), DemoScene::Dunes, FRAMES);
+    let (mut s, items, _) = session_with(&[&old]);
+    for (folder, ok) in [("Short", false), ("Same", true)] {
+        let params = json!({"items": ids(&items), "folder": root.join(folder).to_string_lossy(), "dryRun": true});
+        let done = s.execute("media.replaceFromFolder", params).unwrap();
+        assert_eq!(pair(&done, items[0]).unwrap()["ok"], json!(ok), "{folder}: {done}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn a_new_version_in_another_picture_format_is_refused() {
     let root = tmp_dir("versions-format");
