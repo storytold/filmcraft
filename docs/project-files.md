@@ -38,6 +38,20 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
   and with it the real picture size; a file that merely comes back at its old path does not
   change it. `null` anywhere else is a damaged file.
 
+### Light Leaks in older projects
+
+New Light Leaks effects draw two animated washes, a drifting band and a diagonal streak.
+They start with muted violet and cyan, Intensity 100%, Direction 60°, Scale 100%, Speed 1
+and Screen blending. Set Speed to 0 to hold the pattern still.
+
+An effect saved with the older noise pattern keeps that look. Reset restores its original
+orange and pink colours, 70% intensity and 30° direction. To switch to the new look,
+remove the old effect and apply Light Leaks again.
+
+Use a FilmCraft project or OTIO to keep the older look when moving a sequence.
+FCP7 XML and FCPXML load Light Leaks with the new washes on reimport.
+FilmCraft warns on export when this will change a saved effect.
+
 ### Reuse work from another project
 
 Choose **File ▸ Import…** and select a `.fcproj`, or import it from the Media Browser.
@@ -160,6 +174,13 @@ built for native targets only.
 cargo run -p filmcraft-format --example project_folder -- pack edit.fcproj edit-folder
 cargo run -p filmcraft-format --example project_folder -- unpack edit-folder restored.fcproj
 ```
+
+Use `project_folder inspect FOLDER` to list the current revision, sequences and other items.
+For the current schema, an unreadable item is listed as unavailable. The editor refuses to
+open an incomplete folder for writing. You can still use `rescue` with the printed revision
+and sequence ID to recover an intact cut and its sources into a new file. A readable
+sequence can depend on an unavailable source, in which case rescue fails. Older schemas
+still require the whole project for migration.
 
 Each bin and project item (including each sequence) has its own JSON record. The
 `project.fcmod` manifest maps stable project IDs to filenames. Each filename is the
@@ -661,7 +682,7 @@ decoder for Apple Intermediate Codec video".
 | Command | Menu | |
 |---|---|---|
 | `media.createProxies {items?, preset?, destination?, attach?=true, wait?}` | Clip ▸ Proxy ▸ Create Proxies… | background job; attaches when done |
-| `media.attachProxies {item, path}` / `{items, paths, byName?}` | Attach Proxies… | duration within one frame and the same frame rate are required; size and aspect may differ. `items` and `paths` pair in order and must have the same non-zero length, with no empty path. With `byName: true` the paths come in any order and each pairs with the clip it is named for: the clip's file name, else `<name>_Proxy` or `<name>_Proxy <n>` (the names Create Proxies writes), extensions aside and ignoring case; refused when a clip is left without a file, two files of one name fit the same two clips, or two clips share a name. With several clips selected, Attach Proxies… asks for one file per clip and pairs them this way (the desktop app; in the browser one clip at a time). All or nothing, one undo step |
+| `media.attachProxies {item, path}` / `{items, paths, byName?, partial?}` | Attach Proxies… | duration within one frame and the same frame rate are required; size and aspect may differ. `items` and `paths` pair in order and must have the same non-zero length, with no empty path. With `byName: true` the paths come in any order and each pairs with the clip it is named for: the clip's file name, else `<name>_Proxy` or `<name>_Proxy <n>` (the names Create Proxies writes), extensions aside and ignoring case; refused when a clip is left without a file, two files of one name fit the same two clips, or two clips share a name. By default the batch is atomic. The desktop multi-clip picker sets `byName: true, partial: true` (without `force`), allowing unequal non-empty lists. It keeps complete pairings when possible, otherwise skips ambiguous matches and prefers a single unnumbered match over numbered copies. Only compatible matches attach, in one undo step. The result lists `attached` pairs, `skipped` sources with reasons and `unused` paths. The browser attaches one clip at a time. |
 | `media.detachProxies {items?}` | Detach Proxies | |
 | `media.reconnectFullRes {item, path}` | Reconnect Full Resolution Media… | link the full-resolution file of a clip that has a proxy |
 | `media.toggleProxies {enabled?}` | View ▸ Toggle Proxies, monitor button | Preferences ▸ Media ▸ `media.enableProxies` |

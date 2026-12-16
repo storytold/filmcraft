@@ -51,6 +51,14 @@ pub trait VideoDecoder: Send {
     fn thread_limited(&self) -> bool {
         false
     }
+    /// Its pictures may differ from our own decoder's by the rounding its format leaves to
+    /// decoders: it was registered with [`crate::register_video_decoder_with_tolerance`]
+    /// (#6446). Requests for exact pictures
+    /// ([`filmcraft_media::cancel::with_exact`]) are never served by it. A decoder does not
+    /// implement this itself: the registration answers for it.
+    fn tolerance(&self) -> bool {
+        false
+    }
 }
 
 /// Worker threads of the H.264 decoders made for background work (thumbnails): a frame-threaded
@@ -182,6 +190,44 @@ pub fn hvcc_length_size_and_tid(hvcc: &[u8]) -> (usize, Option<u8>) {
 
 /// A factory returns `None` when it does not handle the entry.
 pub type VideoDecoderFactory = fn(&SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>>;
+
+/// A decoder made by a factory registered with a tolerance
+/// ([`crate::register_video_decoder_with_tolerance`]): the same decoder, answering
+/// [`VideoDecoder::tolerance`] with true.
+pub(crate) struct WithTolerance(pub(crate) Box<dyn VideoDecoder>);
+
+impl VideoDecoder for WithTolerance {
+    fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
+        self.0.decode(sample, pts)
+    }
+    fn flush(&mut self) -> Vec<DecodedFrame> {
+        self.0.flush()
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+    fn intra_only(&self) -> bool {
+        self.0.intra_only()
+    }
+    fn is_random_access(&self, sample: &[u8]) -> Option<bool> {
+        self.0.is_random_access(sample)
+    }
+    fn is_disposable(&self, sample: &[u8]) -> bool {
+        self.0.is_disposable(sample)
+    }
+    fn set_draft(&mut self, on: bool) {
+        self.0.set_draft(on);
+    }
+    fn thread_limited(&self) -> bool {
+        self.0.thread_limited()
+    }
+    fn tolerance(&self) -> bool {
+        true
+    }
+}
 
 /// Motion-JPEG / Photo-JPEG (each sample is a complete JPEG).
 pub struct MjpegDecoder;
@@ -638,7 +684,7 @@ impl Vp8Decoder {
         use filmcraft_frame::{Chroma, PixelData};
         use std::sync::Arc;
         // color_space 0 is BT.601 YUV (RFC 6386 9.2), studio swing; a container's Colour wins
-        let color = filmcraft_color::ColorInfo { matrix: filmcraft_color::Matrix::Bt601, ..filmcraft_color::ColorInfo::REC709 };
+        let color = crate::hw_frame::VP8_COLOR;
         let data = PixelData::Yuv8 { planes: [Arc::new(p.y), Arc::new(p.u), Arc::new(p.v)], chroma: Chroma::C420, alpha: None };
         let frame = VideoFrame { width: p.width, height: p.height, data, color, par: (1, 1), pts: filmcraft_time::Tick::ZERO };
         DecodedFrame { pts: p.pts, frame, draft: false }
@@ -973,8 +1019,10 @@ impl Mpeg2Decoder {
         d
     }
     fn prime(&mut self) {
-        if !self.header.is_empty() {
-            let _ = self.dec.decode(&self.header, 0);
+        if !self.header.is_empty()
+            && let Err(e) = self.dec.decode(&self.header, 0)
+        {
+            log::debug!("MPEG-2 sequence header priming failed: {e:?}");
         }
     }
 }

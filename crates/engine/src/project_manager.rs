@@ -198,7 +198,9 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
             let (lo, hi) = ranges[&id];
             let a = rate.snap((lo - fd_handles(rate)).max(Tick::ZERO));
             let b = (rate.snap(hi + fd_handles(rate) + rate.frame_duration() - Tick(1))).min(m.info.duration).max(a + rate.frame_duration());
-            let ext = if m.info.video.is_some() { pr.extension } else { "wav" };
+            // named for what the transcode writes, which follows the file as it opens
+            let opened = s.media.full_res_source(&s.project, id, &*s.services);
+            let (_, ext) = crate::proxies::output_format(opened.as_ref().map_or(&m.info, |src| src.info()), pr);
             let out = unique_path(&dest_dir, &stem, "", ext, &taken).to_string_lossy().into_owned();
             result_bytes += estimate_bytes(&m, b - a, pr);
             (out, Some(TimeRange::from_bounds(a, b)))
