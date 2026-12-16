@@ -4,8 +4,6 @@ from pathlib import Path
 import re
 import unittest
 
-import yaml
-
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW_PATH = ROOT / ".github" / "workflows" / "cache-prune.yml"
 SHA_REF_RE = re.compile(r"@([0-9a-f]{40})$")
@@ -21,6 +19,12 @@ EXPECTED_PRUNE = "storytold/craft-common-actions/actions/cache-prune@b2726eb1def
 class CachePruneWorkflowPolicyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        # Imported here so a missing PyYAML fails only these tests (with a clear
+        # message) instead of stopping nightly-tests.py before any suite is loaded.
+        try:
+            import yaml
+        except ImportError as exc:
+            raise RuntimeError("cache-prune policy tests require PyYAML (pip install pyyaml)") from exc
         raw = WORKFLOW_PATH.read_bytes()
         cls.raw = raw
         cls.doc = yaml.safe_load(raw.decode("utf-8"))
