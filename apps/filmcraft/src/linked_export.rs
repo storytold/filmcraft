@@ -163,9 +163,9 @@ pub(super) fn resume() -> Option<OpenJob> {
             return Err("preview superseded by export".into());
         }
         let command = linked_worker(&cfg.worker, &cfg.project)?;
-        let client =
-            Client::connect_cancellable(cfg.host.clone(), command, || cancelled.load(Ordering::Acquire), cfg.adapter.admission()).map_err(|e| e.to_string())?;
-        Ok((client, cfg.project.clone()))
+        let clients = Client::connect_preview_cancellable(cfg.host.clone(), command, || cancelled.load(Ordering::Acquire), cfg.adapter.admission())
+            .map_err(|e| e.to_string())?;
+        Ok((clients, cfg.project.clone()))
     }))
 }
 

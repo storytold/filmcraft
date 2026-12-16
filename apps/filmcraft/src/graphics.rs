@@ -105,7 +105,7 @@ pub fn enable_mf_vulkan(options: &mut eframe::NativeOptions) {
 }
 
 #[cfg(all(windows, feature = "linked-preview"))]
-pub(super) type LinkedPreview = Result<(craft_gpu_link::Client, std::path::PathBuf), String>;
+pub(super) type LinkedPreview = Result<(Vec<craft_gpu_link::Client>, std::path::PathBuf), String>;
 
 /// The host chooses the integration at startup. An external worker can
 /// only service the separate parameter-only template.
@@ -151,7 +151,10 @@ pub(super) struct LinkAdapter {
 #[cfg(all(windows, feature = "linked-preview"))]
 impl LinkAdapter {
     pub(super) fn admission(self) -> impl FnOnce((u64, u64), bool, bool) -> Result<(usize, std::sync::Arc<dyn Send + Sync>), String> {
-        move |sizes, export, double| filmcraft_platform::media_foundation::reserve_link(self.luid, self.integrated, sizes, export, double)
+        move |sizes, export, double| {
+            let double = double && (export || std::env::var("FILMCRAFT_LINK_PREVIEW_SLOTS").as_deref() != Ok("1"));
+            filmcraft_platform::media_foundation::reserve_link(self.luid, self.integrated, sizes, export, double)
+        }
     }
 }
 
@@ -200,7 +203,7 @@ pub fn linked_preview(options: &mut eframe::NativeOptions, mode: Mode, requested
             request()?
         };
         let host = Host::new(device.clone(), queue.clone()).with_timing(std::env::var_os("FILMCRAFT_LINK_TIMING").map(Into::into));
-        let client = Client::connect(host.clone(), command, selected.admission()).map_err(|e| e.to_string())?;
+        let clients = Client::connect_preview_cancellable(host.clone(), command, || false, selected.admission()).map_err(|e| e.to_string())?;
         if let Some(luid) = selected.luid {
             filmcraft_platform::media_foundation::select_video_adapter(luid)?;
         }
@@ -208,7 +211,7 @@ pub fn linked_preview(options: &mut eframe::NativeOptions, mode: Mode, requested
             super::linked_export::install(host, selected, worker, project.clone());
         }
         options.wgpu_options.wgpu_setup = WgpuSetupExisting { instance, adapter, device, queue }.into();
-        Ok((client, project))
+        Ok((clients, project))
     })())
 }
 

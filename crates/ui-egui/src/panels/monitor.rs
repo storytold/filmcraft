@@ -240,12 +240,13 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
             found if linked => {
                 // A response can arrive while a different frame is still decoding.
                 // Keep polling against the actual clock, including on a cache miss.
-                let next = dir
-                    .filter(|_| speed.abs() <= 1.0)
-                    .and_then(|d| key.frame.checked_add(d))
-                    .filter(|f| (0..=last).contains(f))
-                    .map(|frame| FrameKey { frame, ..key });
-                let picture = app.linked_picture(ctx, key, rate, found.as_ref().map(|(k, plan)| (*k, plan.as_ref())), playing.then_some(back), next);
+                let ahead = [1, 2].map(|step| {
+                    dir.filter(|_| speed.abs() <= 1.0)
+                        .and_then(|d| key.frame.checked_add(d * step))
+                        .filter(|f| (0..=last).contains(f))
+                        .map(|frame| FrameKey { frame, ..key })
+                });
+                let picture = app.linked_picture(ctx, key, rate, found.as_ref().map(|(k, plan)| (*k, plan.as_ref())), playing.then_some(back), ahead);
                 let exact = found.as_ref().is_some_and(|(k, _)| *k == key);
                 if let Some(g) = app.gpu.as_mut()
                     && g.link.needs_schedule(defer_schedule.then_some((key, window)), exact)

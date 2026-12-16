@@ -233,7 +233,9 @@ fn choose(local: Option<Sample>, storage: Option<u64>, active: u64, (frame, allo
     // The device and effect pipelines already exist. Protect a fraction
     // of what is still available, even on a small integrated carve-out.
     let storage_limit = storage.map_or(FALLBACK_ROOM, |free| free.saturating_sub((free / 4).clamp(24 * MIB, 128 * MIB)));
-    let two = export && double && local.is_some() && storage.is_some();
+    // Both preview lanes use one renderer. Charge a separate source, output
+    // and cached foreground for each. Never speculate on an unknown budget.
+    let two = double && local.is_some() && storage.is_some();
     for lanes in (1..=1 + usize::from(two)).rev() {
         let shared = allocation.checked_mul(2 * lanes as u64)?;
         if shared.checked_add(work)? <= room && shared <= storage_limit {
@@ -405,6 +407,25 @@ mod tests {
         assert_eq!(same_work, work);
         assert!(request(frame - 1).is_none());
         assert!(request(u64::MAX).is_none());
+    }
+
+    #[test]
+    fn preview_lookahead_yields_its_buffers_before_the_displayed_frame() {
+        let frame = 1920 * 1080 * 16;
+        let sizes = (frame, frame + frame / 2);
+        let card = Sample { budget: 2048 * MIB, usage: 512 * MIB, dedicated: 2048 * MIB };
+        let preview = |active, storage, double| choose(Some(card), storage, active, sizes, false, double);
+        let single = preview(0, Some(card.budget), false).unwrap();
+        let pair = preview(0, Some(card.budget), true).unwrap();
+        assert!(pair.0 > single.0);
+        assert_eq!(pair.1 - single.1, 3 * frame);
+        assert_eq!(pair.2, single.2);
+        let remaining = card.room() - single.1 - single.2;
+        assert_eq!(preview(remaining, Some(card.budget), true), Some(single));
+        assert!(preview(remaining + 1, Some(card.budget), true).is_none());
+        assert_eq!(preview(0, Some(pair.1), true), Some(single));
+        assert_eq!(preview(0, None, true), Some(single));
+        assert_eq!(choose(None, None, 0, sizes, false, true), Some(single));
     }
 
     #[test]

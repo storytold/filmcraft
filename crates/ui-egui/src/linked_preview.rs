@@ -1,6 +1,6 @@
 //! Linked Program monitor. Preview never waits for a new renderer after export.
-//! Retain at most one submitted frame. While it runs, later paints simply
-//! replace the demand. A stale seek is retired without touching the display.
+//! One or two independently budgeted slots share a single ordered renderer.
+//! While a result waits for presentation the renderer can start the next job.
 use crate::{
     FilmcraftApp, FrameKey,
     frames::{GpuPlan, Lookback, PlaybackWindow},
@@ -52,6 +52,12 @@ fn useful(candidate: FrameKey, due: FrameKey, shown: Option<FrameKey>, playback:
     same_view(candidate) && playback.is_some_and(|back| advances(candidate.frame, due.frame, shown.filter(|&k| same_view(k)).map(|k| k.frame), back))
 }
 
+// A slow older frame may finish normally while a free lane takes the
+// exact frame. Never fill both lanes with speculative lookbacks.
+fn can_start(candidate: FrameKey, due: FrameKey, busy: bool, shown: Option<FrameKey>, playback: Option<Lookback>) -> bool {
+    candidate == due || (!busy && useful(candidate, due, shown, playback))
+}
+
 // Bounded, opt-in. Time until consumption includes intentional waits for
 // the playback clock. A successful poll includes display command encoding.
 // These are wall times, not GPU timestamps. Sort only on a stats request.
@@ -97,11 +103,17 @@ struct Pending {
     publish_ns: u64,
     direction: Option<i64>,
     predicted: bool,
+    cancelled: bool,
     cpu: bool,
 }
 impl Pending {
+    fn hold(&self, revision: u64, run: u64, direction: Option<i64>, ahead: [Option<FrameKey>; 2]) -> bool {
+        !self.cancelled && self.predicted && self.run == run && self.direction == direction && self.revision == revision && ahead.contains(&Some(self.key))
+    }
+
     fn can_show(&self, revision: u64, run: u64, due: FrameKey, shown: Option<FrameKey>, playback: Option<Lookback>) -> bool {
-        self.revision == revision
+        !self.cancelled
+            && self.revision == revision
             && (self.key == due || (self.run == run && self.direction == playback.map(|back| back.dir) && useful(self.key, due, shown, playback)))
     }
 }
@@ -132,21 +144,45 @@ impl Replies {
     }
 }
 
-struct Session {
+struct Lane {
     client: Client,
     replies: Replies,
     pending: Option<Pending>,
+}
+struct Session {
+    lanes: Vec<Lane>,
     path: PathBuf,
     modified: SystemTime,
     checked: Instant,
 }
+type Connection = Result<(Vec<Client>, PathBuf), String>;
 impl Session {
-    fn open((client, path): (Client, PathBuf)) -> Result<Self, String> {
+    fn open((clients, path): (Vec<Client>, PathBuf)) -> Result<Self, String> {
+        if !(1..=2).contains(&clients.len()) {
+            return Err("invalid linked preview slot count".into());
+        }
         let modified = path.metadata().and_then(|m| m.modified()).map_err(|e| e.to_string())?;
-        Ok(Self { client, replies: Replies::default(), path, modified, checked: Instant::now(), pending: None })
+        let lanes = clients.into_iter().map(|client| Lane { client, replies: Replies::default(), pending: None }).collect();
+        Ok(Self { lanes, path, modified, checked: Instant::now() })
+    }
+
+    fn receives_frames(&self) -> bool {
+        self.lanes.iter().all(|l| l.client.receives_frames())
+    }
+
+    fn transfers(&self) -> craft_gpu_link::Transfers {
+        let mut total = craft_gpu_link::Transfers::default();
+        for lane in &self.lanes {
+            total.add(lane.client.transfers());
+        }
+        total
+    }
+
+    fn pending(&self) -> impl Iterator<Item = &Pending> {
+        self.lanes.iter().filter_map(|l| l.pending.as_ref())
     }
 }
-type OpenJob = Box<dyn FnOnce(&AtomicBool) -> Result<(Client, PathBuf), String> + Send>;
+type OpenJob = Box<dyn FnOnce(&AtomicBool) -> Connection + Send>;
 type Reopen = fn() -> Option<OpenJob>;
 #[derive(Default)]
 pub(crate) struct Preview {
@@ -164,6 +200,9 @@ pub(crate) struct Preview {
     coalesced_schedules: u64,
     submitted: u64,
     prefetched: u64,
+    overlapping: u64,
+    paired_ready: u64,
+    cancelled: u64,
     late: u64,
     missed_steps: u64,
     audio_jumps: u64,
@@ -205,9 +244,18 @@ impl Preview {
     /// absolute device time for the limit so corrections cannot accumulate.
     pub(crate) fn picture_time(&mut self, before: Tick, audio: Tick, rate: FrameRate) -> Tick {
         let Some(s) = &self.session else { return audio };
-        let Some(p) = &s.pending else { return audio };
+        let desired = rate.frame_at(before).saturating_add(1);
+        let Some((p, ready)) = s
+            .lanes
+            .iter()
+            .filter_map(|l| l.pending.as_ref().map(|p| (p, l.replies.ready())))
+            .filter(|(p, _)| !p.cancelled)
+            .min_by_key(|(p, _)| p.key.frame.abs_diff(desired))
+        else {
+            return audio;
+        };
         let current = p.predicted && p.run == self.run && p.revision == self.revision && p.direction == Some(1);
-        self.retime_prediction(before, audio, rate, current, p.key.frame, s.replies.ready())
+        self.retime_prediction(before, audio, rate, current, p.key.frame, ready)
     }
 
     fn retime_prediction(&mut self, before: Tick, audio: Tick, rate: FrameRate, current: bool, prediction: i64, ready: bool) -> Tick {
@@ -273,13 +321,14 @@ impl Preview {
         demand.is_some() && !repeated
     }
     pub fn stats(&self) -> Value {
-        json!({"audioTwoFrameSteps":self.audio_jumps,"retainedPredictions":self.retained_predictions,"unfinishedPredictions":self.unfinished_predictions,"maxBoundaryOverrunMs":self.max_boundary_overrun.seconds()*1000.0,
+        json!({"previewSlots":self.session.as_ref().map_or(0, |s| s.lanes.len()),"overlapSubmissions":self.overlapping,
+               "pairedReady":self.paired_ready,"cancelledRequests":self.cancelled,"audioTwoFrameSteps":self.audio_jumps,"retainedPredictions":self.retained_predictions,"unfinishedPredictions":self.unfinished_predictions,"maxBoundaryOverrunMs":self.max_boundary_overrun.seconds()*1000.0,
                "discardedTiming":self.discarded.stats(),"coalescedSchedules":self.coalesced_schedules,"noPlanPolls":self.no_plan,"inexactPlanPolls":self.no_exact_plan,
                "repliesWithoutPlan":self.replies_without_plan,"maxPaintGapNs":self.max_paint_gap_ns,"suspended":self.suspended,"reopening":self.opening.is_some(),"pauses":self.pauses,"resumes":self.resumes,"late":self.late,"missedSteps":self.missed_steps,"playbackTiming":self.playback.stats(),"recoveryRequests":self.recoveries,"active":self.active(),"prefetched":self.prefetched,"submitted":self.submitted,"completed":self.completed,"shown":self.shown,
                "skipped":self.skipped,"failures":self.failures,"revision":self.revision,"shownRevision":self.shown_revision,
-               "bytesPerDirection":self.bytes,"transport":self.session.as_ref().map(|s| if s.client.receives_frames() {"shared-device"}else{"local-wgpu"}),
-               "ipcPayload":self.session.as_ref().map(|s| if s.client.receives_frames() {"none"}else{"parameters"}),
-               "transfers":self.session.as_ref().map(|s|s.client.transfers()),"responseNs":self.elapsed_ns,"maxResponseNs":self.max_ns,
+               "bytesPerDirection":self.bytes,"transport":self.session.as_ref().map(|s| if s.receives_frames() {"shared-device"}else{"local-wgpu"}),
+               "ipcPayload":self.session.as_ref().map(|s| if s.receives_frames() {"none"}else{"parameters"}),
+               "transfers":self.session.as_ref().map(Session::transfers),"responseNs":self.elapsed_ns,"maxResponseNs":self.max_ns,
                "frame":self.frame,"size":self.size,"validationHash":self.validation_hash,"validationReads":self.validation_reads})
     }
 }
@@ -296,9 +345,7 @@ impl FilmcraftApp {
             g.link.scheduled = None;
             g.link.pauses += 1;
             if let Some(s) = g.link.session.take() {
-                if s.pending.is_some() {
-                    g.link.skipped += 1;
-                }
+                g.link.skipped += s.pending().count() as u64;
                 drop(s);
             }
             ctx.request_repaint();
@@ -355,7 +402,7 @@ impl FilmcraftApp {
         self.install_session(result, Some(reopen));
         ctx.request_repaint();
     }
-    pub fn install_preview(&mut self, link: Result<(Client, PathBuf), String>, reopen: Option<Reopen>) {
+    pub fn install_preview(&mut self, link: Connection, reopen: Option<Reopen>) {
         self.install_session(link.and_then(Session::open), reopen);
     }
     fn install_session(&mut self, session: Result<Session, String>, reopen: Option<Reopen>) {
@@ -389,11 +436,12 @@ impl FilmcraftApp {
         rate: filmcraft_time::FrameRate,
         found: Option<(FrameKey, &GpuPlan)>,
         playback: Option<Lookback>,
-        next: Option<FrameKey>,
+        ahead: [Option<FrameKey>; 2],
     ) -> (Option<egui::TextureId>, Option<FrameKey>) {
         let Some(g) = self.gpu.as_mut() else { return (None, None) };
         let started = Instant::now();
         let link = &mut g.link;
+        let [next, following] = ahead;
         let playing = playback.is_some();
         let direction = playback.map(|back| back.dir);
         let completion = link.completion_window(playing.then(|| self.session.playhead()), rate, key.frame, playback);
@@ -421,23 +469,26 @@ impl FilmcraftApp {
                     s.modified = modified;
                 }
             }
-            if let Some(p) = &s.pending {
-                // Keep the result in its slot until the clock requests this picture.
-                // A seek, paused monitor or changed project retires the prediction.
-                let shown = g.last_key.filter(|_| link.shown_revision == link.revision);
-                // A seek can turn a normal in-flight frame into the clock's
-                // next frame. Only hold intentional predictions, including
-                // recovery after a late frame, until the clock advances.
-                if p.predicted && p.run == link.run && direction == p.direction && next == Some(p.key) && p.revision == link.revision {
-                    return Ok(());
+            // Consume the closest useful result first. A late older reply must
+            // never overwrite it. Hold future outputs until the clock is due.
+            s.lanes.sort_unstable_by_key(|l| l.pending.as_ref().map_or(u64::MAX, |p| p.key.frame.abs_diff(key.frame)));
+            let mut ready = s.lanes.iter().filter(|l| l.pending.as_ref().is_some_and(|p| !p.cancelled) && l.replies.ready()).count();
+            for lane in &mut s.lanes {
+                let Some(p) = &mut lane.pending else { continue };
+                if p.hold(link.revision, link.run, direction, ahead) {
+                    continue;
                 }
-                // A stale reply must still release the shared buffer. Skip only
-                // the display work, never the poll that reclaims the submission.
-                let current = p.can_show(link.revision, link.run, key, shown, completion);
+                let shown = g.last_key.filter(|_| link.shown_revision == link.revision);
+                let current = finished.is_none() && p.can_show(link.revision, link.run, key, shown, completion);
+                if !current && !p.cancelled && !lane.replies.ready() {
+                    lane.client.cancel_preview();
+                    p.cancelled = true;
+                    link.cancelled += 1;
+                }
                 let mut display = None;
                 let poll_started = Instant::now();
                 let mut phases = None;
-                if !s.client.poll_timed(
+                if !lane.client.poll_timed(
                     |buffer| {
                         if current {
                             display = g.compositor.display_linear_buffer(p.size.0, p.size.1, buffer);
@@ -445,8 +496,12 @@ impl FilmcraftApp {
                     },
                     |times| phases = Some(times),
                 )? {
-                    return Ok(());
+                    continue;
                 }
+                if current && ready == 2 {
+                    link.paired_ready += 1;
+                }
+                ready = ready.saturating_sub(1);
                 let display_ns = poll_started.elapsed().as_nanos() as u64;
                 let latency = p.started.elapsed().as_nanos() as u64;
                 if (!current || p.direction.is_some())
@@ -466,7 +521,11 @@ impl FilmcraftApp {
                 link.max_ns = link.max_ns.max(latency);
                 link.completed += 1;
                 link.replies_without_plan += u64::from(found.is_none());
-                link.bytes += u64::from(p.size.0) * u64::from(p.size.1) * 16;
+                // Only a published reply represents a complete handoff.
+                // A cancelled job can have skipped rendering altogether.
+                if phases.is_some() {
+                    link.bytes += u64::from(p.size.0) * u64::from(p.size.1) * 16;
+                }
                 if current {
                     let view = display.ok_or("invalid returned image")?;
                     // Optional parity check, once per saved edit while paused. The
@@ -493,12 +552,11 @@ impl FilmcraftApp {
                 } else {
                     link.skipped += 1;
                 }
-                s.pending = None;
+                lane.pending = None;
             }
             let shown = finished.as_ref().map(|(k, _, _, _)| *k).or(g.last_key);
             // The frame server already prepares the next plan. Use it as soon
             // as the current image has been consumed, without a second decode.
-            let ahead;
             let exact = shown == Some(key) && link.shown_revision == link.revision;
             // If a picture arrived late, submitting the already due frame
             // can keep the monitor a whole refresh behind indefinitely. Only
@@ -507,50 +565,70 @@ impl FilmcraftApp {
                 && link.shown_revision == link.revision
                 && finished.as_ref().zip(next).is_some_and(|((done, ..), n)| lag(*done, key, n) > 0)
                 && std::env::var("FILMCRAFT_LINK_CATCHUP").as_deref() != Ok("0");
-            let (request, source) = if (exact || recover)
-                && let Some(next) = next
-                && let Some(cached) = self.frames.get_plan(&next)
-            {
-                ahead = cached;
-                link.prefetched += 1;
-                if recover {
-                    link.recoveries += 1;
+            // Fill contiguous predictions even when the previous image has
+            // not been polled. Only the current plan may be a lookback.
+            let queued = |target| s.pending().any(|p| !p.cancelled && p.key == target);
+            let mut covered = exact || queued(key);
+            let mut predicted = next.is_some_and(queued);
+            let mut second = following.is_some_and(queued);
+            let mut busy = s.pending().any(|p| !p.cancelled);
+            for lane in &mut s.lanes {
+                if lane.pending.is_some() {
+                    continue;
                 }
-                (next, ahead.as_ref())
-            } else if exact {
-                return Ok(());
-            } else if let Some((candidate, plan)) = found {
-                // A lookback plan must retain its own time and must never
-                // overwrite the requested paused frame, quality or revision.
-                if !useful(candidate, key, shown.filter(|_| link.shown_revision == link.revision), request_window) {
-                    return Ok(());
+                let cached;
+                let want_next = covered || recover || predicted;
+                let (request, source) = if want_next
+                    && let Some(target) = if predicted { following.filter(|_| !second) } else { next }
+                    && let Some(plan) = self.frames.get_plan(&target)
+                {
+                    cached = plan;
+                    link.prefetched += 1;
+                    if recover && !predicted {
+                        link.recoveries += 1;
+                    }
+                    if predicted {
+                        second = true;
+                    } else {
+                        predicted = true;
+                    }
+                    (target, cached.as_ref())
+                } else if !covered
+                    && let Some((candidate, plan)) = found
+                    && can_start(candidate, key, busy, shown.filter(|_| link.shown_revision == link.revision), request_window)
+                {
+                    covered = candidate == key;
+                    (candidate, plan)
+                } else {
+                    break;
+                };
+                let tick = rate.tick_of(request.frame).0;
+                if let Some(delivered) = lane.replies.submit() {
+                    let repaint = ctx.clone();
+                    lane.client.on_preview_ready(move || {
+                        delivered();
+                        repaint.request_repaint();
+                    });
                 }
-                (candidate, plan)
-            } else {
-                return Ok(());
-            };
-            let tick = rate.tick_of(request.frame).0;
-            if let Some(delivered) = s.replies.submit() {
-                let repaint = ctx.clone();
-                s.client.on_preview_ready(move || {
-                    delivered();
-                    repaint.request_repaint();
+                let publish = Instant::now();
+                let size =
+                    lane.client.begin(tick, link.revision, |buffer| g.compositor.render_linear_prepared(&source.plan, Some(&source.prepared), buffer))?;
+                lane.pending = Some(Pending {
+                    key: request,
+                    size,
+                    revision: link.revision,
+                    run: link.run,
+                    publish_ns: publish.elapsed().as_nanos() as u64,
+                    started: Instant::now(),
+                    direction,
+                    predicted: ahead.contains(&Some(request)),
+                    cancelled: false,
+                    cpu: matches!(source.plan, filmcraft_render::plan::FramePlan::Image(_)),
                 });
+                link.submitted += 1;
+                link.overlapping += u64::from(busy);
+                busy = true;
             }
-            let publish = Instant::now();
-            let size = s.client.begin(tick, link.revision, |buffer| g.compositor.render_linear_prepared(&source.plan, Some(&source.prepared), buffer))?;
-            s.pending = Some(Pending {
-                key: request,
-                size,
-                revision: link.revision,
-                run: link.run,
-                publish_ns: publish.elapsed().as_nanos() as u64,
-                started: Instant::now(),
-                direction,
-                predicted: Some(request) == next,
-                cpu: matches!(source.plan, filmcraft_render::plan::FramePlan::Image(_)),
-            });
-            link.submitted += 1;
             Ok(())
         }));
         if !matches!(result, Ok(Ok(()))) {
@@ -588,7 +666,41 @@ mod tests {
             publish_ns: 0,
             direction: Some(dir),
             predicted: true,
+            cancelled: false,
             cpu: false,
+        }
+    }
+
+    #[test]
+    fn exact_plan_can_pass_a_late_predecessor_but_a_second_lookback_cannot() {
+        for dir in [1, -1] {
+            let late = pending(10, 1, dir);
+            let due = FrameKey { frame: 10 + dir, ..late.key };
+            let window = Some(Lookback { frames: 2, dir });
+            assert!(can_start(late.key, due, false, None, window));
+            assert!(!can_start(late.key, due, true, None, window));
+            assert!(can_start(due, due, true, None, window));
+            assert!(!late.can_show(2, 1, due, Some(due), window));
+        }
+    }
+
+    #[test]
+    fn second_prediction_tracks_clock_and_cannot_reappear_after_cancellation() {
+        for dir in [1, -1] {
+            let mut p = pending(20 + 2 * dir, 3, dir);
+            let first = FrameKey { frame: 20 + dir, ..p.key };
+            let ahead = [Some(first), Some(p.key)];
+            assert!(p.hold(2, 3, Some(dir), ahead));
+            assert!(p.hold(2, 3, Some(dir), [Some(p.key), None]));
+            assert!(!p.hold(2, 3, Some(dir), [Some(first), None]));
+            assert!(!p.hold(2, 3, Some(-dir), ahead));
+            assert!(!p.hold(3, 3, Some(dir), ahead));
+            assert!(!p.hold(2, 4, Some(dir), ahead));
+            assert!(!p.hold(2, 3, None, [None, None]));
+            assert!(p.can_show(2, 3, p.key, Some(first), None));
+            p.cancelled = true;
+            assert!(!p.hold(2, 3, Some(dir), ahead));
+            assert!(!p.can_show(2, 3, p.key, Some(first), None));
         }
     }
 
