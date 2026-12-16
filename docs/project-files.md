@@ -161,6 +161,13 @@ cargo run -p filmcraft-format --example project_folder -- pack edit.fcproj edit-
 cargo run -p filmcraft-format --example project_folder -- unpack edit-folder restored.fcproj
 ```
 
+Use `project_folder inspect FOLDER` to list the current revision, sequences and other items.
+For the current schema, an unreadable item is listed as unavailable. The editor refuses to
+open an incomplete folder for writing. You can still use `rescue` with the printed revision
+and sequence ID to recover an intact cut and its sources into a new file. A readable
+sequence can depend on an unavailable source, in which case rescue fails. Older schemas
+still require the whole project for migration.
+
 Each bin and project item (including each sequence) has its own JSON record. The
 `project.fcmod` manifest maps stable project IDs to filenames. Each filename is the
 lowercase SHA-256 digest of its contents. A separate record retains the project envelope,

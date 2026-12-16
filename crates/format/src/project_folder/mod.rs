@@ -23,7 +23,7 @@ mod retention;
 mod revisions;
 
 pub use checkpoint::{Checkpoint, CheckpointStore, load_checkpoint};
-pub use editor::{Departure, DepartureCut, FolderSnapshot, SaveResult, TransferSave};
+pub use editor::{Departure, DepartureCut, FolderRead, FolderSnapshot, SaveResult, TransferSave};
 pub use moves::{BinCopy, MoveBackup};
 pub use recovery::{editor_cut, historical_sequences, history, move_backups, recovered_item, recovery_versions, rescue, restore_copy};
 pub use retention::{
