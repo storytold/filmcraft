@@ -4,12 +4,13 @@
 //! [`register`] puts the platform's hardware decoder factory in front of FilmCraft's own decoders
 //! (`filmcraft_codecs::register_video_decoder`). Today that is VideoToolbox on macOS for H.264
 //! (`avcC`) and HEVC (`hvcC`) streams, 8- and 10-bit, 4:2:0 and 4:2:2; Media Foundation / DXVA on
-//! Windows; NVDEC ([`nvdec`], NVIDIA's driver) and VA-API ([`vaapi`]) on Linux for H.264 and HEVC; on other systems (and on
-//! Linux with neither) registration does nothing and reports [`Availability::Unavailable`]. It also registers a
-//! hardware H.264 encoder factory (`filmcraft_export::register_encoder`) that only acts when an
+//! Windows; NVDEC ([`nvdec`], NVIDIA's driver) and VA-API ([`vaapi`]) on Linux for H.264, HEVC and
+//! VP8; on other systems (and on Linux with neither) registration does nothing and reports
+//! [`Availability::Unavailable`]. It also registers a hardware H.264 encoder factory
+//! (`filmcraft_export::register_encoder`) that only acts when an
 //! export asks for it (`ExportSettings::hardware_encoding` = `Auto`), see `hardware_encode`; on
-//! macOS and on Windows (NVENC, [`nvenc`]) it also makes the H.265 export format available, and on Windows
-//! (Main 10) lets HDR sequences export as HDR H.265.
+//! macOS and on Windows (NVENC, AMD AMF and Intel QSV, [`nvenc`], [`amf`], [`qsv`]) it also makes
+//! the H.265 export format available, and on Windows (Main 10) lets HDR sequences export as HDR H.265.
 //!
 //! Hardware decoding never makes a file undecodable:
 //!
@@ -47,6 +48,8 @@ pub mod memory;
 pub mod nvdec;
 #[cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
 pub mod nvenc;
+#[cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
+pub mod qsv;
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 pub mod thread_priority;
@@ -106,32 +109,36 @@ pub fn register() -> Availability {
         filmcraft_codecs::hw::set_hw_backend("VideoToolbox");
         Availability::Available("VideoToolbox")
     }
-    // Export ▸ H.265: NVENC and AMD AMF are FilmCraft's hardware encoders on Windows
+    // Export ▸ H.265: NVENC, AMD AMF and Intel QSV provide hardware encoding on Windows
     // (AMD AMF AV1 export is deferred to a follow-up pending RDNA 3/4 hardware verification).
     #[cfg(target_os = "windows")]
     {
         filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
         filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, amf::hevc_available);
+        filmcraft_export::register_format_probe(filmcraft_export::Format::Hevc, qsv::hevc_available);
+        filmcraft_export::register_format_probe(filmcraft_export::Format::Av1, qsv::av1_available);
         // HDR sequences export as HEVC Main 10 (PQ / HLG) only where an encoder has a 10-bit encoder
         filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, nvenc::hevc_hdr_available);
         filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, amf::hevc_hdr_available);
+        filmcraft_export::register_hdr_probe(filmcraft_export::Format::Hevc, qsv::hevc_hdr_available);
+        filmcraft_export::register_hdr_probe(filmcraft_export::Format::Av1, qsv::av1_hdr_available);
         filmcraft_export::register_format_probe(filmcraft_export::Format::Av1, nvenc::av1_available);
         filmcraft_export::register_hdr_probe(filmcraft_export::Format::Av1, nvenc::av1_hdr_available);
         filmcraft_export::register_cqp_probe(filmcraft_export::Format::H264, nvenc::available);
         filmcraft_export::register_cqp_probe(filmcraft_export::Format::Hevc, nvenc::hevc_available);
         nvenc::warm_hevc_probe();
         amf::warm_hevc_probe();
+        qsv::warm_hevc_probe();
         nvenc::warm_av1_probe();
+        qsv::warm_av1_probe();
     }
     #[cfg(target_os = "windows")]
     {
         static ENCODERS: std::sync::Once = std::sync::Once::new();
-        // Hardware encoders in front of the software encoder. Each registration goes in front of
-        // the ones before it, so AMF is asked first; it steps aside for H.264 and H.265 where NVENC
-        // is present (`amf::export::factory`), so a machine with an AMD iGPU as its default adapter
-        // and an NVIDIA card encodes on the card. Asking NVENC first instead would count its
-        // "no NVIDIA GPU" answer as a declined hardware export on every AMD machine.
+        // Registration prepends. Preserve the AMF/NVENC order and let QSV handle exports
+        // that neither takes. AMF hands H.264 and H.265 off to NVENC on hybrid systems.
         ENCODERS.call_once(|| {
+            filmcraft_export::register_encoder(qsv::export::factory);
             filmcraft_export::register_encoder(nvenc::export::factory);
             filmcraft_export::register_encoder(amf::export::factory);
         });
@@ -229,13 +236,11 @@ pub fn hardware_decoder_for(entry: &filmcraft_isobmff::SampleEntry) -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        filmcraft_codecs::hw::NalStreamInfo::from_entry(entry).and_then(|r| r.ok()).is_some_and(|info| {
-            #[cfg(target_pointer_width = "64")]
-            if nvdec::NvDecoder::new(info.clone()).is_ok() {
-                return true;
-            }
-            vaapi::VaDecoder::new(info).is_ok()
-        })
+        #[cfg(target_pointer_width = "64")]
+        if filmcraft_codecs::hw::NalStreamInfo::from_entry(entry).and_then(|r| r.ok()).is_some_and(|info| nvdec::NvDecoder::new(info).is_ok()) {
+            return true;
+        }
+        vaapi::stream_info(entry).is_some_and(|info| vaapi::VaDecoder::new(info).is_ok())
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
@@ -281,7 +286,7 @@ pub fn media_foundation_factory(entry: &filmcraft_isobmff::SampleEntry) -> Optio
     }
 }
 
-/// The VA-API factory: a [`HybridDecoder`] around [`vaapi::VaDecoder`] for H.264 and HEVC
+/// The VA-API factory: a [`HybridDecoder`] around [`vaapi::VaDecoder`] for H.264, HEVC, and VP8
 /// streams this system's VA-API driver decodes, `None` otherwise (other codecs keep the software
 /// decoders).
 #[cfg(target_os = "linux")]
@@ -289,7 +294,7 @@ pub fn vaapi_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<filmcraft
     if !filmcraft_codecs::hw::hardware_decoding() {
         return None;
     }
-    let info = filmcraft_codecs::hw::NalStreamInfo::from_entry(entry)?.ok()?;
+    let info = vaapi::stream_info(entry)?;
     match vaapi::VaDecoder::new(info.clone()) {
         Ok(va) => Some(Ok(Box::new(HybridDecoder::new(Box::new(va), entry.clone(), info)))),
         Err(why) => {
