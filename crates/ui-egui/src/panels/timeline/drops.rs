@@ -167,14 +167,23 @@ fn items_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, items: &[ItemI
     for (n, item) in items.iter().enumerate() {
         let (dur, range) = spans(app, seq, *item, None);
         let lanes = app.session.placement_lanes(*item, range, true, true);
-        // `timeline.place` snaps each clip's start and end to the frame grid, and the next item starts where the
-        // previous clip ended
+        let dur = unnested_length(app, *item, range).unwrap_or(dur);
+        // `timeline.place` snaps each clip's start and end to the frame grid, at least a frame apart, and the next
+        // item starts where the previous clip ended
         let start = rate.snap_nearest(cursor);
-        let end = rate.snap_nearest(Tick(cursor.0.saturating_add(dur.0)));
+        let end = rate.snap_nearest(Tick(cursor.0.saturating_add(dur.0))).max(start + rate.frame_duration());
         cursor = end;
         all.extend(bands(seq, &dest, lanes, TimeRange::new(start, end - start), spot.cmd && n == 0, n));
     }
     (!all.is_empty()).then_some(DropPreview::Bands(all))
+}
+
+/// With the nest toggle off a sequence goes in as its picture and sound clips, not as one clip: the length from the
+/// start of `range` to where the last of them ends, as captions past them are left out. `None` for any other item.
+fn unnested_length(app: &FilmcraftApp, item: ItemId, range: TimeRange) -> Option<Tick> {
+    let q = app.session.project.item(item)?.as_sequence().filter(|q| q.multicam.is_none() && app.session.state.sequences_as_clips)?;
+    let media = q.video_tracks.iter().chain(&q.audio_tracks).map(|t| t.end()).max().unwrap_or(Tick::ZERO);
+    Some(Tick(media.min(range.end()).0.saturating_sub(range.start.0).max(0)))
 }
 
 /// The video track under the drop, for a template.
