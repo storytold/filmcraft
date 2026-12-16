@@ -6,7 +6,8 @@
 //! drives libva (loaded at run time; no libva means no hardware decoder, never a failure to start),
 //! and [`VaDecoder`] puts them together as a [`filmcraft_codecs::VideoDecoder`]. H.264 8-bit 4:2:0 progressive
 //! (Constrained Baseline / Main / High) and HEVC 4:2:0 (Main, Main 10, Main Still Picture), the
-//! latter through [`hevc`] the same way; everything else stays in software.
+//! latter through [`hevc`] the same way, and VP9 Profile 0 / 2 4:2:0 (8- and 10-bit) through [`vp9`];
+//! everything else (AV1 included) stays in software.
 //!
 //! The FFI is in [`ffi`] (declarations) and `va` (calls); the rest of this module is safe code.
 
@@ -211,7 +212,7 @@ mod linux {
             Ok(Self { front, info: StreamInfo::Nal(info), name, fed: 0, fail_after: None })
         }
 
-        /// A decoder for a frame-coded VP9 / AV1 stream.
+        /// A decoder for a frame-coded VP9 stream (an AV1 stream is refused: it has no front end yet).
         fn new_frame(info: FrameStreamInfo) -> std::result::Result<Self, String> {
             match info.codec {
                 FrameCodec::Vp9 => {

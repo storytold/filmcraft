@@ -445,13 +445,13 @@ fn read_tile_info(r: &mut BitReader, width: u32, height: u32) -> Result<(u8, u8)
 }
 
 /// The largest tile-columns log2 for `sb64_cols` superblock columns: a tile is at least four
-/// superblocks wide, and there are at most 64 tiles (6.2.14).
+/// superblocks wide (6.2.14).
 fn max_log2_tile_cols(sb64_cols: u32) -> u8 {
     let mut max_log2 = 1u8;
     while (sb64_cols >> max_log2) >= 4 {
         max_log2 += 1;
     }
-    (max_log2 - 1).min(6)
+    max_log2 - 1
 }
 
 /// Frame size with refs (6.2.5): returns (width, height).
@@ -529,13 +529,14 @@ fn segment_params(info: &FrameInfo, bit_depth: u32) -> [VASegmentParameterVP9; 8
         // Loop filter level per segment, reference and mode (8.8.1, lfi->lvl[seg][ref][mode]).
         // Deltas are shifted by nShift: doubled from frame level 32 up, and not applied at all
         // when the frame disables them.
-        let scale = 1i32 << (info.lf.level >> 5);
         let mut level = i32::from(info.lf.level);
         if active(SEG_LVL_ALT_LF) {
             let data = i32::from(features.data[segment][SEG_LVL_ALT_LF]);
             level = if features.abs_delta { data } else { level + data };
             level = level.clamp(0, 63);
         }
+        // nShift follows the segment's level, not the frame's.
+        let scale = 1i32 << (level >> 5);
         for (reference, levels) in param.filter_level.iter_mut().enumerate() {
             for (mode, filter) in levels.iter_mut().enumerate() {
                 let mut lvl = level;
@@ -768,6 +769,8 @@ pub(crate) mod tests {
         assert_eq!(max_log2_tile_cols(16), 2);
         assert_eq!(max_log2_tile_cols(30), 2);
         assert_eq!(max_log2_tile_cols(64), 4);
+        // No cap at 64 tiles: a frame 32768 pixels or wider (512 superblocks) reads 7 bits.
+        assert_eq!(max_log2_tile_cols(512), 7);
     }
 
     #[test]
@@ -785,30 +788,25 @@ pub(crate) mod tests {
         assert!(read_tile_info(&mut too_many, 64, 64).is_err());
     }
 
-    /// A minimal VP9 key frame sample: profile 0, 8-bit, 320x184, key frame, followed by the
-    /// 15 bytes of compressed header its header declares.
+    /// A minimal VP9 key frame sample: profile 0, 8-bit, 320x184, key frame, with a 14-byte
+    /// uncompressed header followed by 15 bytes of data.
     pub(crate) fn keyframe_sample() -> Vec<u8> {
         // Bit layout (MSB first):
         // byte 0: marker(2)=10b | profile_lo(1)=0 | profile_hi(1)=0 | show_existing(1)=0
-        //         | frame_type(1)=0 | show_frame(1)=0 | error_resilient(1)=0 | pad(1)=0 → 0x80
+        //         | frame_type(1)=0 | show_frame(1)=0 | error_resilient(1)=0 → 0x80
         // bytes 1-3: frame sync code 0x49, 0x83, 0x42
-        // byte 4: color config: color_space(3)=000 | color_range(1)=0 | width-1 bits 0-3
-        // width-1 (16 bits) and height-1 (16 bits) follow bit-shifted, then render size: see
-        // the byte-by-byte notes before the data below.
-        // then loop filter, quantisation, segmentation, tile info (skipped, all zeros)
-        // then header_size_in_bytes (16 bits) = 15, ending the 14-byte uncompressed header
-        let mut sample = vec![
-            0x80, 0x49, 0x83, 0x42, 0x00,
-            // width-1=319 starts at bit 36 (after color_space 3b + color_range 1b in byte 4)
-            // byte 4: color_space(3)=000 | color_range(1)=0 | width-1 bits 0-3 = 0000 → 0x00
-            // byte 5: width-1 bits 4-11 = 00010011 → 0x13
-            // byte 6: width-1 bits 12-15 = 1111 | height-1 bits 0-3 = 0000 → 0xF0
-            // byte 7: height-1 bits 4-11 = 00001011 → 0x0B
-            // byte 8: height-1 bits 12-15 = 0111 | render_size(1)=0 | pad → 0x70
-            0x13, 0xF0, 0x0B, 0x70, // loop filter, quantisation, segmentation, tile info (all zeros, 3 bytes)
-            0x00, 0x00, 0x00, // header_size_in_bytes = 15
-            0x00, 0x0F,
-        ];
+        // byte 4: color_space(3)=000 | color_range(1)=0 | width-1 bits 0-3 = 0000 → 0x00
+        // width-1 = 319 = 0x013F takes bits 36-51 and height-1 = 183 = 0x00B7 bits 52-67:
+        // byte 5: width-1 bits 4-11 = 0001 0011 → 0x13
+        // byte 6: width-1 bits 12-15 = 1111 | height-1 bits 0-3 = 0000 → 0xF0
+        // byte 7: height-1 bits 4-11 = 0000 1011 → 0x0B
+        // byte 8: height-1 bits 12-15 = 0111 | render_size(1)=0 | refresh_frame_context(1)=0
+        //         | frame_parallel(1)=0 | frame_context_idx bit 0 = 0 → 0x70
+        // bits 73-94 (bytes 9-11): frame_context_idx bit 1, loop filter, quantisation and
+        // segmentation, all zero. Bit 95 (byte 11's last bit) is the tile row bit, 0
+        // (a 320-pixel-wide frame has no tile column bits).
+        // bytes 12-13: header_size_in_bytes = 15, ending the 14-byte uncompressed header.
+        let mut sample = vec![0x80, 0x49, 0x83, 0x42, 0x00, 0x13, 0xF0, 0x0B, 0x70, 0x00, 0x00, 0x00, 0x00, 0x0F];
         sample.extend_from_slice(&[0xAA; 15]);
         sample
     }
@@ -1113,6 +1111,19 @@ pub(crate) mod tests {
         let lf = LoopFilter { level: 20, delta_enabled: false, ..Default::default() };
         let info = FrameInfo { lf, seg, ..Default::default() };
         assert_eq!(segment_params(&info, 8)[1].filter_level[0][0], 17, "20 - 3, no deltas");
+    }
+
+    #[test]
+    fn vp9_segment_filter_level_shifts_the_deltas_by_the_segment_level() {
+        // Frame level 20 is below 32, but segment 1's level 40 is not: its deltas double.
+        let mut seg = SegInfo { enabled: true, ..Default::default() };
+        seg.features.enabled[1][SEG_LVL_ALT_LF] = true;
+        seg.features.data[1][SEG_LVL_ALT_LF] = 20;
+        let lf = LoopFilter { level: 20, delta_enabled: true, ref_deltas: [1, 0, -1, -1], mode_deltas: [0, 0], ..Default::default() };
+        let params = segment_params(&FrameInfo { lf, seg, ..Default::default() }, 8);
+        assert_eq!(params[1].filter_level[0][0], 42, "level 40, intra delta 1 doubled");
+        assert_eq!(params[1].filter_level[2][0], 38, "level 40, golden delta -1 doubled");
+        assert_eq!(params[0].filter_level[0][0], 21, "segment 0 stays at level 20: delta counts once");
     }
 
     #[test]
