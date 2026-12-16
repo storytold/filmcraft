@@ -693,7 +693,14 @@ impl MediaSource for MxfSource {
         let mut s = match MxfSource::open_reader(&self.info.name, self.bytes.0.clone()) {
             Ok(s) => s,
             Err(e) => {
-                log::debug!("{}: reopening for raw settings failed: {e:?}", self.info.name);
+                // only the variant: the media name and the error text can repeat input
+                let category = match e {
+                    CodecError::Unsupported(_) => "unsupported",
+                    CodecError::Decode(_) => "decode",
+                    CodecError::Container(_) => "container",
+                    CodecError::Cancelled => "cancelled",
+                };
+                log::debug!("MXF reopening for raw settings failed: {category}");
                 return None;
             }
         };
