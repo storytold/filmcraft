@@ -226,6 +226,14 @@ stream is cut into blocks (there are tests for this).
    {...}, "reverse": bool}` and edited with `sequence.setTransition`; `effects.list {"folder":
    "Video Transitions/Wipe", "detail": true}` lists it with its parameters.
 
+For the Mosaic transition, `grid` defaults to **Pixels**. This preserves `block_size` and
+`dissolve` in existing projects. In Effect Controls or the transition popup, choose **Tile Count**
+to set 1–100 tiles across the frame. For example, pass
+`{"grid":"Tile Count","tile_count":8,"tile_shape":"Hexagon","wipe":"Radial","center":[640,360]}`
+in `params` for a radial reveal centred on a 1280 × 720 sequence. **Linear** uses Direction
+instead. Reset Tile Count restores eight without clearing the other settings. Randomize Colors
+changes enabled tint and outline colors in one edit. Transition parameters are static.
+
 ### A codec or container crate
 
 1. **Spec first.** Work only from the public specification (ITU-T, ISO/IEC, IETF RFCs, SMPTE,
