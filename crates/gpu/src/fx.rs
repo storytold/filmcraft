@@ -423,6 +423,10 @@ impl FxStage {
         self.used.clear();
     }
 
+    pub(super) fn retain_targets(&mut self, keep: impl Fn((u32, u32)) -> bool) {
+        self.pool.retain(|&size, _| keep(size));
+    }
+
     /// Start a frame: pooled textures of sizes no layer uses by [`end_frame`](Self::end_frame)
     /// are released then. Frames nest (a composite of several steps is one frame around the
     /// layers of each step): the pool is trimmed when the outermost one ends.

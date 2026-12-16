@@ -15,17 +15,23 @@ pub(crate) struct Picture {
 struct Window {
     due: FrameKey,
     last: i64,
+    depth: u8,
     epoch: u64,
 }
 
 impl Window {
     fn contains(self, k: FrameKey) -> bool {
-        k.frame <= self.last && k.frame > self.due.frame && k.frame.abs_diff(self.due.frame) <= 2 && k == FrameKey { frame: k.frame, ..self.due }
+        k.frame <= self.last
+            && k.frame > self.due.frame
+            && k.frame.abs_diff(self.due.frame) <= u64::from(self.depth)
+            && k == FrameKey { frame: k.frame, ..self.due }
     }
 }
 
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Counts {
+    pub peak_ready: usize,
+    pub peak_bytes: usize,
     pub rendered: u64,
     pub used: u64,
     pub discarded: u64,
@@ -75,11 +81,11 @@ impl<T> State<T> {
         result
     }
 
-    fn next(&self) -> Option<(u64, FrameKey)> {
+    fn next(&self, after: Option<i64>) -> Option<(u64, FrameKey)> {
         let w = self.window?;
-        for offset in 1..=2 {
+        for offset in 1..=i64::from(w.depth) {
             let key = FrameKey { frame: w.due.frame.checked_add(offset)?, ..w.due };
-            if w.contains(key) && !self.skipped.contains(&key) && !self.ready.iter().any(|(k, _)| *k == key) {
+            if after.is_none_or(|f| key.frame > f) && w.contains(key) && !self.skipped.contains(&key) && !self.ready.iter().any(|(k, _)| *k == key) {
                 return Some((self.generation, key));
             }
         }
@@ -92,29 +98,41 @@ impl<T> State<T> {
 
     fn publish(&mut self, generation: u64, key: FrameKey, value: T) {
         self.counts.rendered += 1;
-        if self.wants(generation, key) { self.ready.push((key, value)) } else { self.counts.discarded += 1 }
+        if self.wants(generation, key) {
+            self.ready.push((key, value));
+            self.counts.peak_ready = self.counts.peak_ready.max(self.ready.len());
+        } else {
+            self.counts.discarded += 1;
+        }
     }
 }
 
-// One accumulator, possible backdrop, two predictions and the previously
-// displayed output. The FX pool shares its scratch textures by size.
-fn fits(plan: &FramePlan, max: u32, effect_limit: u32, budget: usize) -> bool {
-    let FramePlan::Layers { width, height, layers } = plan else { return false };
+// Cover a short interruption of the UI without running unbounded on a
+// paused or hidden monitor. Memory admission can shorten this window.
+fn depth(fps: f64) -> u8 {
+    (fps * 0.12).ceil().clamp(2.0, 6.0) as u8
+}
+
+// Accumulator, optional backdrop, the displayed output and this submission.
+// The FX pool shares its scratch textures by size.
+fn working_bytes(plan: &FramePlan, max: u32, effect_limit: u32) -> Option<usize> {
+    let FramePlan::Layers { width, height, layers } = plan else { return None };
     if layers.is_empty() || plan.max_side() > max as usize {
-        return false;
+        return None;
     }
-    let mut bytes = width.saturating_mul(*height).saturating_mul(28);
+    let backdrop = layers.iter().any(|layer| layer.blend.reads_destination());
+    let mut bytes = width.saturating_mul(*height).saturating_mul(if backdrop { 24 } else { 16 });
     let mut sizes = Vec::new();
     for layer in layers {
-        let filmcraft_frame::PixelData::Nv12(surface) = &layer.frame.data else { return false };
+        let filmcraft_frame::PixelData::Nv12(surface) = &layer.frame.data else { return None };
         if !surface.has_gpu_views() {
-            return false;
+            return None;
         }
         if let Some(fx) = &layer.fx {
             // The foreground compositor can fall back to a CPU working
             // image. Never map a decoder surface for speculative playback.
             if effect_limit == 0 || fx.size.0.max(fx.size.1) > effect_limit {
-                return false;
+                return None;
             }
             if sizes.contains(&fx.size) {
                 continue;
@@ -123,7 +141,7 @@ fn fits(plan: &FramePlan, max: u32, effect_limit: u32, budget: usize) -> bool {
             bytes = bytes.saturating_add((fx.size.0 as usize).saturating_mul(fx.size.1 as usize).saturating_mul(48));
         }
     }
-    bytes <= budget / 2
+    Some(bytes)
 }
 
 type Shared = Arc<Mutex<State<Picture>>>;
@@ -137,6 +155,7 @@ impl Worker {
         let state = Shared::default();
         let (wake, rx) = mpsc::sync_channel(1);
         let shared = state.clone();
+        let charge = frames.prediction_charge();
         let source = Arc::downgrade(frames);
         let broken = gpu.broken.clone();
         let active = gpu.resident_nv12.clone()?;
@@ -160,9 +179,11 @@ impl Worker {
                         }
                         if idle || !active.load(Ordering::Acquire) {
                             compositor.release_playback_frames();
+                            charge.store(0, Ordering::Release);
                         }
                     }
                 }));
+                charge.store(0, Ordering::Release);
                 if ran.is_err() {
                     log::error!("Program compositor worker failed");
                     broken.store(true, Ordering::Release);
@@ -203,23 +224,43 @@ impl Drop for Worker {
 }
 
 fn render_one(shared: &Shared, source: &Weak<FrameServer>, compositor: &mut GpuCompositor, max: u32) -> bool {
-    let Some((generation, key)) = shared.lock().unwrap_or_else(PoisonError::into_inner).next() else { return false };
     let Some(frames) = source.upgrade() else { return false };
-    // A plan insertion wakes the worker. Never wait here or start a second decode.
-    let Some(plan) = frames.get_plan(&key) else { return false };
-    let allowed = fits(&plan.plan, max, compositor.caps().adjust_side, frames.playback_budget());
-    drop(frames);
+    // An out-of-order decode must not leave the GPU idle. A plan insertion
+    // wakes us again to fill any holes. Never start a second decode.
+    let mut after = None;
+    let (generation, key, plan) = loop {
+        let Some((generation, key)) = shared.lock().unwrap_or_else(PoisonError::into_inner).next(after) else { return false };
+        if let Some(plan) = frames.get_plan(&key) {
+            break (generation, key, plan);
+        }
+        after = Some(key.frame);
+    };
+    let budget = frames.playback_budget();
+    let scratch = working_bytes(&plan.plan, max, compositor.caps().adjust_side);
     {
         let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
         if !state.wants(generation, key) {
             return true;
         }
-        if !allowed {
+        let Some(mut bytes) = scratch else {
             state.counts.rejected += 1;
             state.skipped.push(key);
             return true;
+        };
+        for (_, picture) in &state.ready {
+            let (w, h) = picture.size;
+            bytes = bytes.saturating_add((w as usize).saturating_mul(h as usize).saturating_mul(4));
         }
+        // Keep at least half the allowance for decoding and the current frame.
+        // Re-evaluate on the next clock step as ready pictures leave the queue.
+        if bytes > budget / 2 {
+            state.counts.rejected += 1;
+            return false;
+        }
+        frames.prediction_charge().store(bytes, Ordering::Release);
+        state.counts.peak_bytes = state.counts.peak_bytes.max(bytes);
     }
+    drop(frames);
     let started = Instant::now();
     let (view, size) = compositor.composite_playback(&plan.plan, &plan.prepared);
     let elapsed = started.elapsed();
@@ -236,7 +277,7 @@ fn render_one(shared: &Shared, source: &Weak<FrameServer>, compositor: &mut GpuC
 }
 
 impl crate::FilmcraftApp {
-    pub(crate) fn predicted_picture(&mut self, key: FrameKey, last: i64, active: bool) -> Option<Picture> {
+    pub(crate) fn predicted_picture(&mut self, key: FrameKey, last: i64, fps: f64, active: bool) -> Option<Picture> {
         let gpu = self.gpu.as_mut()?;
         let enabled = matches!(key.target, Target::SequencePlan(_, caps) if caps.resident_nv12) && !key.draft && !gpu.broken.load(Ordering::Acquire);
         if !active || !enabled {
@@ -246,7 +287,7 @@ impl crate::FilmcraftApp {
         if gpu.worker.is_none() {
             gpu.worker = Worker::start(gpu, &self.frames);
         }
-        gpu.worker.as_ref()?.update(Some(Window { due: key, last, epoch: self.session.document_epoch }))
+        gpu.worker.as_ref()?.update(Some(Window { due: key, last, depth: depth(fps), epoch: self.session.document_epoch }))
     }
 }
 
@@ -257,7 +298,25 @@ mod tests {
 
     fn at(frame: i64) -> Window {
         let caps = filmcraft_render::plan::DeviceCaps { resident_nv12: true, ..filmcraft_render::plan::DeviceCaps::NONE };
-        Window { due: FrameKey { target: Target::SequencePlan(ItemId(1), caps), frame, size: 1000, revision: 7, draft: false }, epoch: 3, last: 59 }
+        Window { due: FrameKey { target: Target::SequencePlan(ItemId(1), caps), frame, size: 1000, revision: 7, draft: false }, epoch: 3, last: 59, depth: 2 }
+    }
+
+    #[test]
+    fn one_wake_can_bridge_multiple_refreshes_and_a_late_decode() {
+        let mut state = State::default();
+        let w = Window { depth: depth(30.0), ..at(10) };
+        state.advance(Some(w));
+        let (_, missing) = state.next(None).unwrap();
+        while let Some((generation, k)) = state.next(Some(missing.frame)) {
+            state.publish(generation, k, k.frame);
+        }
+        assert!(state.ready.len() > 1);
+        assert!(state.ready.len() < usize::from(w.depth));
+        let (generation, k) = state.next(None).unwrap();
+        assert_eq!(k, missing);
+        state.publish(generation, k, k.frame);
+        assert_eq!(state.advance(Some(at(13))), Some(13));
+        assert!(state.ready.iter().all(|(k, _)| k.frame > 13));
     }
 
     #[test]
@@ -265,21 +324,21 @@ mod tests {
         let mut state = State::default();
         state.advance(Some(at(56)));
         for i in [57, 58] {
-            let (generation, k) = state.next().unwrap();
+            let (generation, k) = state.next(None).unwrap();
             assert_eq!(k.frame, i);
             state.publish(generation, k, i);
         }
-        assert!(state.next().is_none());
+        assert!(state.next(None).is_none());
         assert_eq!(state.advance(Some(at(56))), None);
         // The clock skipped one interval. Never present 57 after it is due.
         assert_eq!(state.advance(Some(at(58))), Some(58));
         assert_eq!(state.counts.discarded, 1);
-        let (generation, k) = state.next().unwrap();
+        let (generation, k) = state.next(None).unwrap();
         state.publish(generation, k, 59);
-        assert!(state.next().is_none());
+        assert!(state.next(None).is_none());
         state.advance(Some(Window { last: 58, ..at(58) }));
         assert_eq!(state.advance(Some(at(59))), None);
-        assert!(state.next().is_none());
+        assert!(state.next(None).is_none());
     }
 
     #[test]
@@ -294,7 +353,7 @@ mod tests {
         ] {
             let mut state = State::default();
             state.advance(Some(at(5)));
-            let (generation, k) = state.next().unwrap();
+            let (generation, k) = state.next(None).unwrap();
             state.advance(changed);
             state.advance(Some(at(5)));
             state.publish(generation, k, 6);
@@ -307,10 +366,10 @@ mod tests {
     fn a_late_submission_never_replaces_the_fallback_or_rewinds_playback() {
         let mut state = State::default();
         state.advance(Some(at(23)));
-        let (generation, k) = state.next().unwrap();
+        let (generation, k) = state.next(None).unwrap();
         assert_eq!(state.advance(Some(at(24))), None);
         state.publish(generation, k, 24);
         assert_eq!(state.advance(Some(at(24))), None);
-        assert_eq!(state.next().unwrap().1.frame, 25);
+        assert_eq!(state.next(None).unwrap().1.frame, 25);
     }
 }

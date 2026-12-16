@@ -128,7 +128,7 @@ struct CompositorPrograms {
 
 pub struct GpuCompositor {
     layer_clock: Option<timestamps::Clock>,
-    preview_uniforms: Option<PreviewUniforms>,
+    layer_uniforms: Option<LayerUniforms>,
     linear: Option<linear::Transfer>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -639,6 +639,7 @@ impl CompositorPrograms {
 
 enum DrawOutput<'a> {
     Internal { resolve: bool },
+    Export(&'a mut Option<wgpu::CommandEncoder>),
     Monitor,
     Linked(&'a wgpu::Buffer),
 }
@@ -718,7 +719,7 @@ impl GpuCompositor {
             cpu_adjustments: 0,
             upload_hits: 0,
             layer_clock: None,
-            preview_uniforms: None,
+            layer_uniforms: None,
             linear: None,
             plane_uploads: 0,
             readbacks: Default::default(),
@@ -1086,6 +1087,20 @@ impl GpuCompositor {
     /// Submit a prepared plan of resident video layers and hand its texture
     /// to the display. Later draws reuse the accumulator without overwriting the view.
     pub fn composite_playback(&mut self, plan: &FramePlan, prep: &PreparedPlan) -> (wgpu::TextureView, (u32, u32)) {
+        // Admission covers this plan, not the previous shot's working set
+        // alongside it. Retire obsolete sizes before allocating replacements.
+        if let FramePlan::Layers { width, height, layers } = plan {
+            let size = (*width as u32, *height as u32);
+            if self.accum.as_ref().is_some_and(|a| a.2 != size) {
+                self.accum = None;
+            }
+            if self.backdrop.as_ref().is_some_and(|b| b.2 != size || !layers.iter().any(|l| l.blend.reads_destination())) {
+                self.backdrop = None;
+            }
+            if let Some(stage) = &mut self.fx {
+                stage.retain_targets(|size| layers.iter().any(|l| l.fx.as_ref().is_some_and(|fx| fx.size == size)));
+            }
+        }
         let frame = self.composite_prepared(plan, Some(prep));
         self.output = None;
         // The decoder already caches these planes. Submitted commands retain
@@ -1102,7 +1117,7 @@ impl GpuCompositor {
         self.output = None;
         self.transition_inputs = [None, None];
         self.transition_result = None;
-        self.preview_uniforms = None;
+        self.layer_uniforms = None;
         self.uploads.clear();
         if let Some(stage) = &mut self.fx {
             stage.release_targets();
@@ -1114,7 +1129,7 @@ impl GpuCompositor {
     }
 
     fn draw_plan(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>, clear: bool, output: DrawOutput<'_>) -> (wgpu::TextureView, (u32, u32)) {
-        let preview = !matches!(output, DrawOutput::Internal { .. });
+        let preview = matches!(output, DrawOutput::Monitor | DrawOutput::Linked(_));
         let resolve = matches!(output, DrawOutput::Monitor | DrawOutput::Internal { resolve: true });
         let owned;
         let (w, h, layers): (u32, u32, &[PlanLayer]) = match plan {
@@ -1183,7 +1198,7 @@ impl GpuCompositor {
         // (bind group, None for a fixed-function layer or Some(region of the accumulator to copy
         // into the backdrop) for a layer that reads the destination; Some(None): off the output)
         let mut bind_groups = Vec::with_capacity(layers.len());
-        let mut uniforms = if preview { PreviewUniforms::begin(&self.device, &mut self.preview_uniforms, layers.len()) } else { None };
+        let mut uniforms = LayerUniforms::begin(&self.device, &mut self.layer_uniforms, layers.len());
         // the effect stage of each layer with effects (recorded right before its draw)
         let mut jobs: Vec<Option<fx::FxJob>> = Vec::with_capacity(layers.len());
         if let Some(f) = self.fx.as_mut() {
@@ -1277,12 +1292,12 @@ impl GpuCompositor {
             let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("layer"), layout, entries: &entries });
             bind_groups.push((bg, region));
         }
-        // The previous draw submitted before releasing &mut self. A queue
-        // write is ordered after it and before these draws, even if an
-        // unrelated submit flushes the write. Never share across compositors.
+        // Each compositor submits or discards its frame before starting the
+        // next one. Queue writes are ordered after prior draws, even when
+        // another compositor flushes them. Never share across compositors.
         if let Some(batch) = uniforms {
             self.queue.write_buffer(&batch.buffer, 0, &batch.bytes);
-            self.preview_uniforms = Some(batch);
+            self.layer_uniforms = Some(batch);
         }
         if let Some(f) = self.fx.as_mut() {
             f.end_frame();
@@ -1349,7 +1364,12 @@ impl GpuCompositor {
         if let DrawOutput::Linked(buffer) = output {
             Self::record_pack(&self.device, &mut self.linear, &mut enc, &accum_view, w, h, buffer);
         }
-        times.submit(&self.queue, enc);
+        times.record(&mut enc);
+        if let DrawOutput::Export(pending) = output {
+            *pending = Some(enc);
+        } else {
+            self.queue.submit([enc.finish()]);
+        }
         (if resolve { out_view } else { accum_view }, (w, h))
     }
 
@@ -1563,16 +1583,29 @@ impl GpuCompositor {
         Some(())
     }
 
+    // Keep an ordinary layer draw in the encoder that will resolve, convert
+    // and copy the frame. Multi-step plans still submit at stage boundaries
+    // because transition parameters and scratch images are reused there.
+    fn encode_export(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>) -> wgpu::CommandEncoder {
+        let mut pending = None;
+        export_renderer::timing::render(self, |c| {
+            c.draw_plan(plan, prep, true, DrawOutput::Export(&mut pending));
+        });
+        if let Some(enc) = pending {
+            export_renderer::timing::combined_draw();
+            enc
+        } else {
+            self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("filmcraft-export-resolve") })
+        }
+    }
+
     /// Export rendering: `plan` composited into the linear float accumulator and read back as
     /// premultiplied RGBA f32 (the sRGB resolve is skipped). Layer plans and composites
     /// (`plan_frame` composites only the transitions and adjustment layers the device draws);
     /// None on a failed read-back.
     pub fn render_export_prepared(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>) -> Option<(u32, u32, Vec<f32>)> {
         let t = std::time::Instant::now();
-        export_renderer::timing::render(self, |c| {
-            c.render_plan(plan, prep, true, false);
-        });
-        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("filmcraft-composite-export") });
+        let mut enc = self.encode_export(plan, prep);
         let size = self.copy_accumulator(&mut enc)?;
         let submission = self.queue.submit([enc.finish()]);
         export_renderer::timing::add_submit(t.elapsed());
@@ -1735,10 +1768,7 @@ impl GpuCompositor {
     /// [`render_export_prepared`]: Self::render_export_prepared
     pub fn render_export_rgba8_prepared(&mut self, plan: &FramePlan, prep: Option<&PreparedPlan>) -> Option<(u32, u32, Vec<u8>)> {
         let t = std::time::Instant::now();
-        export_renderer::timing::render(self, |c| {
-            c.render_plan(plan, prep, true, false);
-        });
-        let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("filmcraft-composite-export-rgba8") });
+        let mut enc = self.encode_export(plan, prep);
         self.resolve_export_rgba8(&mut enc)?;
         let size = self.copy_output(&mut enc)?;
         let submission = self.queue.submit([enc.finish()]);
@@ -1967,15 +1997,15 @@ struct SrcInfo {
 /// Floats in a layer's uniform block (`U` in `composite.wgsl`: 14 vec4).
 const UNIFORM_FLOATS: usize = 56;
 
-/// One aligned slice per layer of a single preview submission. Each bind
+/// One aligned slice per layer of a single submission. Each bind
 /// group sees only its own block, without changing pipeline layouts.
-struct PreviewUniforms {
+struct LayerUniforms {
     buffer: wgpu::Buffer,
     bytes: Vec<u8>,
     stride: usize,
 }
 
-impl PreviewUniforms {
+impl LayerUniforms {
     const BLOCK: u64 = size_of::<[f32; UNIFORM_FLOATS]>() as u64;
 
     fn begin(device: &wgpu::Device, cache: &mut Option<Self>, layers: usize) -> Option<Self> {
@@ -1994,7 +2024,7 @@ impl PreviewUniforms {
         }
         let size = needed.next_power_of_two().min(limits.max_buffer_size);
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("preview layer uniforms"),
+            label: Some("layer uniforms"),
             size,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,

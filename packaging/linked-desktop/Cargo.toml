@@ -1,0 +1,65 @@
+# Separate binary workspace so neither application pulls the other into its build.
+[workspace]
+resolver = "3"
+
+[package]
+name = "craft-combined-desktop"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+filmcraft = { path = "../../apps/filmcraft", features = ["linked-preview"] }
+craft-gpu-link = { path = "../../../craft-libs/crates/gpu-link", features = ["host"] }
+wgpu = "30.0.1"
+effectcraft-linked-render = { path = "../../../effectcraft/crates/linked-render" }
+
+[patch."https://github.com/storytold/craft-libs"]
+craft-gpu-link = { path = "../../../craft-libs/crates/gpu-link" }
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+[profile.dev.package.filmcraft-dng]
+opt-level = 3
+[profile.dev.package.craft-audio]
+opt-level = 3
+[profile.dev.package.craft-video]
+opt-level = 3
+[profile.dev.package.filmcraft-audio-dsp]
+opt-level = 3
+
+[patch.crates-io]
+# BEGIN port-kit framework overrides
+krilla = { git = "https://github.com/storytold/craft-libs", rev = "9ed0b22e4e4187e1327f2c9a7180e8b2f7967e8d" }
+hayro = { git = "https://github.com/storytold/craft-libs", rev = "9ed0b22e4e4187e1327f2c9a7180e8b2f7967e8d" }
+hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "9ed0b22e4e4187e1327f2c9a7180e8b2f7967e8d" }
+hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "9ed0b22e4e4187e1327f2c9a7180e8b2f7967e8d" }
+hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "9ed0b22e4e4187e1327f2c9a7180e8b2f7967e8d" }
+hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "9ed0b22e4e4187e1327f2c9a7180e8b2f7967e8d" }
+hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "9ed0b22e4e4187e1327f2c9a7180e8b2f7967e8d" }
+linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "9ed0b22e4e4187e1327f2c9a7180e8b2f7967e8d" }
+vello_common = { git = "https://github.com/storytold/craft-libs", rev = "9ed0b22e4e4187e1327f2c9a7180e8b2f7967e8d" }
+vello_cpu = { git = "https://github.com/storytold/craft-libs", rev = "9ed0b22e4e4187e1327f2c9a7180e8b2f7967e8d" }
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui_glow = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui_extras = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "c4550042e06a4bb43b2c453464b21e247e295dff" }
+winit = { git = "https://github.com/storytold/winit.git", rev = "3fd7ae64762f82a73b78bd24f453f82c4291067d" }
+# END port-kit framework overrides

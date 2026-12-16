@@ -213,7 +213,7 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     #[cfg(not(target_arch = "wasm32"))]
     let predicted = if which == Which::Program {
         let active = playing && speed == 1.0 && use_gpu && !linked && !paused_for_export && app.ui.mode != crate::state::Mode::Export;
-        app.predicted_picture(key, last, active)
+        app.predicted_picture(key, last, rate.as_f64(), active)
             .and_then(|picture| app.bind_gpu_frame(key, picture.view, picture.size, std::time::Duration::ZERO, false).map(|(id, _)| id))
     } else {
         None

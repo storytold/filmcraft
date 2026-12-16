@@ -197,6 +197,30 @@ fn reject_nightly_cli_overrides(nightly: bool, launch: &Launch) {
     }
 }
 
+/// Run the normal desktop with a suite-provided composition source. The
+/// provider can capture a device cache or project selection. Only a weak
+/// reference survives desktop shutdown. No project can install a provider.
+#[cfg(all(windows, feature = "linked-preview"))]
+pub fn run_with_frame_source<F>(open: F) -> eframe::Result
+where
+    F: Fn(&std::path::Path, &eframe::wgpu::Adapter, &eframe::wgpu::Device, &eframe::wgpu::Queue) -> Result<craft_gpu_link::FrameSource, String>
+        + Send
+        + Sync
+        + 'static,
+{
+    use eframe::wgpu;
+    type Provider = dyn Fn(&std::path::Path, &wgpu::Adapter, &wgpu::Device, &wgpu::Queue) -> Result<craft_gpu_link::FrameSource, String> + Send + Sync;
+    static PROVIDER: OnceLock<std::sync::Weak<Provider>> = OnceLock::new();
+    let owner: Arc<Provider> = Arc::new(open);
+    if PROVIDER.set(Arc::downgrade(&owner)).is_err() {
+        return Err(eframe::Error::AppCreation("frame source already registered".into()));
+    }
+    run_with_renderer(|path, adapter, device, queue| {
+        let open = PROVIDER.get().and_then(std::sync::Weak::upgrade).ok_or("composition provider unavailable")?;
+        Ok(Box::new(open(path, adapter, device, queue)?))
+    })
+}
+
 /// Register a statically linked renderer before device creation. No project
 /// can choose code to load or replace a registered provider.
 #[cfg(all(windows, feature = "linked-preview"))]

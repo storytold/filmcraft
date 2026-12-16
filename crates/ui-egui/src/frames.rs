@@ -457,16 +457,23 @@ impl PlanCache {
     /// Estimate the cost of one upcoming plan from the largest completed plan in this
     /// window. A dissolve can use more inputs than either side. Ignore old shots after
     /// the cut, except for one display step while the current picture is still arriving.
-    fn peak_bytes(&self, key: FrameKey, dir: i64, step: i64, span: i64) -> usize {
-        self.map
-            .iter()
-            .filter_map(|(k, (_, _, bytes))| {
-                let offset = k.frame.saturating_sub(key.frame).saturating_mul(dir);
-                let same = *k == FrameKey { frame: k.frame, ..key };
-                (same && (-step..=span).contains(&offset)).then_some(*bytes)
-            })
-            .max()
-            .unwrap_or_default()
+    /// The same scan records nearby cache hits for this paint. Longer
+    /// shuttles outside the mask take the regular request path.
+    fn prefetch_window(&self, key: FrameKey, dir: i64, step: i64, span: i64) -> (usize, u64) {
+        let mut peak = 0;
+        let mut ready = 0;
+        for (k, (_, _, bytes)) in &self.map {
+            let offset = k.frame.saturating_sub(key.frame).saturating_mul(dir);
+            if (-step..=span).contains(&offset) && *k == (FrameKey { frame: k.frame, ..key }) {
+                peak = peak.max(*bytes);
+                ready |= Self::prefetch_bit(offset);
+            }
+        }
+        (peak, ready)
+    }
+
+    fn prefetch_bit(offset: i64) -> u64 {
+        if (1..u64::BITS as i64).contains(&offset) { 1_u64 << offset } else { 0 }
     }
 
     fn get(&mut self, k: &FrameKey) -> Option<Arc<GpuPlan>> {
@@ -688,6 +695,8 @@ impl Cache {
 pub struct FrameServer {
     shared: Arc<Shared>,
     plan_prefetch_budget: OnceLock<fn() -> usize>,
+    prediction_bytes: Arc<AtomicUsize>,
+    exporting: AtomicBool,
     pub pool: Arc<MediaPool>,
     pub services: Arc<dyn Services>,
     pub previews: Arc<PreviewStore>,
@@ -875,7 +884,38 @@ impl FrameServer {
     }
 
     pub(crate) fn playback_budget(&self) -> usize {
-        self.plan_prefetch_budget.get().map_or(usize::MAX, |read| read()).min(PlanCache::BUDGET)
+        if self.exporting.load(Ordering::Acquire) {
+            return 0;
+        }
+        let (held, limit) = self.cache_usage();
+        self.plan_prefetch_budget.get().map_or(usize::MAX, |read| read()).min(PlanCache::BUDGET).min(limit.saturating_sub(held))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn prediction_charge(&self) -> Arc<AtomicUsize> {
+        self.prediction_bytes.clone()
+    }
+
+    /// Keep the displayed frame. Release speculative decoder references when
+    /// export takes priority, even if the Program panel is currently hidden.
+    pub(crate) fn export_priority(&self, active: bool, shown: Option<FrameKey>) -> bool {
+        if self.exporting.swap(active, Ordering::AcqRel) == active || !active {
+            return false;
+        }
+        self.stop_prefetch();
+        let mut plans = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
+        let retained = shown.and_then(|key| plans.map.remove(&key).map(|p| (key, p)));
+        let released = std::mem::take(&mut plans.map);
+        let bytes = retained.as_ref().map_or(0, |(_, (_, _, bytes))| *bytes);
+        plans.evicted += released.len() as u64;
+        plans.evicted_bytes += plans.bytes.saturating_sub(bytes) as u64;
+        plans.bytes = bytes;
+        if let Some((key, entry)) = retained {
+            plans.map.insert(key, entry);
+        }
+        drop(plans);
+        drop(released);
+        true
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -950,7 +990,16 @@ impl FrameServer {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = workers;
-        Self { shared, plan_prefetch_budget: OnceLock::new(), pool, services, previews, repaint }
+        Self {
+            shared,
+            plan_prefetch_budget: OnceLock::new(),
+            prediction_bytes: Arc::default(),
+            exporting: AtomicBool::new(false),
+            pool,
+            services,
+            previews,
+            repaint,
+        }
     }
 
     /// The default number of frame workers for this machine.
@@ -1230,18 +1279,19 @@ impl FrameServer {
             prefetch_depth(speed)
         };
         let distance = |count: i64| lead.saturating_add((count - 1).saturating_mul(stride)).saturating_mul(step);
-        let ahead = if !preroll && matches!(key.target, Target::SequencePlan(..)) {
+        let (ahead, ready) = if !preroll && matches!(key.target, Target::SequencePlan(..)) {
             let remaining = if dir > 0 { last.saturating_sub(key.frame) } else { key.frame };
             let span = distance(requested).min(remaining);
             self.plan_prefetch_depth(key, dir, step, span, requested)
         } else {
-            requested
+            (requested, 0)
         };
+        let now = rate.tick_of(key.frame);
         if lead <= 1 || ahead == 0 {
             // the frame due now; once the clock runs, the frames before it are late
             self.request_job(FrameRequest {
                 key,
-                time: rate.tick_of(key.frame),
+                time: now,
                 scale,
                 project,
                 priority: 0,
@@ -1252,14 +1302,23 @@ impl FrameServer {
                 shown: true,
             });
         }
+        // The budget scan already saw cached GPU plans. Skip their extra
+        // cache and stats locks, but always retry misses and retire stale jobs.
+        let mut hits = 0_u64;
         for i in 0..ahead {
-            let f = key.frame + (lead + i * stride) * dir * step;
+            let offset = distance(i + 1);
+            let Some(f) = key.frame.checked_add(offset * dir) else { break };
             if (0..=last).contains(&f) {
+                if ready != 0 && ready & PlanCache::prefetch_bit(offset) != 0 {
+                    hits += 1;
+                    continue;
+                }
+                let time = rate.tick_of(f);
                 // forward play: frames before the playhead are late (reverse play skips nothing)
-                let late = (!preroll && dir > 0).then(|| rate.tick_of(f) - rate.tick_of(key.frame));
+                let late = (!preroll && dir > 0).then_some(time - now);
                 self.request_job(FrameRequest {
                     key: FrameKey { frame: f, ..key },
-                    time: rate.tick_of(f),
+                    time,
                     scale,
                     project,
                     priority: i as u32 + 1,
@@ -1271,13 +1330,24 @@ impl FrameServer {
                 });
             }
         }
+        if hits > 0 {
+            self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_hits += hits;
+        }
         let (target, rev, cur) = (key.target, key.revision, key.frame);
         let span = playback_span(lead, requested, stride, step, source_bound);
         // Frames rendered ahead stay cached until the playhead reaches them, even past the budget
         // (a frame larger than it, #5670): with `lead` > 1 none of them was asked for as shown.
         // Preroll keeps exactly the frames `preroll_ready` waits for, or it could never be ready.
         let waiting = preroll.then_some(preroll_step(speed));
-        self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).play(key, dir, span, waiting);
+        {
+            let mut cache = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+            // With a late start even the foreground request may be skipped,
+            // so no request_job call is guaranteed to have aged the cache.
+            if lead > 1 && hits > 0 {
+                cache.drop_stopped(Instant::now());
+            }
+            cache.play(key, dir, span, waiting);
+        }
         let behind = if source_bound { self.plan_lookback(key.target, rate.as_f64()) } else { 0 };
         let wanted = |k: &FrameKey, behind| keeps_playback_job(k.frame - cur, dir, span, behind);
         // Queued jobs of an older revision are dropped, but one already rendering a frame still
@@ -1308,9 +1378,11 @@ impl FrameServer {
 
     /// Reserve room for the playhead before scheduling speculative GPU plans.
     /// Sample the decoder outside the cache lock. No size history means a cold start.
-    fn plan_prefetch_depth(&self, key: FrameKey, dir: i64, step: i64, span: i64, requested: i64) -> i64 {
-        let budget = self.playback_budget();
-        let bytes = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).peak_bytes(key, dir, step, span);
+    fn plan_prefetch_depth(&self, key: FrameKey, dir: i64, step: i64, span: i64, requested: i64) -> (i64, u64) {
+        // Do not consume the same headroom for cached layer plans and
+        // already reserved Program scratch and output images.
+        let budget = self.playback_budget().saturating_sub(self.prediction_bytes.load(Ordering::Acquire));
+        let (bytes, ready) = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).prefetch_window(key, dir, step, span);
         let depth = if budget == 0 { 0 } else { budget.checked_div(bytes).map_or(requested, |slots| requested.min(slots.saturating_sub(1) as i64)) };
         let mut stats = self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner);
         stats.plan_prefetch_requested = requested;
@@ -1318,7 +1390,7 @@ impl FrameServer {
         stats.plan_prefetch_bytes = bytes;
         stats.plan_prefetch_budget_bytes = budget;
         stats.plan_prefetch_limited += u64::from(depth < requested);
-        depth
+        (depth, ready)
     }
 
     /// Whether playback can start at `key`: the next [`PREROLL_FRAMES`] frames (up to `last`)
@@ -2253,6 +2325,56 @@ mod tests {
             schedule(at);
             assert!(fs.shared.queue.lock().unwrap().iter().any(|j| j.key == key(at + 4 * dir)));
             assert!(fs.stats().plan_prefetch_depth > limited.plan_prefetch_depth);
+        }
+    }
+
+    #[test]
+    fn export_yields_the_plan_window_without_evicting_the_visible_frame() {
+        use super::{FrameServer, GpuPlan};
+        use filmcraft_render::plan::{DeviceCaps, FramePlan};
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let key = |frame| FrameKey { target: Target::SequencePlan(ItemId(1), DeviceCaps::ALL), frame, size: 1000, revision: 1, draft: false };
+        for frame in 0..4 {
+            let plan = FramePlan::Image(filmcraft_render::Image::new(4, 4));
+            fs.shared.plans.lock().unwrap().insert(key(frame), GpuPlan { prepared: filmcraft_gpu::prepare(&plan), plan });
+        }
+        fs.prediction_bytes.store(fs.playback_budget(), std::sync::atomic::Ordering::Release);
+        assert_eq!(fs.plan_prefetch_depth(key(1), 1, 1, 4, 3).0, 0);
+        assert!(fs.export_priority(true, Some(key(1))));
+        fs.prediction_bytes.store(0, std::sync::atomic::Ordering::Release);
+        assert_eq!(fs.playback_budget(), 0);
+        assert!(fs.get_plan(&key(1)).is_some());
+        assert!(fs.get_plan(&key(2)).is_none());
+        assert!(!fs.export_priority(false, None));
+        assert!(fs.plan_prefetch_depth(key(1), 1, 1, 4, 3).0 > 0);
+    }
+
+    #[test]
+    fn repeated_gpu_prefetch_retries_evicted_plans_and_never_aliases_distant_frames() {
+        use super::{FrameServer, GpuPlan};
+        use filmcraft_render::plan::{DeviceCaps, FramePlan};
+        use filmcraft_time::FrameRate;
+
+        let s = filmcraft_engine::Session::default();
+        for step in [4_i64, -4] {
+            let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+            let key =
+                |i: i64| FrameKey { target: Target::SequencePlan(ItemId(1), DeviceCaps::ALL), frame: 120 + step * i, size: 1000, revision: 1, draft: false };
+            for k in [key(0), key(1), FrameKey { revision: 0, ..key(2) }] {
+                let plan = FramePlan::Layers { width: 2, height: 2, layers: vec![] };
+                fs.shared.plans.lock().unwrap().insert(k, GpuPlan { prepared: filmcraft_gpu::prepare(&plan), plan });
+            }
+            let schedule = || fs.schedule_playback(key(0), FrameRate::FPS_24, 1.0, &s.project, step as f64, false);
+            schedule();
+            let requested = |i| fs.shared.queue.lock().unwrap().iter().any(|job| job.key == key(i));
+            assert!(!requested(1) && requested(2), "only an exact cached plan counts");
+            assert!(requested(17), "a hit four frames ahead cannot cover a miss 68 frames ahead");
+            assert_eq!(fs.stats().request_hits, 2, "foreground and one prediction");
+            fs.stop_prefetch();
+            fs.shared.plans.lock().unwrap().map.remove(&key(1));
+            schedule();
+            assert!(requested(1) && requested(2), "same playhead must retry evicted and cancelled predictions");
         }
     }
 

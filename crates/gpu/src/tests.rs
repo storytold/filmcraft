@@ -1124,7 +1124,7 @@ fn playback_worker_preserves_held_frames_without_pinning_decoder_surfaces() {
     let Some((device, queue)) = device() else { return };
     let mut monitor = GpuCompositor::new(&device, &queue);
     let mut worker = monitor.playback_worker();
-    let mut draw = |luma| {
+    let mut draw = |luma, blend| {
         let surface = Arc::new(Surface(Nv12Textures {
             device: device.clone(),
             y: monitor.plane_texture(4, 2, wgpu::TextureFormat::R8Unorm, &[luma; 8], 1),
@@ -1133,14 +1133,15 @@ fn playback_worker_preserves_held_frames_without_pinning_decoder_surfaces() {
         let source = Arc::downgrade(&surface);
         let frame =
             VideoFrame { width: 4, height: 2, data: PixelData::Nv12(surface), color: filmcraft_color::ColorInfo::REC709, par: (1, 1), pts: Default::default() };
-        let plan = FramePlan::Layers { width: 4, height: 2, layers: vec![PlanLayer::new(Arc::new(frame), Affine::IDENTITY, 1.0, Blend::Normal)] };
+        let plan = FramePlan::Layers { width: 4, height: 2, layers: vec![PlanLayer::new(Arc::new(frame), Affine::IDENTITY, 1.0, blend)] };
         let output = worker.composite_playback(&plan, &prepare(&plan));
+        assert_eq!(worker.backdrop.is_some(), blend.reads_destination(), "a plain shot should release the previous blend's canvas");
         drop(plan);
         assert!(source.upgrade().is_none(), "retaining the output must not pin the source");
         output
     };
-    let (dark, (w, h)) = draw(32);
-    let (light, size) = draw(210);
+    let (dark, (w, h)) = draw(32, Blend::Multiply);
+    let (light, size) = draw(210, Blend::Normal);
     assert_eq!(size, (w, h));
     worker.release_playback_frames();
     assert_eq!(worker.readback_stats(), (0, 0));

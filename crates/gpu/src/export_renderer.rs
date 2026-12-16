@@ -60,6 +60,13 @@ pub mod timing {
     static MAP_WAIT_NS: AtomicU64 = AtomicU64::new(0);
     static CONVERT_NS: AtomicU64 = AtomicU64::new(0);
     static FRAMES: AtomicU64 = AtomicU64::new(0);
+    static COMBINED_DRAWS: AtomicU64 = AtomicU64::new(0);
+
+    /// Layer draws recorded into the export output encoder. A later handoff
+    /// can still fail, so this counts recorded work rather than encoded frames.
+    pub(crate) fn combined_draw() {
+        COMBINED_DRAWS.fetch_add(1, Ordering::Relaxed);
+    }
 
     static PLANE_UPLOADS: AtomicU64 = AtomicU64::new(0);
     static UPLOADED_BYTES: AtomicU64 = AtomicU64::new(0);
@@ -190,6 +197,7 @@ pub mod timing {
         ("uploadedBytes", &UPLOADED_BYTES),
         ("reusedUploads", &UPLOAD_HITS),
         ("residentNv12Layers", &RESIDENT_LAYERS),
+        ("combinedExportDraws", &COMBINED_DRAWS),
         ("cpuTransitions", &CPU_TRANSITIONS),
         ("gpuTransitions", &GPU_TRANSITIONS),
         ("cpuAdjustments", &CPU_ADJUSTMENTS),

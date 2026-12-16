@@ -335,22 +335,20 @@ impl ExportRenderer {
                 Target::new(&c.device, w, h, format)?
             }
         };
-        if let (Some(t), Some(filter)) = (tick, self.filter.as_mut()) {
+        let mut enc = if let (Some(t), Some(filter)) = (tick, self.filter.as_mut()) {
             let start = Instant::now();
             let mut result = Err("missing composition".to_string());
             timing::render(c, |c| result = filter(c, plan, t));
             result.map_err(|e| log::error!("Linked export failed: {e}")).ok()?;
             timing::linked(w, h, start.elapsed());
+            c.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("filmcraft-yuv420-export") })
         } else {
-            timing::render(c, |c| {
-                c.render_plan(plan, None, true, false);
-            });
-        }
+            c.encode_export(plan, None)
+        };
         let (_, view, size) = c.output.as_ref()?;
         if *size != (w, h) {
             return None;
         }
-        let mut enc = c.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("filmcraft-yuv420-export") });
         c.resolve_export_rgba8(&mut enc)?;
         let source = target.converter.bind(&c.device, view);
         target.converter.draw(&mut enc, &source, &target.planes).ok()?;

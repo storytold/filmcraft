@@ -215,8 +215,16 @@ impl FilmcraftApp {
     pub(super) fn poll_jobs(&mut self, ctx: &egui::Context) -> Option<filmcraft_engine::Job> {
         use std::sync::atomic::Ordering;
         let running = self.session.jobs.iter().rev().find(|j| !j.progress.finished.load(Ordering::Relaxed)).cloned();
+        let exporting = crate::jobs::running_export(self).is_some() || self.session.export_queue.is_active();
+        let entering_export = self.frames.export_priority(exporting, self.gpu.as_ref().and_then(|gpu| gpu.last_key));
+        if entering_export {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(worker) = self.gpu.as_ref().and_then(|gpu| gpu.worker.as_ref()) {
+                worker.reset();
+            }
+        }
         #[cfg(all(windows, feature = "linked-preview"))]
-        self.prioritize_export(crate::jobs::running_export(self).is_some() || self.session.export_queue.is_active(), ctx);
+        self.prioritize_export(exporting, ctx);
         // Play after rendering previews.
         if let Some((id, from)) = self.watched_render
             && let Some(j) = self.session.jobs.iter().find(|j| j.id == id)

@@ -87,6 +87,21 @@ struct Slot {
     busy: Arc<AtomicBool>,
 }
 
+// A conversion or device handoff can discard the command buffer. The map
+// callback then drops without running, and its slot must still be reusable.
+struct Pending {
+    busy: Arc<AtomicBool>,
+    totals: Arc<Totals>,
+    passes: u64,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.totals.pending.fetch_sub(self.passes, Relaxed);
+        self.busy.store(false, Release);
+    }
+}
+
 pub(crate) struct Clock {
     set: wgpu::QuerySet,
     resolve: wgpu::Buffer,
@@ -193,25 +208,23 @@ impl<'a> Batch<'a> {
         Some(wgpu::RenderPassTimestampWrites { query_set: &clock.set, beginning_of_pass_write_index: Some(first), end_of_pass_write_index: Some(first + 1) })
     }
 
-    pub(crate) fn submit(self, queue: &wgpu::Queue, mut enc: wgpu::CommandEncoder) {
+    pub(crate) fn record(self, enc: &mut wgpu::CommandEncoder) {
         let (Some(clock), Some(slot)) = (self.clock, self.slot.filter(|_| self.used > 0)) else {
-            queue.submit([enc.finish()]);
             return;
         };
         let len = u64::from(self.used) * 8;
         enc.resolve_query_set(&clock.set, 0..self.used, &clock.resolve, 0);
         enc.copy_buffer_to_buffer(&clock.resolve, 0, &slot.buffer, 0, len);
-        queue.submit([enc.finish()]);
         let period = clock.period;
         let buf = slot.buffer.clone();
-        let busy = slot.busy.clone();
-        busy.store(true, Release);
+        slot.busy.store(true, Release);
         let passes = len / 16;
-        let t = clock.totals.clone();
+        let pending = Pending { busy: slot.busy.clone(), totals: clock.totals.clone(), passes };
         let frame = self.preview_frame;
-        t.pending.fetch_add(passes, Relaxed);
-        t.bytes.fetch_add(len, Relaxed);
-        slot.buffer.slice(..len).map_async(wgpu::MapMode::Read, move |status| {
+        pending.totals.pending.fetch_add(passes, Relaxed);
+        enc.map_buffer_on_submit(&slot.buffer, wgpu::MapMode::Read, ..len, move |status| {
+            let t = &pending.totals;
+            t.bytes.fetch_add(len, Relaxed);
             let mut good = 0;
             let (mut start, mut end) = (0, 0);
             if status.is_ok() {
@@ -238,8 +251,33 @@ impl<'a> Batch<'a> {
             }
             t.failed.fetch_add(passes - good, Relaxed);
             t.passes.fetch_add(good, Release);
-            t.pending.fetch_sub(passes, Relaxed);
-            busy.store(false, Release);
+            drop(pending);
         });
     }
+}
+
+#[test]
+fn discarded_export_draw_keeps_previous_pixels_and_releases_timestamp_slot() {
+    use crate::{Blend, FramePlan, GpuCompositor, PlanLayer, VideoFrame};
+    use filmcraft_geom::Affine;
+
+    let Some((device, queue)) = crate::blend_tests::device() else { return };
+    let mut gpu = GpuCompositor::new(&device, &queue);
+    gpu.layer_clock = Clock::new(&device, &queue);
+    let picture = |opacity| {
+        let frame = Arc::new(VideoFrame::rgba_f32(2, 2, vec![1.0; 16]));
+        let layer = PlanLayer::new(frame, Affine::IDENTITY, opacity, Blend::Normal);
+        FramePlan::Layers { width: 2, height: 2, layers: vec![layer] }
+    };
+    let initial = gpu.render_export_prepared(&picture(0.25), None).unwrap();
+    // Both abandoning a conversion and declining a completed device copy
+    // must release the optional query slot without submitting the draw.
+    drop(gpu.encode_export(&picture(0.5), None));
+    drop(gpu.encode_export(&picture(0.75), None).finish());
+    assert_eq!(gpu.read_accumulator().unwrap(), initial);
+    if let Some(clock) = &gpu.layer_clock {
+        assert!(clock.slots.iter().all(|slot| !slot.busy.load(Acquire)));
+    }
+    let next = gpu.render_export_prepared(&picture(1.0), None).unwrap();
+    assert!(next.2[0] > initial.2[0]);
 }
