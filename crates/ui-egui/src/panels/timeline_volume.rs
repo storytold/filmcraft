@@ -121,7 +121,7 @@ impl ClipLaneSpec {
 /// or an audio clip whose track currently displays a track-automation lane).
 pub(crate) fn active_lane(view: &TimelineView, seq: &Sequence, clip: ClipId) -> Option<ClipLaneSpec> {
     if let Some(tr) = seq.audio_tracks.iter().find(|t| t.item(clip).is_some()) {
-        if view.track_lanes.contains_key(&tr.id.0) {
+        if view.track_lanes.get(&tr.id.0).is_some_and(|lane| super::timeline_automation::has_lane(tr, lane)) {
             return None;
         }
         return Some(match view.audio_clip_lane(clip) {
@@ -143,7 +143,11 @@ fn param_of(it: &TrackItem, spec: ClipLaneSpec) -> Option<&Param> {
 }
 
 fn value_of_at(it: &TrackItem, spec: ClipLaneSpec, t: Tick) -> f64 {
-    param_of(it, spec).map_or(spec.default_value(), |p| p.f64_at(it.source_time_at(t)))
+    let mt = match spec {
+        ClipLaneSpec::VideoOpacity => it.effect_time_at(t),
+        ClipLaneSpec::AudioVolume | ClipLaneSpec::AudioPanner => it.source_time_at(t),
+    };
+    param_of(it, spec).map_or(spec.default_value(), |p| p.f64_at(mt))
 }
 
 fn level(it: &TrackItem) -> Option<&Param> {

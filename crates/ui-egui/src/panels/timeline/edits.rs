@@ -173,7 +173,7 @@ fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
             }
         }
         TimelineEdit::Line { owner, edit, .. } if volumes(app, *owner, edit, ctx.input(|i| i.modifiers.shift)) => {}
-        TimelineEdit::Line { owner, edit, .. } => line(app, *owner, edit),
+        TimelineEdit::Line { owner, edit, .. } => line(app, ctx, *owner, edit),
         _ => {}
     }
 }
@@ -518,20 +518,37 @@ fn volumes(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLine
 }
 
 /// A value line's gesture: the engine command that sets what the line shows, as one undo step.
-fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdit>) {
+fn line(app: &mut FilmcraftApp, ctx: &egui::Context, owner: LineOwner, event: &EditEvent<ValueLineEdit>) {
     let clip_spec = |app: &FilmcraftApp, clip: ClipId| app.session.active_sequence().and_then(|seq| timeline_volume::active_lane(&app.ui.timeline, seq, clip));
     match (owner, event) {
-        // a drag between two keyframes moves both by the change of the value under the pointer
+        // a drag between two keyframes moves both by the change of the value under the pointer,
+        // unless Cmd/Ctrl is held, in which case we insert and pull a single new keyframe at press time.
         (
             LineOwner::Clip(clip),
             EditEvent::Begin { id, before: craft::behavior::Mixed::Same(ValueLineEdit::Level { between: Some((a, b)), position, .. }), .. },
         ) => {
             if let Some(spec) = clip_spec(app, ClipId(clip.0)) {
-                let keys = app
-                    .session
-                    .active_sequence()
-                    .and_then(|seq| seq.find_item(ClipId(clip.0)))
-                    .map(|(_, it)| timeline_volume::keys_at_for(it, spec, &[*a, *b]));
+                let adding = ctx.input(|i| i.modifiers.command || i.modifiers.ctrl);
+                let press_x = ctx.input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos())).map(|p| p.x);
+                let keys = app.session.active_sequence().and_then(|seq| seq.find_item(ClipId(clip.0))).map(|(tr, it)| {
+                    if adding
+                        && let (Some(axis), Some(px)) = (app.tl.axis, press_x)
+                        && let Some(row) = app.tl.rows.iter().find(|r| r.track.0 == tr.0)
+                    {
+                        let at = axis.tick_at(px, row.lane_left).clamp(it.start, (it.end() - Tick(1)).max(it.start));
+                        let mt = it.effect_time_at(at);
+                        let existing = it
+                            .effect(spec.effect())
+                            .and_then(|e| e.param(spec.param()))
+                            .and_then(|p| p.keyframes.iter().find(|k| k.time == mt))
+                            .and_then(|k| k.value.as_f64());
+                        return match existing {
+                            Some(v) => vec![(mt, v)],
+                            None => vec![(at, f64::NAN)],
+                        };
+                    }
+                    timeline_volume::keys_at_for(it, spec, &[*a, *b])
+                });
                 app.line_grabs.insert(*id, (spec.value_at(*position), keys.unwrap_or_default()));
             }
         }
@@ -582,6 +599,24 @@ fn line(app: &mut FilmcraftApp, owner: LineOwner, event: &EditEvent<ValueLineEdi
         let Some((from, keys)) = event.id().and_then(|id| app.line_grabs.get(&id)).cloned() else { return };
         let key = gesture(format!("line:clip:{}:{}", clip.0, spec.key_suffix()));
         let delta = spec.value_at(*position) - from;
+        if let [(at, level)] = keys.as_slice()
+            && level.is_nan()
+        {
+            let value = spec.clamp(spec.value_at(*position));
+            let params = json!({"clip": clip.0, "effect": spec.effect(), "param": spec.param(), "time": at.0, "value": value});
+            match crate::value_edit::run(app, event, "effects.addKeyframe", params, &key) {
+                Ok(_) => {
+                    let mt = app.session.active_sequence().and_then(|seq| seq.find_item(ClipId(clip.0))).map(|(_, it)| it.effect_time_at(*at));
+                    if let (Some(id), Some(mt)) = (event.id(), mt)
+                        && let Some((_, grabbed)) = app.line_grabs.get_mut(&id)
+                    {
+                        *grabbed = vec![(mt, from)];
+                    }
+                }
+                Err(error) => app.ui.status = error,
+            }
+            return;
+        }
         for (time, level) in keys {
             let value = spec.clamp(level + delta);
             let params = json!({"clip": clip.0, "effect": spec.effect(), "param": spec.param(), "mediaTime": time.0, "value": value});
