@@ -24,6 +24,7 @@ use filmcraft_project::mixer::{
     FADER_MAX_DB, FADER_MIN_DB, LANE_MUTE, LANE_PAN, LANE_PAN51_CENTER, LANE_PAN51_LFE, LANE_PAN51_X, LANE_PAN51_Y, LANE_VOLUME, MASTER_STRIP,
 };
 use filmcraft_project::{AutomationMode, InputMap, Sequence, Track, TrackId};
+use filmcraft_render::mixer::Override;
 use filmcraft_time::format_time;
 use serde_json::{Value, json};
 
@@ -141,9 +142,14 @@ impl Ctx<'_> {
     }
 }
 
-/// The value a control shows: a held override, else the automation (or static value) at the playhead.
+/// The value a control shows: what playback hears at the playhead, i.e. a held override (ramping back to the automation
+/// after a Touch release), else the automation (or static value).
 fn shown(app: &FilmcraftApp, tr: &Track, lane: &str, now: filmcraft_time::Tick) -> f64 {
-    app.session.previews.live.get(tr.id, lane).map(|o| o.value).unwrap_or_else(|| tr.lane_value(lane, now))
+    shown_value(app.session.previews.live.get(tr.id, lane), now, tr.lane_value(lane, now))
+}
+
+fn shown_value(held: Option<Override>, now: filmcraft_time::Tick, auto: f64) -> f64 {
+    held.map_or(auto, |o| o.at(now, auto))
 }
 
 /// The DSP-backed audio effects that can go in an insert slot.
@@ -780,8 +786,8 @@ fn clip_strip(app: &mut FilmcraftApp, ui: &mut egui::Ui, acts: &std::cell::RefCe
     let mt = clip.map(|clip| clip.source_time_at(now));
     let vol = clip.and_then(|clip| clip.effect("volume")).map(|effect| effect.f64_at("level", mt.unwrap_or_default())).unwrap_or(0.0);
     let pan = clip.and_then(|clip| clip.effect("panner")).map(|effect| effect.f64_at("balance", mt.unwrap_or_default())).unwrap_or(0.0);
-    let vol = app.session.previews.live.get(tr.id, filmcraft_render::audio::CLIP_LANE_VOLUME).map(|held| held.value).unwrap_or(vol);
-    let pan = app.session.previews.live.get(tr.id, filmcraft_render::audio::CLIP_LANE_PAN).map(|held| held.value).unwrap_or(pan);
+    let vol = shown_value(app.session.previews.live.get(tr.id, filmcraft_render::audio::CLIP_LANE_VOLUME), now, vol);
+    let pan = shown_value(app.session.previews.live.get(tr.id, filmcraft_render::audio::CLIP_LANE_PAN), now, pan);
     let mode = filmcraft_engine::mixer::clip_mode(&app.session, tr.id);
     let keyframes = app.ui.clip_mixer_keyframes.contains(&tr.id.0);
     let gestures = app.session.mixrec.active();
@@ -934,5 +940,22 @@ impl ClipEdit<'_> {
         if !matches!(event, EditEvent::Begin { .. }) {
             acts.track(event);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shown_value;
+    use filmcraft_render::mixer::Override;
+    use filmcraft_time::Tick;
+
+    #[test]
+    fn shown_follows_automation_after_touch_release() {
+        let held = Some(Override { value: 1.0, release: Some((Tick(100), Tick(50))) });
+        assert_eq!(shown_value(held, Tick(100), 0.0), 1.0);
+        assert_eq!(shown_value(held, Tick(125), 0.0), 0.5);
+        assert_eq!(shown_value(held, Tick(150), 0.0), 0.0);
+        assert_eq!(shown_value(Some(Override { value: 1.0, release: None }), Tick(500), 0.0), 1.0);
+        assert_eq!(shown_value(None, Tick(500), 0.25), 0.25);
     }
 }
