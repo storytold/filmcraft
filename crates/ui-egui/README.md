@@ -3,6 +3,14 @@
 The egui frontend draws panels and dialogs, and dispatches project changes through the engine.
 Interactive controls keep stable automation ids regardless of the interface language.
 
+## Focused Edit commands
+
+Edit commands follow the focused panel. In the Project panel, Select All selects the items shown in the
+current view, Copy, Cut and Paste move Project items (Paste puts them in the shown bin), and Clear/Delete
+removes the Project selection or the selected bin; they do not change Timeline clips. A focused text field
+owns its normal text-editing commands. This routing also applies to the native macOS Edit menu, which
+receives its key equivalents before the panel sees a key press.
+
 ## Lined Script coverage
 
 Lined Script opens project items in tabs. Its internal Help tab appears when the last script closes and can be reopened from the question-mark menu. Practice edits and marks reset when the user leaves Help.
