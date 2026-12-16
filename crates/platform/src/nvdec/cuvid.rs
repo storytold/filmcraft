@@ -10,7 +10,7 @@ use super::ffi::{
     CUVID_PKT_ENDOFPICTURE, CUVID_PKT_ENDOFSTREAM, CUVID_PKT_TIMESTAMP, CUVIDDECODECAPS, CUVIDDECODECREATEINFO, CUVIDEOFORMAT, CUVIDPARSERDISPINFO,
     CUVIDPARSERPARAMS, CUVIDPICPARAMS, CUVIDPROCPARAMS, CUVIDSOURCEDATAPACKET, CreateDecoder, CreateVideoParser, DecodePicture, DestroyDecoder,
     DestroyVideoParser, GetDecoderCaps, MapVideoFrame, ParseVideoData, ShortRect, UnmapVideoFrame, cudaVideoChromaFormat_420, cudaVideoCodec_H264,
-    cudaVideoCreate_PreferCUVID, cudaVideoDeinterlaceMode_Weave, cudaVideoSurfaceFormat_NV12, cudaVideoSurfaceFormat_P016,
+    cudaVideoCodec_VP8, cudaVideoCreate_PreferCUVID, cudaVideoDeinterlaceMode_Weave, cudaVideoSurfaceFormat_NV12, cudaVideoSurfaceFormat_P016,
 };
 use crate::biplanar::{Biplanar, Geometry, to_frame};
 use crate::nvenc::device::Device;
@@ -332,15 +332,21 @@ unsafe extern "C" fn decode(data: *mut c_void, picture: *mut CUVIDPICPARAMS) -> 
             if state.decoder.is_null() || picture.is_null() {
                 return Err("NVDEC decode pointer or decoder is null".into());
             }
-            // A picture without bitstream data, or with slices past the end of it, is an error
-            // here and never reaches the driver.
+            // A picture without bitstream data, or (for the NAL codecs) with slices past the end
+            // of it, is an error here and never reaches the driver. Slice offsets mean nothing
+            // for VP8: its parser leaves them uninitialised (garbage past the picture end on
+            // Blackwell, varying between runs of the same stream) and cuvidDecodePicture
+            // ignores them, so they are not read at all there.
             let p = &*picture;
-            let offsets = if p.pSliceDataOffsets.is_null() || p.nNumSlices > MAX_SLICES {
+            let offsets = if state.codec == cudaVideoCodec_VP8 || p.pSliceDataOffsets.is_null() || p.nNumSlices > MAX_SLICES {
                 &[][..]
             } else {
                 std::slice::from_raw_parts(p.pSliceDataOffsets, p.nNumSlices as usize)
             };
-            if p.pBitstreamData.is_null() || p.nBitstreamDataLen == 0 || offsets.is_empty() || offsets.iter().any(|&o| o > p.nBitstreamDataLen) {
+            if p.pBitstreamData.is_null()
+                || p.nBitstreamDataLen == 0
+                || (state.codec != cudaVideoCodec_VP8 && (offsets.is_empty() || offsets.iter().any(|&o| o > p.nBitstreamDataLen)))
+            {
                 return Err("NVDEC parser returned a picture without valid bitstream data".into());
             }
             state.drain()?;
@@ -729,6 +735,36 @@ mod tests {
         picture.timestamp = -9;
         assert_eq!(state.display(&picture).unwrap(), 1);
         assert_eq!(state.pending.iter().map(|p| (p.picture_index, p.timestamp)).collect::<Vec<_>>(), vec![(0, 17), (1, -9)]);
+    }
+    #[test]
+    fn vp8_pictures_ignore_slice_offsets_but_nal_pictures_are_checked() {
+        // The stand-in decoder answers 999: reaching it (rather than the local
+        // validation) is what distinguishes the two codecs below.
+        let data = [1u8, 2, 3];
+        let offsets = [u32::MAX];
+        let mut picture: CUVIDPICPARAMS = CUVIDPICPARAMS {
+            PicWidthInMbs: 40,
+            FrameHeightInMbs: 23,
+            CurrPicIdx: 0,
+            field_pic_flag: 0,
+            bottom_field_flag: 0,
+            second_field: 0,
+            nBitstreamDataLen: 3,
+            pBitstreamData: data.as_ptr(),
+            nNumSlices: 1,
+            pSliceDataOffsets: offsets.as_ptr(),
+        };
+        for (codec, expected) in
+            [(cudaVideoCodec_VP8, "cuvidDecodePicture failed (999)"), (cudaVideoCodec_H264, "NVDEC parser returned a picture without valid bitstream data")]
+        {
+            let mut state = test_state();
+            state.codec = codec;
+            state.decoder = ptr::dangling_mut::<c_void>();
+            // SAFETY: picture and state are exclusive live test values for the call; the
+            // stand-in decode touches neither, and the offsets outlive it.
+            assert_eq!(unsafe { decode(ptr::from_mut(&mut state).cast(), &mut picture) }, 0);
+            assert_eq!(state.error.as_deref(), Some(expected), "codec {codec}");
+        }
     }
     unsafe extern "C" fn test_unmap_ok(_: *mut c_void, _: u64) -> i32 {
         0
