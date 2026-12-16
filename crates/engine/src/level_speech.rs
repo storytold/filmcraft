@@ -367,6 +367,8 @@ struct Ear<'a> {
     heard: Option<&'a RefCell<HashMap<String, Option<(Level, Vec<f32>)>>>>,
     /// The pool the sources come from: what was heard of a clip is the sound of its file as the pool read it then.
     pool: &'a crate::media_pool::MediaPool,
+    /// What the pool opens files with, to ask it which file supplies a clip's audio.
+    services: &'a dyn crate::Services,
 }
 
 impl Ear<'_> {
@@ -375,15 +377,16 @@ impl Ear<'_> {
     /// one clip is never remembered without an envelope it is later asked for.
     fn listen(&self, item: &TrackItem, envelope: bool) -> Option<(Level, Vec<f32>)> {
         let Some(heard) = self.heard else { return self.render(item, envelope) };
-        // everything the render reads of the clip and of its track, and which reading of its file it plays: a file
-        // read again after it changed on disk or a relink (the pool's generation), and proxies switched on or off (the
-        // pool reads a proxy's audio then), are another sound under the same project
+        // everything the render reads of the clip and of its track, and which reading of which file it plays: a file
+        // read again after it changed on disk or a relink (the pool's generation), and the file the pool takes the
+        // audio from now (a proxy while proxies are on and it opens, else the original: a proxy that could not be
+        // opened and opens later is tried again by the pool) are another sound under the same project
         let Ok(clip) = serde_json::to_string(item) else { return self.render(item, envelope) };
         let media = self.project.resolve_media(item.item).map_or(item.item, |(owner, _, _)| owner);
         let read = self.pool.source_generation(media);
-        let proxies = self.pool.use_proxies();
+        let audio = self.pool.source_and_audio_path(self.project, item.item, self.services).map(|(_, path)| path).unwrap_or_default();
         let key = format!(
-            "{clip}|{read}|{proxies}|{:?}|{:?}|{:?}|{}|{}|{:?}",
+            "{clip}|{read}|{audio}|{:?}|{:?}|{:?}|{}|{}|{:?}",
             self.track.kind, self.track.channels, self.track.mixer.input_map, self.sr, self.mono, self.reading
         );
         if let Some(known) = heard.borrow().get(&key) {
@@ -738,8 +741,18 @@ fn level_speech(s: &mut Session, p: &Value) -> Result<Value> {
             if let Ok(mono) = x.heard {
                 // with its envelope, whatever the strength: the dialog opens without one, and a strength set
                 // there makes its curve from this render instead of listening to the clip again
-                x.level = Ear { project: &s.project, track: x.track, sr, sources: &provider, mono, reading, heard: heard_before, pool: &s.media }
-                    .listen(x.item, true);
+                x.level = Ear {
+                    project: &s.project,
+                    track: x.track,
+                    sr,
+                    sources: &provider,
+                    mono,
+                    reading,
+                    heard: heard_before,
+                    pool: &s.media,
+                    services: &*s.services,
+                }
+                .listen(x.item, true);
             }
         }
         let speech: Vec<f64> = probes.iter().filter_map(|x| x.level.as_ref()).map(|(l, _)| l.lufs).filter(|l| *l >= SPEECH_FLOOR_LUFS).collect();
@@ -772,7 +785,7 @@ fn level_speech(s: &mut Session, p: &Value) -> Result<Value> {
                 rows.push(row);
                 continue;
             }
-            let ear = Ear { project: &s.project, track, sr, sources: &provider, mono, reading, heard: heard_before, pool: &s.media };
+            let ear = Ear { project: &s.project, track, sr, sources: &provider, mono, reading, heard: heard_before, pool: &s.media, services: &*s.services };
             let (curve, curved) = plan_curve(&ear, item, &ask, env);
             // with a curve the gain is worked out from the level the clip plays at with it
             let heard_at = curved.as_ref().unwrap_or(&level);

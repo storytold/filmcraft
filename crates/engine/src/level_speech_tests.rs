@@ -571,6 +571,35 @@ fn a_file_read_again_is_listened_to_again() {
     assert!(gain < quiet_gain - 6.0, "the louder recording gets less gain than the quiet one was planned: {gain} dB against {quiet_gain} dB");
 }
 
+/// With proxies on, a proxy that cannot be opened falls back to the original and is tried again at the next read. Once
+/// it opens, the clip plays the proxy's sound under the same project and the same proxies setting: the run listens to
+/// it again instead of reusing what was heard of the original.
+#[test]
+fn a_proxy_that_opens_later_is_listened_to_again() {
+    let dir = std::env::temp_dir().join(format!("fc-level-speech-late-proxy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, proxy, away) = (dir.join("quiet.wav"), dir.join("loud.wav"), dir.join("loud.away"));
+    std::fs::write(&file, &*stereo_wav(&speech(4.0, 0.1, |_| true))).unwrap();
+    std::fs::write(&proxy, &*stereo_wav(&speech(4.0, 0.8, |_| true))).unwrap();
+    let mut s = session(2, "Standard");
+    let media = crate::commands::import_streamed(&mut s, &file.to_string_lossy(), None).unwrap();
+    s.execute("media.attachProxies", json!({"item": media.0, "path": proxy.to_string_lossy()})).unwrap();
+    let r = s.execute("timeline.place", json!({"item": media.0, "audioTrack": "A1", "seconds": 0.0})).unwrap();
+    let clip = r["clips"][0].as_u64().unwrap();
+    let measured = |s: &mut Session| num(&s.execute(CMD, json!({"clips": [clip], "dryRun": true})).unwrap()["clips"][0], "measuredLufs");
+    let original = measured(&mut s);
+    // the proxy cannot be opened while proxies are switched on: the original plays
+    std::fs::rename(&proxy, &away).unwrap();
+    s.media.set_use_proxies(true);
+    let fell_back = measured(&mut s);
+    assert!((fell_back - original).abs() < 0.5, "premise: the original is read while the proxy cannot be opened: {original} {fell_back}");
+    // it can again, and nothing else changed
+    std::fs::rename(&away, &proxy).unwrap();
+    let now = measured(&mut s);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(now > fell_back + 10.0, "the louder proxy is heard once it opens: {fell_back} -> {now}");
+}
+
 /// Setting a strength after the dialog opened (its first plan has none) listens only to the clips with their new
 /// curve: the clips as they are were heard already.
 #[test]

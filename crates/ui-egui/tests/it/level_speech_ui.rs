@@ -181,6 +181,23 @@ fn level_speech_lists_again_when_proxies_are_switched() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Another sequence opened while the dialog is open (here by automation): its clips are not the ones listed, so the
+/// dialog closes, as it does for another project.
+#[test]
+fn level_speech_closes_when_another_sequence_opens() {
+    let (mut s, ids) = session(&[("quiet", 0.1), ("loud", 0.8)]);
+    let first = s.state.active_sequence.unwrap().0;
+    let second = s.execute("file.newSequence", json!({"name": "other", "audio": 2, "video": 1})).unwrap()["sequence"].clone();
+    s.execute("sequence.open", json!({"item": first})).unwrap();
+    s.execute("timeline.select", json!({"clips": ids, "add": false, "toggle": false})).unwrap();
+    let mut d = Driver::on(s);
+    d.menu("clip.levelSpeech");
+    assert!(d.dialog_open(), "premise: Level Speech is open");
+    d.exec("sequence.open", json!({"item": second}));
+    d.frames(3);
+    assert!(!d.dialog_open(), "the dialog closed with the sequence it listed");
+}
+
 /// A session with one selected clip of two phrases, the second 6 dB quieter after a pause: with a strength it gets
 /// level points.
 fn two_phrases() -> Session {

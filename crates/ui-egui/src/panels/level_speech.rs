@@ -1,6 +1,7 @@
 //! Level Speech… (Clip ▸ Audio Options): a hosted form around `clip.levelSpeech`. It opens with a
 //! dry run of the selected clips, lists what each clip would get (or why it is left alone), measures
-//! again when a value or the project changes, and OK runs the command for exactly the clips it opened for.
+//! again when a value or the project changes, closes when another sequence or project is opened, and OK runs the
+//! command for exactly the clips it opened for.
 //!
 //! Above its values the dialog has a presets row: the built-in targets and the presets the user saved, which
 //! `clip.levelSpeech.presets`, `.savePreset` and `.deletePreset` list and store in the preferences. A pick sets the
@@ -176,6 +177,8 @@ struct LevelSpeechForm {
     clips: Vec<u64>,
     /// The document those clips are of: another project opened meanwhile closes the dialog.
     epoch: u64,
+    /// The sequence those clips are in: another sequence opened meanwhile (by automation) closes the dialog too.
+    sequence: Option<filmcraft_engine::project::ItemId>,
     /// The values the list was made from.
     made_from: Values,
     /// The project the list was made of: an edit made while the dialog is open (by automation) makes the list again,
@@ -224,7 +227,7 @@ fn store_preset(app: &mut FilmcraftApp, event: NamedPresetEvent<String>, values:
 
 impl FormOwner for LevelSpeechForm {
     fn each_pass(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, form: &mut HostedParamDialog) -> ActionDone {
-        if app.session.document_epoch != self.epoch {
+        if app.session.document_epoch != self.epoch || app.session.state.active_sequence != self.sequence {
             return ActionDone::Close;
         }
         let values = self.values(form.fields());
@@ -325,6 +328,7 @@ pub(crate) fn open(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<Value,
     let owner = LevelSpeechForm {
         clips,
         epoch: app.session.document_epoch,
+        sequence: app.session.state.active_sequence,
         made_from,
         made_of: Arc::downgrade(&app.session.project),
         made_with_proxies: app.session.media.use_proxies(),
