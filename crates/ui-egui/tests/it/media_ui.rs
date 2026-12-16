@@ -629,6 +629,34 @@ fn make_offline_acts_on_the_clips_the_dialog_opened_for() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Link Media ▸ Search with no folder typed searched nothing: its message asks for a folder, not the message of a
+/// folder searched in vain.
+#[test]
+fn link_media_search_without_folder_asks_for_one() {
+    let root = tmp_dir("link-no-folder");
+    let path = moved_project(&root);
+    let empty = root.join("Empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(6);
+    let dialog = d.dialog_id("linkMedia").expect("Link Media is open");
+    let search_in = |d: &mut Driver, folder: &str| {
+        d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "folder", "value": folder}));
+        d.click("linkMedia.search");
+        d.frames(3);
+        let inspect = d.ok("ui.inspect", json!({}));
+        let link = inspect["dialogs"].as_array().and_then(|open| open.iter().find(|one| one["key"] == "linkMedia")).cloned();
+        link.and_then(|link| link["fields"]["message"].as_str().map(str::to_owned)).unwrap_or_default()
+    };
+    let none_found = search_in(&mut d, &empty.to_string_lossy());
+    let no_folder = search_in(&mut d, "");
+    assert!(!none_found.is_empty() && !no_folder.is_empty(), "both searches say something: {none_found:?}, {no_folder:?}");
+    assert_ne!(no_folder, none_found, "no folder is not told as a folder with no match");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// #111: Link Media ▸ Locate… relinks the selected clip instead of importing it.
 #[test]
 fn locate_relinks_instead_of_importing() {

@@ -721,6 +721,8 @@ fn finish(host: &craft::ui::shell::WindowDialogs, mut update: Update) {
 
 fn run_link_request(app: &mut FilmcraftApp, request: RelinkRequest<u64>, mut params: Value, slot: Located) -> Update {
     match request {
+        // No folder was typed: nothing was searched, so the dialog asks for one instead of saying nothing matched.
+        RelinkRequest::Search { folder, .. } if folder.is_empty() => Update { message: Some(tl!("Choose a folder to search.").into()), ..Update::default() },
         RelinkRequest::Search { key, folder, exact_names, .. } => {
             params["folder"] = json!(folder);
             params["item"] = json!(key);
