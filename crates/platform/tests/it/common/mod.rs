@@ -3,7 +3,6 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use filmcraft_codecs::{DecodedFrame, VideoDecoder};
 use filmcraft_frame::PixelData;
@@ -12,6 +11,29 @@ use filmcraft_isobmff::SampleEntry;
 /// NVENC sessions are a limited resource on consumer GPUs, and the encoder counters are
 /// process-wide: one NVENC test at a time across every module of the binary.
 pub static NVENC_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// AMD AMF's HEVC probe. AMF is compiled on Windows only, while the NVENC tests run on
+/// 64-bit Linux too (#1648), so the Linux build of these tests must not name the module.
+#[cfg(target_os = "windows")]
+pub fn amf_hevc_available() -> bool {
+    filmcraft_platform::amf::hevc_available()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn amf_hevc_available() -> bool {
+    false
+}
+
+/// AMD AMF's HDR HEVC probe, or false where AMF is not compiled.
+#[cfg(target_os = "windows")]
+pub fn amf_hevc_hdr_available() -> bool {
+    filmcraft_platform::amf::hevc_hdr_available()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn amf_hevc_hdr_available() -> bool {
+    false
+}
 
 /// The parity fixtures: (file, ffmpeg arguments). B-frames everywhere (reordering), a 360-line
 /// picture (coded 368: cropping), two GOPs or more (seeks), and an open-GOP HEVC stream (CRA with
@@ -84,17 +106,7 @@ pub fn dir() -> PathBuf {
 
 /// Generate `name` with `ffmpeg -y -v error <args> <out>` (cached).
 pub fn fixture(ff: &Path, name: &str, args: &[&str]) -> Option<PathBuf> {
-    let out = dir().join(name);
-    filmcraft_testkit::fixtures::generate(&out, |tmp| {
-        let st = Command::new(ff).args(["-y", "-v", "error"]).args(args).arg(tmp).stdin(Stdio::null()).status();
-        match st {
-            Ok(s) if s.success() => true,
-            other => {
-                eprintln!("fixture {name}: ffmpeg failed: {other:?}");
-                false
-            }
-        }
-    })
+    filmcraft_testkit::fixtures::generate_with_ffmpeg(ff, &dir().join(name), args)
 }
 
 /// The fixture by name.

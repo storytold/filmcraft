@@ -30,7 +30,7 @@ struct Recorder {
 impl Recorder {
     fn new(count: usize) -> Self {
         let g = Geometry { crop: (0, 0, 2, 2), bits: 8, color: Default::default(), par: (1, 1) };
-        let frame = biplanar::to_frame(&Biplanar { luma: &[128; 4], chroma: &[128; 2], stride: 2, rows: 2 }, &g).unwrap();
+        let frame = biplanar::to_frame(&Biplanar { luma: &[128; 4], chroma: &[128; 2], stride: 2, chroma_stride: 2, rows: 2 }, &g).unwrap();
         Self { ids: (0..count as u32).map(|i| 0x100 + i).collect(), decoded: vec![false; count], pictures: 0, frame }
     }
 }
@@ -125,6 +125,18 @@ impl Accel for Recorder {
         }
         self.decoded[target] = true;
         self.pictures += 1;
+        Ok(())
+    }
+
+    fn decode_vp8(
+        &mut self,
+        _target: usize,
+        _pic: &ffi::VAPictureParameterBufferVP8,
+        _iq: &ffi::VAIQMatrixBufferVP8,
+        _prob: &ffi::VAProbabilityDataBufferVP8,
+        _slice: &ffi::VASliceParameterBufferVP8,
+        _data: &[u8],
+    ) -> Result<(), String> {
         Ok(())
     }
 

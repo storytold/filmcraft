@@ -1,8 +1,9 @@
 # filmcraft-interchange
 
 Timeline interchange for FilmCraft: CMX 3600 EDL, Final Cut Pro 7 XML (xmeml), FCPXML,
-OpenTimelineIO, AAF and OMF import and export, plus Avid ALE. Layer L2: no file I/O; media
-references are strings and audio essence is supplied by the caller (the engine).
+OpenTimelineIO, AAF and OMF import and export, plus Avid ALE, and Premiere Pro project (`.prproj`)
+import through craft-libs' `craft-prproj`. Layer L2: no file I/O; media references are strings and
+audio essence is supplied by the caller (the engine).
 
 ## Specifications
 
@@ -23,7 +24,8 @@ read off files it exports, never from the application itself.
 | WAVE / AIFF | Microsoft RIFF WAVE; Apple AIFF 1.3 | — | embedded and separate audio files |
 | FCPXML | Apple [FCPXML Document Type Definition](https://developer.apple.com/documentation/professional-video-applications/document-type-definition) | 1.10 (2021) | standalone `video` asset references, source selection and clip timing |
 
-The other formats' editions are listed in the module docs (`edl`, `fcp7`, `fcpxml`, `otio`, `ale`).
+Final Cut Pro 7 XML (`xmeml` versions 4 and 5) is read and written by `craft_timeline::fcp7`.
+The other formats' editions are listed in the module docs (`edl`, `fcpxml`, `otio`, `ale`).
 
 **Invariant — Unicode media URLs:** file URL prefix probes must not panic when their byte boundary
 falls inside a UTF-8 character. Timeline importers use the shared converter; `tests/it/file_urls.rs`
@@ -68,6 +70,14 @@ available images and exposes missing paths through Link Media; saving and reopen
 Effect-backed generators and video sources other than the default `srcID="1"` are skipped with a
 warning.
 
+## FCPXML spatial conform
+
+`adjust-conform` says how a clip's picture is scaled into the sequence frame before its
+`adjust-transform` (#2218). A missing element means `fit`, so FCPXML import sets the clip's
+scale-to-frame-size flag for `fit` and clears it for `none` (native pixels); `fill` has no
+equivalent yet, so it is reported and imported as `fit`. Export writes `<adjust-conform type="none"/>`
+for a clip without the flag. `tests/it/fcpxml_conform.rs` covers each case and a round trip of random flags.
+
 ## Nested sequences
 
 For the formats Premiere Pro exports (FCP7 XML, OTIO, EDL, AAF, OMF) a nested sequence is written
@@ -108,7 +118,7 @@ OMF carries no video at all.
 
 ## Tests
 
-- `src/otio.rs` (unit tests): OTIO repeats a nested sequence for every use, so compound clips that each hold
+- `craft_timeline::otio` (craft-libs unit tests): OTIO repeats a nested sequence for every use, so compound clips that each hold
   several uses of the next are exponential (a 3 KB FCPXML nested 12 deep made the export run for minutes and grow to
   gigabytes). After 25 000 clips written inside nested sequences the rest are gaps, with one warning; an ordinary
   project is far below that and unchanged.
