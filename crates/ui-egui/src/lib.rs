@@ -431,10 +431,15 @@ pub struct FilmcraftApp {
     /// The sequence whose view `ui.timeline` holds, and that view as it was last exchanged with
     /// `session.state.timeline_views` (see `sync_timeline_view`).
     timeline_view_of: Option<filmcraft_engine::project::ItemId>,
+    timeline2_view_of: Option<filmcraft_engine::project::ItemId>,
     /// Files dropped on the dock's floating windows last frame; the dock area reports them after
     /// the panels have drawn, so they are imported next frame.
     window_files: Vec<craft::ui::runtime::drag::OsFile>,
     timeline_view_last: Option<filmcraft_engine::project::SequenceView>,
+    timeline2_view_last: Option<filmcraft_engine::project::SequenceView>,
+    /// Last `session.state.active_sequence` observed by the UI, so external `sequence.open` /
+    /// `file.newSequence` changes update the focused timeline pane's pin when both timelines show.
+    pub(crate) last_active_sequence_seen: Option<filmcraft_engine::project::ItemId>,
     /// The Timeline's setup as it was last read from or written to its file (see `keep_timeline_setup`); `None` before it
     /// is read.
     timeline_setup: Option<state::TimelineSetup>,
@@ -443,6 +448,15 @@ pub struct FilmcraftApp {
     pub fps: f32,
     last_time: f64,
     pub tl: panels::timeline::TlState,
+    /// Second Timeline panel session state (independent layout rows, axis, clip index and preview).
+    pub tl2: panels::timeline::TlState,
+    /// Live cross-sequence clip drag hover preview between `Timeline` and `Timeline2`.
+    pub(crate) cross_drag: Option<panels::timeline::CrossDragState>,
+    /// Active clip-move gesture source `(pane, seq_id, dragged_clips)` so vertical-only drags into
+    /// the opposite Timeline still refresh `cross_drag` even when `ClipEdit::Move` deduplicates.
+    pub(crate) cross_move_source: Option<(PanelKind, filmcraft_project::ItemId, Vec<craft::timeline::ClipId>)>,
+    /// Sequence tab drag-to-split state: `(source_pane, dragged_seq, prev_seq_on_source_pane)`.
+    pub(crate) tab_split_drag: Option<(PanelKind, filmcraft_project::ItemId, Option<filmcraft_project::ItemId>)>,
     /// The audio meters' levels per strip.
     pub meters: std::collections::HashMap<u64, Vec<craft::audio::ui::meter::ChannelLevel>>,
     /// Text ▸ Search: the project-wide transcript search running for the current query.

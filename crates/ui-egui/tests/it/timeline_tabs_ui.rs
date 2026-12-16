@@ -167,3 +167,190 @@ fn a_reopened_project_shows_its_tabs_as_they_were_left() {
     assert_eq!(e.view(), left_main);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Two visible timelines (stacked): switching focus routes Program & active sequence, `ui.set`
+/// resolves `timeline2.sequence` before focusing, `sequence.open` updates the focused pane, and
+/// dragging clips from Timeline to Timeline2 previews, overwrites, inserts, rejects locked tracks,
+/// and falls back to a same-pane move if released back over the source pane.
+#[test]
+fn second_timeline_focus_sequence_open_and_cross_sequence_clip_drag() {
+    use filmcraft_project::ClipId;
+    use filmcraft_ui_egui::dock::{LayoutExt as _, PanelKind};
+
+    let mut d = <Driver as Launch>::open(demo_session(), with_snapshots(builder().with_size(egui::vec2(1600.0, 1100.0))));
+    let seq1 = d.active();
+    let rate = d.app().session.sequence_rate();
+    // Prepare two adjacent clips with a transition on seq1 V1 + linked audio on A1.
+    let (v0, v1, cut_t) = {
+        let q = d.app().session.project.sequence(ItemId(seq1)).unwrap();
+        let c0 = &q.video_tracks[0].items[0];
+        let c1 = &q.video_tracks[0].items[1];
+        (c0.id, c1.id, c0.end().0)
+    };
+    d.exec("playhead.set", json!({"time": cut_t}));
+    d.exec("sequence.applyVideoTransition", json!({"clip": v0.0, "effect": "cross_dissolve", "edge": "out"}));
+    d.exec("playhead.set", json!({"time": rate.tick_of(24).0}));
+
+    // Create seq2 with an existing clip on V1, and seq3 for `ui.set` / `sequence.open` checks.
+    let seq2 = d.new_sequence("Assembly");
+    let media_item = d.app().session.project.items.values().find(|i| i.has_video() && i.as_media().is_some()).map(|i| i.id).unwrap();
+    let existing_id = ClipId(
+        d.exec("timeline.place", json!({"item": media_item.0, "time": rate.tick_of(24).0, "duration": rate.tick_of(48).0}))["clips"][0].as_u64().unwrap(),
+    );
+    let existing_start0 = d.app().session.project.sequence(ItemId(seq2)).unwrap().find_item(existing_id).unwrap().1.start;
+    d.exec("playhead.set", json!({"time": rate.tick_of(72).0}));
+    let seq3 = d.new_sequence("Extra");
+
+    // Open Second Timeline, pin seq1 in Timeline and seq2 in Timeline2.
+    d.ok("ui.panel.show", json!({"panel": "Timeline2"}));
+    d.frames(3);
+    assert!(d.app().ui.dock.is_visible(PanelKind::Timeline2));
+
+    // `ui.set` with both `focused: "Timeline2"` and `timeline2.sequence: seq3` must activate seq3 directly.
+    d.ok("ui.set", json!({"focused": "Timeline2", "timeline": {"sequence": seq1}, "timeline2": {"sequence": seq3}}));
+    d.frames(3);
+    assert_eq!(d.app().ui.focused, PanelKind::Timeline2);
+    assert_eq!(d.active(), seq3, "ui.set resolved timeline2.sequence before activating Timeline2");
+
+    // `sequence.open` while both timelines are visible updates the focused pane instead of being hidden.
+    d.exec("sequence.open", json!({"item": seq2}));
+    d.frames(3);
+    assert_eq!(d.active(), seq2);
+    assert_eq!(d.app().timeline_pane_sequence(PanelKind::Timeline2), Some(ItemId(seq2)), "sequence.open updated focused Timeline2");
+    assert_eq!(d.app().timeline_pane_sequence(PanelKind::Timeline), Some(ItemId(seq1)), "Timeline kept seq1");
+
+    // Switching focus back and forth routes Program/active_sequence and preserves per-sequence playheads.
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.frames(3);
+    assert_eq!(d.active(), seq1);
+    assert_eq!(d.app().session.playhead(), rate.tick_of(24));
+    d.ok("ui.set", json!({"focused": "Timeline2"}));
+    d.frames(3);
+    assert_eq!(d.active(), seq2);
+    assert_eq!(d.app().session.playhead(), rate.tick_of(72));
+
+    // Prepare cross-sequence drag from Timeline (v0 + v1) onto Timeline2 V1.
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.exec("timeline.select", json!({"clips": [v0.0, v1.0]}));
+    d.frames(3);
+    let src_before = d.app().session.project.sequence(ItemId(seq1)).unwrap().clone();
+    let dst_before = d.app().session.project.sequence(ItemId(seq2)).unwrap().clone();
+
+    let v0_r = d.rect(&format!("timeline.clip.{}", v0.0)).expect("v0 rect in Timeline");
+    let from = egui::pos2((v0_r[0] + v0_r[2] * 0.5) as f32, (v0_r[1] + v0_r[3] * 0.5) as f32);
+    let dst_v1_id = d.app().session.project.sequence(ItemId(seq2)).unwrap().video_tracks[0].id;
+    let tl2_v1_row = d.app().tl2.rows.iter().find(|r| r.track.0 == dst_v1_id.0).expect("Timeline2 V1 row").clone();
+    let to = egui::pos2(tl2_v1_row.lane_left + 80.0, tl2_v1_row.visible.center().y);
+
+    // 1. Overwrite drag with mid-drag hover preview check (1 press + 8 move steps = 9 passes).
+    d.ok("ui.drag", json!({"from": {"x": from.x, "y": from.y}, "to": {"x": to.x, "y": to.y}, "steps": 8, "hold": true}));
+    d.frames(12);
+    assert!(d.has(&format!("timeline2.crossDropPreview.{}", v0.0)), "hover preview appeared on Timeline2");
+    d.ok("ui.release", json!({"button": "left", "x": to.x, "y": to.y}));
+    d.frames(4);
+    assert_eq!(*d.app().session.project.sequence(ItemId(seq1)).unwrap(), src_before, "source sequence untouched");
+    {
+        let status = d.app().ui.status.clone();
+        let last_undo = d.app().session.history.undo.last().map(|u| u.0.clone());
+        let dst = d.app().session.project.sequence(ItemId(seq2)).unwrap();
+        assert!(
+            dst.video_tracks[0].items.len() >= 2,
+            "copied clips landed on seq2 V1 (v_len={}, a_len={}, unchanged={}, last_undo={last_undo:?}, status={status:?})",
+            dst.video_tracks[0].items.len(),
+            dst.audio_tracks[0].items.len(),
+            *dst == dst_before,
+        );
+        assert!(!dst.video_tracks[0].transitions.is_empty(), "internal transition preserved");
+        assert_eq!(dst.audio_tracks[0].items.len(), 2, "linked audio partners copied");
+    }
+    d.exec("edit.undo", json!({}));
+    assert_eq!(*d.app().session.project.sequence(ItemId(seq2)).unwrap(), dst_before, "one undo restores destination");
+
+    // 2. Cmd-drag (insert): ripples existing clip right instead of overwriting.
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.exec("timeline.select", json!({"clips": [v0.0, v1.0]}));
+    d.frames(3);
+    d.ok("ui.drag", json!({"from": {"x": from.x, "y": from.y}, "to": {"x": to.x, "y": to.y}, "steps": 8, "modifiers": {"command": true}}));
+    d.frames(14);
+    assert_eq!(*d.app().session.project.sequence(ItemId(seq1)).unwrap(), src_before, "source untouched on Cmd-drop");
+    {
+        let dst = d.app().session.project.sequence(ItemId(seq2)).unwrap();
+        let (_, moved_existing) = dst.find_item(existing_id).expect("existing clip survived Cmd-insert");
+        assert!(moved_existing.start > existing_start0, "Cmd-drop rippled existing clip right");
+    }
+    d.exec("edit.undo", json!({}));
+    assert_eq!(*d.app().session.project.sequence(ItemId(seq2)).unwrap(), dst_before, "one undo restores Cmd-insert");
+
+    // 3. Locked destination track rejects cross-sequence drop with zero project/history mutation.
+    let dst_v1_track = d.app().session.project.sequence(ItemId(seq2)).unwrap().video_tracks[0].id;
+    d.ok("ui.set", json!({"focused": "Timeline2"}));
+    d.exec("timeline.setTrack", json!({"track": dst_v1_track.0, "locked": true}));
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.exec("timeline.select", json!({"clips": [v0.0, v1.0]}));
+    d.frames(3);
+    let proj_locked = d.app().session.project.clone();
+    let undo_locked = d.app().session.history.undo.len();
+    d.ok("ui.drag", json!({"from": {"x": from.x, "y": from.y}, "to": {"x": to.x, "y": to.y}, "steps": 8, "hold": true}));
+    d.frames(12);
+    assert!(!d.has(&format!("timeline2.crossDropPreview.{}", v0.0)) && d.has("timeline2.crossDropRejected"), "locked destination shows rejected indicator");
+    d.ok("ui.release", json!({"button": "left", "x": to.x, "y": to.y}));
+    d.frames(4);
+    assert_eq!(*d.app().session.project, *proj_locked, "locked drop mutates nothing");
+    assert_eq!(d.app().session.history.undo.len(), undo_locked, "locked drop adds no undo step");
+
+    // 4. Hovering over Timeline2 then returning back to Timeline before release resolves as a
+    // same-pane move rather than committing to Timeline2.
+    d.ok("ui.set", json!({"focused": "Timeline2"}));
+    d.exec("timeline.setTrack", json!({"track": dst_v1_track.0, "locked": false}));
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.exec("timeline.select", json!({"clips": [v1.0]}));
+    d.frames(3);
+    let dst_before_return = d.app().session.project.sequence(ItemId(seq2)).unwrap().clone();
+    let v1_start0 = d.app().session.project.sequence(ItemId(seq1)).unwrap().find_item(v1).unwrap().1.start;
+    let v1_r = d.rect(&format!("timeline.clip.{}", v1.0)).unwrap();
+    let f1 = egui::pos2((v1_r[0] + v1_r[2] * 0.5) as f32, (v1_r[1] + v1_r[3] * 0.5) as f32);
+    let back = egui::pos2(f1.x + 30.0, f1.y);
+    d.ok("ui.drag", json!({"from": {"x": f1.x, "y": f1.y}, "to": {"x": to.x, "y": to.y}, "steps": 6, "hold": true}));
+    d.frames(10);
+    d.ok("ui.move", json!({"x": back.x, "y": back.y}));
+    d.frames(2);
+    d.ok("ui.release", json!({"button": "left", "x": back.x, "y": back.y}));
+    d.frames(4);
+    let v1_start1 = d.app().session.project.sequence(ItemId(seq1)).unwrap().find_item(v1).unwrap().1.start;
+    assert!(v1_start1 > v1_start0, "returning over source resolved same-pane move: {v1_start0:?} -> {v1_start1:?}");
+    assert_eq!(*d.app().session.project.sequence(ItemId(seq2)).unwrap(), dst_before_return, "seq2 untouched after returning over source");
+}
+
+#[test]
+fn dragging_a_sequence_tab_downward_splits_second_timeline() {
+    use filmcraft_ui_egui::dock::{LayoutExt as _, PanelKind};
+    let mut d = Driver::new();
+    let seq1 = d.active();
+    let seq2 = d.new_sequence("Selects");
+    // Focus seq1 first, then drag seq2's tab down onto the bottom half of the Timeline.
+    d.click(&format!("timeline.tab.{seq1}"));
+    d.frames(3);
+    assert!(!d.app().ui.dock.contains(&PanelKind::Timeline2));
+
+    let tab = d.rect(&format!("timeline.tab.{seq2}")).unwrap();
+    let tl = d.rect("panel.Timeline").unwrap();
+    let from_x = tab[0] + tab[2] * 0.5;
+    let from_y = tab[1] + tab[3] * 0.5;
+    let to_x = tl[0] + tl[2] * 0.5;
+    let to_y = tl[1] + tl[3] * 0.80;
+    d.ok("ui.drag", json!({"from": {"x": from_x, "y": from_y}, "to": {"x": to_x, "y": to_y}, "steps": 10}));
+    d.frames(5);
+
+    assert!(d.app().ui.dock.is_visible(PanelKind::Timeline2), "Second Timeline should open on drop");
+    assert_eq!(d.app().ui.timeline1_sequence, Some(seq1), "Timeline 1 should keep the original sequence");
+    assert_eq!(d.app().ui.timeline2_sequence, Some(seq2), "Timeline 2 should show the dragged sequence");
+
+    // Dragging a tab from Timeline2's strip must NOT overwrite Timeline 1's sequence.
+    let tab2 = d.rect(&format!("timeline2.tab.{seq1}")).unwrap();
+    d.ok(
+        "ui.drag",
+        json!({"from": {"x": tab2[0] + tab2[2] * 0.5, "y": tab2[1] + tab2[3] * 0.5}, "to": {"x": tab2[0] + tab2[2] * 0.5, "y": tab2[1] + 120.0}, "steps": 8}),
+    );
+    d.frames(4);
+    assert_eq!(d.app().ui.timeline1_sequence, Some(seq1), "Timeline 1 sequence untouched when dragging from Timeline2");
+}

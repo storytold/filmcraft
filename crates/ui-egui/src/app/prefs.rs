@@ -172,49 +172,84 @@ impl FilmcraftApp {
     /// - and takes over a view that was changed in the session (by a command or the control
     ///   channel).
     pub(super) fn sync_timeline_view(&mut self) {
-        let Some(active) = self.session.state.active_sequence else {
-            self.timeline_view_of = None;
-            return;
-        };
-        let stored = self.session.state.timeline_views.get(&active).copied();
-
-        let v = &mut self.ui.timeline;
-        let shown = filmcraft_engine::project::SequenceView {
-            pps: v.time.points_per_second,
-            scroll: v.time.start.seconds(),
-            v_scroll: v.v_scroll,
-            a_scroll: v.a_scroll,
-            video_track_h: v.video_track_h,
-            audio_track_h: v.audio_track_h,
-        };
-        let show = |v: &mut state::TimelineView, s: filmcraft_engine::project::SequenceView| {
-            v.time = craft::timeline::TimeView::new(filmcraft_time::Tick::from_seconds_f64(s.scroll), s.pps);
-            (v.v_scroll, v.a_scroll, v.video_track_h, v.audio_track_h) = (s.v_scroll, s.a_scroll, s.video_track_h, s.audio_track_h);
-            (v.fit_requested, v.fit_empty) = (false, None);
-        };
-        if self.timeline_view_of != Some(active) {
-            self.timeline_view_of = Some(active);
-            match stored.and_then(|s| s.checked()) {
-                Some(s) => {
-                    show(v, s);
-                    self.timeline_view_last = Some(s);
-                }
-                None => {
-                    (v.v_scroll, v.a_scroll) = (0.0, 0.0);
-                    (v.fit_requested, v.fit_empty) = (true, None);
-                    self.timeline_view_last = None;
+        use crate::dock::LayoutExt as _;
+        // Detect an external change to `active_sequence` (e.g. `file.newSequence` or `sequence.open`
+        // without an event) while both timelines are visible and update the active timeline pane's
+        // pin so the newly opened sequence is actually displayed.
+        if self.session.state.active_sequence != self.last_active_sequence_seen {
+            self.last_active_sequence_seen = self.session.state.active_sequence;
+            if let Some(active) = self.session.state.active_sequence
+                && self.ui.dock.is_visible(crate::dock::PanelKind::Timeline2)
+            {
+                let pane = if self.ui.focused.is_timeline() { self.ui.focused } else { self.ui.last_timeline };
+                match pane {
+                    crate::dock::PanelKind::Timeline2 => self.ui.timeline2_sequence = Some(active.0),
+                    _ => self.ui.timeline1_sequence = Some(active.0),
                 }
             }
-        } else if v.fit_requested {
-            // the panel has not fitted the sequence yet: nothing to keep
-        } else if self.timeline_view_last != Some(shown) {
-            self.session.state.timeline_views.insert(active, shown);
-            self.timeline_view_last = Some(shown);
-        } else if let Some(s) = stored.filter(|s| *s != shown).and_then(|s| s.checked()) {
-            show(v, s);
-            self.timeline_view_last = Some(s);
-            self.session.state.timeline_views.insert(active, s);
         }
+        let seq1 = self.timeline_pane_sequence(crate::dock::PanelKind::Timeline);
+        sync_one_timeline_view(&mut self.session.state.timeline_views, &mut self.ui.timeline, &mut self.timeline_view_of, &mut self.timeline_view_last, seq1);
+        if self.ui.dock.is_visible(crate::dock::PanelKind::Timeline2) {
+            let seq2 = self.timeline_pane_sequence(crate::dock::PanelKind::Timeline2);
+            sync_one_timeline_view(
+                &mut self.session.state.timeline_views,
+                &mut self.ui.timeline2,
+                &mut self.timeline2_view_of,
+                &mut self.timeline2_view_last,
+                seq2,
+            );
+        }
+    }
+}
+
+fn sync_one_timeline_view(
+    views: &mut std::collections::BTreeMap<filmcraft_engine::project::ItemId, filmcraft_engine::project::SequenceView>,
+    v: &mut state::TimelineView,
+    view_of: &mut Option<filmcraft_engine::project::ItemId>,
+    view_last: &mut Option<filmcraft_engine::project::SequenceView>,
+    seq: Option<filmcraft_engine::project::ItemId>,
+) {
+    let Some(active) = seq else {
+        *view_of = None;
+        return;
+    };
+    let stored = views.get(&active).copied();
+    let shown = filmcraft_engine::project::SequenceView {
+        pps: v.time.points_per_second,
+        scroll: v.time.start.seconds(),
+        v_scroll: v.v_scroll,
+        a_scroll: v.a_scroll,
+        video_track_h: v.video_track_h,
+        audio_track_h: v.audio_track_h,
+    };
+    let show = |v: &mut state::TimelineView, s: filmcraft_engine::project::SequenceView| {
+        v.time = craft::timeline::TimeView::new(filmcraft_time::Tick::from_seconds_f64(s.scroll), s.pps);
+        (v.v_scroll, v.a_scroll, v.video_track_h, v.audio_track_h) = (s.v_scroll, s.a_scroll, s.video_track_h, s.audio_track_h);
+        (v.fit_requested, v.fit_empty) = (false, None);
+    };
+    if *view_of != Some(active) {
+        *view_of = Some(active);
+        match stored.and_then(|s| s.checked()) {
+            Some(s) => {
+                show(v, s);
+                *view_last = Some(s);
+            }
+            None => {
+                (v.v_scroll, v.a_scroll) = (0.0, 0.0);
+                (v.fit_requested, v.fit_empty) = (true, None);
+                *view_last = None;
+            }
+        }
+    } else if v.fit_requested {
+        // the panel has not fitted the sequence yet: nothing to keep
+    } else if *view_last != Some(shown) {
+        views.insert(active, shown);
+        *view_last = Some(shown);
+    } else if let Some(s) = stored.filter(|s| *s != shown).and_then(|s| s.checked()) {
+        show(v, s);
+        *view_last = Some(s);
+        views.insert(active, s);
     }
 }
 
