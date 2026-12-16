@@ -611,10 +611,11 @@ mod tests {
 
     #[test]
     fn mask_tracking_prefers_inner_subject_over_edge_distractor() {
-        // The 68px mask has a 43.52px core radius; at t=1 the patch's nearest point is 49px away,
-        // inside the mask but outside the core, while the 31px-radius subject stays inside it.
-        let a = Prepared::new(frame_with_edge_distractor_at(0.0, 225.0));
-        let b = Prepared::new(frame_with_edge_distractor_at(1.0, 225.0));
+        // The 68px mask has a 43.52px core radius; at t=1 the patch's nearest point is 54px away,
+        // inside the mask but outside the core and 7×7 gradient footprint, while the 31px-radius
+        // subject stays inside the core.
+        let a = Prepared::new(frame_with_edge_distractor_at(0.0, 230.0));
+        let b = Prepared::new(frame_with_edge_distractor_at(1.0, 230.0));
         let region = circle(Vec2::new(150.0, 120.0), 68.0);
         let expected = Affine::translate(2.0, -1.0);
         let core = mask_core_features(a.base(), &region);
