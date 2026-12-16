@@ -261,7 +261,10 @@ fn parse_uncompressed_header(data: &[u8], session_size: (u32, u32), header: &mut
         info.refresh_frame_context = r.read_flag().map_err(decode_err)?;
         info.frame_parallel_decoding_mode = r.read_flag().map_err(decode_err)?;
     }
-    info.frame_context_idx = r.read_bits(2).map_err(decode_err)? as u8;
+    // The coded index is ignored on key, intra-only and error resilient frames: they use
+    // context 0, and the driver loads and saves its probabilities at the index it is given.
+    let coded_context_idx = r.read_bits(2).map_err(decode_err)? as u8;
+    info.frame_context_idx = if frame_type == 0 || info.intra_only || error_resilient_mode { 0 } else { coded_context_idx };
 
     // setup_past_independence (7.2): key frames, intra-only frames and error resilient frames
     // start from fresh loop filter deltas and segmentation features. The segmentation
@@ -535,8 +538,8 @@ fn segment_params(info: &FrameInfo, bit_depth: u32) -> [VASegmentParameterVP9; 8
             level = if features.abs_delta { data } else { level + data };
             level = level.clamp(0, 63);
         }
-        // nShift follows the segment's level, not the frame's.
-        let scale = 1i32 << (level >> 5);
+        // nShift follows the frame's level, not the segment's, as in libvpx.
+        let scale = 1i32 << (info.lf.level >> 5);
         for (reference, levels) in param.filter_level.iter_mut().enumerate() {
             for (mode, filter) in levels.iter_mut().enumerate() {
                 let mut lvl = level;
@@ -923,6 +926,62 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn vp9_context_index_is_ignored_on_independent_frames() {
+        use filmcraft_bitstream::BitWriter;
+        // Every header codes context index 3; only a plain inter frame may use it.
+        let parse = |key: bool, intra_only: bool, error_resilient: bool| {
+            let mut w = BitWriter::new();
+            w.write_bits(2, 2); // frame marker
+            w.write_bits(0, 3); // profile 0, not show_existing_frame
+            w.write_bit(!key); // frame_type
+            w.write_bit(!intra_only); // show_frame: intra_only is coded only when not shown
+            w.write_bit(error_resilient);
+            if !key {
+                if intra_only {
+                    w.write_bit(true); // intra_only
+                }
+                if !error_resilient {
+                    w.write_bits(0, 2); // reset_frame_context
+                }
+            }
+            if key || intra_only {
+                w.write_bits(0x49_83_42, 24); // frame sync code
+            }
+            if key {
+                w.write_bits(0, 4); // color_space, color_range
+            } else {
+                w.write_bits(0xFF, 8); // refresh_frame_flags
+            }
+            if key || intra_only {
+                w.write_bits(63, 16); // width - 1
+                w.write_bits(63, 16); // height - 1
+            } else {
+                w.write_bits(0, 12); // reference indices and sign biases
+                w.write_bit(true); // size taken from the first reference
+            }
+            w.write_bit(false); // render_size
+            if !key && !intra_only {
+                w.write_bits(0b01, 2); // no high precision MV, switchable filter
+            }
+            if !error_resilient {
+                w.write_bits(0b10, 2); // refresh_frame_context, no frame parallel mode
+            }
+            w.write_bits(3, 2); // frame_context_idx
+            w.write_bits(0, 10); // loop filter level, sharpness, delta_enabled
+            w.write_bits(0, 11); // base_q_idx and no deltas
+            w.write_bits(0, 2); // no segmentation, tile rows log2
+            w.write_bits(1, 16); // header_size_in_bytes
+            let mut sample = w.finish();
+            sample.push(0xAA); // the compressed header
+            parse_uncompressed_header(&sample, (64, 64), &mut HeaderState::default()).unwrap().frame_context_idx
+        };
+        assert_eq!(parse(false, false, false), 3, "inter frame");
+        assert_eq!(parse(true, false, false), 0, "key frame");
+        assert_eq!(parse(false, true, false), 0, "intra-only frame");
+        assert_eq!(parse(false, false, true), 0, "error resilient inter frame");
+    }
+
+    #[test]
     fn vp9_colour_config_reserved_bit_must_be_zero() {
         use filmcraft_bitstream::BitWriter;
         // Profiles 1 and 3 code a reserved bit after the subsampling flags (6.2.2), in both
@@ -1115,14 +1174,15 @@ pub(crate) mod tests {
 
     #[test]
     fn vp9_segment_filter_level_shifts_the_deltas_by_the_segment_level() {
-        // Frame level 20 is below 32, but segment 1's level 40 is not: its deltas double.
+        // Despite the test's name, the shift comes from the frame's level, as in libvpx and the
+        // software decoder: segment 1's level 40 is past 32, but the frame's 20 is not.
         let mut seg = SegInfo { enabled: true, ..Default::default() };
         seg.features.enabled[1][SEG_LVL_ALT_LF] = true;
         seg.features.data[1][SEG_LVL_ALT_LF] = 20;
         let lf = LoopFilter { level: 20, delta_enabled: true, ref_deltas: [1, 0, -1, -1], mode_deltas: [0, 0], ..Default::default() };
         let params = segment_params(&FrameInfo { lf, seg, ..Default::default() }, 8);
-        assert_eq!(params[1].filter_level[0][0], 42, "level 40, intra delta 1 doubled");
-        assert_eq!(params[1].filter_level[2][0], 38, "level 40, golden delta -1 doubled");
+        assert_eq!(params[1].filter_level[0][0], 41, "level 40, intra delta 1 counts once");
+        assert_eq!(params[1].filter_level[2][0], 39, "level 40, golden delta -1 counts once");
         assert_eq!(params[0].filter_level[0][0], 21, "segment 0 stays at level 20: delta counts once");
     }
 
