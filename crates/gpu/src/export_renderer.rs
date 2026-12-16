@@ -107,17 +107,27 @@ pub struct ExportRenderer {
 
 impl ExportRenderer {
     /// The off-screen device, or `None` when this host has no usable adapter or this build no
-    /// wgpu backend.
+    /// wgpu backend. The device is shared by the whole process and opened by whichever
+    /// constructor runs first: a process that hands frames to a hardware encoder must call
+    /// [`new_with_shared_device`](Self::new_with_shared_device) before any `new()`, or the
+    /// device is opened without that interoperability and stays so.
     pub fn new() -> Option<Self> {
-        Self::new_with_shared_device(|_, _| None)
+        Self::open(None)
     }
 
     /// Let the caller try opening the export device with hardware encoder interoperability.
-    /// If that fails, the same adapter is opened normally and exports use host pixels.
+    /// If that fails, the same adapter is opened normally and exports use host pixels. Only the
+    /// first constructor call of the process opens the device; when `new()` ran first, the
+    /// device is already open without the interoperability, and a warning says so.
     pub fn new_with_shared_device(open: fn(&wgpu::Adapter, &wgpu::DeviceDescriptor<'_>) -> Option<(wgpu::Device, wgpu::Queue)>) -> Option<Self> {
-        // `None` is kept too: a machine without an adapter does not search again on every export
-        static SHARED: std::sync::OnceLock<Option<(wgpu::Instance, wgpu::Device, wgpu::Queue, bool)>> = std::sync::OnceLock::new();
-        let (instance, device, queue, shared_with_encoder) = SHARED
+        Self::open(Some(open))
+    }
+
+    fn open(open: Option<fn(&wgpu::Adapter, &wgpu::DeviceDescriptor<'_>) -> Option<(wgpu::Device, wgpu::Queue)>>) -> Option<Self> {
+        // `None` is kept too: a machine without an adapter does not search again on every export.
+        // The last field says whether the call that opened the device offered an opener.
+        static SHARED: std::sync::OnceLock<Option<(wgpu::Instance, wgpu::Device, wgpu::Queue, bool, bool)>> = std::sync::OnceLock::new();
+        let (instance, device, queue, shared_with_encoder, offered) = SHARED
             .get_or_init(|| {
                 // This crate selects no backend itself. A caller that enables none has no GPU
                 // to offer, and `Instance::default()` panics there.
@@ -141,7 +151,7 @@ impl ExportRenderer {
                 let adapter = crate::adapter::pick(&adapters, None, power_preference).ok()?;
                 log::info!("export rendering on {} ({:?})", adapter.get_info().name, adapter.get_info().backend);
                 let desc = wgpu::DeviceDescriptor { required_features: crate::optional_features(&adapter), ..Default::default() };
-                let (device, queue, shared_with_encoder) = match open(&adapter, &desc) {
+                let (device, queue, shared_with_encoder) = match open.and_then(|open| open(&adapter, &desc)) {
                     Some((device, queue)) => (device, queue, true),
                     None => {
                         let (device, queue) = pollster::block_on(adapter.request_device(&desc)).ok()?;
@@ -152,10 +162,13 @@ impl ExportRenderer {
                 // send the remaining frames to the CPU instead.
                 device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| mark_device_failed(&format!("GPU error: {e}"))));
                 device.set_device_lost_callback(|reason, msg| mark_device_failed(&format!("GPU device lost ({reason:?}): {msg}")));
-                Some((instance, device, queue, shared_with_encoder))
+                Some((instance, device, queue, shared_with_encoder, open.is_some()))
             })
             .as_ref()?
             .clone();
+        if open.is_some() && !offered {
+            log::warn!("the export device was opened before the encoder's opener was offered, so frames go to the encoder through host memory");
+        }
         if device_failed() {
             return None;
         }

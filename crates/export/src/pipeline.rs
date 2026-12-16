@@ -313,12 +313,17 @@ impl Pipeline {
             && let Some(pool) = pool
         {
             let asked = web_time::Instant::now();
-            let frame = pool
+            // One renderer, one lock wait: a renderer that declines the resident picture draws
+            // the host picture while it is still held.
+            let (frame, host) = pool
                 .with(|r| {
                     crate::note_lock_wait(asked.elapsed());
-                    r.render_gpu_rgba8(&self.project, self.seq, t, self.opts, sources)
+                    match r.render_gpu_rgba8(&self.project, self.seq, t, self.opts, sources) {
+                        Some(frame) => (Some(frame), None),
+                        None => (None, r.render_rgba8(&self.project, self.seq, t, self.opts, sources)),
+                    }
                 })
-                .flatten();
+                .unwrap_or((None, None));
             match frame {
                 Some(GpuRgba8Render::Resident(frame)) if frame.dimensions() == (self.w, self.h) => return Frame::Resident(frame),
                 // already rendered on the CPU while planning: use it, do not render it again
@@ -327,7 +332,15 @@ impl Pipeline {
                         return Frame::Pixels(rgba, Vec::new());
                     }
                 }
-                _ => {}
+                Some(GpuRgba8Render::Resident(_)) => {}
+                None => {
+                    if let Some(rgba) = self.direct_rgba8(host) {
+                        return Frame::Pixels(rgba, Vec::new());
+                    }
+                    // no renderer drew it: the CPU reference does, without taking a renderer again
+                    let (rgba, hdr) = self.pixels(t, sources, None);
+                    return Frame::Pixels(rgba, hdr);
+                }
             }
         }
         let (rgba, hdr) = self.pixels(t, sources, pool);

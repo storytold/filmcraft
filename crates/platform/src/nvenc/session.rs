@@ -250,6 +250,10 @@ pub struct Session {
 
 // SAFETY: an encoder session and its buffers are driver objects used from one thread at a time (the
 // session is `&mut`-driven); Direct3D is free-threaded, and NVENC takes an explicit CUDA context.
+// The GPU transfer (Linux) holds raw CUDA and Vulkan pointers, a `Cell` for its unsettled state and
+// wgpu objects; it is only reached through `&mut self`, so one thread at a time, and every call
+// into the CUDA driver first makes the transfer's context current on the calling thread, so the
+// thread that last used the session does not matter.
 unsafe impl Send for Session {}
 
 /// A readable form of a driver status.

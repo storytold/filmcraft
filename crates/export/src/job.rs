@@ -118,8 +118,9 @@ struct Ahead {
 /// Render frames `f..end` in parallel. `None` when a source was not ready for one of them (the
 /// pending flag, taken after every frame because it is per thread): the batch is incomplete and
 /// must be rendered again.
-/// `prepare` (the encoder's [`VideoEncoder::prepare_ahead`]) then works on each frame, numbered
-/// from `f0` like [`EncoderFrame::index`].
+/// `prepare` (the encoder's [`VideoEncoder::prepare_ahead`]) then works on each frame that is
+/// host pixels, numbered from `f0` like [`EncoderFrame::index`]; a frame that stays resident on
+/// the GPU skips it.
 fn render_batch(
     pipe: &Pipeline,
     f: i64,

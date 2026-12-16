@@ -29,23 +29,37 @@ pub(super) fn enabled() -> bool {
 }
 
 /// Select the ordinary export adapter with the extensions needed for CUDA sharing, if supported.
+/// `None` when the export device cannot be shared with the encoder; the reason is logged, unless
+/// the handoff is switched off or the adapter is not NVIDIA's.
 pub fn open_device(adapter: &wgpu::Adapter, desc: &wgpu::DeviceDescriptor<'_>) -> Option<(wgpu::Device, wgpu::Queue)> {
-    if !enabled() || adapter.get_info().vendor != 0x10de {
-        return None;
+    match try_open_device(adapter, desc) {
+        Ok(opened) => opened,
+        Err(reason) => {
+            log::info!("NVENC GPU input is off, the export device is not shared with the encoder: {reason}");
+            None
+        }
     }
-    let cuda_uuid = Device::new().ok()?.uuid().ok()?;
+}
+
+/// `Ok(None)` when this adapter is not meant for the handoff, `Err` when it was and could not be opened.
+fn try_open_device(adapter: &wgpu::Adapter, desc: &wgpu::DeviceDescriptor<'_>) -> Result<Option<(wgpu::Device, wgpu::Queue)>> {
+    if !enabled() || adapter.get_info().vendor != 0x10de {
+        return Ok(None);
+    }
+    let cuda_uuid =
+        Device::new().map_err(|e| format!("opening the encoder's CUDA device: {e}"))?.uuid().map_err(|e| format!("reading the CUDA device id: {e}"))?;
     // SAFETY: the live Vulkan adapter supplies its instance and physical device. Only
     // advertised extensions are added, without removing wgpu's features or extensions.
     unsafe {
-        let hal = adapter.as_hal::<Vulkan>()?;
+        let hal = adapter.as_hal::<Vulkan>().ok_or("the export adapter is not Vulkan")?;
         let instance = hal.shared_instance().raw_instance();
         let physical = hal.raw_physical_device();
         if physical_uuid(instance, physical) != cuda_uuid {
-            return None;
+            return Err("the export adapter is not the GPU the encoder uses".into());
         }
-        let extensions = instance.enumerate_device_extension_properties(physical).ok()?;
-        if EXTENSIONS.iter().any(|name| !extensions.iter().any(|ext| ext.extension_name_as_c_str().ok() == Some(*name))) {
-            return None;
+        let extensions = instance.enumerate_device_extension_properties(physical).map_err(|e| format!("listing the Vulkan device extensions: {e}"))?;
+        if let Some(missing) = EXTENSIONS.iter().find(|name| !extensions.iter().any(|ext| ext.extension_name_as_c_str().ok() == Some(**name))) {
+            return Err(format!("the Vulkan device lacks {}", missing.to_string_lossy()));
         }
         let open = hal
             .open_with_callback(
@@ -60,9 +74,9 @@ pub fn open_device(adapter: &wgpu::Adapter, desc: &wgpu::DeviceDescriptor<'_>) -
                     }
                 })),
             )
-            .ok()?;
+            .map_err(|e| format!("opening the Vulkan device: {e}"))?;
         drop(hal);
-        adapter.create_device_from_hal::<Vulkan>(open, desc).ok()
+        adapter.create_device_from_hal::<Vulkan>(open, desc).map(Some).map_err(|e| format!("wrapping the Vulkan device: {e}"))
     }
 }
 
@@ -253,8 +267,22 @@ impl Drop for Allocation {
     }
 }
 
+/// Wait for one submission. The render pool shares this queue and may have a long backlog of
+/// frames ahead of the copy, so a slow queue is waited out, in short polls up to
+/// `QUEUE_WAIT_LIMIT`; giving up early would turn the GPU handoff off for the rest of the
+/// export although nothing had failed. Only a queue that stays stuck for the whole limit is an
+/// error.
 fn wait_for(device: &wgpu::Device, submission: wgpu::SubmissionIndex) -> Result<()> {
-    device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(std::time::Duration::from_secs(3)) }).map(|_| ()).map_err(message)
+    const POLL: std::time::Duration = std::time::Duration::from_secs(3);
+    const QUEUE_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+    let started = std::time::Instant::now();
+    loop {
+        match device.poll(wgpu::PollType::Wait { submission_index: Some(submission.clone()), timeout: Some(POLL) }) {
+            Ok(_) => return Ok(()),
+            Err(wgpu::PollError::Timeout) if started.elapsed() < QUEUE_WAIT_LIMIT => {}
+            Err(error) => return Err(message(error)),
+        }
+    }
 }
 
 fn message(err: impl std::fmt::Display) -> String {

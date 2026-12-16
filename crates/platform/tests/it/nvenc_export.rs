@@ -360,7 +360,17 @@ fn nvenc_keeps_the_oldest_packet_when_a_gpu_picture_is_declined() {
     let bad_frame = gpu::Frame { device, queue, texture };
     let rgba = [102, 153, 85, 255].repeat((width * height) as usize);
     let host_frame = |index| EncoderFrame { width, height, rgba: &rgba, hdr: None, index };
-    let ring_capacity = 8u64;
+    // how many pictures the encoder holds before the first packet comes out
+    let ring_capacity = {
+        let mut probe = factory(Format::H264, width, height, rate, &settings).expect("NVENC accepts the generated fixture").unwrap();
+        let mut held = 0u64;
+        while probe.encode(&host_frame(held)).unwrap().is_empty() {
+            held += 1;
+            assert!(held < 256, "the encoder never returns a packet");
+        }
+        held
+    };
+    assert!(ring_capacity > 0);
 
     for retry_on_host in [false, true] {
         let mut encoder = factory(Format::H264, width, height, rate, &settings).expect("NVENC accepts the generated fixture").unwrap();
@@ -370,7 +380,7 @@ fn nvenc_keeps_the_oldest_packet_when_a_gpu_picture_is_declined() {
         }
         let media_start = encoder.media_start().unwrap_or(0);
         for index in 0..ring_capacity {
-            assert!(encoder.encode(&host_frame(index)).unwrap().is_empty(), "the NVENC ring buffers all eight accepted pictures");
+            assert!(encoder.encode(&host_frame(index)).unwrap().is_empty(), "the NVENC ring buffers every accepted picture until it is full");
         }
         assert!(encoder.encode_gpu_rgba8(&bad_frame, ring_capacity).is_none(), "the differently sized GPU picture is declined");
 
