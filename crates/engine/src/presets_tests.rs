@@ -153,6 +153,41 @@ fn scale_preset_keyframes_land_on_target_frames() {
     }
 }
 
+/// A Scale preset applied to a clip much shorter than its source keeps its keys on the clip's own frames: a key near
+/// the source's end lands on the last frame, not on the clip's end (which shows the next clip), and keys that land on
+/// one frame keep the later key's value, the one the preset holds from there on.
+#[test]
+fn scale_preset_onto_a_short_clip_keeps_keys_inside_and_the_later_value() {
+    let (mut s, clips) = demo();
+    let (a, b) = (clips[0], clips[2]);
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let frame = rate.frame_duration();
+    let ia = item(&s, a);
+    s.state.selection = vec![a];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    let (k1, k2, k3) = (ia.start + frame, ia.start + frame * 2, ia.end() - frame);
+    s.set_playhead(k1);
+    s.execute("effects.toggleAnimation", json!({"clip": a.0, "effect": "gaussian_blur", "param": "blurriness", "time": k1.0})).unwrap();
+    for (t, v) in [(k1, 20.0), (k2, 40.0), (k3, 10.0)] {
+        s.execute("effects.setParam", json!({"clip": a.0, "effect": "gaussian_blur", "param": "blurriness", "value": v, "time": t.0})).unwrap();
+    }
+    let ai = item(&s, a).effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    s.execute("presets.save", json!({"clip": a.0, "name": "blur-short", "keyframes": "scale", "effects": [ai]})).unwrap();
+    let preset = s.presets.find("blur-short").unwrap();
+
+    let mut short = item(&s, b);
+    short.duration = frame * 4;
+    assert!(ia.duration > short.duration * 10, "the source is much longer than the target");
+    let fx = crate::presets::instantiate(&preset, &short, (1920, 1080), rate);
+    let keys = &fx.iter().find(|e| e.effect == "gaussian_blur").unwrap().param("blurriness").unwrap().keyframes;
+    let shown = |m: Tick| short.start + (m - short.source_in);
+    assert!(keys.windows(2).all(|w| w[0].time < w[1].time), "one key per time: {keys:?}");
+    assert!(keys.iter().all(|k| (short.start..short.end()).contains(&shown(k.time))), "every key is inside the clip: {keys:?}");
+    assert!(keys.iter().all(|k| rate.snap_nearest(shown(k.time)) == shown(k.time)), "every key is on a frame: {keys:?}");
+    assert_eq!(keys.first().map(|k| k.value.clone()), Some(ParamValue::Float(40.0)), "the later of two keys on one frame wins: {keys:?}");
+    assert_eq!(keys.last().map(|k| k.value.clone()), Some(ParamValue::Float(10.0)), "the last key is kept: {keys:?}");
+}
+
 #[test]
 fn apply_effect_replaces_that_effect_in_place() {
     let (mut s, clips) = demo();

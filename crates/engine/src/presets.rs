@@ -737,7 +737,25 @@ fn snap_to_frame(m: Tick, target: &TrackItem, rate: FrameRate) -> Tick {
     let speed = target.speed.abs().max(1e-6);
     let offset = if target.reverse { target.source_out() - m - Tick(1) } else { m - target.source_in };
     let t = target.start + Tick((offset.0 as f64 / speed).round() as i64);
-    target.moving_source_time_at(rate.snap_nearest(t))
+    let mut snapped = rate.snap_nearest(t);
+    // a key inside the clip stays on one of its frames: the nearest boundary can be the clip's end
+    if (target.start..target.end()).contains(&t) {
+        snapped = snapped.clamp(target.start, rate.snap(target.end() - Tick(1)).max(target.start));
+    }
+    target.moving_source_time_at(snapped)
+}
+
+/// Sorts re-timed keyframes by time. Keys that land on one time keep the later one, so the value the preset reaches
+/// from there on survives (Scale onto a much shorter clip can put several keys on one frame).
+fn sort_keeping_last(keys: &mut Vec<Keyframe>) {
+    keys.sort_by_key(|k| k.time);
+    keys.dedup_by(|later, kept| {
+        let same = later.time == kept.time;
+        if same {
+            std::mem::swap(later, kept);
+        }
+        same
+    });
 }
 
 /// Where a preset keyframe at `rel` lands on `target`: re-timed per the preset's mode, and a
@@ -775,8 +793,7 @@ pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32), rate:
             for k in &mut prm.keyframes {
                 k.time = place_keyframe(k.time, p, target, rate);
             }
-            prm.keyframes.sort_by_key(|k| k.time);
-            prm.keyframes.dedup_by_key(|k| k.time);
+            sort_keeping_last(&mut prm.keyframes);
             if geometric && point_ids.contains(id) {
                 scale_value(&mut prm.value, sx, sy);
                 for k in &mut prm.keyframes {
@@ -789,8 +806,7 @@ pub fn instantiate(p: &EffectPreset, target: &TrackItem, size: (u32, u32), rate:
                 for k in &mut prm.keyframes {
                     k.time = place_keyframe(k.time, p, target, rate);
                 }
-                prm.keyframes.sort_by_key(|k| k.time);
-                prm.keyframes.dedup_by_key(|k| k.time);
+                sort_keeping_last(&mut prm.keyframes);
                 if geometric {
                     scale_value(&mut prm.value, sx, sy);
                     for k in &mut prm.keyframes {
