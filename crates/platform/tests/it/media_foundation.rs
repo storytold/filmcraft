@@ -60,11 +60,17 @@ fn parity(name: &str, s: &Stream) {
         let b = decode_all(sw.as_mut(), &s.samples[k..end]);
         assert!(!a.is_empty(), "{name}: pictures after seeking to {k}");
         assert_same(&format!("{name} from sample {k}"), &a, &b);
+        // The comparison above must have run in hardware on this same decoder: a seek that
+        // silently replayed in software would compare bit-exactly while proving nothing.
+        assert!(hw.name().starts_with("Media Foundation"), "{name}: stayed in hardware after seeking to {k} ({})", hw.name());
     }
     // back to the start after seeking around: the whole stream again
     hw.reset();
     sw.reset();
-    assert_same(&format!("{name} after resets"), &decode_all(hw.as_mut(), &s.samples), &decode_all(sw.as_mut(), &s.samples));
+    let a = decode_all(hw.as_mut(), &s.samples);
+    let b = decode_all(sw.as_mut(), &s.samples);
+    assert_same(&format!("{name} after resets"), &a, &b);
+    assert!(hw.name().starts_with("Media Foundation"), "{name}: stayed in hardware after resets ({})", hw.name());
     drained_decoder_restarts_only_at_idr(name, s);
     // random-access / disposable answers match the software decoder's
     for (smp, _) in &s.samples {
