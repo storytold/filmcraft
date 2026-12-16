@@ -64,13 +64,31 @@ fn legacy_roundtrips_match_migration_and_preserve_file_targets() {
         unpack(&folder, &out).unwrap();
         let result = fs::read(&out).unwrap();
         let schema = craft_fcproj_format::detect_bytes(&bytes).unwrap();
-        let mut expected = craft_fcproj_format::migrate_with(craft_fcproj_format::MIGRATIONS, serde_json::from_slice(&bytes).unwrap(), schema).unwrap();
-        assert_eq!(filmcraft_format::decode(&serde_json::to_vec(&expected).unwrap()).unwrap().project, filmcraft_format::decode(&bytes).unwrap().project);
+        let expected = craft_fcproj_format::migrate_with(craft_fcproj_format::MIGRATIONS, serde_json::from_slice(&bytes).unwrap(), schema).unwrap();
+        let migrated_project = filmcraft_format::decode(&serde_json::to_vec(&expected).unwrap()).unwrap().project;
+        assert_eq!(migrated_project, filmcraft_format::decode(&bytes).unwrap().project);
         let actual: Value = serde_json::from_slice(&result).unwrap();
         #[cfg(windows)]
-        preserve_rebased_file_targets(&actual, &mut expected, &src, &out);
+        let expected = {
+            let mut expected = expected;
+            preserve_rebased_file_targets(&actual, &mut expected, &src, &out);
+            expected
+        };
         assert_eq!(actual, expected);
+        assert_eq!(filmcraft_format::decode(&result).unwrap().project, filmcraft_format::decode(&serde_json::to_vec(&expected).unwrap()).unwrap().project);
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_rooted_file_path_keeps_its_target_when_the_document_moves_across_drives() {
+    let source = Path::new(r"D:\source\edit.fcproj");
+    let output = Path::new(r"C:\archive\edit.fcproj");
+    let expected_path = r"/cards/A001.mov";
+    let actual_path = r"D:\cards\A001.mov";
+    let source_target = craft_docpath::resolve(expected_path, Some(source)).unwrap();
+    assert_ne!(source_target, craft_docpath::resolve(expected_path, Some(output)).unwrap());
+    assert_eq!(craft_docpath::resolve(actual_path, Some(output)).unwrap(), source_target);
 }
 
 pub(super) fn current() -> Value {
