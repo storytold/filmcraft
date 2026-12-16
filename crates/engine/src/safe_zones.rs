@@ -12,7 +12,6 @@
 pub mod layout;
 mod text;
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -80,7 +79,12 @@ impl SafeZones {
         if std::fs::symlink_metadata(&root).is_ok() {
             return;
         }
-        if let Err(e) = std::fs::create_dir_all(&root).and_then(|()| std::fs::write(root.join(GUIDE_FILE), GUIDE)) {
+        // `create_new`: a file or link already at the guide's place is left as it is, never written through
+        let write_guide = || {
+            use std::io::Write;
+            std::fs::OpenOptions::new().write(true).create_new(true).open(root.join(GUIDE_FILE))?.write_all(GUIDE.as_bytes())
+        };
+        if let Err(e) = std::fs::create_dir_all(&root).and_then(|()| write_guide()) {
             log::warn!("{}: {e}", root.display());
         }
     }
@@ -209,11 +213,13 @@ fn read_file(path: &Path) -> std::result::Result<Layout, String> {
     if !meta.is_file() {
         return Err("this is not a plain file".into());
     }
-    // read one byte past the limit: a file that grew since it was measured is still refused
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|f| f.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|e| format!("the file cannot be read ({})", e.kind()))?;
+    // opened without blocking and checked again on the handle: a FIFO swapped in after the check
+    // above is refused, not waited on
+    let bytes = filmcraft_media::reader::read_regular_file_bounded(path, MAX_FILE_BYTES).map_err(|e| match e.kind() {
+        std::io::ErrorKind::InvalidInput => "this is not a plain file".to_string(),
+        std::io::ErrorKind::InvalidData => format!("the file is larger than {} KB", MAX_FILE_BYTES / 1024),
+        kind => format!("the file cannot be read ({kind})"),
+    })?;
     Layout::parse(&bytes)
 }
 
