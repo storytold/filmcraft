@@ -167,11 +167,13 @@ fn items_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, items: &[ItemI
     for (n, item) in items.iter().enumerate() {
         let (dur, range) = spans(app, seq, *item, None);
         let lanes = app.session.placement_lanes(*item, range, true, true);
-        let dur = unnested_length(app, *item, range).unwrap_or(dur);
-        // `timeline.place` snaps each clip's start and end to the frame grid, at least a frame apart, and the next
-        // item starts where the previous clip ended
+        // `timeline.place` snaps each clip's start and end to the frame grid, at least a frame apart (an unnested
+        // sequence's clips go in as long as they are), and the next item starts where the previous clip ended
         let start = rate.snap_nearest(cursor);
-        let end = rate.snap_nearest(Tick(cursor.0.saturating_add(dur.0))).max(start + rate.frame_duration());
+        let end = match unnested_length(app, *item, range) {
+            Some(length) => start + length,
+            None => rate.snap_nearest(Tick(cursor.0.saturating_add(dur.0))).max(start + rate.frame_duration()),
+        };
         cursor = end;
         all.extend(bands(seq, &dest, lanes, TimeRange::new(start, end - start), spot.cmd && n == 0, n));
     }
