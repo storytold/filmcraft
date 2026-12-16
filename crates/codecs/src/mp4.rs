@@ -102,7 +102,8 @@ pub struct Mp4Source {
 }
 
 pub fn sniff(b: &[u8]) -> bool {
-    b.len() >= 12 && matches!(&b[4..8], b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free" | b"skip")
+    // The streaming and in-memory openers both run before the built-in still decoder.
+    b.len() >= 12 && matches!(&b[4..8], b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free" | b"skip") && !filmcraft_media::still::avif::sniff(b)
 }
 
 /// How many of a track's samples, in decode order, the file holds: all of them up to the last whose
