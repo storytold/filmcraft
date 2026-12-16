@@ -24,6 +24,7 @@ pub const BOX_PER_PIXEL_MAX: u32 = 32;
 
 const OP_BRIGHTNESS_CONTRAST: u32 = 1;
 const OP_PROC_AMP: u32 = 2;
+const OP_GRADIENT_TINT: u32 = 64;
 const OP_TINT: u32 = 3;
 const OP_BLACK_WHITE: u32 = 4;
 const OP_COLOR_BALANCE: u32 = 5;
@@ -165,6 +166,13 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
         FxOp::ProcAmp { br, co, hue, sat } => out.push(step(OP_PROC_AMP, [0; 4], &[*br, *co, *hue, *sat])),
         FxOp::Tint { black, white, amount } => {
             out.push(step(OP_TINT, [0; 4], &[black[0], black[1], black[2], *amount, white[0], white[1], white[2]]));
+        }
+        FxOp::GradientTint { tone, ambient, axis, feather, amount, mode } => {
+            out.push(step(
+                OP_GRADIENT_TINT,
+                [*mode, 0, 0, 0],
+                &[tone[0], tone[1], tone[2], *amount, ambient[0], ambient[1], ambient[2], *feather, axis[0], axis[1]],
+            ));
         }
         FxOp::BlackWhite => out.push(step(OP_BLACK_WHITE, [0; 4], &[])),
         FxOp::ColorBalance { sh, md, hi, preserve } => {

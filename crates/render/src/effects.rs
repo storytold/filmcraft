@@ -1050,6 +1050,40 @@ mod tests {
     }
 
     #[test]
+    fn gradient_tint_moves_over_fixed_detail_and_preserves_coverage() {
+        let mut e = find_effect("gradient_tint").unwrap().instance();
+        let mut source = Image::filled(9, 5, [0.2, 0.2, 0.2, 1.0]);
+        source.px[..4].fill(0.0);
+        source.px[4..8].copy_from_slice(&[0.1, 0.1, 0.1, 0.5]);
+        source.px[8..12].copy_from_slice(&[0.05, 0.05, 0.05, 1.0]);
+        let render = |e: &EffectInstance, t| {
+            let mut img = source.clone();
+            apply(&mut img, e, &FxCtx { t: Tick(t), ..cx() });
+            img
+        };
+        let angle = e.param_mut("angle").unwrap();
+        angle.put_keyframe(Tick::ZERO, ParamValue::Float(0.0));
+        angle.put_keyframe(Tick(100), ParamValue::Float(180.0));
+        let top = render(&e, 0);
+        assert_eq!(top.get(0, 0), [0.0; 4]);
+        assert_eq!(top.get(1, 0)[3], 0.5);
+        assert!((top.get(1, 0)[0] * 2.0 - top.get(4, 0)[0]).abs() < 1e-5);
+        assert!(top.get(4, 0)[0] > top.get(2, 0)[0], "preserve luminance detail under Overlay");
+        assert!(top.get(4, 0)[0] > top.get(4, 4)[0]);
+        assert!(top.get(4, 0)[2] < top.get(4, 4)[2]);
+        let right = render(&e, 50);
+        assert!(right.get(8, 2)[0] > right.get(0, 2)[0]);
+        let bottom = render(&e, 100);
+        assert!(bottom.get(4, 0)[0] < bottom.get(4, 4)[0]);
+        e.param_mut("feather").unwrap().value = ParamValue::Float(0.0);
+        let sharp = render(&e, 0);
+        assert_eq!(sharp.get(4, 0), sharp.get(4, 1));
+        assert_ne!(top.get(4, 1), sharp.get(4, 1));
+        e.param_mut("amount").unwrap().value = ParamValue::Float(0.0);
+        assert_eq!(render(&e, 0).px, source.px);
+    }
+
+    #[test]
     fn every_effect_runs_and_stays_finite() {
         for def in filmcraft_project::effect_defs() {
             if def.kind != filmcraft_project::EffectKind::Video || def.intrinsic {

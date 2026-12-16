@@ -569,6 +569,19 @@ fn build_effects() -> Vec<EffectDef> {
             ],
         ),
         video(
+            "gradient_tint",
+            "Gradient Tint",
+            COLOR_CORR,
+            vec![
+                ang("angle", "Direction", 0.0),
+                f("feather", "Feather", 100.0, 0.0, 100.0, "%"),
+                col("tone", "Tone", [1.0, 0.5, 0.1, 1.0]),
+                col("ambient", "Ambient", [0.3, 0.15, 0.85, 1.0]),
+                ch("blend_mode", "Blend Mode", &["Overlay", "Normal", "Multiply", "Screen"], 0),
+                f("amount", "Amount to Tint", 100.0, 0.0, 100.0, "%"),
+            ],
+        ),
+        video(
             "color_balance",
             "Color Balance",
             vfx::OBSOLETE,

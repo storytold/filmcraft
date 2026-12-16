@@ -47,6 +47,14 @@ pub enum FxOp {
         white: [f32; 3],
         amount: f32,
     },
+    GradientTint {
+        tone: [f32; 3],
+        ambient: [f32; 3],
+        axis: [f32; 2],
+        feather: f32,
+        amount: f32,
+        mode: u32,
+    },
     BlackWhite,
     ColorBalance {
         sh: [f32; 3],
@@ -307,6 +315,28 @@ impl FxOp {
             "tint" => {
                 let (bl, wh) = (color(e, "black", cx), color(e, "white", cx));
                 FxOp::Tint { black: [bl[0], bl[1], bl[2]], white: [wh[0], wh[1], wh[2]], amount: f(e, "amount", cx) / 100.0 }
+            }
+            "gradient_tint" => {
+                let rgb = |id| {
+                    let [r, g, b, _] = color(e, id, cx);
+                    [r, g, b]
+                };
+                // Project pixel centres onto a clockwise axis. Normalising by the
+                // projected span keeps the two ends reachable in any aspect ratio.
+                let angle = f(e, "angle", cx);
+                let (sin, cos) = if angle.is_finite() { angle.rem_euclid(360.0).to_radians().sin_cos() } else { (0.0, 1.0) };
+                let snap = |v: f32| if v.abs() < 1e-6 { 0.0 } else { v };
+                let (dx, dy) = (snap(sin), snap(-cos));
+                let span = dx.abs() * w.saturating_sub(1) as f32 + dy.abs() * h.saturating_sub(1) as f32;
+                let axis = if span > 0.0 { [dx / span, dy / span] } else { [0.0; 2] };
+                FxOp::GradientTint {
+                    tone: rgb("tone"),
+                    ambient: rgb("ambient"),
+                    axis,
+                    feather: (f(e, "feather", cx) / 100.0).clamp(0.0, 1.0),
+                    amount: (f(e, "amount", cx) / 100.0).clamp(0.0, 1.0),
+                    mode: choice(e, "blend_mode"),
+                }
             }
             "black_white" => FxOp::BlackWhite,
             "color_balance" => {
@@ -677,6 +707,7 @@ impl FxOp {
             FxOp::BrightnessContrast { br, co } => fin(&[*br, *co]),
             FxOp::ProcAmp { br, co, hue, sat } => fin(&[*br, *co, *hue, *sat]),
             FxOp::Tint { black, white, amount } => fin(black) && fin(white) && amount.is_finite(),
+            FxOp::GradientTint { tone, ambient, axis, feather, amount, .. } => fin(tone) && fin(ambient) && fin(axis) && fin(&[*feather, *amount]),
             FxOp::BlackWhite | FxOp::HFlip | FxOp::VFlip => true,
             FxOp::ColorBalance { sh, md, hi, .. } => fin(sh) && fin(md) && fin(hi),
             FxOp::ThreeWay { sh, md, hi, range, sat } => fin(sh) && fin(md) && fin(hi) && fin(range) && sat.is_finite(),
@@ -748,6 +779,26 @@ impl FxOp {
                     let t = [bl[0] + (wh[0] - bl[0]) * l, bl[1] + (wh[1] - bl[1]) * l, bl[2] + (wh[2] - bl[2]) * l];
                     let e = enc(c);
                     dec([e[0] + (t[0] - e[0]) * amt, e[1] + (t[1] - e[1]) * amt, e[2] + (t[2] - e[2]) * amt])
+                });
+            }
+            FxOp::GradientTint { tone, ambient, axis, feather, amount, mode } => {
+                use crate::blend::{Blend, blend_rgb};
+                if *amount == 0.0 {
+                    return;
+                }
+                let blend = match mode {
+                    1 => Blend::Normal,
+                    2 => Blend::Multiply,
+                    3 => Blend::Screen,
+                    _ => Blend::Overlay,
+                };
+                let (cx, cy) = ((img.w - 1) as f32 * 0.5, (img.h - 1) as f32 * 0.5);
+                img.map_rgb(|c, x, y| {
+                    let d = (x as f32 - cx) * axis[0] + (y as f32 - cy) * axis[1];
+                    let t = if *feather > 0.0 { (0.5 + d / feather).clamp(0.0, 1.0) } else { u8::from(d >= -1e-7) as f32 };
+                    let tint = std::array::from_fn(|i| ambient[i] + (tone[i] - ambient[i]) * t);
+                    let mixed = dec(blend_rgb(blend, enc(c), tint));
+                    std::array::from_fn(|i| c[i] + (mixed[i] - c[i]) * amount)
                 });
             }
             FxOp::BlackWhite => img.map_rgb(|c, _, _| {

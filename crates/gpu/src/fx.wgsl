@@ -22,6 +22,7 @@ struct U {
 
 const OP_BRIGHTNESS_CONTRAST: u32 = 1u;
 const OP_PROC_AMP: u32 = 2u;
+const OP_GRADIENT_TINT: u32 = 64u;
 const OP_TINT: u32 = 3u;
 const OP_BLACK_WHITE: u32 = 4u;
 const OP_COLOR_BALANCE: u32 = 5u;
@@ -768,6 +769,30 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
             let q = sample_clamped(uu, vv);
             let o = ld(p);
             return q + (o - q) * u.p0.z;
+        }
+        case OP_GRADIENT_TINT: {
+            let o = ld(p);
+            if o.a <= 1e-6 || u.p0.w == 0.0 {
+                return o;
+            }
+            let d = dot(pc - vec2<f32>(s) * 0.5, u.p2.xy);
+            var t = step(-1e-7, d);
+            if u.p1.w > 0.0 {
+                t = clamp(0.5 + d / u.p1.w, 0.0, 1.0);
+            }
+            let tint = mix(u.p1.xyz, u.p0.xyz, t);
+            let c = o.rgb / o.a;
+            let b = enc(c);
+            var mixed = tint;
+            switch u.i1.x {
+                case 1u: {}
+                case 2u: { mixed = b * tint; }
+                case 3u: { mixed = b + tint - b * tint; }
+                default: {
+                    mixed = select(1.0 - 2.0 * (1.0 - b) * (1.0 - tint), 2.0 * b * tint, b <= vec3(0.5));
+                }
+            }
+            return vec4(mix(c, dec(mixed), u.p0.w) * o.a, o.a);
         }
         case OP_VIGNETTE: {
             let o = ld(p);

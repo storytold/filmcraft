@@ -509,6 +509,31 @@ fn lens_distortion_fill_survives_fcp7_and_fcpxml_says_it_cannot() {
     assert!(!report.warnings().any(|w| w.message.contains("Fill Alpha")), "default fill loses nothing");
 }
 
+#[test]
+fn gradient_tint_export_preserves_static_fcp7_colours_and_reports_unsupported_settings() {
+    let (mut p, s) = rich_project();
+    let tint = filmcraft_project::find_effect("gradient_tint").unwrap().instance();
+    let item = &mut p.sequence_mut(s).unwrap().video_tracks[0].items[0];
+    item.effects.push(tint);
+    let warns = |p: &Project, format| {
+        let (_, report) = export(p, s, format, &ExportOptions::default()).unwrap();
+        report.warnings().any(|w| w.message.contains("Gradient Tint"))
+    };
+    assert!(!warns(&p, Format::Fcpxml));
+    let item = &mut p.sequence_mut(s).unwrap().video_tracks[0].items[0];
+    item.effect_mut("gradient_tint").unwrap().param_mut("tone").unwrap().value = ParamValue::Color([0.1, 0.2, 0.8, 1.0]);
+    let (imp, _, _) = roundtrip(&p, s, Format::Fcp7Xml, &ExportOptions::default());
+    let q = imp.project.sequence(only_seq(&imp)).unwrap();
+    let after = q.video_tracks[0].items[0].effect("gradient_tint").unwrap();
+    let tone = after.params["tone"].value.as_color().unwrap();
+    assert!((tone[2] - 0.8).abs() < 0.01 && tone[2] > tone[0]);
+    assert!(!warns(&p, Format::Fcp7Xml));
+    assert!(warns(&p, Format::Fcpxml));
+    let tint = p.sequence_mut(s).unwrap().video_tracks[0].items[0].effect_mut("gradient_tint").unwrap();
+    tint.param_mut("ambient").unwrap().put_keyframe(Tick::ZERO, ParamValue::Color([0.6, 0.1, 0.1, 1.0]));
+    assert!(warns(&p, Format::Fcp7Xml));
+}
+
 /// #6510: an animated Fill Color is not silently lost. Its stored colour can be white while its keys turn red;
 /// FCP7 XML writes no colour keys and FCPXML no colour at all, so both exports warn, and a static colour
 /// (kept by FCP7) or a white one that never changes does not make FCP7 warn.

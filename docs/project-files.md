@@ -961,6 +961,22 @@ effects are added. Applying is one undo step; saving, renaming, deleting and imp
 library, not the project, and are not undoable. Files with another `format`, a newer `version` or
 unknown effect ids are refused.
 
+## Gradient Tint
+
+Apply Gradient Tint in Color Correction to shade a shot along a straight line.
+Direction points toward Tone, starting at the top and turning clockwise. Ambient
+colours the other end. Feather at 100% spans the frame. Reduce it to narrow the
+transition between the colours, or use 0% for a hard edge.
+
+Overlay keeps the light and dark detail. Normal replaces the picture inside its
+existing coverage at full strength. Multiply darkens and Screen lightens.
+Amount to Tint at 0% restores the original clip. You can keyframe Direction,
+Feather, both colours and Amount to Tint.
+
+Keep the FilmCraft project to preserve animation. FCP7 XML exports the stored
+colours without their keys. FCPXML export omits custom colours, the blend mode
+and animation on the filter.
+
 ## Marker web addresses (schema v17)
 
 Markers may store an optional `url` independently of their name and notes. Older files
