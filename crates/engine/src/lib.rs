@@ -1964,6 +1964,8 @@ mod raw_settings_tests;
 #[cfg(test)]
 mod relink_tests;
 #[cfg(test)]
+mod relink_versions_tests;
+#[cfg(test)]
 mod remix_tests;
 #[cfg(test)]
 mod ripple_delete_tests;

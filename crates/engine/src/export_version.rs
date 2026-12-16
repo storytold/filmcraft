@@ -3,6 +3,9 @@
 //!
 //! The ending is a separator (`_`, `-`, `.` or a space), `r` or `v`, and a number. A bare number is
 //! no version.
+//!
+//! Replace From Folder calls [`split`] for its own reading, so the two cannot drift apart;
+//! `export_tests::replace_from_folder_offers_the_newest_versioned_export` runs both together.
 
 /// The version ending of a file stem, as it is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

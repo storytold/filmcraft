@@ -1522,6 +1522,29 @@ fn a_version_the_count_misses_is_not_written_over() {
     assert_eq!(std::fs::read(dir.path("e\u{301}_r1.wav")).unwrap(), b"keep", "{out}");
 }
 
+/// The two halves of one workflow: an export with Version Number on writes the file that Replace
+/// From Folder then offers for the clip of the plain name, also when the folder holds a file of
+/// the other letter with a lower number.
+#[test]
+fn replace_from_folder_offers_the_newest_versioned_export() {
+    let mut s = demo();
+    let dir = Scratch::new("version-replace-from-folder");
+    let plain = s.execute("file.exportMedia", wav(dir.path("G08.wav"), json!({"wait": true}))).unwrap();
+    let plain = plain["path"].as_str().unwrap().to_string();
+    std::fs::copy(&plain, dir.path("G08_v2.wav")).unwrap();
+    let mut versioned = || s.execute("file.exportMedia", wav(dir.path("G08.wav"), json!({"versionNumber": true, "wait": true}))).unwrap();
+    let (first, second) = (versioned(), versioned());
+    let newest = second["path"].as_str().unwrap().to_string();
+    assert!(second["versionNumber"].as_u64() > first["versionNumber"].as_u64() && first["versionNumber"].as_u64() > Some(2), "{first} {second}");
+
+    let imported = s.execute("file.import", json!({"paths": [plain]})).unwrap();
+    let item = imported["items"][0].as_u64().unwrap_or_else(|| panic!("{imported}"));
+    let listed = s.execute("media.replaceFromFolder", json!({"items": [item], "folder": dir.path(""), "dryRun": true})).unwrap();
+    let pair = listed["pairs"].as_array().unwrap().iter().find(|p| p["item"] == json!(item)).unwrap_or_else(|| panic!("{listed}"));
+    let offered = std::fs::canonicalize(pair["to"].as_str().unwrap()).unwrap();
+    assert_eq!(offered, std::fs::canonicalize(&newest).unwrap(), "the second export is the newest version: {listed}");
+}
+
 /// A name that has a version ending keeps one ending: its number is replaced, its letter is kept.
 /// A typed number is used as it is; on a file that exists the result says so.
 #[test]
