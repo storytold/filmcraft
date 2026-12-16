@@ -451,10 +451,13 @@ struct StoredPicture {
 
 impl StoredPicture {
     /// Whether this field picture can be the second field of the frame `first` begins. A GOP header
-    /// never stands between the two, and both are B fields or neither is.
+    /// never stands between the two, and their coding types pair as ISO/IEC 13818-2 allows: an I
+    /// first field takes an I or P second field, a P one a P, and a B one a B. An I field after a P
+    /// field opens the next GOP instead; a pair never spans two GOPs.
     fn completes(&self, first: &Self) -> bool {
-        let b = |p: &Self| p.coding_type == craft_video::mpeg2::PictureType::B;
-        !first.second_field && !self.gop_header && first.reference == self.reference && first.structure + self.structure == 3 && b(first) == b(self)
+        use craft_video::mpeg2::PictureType::{B, I, P};
+        let types = matches!((first.coding_type, self.coding_type), (I, I | P) | (P, P) | (B, B));
+        !first.second_field && !self.gop_header && first.reference == self.reference && first.structure + self.structure == 3 && types
     }
 }
 
@@ -829,7 +832,11 @@ impl MxfSource {
             drop_frame_timecode: false,
             file_size: Some(bytes.0.len()),
         };
-        info.start_timecode = file.timecode.as_ref().map(|tc| start_frames(tc, info.frame_rate()));
+        // the source timecode names the first presented picture: when the first-key floor skips
+        // pictures, it starts that many frames later than the material
+        let fr = info.frame_rate();
+        let skipped = i64::try_from(sound_frames_in(vskip_secs, fr.num as i128, fr.den as i128)).unwrap_or(i64::MAX);
+        info.start_timecode = file.timecode.as_ref().map(|tc| start_frames(tc, fr).saturating_add(skipped));
         info.drop_frame_timecode = file.timecode.as_ref().is_some_and(|tc| tc.drop_frame) && info.frame_rate().supports_drop_frame();
         Ok(Self {
             info,
