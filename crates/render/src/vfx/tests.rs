@@ -2116,6 +2116,22 @@ mod hostile_work {
         assert!(o.px.iter().all(|v| v.is_finite()), "{id}");
     }
 
+    /// A Center the engine accepts as a finite f64 can be too large for the renderer's f32.
+    #[test]
+    fn radial_and_zoom_blur_with_a_center_past_f32() {
+        for (id, ty) in [("radial_blur_effect", Some(0)), ("radial_blur_effect", Some(1)), ("zoom_blur_effect", None)] {
+            for center in [Vec2::new(1e40, 24.0), Vec2::new(32.0, -1e40), Vec2::new(1e30, 1e30)] {
+                let mut e = inst(id);
+                setf(&mut e, "amount", 100.0);
+                set(&mut e, "center", ParamValue::Vec2(center));
+                if let Some(ty) = ty {
+                    set(&mut e, "type", ParamValue::Choice(ty));
+                }
+                finishes_quickly(id, &e, &cx());
+            }
+        }
+    }
+
     #[test]
     fn lightning_with_huge_width_and_branching() {
         let mut e = inst("lightning");

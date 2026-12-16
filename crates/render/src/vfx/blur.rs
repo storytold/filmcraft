@@ -5,7 +5,7 @@ use rayon::prelude::*;
 
 use super::{Affine, FxCtx, Image, Vec2, bv, chv, enc, fv, luma, over, pv, smoothstep};
 use crate::effects::gaussian;
-use crate::transitions::{spin_blur, zoom_blur};
+use crate::transitions::{spin_frame, taps, zoom_frame};
 
 /// Radius of a regular `n`-gon (circumradius 1, rotated by `rot`) in direction `theta`;
 /// `n == 0` is a circle.
@@ -227,33 +227,37 @@ pub fn interlace_flicker(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 
 /// The widest turn of a Spin Radial Blur, at Amount 100 %, in degrees.
 const RADIAL_SPIN_MAX_DEG: f32 = 90.0;
+/// The farthest a Zoom reaches towards the Center, as a fraction of the way. Just short of the
+/// whole way, where the streak's samples can still be spaced evenly (see `zoom_frame`).
+const RADIAL_ZOOM_MAX: f32 = 0.98;
 
 /// Radial Blur and Zoom Blur: every pixel averages the picture along a path through it about the
 /// Center. Spin follows the circle round the centre, over an arc of up to 90° (Amount 100 %),
-/// centred on the pixel; `zoom` follows the line towards the centre, up to the whole way. The
-/// centre itself stays sharp, and the blur grows with the distance from it.
+/// centred on the pixel; `zoom` follows the line towards the centre, up to nearly the whole way.
+/// The centre itself stays sharp, and the blur grows with the distance from it. The frame blurs
+/// of the Radial Blur and Zoom Blur transitions do the work, so the effects match them and a long
+/// blur keeps its samples about a pixel apart instead of striping thin detail.
 pub fn radial(img: &mut Image, e: &EffectInstance, cx: &FxCtx, zoom: bool) {
     let amount = fv(e, "amount", cx).clamp(0.0, 100.0) / 100.0;
     if amount <= 0.0 || img.w == 0 || img.h == 0 {
         return;
     }
     let c = pv(e, "center", cx, img);
-    let (ccx, ccy) = (c.x as f32, c.y as f32);
-    let spin = (RADIAL_SPIN_MAX_DEG * amount).to_radians();
-    // the farthest corner's path sets how many samples keep the streaks smooth
-    let reach = [(0.0, 0.0), (img.w as f32, 0.0), (0.0, img.h as f32), (img.w as f32, img.h as f32)]
-        .iter()
-        .map(|&(x, y): &(f32, f32)| (x - ccx).hypot(y - ccy))
-        .fold(0.0, f32::max);
-    let len = if zoom { reach * amount } else { reach * spin };
-    let n = ((len * 0.75).ceil() as usize).clamp(2, 96);
-    let src = img.clone();
-    let w = img.w;
-    img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
-        for x in 0..w {
-            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            let v = if zoom { zoom_blur(&src, px, py, ccx, ccy, amount, n) } else { spin_blur(&src, px, py, ccx, ccy, spin, n) };
-            row[x * 4..x * 4 + 4].copy_from_slice(&v);
-        }
-    });
+    let (w, h) = (img.w as f32, img.h as f32);
+    // a Center too large for f32 would turn every sample into NaN: use the middle of the frame
+    let finite = |v: f64, middle: f32| if (v as f32).is_finite() { v as f32 } else { middle };
+    let (ccx, ccy) = (finite(c.x, w / 2.0), finite(c.y, h / 2.0));
+    // the farthest corner's path is the longest, so it sets the sample count
+    let reach = ccx.abs().max((w - ccx).abs()).hypot(ccy.abs().max((h - ccy).abs()));
+    let out = if zoom {
+        let k = amount.min(RADIAL_ZOOM_MAX);
+        zoom_frame(img, ccx, ccy, k, taps(reach * k), |x, y| (x, y))
+    } else {
+        let spin = (RADIAL_SPIN_MAX_DEG * amount).to_radians();
+        spin_frame(img, ccx, ccy, spin, taps(reach * spin), |x, y| (x, y))
+    };
+    // a frame that could not be allocated comes back empty: keep the picture as it was
+    if (out.w, out.h) == (img.w, img.h) {
+        *img = out;
+    }
 }
