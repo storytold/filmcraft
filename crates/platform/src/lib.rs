@@ -5,10 +5,10 @@
 //! (`filmcraft_codecs::register_video_decoder`). Today that is VideoToolbox on macOS for H.264
 //! (`avcC`) and HEVC (`hvcC`) streams, 8- and 10-bit, 4:2:0 and 4:2:2, and VP9 (`vpcC`) / AV1
 //! (`av1C`) at 4:2:0; Media Foundation / DXVA on
-//! Windows; NVDEC ([`nvdec`], NVIDIA's driver) and VA-API ([`vaapi`]) on Linux for H.264, HEVC, VP8,
-//! VP9 and AV1; on other systems (and on Linux with neither) registration does nothing and reports
-//! [`Availability::Unavailable`]. It also registers a hardware H.264 encoder factory
-//! (`filmcraft_export::register_encoder`) that only acts when an
+//! Windows; NVDEC ([`nvdec`], NVIDIA's driver) and VA-API ([`vaapi`]) on Linux (VA-API for H.264,
+//! HEVC, VP8, VP9 and AV1; NVDEC for H.264, HEVC and VP8); on other systems (and on Linux with
+//! neither) registration does nothing and reports [`Availability::Unavailable`]. It also registers
+//! a hardware H.264 encoder factory (`filmcraft_export::register_encoder`) that only acts when an
 //! export asks for it (`ExportSettings::hardware_encoding` = `Auto`), see `hardware_encode`; on
 //! macOS and on Windows (NVENC, AMD AMF and Intel QSV, [`nvenc`], [`amf`], [`qsv`]) it also makes
 //! the H.265 export format available, and on Windows (Main 10) lets HDR sequences export as HDR H.265.
@@ -248,7 +248,7 @@ pub fn hardware_decoder_for(entry: &filmcraft_isobmff::SampleEntry) -> bool {
     #[cfg(target_os = "linux")]
     {
         #[cfg(target_pointer_width = "64")]
-        if filmcraft_codecs::hw::NalStreamInfo::from_entry(entry).and_then(|r| r.ok()).is_some_and(|info| nvdec::NvDecoder::new(info).is_ok()) {
+        if nvdec::stream_info(entry).is_some_and(|info| nvdec::NvDecoder::new(info).is_ok()) {
             return true;
         }
         vaapi::stream_info(entry).is_some_and(|info| {
@@ -297,8 +297,8 @@ pub fn videotoolbox_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<fi
 }
 
 /// The Media Foundation factory: a [`HybridDecoder`] around [`media_foundation::MfDecoder`] for
-/// H.264 / HEVC / VP9 / AV1 streams a Direct3D-aware decoder MFT can decode with DXVA on this
-/// system's GPU, `None` otherwise.
+/// H.264 / HEVC / VP8 / VP9 / AV1 streams a Direct3D-aware decoder MFT can decode with DXVA on
+/// this system's GPU, `None` otherwise.
 #[cfg(target_os = "windows")]
 pub fn media_foundation_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<filmcraft_codecs::Result<Box<dyn filmcraft_codecs::VideoDecoder>>> {
     if !filmcraft_codecs::hw::hardware_decoding() {
@@ -334,20 +334,24 @@ pub fn vaapi_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<filmcraft
     }
 }
 
-/// The NVDEC factory: a [`HybridDecoder`] around [`nvdec::NvDecoder`] for H.264 and HEVC streams
-/// this system's NVIDIA GPU decodes, `None` otherwise (VA-API and the software decoders keep those).
+/// The NVDEC factory: a [`HybridDecoder`] around [`nvdec::NvDecoder`] for H.264, HEVC, and VP8
+/// streams this system's NVIDIA GPU decodes, `None` otherwise (VA-API and the software decoders keep
+/// those).
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub fn nvdec_factory(entry: &filmcraft_isobmff::SampleEntry) -> Option<filmcraft_codecs::Result<Box<dyn filmcraft_codecs::VideoDecoder>>> {
     if !filmcraft_codecs::hw::hardware_decoding() {
         return None;
     }
-    let info = filmcraft_codecs::hw::NalStreamInfo::from_entry(entry)?.ok()?;
+    let info = nvdec::stream_info(entry)?;
     match nvdec::NvDecoder::new(info.clone()) {
         Ok(nv) => Some(Ok(Box::new(HybridDecoder::new(Box::new(nv), entry.clone(), info)))),
         Err(why) => {
             log::info!("NVDEC declined {} video: {why}", entry.codec.name());
-            // with VA-API behind this factory, that one counts the decline (or takes the stream)
-            if !filmcraft_codecs::video_decoder_registered(vaapi_factory) {
+            // VA-API is the next candidate only for the streams it parses: for one it does not
+            // parse it is never asked, so its registration must not swallow the decline.
+            // With VA-API behind this factory, that one counts the decline (or takes the stream).
+            let vaapi_counts = filmcraft_codecs::video_decoder_registered(vaapi_factory) && vaapi::stream_info(entry).is_some();
+            if !vaapi_counts {
                 filmcraft_codecs::hw::note_hw_declined_because("NVDEC", entry, &why);
             }
             None

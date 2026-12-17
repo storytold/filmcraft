@@ -27,9 +27,9 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
   `max_num_reorder_frames` / `sps_max_num_reorder_pics`, for H.264 / HEVC; none for VP9 / AV1,
   whose shown pictures come out in presentation order); a run starting at an HEVC CRA leaves out
   its RASL pictures, as our decoder does. Each seek (`reset`) starts a fresh session.
-- **Windows: Media Foundation + Direct3D 11 / DXVA, H.264 (`avcC`), HEVC (`hvcC`), VP9 (`vpcC`) and
-  AV1 (`av1C`)**, 8-bit 4:2:0 (H.264 Baseline / Main / High, HEVC Main, VP9 profile 0, AV1 main) and
-  10-bit 4:2:0 (HEVC Main 10, VP9 profile 2, AV1 main 10)
+- **Windows: Media Foundation + Direct3D 11 / DXVA, H.264 (`avcC`), HEVC (`hvcC`), VP8 (`vp08`),
+  VP9 (`vpcC`) and AV1 (`av1C`)**, 8-bit 4:2:0 (H.264 Baseline / Main / High, HEVC Main, VP8, VP9
+  profile 0, AV1 main) and 10-bit 4:2:0 (HEVC Main 10, VP9 profile 2, AV1 main 10)
   (`media_foundation/`). A Direct3D-aware decoder MFT (Microsoft's H.264 decoder, the HEVC Video
   Extensions' decoder, or a vendor's synchronous hardware MFT) is driven at the level of single
   access units, so there is no Source Reader and no second demuxer: the container samples FilmCraft
@@ -49,18 +49,20 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
     Windows' own software decoding is never used in place of ours.
   - *Declined up front* (our decoder is used): field-coded H.264, H.264 profiles other than
     Baseline / Main / High, 10-bit H.264, 4:2:2 / 4:4:4 / monochrome, HEVC profiles other than
-    Main / Main Still Picture / Main 10, VP9 profiles 1 / 3 (4:2:2 / 4:4:4 / RGB) and 12-bit, AV1
+    Main / Main Still Picture / Main 10, VP8 other than 8-bit 4:2:0, VP9 profiles 1 / 3 (4:2:2 / 4:4:4 / RGB) and 12-bit, AV1
     profiles 1 / 2 and 12-bit, larger than 8192×8192, no Direct3D 11 video device, no DXVA decoder
-    for the stream on this GPU, no decoder MFT (HEVC, VP9 and AV1 need the *HEVC Video Extensions*,
-    *VP9 Video Extensions* and *AV1 Video Extension* from the Microsoft Store, which the Windows "N"
-    editions and some installs lack). Several GPUs' DXVA lacks AV1 profiles 1 / 2 as well.
-  - *VP9 and AV1* (`codecs::hw::FrameStreamInfo`, `media_foundation/stream.rs`): the container
-    sample goes in as it is (a VP9 frame or superframe, an AV1 temporal unit; the `av1C` sequence
-    header goes first after a seek). The MFT outputs only shown pictures, in presentation order, so
-    hidden alt-ref frames and `show_existing_frame` need nothing special. Picture size and colour
-    are read from the bitstream the way the software decoders do (`hw_frame::vp9_color` /
-    `av1_color` are shared with them). A VP9 key frame of another size or format, or an AV1 sequence
-    header unlike `av1C`'s, hands the stream to the software decoder (`HybridDecoder`).
+    for the stream on this GPU, no decoder MFT (HEVC needs the *HEVC Video Extensions*, VP8 and VP9 the
+    *VP9 Video Extensions* and AV1 the *AV1 Video Extension* from the Microsoft Store, which the
+    Windows "N" editions and some installs lack). Several GPUs' DXVA lacks AV1 profiles 1 / 2 as well.
+  - *VP8, VP9 and AV1* (`codecs::hw::FrameStreamInfo`, `media_foundation/stream.rs`): the container
+    sample goes in as it is (a VP8 or VP9 frame or superframe, an AV1 temporal unit; the `av1C`
+    sequence header goes first after a seek). The MFT outputs only shown pictures, in presentation
+    order, so hidden alt-ref frames and `show_existing_frame` need nothing special (a hidden VP8
+    frame is still fed, it just is not awaited as an output picture). Picture size and colour are
+    read from the bitstream the way the software decoders do (`hw_frame::vp9_color` / `av1_color`
+    are shared with them; VP8 uses the software decoder's BT.601). A VP8 / VP9 key frame of another
+    size or format, or an AV1 sequence header unlike `av1C`'s, hands the stream to the software
+    decoder (`HybridDecoder`).
   - `mfplat.dll` is loaded at run time (`mft.rs`), not linked: Windows "N" editions without the Media
     Feature Pack still start FilmCraft, which then decodes in software.
   - After a `flush` (which drains the MFT) the MFT only restarts at an IDR picture; the GOP cache
@@ -95,10 +97,11 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
   NVENC declines (CRF, all-intra H.264, two-pass, non-square pixels, interlacing, other colour
   signals, odd or zero sizes), and leaves H.264 and H.265 to NVENC where an NVIDIA GPU has it. The bindings are private (`amf::ffi`,
   `amf::session`); see the AMF addendum of [ADR 0001](../../docs/adr/0001-platform-ffi.md).
-- **Linux: NVDEC, H.264 (`avcC`) and HEVC (`hvcC`)** on NVIDIA's proprietary driver (`nvdec/`): H.264
-  8-bit and HEVC 8- / 10-bit, 4:2:0 progressive. `libnvcuvid.so.1` and `libcuda.so.1` are loaded at
-  run time; without them (or without a device) nothing is registered. NVIDIA's own parser takes the
-  stream as Annex B access units, so there is no host-side DPB: `cuvid::Session` creates the decoder
+- **Linux: NVDEC, H.264 (`avcC`), HEVC (`hvcC`) and VP8 (`vp08`)** on NVIDIA's proprietary driver
+  (`nvdec/`): H.264 8-bit, HEVC 8- / 10-bit and VP8 8-bit, 4:2:0 progressive. `libnvcuvid.so.1` and
+  `libcuda.so.1` are loaded at run time; without them (or without a device) nothing is registered.
+  NVIDIA's own parser takes H.264 / HEVC as Annex B access units and VP8 as raw frames, so there is
+  no host-side DPB: `cuvid::Session` creates the decoder
   in the parser's sequence callback, decodes in its picture callback, and reads each displayed
   picture back (NV12 / P016) through the CUDA driver into the same planes as the other backends.
   The factory goes in front of VA-API's: what NVDEC declines still reaches VA-API (another GPU),

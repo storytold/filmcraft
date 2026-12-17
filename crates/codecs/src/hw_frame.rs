@@ -350,12 +350,8 @@ impl FrameStreamInfo {
     pub fn picture_params(&self, sample: &[u8]) -> Option<PictureParams> {
         match self.codec {
             FrameCodec::Vp8 => {
-                if !craft_video::vp8::is_keyframe(sample) || sample.len() < 10 || sample[3..6] != [0x9d, 0x01, 0x2a] {
-                    return None;
-                }
-                let w = u32::from(u16::from_le_bytes([sample[6], sample[7]]) & 0x3fff);
-                let h = u32::from(u16::from_le_bytes([sample[8], sample[9]]) & 0x3fff);
-                Some(PictureParams { profile: 0, size: (w, h), bit_depth: 8, subsampling: (1, 1), color: VP8_COLOR })
+                let k = craft_video::vp8::keyframe_info(sample)?;
+                Some(PictureParams { profile: 0, size: (k.width, k.height), bit_depth: 8, subsampling: (1, 1), color: VP8_COLOR })
             }
             FrameCodec::Vp9 => {
                 let k = craft_video::vp9::decode::keyframe_info(sample)?;
@@ -499,6 +495,47 @@ mod tests {
         assert!(i.parameters_changed(&[0x0a, 0x02, 0xe0, 0x00]));
         // no sequence header in the sample: nothing changed
         assert!(!i.parameters_changed(&[0x12, 0x00]));
+    }
+
+    #[test]
+    fn vp8_picture_params_rejects_zero_dimensions() {
+        let vp8 = FrameStreamInfo::for_tests(FrameCodec::Vp8, 0, 8, (1, 1), (320, 240));
+        // Valid VP8 keyframe tag + start code (0x9d 0x01 0x2a), zero width/height.
+        let zero_dims = [0x00, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x00, 0x00, 0x00, 0x00];
+        assert!(vp8.picture_params(&zero_dims).is_none());
+        let zero_h = [0x00, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x40, 0x01, 0x00, 0x00];
+        assert!(vp8.picture_params(&zero_h).is_none());
+        let valid = [0x00, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x40, 0x01, 0xf0, 0x00];
+        assert_eq!(vp8.picture_params(&valid).map(|p| p.size), Some((320, 240)));
+    }
+
+    /// A VP8 key frame: 3-byte tag (key frame, shown), start code, 14-bit size.
+    fn vp8_key(w: u16, h: u16) -> Vec<u8> {
+        let mut v = vec![0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a];
+        v.extend_from_slice(&w.to_le_bytes());
+        v.extend_from_slice(&h.to_le_bytes());
+        v
+    }
+
+    #[test]
+    fn vp8_entry_and_key_frame_parameters() {
+        let vp08 = filmcraft_isobmff::FourCc(*b"vp08");
+        let entry = SampleEntry::video(vp08, CodecConfig::Unknown { fourcc: vp08, raw: Vec::new() }, 640, 480);
+        let i = FrameStreamInfo::from_entry(&entry).unwrap().unwrap();
+        assert_eq!((i.codec, i.profile, i.bit_depth, i.subsampling, i.size), (FrameCodec::Vp8, 0, 8, (1, 1), (640, 480)));
+
+        let key = vp8_key(640, 480);
+        assert!(i.is_random_access(&key));
+        let p = i.picture_params(&key).unwrap();
+        assert_eq!((p.size, p.bit_depth, p.subsampling), ((640, 480), 8, (1, 1)));
+        assert!(!i.parameters_changed(&key), "the key frame agrees with the sample entry");
+        assert!(i.parameters_changed(&vp8_key(1280, 720)), "a key frame of another size");
+
+        // an inter frame declares nothing
+        let inter = [0x11, 0x00, 0x00];
+        assert!(!i.is_random_access(&inter));
+        assert!(i.picture_params(&inter).is_none());
+        assert!(!i.parameters_changed(&inter));
     }
 
     /// A VP9 sample entry whose `vpcC` carries `chroma_subsampling`.

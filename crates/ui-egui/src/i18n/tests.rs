@@ -287,6 +287,131 @@ fn traditional_chinese_switches_and_persists_when_the_fonts_can_draw_it() {
     switch(&mut app, &ctx, "app.language.english");
 }
 
+/// Records the font requests the app makes through its host hook, as (language code, id).
+fn record_font_requests(app: &mut App) -> std::rc::Rc<std::cell::RefCell<Vec<(String, u64)>>> {
+    let requested = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = requested.clone();
+    app.hooks.request_language_font = Some(Box::new(move |code, id| log.borrow_mut().push((code.to_owned(), id))));
+    requested
+}
+
+/// The id of the newest recorded font request.
+fn last_request_id(requested: &std::rc::Rc<std::cell::RefCell<Vec<(String, u64)>>>) -> u64 {
+    requested.borrow().last().map(|r| r.1).expect("a font request was made")
+}
+
+/// The Simplified Chinese face craft-fonts built into this (native) test binary, when the build had
+/// `CRAFT_FONTS_DIR`: the face the web build fetches instead.
+fn craft_chinese_face() -> Option<Vec<u8>> {
+    filmcraft_text::fonts::CRAFT_FONTS.iter().find(|f| f.family == "Noto Sans CJK SC" && f.style == "Regular").map(|f| f.bytes.to_vec())
+}
+
+/// Chinese on the web, where the face is not embedded: the first choice asks the host for it and
+/// leaves the interface as it was; the fetched face switches and saves the language; a later
+/// reinstall keeps the face and asks nothing more.
+#[test]
+fn a_web_chinese_font_is_requested_then_applies_and_survives_a_reinstall() {
+    let _english = English::hold();
+    let Some(face) = craft_chinese_face() else {
+        eprintln!("skipped: no craft-fonts Simplified Chinese face in this build");
+        return;
+    };
+    let ctx = installed(&without_cjk_source());
+    let mut app = App::new(english_session(), &ctx).with_font_source(without_cjk_source());
+    let requested = record_font_requests(&mut app);
+    assert!(!crate::appearance::covers_language(&ctx, "zh-cn"), "the premise: no face draws Chinese");
+
+    assert_eq!(switch(&mut app, &ctx, "app.language.chinese"), serde_json::json!({"loadingLanguage": "zh-cn"}));
+    assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN), "the language waits for the font");
+    assert_eq!(requested.borrow().len(), 1, "one request for the face");
+    assert_eq!(requested.borrow()[0].0, "zh-cn");
+
+    app.complete_web_font(&ctx, last_request_id(&requested), Ok(face));
+    assert_eq!((app.ui.language.as_str(), lang()), ("zh-cn", code_lang("zh-cn").unwrap()));
+    assert_eq!(app.session.prefs.general.interface_language, "zh-cn");
+    assert_menu_checked(&app, "app.language.chinese");
+
+    switch(&mut app, &ctx, "app.language.english");
+    assert_eq!(switch(&mut app, &ctx, "app.language.chinese"), serde_json::json!("zh-cn"));
+    assert_eq!(requested.borrow().len(), 1, "a fetched face is kept, not fetched again");
+    switch(&mut app, &ctx, "app.language.english");
+}
+
+/// A fetch that fails, or a font that does not parse, keeps the language and says so;
+/// a later choice supersedes a request still in flight, so its late answer changes nothing.
+#[test]
+fn a_failed_or_superseded_web_font_keeps_the_language() {
+    let _english = English::hold();
+    let ctx = installed(&without_cjk_source());
+    let mut app = App::new(english_session(), &ctx).with_font_source(without_cjk_source());
+    let requested = record_font_requests(&mut app);
+
+    switch(&mut app, &ctx, "app.language.chinese");
+    let unparsable = last_request_id(&requested);
+    app.complete_web_font(&ctx, unparsable, Ok(b"not a font".to_vec()));
+    assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
+    assert!(app.ui.status.contains("language font"), "the failure is said: {}", app.ui.status);
+    assert!(!app.font_source.has_web_chinese());
+
+    switch(&mut app, &ctx, "app.language.chinese");
+    let failed = last_request_id(&requested);
+    assert_ne!(failed, unparsable, "a retry is a new request");
+    app.complete_web_font(&ctx, failed, Err("download failed".into()));
+    assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
+
+    switch(&mut app, &ctx, "app.language.chinese");
+    let superseded = last_request_id(&requested);
+    switch(&mut app, &ctx, "app.language.english");
+    app.complete_web_font(&ctx, superseded, Ok(b"late".to_vec()));
+    assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
+    assert!(!app.font_source.has_web_chinese());
+}
+
+/// A saved Chinese preference asks for the face at launch, as the first choice does.
+#[test]
+fn a_saved_chinese_preference_requests_the_face_at_launch() {
+    let _english = English::hold();
+    let ctx = installed(&without_cjk_source());
+    let mut session = english_session();
+    session.prefs.general.interface_language = "zh-cn".into();
+    let mut app = App::new(session, &ctx).with_font_source(without_cjk_source());
+    let requested = record_font_requests(&mut app);
+
+    app.logic_inner(&ctx);
+
+    assert_eq!(requested.borrow().len(), 1, "one request for the face");
+    assert_eq!(requested.borrow()[0].0, "zh-cn");
+    assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
+    assert!(app.ui.status.contains("Loading"), "the wait is shown: {}", app.ui.status);
+}
+
+/// A saved Chinese preference at launch, before the face arrives: the app's English stack is
+/// installed while the download is pending, so the interface never draws with only the
+/// framework's bare fonts (a failed download would leave them in place).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_saved_web_chinese_preference_installs_the_english_stack_while_the_face_downloads() {
+    let _english = English::hold();
+    let source = without_cjk_source();
+    let ctx = egui::Context::default();
+    ctx.set_fonts(egui::FontDefinitions::default());
+    let families = |ctx: &egui::Context| {
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        ctx.fonts_mut(|fonts| fonts.definitions().families.clone())
+    };
+    let mut session = english_session();
+    session.prefs.general.interface_language = "zh-cn".into();
+    let mut app = App::new(session, &ctx).with_font_source(source.clone());
+    let requested = record_font_requests(&mut app);
+    assert_ne!(families(&ctx), families(&installed(&source)), "the premise: the framework's bare fonts are not the app's");
+
+    app.logic_inner(&ctx);
+
+    assert_eq!(requested.borrow().len(), 1, "one request for the face");
+    assert_eq!(families(&ctx), families(&installed(&source)), "the English stack is installed while the face is fetched");
+    assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
+}
+
 /// The crate's sources (`src/**/*.rs`), each cut at its test module.
 fn sources() -> Vec<(String, String)> {
     let mut out = Vec::new();
