@@ -86,11 +86,17 @@ fn effect_controls_arrows_step_without_stealing_numeric_caret() {
     let id = clip["clip"].as_u64().unwrap();
     let middle = clip["start"].as_i64().unwrap() + clip["duration"].as_i64().unwrap() / 2;
     d.exec("timeline.select", json!({"clips": [id]}));
-    d.exec("playhead.set", json!({"time": middle}));
+    let positioned = d.exec("playhead.set", json!({"time": middle}))["time"].as_i64().unwrap();
     d.frames(4);
 
     d.click("panel.tab.Timeline");
+    // A tab activation can leave keyboard focus in the previous panel.
+    // Move focus into Timeline before using it as the stepping control.
+    d.focus("Timeline");
+    assert_eq!(d.app().ui.focused, PanelKind::Timeline);
     let start = d.app().session.playhead();
+    assert_eq!(start.0, positioned);
+    assert!(start.0 > clip["start"].as_i64().unwrap() && start.0 < clip["start"].as_i64().unwrap() + clip["duration"].as_i64().unwrap());
     d.key("Right");
     let next = d.app().session.playhead();
     assert!(next > start);
@@ -98,6 +104,12 @@ fn effect_controls_arrows_step_without_stealing_numeric_caret() {
     assert_eq!(d.app().session.playhead(), start);
 
     d.click("panel.tab.EffectControls");
+    d.focus("Effect Controls");
+    assert_eq!(d.app().ui.focused, PanelKind::EffectControls);
+    d.key("Right");
+    assert_eq!(d.app().session.playhead(), next, "the focused panel uses the frame shortcut");
+    d.key("Left");
+    assert_eq!(d.app().session.playhead(), start);
     d.click("effectControls.ruler");
     d.exec("playhead.set", json!({"time": start.0}));
     d.frames(2);
