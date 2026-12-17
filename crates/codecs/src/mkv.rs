@@ -737,8 +737,13 @@ impl MkvSource {
                         i.saturating_sub(1)
                     };
                     for j in from..i {
-                        if let Ok(prev) = self.read(ti, j) {
-                            let _ = d.decode(&prev, 0);
+                        match self.read(ti, j) {
+                            Ok(prev) => {
+                                if let Err(e) = d.decode(&prev, 0) {
+                                    log::debug!("track {ti}: audio priming packet {j} failed: {e:?}");
+                                }
+                            }
+                            Err(e) => log::debug!("track {ti}: audio priming packet {j} unreadable: {e:?}"),
                         }
                     }
                 }
@@ -804,14 +809,30 @@ impl VideoSamples for MkvVideo<'_> {
         self.src.file.tracks.get(self.track)?.sample_size(i)
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        self.decoder(make_video_decoder)
+    }
+    fn make_exact_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        self.decoder(crate::exact_video_decoder)
+    }
+}
+
+impl MkvVideo<'_> {
+    /// The track's decoder, with `registered` making the colour decoder from the registered
+    /// factories ([`make_video_decoder`], or [`crate::exact_video_decoder`] for exact pictures).
+    fn decoder(&self, registered: fn(&SampleEntry) -> crate::Result<Box<dyn VideoDecoder>>) -> crate::Result<Box<dyn VideoDecoder>> {
         let Some(e) = &self.src.ventry else {
             return Err(CodecError::Unsupported(format!("no decoder for {} video", codec_label(&self.src.file.tracks[self.track].codec))));
         };
-        let color = make_video_decoder(e)?;
+        let color = registered(e)?;
         let Some(layer) = &self.src.alpha else { return Ok(color) };
         // the alpha layer always goes through our own decoder (it is luma only)
         match crate::software_video_decoder(e) {
-            Ok(alpha) => Ok(Box::new(crate::webm_alpha::AlphaDecoder::new(color, alpha, layer.clone()))),
+            Ok(alpha) => {
+                let tolerance = color.tolerance();
+                let both: Box<dyn VideoDecoder> = Box::new(crate::webm_alpha::AlphaDecoder::new(color, alpha, layer.clone()));
+                // the colour planes are still the registered decoder's
+                Ok(if tolerance { Box::new(crate::video::WithTolerance(both)) } else { both })
+            }
             Err(_) => Ok(color),
         }
     }

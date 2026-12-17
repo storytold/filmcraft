@@ -131,6 +131,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             let items = file_clips(app);
             // the clip ids name clips of this document only: another project opened meanwhile drops the pick
             let epoch = app.session.document_epoch;
+            let ctx = ctx.clone();
             let request = PickRequest::open_many("proxies").title(tl!("Attach Proxies")).filter(tl!("Media"), filmcraft_media::VIDEO_EXTENSIONS);
             // By reference, so a browser hands over handles instead of reading every video into memory.
             let browser = || tl!("In the browser, attach a proxy to one clip at a time").to_string();
@@ -141,12 +142,11 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                     Picked::Paths(paths) => {
                         let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
                         // a proxy header still being fetched (the browser) is retried once it is there
-                        app.execute_in_document_when_loaded("media.attachProxies", json!({"items": items, "paths": paths, "byName": true}), |app, r| {
-                            if let Err(e) = r {
-                                app.ui.status = e;
-                            } else if app.ui.status == crate::app::loading_retry::replaced_request_status() {
-                                app.ui.status.clear();
-                            }
+                        let total = items.len();
+                        let params = json!({"items": items, "paths": paths, "byName": true, "partial": true});
+                        let results_ctx = ctx.clone();
+                        app.execute_in_document_when_loaded("media.attachProxies", params, move |app, r| {
+                            super::info_dialogs::proxy_results(app, &results_ctx, total, r);
                         });
                     }
                     // a failure's own message is already in the status bar (`finish_pick`)
