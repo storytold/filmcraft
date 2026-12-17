@@ -536,7 +536,7 @@ fn every_project_replacing_path_drops_pending_tracking_jobs() {
         s.execute("masks.track", json!({"direction": "forward"})).unwrap();
         assert_eq!(s.mask_jobs.len(), 1);
         match path {
-            "recover" => crate::commands::install_project(&mut s, filmcraft_project::Project::new("Recovered"), None, false),
+            "recover" => crate::commands::install_project(&mut s, filmcraft_project::Project::new("Recovered"), None, false).unwrap(),
             "demo" => drop(s.execute("file.openDemoProject", json!({"force": true})).unwrap()),
             "close" => drop(s.execute("file.closeProject", json!({"force": true})).unwrap()),
             _ => drop(s.execute("file.newProjectFromTemplate", json!({"template": tpl, "force": true})).unwrap()),
