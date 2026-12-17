@@ -490,6 +490,27 @@ async fn unread_parse_errors_stall_the_input() {
     written.expect("the pending write completes once the output is read");
 }
 
+/// #6749: a request line longer than the limit ends the input instead of being buffered without bound.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_endless_request_line_ends_the_input() {
+    use tokio::io::AsyncWriteExt;
+    let (mut tx, server_in) = tokio::io::duplex(1 << 20);
+    let (server_out, _rx) = tokio::io::duplex(4096);
+    let server = tokio::spawn(FilmcraftMcp::headless(Session::default()).serve_io(server_in, server_out));
+    let chunk = vec![b'x'; 1 << 20];
+    // 24 MiB with no line end: past the request limit, far below the reply limit
+    let sent = async {
+        for _ in 0..24 {
+            if tx.write_all(&chunk).await.is_err() {
+                break;
+            }
+        }
+        tx
+    };
+    let (_tx, ended) = tokio::join!(sent, tokio::time::timeout(std::time::Duration::from_secs(30), server));
+    assert!(ended.is_ok(), "the server kept reading a line past the request limit");
+}
+
 /// When the output fails, the reader stops: the server ends instead of waiting on an input whose replies cannot be delivered.
 #[tokio::test(flavor = "multi_thread")]
 async fn failed_output_stops_the_reader() {
