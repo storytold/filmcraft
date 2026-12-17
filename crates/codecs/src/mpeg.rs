@@ -28,8 +28,16 @@ fn is_video_es(head: &[u8]) -> bool {
     head.starts_with(&[0, 0, 1, 0xB3])
 }
 
+/// A picture file's own signature (PNG, JPEG, GIF, BMP). The transport stream sniff accepts junk before the first
+/// sync byte, so picture data with a 0x47 byte every 188 bytes passes it; a file that says what it is isn't one (#6745).
+fn is_still_picture(head: &[u8]) -> bool {
+    const DIB_SIZES: [u32; 7] = [12, 40, 52, 56, 64, 108, 124];
+    let bmp = head.starts_with(b"BM") && head.get(14..18).is_some_and(|b| DIB_SIZES.contains(&u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+    bmp || head.starts_with(b"\x89PNG\r\n\x1a\n") || head.starts_with(&[0xFF, 0xD8, 0xFF]) || head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a")
+}
+
 pub fn sniff(head: &[u8]) -> bool {
-    craft_media::mpegts::sniff(head).is_some() || is_video_es(head)
+    !is_still_picture(head) && (craft_media::mpegts::sniff(head).is_some() || is_video_es(head))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -901,6 +909,30 @@ pub fn reader_opener(name: &str, head: &[u8], reader: &filmcraft_media::SharedRe
 mod tests {
     use super::*;
     use filmcraft_media::MediaSource;
+
+    /// #6745: picture data with a 0x47 byte every 188 bytes looks like a transport stream to the sniff; a PNG or BMP
+    /// that says what it is stays a picture, and a real transport stream is still one.
+    #[test]
+    fn a_picture_is_not_taken_for_a_transport_stream() {
+        let with_syncs = |magic: &[u8]| {
+            let mut head = vec![0u8; 4096];
+            for k in 0..8 {
+                head[20 + 188 * k] = 0x47;
+            }
+            head[..magic.len()].copy_from_slice(magic);
+            head
+        };
+        let mut bmp = b"BM".to_vec();
+        bmp.extend_from_slice(&[0; 12]);
+        bmp.extend_from_slice(&40u32.to_le_bytes());
+        for magic in [&b"\x89PNG\r\n\x1a\n"[..], &bmp[..], &[0xFF, 0xD8, 0xFF, 0xE0][..], &b"GIF89a"[..]] {
+            assert!(!sniff(&with_syncs(magic)), "{magic:?}");
+        }
+        let mut ts = vec![0u8; 188 * 8];
+        (0..8).for_each(|k| ts[188 * k] = 0x47);
+        assert!(sniff(&ts), "a real transport stream");
+        assert!(craft_media::mpegts::sniff(&with_syncs(b"\x89PNG")).is_some(), "the premise: the plain sniff takes the picture");
+    }
 
     /// A mutated transport stream whose PTS span gave ~0 fps panicked on open with "attempt to
     /// divide by zero" (`FrameRate::tick_of`).
