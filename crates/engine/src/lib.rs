@@ -635,6 +635,11 @@ pub struct EditorState {
     /// places whichever was copied last.
     #[serde(skip)]
     pub caption_clipboard: Vec<(usize, filmcraft_project::Caption)>,
+    /// A single effect mask copied from Effect Controls (#6412), with all its settings and
+    /// keyframes. Copying clips, captions or a mask empties the other clipboards, so Paste
+    /// places whichever was copied last.
+    #[serde(skip)]
+    pub mask_clipboard: Option<filmcraft_project::Mask>,
     /// The last Edit ▸ Find… (Find Next continues it).
     #[serde(default)]
     pub find: Option<project_tools::FindState>,

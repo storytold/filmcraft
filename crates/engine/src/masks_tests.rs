@@ -613,3 +613,81 @@ fn splitting_an_animated_closing_curve_preserves_the_path_between_keys_and_undo(
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(paths(&mut s), before);
 }
+
+fn effect_masks(s: &Session, clip: ClipId, effect: &str) -> Vec<filmcraft_project::Mask> {
+    let (_, it) = s.active_sequence().unwrap().find_item(clip).unwrap();
+    it.effects.iter().find(|e| e.effect.as_str() == effect).unwrap().masks.clone()
+}
+
+/// Copy one mask and paste it back onto the same effect, then onto another clip's effect (#6412):
+/// the pasted mask carries the copied settings, editing it leaves the original alone, and undo
+/// removes only the pasted mask.
+#[test]
+fn copy_and_paste_a_mask_within_and_between_clips() {
+    let (mut s, clip_a) = demo();
+    let clip_b = s.active_sequence().unwrap().video_tracks[0].items[1].id;
+    s.execute("effects.apply", json!({"effect": "invert"})).unwrap();
+    s.execute("masks.add", json!({"effect": "invert", "shape": "ellipse", "center": [480, 540], "size": [600, 600]})).unwrap();
+    s.execute("masks.set", json!({"feather": 25})).unwrap();
+    let original = effect_masks(&s, clip_a, "invert")[0].clone();
+    assert_eq!(s.execute("masks.copy", json!({})).unwrap()["copied"], 1);
+    let r = s.execute("masks.paste", json!({"clip": clip_a.0, "effect": "invert"})).unwrap();
+    assert_eq!(r["mask"], 1);
+    assert_eq!(s.state.selected_mask.map(|m| m.mask), Some(1), "the pasted mask is selected");
+    let masks = effect_masks(&s, clip_a, "invert");
+    assert_eq!(masks.len(), 2);
+    assert_eq!(masks[1], original);
+    // Editing the copy leaves the original alone.
+    s.execute("masks.set", json!({"clip": clip_a.0, "effect": "invert", "mask": 1, "feather": 40})).unwrap();
+    let masks = effect_masks(&s, clip_a, "invert");
+    assert_eq!(masks[0], original);
+    assert_ne!(masks[1].feather, original.feather);
+    // Paste onto another clip's same effect: still the copied settings, not the edited copy.
+    s.state.selection = vec![clip_b];
+    s.execute("effects.apply", json!({"effect": "invert"})).unwrap();
+    s.execute("masks.paste", json!({"clip": clip_b.0, "effect": "invert"})).unwrap();
+    assert_eq!(effect_masks(&s, clip_b, "invert"), vec![original]);
+    // Undo removes only the pasted mask.
+    s.undo();
+    assert!(effect_masks(&s, clip_b, "invert").is_empty());
+    assert_eq!(effect_masks(&s, clip_a, "invert").len(), 2);
+}
+
+/// With a mask selected, Edit ▸ Copy / Paste act on the mask, not the timeline clip (#6412) —
+/// and Copy stays enabled when the mask is the only selection.
+#[test]
+fn edit_copy_and_paste_prefer_the_selected_mask() {
+    let (mut s, clip) = demo();
+    s.execute("effects.apply", json!({"effect": "invert"})).unwrap();
+    s.execute("masks.add", json!({"clip": clip.0, "effect": "invert", "shape": "ellipse"})).unwrap();
+    assert!(s.state.selected_mask.is_some());
+    let items_before = s.active_sequence().unwrap().video_tracks[0].items.len();
+    assert_eq!(s.execute("edit.copy", json!({})).unwrap()["copied"], 1);
+    assert!(s.state.clipboard.is_empty(), "mask copy must not copy the clip");
+    assert!(s.state.mask_clipboard.is_some());
+    s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(effect_masks(&s, clip, "invert").len(), 2, "Paste lands the mask on its effect");
+    assert_eq!(s.active_sequence().unwrap().video_tracks[0].items.len(), items_before, "no clip was pasted");
+    // Mask-only selection still enables Copy.
+    s.execute("masks.select", json!({"clip": clip.0, "effect": "invert", "mask": 0})).unwrap();
+    s.state.selection.clear();
+    assert!(s.is_enabled("edit.copy"), "mask-only selection enables Copy");
+    assert_eq!(s.execute("edit.copy", json!({})).unwrap()["copied"], 1);
+}
+
+/// Paste with no destination addressed lands on the selected effect (#6412), and Paste Mask is
+/// disabled while the mask clipboard is empty.
+#[test]
+fn paste_uses_the_selected_effect_as_destination() {
+    let (mut s, clip) = demo();
+    s.execute("effects.apply", json!({"effect": "invert"})).unwrap();
+    s.execute("masks.add", json!({"effect": "invert", "shape": "ellipse"})).unwrap();
+    assert!(!s.is_enabled("masks.paste"), "nothing to paste yet");
+    s.execute("masks.copy", json!({})).unwrap();
+    assert!(s.is_enabled("masks.paste"));
+    s.execute("effects.select", json!({"clip": clip.0, "effect": "invert"})).unwrap();
+    assert!(s.state.selected_mask.is_none());
+    let r = s.execute("masks.paste", json!({})).unwrap();
+    assert_eq!(r["clip"], clip.0);
+    assert_eq!(effect_masks(&s, clip, "invert").len(), 2);
+}

@@ -146,6 +146,11 @@ fn has_clips_or_captions(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
     if s.state.selection.is_empty() && s.state.caption_selection.is_empty() { Err("no clips or captions selected".into()) } else { Ok(()) }
 }
+/// Clips, captions or a mask selected (Copy works on any of them; a selected mask takes
+/// precedence over the clip selection, as in Effect Controls).
+fn has_copy_target(s: &Session) -> std::result::Result<(), String> {
+    if s.state.selected_mask.is_some() { has_seq(s) } else { has_clips_or_captions(s) }
+}
 /// Clips or captions selected (Clear / Ripple Delete work on either).
 fn has_any_selection(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
@@ -215,7 +220,11 @@ pub(crate) fn has_project_selection(s: &Session) -> std::result::Result<(), Stri
 }
 fn has_clipboard(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
-    if s.state.clipboard.is_empty() && s.state.caption_clipboard.is_empty() { Err("clipboard is empty".into()) } else { Ok(()) }
+    if s.state.clipboard.is_empty() && s.state.caption_clipboard.is_empty() && s.state.mask_clipboard.is_none() {
+        Err("clipboard is empty".into())
+    } else {
+        Ok(())
+    }
 }
 
 /// The ids a caller named under `many` (a list) or `one` (a single id), when the command documents
@@ -2291,7 +2300,12 @@ fn build() -> Vec<CommandSpec> {
             })?;
             Ok(Value::Null)
         }),
-        cmd!("edit.copy", "Copy", ["Edit"], Some("Cmd+C"), "{}", has_clips_or_captions, |s, _| {
+        cmd!("edit.copy", "Copy", ["Edit"], Some("Cmd+C"), "{}", has_copy_target, |s, _| {
+            // A selected mask copies itself, not the clips under it (#6412): the selection was
+            // made in Effect Controls, so mask copy wins over clip and caption copy.
+            if s.state.selected_mask.is_some() {
+                return crate::masks::copy(s, &json!({}));
+            }
             if s.state.selection.is_empty() {
                 return Ok(json!({"copied": crate::captions::copy(s)}));
             }
@@ -5055,6 +5069,11 @@ fn cut_range(q: &filmcraft_project::Sequence, tracks: &[TrackId], range: TimeRan
 /// overwriting). Caption clipboards go to the caption track. Pasted clips get fresh ids, links
 /// and groups of their own, are selected, and the playhead moves to their end.
 fn paste(s: &mut Session, insert: bool) -> Result<Value> {
+    // A copied mask pastes onto an effect, wherever the playhead is (#6412); `insert` ripples
+    // clips and means nothing for a mask, so Paste Insert lands it the same way.
+    if s.state.mask_clipboard.is_some() {
+        return crate::masks::paste(s, &json!({}));
+    }
     if !s.state.caption_clipboard.is_empty() {
         return crate::captions::paste(s, insert);
     }
