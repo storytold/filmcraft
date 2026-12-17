@@ -6122,7 +6122,13 @@ fn snapshot_dirty(s: &Session) -> Result<Option<String>> {
     // Media paths are stored for the auto-save folder the way the auto-save worker stores them, so the
     // snapshot opens with its media wherever the project file is (#3621).
     let dst = dir.join(filmcraft_format::autosave::auto_save_name(&name, now, offset));
-    let bytes = filmcraft_format::encode(&crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p)), false);
+    // As in `write_project`: a snapshot taken during a voice-over take carries the record
+    // track's pre-take mute, not the temporary recording mute (#6502).
+    let mut stored = crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p));
+    if let Some((seq_id, track, prev)) = crate::voiceover::record_mute_prior(s) {
+        crate::voiceover::restore_prior_mute(stored.to_mut(), seq_id, track, prev);
+    }
+    let bytes = filmcraft_format::encode(&stored, false);
     let max = usize::try_from(s.prefs.auto_save.max_versions).unwrap_or(usize::MAX).max(1);
     // The auto-save worker can write and rotate this folder while the snapshot is taken (`flush` is no write
     // barrier), and with a short version limit its rotation could remove the snapshot just written. So the

@@ -806,6 +806,11 @@ struct Snapshot {
     media: Arc<crate::MediaPool>,
     revision: u64,
     path: Option<String>,
+    /// The record track's pre-take mute while a voice-over take owns a temporary mute in
+    /// `project` (`crate::voiceover::record_mute_prior` at send time): everything the worker
+    /// writes (journal, auto-saves, the project file itself) must carry this durable mute,
+    /// never the recording's temporary one, or a recovery reopen shows the track muted.
+    record_mute_prior: Option<(filmcraft_project::ItemId, filmcraft_project::TrackId, bool)>,
 }
 
 enum Msg {
@@ -956,8 +961,15 @@ impl Persistence {
         })
     }
 
-    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>) {
-        self.send(Msg::Dirty(Snapshot { project, media, revision, path }));
+    pub(crate) fn send_dirty(
+        &self,
+        project: Arc<Project>,
+        media: Arc<crate::MediaPool>,
+        revision: u64,
+        path: Option<String>,
+        record_mute_prior: Option<(filmcraft_project::ItemId, filmcraft_project::TrackId, bool)>,
+    ) {
+        self.send(Msg::Dirty(Snapshot { project, media, revision, path, record_mute_prior }));
     }
 
     pub(crate) fn send_clean(&self) {
@@ -1255,9 +1267,19 @@ impl Worker {
             #[cfg(not(target_arch = "wasm32"))]
             if s.path.as_deref().is_some_and(crate::folder_edit::is_manifest) {
                 let store = self.checkpoints.get_or_insert_with(|| filmcraft_format::project_folder::CheckpointStore::new(&self.session_dir));
+                // A journal written during a voice-over take carries the pre-take mute, not
+                // the recording's temporary one (#6502): recovering it must not reopen muted.
+                let project = match s.record_mute_prior {
+                    Some((seq_id, track, prev)) => {
+                        let mut p = (*s.project).clone();
+                        crate::voiceover::restore_prior_mute(&mut p, seq_id, track, prev);
+                        Arc::new(p)
+                    }
+                    None => s.project.clone(),
+                };
                 // The record file is durable before publication. Serialization is interleaved
                 // with appends, so its elapsed time is included in write_ms.
-                let written = store.write(&s.project, |checkpoint| {
+                let written = store.write(&project, |checkpoint| {
                     let mut pointer = CHECKPOINT.to_vec();
                     serde_json::to_writer(&mut pointer, checkpoint)?;
                     publish_pointer(&path, &pointer, || {
@@ -1268,7 +1290,10 @@ impl Worker {
                 })?;
                 return Ok(written as usize);
             }
-            let stored = crate::doc_path::project_for_document(&s.project, s.path.as_deref(), |p| s.media.follow(p));
+            let mut stored = crate::doc_path::project_for_document(&s.project, s.path.as_deref(), |p| s.media.follow(p));
+            if let Some((seq_id, track, prev)) = s.record_mute_prior {
+                crate::voiceover::restore_prior_mute(stored.to_mut(), seq_id, track, prev);
+            }
             let bytes = filmcraft_format::encode(&stored, false);
             serialize_ms = start.elapsed().as_secs_f64() * 1000.0;
             filmcraft_format::atomic_write(&path, &bytes)?;
@@ -1336,7 +1361,10 @@ impl Worker {
         // Stored paths are relative to the file holding them: the timestamped copy in the
         // auto-save directory, and the project file when Auto Save also saves the project (#3067).
         let dst = dir.join(names::auto_save_name(&name, unix, (self.local_offset)(unix)));
-        let stored = crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p));
+        let mut stored = crate::doc_path::project_for_document(&s.project, dst.to_str(), |p| s.media.follow(p));
+        if let Some((seq_id, track, prev)) = s.record_mute_prior {
+            crate::voiceover::restore_prior_mute(stored.to_mut(), seq_id, track, prev);
+        }
         let bytes = filmcraft_format::encode(&stored, false);
         let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let t1 = Instant::now();
@@ -1352,7 +1380,10 @@ impl Worker {
                     && let Some(p) = &s.path
                     && !std::path::Path::new(p).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcmod"))
                 {
-                    let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
+                    let mut stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
+                    if let Some((seq_id, track, prev)) = s.record_mute_prior {
+                        crate::voiceover::restore_prior_mute(stored.to_mut(), seq_id, track, prev);
+                    }
                     match filmcraft_format::atomic_write(Path::new(p), &filmcraft_format::encode(&stored, false)) {
                         Ok(()) => {
                             let _ = self.events.send(WorkerEvent::SavedProject { path: p.clone(), revision: s.revision });

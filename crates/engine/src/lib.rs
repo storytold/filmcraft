@@ -965,13 +965,15 @@ impl Session {
     /// channel send; serialization happens on the worker). Called after every command.
     pub fn sync_persistence(&mut self) {
         let dirty = self.is_dirty();
+        // Computed before `p` borrows `self.persistence` mutably (it reads the whole session).
+        let record_mute_prior = crate::voiceover::record_mute_prior(self);
         let Some(p) = self.persistence.as_mut() else { return };
         let cur = autosave::Sent { revision: self.revision, saved_revision: self.saved_revision, path: self.path.clone() };
         if p.last_sent.as_ref() == Some(&cur) {
             return;
         }
         if dirty {
-            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone());
+            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone(), record_mute_prior);
         } else {
             p.send_clean();
         }
@@ -1353,6 +1355,9 @@ impl Session {
         self.history.redo.clear();
         self.history.merge_key = None;
         self.state = st;
+        // An edit that changed the record track's durable mute during a take updates the
+        // take's restore target (the temporary mute itself is put back) (#6502).
+        crate::voiceover::adopt_durable_mute_after_edit(self);
         self.drop_stale_gap();
         self.bump_edit(display_only);
         Ok(r)

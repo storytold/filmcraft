@@ -363,9 +363,12 @@ fn settings(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(EngineError::Other(format!("saving preferences: {e}")));
         }
         // Toggling the record-track mute mid-take applies (or restores) it now (#6418). A take
-        // of a replaced project must not write its mute into the new one (see `stop`).
+        // of a replaced project must not write its mute into the new one (see `stop`), and a
+        // take whose capture already stopped (kept only for a save retry, its mute released)
+        // must not reacquire the mute from a settings change.
         if let Some(rec) = s.voiceover.rec.clone()
             && rec.epoch == s.document_epoch
+            && s.voiceover.pending_stop.is_none()
         {
             match (vo.mute_record_track, rec.muted_before) {
                 (true, None) => {
@@ -437,6 +440,29 @@ pub(crate) fn restore_prior_mute(project: &mut filmcraft_project::Project, seq_i
 /// recording continues (snapshots carry the pre-take mute, see `record_mute_prior`).
 pub(crate) fn reapply_record_mute(s: &mut Session) {
     if let Some((seq_id, track, _prev)) = record_mute_prior(s) {
+        // The restored snapshot's mute is the editor's durable choice as of that snapshot:
+        // undoing a pre-take (un)mute during the take changes it, and the discard below must
+        // restore that choice, not the value cached when recording started.
+        let durable = s.project.sequence(seq_id).and_then(|q| q.audio_tracks.iter().find(|t| t.id == track)).map(|t| t.muted);
+        if let (Some(rec), Some(durable)) = (s.voiceover.rec.as_mut(), durable) {
+            rec.muted_before = Some(durable);
+        }
+        set_track_muted(s, seq_id, track, true);
+    }
+}
+
+/// After an edit commits while a take owns the record track's temporary mute: if the edit
+/// itself unmuted the record track (the temporary writes bypass `Session::edit`, so a live
+/// unmuted track here can only be an editor edit, e.g. in the Mixer), that is the editor's
+/// new durable choice. Adopt it as the restore target and put the temporary mute back, so
+/// recording stays muted but discard later restores the editor's choice, not the stale one.
+pub(crate) fn adopt_durable_mute_after_edit(s: &mut Session) {
+    let Some((seq_id, track, _prev)) = record_mute_prior(s) else { return };
+    let live = s.project.sequence(seq_id).and_then(|q| q.audio_tracks.iter().find(|t| t.id == track)).map(|t| t.muted);
+    if live == Some(false) {
+        if let Some(rec) = s.voiceover.rec.as_mut() {
+            rec.muted_before = Some(false);
+        }
         set_track_muted(s, seq_id, track, true);
     }
 }
