@@ -78,7 +78,7 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::behavior::EditEvent;
     use craft::draw::ui::corner::{CornerKind, CornerPoint, CornerTarget, CornerWidgets};
     use craft::draw::ui::offset::{OffsetHandle, OffsetHandles, OffsetMark, OffsetPlace};
-    use craft::draw::ui::pen::{BezierOverlay, BezierTool, EditPath, EditSubpath, HandlesShown, Knot, PathSelection};
+    use craft::draw::ui::pen::{AnchorDelete, BezierHit, BezierOverlay, BezierTool, EditPath, EditSubpath, HandlesShown, Knot, PathSelection};
     use craft::ui::contract::{Bind, CanvasControl as _, CanvasLayer, Props as _, Show as _};
     use std::hash::{Hash, Hasher};
 
@@ -115,7 +115,7 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let canvas_rect = ui.max_rect();
     let merge = format!("mask:{}:{}:{}", sel.clip.0, sel.effect, sel.mask);
     let target = json!({"clip": sel.clip.0, "effect": sel.effect, "mask": sel.mask});
-    let out = BezierOverlay::new(tl!("Mask path"), Bind::bound(&mut paths), &app.ui.mask_vertices)
+    let mut out = BezierOverlay::new(tl!("Mask path"), Bind::bound(&mut paths), &app.ui.mask_vertices)
         .automation_key("program.mask")
         .object_transform(to_doc)
         .tool(BezierTool::Direct)
@@ -130,6 +130,45 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     if out.clicked_empty {
         crate::panels::graphics::deselect_on_monitor(app);
         return;
+    }
+    // Direct Selection owns the hit test and drags. Remember the part under the press so that a
+    // small movement on release can't turn an insertion into a deletion or select another vertex.
+    let press = ui.scope_id().with("mask-point-click");
+    let (down, up, mods) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.modifiers));
+    type Press = (Option<BezierHit>, egui::Modifiers, bool);
+    if down {
+        ui.ctx().data_mut(|d| d.insert_temp::<Press>(press, (out.hover, mods, false)));
+    }
+    // The overlay starts a drag at its own slop, which is shorter than egui's click distance and has no
+    // time limit: any edit the overlay raised during the press makes it a drag, whatever egui calls it.
+    let dragged = !out.edit.events.is_empty();
+    if dragged && !up {
+        ui.ctx().data_mut(|d| {
+            if let Some((hit, mods, _)) = d.get_temp::<Press>(press) {
+                d.insert_temp::<Press>(press, (hit, mods, true));
+            }
+        });
+    }
+    if up
+        && let Some((Some(hit), mods, was_dragged)) = ui.ctx().data_mut(|d| d.remove_temp::<Press>(press))
+        && !was_dragged
+        && !dragged
+        && !mods.shift
+        && mods.command != mods.alt
+    {
+        match hit {
+            BezierHit::Segment { path, segment, t, .. } if path == key && mods.command => out.insert = Some((key, segment, t)),
+            BezierHit::Anchor { path, knot, .. } if path == key && mods.command => out.delete = Some(AnchorDelete::new(key, vec![knot], true)),
+            BezierHit::Anchor { path, knot, .. } if path == key && mods.alt => {
+                out.select = Some(PathSelection::new(Some(key), vec![knot], None));
+                let mut params = target.clone();
+                params["vertex"] = json!(knot.knot);
+                if let Err(err) = app.session.execute("masks.toggleVertexSmooth", params) {
+                    app.ui.status = err.to_string();
+                }
+            }
+            _ => {}
+        }
     }
     if let Some(selection) = out.select {
         app.ui.mask_vertices = selection;
@@ -160,13 +199,10 @@ pub(crate) fn canvas_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             app.ui.status = err.to_string();
         }
     }
-    if let Some((_, knot, t)) = out.insert
-        && let Some(segment) = path.segments().get(knot.knot).copied()
-    {
-        let p = filmcraft_project::mask::cubic(segment[0], segment[1], segment[2], segment[3], t);
+    if let Some((_, knot, t)) = out.insert {
         let mut params = target.clone();
         params["after"] = json!(knot.knot);
-        params["at"] = json!([p.x, p.y]);
+        params["split"] = json!(t);
         if let Err(err) = app.session.execute("masks.addVertex", params) {
             app.ui.status = err.to_string();
         }
