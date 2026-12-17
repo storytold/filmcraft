@@ -936,14 +936,26 @@ fn copy_for_ingest(s: &mut Session, item: ItemId, path: &str, dir: &Path) -> Res
     Ok(out_s)
 }
 
-/// Before a waited import whose ingest starts a proxy or transcode job: let the media jobs already
-/// queued finish, and apply them, each in its own undo step. The ingest job would run after them
-/// anyway, and its poll would apply them inside the import's undo step, so undoing the import
-/// would take back their proxies too.
-pub(crate) fn settle_before_waited_ingest(s: &mut Session) {
+/// Before a waited import whose ingest may start a proxy or transcode job: let the media jobs
+/// already queued finish, and apply them, each in its own undo step. The ingest job would run after
+/// them anyway, and its poll would apply them inside the import's undo step, so undoing the import
+/// would take back their proxies too. An import that can't start one waits for nothing.
+pub(crate) fn settle_before_waited_ingest(s: &mut Session, paths: &[String], image_sequence: bool) {
     use std::sync::atomic::Ordering;
     let ing = &s.project.settings.ingest;
     if !ing.enabled || matches!(ing.action, IngestAction::Copy) {
+        return;
+    }
+    // judged by extension, before the files are read: only a clip with video gets a job, so an
+    // audio file never starts one, nor a still for proxies (only movies get them) or in an image
+    // sequence (ingest leaves sequences out). Anything else may.
+    let proxies = !matches!(ing.action, IngestAction::Transcode);
+    let may_start = paths.iter().any(|p| {
+        let ext = Path::new(p).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let still = filmcraft_media::STILL_EXTENSIONS.contains(&ext.as_str());
+        !filmcraft_media::AUDIO_EXTENSIONS.contains(&ext.as_str()) && !(still && (proxies || image_sequence))
+    });
+    if !may_start {
         return;
     }
     let running = |s: &Session| s.media_jobs.iter().any(|pj| s.jobs.iter().any(|j| j.id == pj.job && !j.progress.finished.load(Ordering::Acquire)));

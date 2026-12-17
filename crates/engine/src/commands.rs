@@ -2062,7 +2062,7 @@ fn build() -> Vec<CommandSpec> {
                 snapshot = replaced["snapshot"].clone();
             }
             if bool_p(p, "wait").unwrap_or(false) {
-                crate::proxies::settle_before_waited_ingest(s);
+                crate::proxies::settle_before_waited_ingest(s, &paths, bool_p(p, "imageSequence").unwrap_or(false));
             }
             let label = import_label(&paths);
             let mut out = s.one_undo_step(&label, |s| import_paths(s, p, paths, bin, image_sequence_rate))?;

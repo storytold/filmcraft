@@ -392,6 +392,39 @@ fn undoing_a_waited_import_keeps_an_earlier_jobs_proxy() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A waited import that starts no ingest job (a sound file, with proxy ingest on) waits for no
+/// other media job and applies none in its undo step: an earlier job lands later, in its own step
+/// (#6772).
+#[test]
+fn a_waited_import_that_starts_no_ingest_job_leaves_other_jobs_alone() {
+    let root = tmp_dir("ingest-wait-no-job");
+    let a = root.join("A001.mov");
+    make_movie(&a, DemoScene::Forest, W, H, 8);
+    let (mut s, items, _) = session_with(&[&a]);
+    let earlier = items[0];
+    let r = s.execute("media.createProxies", json!({"items": [earlier.0]})).unwrap();
+    let job = r["job"].as_u64().unwrap_or_else(|| panic!("{r}"));
+    s.execute("project.ingestSettings", json!({"enabled": true, "action": "createProxies"})).unwrap();
+    let sound = crate::media_test_util::write_wav(&root.join("sound.wav"), 1.0);
+    let r = s.execute("file.import", json!({"paths": [sound], "wait": true})).unwrap();
+    assert!(r["ingest"]["job"].is_null(), "a sound file gets no ingest job: {r}");
+    let proxy = |s: &Session| s.project.item(earlier).unwrap().as_media().unwrap().proxy.clone();
+    assert_eq!(proxy(&s), None, "the import applied the earlier job");
+    // the earlier job lands later, in its own undo step
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !s.jobs.iter().any(|j| j.id == job && j.progress.finished.load(std::sync::atomic::Ordering::Acquire)) {
+        assert!(std::time::Instant::now() < deadline, "the earlier proxy job did not finish");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    s.poll_persistence();
+    assert!(non_empty(proxy(&s).as_ref()), "the earlier job's proxy is attached");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(proxy(&s), None, "its own step");
+    let imported = ItemId(r["items"][0].as_u64().unwrap());
+    assert!(s.project.item(imported).is_some(), "the sound file is still imported");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Import two different camera takes with the same basename into a folder that already has
 /// that name. Check the saved project with a new media pool so cached decoders cannot hide a
 /// replaced file.
