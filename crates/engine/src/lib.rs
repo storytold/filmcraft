@@ -1098,6 +1098,20 @@ impl Session {
         self.interchange_preflight = None;
     }
 
+    /// Drop the retained preflight of one import attempt only.
+    pub fn abandon_interchange_preflight_for(&mut self, owner: &str) {
+        let empty = match self.interchange_preflight.as_mut() {
+            Some(p) => {
+                p.entries.remove(owner);
+                p.entries.is_empty()
+            }
+            None => false,
+        };
+        if empty {
+            self.interchange_preflight = None;
+        }
+    }
+
     pub fn demo_open(&self) -> bool {
         self.demo_epoch == Some(self.document_epoch) && self.path.is_none()
     }

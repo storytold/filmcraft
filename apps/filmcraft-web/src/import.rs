@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use filmcraft_engine::Services;
 use filmcraft_ui_egui::FilmcraftApp;
@@ -89,17 +90,21 @@ async fn prewarm(path: &str, size: u64) {
     }
 }
 
+static NEXT_IMPORT_ID: AtomicU64 = AtomicU64::new(1);
+
 /// `file.import` one path, retried while its bytes are loading.
 async fn import_path(path: String, bin: u64) -> Result<Value, String> {
     let epoch = on_ui(|w, _| w.app.session.document_epoch).await;
+    let import_id = format!("web-{}", NEXT_IMPORT_ID.fetch_add(1, Ordering::Relaxed));
     for _ in 0..2000 {
         let p = path.clone();
+        let id = import_id.clone();
         let (r, pending, stale) = on_ui(move |w, _| {
             if w.app.session.document_epoch != epoch {
                 return (Err(format!("{p}: another project opened meanwhile")), false, true);
             }
             let _ = filmcraft_media::pending::take();
-            let r = w.app.session.execute("file.import", json!({"paths": [p], "bin": bin})).map_err(|e| e.to_string());
+            let r = w.app.session.execute("file.import", json!({"paths": [p], "bin": bin, "importId": id})).map_err(|e| e.to_string());
             (r, filmcraft_media::pending::take(), false)
         })
         .await;
@@ -115,20 +120,22 @@ async fn import_path(path: String, bin: u64) -> Result<Value, String> {
             continue;
         }
         if failed {
-            // A terminal failure leaves no import to resume: release what it opened.
+            // A terminal failure leaves no import to resume: release what this attempt opened.
+            let id = import_id.clone();
             on_ui(move |w, _| {
                 if w.app.session.document_epoch == epoch {
-                    w.app.session.abandon_interchange_preflight();
+                    w.app.session.abandon_interchange_preflight_for(&id);
                 }
             })
             .await;
         }
         return r;
     }
-    // The import is abandoned: the media the engine opened for it belongs to no document work.
+    // The import is abandoned: drop only the media this attempt opened.
+    let id = import_id.clone();
     on_ui(move |w, _| {
         if w.app.session.document_epoch == epoch {
-            w.app.session.abandon_interchange_preflight();
+            w.app.session.abandon_interchange_preflight_for(&id);
         }
     })
     .await;

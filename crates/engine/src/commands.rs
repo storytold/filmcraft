@@ -1221,6 +1221,7 @@ fn import_paths(
     // Image Sequence: each path is the first frame of a numbered still sequence. With
     // Settings ▸ Media ▸ Import image sequences on, a single numbered still is detected.
     let as_sequence = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
+    let owner = p.get("importId").and_then(Value::as_str);
     let detect = !as_sequence && s.prefs.media.import_image_sequences && paths.len() == 1;
     for path in paths {
         // A project file merges natively, even when the Media Browser asks for image sequences.
@@ -1261,7 +1262,7 @@ fn import_paths(
                         Err(e) => errors.push(format!("{path}: {e}")),
                     }
                 } else if let Some(fmt) = crate::interchange::detect(&path, &b) {
-                    match crate::interchange::import(s, &path, &b, fmt, bin) {
+                    match crate::interchange::import_with_owner(s, &path, &b, fmt, bin, owner) {
                         Ok(r) => {
                             sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
                             reports.push(r);
@@ -1842,7 +1843,7 @@ fn marker_list_mut(s: &mut Session) -> Result<(ItemId, Tick)> {
 /// Builds the command registry shared by the UI, CLI and control interfaces.
 fn build() -> Vec<CommandSpec> {
     const FILE_IMPORT_ARGS: &str =
-        r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"fps":f64? (image sequence only),"replace":bool?,"force":bool? (with replace)}"#;
+        r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"fps":f64? (image sequence only),"replace":bool?,"force":bool? (with replace),"importId":str?}"#;
     let mut v = vec![
         // ================= File =================
         cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str?,"path":str?,"force":bool?}"#, always, new_project),

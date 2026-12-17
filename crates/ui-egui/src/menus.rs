@@ -724,11 +724,15 @@ fn route(
             app.session.state.project_selection.iter().map(|id| id.0).collect()
         }
     });
+    let attach_params = (id == "media.attachProxies").then(|| params.clone());
     let result = route_command(app, ctx, id, params, pasted);
     if result.is_ok()
         && let Some(items) = detached
     {
         app.cancel_attach_retries(Some(&items));
+    }
+    if let Some(attach) = attach_params {
+        app.cancel_attach_retries_for_command("media.attachProxies", &attach, result.is_ok());
     }
     // Closing the project shows Home with no project open; a save prompt does the same once it is answered.
     if matches!(id, "file.closeProject" | "file.closeAllProjects") && result.as_ref().is_ok_and(|reply| reply.get("dialog").is_none()) {
@@ -1445,7 +1449,11 @@ fn route_command(
 // effect in the UI. An unrelated status message is not necessarily about this write.
 fn execute_engine(app: &mut FilmcraftApp, id: &str, params: Value) -> Result<Value, filmcraft_engine::EngineError> {
     let writes_language = id == "prefs.set" && (params["key"] == "general.interfaceLanguage" || params["values"].get("general.interfaceLanguage").is_some());
+    let attach_params = (id == "media.attachProxies").then(|| params.clone());
     let executed = app.session.execute(id, params);
+    if let Some(attach) = attach_params {
+        app.cancel_attach_retries_for_command("media.attachProxies", &attach, executed.is_ok());
+    }
     if writes_language {
         match &executed {
             Ok(_) => app.hindi_pref_save_error = None,

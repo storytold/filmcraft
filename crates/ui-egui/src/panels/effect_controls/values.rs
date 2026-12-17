@@ -42,6 +42,19 @@ pub(crate) enum ParamTarget {
     },
 }
 
+/// The choice index to show: `value` when in bounds, else the default when in bounds, else the
+/// first choice. `default` is the parameter's default value.
+fn choice_selected(options: &[&str], value: u32, default: &ParamValue) -> u32 {
+    if (value as usize) < options.len() {
+        value
+    } else {
+        match default {
+            ParamValue::Choice(d) if (*d as usize) < options.len() => *d,
+            _ => 0,
+        }
+    }
+}
+
 /// The value cell for `pd` showing `value`.
 pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarget, pd: &ParamDef, value: &ParamValue) {
     let effect = match target {
@@ -154,14 +167,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             }
         }
         (ParamKind::Choice(options), ParamValue::Choice(v)) => {
-            let selected = if (*v as usize) < options.len() {
-                *v
-            } else {
-                match &pd.default {
-                    ParamValue::Choice(d) if (*d as usize) < options.len() => *d,
-                    _ => 0,
-                }
-            };
+            let selected = choice_selected(options, *v, &pd.default);
             let entries: Vec<_> =
                 options.iter().enumerate().map(|(i, name)| Entry::new(i as u32, crate::i18n::t(name).to_owned()).key(format!("option.{i}"))).collect();
             let events = Select::new(label, Bind::given(selected), &entries)

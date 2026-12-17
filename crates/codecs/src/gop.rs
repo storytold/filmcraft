@@ -247,7 +247,7 @@ struct State {
     background: bool,
     /// The chroma format the decoder outputs (YUV pictures), as the last decoded frame had it: a display
     /// rotation widens 4:2:2 to 4:4:4, and [`GopCache::coded`] turns that back.
-    raw_chroma: Option<filmcraft_frame::Chroma>,
+    raw_chroma: BTreeMap<i64, filmcraft_frame::Chroma>,
     /// A decoder with a tolerance ([`VideoDecoder::tolerance`]) may have decoded some of the
     /// cached frames, or be the decoder or one of the spares. While this is false none has: a
     /// request for exact pictures empties the cache and gives the decoders up to make it so.
@@ -289,6 +289,7 @@ impl State {
             let Some((pts, f)) = self.frames.pop_first() else { break };
             self.drafts.remove(&pts);
             self.raw.remove(&pts);
+            self.raw_chroma.remove(&pts);
             self.bytes = self.bytes.saturating_sub(f.byte_size());
             pool.bytes.fetch_sub(f.byte_size(), Ordering::Relaxed);
             EVICTED.fetch_add(1, Ordering::Relaxed);
@@ -307,7 +308,7 @@ impl State {
             Some(f) => (pts, f),
             None => self.frames.range(..=pts).rev().find(|(p, _)| draft_ok || !self.drafts.contains(p)).map(|(p, f)| (*p, f))?,
         };
-        Some(Taken { pts, frame: frame.clone(), raw: self.raw.contains(&pts), source_chroma: self.raw_chroma })
+        Some(Taken { pts, frame: frame.clone(), raw: self.raw.contains(&pts), source_chroma: self.raw_chroma.get(&pts).copied() })
     }
 }
 
@@ -756,7 +757,7 @@ impl GopCache {
                 last_used: Instant::now(),
                 pin: i64::MIN,
                 background: false,
-                raw_chroma: None,
+                raw_chroma: BTreeMap::new(),
                 inexact: false,
                 preferred: None,
                 for_exact: false,
@@ -811,7 +812,7 @@ impl GopCache {
     fn store(&self, st: &mut State, pts: i64, f: VideoFrame, draft: bool) -> Taken {
         let source_chroma = yuv_chroma(&f);
         if let Some(chroma) = source_chroma {
-            st.raw_chroma = Some(chroma);
+            st.raw_chroma.insert(pts, chroma);
         }
         if self.crop.is_none() && self.rotation == 0 {
             let frame = self.store_finished(st, pts, self.finish(f), draft);
@@ -1090,7 +1091,7 @@ impl GopCache {
             HITS.fetch_add(1, Ordering::Relaxed);
             // a monitor asking for a frame of a thumbnail's clip makes its decoder one in use
             st.background &= background;
-            return Ok(Taken { pts: want_pts, frame, raw: st.raw.contains(&want_pts), source_chroma: st.raw_chroma });
+            return Ok(Taken { pts: want_pts, frame, raw: st.raw.contains(&want_pts), source_chroma: st.raw_chroma.get(&want_pts).copied() });
         }
         MISSES.fetch_add(1, Ordering::Relaxed);
         if !background {

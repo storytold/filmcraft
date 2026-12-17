@@ -150,7 +150,10 @@ impl FilmcraftApp {
                 retry.last_error = Some(e);
                 self.loading_retries.push(retry);
             }
-            result => self.answer_loading(retry, result),
+            result => {
+                self.cancel_attach_retries_for_command(&retry.command, &retry.params, result.is_ok());
+                self.answer_loading(retry, result);
+            }
         }
     }
 
@@ -178,6 +181,17 @@ impl FilmcraftApp {
     /// How many commands wait for their media to load.
     pub fn loading_retries_queued(&self) -> usize {
         self.loading_retries.len()
+    }
+
+    /// A successful attach for `items` supersedes any older queued attach for the same targets.
+    pub(crate) fn cancel_attach_retries_for_command(&mut self, command: &str, params: &Value, succeeded: bool) {
+        if !succeeded || command != "media.attachProxies" {
+            return;
+        }
+        let items = named_items(params);
+        if !items.is_empty() {
+            self.cancel_attach_retries(Some(&items));
+        }
     }
 
     /// A detach ran on `items` (`None`: every item): a proxy attach still waiting for its file is

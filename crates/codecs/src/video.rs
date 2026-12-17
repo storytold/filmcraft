@@ -1087,26 +1087,26 @@ pub fn mpeg2_field_order(field_order: Option<craft_video::mpeg2::FieldOrder>) ->
     }
 }
 
-/// The scan of a QuickTime `fiel` box (`fields`: 1 progressive, 2 interlaced; `detail`: 1 top field
-/// first, 6 bottom field first). Other detail codes, and anything unknown, are `None`.
+/// The scan of a QuickTime `fiel` box (`fields`: 1 progressive, 2 interlaced; `detail`: 1 or 9 top
+/// field first, 6 or 14 bottom field first). Other detail codes, and anything unknown, are `None`.
 pub fn quicktime_field_order(fields: u8, detail: u8) -> Option<filmcraft_media::FieldOrder> {
     match (fields, detail) {
         (1, _) => Some(filmcraft_media::FieldOrder::Progressive),
-        (2, 1) => Some(filmcraft_media::FieldOrder::UpperFirst),
-        (2, 6) => Some(filmcraft_media::FieldOrder::LowerFirst),
+        (2, 1 | 9) => Some(filmcraft_media::FieldOrder::UpperFirst),
+        (2, 6 | 14) => Some(filmcraft_media::FieldOrder::LowerFirst),
         _ => None,
     }
 }
 
 /// The scan of a Matroska video track (`FlagInterlaced`: 1 interlaced, 2 progressive; `FieldOrder`,
-/// read only for an interlaced track: 0 progressive, 1 top first, 6 bottom first). Anything else,
-/// including the orders that depend on how the fields were stored (9, 14), is `None`.
+/// read only for an interlaced track: 0 progressive, 1 or 9 top first, 6 or 14 bottom first).
+/// Anything else is `None`.
 pub fn matroska_field_order(flag_interlaced: u64, field_order: Option<u64>) -> Option<filmcraft_media::FieldOrder> {
     match (flag_interlaced, field_order) {
         (2, _) => Some(filmcraft_media::FieldOrder::Progressive),
         (1, Some(0)) => Some(filmcraft_media::FieldOrder::Progressive),
-        (1, Some(1)) => Some(filmcraft_media::FieldOrder::UpperFirst),
-        (1, Some(6)) => Some(filmcraft_media::FieldOrder::LowerFirst),
+        (1, Some(1 | 9)) => Some(filmcraft_media::FieldOrder::UpperFirst),
+        (1, Some(6 | 14)) => Some(filmcraft_media::FieldOrder::LowerFirst),
         _ => None,
     }
 }
@@ -1602,14 +1602,17 @@ mod field_order_tests {
         // QuickTime `fiel`: one field is progressive; two fields with a top / bottom first code are interlaced
         assert_eq!(quicktime_field_order(1, 0), Some(Progressive));
         assert_eq!(quicktime_field_order(2, 1), Some(UpperFirst));
+        assert_eq!(quicktime_field_order(2, 9), Some(UpperFirst));
         assert_eq!(quicktime_field_order(2, 6), Some(LowerFirst));
+        assert_eq!(quicktime_field_order(2, 14), Some(LowerFirst));
         // anything the box doesn't pin down stays unknown rather than guessed
         assert_eq!(quicktime_field_order(2, 0), None);
         // Matroska: FlagInterlaced 2 is progressive whatever FieldOrder says; FieldOrder counts only when interlaced
         assert_eq!(matroska_field_order(1, Some(1)), Some(UpperFirst));
+        assert_eq!(matroska_field_order(1, Some(9)), Some(UpperFirst));
         assert_eq!(matroska_field_order(2, Some(1)), Some(Progressive));
         assert_eq!(matroska_field_order(0, Some(1)), None);
-        assert_eq!(matroska_field_order(1, Some(9)), None);
+        assert_eq!(matroska_field_order(1, Some(14)), Some(LowerFirst));
         assert_eq!(matroska_field_order(1, Some(6)), Some(LowerFirst));
         assert_eq!(matroska_field_order(2, None), Some(Progressive));
         assert_eq!(matroska_field_order(1, None), None);
