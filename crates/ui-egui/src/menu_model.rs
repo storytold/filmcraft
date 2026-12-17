@@ -236,6 +236,25 @@ fn theme_rows() -> Vec<ThemeRow> {
         .collect()
 }
 
+/// Everything [`build`] reads besides the per-pass keymap and item states, hashed: the drawing
+/// language (catalog and translations), the interface-language preference, the label names and
+/// colors, the recent projects, the theme choice, the workspace names and the shown one, whether
+/// Clip ▸ Link currently reads Link or Unlink, and the command catalog generation.
+fn skeleton_fingerprint(app: &FilmcraftApp) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    crate::i18n::generation().hash(&mut hash);
+    menus::catalog_generation(app).hash(&mut hash);
+    app.session.prefs.general.interface_language.hash(&mut hash);
+    format!("{:?}", app.session.prefs.labels).hash(&mut hash);
+    app.session.prefs.general.recent_projects.hash(&mut hash);
+    format!("{:?}", current_theme(app)).hash(&mut hash);
+    crate::dock::names(&app.workspaces).hash(&mut hash);
+    app.ui.workspace.hash(&mut hash);
+    filmcraft_engine::commands::link_unlinks(&app.session, &app.session.state.selection).hash(&mut hash);
+    hash.finish()
+}
+
 /// Runs the keymap, command states and text-editing gate into the menu bar, syncs the held
 /// native menu on every OS (creating one on macOS when none is held) and invokes the clicked
 /// rows through `menus::invoke`.
@@ -243,14 +262,22 @@ pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let field = ctx.text_edit_focused();
     let editing = field || app.ui.gfx_edit.is_some();
     // The rows read the preferences, the workspaces and the theme client, which carry no revision to key on, so the
-    // bar is laid out and given its keymap and states each pass, and `app.menu_bar` is written (its revision moves)
-    // only when the result differs from what it holds.
-    let mut fresh = Tracked::new(build(app));
+    // bar was laid out in full each pass. It is built only when the fingerprint of everything `build` reads
+    // (`skeleton_fingerprint`) moves; the keymap and the item states still apply each pass onto a clone of the
+    // held skeleton, and `app.menu_bar` is written (its revision moves) only when the result differs.
+    let fingerprint = skeleton_fingerprint(app);
+    let skeleton = match &app.menu_skeleton {
+        Some((held, bar)) if *held == fingerprint => bar.clone(),
+        _ => {
+            let bar = build(app);
+            app.menu_skeleton = Some((fingerprint, bar.clone()));
+            bar
+        }
+    };
+    let mut fresh = Tracked::new(skeleton);
     apply_keymap(&mut fresh, app.session.shortcuts.keymap());
-    let states: std::collections::HashMap<String, (bool, Option<bool>)> =
-        fresh.items().into_iter().map(|it| (it.command.id.clone(), menus::state_of(app, &it.command.id))).collect();
     apply_state(&mut fresh, |command| {
-        let (mut enabled, checked) = states.get(&command.id).copied().unwrap_or((true, None));
+        let (mut enabled, checked) = menus::state_of(app, &command.id);
         // AppKit sends no disabled item's command, so the Edit items a text editor takes stay enabled
         enabled |= editing && menus::text_keeps_enabled(&command.id, field);
         let mut state = ItemState::default();
@@ -490,6 +517,26 @@ mod tests {
         assert_eq!(label(&app), "Unlink", "an unlinked clip among them still unlinks (#1103)");
         app.session.execute("timeline.select", json!({"clips": [unlinked.0]})).unwrap();
         assert_eq!(label(&app), "Link", "an unlinked selection links");
+    }
+
+    /// The held menu skeleton is reused while its inputs hold and rebuilt when one moves:
+    /// a recent project appearing between syncs reaches the bar (the fingerprint covers it),
+    /// and an unchanged sync leaves the bar's revision alone.
+    #[test]
+    fn sync_reuses_the_held_skeleton_until_an_input_moves() {
+        let _english = crate::i18n::English::hold();
+        let ctx = egui::Context::default();
+        let mut app = default_app();
+        sync(&mut app, &ctx);
+        let revision = app.menu_bar.revision();
+        sync(&mut app, &ctx);
+        assert_eq!(app.menu_bar.revision(), revision, "nothing changed: the held bar stands");
+        let path = "/tmp/Some Recent Project.fcproj".to_owned();
+        app.session.prefs.general.recent_projects.insert(0, path.clone());
+        sync(&mut app, &ctx);
+        let entries = list(&app.menu_bar);
+        assert!(entries.iter().any(|e| e.label == menus::recent_name(&path)), "the new recent project is listed");
+        assert_ne!(app.menu_bar.revision(), revision, "an input moved: the bar was rebuilt");
     }
 
     /// A-2: the catalog's revision is the cache key of the keymap and the menu.
