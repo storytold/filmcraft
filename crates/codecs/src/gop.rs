@@ -925,6 +925,7 @@ impl GopCache {
             if let Some(v) = st.frames.remove(&victim) {
                 st.drafts.remove(&victim);
                 st.raw.remove(&victim);
+                st.raw_chroma.remove(&victim);
                 st.bytes -= v.byte_size();
                 EVICTED.fetch_add(1, Ordering::Relaxed);
                 // its planes serve the next decoded pictures instead of going back to the allocator

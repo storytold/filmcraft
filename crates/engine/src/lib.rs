@@ -1102,7 +1102,7 @@ impl Session {
     pub fn abandon_interchange_preflight_for(&mut self, owner: &str) {
         let empty = match self.interchange_preflight.as_mut() {
             Some(p) => {
-                p.entries.remove(owner);
+                p.entries.retain(|(owner_key, _), _| owner_key != owner);
                 p.entries.is_empty()
             }
             None => false,

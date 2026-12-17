@@ -39,11 +39,11 @@ enum Opened {
 /// same project keep separate entries, keyed by their import owner.
 pub(crate) struct Preflight {
     epoch: u64,
-    pub(crate) entries: HashMap<String, PreflightEntry>,
+    /// Retained media by `(owner, document)`: an owner reused for another document keeps both.
+    pub(crate) entries: HashMap<(String, String), PreflightEntry>,
 }
 
 pub(crate) struct PreflightEntry {
-    document: String,
     opened: HashMap<String, Opened>,
 }
 
@@ -124,13 +124,13 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
     // source timecode is rebased on the file's header as for a file that was there at once.
     // Only a file that opened stays open across attempts: a file that was missing or still loading
     // is looked for again, so one supplied before the next attempt is linked then.
-    let owner_key = owner.map(str::to_owned).unwrap_or_else(|| path.to_owned());
+    let document_key = document.to_string_lossy().into_owned();
+    let owner_key = owner.map(str::to_owned).unwrap_or_else(|| document_key.clone());
+    let key = (owner_key, document_key);
     let mut opened: HashMap<String, Opened> = HashMap::new();
     let stale = match s.interchange_preflight.as_mut() {
         Some(p) if p.epoch == s.document_epoch => {
-            if let Some(e) = p.entries.remove(&owner_key)
-                && e.document == path
-            {
+            if let Some(e) = p.entries.remove(&key) {
                 opened = e.opened.into_iter().filter(|(_, opened)| matches!(opened, Opened::File(..))).collect();
             }
             p.entries.is_empty()
@@ -164,7 +164,7 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
                     Ok((src, record)) => Opened::File(src, record),
                     Err(_) if deferred => {
                         let preflight = s.interchange_preflight.get_or_insert_with(|| Preflight { epoch: s.document_epoch, entries: HashMap::new() });
-                        preflight.entries.insert(owner_key, PreflightEntry { document: path.to_owned(), opened });
+                        preflight.entries.insert(key, PreflightEntry { opened });
                         return Err(EngineError::Other(format!("{mpath}: {}", crate::media_pool::STILL_LOADING)));
                     }
                     Err(_) => Opened::Unopened,

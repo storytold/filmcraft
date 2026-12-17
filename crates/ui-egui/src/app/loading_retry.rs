@@ -28,6 +28,8 @@ pub(crate) struct LoadingRetry {
     last_error: Option<String>,
     /// The target clip's media binding for a queued reconnect; a newer relink changes it.
     reconnect_binding: Option<String>,
+    /// The media bindings of the clips a queued proxy attach targets; a source replacement changes them.
+    attach_bindings: Vec<(u64, String)>,
     then: Then,
 }
 
@@ -62,6 +64,11 @@ impl FilmcraftApp {
         let reconnect_binding = (in_document && command == "media.reconnectFullRes")
             .then(|| params.get("item").and_then(Value::as_u64).and_then(|id| self.media_binding(id)))
             .flatten();
+        let attach_bindings = if in_document && command == "media.attachProxies" {
+            named_items(&params).into_iter().filter_map(|id| self.media_binding(id).map(|binding| (id, binding))).collect()
+        } else {
+            Vec::new()
+        };
         if in_document {
             let items = named_items(&params);
             if !items.is_empty() {
@@ -83,6 +90,7 @@ impl FilmcraftApp {
             status: None,
             last_error: None,
             reconnect_binding,
+            attach_bindings,
             then,
         });
     }
@@ -110,6 +118,10 @@ impl FilmcraftApp {
             && retry.params.get("item").and_then(Value::as_u64).and_then(|id| self.media_binding(id)).as_deref() != Some(expected)
         {
             self.answer_loading(retry, Err(tl!("Not connected: the clip's media changed meanwhile").to_string()));
+            return;
+        }
+        if retry.attach_bindings.iter().any(|(id, expected)| self.media_binding(*id).as_deref() != Some(expected.as_str())) {
+            self.answer_loading(retry, Err(tl!("Not attached: the clip's media changed meanwhile").to_string()));
             return;
         }
         // A retry whose time is up is answered with its last loading error before it runs: it changes nothing.
@@ -151,7 +163,9 @@ impl FilmcraftApp {
                 self.loading_retries.push(retry);
             }
             result => {
-                self.cancel_attach_retries_for_command(&retry.command, &retry.params, result.is_ok());
+                if let Ok(value) = &result {
+                    self.cancel_attach_retries_for_command(&retry.command, value);
+                }
                 self.answer_loading(retry, result);
             }
         }
@@ -183,12 +197,13 @@ impl FilmcraftApp {
         self.loading_retries.len()
     }
 
-    /// A successful attach for `items` supersedes any older queued attach for the same targets.
-    pub(crate) fn cancel_attach_retries_for_command(&mut self, command: &str, params: &Value, succeeded: bool) {
-        if !succeeded || command != "media.attachProxies" {
+    /// A successful attach supersedes any older queued attach for the clips it actually attached.
+    pub(crate) fn cancel_attach_retries_for_command(&mut self, command: &str, result: &Value) {
+        if command != "media.attachProxies" {
             return;
         }
-        let items = named_items(params);
+        let items: Vec<u64> =
+            result.get("attached").and_then(Value::as_array).into_iter().flatten().filter_map(|entry| entry.get("item").and_then(Value::as_u64)).collect();
         if !items.is_empty() {
             self.cancel_attach_retries(Some(&items));
         }
