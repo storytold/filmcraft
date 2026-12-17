@@ -211,6 +211,29 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 );
             });
         }
+        (ParamKind::Curve { hue }, ParamValue::Curve(points)) => {
+            use craft::ui::buttons::Button;
+            use craft::ui::popover::Popover;
+
+            // Separate the panel, clip, effect slot, mask and parameter. A popup from
+            // another row or a previous selection must never edit this row.
+            let id = ui.id().with(("effectControls.curve", format!("{target:?}"), &key));
+            let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+            let opener = Button::new(tl!("Edit Curve")).automation_key(format!("{key}.open")).show(ui);
+            if opener.clicked() {
+                open = !open;
+            }
+            let _ =
+                Popover::new(label.clone(), Bind::bound(&mut open)).opened_by(&opener.response).automation_key(format!("{key}.popover")).show(ui, |ui, _| {
+                    crate::panels::curve_editor::show(ui, points, (pd.id, &label, *hue), format!("{key}.graph"), |event, points| {
+                        let (command, merge_key, params) = curve_params(target, pd.id, points);
+                        if let Err(err) = crate::value_edit::run(app, event, command, params, &merge_key) {
+                            app.ui.status = err;
+                        }
+                    });
+                });
+            ui.data_mut(|d| d.insert_temp(id, open));
+        }
         (ParamKind::Path, _) => {
             if let ParamTarget::Effect { clip, idx, mask } = target {
                 // The track buttons and the tracking-method button stand in one line.
@@ -282,6 +305,22 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
         }
         _ => {
             Text::new(super::param_text(&app.session.project, pd.id, value)).show(ui);
+        }
+    }
+}
+
+/// Build the same command target as the other value cells, including mask ownership.
+fn curve_params(target: &ParamTarget, param: &str, points: Vec<[f32; 2]>) -> (&'static str, String, Value) {
+    match *target {
+        ParamTarget::Effect { clip, idx, mask } => {
+            let mut params = json!({"clip": clip.0, "effect": idx, "param": param, "value": points});
+            if let Some(mask) = mask {
+                params["mask"] = json!(mask);
+            }
+            ("effects.setParam", format!("param:{}:{idx}:{param}", clip.0), params)
+        }
+        ParamTarget::Transition { id, .. } => {
+            ("sequence.setTransition", format!("transition:{}", id.0), json!({"transition": id.0, "params": {(param): points}}))
         }
     }
 }
