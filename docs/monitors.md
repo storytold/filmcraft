@@ -178,3 +178,22 @@ The shared `file.exportFrame` command accepts `target: "source" | "program"` (Pr
 optional `item` for Source or `sequence` for Program, and an exact integer `time` in ticks.
 Supplying `path` executes directly; invoking it through the UI without a path opens settings,
 routed to the focused monitor unless an explicit monitor/target is provided.
+
+## Pan and scale a still image
+
+1. Import the image with **File ▸ Import…**. Click its item in the **Project** panel to select it.
+   Double-click the item to open it in the Source monitor. Opening it in Source does not place it
+   in a sequence.
+2. To start a sequence from the image, right-click the Project item and choose
+   **New Sequence From Clip**. To use an existing sequence, open that sequence and drag the image
+   onto an unlocked video track in the Timeline.
+3. Select the image clip in the Timeline. Open **Window ▸ Effect Controls** and expand **Motion**.
+   **Position** moves the picture and **Scale** changes its size. The monitor zoom controls only
+   change the view; Motion changes the clip in the sequence.
+4. Put the playhead inside the clip at the start of the move. Set Position and Scale to the
+   starting values, then click the **Toggle animation** stopwatch beside each property you want
+   to animate. This records its first keyframe.
+5. Move the playhead later within the clip and change the Position or Scale value in Effect
+   Controls. With animation on, the change adds a keyframe at the playhead. Play the sequence to
+   preview the move in Program. Leave the stopwatches on while adding points; turning one off
+   removes that property's keyframes and keeps its value at the playhead.
