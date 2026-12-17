@@ -28,12 +28,13 @@ fn is_video_es(head: &[u8]) -> bool {
     head.starts_with(&[0, 0, 1, 0xB3])
 }
 
-/// A picture file's own signature (PNG, JPEG, GIF, BMP). The transport stream sniff accepts junk before the first
+/// A picture file's own signature (PNG, JPEG, BMP). GIF is left out: its 'G' is the transport stream sync byte, so a
+/// stream can begin with the same bytes. The transport stream sniff accepts junk before the first
 /// sync byte, so picture data with a 0x47 byte every 188 bytes passes it; a file that says what it is isn't one (#6745).
 fn is_still_picture(head: &[u8]) -> bool {
     const DIB_SIZES: [u32; 7] = [12, 40, 52, 56, 64, 108, 124];
     let bmp = head.starts_with(b"BM") && head.get(14..18).is_some_and(|b| DIB_SIZES.contains(&u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
-    bmp || head.starts_with(b"\x89PNG\r\n\x1a\n") || head.starts_with(&[0xFF, 0xD8, 0xFF]) || head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a")
+    bmp || head.starts_with(b"\x89PNG\r\n\x1a\n") || head.starts_with(&[0xFF, 0xD8, 0xFF])
 }
 
 pub fn sniff(head: &[u8]) -> bool {
@@ -925,12 +926,15 @@ mod tests {
         let mut bmp = b"BM".to_vec();
         bmp.extend_from_slice(&[0; 12]);
         bmp.extend_from_slice(&40u32.to_le_bytes());
-        for magic in [&b"\x89PNG\r\n\x1a\n"[..], &bmp[..], &[0xFF, 0xD8, 0xFF, 0xE0][..], &b"GIF89a"[..]] {
+        for magic in [&b"\x89PNG\r\n\x1a\n"[..], &bmp[..], &[0xFF, 0xD8, 0xFF, 0xE0][..]] {
             assert!(!sniff(&with_syncs(magic)), "{magic:?}");
         }
         let mut ts = vec![0u8; 188 * 8];
         (0..8).for_each(|k| ts[188 * k] = 0x47);
         assert!(sniff(&ts), "a real transport stream");
+        // a first packet whose header bytes read "GIF89a" is still a transport stream
+        ts[..6].copy_from_slice(b"GIF89a");
+        assert!(sniff(&ts), "a transport stream that starts like a GIF header");
         assert!(craft_media::mpegts::sniff(&with_syncs(b"\x89PNG")).is_some(), "the premise: the plain sniff takes the picture");
     }
 
