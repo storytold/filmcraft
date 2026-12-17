@@ -1098,6 +1098,16 @@ impl Session {
         self.interchange_preflight = None;
     }
 
+    /// How many linked files an import attempt has already opened in its retained preflight.
+    pub fn interchange_preflight_opened_for(&self, owner: &str, document: &str) -> usize {
+        self.interchange_preflight
+            .as_ref()
+            .filter(|p| p.epoch == self.document_epoch)
+            .and_then(|p| p.entries.get(owner))
+            .filter(|e| e.document == document)
+            .map_or(0, |e| e.opened.len())
+    }
+
     /// Drop the retained preflight of one import attempt only.
     pub fn abandon_interchange_preflight_for(&mut self, owner: &str) {
         let empty = match self.interchange_preflight.as_mut() {

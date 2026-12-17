@@ -96,16 +96,21 @@ static NEXT_IMPORT_ID: AtomicU64 = AtomicU64::new(1);
 async fn import_path(path: String, bin: u64) -> Result<Value, String> {
     let epoch = on_ui(|w, _| w.app.session.document_epoch).await;
     let import_id = format!("web-{}", NEXT_IMPORT_ID.fetch_add(1, Ordering::Relaxed));
-    for _ in 0..2000 {
+    let mut stalls = 0u32;
+    let mut opened = 0usize;
+    while stalls < 2000 {
         let p = path.clone();
+        let doc = path.clone();
         let id = import_id.clone();
-        let (r, pending, stale) = on_ui(move |w, _| {
+        let (r, pending, stale, now_opened) = on_ui(move |w, _| {
             if w.app.session.document_epoch != epoch {
-                return (Err(format!("{p}: another project opened meanwhile")), false, true);
+                return (Err(format!("{p}: another project opened meanwhile")), false, true, 0);
             }
             let _ = filmcraft_media::pending::take();
+            let owner = id.clone();
             let r = w.app.session.execute("file.import", json!({"paths": [p], "bin": bin, "importId": id})).map_err(|e| e.to_string());
-            (r, filmcraft_media::pending::take(), false)
+            let now_opened = w.app.session.interchange_preflight_opened_for(&owner, &doc);
+            (r, filmcraft_media::pending::take(), false, now_opened)
         })
         .await;
         if stale {
@@ -116,6 +121,12 @@ async fn import_path(path: String, bin: u64) -> Result<Value, String> {
             Err(_) => true,
         };
         if failed && pending {
+            if now_opened > opened {
+                opened = now_opened;
+                stalls = 0;
+            } else {
+                stalls += 1;
+            }
             fs::idle().await;
             continue;
         }

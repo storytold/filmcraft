@@ -43,8 +43,8 @@ pub(crate) struct Preflight {
 }
 
 pub(crate) struct PreflightEntry {
-    document: String,
-    opened: HashMap<String, Opened>,
+    pub(crate) document: String,
+    pub(crate) opened: HashMap<String, Opened>,
 }
 
 fn is_file_media(item: &filmcraft_project::ProjectItem) -> bool {
@@ -181,6 +181,9 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
             .and_then(|item| item.as_media_mut())
             .ok_or_else(|| EngineError::Other(format!("{}: embedded audio has no media item", m.path)))?;
         let written_path = write_embedded_audio(s, &m.path, &m.wav)?;
+        // The newly written file must be opened again: an earlier preflight can have cached it
+        // as unopened while it did not exist yet.
+        opened.remove(&written_path);
         if written_path != m.path {
             media.media = MediaRef::File { path: written_path };
         }

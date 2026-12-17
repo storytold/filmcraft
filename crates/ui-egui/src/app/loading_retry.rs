@@ -173,8 +173,10 @@ impl FilmcraftApp {
 
     /// Gives a command its final result, after taking down the status its wait put up.
     fn answer_loading(&mut self, retry: LoadingRetry, result: Result<Value, String>) {
-        if self.status_owner == Some(retry.id) && retry.status.as_ref().is_some_and(|status| *status == self.ui.status) {
-            self.ui.status.clear();
+        if self.status_owner == Some(retry.id) {
+            if retry.status.as_ref().is_some_and(|status| *status == self.ui.status) {
+                self.ui.status.clear();
+            }
             self.status_owner = None;
         }
         (retry.then)(self, result);
