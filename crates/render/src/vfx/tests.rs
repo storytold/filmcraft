@@ -987,6 +987,8 @@ fn write_on_follows_the_animated_brush() {
             interp: Interpolation::Linear,
             out_influence: 1.0 / 3.0,
             in_influence: 1.0 / 3.0,
+            out_tangent_y: 0.0,
+            in_tangent_y: 0.0,
         },
         Keyframe {
             time: Tick::from_seconds_f64(1.0),
@@ -994,6 +996,8 @@ fn write_on_follows_the_animated_brush() {
             interp: Interpolation::Linear,
             out_influence: 1.0 / 3.0,
             in_influence: 1.0 / 3.0,
+            out_tangent_y: 0.0,
+            in_tangent_y: 0.0,
         },
     ];
     // half way: painted from x=5 to x=20, not beyond
@@ -2348,6 +2352,8 @@ mod hostile_work {
             interp: Interpolation::Linear,
             out_influence: 1.0 / 3.0,
             in_influence: 1.0 / 3.0,
+            out_tangent_y: 0.0,
+            in_tangent_y: 0.0,
         };
         e.params.get_mut("brush").unwrap().keyframes = vec![key(0.0, -1e7), key(20.0, 1e7)];
         let c = FxCtx { t: Tick::from_seconds_f64(20.0), seconds: 20.0, ..cx() };

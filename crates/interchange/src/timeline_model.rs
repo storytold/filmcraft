@@ -93,6 +93,8 @@ fn from_effect(effect: &shared::EffectInstance) -> Result<film::EffectInstance, 
                         interp: from_interp(k.interp),
                         out_influence: k.out_influence,
                         in_influence: k.in_influence,
+                        out_tangent_y: 0.0,
+                        in_tangent_y: 0.0,
                     })
                 })
                 .collect::<Result<Vec<_>, serde_json::Error>>()?;

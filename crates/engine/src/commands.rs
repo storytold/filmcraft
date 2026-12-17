@@ -4302,7 +4302,7 @@ fn build() -> Vec<CommandSpec> {
             "Keyframe Interpolation",
             [],
             None,
-            r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks,"interpolation":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"}|{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}],"interpolation":str}"#,
+            r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks,"interpolation":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"?,"outInfluence":f64?,"inInfluence":f64?,"outTangentY":f64?,"inTangentY":f64?}|{"keyframes":[{"clip":id,"effect":index,"param":str,"mask":n?,"time":mediaTicks}],"interpolation":str?,"outInfluence":f64?,"inInfluence":f64?,"outTangentY":f64?,"inTangentY":f64?}"#,
             has_seq,
             |s, p| if p.get("keyframes").is_some() { crate::keyframe_move::interpolate_many(s, p) } else { keyframe_op(s, p, "interp") }
         ),
@@ -4781,6 +4781,12 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 }
                 if let Some(x) = f64_p(p, "outInfluence") {
                     k.out_influence = x.clamp(0.01, 1.0);
+                }
+                if let Some(x) = f64_p(p, "inTangentY") {
+                    k.in_tangent_y = x;
+                }
+                if let Some(x) = f64_p(p, "outTangentY") {
+                    k.out_tangent_y = x;
                 }
             }
             _ => {
