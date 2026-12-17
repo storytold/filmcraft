@@ -1037,6 +1037,10 @@ pub fn rate_stretch_group_preview(s: &Session, clips: &[ClipId], lead: ClipId, e
     let mut ctx = edit::EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration };
     let clips = if linked { with_links(s, clips) } else { clips.to_vec() };
     edit::rate_stretch_group(&mut q, &clips, lead, edge, delta, &mut ctx)?;
+    // as `Session::edit` does on the release: a transition whose two clips no longer meet goes
+    for t in q.all_tracks_mut() {
+        edit::remove_orphan_transitions(t);
+    }
     Ok(q)
 }
 

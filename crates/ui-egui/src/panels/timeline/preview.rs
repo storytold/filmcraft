@@ -1,6 +1,6 @@
 //! The live gesture preview the model reads.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use craft::behavior::EditEvent;
@@ -32,6 +32,8 @@ struct ClipGesture {
     items: HashMap<ClipId, TrackItem>,
     spans: HashMap<ClipId, (Tick, Tick, Option<TrackId>)>,
     transitions: HashMap<TransitionId, (Tick, Tick, TrackId)>,
+    /// The transitions the release drops, because the gesture moves their two clips apart.
+    removed: HashSet<TransitionId>,
     /// The move copies: the carried transitions stay at home and their copies show as ghosts where they land.
     copy: bool,
     deltas: Vec<(ClipId, Tick)>,
@@ -172,6 +174,11 @@ impl Preview {
         self.clip.transitions.get(&id).copied()
     }
 
+    /// Whether the running gesture's release drops transition `id`, so it is not drawn.
+    pub(crate) fn removes(&self, id: TransitionId) -> bool {
+        self.clip.removed.contains(&id)
+    }
+
     /// Whether the running move copies, so a carried transition stays at home and its copy lands where
     /// [`transition`](Self::transition) says.
     pub(crate) fn copying(&self) -> bool {
@@ -293,6 +300,12 @@ impl ClipGesture {
                             if was.is_none_or(|was| was.range() != trn.range()) {
                                 g.transitions.insert(trn.id, (trn.start, trn.end(), tr.id));
                             }
+                        }
+                    }
+                    // a transition whose two clips the block pulls apart: the release drops it, so it is not drawn
+                    for trn in seq.all_tracks().flat_map(|t| &t.transitions) {
+                        if !after.all_tracks().any(|t| t.transitions.iter().any(|x| x.id == trn.id)) {
+                            g.removed.insert(trn.id);
                         }
                     }
                 }
@@ -521,6 +534,34 @@ mod tests {
         let was = app.session.active_sequence().unwrap().all_tracks().find_map(|t| t.transitions.iter().find(|x| x.id == id).map(|x| x.range())).unwrap();
         assert_ne!(moved, was, "fixture: the cut moves");
         assert_eq!(p.transition(id), Some((moved.start, moved.end(), track)), "the transition is drawn on the moved cut");
+    }
+
+    /// Rate Stretch with Shift that shortens a block pulls its last clip away from the unselected clip it touched: the
+    /// release drops the transition on that cut, and the preview stops drawing it before the release.
+    #[test]
+    fn a_group_rate_stretch_that_opens_a_cut_drops_its_transition_in_the_preview_as_on_release() {
+        let (mut app, seq) = demo();
+        let (a, b, c) = seq
+            .video_tracks
+            .iter()
+            .find_map(|t| t.items.windows(3).find(|w| w[0].end() == w[1].start && w[1].end() == w[2].start).map(|w| (w[0].id, w[1].id, w[2].id)))
+            .unwrap();
+        let applied = app.session.execute("sequence.applyVideoTransition", serde_json::json!({"clip": b.0, "edge": "out", "frames": 6})).unwrap();
+        let id = TransitionId(applied["transition"].as_u64().unwrap());
+        app.session.execute("timeline.select", serde_json::json!({"clips": [a.0, b.0]})).unwrap();
+        app.shift_held = true;
+        let delta = Tick(-TICKS_PER_SECOND / 2);
+        let p = update(&app, ClipEdit::Trim { clip: fw_clip(a), edge: ClipEdge::Out, kind: TrimKind::Stretch, delta, linked: false });
+        assert!(
+            p.span(b).is_some_and(|(start, duration, _)| start + duration < seq.find_item(c).unwrap().1.start),
+            "fixture: the block pulls away from the next clip"
+        );
+        app.session
+            .execute("timeline.rateStretch", serde_json::json!({"clip": a.0, "edge": "out", "delta": delta.0, "linked": false, "clips": [a.0, b.0]}))
+            .unwrap();
+        let kept = app.session.active_sequence().unwrap().all_tracks().any(|t| t.transitions.iter().any(|x| x.id == id));
+        assert!(!kept, "fixture: the release drops the transition on the opened cut");
+        assert!(p.removes(id) && p.transition(id).is_none(), "the preview no longer draws the transition the release drops");
     }
 
     #[test]
