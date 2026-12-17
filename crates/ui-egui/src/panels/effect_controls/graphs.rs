@@ -282,16 +282,81 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
             _ => return,
         }
 
-        let promote =
-            matches!(param.keyframes[i].interp, Interpolation::AutoBezier | Interpolation::ContinuousBezier | Interpolation::EaseIn | Interpolation::EaseOut)
-                .then(|| {
-                    let mut ip = setter(clip, idx, pd, mask, param.keyframes[i].time);
-                    ip["interpolation"] = json!("bezier");
-                    ip
-                });
+        let cur_interp = param.keyframes[i].interp;
+        let will_promote = matches!(
+            cur_interp,
+            Interpolation::AutoBezier
+                | Interpolation::ContinuousBezier
+                | Interpolation::EaseIn
+                | Interpolation::EaseOut
+        );
+
+        let mut next_preserve = None;
+        let promote = will_promote.then(|| {
+            // Preserve the untouched side of the promoted keyframe if it was previously linear.
+            match moved.side {
+                HandleSide::In => {
+                    let out_was_eased = matches!(
+                        cur_interp,
+                        Interpolation::AutoBezier
+                            | Interpolation::ContinuousBezier
+                            | Interpolation::EaseOut
+                    );
+                    if !out_was_eased {
+                        params["outInfluence"] = json!(1.0 / 3.0);
+                        params["outTangentY"] = json!(1.0 / 3.0);
+                    }
+                }
+                HandleSide::Out => {
+                    let prev_forces_in = i.checked_sub(1).is_some_and(|prev| {
+                        matches!(
+                            param.keyframes[prev].interp,
+                            Interpolation::Bezier | Interpolation::ContinuousBezier
+                        )
+                    });
+                    let in_was_eased = prev_forces_in
+                        || matches!(
+                            cur_interp,
+                            Interpolation::AutoBezier
+                                | Interpolation::ContinuousBezier
+                                | Interpolation::EaseIn
+                        );
+                    if !in_was_eased {
+                        params["inInfluence"] = json!(1.0 / 3.0);
+                        params["inTangentY"] = json!(1.0 / 3.0);
+                    }
+                }
+                _ => {}
+            }
+
+            // Promoting `keyframes[i]` to Bezier forces `in_ease = true` on `keyframes[i + 1]`.
+            // If that neighbor's incoming side wasn't eased before, pin it to the linear default.
+            if let Some(next) = param.keyframes.get(i + 1) {
+                let next_in_was_eased = matches!(
+                    next.interp,
+                    Interpolation::Bezier
+                        | Interpolation::AutoBezier
+                        | Interpolation::ContinuousBezier
+                        | Interpolation::EaseIn
+                ) || matches!(cur_interp, Interpolation::ContinuousBezier);
+                if !next_in_was_eased {
+                    let mut np = setter(clip, idx, pd, mask, next.time);
+                    np["inInfluence"] = json!(1.0 / 3.0);
+                    np["inTangentY"] = json!(1.0 / 3.0);
+                    next_preserve = Some(np);
+                }
+            }
+
+            let mut ip = setter(clip, idx, pd, mask, param.keyframes[i].time);
+            ip["interpolation"] = json!("bezier");
+            ip
+        });
 
         let result = app.session.edit_group("Keyframe", |session| {
             session.execute("effects.setKeyframe", params)?;
+            if let Some(np) = next_preserve {
+                session.execute("effects.setKeyframe", np)?;
+            }
             if let Some(ip) = promote {
                 session.execute("effects.setInterpolation", ip)?;
             }
