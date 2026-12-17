@@ -1,11 +1,12 @@
 //! Hardware decoding through NVDEC (Linux, NVIDIA's proprietary driver).
 //!
 //! Unlike VA-API, NVDEC brings its own stream parser (`libnvcuvid`): [`cuvid::Session`] is fed
-//! Annex B access units for H.264 / HEVC and raw frame or OBU samples for VP9 / AV1, and returns
-//! pictures in presentation order, read back from the GPU through the CUDA driver. Both libraries
-//! are loaded at run time; without them there is no NVDEC decoder, never a failure to start.
-//! H.264 8-bit, HEVC 8- / 10-bit, VP9 profile 0 8-bit / profile 2 10-bit and AV1 Main 8- / 10-bit,
-//! all 4:2:0 progressive; everything else stays with VA-API or in software.
+//! Unlike VA-API, NVDEC brings its own stream parser (`libnvcuvid`): [`cuvid::Session`] is fed
+//! Annex B access units for H.264 / HEVC, raw VP8 frames and raw frame or OBU samples for VP9 / AV1,
+//! and returns pictures in presentation order, read back from the GPU through the CUDA driver. Both
+//! libraries are loaded at run time; without them there is no NVDEC decoder, never a failure to
+//! start. H.264 8-bit, HEVC 8- / 10-bit, VP8 8-bit, VP9 profile 0 8-bit / profile 2 10-bit and AV1
+//! Main 8- / 10-bit, all 4:2:0 progressive; everything else stays with VA-API or in software.
 //!
 //! The FFI is in [`ffi`] (declarations) and [`cuvid`] (calls); the rest of this module is safe code.
 
@@ -18,13 +19,15 @@ pub mod vulkan;
 #[cfg(test)]
 mod abi_tests;
 
+use std::ffi::c_int;
+
 use filmcraft_codecs::hw::{FrameCodec, NalCodec, StreamInfo};
 use filmcraft_codecs::{CodecError, DecodedFrame, Result, VideoDecoder};
 
 use crate::annexb::to_annex_b;
 use crate::biplanar::Geometry;
 
-/// An NVDEC decoder for one H.264, HEVC, VP9, or AV1 stream.
+/// An NVDEC decoder for one H.264, HEVC, VP8, VP9, or AV1 stream.
 pub struct NvDecoder {
     session: cuvid::Session,
     info: StreamInfo,
@@ -38,7 +41,7 @@ pub struct NvDecoder {
     fail_after: Option<u64>,
 }
 
-fn select_codec(info: &StreamInfo) -> std::result::Result<(std::ffi::c_int, (u32, u32), Geometry, usize, &'static str), String> {
+fn select_codec(info: &StreamInfo) -> std::result::Result<(c_int, (u32, u32), Geometry, usize, &'static str), String> {
     match info {
         StreamInfo::Nal(nal) => {
             let bits = nal.bit_depth_luma;
@@ -64,6 +67,12 @@ fn select_codec(info: &StreamInfo) -> std::result::Result<(std::ffi::c_int, (u32
         StreamInfo::Frame(frame) => {
             let bits = frame.bit_depth;
             let (codec_id, name) = match frame.codec {
+                FrameCodec::Vp8 => {
+                    if bits != 8 || frame.subsampling != (1, 1) || frame.mono {
+                        return Err(format!("NVDEC does not take {:?} ({bits}-bit)", frame.codec));
+                    }
+                    (ffi::cudaVideoCodec_VP8, "NVDEC VP8")
+                }
                 FrameCodec::Vp9 => {
                     if !matches!((frame.profile, bits), (0, 8) | (2, 10)) || frame.subsampling != (1, 1) {
                         return Err(format!("VP9 profile {} at {bits}-bit is not taken", frame.profile));
@@ -80,7 +89,9 @@ fn select_codec(info: &StreamInfo) -> std::result::Result<(std::ffi::c_int, (u32
             // `frame.size` is the visible picture. NVDEC decodes a coded extent, which the driver
             // rounds up to its own alignment from at least the even size it requires; its sequence
             // callback reports that extent and readback follows it. The visible rectangle stays
-            // the display crop applied when the picture is read back.
+            // the display crop applied when the picture is read back. NVDEC rejects odd coded
+            // dimensions, and VP8 codes any size: the even-rounded extent is the coded size, and
+            // the frames are cropped back to the visible picture when they are read out.
             let visible = frame.size;
             let coded = (
                 visible.0.checked_add(visible.0 % 2).ok_or("NVDEC picture width overflows")?,
@@ -255,6 +266,7 @@ impl VideoDecoder for NvDecoder {
                     sample
                 };
                 let subframes = match frame.codec {
+                    FrameCodec::Vp8 => vec![data],
                     FrameCodec::Vp9 => split_vp9_superframe(data),
                     FrameCodec::Av1 => split_av1_frames(data),
                 };
@@ -439,5 +451,54 @@ mod tests {
         }
         assert_eq!(total, cuvid::MAX_READY_BYTES);
         assert!(account_output_bytes(total, 1, coded_bytes).is_err());
+    }
+
+    #[test]
+    fn stream_discovery_routes_vp8_and_vp9() {
+        use filmcraft_isobmff::{CodecConfig, FourCc, SampleEntry};
+
+        let vp8 = FourCc(*b"vp08");
+        let vp8_entry = SampleEntry::video(vp8, CodecConfig::Unknown { fourcc: vp8, raw: Vec::new() }, 640, 480);
+        let vp9_entry = SampleEntry::video(FourCc(*b"vp09"), CodecConfig::Vp9(Default::default()), 640, 480);
+
+        assert!(matches!(stream_info(&vp8_entry), Some(StreamInfo::Frame(info)) if info.codec == FrameCodec::Vp8));
+        assert!(filmcraft_codecs::hw::FrameStreamInfo::from_entry(&vp9_entry).is_some());
+        assert!(matches!(stream_info(&vp9_entry), Some(StreamInfo::Frame(info)) if info.codec == FrameCodec::Vp9));
+    }
+
+    #[test]
+    fn sample_entries_select_vp8_nvdec_codec_and_decline_unsupported() {
+        assert_eq!(select_codec(&frame(FrameCodec::Vp8, 0, 8, (1, 1))).unwrap().0, ffi::cudaVideoCodec_VP8);
+        assert!(select_codec(&frame(FrameCodec::Vp8, 0, 10, (1, 1))).is_err());
+        assert!(select_codec(&frame(FrameCodec::Vp8, 0, 8, (1, 0))).is_err());
+    }
+
+    #[test]
+    fn vp8_frame_info_routes_through_nvdec() {
+        use filmcraft_isobmff::{CodecConfig, FourCc, SampleEntry};
+
+        // A canned vp08 sample entry: VP8 has no configuration record, so it carries only the
+        // visible size.
+        let vp8 = FourCc(*b"vp08");
+        let entry = SampleEntry::video(vp8, CodecConfig::Unknown { fourcc: vp8, raw: Vec::new() }, 640, 480);
+        let info = stream_info(&entry).expect("a vp08 entry is an NVDEC stream");
+        assert!(matches!(&info, StreamInfo::Frame(f) if f.codec == FrameCodec::Vp8));
+        let (codec, coded, geometry, reorder, name) = select_codec(&info).expect("8-bit 4:2:0 VP8 is taken");
+        assert_eq!(codec, ffi::cudaVideoCodec_VP8);
+        assert_eq!(coded, (640, 480));
+        assert_eq!(geometry.crop, (0, 0, 640, 480));
+        assert_eq!((reorder, name), (0, "NVDEC VP8"));
+    }
+
+    #[test]
+    fn odd_vp8_sizes_get_an_even_coded_extent_and_a_visible_crop() {
+        // NVDEC rejects odd coded dimensions; VP8 codes any size, so 853x481 is still taken.
+        let odd = StreamInfo::Frame(filmcraft_codecs::hw::FrameStreamInfo::for_tests(FrameCodec::Vp8, 0, 8, (1, 1), (853, 481)));
+        let (_, coded, geometry, _, _) = select_codec(&odd).expect("odd VP8 sizes are not declined");
+        assert_eq!(coded, (854, 482), "the coded extent is rounded up to even");
+        assert_eq!(geometry.crop, (0, 0, 853, 481), "the visible picture is cropped back");
+        // an even size is its own coded extent
+        let (_, coded, geometry, _, _) = select_codec(&frame(FrameCodec::Vp8, 0, 8, (1, 1))).unwrap();
+        assert_eq!((coded, geometry.crop), ((1920, 1080), (0, 0, 1920, 1080)));
     }
 }

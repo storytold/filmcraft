@@ -29,8 +29,9 @@
 use std::ffi::{c_int, c_uint, c_ulong, c_void};
 pub const cudaVideoCodec_H264: c_int = 4;
 pub const cudaVideoCodec_HEVC: c_int = 8;
-// ffnvcodec dynlink_cuviddec.h:86-88 (cudaVideoCodec_enum): VP9 = 10, AV1 = 11, NumCodecs = 12
-// (VP8 = 9 is the entry before).
+// ffnvcodec dynlink_cuviddec.h:86-89 (cudaVideoCodec_enum): VP8 = 9, VP9 = 10, AV1 = 11,
+// NumCodecs = 12.
+pub const cudaVideoCodec_VP8: c_int = 9;
 pub const cudaVideoCodec_VP9: c_int = 10;
 pub const cudaVideoCodec_AV1: c_int = 11;
 pub const cudaVideoChromaFormat_420: c_int = 1;
