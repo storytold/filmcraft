@@ -60,6 +60,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("app.language.hindi", "हिन्दी", ["Edit", "Language"], None),
     uic!("app.language.japanese", "日本語", ["Edit", "Language"], None),
     uic!("app.language.chinese", "简体中文", ["Edit", "Language"], None),
+    #[cfg(not(target_arch = "wasm32"))]
+    uic!("app.language.traditionalChinese", "繁體中文（台灣）", ["Edit", "Language"], None),
     uic!("app.language.korean", "한국어", ["Edit", "Language"], None),
     uic!("source.playback.toggle", "Source Play/Stop", [], None),
     uic!("source.playback.play", "Play Source", [], None),
@@ -87,16 +89,21 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("view.interfaceZoomIn", "Increase Interface Zoom", ["View"], Some("Cmd+=")),
     uic!("view.interfaceZoomOut", "Decrease Interface Zoom", ["View"], Some("Cmd+-")),
     uic!("view.resetInterfaceZoom", "Reset Interface Zoom", ["View"], None),
+    uic!("view.playbackRes.auto", "Auto", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.full", "Full", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.half", "1/2", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.quarter", "1/4", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.eighth", "1/8", ["View", "Playback Resolution"], None),
     uic!("view.playbackRes.sixteenth", "1/16", ["View", "Playback Resolution"], None),
+    uic!("view.pausedRes.auto", "Auto", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.full", "Full", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.half", "1/2", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.quarter", "1/4", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.eighth", "1/8", ["View", "Paused Resolution"], None),
     uic!("view.pausedRes.sixteenth", "1/16", ["View", "Paused Resolution"], None),
+    uic!("view.cpuPreview.adaptive", "Adaptive", ["View", "CPU Preview"], None),
+    uic!("view.cpuPreview.performance", "Performance first", ["View", "CPU Preview"], None),
+    uic!("view.cpuPreview.accuracy", "Accuracy first", ["View", "CPU Preview"], None),
     uic!("view.highQualityPlayback", "High Quality Playback", ["View"], None),
     uic!("view.display.composite", "Composite Video", ["View", "Display Mode"], None),
     uic!("view.display.alpha", "Alpha", ["View", "Display Mode"], None),
@@ -138,6 +145,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     uic!("view.guideTemplates.delete", "Delete Guide Template", [], None),
     uic!("view.compare.setReference", "Set Comparison Reference", [], None),
     uic!("view.dynamicAudioWaveforms", "Dynamic Audio Waveforms", ["View"], None),
+    uic!("view.boostQuietWaveforms", "Boost Quiet Audio Waveforms", ["View"], None),
     uic!("multicam.toggleView", "Multi-Camera View", ["View"], Some("Shift+0")),
     uic!("multicam.recordToggle", "Multi-Camera Record On/Off Toggle", [], Some("0")),
     uic!("multicam.editCamerasDialog", "Edit Cameras…", [], None),
@@ -221,13 +229,15 @@ pub const UI_COMMANDS: &[UiCommand] = &[
 ];
 
 /// The interface languages by their command ids, which scripts and saved shortcuts keep using.
-pub(crate) const LANGUAGE_IDS: [(&str, &str); 18] = [
+pub(crate) const LANGUAGE_IDS: &[(&str, &str)] = &[
     ("app.language.english", "en"),
     ("app.language.japanese", "ja"),
     ("app.language.spanish", "es"),
     ("app.language.portuguese", "pt-br"),
     ("app.language.ukrainian", "uk"),
     ("app.language.chinese", "zh-cn"),
+    #[cfg(not(target_arch = "wasm32"))]
+    ("app.language.traditionalChinese", "zh-tw"),
     ("app.language.german", "de"),
     ("app.language.russian", "ru"),
     ("app.language.french", "fr"),
@@ -562,7 +572,11 @@ pub(crate) fn command_states(app: &FilmcraftApp) -> craft::ui::runtime::commands
 
 /// The interface language `language`, saved as `pref` (`"system"` for Automatic).
 fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &str) -> Result<Value, String> {
-    if !crate::appearance::covers_language(ctx, code) {
+    // The Taiwan face is selected with the new language, so coverage of the current fonts cannot
+    // decide whether it will work. Use the same installation and fallback as Settings. A web font
+    // the host can still fetch is not a refusal: `apply_language` requests it.
+    let fetchable = crate::i18n::needs_web_font(app, code);
+    if code != "zh-tw" && !fetchable && !crate::appearance::covers_language(ctx, code) {
         if code == "hi" {
             let message =
                 tl!("no Hindi font is installed on this system (for example Nirmala UI or Noto Sans Devanagari); the interface language is unchanged");
@@ -575,10 +589,21 @@ fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &
     let saved = app.session.execute("prefs.set", json!({"key": "general.interfaceLanguage", "value": pref}));
     // Installs the fonts, the coverage fallback and the language.
     crate::i18n::apply_language(app, ctx, code);
+    ctx.request_repaint();
+    if code == "zh-tw" && app.ui.language != code {
+        let status = app.ui.status.clone();
+        return Err(match saved {
+            Ok(_) => status,
+            Err(e) => tlf!("{status} The language preference could not be saved: {e}", status, e),
+        });
+    }
     if let Err(e) = saved {
         app.ui.status = tlf!("The language changed but could not be saved: {e}", e);
     }
-    ctx.request_repaint();
+    if crate::i18n::web_font_pending(app) {
+        // The language is not shown yet: report the request rather than the old language as a switch.
+        return Ok(json!({"loadingLanguage": code}));
+    }
     Ok(json!(app.ui.language))
 }
 
@@ -811,6 +836,11 @@ fn route_command(
         let chord = craft::keymap::Chord::new(craft::keymap::Mods::CMD, craft::keymap::Key::A);
         host.key_equivalent(host.key_window(), craft::ui::runtime::windows::KeyEquivalent::Tap(chord));
         ctx.request_repaint();
+        return Ok(Value::Null);
+    }
+    // Export keeps the last Edit panel's focus for the return trip. With no
+    // text field taking Select All, don't pass it on to that hidden panel.
+    if !app.engine_call && app.ui.mode == Mode::Export && id == "edit.selectAll" {
         return Ok(Value::Null);
     }
     // Select All / Deselect All act on the Project panel's items when it has focus (#168), only
@@ -1378,6 +1408,12 @@ fn route_command(
         if let Some(path) = path {
             saved_status(app, id, &path);
         }
+    }
+    if r.is_ok() && id == "playhead.set" {
+        // A playhead move while playback runs continues from the new position (the pump would
+        // otherwise overwrite it on the next tick: #1622). Use the playback clock: a control
+        // request can run on a hidden logic tick, where egui's input time is stale.
+        app.reanchor_playback(app.now());
     }
     if r.is_ok() && matches!(id, "playhead.start" | "playhead.end") {
         reveal_playhead(app, ctx);

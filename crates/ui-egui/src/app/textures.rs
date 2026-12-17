@@ -74,9 +74,9 @@ impl FilmcraftApp {
     /// Cache revision of a project item's own frames. Media, and a subclip through the chain of
     /// subclips it ends in, change only when the media's pictures do
     /// ([`filmcraft_engine::MediaPool::picture_key`]), so their frames survive unrelated edits;
-    /// other items (sequences) follow the project revision.
+    /// other items (sequences) follow the project's render revision.
     pub fn item_revision(&self, item: filmcraft_project::ItemId) -> u64 {
-        self.session.media.picture_key(&self.session.project, item).unwrap_or(self.session.revision)
+        self.session.media.picture_key(&self.session.project, item).unwrap_or_else(|| self.session.render_revision())
     }
 
     /// Get a thumbnail texture for an item at a media time (requested at low priority).
@@ -104,16 +104,43 @@ impl FilmcraftApp {
         let frame = rate.frame_at(t);
         let key = FrameKey { target: Target::Item(item), frame, size: width, revision: rev, draft: false };
         let name = format!("thumb-{}-{}-{}", item.0, frame, width);
+        // The texture may outlive the decoded image. Reusing the exact upload
+        // avoids scheduling another decode after eviction from the frame cache.
+        if self.texture_key(&name) == Some(key) {
+            self.thumb_touched(ctx, &name);
+            return self.texture_existing(&name);
+        }
+        // Keep decode and upload work out of a live scrub. The release
+        // event repaints and requests only the final visible set of tiles.
+        if Arc::ptr_eq(&project, &self.session.project)
+            && self.ui.monitors.iter().any(|monitor| monitor.editing_picture)
+            && ctx.input(|i| i.pointer.primary_down() && i.pointer.is_decidedly_dragging())
+        {
+            return self.thumbnail_stale(ctx, &name);
+        }
         if let Some(img) = self.frames.get(&key) {
             let id = self.texture_for(ctx, &name, key, &img);
             self.thumb_touched(ctx, &name);
             return Some((id, egui::vec2(img.w as f32, img.h as f32)));
         }
         let scale = width as f32 / src_w.max(1) as f32;
+        if let Some(wait) = self.frames.thumbnail_wait() {
+            // Cache hits still paint during motion. Fetch only the tiles that
+            // remain visible once scrolling or zooming has stopped. A tile keeps
+            // the picture it already has meanwhile.
+            ctx.request_repaint_after(wait);
+            return self.thumbnail_stale(ctx, &name);
+        }
         self.frames.request(key, rate.tick_of(frame), scale, &project, 50);
-        let shown = self.texture_existing(&name);
+        self.thumbnail_stale(ctx, &name)
+    }
+
+    /// The picture a thumbnail tile already has under `name`, possibly of an older frame key,
+    /// marked as used in this pass.
+    fn thumbnail_stale(&mut self, ctx: &egui::Context, name: &str) -> Option<(egui::TextureId, egui::Vec2)> {
+        let shown = self.texture_existing(name);
         if shown.is_some() {
-            self.thumb_touched(ctx, &name);
+            self.thumb_touched(ctx, name);
         }
         shown
     }
