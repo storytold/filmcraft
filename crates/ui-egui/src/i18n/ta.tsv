@@ -991,8 +991,8 @@
 	Edit…	திருத்து…
 	Show graphs	வரைபடங்களைக் காண்பி
 	Toggle animation	அனிமேஷனை இயக்கு/அணை
-	Eyedropper (pick a color from the Program monitor)	ஐட்ராப்பர் (நிரல் திரையிலிருந்து நிறத்தை எடு)
-	Eyedropper: no picture to sample	ஐட்ராப்பர்: மாதிரி எடுக்கப் படம் இல்லை
+	Eyedropper (pick a color from the Program monitor)	நிறமெடுப்பான் (நிரல் திரையிலிருந்து நிறத்தை எடு)
+	Eyedropper: no picture to sample	நிறமெடுப்பான்: மாதிரி எடுக்கப் படம் இல்லை
 	Add/Remove Keyframe	முக்கியச் சட்டகமைச் சேர்/அகற்று
 	Temporal Interpolation	காலவழி இடைச்செருகல்
 	Linear	நேரியல்
@@ -3752,3 +3752,54 @@
 	Toggle Color Grading Section	நிறத் தரப்படுத்தல் பிரிவைக் காட்டு/மறை
 	Color Grading Section	நிறத் தரப்படுத்தல் பிரிவு
 	Read Video Scopes	காணொளி ஸ்கோப்களைப் படி
+	Set Playhead	இயக்கக் குறிமுள்ளை அமை
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 பாஸ், 14 Mbps இலக்கு, AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 பாஸ், 35 Mbps இலக்கு, AAC 320 kbps
+	CQP (constant quantizer)	CQP (மாறா அளவாக்கி)
+	Quantizer (QP)	அளவாக்கி (QP)
+	Multipass	பல-பாஸ்
+	Spatial AQ	இடஞ்சார் AQ
+	Lookahead	முன்னோக்கு
+	Enable hardware two-pass / multipass rate control	வன்பொருள் இரு-பாஸ் / பல-பாஸ் பிட்வீதக் கட்டுப்பாட்டை இயக்கு
+	Enable spatial adaptive quantization	இடஞ்சார் தகவமைவு அளவாக்கத்தை இயக்கு
+	Enable lookahead frame analysis	முன்னோக்குச் சட்டகப் பகுப்பாய்வை இயக்கு
+	Import Captions…	வசனங்களை இறக்குமதி செய்…
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	{n} துண்டு குழு(க்கள்) ஒத்திசைக்கப்பட்டன. ஆடியோ பொருந்தாததால் {skipped} துண்டு(கள்) இருந்த இடத்திலேயே விடப்பட்டன.
+	Send to Export Queue	ஏற்றுமதி வரிசைக்கு அனுப்பு
+	Select a bin in the Project panel	திட்டப் பலகத்தில் ஒரு கோப்புறையைத் தேர்ந்தெடுக்கவும்
+	{added} added to the export queue	ஏற்றுமதி வரிசையில் {added} சேர்க்கப்பட்டன
+	{added} added to the export queue, {skipped} skipped: {details}	ஏற்றுமதி வரிசையில் {added} சேர்க்கப்பட்டன, {skipped} தவிர்க்கப்பட்டன: {details}
+	bin must be a Project bin id, not {value}	bin என்பது திட்டக் கோப்புறையின் id ஆக இருக்க வேண்டும், {value} அல்ல
+	White Balance	வெள்ளைச் சமநிலை
+	White balance	வெள்ளைச் சமநிலை
+	As Shot	படம்பிடித்தபடி
+	As shot: {temperature} K, tint {tint}	படம்பிடித்தபடி: {temperature} K, சாயமூட்டல் {tint}
+	Temperature (K)	வெப்பநிலை (K)
+	Exposure (stops)	ஒளிவெளிப்பாடு (ஸ்டாப்கள்)
+	Highlights: clipped (highlight recovery is not available yet)	ஒளிர்பகுதிகள்: வெட்டப்படுகின்றன (ஒளிர்பகுதி மீட்பு இன்னும் கிடைக்கவில்லை)
+	Decode Quality	டிகோட் தரம்
+	Demosaic	நிறமுறைப் புனரமைப்பு
+	High (gradient-corrected)	உயர் (சாய்வுத் திருத்தத்துடன்)
+	Fast (bilinear)	வேகம் (இருநேரியல்)
+	Output color space: scene-linear Rec. 709	வெளியீட்டு நிற வெளி: காட்சி-நேரியல் Rec. 709
+	Reset to As Shot	படம்பிடித்தபடிக்கு மீட்டமை
+	MP3	MP3
+	MP3 48 kHz 320 kbps	MP3 48 kHz 320 kbps
+	MPEG audio (.mp3), joint stereo 48 kHz at 320 kbps	MPEG ஆடியோ (.mp3), இணைந்த இருவழித் தடம் 48 kHz 320 kbps இல்
+	From preset file:	முன்னமைவுக் கோப்பிலிருந்து:
+	Imported {n} preset(s)	{n} முன்னமைவு(கள்) இறக்குமதி செய்யப்பட்டன
+	Imported {n} preset(s); not imported: {error}	{n} முன்னமைவு(கள்) இறக்குமதி செய்யப்பட்டன; இறக்குமதி ஆகாதவை: {error}
+	Imported {n} preset(s); {skipped} skipped	{n} முன்னமைவு(கள்) இறக்குமதி செய்யப்பட்டன; {skipped} தவிர்க்கப்பட்டன
+	Imported {n} preset(s); {skipped} skipped, {warnings} with unsupported parameters	{n} முன்னமைவு(கள்) இறக்குமதி செய்யப்பட்டன; {skipped} தவிர்க்கப்பட்டன, {warnings} ஆதரிக்கப்படாத அளவுருக்களுடன்
+	Imported {n} preset(s); {warnings} with unsupported parameters	{n} முன்னமைவு(கள்) இறக்குமதி செய்யப்பட்டன; {warnings} ஆதரிக்கப்படாத அளவுருக்களுடன்
+	No presets folder: the app has no data directory	முன்னமைவுகள் கோப்புறை இல்லை: செயலிக்குத் தரவு அடைவு இல்லை
+	Open Presets Folder	முன்னமைவுகள் கோப்புறையைத் திற
+	Preset library is up to date	முன்னமைவு நூலகம் புதுப்பித்த நிலையில் உள்ளது
+	Preset library updated	முன்னமைவு நூலகம் புதுப்பிக்கப்பட்டது
+	Preset library updated: {imported} loaded, {removed} removed	முன்னமைவு நூலகம் புதுப்பிக்கப்பட்டது: {imported} ஏற்றப்பட்டன, {removed} அகற்றப்பட்டன
+	Scan Presets Folder	முன்னமைவுகள் கோப்புறையை வருடு
+	The clip's effects changed while the LUT was chosen; the LUT was not set.	LUT தேர்ந்தெடுக்கப்பட்டபோது துண்டின் விளைவுகள் மாறின; LUT அமைக்கப்படவில்லை.
+	Eyedropper: the clip's effects changed; arm it again	நிறமெடுப்பான்: துண்டின் விளைவுகள் மாறின; நிறமெடுப்பானை மீண்டும் தேர்ந்தெடுக்கவும்
+	Color Picker	நிறத் தேர்வி
