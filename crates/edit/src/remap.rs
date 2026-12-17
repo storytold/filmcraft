@@ -15,7 +15,7 @@
 //! keyframed curve is copied onto it (its keyframes sit at media times, which the picture and the
 //! sound of one source share, so the two stay in sync), a static speed becomes its speed, and it is
 //! retimed the same way. It plays varispeed, its pitch rising and falling with the speed. Turned off
-//! again, a sound that followed goes back to normal speed. The sound's copy of the curve is not
+//! again, a sound that followed ([`TrackItem::follows_remap`]) goes back to normal speed. The sound's copy of the curve is not
 //! edited on its own: it follows the picture. A curve that isn't the picture's is the sound's own
 //! (it was unlinked, changed and linked again), and stays.
 //!
@@ -64,8 +64,18 @@ pub fn follow_time_remapping(before: Option<&Sequence>, seq: &mut Sequence, fram
         for i in 0..tr.items.len() {
             let next_start = tr.items.get(i + 1).map_or(Tick::MAX, |n| n.start);
             let Some(it) = tr.items.get_mut(i) else { continue };
-            let Some((_, _, picture, followed)) = changed.iter().find(|(link, item, ..)| it.link == Some(*link) && it.item == *item) else { continue };
             let old = before.get(&it.id).copied();
+            let Some((_, _, picture, followed)) = changed.iter().find(|(link, item, ..)| it.link == Some(*link) && it.item == *item) else {
+                // a speed the edit gave the sound alone is its own from here on; one it gave the
+                // picture as well (Speed/Duration) is still the picture's
+                if it.follows_remap
+                    && old.is_some_and(|o| !same_speed(o, it))
+                    && !seq.video_tracks.iter().flat_map(|t| &t.items).any(|p| p.link == it.link && p.item == it.item && same_speed(it, p))
+                {
+                    it.follows_remap = false;
+                }
+                continue;
+            };
             if sync_sound(it, old, picture, *followed, next_start, frame) {
                 moved.push(it.id);
             }
@@ -114,6 +124,16 @@ fn transitions_follow(tr: &mut Track, moved: Vec<ClipId>, frame: Tick) {
     }
 }
 
+/// Whether two clips play at the same speed: the same curve, or the same constant speed (a curve's
+/// average also changes when the clip is trimmed).
+fn same_speed(a: &TrackItem, b: &TrackItem) -> bool {
+    match (a.is_remapped(), b.is_remapped()) {
+        (true, true) => a.effect("time_remap") == b.effect("time_remap"),
+        (false, false) => (a.speed.abs() - b.speed.abs()).abs() < 1e-9,
+        _ => false,
+    }
+}
+
 /// A linked sound follows its picture's new Time Remapping (see the module docs). `followed` is the
 /// picture before the edit if Remap Audio was on then. True when the sound's length changed.
 fn sync_sound(it: &mut TrackItem, old: Option<&TrackItem>, picture: &TrackItem, followed: Option<&TrackItem>, next_start: Tick, frame: Tick) -> bool {
@@ -127,27 +147,22 @@ fn sync_sound(it: &mut TrackItem, old: Option<&TrackItem>, picture: &TrackItem, 
             }
         }
         _ => {
-            // Remap Audio turned off: a sound that followed plays at normal speed again. It has
-            // the picture's curve, or, as a static speed leaves none, only the picture's speed.
-            // Another curve or speed is the sound's own.
-            let did_follow = followed.is_some_and(|p| {
-                if p.is_remapped() {
-                    it.effect("time_remap") == p.effect("time_remap")
-                } else {
-                    !it.is_remapped() && (it.speed.abs() - p.speed.abs()).abs() < 1e-9
-                }
-            });
+            // Remap Audio turned off: a sound that followed plays at normal speed again. One that
+            // didn't (its track was locked), or got another curve or speed since, keeps its own.
+            let did_follow = it.follows_remap && followed.is_some_and(|p| same_speed(it, p));
             let speed = if picture.remaps_audio() {
                 picture.speed.abs()
             } else if did_follow {
                 1.0
             } else {
+                it.follows_remap &= picture.remaps_audio();
                 return false;
             };
             it.effects.retain(|e| e.effect != "time_remap");
             it.speed = speed;
         }
     }
+    it.follows_remap = picture.remaps_audio();
     let moved = retime(it, old, next_start, frame);
     if it.is_remapped() && it.duration > Tick::ZERO {
         let avg = (it.source_out() - it.source_in).0 as f64 / it.duration.0 as f64;
@@ -285,6 +300,7 @@ mod tests {
             multicam: None,
             time_interpolation: Default::default(),
             hold_filters: false,
+            follows_remap: false,
             field_options: None,
             source_channels: Vec::new(),
             audio_stream: 0,

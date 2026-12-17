@@ -113,6 +113,10 @@ pub struct TrackItem {
     /// of animating through the hold.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hold_filters: bool,
+    /// Audio clips: the clip got its speed from its linked picture's Time Remapping (Remap Audio),
+    /// not on its own, so it returns to normal speed when Remap Audio is turned off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follows_remap: bool,
     /// Video Options ▸ Field Options… (stored; FilmCraft renders progressive frames).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field_options: Option<FieldOptions>,

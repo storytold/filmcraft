@@ -994,3 +994,147 @@ fn a_ramped_clip_can_be_reversed() {
         assert_eq!(clip(&s, v), before);
     }
 }
+
+/// A speed drag goes on with its own keyframe, until the playhead is sent to another one, also one
+/// on the same frame.
+#[test]
+fn a_speed_drag_ends_when_another_keyframe_is_picked() {
+    let mut s = Session::default();
+    let (v, _) = one_clip(&mut s);
+    let frame = s.sequence_rate().frame_duration().0;
+    ramp(&mut s, v, &[(400.0, 0), (400.0, S), (400.0, S + frame / 2)], Interpolation::Hold);
+    let it = clip(&s, v);
+    let times = keys_of(&it, "time_remap", "speed").1;
+    let on = [1, 2].map(|i| s.sequence_rate().snap_nearest(it.timeline_time_of(times[i])));
+    assert_eq!(on[0], on[1], "the keys share a frame");
+    let go = |s: &mut Session, key: Tick| s.execute("playhead.set", json!({"time": on[0].0, "clip": v.0, "mediaTime": key.0})).unwrap();
+    let drag = |s: &mut Session, value: f64| {
+        s.execute("effects.setParam", json!({"clip": v.0, "effect": "time_remap", "param": "speed", "value": value, "merge": true})).unwrap();
+    };
+    let values = |s: &Session| -> Vec<f64> {
+        clip(s, v).effect("time_remap").unwrap().param("speed").unwrap().keyframes.iter().map(|k| k.value.as_f64().unwrap()).collect()
+    };
+    go(&mut s, times[1]);
+    drag(&mut s, 390.0);
+    drag(&mut s, 380.0);
+    assert_eq!(values(&s), [400.0, 380.0, 400.0]);
+    go(&mut s, times[2]);
+    assert_eq!(s.playhead(), on[0], "the same frame");
+    drag(&mut s, 350.0);
+    drag(&mut s, 340.0);
+    assert_eq!(values(&s), [400.0, 380.0, 340.0]);
+}
+
+/// The reply holds the speed as it was stored, which is never less than 1 %.
+#[test]
+fn setting_a_static_speed_replies_with_the_speed_it_got() {
+    let mut s = Session::default();
+    let (v, _) = one_clip(&mut s);
+    for (value, got) in [(0.0, 1.0), (-50.0, 1.0), (250.0, 250.0)] {
+        let r = set_speed(&mut s, v, value, None);
+        assert_eq!((r["value"].as_f64(), static_speed(&clip(&s, v))), (Some(got), got), "{value} %");
+    }
+    // a keyframe keeps the value it was given
+    assert_eq!(set_speed(&mut s, v, 300.0, Some(2 * S))["value"], json!(300.0));
+}
+
+/// Keyframes of other parameters moved along with a speed keyframe stay on the clip, which the
+/// new speed can make shorter: they can all be moved again.
+#[test]
+fn keyframes_moved_with_a_speed_keyframe_stay_on_the_clip() {
+    let mut moved = 0;
+    for reverse in [false, true] {
+        for interp in [Interpolation::Hold, Interpolation::Linear] {
+            for speeds in [(100.0, 800.0), (800.0, 100.0)] {
+                let mut s = Session::default();
+                let (v, _) = one_clip(&mut s);
+                if reverse {
+                    s.execute("timeline.select", json!({"clips": [v.0]})).unwrap();
+                    s.execute("clip.speedDuration", json!({"speed": 100, "reverse": true})).unwrap();
+                }
+                ramp(&mut s, v, &[(speeds.0, 0), (speeds.1, 2 * S)], interp);
+                let frame = s.sequence_rate().frame_duration().0;
+                let frames = clip(&s, v).duration.0 / frame;
+                for at in [0, 1, frames / 2, frames - 2, frames - 1] {
+                    let it = clip(&s, v);
+                    s.execute(
+                        "effects.setParam",
+                        json!({"clip": v.0, "effect": "opacity", "param": "opacity", "value": 50, "keyframe": true, "time": it.start.0 + at * frame}),
+                    )
+                    .unwrap();
+                    for by in [-12 * frame, -frame, -frame / 2, frame / 2, frame, 3 * frame, 12 * frame] {
+                        let before = clip(&s, v);
+                        let r = move_keys(&mut s, v, &[("time_remap", "speed", 1), ("opacity", "opacity", 0)], by);
+                        let what = format!("reverse {reverse}, {interp:?}, {speeds:?}, frame {at} of {frames}, by {by}: {r}");
+                        let after = clip(&s, v);
+                        let shown = [after.start, after.end() - Tick(1)].map(|t| after.moving_source_time_at(t).0);
+                        for key in r["keyframes"].as_array().unwrap() {
+                            let time = key["time"].as_i64().unwrap();
+                            assert!((shown[0].min(shown[1])..=shown[0].max(shown[1])).contains(&time), "{what}: {time} is off the clip, {shown:?}");
+                        }
+                        if r["delta"] == json!(0) {
+                            assert_eq!(after, before, "{what}");
+                        } else {
+                            moved += 1;
+                            s.undo();
+                        }
+                    }
+                    s.undo();
+                }
+            }
+        }
+    }
+    assert!(moved > 100, "only {moved} moves");
+}
+
+/// Turning Remap Audio off resets the sound that followed the picture, not one that only plays at
+/// the same speed.
+#[test]
+fn only_a_sound_that_followed_returns_to_normal_speed() {
+    let own_speed = |s: &mut Session, a: ClipId, speed: f64| {
+        s.edit_sequence("Sound speed", |q, _, _| {
+            let it = q.find_item_mut(a).unwrap().1;
+            it.duration = Tick((it.duration.0 as f64 * it.speed / speed).round() as i64);
+            it.speed = speed;
+            Ok(())
+        })
+        .unwrap();
+    };
+    let lock = |s: &mut Session, on: bool| {
+        s.edit_sequence("Lock", |q, _, _| {
+            q.audio_tracks[0].locked = on;
+            Ok(())
+        })
+        .unwrap();
+    };
+    // at the picture's speed on its own: its track was locked when the picture asked it to follow
+    let mut s = Session::default();
+    let (v, a) = one_clip(&mut s);
+    own_speed(&mut s, a, 2.0);
+    let own = clip(&s, a);
+    lock(&mut s, true);
+    set_speed(&mut s, v, 200.0, None);
+    remap_audio(&mut s, v, true);
+    lock(&mut s, false);
+    remap_audio(&mut s, v, false);
+    assert_eq!(clip(&s, a), own);
+
+    // it followed, and still does after saving and opening the project
+    let mut s = Session::default();
+    let (v, a) = one_clip(&mut s);
+    let normal = clip(&s, a);
+    remap_audio(&mut s, v, true);
+    set_speed(&mut s, v, 200.0, None);
+    save_and_reopen(&mut s, "followed.fcproj");
+    assert_eq!(clip(&s, a).speed, 2.0);
+    remap_audio(&mut s, v, false);
+    assert_eq!(clip(&s, a), normal);
+    s.undo();
+
+    // it followed, then got a speed of its own, which ends up the same
+    own_speed(&mut s, a, 1.5);
+    own_speed(&mut s, a, 2.0);
+    let own = clip(&s, a);
+    remap_audio(&mut s, v, false);
+    assert_eq!(clip(&s, a), own);
+}
