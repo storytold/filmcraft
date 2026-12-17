@@ -934,10 +934,10 @@ impl GraphAt {
 
 /// [`mix_graph`] as a checked read: the first clip audio read that fails (a decode error, other
 /// than a pending still-loading read) makes the mix an `Err` instead of playing that part silent.
-/// A recorded decode failure wins over pending reads in the same mix; a pending-only mix leaves
-/// the caller's pending flag set instead (see `crate::audio::finish_checked_read`), so the
-/// stepped export retries the step. Export mixes through here; live playback uses [`mix_graph`],
-/// which never stops for one clip.
+/// A recorded decode failure wins over pending reads in the same mix; a pending-only mix is
+/// [`crate::audio::CheckedRead::Deferred`] (and leaves the caller's pending flag set as before,
+/// see `crate::audio::finish_checked_read`), so the stepped export retries the step. Export mixes
+/// through here; live playback uses [`mix_graph`], which never stops for one clip.
 pub fn mix_graph_checked(
     project: &Project,
     seq: &Sequence,
@@ -945,13 +945,10 @@ pub fn mix_graph_checked(
     frames: usize,
     sources: &dyn SourceProvider,
     live: Option<&LiveMix>,
-) -> filmcraft_media::Result<AudioBuffer> {
+) -> filmcraft_media::Result<crate::audio::CheckedRead<AudioBuffer>> {
     let errors = crate::audio::new_decode_errors();
     let buf = mix_graph_at(project, seq, start, frames, sources, live, GraphAt::root(Some(errors.clone())));
-    match crate::audio::finish_checked_read(&errors) {
-        Some(e) => Err(e),
-        None => Ok(buf),
-    }
+    crate::audio::finish_checked_read(&errors).map(|read| read.map(|()| buf))
 }
 
 /// [`mix_graph`] at the nesting position and failure sink in `at`.

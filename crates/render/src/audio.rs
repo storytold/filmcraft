@@ -30,6 +30,37 @@ pub fn db_to_gain(db: f64) -> f32 {
     if db <= -96.0 { 0.0 } else { 10f64.powf(db / 20.0) as f32 }
 }
 
+/// The typed outcome of a checked audio read: did it finish, or did a source read defer because
+/// its media is still loading?
+///
+/// [`Deferred`](CheckedRead::Deferred) means the value is not final and the caller should retry
+/// later (on the web, the bytes are still arriving). It is distinct from a decode failure, which
+/// stays the `Err` of the enclosing `Result`, and from silence or no audio, which is the value's
+/// own empty/`None`/zero case inside [`Ready`](CheckedRead::Ready): a silent clip is a completed
+/// read, not a deferred one.
+#[derive(Clone, Copy, Debug)]
+pub enum CheckedRead<T> {
+    /// The read completed; the value is the requested audio (which may itself be silent or empty).
+    Ready(T),
+    /// At least one source read was deferred because its media is still loading: retry later.
+    Deferred,
+}
+
+impl<T> CheckedRead<T> {
+    /// Map the completed value, keeping a deferral.
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> CheckedRead<U> {
+        match self {
+            CheckedRead::Ready(v) => CheckedRead::Ready(f(v)),
+            CheckedRead::Deferred => CheckedRead::Deferred,
+        }
+    }
+
+    /// Whether the read was deferred (its value, if any, is not final).
+    pub fn is_deferred(&self) -> bool {
+        matches!(self, CheckedRead::Deferred)
+    }
+}
+
 /// What a checked mix or clip read learned from its leaf source reads: the first decode failure
 /// (a [`filmcraft_media::MediaError`] from a clip's `audio_stream` call, recorded instead of
 /// being turned into silence) and whether any read was deferred as still-loading (pending).
@@ -129,20 +160,21 @@ pub(crate) fn checked_stream_read(
 }
 
 /// Ends a checked read and settles its outcome, with this precedence: a recorded decode failure
-/// wins — the caller gets `Err` and its pending flag is left alone (the export is refused, so a
-/// retry decision is moot). Only when no failure was recorded does a pending-seen read re-mark
-/// the **caller's** thread ([`filmcraft_media::pending::mark`]), so the stepped export's existing
-/// `pending::take()` checks after its phases see the deferral that leaf reads may have happened
-/// on pool threads.
-pub(crate) fn finish_checked_read(errors: &DecodeErrors) -> Option<filmcraft_media::MediaError> {
+/// wins over a deferral (`Err`; the caller's pending flag is left alone because the export is
+/// refused, so a retry decision is moot). Only when no failure was recorded does a pending-seen
+/// read re-mark the **caller's** thread ([`filmcraft_media::pending::mark`]) and return
+/// [`CheckedRead::Deferred`], so callers that still decide retries by `pending::take()` (the
+/// stepped export) keep working, while typed callers need not touch the flag at all.
+pub(crate) fn finish_checked_read(errors: &DecodeErrors) -> filmcraft_media::Result<CheckedRead<()>> {
     let sink = std::mem::take(&mut *errors.lock().unwrap_or_else(|p| p.into_inner()));
-    if sink.error.is_some() {
-        return sink.error;
+    if let Some(e) = sink.error {
+        return Err(e);
     }
     if sink.pending_seen {
         filmcraft_media::pending::mark();
+        return Ok(CheckedRead::Deferred);
     }
-    None
+    Ok(CheckedRead::Ready(()))
 }
 
 /// How many deferrals and failures a checked read's sink has recorded so far: a scope
@@ -185,15 +217,16 @@ pub fn mix_sequence(project: &Project, seq: &Sequence, start: i64, frames: usize
 
 /// [`mix_sequence`] as a checked read: the first clip audio read that fails (a decode error,
 /// other than a pending still-loading read) makes the whole mix an `Err`, so export can refuse
-/// to deliver a mix with a silent window where sound should be.
+/// to deliver a mix with a silent window where sound should be. A mix deferred while media is
+/// still loading is [`CheckedRead::Deferred`] (retry later), not a silent success.
 pub fn mix_sequence_checked(
     project: &Project,
     seq: &Sequence,
     start: i64,
     frames: usize,
     sources: &dyn SourceProvider,
-) -> filmcraft_media::Result<AudioBuffer> {
-    Ok(to_layout(crate::mixer::mix_graph_checked(project, seq, start, frames, sources, None)?, Layout::Stereo, Mixdown::FrontRear))
+) -> filmcraft_media::Result<CheckedRead<AudioBuffer>> {
+    crate::mixer::mix_graph_checked(project, seq, start, frames, sources, None).map(|read| read.map(|b| to_layout(b, Layout::Stereo, Mixdown::FrontRear)))
 }
 
 /// The sequence mix in `layout` (mono, stereo or 5.1): a 5.1 Mix is downmixed with `mixdown`
@@ -212,7 +245,8 @@ pub fn mix_sequence_layout(
 }
 
 /// [`mix_sequence_layout`] as a checked read (see [`mix_sequence_checked`]): export pulls its
-/// audio through here so a decode failure is an export error, not a silent gap in the file.
+/// audio through here so a decode failure is an export error, not a silent gap in the file, and
+/// a still-loading deferral is an explicit retry.
 pub fn mix_sequence_layout_checked(
     project: &Project,
     seq: &Sequence,
@@ -221,8 +255,8 @@ pub fn mix_sequence_layout_checked(
     sources: &dyn SourceProvider,
     layout: Layout,
     mixdown: Mixdown,
-) -> filmcraft_media::Result<AudioBuffer> {
-    Ok(to_layout(crate::mixer::mix_graph_checked(project, seq, start, frames, sources, None)?, layout, mixdown))
+) -> filmcraft_media::Result<CheckedRead<AudioBuffer>> {
+    crate::mixer::mix_graph_checked(project, seq, start, frames, sources, None).map(|read| read.map(|b| to_layout(b, layout, mixdown)))
 }
 
 /// Convert a mixed buffer (2 or 6 channels) to `layout`.
@@ -573,23 +607,24 @@ pub fn clip_signal(item: &TrackItem, start: i64, frames: usize, sr: u32, sources
 }
 
 /// [`clip_signal`] as a checked read: a clip audio read that fails (other than a pending
-/// still-loading read, which leaves the caller's pending flag set for a `pending::take()` retry;
-/// a recorded decode failure wins over pending, see `finish_checked_read`) is an `Err` rather
-/// than the silence a failed read plays in [`clip_signal`], so a measurement over the clip
-/// cannot present a part that never sounded as the whole clip's level.
+/// still-loading read, see [`CheckedRead`]) is an `Err` rather than the silence a failed read
+/// plays in [`clip_signal`], so a measurement over the clip cannot present a part that never
+/// sounded as the whole clip's level.
+///
+/// A read deferred while media is still loading is [`CheckedRead::Deferred`], never confused
+/// with a silent or audioless clip (which is `Ready(None)`/`Ready(silence)`). The deferral's
+/// pending mark is left on the caller's thread exactly as before for callers that still inspect
+/// it; this function neither takes nor clears it.
 pub fn clip_signal_checked(
     item: &TrackItem,
     start: i64,
     frames: usize,
     sr: u32,
     sources: &dyn SourceProvider,
-) -> filmcraft_media::Result<Option<[Vec<f32>; 2]>> {
+) -> filmcraft_media::Result<CheckedRead<Option<[Vec<f32>; 2]>>> {
     let errors = new_decode_errors();
     let out = clip_signal_with(item, start, frames, sr, sources, &Some(errors.clone()));
-    match finish_checked_read(&errors) {
-        Some(e) => Err(e),
-        None => Ok(out),
-    }
+    finish_checked_read(&errors).map(|read| read.map(|()| out))
 }
 
 fn clip_signal_with(
@@ -831,20 +866,20 @@ mod tests {
         assert_eq!(TrackItem { speed: MAX_CLIP_SPEED, ..ext }.source_time_at(it.start), it.source_in);
     }
 
-    /// A pending-only checked read finishes with no failure and re-marks the caller's thread, so
-    /// a caller deciding retries by `pending::take()` (the stepped export) sees the deferral.
+    /// A pending-only checked read finishes as `Deferred` (not a failure) and re-marks the
+    /// caller's thread, so a caller deciding retries by `pending::take()` (the stepped export)
+    /// still sees the deferral.
     #[test]
     fn a_pending_only_checked_read_marks_the_caller_thread() {
         let _ = filmcraft_media::pending::take();
         let errors = new_decode_errors();
         note_pending_read(&Some(errors.clone()));
-        assert!(finish_checked_read(&errors).is_none(), "a pending read is retried by the caller, not a decode failure");
+        let outcome = finish_checked_read(&errors);
+        assert!(matches!(outcome, Ok(CheckedRead::Deferred)), "a pending read is Deferred for the caller to retry, not a decode failure: {outcome:?}");
         assert!(filmcraft_media::pending::take(), "the deferral is marked on the caller thread for the export caller to retry");
     }
 
-    /// Precedence within one checked read: a recorded decode failure wins over pending reads —
-    /// the first failure is returned, later failures do not replace it, and the caller's pending
-    /// flag is not marked (the read is refused, not retried).
+    /// Precedence within one checked read: a recorded decode failure wins over pending reads.
     #[test]
     fn a_decode_error_wins_over_pending_and_is_the_first_failure() {
         let _ = filmcraft_media::pending::take();
@@ -853,10 +888,19 @@ mod tests {
         note_decode_error(&Some(errors.clone()), filmcraft_media::MediaError::Decode("bad packet".into()));
         note_decode_error(&Some(errors.clone()), filmcraft_media::MediaError::Decode("later packet".into()));
         match finish_checked_read(&errors) {
-            Some(filmcraft_media::MediaError::Decode(m)) => assert!(m.contains("bad packet"), "the first failure wins, got {m}"),
+            Err(filmcraft_media::MediaError::Decode(m)) => assert!(m.contains("bad packet"), "the first failure wins, got {m}"),
             other => panic!("expected the first decode failure, got {other:?}"),
         }
         assert!(!filmcraft_media::pending::is_set(), "a refused read does not mark pending: the decode error wins");
+    }
+
+    /// A clean read is `Ready`, and leaves the caller's pending flag alone.
+    #[test]
+    fn a_clean_checked_read_is_ready() {
+        let _ = filmcraft_media::pending::take();
+        let errors = new_decode_errors();
+        assert!(matches!(finish_checked_read(&errors), Ok(CheckedRead::Ready(()))));
+        assert!(!filmcraft_media::pending::is_set());
     }
 
     #[test]

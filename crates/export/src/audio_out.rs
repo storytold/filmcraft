@@ -19,6 +19,7 @@ use filmcraft_audio_dsp::AudioEffect;
 use filmcraft_audio_dsp::effects::Limiter;
 use filmcraft_project::{ItemId, Project, Sequence};
 use filmcraft_render::SourceProvider;
+use filmcraft_render::audio::CheckedRead;
 use filmcraft_time::TimeRange;
 
 use crate::mix_store::MixStore;
@@ -206,14 +207,13 @@ impl AudioOut {
                 }
                 let n = (self.end - state.pos).min(self.sr as i64) as usize;
                 // live: the store being filled is not readable yet
-                let buf = self.mix_live(state.pos, n, sources)?;
-                if filmcraft_media::pending::take() {
+                let CheckedRead::Ready(buf) = self.mix_live(state.pos, n, sources)? else {
                     // The deferred chunk contributes nothing: the meter, the stored mix and
                     // the cursor stay as they were before it, and the retry reads it again.
-                    filmcraft_media::pending::mark();
+                    // `pending` is left marked for the stepped caller's existing retry.
                     self.measure_state = Some(state);
                     return Ok(false);
-                }
+                };
                 if state.store.as_mut().is_some_and(|s| s.append(&buf).is_err()) {
                     state.store = None;
                 }
@@ -274,7 +274,9 @@ impl AudioOut {
                 let snapshot = (self.out, self.next_in, self.gain, self.limiter.clone());
                 match self.pull(until, sources) {
                     Ok(buf) => {
-                        if filmcraft_media::pending::take() {
+                        // Peek: the checked mix marks `pending` on a deferral, and the mark is
+                        // left for the caller's retry (as before).
+                        if filmcraft_media::pending::is_set() {
                             self.out = snapshot.0;
                             self.next_in = snapshot.1;
                             self.gain = snapshot.2;
@@ -301,7 +303,7 @@ impl AudioOut {
                 state.trials = Some(trials);
                 self.measure_state = Some(state);
                 self.measuring = false;
-                filmcraft_media::pending::mark();
+                // `pending` is already marked by the deferred mix: leave it for the caller.
                 return Ok(false);
             }
             trials.done += 1;
@@ -355,26 +357,27 @@ impl AudioOut {
     /// Mix `n` samples from `pos`, folded to the output channels (silence past the range end).
     /// Stereo output of a 5.1 Mix is the ITU-R BS.775 downmix; 5.1 output of a stereo Mix places it
     /// on L and R; 5.1 is in L, R, C, LFE, Ls, Rs order.
-    fn mix(&self, pos: i64, n: usize, sources: &dyn SourceProvider) -> Result<Vec<Vec<f32>>> {
+    fn mix(&self, pos: i64, n: usize, sources: &dyn SourceProvider) -> Result<CheckedRead<Vec<Vec<f32>>>> {
         if let Some(store) = &self.store {
             // a failed read falls back to mixing live for just this call (the same samples
             // wherever the sources do not depend on request boundaries: see the module docs)
             if let Ok(buf) = store.read(pos, n) {
-                return Ok(buf);
+                return Ok(CheckedRead::Ready(buf));
             }
         }
         self.mix_live(pos, n, sources)
     }
 
     /// [`Self::mix`] straight from the sequence. A clip audio read that fails to decode is an
-    /// error (a pending still-loading read is not: it plays silent here and the stepped caller
-    /// retries the step via `filmcraft_media::pending::take()`).
-    fn mix_live(&self, pos: i64, n: usize, sources: &dyn SourceProvider) -> Result<Vec<Vec<f32>>> {
+    /// error. A read deferred because media is still loading is [`CheckedRead::Deferred`]: the
+    /// checked mix has already marked the thread's `pending` flag, so the stepped caller's
+    /// existing `filmcraft_media::pending::take()` retry path keeps working unchanged.
+    fn mix_live(&self, pos: i64, n: usize, sources: &dyn SourceProvider) -> Result<CheckedRead<Vec<Vec<f32>>>> {
         let real = (self.end - pos).clamp(0, n as i64) as usize;
         let out_ch = if self.channels == 6 { 6 } else { 2 };
         let mut st = if real > 0 {
             let layout = filmcraft_audio_dsp::channels::Layout::from_channels(out_ch);
-            filmcraft_render::audio::mix_sequence_layout_checked(
+            match filmcraft_render::audio::mix_sequence_layout_checked(
                 &self.project,
                 &self.seq,
                 pos,
@@ -384,7 +387,12 @@ impl AudioOut {
                 filmcraft_audio_dsp::channels::Mixdown::FrontRear,
             )
             .map_err(audio_error)?
-            .channels
+            {
+                CheckedRead::Ready(buffer) => buffer.channels,
+                // still loading: nothing of this chunk is final, and `pending` is already
+                // marked, so the caller's retry re-reads it instead of delivering silence
+                CheckedRead::Deferred => return Ok(CheckedRead::Deferred),
+            }
         } else {
             vec![Vec::new(); out_ch]
         };
@@ -392,7 +400,7 @@ impl AudioOut {
         for c in st.iter_mut() {
             c.resize(n, 0.0);
         }
-        Ok(if self.channels == 1 { vec![st[0].iter().zip(&st[1]).map(|(l, r)| 0.5 * (l + r)).collect()] } else { st })
+        Ok(CheckedRead::Ready(if self.channels == 1 { vec![st[0].iter().zip(&st[1]).map(|(l, r)| 0.5 * (l + r)).collect()] } else { st }))
     }
 
     /// Output samples up to `until` (exclusive), planar; None when there is nothing new.
@@ -403,7 +411,14 @@ impl AudioOut {
         }
         let want_in = until + self.latency;
         let n_in = (want_in - self.next_in).max(0) as usize;
-        let mut buf = self.mix(self.next_in, n_in, sources)?;
+        let mixed = self.mix(self.next_in, n_in, sources)?;
+        let deferred = mixed.is_deferred();
+        let mut buf = match mixed {
+            CheckedRead::Ready(b) => b,
+            // The deferred chunk contributes silence in this attempt; `pending` is already
+            // marked, and the caller's snapshot/restore re-reads it on the retry.
+            CheckedRead::Deferred => vec![vec![0.0; n_in]; self.channels],
+        };
         // the first call also fills the limiter's look-ahead
         let drop = (self.latency - (self.next_in - self.out)).clamp(0, n_in as i64) as usize;
         self.next_in = want_in;
@@ -420,10 +435,10 @@ impl AudioOut {
             c.resize(n_out, 0.0);
         }
         self.out = until;
-        // Delivery is done only when this pull was clean: a deferred read marks the
-        // thread, and the caller's restore would rewind onto a missing store. Peeking
-        // (not taking) leaves the caller's own pending check untouched.
-        if self.out >= self.end && !self.measuring && !filmcraft_media::pending::is_set() {
+        // Delivery is done only when this pull was clean: a deferred mix leaves `pending`
+        // marked, and the caller's restore would rewind onto a missing store. The flag itself
+        // is not consumed here, so the caller's own pending check is untouched.
+        if self.out >= self.end && !self.measuring && !deferred {
             self.store = None;
         }
         Ok(Some(buf))

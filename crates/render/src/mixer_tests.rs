@@ -179,6 +179,8 @@ enum Script {
     AlwaysPending,
     /// A permanently broken read that also leaves a pending mark: a real error is not hidden.
     PendingAndPermanent,
+    /// Every read is a permanent decode failure, with no pending mark.
+    Failing,
 }
 
 struct ScriptedAudio(MediaInfo, Script);
@@ -208,6 +210,7 @@ impl MediaSource for ScriptedAudio {
                 filmcraft_media::pending::mark();
                 Err(MediaError::Decode("bad packet".into()))
             }
+            Script::Failing => Err(MediaError::Decode("bad packet".into())),
         }
     }
 }
@@ -236,7 +239,7 @@ fn a_pending_block_then_a_decoding_block_is_not_swallowed_by_the_pending_flag() 
     let info = broken_audio_info();
     let (p, seq, map) = one_clip_rig(info.clone(), Arc::new(ScriptedAudio(info, Script::PendingBelow { until: 480 })));
     let first = crate::audio::mix_sequence_checked(&p, p.sequence(seq).unwrap(), 0, 480, &map);
-    assert!(first.is_ok(), "a pending-only block is not a decode failure, got {first:?}");
+    assert!(matches!(first, Ok(crate::audio::CheckedRead::Deferred)), "a pending-only block is Deferred, not a decode failure: {first:?}");
     assert!(filmcraft_media::pending::is_set(), "the pending-only mix marks the caller thread (left set, as export's loop leaves it)");
     let second = crate::audio::mix_sequence_checked(&p, p.sequence(seq).unwrap(), 480, 480, &map);
     assert!(
@@ -246,16 +249,64 @@ fn a_pending_block_then_a_decoding_block_is_not_swallowed_by_the_pending_flag() 
     assert!(!filmcraft_media::pending::is_set(), "the decode error wins: the caller flag is not marked for a refused read");
 }
 
-/// A pending-only checked mix succeeds (silent there) and marks the caller thread pending, so
-/// the stepped export's existing `pending::take()` after the pull retries the step.
+/// A pending-only checked mix is `Deferred` (not a silent success) and marks the caller thread
+/// pending, so the stepped export's existing `pending::take()` after the pull retries the step.
 #[test]
 fn a_pending_only_checked_mix_is_ok_and_marks_the_caller_pending() {
     let _ = filmcraft_media::pending::take();
     let info = broken_audio_info();
     let (p, seq, map) = one_clip_rig(info.clone(), Arc::new(ScriptedAudio(info, Script::AlwaysPending)));
     let checked = crate::audio::mix_sequence_checked(&p, p.sequence(seq).unwrap(), 0, 480, &map);
-    assert!(checked.is_ok(), "a pending-only read is retried, not refused, got {checked:?}");
+    assert!(matches!(checked, Ok(crate::audio::CheckedRead::Deferred)), "a pending-only read is retried, not refused: {checked:?}");
     assert!(filmcraft_media::pending::take(), "the caller thread is marked pending for the stepped export to retry");
+}
+
+/// The checked boundary keeps three outcomes apart: a still-loading read is `Deferred`, a silent
+/// (but fully read) clip is a completed `Ready` value, and a broken read is `Err`. Silence must
+/// never be reported as a deferral, nor a deferral as silence.
+#[test]
+fn the_checked_boundary_distinguishes_deferred_silent_and_failed() {
+    struct SilentAudio(MediaInfo);
+    impl MediaSource for SilentAudio {
+        fn info(&self) -> &MediaInfo {
+            &self.0
+        }
+        fn video_frame(&self, _: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+            Err(MediaError::NoStream("video"))
+        }
+        fn audio(&self, start: i64, frames: usize, sr: u32) -> filmcraft_media::Result<AudioBuffer> {
+            self.audio_stream(0, start, frames, sr)
+        }
+        fn audio_stream(&self, _: usize, _: i64, frames: usize, sr: u32) -> filmcraft_media::Result<AudioBuffer> {
+            Ok(AudioBuffer { sample_rate: sr, channels: vec![vec![0.0; frames], vec![0.0; frames]] })
+        }
+    }
+    let _ = filmcraft_media::pending::take();
+    let info = broken_audio_info();
+    // still loading: Deferred, and the retry mark is left on the caller's thread
+    let (p, seq, map) = one_clip_rig(info.clone(), Arc::new(ScriptedAudio(info.clone(), Script::AlwaysPending)));
+    let clip = p.sequence(seq).unwrap().audio_tracks[0].items[0].clone();
+    let read = crate::audio::clip_signal_checked(&clip, 0, 480, 48_000, &map);
+    assert!(matches!(read, Ok(crate::audio::CheckedRead::Deferred)), "a deferring source is Deferred: {read:?}");
+    assert!(filmcraft_media::pending::take(), "the deferral stays marked for callers that inspect the flag");
+    let mix = crate::audio::mix_sequence_checked(&p, p.sequence(seq).unwrap(), 0, 480, &map);
+    assert!(matches!(mix, Ok(crate::audio::CheckedRead::Deferred)), "a deferring mix is Deferred: {mix:?}");
+    let _ = filmcraft_media::pending::take();
+    // silent but complete: a Ready value, not a deferral
+    let (p, seq, map) = one_clip_rig(info.clone(), Arc::new(SilentAudio(info.clone())));
+    let clip = p.sequence(seq).unwrap().audio_tracks[0].items[0].clone();
+    match crate::audio::clip_signal_checked(&clip, 0, 480, 48_000, &map) {
+        Ok(crate::audio::CheckedRead::Ready(Some([l, r]))) => assert!(l.iter().chain(&r).all(|&v| v == 0.0), "a silent source reads as silence"),
+        other => panic!("a silent source is a completed read, got {other:?}"),
+    }
+    assert!(!filmcraft_media::pending::is_set(), "silence does not mark pending");
+    let mix = crate::audio::mix_sequence_checked(&p, p.sequence(seq).unwrap(), 0, 480, &map);
+    assert!(matches!(mix, Ok(crate::audio::CheckedRead::Ready(_))), "a silent mix is Ready: {mix:?}");
+    // a broken read is a failure, not a deferral
+    let (p, seq, map) = one_clip_rig(info.clone(), Arc::new(ScriptedAudio(info, Script::Failing)));
+    let mix = crate::audio::mix_sequence_checked(&p, p.sequence(seq).unwrap(), 0, 480, &map);
+    assert!(matches!(&mix, Err(MediaError::Decode(m)) if m.contains("bad packet")), "a broken read is Err: {mix:?}");
+    assert!(!filmcraft_media::pending::is_set(), "a failure is not retried as pending");
 }
 
 #[test]

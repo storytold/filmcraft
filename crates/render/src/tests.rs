@@ -440,9 +440,11 @@ impl MediaSource for DeferOnceInRange {
 fn a_deferred_chunk_does_not_publish_mixer_state() {
     let _ = filmcraft_media::pending::take();
     let effects = &[("delay", &[("delay", 0.05), ("feedback", 50.0), ("mix", 50.0)][..])];
-    let checked = |p: &Project, seq: ItemId, map: &SourceMap, start: i64| {
-        audio::mix_sequence_checked(p, p.sequence(seq).unwrap(), start, 48_000, map).unwrap().channels[0].clone()
-    };
+    let checked =
+        |p: &Project, seq: ItemId, map: &SourceMap, start: i64| match audio::mix_sequence_checked(p, p.sequence(seq).unwrap(), start, 48_000, map).unwrap() {
+            audio::CheckedRead::Ready(buf) => buf.channels[0].clone(),
+            audio::CheckedRead::Deferred => panic!("a served chunk must not defer"),
+        };
 
     let (p, seq, map) = tone_with(effects);
     let mut reference_chunks = Vec::new();
@@ -457,7 +459,7 @@ fn a_deferred_chunk_does_not_publish_mixer_state() {
     let mut resumed_chunks = Vec::new();
     resumed_chunks.push(checked(&p2, seq2, &map2, 0));
     let deferred = audio::mix_sequence_checked(&p2, p2.sequence(seq2).unwrap(), 48_000, 48_000, &map2);
-    assert!(deferred.is_ok(), "a deferred chunk plays silence in the attempt: {deferred:?}");
+    assert!(matches!(deferred, Ok(audio::CheckedRead::Deferred)), "a deferred chunk is an explicit retry: {deferred:?}");
     assert!(filmcraft_media::pending::take(), "the deferred chunk marked pending");
     resumed_chunks.push(checked(&p2, seq2, &map2, 48_000));
     resumed_chunks.push(checked(&p2, seq2, &map2, 96_000));
