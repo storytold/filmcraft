@@ -2051,6 +2051,7 @@ dependencies = [
  "craft-jpeg",
  "craft-metadata",
  "craft-tiff",
+ "craft-video",
  "crc32fast",
  "flate2",
  "half",

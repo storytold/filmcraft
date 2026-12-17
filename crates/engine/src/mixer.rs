@@ -598,6 +598,7 @@ fn lane_p(s: &Session, p: &Value, strip: TrackId, cmd: &str) -> Result<String> {
     let seq = active_seq(s)?;
     let tr = seq.strip(strip).ok_or_else(|| bad(cmd, "no such strip"))?;
     let ok = match parse_fx_lane(&lane) {
+        // a declared parameter only: a hidden flag such as `reference_sign` has no lane
         Some((slot, param)) => tr
             .effects
             .get(slot)
@@ -844,7 +845,8 @@ fn slot_p(p: &Value, cmd: &str) -> Result<usize> {
     u64_p(p, "slot").map(|v| v as usize).ok_or_else(|| bad(cmd, "need `slot` (0-based)"))
 }
 
-/// An insert's scalar parameter values (numbers; toggles as booleans) for `mixer.inspect`.
+/// An insert's scalar parameter values (numbers; toggles as booleans) for `mixer.inspect`. Hidden
+/// flags (not declared parameters) are left out.
 fn insert_params(e: &filmcraft_project::EffectInstance) -> Value {
     let mut m = serde_json::Map::new();
     for (k, p) in e.params.iter().filter(|(k, _)| e.def().is_none_or(|d| d.param(k).is_some())) {
@@ -908,6 +910,7 @@ fn set_insert(s: &mut Session, p: &Value) -> Result<Value> {
                     {
                         e.params.insert(k.clone(), filmcraft_project::Param::new(d.default.clone()));
                     }
+                    // a hidden per-instance flag is not a parameter, so an edit can't flip it
                     let par = e.declared_param_mut(k).ok_or_else(|| bad("mixer.setInsert", format!("no parameter `{k}`")))?;
                     par.value = match (&par.value, v) {
                         (ParamValue::Bool(_), Value::Bool(b)) => ParamValue::Bool(*b),
