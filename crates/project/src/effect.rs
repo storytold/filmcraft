@@ -95,6 +95,7 @@ impl EffectDef {
         }
         if self.id == "convolution_reverb" {
             params.insert(REFERENCE_STEREO.to_string(), Param::new(ParamValue::Bool(true)));
+            params.insert(CONVOLUTION_ROOM_DECAY.to_string(), Param::new(ParamValue::Bool(true)));
         }
         if self.id == "light_leaks" {
             params.insert(REFERENCE_LIGHT_LEAKS.to_string(), Param::new(ParamValue::Bool(true)));
@@ -130,6 +131,9 @@ pub const REFERENCE_SIGN: &str = "reference_sign";
 /// it keeps the mono sum, so opening a saved project never changes its sound. Like
 /// [`REFERENCE_SIGN`] it is not a declared parameter and no command can set, keyframe or reset it.
 pub const REFERENCE_STEREO: &str = "reference_stereo";
+
+/// Hidden flag that applies Room Size to the generated Convolution Reverb tail (#6466).
+pub const CONVOLUTION_ROOM_DECAY: &str = "convolution_room_decay";
 
 /// Hidden flag for the procedural wash and streak model in Light Leaks (#6370).
 /// Instances saved without it retain their earlier noise-based render.
@@ -255,6 +259,10 @@ impl EffectInstance {
     pub fn param_mut(&mut self, id: &str) -> Option<&mut Param> {
         self.params.get_mut(id)
     }
+    /// Whether this convolution reverb keeps early reflection times when changing room size.
+    pub fn uses_convolution_room_decay(&self) -> bool {
+        self.param(CONVOLUTION_ROOM_DECAY).and_then(|p| p.value.as_bool()) == Some(true)
+    }
     /// Whether the hidden [`REFERENCE_SIGN`] flag is set.
     pub fn has_reference_flag(&self) -> bool {
         matches!(self.params.get(REFERENCE_SIGN).map(|p| &p.value), Some(ParamValue::Bool(true)))
@@ -297,6 +305,38 @@ impl EffectInstance {
             // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
             ("camera_blur", "percent") => &ParamValue::Float(0.0),
             ("edge_feather", "amount") => &ParamValue::Float(0.0),
+            // the Scientific Filter, Chorus/Flanger, Flanger and Phaser started at these before #6411; a saved instance or preset without the field keeps them
+            ("scientific_filter", "order") => &ParamValue::Float(6.0),
+            ("scientific_filter", "cutoff") => &ParamValue::Float(1000.0),
+            ("scientific_filter", "gain") => &ParamValue::Float(0.0),
+            ("chorus_flanger", "speed") => &ParamValue::Float(0.8),
+            ("chorus_flanger", "width") => &ParamValue::Float(50.0),
+            ("chorus_flanger", "intensity") => &ParamValue::Float(30.0),
+            ("chorus_flanger", "transience") => &ParamValue::Float(0.0),
+            ("flanger", "initial_delay") => &ParamValue::Float(1.0),
+            ("flanger", "final_delay") => &ParamValue::Float(5.0),
+            ("flanger", "stereo_phasing") => &ParamValue::Float(90.0),
+            ("flanger", "feedback") => &ParamValue::Float(50.0),
+            ("flanger", "rate") => &ParamValue::Float(0.5),
+            ("flanger", "sinusoidal") => &ParamValue::Bool(true),
+            ("flanger", "mix") => &ParamValue::Float(50.0),
+            ("phaser", "stages") => &ParamValue::Float(4.0),
+            ("phaser", "intensity") => &ParamValue::Float(100.0),
+            ("phaser", "rate") => &ParamValue::Float(0.5),
+            ("phaser", "phase_diff") => &ParamValue::Float(90.0),
+            ("phaser", "upper_freq") => &ParamValue::Float(2500.0),
+            // Dynamics and the DeEsser frequency took the reference panel's defaults in #6402. A saved instance without
+            // the field keeps what it rendered with before (a lone stored comp_threshold still compresses 2:1).
+            ("dynamics_rack", "gate_threshold") => &ParamValue::Float(-50.0),
+            ("dynamics_rack", "gate_attack") => &ParamValue::Float(2.0),
+            ("dynamics_rack", "gate_hold") => &ParamValue::Float(50.0),
+            ("dynamics_rack", "comp_on") => &ParamValue::Bool(true),
+            ("dynamics_rack", "comp_ratio") => &ParamValue::Float(2.0),
+            ("dynamics_rack", "comp_attack") => &ParamValue::Float(10.0),
+            ("dynamics_rack", "comp_release") => &ParamValue::Float(100.0),
+            ("dynamics_rack", "exp_threshold") => &ParamValue::Float(-60.0),
+            ("dynamics_rack", "exp_ratio") => &ParamValue::Float(2.0),
+            ("deesser", "frequency") => &ParamValue::Float(6000.0),
             // the Notch Filter's notches started off before #6500 (and it had no parameters before M7.7)
             ("notch", "n1_on" | "n2_on" | "n3_on" | "n4_on" | "n5_on" | "n6_on") => &ParamValue::Bool(false),
             // ... and sat at 60, 120, …, 360 Hz with −30 dB before #6500, so a saved instance or preset that omits them keeps those
@@ -1186,7 +1226,7 @@ mod tests {
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
             assert!(
-                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ].contains(&k.as_str())),
+                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ].contains(&k.as_str())),
                 "{}: {extra:?}",
                 e.id
             );
