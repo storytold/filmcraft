@@ -420,13 +420,17 @@ fn synchronize(s: &mut Session, p: &Value) -> Result<Value> {
     let stays: Vec<bool> = anchors.iter().map(|a| !move_unreliable && a.audio.is_some_and(|r| !r.reliable())).collect();
     // timeline time of each unit's anchor must equal the reference's
     let at = |i: usize, u: &Unit, a: Tick| {
-        // a reversed clip plays its media backwards from its Out; the offset, which `anchors` took
-        // off the media time, is still time on the timeline. In and Out stay the clip's two ends.
-        if u.rep.reverse && !matches!(method, Method::In | Method::Out) {
-            let offset = if i == reference { Tick::ZERO } else { offset };
-            return u.rep.timeline_time_of(a + offset) - offset;
-        }
-        u.rep.start + Tick(u.rep.timeline_span(u.rep.source_in, a).round() as i64)
+        // the offset, which `anchors` took off the media time, is time on the timeline, whatever
+        // speed the clip plays at
+        let offset = if i == reference { Tick::ZERO } else { offset };
+        let a = a + offset;
+        // a reversed clip plays its media backwards from its Out. In and Out stay the clip's two ends.
+        let at = if u.rep.reverse && !matches!(method, Method::In | Method::Out) {
+            u.rep.timeline_time_of(a)
+        } else {
+            u.rep.start + Tick(u.rep.timeline_span(u.rep.source_in, a).round() as i64)
+        };
+        at - offset
     };
     let t_ref = at(reference, &units[reference], anchors[reference].anchor);
     let mut deltas: Vec<Tick> =

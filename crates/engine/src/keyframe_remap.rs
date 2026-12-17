@@ -13,12 +13,19 @@ use filmcraft_time::Tick;
 const CLOSE: f64 = 256.0;
 /// Steps of the search for a key's media time (a straight line nearly always, so it takes one or two).
 const MAX_STEPS: usize = 100;
+/// Times the moved speed keys are gone over. One is enough unless a key placed later moves one
+/// placed before it.
+const MAX_SWEEPS: usize = 4;
+/// Keys a moved one is tried between when its place isn't on a single straight line.
+const MAX_CROSSINGS: usize = 256;
 
 /// The keyframes of one remapped clip that move.
 pub(crate) struct RemapMove {
     reverse: bool,
     source_in: f64,
     source_out: f64,
+    /// Timeline ticks from the clip's start to the next clip, where a slower clip is cut.
+    room: f64,
     /// The media a moved speed key may sit on: the first and the last the clip shows.
     media: (f64, f64),
     map: TimeMap,
@@ -32,8 +39,8 @@ pub(crate) struct RemapMove {
 
 impl RemapMove {
     /// `moved`: each key with its place in the request and whether it is a speed key. None when the
-    /// clip is not remapped.
-    pub fn new(it: &TrackItem, frame: Tick, moved: Vec<(usize, Keyframe, bool)>, copy: bool) -> Option<RemapMove> {
+    /// clip is not remapped. `next_start`: where the next clip on the track starts.
+    pub fn new(it: &TrackItem, next_start: Option<Tick>, frame: Tick, moved: Vec<(usize, Keyframe, bool)>, copy: bool) -> Option<RemapMove> {
         let map = it.time_map()?;
         let mut rest = it.effect("time_remap")?.param("speed")?.clone();
         let (speed, other): (Vec<_>, Vec<_>) = moved.into_iter().partition(|(.., speed)| *speed);
@@ -57,6 +64,7 @@ impl RemapMove {
             reverse: it.reverse,
             source_in: it.source_in.0 as f64,
             source_out: it.source_out().0 as f64,
+            room: next_start.map_or(f64::INFINITY, |t| (t - it.start).0 as f64),
             media: (first.0 as f64, last.0 as f64),
             map,
             rest,
@@ -72,13 +80,20 @@ impl RemapMove {
     }
 
     /// Timeline time from the clip's start to media time `m` (as `TrackItem::timeline_time_of`,
-    /// unrounded). The clip keeps its media when its speed changes.
+    /// unrounded).
     fn time_of(&self, map: &TimeMap, m: f64) -> f64 {
-        if self.reverse { map.timeline_at(self.source_out) - map.timeline_at(m + 1.0) } else { map.timeline_at(m) - map.timeline_at(self.source_in) }
+        if self.reverse { self.end(map) - map.timeline_at(m + 1.0) } else { map.timeline_at(m) - map.timeline_at(self.source_in) }
     }
 
     fn media_at(&self, map: &TimeMap, t: f64) -> f64 {
-        if self.reverse { map.media_at(map.timeline_at(self.source_out) - t) - 1.0 } else { map.media_at(map.timeline_at(self.source_in) + t) }
+        if self.reverse { map.media_at(self.end(map) - t) - 1.0 } else { map.media_at(map.timeline_at(self.source_in) + t) }
+    }
+
+    /// Where on `map` the last media the clip shows ends. The clip keeps its media when its speed
+    /// changes, up to the next clip (`filmcraft_edit::remap`): a reversed clip cut there starts on
+    /// other media, which moves every keyframe.
+    fn end(&self, map: &TimeMap) -> f64 {
+        map.timeline_at(self.source_out).min(map.timeline_at(self.source_in) + self.room)
     }
 
     /// The curve with the moved speed keys at `at`.
@@ -92,78 +107,124 @@ impl RemapMove {
         TimeMap::from_param(&p)
     }
 
-    /// Place every key `delta` further along the timeline. Err holds the longest move that keeps the
-    /// speed keys on the clip's media, when `delta` is too long.
+    /// Place every key `delta` further along the timeline. Err holds a shorter move to try when the
+    /// keys can't all go that far: past the clip's media, or where the curve jumps (a speed key that
+    /// passes another changes the speed of the media between them).
     pub fn place(&mut self, delta: i64) -> Result<(), i64> {
         self.placed.clear();
         let delta_f = delta as f64;
         let target = |k: &Keyframe| self.time_of(&self.map, k.time.0 as f64) + delta_f;
         let targets: Vec<f64> = self.speed.iter().map(|(_, k)| target(k)).collect();
         let mut at: Vec<f64> = self.speed.iter().map(|(_, k)| k.time.0 as f64).collect();
-        let mut solved = 0;
-        // The keys still to place keep their distance to the one being placed, so a group that moves
-        // as one is placed by its first key.
-        while solved < at.len() {
-            let Some(map) = self.curve(&at) else { break };
-            let (first, last) = self.media;
-            let misses = |m: f64, want: f64| m < first - 1.0 || m > last + 1.0 || (self.time_of(&map, m) - want).abs() > CLOSE;
-            let miss = (solved..at.len()).find(|&i| at.get(i).zip(targets.get(i)).is_some_and(|(m, t)| misses(*m, *t)));
-            let Some(i) = miss else { break };
-            let Some(&want) = targets.get(i) else { break };
-            self.solve(&mut at, i, want).map_err(|short| (delta_f - short).round() as i64)?;
-            solved = i + 1;
+        let (first, last) = self.media;
+        let mut order: Vec<usize> = (0..at.len()).collect();
+        let mut fits = order.is_empty();
+        for sweep in 0..MAX_SWEEPS {
+            let mut solved = 0;
+            while let Some(map) = self.curve(&at) {
+                let misses = |m: f64, want: f64| m < first - 1.0 || m > last + 1.0 || (self.time_of(&map, m) - want).abs() > CLOSE;
+                let miss = |i: usize| at.get(i).zip(targets.get(i)).is_some_and(|(m, t)| misses(*m, *t));
+                let Some(step) = (solved..order.len()).find(|&n| order.get(n).is_some_and(|&i| miss(i))) else {
+                    fits = !(0..at.len()).any(miss);
+                    break;
+                };
+                let Some((&i, &want)) = order.get(step).and_then(|i| Some((i, targets.get(*i)?))) else { break };
+                // At first the keys still to place keep their distance to the one being placed, so a
+                // group that moves as one is placed by its first key.
+                let with = if sweep == 0 { i + 1..at.len() } else { 0..0 };
+                self.solve(&mut at, i, with, want, delta_f).map_err(|less| less.round() as i64)?;
+                solved = step + 1;
+            }
+            if fits {
+                break;
+            }
+            // a key placed later moved one placed before it: go over them the other way round
+            order.reverse();
+        }
+        if !fits {
+            return Err(delta / 2);
         }
         let map = if at.is_empty() { None } else { self.curve(&at) };
         let map = map.as_ref().unwrap_or(&self.map);
-        let mut placed: Vec<(usize, Tick)> = self.speed.iter().zip(&at).map(|((i, _), m)| (*i, Tick(m.round() as i64))).collect();
+        let mut placed: Vec<(usize, Tick)> = self.speed.iter().zip(&at).map(|((i, _), m)| (*i, Tick(*m as i64))).collect();
         placed.extend(self.other.iter().map(|(i, k)| (*i, Tick(self.media_at(map, target(k)).round() as i64))));
         self.placed = placed;
         Ok(())
     }
 
-    /// Move key `i` (and the ones after it, as far) to the media time that plays at `want`. Err holds
-    /// how far past the clip's media that is, along the timeline.
-    fn solve(&self, at: &mut [f64], i: usize, want: f64) -> Result<(), f64> {
+    /// Move key `i` (and the keys `with` it, as far) to the media time that plays at `want`. Err
+    /// holds the longest part of the move `delta` found that key `i` can make.
+    fn solve(&self, at: &mut [f64], i: usize, with: std::ops::Range<usize>, want: f64, delta: f64) -> Result<(), f64> {
         let Some(&from) = at.get(i) else { return Ok(()) };
         let start = at.to_vec();
-        // how late (positive) the key plays at media time `m`
+        let moves = |j: usize| j == i || with.contains(&j);
+        // (media, how late (positive) the key plays there), in whole ticks as it is stored
         let late = |m: f64| {
-            let shifted: Vec<f64> = start.iter().enumerate().map(|(j, s)| if j < i { *s } else { s + (m - from) }).collect();
-            self.curve(&shifted).map_or(0.0, |map| self.time_of(&map, m) - want)
+            let m = m.round();
+            let shifted: Vec<f64> = start.iter().enumerate().map(|(j, s)| if moves(j) { s + (m - from) } else { *s }).collect();
+            (m, self.curve(&shifted).map_or(f64::INFINITY, |map| self.time_of(&map, m) - want))
         };
-        // (media, lateness) of the two ends of the search: first too early, then too late
         let (lo, hi) = self.media;
-        let (first, last) = if self.reverse { (hi, lo) } else { (lo, hi) };
-        let (mut a, mut b) = ((first, late(first)), (last, late(last)));
-        if a.1 > CLOSE {
-            return Err(-a.1);
-        }
-        if b.1 < -CLOSE {
-            return Err(-b.1);
-        }
-        let mut m = if b.1 <= 0.0 { b.0 } else { a.0 };
-        if a.1 < 0.0 && b.1 > 0.0 {
-            for step in 0..MAX_STEPS {
-                if (b.0 - a.0).abs() <= 1.0 {
-                    break;
-                }
-                // the place is a straight line in `m` between two other keys: aim, and halve what
-                // is left every other step for when it isn't
-                m = if step % 2 == 0 { (a.0 * b.1 - b.0 * a.1) / (b.1 - a.1) } else { (a.0 + b.0) / 2.0 };
-                let l = late(m);
-                if l.abs() <= CLOSE / 4.0 {
-                    break;
-                }
-                if l < 0.0 {
-                    a = (m, l);
-                } else {
-                    b = (m, l);
-                }
+        let ends = (late(lo), late(hi));
+        let mut tried = vec![ends.0, ends.1];
+        let mut place = root(&late, ends.0, ends.1);
+        if place.is_none() {
+            // The place is a straight line only between two other keys, and can jump at one: look
+            // between each two that a moved key would pass.
+            let others = self.rest.keyframes.iter().map(|k| k.time.0 as f64).chain(start.iter().enumerate().filter(|(j, _)| !moves(*j)).map(|(_, m)| *m));
+            let mut crossings: Vec<f64> = others
+                .flat_map(|o| start.iter().enumerate().filter(|(j, _)| moves(*j)).take(MAX_CROSSINGS).map(move |(_, s)| o + (from - s)))
+                .filter(|m| *m > lo && *m < hi)
+                .collect();
+            crossings.sort_by(|a, b| (a - from).abs().total_cmp(&(b - from).abs()));
+            crossings.truncate(MAX_CROSSINGS);
+            crossings.sort_by(f64::total_cmp);
+            crossings.dedup();
+            let mut p = ends.0;
+            let mut found: Vec<f64> = Vec::new();
+            for c in crossings {
+                let (before, on, after) = (late((c - 1.0).max(lo)), late(c), late((c + 1.0).min(hi)));
+                found.extend(root(&late, p, before));
+                found.extend(root(&late, on, on));
+                tried.extend([before, on, after]);
+                p = after;
             }
+            found.extend(root(&late, p, ends.1));
+            place = found.into_iter().min_by(|a, b| (a - from).abs().total_cmp(&(b - from).abs()));
         }
-        for v in at.iter_mut().skip(i) {
+        let Some(m) = place else {
+            // as far as the key gets on this side of where it should be
+            let less = tried.iter().map(|(_, l)| delta + l).filter(|d| if delta > 0.0 { *d > 0.0 && *d < delta } else { *d < 0.0 && *d > delta });
+            return Err(less.max_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0));
+        };
+        for (_, v) in at.iter_mut().enumerate().filter(|(j, _)| moves(*j)) {
             *v += m - from;
         }
         Ok(())
     }
+}
+
+/// The media time between `p` and `q` (media, lateness) where `late` is nearest to nothing, if that
+/// is [`CLOSE`].
+fn root(late: &impl Fn(f64) -> (f64, f64), p: (f64, f64), q: (f64, f64)) -> Option<f64> {
+    // the two ends of the search: first too early, then too late
+    let (mut a, mut b) = if p.1 <= q.1 { (p, q) } else { (q, p) };
+    if a.1 < 0.0 && b.1 > 0.0 {
+        for step in 0..MAX_STEPS {
+            if (b.0 - a.0).abs() <= 1.0 || a.1.abs().min(b.1) <= CLOSE / 4.0 {
+                break;
+            }
+            // the place is a straight line in `m` between two other keys: aim, and halve what is
+            // left every other step for when it isn't
+            let m = if step % 2 == 0 { (a.0 * b.1 - b.0 * a.1) / (b.1 - a.1) } else { (a.0 + b.0) / 2.0 };
+            let at = late(m);
+            if at.1 <= 0.0 {
+                a = at;
+            } else {
+                b = at;
+            }
+        }
+    }
+    let near = if a.1.abs() <= b.1.abs() { a } else { b };
+    (near.1.abs() <= CLOSE).then_some(near.0)
 }

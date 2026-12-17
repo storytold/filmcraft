@@ -344,7 +344,7 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
                             let from = super::key_or_now(app, it, p, mt);
                             if matches!(event, RowEvent::Previous) { p.prev_keyframe(from) } else { p.next_keyframe(from) }
                         });
-                        at.map(|at| ("playhead.set", json!({"time": super::playhead_at_key(app, it, at).0})))
+                        at.map(|at| ("playhead.set", super::go_to_key(app, it, at)))
                     }
                     RowEvent::ToggleKey => Some(("effects.addKeyframe", args)),
                     RowEvent::Reset | RowEvent::LabelDoubleClicked if mask.is_none() => Some(("effects.resetParam", args)),
