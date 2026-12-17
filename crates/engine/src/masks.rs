@@ -354,11 +354,32 @@ fn paste_dest_effect(
     }
 }
 
+/// Where `masks.paste` lands when `clip` is not addressed: the selected mask's clip, else the
+/// selected effect's clip, else the timeline selection (`target_clip`). Effect Controls can
+/// select an effect on a clip the timeline selection no longer shows: that selected effect is
+/// the paste destination the user is looking at, and with an empty timeline selection it is
+/// the only destination there is. An explicit `clip` always wins.
+fn paste_target_clip(s: &Session, p: &Value) -> Result<ClipId> {
+    if let Some(c) = clip_p(p, "clip") {
+        return Ok(c);
+    }
+    if let Some(sel) = s.state.selected_mask {
+        return Ok(sel.clip);
+    }
+    if let Some(eff) = &s.state.selected_effect
+        && let Some(seq) = s.active_sequence()
+        && seq.find_item(eff.clip).is_some_and(|(t, _)| seq.track(t).is_some_and(|tr| tr.kind == TrackKind::Video))
+    {
+        return Ok(eff.clip);
+    }
+    target_clip(s, p)
+}
+
 /// Paste the copied mask onto an effect as an independent clone (one undo step), and select it:
 /// editing the copy never touches the original.
 pub(crate) fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     let mask = s.state.mask_clipboard.clone().ok_or_else(|| bad("masks.paste", "mask clipboard is empty"))?;
-    let clip = target_clip(s, p)?;
+    let clip = paste_target_clip(s, p)?;
     let eff = p.get("effect").cloned();
     let sel_mask = s.state.selected_mask;
     let sel_eff = s.state.selected_effect.clone();

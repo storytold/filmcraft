@@ -691,3 +691,83 @@ fn paste_uses_the_selected_effect_as_destination() {
     assert_eq!(r["clip"], clip.0);
     assert_eq!(effect_masks(&s, clip, "invert").len(), 2);
 }
+
+/// One clipboard (#6412): copying clips or captions after copying a mask replaces the mask
+/// clipboard, so Paste (and Paste Insert) place the newer copy, not the older mask.
+#[test]
+fn copying_clips_or_captions_after_a_mask_clears_the_mask_clipboard() {
+    let (mut s, clip_a) = demo();
+    let clip_b = s.active_sequence().unwrap().video_tracks[0].items[1].id;
+    s.execute("effects.apply", json!({"effect": "invert"})).unwrap();
+    s.execute("masks.add", json!({"clip": clip_a.0, "effect": "invert", "shape": "ellipse"})).unwrap();
+    s.execute("masks.copy", json!({})).unwrap();
+    assert!(s.state.mask_clipboard.is_some());
+
+    // Copying another clip replaces the mask clipboard.
+    s.state.selection = vec![clip_b];
+    s.execute("edit.copy", json!({})).unwrap();
+    assert!(s.state.mask_clipboard.is_none(), "clip copy clears the mask clipboard");
+    assert!(!s.state.clipboard.is_empty());
+    let items_before = s.active_sequence().unwrap().video_tracks[0].items.len();
+    s.execute("edit.paste", json!({})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().video_tracks[0].items.len(), items_before + 1, "Paste lands the copied clip, not the mask");
+    assert_eq!(effect_masks(&s, clip_a, "invert").len(), 1, "no mask was pasted");
+
+    // Copying captions replaces it too.
+    s.execute("masks.select", json!({"clip": clip_a.0, "effect": "invert", "mask": 0})).unwrap();
+    s.execute("masks.copy", json!({})).unwrap();
+    assert!(s.state.mask_clipboard.is_some());
+    s.execute("captions.add", json!({"text": "Hello"})).unwrap();
+    assert!(!s.state.caption_selection.is_empty(), "the new caption is selected");
+    let r = s.execute("edit.copy", json!({})).unwrap();
+    assert!(r["copied"].as_u64().is_some_and(|n| n > 0), "captions were copied");
+    assert!(s.state.mask_clipboard.is_none(), "caption copy clears the mask clipboard");
+    assert!(!s.state.caption_clipboard.is_empty());
+}
+
+/// A retained mask whose clip is no longer selected is not the Copy target (#6412): selecting
+/// clip B keeps A's mask selection for later, but Edit ▸ Copy copies B. A stale mask that no
+/// longer resolves in the active sequence never blocks a valid copy either.
+#[test]
+fn retained_mask_does_not_override_the_selected_clip_on_copy() {
+    let (mut s, clip_a) = demo();
+    let clip_b = s.active_sequence().unwrap().video_tracks[0].items[1].id;
+    s.execute("effects.apply", json!({"effect": "invert"})).unwrap();
+    s.execute("masks.add", json!({"clip": clip_a.0, "effect": "invert", "shape": "ellipse"})).unwrap();
+    assert!(s.state.selected_mask.is_some_and(|m| m.clip == clip_a));
+    s.execute("timeline.select", json!({"clips": [clip_b.0]})).unwrap();
+    assert!(s.state.selected_mask.is_some_and(|m| m.clip == clip_a), "the mask selection is retained");
+    assert!(s.is_enabled("edit.copy"));
+    s.execute("edit.copy", json!({})).unwrap();
+    assert!(s.state.clipboard.iter().any(|(_, _, c)| c.id == clip_b), "Copy copies the selected clip B, not A's hidden mask");
+    assert!(s.state.mask_clipboard.is_none());
+
+    // A stale mask from another sequence (unresolvable here) does not block the copy.
+    s.state.selected_mask = Some(crate::masks::MaskSel { clip: ClipId(999_999), effect: 0, mask: 0 });
+    s.execute("edit.copy", json!({})).unwrap();
+    assert!(s.state.clipboard.iter().any(|(_, _, c)| c.id == clip_b));
+    assert!(s.state.mask_clipboard.is_none());
+}
+
+/// Paste lands on the selected effect's clip even when the timeline selection is elsewhere
+/// (or empty): Effect Controls is showing that effect, so it is the paste destination.
+#[test]
+fn paste_uses_the_selected_effect_clip_when_the_timeline_selection_is_elsewhere() {
+    let (mut s, clip_a) = demo();
+    let clip_b = s.active_sequence().unwrap().video_tracks[0].items[1].id;
+    s.execute("effects.apply", json!({"effect": "invert"})).unwrap();
+    s.execute("masks.add", json!({"clip": clip_a.0, "effect": "invert", "shape": "ellipse"})).unwrap();
+    s.execute("masks.copy", json!({})).unwrap();
+    s.state.selection = vec![clip_b];
+    s.execute("effects.apply", json!({"effect": "invert"})).unwrap();
+    s.execute("effects.select", json!({"clip": clip_b.0, "effect": "invert"})).unwrap();
+    assert!(s.state.selected_mask.is_none());
+    assert!(s.state.selected_effect.as_ref().is_some_and(|e| e.clip == clip_b));
+    // The timeline goes back to A, then nowhere: B's selected effect is still the destination.
+    s.state.selection = vec![clip_a];
+    s.state.selection.clear();
+    let r = s.execute("masks.paste", json!({})).unwrap();
+    assert_eq!(r["clip"], clip_b.0, "Paste lands on the selected effect's clip");
+    assert_eq!(effect_masks(&s, clip_b, "invert").len(), 1);
+    assert_eq!(effect_masks(&s, clip_a, "invert").len(), 1, "A is unchanged");
+}
