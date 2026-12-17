@@ -284,6 +284,7 @@ fn mixer_slots(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: 
         .vertical_scroll_offset(offset)
         .max_height(height)
         .min_scrolled_height(height)
+        .animated(false)
         .auto_shrink([false, false])
         .show(ui, |ui| {
             Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
@@ -303,6 +304,10 @@ fn mixer_slots(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: 
                 });
             });
         });
+    let viewport = rack.inner_rect.intersect(ui.clip_rect());
+    if viewport.is_positive() {
+        crate::automation::access_region(ui, &format!("{key}.slotRack"), viewport, tl!("Track Effects and Sends"));
+    }
     // A shorter viewport may clamp the supplied offset without user input.
     // Only movement beyond that passive clamp can change the shared position.
     let max_offset = (rack.content_size.y - rack.inner_rect.height()).max(0.0);
@@ -322,8 +327,8 @@ fn slot_space(ui: &mut egui::Ui) {
 }
 
 /// Reveal a keyboard-focused slot in its rack.
-fn reveal_slot(response: &egui::Response) {
-    if response.gained_focus() {
+fn reveal_slot(ui: &egui::Ui, response: &egui::Response) {
+    if response.gained_focus() && !ui.clip_rect().contains_rect(response.rect) {
         response.scroll_to_me(None);
     }
 }
@@ -372,7 +377,7 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
             slot_face = slot_face.ink(craft::ui::style::TextInk::Dimmed).description(tl!("Bypassed"));
         }
         let opener = slot_face.show(ui);
-        reveal_slot(&opener.response);
+        reveal_slot(ui, &opener.response);
         if opener.clicks >= 2 && effect.is_some_and(|effect| super::audio_fx_editor::can_edit_insert(&effect.effect)) {
             super::audio_fx_editor::open(app, ui.ctx(), super::audio_fx_editor::FxTarget::Insert { strip: id.0, slot });
         }
@@ -442,7 +447,7 @@ fn sends(ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackId, tr: &Track, key: &str
             .map(|send| format!("{}{} {}", if send.pre_fader { tl!("pre ") } else { "" }, strip_label(seq, send.target), db_text(send.level_db)))
             .unwrap_or_else(|| tlf!("Send slot {n}", n = slot + 1));
         let opener = slot_button(name, send.is_none(), slot_key.clone()).show(ui);
-        reveal_slot(&opener.response);
+        reveal_slot(ui, &opener.response);
         Menu::new(tl!("Send slot")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
             if let Some(send) = send {
                 // The level's slider and its value in dB on one line, as production's menu wrote it.

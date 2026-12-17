@@ -57,13 +57,26 @@ impl Driver {
         self.frames(2);
     }
 
-    /// Scroll the slot rack in small steps so a short viewport cannot skip the requested slot.
-    fn scroll_rack_to(&mut self, rack: [f32; 4], id: &str) {
-        for _ in 0..40 {
-            if self.find_element(id).is_some() {
-                return;
+    fn rack_rect(&mut self, id: &str) -> Option<egui::Rect> {
+        let element = self.find_element(id)?;
+        let r = element["rect"].as_array()?;
+        Some(crate::support::egui_rect([r.first()?.as_f64()?, r.get(1)?.as_f64()?, r.get(2)?.as_f64()?, r.get(3)?.as_f64()?]))
+    }
+
+    fn rack_contains(&mut self, rack: &str, id: &str) -> bool {
+        let Some(viewport) = self.rack_rect(rack) else { return false };
+        self.rack_rect(id).is_some_and(|target| viewport.is_positive() && target.is_positive() && viewport.contains_rect(target))
+    }
+
+    /// Scroll in small steps until the whole slot is inside the actual rack viewport.
+    fn scroll_rack_to(&mut self, rack: &str, id: &str) -> usize {
+        for step in 0..40 {
+            if self.rack_contains(rack, id) {
+                return step;
             }
-            self.ok("ui.scroll", json!({"x": rack[0] + rack[2] / 2.0, "y": rack[1] + rack[3] / 2.0, "dy": -20.0}));
+            let r = self.rack_rect(rack).expect("visible rack");
+            let dy = if self.rack_rect(id).is_some_and(|target| target.top() < r.top()) { 20.0 } else { -20.0 };
+            self.ok("ui.scroll", json!({"x": r.center().x, "y": r.center().y, "dy": dy}));
             self.frames(3);
         }
         panic!("{id} did not become available in the rack");
@@ -100,8 +113,10 @@ fn effects_and_sends_rack_is_named_and_scrolls_without_hiding_the_fader() {
         let before = d.strip("A1")["volumeDb"].as_f64().unwrap();
         d.drag_frames("mixer.A1.fader", 30.0, 4, |_, _| {});
         assert!(d.strip("A1")["volumeDb"].as_f64().unwrap() < before, "visible fader accepts a pointer drag");
-        let rack = d.element("mixer.A1.fx.0").expect("rack");
-        d.scroll_rack_to(rack, "mixer.A1.send.0");
+        let steps = d.scroll_rack_to("mixer.A1.slotRack", "mixer.A1.send.0");
+        if size == egui::vec2(1120.0, 800.0) {
+            assert!(steps > 0, "wheel reveals the send in the short panel");
+        }
         assert_eq!(d.find_element("mixer.A1.send.0").expect("first send slot")["label"], "Add Send");
         assert!(d.elements("mixer.Mix.send.").is_empty(), "Mix has no sends");
         assert!(d.element("mixer.A1.fader").is_some(), "scrolling the rack leaves the fader in place");
@@ -131,8 +146,7 @@ fn effects_and_sends_stay_aligned_when_either_track_scrolls() {
     };
     let first = aligned(&mut d, "fx.0");
     aligned(&mut d, "fx.1");
-    let second = d.element("mixer.A2.fx.0").unwrap();
-    d.scroll_rack_to(second, "mixer.A2.send.0");
+    assert!(d.scroll_rack_to("mixer.A2.slotRack", "mixer.A2.send.0") > 0, "wheel moves the second rack");
     d.frames(3);
     let send = aligned(&mut d, "send.0");
     aligned(&mut d, "send.1");
@@ -146,6 +160,24 @@ fn effects_and_sends_stay_aligned_when_either_track_scrolls() {
     let restored = aligned(&mut d, "fx.0");
     assert!((restored[1] - first[1]).abs() < 1.0, "scrolling A1 restores both racks");
     assert!(d.find_element("mixer.A2.fx.2").is_none(), "unavailable slots have no controls");
+}
+
+/// Tab navigation reveals a clipped send without a pointer or a wheel gesture.
+#[test]
+fn keyboard_focus_reveals_a_clipped_rack_slot() {
+    let mut d = Driver::open(demo_session(), builder().with_size(egui::vec2(1120.0, 800.0)));
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.click("mixer.showEffects");
+    assert!(!d.rack_contains("mixer.A1.slotRack", "mixer.A1.send.0"), "send starts outside the short rack");
+    let first = d.find_element("mixer.A1.fx.0").expect("first effect action");
+    d.ok("ui.focus", json!({"id": first["widgetId"]}));
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "Tab"}));
+    d.frames(4);
+    let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
+    assert_eq!(focus["elementIds"], json!(["mixer.A1.send.0"]), "Tab reaches the next available action: {focus}");
+    assert!(d.rack_contains("mixer.A1.slotRack", "mixer.A1.send.0"), "focused send is inside the viewport");
 }
 
 /// The visible Add action and occupied menus still drive the same insert commands.
@@ -515,7 +547,6 @@ fn effect_and_send_slots_show_their_state_and_new_submix_sends_to_a_new_submix()
     assert_eq!(bypassed(&mut d), 1, "the bypassed effect's slot says so");
 
     // The rack scrolls independently of the fader. Keep the pointer over its viewport.
-    let rack = d.element("mixer.A1.fx.0").expect("first effect slot");
     // Only the first empty slot is actionable; later slots cannot create gaps.
     assert!(d.find_element("mixer.A1.fx.1").is_some());
     assert!(d.find_element("mixer.A1.fx.2").is_none());
@@ -523,7 +554,7 @@ fn effect_and_send_slots_show_their_state_and_new_submix_sends_to_a_new_submix()
     d.exec("mixer.addSubmix", json!({"name": "Reverb"}));
     d.exec("mixer.addSend", json!({"strip": "A1", "target": "S1", "preFader": true}));
     d.frames(2);
-    d.scroll_rack_to(rack, "mixer.A1.send.1");
+    d.scroll_rack_to("mixer.A1.slotRack", "mixer.A1.send.1");
     assert!(label(&mut d, "mixer.A1.send.0").starts_with("pre "), "{}", label(&mut d, "mixer.A1.send.0"));
     let submixes = d.harness.state().session.active_sequence().unwrap().submix_tracks.len();
     d.click("mixer.A1.send.1");
