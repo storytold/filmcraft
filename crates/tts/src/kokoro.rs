@@ -18,6 +18,7 @@ use std::path::Path;
 use crate::TtsError;
 
 pub use model::SAMPLE_RATE as KOKORO_RATE;
+pub(crate) use weights::verify_catalogued;
 
 /// Longest phoneme string one forward pass takes (the position table has 512 rows, two of them
 /// for the boundary tokens).
