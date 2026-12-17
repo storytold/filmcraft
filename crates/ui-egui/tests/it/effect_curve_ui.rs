@@ -1,10 +1,8 @@
 //! Curve rows in Effect Controls open the same editable graph as Color Grading.
 
+use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls};
 use filmcraft_project::ClipId;
 use serde_json::json;
-#[path = "it/support.rs"]
-mod support;
-use support::{Drive, Launch, builder, demo_session, driver, reveal_in_effect_controls};
 
 driver!(Driver);
 
