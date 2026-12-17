@@ -8,6 +8,14 @@ use crate::{Result, Session};
 
 const MAX_SCHEME_BYTES: usize = 65_536;
 const MAX_ALLOCATION_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SHOTS: usize = 100_000;
+const MAX_INVENTORY_BYTES: usize = 16 * 1024 * 1024;
+
+// Bound decoded input before copying or indexing it. Never truncate the
+// inventory, since every supplied code participates in collision detection.
+fn inventory_fits(count: usize, mut lengths: impl Iterator<Item = Option<usize>>, max_count: usize, max_bytes: usize) -> bool {
+    count <= max_count && lengths.try_fold(0usize, |total, length| total.checked_add(length?)).is_some_and(|bytes| bytes <= max_bytes)
+}
 
 // Namespace components are ASCII alphanumeric or underscore, joined by hyphens.
 // Reserve 20 decimal digits for a u64, a hyphen, JSON quotes and a comma.
@@ -99,7 +107,7 @@ impl Scheme {
         if namespace.split('-').any(|s| !component(s)) {
             return Err("invalid namespace".into());
         }
-        if count > 100_000 {
+        if count > MAX_SHOTS {
             return Err("too many shots".into());
         }
         if allocation_bytes(namespace.len(), count).is_none_or(|bytes| bytes > MAX_ALLOCATION_BYTES) {
@@ -116,6 +124,9 @@ impl Scheme {
         let hi = right.map(parse).transpose()?;
         if lo.zip(hi).is_some_and(|(a, b)| a >= b) {
             return Err("neighbours out of order".into());
+        }
+        if !inventory_fits(used.len(), used.iter().map(|s| Some(s.len())), MAX_SHOTS, MAX_INVENTORY_BYTES) {
+            return Err("existing-code inventory exceeds the size limit".into());
         }
         let mut occupied = std::collections::BTreeSet::new();
         let mut seen = std::collections::BTreeSet::new();
@@ -215,6 +226,11 @@ fn optional_string<'a>(p: &'a Value, key: &str, cmd: &str) -> Result<Option<&'a 
 
 pub(crate) fn allocate(_: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "shotCodes.allocate";
+    let count = p["count"]
+        .as_u64()
+        .and_then(|v| usize::try_from(v).ok())
+        .filter(|&n| n <= MAX_SHOTS)
+        .ok_or_else(|| bad(cmd, "count must be an integer within the shot limit"))?;
     let s = scheme(&p["scheme"], cmd)?;
     let scene = optional_string(p, "scene", cmd)?;
     let previous = optional_string(p, "previous", cmd)?;
@@ -222,8 +238,12 @@ pub(crate) fn allocate(_: &mut Session, p: &Value) -> Result<Value> {
     let left = optional_string(p, "left", cmd)?;
     let right = optional_string(p, "right", cmd)?;
     let ns = s.namespace(scene, previous, clip).map_err(|e| bad(cmd, e))?;
-    let used: Vec<String> = serde_json::from_value(p["used"].clone()).map_err(|e| bad(cmd, e.to_string()))?;
-    let count = p["count"].as_u64().and_then(|v| usize::try_from(v).ok()).ok_or_else(|| bad(cmd, "count required"))?;
+    let inventory = p["used"].as_array().ok_or_else(|| bad(cmd, "used must be an array of codes"))?;
+    if !inventory_fits(inventory.len(), inventory.iter().map(|v| v.as_str().map(str::len)), MAX_SHOTS, MAX_INVENTORY_BYTES) {
+        return Err(bad(cmd, "existing-code inventory must contain strings within the entry and byte limits"));
+    }
+    let used: Vec<String> =
+        inventory.iter().map(|v| v.as_str().map(str::to_owned)).collect::<Option<_>>().ok_or_else(|| bad(cmd, "used must contain strings"))?;
     let codes = s.allocate(&ns, left, right, &used, count).map_err(|e| bad(cmd, e))?;
     Ok(json!({"namespace": ns, "codes": codes}))
 }
@@ -265,6 +285,15 @@ mod tests {
         assert!(s.allocate(ns, Some("SHOW-E01-0010"), Some("SHOW-E01-0011"), &[], 1).is_err());
         assert!(s.allocate(ns, None, None, &[used[0].clone(), used[0].clone()], 1).is_err());
         assert_eq!(s.allocate(ns, Some(&used[2]), None, &used, 1).unwrap(), ["SHOW-E01-0030"]);
+    }
+
+    #[test]
+    fn inventory_budget_checks_all_entries_without_truncation() {
+        assert!(inventory_fits(2, [Some(2), Some(3)].into_iter(), 2, 5));
+        assert!(!inventory_fits(3, [Some(1), Some(1), Some(1)].into_iter(), 2, 5));
+        assert!(!inventory_fits(2, [Some(3), Some(3)].into_iter(), 2, 5));
+        assert!(!inventory_fits(2, [Some(usize::MAX), Some(1)].into_iter(), 2, usize::MAX));
+        assert!(!inventory_fits(1, [None].into_iter(), 2, 5));
     }
 
     #[test]

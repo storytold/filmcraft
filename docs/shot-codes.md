@@ -22,3 +22,8 @@ controls spacing. Existing codes are never changed. Duplicate existing codes,
 invalid components and exhausted gaps return an error for the caller to resolve.
 Persist the returned codes with the editorial records before requesting another
 allocation. This command does not create markers or burn-ins.
+
+The used inventory must contain at most 100,000 codes and 16 MiB of decoded
+UTF-8 string data. Supply the complete inventory on each request.
+Never truncate or partition it to bypass the limits, since that can hide
+collisions. An oversized inventory is rejected.
