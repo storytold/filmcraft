@@ -269,7 +269,8 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             // Version Number stands under the name it changes: the box, and while it is ticked the number. The next
             // free number shows as a derived value until one is typed; an emptied field is the next free one again.
             let sequence = ex.settings.is_image_sequence();
-            unlabelled(tl!("Version Number")).enabled(!sequence).show(ui, |ui, _| {
+            // Its own id: the "Will save as" row above comes and goes with the box, and must not move the box's focus.
+            unlabelled(tl!("Version Number")).id_salt("export.versionNumber").enabled(!sequence).show(ui, |ui, _| {
                 Row::new().show(ui, |ui, _| {
                     let check = Checkbox::new(Bind::given(version_ticked)).label(tl!("Version Number")).automation_key("export.versionNumber").show(ui);
                     if let Some(on) = check.value().copied() {
@@ -281,6 +282,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                             .range(1.0..=9999.0)
                             .scrub_step(1.0)
                             .fixed_decimals(0)
+                            .whole_only(true)
                             .derived(ex.version_typed.is_none())
                             .automation_key("export.versionNumber.number");
                         match field.show(ui).value().copied() {
