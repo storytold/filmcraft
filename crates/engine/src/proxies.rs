@@ -948,11 +948,12 @@ pub(crate) fn settle_before_waited_ingest(s: &mut Session, paths: &[String], ima
     }
     // judged by extension, before the files are read: only a clip with video gets a job, so an
     // audio file never starts one, nor a still for proxies (only movies get them) or in an image
-    // sequence (ingest leaves sequences out). Anything else may.
+    // sequence (ingest leaves sequences out). A GIF, PNG or WebP may hold an animation, which opens
+    // as a movie, so it may start one, as may anything else.
     let proxies = !matches!(ing.action, IngestAction::Transcode);
     let may_start = paths.iter().any(|p| {
         let ext = Path::new(p).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        let still = filmcraft_media::STILL_EXTENSIONS.contains(&ext.as_str());
+        let still = filmcraft_media::STILL_EXTENSIONS.contains(&ext.as_str()) && !matches!(ext.as_str(), "gif" | "png" | "webp");
         !filmcraft_media::AUDIO_EXTENSIONS.contains(&ext.as_str()) && !(still && (proxies || image_sequence))
     });
     if !may_start {

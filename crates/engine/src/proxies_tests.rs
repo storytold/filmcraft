@@ -376,15 +376,29 @@ fn a_waited_import_uses_its_ingest_transcode() {
 /// the earlier job's proxy attached (#6772).
 #[test]
 fn undoing_a_waited_import_keeps_an_earlier_jobs_proxy() {
-    let root = tmp_dir("ingest-wait-undo");
-    let (a, b) = (root.join("A001.mov"), root.join("B001.mov"));
+    undo_keeps_earlier_proxy("ingest-wait-undo", "B001.mov", |b| make_movie(b, DemoScene::Aurora, W, H, 8));
+}
+
+/// An animated GIF opens as a movie and gets an ingest proxy though its extension is a still's:
+/// a waited import of one also applies the earlier jobs first (#6772).
+#[test]
+fn undoing_a_waited_import_of_an_animated_image_keeps_an_earlier_jobs_proxy() {
+    undo_keeps_earlier_proxy("ingest-wait-undo-gif", "anim.gif", |b| crate::animated_image_tests::write_gif(b, 4));
+}
+
+/// Start a proxy job of a movie, then import `name` (written by `make`) with proxy ingest and
+/// `wait`, undo once, and check the earlier job's proxy is still attached.
+fn undo_keeps_earlier_proxy(dir: &str, name: &str, make: impl FnOnce(&Path)) {
+    let root = tmp_dir(dir);
+    let (a, b) = (root.join("A001.mov"), root.join(name));
     make_movie(&a, DemoScene::Forest, W, H, 8);
-    make_movie(&b, DemoScene::Aurora, W, H, 8);
+    make(&b);
     let (mut s, items, _) = session_with(&[&a]);
     let earlier = items[0];
     s.execute("media.createProxies", json!({"items": [earlier.0]})).unwrap();
     s.execute("project.ingestSettings", json!({"enabled": true, "action": "createProxies"})).unwrap();
-    s.execute("file.import", json!({"paths": [b.to_string_lossy()], "wait": true})).unwrap();
+    let r = s.execute("file.import", json!({"paths": [b.to_string_lossy()], "wait": true})).unwrap();
+    assert!(r["ingest"]["job"].is_object(), "{name} starts an ingest job: {r}");
     let proxy = |s: &Session| s.project.item(earlier).unwrap().as_media().unwrap().proxy.clone();
     assert!(non_empty(proxy(&s).as_ref()), "the earlier job's proxy is attached");
     s.execute("edit.undo", json!({})).unwrap();
