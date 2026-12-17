@@ -15,7 +15,7 @@ use filmcraft_project::{ClipId, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
-use super::{effect_time_now, key_or_now, playhead_at_key, selected_clips};
+use super::{effect_time_now, go_to_key, key_or_now, selected_clips};
 use crate::FilmcraftApp;
 
 fn command(app: &mut FilmcraftApp, name: &str, params: serde_json::Value) -> bool {
@@ -42,14 +42,14 @@ fn properties_nav(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
     if out.previous
         && let Some(key) = previous
     {
-        let time = playhead_at_key(app, it, key);
-        command(app, "playhead.set", json!({"time": time.0}));
+        let to = go_to_key(app, it, key);
+        command(app, "playhead.set", to);
     }
     if out.next
         && let Some(key) = next
     {
-        let time = playhead_at_key(app, it, key);
-        command(app, "playhead.set", json!({"time": time.0}));
+        let to = go_to_key(app, it, key);
+        command(app, "playhead.set", to);
     }
     if out.toggle {
         if it.effect(effect).is_none() && !command(app, "effects.apply", json!({"clips": [clip.0], "effect": effect})) {

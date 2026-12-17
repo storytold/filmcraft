@@ -282,7 +282,7 @@ fn hostile_speeds_stay_in_range() {
             } else {
                 speed.value = filmcraft_project::ParamValue::Float(value);
             }
-            crate::follow_time_remapping(Some(&s.project), &mut project);
+            crate::follow_time_remapping(Some(&s.project), &mut project).unwrap();
             let it = project.sequence(seq).unwrap().find_item(v).unwrap().1;
             assert!(it.speed >= 0.01 && it.speed <= 100.0, "{value} keyframed {keyframed}: {}", it.speed);
             assert!(it.duration > Tick::ZERO, "{value} keyframed {keyframed}: {:?}", it.duration);
@@ -405,7 +405,7 @@ fn an_older_clip_opens_unchanged_and_takes_a_new_ramp() {
     let (v, a) = one_clip(&mut s);
     let old = as_saved_before_playback(&s, v, |_| {});
     let mut opened = old.clone();
-    crate::follow_time_remapping(None, &mut opened);
+    crate::follow_time_remapping(None, &mut opened).unwrap();
     assert!(opened == old, "opening changed a clip nobody touched");
     reopen_as_saved_before_playback(&mut s, v, |_| {});
     let (pic, snd) = (clip(&s, v), clip(&s, a));
@@ -747,7 +747,7 @@ fn a_speed_change_after_moving_the_playhead_is_a_new_keyframe() {
 /// Synchronize by marker puts the marked frames of reversed clips at one time, with and without
 /// speed keyframes, and moves the other clip later by the offset.
 #[test]
-fn synchronize_lines_up_the_markers_of_reversed_clips() {
+fn synchronize_lines_up_clips_at_any_speed() {
     for reverse in [false, true] {
         for keyframed in [false, true] {
             for offset in [0, 7] {
@@ -801,12 +801,155 @@ fn synchronize_lines_up_the_markers_of_reversed_clips() {
                 s.execute("timeline.select", json!({"clips": [v.0, other.0]})).unwrap();
                 s.execute("clip.synchronize", json!({"method": "marker", "marker": "clap", "reference": v.0, "offset": offset})).unwrap();
                 let at = |c: ClipId| clip(&s, c).timeline_time_of(mark);
-                // forwards the offset is media time, backwards timeline time
-                let frames = rate.tick_of(offset);
-                let want = if reverse { offset as f64 } else { clip(&s, other).timeline_span(mark - frames, mark) / rate.frame_duration().0 as f64 };
+                // the offset is time on the timeline, whatever speed the clip plays at
                 let got = (at(other) - at(v)).0 as f64 / rate.frame_duration().0 as f64;
-                assert!((got - want).abs() < 0.1, "reverse {reverse}, keyframed {keyframed}: {got} frames apart, not {want}");
+                assert!((got - offset as f64).abs() < 0.6, "reverse {reverse}, keyframed {keyframed}: {got} frames apart, not {offset}");
+                // and between the clips' starts, or their ends
+                for method in ["in", "out"] {
+                    s.execute("timeline.select", json!({"clips": [v.0, other.0]})).unwrap();
+                    s.execute("clip.synchronize", json!({"method": method, "reference": v.0, "offset": offset})).unwrap();
+                    let (a, b) = (clip(&s, v).range(), clip(&s, other).range());
+                    let got = if method == "in" { b.start - a.start } else { b.end() - a.end() };
+                    let got = got.0 as f64 / rate.frame_duration().0 as f64;
+                    assert!((got - offset as f64).abs() < 0.6, "{method}, reverse {reverse}, keyframed {keyframed}: {got} frames apart, not {offset}");
+                }
             }
         }
     }
+}
+
+/// A clip on a locked track keeps its timing, whichever command would change its speed; what isn't
+/// its timing can be edited, as before.
+#[test]
+fn a_locked_track_keeps_its_clips_timing() {
+    let mut s = Session::default();
+    let (v, _) = one_clip(&mut s);
+    ramp(&mut s, v, &[(100.0, 0), (400.0, S)], Interpolation::Linear);
+    let track = s.active_sequence().unwrap().video_tracks[0].id;
+    s.edit_sequence("Lock", |q, _, _| {
+        q.video_tracks[0].locked = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(s.active_sequence().unwrap().track(track).unwrap().locked);
+    let (before, undo) = (clip(&s, v), s.history.undo.len());
+    let (effect, times) = keys_of(&before, "time_remap", "speed");
+    let key = json!({"clip": v.0, "effect": effect, "param": "speed", "time": times[1]});
+    for (command, params) in [
+        ("effects.setParam", json!({"clip": v.0, "effect": "time_remap", "param": "speed", "value": 50})),
+        ("effects.addKeyframe", json!({"clip": v.0, "effect": "time_remap", "param": "speed", "time": times[0]})),
+        ("effects.toggleAnimation", json!({"clip": v.0, "effect": "time_remap", "param": "speed"})),
+        ("effects.moveKeyframes", json!({"keyframes": [key], "delta": 5 * s.sequence_rate().frame_duration().0})),
+    ] {
+        let e = s.execute(command, params).unwrap_err();
+        assert!(e.to_string().contains("locked"), "{command}: {e}");
+        assert_eq!(clip(&s, v), before, "{command}");
+        assert_eq!(s.history.undo.len(), undo, "{command}");
+    }
+    s.execute("effects.setParam", json!({"clip": v.0, "effect": "opacity", "param": "opacity", "value": 50})).unwrap();
+    assert_ne!(clip(&s, v), before);
+}
+
+/// Every speed key, dragged any way along any clip, alone or with others, moves as far as the reply says: past other
+/// keys, where the curve jumps, and on a reversed clip that the next clip cuts shorter or longer.
+#[test]
+fn a_moved_speed_keyframe_moves_as_far_as_reported() {
+    let speeds: [&[(f64, i64)]; 3] =
+        [&[(100.0, 0), (400.0, S), (50.0, 2 * S), (200.0, 3 * S)], &[(400.0, 0), (50.0, S / 2), (300.0, S), (100.0, 2 * S)], &[(50.0, S), (200.0, 2 * S)]];
+    let mut moved = 0;
+    for interp in [Interpolation::Hold, Interpolation::Linear, Interpolation::Bezier] {
+        for (reverse, next) in [(false, false), (false, true), (true, false), (true, true)] {
+            for keys in speeds {
+                let mut s = Session::default();
+                let (v, _) = one_clip(&mut s);
+                if reverse {
+                    s.execute("timeline.select", json!({"clips": [v.0]})).unwrap();
+                    s.execute("clip.speedDuration", json!({"speed": 100, "reverse": true})).unwrap();
+                }
+                ramp(&mut s, v, keys, interp);
+                if next {
+                    s.edit_sequence("Next clip", |q, _, _| {
+                        let mut b = q.video_tracks[0].items[0].clone();
+                        b.id = ClipId(900_010);
+                        b.link = None;
+                        b.start = b.end();
+                        q.video_tracks[0].items.truncate(1);
+                        q.video_tracks[0].items.push(b);
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+                let frame = s.sequence_rate().frame_duration().0;
+                let last = keys.len() - 1;
+                let alone = (0..keys.len()).map(|i| vec![i]);
+                for group in alone.chain([vec![0, 1], vec![last - 1, last], vec![0, last], (0..keys.len()).collect()]) {
+                    for frames in [-24, -12, -6, -1, 1, 6, 12, 24] {
+                        let before = clip(&s, v);
+                        let times = keys_of(&before, "time_remap", "speed").1;
+                        let ends = [before.start, before.end() - Tick(1)].map(|t| before.moving_source_time_at(t));
+                        let shown = ends[0].min(ends[1])..=ends[0].max(ends[1]);
+                        if group.iter().any(|i| !shown.contains(&times[*i])) {
+                            continue;
+                        }
+                        let refs: Vec<_> = group.iter().map(|i| ("time_remap", "speed", *i)).collect();
+                        let r = move_keys(&mut s, v, &refs, frames * frame);
+                        let delta = r["delta"].as_i64().unwrap();
+                        let what = format!("{interp:?}, reverse {reverse}, next {next}, {keys:?}, keys {group:?}, {frames} frames");
+                        assert!(delta.signum() * frames.signum() >= 0 && delta.abs() <= frames.abs() * frame, "{what}: {delta}");
+                        if delta == 0 {
+                            assert_eq!(clip(&s, v), before, "{what}");
+                            continue;
+                        }
+                        for (n, i) in group.iter().enumerate() {
+                            let to = Tick(r["keyframes"][n]["time"].as_i64().unwrap());
+                            let got = (clip(&s, v).timeline_time_of(to) - before.timeline_time_of(times[*i])).0;
+                            assert!((got - delta).abs() as f64 / (frame as f64) < 0.001, "{what}: said {delta}, moved key {i} {got}");
+                        }
+                        moved += 1;
+                        s.undo();
+                        assert_eq!(clip(&s, v), before);
+                    }
+                }
+            }
+        }
+    }
+    assert!(moved > 500, "only {moved} moves");
+}
+
+/// Keyframes closer than a frame share the playhead's frame: the one the playhead was sent to is
+/// the one it is on, until it moves again.
+#[test]
+fn the_playhead_is_on_the_keyframe_it_was_sent_to() {
+    let mut s = Session::default();
+    let (v, _) = one_clip(&mut s);
+    let frame = s.sequence_rate().frame_duration().0;
+    ramp(&mut s, v, &[(400.0, 0)], Interpolation::Hold);
+    // at 400 % a frame of the timeline plays four of the media
+    let keys = [(10.0, S), (20.0, S + frame / 2), (30.0, S + frame)];
+    put_keys(&mut s, v, "opacity", "opacity", &keys, Interpolation::Hold);
+    let values = |s: &Session| -> Vec<f64> {
+        clip(s, v).effect("opacity").unwrap().param("opacity").unwrap().keyframes.iter().map(|k| k.value.as_f64().unwrap()).collect()
+    };
+    let times = keys_of(&clip(&s, v), "opacity", "opacity").1;
+    let on = |s: &Session| {
+        let it = clip(s, v);
+        s.keyframe_at_playhead(&it, it.effect("opacity").unwrap().param("opacity").unwrap(), it.source_time_at(s.playhead()))
+    };
+    let frame_of = |s: &Session, key: Tick| s.sequence_rate().snap_nearest(clip(s, v).timeline_time_of(key));
+    let shared = frame_of(&s, times[0]);
+    assert_eq!([frame_of(&s, times[1]), frame_of(&s, times[2])], [shared; 2], "the keys share a frame");
+    let mut want = vec![10.0, 20.0, 30.0];
+    for (i, key) in times.iter().enumerate() {
+        s.execute("playhead.set", json!({"time": shared.0, "clip": v.0, "mediaTime": key.0})).unwrap();
+        assert_eq!(on(&s), Some(*key));
+        s.execute("effects.setParam", json!({"clip": v.0, "effect": "opacity", "param": "opacity", "value": 70 + i})).unwrap();
+        want[i] = 70.0 + i as f64;
+        assert_eq!(values(&s), want, "the edit at the playhead changes that keyframe");
+    }
+    // sought by hand, it is on the nearest
+    s.execute("playhead.set", json!({"time": shared.0})).unwrap();
+    let it = clip(&s, v);
+    let nearest = it.keyframe_near(it.effect("opacity").unwrap().param("opacity").unwrap(), it.source_time_at(shared), Tick(frame));
+    assert!(nearest.is_some() && nearest != Some(times[2]));
+    assert_eq!(on(&s), nearest);
 }

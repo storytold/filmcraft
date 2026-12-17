@@ -3416,11 +3416,24 @@ fn build() -> Vec<CommandSpec> {
         cmd!("colors.updateCustom", "Edit Custom Color", [], None, r#"{"color":hex,"replacement":hex?,"name":str?}"#, always, crate::palette::update),
         cmd!("colors.removeCustom", "Remove Custom Color", [], None, r#"{"color":hex}"#, always, crate::palette::remove),
         // ================= Playhead / navigation =================
-        cmd!("playhead.set", "Set Playhead", [], None, r#"{"time":ticks|"frame":i64|"seconds":f64|"timecode":str}"#, has_seq, |s, p| {
-            let t = time_p(s, p, "").ok_or_else(|| bad("playhead.set", "need time/frame/seconds/timecode"))?;
-            s.set_playhead(t);
-            Ok(json!({"time": s.playhead().0}))
-        }),
+        // with `clip` and `mediaTime`, the playhead goes there for that keyframe of the clip, and edits at the
+        // playhead change it even where another keyframe shares its frame
+        cmd!(
+            "playhead.set",
+            "Set Playhead",
+            [],
+            None,
+            r#"{"time":ticks|"frame":i64|"seconds":f64|"timecode":str,"clip":id?,"mediaTime":ticks?}"#,
+            has_seq,
+            |s, p| {
+                let t = time_p(s, p, "").ok_or_else(|| bad("playhead.set", "need time/frame/seconds/timecode"))?;
+                match (clip_p(p, "clip"), p.get("mediaTime").and_then(Value::as_i64)) {
+                    (Some(clip), Some(key)) => s.set_playhead_at_key(t, clip, Tick(key)),
+                    _ => s.set_playhead(t),
+                }
+                Ok(json!({"time": s.playhead().0}))
+            }
+        ),
         cmd!("playhead.step", "Step Frames", [], None, r#"{"frames":i64}"#, has_seq, |s, p| {
             let n = p.get("frames").and_then(Value::as_i64).unwrap_or(1);
             let r = s.sequence_rate();
@@ -4045,6 +4058,7 @@ fn build() -> Vec<CommandSpec> {
                 };
                 // the playhead was on the clip: a speed keyframe written there takes it along (below)
                 let on_clip = s.active_sequence().and_then(|q| q.find_item(c)).is_some_and(|(_, it)| it.range().contains(ph));
+                let sent_to = s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, it)| s.sent_to_key(it));
                 let (keyframes, value, written_at) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
                     let frame = q.settings.frame_rate.frame_duration();
                     let fps = q.settings.frame_rate.as_f64();
@@ -4124,7 +4138,7 @@ fn build() -> Vec<CommandSpec> {
                     }
                     let (keyframes, v, mt) = {
                         let prm = crate::masks::target_param(e, &pq, &pid).ok_or_else(|| bad("effects.setParam", format!("no param `{pid}`")))?;
-                        let mt = probe.as_ref().and_then(|it| it.keyframe_near(prm, mt, frame)).unwrap_or(mt);
+                        let mt = probe.as_ref().and_then(|it| key_at(prm, sent_to).or_else(|| it.keyframe_near(prm, mt, frame))).unwrap_or(mt);
                         let v = json_to_param(&prm.value, &val).ok_or_else(|| bad("effects.setParam", "value has the wrong type"))?;
                         // the parameter's hard range, which `effects.list` publishes: a value outside it
                         // (a factor where a percentage is meant, #2679) is refused, not saved
@@ -4191,7 +4205,7 @@ fn build() -> Vec<CommandSpec> {
                         if it.range().contains(near) { near } else { t }
                     })
                 {
-                    s.set_playhead(t);
+                    s.set_playhead_at_key(t, c, written_at);
                 }
                 // 0 keyframes: the value is static (`time` was not used)
                 Ok(json!({"keyframes": keyframes, "param": pid, "value": value}))
@@ -4720,6 +4734,11 @@ fn parse_interpolation(name: &str) -> filmcraft_project::Interpolation {
     }
 }
 
+/// `key`, if `param` has a keyframe there.
+fn key_at(param: &filmcraft_project::Param, key: Option<Tick>) -> Option<Tick> {
+    key.filter(|t| param.keyframes.iter().any(|k| k.time == *t))
+}
+
 /// `effects.addKeyframe` / `deleteKeyframe` / `moveKeyframe` / `setKeyframe` / `setKeyframeInterpolation`.
 /// An explicit `time` keeps its place, outside the clip too (#1055, as in `effects.setParam`); only
 /// the playhead fallback is pinned to the clip's last tick. `add` replies `{added, mediaTime}`:
@@ -4745,6 +4764,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     if bool_p(p, "begin").unwrap_or(false) {
         s.history.merge_key = None;
     }
+    let sent_to = s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, it)| s.sent_to_key(it));
     s.edit_sequence_as(label, merge.as_deref(), |q, _, _| {
         let mut reply = Value::Null;
         let frame = q.settings.frame_rate.frame_duration();
@@ -4772,7 +4792,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         match op {
             "add" => {
                 // toggle: remove if a keyframe sits at the playhead, else add
-                let mt_now = probe.as_ref().and_then(|it| it.keyframe_near(prm, mt_now, frame)).unwrap_or(mt_now);
+                let mt_now = probe.as_ref().and_then(|it| key_at(prm, sent_to).or_else(|| it.keyframe_near(prm, mt_now, frame))).unwrap_or(mt_now);
                 // Toggle an existing key off even on Fill Alpha, which otherwise takes no keys.
                 if fill_alpha && !prm.keyframes.iter().any(|k| k.time == mt_now) {
                     return Err(bad("keyframe", format!("`{pid}` cannot be animated")));
@@ -6043,7 +6063,8 @@ fn install_with_migration(s: &mut Session, mut proj: Project, path: Option<Strin
     // stop at the timing they had. A project folder saves what differs from its files, so the
     // project as it was read is what `before_change` gets.
     let read = proj.clone();
-    crate::follow_time_remapping(None, &mut proj);
+    // (only an edit can be refused, so this can't fail)
+    crate::follow_time_remapping(None, &mut proj).ok();
     let mut before_change = Some(before_change);
     if proj != read
         && let Some(f) = before_change.take()

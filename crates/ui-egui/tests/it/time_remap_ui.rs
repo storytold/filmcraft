@@ -214,3 +214,78 @@ fn an_unlinked_sound_shows_its_speed_curve() {
     assert!(d.element_rect(GROUP).is_some(), "an unlinked sound's curve is shown");
     assert!(d.element_rect("effectControls.time_remap.audio").is_none(), "no Remap Audio on a sound");
 }
+
+/// A sound given a curve of its own while unlinked keeps it when linked again, and Effect Controls shows it, also while
+/// the picture has Remap Audio on.
+#[test]
+fn a_relinked_sound_shows_a_curve_of_its_own() {
+    const GROUP: &str = "effectControls.effect.time_remap";
+    let (mut d, clip) = Driver::demo();
+    d.exec("effects.setParam", json!({"clip": clip.id, "effect": "time_remap", "param": "audio", "value": true}));
+    d.seek(0.5);
+    d.exec("effects.setParam", json!({"clip": clip.id, "effect": "time_remap", "param": "speed", "value": 80.0, "keyframe": true}));
+    let sound = {
+        let q = d.harness.state().session.active_sequence().unwrap();
+        q.audio_tracks.iter().flat_map(|t| &t.items).find(|i| i.is_remapped()).expect("the sound follows").id.0
+    };
+    d.exec("sequence.linkedSelection", json!({"on": false}));
+    // unlinked, changed, linked again
+    d.exec("clip.link", json!({"clips": [clip.id, sound]}));
+    d.exec("effects.setParam", json!({"clip": sound, "effect": "time_remap", "param": "speed", "value": 90.0}));
+    d.exec("clip.link", json!({"clips": [clip.id, sound]}));
+    let link = |id: u64| d.harness.state().session.active_sequence().unwrap().find_item(ClipId(id)).unwrap().1.link;
+    assert!(link(sound).is_some() && link(sound) == link(clip.id), "linked again");
+    d.exec("timeline.select", json!({"clips": [sound]}));
+    d.frames(3);
+    d.reveal(VALUE);
+    assert!(d.element_rect(GROUP).is_some(), "the sound's own curve is shown");
+    d.ok("ui.key", json!({"key": "A", "ctrl": true}));
+    d.frames(2);
+    assert!(d.app().ui.keyframe_selection.iter().any(|k| k.clip == sound), "and Select All selects its keyframes");
+}
+
+/// The arrows go through keyframes that share the playhead's frame one by one, the panel shows the value of the one
+/// they are on, and an edit changes that one.
+#[test]
+fn the_keyframe_arrows_go_through_keyframes_on_one_frame() {
+    const OPACITY: &str = "effectControls.opacity.opacity";
+    let (mut d, clip) = Driver::demo();
+    let id = ClipId(clip.id);
+    let app = d.app();
+    let seq = app.session.state.active_sequence.unwrap();
+    let frame = app.session.sequence_rate().frame_duration().0;
+    let item = std::sync::Arc::make_mut(&mut app.session.project).sequence_mut(seq).unwrap().find_item_mut(id).unwrap().1;
+    // at 400 % four frames of the media play in one of the timeline
+    let first = item.source_in;
+    let mut put = |effect: &str, param: &str, value: f64, at: i64| {
+        let p = item.effect_mut(effect).unwrap().param_mut(param).unwrap();
+        p.put_keyframe(first + filmcraft_time::Tick(at), filmcraft_project::ParamValue::Float(value));
+    };
+    put("time_remap", "speed", 400.0, 0);
+    let keys = [(10.0, 0), (20.0, 40 * frame), (30.0, 40 * frame + frame / 2), (40.0, 41 * frame), (50.0, 80 * frame)];
+    for (value, at) in keys {
+        put("opacity", "opacity", value, at);
+    }
+    let start = item.start.0;
+    d.exec("playhead.set", json!({"time": start}));
+    d.reveal(&format!("{OPACITY}.nextKeyframe"));
+    let shown = |d: &Driver| {
+        let s = &d.harness.state().session;
+        let it = s.active_sequence().unwrap().find_item(id).unwrap().1;
+        let p = it.effect("opacity").unwrap().param("opacity").unwrap();
+        let key = s.keyframe_at_playhead(it, p, it.source_time_at(s.playhead())).expect("on a keyframe");
+        p.value_at(key).as_f64().unwrap()
+    };
+    for value in [20.0, 30.0, 40.0, 50.0] {
+        d.click(&format!("{OPACITY}.nextKeyframe"));
+        assert_eq!(shown(&d), value, "Next");
+    }
+    for value in [40.0, 30.0] {
+        d.click(&format!("{OPACITY}.prevKeyframe"));
+        assert_eq!(shown(&d), value, "Previous");
+    }
+    // the ◆ there removes that keyframe
+    d.click(&format!("{OPACITY}.addKeyframe"));
+    let left: Vec<f64> = d.parameter(&clip, "opacity", "opacity").keyframes.iter().map(|k| k.value.as_f64().unwrap()).collect();
+    assert_eq!(left, [10.0, 20.0, 40.0, 50.0]);
+}

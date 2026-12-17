@@ -429,6 +429,16 @@ pub struct History {
     /// every step of the drag retimes the clip, so the media under the playhead moves and would
     /// take a new keyframe each step.
     pub remap_anchor: Option<(String, Tick)>,
+    /// The keyframe the playhead was last sent to: see [`Session::keyframe_at_playhead`].
+    sent_to_key: Option<SentToKey>,
+}
+
+/// The playhead went to the keyframe at media time `key` of `clip`, which put it at `playhead`.
+#[derive(Clone, Copy)]
+struct SentToKey {
+    clip: ClipId,
+    key: Tick,
+    playhead: Tick,
 }
 
 impl History {
@@ -1350,7 +1360,7 @@ impl Session {
         let mut p = (*self.project).clone();
         let mut st = self.state.clone();
         let (r, display_only) = f(&mut p, &mut st)?;
-        follow_time_remapping(Some(&*self.project), &mut p);
+        follow_time_remapping(Some(&*self.project), &mut p)?;
         self.refuse_self_nesting(&p)?;
         // A counter change cannot orphan a transition. Keep the snapshot otherwise identical.
         if !display_only {
@@ -1387,7 +1397,7 @@ impl Session {
         let mut p = (*self.project).clone();
         let mut st = self.state.clone();
         let r = f(&mut p, &mut st)?;
-        follow_time_remapping(Some(&*self.project), &mut p);
+        follow_time_remapping(Some(&*self.project), &mut p)?;
         self.refuse_self_nesting(&p)?;
         self.drop_orphan_transitions(&mut p);
         let before = std::mem::replace(&mut self.project, Arc::new(p));
@@ -1746,10 +1756,35 @@ impl Session {
         if let Some(s) = self.state.active_sequence {
             let rate = self.active_sequence().map(|s| s.settings.frame_rate).unwrap_or_default();
             self.state.playheads.insert(s, rate.snap(t.max(Tick::ZERO)));
+            self.history.sent_to_key = None;
             if self.state.selection_follows_playhead {
                 sequence_tools::select_under_playhead(self);
             }
         }
+    }
+
+    /// [`Session::set_playhead`] to `t`, where the keyframe at media time `key` of `clip` plays.
+    pub(crate) fn set_playhead_at_key(&mut self, t: Tick, clip: ClipId, key: Tick) {
+        self.set_playhead(t);
+        self.history.sent_to_key = Some(SentToKey { clip, key, playhead: self.playhead() });
+    }
+
+    /// The keyframe of `param` (one of `it`'s parameters) the playhead, showing media time `mt` of
+    /// `it`, is on. Several keyframes of a remapped clip can be nearest to one frame: it is the one
+    /// the playhead was sent to until it moves again, else the nearest
+    /// ([`filmcraft_project::TrackItem::keyframe_near`]).
+    pub fn keyframe_at_playhead(&self, it: &filmcraft_project::TrackItem, param: &filmcraft_project::Param, mt: Tick) -> Option<Tick> {
+        self.sent_to_key(it)
+            .filter(|key| param.keyframes.iter().any(|k| k.time == *key))
+            .or_else(|| it.keyframe_near(param, mt, self.sequence_rate().frame_duration()))
+    }
+
+    /// The media time of the keyframe of `it` the playhead was sent to, while it is still there.
+    pub(crate) fn sent_to_key(&self, it: &filmcraft_project::TrackItem) -> Option<Tick> {
+        let sent = self.history.sent_to_key.filter(|s| s.clip == it.id && s.playhead == self.playhead() && it.is_remapped())?;
+        // an edit since can have moved the keyframe away
+        let away = (it.timeline_time_of(sent.key) - sent.playhead).0.abs();
+        (away <= self.sequence_rate().frame_duration().0).then_some(sent.key)
     }
 
     pub fn sequence_rate(&self) -> FrameRate {
@@ -1839,8 +1874,8 @@ impl Session {
 /// Time Remapping follows every edit ([`filmcraft_edit::remap`]): in each sequence that `before`
 /// (the project as it was) doesn't share with `p`, a static Time Remapping speed shows its clip's
 /// speed and a changed one retimes the clip. With no `before` (a project just opened), every
-/// sequence is brought in line.
-pub(crate) fn follow_time_remapping(before: Option<&Project>, p: &mut Project) {
+/// sequence is brought in line. An edit that retimes a clip on a locked track fails.
+pub(crate) fn follow_time_remapping(before: Option<&Project>, p: &mut Project) -> Result<()> {
     for (id, pi) in p.items.iter_mut() {
         let filmcraft_project::ItemKind::Sequence(seq) = &mut pi.kind else { continue };
         let old = match before.and_then(|b| b.items.get(id)).map(|o| &o.kind) {
@@ -1849,8 +1884,9 @@ pub(crate) fn follow_time_remapping(before: Option<&Project>, p: &mut Project) {
             _ => None,
         };
         let min = seq.settings.frame_rate.frame_duration().max(Tick(1));
-        filmcraft_edit::remap::follow_time_remapping(old.as_deref(), Arc::make_mut(seq), min);
+        filmcraft_edit::remap::follow_time_remapping(old.as_deref(), Arc::make_mut(seq), min)?;
     }
+    Ok(())
 }
 
 /// The earliest media time clips of an item may show: a subclip that restricts trims starts at its

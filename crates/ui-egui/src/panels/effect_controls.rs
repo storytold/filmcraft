@@ -85,16 +85,26 @@ pub(crate) fn playhead_at_key(app: &FilmcraftApp, it: &TrackItem, key: Tick) -> 
 
 /// The media time of the keyframe of `param` the playhead is on at media time `mt`, else `mt` itself.
 pub(crate) fn key_or_now(app: &FilmcraftApp, it: &TrackItem, param: &filmcraft_project::Param, mt: Tick) -> Tick {
-    it.keyframe_near(param, mt, app.session.sequence_rate().frame_duration()).unwrap_or(mt)
+    app.session.keyframe_at_playhead(it, param, mt).unwrap_or(mt)
+}
+
+/// `playhead.set` for `clip`'s keyframe at media time `key` ([`playhead_at_key`]), which is then the one the playhead
+/// is on, even where others share its frame ([`filmcraft_engine::Session::keyframe_at_playhead`]).
+pub(crate) fn go_to_key(app: &FilmcraftApp, it: &TrackItem, key: Tick) -> serde_json::Value {
+    json!({"time": playhead_at_key(app, it, key).0, "clip": it.id.0, "mediaTime": key.0})
 }
 
 /// Whether the panel leaves effect `e` of clip `it` on a `kind` track out: a sound's copy of its picture's Time Remapping
-/// follows the picture's and is edited there. A sound unlinked from that picture keeps the curve as its own.
+/// follows the picture's and is edited there. A sound unlinked from that picture keeps the curve as its own, and one
+/// given another curve has its own too, linked again or not.
 pub(crate) fn follows_picture(app: &FilmcraftApp, it: &TrackItem, kind: TrackKind, e: &EffectInstance) -> bool {
     let Some(link) = it.link.filter(|_| kind == TrackKind::Audio && e.effect == "time_remap") else { return false };
-    app.session
-        .active_sequence()
-        .is_some_and(|q| q.video_tracks.iter().flat_map(|t| &t.items).any(|p| p.link == Some(link) && p.item == it.item && p.is_remapped() && p.remaps_audio()))
+    app.session.active_sequence().is_some_and(|q| {
+        q.video_tracks
+            .iter()
+            .flat_map(|t| &t.items)
+            .any(|p| p.link == Some(link) && p.item == it.item && p.is_remapped() && p.remaps_audio() && p.effect("time_remap") == Some(e))
+    })
 }
 
 /// The clip's media time the panel shows its values at: the playhead's, held inside the clip.

@@ -103,7 +103,8 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut remaps = Vec::with_capacity(remapped.len());
     for (clip, at) in &remapped {
-        let Some((_, it)) = q.find_item(ClipId(*clip)) else { continue };
+        let Some((track, it)) = q.find_item(ClipId(*clip)) else { continue };
+        let next_start = q.track(track).and_then(|t| t.items.iter().map(|n| n.start).filter(|s| *s > it.start).min());
         let speed_effect = it.effects.iter().position(|e| e.effect == "time_remap");
         let moved = at
             .iter()
@@ -112,7 +113,7 @@ pub(crate) fn move_many(s: &mut Session, p: &Value) -> Result<Value> {
                 Some((i, k.clone(), Some(key.effect) == speed_effect && key.mask.is_none() && key.param == "speed"))
             })
             .collect();
-        remaps.extend(RemapMove::new(it, frame, moved, copy));
+        remaps.extend(RemapMove::new(it, next_start, frame, moved, copy));
     }
     // a speed key stays on media the clip shows, which can hold the whole selection back further
     let mut delta = requested.clamp(low, high);
