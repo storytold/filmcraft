@@ -105,6 +105,45 @@ fn browse_search_apply_and_edit_template_properties() {
 }
 
 #[test]
+fn credits_roll_controls_remain_available_with_either_layer_selected() {
+    let mut d = Driver::demo("credits-roll-layers");
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.EssentialGraphics"}));
+    d.ok("ui.set", json!({"gfxTemplates": {"tab": "browse", "browser": {"filter": "credits"}}}));
+    d.frames(4);
+    d.exec("playhead.set", json!({"seconds": 300}));
+    d.ok("ui.click", json!({"id": "gfxTemplates.item.builtin:end-credits-roll"}));
+    d.ok("ui.click", json!({"id": "gfxTemplates.apply"}));
+    d.frames(3);
+    let clips = d.clips_named("End Credits – Roll");
+    assert_eq!(clips.len(), 1);
+    let clip = clips[0];
+    d.ok("ui.set", json!({"gfxTemplates": {"tab": "edit"}}));
+
+    for (layer, control, changed, other, text) in [
+        (0, "graphics.roll.startOffScreen", "startOffScreen", "endOffScreen", "Heading edited"),
+        (1, "graphics.roll.endOffScreen", "endOffScreen", "startOffScreen", "Credits edited"),
+    ] {
+        d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [layer]}));
+        d.frames(3);
+        let controls = d.ids("graphics.roll.");
+        assert!(controls.contains(&"graphics.roll.startOffScreen".to_string()), "{controls:?}");
+        assert!(controls.contains(&"graphics.roll.endOffScreen".to_string()), "{controls:?}");
+        let before = d.exec("graphics.list", json!({"clip": clip}));
+        d.ok("ui.click", json!({"id": control}));
+        d.frames(3);
+        let after = d.exec("graphics.list", json!({"clip": clip}));
+        assert_ne!(after["graphic"]["roll"][changed], before["graphic"]["roll"][changed]);
+        assert_eq!(after["graphic"]["roll"][other], before["graphic"]["roll"][other]);
+        // The default text target must still be the selected layer after editing clip metadata.
+        d.exec("graphics.setText", json!({"clip": clip, "text": text}));
+        let edited = d.exec("graphics.list", json!({"clip": clip}));
+        assert_eq!(edited["layers"][layer]["text"], text, "{edited}");
+        assert_eq!(edited["layers"][1 - layer]["text"], before["layers"][1 - layer]["text"], "{edited}");
+    }
+}
+
+#[test]
 fn basic_title_from_browse_creates_one_editable_text_layer() {
     let name = "Title – Basic";
     let mut d = Driver::demo("basic-title");
