@@ -407,6 +407,25 @@ fn an_edge_dragged_past_the_media_stops_at_its_end() {
     assert_eq!(d.span(last).1, e0 + limit.0, "released where it was shown");
 }
 
+/// #6532: media with no end (Transparent Video here; mattes, stills and adjustment layers alike) trims past the length
+/// it was made with, as `timeline.trim` does. The drag used to stop at that length.
+#[test]
+fn an_edge_of_media_with_no_end_drags_past_its_made_length() {
+    let mut d = Driver::demo_snap_off();
+    let item = d.exec("file.newTransparentVideo", json!({}))["item"].clone();
+    // on V2 after the demo's overlay, so nothing stops the edge
+    let after_overlay = d.app().session.active_sequence().expect("sequence").video_tracks[1].end();
+    let placed = d.exec("timeline.place", json!({"item": item, "track": "V2", "time": after_overlay.0}));
+    let clip = placed["clips"][0].as_u64().expect("placed clip");
+    let (s0, e0) = d.span(clip);
+    let tpp = d.ticks_per_px(clip);
+    let (_, x1, y) = d.edges(clip);
+    d.drag(pos2(x1 - 3.0, y), pos2(x1 + 300.0, y), 60);
+    let moved = d.span(clip).1 - e0;
+    assert!(moved > 0, "the Out edge went past the made length ({} ticks)", e0 - s0);
+    assert!((moved as f64) > 200.0 * tpp, "the edge followed the pointer: moved {moved} ticks for 300 px ({tpp} ticks/px)");
+}
+
 /// With the Rolling Edit tool, a cut dragged far past the end of the right clip stops while the
 /// drag is still in progress, at the same place the roll lands on release.
 #[test]
