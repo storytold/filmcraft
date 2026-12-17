@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use filmcraft_color::ColorInfo;
 use filmcraft_frame::{AudioBuffer, Region, VideoFrame};
-use filmcraft_isobmff::{ByteSource, CleanAperture, CodecConfig, Mp4File, Sample, TrackKind};
+use filmcraft_isobmff::{ByteSource, CleanAperture, CodecConfig, Mp4File, SONY_RTMD_TIMECODE_PREFIX_LEN, Sample, TrackKind, parse_sony_rtmd_timecode};
 use filmcraft_media::{AudioStreamInfo, FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource, SharedSource, VideoStreamInfo};
 use filmcraft_time::{FrameRate, Tick};
 
@@ -48,7 +48,7 @@ fn nominal_rate(timescale: u32, samples: &[Sample]) -> Option<FrameRate> {
     let mut durs: Vec<u32> = samples.iter().map(|s| s.duration).filter(|&d| d > 0).collect();
     durs.sort_unstable();
     let &median = durs.get(durs.len() / 2)?;
-    let near: Vec<f64> = durs.iter().filter(|&&d| d.abs_diff(median) * 4 <= median).map(|&d| f64::from(d)).collect();
+    let near: Vec<f64> = durs.iter().filter(|&&d| d.abs_diff(median) <= median / 4).map(|&d| f64::from(d)).collect();
     let mean = near.iter().sum::<f64>() / near.len().max(1) as f64;
     if mean <= 0.0 {
         return None;
@@ -77,6 +77,8 @@ struct Mp4Audio {
     offset: i64,
     /// Decoder pre-roll after a seek, in source sample frames (0: prime with one packet).
     preroll: i64,
+    /// Packets the file holds ([`samples_held`]): the track ends after them.
+    held: usize,
 }
 
 pub struct Mp4Source {
@@ -90,10 +92,39 @@ pub struct Mp4Source {
     snap: bool,
     /// The playable audio tracks in file order: `info.audio_streams[k]` describes `audios[k]`.
     audios: Vec<Mp4Audio>,
+    /// The reel named by the `tmcd` track ([`timecode_reel`]).
+    reel: Option<String>,
+    /// Video samples the file holds ([`samples_held`]): the track ends after them.
+    video_held: usize,
+    /// When the file lost video samples: the ones it holds in presentation order, which the frame
+    /// lookup goes by instead of the track's own order (that one lists the lost samples too).
+    video_cut_order: Option<Vec<usize>>,
 }
 
 pub fn sniff(b: &[u8]) -> bool {
-    b.len() >= 12 && matches!(&b[4..8], b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free" | b"skip")
+    // The streaming and in-memory openers both run before the built-in still decoder.
+    b.len() >= 12 && matches!(&b[4..8], b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free" | b"skip") && !filmcraft_media::still::avif::sniff(b)
+}
+
+/// How many of a track's samples, in decode order, the file holds: all of them up to the last whose
+/// bytes lie inside the file (`len` bytes); the ones after it run past the end. A file cut short (a
+/// copy or a download that stopped) still lists the samples it lost; its tracks end where the file
+/// does, as ffmpeg plays them, instead of failing at the first lost sample and losing the pictures
+/// a decoder holds back until it is flushed (#5711). A damaged table that puts one sample past the
+/// end and later ones inside the file is not a cut: that sample fails to read, as before.
+fn samples_held(t: &filmcraft_isobmff::Track, len: u64) -> usize {
+    t.samples.iter().rposition(|s| s.offset.checked_add(u64::from(s.size)).is_some_and(|end| end <= len)).map_or(0, |i| i + 1)
+}
+
+/// When a track was cut short (`held` of its samples are in the file): where the last of them ends
+/// on the presentation timeline, with the track's presentation `offset` (track timescale) applied.
+fn held_end(t: &filmcraft_isobmff::Track, held: usize, offset: i64) -> Option<Tick> {
+    if held >= t.samples.len() || t.timescale == 0 {
+        return None;
+    }
+    let end = t.samples.get(..held)?.iter().map(|s| i128::from(s.pts) + i128::from(s.duration)).max()?;
+    let end = i64::try_from(end.saturating_add(i128::from(offset))).ok()?;
+    Some(Tick::from_rational(end.max(0), 1, i64::from(t.timescale)))
 }
 
 /// Audio packet start positions in source sample frames at `rate`: the running total of the sample
@@ -182,83 +213,25 @@ fn clean_aperture(c: CleanAperture, (w, h): (u32, u32)) -> Option<Region> {
     (!r.is_full(w as usize, h as usize)).then_some(r)
 }
 
-/// Colour of a video sample entry. The `colr` box (`nclx` / `nclc`) wins; what it leaves
-/// unspecified, or all of it when there is none (ffmpeg writes MP4 without `colr` by default),
-/// comes from the stream's own description: `vpcC` / `apvC`, or the SPS VUI in `avcC` / `hvcC`
-/// and the sequence header in `av1C`. The rest defaults by frame size, and the second value says
-/// which values did.
-fn color_from(entry: &filmcraft_isobmff::SampleEntry, w: u32, h: u32) -> (ColorInfo, filmcraft_color::ColorAssumed) {
-    use crate::stream_color::ColorCodes;
-    use filmcraft_isobmff::ColorInfo as Colr;
-    let colr = match entry.video.as_ref().and_then(|v| v.color.as_ref()) {
-        Some(Colr::Nclx { primaries, transfer, matrix, full_range }) => {
-            Some(ColorCodes::from_wide((*primaries).into(), (*transfer).into(), (*matrix).into(), Some(*full_range)))
-        }
-        // QuickTime `nclc` has no range flag
-        Some(Colr::Nclc { primaries, transfer, matrix }) => Some(ColorCodes::from_wide((*primaries).into(), (*transfer).into(), (*matrix).into(), None)),
-        // an ICC profile, or no `colr`: no code points
-        _ => None,
-    };
-    let stream = match &entry.codec {
-        CodecConfig::Vp9(v) => Some(ColorCodes {
-            primaries: v.colour_primaries,
-            transfer: v.transfer_characteristics,
-            matrix: v.matrix_coefficients,
-            full_range: Some(v.full_range),
-        }),
-        CodecConfig::Apv(a) if a.color_description_present => Some(ColorCodes {
-            primaries: a.color_primaries,
-            transfer: a.transfer_characteristics,
-            matrix: a.matrix_coefficients,
-            full_range: Some(a.full_range),
-        }),
-        CodecConfig::Apv(_) => None,
-        codec => crate::stream_color::from_codec_config(codec),
-    };
-    let sources: Vec<ColorCodes> = [colr, stream].into_iter().flatten().collect();
-    (crate::stream_color::resolve(w, h, &sources), crate::stream_color::assumed(&sources))
-}
-
-/// First bytes of a Sony `rtmd` sample needed for the start-timecode block (`frames` is last).
-const RTMD_HEADER_LEN: usize = 0x12;
-
-/// Sony XAVC `rtmd` (real-time metadata) start timecode fields, read from the first sample: hours,
-/// minutes, seconds, a drop-frame flag and frames. Sony stores them as raw decimal bytes in the
-/// sample's fixed header. The layout is proprietary and undocumented, so it is reproduced here from
-/// real footage; it is the same block ffmpeg reports as the `timecode` tag of an `rtmd` stream.
-///
-/// Fields outside SMPTE bounds — including the labels drop-frame counting skips — are rejected
-/// (no fabricated start time from damaged metadata).
-fn rtmd_fields(sample: &[u8], rate: FrameRate) -> Option<(i64, i64, i64, i64, bool)> {
-    let f = sample.get(0x0d..0x12)?;
-    let (h, m, s) = (f[0] as i64, f[1] as i64, f[2] as i64);
-    let frames = f[4] as i64;
-    let drop = f[3] != 0;
-    let base = rate.timecode_base();
-    if h > 23 || m > 59 || s > 59 || frames >= base {
-        return None;
-    }
-    // Drop-frame counting skips the first `base / 15` frame labels of every minute except each
-    // tenth minute, so those labels never occur in valid footage (SMPTE ST 12-1).
-    if drop && rate.supports_drop_frame() && s == 0 && m % 10 != 0 && frames < base / 15 {
-        return None;
-    }
-    Some((h, m, s, frames, drop))
-}
-
-/// Start timecode from a Sony `rtmd` track as a frame count at `rate` (issue #460), used when the
-/// file has no `tmcd` track. `None` if there is no `rtmd` track or it has no usable first sample.
+/// Start timecode from a Sony `rtmd` track as a frame count at `rate` (issue #460), and whether it
+/// counts drop-frame, used when the file has no `tmcd` track. `None` if there is no `rtmd` track or
+/// it has no usable first sample.
 /// Only the fixed-size header is read (a damaged `stsz` size can't drive a huge allocation).
-fn rtmd_start_timecode(file: &Mp4File, bytes: &crate::Src, rate: FrameRate) -> Option<i64> {
+fn rtmd_start_timecode(file: &Mp4File, bytes: &crate::Src, rate: FrameRate) -> Option<(i64, bool)> {
     let t = file.tracks.iter().find(|t| t.entries.first().is_some_and(|e| e.format.0 == *b"rtmd"))?;
     let s = t.samples.first()?;
-    if s.size < RTMD_HEADER_LEN as u32 {
+    if s.size < SONY_RTMD_TIMECODE_PREFIX_LEN as u32 {
         return None;
     }
-    let mut buf = [0u8; RTMD_HEADER_LEN];
-    bytes.read_at(s.offset, &mut buf).ok()?;
-    let (h, m, s, f, drop) = rtmd_fields(&buf, rate)?;
-    Some(filmcraft_time::fields_to_frames(h, m, s, f, rate, drop))
+    let mut buf = [0u8; SONY_RTMD_TIMECODE_PREFIX_LEN];
+    if let Err(e) = bytes.read_at(s.offset, &mut buf) {
+        log::debug!("rtmd timecode read at {} failed: {e:?}", s.offset);
+        return None;
+    }
+    let base = u32::try_from(rate.timecode_base()).unwrap_or(u32::MAX);
+    let tc = parse_sony_rtmd_timecode(&buf, base, rate.supports_drop_frame())?;
+    let frames = filmcraft_time::fields_to_frames(tc.hours.into(), tc.minutes.into(), tc.seconds.into(), tc.frames.into(), rate, tc.drop_frame);
+    Some((frames, tc.drop_frame))
 }
 
 impl Mp4Source {
@@ -270,13 +243,20 @@ impl Mp4Source {
     pub fn open_reader(name: &str, reader: filmcraft_media::SharedReader) -> crate::Result<Self> {
         let bytes = crate::Src(reader);
         let mut file = filmcraft_isobmff::open(&bytes).map_err(|e| CodecError::Container(e.to_string()))?;
-        // A track needs samples, a sample description and a timescale to be playable (damaged
-        // files can lack them: indexing `entries[0]` or dividing by the timescale used to panic).
-        let playable = |t: &&filmcraft_isobmff::Track, kind| t.kind == kind && !t.samples.is_empty() && !t.entries.is_empty() && t.timescale > 0;
-        let vtrack = file.tracks.iter().position(|t| playable(&t, TrackKind::Video));
+        // per track: the samples the file holds (all of them unless it was cut short)
+        let held: Vec<usize> = file.tracks.iter().map(|t| samples_held(t, bytes.0.len())).collect();
+        for (t, &n) in file.tracks.iter().zip(&held).filter(|(t, n)| **n < t.samples.len()) {
+            log::warn!("{name}: the file ends before track {} does: {n} of its {} samples are in it", t.id, t.samples.len());
+        }
+        // A track needs samples in the file, a sample description and a timescale to be playable
+        // (damaged files can lack them: indexing `entries[0]` or dividing by the timescale used to
+        // panic).
+        let playable = |i: usize, kind| {
+            file.tracks.get(i).is_some_and(|t| t.kind == kind && held.get(i).is_some_and(|&n| n > 0) && !t.entries.is_empty() && t.timescale > 0)
+        };
+        let vtrack = (0..file.tracks.len()).find(|&i| playable(i, TrackKind::Video));
         // every audio track is a stream (the track count comes from the file: capped)
-        let atracks: Vec<usize> =
-            file.tracks.iter().enumerate().filter(|(_, t)| playable(t, TrackKind::Audio)).map(|(i, _)| i).take(filmcraft_media::MAX_AUDIO_STREAMS).collect();
+        let atracks: Vec<usize> = (0..file.tracks.len()).filter(|&i| playable(i, TrackKind::Audio)).take(filmcraft_media::MAX_AUDIO_STREAMS).collect();
         if vtrack.is_none() && atracks.is_empty() {
             return Err(CodecError::Unsupported("no playable tracks".into()));
         }
@@ -286,9 +266,12 @@ impl Mp4Source {
         let rotation = vtrack.and_then(|i| file.tracks[i].display_rotation()).unwrap_or(0);
         // the clean aperture ('clap') cut from every frame, before the rotation
         let mut aperture = None;
-        let video = vtrack.map(|i| {
+        let video = vtrack.map(|i| -> crate::Result<Option<VideoStreamInfo>> {
             let t = &file.tracks[i];
-            let entry = &t.entries[0];
+            // The description the track's samples name for their decoder, not the first in the
+            // file: a track can carry a description its samples never use, and the first entry
+            // can belong to samples that are never decoded (`playable` gives a non-empty list).
+            let Some(entry) = t.decoded_entry() else { return Ok(None) };
             let vp = entry.video.clone().unwrap_or_default();
             let (w, h) = (if vp.width > 0 { vp.width as u32 } else { t.width }, if vp.height > 0 { vp.height as u32 } else { t.height });
             // H.264 and HEVC say their own output size (frame cropping / conformance window), which
@@ -301,16 +284,44 @@ impl Mp4Source {
             let (w, h) = aperture.map_or((w, h), |r| (r.w as u32, r.h as u32));
             // A rate that rounds to zero (one sample per huge duration) can't be divided by.
             let rate = nominal_rate(t.timescale, &t.samples).unwrap_or_default();
-            let assumed;
-            (color, assumed) = color_from(entry, w, h);
-            if entry
-                .video
-                .as_ref()
-                .is_some_and(|v| matches!(v.color, Some(filmcraft_isobmff::ColorInfo::Nclx { .. } | filmcraft_isobmff::ColorInfo::Nclc { .. })))
-            {
+            let (assumed, explicit);
+            // `playable` gives a track with a first sample; a damaged table (see `samples_held`)
+            // can still run it past the file, which reads empty and so states nothing
+            let first_sample_size = u64::from(t.samples[0].size);
+            let first_sample = || {
+                let s0 = &t.samples[0];
+                filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize)
+            };
+            (color, assumed, explicit) = crate::stream_color::from_track(entry, w, h, first_sample_size, first_sample)?;
+            if explicit {
                 explicit_color = Some(color);
             }
             let bitrate = (t.samples.iter().map(|s| s.size as u64).sum::<u64>() * 8 * t.timescale as u64).checked_div(t.duration);
+            // A track's samples each name the description they follow, and a track can switch
+            // between descriptions part-way: when the descriptions its samples name describe
+            // Dolby Vision differently (some name a configuration and some none, or the
+            // configurations differ in profile or in what their base layer shows as) no one
+            // configuration says what every frame is, and the source makes one decoder per track:
+            // say so. Descriptions that agree on those describe each other's frames well enough
+            // and play as they always did. Samples the file was cut short of don't count: none of
+            // them is ever decoded.
+            let dolby_vision_switches = t.has_mixed_descriptions() && {
+                // what the clip's information and the refusal read from a configuration
+                let configuration = |e: &filmcraft_isobmff::SampleEntry| {
+                    e.video.as_ref().and_then(|v| v.dolby_vision.as_ref()).map(|dv| {
+                        let s = dv.summary();
+                        (s.profile, s.base_layer())
+                    })
+                };
+                let configurations: Vec<_> = t.entries.iter().map(configuration).collect();
+                // A sample whose index names no entry (0, or past the last) is read from the first
+                // entry, as decoded_entry() resolves it: a sample left unnamed here would hide a
+                // switch behind it.
+                let held = held.get(i).and_then(|&n| t.samples.get(..n)).unwrap_or_default();
+                let mut named =
+                    held.iter().filter_map(|s| s.description_index.checked_sub(1).and_then(|i| configurations.get(i as usize)).or(configurations.first()));
+                named.next().is_some_and(|first| named.any(|c| c != first))
+            };
             let mut info = VideoStreamInfo {
                 width: w,
                 height: h,
@@ -324,16 +335,23 @@ impl Mp4Source {
                 bitrate,
                 hdr: entry.video.as_ref().and_then(|v| hdr_metadata(v.mastering_display.as_ref(), v.content_light)),
                 color_assumed: Some(assumed),
+                // From the named description of the track played, not the first video track the
+                // file lists: a fragmented file can declare tracks whose samples never come
+                dolby_vision: entry.video.as_ref().and_then(|v| v.dolby_vision.as_ref()).map(filmcraft_isobmff::DolbyVisionConfig::summary),
+                dolby_vision_switches,
             };
             if rotation % 2 == 1 {
                 (info.width, info.height) = (info.height, info.width);
                 info.par = (info.par.1, info.par.0);
             }
+            // A first frame over the size limit isn't read, as for its colour: a size that big in a
+            // table is damage, not a picture (see MAX_SAMPLE_BYTES), and the entry's defaults stay.
+            // One within it is small enough for the web reader to hold whole, so waiting while it is
+            // fetched ends.
+            let first_frame = || if first_sample_size > crate::MAX_SAMPLE_BYTES { Ok(None) } else { crate::unless_fetching(first_sample()) };
             if matches!(entry.codec, CodecConfig::Dnx { .. }) {
                 // the sample entry doesn't say which VC-3 compression ID it is: read the first frame header
-                let s0 = &t.samples[0];
-                if let Some(h) = filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize).ok().and_then(|d| craft_video::dnx::probe(&d).ok())
-                {
+                if let Some(h) = first_frame()?.and_then(|d| craft_video::dnx::probe(&d).ok()) {
                     info.codec = craft_video::dnx::cid_name(h.cid);
                     let sub = match h.chroma {
                         craft_video::dnx::ChromaFormat::Yuv420 => "YUV 4:2:0",
@@ -346,10 +364,7 @@ impl Mp4Source {
             }
             if matches!(entry.codec, CodecConfig::ProRes { .. }) {
                 // a 4444 fourcc doesn't mean the frames carry alpha (alpha_channel_type does): read the first frame header
-                let s0 = &t.samples[0];
-                if let Some(h) =
-                    filmcraft_media::reader::read_range(&*bytes.0, s0.offset, s0.size as usize).ok().and_then(|d| craft_video::prores::probe(&d).ok())
-                {
+                if let Some(h) = first_frame()?.and_then(|d| craft_video::prores::probe(&d).ok()) {
                     info.has_alpha = h.alpha != craft_video::prores::AlphaType::None;
                     let sub = match h.chroma {
                         craft_video::prores::ChromaFormat::Yuv422 => "4:2:2 10-bit",
@@ -358,21 +373,25 @@ impl Mp4Source {
                     info.pixel_format = format!("{} {sub}", if info.has_alpha { "YUVA" } else { "YUV" });
                 }
             }
-            info
+            Ok(Some(info))
         });
+        let video = video.transpose()?.flatten();
         // one entry per playable audio track (`playable` guarantees a sample description); a track
         // that somehow has none is dropped so `audio_streams` and `audios` stay index-aligned
         let (atracks, audio_streams): (Vec<usize>, Vec<AudioStreamInfo>) =
             atracks.into_iter().filter_map(|i| Some((i, audio_stream_info(file.tracks.get(i)?, &bytes)?))).unzip();
         let duration = vtrack.or(atracks.first().copied()).and_then(|i| file.tracks.get(i)).map(|t| presentation_duration(&file, t)).unwrap_or_default();
         let start_timecode = file.tracks.iter().find_map(|t| match t.codec() {
-            Some(CodecConfig::Timecode(tc)) => tc.start_frame.map(|f| f as i64),
+            Some(CodecConfig::Timecode(tc)) => tc.start_frame.map(|f| (f as i64, tc.drop_frame())),
             _ => None,
         });
         // Sony XAVC files with no `tmcd` track carry the start timecode in an `rtmd` metadata
         // track; convert its fields to a frame count using the video frame rate.
         let start_timecode = start_timecode.or_else(|| rtmd_start_timecode(&file, &bytes, video.as_ref()?.frame_rate));
-        let info = MediaInfo {
+        // drop-frame counting exists only at 29.97 and 59.94
+        let drop_frame_timecode = start_timecode.is_some_and(|(_, d)| d) && video.as_ref().is_some_and(|v| v.frame_rate.supports_drop_frame());
+        let start_timecode = start_timecode.map(|(f, _)| f);
+        let mut info = MediaInfo {
             name: name.to_string(),
             kind: if video.is_some() { MediaKind::Movie } else { MediaKind::AudioOnly },
             duration,
@@ -380,6 +399,7 @@ impl Mp4Source {
             audio_streams,
             container: if file.is_quicktime { "QuickTime".into() } else { "MPEG-4".into() },
             start_timecode,
+            drop_frame_timecode,
             file_size: Some(bytes.0.len()),
         };
         let mut audios: Vec<Mp4Audio> = atracks
@@ -398,16 +418,69 @@ impl Mp4Source {
                     _ => (t.edit_offset, 0),
                 };
                 let state = Mutex::new(AudioState { decoder: None, packets: HashMap::new(), order: Vec::new(), last_decoded: None, bytes: 0 });
-                Some(Mp4Audio { track: i, state, starts, offset, preroll })
+                Some(Mp4Audio { track: i, state, starts, offset, preroll, held: held.get(i).copied().unwrap_or(0) })
             })
             .collect();
         snap_to_frame_grid(&mut file, vtrack);
-        rebase_unedited_video(&mut file, vtrack, &mut audios);
+        if let (Some(shift), Some(ti)) = (rebase_unedited_video(&mut file, vtrack, &mut audios), vtrack) {
+            // The edit-list duration counted the leading empty edit; the content now starts at its
+            // first presented picture, so the clip ends one shift earlier (review on #1289). Only
+            // the edit-list duration is affected: the media duration already excludes the delay,
+            // and fragmented files keep the media duration regardless.
+            let edit_list = file.tracks.get(ti).is_some_and(|t| !t.edits.is_empty());
+            if edit_list && !file.fragmented {
+                info.duration = Tick((info.duration.0 - shift.0).max(0));
+            }
+        }
         let snap = vtrack.zip(info.video.as_ref()).is_some_and(|(i, v)| {
             let t = &file.tracks[i];
             crate::gop::snap_coarse_units(t.samples.iter().map(|s| s.pts.saturating_add(t.edit_offset)), 1, i64::from(t.timescale), v.frame_rate)
         });
-        Ok(Self { info, bytes, file, vtrack, video: GopCache::new(explicit_color).with_rotation(rotation).with_crop(aperture), snap, audios })
+        // A file cut short ends where the last picture it holds ends (without video, the last
+        // sound): the header's duration counts the samples it lost. Taken after the samples moved
+        // onto the frame grid and the start moved to the first picture.
+        let video_held = vtrack.and_then(|i| held.get(i).copied()).unwrap_or(0);
+        // the track the clip's length comes from, how many of its samples the file holds, and its
+        // presentation offset
+        let timing = match vtrack.and_then(|i| file.tracks.get(i)) {
+            Some(t) => Some((t, video_held, t.edit_offset)),
+            None => audios.first().and_then(|a| Some((file.tracks.get(a.track)?, a.held, a.offset))),
+        };
+        if let Some((t, held, offset)) = timing
+            && let Some(end) = held_end(t, held, offset)
+        {
+            // Cut before the part the edit list plays (a stream copy that starts at a later point,
+            // cut early), it holds no picture (or sound) that starts in that part, and ffmpeg
+            // decodes none: refuse it rather than open a clip of no length, or of the sliver the
+            // picture before that part runs into it.
+            if !t.samples.get(..held).unwrap_or_default().iter().any(|s| s.pts.saturating_add(offset) >= 0) {
+                return Err(CodecError::Container("the file was cut short before the part it plays".into()));
+            }
+            info.duration = info.duration.min(end);
+        }
+        let video_cut_order = vtrack.and_then(|i| file.tracks.get(i)).filter(|t| video_held < t.samples.len()).map(|t| {
+            let mut order: Vec<usize> = (0..video_held).collect();
+            order.sort_by_key(|&k| (t.samples.get(k).map_or(i64::MAX, |s| s.pts), k));
+            order
+        });
+        let reel = timecode_reel(&file);
+        Ok(Self {
+            info,
+            bytes,
+            file,
+            vtrack,
+            video: GopCache::new(explicit_color).with_rotation(rotation).with_crop(aperture),
+            snap,
+            audios,
+            video_held,
+            video_cut_order,
+            reel,
+        })
+    }
+
+    /// The track of the file whose video this source plays, if any.
+    pub fn video_track(&self) -> Option<usize> {
+        self.vtrack
     }
 
     fn read(&self, track: usize, i: usize) -> crate::Result<Vec<u8>> {
@@ -431,7 +504,7 @@ impl Mp4Source {
         let ti = a.track;
         let track = self.file.tracks.get(ti).ok_or_else(|| CodecError::Unsupported("no audio track".into()))?;
         let entry = track.entries.first().ok_or_else(|| CodecError::Container("audio track without a sample description".into()))?;
-        track.samples.get(i).ok_or_else(|| CodecError::Container("audio packet out of range".into()))?;
+        track.samples.get(..a.held).and_then(|s| s.get(i)).ok_or_else(|| CodecError::Container("audio packet out of range".into()))?;
         let pk_start = a.starts.get(i).copied().unwrap_or(0);
         let data = self.read(ti, i)?;
         let (samples, failed) = match &entry.codec {
@@ -451,8 +524,13 @@ impl Mp4Source {
                         i.saturating_sub(1)
                     };
                     for j in from..i {
-                        if let Ok(prev) = self.read(ti, j) {
-                            let _ = d.decode(&prev, 0);
+                        match self.read(ti, j) {
+                            Ok(prev) => {
+                                if let Err(e) = d.decode(&prev, 0) {
+                                    log::debug!("track {ti}: audio priming packet {j} failed: {e:?}");
+                                }
+                            }
+                            Err(e) => log::debug!("track {ti}: audio priming packet {j} unreadable: {e:?}"),
                         }
                     }
                 }
@@ -477,8 +555,9 @@ struct Mp4Video<'a> {
 }
 
 impl VideoSamples for Mp4Video<'_> {
+    /// The samples the file holds: a track cut short ends at the cut.
     fn count(&self) -> usize {
-        self.src.file.tracks[self.track].samples.len()
+        self.src.video_held
     }
     fn pts(&self, i: usize) -> i64 {
         self.src.file.tracks[self.track].samples[i].pts
@@ -487,7 +566,13 @@ impl VideoSamples for Mp4Video<'_> {
         self.src.file.tracks[self.track].sync_sample_before(i)
     }
     fn sample_at(&self, t: i64) -> Option<usize> {
-        self.src.file.tracks[self.track].sample_at_presentation_time(t)
+        let track = &self.src.file.tracks[self.track];
+        let Some(order) = &self.src.video_cut_order else { return track.sample_at_presentation_time(t) };
+        // as the track's own lookup, over the samples the file holds: the last presented at or
+        // before `t`, else the first
+        let pts = t.saturating_sub(track.edit_offset);
+        let k = order.partition_point(|&i| track.samples.get(i).is_some_and(|s| s.pts <= pts));
+        order.get(k.saturating_sub(1)).copied()
     }
     fn read(&self, i: usize) -> crate::Result<Vec<u8>> {
         self.src.read(self.track, i)
@@ -496,13 +581,28 @@ impl VideoSamples for Mp4Video<'_> {
         Some(u64::from(self.src.file.tracks.get(self.track)?.samples.get(i)?.size))
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
-        make_video_decoder(&self.src.file.tracks[self.track].entries[0])
+        make_video_decoder(self.entry()?)
+    }
+    fn make_exact_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        crate::exact_video_decoder(self.entry()?)
+    }
+}
+
+impl Mp4Video<'_> {
+    /// The sample description a decoder is made from: the same one the information is read from,
+    /// which is the one the samples name.
+    fn entry(&self) -> crate::Result<&filmcraft_isobmff::SampleEntry> {
+        self.src.file.tracks[self.track].decoded_entry().ok_or_else(|| CodecError::Container("video track without a sample description".into()))
     }
 }
 
 impl MediaSource for Mp4Source {
     fn info(&self) -> &MediaInfo {
         &self.info
+    }
+
+    fn reel(&self) -> Option<String> {
+        self.reel.clone()
     }
 
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>, MediaError> {
@@ -546,9 +646,13 @@ impl MediaSource for Mp4Source {
         let need_i64 = i64::try_from(need).unwrap_or(i64::MAX);
         let mut src: Vec<Vec<f32>> = vec![vec![0.0; need]; ch];
         let mut st = a.state.lock().unwrap_or_else(|e| e.into_inner());
-        let first = a.starts.partition_point(|&x| x <= s0.max(0)).saturating_sub(1);
-        let mut i = first;
-        while let Some(sample) = track.samples.get(i) {
+        // the packets the file holds: a track cut short is silent after the cut, except for the
+        // sound of its last packet that runs past the start of the first one lost, which a read
+        // starting there finds too
+        let samples = track.samples.get(..a.held).unwrap_or_default();
+        let held_starts = a.starts.get(..a.held.min(a.starts.len())).unwrap_or_default();
+        let mut i = held_starts.partition_point(|&x| x <= s0.max(0)).saturating_sub(1);
+        while let Some(sample) = samples.get(i) {
             let Some(&pk_start) = a.starts.get(i) else { break };
             if pk_start >= s0.saturating_add(need_i64) {
                 break;
@@ -592,6 +696,17 @@ impl MediaSource for Mp4Source {
     }
 }
 
+/// Most bytes read from an AC-3 or E-AC-3 track's first packet to find its layout: one syncframe
+/// at its largest (E-AC-3: 2048 16-bit words), whose header is all the probe parses.
+const MAX_AC3_SYNCFRAME: usize = 4096;
+
+/// The first `max` bytes of sample `s`: all of it when it is shorter, and no more than the file
+/// holds. For the probes at open, which parse only the start of a sample: a damaged `stsz` can give
+/// a sample up to 4 GiB, so each probe bounds the read by what it parses.
+fn sample_head(bytes: &crate::Src, s: &Sample, max: usize) -> std::io::Result<Vec<u8>> {
+    filmcraft_media::reader::read_range(&*bytes.0, s.offset, (s.size as usize).min(max))
+}
+
 /// Channel layout and sample rate metadata for AC-3 / E-AC-3 in ISO-BMFF. The sample-entry channel
 /// count is required to be two, but the real layout is in `dac3` / `dec3` (ETSI TS 102 366 Annex F).
 /// Without a usable descriptor, a primary syncframe header is a safe fallback.
@@ -604,7 +719,7 @@ fn ac3_stream_info(t: &filmcraft_isobmff::Track, bytes: &crate::Src) -> Option<(
     } {
         return Some((rate, channels));
     }
-    let data = t.samples.first().and_then(|s| filmcraft_media::reader::read_range(&*bytes.0, s.offset, s.size as usize).ok());
+    let data = t.samples.first().and_then(|s| sample_head(bytes, s, MAX_AC3_SYNCFRAME).ok());
     let h = craft_audio::ac3::parse_header(data.as_deref()?).ok()?;
     // A dependent E-AC-3 substream doesn't describe the full program; report only if the first
     // packet is the primary independent substream.
@@ -626,11 +741,7 @@ fn audio_stream_info(t: &filmcraft_isobmff::Track, bytes: &crate::Src) -> Option
             {
                 // HE-AAC plays at twice the core rate the AudioSpecificConfig starts with
                 // an AAC access unit is at most 6144 bits per channel: a hostile `stsz` can't make us read more
-                let units = t
-                    .samples
-                    .iter()
-                    .take(8)
-                    .filter_map(|x| filmcraft_media::reader::read_range(&*bytes.0, x.offset, (x.size as usize).min(MAX_AAC_PROBE_UNIT)).ok());
+                let units = t.samples.iter().take(8).filter_map(|x| sample_head(bytes, x, MAX_AAC_PROBE_UNIT).ok());
                 let units: Vec<Vec<u8>> = units.collect();
                 match crate::audio::aac_output_rate(&a.asc, units.iter().map(Vec::as_slice)) {
                     Some(r) => r,
@@ -638,8 +749,10 @@ fn audio_stream_info(t: &filmcraft_isobmff::Track, bytes: &crate::Src) -> Option
                     None => ap.sample_rate as u32,
                 }
             },
-            // the configuration is an index (7 and 12 are both eight channels), not a count
-            if a.channels() > 0 { a.channels() } else { ap.channels },
+            // the configuration is an index (7 and 12 are both eight channels), not a count; 0
+            // leaves the layout to a program config element, and a muxer may still write 2 in
+            // the sample entry (#4258)
+            if a.channels() > 0 { a.channels() } else { crate::audio::aac_channels(&a.asc).unwrap_or(ap.channels) },
             None,
         ),
         CodecConfig::Pcm(p) => (p.sample_rate as u32, p.channels, Some(p.bits as u32)),
@@ -660,7 +773,7 @@ fn audio_stream_info(t: &filmcraft_isobmff::Track, bytes: &crate::Src) -> Option
     let codec = match &entry.codec {
         // these entries name no layer (ffmpeg stores MP2 as `mp4a` + 0x6B): the first frame does
         CodecConfig::Mp3 => {
-            let head = t.samples.first().and_then(|s| filmcraft_media::reader::read_range(&*bytes.0, s.offset, (s.size as usize).min(4)).ok());
+            let head = t.samples.first().and_then(|s| sample_head(bytes, s, 4).ok());
             match head.as_deref().and_then(crate::audio::mpeg_audio_layer) {
                 Some(1 | 2) => "MPEG Audio".into(),
                 _ => codec_label(&entry.codec),
@@ -804,6 +917,10 @@ pub fn opener(name: &str, bytes: Arc<[u8]>) -> Option<Result<SharedSource, Media
     Some(Mp4Source::open(name, bytes).map(|s| Arc::new(s) as SharedSource).map_err(Into::into))
 }
 
+/// How many whole-unit grid points in a row must sit one unit off before that offset is read as a
+/// slipped clock and snapped by [`snap_to_frame_grid`]; a shorter run keeps its times.
+pub(crate) const MIN_SLIP_RUN: usize = 10;
+
 /// Put the video samples of a constant-rate file whose pictures sit just off its frame grid back
 /// on the grid (#1282). Phone footage stamps frames up to a millisecond after where they belong (a
 /// first frame 34.1 ms long at 30 fps), and the frame shown at a time is the last one that starts at
@@ -812,8 +929,16 @@ pub fn opener(name: &str, bytes: Arc<[u8]>) -> Option<Result<SharedSource, Media
 /// The grid starts at the first picture and steps by the nominal frame duration. A file is snapped
 /// only when every picture is less than a quarter of a frame from its own grid point and no two land
 /// on the same one: a frame that far off was placed there (variable frame rate), so a file with one
-/// such picture keeps all its times. A picture at most one unit off is left where it is: that can't
-/// be told from the timescale's rounding. Snapping keeps the samples' presentation order. Only the video samples move: the first picture, which the audio and
+/// such picture keeps all its times. A picture one unit off a grid point that falls between two
+/// units is left where it is: that can't be told from the timescale's rounding. On a grid point that
+/// is a whole unit (30 fps over 600, iPhone video) nothing was rounded, so a unit off there may be
+/// drift: it is snapped when the same offset is held over at least [`MIN_SLIP_RUN`] whole-unit grid
+/// points in a row. A camera clock that slips a unit holds the new offset for thousands of frames;
+/// a picture or a few set a unit off on purpose keep their times. Ambiguous, and treated as drift: a
+/// deliberate one-unit shift of a long stretch reads the same as a slipped clock (as a two-unit
+/// shift already does). Ambiguous, and kept: a slip shorter than the run, such as a short clip
+/// whose clock slips and slips back within a few frames. Snapping keeps the samples' presentation
+/// order. Only the video samples move: the first picture, which the audio and
 /// `rebase_unedited_video` go by, is the grid's origin, and the clip's duration comes from the
 /// track header.
 fn snap_to_frame_grid(file: &mut Mp4File, vtrack: Option<usize>) {
@@ -828,19 +953,36 @@ fn snap_to_frame_grid(file: &mut Mp4File, vtrack: Option<usize>) {
     if step_num <= 0 || step_den <= 0 {
         return;
     }
-    // a sample's grid index and its new time
-    let snap = |pts: i64| -> Option<(i128, i64)> {
+    // a sample's grid index, its grid point, and whether that point falls between two units
+    let place = |pts: i64| -> Option<(i128, i128, bool)> {
         let off = i128::from(pts) - i128::from(first);
         // the nearest grid index, then its grid point (both rounded half up)
         let n = (2 * off * step_den + step_num).div_euclid(2 * step_num);
         let at = i128::from(first) + (2 * n * step_num + step_den).div_euclid(2 * step_den);
-        let off_grid = (i128::from(pts) - at).abs();
-        if off_grid * 4 * step_den >= step_num {
+        if (i128::from(pts) - at).abs() * 4 * step_den >= step_num {
             return None;
         }
-        Some((n, if off_grid <= 1 { pts } else { i64::try_from(at).ok()? }))
+        Some((n, at, (n * step_num).rem_euclid(step_den) != 0))
     };
-    let Some(snapped) = t.samples.iter().map(|s| snap(s.pts)).collect::<Option<Vec<_>>>() else { return };
+    let Some(placed) = t.samples.iter().map(|s| place(s.pts)).collect::<Option<Vec<_>>>() else { return };
+    // the offsets at whole-unit grid points, in grid order, each with how many points in a row hold it
+    let mut whole: Vec<(i128, i128)> = t.samples.iter().zip(&placed).filter(|(_, p)| !p.2).map(|(s, &(n, at, _))| (n, i128::from(s.pts) - at)).collect();
+    whole.sort_unstable();
+    // whole-unit grid points are every `period`th grid index; a missing one (a dropped frame) ends a run
+    let period = step_den / gcd_i128(step_num, step_den);
+    let runs: Vec<(i128, usize)> = whole.chunk_by(|a, b| a.1 == b.1 && b.0 - a.0 == period).flat_map(|c| c.iter().map(move |w| (w.0, c.len()))).collect();
+    let held = |n: i128| runs.binary_search_by_key(&n, |r| r.0).ok().and_then(|i| runs.get(i)).is_some_and(|r| r.1 >= MIN_SLIP_RUN);
+    let snapped: Option<Vec<(i128, i64)>> = t
+        .samples
+        .iter()
+        .zip(&placed)
+        .map(|(s, &(n, at, rounded))| {
+            let off_grid = (i128::from(s.pts) - at).abs();
+            let keep = off_grid == 0 || (off_grid == 1 && (rounded || !held(n)));
+            Some((n, if keep { s.pts } else { i64::try_from(at).ok()? }))
+        })
+        .collect();
+    let Some(snapped) = snapped else { return };
     // Two pictures by one grid point: not a constant rate. Checked on the index, not the new time:
     // one picture kept a unit after the point and another moved onto it would be distinct times in
     // the wrong order.
@@ -855,24 +997,38 @@ fn snap_to_frame_grid(file: &mut Mp4File, vtrack: Option<usize>) {
     }
 }
 
-/// Start the file at its first picture when its video track has no edit list (#714). Without an
-/// edit list the media timeline is the presentation, so a B-frame stream's first picture sits at its
-/// composition delay (two frames on an x264 MP4 written without `elst`, and on fragmented MP4s):
-/// media time zero repeated it and the clip, which lasts the media duration, lost its last pictures.
-/// Every track moves back by the earliest start among them, video and audio alike, so the streams
-/// stay in sync and a delay between them keeps its meaning; a track with an edit list is never
-/// rebased on its own.
-fn rebase_unedited_video(file: &mut Mp4File, vtrack: Option<usize>, audios: &mut [Mp4Audio]) {
-    let Some(vi) = vtrack else { return };
-    let Some(t) = file.tracks.get(vi).filter(|t| t.edits.is_empty() && t.timescale > 0) else { return };
-    let Some(first) = t.samples.iter().map(|s| s.pts).min().map(|p| p.saturating_add(t.edit_offset)).filter(|&p| p > 0) else { return };
+/// Greatest common divisor of two positive numbers.
+fn gcd_i128(mut a: i128, mut b: i128) -> i128 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a.max(1)
+}
+
+/// Start the file at its first picture (#714, #1276). The first presented picture can sit after
+/// media time zero in two ways: without an edit list, a B-frame stream's first picture sits at its
+/// composition delay (two frames on an x264 MP4 written without `elst`, and on fragmented MP4s) —
+/// media time zero repeated it and the clip, which lasts the media duration, lost its last
+/// pictures; with a leading empty edit (a start offset, e.g. `-output_ts_offset`), the whole
+/// presentation begins after zero and every picture rendered one frame early against ffprobe's
+/// own timeline. The first presentation is `min pts + edit_offset` either way (an edit list that
+/// skips into the media yields a non-positive start and needs no shift). Every track moves back by
+/// the earliest start among them, video and audio alike, so the streams stay in sync and a delay
+/// between them keeps its meaning.
+fn rebase_unedited_video(file: &mut Mp4File, vtrack: Option<usize>, audios: &mut [Mp4Audio]) -> Option<Tick> {
+    let vi = vtrack?;
+    let t = file.tracks.get(vi).filter(|t| t.timescale > 0)?;
+    let first = t.samples.iter().map(|s| s.pts).min()?.saturating_add(t.edit_offset);
+    if first <= 0 {
+        return None;
+    }
     let vts = i64::from(t.timescale);
     let video_start = Tick::from_rational(first, 1, vts);
     let audio_ts = |a: &Mp4Audio| file.tracks.get(a.track).map_or(1, |t| i64::from(t.timescale.max(1)));
     // an audio track starts at its offset (a negative one only hides priming before zero)
     let shift = audios.iter().fold(video_start, |m, a| m.min(Tick::from_rational(a.offset.max(0), 1, audio_ts(a))));
     if shift <= Tick::ZERO {
-        return;
+        return None;
     }
     for a in audios.iter_mut() {
         let d = shift.to_rational_round(1, audio_ts(a));
@@ -882,6 +1038,7 @@ fn rebase_unedited_video(file: &mut Mp4File, vtrack: Option<usize>, audios: &mut
     if let Some(t) = file.tracks.get_mut(vi) {
         t.edit_offset = t.edit_offset.saturating_sub(v);
     }
+    Some(shift)
 }
 
 /// How long a track plays. With an edit list that is the sum of its edits (ISO/IEC 14496-12
@@ -924,6 +1081,18 @@ fn presentation_duration(file: &Mp4File, t: &filmcraft_isobmff::Track) -> Tick {
         Ok(t) if t > 0 => Tick(t),
         _ => media,
     }
+}
+
+/// The source (reel) name of the timecode track the start timecode comes from (the first `tmcd`
+/// track with a start frame), cleaned with [`filmcraft_media::clean_reel`]: what the camera, or the
+/// tool that wrote the file, called the tape. A name on another timecode track is not this source's,
+/// so it is not used.
+fn timecode_reel(file: &Mp4File) -> Option<String> {
+    let tc = file.tracks.iter().find_map(|t| match t.codec() {
+        Some(CodecConfig::Timecode(tc)) if tc.start_frame.is_some() => Some(tc),
+        _ => None,
+    })?;
+    filmcraft_media::clean_reel(tc.name.as_deref()?)
 }
 
 /// [`filmcraft_media::ReaderOpener`] for MP4/MOV.
@@ -1126,5 +1295,60 @@ mod corrupt_audio_tests {
         assert!(crossing.channels[0][..124].iter().any(|v| v.abs() > 0.001));
         assert!(isolated.channels[0].iter().all(|&v| v == 0.0));
         assert_eq!(&crossing.channels[0][124..], &isolated.channels[0]);
+    }
+
+    /// A file cut short inside the packet after one whose sound runs past that packet's start: the
+    /// last packet the file holds sounds the same wherever a read starts (#5711).
+    #[test]
+    fn last_held_packet_sounds_the_same_wherever_a_read_starts() {
+        let rate = 48_000u32;
+        let tone: Vec<f32> = (0..8192).map(|i| 0.3 * (i as f32 * 0.13).sin()).collect();
+        let mut encoder = craft_audio::aac::Encoder::new(craft_audio::aac::EncoderConfig::cbr(rate, 1, 64_000)).unwrap();
+        let mut units = encoder.encode(&[&tone]);
+        units.extend(encoder.flush());
+        assert!(units.len() >= 3);
+        let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).unwrap();
+        let track = mux.add_track(TrackConfig::new(SampleEntry::aac(vec![0x11, 0x88], 1, rate), rate)).unwrap();
+        for (unit, duration) in units.iter().zip([1024, 400, 1024]) {
+            mux.write_sample(track, WriteSample { data: unit, duration, composition_offset: 0, is_sync: true }).unwrap();
+        }
+        let whole = mux.finish_faststart().unwrap().into_inner();
+        // the file stops inside the third packet, which starts at 1024 + 400 = 1424
+        let third = super::Mp4Source::open("whole.m4a", whole.clone().into()).unwrap().file.tracks[0].samples[2].offset;
+        let source = super::Mp4Source::open("cut.m4a", whole[..third as usize + 1].to_vec().into()).unwrap();
+        assert_eq!(source.audios[0].held, 2);
+        let crossing = source.audio(1300, 256, rate).unwrap();
+        let isolated = source.audio(1424, 132, rate).unwrap();
+        assert!(isolated.channels[0].iter().any(|v| v.abs() > 0.001), "the second packet stops where the lost one would start");
+        assert_eq!(&crossing.channels[0][124..], &isolated.channels[0]);
+    }
+}
+
+#[cfg(test)]
+mod nominal_rate_tests {
+    use filmcraft_isobmff::Sample;
+    use filmcraft_time::FrameRate;
+
+    fn samples(durations: &[u32]) -> Vec<Sample> {
+        durations.iter().map(|&duration| Sample { duration, ..Sample::default() }).collect()
+    }
+
+    /// `d.abs_diff(median) * 4` overflowed a u32 for a duration near 2^30 beside a tiny one: it
+    /// panicked in a debug build and wrapped in a release build.
+    #[test]
+    fn a_hostile_stts_duration_does_not_overflow_the_rate_estimate() {
+        // the outlier is left out of the mean: the rate is the other two durations'
+        assert_eq!(super::nominal_rate(90_000, &samples(&[1, 1, u32::MAX])), Some(FrameRate::from_f64_within(90_000.0, super::STANDARD_RATE_TOLERANCE).sane()));
+        assert_eq!(
+            super::nominal_rate(90_000, &samples(&[1, u32::MAX, u32::MAX])),
+            Some(FrameRate::from_f64_within(90_000.0 / f64::from(u32::MAX), super::STANDARD_RATE_TOLERANCE).sane())
+        );
+        // the tiny duration is outside the near-median window (wrapped, it joined the mean and the
+        // rate came out half as fast again)
+        let huge = FrameRate::from_f64_within(4_000_000_000.0 / f64::from(0x4000_0001u32), super::STANDARD_RATE_TOLERANCE).sane();
+        assert_eq!(super::nominal_rate(4_000_000_000, &samples(&[1, 0x4000_0001, 0x4000_0001])), Some(huge));
+        // the near-median window is unchanged for ordinary stamps
+        let rate = super::nominal_rate(90_000, &samples(&[2970, 2970, 3060, 2970, 2970, 3060]));
+        assert_eq!(rate, Some(FrameRate::FPS_30));
     }
 }

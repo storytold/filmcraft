@@ -1,76 +1,20 @@
-//! Dialog buttons show the pointing hand while hovered: the crash-recovery prompt (Discard, Not Now,
-//! Recover), the Revert confirmation (Yes, No) and Settings (Help, Reset…, OK, Cancel). egui leaves
-//! `Visuals::interact_cursor` unset, so each dialog's `button` helper asks for the hand itself.
+//! The crash-recovery offer: every session in one list, with Discard, Not Now and Recover.
 
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
-use egui::CursorIcon;
-use egui_kittest::Harness;
+use crate::support::{Drive, Launch, builder, demo_session, driver};
 use filmcraft_engine::Session;
 use filmcraft_engine::autosave::AutosaveConfig;
-use filmcraft_ui_egui::FilmcraftApp;
-use filmcraft_ui_egui::control::ControlRequest;
-use serde_json::{Value, json};
+use serde_json::json;
 
-struct Driver {
-    harness: Harness<'static, FilmcraftApp>,
-    tx: Sender<ControlRequest>,
-}
+driver!(Driver);
 
 impl Driver {
     fn new(session: Session) -> Self {
-        let (tx, rx) = channel();
-        let app = FilmcraftApp::new(session).with_control(rx);
-        let harness = Harness::builder().with_size(egui::vec2(1600.0, 980.0)).with_max_steps(10_000).build_eframe(move |_cc| app);
-        let mut d = Driver { harness, tx };
-        d.frames(4);
-        d
-    }
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            let ctx = self.harness.ctx.clone();
-            let mut raw = std::mem::take(self.harness.input_mut());
-            eframe::App::raw_input_hook(self.harness.state_mut(), &ctx, &mut raw);
-            *self.harness.input_mut() = raw;
-            self.harness.step();
-        }
-    }
-    fn ok(&mut self, method: &str, params: Value) -> Value {
-        let (req, reply) = ControlRequest::new(method, params.clone());
-        self.tx.send(req).unwrap();
-        for _ in 0..600 {
-            self.frames(1);
-            if let Ok(r) = reply.try_recv() {
-                assert_eq!(r["ok"], true, "{method} {params}: {r}");
-                return r["result"].clone();
-            }
-        }
-        panic!("no reply to {method} {params}");
-    }
-    fn menu(&mut self, id: &str) {
-        self.ok("ui.menu.invoke", json!({"id": id}));
-        self.frames(3);
-    }
-    /// An automation element's rect.
-    fn rect(&mut self, id: &str) -> egui::Rect {
-        let v = self.ok("ui.elements", json!({"prefix": id}));
-        let e = v.as_array().unwrap().iter().find(|e| e["id"] == id).unwrap_or_else(|| panic!("no element {id}"));
-        let r: Vec<f32> = e["rect"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
-        egui::Rect::from_min_size(egui::pos2(r[0], r[1]), egui::vec2(r[2], r[3]))
-    }
-    /// The cursor the app asks for with the pointer resting at `pos`.
-    fn cursor_at(&mut self, pos: egui::Pos2) -> CursorIcon {
-        self.harness.input_mut().events.push(egui::Event::PointerMoved(pos));
-        self.frames(2);
-        self.harness.output().platform_output.cursor_icon
-    }
-    fn assert_pointing_hand(&mut self, ids: &[&str]) {
-        for id in ids {
-            let at = self.rect(id).center();
-            assert_eq!(self.cursor_at(at), CursorIcon::PointingHand, "hovering {id}");
-        }
+        Self::open(session, builder())
     }
 }
 
@@ -82,13 +26,11 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 fn demo() -> Session {
-    let mut s = Session::default();
-    s.execute("file.openDemoProject", json!({})).unwrap();
-    s
+    demo_session()
 }
 
-/// The next launch after a session crashed with unsaved edits: it has one recovery candidate.
-fn session_after_crash(data: &Path) -> Session {
+/// A session in `data` crashes with unsaved edits and leaves its journal behind.
+fn crash_in(data: &Path) {
     let mut crashed = demo();
     let mut cfg = AutosaveConfig::new(data);
     cfg.journal_debounce = Duration::from_millis(20);
@@ -104,42 +46,87 @@ fn session_after_crash(data: &Path) -> Session {
         std::thread::sleep(Duration::from_millis(10));
     }
     crashed.persistence.take().unwrap().simulate_crash();
+}
+
+/// The next launch in `data`: the engine's own scan finds the sessions that crashed there.
+fn launch_in(data: &Path) -> Session {
     let mut next = Session::default();
     next.start_autosave(AutosaveConfig::new(data)).unwrap();
-    assert_eq!(next.recovery_candidates().len(), 1);
     next
 }
 
+impl Driver {
+    fn candidate_ids(&mut self) -> Vec<String> {
+        self.app().session.recovery_candidates().iter().map(|candidate| candidate.id.clone()).collect()
+    }
+
+    /// The rows of the offer's session list: the radios shown (the Project panel's view switches are hidden).
+    fn session_rows(&self) -> usize {
+        use egui_kittest::kittest::NodeT as _;
+        self.harness.query_all_by_role(Role::RadioButton).filter(|row| !row.accesskit_node().is_hidden()).count()
+    }
+
+    /// The open dialogs' `ui.inspect` rows.
+    fn dialogs(&mut self) -> Vec<serde_json::Value> {
+        self.ok("ui.inspect", json!({}))["dialogs"].as_array().cloned().unwrap_or_default()
+    }
+}
+
+/// The offer lists every crashed session in one dialog: Discard drops the chosen session and lists the rest, Not Now
+/// closes the offer and keeps every session, and File ▸ Recover Unsaved Changes lists them again.
 #[test]
-fn recovery_prompt_buttons_show_the_pointing_hand() {
-    let data = temp_dir("recovery");
-    // The prompt opens by itself at start-up.
-    let mut d = Driver::new(session_after_crash(&data));
-    d.assert_pointing_hand(&["recovery.discard", "recovery.later", "recovery.recover"]);
-    // Only the buttons: the empty space between Discard and Not Now keeps the default pointer.
-    let (discard, later) = (d.rect("recovery.discard"), d.rect("recovery.later"));
-    let gap = egui::pos2((discard.right() + later.left()) / 2.0, discard.center().y);
-    assert_eq!(d.cursor_at(gap), CursorIcon::Default, "between the buttons");
+fn recovery_lists_every_session_and_not_now_keeps_them() {
+    let data = temp_dir("list");
+    for _ in 0..3 {
+        crash_in(&data);
+    }
+    let mut d = Driver::new(launch_in(&data));
+    d.frames(3);
+    let ids = d.candidate_ids();
+    assert_eq!(ids.len(), 3);
+    assert_eq!(d.session_rows(), ids.len(), "one row per session");
+    // the chosen row is the one Discard drops; the offer stays open on the others
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "document", "value": ids[1]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": "discard"}));
+    d.frames(3);
+    assert_eq!(d.candidate_ids(), [ids[0].clone(), ids[2].clone()]);
+    assert_eq!(d.dialogs().len(), 1, "the offer lists the sessions left");
+    assert_eq!(d.session_rows(), 2);
+    // Not Now keeps them all
+    d.harness.get_by_role_and_label(Role::Button, "Not Now").click();
+    d.frames(3);
+    assert!(d.dialogs().is_empty());
+    assert_eq!(d.candidate_ids().len(), 2);
+    // the menu offers them again, and Recover takes the chosen one
+    d.menu("file.recover");
+    assert_eq!(d.dialogs().len(), 1);
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "document", "value": ids[2]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": "recover"}));
+    d.frames(3);
+    assert_eq!(d.candidate_ids(), [ids[0].clone()]);
+    assert!(d.dialogs().is_empty(), "Recover closes the offer");
     drop(d);
     let _ = std::fs::remove_dir_all(&data);
 }
 
+/// The offer's answer acts on the session chosen in the list as it was offered, even when another command removed an
+/// earlier session while the offer was open.
 #[test]
-fn revert_confirmation_buttons_show_the_pointing_hand() {
-    let data = temp_dir("revert");
-    let mut s = demo();
-    s.execute("file.saveAs", json!({"path": data.join("film.fcproj").to_string_lossy()})).unwrap();
-    s.execute("sequence.addEdit", json!({"seconds": 1.5})).unwrap();
-    let mut d = Driver::new(s);
-    d.menu("file.revert");
-    d.assert_pointing_hand(&["revert.yes", "revert.no"]);
+fn recovery_discards_the_session_chosen_in_the_offered_list() {
+    let data = temp_dir("offered");
+    for _ in 0..3 {
+        crash_in(&data);
+    }
+    let mut d = Driver::new(launch_in(&data));
+    d.frames(3);
+    let ids = d.candidate_ids();
+    assert_eq!(ids.len(), 3);
+    d.ok("ui.dialog.set", json!({"dialog": "top", "field": "document", "value": ids[1]}));
+    // the first session goes through another path while the offer is open
+    d.exec("file.discardRecovery", json!({"id": ids[0]}));
+    d.ok("ui.dialog.confirm", json!({"dialog": "top", "choice": "discard"}));
+    d.frames(3);
+    assert_eq!(d.candidate_ids(), [ids[2].clone()], "the chosen session is discarded and the other one kept");
     drop(d);
     let _ = std::fs::remove_dir_all(&data);
-}
-
-#[test]
-fn settings_buttons_show_the_pointing_hand() {
-    let mut d = Driver::new(demo());
-    d.menu("app.settings.general");
-    d.assert_pointing_hand(&["settings.help", "settings.reset", "settings.ok", "settings.cancel"]);
 }

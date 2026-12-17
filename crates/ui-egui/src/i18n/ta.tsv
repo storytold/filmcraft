@@ -1,10 +1,6 @@
-# Tamil (ta) catalog. Columns, separated by a TAB:  context <TAB> source <TAB> translation
-#
-#   context  empty          a plain UI string; `source` is the English text in the code (`tl!("…")`,
-#                           a menu label, or a name the UI translates with `i18n::t`)
-#   escapes  \n  \t  \\  inside a column. `{name}` placeholders must appear in both columns;
-#            translators may reorder them. A trailing "…" (dialog commands) is kept.
-#   lines starting with # and blank lines are ignored.
+@id	language.name	தமிழ்
+# Tamil (ta) catalog. Same format as `es.tsv`: context <TAB> source <TAB> translation. A string
+# without an entry is shown in English.
 #
 # Clean-room: every entry was written from the plain meaning of the English text using ordinary
 # Tamil video-editing vocabulary (தடம், துண்டு, வரிசைத் தொகுப்பு, காலவரிசை, குறிப்பான், முக்கியச்
@@ -974,7 +970,7 @@
 	Font family	எழுத்துரு குடும்பம்
 	Label Colors	லேபிள் நிறங்கள்
 	Decoded frames held for the monitors and thumbnails: {used} of {budget}.	திரைகள் மற்றும் சிறுபடங்களுக்காக வைத்திருக்கும் டிகோட் செய்த சட்டகங்கள்: {budget} இல் {used}.
-	FilmCraft keeps the rest of the RAM free for other applications.	FilmCraft மீதமுள்ள RAM ஐ மற்ற பயன்பாடுகளுக்காக காலியாக வைத்திருக்கிறது.
+	FilmCraft keeps the rest of the RAM free for other applications.	FilmCraft மீதமுள்ள RAM ஐ மற்ற செயலிகளுக்காக காலியாக வைத்திருக்கிறது.
 	not available in this session	இந்த அமர்வில் கிடைக்கவில்லை
 	Currently: {loc} — {files} file(s), {size}	தற்போது: {loc} — {files} கோப்பு(கள்), {size}
 	 ({ch} output channels)	 ({ch} வெளியீட்டுச் சேனல்கள்)
@@ -1659,7 +1655,7 @@
 	Easing	மென்மையாக்கம்
 	Echo	எதிரொலி
 	Echo Glow	எதிரொலி ஒளிர்வு
-	Echo Operator	எதிரொலிச் செயலி
+	Echo Operator	எதிரொலி இயக்கி
 	Echo Time (seconds)	எதிரொலி நேரம் (வினாடிகள்)
 	Echoes	எதிரொலிகள்
 	Edge Color	விளிம்பு நிறம்
@@ -2253,7 +2249,7 @@
 	Push	தள்ளு
 	Push (Legacy)	தள்ளு (பழைய பதிப்பு)
 	Q	Q
-	RAM reserved for other applications	பிற பயன்பாடுகளுக்காக ஒதுக்கப்பட்ட RAM
+	RAM reserved for other applications	பிற செயலிகளுக்காக ஒதுக்கப்பட்ட RAM
 	RGB	RGB
 	RGB Split	RGB பிளவு
 	RGB-White	RGB-வெள்ளை
@@ -2677,11 +2673,11 @@
 	Warm print stock with gentle roll-off	மென்மையான ரோல்ஆஃப் கொண்ட வெதுவெதுப்பான பிரிண்ட் ஸ்டாக்
 	Warm, soft late-afternoon light	மாலை நேரத்தின் வெதுவெதுப்பான, மென்மையான ஒளி
 	Warning	எச்சரிக்கை
-	Warp Stabilizer	வளைவு நிலைப்படுத்தி
+	Warp Stabilizer	வளைப்பு நிலைப்படுத்தி
 	Wave	அலை
 	Wave Height	அலை உயரம்
 	Wave Speed	அலை வேகம்
-	Wave Warp	அலை வளைவு
+	Wave Warp	அலை வளைப்பு
 	Wave Width	அலை அகலம்
 	Waveform	அலைவடிவம்
 	Waveform (Luma)	அலைவடிவம் (லூமா)
@@ -2755,7 +2751,7 @@
 	Save as Template	வார்ப்புருவாகச் சேமி
 	Flash Cue Marker	ஃபிளாஷ் க்யூ குறிப்பான்
 	System Compatibility Report	சிஸ்டம் இணக்கத்தன்மை அறிக்கை
-	no GPU adapter: the CPU compositor is used	வரைகலைச் செயலியின் இணைப்பி இல்லை: கணினிச் செயலியில் கம்போசிட்டர் பயன்படுத்தப்படுகிறது
+	no GPU adapter: the CPU compositor is used	வரைகலைச் செயலாக்கியின் இணைப்பி இல்லை: கணினிச் செயலாக்கியில் கம்போசிட்டர் பயன்படுத்தப்படுகிறது
 	Avid Log Exchange	Avid Log Exchange
 	FilmCraft Project	FilmCraft திட்டம்
 	{name} Selection.fcproj	{name} தேர்வு.fcproj
@@ -2800,7 +2796,7 @@
 	Log Note:	பதிவுக் குறிப்பு:
 	Codec: {codec}	கோடெக்: {codec}
 	Write the metadata of the selected clip(s) ({n}) to XMP files next to their media?	தேர்ந்தெடுத்த துண்டு(கள்) ({n}) மீதரவை அவற்றின் ஊடகத்திற்கு அருகிலுள்ள XMP கோப்புகளில் எழுதவா?
-	Existing XMP files written by other applications are left unchanged.	பிற பயன்பாடுகள் எழுதிய ஏற்கெனவே உள்ள XMP கோப்புகள் மாற்றப்படாது.
+	Existing XMP files written by other applications are left unchanged.	பிற செயலிகள் எழுதிய ஏற்கெனவே உள்ள XMP கோப்புகள் மாற்றப்படாது.
 	To {name}	{name} க்கு
 	Ordering:	வரிசைப்படுத்தல்:
 	Sort Order	வரிசைப்படுத்தும் முறை
@@ -2867,8 +2863,8 @@
 	Save preset as:	முன்னமைவை இவ்வாறு சேமி:
 	Commands:	கட்டளைகள்:
 	{panel} Panel	{panel} பலகம்
-	Application shortcuts work whatever panel has focus	எந்தப் பலகம் கவனத்தில் இருந்தாலும் பயன்பாட்டுக் குறுக்குவழிகள் செயல்படும்
-	Panel shortcuts override application shortcuts while that panel has focus	அந்தப் பலகம் கவனத்தில் இருக்கும்போது பலகக் குறுக்குவழிகள் பயன்பாட்டுக் குறுக்குவழிகளை மேலெழுதும்
+	Application shortcuts work whatever panel has focus	எந்தப் பலகம் கவனத்தில் இருந்தாலும் செயலிக் குறுக்குவழிகள் செயல்படும்
+	Panel shortcuts override application shortcuts while that panel has focus	அந்தப் பலகம் கவனத்தில் இருக்கும்போது பலகக் குறுக்குவழிகள் செயலிக் குறுக்குவழிகளை மேலெழுதும்
 	Modifier held / selected	மாற்றி விசை அழுத்தப்பட்டது / தேர்ந்தெடுக்கப்பட்டது
 	Search commands or keys	கட்டளைகள் அல்லது விசைகளைத் தேடு
 	Selected: {command}	தேர்ந்தெடுக்கப்பட்டது: {command}
@@ -2973,7 +2969,7 @@
 	File Name & Location	கோப்புப் பெயர் & இடம்
 	Quick Export: {path}	விரைவு ஏற்றுமதி: {path}
 	Graphics problem: switched to software compositing	வரைகலை சிக்கல்: மென்பொருள் கம்போசிட்டிங்கிற்கு மாறியது
-	GPU acceleration is unavailable; preview renders on the CPU	வரைகலை செயலியின் முடுக்கம் கிடைக்கவில்லை; முன்னோட்டம் கணினிச் செயலியில் ரெண்டர் செய்யப்படுகிறது
+	GPU acceleration is unavailable; preview renders on the CPU	வரைகலைச் செயலாக்கியின் முடுக்கம் கிடைக்கவில்லை; முன்னோட்டம் கணினிச் செயலாக்கியில் ரெண்டர் செய்யப்படுகிறது
 	Exporting	ஏற்றுமதி செய்கிறது
 	Click to select, or click in empty space and drag to marquee select. Use Shift, Opt, and Cmd for other options.	தேர்ந்தெடுக்கச் சொடுக்கவும், அல்லது காலி இடத்தில் சொடுக்கி இழுத்துச் சட்டத் தேர்வு செய்யவும். பிற விருப்பங்களுக்கு Shift, Opt, Cmd ஐப் பயன்படுத்தவும்.
 	Click to select all clips to the right in all tracks. Shift-click for a single track.	அனைத்து தடங்களிலும் வலப்புறமுள்ள எல்லா துண்டுகளையும் தேர்ந்தெடுக்கச் சொடுக்கவும். ஒரே தடங்கிற்கு Shift+சொடுக்கு.
@@ -3572,8 +3568,8 @@
 	Gradient Angle	நிறப் படித்திறன் கோணம்
 	Linear Gradient	நேரியல் நிறச்சாய்வு
 	Solid	திடமான
-	GPU Rendering	வரைகலை செயலியில் ரெண்டரிங்
-	Composite on the GPU when available	கிடைக்கும்போது வரைகலை செயலியில் கம்போசிட் செய்
+	GPU Rendering	வரைகலைச் செயலாக்கியில் ரெண்டரிங்
+	Composite on the GPU when available	கிடைக்கும்போது வரைகலைச் செயலாக்கியில் கம்போசிட் செய்
 	Text to Speech	உரையிலிருந்து பேச்சு
 	Edit Narration	விவரிப்பைத் திருத்து
 	Dock Panel	பலகத்தை நிலைநிறுத்து
