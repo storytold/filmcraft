@@ -4,7 +4,8 @@ use filmcraft_project::{AudioChannels, BinId, ItemKind, ProjectItem, TrackKind, 
 
 use super::{
     Arc, EngineError, ExportSettings, Format, ItemId, Path, PathBuf, PendingExport, Project, QueueItem, Result, Session, Tick, TimeRange, Value, bad,
-    default_export_dir, enqueue, expand_home, file_name, file_safe, json, queue_list_json, range_param, sequence_files, settings_from_params, sidecar_path,
+    default_export_dir, enqueue, expand_home, file_name, file_safe, json, only_new_default_dir, queue_list_json, range_param, sequence_files,
+    settings_from_params, sidecar_path,
 };
 use crate::commands::{audio_placement_specs, default_seq_settings_for};
 
@@ -29,11 +30,8 @@ pub(super) fn queue_add_bin(s: &mut Session, params: &Value) -> Result<Value> {
     }
     let (preset, settings) = settings_from_params(s, params, COMMAND)?;
     let dir = match params.get("path") {
-        None | Some(Value::Null) => {
-            let dir = default_export_dir(s);
-            // The browser's project storage cannot create files exclusively; its downloads folder can.
-            if cfg!(target_arch = "wasm32") && !s.services.exclusive_writes(&dir.to_string_lossy()) { PathBuf::from("/exports") } else { dir }
-        }
+        // The browser's project storage cannot create files exclusively; its downloads folder can.
+        None | Some(Value::Null) => only_new_default_dir(s, default_export_dir(s)),
         Some(path) => path
             .as_str()
             .filter(|p| !p.trim().is_empty())

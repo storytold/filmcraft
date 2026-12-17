@@ -259,8 +259,9 @@ progress and stop it:
   number fails and leaves the file as it is when one of its files was made while it waited, also
   one made as the export opens it: it makes its files only where none is. That holds until the
   export has made its file; a retry after that writes its files again, over whatever is there by
-  then. Where the browser cannot add a file only if it is new (`/opfs`), only the check before the
-  export starts is made. A retried versioned export whose file another queued export holds since
+  then. The browser cannot add a file only if it is new in its project storage (`/opfs`): a queued
+  export with an automatic number that the app names itself goes to `/exports` instead, as a bin
+  export does, and a `path` under `/opfs` is refused when it is added. A retried versioned export whose file another queued export holds since
   is refused, not renamed
   (the new name would lose its version ending). A number from 1 to 9999 is used as it is; on a file that is there
   the result's `warnings` say `replaces the existing file <name>`. A name that already ends in a
