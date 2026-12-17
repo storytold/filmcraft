@@ -214,11 +214,21 @@ pub fn stream_display_name(raw: &str) -> Option<String> {
     // control characters (an interior NUL or newline from a container `Name`) never belong
     // in a one-line track label; drop them, then trim the padding at both ends
     let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
-    let name = cleaned.trim();
-    if name.is_empty() || ["SoundHandler", "VideoHandler", "DataHandler", "HintHandler", "Meta Handler"].iter().any(|stock| name.eq_ignore_ascii_case(stock)) {
+    // The bound is applied first, then the result is trimmed and checked again: cutting a long
+    // name can leave trailing padding at the boundary, or turn a longer name into a stock
+    // placeholder ("SoundHandler" followed by spaces cut at the cap). Both must read as
+    // absent, and the function is idempotent on its own output.
+    let bounded: String = cleaned.trim().chars().take(MAX_STREAM_NAME_CHARS).collect();
+    let name = bounded.trim();
+    if name.is_empty() || is_stock_handler_name(name) {
         return None;
     }
-    Some(name.chars().take(MAX_STREAM_NAME_CHARS).collect())
+    Some(name.to_string())
+}
+
+/// Handler names every muxer writes into MP4/MOV tracks: they name no particular stream.
+fn is_stock_handler_name(name: &str) -> bool {
+    ["SoundHandler", "VideoHandler", "DataHandler", "HintHandler", "Meta Handler"].iter().any(|stock| name.eq_ignore_ascii_case(stock))
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -491,6 +501,25 @@ mod importable_tests {
         // a hostile name is cut, not kept whole
         let long = "x".repeat(MAX_STREAM_NAME_CHARS + 10);
         assert_eq!(stream_display_name(&long).unwrap().chars().count(), MAX_STREAM_NAME_CHARS);
+    }
+
+    /// The bound comes before the final trim and stock check: a cut that lands on padding, or
+    /// that turns a longer name into a stock placeholder, reads as absent. And sanitizing twice
+    /// is sanitizing once.
+    #[test]
+    fn stream_display_name_is_idempotent_and_rechecks_the_bounded_value() {
+        let padded_at_cap: String = format!("Mic{}", " ".repeat(MAX_STREAM_NAME_CHARS));
+        let got = stream_display_name(&padded_at_cap).unwrap();
+        assert_eq!(got, "Mic", "the cut cannot expose trailing padding");
+        assert!(!got.ends_with(' '));
+        // "SoundHandler" plus padding cut exactly at the cap is still the stock placeholder.
+        let stock_at_cap: String = format!("SoundHandler{}", " ".repeat(MAX_STREAM_NAME_CHARS));
+        assert_eq!(stream_display_name(&stock_at_cap), None);
+        for input in ["Mic", "  Full Mix\0", &"é".repeat(500), &padded_at_cap, &stock_at_cap, "!!! "] {
+            let once = stream_display_name(input);
+            let twice = once.as_deref().and_then(stream_display_name);
+            assert_eq!(once, twice, "not idempotent for {input:?}");
+        }
     }
 
     #[test]
