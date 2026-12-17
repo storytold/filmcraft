@@ -357,7 +357,7 @@ fn output_stems(path: &str, settings: &ExportSettings) -> Vec<String> {
     paths.iter().filter_map(|path| Path::new(path).file_stem().map(|stem| stem.to_string_lossy().to_lowercase())).collect()
 }
 
-fn opatom_audio_paths(path: &str, settings: &ExportSettings) -> Vec<String> {
+pub(super) fn opatom_audio_paths(path: &str, settings: &ExportSettings) -> Vec<String> {
     if settings.format == Format::MxfOpAtom && settings.has_audio() {
         let channels = settings.resolve(1, 1, Default::default(), 48_000).channels as usize;
         filmcraft_export::opatom_audio_paths(path, channels)
@@ -368,7 +368,7 @@ fn opatom_audio_paths(path: &str, settings: &ExportSettings) -> Vec<String> {
 
 /// Resolve existing symlinks before normalizing the tail, even when the output folder has
 /// not yet been created.
-fn normalized_dir(path: &Path) -> PathBuf {
+pub(super) fn normalized_dir(path: &Path) -> PathBuf {
     use std::path::Component;
 
     let path = if path.as_os_str().is_empty() { Path::new(".") } else { path };

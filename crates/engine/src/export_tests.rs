@@ -2139,6 +2139,137 @@ fn a_finished_automatic_version_can_be_retried() {
     assert_ne!(std::fs::read(&path).unwrap(), b"written before the retry", "the retry wrote its file again");
 }
 
+/// An automatic version number is free only when every file the export writes is: a queued export's caption file, the
+/// channel files of an OP-Atom MXF on disk, and a caption file made while the export waited are all kept.
+#[test]
+fn an_automatic_version_number_needs_every_file_of_the_export_free() {
+    let mut s = demo();
+    s.execute("captions.add", json!({"seconds": 0.0, "durationSeconds": 0.2, "text": "Hello sidecar"})).unwrap();
+    let dir = Scratch::new("version-all-files");
+    // two queued exports of one name in two formats write one caption file name unless their numbers differ
+    let sidecar = |s: &mut Session, name: &str, format: &str| {
+        let mut p = wav(dir.path(name), json!({"captionSidecar": "srt", "versionNumber": true}));
+        p["format"] = json!(format);
+        let added = s.execute("export.queue.add", p).unwrap();
+        let path = added["items"].as_array().unwrap().last().unwrap()["path"].as_str().unwrap().to_string();
+        Path::new(&path).with_extension("srt")
+    };
+    let (first, second) = (sidecar(&mut s, "clip.wav", "wav"), sidecar(&mut s, "clip.aif", "aiff"));
+    assert_ne!(first, second, "the second export took the first one's caption file");
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+
+    // a channel file of an OP-Atom export is there: its number is taken
+    let channel = filmcraft_export::opatom_audio_paths(&dir.path("atom_r1.mxf"), 2).swap_remove(1);
+    std::fs::write(&channel, b"keep").unwrap();
+    let mut p = wav(dir.path("atom.mxf"), json!({"versionNumber": true}));
+    p["format"] = json!("mxf-opatom");
+    let atom = s.execute("export.resolve", p).unwrap();
+    assert!(atom["versionNumber"].as_u64() > Some(1), "{atom}");
+
+    // a caption file made while the export waited is left as it is
+    let added = s.execute("export.queue.add", wav(dir.path("late.wav"), json!({"versionNumber": true, "captionSidecar": "srt"}))).unwrap();
+    let late = Path::new(added["items"][0]["path"].as_str().unwrap()).with_extension("srt");
+    std::fs::write(&late, b"made meanwhile").unwrap();
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert_eq!(std::fs::read(&late).unwrap(), b"made meanwhile");
+    assert_eq!(queue(&mut s)[0]["status"], json!("failed"));
+}
+
+/// Two ways of writing one folder are one folder: queued exports of one name through either take different
+/// automatic numbers, and both are written.
+#[test]
+fn an_automatic_version_number_counts_one_folder_however_it_is_written() {
+    let mut s = demo();
+    let dir = Scratch::new("version-folder-forms");
+    let other = dir.0.join(".").join("clip.wav").to_string_lossy().to_string();
+    s.execute("export.queue.add", wav(dir.path("clip.wav"), json!({"versionNumber": true}))).unwrap();
+    s.execute("export.queue.add", wav(other, json!({"versionNumber": true}))).unwrap();
+    let numbers: Vec<Value> = queue(&mut s).iter().map(|item| item["versionNumber"].clone()).collect();
+    assert_ne!(numbers[0], numbers[1], "{numbers:?}");
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert!(queue(&mut s).iter().all(|item| item["status"] == json!("done")), "{:?}", queue(&mut s));
+}
+
+/// A file made at a queued automatic export's name after the last check, as it is opened, is not written over: the
+/// file is created only if it is not there. A retry checks again.
+#[test]
+fn a_queued_automatic_version_is_created_only_where_no_file_is() {
+    use std::collections::BTreeSet;
+    use std::sync::{Arc, Mutex};
+
+    /// Files of a host that holds the exports itself. `late` names a file another writer makes after every check.
+    #[derive(Default)]
+    struct Host {
+        late: Mutex<Option<String>>,
+        replaced: Mutex<BTreeSet<String>>,
+        created: Mutex<BTreeSet<String>>,
+    }
+    impl crate::Services for Host {
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            if self.created.lock().unwrap().contains(path) { Ok(b"file".to_vec()) } else { Err(std::io::ErrorKind::NotFound.into()) }
+        }
+        fn write_file(&self, path: &str, _: &[u8]) -> std::io::Result<()> {
+            self.replaced.lock().unwrap().insert(path.to_owned());
+            Ok(())
+        }
+        fn write_file_new(&self, path: &str, _: &[u8]) -> std::io::Result<()> {
+            if self.late.lock().unwrap().as_deref() == Some(path) || !self.created.lock().unwrap().insert(path.to_owned()) {
+                return Err(std::io::ErrorKind::AlreadyExists.into());
+            }
+            Ok(())
+        }
+        fn exclusive_writes(&self, _dir: &str) -> bool {
+            true
+        }
+        fn export_in_memory(&self) -> bool {
+            true
+        }
+        fn list_dir(&self, _dir: &str) -> Option<std::io::Result<Vec<String>>> {
+            Some(Ok(Vec::new()))
+        }
+    }
+    let host = Arc::new(Host::default());
+    let mut s = Session::new(host.clone());
+    s.execute("file.newSequence", json!({"name": "Host", "fps": 25, "width": 16, "height": 16, "video": 0, "audio": 1})).unwrap();
+    let name = format!("/exports/late-{}.wav", std::process::id());
+    let added = s.execute("export.queue.add", wav(name, json!({"versionNumber": true}))).unwrap();
+    let (id, path) = (added["added"][0].clone(), added["items"][0]["path"].as_str().unwrap().to_string());
+    *host.late.lock().unwrap() = Some(path.clone());
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert_eq!(queue(&mut s)[0]["status"], json!("failed"), "{:?}", queue(&mut s));
+    s.execute("export.queue.retry", json!({"id": id, "start": true, "wait": true})).unwrap();
+    assert_eq!(queue(&mut s)[0]["status"], json!("failed"), "{:?}", queue(&mut s));
+    assert!(host.replaced.lock().unwrap().is_empty(), "written over: {:?}", host.replaced.lock().unwrap());
+    // with the name free the export is written, and a retry of the finished export writes its own file again
+    *host.late.lock().unwrap() = None;
+    s.execute("export.queue.retry", json!({"id": id, "start": true, "wait": true})).unwrap();
+    assert_eq!(queue(&mut s)[0]["status"], json!("done"), "{:?}", queue(&mut s));
+    assert!(host.created.lock().unwrap().contains(&path));
+    s.execute("export.queue.retry", json!({"id": id, "start": true, "wait": true})).unwrap();
+    assert_eq!(queue(&mut s)[0]["status"], json!("done"), "{:?}", queue(&mut s));
+}
+
+/// A bin export holds its file's plain name; a queued export of that name with a version number writes another file,
+/// so it is queued.
+#[test]
+fn a_versioned_export_of_a_bin_jobs_name_is_queued() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-queue-versioned-name"));
+    let mut s = Session::default();
+    let clip = s.execute("file.newBarsAndTone", json!({"name": "Shot", "width": 64, "height": 36, "seconds": 0.25})).unwrap()["item"].clone();
+    s.execute("file.newSequenceFromClip", json!({"items": [clip.clone()]})).unwrap();
+    let bin = s.execute("file.newBinFromSelection", json!({"items": [clip], "name": "Shots"})).unwrap()["bin"].clone();
+    let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav"})).unwrap();
+    let held = added["items"][0]["path"].as_str().unwrap().to_string();
+    let plain = s.execute("export.queue.add", json!({"path": held, "format": "wav"})).unwrap_err();
+    assert!(plain.to_string().contains("overlaps output reserved by bin export"), "premise: {plain}");
+    for version in [json!(3), json!(true)] {
+        let queued = s.execute("export.queue.add", json!({"path": held, "format": "wav", "versionNumber": version})).unwrap();
+        let path = queued["items"].as_array().unwrap().last().unwrap()["path"].as_str().unwrap().to_string();
+        assert_ne!(path, held, "{queued}");
+    }
+    assert_eq!(queue(&mut s).len(), 3);
+}
+
 /// A name that fits without the version ending and not with it is refused before anything starts, with the reason;
 /// it is not reported as started and then failed when the file is made.
 #[test]
