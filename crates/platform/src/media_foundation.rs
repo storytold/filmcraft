@@ -175,9 +175,9 @@ pub struct MfDecoder {
     /// out (as the software decoder does).
     skip_rasl: bool,
     first: bool,
-    /// The size the MFT declares for its pictures was checked against the stream's (VP8 / VP9 /
-    /// AV1: the picture size is in the bitstream, and a decoder that disagrees would show padding
-    /// or crop).
+    /// The size the MFT declares for its pictures was checked against the stream's (VP8: the
+    /// sample entry's; VP9: the key frame's; AV1: the sequence header's). A decoder that
+    /// disagrees would show padding or crop.
     size_checked: bool,
     /// [`VideoDecoder::flush`] drained the MFT, which then behaves as at the end of a stream: it
     /// only restarts at an IDR picture, the references of the run are gone.
@@ -239,8 +239,9 @@ impl MfDecoder {
         self.mft.as_ref().map_or("", Mft::name)
     }
 
-    /// A VP8 / VP9 / AV1 decoder must output the picture size the bitstream declares (H.264 / HEVC
-    /// decoders report coded or cropped sizes, which the cropping handles).
+    /// A VP8 / VP9 / AV1 decoder must output the stream's picture size: the sample entry's for VP8,
+    /// the one the bitstream declares for VP9 / AV1 (H.264 / HEVC decoders report coded or cropped
+    /// sizes, which the cropping handles).
     fn check_size(&mut self) -> std::result::Result<(), String> {
         self.size_checked = true;
         let (_, _, w, h) = self.geometry.crop;

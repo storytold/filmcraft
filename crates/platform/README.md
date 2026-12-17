@@ -46,11 +46,11 @@ let availability = filmcraft_platform::register(); // Available("VideoToolbox") 
     Windows' own software decoding is never used in place of ours.
   - *Declined up front* (our decoder is used): field-coded H.264, H.264 profiles other than
     Baseline / Main / High, 10-bit H.264, 4:2:2 / 4:4:4 / monochrome, HEVC profiles other than
-    Main / Main Still Picture / Main 10, VP9 profiles 1 / 3 (4:2:2 / 4:4:4 / RGB) and 12-bit, AV1
+    Main / Main Still Picture / Main 10, VP8 other than 8-bit 4:2:0, VP9 profiles 1 / 3 (4:2:2 / 4:4:4 / RGB) and 12-bit, AV1
     profiles 1 / 2 and 12-bit, larger than 8192×8192, no Direct3D 11 video device, no DXVA decoder
-    for the stream on this GPU, no decoder MFT (HEVC, VP9 and AV1 need the *HEVC Video Extensions*,
-    *VP9 Video Extensions* and *AV1 Video Extension* from the Microsoft Store, which the Windows "N"
-    editions and some installs lack). Several GPUs' DXVA lacks AV1 profiles 1 / 2 as well.
+    for the stream on this GPU, no decoder MFT (HEVC needs the *HEVC Video Extensions*, VP8 and VP9 the
+    *VP9 Video Extensions* and AV1 the *AV1 Video Extension* from the Microsoft Store, which the
+    Windows "N" editions and some installs lack). Several GPUs' DXVA lacks AV1 profiles 1 / 2 as well.
   - *VP8, VP9 and AV1* (`codecs::hw::FrameStreamInfo`, `media_foundation/stream.rs`): the container
     sample goes in as it is (a VP8 or VP9 frame or superframe, an AV1 temporal unit; the `av1C`
     sequence header goes first after a seek). The MFT outputs only shown pictures, in presentation

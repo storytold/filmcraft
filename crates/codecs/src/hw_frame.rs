@@ -1,6 +1,6 @@
 //! What a hardware decoder needs to know about a VP8, VP9 or AV1 stream so that it behaves exactly
 //! like our software decoder for it (the frame-coded counterpart of [`crate::hw::NalStreamInfo`]):
-//! codec profile, bit depth and chroma format from the container's `vpcC` / `av1C`, the picture
+//! codec profile, bit depth and chroma format from the container's `vpcC` / `av1C` (fixed for VP8), the picture
 //! size and colour as the software decoder reports them (read from the bitstream the same way),
 //! random-access samples, and in-band changes of the stream's parameters.
 

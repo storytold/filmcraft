@@ -237,7 +237,14 @@ impl Stream {
             Self::Frame(info) => {
                 let base_attrs = info.color.as_ref().map_or_else(Vec::new, |c| color_attrs(c, info.color_assumed));
                 match info.codec {
-                    FrameCodec::Vp8 => Spec { subtype: MFVideoFormat_VP80, label: "VP8", missing: "", size: info.size, format, attrs: Vec::new() },
+                    FrameCodec::Vp8 => Spec {
+                        subtype: MFVideoFormat_VP80,
+                        label: "VP8",
+                        missing: " (the VP9 Video Extensions, which also decode VP8, are not installed)",
+                        size: info.size,
+                        format,
+                        attrs: Vec::new(),
+                    },
                     FrameCodec::Vp9 => Spec {
                         subtype: MFVideoFormat_VP90,
                         label: "VP9",
