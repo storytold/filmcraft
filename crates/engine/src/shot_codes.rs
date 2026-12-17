@@ -253,7 +253,7 @@ mod tests {
     fn inserts_without_renumbering_or_reusing_imported_codes() {
         let s = example();
         let ns = "SHOW-E01";
-        let used = vec!["SHOW-E01-0010".into(), "SHOW-E01-0015".into(), "SHOW-E01-0020".into()];
+        let used: Vec<String> = vec!["SHOW-E01-0010".into(), "SHOW-E01-0015".into(), "SHOW-E01-0020".into()];
         let codes = s.allocate(ns, Some(&used[0]), Some(&used[2]), &used, 2).unwrap();
         assert_eq!(codes, ["SHOW-E01-0013", "SHOW-E01-0017"]);
         let mut with_nested = used.clone();
