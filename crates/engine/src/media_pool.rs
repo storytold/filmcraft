@@ -762,10 +762,18 @@ impl MediaPool {
 
     /// Whether the currently resolved original of `item` reached [`DAMAGED_AFTER`] failures.
     fn original_damaged(&self, p: &Project, item: ItemId, services: &dyn Services) -> bool {
-        let Some(root) = p.resolve_media(item).map(|(root, _, _)| root) else { return false };
-        let Some(original) = self.full_res_source(p, root, services) else { return false };
+        let Some(original) = self.full_res_source(p, item, services) else { return false };
         let key = Arc::as_ptr(&original) as *const () as usize;
-        self.failures.lock().unwrap_or_else(PoisonError::into_inner).get(&(root, key)).is_some_and(|&count| count >= DAMAGED_AFTER)
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner).get(&(item, key)).is_some_and(|&count| count >= DAMAGED_AFTER)
+    }
+
+    /// Whether the cached original of `item` reached [`DAMAGED_AFTER`] failures, without opening
+    /// the original when it is not cached.
+    pub fn original_damaged_cached(&self, p: &Project, item: ItemId) -> bool {
+        let Some(root) = p.resolve_media(item).map(|(root, _, _)| root) else { return false };
+        let Some(original) = self.cached(root) else { return false };
+        let key = Arc::as_ptr(&original) as *const () as usize;
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner).get(&(item, key)).is_some_and(|&count| count >= DAMAGED_AFTER)
     }
 
     /// The proxy the monitors show for `item` in place of its original: the original is recorded

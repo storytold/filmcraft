@@ -18,17 +18,19 @@ impl FilmcraftApp {
     /// Fetch or create the named texture and upload only when `key` changed; `alpha` selects
     /// transparent or opaque conversion. Returns the texture's stable id.
     fn upload_frame(&mut self, ctx: &egui::Context, name: &str, key: FrameKey, img: &frames::Rgba, alpha: bool) -> egui::TextureId {
+        let token = self.frames.result_token(&key);
         let image = || img.color_image(alpha);
-        if let Some((k, tex)) = self.textures.get_mut(name) {
-            if *k != key {
+        if let Some((k, t, tex)) = self.textures.get_mut(name) {
+            if *k != key || *t != token {
                 tex.set(image(), TextureOptions::LINEAR);
                 *k = key;
+                *t = token;
             }
             return tex.id();
         }
         let tex = ctx.load_texture(name, image(), TextureOptions::LINEAR);
         let id = tex.id();
-        self.textures.insert(name.to_string(), (key, tex));
+        self.textures.insert(name.to_string(), (key, token, tex));
         id
     }
 
@@ -41,28 +43,30 @@ impl FilmcraftApp {
         img: &frames::Rgba,
         map: impl FnOnce(&frames::Rgba) -> frames::Rgba,
     ) -> egui::TextureId {
-        if let Some((k, tex)) = self.textures.get_mut(name) {
-            if *k != key {
+        let token = self.frames.result_token(&key);
+        if let Some((k, t, tex)) = self.textures.get_mut(name) {
+            if *k != key || *t != token {
                 let m = map(img);
                 tex.set(egui::ColorImage::from_rgba_unmultiplied([m.w, m.h], &m.px), TextureOptions::LINEAR);
                 *k = key;
+                *t = token;
             }
             return tex.id();
         }
         let m = map(img);
         let tex = ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([m.w, m.h], &m.px), TextureOptions::LINEAR);
         let id = tex.id();
-        self.textures.insert(name.to_string(), (key, tex));
+        self.textures.insert(name.to_string(), (key, token, tex));
         id
     }
 
     pub fn texture_existing(&self, name: &str) -> Option<(egui::TextureId, egui::Vec2)> {
-        self.textures.get(name).map(|(_, t)| (t.id(), t.size_vec2()))
+        self.textures.get(name).map(|(_, _, t)| (t.id(), t.size_vec2()))
     }
 
     /// The frame a named texture shows.
     pub fn texture_key(&self, name: &str) -> Option<FrameKey> {
-        self.textures.get(name).map(|(k, _)| *k)
+        self.textures.get(name).map(|(k, _, _)| *k)
     }
 
     /// The frame whose picture the Program monitor drew last: the frame due at the playhead, or

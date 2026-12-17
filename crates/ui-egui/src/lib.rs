@@ -481,6 +481,7 @@ pub struct GpuState {
     pub compositor: filmcraft_gpu::GpuCompositor,
     pub texture: Option<egui::TextureId>,
     pub last_key: Option<FrameKey>,
+    pub last_generation: Option<u64>,
     pub size: (u32, u32),
     /// Composite time of the last frame (ms).
     pub last_ms: f32,

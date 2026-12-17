@@ -227,6 +227,9 @@ pub fn fetch_unturned(src: &SharedSource, time: Tick, want: f32, stage: Option<&
         let (prev, next) = if settings.method == Method::MotionAdaptive { neighbours(src, time) } else { (None, None) };
         MediaResult::Ok((cur, turns, prev, next))
     })?;
+    if filmcraft_media::cancel::cancelled() {
+        return Err(filmcraft_media::MediaError::Cancelled);
+    }
     Ok((Arc::new(deinterlace(&cur, prev.as_deref(), next.as_deref(), settings)), turns))
 }
 

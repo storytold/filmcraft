@@ -415,9 +415,10 @@ impl GpuPlan {
 /// Finished plans, bounded by count and bytes (oldest use evicted first).
 #[derive(Default)]
 struct PlanCache {
-    map: HashMap<FrameKey, (Arc<GpuPlan>, u64, usize)>,
+    map: HashMap<FrameKey, (Arc<GpuPlan>, u64, usize, u64)>,
     clock: u64,
     bytes: usize,
+    generation: u64,
 }
 
 impl PlanCache {
@@ -427,7 +428,7 @@ impl PlanCache {
     fn get(&mut self, k: &FrameKey) -> Option<Arc<GpuPlan>> {
         self.clock += 1;
         let clock = self.clock;
-        self.map.get_mut(k).map(|(p, used, _)| {
+        self.map.get_mut(k).map(|(p, used, _, _)| {
             *used = clock;
             p.clone()
         })
@@ -435,9 +436,10 @@ impl PlanCache {
 
     fn insert(&mut self, k: FrameKey, p: GpuPlan) {
         self.clock += 1;
+        self.generation += 1;
         let b = p.bytes();
         self.bytes += b;
-        if let Some((_, _, old)) = self.map.insert(k, (Arc::new(p), self.clock, b)) {
+        if let Some((_, _, old, _)) = self.map.insert(k, (Arc::new(p), self.clock, b, self.generation)) {
             self.bytes -= old;
         }
         if self.map.len() > Self::MAX || self.bytes > Self::BUDGET {
@@ -537,10 +539,11 @@ impl Playing {
 }
 
 struct Cache {
-    map: HashMap<FrameKey, (Arc<Rgba>, u64)>,
+    map: HashMap<FrameKey, (Arc<Rgba>, u64, u64)>,
     bytes: usize,
     budget: usize,
     clock: u64,
+    generation: u64,
     /// The frames last asked for on screen ([`FrameServer::request`] at `prio` 0, and
     /// [`FrameServer::request_shown`]), newest first.
     /// They are never evicted and don't count against the budget: a frame larger than the budget,
@@ -555,8 +558,9 @@ struct Cache {
 impl Cache {
     fn insert(&mut self, k: FrameKey, v: Arc<Rgba>) {
         self.clock += 1;
+        self.generation += 1;
         self.bytes += v.px.len();
-        if let Some((old, _)) = self.map.insert(k, (v, self.clock)) {
+        if let Some((old, _, _)) = self.map.insert(k, (v, self.clock, self.generation)) {
             self.bytes -= old.px.len();
         }
         self.evict();
@@ -573,10 +577,10 @@ impl Cache {
             protected.extend(p.kept(self.map.keys()));
         }
         protected.extend(self.stand_ins());
-        let kept: usize = protected.iter().filter_map(|k| self.map.get(k)).map(|(v, _)| v.px.len()).sum();
+        let kept: usize = protected.iter().filter_map(|k| self.map.get(k)).map(|(v, _, _)| v.px.len()).sum();
         if self.bytes > self.budget + kept {
             let mut all: Vec<(u64, FrameKey, usize)> =
-                self.map.iter().filter(|(k, _)| !protected.contains(k)).map(|(k, (v, s))| (*s, *k, v.px.len())).collect();
+                self.map.iter().filter(|(k, _)| !protected.contains(k)).map(|(k, (v, s, _))| (*s, *k, v.px.len())).collect();
             all.sort_unstable_by_key(|x| x.0);
             for (_, k, b) in all {
                 if self.bytes <= self.budget * 8 / 10 + kept {
@@ -597,7 +601,7 @@ impl Cache {
         let picture = |k: &FrameKey| (k.target, k.size, k.draft);
         let ready: Vec<_> = self.on_screen.iter().filter(|k| self.map.contains_key(k)).map(picture).collect();
         let waiting: HashSet<_> = self.on_screen.iter().map(picture).filter(|p| !ready.contains(p)).collect();
-        let newest = |p: &_| self.map.iter().filter(|(k, _)| picture(k) == *p).max_by_key(|(k, (_, clock))| (k.revision, *clock)).map(|(k, _)| *k);
+        let newest = |p: &_| self.map.iter().filter(|(k, _)| picture(k) == *p).max_by_key(|(k, (_, clock, _))| (k.revision, *clock)).map(|(k, _)| *k);
         waiting.iter().filter_map(newest).collect()
     }
 
@@ -820,7 +824,7 @@ impl FrameServer {
         let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
         c.budget = bytes.max(16 << 20);
         if c.bytes > c.budget
-            && let Some((k, v)) = c.map.iter().next().map(|(k, (v, _))| (*k, v.clone()))
+            && let Some((k, v)) = c.map.iter().next().map(|(k, (v, _, _))| (*k, v.clone()))
         {
             // re-inserting an entry runs the eviction pass
             c.insert(k, v);
@@ -840,7 +844,15 @@ impl FrameServer {
         let shared = Arc::new(Shared {
             queue: Mutex::new(VecDeque::new()),
             cv: Condvar::new(),
-            done: Mutex::new(Cache { map: HashMap::new(), bytes: 0, budget: 768 << 20, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() }),
+            done: Mutex::new(Cache {
+                map: HashMap::new(),
+                bytes: 0,
+                budget: 768 << 20,
+                clock: 0,
+                generation: 0,
+                on_screen: VecDeque::new(),
+                playing: VecDeque::new(),
+            }),
             plans: Mutex::new(PlanCache::default()),
             provisional: Mutex::new(HashSet::new()),
             in_flight: Mutex::new(Vec::new()),
@@ -929,10 +941,19 @@ impl FrameServer {
         let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
         c.clock += 1;
         let clock = c.clock;
-        c.map.get_mut(k).map(|(v, s)| {
+        c.map.get_mut(k).map(|(v, s, _)| {
             *s = clock;
             v.clone()
         })
+    }
+
+    /// Identity of the cached result for `k`: it changes when a final result replaces a
+    /// provisional one with the same key.
+    pub fn result_token(&self, k: &FrameKey) -> Option<u64> {
+        match k.target {
+            Target::SequencePlan(..) => self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.get(k).map(|(_, _, _, token)| *token),
+            _ => self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).map.get(k).map(|(_, _, token)| *token),
+        }
     }
 
     pub fn get_plan(&self, k: &FrameKey) -> Option<Arc<GpuPlan>> {
@@ -1033,6 +1054,7 @@ impl FrameServer {
     fn request_job(&self, request: FrameRequest<'_>) {
         let FrameRequest { key, time, scale, project, priority: prio, prefetch, scrub, mut catch_up, view, shown } = request;
         let hit = || self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_hits += 1;
+        let provisional = self.shared.provisional.lock().unwrap_or_else(PoisonError::into_inner).contains(&key);
         let cached = {
             let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
             c.drop_stopped(Instant::now());
@@ -1042,9 +1064,9 @@ impl FrameServer {
             if shown && !prefetch {
                 c.show(key);
             }
-            c.map.contains_key(&key)
+            !provisional && c.map.contains_key(&key)
         };
-        let cached = cached || self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key);
+        let cached = cached || (!provisional && self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key));
         if cached && !scrub {
             hit();
             return;
@@ -1955,7 +1977,7 @@ mod tests {
         // one by the time it is cached. The monitor shows those meanwhile, so a frame larger than
         // the budget must stay cached until the playhead passes it.
         let budget = 100;
-        let mut cache = Cache { map: Default::default(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
+        let mut cache = Cache { map: Default::default(), bytes: 0, budget, clock: 0, generation: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
         let key = |frame, revision| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision, draft: false };
         let rgba = || Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] });
         let now = 500;
@@ -1998,7 +2020,7 @@ mod tests {
         // Each takes longer to render than the cache remembers passes, and is larger than the
         // budget: the monitor shows the last one ready, so it stays until a newer one is.
         let budget = 100;
-        let mut cache = Cache { map: Default::default(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
+        let mut cache = Cache { map: Default::default(), bytes: 0, budget, clock: 0, generation: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
         let key = |item, revision| FrameKey { target: Target::Item(ItemId(item)), frame: 10, size: 1000, revision, draft: false };
         let rgba = || Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] });
         let late = ON_SCREEN_KEPT as u64 + 4;

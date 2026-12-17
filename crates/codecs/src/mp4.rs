@@ -196,7 +196,7 @@ fn hdr_metadata(md: Option<&filmcraft_isobmff::MasteringDisplay>, cll: Option<(u
 /// samples. `None` (the whole picture is shown) when it is the whole picture or makes no sense: a
 /// zero denominator, an empty or larger-than-the-picture size, a rectangle outside the picture.
 /// [`VideoFrame::cropped`] moves an odd corner onto the chroma grid.
-fn clean_aperture(c: CleanAperture, (w, h): (u32, u32)) -> Option<Region> {
+fn clean_aperture(c: &CleanAperture, (w, h): (u32, u32)) -> Option<Region> {
     let q = |(n, d): (u32, u32)| (d != 0).then(|| f64::from(n) / f64::from(d));
     let qs = |(n, d): (i32, u32)| (d != 0).then(|| f64::from(n) / f64::from(d));
     let (cw, ch, dx, dy) = (q(c.width)?.round(), q(c.height)?.round(), qs(c.horiz_offset)?, qs(c.vert_offset)?);
@@ -211,6 +211,11 @@ fn clean_aperture(c: CleanAperture, (w, h): (u32, u32)) -> Option<Region> {
     }
     let r = Region { x: x as usize, y: y as usize, w: cw as usize, h: ch as usize };
     (!r.is_full(w as usize, h as usize)).then_some(r)
+}
+
+/// Whether a clean aperture changes the decoded picture of a `w`×`h` coded frame.
+pub fn clean_aperture_crops(c: &CleanAperture, size: (u32, u32)) -> bool {
+    clean_aperture(c, size).is_some()
 }
 
 /// The clean aperture of interlaced media moved up onto the field grid: a start on an odd row would
@@ -297,7 +302,7 @@ impl Mp4Source {
                 Some(Ok(n)) if n.crop.2 > 0 && n.crop.3 > 0 => (n.crop.2, n.crop.3),
                 _ => (w, h),
             };
-            aperture = vp.clean_aperture.and_then(|c| clean_aperture(c, (w, h)));
+            aperture = vp.clean_aperture.and_then(|c| clean_aperture(&c, (w, h)));
             let (w, h) = aperture.map_or((w, h), |r| (r.w as u32, r.h as u32));
             // A rate that rounds to zero (one sample per huge duration) can't be divided by.
             let rate = nominal_rate(t.timescale, &t.samples).unwrap_or_default();

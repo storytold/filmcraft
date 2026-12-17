@@ -214,7 +214,9 @@ fn deinterlace_status_of(s: &Session, clip: ClipId, item: &filmcraft_project::Tr
     // the original is missing or damaged and its proxy is what the monitors show: no stage there
     let mut proxy_unknown = false;
     if st.active {
-        if s.media.monitor_bypass(&s.project, item.item, &*s.services, true).is_some() {
+        let bypassed = s.media.proxy_standing_in(&s.project, item.item, &*s.services, false).is_some()
+            || (s.media.original_damaged_cached(&s.project, item.item) && s.media.has_current_proxy(&s.project, item.item));
+        if bypassed {
             st.bypassed_for_proxy();
         } else if s.media.has_current_proxy(&s.project, item.item) && !original_is_known(s, item.item, opened.as_ref()) {
             // the original was never read here, and reading it to answer would open a file for a
