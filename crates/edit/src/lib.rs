@@ -1226,14 +1226,29 @@ pub fn slide_items(seq: &mut Sequence, clips: &[ClipId], delta: Tick, ctx: &mut 
     // frames (sound trimmed apart with Alt), stops the whole group on the frame inside it, so the picture and the
     // neighbours' cuts stay on the grid.
     if let Some(at) = picture_start(seq, clips) {
-        d = whole_frames_from(seq.settings.frame_rate, at, d);
-        // a clip whose limit does not shrink with the delta (an Out already past its media) would move by another
-        // amount: then nothing moves, so the group keeps its sync
-        for c in clips {
-            if d != Tick::ZERO && slide(&mut seq.clone(), *c, d, ctx)? != d {
-                d = Tick::ZERO;
+        let rate = seq.settings.frame_rate;
+        d = whole_frames_from(rate, at, d);
+        // the limits above are in ticks from the picture's start: at a rate whose frames are not whole ticks, an edge
+        // that lands as many frames on can need a tick past one, and then the group stops a frame sooner
+        for _ in 0..2 {
+            if d == Tick::ZERO {
+                return Ok(d);
             }
+            // a clip whose limit does not shrink with the delta (an Out already past its media) would move by another
+            // amount: then nothing moves, so the group keeps its sync
+            for c in clips {
+                if slide(&mut seq.clone(), *c, d, ctx)? != d {
+                    return Ok(Tick::ZERO);
+                }
+            }
+            let mut work = seq.clone();
+            if slide_on_frames(&mut work, clips, at, d, ctx)? {
+                *seq = work;
+                return Ok(d);
+            }
+            d = whole_frames_from(rate, at, d - Tick(d.0.signum()));
         }
+        return Ok(Tick::ZERO);
     }
     if d != Tick::ZERO {
         for c in clips {
@@ -1241,6 +1256,56 @@ pub fn slide_items(seq: &mut Sequence, clips: &[ClipId], delta: Tick, ctx: &mut 
         }
     }
     Ok(d)
+}
+
+/// Slides `clips` by `d`, whole frames from the picture's start `at`, then lands every picture edge that stood on a
+/// frame (and every edge of the group on the same tick, linked sound) as many frames on. At a rate whose frames are
+/// not whole ticks one delta in ticks can end a picture a tick off a frame: that edge's cut then moves the tick on.
+/// False when a clip or an edge cannot move that far.
+fn slide_on_frames(seq: &mut Sequence, clips: &[ClipId], at: Tick, d: Tick, ctx: &mut EditCtx) -> Result<bool> {
+    let rate = seq.settings.frame_rate;
+    let edges: Vec<(ClipId, Tick, Tick, bool)> = clips
+        .iter()
+        .filter_map(|c| seq.find_item(*c).map(|(t, it)| (*c, it.start, it.end(), seq.track(t).is_some_and(|t| t.kind != TrackKind::Audio))))
+        .collect();
+    let on_frames: Vec<Tick> = edges.iter().filter(|e| e.3).flat_map(|e| [e.1, e.2]).filter(|&e| rate.snap(e) == e).collect();
+    for c in clips {
+        if slide(seq, *c, d, ctx)? != d {
+            return Ok(false);
+        }
+    }
+    // a picture start between two frames moves by frame lengths: its edges were not on the grid
+    if rate.snap(at) != at {
+        return Ok(true);
+    }
+    let frames = rate.frame_at(Tick(at.0.saturating_add(d.0))).saturating_sub(rate.frame_at(at));
+    for (c, start, end, _) in edges {
+        for (edge, was) in [(Edge::In, start), (Edge::Out, end)] {
+            if on_frames.contains(&was) && !land_edge(seq, c, edge, rate.tick_of(rate.frame_at(was).saturating_add(frames)), ctx)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Moves `edge` of `clip` to `to`: the cut with the clip next to it rolls, an edge with no clip next to it trims into
+/// the gap. False when it cannot get there.
+fn land_edge(seq: &mut Sequence, clip: ClipId, edge: Edge, to: Tick, ctx: &mut EditCtx) -> Result<bool> {
+    let (tid, it) = seq.find_item(clip).ok_or(EditError::NoItem(clip))?;
+    let now = if edge == Edge::In { it.start } else { it.end() };
+    let r = to - now;
+    if r == Tick::ZERO {
+        return Ok(true);
+    }
+    let tr = seq.track(tid).ok_or(EditError::NoTrack(tid))?;
+    let touching = tr.items.iter().find(|n| n.id != clip && if edge == Edge::In { n.end() == now } else { n.start == now }).map(|n| n.id);
+    let moved = match (edge, touching) {
+        (Edge::In, Some(prev)) => roll(seq, prev, clip, r, ctx)?,
+        (Edge::Out, Some(next)) => roll(seq, clip, next, r, ctx)?,
+        (_, None) => trim(seq, clip, edge, TrimMode::Regular, r, ctx)?,
+    };
+    Ok(moved == r)
 }
 
 /// Where the first clip of `clips` that is not sound starts: the edge a slide of the group counts its frames from.

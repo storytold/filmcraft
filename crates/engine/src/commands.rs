@@ -812,14 +812,14 @@ pub(crate) fn slip_together(q: &mut filmcraft_project::Sequence, ctx: &mut edit:
         return Err(edit::EditError::Locked.into());
     }
     // held back by a media end, a group with picture stops on a whole frame: the first picture's
-    // scaled delta is cut toward zero to whole frames (inside every clip's limit), and every member
-    // takes the same scale, so the picture's source In stays on its frames and linked sound, at any
-    // speed, stops with it
+    // scaled delta is cut toward zero to the last whole frame inside it, counted from the picture's
+    // source In (inside every clip's limit), and every member takes the same scale, so the
+    // picture's source In stays on its frames and linked sound, at any speed, stops with it
     if scale < 1.0
-        && let Some((_, lead)) = deltas.iter().find(|(c, d)| d.0 != 0 && !audio_only(q, std::iter::once(*c)) && open(q, *c))
+        && let Some((at, lead)) = deltas.iter().filter(|(_, d)| d.0 != 0).find_map(|(c, d)| picture_source_in(q, std::iter::once(*c)).map(|at| (at, *d)))
     {
         let scaled = Tick((lead.0 as f64 * scale).round() as i64);
-        scale = frames_toward_zero(q.settings.frame_rate, scaled).0 as f64 / lead.0 as f64;
+        scale = edit::whole_frames_from(q.settings.frame_rate, at, scaled).0 as f64 / lead.0 as f64;
     }
     for (c, d) in deltas {
         let dd = if scale < 1.0 { Tick((d.0 as f64 * scale).round() as i64) } else { *d };
@@ -844,25 +844,31 @@ pub(crate) fn slip_linked(q: &mut filmcraft_project::Sequence, ctx: &mut edit::E
 
 /// The media delta [`slip_linked`] applies to `clips`: whole sequence frames unless every one of
 /// them is sound, so a picture's source In stays on its frames and linked sound moves the same
-/// (the Timeline snaps a drag the same way); sound alone slips between frames.
+/// (the Timeline snaps a drag the same way); sound alone slips between frames. The frames are
+/// counted from the picture's source In: the delta takes it to the frame nearest where `delta`
+/// would, also at a rate whose frames are not whole ticks.
 pub(crate) fn slip_step(q: &filmcraft_project::Sequence, clips: &[ClipId], delta: Tick) -> Tick {
-    if audio_only(q, clips.iter().copied()) { delta } else { q.settings.frame_rate.snap_nearest(delta) }
+    let rate = q.settings.frame_rate;
+    match picture_source_in(q, clips.iter().copied()) {
+        None => delta,
+        Some(at) if rate.snap(at) == at => Tick(rate.snap_nearest(Tick(at.0.saturating_add(delta.0))).0.saturating_sub(at.0)),
+        // a source In between two frames moves by whole frame lengths
+        Some(_) => rate.snap_nearest(delta),
+    }
 }
 
-/// Whether every clip of `clips` that an edit can change (one on an unlocked track) is on an
-/// audio track: a locked picture stays where it is, so it does not hold its sound to frames.
-fn audio_only(q: &filmcraft_project::Sequence, mut clips: impl Iterator<Item = ClipId>) -> bool {
-    clips.all(|c| !open(q, c) || q.find_item(c).and_then(|(t, _)| q.track(t)).is_some_and(|t| t.kind == TrackKind::Audio))
+/// The source In of the first clip of `clips` that an edit can change (one on an unlocked track)
+/// and that is not on an audio track: none when they are all sound, and a locked picture stays
+/// where it is, so it does not hold its sound to frames.
+fn picture_source_in(q: &filmcraft_project::Sequence, clips: impl Iterator<Item = ClipId>) -> Option<Tick> {
+    clips
+        .filter(|c| open(q, *c))
+        .find_map(|c| q.find_item(c).filter(|(t, _)| q.track(*t).is_some_and(|t| t.kind != TrackKind::Audio)).map(|(_, it)| it.source_in))
 }
 
 /// Whether `clip` is in the sequence on a track that is not locked.
 fn open(q: &filmcraft_project::Sequence, clip: ClipId) -> bool {
     q.find_item(clip).and_then(|(t, _)| q.track(t)).is_some_and(|t| !t.locked)
-}
-
-/// `t` cut toward zero to whole frames of `rate`.
-fn frames_toward_zero(rate: FrameRate, t: Tick) -> Tick {
-    if t.0 < 0 { -rate.snap(Tick(t.0.saturating_neg())) } else { rate.snap(t) }
 }
 
 /// The media delta of `timeline.slip` / `timeline.slipPreview`: `delta` ticks, else `deltaFrames`

@@ -394,3 +394,55 @@ fn a_locked_picture_does_not_hold_its_sound_to_frames() {
     assert_eq!(clip(&s, a).source_in.0 - a0, fr / 3, "the sound slips by the delta asked");
     assert_eq!(clip(&s, v).source_in.0, v0, "the locked picture stays");
 }
+
+/// A linked pair in a 23 fps sequence (a rate whose frames are not whole ticks), the picture's
+/// source In on sequence frame `frame` and the sound's at `sound_in`, unlinked edits off afterwards.
+fn pair_at_23_fps(frame: i64, sound_in: Tick) -> (Session, u64, u64) {
+    let rate = filmcraft_time::FrameRate::new(23, 1);
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "Slip"})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Sequence", "fps": 25, "video": 1, "audio": 1, "width": 16, "height": 16})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().settings.frame_rate = rate;
+    let r = s.execute("file.newOfflineFile", json!({"name": "Media", "seconds": 8, "fps": 23, "video": true, "audio": true})).unwrap();
+    let item = r["item"].as_u64().unwrap();
+    let r = s
+        .execute(
+            "timeline.place",
+            json!({"item": item, "track": "V1", "audioTrack": "A1", "time": 0, "sourceIn": rate.tick_of(frame).0, "duration": rate.tick_of(46).0}),
+        )
+        .unwrap();
+    let (v, a) = (r["clips"][0].as_u64().unwrap(), r["clips"][1].as_u64().unwrap());
+    // the sound's source In on its own
+    s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+    s.execute("timeline.slip", json!({"clip": a, "delta": (sound_in - clip(&s, a).source_in).0})).unwrap();
+    assert_eq!(clip(&s, a).source_in, sound_in, "the sound slipped on its own");
+    s.execute("sequence.linkedSelection", json!({"on": true})).unwrap();
+    (s, v, a)
+}
+
+/// At a rate whose frames are not whole ticks, a linked slip lands the picture's source In on the
+/// frame counted from where it stands, the sound moving with it: whole frame lengths rounded to
+/// ticks, from frame 24, end a tick off frame 23 or frame 25. A slip held back by the sound's head
+/// stops on the frame inside the limit, not a tick before it. The preview shows the same.
+#[test]
+fn a_linked_slip_at_a_rate_whose_frames_are_not_whole_ticks_lands_the_picture_on_frames() {
+    let rate = filmcraft_time::FrameRate::new(23, 1);
+    let cases = [
+        // (picture source In frame, sound source In, frames asked, picture source In frame after)
+        (24, rate.tick_of(24), -1, 23),
+        (24, rate.tick_of(24), 1, 25),
+        // the sound has a frame and a half of head: the slip stops on frame 24, one frame back
+        (25, Tick(rate.tick_of(3).0 / 2), -5, 24),
+    ];
+    for (from, sound_in, frames, to) in cases {
+        let (mut s, v, a) = pair_at_23_fps(from, sound_in);
+        let (v0, a0) = (clip(&s, v).source_in, clip(&s, a).source_in);
+        let p = preview(&mut s, v, frames);
+        s.execute("timeline.slip", json!({"clip": v, "deltaFrames": frames})).unwrap();
+        let (vin, ain) = (clip(&s, v).source_in, clip(&s, a).source_in);
+        assert_eq!(vin, rate.tick_of(to), "{frames} frames from frame {from}: the picture's source In lands on frame {to}");
+        assert_eq!(ain - a0, vin - v0, "{frames} frames from frame {from}: the sound moves with its picture");
+        assert_eq!(source_ins(&p), committed(&s, v, a), "{frames} frames from frame {from}: the preview shows what the slip commits");
+    }
+}

@@ -277,24 +277,34 @@ fn a_slide_between_two_frames_keeps_the_picture_on_frames() {
     }
 }
 
+/// 23 fps: a rate whose frames are not whole ticks (one frame length rounded to ticks, added to a frame, can end a
+/// tick short of the next frame or past it).
+fn at_23_fps() -> filmcraft_time::FrameRate {
+    filmcraft_time::FrameRate::new(23, 1)
+}
+
+/// Three consecutive 23-frame A/V clips (picture on V1, linked sound on A1) in a 23 fps sequence.
+fn three_at_23_fps(s: &mut Session) -> [(ClipId, ClipId); 3] {
+    let rate = at_23_fps();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Roll", "video": 1, "audio": 1})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().settings.frame_rate = rate;
+    let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+    for n in 0..3 {
+        s.execute("timeline.place", json!({"item": item.0, "frame": 23 * n, "sourceIn": rate.tick_of(23).0, "duration": rate.tick_of(23).0})).unwrap();
+    }
+    let q = s.active_sequence().unwrap();
+    std::array::from_fn(|n| (q.video_tracks[0].items[n].id, q.audio_tracks[0].items[n].id))
+}
+
 /// At a rate whose frames are not whole ticks (23 fps), a roll or slide of a picture by whole frames lands its cut on
 /// the frame asked for, counted from where the cut stands: a frame length rounded to ticks, added to a frame, can end
 /// one tick short of the next frame or past it.
 #[test]
 fn rolls_and_slides_land_on_frames_at_a_rate_whose_frames_are_not_whole_ticks() {
-    let rate = filmcraft_time::FrameRate::new(23, 1);
-    let three = |s: &mut Session| -> [(ClipId, ClipId); 3] {
-        s.execute("file.openDemoProject", json!({})).unwrap();
-        s.execute("file.newSequence", json!({"name": "Roll", "video": 1, "audio": 1})).unwrap();
-        let seq = s.state.active_sequence.unwrap();
-        std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().settings.frame_rate = rate;
-        let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
-        for n in 0..3 {
-            s.execute("timeline.place", json!({"item": item.0, "frame": 23 * n, "sourceIn": rate.tick_of(23).0, "duration": rate.tick_of(23).0})).unwrap();
-        }
-        let q = s.active_sequence().unwrap();
-        std::array::from_fn(|n| (q.video_tracks[0].items[n].id, q.audio_tracks[0].items[n].id))
-    };
+    let rate = at_23_fps();
+    let three = three_at_23_fps;
     // the picture at the sequence start slides one frame later
     let mut s = Session::default();
     let [(v0, _), ..] = three(&mut s);
@@ -334,5 +344,29 @@ fn rolls_and_slides_land_on_frames_at_a_rate_whose_frames_are_not_whole_ticks() 
         run(&mut s, v0, v1, -1);
         assert_eq!(range(&s, v1).0, rate.tick_of(23), "{edit}: one frame back lands on frame 23 again");
         assert_eq!(range(&s, a1).0, range(&s, v1).0, "{edit}: the sound stays with the picture");
+    }
+}
+
+/// At 23 fps a picture whose two edges are not a whole number of seconds apart slides with both edges on frames: one
+/// delta in ticks that lands its start on the frame asked for can end it a tick off a frame, and the cut after it
+/// with it. Its linked sound keeps both cuts with the picture's.
+#[test]
+fn a_slide_at_a_rate_whose_frames_are_not_whole_ticks_keeps_both_picture_edges_on_frames() {
+    let rate = at_23_fps();
+    for frames in [1, -1, 5, -5] {
+        let mut s = Session::default();
+        let [(v0, a0), (v1, a1), (v2, a2)] = three_at_23_fps(&mut s);
+        // the middle picture from frame 24 to frame 46: 22 frames, not a whole second
+        s.execute("timeline.roll", json!({"left": v0.0, "right": v1.0, "deltaFrames": 1})).unwrap();
+        let (start, end) = range(&s, v1);
+        assert_eq!((start, end), (rate.tick_of(24), rate.tick_of(46)), "the middle picture spans frames 24 to 46");
+        s.execute("timeline.slide", json!({"clip": v1.0, "deltaFrames": frames})).unwrap();
+        assert_eq!(range(&s, v1).0, rate.tick_of(24 + frames), "{frames}: the picture's start lands on the frame asked for");
+        assert_eq!(range(&s, v1).1, rate.tick_of(46 + frames), "{frames}: the picture's end lands on a frame, as many frames on");
+        for edge in [range(&s, v0).1, range(&s, v2).0] {
+            assert_eq!(rate.snap(edge), edge, "{frames}: the neighbours' cuts stay on frames");
+        }
+        assert_eq!((range(&s, a0).1, range(&s, a1).0), (range(&s, v0).1, range(&s, v1).0), "{frames}: the sound's first cut stays with the picture's");
+        assert_eq!((range(&s, a1).1, range(&s, a2).0), (range(&s, v1).1, range(&s, v2).0), "{frames}: the sound's second cut stays with the picture's");
     }
 }
