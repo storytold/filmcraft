@@ -1274,14 +1274,16 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
             d = x;
         }
     }
-    // A picture in the group stands on frames: a delta asked between two frames, or a partner's limit between two
-    // frames (sound trimmed apart with Alt), stops the whole group on the frame inside it, so the picture's edge stays
-    // on the grid and its sound keeps its offset.
-    let picture = clips.iter().find_map(|c| seq.find_item(*c).filter(|(t, _)| seq.track(*t).is_some_and(|t| t.kind != TrackKind::Audio)));
-    if let Some((_, it)) = picture {
-        let at = if edge == Edge::In { it.start } else { it.end() };
-        d = frames_toward_zero(seq.settings.frame_rate, at, d);
-    }
+    // Pictures in the group stand on frames: a delta asked between two frames, or a partner's limit between two
+    // frames (sound trimmed apart with Alt), stops the whole group on the frame inside it where every picture's edge
+    // is on a frame (two linked pictures), so the pictures stay on the grid and the sound keeps its offset.
+    let pictures: Vec<Tick> = clips
+        .iter()
+        .filter_map(|c| seq.find_item(*c))
+        .filter(|(t, _)| seq.track(*t).is_some_and(|t| t.kind != TrackKind::Audio))
+        .map(|(_, it)| if edge == Edge::In { it.start } else { it.end() })
+        .collect();
+    d = frames_toward_zero(seq.settings.frame_rate, &pictures, d);
     if d == Tick::ZERO {
         // Recomputing from rounded source ticks can change the rate without moving either edge.
         return seq.find_item(last).map(|(_, it)| it.speed.abs()).ok_or(EditError::NoItem(last));
@@ -1306,15 +1308,31 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
     Ok(speed)
 }
 
-/// `d` cut toward zero so that an edge at `at` moved by it lands on a frame boundary of `rate`
-/// (the boundaries `tick_of` gives, also at rates whose frame is no whole number of ticks); zero
-/// when no boundary lies between.
-fn frames_toward_zero(rate: filmcraft_time::FrameRate, at: Tick, d: Tick) -> Tick {
+/// `d` cut toward zero so that the picture edges in `edges`, moved by it, land on frame boundaries
+/// of `rate` (the boundaries `tick_of` gives). At a rate whose frame is no whole number of ticks,
+/// one whole-frame delta can put one edge on a boundary and another a tick before one, so every
+/// edge already on a boundary is checked, and the first of them (else the first edge) is the one
+/// moved to a boundary. `d` as it is with no edges; zero when no such delta lies between.
+fn frames_toward_zero(rate: filmcraft_time::FrameRate, edges: &[Tick], d: Tick) -> Tick {
+    let on_grid = |t: Tick| rate.snap(t) == t;
+    let Some(&at) = edges.iter().find(|e| on_grid(**e)).or(edges.first()) else {
+        return d;
+    };
     let to = Tick(at.0.saturating_add(d.0));
     let down = rate.snap(to);
-    let on = if d.0 >= 0 || down == to { down } else { rate.tick_of(rate.frame_at(to).saturating_add(1)) };
-    let moved = Tick(on.0.saturating_sub(at.0));
-    if moved.0.signum() == d.0.signum() { moved } else { Tick::ZERO }
+    let mut on = if d.0 >= 0 || down == to { down } else { rate.tick_of(rate.frame_at(to).saturating_add(1)) };
+    loop {
+        let moved = Tick(on.0.saturating_sub(at.0));
+        if moved.0.signum() != d.0.signum() || moved == Tick::ZERO {
+            return Tick::ZERO;
+        }
+        if edges.iter().filter(|e| on_grid(**e)).all(|e| on_grid(Tick(e.0.saturating_add(moved.0)))) {
+            return moved;
+        }
+        // one frame nearer the edge: each step nears it, so the loop ends at the edge at the latest
+        let f = rate.frame_at(on);
+        on = rate.tick_of(if d.0 > 0 { f.saturating_sub(1) } else { f.saturating_add(1) });
+    }
 }
 
 /// Set speed/duration (Clip ▸ Speed/Duration…). `ripple` shifts following material.

@@ -116,3 +116,35 @@ fn a_linked_rate_stretch_held_by_a_split_sound_stops_the_picture_on_a_frame() {
     assert_eq!(end(&s, video) - end(&s, sound), offset, "the sound keeps its offset from the picture");
     assert!(state(&s, sound).1 >= rate.frame_duration(), "the sound keeps at least a frame");
 }
+
+/// Two pictures linked to each other (a picture-only selection linked) take one delta in a rate stretch, and at a rate
+/// whose frame is no whole number of ticks (13 fps) a delta that puts one picture's edge on a frame can put the other's
+/// a tick before one: the stretch stops at the frame where both pictures' edges are on frames.
+#[test]
+fn a_rate_stretch_of_two_linked_pictures_keeps_both_on_frames() {
+    for (first, second) in [(55, 48), (48, 55)] {
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.execute("file.newSequence", json!({"name": "Two pictures", "video": 2, "audio": 1, "fps": 13.0})).unwrap();
+        let rate = s.sequence_rate();
+        let item = s.project.items.values().find(|i| i.has_video() && !i.has_audio() && i.as_media().is_some()).unwrap().id;
+        let place = |s: &mut Session, track: &str, frames: i64| {
+            s.execute("timeline.place", json!({"item": item.0, "track": track, "frame": 0, "duration": rate.tick_of(frames).0})).unwrap()["clips"][0]
+                .as_u64()
+                .map(ClipId)
+                .unwrap()
+        };
+        let (a, b) = (place(&mut s, "V1", first), place(&mut s, "V2", second));
+        s.execute("clip.link", json!({"clips": [a.0, b.0]})).unwrap();
+        let delta = rate.tick_of(10) + Tick(rate.frame_duration().0 / 3);
+        let (a0, b0) = (state(&s, a), state(&s, b));
+        s.execute("timeline.rateStretch", json!({"clip": a.0, "edge": "out", "delta": delta.0})).unwrap();
+        let what = format!("{first} and {second} frames");
+        let (a1, b1) = (state(&s, a), state(&s, b));
+        assert!(a1.1 > a0.1 && a1.1 - a0.1 <= delta, "{what}: the pictures are stretched, by no more than asked");
+        assert_eq!(b1.1 - b0.1, a1.1 - a0.1, "{what}: both pictures take one delta");
+        for (x, name) in [(a1, "first"), (b1, "second")] {
+            assert_eq!(rate.snap(x.0 + x.1), x.0 + x.1, "{what}: the {name} picture ends on a frame");
+        }
+    }
+}
