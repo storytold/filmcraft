@@ -936,6 +936,23 @@ fn copy_for_ingest(s: &mut Session, item: ItemId, path: &str, dir: &Path) -> Res
     Ok(out_s)
 }
 
+/// Before a waited import whose ingest starts a proxy or transcode job: let the media jobs already
+/// queued finish, and apply them, each in its own undo step. The ingest job would run after them
+/// anyway, and its poll would apply them inside the import's undo step, so undoing the import
+/// would take back their proxies too.
+pub(crate) fn settle_before_waited_ingest(s: &mut Session) {
+    use std::sync::atomic::Ordering;
+    let ing = &s.project.settings.ingest;
+    if !ing.enabled || matches!(ing.action, IngestAction::Copy) {
+        return;
+    }
+    let running = |s: &Session| s.media_jobs.iter().any(|pj| s.jobs.iter().any(|j| j.id == pj.job && !j.progress.finished.load(Ordering::Acquire)));
+    while !cfg!(target_arch = "wasm32") && running(s) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    poll(s);
+}
+
 /// Ingest freshly imported items per the project's ingest settings. With `wait`, a proxy or
 /// transcode job runs here and is applied before this returns; else it runs in the background.
 pub fn ingest(s: &mut Session, items: &[ItemId], wait: bool) -> Result<Value> {

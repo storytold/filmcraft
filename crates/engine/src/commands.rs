@@ -2061,6 +2061,9 @@ fn build() -> Vec<CommandSpec> {
                 let replaced = s.execute("file.newProject", json!({ "name": name, "force": bool_p(p, "force").unwrap_or(false) }))?;
                 snapshot = replaced["snapshot"].clone();
             }
+            if bool_p(p, "wait").unwrap_or(false) {
+                crate::proxies::settle_before_waited_ingest(s);
+            }
             let label = import_label(&paths);
             let mut out = s.one_undo_step(&label, |s| import_paths(s, p, paths, bin, image_sequence_rate))?;
             if !snapshot.is_null() {

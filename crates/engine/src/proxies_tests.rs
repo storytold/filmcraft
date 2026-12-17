@@ -372,6 +372,26 @@ fn a_waited_import_uses_its_ingest_transcode() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A proxy job queued before a waited import keeps its own undo step: undoing the import leaves
+/// the earlier job's proxy attached (#6772).
+#[test]
+fn undoing_a_waited_import_keeps_an_earlier_jobs_proxy() {
+    let root = tmp_dir("ingest-wait-undo");
+    let (a, b) = (root.join("A001.mov"), root.join("B001.mov"));
+    make_movie(&a, DemoScene::Forest, W, H, 8);
+    make_movie(&b, DemoScene::Aurora, W, H, 8);
+    let (mut s, items, _) = session_with(&[&a]);
+    let earlier = items[0];
+    s.execute("media.createProxies", json!({"items": [earlier.0]})).unwrap();
+    s.execute("project.ingestSettings", json!({"enabled": true, "action": "createProxies"})).unwrap();
+    s.execute("file.import", json!({"paths": [b.to_string_lossy()], "wait": true})).unwrap();
+    let proxy = |s: &Session| s.project.item(earlier).unwrap().as_media().unwrap().proxy.clone();
+    assert!(non_empty(proxy(&s).as_ref()), "the earlier job's proxy is attached");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(proxy(&s).is_some(), "undoing the import took back the earlier job's proxy");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Import two different camera takes with the same basename into a folder that already has
 /// that name. Check the saved project with a new media pool so cached decoders cannot hide a
 /// replaced file.
