@@ -26,6 +26,8 @@ pub(crate) struct LoadingRetry {
     status: Option<String>,
     /// The loading error of the last attempt, the answer once the time is up.
     last_error: Option<String>,
+    /// The target clip's media binding for a queued reconnect; a newer relink changes it.
+    reconnect_binding: Option<String>,
     then: Then,
 }
 
@@ -57,6 +59,9 @@ impl FilmcraftApp {
 
     fn queue_loading(&mut self, command: &str, params: Value, in_document: bool, timeout: Duration, then: Then) {
         let document = in_document.then_some(self.session.document_epoch);
+        let reconnect_binding = (in_document && command == "media.reconnectFullRes")
+            .then(|| params.get("item").and_then(Value::as_u64).and_then(|id| self.media_binding(id)))
+            .flatten();
         if in_document {
             let items = named_items(&params);
             if !items.is_empty() {
@@ -77,13 +82,34 @@ impl FilmcraftApp {
             document,
             status: None,
             last_error: None,
+            reconnect_binding,
             then,
         });
+    }
+
+    /// The media binding of project item `id`, for a reconnect that waits.
+    fn media_binding(&self, id: u64) -> Option<String> {
+        self.session.project.item(filmcraft_project::ItemId(id)).and_then(|i| i.as_media()).map(filmcraft_engine::media_pool::media_key)
+    }
+
+    /// The original file path of project item `id`, for splitting a by-name proxy batch.
+    fn media_file_path(&self, id: u64) -> Option<String> {
+        let m = self.session.project.item(filmcraft_project::ItemId(id))?.as_media()?;
+        match &m.media {
+            filmcraft_project::MediaRef::File { path } => Some(path.clone()),
+            _ => None,
+        }
     }
 
     fn run_loading_attempt(&mut self, mut retry: LoadingRetry) {
         if retry.document.is_some_and(|epoch| epoch != self.session.document_epoch) {
             self.answer_loading(retry, Err(tl!("Nothing attached: another project opened meanwhile").to_string()));
+            return;
+        }
+        if let Some(expected) = retry.reconnect_binding.as_deref()
+            && retry.params.get("item").and_then(Value::as_u64).and_then(|id| self.media_binding(id)).as_deref() != Some(expected)
+        {
+            self.answer_loading(retry, Err(tl!("Not connected: the clip's media changed meanwhile").to_string()));
             return;
         }
         // A retry whose time is up is answered with its last loading error before it runs: it changes nothing.
@@ -157,15 +183,60 @@ impl FilmcraftApp {
     /// A detach ran on `items` (`None`: every item): a proxy attach still waiting for its file is
     /// answered and dropped, so it does not attach the proxy the user detached.
     pub(crate) fn cancel_attach_retries(&mut self, items: Option<&[u64]>) {
-        let named = |retry: &LoadingRetry| -> bool {
-            let named = |v: Option<&Value>| v.and_then(Value::as_u64);
-            let mut ids: Vec<u64> =
-                retry.params.get("items").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
-            ids.extend(named(retry.params.get("item")));
-            ids.iter().any(|i| items.is_none_or(|items| items.contains(i)))
-        };
-        let (dropped, kept): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.loading_retries).into_iter().partition(|r| r.command == "media.attachProxies" && named(r));
+        let detached = |id: u64| items.is_none_or(|items| items.contains(&id));
+        let mut kept = Vec::new();
+        let mut dropped = Vec::new();
+        for mut retry in std::mem::take(&mut self.loading_retries) {
+            if retry.command != "media.attachProxies" {
+                kept.push(retry);
+                continue;
+            }
+            let batch_items: Vec<u64> = retry.params.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).collect();
+            let mut ids = batch_items.clone();
+            if let Some(one) = retry.params.get("item").and_then(Value::as_u64) {
+                ids.push(one);
+            }
+            if !ids.iter().any(|id| detached(*id)) {
+                kept.push(retry);
+                continue;
+            }
+            let all_detached = batch_items.is_empty() || batch_items.iter().all(|id| detached(*id));
+            if all_detached {
+                dropped.push(retry);
+                continue;
+            }
+            let Some(paths) = retry.params.get("paths").and_then(Value::as_array) else {
+                dropped.push(retry);
+                continue;
+            };
+            let by_name = retry.params.get("byName").and_then(Value::as_bool).unwrap_or(false);
+            let pairs: Option<Vec<(u64, String)>> = if by_name {
+                let originals: Vec<(filmcraft_project::ItemId, String)> =
+                    batch_items.iter().filter_map(|id| self.media_file_path(*id).map(|path| (filmcraft_project::ItemId(*id), path))).collect();
+                let paths: Vec<String> = paths.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+                if originals.len() == batch_items.len() {
+                    filmcraft_engine::proxies::match_by_name(&originals, &paths)
+                        .ok()
+                        .map(|pairs| pairs.into_iter().map(|(item, path)| (item.0, path)).collect())
+                } else {
+                    None
+                }
+            } else {
+                Some(batch_items.iter().copied().zip(paths.iter().filter_map(Value::as_str).map(str::to_owned)).collect())
+            };
+            let Some(pairs) = pairs else {
+                dropped.push(retry);
+                continue;
+            };
+            let remaining: Vec<(u64, String)> = pairs.into_iter().filter(|(id, _)| !detached(*id)).collect();
+            if remaining.is_empty() {
+                dropped.push(retry);
+                continue;
+            }
+            retry.params["items"] = serde_json::json!(remaining.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+            retry.params["paths"] = serde_json::json!(remaining.iter().map(|(_, path)| path).collect::<Vec<_>>());
+            kept.push(retry);
+        }
         self.loading_retries = kept;
         for r in dropped {
             self.answer_loading(r, Err(tl!("Not attached: the proxy was detached meanwhile").to_string()));

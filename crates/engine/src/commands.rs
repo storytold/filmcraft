@@ -4095,6 +4095,13 @@ fn build() -> Vec<CommandSpec> {
                                 .ok_or_else(|| bad("effects.setParam", format!("`{pid}` must be one of {opts:?}")))?;
                             json!(i)
                         }
+                        (Some(filmcraft_project::ParamKind::Choice(opts)), Value::Number(n)) => {
+                            let i = n
+                                .as_u64()
+                                .filter(|i| (*i as usize) < opts.len())
+                                .ok_or_else(|| bad("effects.setParam", format!("`{pid}` must be one of {opts:?}")))?;
+                            json!(i)
+                        }
                         _ => val.clone(),
                     };
                     if keyframe && def.is_some_and(|d| !d.animatable) {
@@ -4123,6 +4130,10 @@ fn build() -> Vec<CommandSpec> {
                         if keyframe {
                             // the stopwatch and the value in one step
                             prm.put_keyframe(mt, v.clone());
+                        } else if def.is_some_and(|d| !d.animatable) {
+                            // a static write to a non-animatable parameter replaces any stray saved keys
+                            prm.keyframes.clear();
+                            prm.value = v.clone();
                         } else {
                             prm.set_at(mt, v.clone());
                         }

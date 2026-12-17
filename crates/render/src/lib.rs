@@ -734,7 +734,10 @@ fn plain_layer(frame: &Arc<VideoFrame>, n: usize, opacity: f32, blend: Blend) ->
 /// The deinterlacing stage of a media clip at timeline `t` (its Deinterlace effect or Field Options),
 /// whatever `RenderOptions::effects` says: it belongs to the source frame, as the analyses see it.
 fn source_stage(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, src: &SharedSource) -> Option<deinterlace::Stage> {
-    deinterlace::stage_for(project, item, t, src.info().frame_rate(), seq.settings.frame_rate)
+    // Use the project's recorded media rate, the same one the status uses, including when the
+    // source is already open.
+    let rate = project.resolve_media(item.item).map(|(_, m, _)| m.info.frame_rate()).unwrap_or_else(|| src.info().frame_rate());
+    deinterlace::stage_for(project, item, t, rate, seq.settings.frame_rate)
 }
 
 /// The source a clip's frames come from and the stage that runs on them (`None`: none, or bypassed).

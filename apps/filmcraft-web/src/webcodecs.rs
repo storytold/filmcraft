@@ -642,6 +642,11 @@ impl MediaSource for WcSource {
     /// The picture as decoded, with the track's rotation as the turns still to apply. The fallback to
     /// FilmCraft's decoder goes through `Mp4Source`, which also honours [`filmcraft_media::coded`].
     fn video_frame_unturned(&self, req: FrameRequest) -> Result<(Arc<VideoFrame>, u8), MediaError> {
+        // The browser decoder does not apply the container's clean aperture yet; coded reads
+        // (deinterlacing) need the rectangle the fallback Mp4Source honours.
+        if filmcraft_media::coded::is_active() {
+            return self.inner.video_frame_unturned(req);
+        }
         let mut c = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if c.failed {
             drop(c);

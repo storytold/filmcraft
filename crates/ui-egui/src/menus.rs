@@ -308,25 +308,7 @@ pub fn invoke_with_paste(
     params: Value,
     pasted: Option<craft::ui::runtime::commands::ClipContent>,
 ) -> Result<Value, String> {
-    // A detach takes back any proxy whose attach is still loading: the file arriving later must not
-    // attach it again. Capture the targets the engine will detach before routing (items, then item,
-    // then the project selection), so unrelated queued attaches stay.
-    let detached = (id == "media.detachProxies").then(|| {
-        if let Some(items) = params.get("items").and_then(Value::as_array) {
-            items.iter().filter_map(Value::as_u64).collect::<Vec<u64>>()
-        } else if let Some(item) = params.get("item").and_then(Value::as_u64) {
-            vec![item]
-        } else {
-            app.session.state.project_selection.iter().map(|id| id.0).collect()
-        }
-    });
-    let r = route(app, ctx, id, params, pasted);
-    if r.is_ok()
-        && let Some(items) = detached
-    {
-        app.cancel_attach_retries(Some(&items));
-    }
-    r
+    route(app, ctx, id, params, pasted)
 }
 
 /// The key a focused text field takes for the Edit command `id`, which [`route`] hands it: Undo, Redo, Cut and
@@ -730,7 +712,24 @@ fn route(
     if !app.engine_call && !app.project_open() && !runs_without_project(id) && !for_text_field {
         return Err(tl!("Open or start a project first.").into());
     }
+    // A detach takes back any proxy whose attach is still loading: the file arriving later must not
+    // attach it again. Capture the targets the engine will detach before routing (items, then item,
+    // then the project selection), so unrelated queued attaches stay.
+    let detached = (id == "media.detachProxies").then(|| {
+        if let Some(items) = params.get("items").and_then(Value::as_array) {
+            items.iter().filter_map(Value::as_u64).collect::<Vec<u64>>()
+        } else if let Some(item) = params.get("item").and_then(Value::as_u64) {
+            vec![item]
+        } else {
+            app.session.state.project_selection.iter().map(|id| id.0).collect()
+        }
+    });
     let result = route_command(app, ctx, id, params, pasted);
+    if result.is_ok()
+        && let Some(items) = detached
+    {
+        app.cancel_attach_retries(Some(&items));
+    }
     // Closing the project shows Home with no project open; a save prompt does the same once it is answered.
     if matches!(id, "file.closeProject" | "file.closeAllProjects") && result.as_ref().is_ok_and(|reply| reply.get("dialog").is_none()) {
         app.show_home_without_project();

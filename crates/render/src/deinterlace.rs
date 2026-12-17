@@ -137,15 +137,32 @@ impl Params {
     pub const FIELD_OPTIONS: Params = Params { origin: Origin::FieldOptions, order: None, method: Method::MotionAdaptive, threshold: 10.0, field_rate: false };
 
     fn of_effect(e: &EffectInstance) -> Params {
-        let choice = |id: &str| match e.param(id).map(|p| &p.value) {
-            Some(filmcraft_project::ParamValue::Choice(c)) => *c,
-            _ => e
-                .def()
-                .and_then(|d| d.param(id))
-                .and_then(|p| if let filmcraft_project::ParamValue::Choice(c) = &p.default { Some(*c) } else { None })
-                .unwrap_or(0),
+        let choice = |id: &str| {
+            let def = e.def().and_then(|d| d.param(id));
+            let len = def
+                .map(|d| match &d.kind {
+                    filmcraft_project::ParamKind::Choice(o) => o.len(),
+                    _ => 0,
+                })
+                .unwrap_or(0);
+            let default = def
+                .and_then(|d| if let filmcraft_project::ParamValue::Choice(c) = &d.default { Some(*c) } else { None })
+                .filter(|c| (*c as usize) < len)
+                .unwrap_or(0);
+            match e.param(id).map(|p| &p.value) {
+                Some(filmcraft_project::ParamValue::Choice(c)) if (*c as usize) < len => *c,
+                _ => default,
+            }
         };
-        let threshold = e.f64_at("threshold", Tick::ZERO);
+        // A non-animatable parameter's render value is its static value, not a stray saved key.
+        let threshold = if e.def().and_then(|d| d.param("threshold")).is_some_and(|d| !d.animatable) {
+            match e.param("threshold").map(|p| &p.value) {
+                Some(filmcraft_project::ParamValue::Float(v)) => *v,
+                _ => 10.0,
+            }
+        } else {
+            e.f64_at("threshold", Tick::ZERO)
+        };
         Params {
             origin: Origin::Effect,
             order: match choice("field_order") {
@@ -318,7 +335,7 @@ pub fn fetch_unturned(src: &SharedSource, time: Tick, want: f32, stage: Option<&
     // the rows needs none of the read scope
     let (cur, turns, prev, next) = filmcraft_media::coded::read(|| {
         let (cur, turns) = src.video_frame_unturned(FrameRequest { time, scale: 1.0 })?;
-        let (prev, next) = if settings.method == Method::MotionAdaptive { neighbours(src, time) } else { (None, None) };
+        let (prev, next) = if settings.method == Method::MotionAdaptive && settings.threshold > 0.0 { neighbours(src, time) } else { (None, None) };
         MediaResult::Ok((cur, turns, prev, next))
     })?;
     Ok((Arc::new(deinterlace(&cur, prev.as_deref(), next.as_deref(), settings)), turns))
@@ -898,12 +915,14 @@ pub fn deinterlace(cur: &VideoFrame, prev: Option<&VideoFrame>, next: Option<&Vi
     }
 }
 
-/// The method's plane mode.
-fn mode_of(m: Method) -> Mode {
-    match m {
+/// The method's plane mode. At threshold zero Motion Adaptive weighs every sample as moving,
+/// which is Edge Interpolation, so it takes that path without motion maps or neighbours.
+fn mode_of(s: Settings) -> Mode {
+    match s.method {
         Method::LineDoubling => Mode::Line,
         Method::FieldBlend => Mode::Blend,
         Method::EdgeInterpolation => Mode::Edge,
+        Method::MotionAdaptive if s.threshold <= 0.0 => Mode::Edge,
         Method::MotionAdaptive => Mode::Adaptive,
     }
 }
@@ -925,7 +944,7 @@ fn packed<T: Sample>(cur: &Arc<Vec<T>>, prev: Option<Arc<Vec<T>>>, next: Option<
         return None;
     }
     let planes = Planes { cur: cur.as_slice(), prev: sized(&prev, g), next: sized(&next, g) };
-    let mode = mode_of(s.method);
+    let mode = mode_of(s);
     // the motion counts alpha too: a matte that moves over a still colour is rebuilt, while the edge
     // direction still follows the colour alone
     let measured = Geo { cost_ch: 4, ..g };
@@ -958,7 +977,7 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
         return None;
     }
     let plane = |i: usize| Planes { cur: input.planes[i].as_slice(), prev: sized_plane(&input.prev, i, geos[i]), next: sized_plane(&input.next, i, geos[i]) };
-    let mode = mode_of(s.method);
+    let mode = mode_of(s);
     let (luma_weights, chroma_weights, alpha_weights) = if mode == Mode::Adaptive {
         let motion = motion_map(&plane(0), luma, s.keep);
         // A chroma sample moves where the luma around it moves, or where the chroma planes themselves

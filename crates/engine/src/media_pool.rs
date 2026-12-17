@@ -774,11 +774,7 @@ impl MediaPool {
     /// unreadable slate, and a deinterlaced clip whose original is damaged shows its proxy.
     pub fn damaged(&self, item: ItemId) -> bool {
         let generation = self.generation(item);
-        self.failures
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&item)
-            .is_some_and(|f| f.generation == generation && f.count >= DAMAGED_AFTER)
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner).get(&item).is_some_and(|f| f.generation == generation && f.count >= DAMAGED_AFTER)
     }
 
     /// The proxy the monitors show for `item` in place of its original: the original is recorded
