@@ -1603,6 +1603,11 @@ pub struct PlaybackMeter {
     pub dropped: u64,
     /// Due intervals skipped entirely between monitor refreshes.
     pub(crate) no_refresh: u64,
+    // Subset of the raw totals at known stop or loop boundaries. A paused
+    // repaint can show this picture after the playback clock has stopped.
+    end_shown: u64,
+    end_inexact: u64,
+    end_no_refresh: u64,
     /// Frame due at the last refresh, and whether its exact picture has been shown.
     current: Option<(i64, bool)>,
     /// Frames advanced per displayed frame (speed), and direction.
@@ -1643,6 +1648,10 @@ impl PlaybackMeter {
         // owns the destination interval, but a clock that stopped missed it too.
         if (1..1000).contains(&moved) {
             let missed = moved as u64 - u64::from(refreshed);
+            // At high speeds the boundary frame may not be a scheduled step.
+            if !refreshed && to.saturating_sub(from).checked_rem(step) == Some(0) {
+                self.end_no_refresh += 1;
+            }
             self.no_refresh += missed;
             self.dropped += missed;
         }
@@ -1651,12 +1660,27 @@ impl PlaybackMeter {
     /// The clock crossed its endpoint before another monitor refresh. Count
     /// only the elapsed tail of this run, never a seek or a paused repaint.
     pub(crate) fn finish_through(&mut self, playhead: i64, last_due: i64) {
-        if let Some((frame, _)) = self.current
+        if let Some((frame, seen)) = self.current
             && frame == playhead
         {
-            self.count_gap(frame, last_due, false);
+            if frame == last_due {
+                self.end_shown += u64::from(seen);
+                self.end_inexact += u64::from(!seen);
+            } else {
+                self.count_gap(frame, last_due, false);
+            }
         }
         self.finish();
+    }
+
+    /// Exclude exactly the scheduled final position of each completed pass.
+    /// No estimate for a manual stop or a run without a measured boundary.
+    pub(crate) fn excluding_end_frames(&self) -> Option<(u64, u64, u64)> {
+        if self.end_shown + self.end_inexact + self.end_no_refresh == 0 {
+            return None;
+        }
+        let (shown, dropped) = self.counts();
+        Some((shown - self.end_shown, dropped - self.end_inexact - self.end_no_refresh, self.no_refresh - self.end_no_refresh))
     }
 
     fn close(&mut self, seen: bool) {
@@ -2963,7 +2987,34 @@ mod tests {
             m.finish();
             assert_eq!(m.counts(), (1, 2));
             assert_eq!(m.no_refresh, 2);
+            assert_eq!(m.excluding_end_frames(), (speed.abs() == 1.0).then_some((1, 1, 1)));
         }
+    }
+
+    #[test]
+    fn excluding_end_frames_keeps_interior_misses_and_handles_both_stop_orders() {
+        let mut m = PlaybackMeter::default();
+        for end in [None, Some(true), Some(false)] {
+            m.start(1.0);
+            m.refresh(0, true);
+            m.refresh(2, false);
+            m.refresh(3, true);
+            if let Some(seen) = end {
+                m.refresh(4, seen);
+            }
+            m.finish_through(if end.is_some() { 4 } else { 3 }, 4);
+            m.finish();
+            assert_eq!(m.excluding_end_frames(), Some((2, 2, 1)));
+            assert_eq!(m.counts().0 + m.counts().1, 5);
+        }
+        // A second pass skips two positions at the end. Only one is excluded.
+        m.refresh(0, true);
+        m.finish_through(0, 2);
+        assert_eq!(m.excluding_end_frames(), Some((3, 3, 2)));
+        m.start(1.0);
+        m.refresh(0, true);
+        m.finish();
+        assert_eq!(m.excluding_end_frames(), None);
     }
 
     #[test]

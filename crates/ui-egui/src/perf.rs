@@ -109,6 +109,14 @@ impl MonitorStats {
 pub fn stats(app: &FilmcraftApp) -> Value {
     let mut v = filmcraft_engine::perf::stats(&app.session);
     let (shown, dropped) = app.playback.meter.counts();
+    let excluding_end_frames = app.playback.meter.excluding_end_frames().map(|(shown, dropped, no_refresh)| {
+        json!({
+            "shown": shown,
+            "dropped": dropped,
+            "droppedWithoutRefresh": no_refresh,
+            "droppedWithoutExactPicture": dropped - no_refresh,
+        })
+    });
     let (images, image_bytes, plans, plan_bytes) = app.frames.cache_entries();
     let (evicted, evicted_bytes) = app.frames.plan_evictions();
     v["playback"] = json!({
@@ -116,6 +124,7 @@ pub fn stats(app: &FilmcraftApp) -> Value {
         "speed": app.playback.speed,
         "shown": shown,
         "dropped": dropped,
+        "excludingEndFrames": excluding_end_frames,
         "droppedWithoutRefresh": app.playback.meter.no_refresh,
         "droppedWithoutExactPicture": dropped.saturating_sub(app.playback.meter.no_refresh),
         "dropRate": if shown + dropped == 0 { 0.0 } else { dropped as f64 / (shown + dropped) as f64 },

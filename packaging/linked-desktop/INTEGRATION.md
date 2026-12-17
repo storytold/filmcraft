@@ -1,6 +1,21 @@
 # Independent builds and linked GPU verification
 
-17 December 2026 in Berlin, 16 December UTC. FilmCraft PR #6643.
+FilmCraft PR #6643. The original build checks ran on 16 December UTC and the counter checks on 17 December UTC.
+
+## Playback before the final frame · 17 December UTC
+
+Read `perf.stats.playback.excludingEndFrames` at natural stop. For this two-second clip, compare positions 0–58. Position 59 may also be painted as a paused still. The raw counters include it. Earlier captures below lack the split, so their totals alone cannot identify the missed position. Do not infer a visible stall or correct old results by subtracting one drop.
+
+Two independent Windows desktop sessions used the same projects and seek sequence as the edit and undo workflow below, with the RTX 5090, Vulkan and the development profile. Both tested the mixed EffectCraft overlay at 1080p30, undo and rejection of an invalid project. The final paused picture was frame 59 in both sessions. These checks cover accounting under shared workstation load. They do not measure display scanout or a speed change.
+
+| Start UTC | Before final frame | No refresh before end | No exact before end | Raw shown | Audio underruns |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 102305 | 59/59 | 0 | 0 | 60/60 | 0 |
+| 102314 | 59/59 | 0 | 0 | 60/60 | 0 |
+
+Both sessions included the final picture in active playback. The unit test covers a stop before that refresh, an inexact final picture, earlier gaps and repeated passes. All 372 UI library tests, formatting and strict UI Clippy passed locally.
+
+Executable SHA-256 `91a7dd27ac08967e0fec83d9611ad1873426c8628c4dcbded2459922ad1f6bb0`
 
 ## Dependency boundary
 

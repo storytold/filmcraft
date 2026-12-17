@@ -4,6 +4,20 @@
 and `.md` (options and sections: [testing.md](testing.md) §5). Agents read live counters with
 `perf.stats` ([control-protocol.md](control-protocol.md)).
 
+## Comparing Program playback through a natural stop
+
+Read `perf.stats.playback.excludingEndFrames` after playback stops. Use
+`shown / (shown + dropped)` for the positions before the final scheduled frame of each
+completed pass. Report an empty sample if the denominator is zero. The same rule applies
+whether the monitor showed that frame during playback or only painted it after stopping.
+A gap spanning several positions still counts every earlier miss. The two drop counters
+separate intervals without a refresh from refreshed intervals without an exact picture.
+
+The field is null until a measured endpoint exists. A manual pause supplies no endpoint.
+Keep the original `playback` totals for diagnostics. Older captures without this field
+cannot establish which position was missed from totals alone. The counters track Program
+monitor updates. Physical display timing and exported frame counts are separate measurements.
+
 ## Interactive builds and redraw work
 
 For interactive editing, build with `cargo build --release -p filmcraft` (speech-to-text included) and
