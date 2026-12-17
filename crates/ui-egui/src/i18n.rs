@@ -293,6 +293,11 @@ pub fn apply_language(app: &mut crate::FilmcraftApp, ctx: &egui::Context, code: 
     if needs_web_font(app, wanted_code)
         && let Some(request) = app.hooks.request_language_font.as_mut()
     {
+        // At launch only the framework's own fonts are installed. Put the app's English stack in
+        // first, so a failed download leaves a complete stack. A later choice keeps the stack it has.
+        if !app.fonts_ready {
+            app.font_source.fonts(&I18nScripts, "en").install(ctx);
+        }
         app.web_font_request_id = app.web_font_request_id.wrapping_add(1);
         let id = app.web_font_request_id;
         app.pending_web_font = Some(WebFontRequest { code: code.to_owned(), id });

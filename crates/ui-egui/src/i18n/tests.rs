@@ -385,6 +385,33 @@ fn a_saved_chinese_preference_requests_the_face_at_launch() {
     assert!(app.ui.status.contains("Loading"), "the wait is shown: {}", app.ui.status);
 }
 
+/// A saved Chinese preference at launch, before the face arrives: the app's English stack is
+/// installed while the download is pending, so the interface never draws with only the
+/// framework's bare fonts (a failed download would leave them in place).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_saved_web_chinese_preference_installs_the_english_stack_while_the_face_downloads() {
+    let _english = English::hold();
+    let source = without_cjk_source();
+    let ctx = egui::Context::default();
+    ctx.set_fonts(egui::FontDefinitions::default());
+    let families = |ctx: &egui::Context| {
+        ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
+        ctx.fonts_mut(|fonts| fonts.definitions().families.clone())
+    };
+    let mut session = english_session();
+    session.prefs.general.interface_language = "zh-cn".into();
+    let mut app = App::new(session, &ctx).with_font_source(source.clone());
+    let requested = record_font_requests(&mut app);
+    assert_ne!(families(&ctx), families(&installed(&source)), "the premise: the framework's bare fonts are not the app's");
+
+    app.logic_inner(&ctx);
+
+    assert_eq!(requested.borrow().len(), 1, "one request for the face");
+    assert_eq!(families(&ctx), families(&installed(&source)), "the English stack is installed while the face is fetched");
+    assert_eq!((app.ui.language.as_str(), lang()), ("en", Lang::EN));
+}
+
 /// The crate's sources (`src/**/*.rs`), each cut at its test module.
 fn sources() -> Vec<(String, String)> {
     let mut out = Vec::new();
