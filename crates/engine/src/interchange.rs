@@ -39,10 +39,10 @@ enum Opened {
 /// same project keep separate entries, keyed by their import owner.
 pub(crate) struct Preflight {
     epoch: u64,
-    entries: HashMap<String, PreflightEntry>,
+    pub(crate) entries: HashMap<String, PreflightEntry>,
 }
 
-struct PreflightEntry {
+pub(crate) struct PreflightEntry {
     document: String,
     opened: HashMap<String, Opened>,
 }
