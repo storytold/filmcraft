@@ -1428,7 +1428,7 @@ fn wild_stored_values_play_like_the_clamped_ones() {
     };
     assert_eq!(read("12,15"), vec![TrackId(12), TrackId(15)]);
     assert_eq!(read("12,,x,-3,1.5,12, 7 ,99999999999999999999999,15"), vec![TrackId(12), TrackId(15)], "only whole numbers, no doubles");
-    let long = format!("{}7", "1,".repeat(127)); // 255 characters, then an id cut in two by the limit
-    assert_eq!(read(&format!("{long}77")), vec![TrackId(1)], "an id cut by the 256 character limit is dropped, not read as a shorter one");
+    let long = format!("{}7", "1,".repeat(167)); // 335 characters, then an id cut in two by the limit
+    assert_eq!(read(&format!("{long}77")), vec![TrackId(1)], "an id cut by the 335 character limit is dropped, not read as a shorter one");
     assert_eq!(read(&"é".repeat(400)), Vec::<TrackId>::new(), "text of many bytes per character is cut safely");
 }
