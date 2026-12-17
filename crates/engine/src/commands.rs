@@ -1221,9 +1221,32 @@ fn import_paths(
     // Image Sequence: each path is the first frame of a numbered still sequence. With
     // Settings ▸ Media ▸ Import image sequences on, a single numbered still is detected.
     let as_sequence = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
-    let owner = p.get("importId").and_then(Value::as_str);
+    let owner = p.get("importId").and_then(Value::as_str).map(str::to_owned);
+    let mut completed = owner
+        .as_deref()
+        .and_then(|id| s.import_progress.remove(id))
+        .filter(|progress| progress.epoch == s.document_epoch)
+        .map(|progress| progress.completed)
+        .unwrap_or_default();
+    let mut fresh_ids: Vec<u64> = Vec::new();
+    let earlier_pending = filmcraft_media::pending::save();
+    let mut any_deferred = false;
+    let mut last_deferred: Option<filmcraft_media::pending::Saved> = None;
     let detect = !as_sequence && s.prefs.media.import_image_sequences && paths.len() == 1;
     for path in paths {
+        let tracked_path = path.clone();
+        if let Some(part) = completed.get(&path) {
+            let take = |key: &str| part.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+            ids.extend(take("items").iter().filter_map(Value::as_u64));
+            errors.extend(take("errors").iter().filter_map(Value::as_str).map(str::to_owned));
+            sequences.extend(take("sequences"));
+            reports.extend(take("documents"));
+            image_sequences.extend(take("imageSequences"));
+            preset_names.extend(take("presets").iter().filter_map(Value::as_str).map(str::to_owned));
+            continue;
+        }
+        let before = (ids.len(), errors.len(), sequences.len(), reports.len(), image_sequences.len(), preset_names.len());
+        let _ = filmcraft_media::pending::take();
         // A project file merges natively, even when the Media Browser asks for image sequences.
         if crate::project_import::is_project_file(&path) {
             match crate::project_import::import(s, &path, bin) {
@@ -1288,17 +1311,52 @@ fn import_paths(
             }
             Err(e) => errors.push(format!("{path}: {e}")),
         }
+        let deferred = filmcraft_media::pending::is_set();
+        if deferred {
+            any_deferred = true;
+            last_deferred = Some(filmcraft_media::pending::save());
+        } else {
+            let _ = filmcraft_media::pending::take();
+        }
+        fresh_ids.extend_from_slice(&ids[before.0..]);
+        if !deferred && errors.len() == before.1 && owner.is_some() {
+            completed.insert(
+                tracked_path,
+                json!({
+                    "items": ids[before.0..].to_vec(),
+                    "errors": errors[before.1..].to_vec(),
+                    "sequences": sequences[before.2..].to_vec(),
+                    "documents": reports[before.3..].to_vec(),
+                    "imageSequences": image_sequences[before.4..].to_vec(),
+                    "presets": preset_names[before.5..].to_vec(),
+                }),
+            );
+        }
+    }
+    if let Some(saved) = last_deferred {
+        filmcraft_media::pending::restore(saved);
+    } else {
+        filmcraft_media::pending::restore(earlier_pending);
+    }
+    if let Some(owner_id) = owner.as_deref() {
+        if any_deferred {
+            if !completed.is_empty() {
+                s.import_progress.insert(owner_id.to_owned(), crate::ImportProgress { epoch: s.document_epoch, completed });
+            }
+        } else {
+            s.import_progress.remove(owner_id);
+        }
     }
     if ids.is_empty() && sequences.is_empty() && reports.is_empty() && !errors.is_empty() {
         return Err(EngineError::Other(errors.join("; ")));
     }
     // Project Settings ▸ Ingest: copy / transcode / create proxies
     // (image sequences are many files: ingest copies and transcodes single files only)
-    let item_ids: Vec<ItemId> = ids.iter().filter(|i| !image_sequences.iter().any(|q| q["item"].as_u64() == Some(**i))).map(|i| ItemId(*i)).collect();
+    let item_ids: Vec<ItemId> = fresh_ids.iter().filter(|i| !image_sequences.iter().any(|q| q["item"].as_u64() == Some(**i))).map(|i| ItemId(*i)).collect();
     // Settings ▸ Media Analysis & Transcription ▸ Automatically transcribe clips
     let ma = &s.prefs.media_analysis;
-    if ma.auto_transcribe && ma.auto_transcribe_scope == "allImported" && !ids.is_empty() {
-        let audio: Vec<u64> = ids.iter().copied().filter(|i| s.project.item(ItemId(*i)).is_some_and(|it| it.has_audio())).collect();
+    if ma.auto_transcribe && ma.auto_transcribe_scope == "allImported" && !fresh_ids.is_empty() {
+        let audio: Vec<u64> = fresh_ids.iter().copied().filter(|i| s.project.item(ItemId(*i)).is_some_and(|it| it.has_audio())).collect();
         if !audio.is_empty() {
             // without speech-to-text the setting can't act: say so instead of importing
             // silently untranscribed (#89)
@@ -4131,7 +4189,7 @@ fn build() -> Vec<CommandSpec> {
                         if keyframe {
                             // the stopwatch and the value in one step
                             prm.put_keyframe(mt, v.clone());
-                        } else if def.is_some_and(|d| !d.animatable) {
+                        } else if def.is_some_and(|d| !d.animatable) && !(e.effect == "motion" && pid == "uniform_scale") {
                             // a static write to a non-animatable parameter replaces any stray saved keys
                             prm.keyframes.clear();
                             prm.value = v.clone();

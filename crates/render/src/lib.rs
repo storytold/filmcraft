@@ -773,7 +773,21 @@ fn media_frame(
     src_size: (u32, u32),
 ) -> Option<SourceFrame> {
     let (src, stage) = clip_source(project, seq, item, t, sources)?;
-    let frame = deinterlace::fetch(&src, video_source_time(item, t, src.info().frame_rate()), want, stage.as_ref()).ok()?;
+    let frame = match deinterlace::fetch(&src, video_source_time(item, t, src.info().frame_rate()), want, stage.as_ref()) {
+        Ok(frame) => (src, frame, stage),
+        // The original opened but a frame could not be read or decoded: with proxies on, show the
+        // proxy as it is (without the stage) instead of losing the picture altogether.
+        Err(_) if stage.is_some() => {
+            let proxy = sources.source(item.item)?;
+            if Arc::ptr_eq(&proxy, &src) {
+                return None;
+            }
+            let frame = deinterlace::fetch(&proxy, video_source_time(item, t, proxy.info().frame_rate()), want, None).ok()?;
+            (proxy, frame, None)
+        }
+        Err(_) => return None,
+    };
+    let (src, frame, stage) = frame;
     let n = decimation(frame.width as f32, src_size.0 as f32 * want);
     Some((src, frame, n, stage))
 }

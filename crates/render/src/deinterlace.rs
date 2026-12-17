@@ -706,6 +706,92 @@ fn rebuild<T: Sample>(planes: &Planes<'_, T>, g: Geo, mode: Mode, keep: Field, a
     out
 }
 
+/// [`rebuild`] for straight-alpha RGBA: colour channels are mixed weighted by alpha, so a
+/// transparent sample contributes no colour, while kept rows stay byte-for-byte as they were.
+fn rebuild_straight<T: Sample>(planes: &Planes<'_, T>, g: Geo, mode: Mode, keep: Field, alpha: Option<&[f32]>) -> Vec<T> {
+    let rl = g.row_len();
+    let mut out = vec![T::put(0.0, g.max); g.len()];
+    if rl == 0 {
+        return out;
+    }
+    let cur = planes.cur;
+    let load = |row: &[T], x: usize| -> [f32; 4] {
+        let at = x * 4;
+        [row[at].get(), row[at + 1].get(), row[at + 2].get(), row[at + 3].get()]
+    };
+    let mix = |samples: &[([f32; 4], f32)]| -> [f32; 4] {
+        let weight: f32 = samples.iter().map(|(_, w)| *w).sum();
+        let alpha_sum: f32 = samples.iter().map(|(p, w)| w * p[3]).sum();
+        let alpha = if weight > 0.0 { alpha_sum / weight } else { 0.0 };
+        let colour = |c: usize| {
+            if alpha_sum > 0.0 { samples.iter().map(|(p, w)| w * p[c] * p[3]).sum::<f32>() / alpha_sum } else { 0.0 }
+        };
+        [colour(0), colour(1), colour(2), alpha]
+    };
+    out.par_chunks_mut(rl).enumerate().for_each(|(y, row)| {
+        let src = &cur[y * rl..(y + 1) * rl];
+        if mode == Mode::Blend {
+            let (a, b) = neighbours_of(cur, g, y);
+            let (a, b) = if y == 0 {
+                (src, b)
+            } else if y + 1 == g.h {
+                (a, src)
+            } else {
+                (a, b)
+            };
+            for x in 0..g.w {
+                let p = mix(&[(load(a, x), 0.25), (load(src, x), 0.5), (load(b, x), 0.25)]);
+                for c in 0..4 {
+                    row[x * 4 + c] = T::put(p[c], g.max);
+                }
+            }
+            return;
+        }
+        if y % 2 == keep.parity() {
+            for (o, s) in row.iter_mut().zip(src) {
+                *o = T::put(s.get(), g.max);
+            }
+            return;
+        }
+        let (a, b) = neighbours_of(cur, g, y);
+        match mode {
+            Mode::Line => {
+                for x in 0..g.w {
+                    let p = mix(&[(load(a, x), 0.5), (load(b, x), 0.5)]);
+                    for c in 0..4 {
+                        row[x * 4 + c] = T::put(p[c], g.max);
+                    }
+                }
+            }
+            Mode::Edge | Mode::Adaptive | Mode::Blend => {
+                let col = |i: isize| i.clamp(0, g.w as isize - 1) as usize;
+                for x in 0..g.w {
+                    let w = if mode == Mode::Adaptive { alpha.and_then(|m| m.get(y * g.w + x)).copied().unwrap_or(1.0) } else { 1.0 };
+                    if w <= 0.0 {
+                        for c in 0..4 {
+                            row[x * 4 + c] = T::put(src[x * 4 + c].get(), g.max);
+                        }
+                        continue;
+                    }
+                    let d = edge_shift(a, b, g, x);
+                    let (xa, xb) = (col(x as isize + d), col(x as isize - d));
+                    let mut e = mix(&[(load(a, xa), 0.5), (load(b, xb), 0.5)]);
+                    let (mid_a, mid_b) = (load(a, x), load(b, x));
+                    for c in 0..4 {
+                        let (lo, hi) = (mid_a[c].min(mid_b[c]), mid_a[c].max(mid_b[c]));
+                        e[c] = e[c].clamp(lo, hi);
+                    }
+                    let p = if w >= 1.0 { e } else { mix(&[(load(src, x), 1.0 - w), (e, w)]) };
+                    for c in 0..4 {
+                        row[x * 4 + c] = T::put(p[c], g.max);
+                    }
+                }
+            }
+        }
+    });
+    out
+}
+
 /// Motion at every sample of the missing rows, as a share of the format's full scale (0 on kept
 /// rows): the larger of two measures. The temporal one, with the frames before and after, is the
 /// change of the missing row across them, its distance from their mean, and the change of the kept
@@ -898,14 +984,14 @@ pub fn deinterlace(cur: &VideoFrame, prev: Option<&VideoFrame>, next: Option<&Vi
                 Some(PixelData::Rgba8(d)) => Some(Arc::clone(d)),
                 _ => None,
             };
-            packed(d, pick(prev), pick(next), (w, h), 255.0, settings).map(|v| PixelData::Rgba8(Arc::new(v)))
+            packed(d, pick(prev), pick(next), (w, h), 255.0, settings, true).map(|v| PixelData::Rgba8(Arc::new(v)))
         }
         PixelData::RgbaF32(d) => {
             let pick = |f: Option<&VideoFrame>| match f.map(|f| &f.data) {
                 Some(PixelData::RgbaF32(d)) => Some(Arc::clone(d)),
                 _ => None,
             };
-            packed(d, pick(prev), pick(next), (w, h), 1.0, settings).map(|v| PixelData::RgbaF32(Arc::new(v)))
+            packed(d, pick(prev), pick(next), (w, h), 1.0, settings, false).map(|v| PixelData::RgbaF32(Arc::new(v)))
         }
     };
     match data {
@@ -938,7 +1024,15 @@ fn sized_plane<T>(o: &Option<[Arc<Vec<T>>; 3]>, i: usize, g: Geo) -> Option<&[T]
 }
 
 /// A packed RGBA picture; the colour channels decide the edge direction and the motion, alpha follows.
-fn packed<T: Sample>(cur: &Arc<Vec<T>>, prev: Option<Arc<Vec<T>>>, next: Option<Arc<Vec<T>>>, (w, h): (usize, usize), max: f32, s: Settings) -> Option<Vec<T>> {
+fn packed<T: Sample>(
+    cur: &Arc<Vec<T>>,
+    prev: Option<Arc<Vec<T>>>,
+    next: Option<Arc<Vec<T>>>,
+    (w, h): (usize, usize),
+    max: f32,
+    s: Settings,
+    straight: bool,
+) -> Option<Vec<T>> {
     let g = Geo { w, h, ch: 4, cost_ch: 3, reach: 2, max };
     if cur.len() < g.len() {
         return None;
@@ -949,7 +1043,7 @@ fn packed<T: Sample>(cur: &Arc<Vec<T>>, prev: Option<Arc<Vec<T>>>, next: Option<
     // direction still follows the colour alone
     let measured = Geo { cost_ch: 4, ..g };
     let alpha = (mode == Mode::Adaptive).then(|| weights(&motion_map(&planes, measured, s.keep), s.threshold));
-    Some(rebuild(&planes, g, mode, s.keep, alpha.as_deref()))
+    Some(if straight { rebuild_straight(&planes, g, mode, s.keep, alpha.as_deref()) } else { rebuild(&planes, g, mode, s.keep, alpha.as_deref()) })
 }
 
 /// The planes and the optional alpha plane of a deinterlaced Y'CbCr frame.

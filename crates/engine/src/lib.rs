@@ -637,6 +637,13 @@ pub enum Event {
     RevealInProject(ItemId),
 }
 
+/// The paths of a deferred `file.import` batch that already completed, so a retry with the same
+/// `importId` returns their result without importing them again.
+pub(crate) struct ImportProgress {
+    pub(crate) epoch: u64,
+    pub(crate) completed: std::collections::HashMap<String, Value>,
+}
+
 pub struct Session {
     pub project: Arc<Project>,
     /// Runtime identity of the opened project, stable across edits/undo and renewed on replacement.
@@ -655,6 +662,8 @@ pub struct Session {
     /// The media an interchange import opened while it waited for another file still loading (the web
     /// build), kept for its next attempt at the same document.
     pub(crate) interchange_preflight: Option<crate::interchange::Preflight>,
+    /// Completed paths of a `file.import` batch retried with the same `importId` in this document.
+    pub(crate) import_progress: std::collections::HashMap<String, ImportProgress>,
     pub saved_revision: u64,
     pub path: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -844,6 +853,7 @@ impl Session {
         self.project_instance = Arc::new(());
         self.document_epoch = self.document_epoch.wrapping_add(1);
         self.interchange_preflight = None;
+        self.import_progress.clear();
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.folder = None;
@@ -860,6 +870,7 @@ impl Session {
             document_epoch: 0,
             demo_epoch: None,
             interchange_preflight: None,
+            import_progress: std::collections::HashMap::new(),
             saved_revision: 1,
             path: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1100,6 +1111,7 @@ impl Session {
 
     /// Drop the retained preflight of one import attempt only.
     pub fn abandon_interchange_preflight_for(&mut self, owner: &str) {
+        self.import_progress.remove(owner);
         let empty = match self.interchange_preflight.as_mut() {
             Some(p) => {
                 p.entries.retain(|(owner_key, _), _| owner_key != owner);

@@ -377,19 +377,24 @@ struct JobProvider {
 
 impl filmcraft_render::SourceProvider for JobProvider {
     fn source(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
-        let s = self.inner.pool.monitor_source(item, self.inner.source(item)?);
+        let (s, root, generation) = self.inner.source_with_binding(item)?;
+        let s = self.inner.pool.monitor_source_bound(item, root, generation, s);
         Some(Arc::new(TimedSource(s, item)))
     }
     /// The original, never a proxy (a deinterlaced clip reads it), shown and timed like [`Self::source`].
     fn full_res_source(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
-        let s = self.inner.pool.monitor_source(item, self.inner.full_res_source(item)?);
+        let (s, root, generation) = self.inner.full_res_source_with_binding(item)?;
+        let s = self.inner.pool.monitor_source_bound(item, root, generation, s);
         Some(Arc::new(TimedSource(s, item)))
     }
     /// The original, or its proxy as it is when the original is missing (a deinterlaced clip), shown and
     /// timed like [`Self::source`].
     fn stage_source(&self, item: ItemId) -> Option<filmcraft_render::StageSource> {
-        let show = |s: filmcraft_media::SharedSource| -> filmcraft_media::SharedSource { Arc::new(TimedSource(self.inner.pool.monitor_source(item, s), item)) };
-        Some(match self.inner.stage_source(item)? {
+        let (staged, root, generation) = self.inner.stage_source_with_binding(item)?;
+        let show = |s: filmcraft_media::SharedSource| -> filmcraft_media::SharedSource {
+            Arc::new(TimedSource(self.inner.pool.monitor_source_bound(item, root, generation, s), item))
+        };
+        Some(match staged {
             filmcraft_render::StageSource::Original(s) => filmcraft_render::StageSource::Original(show(s)),
             filmcraft_render::StageSource::Bypassed(s) => filmcraft_render::StageSource::Bypassed(show(s)),
         })

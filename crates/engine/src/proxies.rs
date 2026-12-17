@@ -482,6 +482,12 @@ fn attach_partial(s: &mut Session, originals: &[(ItemId, String)], paths: &[Stri
             Ok(f) => {
                 let path = &paths[f];
                 if let Err(error) = check_proxy(s, *item, path, None) {
+                    // A header still being fetched must fail the whole batch before anything is
+                    // committed, so the loading-retry route runs this batch again once it is there.
+                    // Ordinary unmatched or invalid picks stay skipped.
+                    if error.to_string().contains(crate::media_pool::STILL_LOADING) {
+                        return Err(error);
+                    }
                     skipped.push(json!({"item":item.0, "source":source, "path":path, "reason":error.to_string()}));
                 } else {
                     used[f] = true;
