@@ -149,7 +149,10 @@ canvas.addEventListener("filmcraft:failed", (event) => {
 });
 
 await init({ module_or_path: "./filmcraft_web_bg.wasm?v=<build hash>" });
-await start("filmcraft_canvas"); // the canvas id the app renders on
+// The canvas id the app renders on, then the folder the app's files are in: the Chinese font is
+// fetched from there, not from this page. Leave the second argument out only when the page itself
+// is beside the app's files.
+await start("filmcraft_canvas", new URL("./", import.meta.url).href);
 ```
 
 - Saves are not downloads in this mode: the `bytes` in `filmcraft:save` hold the saved file, and

@@ -46,6 +46,18 @@ thread_local! {
     static ACTIONS: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
     static CTX: RefCell<Option<egui::Context>> = const { RefCell::new(None) };
     static INFO: RefCell<serde_json::Value> = const { RefCell::new(serde_json::Value::Null) };
+    /// The folder the app's files (the glue, the wasm and the font files) are in, when `start` was
+    /// given one: a host page that loads the glue from its own document has a different folder.
+    static ASSET_BASE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// The URL of the app's font file `name`: beside the app's files (`start`'s asset base, with a
+/// trailing `/`), or relative to the page when no base was given (the standalone page).
+pub(crate) fn asset_url(name: &str) -> String {
+    ASSET_BASE.with(|base| match base.borrow().as_deref() {
+        Some(base) => format!("{base}{name}"),
+        None => name.to_owned(),
+    })
 }
 
 /// Run `f` on the UI thread at the next frame.
@@ -160,7 +172,7 @@ fn request_language_font(language: &str, request_id: u64) {
     wasm_bindgen_futures::spawn_local(async move {
         let fetched = async {
             let window = web_sys::window().ok_or_else(|| JsValue::from_str("no window"))?;
-            let response: web_sys::Response = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(WEB_CHINESE_FONT)).await?.dyn_into()?;
+            let response: web_sys::Response = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(&asset_url(WEB_CHINESE_FONT))).await?.dyn_into()?;
             if !response.ok() {
                 return Err(JsValue::from_str("font download failed"));
             }
@@ -182,8 +194,14 @@ fn request_language_font(language: &str, request_id: u64) {
 }
 
 /// Entry point (called by the page's bootstrap script once the wasm module is instantiated).
+///
+/// `asset_base` is the URL of the folder the app's files are in (`new URL("./", import.meta.url)`
+/// from the module that imports the glue). A host page that runs the app in its own document needs
+/// it, because the font files are fetched from there and not from the host's page. Omitted, the
+/// font files are fetched relative to the page, as the standalone page does.
 #[wasm_bindgen]
-pub async fn start(canvas_id: String) -> Result<(), JsValue> {
+pub async fn start(canvas_id: String, asset_base: Option<String>) -> Result<(), JsValue> {
+    ASSET_BASE.with(|base| *base.borrow_mut() = asset_base.map(|b| if b.ends_with('/') { b } else { format!("{b}/") }));
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
     let t0 = web_time::Instant::now();
     let doc = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
