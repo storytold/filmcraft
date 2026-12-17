@@ -272,6 +272,35 @@ fn scale_preset_keeps_a_key_at_the_held_time_of_a_clip_holding_filters() {
     }
 }
 
+/// A Scale key that only snaps onto the held time of a clip holding its filters does not replace the key exactly there:
+/// the held time is the only one evaluated, and the preset's value at that time is the exact key's.
+#[test]
+fn scale_preset_key_snapped_onto_the_held_time_keeps_the_held_value() {
+    for command in ["presets.apply", "presets.applyEffect"] {
+        let (mut s, clips) = demo();
+        let (a, b) = (clips[0], clips[2]);
+        let rate = s.active_sequence().unwrap().settings.frame_rate;
+        let frame = rate.frame_duration();
+        set(&mut s, a, |it| it.duration = frame * 40);
+        let ia = item(&s, a);
+        save_scale_blur(&mut s, a, "held-snap", &[(ia.start + frame * 5, 80.0), (ia.start + frame * 6, 0.0)]);
+        // B is a fifth of A: A's sixth frame scales to B's second, its seventh to 1.2 frames, which snaps onto the same frame
+        set(&mut s, b, |it| it.duration = frame * 8);
+        let ib = item(&s, b);
+        assert!(ib.speed == 1.0 && !ib.reverse, "a plain clip");
+        let h = ib.source_in + frame;
+        set(&mut s, b, |it| {
+            it.frame_hold = Some(h);
+            it.hold_filters = true;
+        });
+
+        let bi = apply_blur_preset(&mut s, b, "held-snap", command);
+        let prm = item(&s, b).effects[bi].param("blurriness").unwrap().clone();
+        assert!(prm.keyframes.windows(2).all(|w| w[0].time < w[1].time), "{command}: one key per time: {:?}", prm.keyframes);
+        assert_eq!(prm.value_at(h), ParamValue::Float(80.0), "{command}: the hold shows the preset's key at the held time: {:?}", prm.keyframes);
+    }
+}
+
 /// On a reversed clip the key at the preset's start lands on the clip's last frame and Add/Remove Keyframe reaches it,
 /// also at 200 %, where the reversed offset halves to the clip's end.
 #[test]
