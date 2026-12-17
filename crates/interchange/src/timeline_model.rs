@@ -74,11 +74,34 @@ fn to_effect(effect: &film::EffectInstance) -> Result<shared::EffectInstance, se
         })
         .collect::<Result<_, serde_json::Error>>()?;
     // Shared OTIO emits extension fields after the shared fields; retain FilmCraft's effect-only data.
-    let ext = serde_json::json!({"masks": effect.masks, "post_fader": effect.post_fader, "essential": effect.essential, "layer": effect.layer, "analysis": effect.analysis});
+    let mut tangents = serde_json::Map::new();
+    for (name, param) in &effect.params {
+        let mut by_time = serde_json::Map::new();
+        for k in &param.keyframes {
+            if k.out_tangent_y != 0.0 || k.in_tangent_y != 0.0 {
+                by_time.insert(k.time.0.to_string(), serde_json::json!([k.out_tangent_y, k.in_tangent_y]));
+            }
+        }
+        if !by_time.is_empty() {
+            tangents.insert(name.clone(), serde_json::Value::Object(by_time));
+        }
+    }
+    let mut ext = serde_json::json!({
+        "masks": effect.masks,
+        "post_fader": effect.post_fader,
+        "essential": effect.essential,
+        "layer": effect.layer,
+        "analysis": effect.analysis,
+    });
+    if !tangents.is_empty() {
+        ext["keyframe_tangents"] = serde_json::Value::Object(tangents);
+    }
     Ok(shared::EffectInstance { effect: effect.effect.clone(), enabled: effect.enabled, params, ext: Some(serde_json::to_string(&ext)?) })
 }
 
 fn from_effect(effect: &shared::EffectInstance) -> Result<film::EffectInstance, serde_json::Error> {
+    let ext: serde_json::Value = effect.ext.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| serde_json::json!({}));
+    let tangents = ext.get("keyframe_tangents");
     let params: std::collections::BTreeMap<String, film::Param> = effect
         .params
         .iter()
@@ -87,21 +110,26 @@ fn from_effect(effect: &shared::EffectInstance) -> Result<film::EffectInstance, 
                 .keyframes
                 .iter()
                 .map(|k| {
+                    let (out_tangent_y, in_tangent_y) = tangents
+                        .and_then(|t| t.get(name))
+                        .and_then(|p| p.get(k.time.0.to_string()))
+                        .and_then(serde_json::Value::as_array)
+                        .map(|a| (a.first().and_then(serde_json::Value::as_f64).unwrap_or(0.0), a.get(1).and_then(serde_json::Value::as_f64).unwrap_or(0.0)))
+                        .unwrap_or((0.0, 0.0));
                     Ok(film::Keyframe {
                         time: Tick(k.time.0),
                         value: from_value(&k.value)?,
                         interp: from_interp(k.interp),
                         out_influence: k.out_influence,
                         in_influence: k.in_influence,
-                        out_tangent_y: 0.0,
-                        in_tangent_y: 0.0,
+                        out_tangent_y,
+                        in_tangent_y,
                     })
                 })
                 .collect::<Result<Vec<_>, serde_json::Error>>()?;
             Ok((name.clone(), film::Param { value: from_value(&param.value)?, keyframes }))
         })
         .collect::<Result<_, serde_json::Error>>()?;
-    let ext: serde_json::Value = effect.ext.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| serde_json::json!({}));
     Ok(film::EffectInstance {
         effect: effect.effect.clone(),
         enabled: effect.enabled,

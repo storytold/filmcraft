@@ -184,16 +184,16 @@ fn default_influence() -> f64 {
 
 impl Keyframe {
     pub fn new(time: Tick, value: ParamValue) -> Self {
-    Self {
-        time,
-        value,
-        interp: Interpolation::Linear,
-        out_influence: default_influence(),
-        in_influence: default_influence(),
-        out_tangent_y: 0.0,
-        in_tangent_y: 0.0,
+        Self {
+            time,
+            value,
+            interp: Interpolation::Linear,
+            out_influence: default_influence(),
+            in_influence: default_influence(),
+            out_tangent_y: 0.0,
+            in_tangent_y: 0.0,
+        }
     }
-}
 }
 
 /// A (possibly animated) parameter.

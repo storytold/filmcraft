@@ -19,8 +19,8 @@ fn components(value: &ParamValue) -> Vec<f64> {
 }
 
 /// Picks the component (`0` for X, `1` for Y) that changes most around keyframe `i`.
-    /// Falls back to `0` for scalar parameters or when X moves at least as much as Y.
-    fn active_dim(keyframes: &[filmcraft_project::Keyframe], i: usize) -> usize {
+/// Falls back to `0` for scalar parameters or when X moves at least as much as Y.
+fn active_dim(keyframes: &[filmcraft_project::Keyframe], i: usize) -> usize {
     let cur = components(&keyframes[i].value);
     if cur.len() < 2 {
         return 0;
@@ -32,7 +32,7 @@ fn components(value: &ParamValue) -> Vec<f64> {
         dy += other.get(1).zip(cur.get(1)).map_or(0.0, |(a, b)| (a - b).abs());
     }
     usize::from(dy > dx)
-    }
+}
 
 fn setter(clip: ClipId, idx: usize, pd: &ParamDef, mask: Option<usize>, time: Tick) -> Value {
     let mut params = json!({"clip": clip.0, "effect": idx, "param": pd.id, "mediaTime": time.0});
@@ -177,21 +177,15 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
                     if dimension == handle_dim {
                         if !matches!(key.interp, Interpolation::Linear | Interpolation::Hold | Interpolation::EaseOut) {
                             g.in_handle = before.map(|before| {
-                                let prev_val = i
-                                    .checked_sub(1)
-                                    .and_then(|prev| components(&param.keyframes[prev].value).get(handle_dim).copied())
-                                    .unwrap_or(value);
+                                let prev_val =
+                                    i.checked_sub(1).and_then(|prev| components(&param.keyframes[prev].value).get(handle_dim).copied()).unwrap_or(value);
                                 let handle_y = value - (value - prev_val) * key.in_tangent_y;
                                 (at - Tick(((at - before).0 as f64 * key.in_influence) as i64), handle_y)
                             });
                         }
                         if !matches!(key.interp, Interpolation::Linear | Interpolation::Hold | Interpolation::EaseIn) {
                             g.out_handle = after.map(|after| {
-                                let next_val = param
-                                    .keyframes
-                                    .get(i + 1)
-                                    .and_then(|next| components(&next.value).get(handle_dim).copied())
-                                    .unwrap_or(value);
+                                let next_val = param.keyframes.get(i + 1).and_then(|next| components(&next.value).get(handle_dim).copied()).unwrap_or(value);
                                 let handle_y = value + (next_val - value) * key.out_tangent_y;
                                 (at + Tick(((after - at).0 as f64 * key.out_influence) as i64), handle_y)
                             });
@@ -267,11 +261,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
                     .and_then(|prev| components(&param.keyframes[prev].value).get(dim).copied())
                     .map(|prev_val| {
                         let delta = cur_val - prev_val;
-                        if delta.abs() > 1e-9 {
-                            (cur_val - moved.value) / delta
-                        } else {
-                            0.0
-                        }
+                        if delta.abs() > 1e-9 { (cur_val - moved.value) / delta } else { param.keyframes[i].in_tangent_y }
                     })
                     .unwrap_or(0.0);
                 params["inTangentY"] = json!(in_tangent_y);
@@ -284,11 +274,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
                     .and_then(|next| components(&next.value).get(dim).copied())
                     .map(|next_val| {
                         let delta = next_val - cur_val;
-                        if delta.abs() > 1e-9 {
-                            (moved.value - cur_val) / delta
-                        } else {
-                            0.0
-                        }
+                        if delta.abs() > 1e-9 { (moved.value - cur_val) / delta } else { param.keyframes[i].out_tangent_y }
                     })
                     .unwrap_or(0.0);
                 params["outTangentY"] = json!(out_tangent_y);
@@ -296,18 +282,13 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
             _ => return,
         }
 
-        let promote = matches!(
-            param.keyframes[i].interp,
-            Interpolation::AutoBezier
-                | Interpolation::ContinuousBezier
-                | Interpolation::EaseIn
-                | Interpolation::EaseOut
-        )
-        .then(|| {
-            let mut ip = setter(clip, idx, pd, mask, param.keyframes[i].time);
-            ip["interpolation"] = json!("bezier");
-            ip
-        });
+        let promote =
+            matches!(param.keyframes[i].interp, Interpolation::AutoBezier | Interpolation::ContinuousBezier | Interpolation::EaseIn | Interpolation::EaseOut)
+                .then(|| {
+                    let mut ip = setter(clip, idx, pd, mask, param.keyframes[i].time);
+                    ip["interpolation"] = json!("bezier");
+                    ip
+                });
 
         let result = app.session.edit_group("Keyframe", |session| {
             session.execute("effects.setKeyframe", params)?;
