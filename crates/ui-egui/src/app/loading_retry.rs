@@ -96,7 +96,7 @@ impl FilmcraftApp {
                 // A newer request for the same items replaces an older one still waiting for its media, which then never runs.
                 let (replaced, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.loading_retries)
                     .into_iter()
-                    .partition(|r| r.document.is_some() && r.command == command && named_items(&r.params).iter().any(|i| items.contains(i)));
+                    .partition(|r| r.document.is_some() && named_items(&r.params).iter().any(|i| items.contains(i)));
                 self.loading_retries = kept;
                 for r in replaced {
                     self.answer_loading(r, Err(replaced_request_status()));
@@ -197,6 +197,68 @@ impl FilmcraftApp {
     pub fn loading_retries_queued(&self) -> usize {
         self.loading_retries.len()
     }
+
+    /// Imports from the Media Browser, retrying deferred interchange imports on later frames.
+    /// Completed paths in a multi-path request are kept; only paths whose error says their media
+    /// is still loading are tried again.
+    pub(crate) fn import_media_browser(&mut self, params: Value) -> Result<Value, String> {
+        let earlier = filmcraft_media::pending::save();
+        let result = self.session.execute("mediaBrowser.import", params.clone()).map_err(|e| e.to_string());
+        let deferred = filmcraft_media::pending::take();
+        filmcraft_media::pending::restore(earlier);
+        match result {
+            Err(e) if deferred && e.contains(filmcraft_engine::media_pool::STILL_LOADING) => {
+                let deadline = Instant::now() + LOADING_RETRY_TIMEOUT;
+                self.retry_media_browser_paths(params, deadline);
+                Ok(Value::Null)
+            }
+            Ok(v) => {
+                if let Some(next) = deferred_media_browser_paths(&params, &v) {
+                    let deadline = Instant::now() + LOADING_RETRY_TIMEOUT;
+                    self.retry_media_browser_paths(next, deadline);
+                }
+                Ok(v)
+            }
+            other => other,
+        }
+    }
+
+    fn retry_media_browser_paths(&mut self, params: Value, deadline: Instant) {
+        self.execute_in_document_when_loaded("mediaBrowser.import", params.clone(), move |app, result| match result {
+            Ok(v) => {
+                if let Some(next) = deferred_media_browser_paths(&params, &v) {
+                    if Instant::now() < deadline {
+                        app.retry_media_browser_paths(next, deadline);
+                    } else if let Some(errors) = v["errors"].as_array().filter(|e| !e.is_empty()) {
+                        app.ui.status = errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
+                    }
+                } else if let Some(errors) = v["errors"].as_array().filter(|e| !e.is_empty()) {
+                    app.ui.status = errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
+                }
+            }
+            Err(e) => app.ui.status = e,
+        });
+    }
+}
+
+/// The paths of a Media Browser import whose errors say their media is still loading, as a new
+/// request that keeps the other parameters.
+fn deferred_media_browser_paths(params: &Value, result: &Value) -> Option<Value> {
+    let errors: Vec<&str> = result["errors"].as_array()?.iter().filter_map(Value::as_str).collect();
+    let paths: Vec<&str> = params["paths"].as_array()?.iter().filter_map(Value::as_str).collect();
+    let failed: Vec<&str> = paths
+        .into_iter()
+        .filter(|path| {
+            let prefix = format!("{path}: ");
+            errors.iter().any(|e| e.starts_with(&prefix) && e.contains(filmcraft_engine::media_pool::STILL_LOADING))
+        })
+        .collect();
+    if failed.is_empty() {
+        return None;
+    }
+    let mut next = params.clone();
+    next["paths"] = serde_json::json!(failed);
+    Some(next)
 }
 
 #[cfg(test)]
