@@ -20,10 +20,17 @@ impl Driver {
     }
 
     fn demo_with_step_dt(step_dt: Option<f32>) -> Self {
+        Self::demo_with_builder(builder(), step_dt)
+    }
+
+    fn demo_at_size(size: egui::Vec2) -> Self {
+        Self::demo_with_builder(builder().with_size(size), None)
+    }
+
+    fn demo_with_builder(mut b: egui_kittest::HarnessBuilder<FilmcraftApp>, step_dt: Option<f32>) -> Self {
         let session = demo_session();
         let (tx, rx) = channel();
         let app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
-        let mut b = builder();
         if let Some(dt) = step_dt {
             b = b.with_step_dt(dt);
         }
@@ -96,7 +103,7 @@ impl Driver {
 #[test]
 fn effects_and_sends_rack_is_named_and_scrolls_without_hiding_the_fader() {
     for size in [egui::vec2(1600.0, 1100.0), egui::vec2(1120.0, 800.0)] {
-        let mut d = Driver::open(demo_session(), builder().with_size(size));
+        let mut d = Driver::demo_at_size(size);
         d.ok("ui.set", json!({"workspace": "Audio"}));
         d.frames(3);
         let toggle = d.find_element("mixer.showEffects").expect("named disclosure");
@@ -126,7 +133,7 @@ fn effects_and_sends_rack_is_named_and_scrolls_without_hiding_the_fader() {
 /// Tracks with different occupancy share rack coordinates when either rack is scrolled.
 #[test]
 fn effects_and_sends_stay_aligned_when_either_track_scrolls() {
-    let mut d = Driver::open(demo_session(), builder().with_size(egui::vec2(1600.0, 850.0)));
+    let mut d = Driver::demo_at_size(egui::vec2(1600.0, 850.0));
     d.exec("mixer.addInsert", json!({"strip": "A1", "effect": "amplify"}));
     d.exec("mixer.addInsert", json!({"strip": "A1", "effect": "highpass"}));
     d.exec("mixer.addInsert", json!({"strip": "A2", "effect": "amplify"}));
@@ -165,7 +172,7 @@ fn effects_and_sends_stay_aligned_when_either_track_scrolls() {
 /// Tab navigation reveals a clipped send without a pointer or a wheel gesture.
 #[test]
 fn keyboard_focus_reveals_a_clipped_rack_slot() {
-    let mut d = Driver::open(demo_session(), builder().with_size(egui::vec2(1120.0, 800.0)));
+    let mut d = Driver::demo_at_size(egui::vec2(1120.0, 800.0));
     d.ok("ui.set", json!({"workspace": "Audio"}));
     d.frames(3);
     d.click("mixer.showEffects");
