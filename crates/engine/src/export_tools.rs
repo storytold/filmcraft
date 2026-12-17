@@ -1128,9 +1128,12 @@ fn cancel_item(s: &mut Session, i: usize) {
 }
 
 fn queue_cancel(s: &mut Session, p: &Value) -> Result<Value> {
+    // the item the call cancels, when it names one: the wait below is for that item alone
+    let mut target = None;
     if p.get("id").is_some() {
         let i = queue_item_p(s, p, "export.queue.cancel")?;
         cancel_item(s, i);
+        target = Some(i);
     } else {
         s.export_queue.running = false;
         for i in 0..s.export_queue.items.len() {
@@ -1140,7 +1143,11 @@ fn queue_cancel(s: &mut Session, p: &Value) -> Result<Value> {
     // wait for a cancelled encode to stop (there is no encode thread, clock or sleep on wasm32)
     if bool_p(p, "wait").unwrap_or(false) && !cfg!(target_arch = "wasm32") {
         let t0 = web_time::Instant::now();
-        while s.export_queue.items.iter().any(|i| i.status == QueueStatus::Encoding) && t0.elapsed() < std::time::Duration::from_secs(60) {
+        let encoding = |s: &Session| match target {
+            Some(i) => s.export_queue.items.get(i).is_some_and(|it| it.status == QueueStatus::Encoding),
+            None => s.export_queue.items.iter().any(|it| it.status == QueueStatus::Encoding),
+        };
+        while encoding(s) && t0.elapsed() < std::time::Duration::from_secs(60) {
             let running = s.export_queue.running;
             s.export_queue.running = false;
             pump_queue(s, false);

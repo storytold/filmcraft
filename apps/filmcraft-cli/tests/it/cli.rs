@@ -473,6 +473,7 @@ fn run_waits_for_background_jobs() {
     let o = child.wait_with_output().unwrap();
     let stdout = String::from_utf8_lossy(&o.stdout);
     assert!(o.status.success(), "{stdout}");
+    assert_eq!(queue_start_item_status(&stdout), "done", "{stdout}");
     assert!(std::fs::metadata(&queued).map(|m| m.len() > 44).unwrap_or(false), "{stdout}");
     assert!(collected.join("collected.fcproj").is_file(), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
@@ -492,8 +493,16 @@ fn run_waits_when_a_lines_params_are_null() {
     let o = child.wait_with_output().unwrap();
     let stdout = String::from_utf8_lossy(&o.stdout);
     assert!(o.status.success(), "{stdout}");
+    assert_eq!(queue_start_item_status(&stdout), "done", "{stdout}");
     assert!(std::fs::metadata(&queued).map(|m| m.len() > 44).unwrap_or(false), "{stdout}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The status of the first queue item in the `export.queue.start` line of a `run`'s output.
+fn queue_start_item_status(stdout: &str) -> String {
+    let start =
+        stdout.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["id"] == "export.queue.start").expect("an export.queue.start line");
+    start["result"]["items"][0]["status"].as_str().unwrap_or_default().to_string()
 }
 
 #[test]

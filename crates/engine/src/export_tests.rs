@@ -1052,6 +1052,39 @@ fn a_waiting_queue_start_sees_a_running_encode_through_then_the_rest() {
 }
 
 #[test]
+fn a_waiting_cancel_of_one_item_does_not_wait_for_another_items_encode() {
+    // B is cancelled before it starts while A still encodes: the cancel returns at once (#4143)
+    use crate::export_tools::QueueStatus;
+    let mut s = demo();
+    let dir = Scratch::new("queue-cancel-one");
+    for name in ["a.wav", "b.wav"] {
+        s.execute(
+            "export.queue.add",
+            json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path(name), "range": "custom", "startSeconds": 0, "endSeconds": 0.25}),
+        )
+        .unwrap();
+    }
+    // A's encode runs in the background and ends well after the cancel
+    let job = crate::Job::new(78, "Exporting".into(), crate::JobKind::Queue);
+    let (result, progress) = (job.result.clone(), job.progress.clone());
+    s.jobs.push(job);
+    s.export_queue.items[0].status = QueueStatus::Encoding;
+    s.export_queue.items[0].job = Some(78);
+    s.export_queue.running = true;
+    let ender = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        *result.lock().unwrap() = Some(Ok(filmcraft_export::Report { frames: 1, ..Default::default() }));
+        progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let b = s.export_queue.items[1].id;
+    let r = s.execute("export.queue.cancel", json!({"id": b, "wait": true})).unwrap();
+    let items = r["items"].as_array().unwrap();
+    assert_eq!(items[1]["status"], "cancelled", "{}", items[1]);
+    assert_eq!(items[0]["status"], "encoding", "the cancel of B waited for A: {}", items[0]);
+    ender.join().unwrap();
+}
+
+#[test]
 fn a_waiting_queue_never_returns_with_an_encode_unsettled() {
     // an encode that ends between the queue's look at it and its decision to wait is still settled
     // before `pump_queue` returns (#4143). 3000 finished encodes after it make that gap a few
