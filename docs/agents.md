@@ -191,6 +191,10 @@ claude mcp add filmcraft -- /Applications/FilmCraft.app/Contents/MacOS/filmcraft
 Typical loop: `project_inspect` / `sequence_inspect` → get ids → `command_run` → `render_frame` or
 `ui_screenshot` → look at the result → `edit.undo` if it's wrong.
 
+On a long sequence, read one stretch at a time: `command_run` `sequence.inspect` with `from` / `to`
+(ticks, or `{"seconds": n}`, `{"frame": n}`, `{"timecode": "…"}`) lists only the clips, transitions
+and markers that touch that window; every track is still listed.
+
 ### Conventions
 
 The server follows a few conventions that make it predictable for agents. They are not
@@ -266,6 +270,42 @@ progress and stop it:
   "Exporting… NN%" in its status bar) and the call returns when it is written, however long it
   takes. `filmcraft-cli --bridge … exec file.exportMedia … wait=true` blocks the same way.
 
+### Export a Project bin
+
+After splitting footage on the timeline, select each shot and choose **Clip ▸ Make Subclip**
+to keep its source range. Use **Sequence ▸ Make Subsequence** to keep a timeline edit with its
+effects and linked audio. Select the resulting items in the Project panel and choose
+**File ▸ New ▸ Bin From Selection**. Scene Edit Detection can also create a bin of subclips.
+
+Right-click the bin, or focus it and press **Shift+F10**, then choose **Send to Export Queue**.
+The batch uses the current Export mode settings and Location. If no Location is set, it uses
+the default export directory. Each media clip, subclip or nonempty sequence in the bin or its
+sub-bins gets its own output name. FilmCraft uses the item's range and adds a suffix if the
+name is already in use. Video formats require picture and audio-only formats require sound.
+Open **Export** and choose **Start Queue** to render the jobs. If a file appears at a queued
+destination before FilmCraft writes it, the job reports a conflict. **Retry** picks another
+name when the old destination is occupied. A job that fails or is cancelled removes the caption
+sidecar it wrote (in the browser, a sidecar already offered as a download cannot be recalled).
+Choose another destination for any individual queue export whose output would overlap a queued
+bin export. The status bar names each skipped item and the reason.
+
+In the browser, each output is offered as a download. The browser's `/opfs` storage cannot
+create files exclusively, as bin exports require, so a destination under `/opfs` is refused when
+the batch is added; choose `/exports` instead. Without a `path`, the command uses the project's
+folder, or `/exports` when the project is unsaved or stored under `/opfs`.
+
+The equivalent command is `export.queue.addBin`. Pass `bin` from the Project tree, an optional
+directory `path`, and the usual `preset` or export settings. Each item exports its own range, so
+`range`, `ranges` and start or end times are refused. This works even when no sequence is open.
+Pass `start: true` to start the queue immediately and `wait: true` to wait for it. The response
+lists new queue IDs in `added` and gives the ID and reason of each skipped entry in `skipped`,
+with its `name` when the item still exists. Unrenderable and empty bins return an error. For media clips and subclips,
+`sourceItem` is the item's ID in the Project tree and `sequence` is the ID used in the export snapshot.
+
+```sh
+filmcraft-cli --project cuts.fcproj exec export.queue.addBin bin=14 path=renders preset="Apple ProRes 422 HQ" start=true wait=true
+```
+
 ## 2. Control channel
 
 `filmcraft --control 9886` (or `FILMCRAFT_CONTROL_PORT=9886`) listens on `127.0.0.1` only. Send one
@@ -306,6 +346,10 @@ Notes:
 
 - Time is in ticks (254 016 000 000 per second). Commands also accept `seconds`, `frame` or
   `timecode`.
+- `sequence.addEdit` and `sequence.addEditAllTracks` cut on the nearest frame, as they do at the
+  playhead: `seconds=3.5` in a 23.976 fps sequence cuts at frame 84. A video clip whose own edge is
+  between frames is left whole, and not counted in `cuts`, when the cut would leave a piece of it
+  shorter than a frame. Audio is still cut there.
 - A track parameter (`track`, `audioTrack`) is a track id or a name such as `"V1"` / `"A2"`.
   Leaving it out picks the command's default track; naming a track the sequence does not have is
   an "invalid parameters" error, never a different track.
@@ -378,12 +422,15 @@ before any runs, so a malformed line is a usage error (exit 2) with nothing run.
 Runs that save over the project they opened take turns, so parallel scripts don't lose edits. Each
 holds an OS lock on `.<name>.lock` next to the project from before it reads the file until it exits;
 the next one says so on stderr, waits, and then edits what the first one saved. A run through a
-symbolic link also takes the lock next to the file the link points to, so it takes turns with runs
-through the real path or another link too. A crash releases the lock, and the empty file left behind
+symbolic link takes the lock next to the file the link points to instead, so it takes turns with
+runs through the real path or another link too. A crash releases the lock, and the empty file left behind
 is harmless. Only these CLI runs take the lock: the desktop app,
 `mcp`, and a `file.save` line in a script run without `--save` don't. OS locks can also be unreliable
-over network shares and synced folders. If the lock can't be taken, the run warns on stderr and
-saves anyway.
+over network shares and synced folders. A lock file another user made, which this user can't
+write, is locked through a read-only handle, so their runs still take turns. A lock file the run
+can't open or create, for any reason, stops it before it reads the project, with exit 1 and nothing
+saved. If the file opens but the file system won't lock it (one without locks), the run warns on
+stderr and saves anyway.
 
 Media that is offline when it is needed (the file is missing, was made offline, or can't be read)
 renders as the "media not found" placeholder. `export` and `render` then name each such item on

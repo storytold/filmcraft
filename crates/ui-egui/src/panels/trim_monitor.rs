@@ -82,10 +82,12 @@ pub(crate) fn shift_text(frames: i64) -> String {
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let info = filmcraft_engine::trim::monitor_info(&app.session);
     let Some(seq) = app.session.active_sequence() else { return };
-    let (rate, df) = (seq.settings.frame_rate, seq.settings.drop_frame);
+    let (rate, df, display) = (seq.settings.frame_rate, seq.settings.drop_frame, seq.settings.display);
     // A gap's side is a black box of the sequence's frame, as production draws it.
     let frame = egui::vec2(seq.settings.width.max(1) as f32, seq.settings.height.max(1) as f32);
-    let tc = |side: &Value| side["time"].as_i64().map(|x| format_time(Tick(x), rate, df, TimeDisplay::Timecode, 48000)).unwrap_or_else(|| "--:--:--:--".into());
+    // no time reads as dashes in the shape of the display's times
+    let missing = if display == TimeDisplay::Timecode { "--:--:--:--" } else { "--" };
+    let tc = |side: &Value| side["time"].as_i64().map_or_else(|| missing.into(), |x| format_time(Tick(x), rate, df, display, 48000));
     let counters = (
         tc(&info["outgoing"]).into(),
         shift_text(info["outShift"].as_i64().unwrap_or(0)).into(),
