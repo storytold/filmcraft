@@ -585,6 +585,32 @@ fn export_wav_waits_for_job() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `export --version-number` asks for the next free version of the name, `--version-number=N` for that one: the
+/// headless CLI reads no Settings, so this is its way to the "Add version number" behaviour.
+#[test]
+fn export_takes_a_version_number() {
+    let dir = private_dir("fc-cli-version");
+    let out = dir.join("still.wav");
+    let export = |more: &[&str]| {
+        let mut args = vec!["--demo", "export", out.to_str().unwrap()];
+        args.extend(more);
+        let o = cli(&args);
+        assert!(o.status.success(), "{more:?}: {}", String::from_utf8_lossy(&o.stderr));
+    };
+    let written = |name: &str| std::fs::metadata(dir.join(name)).is_ok_and(|m| m.len() > 44);
+    export(&[]);
+    assert!(written("still.wav"), "premise: the plain export writes the name as given");
+    export(&["--version-number"]);
+    assert!(
+        written("still_r2.wav"),
+        "the next free version beside the plain file: {:?}",
+        std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>()
+    );
+    export(&["--version-number=7"]);
+    assert!(written("still_r7.wav"), "the version that was asked for");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn run_waits_for_an_export_on_its_last_line() {
     // #2342: `file.exportMedia` as the last line of a script is written before `run` exits

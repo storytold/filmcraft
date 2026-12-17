@@ -635,6 +635,7 @@ are recorded as this build reads their files.
 | `media.autoRelink {from, to}` / `{folder}` | batch relink: a folder-prefix remap, or a search of a folder tree |
 | `media.search {folder, item?, exactName?=true}` | ranked candidates with `ok`, `identityMatch`, `problems` |
 | `media.replaceFootage {item, path}` | force relink (Replace Footage); still checks Script marks |
+| `media.replaceFromFolder {items?, folder, dryRun?}` / `{pairs: [{item, path}]}` | File ▸ Replace From Folder…: each clip takes the newest re-render of its file found under `folder`, as one undo step. A re-render has the same file name, or a higher version ending with the same letter (a separator, `r` or `v`, and a number: `G08_r2.mov` → `G08_r3.mov`; `G08_v3.mov` is no newer version of `G08_r2.mov`); a bare number is no version. Without `items`: the selected clips, or every clip when none is selected. Answers `{pairs: [{item, name, from, to, toName, ok, problems}], unmatched: [item], replaced: [{item, path}], truncated}`. At most 20,000 files of the folder are read; `truncated` is true when it holds more, and the dialog then says that only a part was looked at. A pair is refused, with its reasons in `problems`, when two files have the newest name, when the new file is another kind of file or differs in frame size, frame rate or audio channels, when it is shorter than the part the sequences show, or when Script marks need review. `dryRun` lists and changes nothing; `pairs` replaces exactly the listed pairs under the same checks. An item named for its old file, and its clips that carry that name, take the new file's name |
 | `media.offlineAll` | close the dialog and leave the rest offline |
 
 `match` selects which properties must agree. Each defaults as shown:
@@ -671,7 +672,11 @@ Link Media dialog automation ids: `linkMedia.row.<n>`,
 `linkMedia.search`, `linkMedia.candidate.<n>`, `linkMedia.preview`, `linkMedia.link`,
 `linkMedia.locate`, `linkMedia.offline`, `linkMedia.offlineAll`, `linkMedia.cancel`,
 `linkMedia.scriptMarks.cancel`, `linkMedia.scriptMarks.confirm`.
-Make Offline: `makeOffline.deleteFiles.keep|delete`, `makeOffline.ok|cancel`. In the Project panel, offline items get a
+Make Offline: `makeOffline.deleteFiles.keep|delete`, `makeOffline.ok|cancel`. Replace From Folder (File menu and the
+Project panel's item menu; it opens on the folder of the first clip's file and lists its re-renders; a changed folder
+clears the list until **Find New Files** reads it): `replaceFromFolder.folder`, `replaceFromFolder.folder.browse`,
+`replaceFromFolder.find`, `replaceFromFolder.pair.<item>` (a checkbox per pair that
+can be replaced), `replaceFromFolder.ok|cancel`. In the Project panel, offline items get a
 broken-link badge (`project.item.<id>.offline` in Icon and List view), and items with a proxy get
 a **P** badge (`project.item.<id>.proxy`); a stale proxy's badge reads **Out of date** in the
 warning colour and its tip says why. Hovering an Unreadable badge shows why the file cannot be read, such as "no

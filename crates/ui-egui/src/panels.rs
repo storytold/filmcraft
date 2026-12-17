@@ -130,6 +130,13 @@ impl SteadyTexts {
     /// More often than about once a second, a changing number is flicker rather than news.
     pub const EVERY: f64 = 1.0;
 
+    /// The value [`SteadyTexts::sample`] would give for `key` at `now` without making one: for a caller whose `make`
+    /// needs what it cannot lend while this is borrowed, or is costly to set up.
+    pub fn fresh<V: Clone + Send + 'static>(&self, key: &str, now: f64) -> Option<V> {
+        let (at, value) = self.0.get(key)?;
+        (*at..*at + Self::EVERY).contains(&now).then(|| value.downcast_ref::<V>().cloned()).flatten()
+    }
+
     /// The value last shown under `key`, or `make`'s when that is [`SteadyTexts::EVERY`] old at
     /// `now` or was made as another type. Values no longer asked for (their job ended) are let go.
     pub fn sample<V: Clone + Send + 'static>(&mut self, key: &str, now: f64, make: impl FnOnce() -> V) -> V {

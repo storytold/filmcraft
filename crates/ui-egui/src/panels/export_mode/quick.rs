@@ -4,6 +4,7 @@ use craft::behavior::{DisplayOrder, IconId, ItemSource, Selection, SelectionChan
 use craft::host::PickRequest;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, Link};
+use craft::ui::choice::Checkbox;
 use craft::ui::contract::overlay::{Anchor, Place};
 use craft::ui::contract::{Bind, CollectionEvent, LeastWidth, Props as _, RowHeight, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Icon, Shade, Text};
@@ -79,6 +80,8 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
         app.ui.export.quick_open = !app.ui.export.quick_open;
     }
     if !app.ui.export.quick_open {
+        // Version Number starts as the setting says each time the popover opens
+        app.ui.export.quick_version_number = None;
         return;
     }
     let Some(seq) = app.session.state.active_sequence else {
@@ -101,11 +104,16 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
     let folder = path.parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
     let est = app
         .session
-        .execute("export.resolve", json!({"preset": app.ui.export.quick_preset}))
+        // only the size is wanted: no version number, so the default folder is not listed every frame
+        .execute("export.resolve", json!({"preset": app.ui.export.quick_preset, "versionNumber": false}))
         .ok()
         .and_then(|v| v["summary"]["estimated_size"].as_str().map(str::to_owned));
     let presets = quick_presets(app);
     let busy = is_export_busy(app);
+    // an image sequence numbers its own files and gets no version number
+    let sequence = preset.as_ref().is_some_and(|p| p.settings.is_image_sequence());
+    let versioned = !sequence && app.ui.export.quick_version_number.unwrap_or(app.session.prefs.media.export_version_number);
+    let mut version_switched = None;
     let selection = Selection::single(app.ui.export.quick_preset.clone());
     let mut browse = false;
     let mut go = false;
@@ -138,6 +146,12 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
             Icon::new(IconSpec::svg(IconId::new("folder"))).tone(Tone::Accent).show(ui);
             browse = Link::new(folder.clone()).wrap(Wrap::ElidePath).enabled(!busy).automation_key("quickExport.location").show(ui).clicked();
         });
+        let mut check =
+            Checkbox::new(Bind::given(versioned)).label(tl!("Version Number")).enabled(!busy && !sequence).automation_key("quickExport.versionNumber");
+        if sequence {
+            check = check.tooltip(super::version_sequence_reason());
+        }
+        version_switched = check.show(ui).value().copied();
         Text::new(tl!("Preset")).shade(Shade::Muted).show(ui);
         let rows = Rows(&presets);
         // Production draws the preset rows at the tree row height (24), not a plain list's 28 (L-RR4).
@@ -202,8 +216,16 @@ pub fn quick_export(app: &mut FilmcraftApp, ui: &mut egui::Ui, opener: &egui::Re
             }
         });
     }
+    if let Some(on) = version_switched {
+        app.ui.export.quick_version_number = Some(on);
+    }
     if go && !busy {
-        match app.session.execute("export.quick", json!({"preset": app.ui.export.quick_preset, "path": app.ui.export.quick_path})) {
+        // the popover names a file, so the Media setting reaches this export through the box
+        let mut params = json!({"preset": app.ui.export.quick_preset, "path": app.ui.export.quick_path});
+        if !sequence {
+            params["versionNumber"] = json!(version_switched.unwrap_or(versioned));
+        }
+        match app.session.execute("export.quick", params) {
             Ok(v) => app.ui.status = tlf!("Quick Export: {path}", path = v["path"].as_str().unwrap_or("")),
             Err(e) => app.ui.status = e.to_string(),
         }

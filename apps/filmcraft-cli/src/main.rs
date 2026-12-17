@@ -80,6 +80,7 @@ SUBCOMMANDS
   export <out> [--preset name] [--format f] [--range r] [--start s --end s] [--settings json]
          [--gpu-rendering auto|off]
          [--scale f] [--quality 0-100] [--no-audio] [--queue] [--allow-offline]
+         [--version-number[=N]]
                                 export the active sequence and wait for it to finish: with an
                                 export preset (`export --list-presets`; built-in or the user's), or
                                 a format (h264|hevc|prores|dnxhr|apv|mjpeg|uncompressed|mxf-op1a|mxf-opatom|png|tiff|bmp|gif|wav|aiff|aac|mp3, guessed
@@ -88,7 +89,9 @@ SUBCOMMANDS
                                 preset; --scale renders at a fraction of the frame size (0.5 =
                                 half); --quality 0-100 for the formats that take one; --no-audio
                                 leaves the sound out; --queue adds to the export queue and runs it
-                                instead. Offline media (missing, made offline, unreadable) renders
+                                instead; --version-number writes the next free version of the name
+                                (`G08_r2.mov` beside `G08.mov`) instead of replacing the file, and
+                                --version-number=N that version. Offline media (missing, made offline, unreadable) renders
                                 as placeholder frames: the export then lists it in `offlineMedia`,
                                 warns on stderr and exits 1, unless --allow-offline accepts it
   export --list-presets [query] list export presets (name, category, format) as JSON
@@ -599,6 +602,10 @@ async fn cli_export(a: &Args) {
     }
     if let Some(v) = a.opt("--gpu-rendering") {
         p["gpuRendering"] = json!(v); // off | auto (validated by the export command)
+    }
+    // `--version-number`: the next free version; `--version-number=N`: that one (checked by the export command)
+    if a.flag("--version-number") {
+        p["versionNumber"] = a.opt("--version-number").map_or(json!(true), parse_value);
     }
     let mut b = Backend::open(a);
     let t0 = std::time::Instant::now();
