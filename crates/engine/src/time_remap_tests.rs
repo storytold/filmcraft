@@ -953,3 +953,44 @@ fn the_playhead_is_on_the_keyframe_it_was_sent_to() {
     assert!(nearest.is_some() && nearest != Some(times[2]));
     assert_eq!(on(&s), nearest);
 }
+
+/// Speed/Duration that keeps the speed turns a ramped clip round: the same media, keyframes and
+/// length, the ramp played backwards, and the linked sound with it.
+#[test]
+fn a_ramped_clip_can_be_reversed() {
+    for follows in [false, true] {
+        let mut s = Session::default();
+        let (v, a) = one_clip(&mut s);
+        remap_audio(&mut s, v, follows);
+        ramp(&mut s, v, &[(100.0, 0), (400.0, S), (50.0, 2 * S)], Interpolation::Linear);
+        s.execute("timeline.select", json!({"clips": [v.0]})).unwrap();
+        let (before, sound) = (clip(&s, v), clip(&s, a));
+        assert_eq!(sound.is_remapped(), follows);
+        s.execute("clip.speedDuration", json!({"keepSpeed": true, "reverse": true})).unwrap();
+        let after = clip(&s, v);
+        assert_eq!(after, TrackItem { reverse: true, ..before.clone() });
+        assert_eq!(clip(&s, a), TrackItem { reverse: true, ..sound.clone() });
+        for i in 1..20 {
+            let t = Tick(i * before.duration.0 / 20);
+            let (forwards, backwards) = (before.moving_source_time_at(before.start + t), after.moving_source_time_at(after.end() - t));
+            // (a tick of the timeline is up to four of the media)
+            assert!((forwards - backwards).0.abs() <= 8, "{forwards:?} {backwards:?}");
+        }
+        // the direction left out stays, and so does everything else
+        s.execute("clip.speedDuration", json!({"keepSpeed": true, "interpolation": "opticalFlow"})).unwrap();
+        assert_eq!((clip(&s, v).reverse, clip(&s, v).duration), (true, before.duration));
+        s.undo();
+        s.undo();
+        assert_eq!((clip(&s, v), clip(&s, a)), (before.clone(), sound));
+        // a constant speed is still refused, and so is a locked track
+        assert!(s.execute("clip.speedDuration", json!({"speed": 50, "reverse": true})).is_err());
+        s.edit_sequence("Lock", |q, _, _| {
+            q.video_tracks[0].locked = true;
+            q.audio_tracks[0].locked = true;
+            Ok(())
+        })
+        .unwrap();
+        assert!(s.execute("clip.speedDuration", json!({"keepSpeed": true, "reverse": true})).is_err());
+        assert_eq!(clip(&s, v), before);
+    }
+}

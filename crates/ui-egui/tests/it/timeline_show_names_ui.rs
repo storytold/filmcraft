@@ -59,6 +59,23 @@ fn a_hidden_name_keeps_the_speed_label() {
     assert!(texts(&d).iter().any(|t| t.contains("[50%]")), "the speed is still drawn: {:?}", texts(&d));
 }
 
+/// A clip with Time Remapping keyframes says so instead of showing its average speed, which reads as a constant one.
+#[test]
+fn a_ramped_clip_is_labelled_remapped() {
+    let mut d = Driver::demo();
+    let clip = d.harness.state().session.active_sequence().unwrap().video_tracks[0].items[0].clone();
+    let speed = json!({"clip": clip.id.0, "effect": "time_remap", "param": "speed", "value": 60.0, "keyframe": true, "time": clip.start.0});
+    d.ok("engine.execute", json!({"command": "effects.setParam", "params": speed}));
+    // (the demo clip is too narrow for its name and the label)
+    d.ok("ui.set", json!({"timeline": {"showVideoNames": false}}));
+    d.frames(3);
+    let shown = texts(&d);
+    assert!(shown.iter().any(|t| t.contains("[Remapped]")) && !shown.iter().any(|t| t.contains("[60%]")), "{shown:?}");
+    d.ok("engine.execute", json!({"command": "clip.speedDuration", "params": {"clips": [clip.id.0], "keepSpeed": true, "reverse": true}}));
+    d.frames(3);
+    assert!(texts(&d).iter().any(|t| t.contains("[Remapped, Reversed]")), "{:?}", texts(&d));
+}
+
 /// The Timeline panel's own menu has the same two toggles, each with an automation id.
 #[test]
 fn the_timeline_panel_menu_has_the_name_toggles() {

@@ -209,7 +209,7 @@ fn clip_names(app: &FilmcraftApp, seq: &Sequence) -> HashMap<u64, String> {
     let audio = seq.audio_tracks.iter().map(|tr| (tr, view.show_audio_names));
     for (tr, names) in video.chain(audio) {
         for it in &tr.items {
-            if names && !it.multicam.is_some_and(|m| m.enabled) && (it.speed - 1.0).abs() <= 1e-6 && !it.reverse {
+            if names && !it.multicam.is_some_and(|m| m.enabled) && (it.speed - 1.0).abs() <= 1e-6 && !it.reverse && !it.is_remapped() {
                 continue;
             }
             let mut label = if names { it.name.clone() } else { String::new() };
@@ -217,8 +217,16 @@ fn clip_names(app: &FilmcraftApp, seq: &Sequence) -> HashMap<u64, String> {
                 let camera = app.session.project.sequence(it.item).and_then(|nested| nested.cameras().cameras.get(m.angle as usize).map(|c| c.name.clone()));
                 label = if names { format!("[MC{}] {}", m.angle + 1, camera.unwrap_or(label)) } else { format!("[MC{}]", m.angle + 1) };
             }
-            if (it.speed - 1.0).abs() > 1e-6 || it.reverse {
-                let speed = format!("[{}%]", ((if it.reverse { -1.0 } else { 1.0 }) * it.speed * 100.0).round());
+            let remapped = it.is_remapped();
+            if remapped || (it.speed - 1.0).abs() > 1e-6 || it.reverse {
+                // a ramp's `speed` is only its average, and reads as a constant one
+                let speed = if remapped && it.reverse {
+                    format!("[{}]", tl!("Remapped, Reversed"))
+                } else if remapped {
+                    format!("[{}]", tl!("Remapped"))
+                } else {
+                    format!("[{}%]", ((if it.reverse { -1.0 } else { 1.0 }) * it.speed * 100.0).round())
+                };
                 label = if label.is_empty() { speed } else { format!("{label} {speed}") };
             }
             if label != it.name {
