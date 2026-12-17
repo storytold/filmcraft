@@ -497,6 +497,18 @@ mod tests {
         assert!(!i.parameters_changed(&[0x12, 0x00]));
     }
 
+    #[test]
+    fn vp8_picture_params_rejects_zero_dimensions() {
+        let vp8 = FrameStreamInfo::for_tests(FrameCodec::Vp8, 0, 8, (1, 1), (320, 240));
+        // Valid VP8 keyframe tag + start code (0x9d 0x01 0x2a), zero width/height.
+        let zero_dims = [0x00, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x00, 0x00, 0x00, 0x00];
+        assert!(vp8.picture_params(&zero_dims).is_none());
+        let zero_h = [0x00, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x40, 0x01, 0x00, 0x00];
+        assert!(vp8.picture_params(&zero_h).is_none());
+        let valid = [0x00, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x40, 0x01, 0xf0, 0x00];
+        assert_eq!(vp8.picture_params(&valid).map(|p| p.size), Some((320, 240)));
+    }
+
     /// A VP8 key frame: 3-byte tag (key frame, shown), start code, 14-bit size.
     fn vp8_key(w: u16, h: u16) -> Vec<u8> {
         let mut v = vec![0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a];
