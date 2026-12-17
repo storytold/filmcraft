@@ -476,9 +476,9 @@ pub struct FilmcraftApp {
     pub workspaces: craft::behavior::dock::WorkspaceSet<PanelKind>,
 }
 
-#[cfg(all(windows, feature = "linked-preview"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
 pub mod link;
-#[cfg(all(windows, feature = "linked-preview"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
 mod linked_preview;
 #[cfg(not(target_arch = "wasm32"))]
 mod program_worker;
@@ -486,7 +486,7 @@ pub struct GpuState {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) worker: Option<program_worker::Worker>,
     pub(crate) tiles: HashMap<String, (FrameKey, egui::TextureId, egui::Vec2)>,
-    #[cfg(all(windows, feature = "linked-preview"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
     pub(crate) link: linked_preview::Preview,
     pub render_state: eframe::egui_wgpu::RenderState,
     pub compositor: filmcraft_gpu::GpuCompositor,

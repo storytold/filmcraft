@@ -25,6 +25,8 @@ pub struct Request<'a> {
     pub source: Source<'a>,
     pub operation: Operation,
     pub budget: LinkAdapter,
+    /// Free physical RAM for a second renderer, sampled at admission time.
+    pub available_ram: fn() -> Option<u64>,
     pub cancelled: &'a dyn Fn() -> bool,
 }
 
@@ -42,7 +44,15 @@ pub(crate) struct Host {
 impl Host {
     pub fn open(&self, project: &Path, operation: Operation, cancelled: &dyn Fn() -> bool) -> std::result::Result<Vec<Client>, String> {
         let source = source(&self.adapter, project, self.worker.as_deref())?;
-        (self.connect)(Request { device: &self.device, queue: &self.queue, source, operation, budget: self.budget, cancelled })
+        (self.connect)(Request {
+            device: &self.device,
+            queue: &self.queue,
+            source,
+            operation,
+            budget: self.budget,
+            available_ram: || craft::platform::usage::sample().map(|s| s.available.saturating_sub(s.used)),
+            cancelled,
+        })
     }
 }
 

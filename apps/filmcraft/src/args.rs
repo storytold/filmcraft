@@ -52,7 +52,7 @@ pub struct Launch {
     pub data_dir: Option<std::path::PathBuf>,
     /// `--graphics <mode>`: start with this graphics mode and keep it (see `graphics.rs`).
     pub graphics: Option<craft::gpu::startup::Mode>,
-    #[cfg(all(windows, feature = "linked-preview"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
     pub linked_composition: Option<PathBuf>,
 }
 
@@ -77,7 +77,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, String> {
         recover: None,
         data_dir: None,
         graphics: None,
-        #[cfg(all(windows, feature = "linked-preview"))]
+        #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
         linked_composition: None,
     };
     let (mut help, mut version) = (false, false);
@@ -100,7 +100,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, String> {
             "--recover" => l.recover = Some(true),
             "--no-recover" => l.recover = Some(false),
             "--data-dir" => l.data_dir = Some(args.next().map(PathBuf::from).ok_or("--data-dir needs a folder")?),
-            #[cfg(all(windows, feature = "linked-preview"))]
+            #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
             "--linked-composition" => {
                 if l.linked_composition.is_some() {
                     return Err("only one --linked-composition can be active".into());
@@ -342,7 +342,7 @@ mod tests {
         assert!(parse_args(&["--help", "--control"]).is_err());
     }
 
-    #[cfg(all(windows, feature = "linked-preview"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
     #[test]
     fn linked_composition_is_separate_from_media_and_respects_the_delimiter() {
         let start = launch(&["--linked-composition", "title.ecproj", "cut.fcproj", "--", "--linked-composition"]);
@@ -367,7 +367,7 @@ mod tests {
                 recover: None,
                 data_dir: None,
                 graphics: None,
-                #[cfg(all(windows, feature = "linked-preview"))]
+                #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
                 linked_composition: None,
             }
         );

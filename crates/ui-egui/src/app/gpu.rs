@@ -28,7 +28,7 @@ impl FilmcraftApp {
                 let max_texture = rs.device.limits().max_texture_dimension_2d;
                 self.frames.set_raw_16bit(compositor.uploads_raw_16bit());
                 self.gpu = Some(GpuState {
-                    #[cfg(all(windows, feature = "linked-preview"))]
+                    #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
                     link: Default::default(),
                     render_state: rs,
                     compositor,
@@ -57,13 +57,13 @@ impl FilmcraftApp {
         }
     }
 
-    /// Reuse native monitor textures when exporting on the same Vulkan queue.
-    #[cfg(windows)]
+    /// Reuse the monitor device and queue, even without a hardware decoder.
+    #[cfg(any(windows, all(not(target_arch = "wasm32"), feature = "linked-preview")))]
     pub fn window_export(&self) -> Option<filmcraft_gpu::export_renderer::WindowExport> {
         let gpu = self.gpu.as_ref()?;
         let rs = &gpu.render_state;
         let backend = rs.adapter.get_info().backend;
-        if backend != eframe::wgpu::Backend::Vulkan {
+        if !matches!(backend, eframe::wgpu::Backend::Vulkan | eframe::wgpu::Backend::Metal) {
             return None;
         }
         Some(filmcraft_gpu::export_renderer::WindowExport::new(

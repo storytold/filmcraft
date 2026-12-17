@@ -1,5 +1,4 @@
 //! Host-visible video surfaces. These counters describe mapped payload, not bus traffic.
-#[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 #[cfg(windows)]
@@ -61,8 +60,7 @@ pub(crate) static MF_MATERIALIZED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static VIDEO_VENDOR: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
 pub(crate) static MF_BUDGET: AtomicU64 = AtomicU64::new(0);
-#[cfg(windows)]
-pub(crate) static MF_IMPORT_LIVE: AtomicU64 = AtomicU64::new(0);
+pub(crate) static IMPORT_LIVE: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
 pub(crate) static MF_IMPORT_PEAK: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
@@ -83,18 +81,13 @@ pub fn plan_prefetch_budget() -> usize {
 }
 #[cfg(windows)]
 pub(crate) static MF_PRESSURE: AtomicU64 = AtomicU64::new(0);
-#[cfg(windows)]
 pub(crate) static LOCAL_BUDGET: AtomicU64 = AtomicU64::new(0);
-#[cfg(windows)]
 pub(crate) static LOCAL_USAGE: AtomicU64 = AtomicU64::new(0);
-#[cfg(windows)]
 pub(crate) static LINK_SHARED: AtomicU64 = AtomicU64::new(0);
-#[cfg(windows)]
 pub(crate) static LINK_WORK: AtomicU64 = AtomicU64::new(0);
-#[cfg(windows)]
 pub(crate) static LINK_SINGLE: AtomicU64 = AtomicU64::new(0);
-#[cfg(windows)]
-pub(crate) static WORKER_FREE: AtomicU64 = AtomicU64::new(0);
+pub(crate) static LINK_UNMEASURED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static LINK_ADMISSION_FREE: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
 pub(crate) static MF_BYTE_LIMIT: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
@@ -113,8 +106,7 @@ pub(crate) static MF_DIRECT_SPLITS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static MF_FRAME_CAP: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
 pub(crate) static MF_FRAME_LIMIT: AtomicU64 = AtomicU64::new(0);
-#[cfg(windows)]
-pub(crate) static MF_HELD_BYTES: AtomicU64 = AtomicU64::new(0);
+pub(crate) static DEFERRED_LIVE: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
 pub(crate) static MF_PEAK_BYTES: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
@@ -199,6 +191,12 @@ pub(crate) fn encoded(row: u64, pitch: u32, rows: u64, lock: std::time::Duration
 /// Unsupported backends omit their keys. The decoder counts allocated surface
 /// rows, which may extend beyond the visible rectangle. The mfBackground
 /// counters are a subset of the corresponding Media Foundation totals.
+/// Shared and working bytes fall when the last lease is released.
+/// gpuWorkerHeadroomBytes stays zero because no separate worker reports a budget.
+/// gpuLinkAdmissionHeadroomBytes records the remaining local allowance at the last
+/// successful reservation, not live VRAM. It is zero without a measurement.
+/// Rejection and release leave that snapshot unchanged.
+/// gpuUnmeasuredReservations counts successful fallback claims cumulatively.
 pub fn counters() -> Vec<(&'static str, u64)> {
     vec![
         #[cfg(windows)]
@@ -232,7 +230,7 @@ pub fn counters() -> Vec<(&'static str, u64)> {
         #[cfg(windows)]
         ("mfDeferredBudgetBytes", MF_BUDGET.load(Relaxed)),
         #[cfg(windows)]
-        ("mfImportedPlaneBytes", MF_IMPORT_LIVE.load(Relaxed)),
+        ("mfImportedPlaneBytes", IMPORT_LIVE.load(Relaxed)),
         #[cfg(windows)]
         ("mfPeakImportedPlaneBytes", MF_IMPORT_PEAK.load(Relaxed)),
         #[cfg(windows)]
@@ -241,18 +239,14 @@ pub fn counters() -> Vec<(&'static str, u64)> {
         ("mfBudgetDeniedImports", MF_IMPORT_DENIED.load(Relaxed)),
         #[cfg(windows)]
         ("mfPressureFallbacks", MF_PRESSURE.load(Relaxed)),
-        #[cfg(windows)]
         ("gpuLocalBudgetBytes", LOCAL_BUDGET.load(Relaxed)),
-        #[cfg(windows)]
         ("gpuLocalUsageBytes", LOCAL_USAGE.load(Relaxed)),
-        #[cfg(windows)]
         ("gpuSharedBufferBytes", LINK_SHARED.load(Relaxed)),
-        #[cfg(windows)]
         ("gpuWorkingReserveBytes", LINK_WORK.load(Relaxed)),
-        #[cfg(windows)]
         ("gpuReducedSlotRequests", LINK_SINGLE.load(Relaxed)),
-        #[cfg(windows)]
-        ("gpuWorkerHeadroomBytes", WORKER_FREE.load(Relaxed)),
+        ("gpuUnmeasuredReservations", LINK_UNMEASURED.load(Relaxed)),
+        ("gpuWorkerHeadroomBytes", 0),
+        ("gpuLinkAdmissionHeadroomBytes", LINK_ADMISSION_FREE.load(Relaxed)),
         #[cfg(windows)]
         ("mfDeferredByteLimitHits", MF_BYTE_LIMIT.load(Relaxed)),
         #[cfg(windows)]
@@ -272,7 +266,7 @@ pub fn counters() -> Vec<(&'static str, u64)> {
         #[cfg(windows)]
         ("mfDeferredFrameLimitHits", MF_FRAME_LIMIT.load(Relaxed)),
         #[cfg(windows)]
-        ("mfHeldBytes", MF_HELD_BYTES.load(Relaxed)),
+        ("mfHeldBytes", DEFERRED_LIVE.load(Relaxed)),
         #[cfg(windows)]
         ("mfPeakHeldBytes", MF_PEAK_BYTES.load(Relaxed)),
         #[cfg(windows)]

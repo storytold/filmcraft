@@ -4,7 +4,7 @@
 use super::{Gpu, Readback, SurfaceFormat, ensure_com, sample_texture};
 use crate::{
     biplanar::{self, Geometry},
-    transfers::{MF_DEFERRED, MF_DEFERRED_BYTES, MF_HELD_BYTES, MF_MATERIALIZED, MF_PEAK_BYTES},
+    transfers::{DEFERRED_LIVE, MF_DEFERRED, MF_DEFERRED_BYTES, MF_MATERIALIZED, MF_PEAK_BYTES},
 };
 use filmcraft_frame::{Nv12Surface, PixelData, VideoFrame};
 use std::sync::{Arc, Mutex, PoisonError, atomic::Ordering::Relaxed};
@@ -16,14 +16,14 @@ static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::ne
 struct Reservation(u64);
 impl Reservation {
     fn acquire(bytes: u64, budget: u64) -> Option<Self> {
-        let Ok(prior) = MF_HELD_BYTES.try_update(Relaxed, Relaxed, |n| n.checked_add(bytes).filter(|v| *v <= budget)) else {
+        let Ok(prior) = DEFERRED_LIVE.try_update(Relaxed, Relaxed, |n| n.checked_add(bytes).filter(|v| *v <= budget)) else {
             crate::transfers::MF_BYTE_LIMIT.fetch_add(1, Relaxed);
             return None;
         };
         let limit = super::budget::frame_limit(budget);
         if LIVE.try_update(Relaxed, Relaxed, |n| (n < limit).then_some(n + 1)).is_err() {
             crate::transfers::MF_FRAME_LIMIT.fetch_add(1, Relaxed);
-            MF_HELD_BYTES.fetch_sub(bytes, Relaxed);
+            DEFERRED_LIVE.fetch_sub(bytes, Relaxed);
             return None;
         }
         MF_PEAK_BYTES.fetch_max(prior + bytes, Relaxed);
@@ -33,7 +33,7 @@ impl Reservation {
 impl Drop for Reservation {
     fn drop(&mut self) {
         LIVE.fetch_sub(1, Relaxed);
-        MF_HELD_BYTES.fetch_sub(self.0, Relaxed);
+        DEFERRED_LIVE.fetch_sub(self.0, Relaxed);
     }
 }
 

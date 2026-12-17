@@ -104,52 +104,28 @@ pub fn enable_mf_vulkan(options: &mut eframe::NativeOptions) {
     }
 }
 
-#[cfg(all(windows, feature = "linked-preview"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
 pub(super) type LinkedPreview = Result<(Vec<crate::link::Client>, std::path::PathBuf), String>;
 
-/// Keep the same physical adapter for initial preview, export and resumed preview.
-#[cfg(all(windows, feature = "linked-preview"))]
-#[derive(Clone, Copy)]
-pub struct LinkAdapter {
-    luid: Option<[u8; 8]>,
-    integrated: bool,
-}
+#[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
+pub use filmcraft_platform::gpu_budget::Adapter as LinkAdapter;
 
-#[cfg(all(windows, feature = "linked-preview"))]
-impl LinkAdapter {
-    pub fn parallel_foreground_admission(self) -> impl FnOnce(u64) -> Result<(usize, std::sync::Arc<dyn Send + Sync>), String> {
-        move |frame| {
-            let free = craft::platform::usage::sample().map(|s| s.available.saturating_sub(s.used));
-            if parallel_foreground_fits_ram(free, frame) {
-                filmcraft_platform::media_foundation::reserve_parallel_foreground_export(self.luid, self.integrated, frame)
-            } else {
-                self.foreground_admission()(frame, false)
-            }
+/// The same-process composition shares the device directly. Only the optional
+/// Windows video surface bridge needs to request external memory handles.
+#[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
+fn open_link_device(adapter: &eframe::wgpu::Adapter, desc: &eframe::wgpu::DeviceDescriptor<'_>) -> Result<(eframe::wgpu::Device, eframe::wgpu::Queue), String> {
+    #[cfg(windows)]
+    if ["FILMCRAFT_MF_VULKAN", "FILMCRAFT_NVENC_VULKAN", "FILMCRAFT_AMF_VULKAN"].iter().any(|key| std::env::var(key).as_deref() == Ok("1")) {
+        match filmcraft_platform::media_foundation::open_vulkan(adapter, desc) {
+            Ok(pair) => return Ok(pair),
+            Err(reason) => log::warn!("Vulkan video import unavailable: {reason}"),
         }
     }
-
-    pub fn foreground_admission(self) -> impl FnOnce(u64, bool) -> Result<(usize, std::sync::Arc<dyn Send + Sync>), String> {
-        move |frame, double| filmcraft_platform::media_foundation::reserve_foreground_export(self.luid, self.integrated, frame, double)
-    }
-
-    pub fn admission(self) -> impl FnOnce((u64, u64), bool, bool) -> Result<(usize, std::sync::Arc<dyn Send + Sync>), String> {
-        move |sizes, export, double| {
-            let double = double && (export || std::env::var("FILMCRAFT_LINK_PREVIEW_SLOTS").as_deref() != Ok("1"));
-            filmcraft_platform::media_foundation::reserve_link(self.luid, self.integrated, sizes, export, double)
-        }
-    }
-}
-
-// Each headless renderer can retain 1 GiB of media plus working images.
-// Leave half the available physical memory for the project, host and other caches.
-#[cfg(all(windows, feature = "linked-preview"))]
-fn parallel_foreground_fits_ram(free: Option<u64>, frame: u64) -> bool {
-    let both = (2_u64 << 30).saturating_add(frame.saturating_mul(4));
-    free.is_some_and(|bytes| both <= bytes / 2)
+    pollster::block_on(adapter.request_device(desc)).map_err(|e| e.to_string())
 }
 
 /// Use only explicitly supplied local paths. Never start a program named by a project.
-#[cfg(all(windows, feature = "linked-preview"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
 pub fn linked_preview(options: &mut eframe::NativeOptions, mode: Mode, requested: Option<&Path>) -> Option<LinkedPreview> {
     use crate::link::{Host, Operation};
     use eframe::egui_wgpu::{WgpuSetup, WgpuSetupExisting, wgpu};
@@ -160,40 +136,44 @@ pub fn linked_preview(options: &mut eframe::NativeOptions, mode: Mode, requested
         }
         let setup = &options.wgpu_options.wgpu_setup;
         let WgpuSetup::CreateNew(create) = setup else { return Err("custom device already in use".into()) };
-        if !create.instance_descriptor.backends.contains(wgpu::Backends::VULKAN) {
-            return Err("Vulkan disabled".into());
+        let backends = create.instance_descriptor.backends & wgpu::Instance::enabled_backend_features() & (wgpu::Backends::VULKAN | wgpu::Backends::METAL);
+        if backends.is_empty() {
+            return Err("Linked preview requires Vulkan or Metal".into());
         }
         let instance = pollster::block_on(setup.new_instance());
-        let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+        let mut adapters = pollster::block_on(instance.enumerate_adapters(backends));
         if let Ok(name) = std::env::var("WGPU_ADAPTER_NAME") {
             let name = name.trim().to_lowercase();
             adapters.retain(|a| a.get_info().name.to_lowercase().contains(&name));
         }
         let adapter = filmcraft_gpu::adapter::pick(&adapters, None, create.power_preference)?;
-        let info = adapter.get_info();
-        if info.vendor == 0x8086 && info.device_type == wgpu::DeviceType::IntegratedGpu && filmcraft_gpu::adapter::intel_gen9_to_gen11(info.device) {
-            return Err("unsupported legacy Intel Vulkan driver".into());
+        // Opening a link on software would leave the Program monitor without
+        // a GPU compositor and silently omit the requested foreground.
+        if let Some(reason) = filmcraft_ui_egui::gpu_compositor_unsupported(&adapter) {
+            return Err(format!("Linked preview unavailable: {reason}"));
         }
+        #[cfg(windows)]
+        let (selected, luid) = {
+            let info = adapter.get_info();
+            let integrated = info.device_type == wgpu::DeviceType::IntegratedGpu;
+            if info.vendor == 0x8086 && integrated && filmcraft_gpu::adapter::intel_gen9_to_gen11(info.device) {
+                return Err("unsupported legacy Intel Vulkan driver".into());
+            }
+            let luid = filmcraft_platform::amf::vulkan_luid(&adapter);
+            (LinkAdapter::new(luid, integrated), luid)
+        };
+        #[cfg(not(windows))]
+        let selected = LinkAdapter::unmeasured();
         let desc = (create.device_descriptor)(&adapter);
         let connect = *super::CONNECT.get().ok_or("linked preview requires the linked desktop package")?;
         // A CLI composition always uses the built-in renderer. A separate
         // parameter worker requires explicit host environment configuration.
         let worker = if requested.is_none() { std::env::var_os("FILMCRAFT_LINK_WORKER").map(Into::into) } else { None };
-        // Only the video paths need Win32 memory import.
-        let video = ["FILMCRAFT_MF_VULKAN", "FILMCRAFT_NVENC_VULKAN", "FILMCRAFT_AMF_VULKAN"].iter().any(|key| std::env::var(key).as_deref() == Ok("1"));
-        let selected = LinkAdapter { luid: filmcraft_platform::amf::vulkan_luid(&adapter), integrated: info.device_type == wgpu::DeviceType::IntegratedGpu };
-        let request = || pollster::block_on(adapter.request_device(&desc)).map_err(|e| e.to_string());
-        let (device, queue) = if video {
-            filmcraft_platform::media_foundation::open_vulkan(&adapter, &desc).or_else(|reason| {
-                log::warn!("Vulkan video import unavailable: {reason}");
-                request()
-            })?
-        } else {
-            request()?
-        };
+        let (device, queue) = open_link_device(&adapter, &desc)?;
         let host = Host { device: device.clone(), queue: queue.clone(), adapter: adapter.clone(), budget: selected, worker, connect };
         let clients = host.open(&project, Operation::Preview, &|| false)?;
-        if let Some(luid) = selected.luid {
+        #[cfg(windows)]
+        if let Some(luid) = luid {
             filmcraft_platform::media_foundation::select_video_adapter(luid)?;
         }
         if filmcraft_export::linked_composition_required() {

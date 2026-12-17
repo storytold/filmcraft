@@ -105,11 +105,11 @@ pub(crate) fn uses_gpu_compositor(app: &FilmcraftApp, which: Which, view: &Monit
 /// The linked monitor has its own playback pressure signal. Keep the
 /// ordinary GPU monitor, paused pictures and high quality fixed at Full.
 pub(crate) fn adaptive_link(app: &FilmcraftApp, which: Which, view: &MonitorView) -> bool {
-    #[cfg(all(windows, feature = "linked-preview"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
     {
         which == Which::Program && !view.high_quality && app.gpu.as_ref().is_some_and(|g| g.link.active() || g.link.suspended())
     }
-    #[cfg(not(all(windows, feature = "linked-preview")))]
+    #[cfg(any(target_arch = "wasm32", not(feature = "linked-preview")))]
     {
         let _ = (app, which, view);
         false

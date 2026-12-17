@@ -325,7 +325,6 @@ pub enum ExportPicture {
 
 /// Offscreen compositor on the monitor's device. Its own targets and caches
 /// are independent, but decoder textures are valid without another upload.
-#[cfg(windows)]
 pub struct WindowExport {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -335,7 +334,6 @@ pub struct WindowExport {
     programs: std::sync::OnceLock<crate::CompositorPrograms>,
 }
 
-#[cfg(windows)]
 impl WindowExport {
     pub fn new(
         device: wgpu::Device,
@@ -379,7 +377,7 @@ pub struct ExportRenderer {
 }
 
 impl ExportRenderer {
-    /// Called only on the NV12 device path, before the final transfer function.
+    /// Apply a linked foreground before the final transfer function and plane conversion.
     pub fn set_linear_filter(&mut self, filter: impl FnMut(&mut GpuCompositor, &FramePlan, Tick) -> Result<(), String> + Send + 'static) {
         self.filter = Some(Box::new(filter));
     }

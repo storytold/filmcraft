@@ -186,7 +186,7 @@ pub fn stats(app: &FilmcraftApp) -> Value {
             v["gpu"]["previewTiming"] = timing.into_iter().map(|(key, value)| (key.to_owned(), Value::from(value))).collect::<serde_json::Map<_, _>>().into();
         }
     }
-    #[cfg(all(windows, feature = "linked-preview"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
     if let Some(g) = &app.gpu {
         g.link.report(&mut v["gpu"]);
     }

@@ -199,17 +199,17 @@ fn reject_nightly_cli_overrides(nightly: bool, launch: &Launch) {
 
 /// The embedding desktop supplies the GPU composition backend at startup.
 /// FilmCraft controls device selection, memory admission and scheduling.
-#[cfg(all(windows, feature = "linked-preview"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
 pub mod link;
 
-#[cfg(all(windows, feature = "linked-preview"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
 pub fn run_with_link(connect: link::Connect) -> eframe::Result {
     if CONNECT.set(connect).is_err() {
         return Err(eframe::Error::AppCreation("composition backend already registered".into()));
     }
     run()
 }
-#[cfg(all(windows, feature = "linked-preview"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
 static CONNECT: OnceLock<link::Connect> = OnceLock::new();
 
 /// Run the desktop inside an embedding executable with the same startup checks.
@@ -242,7 +242,7 @@ pub fn run() -> eframe::Result {
     let mut launch = match args::parse(arguments.clone()) {
         Ok(Cli::Run(l)) => l,
         Ok(Cli::Help) => {
-            #[cfg(all(windows, feature = "linked-preview"))]
+            #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
             if CONNECT.get().is_some() {
                 tell(
                     &format!(
@@ -266,7 +266,7 @@ pub fn run() -> eframe::Result {
         }
     };
     reject_nightly_cli_overrides(nightly, &launch);
-    #[cfg(all(windows, feature = "linked-preview"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
     if let Some(path) = launch.linked_composition.as_mut() {
         if CONNECT.get().is_none() {
             return Err(eframe::Error::AppCreation("linked composition requires a registered renderer".into()));
@@ -381,18 +381,18 @@ pub fn run() -> eframe::Result {
         if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
             apply_graphics(setup, mode);
         }
-        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-        if mode == Mode::Default {
-            graphics::enable_nvdec_vulkan(&mut options);
-        }
         let app_created = Arc::new(AtomicBool::new(false));
-        #[cfg(all(windows, feature = "linked-preview"))]
+        #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
         let preview = graphics::linked_preview(&mut options, mode, launch.linked_composition.as_deref());
-        #[cfg(all(windows, feature = "linked-preview"))]
+        #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
         if launch.linked_composition.is_some()
             && let Some(Err(message)) = &preview
         {
             return Err(eframe::Error::AppCreation(message.clone().into()));
+        }
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        if mode == Mode::Default {
+            graphics::enable_nvdec_vulkan(&mut options);
         }
         #[cfg(windows)]
         if mode == Mode::Default {
@@ -404,11 +404,11 @@ pub fn run() -> eframe::Result {
             Arc::clone(&app_created),
             session_notice.clone(),
             os_requests.clone(),
-            #[cfg(all(windows, feature = "linked-preview"))]
+            #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
             preview,
         );
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eframe::run_native(filmcraft_ui_egui::os_window::name(), options, creator)));
-        #[cfg(all(windows, feature = "linked-preview"))]
+        #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
         linked_export::shutdown();
         let app_created = app_created.load(Ordering::Relaxed);
         let result = match run {
@@ -614,6 +614,8 @@ fn install_preview_gpu(app: &mut FilmcraftApp, cc: &eframe::CreationContext<'_>)
             .or_else(|| filmcraft_platform::media_foundation::install_dx12(&rs.device));
         #[cfg(windows)]
         let resident_nv12_available = resident_nv12.is_some();
+        #[cfg(all(not(windows), not(target_arch = "wasm32"), feature = "linked-preview"))]
+        let resident_nv12_available = false;
         app.set_wgpu(rs);
         #[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
         if let Some(enabled) = resident_nv12 {
@@ -621,8 +623,9 @@ fn install_preview_gpu(app: &mut FilmcraftApp, cc: &eframe::CreationContext<'_>)
         }
         // The source planes belong to the monitor device regardless of the
         // encoder's output format. Even a software encoder can avoid uploading
-        // all source layers again. window_export checks for a Vulkan device.
-        #[cfg(windows)]
+        // all source layers again. Linked renders must use the viewer device
+        // even on hosts without any native decoder interop.
+        #[cfg(any(windows, all(not(target_arch = "wasm32"), feature = "linked-preview")))]
         if (filmcraft_export::linked_composition_required() || resident_nv12_available)
             && let Some(export) = app.window_export()
         {
@@ -640,7 +643,7 @@ fn app_creator(
     created: Arc<AtomicBool>,
     session_notice: Option<SessionNotice>,
     os_requests: OsRequests,
-    #[cfg(all(windows, feature = "linked-preview"))] preview: Option<graphics::LinkedPreview>,
+    #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))] preview: Option<graphics::LinkedPreview>,
 ) -> eframe::AppCreator<'static> {
     let Launch { control, control_input_only, mut files, demo, project_folders, startup_flag, recover, data_dir, .. } = launch;
     Box::new(move |cc| {
@@ -772,7 +775,7 @@ fn app_creator(
             app = app.with_offer_recovery(false);
         }
         install_preview_gpu(&mut app, cc);
-        #[cfg(all(windows, feature = "linked-preview"))]
+        #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
         if let Some(preview) = preview {
             // Both startup and preview installation can report a problem before
             // the first paint. Keep the startup error first in the status bar.
@@ -988,31 +991,35 @@ impl filmcraft_export::GpuRgba8Frame for NvencFrame {
     }
 }
 
-#[cfg(all(windows, feature = "linked-preview"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
 mod linked_export;
-#[cfg(windows)]
+#[cfg(any(windows, all(not(target_arch = "wasm32"), feature = "linked-preview")))]
 static WINDOW_EXPORT: std::sync::OnceLock<filmcraft_gpu::export_renderer::WindowExport> = std::sync::OnceLock::new();
 
 fn register_gpu_frame_renderer() {
     filmcraft_engine::perf::register_export_gpu_counters(filmcraft_gpu::export_renderer::timing::counters);
     filmcraft_export::register_frame_renderer(|| {
+        #[cfg(any(windows, all(not(target_arch = "wasm32"), feature = "linked-preview")))]
+        if let Some(window) = WINDOW_EXPORT.get() {
+            let renderer = window.renderer()?;
+            #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
+            let renderer = linked_export::attach(renderer)?;
+            return Some(Box::new(GpuFrameRenderer(
+                renderer,
+                #[cfg(windows)]
+                ExportPool::window(),
+            )) as Box<dyn filmcraft_export::FrameRenderer>);
+        }
+        // A second device cannot safely consume the linked renderer's buffers.
+        if filmcraft_export::linked_composition_required() {
+            return None;
+        }
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         let renderer = GpuFrameRenderer(filmcraft_gpu::ExportRenderer::new_with_shared_device(filmcraft_platform::nvenc::gpu::open_device)?);
         #[cfg(not(any(windows, all(target_os = "linux", target_pointer_width = "64"))))]
         let renderer = GpuFrameRenderer(filmcraft_gpu::ExportRenderer::new()?);
         #[cfg(windows)]
         let renderer = {
-            if let Some(window) = WINDOW_EXPORT.get() {
-                return Some(Box::new(GpuFrameRenderer(
-                    {
-                        let renderer = window.renderer()?;
-                        #[cfg(all(windows, feature = "linked-preview"))]
-                        let renderer = linked_export::attach(renderer)?;
-                        renderer
-                    },
-                    ExportPool::window(),
-                )) as Box<dyn filmcraft_export::FrameRenderer>);
-            }
             let gpu = filmcraft_gpu::ExportRenderer::with_device_opener(|adapter, desc| {
                 if std::env::var("FILMCRAFT_NVENC_VULKAN").as_deref() != Ok("1") && !filmcraft_platform::amf::device_input_enabled() {
                     return None;

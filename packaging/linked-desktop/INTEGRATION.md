@@ -2,13 +2,42 @@
 
 FilmCraft PR #6643. The original build checks ran on 16 December UTC and the counter checks on 17 December UTC.
 
+## Shared GPU budget and native desktop handoff · 17 December 2026
+
+FilmCraft now uses the same composition host for native desktop preview and export. The launcher asks `craft_gpu_link::budget` how many images and renderers will fit. The platform layer samples memory and keeps reservations alive for all readers. Only the optional Windows sampler and video interfaces need native handles. A host without a sampler restricts tracked work to one slot and 512 MiB. The launcher test holds an HD viewer reference, observes an export refusal, releases it, admits one HD renderer and declines an oversized UHD job.
+
+### Windows verification
+
+Same development executable, RTX 5090, Vulkan, mixed EC overlay, 1920 × 1080 at 30 fps, Full. These are functional observations during concurrent compilation. Neither run qualifies as a speed comparison. Follow the linked workflow below. Seek to 4, 45, 12, 45 and 0, then play to natural stop. The second run also checked the image against a CPU reference, changed the foreground, undid the edit and rejected invalid input.
+
+| Start UTC | Native video import requested | Shown before endpoint | Raw shown | EC GPU frames through stop | Source upload bytes | EC readback bytes | FC handoff upload bytes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 13:12:48 | yes | 59/59 | 60/60 | 65 | 84506224 | 0 | 0 |
+| 13:13:09 | no | 59/59 | 60/60 | 68 | 98034112 | 0 | 0 |
+
+EC frame counts include setup, seeks and edits. They do not measure display rate. Both runs retained 199,065,600 shared bytes and 82,944,000 working bytes at stop. The Windows budget sampler remained active in both runs. Missing telemetry was tested separately in process. There was no Linux or macOS build or runtime check, and no AMD or Intel run.
+
+### Hardware H.264 export from the first session
+
+| Job | Seconds | EC GPU frames | Resident encoder inputs | Device counter | Intermediate readback bytes | EC source upload bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.526 | 60 | 60 | 60 | 0 | 78536304 |
+| 2 | 0.558 | 60 | 60 | 60 | 0 | 78536304 |
+
+Both files matched the earlier reference byte for byte. All 60 reduced comparisons and four full-size overlay checks per file passed. Both jobs restored frame 59. Invalid input left no nonempty output. Intermediate image IPC and FilmCraft host image uploads were zero. The source upload column is distinct from the composited handoff.
+
+- Executable SHA-256 `53bfb0cc4693ab5c7741500a3341d67c9368fa054fac834771a9b0603a479666`
+- H.264 SHA-256 `84c147812bbdb234ef3e958f13c08e3a24b9e0a1dc76689f9d9ec9715f32186a`
+
+Local checks passed for 1,019 FilmCraft library tests in five packages, four additional GPU lifecycle tests, the combined launcher's memory test, and 19 shared library tests with the host feature. Strict Clippy passed for eight FilmCraft packages with and without the linked feature. The FilmCraft workspace and the combined package passed separate formatting checks. The combined build used the locked manifest. Full CI is separate.
+
 ## Shared export accounting · 17 December 2026, 12:48:57 UTC
 
 This draft incorporates FilmCraft main at `0b5bcb0c6` and pairs with EffectCraft main at `4f9764be5` plus the EC draft. The integration keeps the new resident RGBA8 export API and the existing 4:2:0 route. We updated both drafts together to reconcile overlapping changes to export routing, telemetry, viewer eligibility and preview cache eviction.
 
 FilmCraft selects an input the encoder accepts. A required linked composition must return a marked composited picture or the export fails. Successful direct GPU submissions contribute to `export.hardware.residentFrames` for both resident RGBA8 and device NV12. Host planes and declined submissions do not. Reading a declined RGBA8 texture now records the map wait separately from screenshots.
 
-The upstream 64-bit Linux H.264 path can pass an RGBA texture to the encoder. The Windows test used GPU conversion to NV12 before encoding. The file format does not mandate either internal handoff. EffectCraft supplies a finished image through wgpu. The combined desktop currently relies on Windows adapter selection, memory reservation and shared-device setup. This run establishes no Linux or other adapter result.
+The upstream 64-bit Linux H.264 path can pass an RGBA texture to the encoder. The Windows test used GPU conversion to NV12 before encoding. The file format does not mandate either internal handoff. EffectCraft supplies a finished image through wgpu. At the time of this earlier run the combined desktop relied on Windows adapter selection, memory reservation and shared-device setup. This run establishes no Linux or other adapter result.
 
 ### Windows verification
 

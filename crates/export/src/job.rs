@@ -456,11 +456,7 @@ impl Exporter {
             None
         };
         settings.gpu_yuv420 = requested.filter(|_| {
-            cfg!(windows)
-                && settings.gpu_rendering == crate::GpuRendering::Auto
-                && settings.signal == ColorSignal::default()
-                && !settings.alpha
-                && pipe.supports_yuv420(f0)
+            settings.gpu_rendering == crate::GpuRendering::Auto && settings.signal == ColorSignal::default() && !settings.alpha && pipe.supports_yuv420(f0)
         });
         let (venc, declined) = make_venc(&settings, pipe.w, pipe.h, pipe.rate)?;
         log::info!("{} export: {} encoder", settings.video_format().label(), venc.hardware().unwrap_or("software"));

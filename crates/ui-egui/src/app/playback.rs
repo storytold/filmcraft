@@ -52,7 +52,7 @@ impl FilmcraftApp {
         self.playback.speed = speed;
         self.playback.anchor_tick = self.session.playhead();
         // A loop also enters play() again, even at unchanged speed.
-        #[cfg(all(windows, feature = "linked-preview"))]
+        #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
         if let Some(g) = self.gpu.as_mut() {
             g.link.reset_clock(Some(self.playback.anchor_tick));
         }
@@ -140,7 +140,7 @@ impl FilmcraftApp {
             worker.reset();
         }
         self.playback.playing = false;
-        #[cfg(all(windows, feature = "linked-preview"))]
+        #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
         if let Some(g) = self.gpu.as_mut() {
             g.link.reset_clock(None);
         }
@@ -306,7 +306,7 @@ impl FilmcraftApp {
                 && !self.session.mcrec.active()
                 && let Some(g) = self.gpu.as_mut()
         {
-            #[cfg(all(windows, feature = "linked-preview"))]
+            #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
             if g.link.active() || g.link.suspended() {
                 return g.link.picture_time(before, t, rate);
             }
@@ -477,7 +477,7 @@ impl FilmcraftApp {
             #[cfg(target_arch = "wasm32")]
             let picture = t;
             self.session.set_playhead(picture);
-            #[cfg(all(windows, feature = "linked-preview"))]
+            #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
             if let Some(g) = self.gpu.as_mut() {
                 g.link.advance_clock(before, self.session.playhead(), self.playback.speed);
             }

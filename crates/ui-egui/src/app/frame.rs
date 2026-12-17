@@ -223,7 +223,7 @@ impl FilmcraftApp {
                 worker.reset();
             }
         }
-        #[cfg(all(windows, feature = "linked-preview"))]
+        #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
         self.prioritize_export(exporting, ctx);
         // Play after rendering previews.
         if let Some((id, from)) = self.watched_render

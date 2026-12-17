@@ -1,4 +1,4 @@
-# Linked composition desktop for Windows
+# Linked composition desktop
 
 This binary starts FilmCraft with a built-in EffectCraft composition renderer. The two applications retain independent workspaces. This packaging workspace is the only one that links both. It builds from source while the shared library and application changes are in review.
 
@@ -8,7 +8,15 @@ FilmCraft builds independently with `cargo build --locked -p filmcraft`. Its wor
 
 The combined executable registers its backend with `filmcraft::run_with_link` before the window opens. Only this packaging workspace depends on `craft-gpu-link`. FilmCraft selects the device, limits the number of lanes and schedules them. The adapter passes the original queue, storage buffers, timing and cancellation callbacks through to the shared client. The EC provider retains a device cache for the lifetime of the desktop. No project selects a binary. A parameter-only worker can be requested by setting both `FILMCRAFT_LINK_PROJECT` and `FILMCRAFT_LINK_WORKER` in the launcher environment. An explicit composition argument always selects the built-in renderer.
 
-## Build and run
+## Native device support
+
+The combined launcher uses the monitor's wgpu device and queue for both preview and export. The native host accepts a compatible Vulkan or Metal device. This revision was exercised on Windows with Vulkan. Linux and macOS builds and runtime behavior still need verification.
+
+The shared library plans GPU work from byte counts. FilmCraft owns the live reservations, decoder charges and platform sampling. Windows supplies an optional DXGI reading. Without a reading, tracked decoder buffers, shared images and working reservations share a conservative 512 MiB allowance. Only one slot can open. A job too large for that allowance fails before allocating shared images. This limit covers the tracked resources, not total process VRAM. A second independent renderer also requires sufficient physical RAM.
+
+The linked image stays on the shared queue independently of how input footage arrives. The final video encoder has a separate capability check. A compatible device input can keep the output resident. Other encoders may need mapped NV12 or host I420. A requested composition must produce a marked composited frame on every platform. The ordinary standalone export can still use its existing RGBA8 route.
+
+## Build and run on Windows
 
 Use the Windows prerequisites of both apps. Place the matching checkouts side by side as `filmcraft`, `effectcraft` and `craft-libs`. The library checkout must provide `crates/gpu-link`. Build from the FilmCraft repository root.
 
@@ -26,7 +34,9 @@ With a custom Cargo target directory, run the executable from its `debug` folder
 - When the device budget allows, two preview slots share one ordered renderer. Each slot reserves distinct source, foreground and output buffers. A second cached video plan can run before the first reply reaches the monitor. Tight or unknown budgets retain one slot. Set `FILMCRAFT_LINK_PREVIEW_SLOTS=1` for the single-slot control. This setting leaves export admission unchanged.
 - A session can return its compiled pipelines to one idle cache entry per configured renderer. A later open verifies device and queue identity, acquires a fresh scene and cannot reuse stale source pixels.
 - Export takes precedence over preview. A requested composition that cannot render must fail explicitly. The encoder and decoder may have independent transfer requirements.
-- The display still requires an application refresh. A linked session requires this one process and a compatible Vulkan device. Starting two standalone processes does not share their GPU storage.
+- The display still requires an application refresh. A linked session requires this one process and a compatible Vulkan or Metal device. Starting two standalone processes does not share their GPU storage.
+
+The video transfer counters in `perf.stats` report live shared bytes (`gpuSharedBufferBytes`) and estimated working memory (`gpuWorkingReserveBytes`). `gpuUnmeasuredReservations` counts successful claims without a sample. `gpuLinkAdmissionHeadroomBytes` retains the last successful admission's remaining measured allowance, or zero when unknown. It is not a continuous measurement. `gpuWorkerHeadroomBytes` is a legacy zero placeholder.
 
 ## Playback submission
 

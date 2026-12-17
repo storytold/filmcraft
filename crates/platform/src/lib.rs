@@ -44,6 +44,7 @@ pub mod display_color;
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 mod driver_order;
+pub mod gpu_budget;
 #[cfg(target_os = "macos")]
 pub mod hardware_encode;
 pub mod hybrid;

@@ -170,13 +170,13 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     let speed = if which == Which::Program { app.playback.speed } else { app.source_playback.clock.speed };
     // while playing, which way: frames on the other side of the playhead are not due yet
     let dir = playing.then(|| play_direction(speed));
-    #[cfg(all(windows, feature = "linked-preview"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
     let paused_for_export = app.gpu.as_ref().is_some_and(|g| g.link.suspended());
-    #[cfg(not(all(windows, feature = "linked-preview")))]
+    #[cfg(any(target_arch = "wasm32", not(feature = "linked-preview")))]
     let paused_for_export = false;
-    #[cfg(all(windows, feature = "linked-preview"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
     let linked = use_gpu && which == Which::Program && app.gpu.as_ref().is_some_and(|g| g.link.active());
-    #[cfg(not(all(windows, feature = "linked-preview")))]
+    #[cfg(any(target_arch = "wasm32", not(feature = "linked-preview")))]
     let linked = false;
     let preroll = which == Which::Program && app.playback.preroll.is_some();
     let last = last_prediction(app, pc, which, speed);
@@ -236,7 +236,7 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
                 .or_else(|| playing_recent(app, key, dir).and_then(|k| app.frames.get_plan(&k).map(|p| (k, p))))
         };
         match found {
-            #[cfg(all(windows, feature = "linked-preview"))]
+            #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
             found if linked => {
                 // A response can arrive while a different frame is still decoding.
                 // Keep polling against the actual clock, including on a cache miss.
