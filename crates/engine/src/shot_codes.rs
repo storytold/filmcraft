@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 use crate::commands::bad;
 use crate::{Result, Session};
 
+const MAX_SCHEME_BYTES: usize = 65_536;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "source", rename_all = "camelCase")]
 pub enum Middle {
@@ -170,12 +172,17 @@ impl Scheme {
 fn scheme(p: &Value, cmd: &str) -> Result<Scheme> {
     let s: Scheme = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
     s.validate().map_err(|e| bad(cmd, e))?;
+    // The portable representation emitted by encode must be accepted by decode.
+    let encoded = serde_json::to_string_pretty(&s).map_err(|e| bad(cmd, e.to_string()))?;
+    if encoded.len() > MAX_SCHEME_BYTES {
+        return Err(bad(cmd, "encoded scheme exceeds the portable size limit"));
+    }
     Ok(s)
 }
 
 pub(crate) fn decode(_: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "shotCodes.decodeScheme";
-    let text = p["json"].as_str().filter(|s| s.len() <= 65536).ok_or_else(|| bad(cmd, "bounded JSON required"))?;
+    let text = p["json"].as_str().filter(|s| s.len() <= MAX_SCHEME_BYTES).ok_or_else(|| bad(cmd, "bounded JSON required"))?;
     let value = serde_json::from_str(text).map_err(|e| bad(cmd, e.to_string()))?;
     serde_json::to_value(scheme(&value, cmd)?).map_err(|e| bad(cmd, e.to_string()))
 }
@@ -186,14 +193,26 @@ pub(crate) fn encode(_: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"json": value}))
 }
 
+fn optional_string<'a>(p: &'a Value, key: &str, cmd: &str) -> Result<Option<&'a str>> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s)),
+        Some(_) => Err(bad(cmd, format!("`{key}` must be a string or null"))),
+    }
+}
+
 pub(crate) fn allocate(_: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "shotCodes.allocate";
     let s = scheme(&p["scheme"], cmd)?;
-    let field = |key: &str| p.get(key).and_then(Value::as_str);
-    let ns = s.namespace(field("scene"), field("previous"), field("clipName")).map_err(|e| bad(cmd, e))?;
+    let scene = optional_string(p, "scene", cmd)?;
+    let previous = optional_string(p, "previous", cmd)?;
+    let clip = optional_string(p, "clipName", cmd)?;
+    let left = optional_string(p, "left", cmd)?;
+    let right = optional_string(p, "right", cmd)?;
+    let ns = s.namespace(scene, previous, clip).map_err(|e| bad(cmd, e))?;
     let used: Vec<String> = serde_json::from_value(p["used"].clone()).map_err(|e| bad(cmd, e.to_string()))?;
     let count = p["count"].as_u64().and_then(|v| usize::try_from(v).ok()).ok_or_else(|| bad(cmd, "count required"))?;
-    let codes = s.allocate(&ns, field("left"), field("right"), &used, count).map_err(|e| bad(cmd, e))?;
+    let codes = s.allocate(&ns, left, right, &used, count).map_err(|e| bad(cmd, e))?;
     Ok(json!({"namespace": ns, "codes": codes}))
 }
 
@@ -244,6 +263,28 @@ mod tests {
         let decoded = session.execute("shotCodes.decodeScheme", json!({"json": encoded["json"]})).unwrap();
         assert_eq!(decoded, scheme);
         assert!(session.execute("shotCodes.decodeScheme", json!({"json": "{}"})).is_err());
+    }
+
+    #[test]
+    fn commands_reject_unreadable_scheme_and_nonstring_bounds() {
+        let mut session = Session::default();
+        let mut s = example();
+        s.project = "A".repeat(MAX_SCHEME_BYTES);
+        let oversized = serde_json::to_value(&s).unwrap();
+        assert!(session.execute("shotCodes.encodeScheme", json!({"scheme": oversized})).is_err());
+        let compact = serde_json::to_string(&s).unwrap();
+        assert!(session.execute("shotCodes.decodeScheme", json!({"json": compact})).is_err());
+
+        s = example();
+        s.per_scene = false;
+        s.middle = Middle::None;
+        let args = json!({"scheme": s, "used": [], "count": 1, "left": null});
+        assert!(session.execute("shotCodes.allocate", args.clone()).is_ok());
+        for key in ["left", "right", "scene", "previous", "clipName"] {
+            let mut invalid = args.clone();
+            invalid[key] = json!(42);
+            assert!(session.execute("shotCodes.allocate", invalid).is_err());
+        }
     }
 
     #[test]
