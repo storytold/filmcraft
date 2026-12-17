@@ -917,6 +917,8 @@ pub fn commands() -> Vec<CommandSpec> {
                 if bool_p(p, "range").unwrap_or(false) {
                     s.state.caption_selection = ids.last().map(|&to| caption_range(s, to).unwrap_or_else(|| vec![to])).unwrap_or_default();
                     s.state.selection.clear();
+                    s.state.gap_selection = None;
+                    s.state.transition_selection.clear();
                 } else if bool_p(p, "toggle").unwrap_or(false) {
                     for c in ids {
                         match s.state.caption_selection.iter().position(|x| *x == c) {

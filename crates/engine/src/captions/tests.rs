@@ -968,6 +968,30 @@ fn caption_range_keeps_its_anchor_and_stays_on_one_track() {
 }
 
 #[test]
+fn clear_after_caption_range_selection_preserves_the_timeline_transition() {
+    let mut s = demo();
+    let transition = s.active_sequence().unwrap().video_tracks.iter().flat_map(|t| &t.transitions).next().unwrap().id;
+    let add = |s: &mut Session, seconds| {
+        s.execute("captions.add", json!({"text": "Hi", "seconds": seconds, "durationSeconds": 0.5})).unwrap()["caption"].as_u64().unwrap()
+    };
+    let (a, b, other) = (add(&mut s, 1.0), add(&mut s, 2.0), add(&mut s, 3.0));
+    s.execute("timeline.select", json!({"transitions": [transition.0]})).unwrap();
+    s.execute("captions.select", json!({"captions": [a]})).unwrap();
+    assert_eq!(s.state.transition_selection, vec![transition], "the earlier transition is still selected before the range pick");
+
+    let range = s.execute("captions.select", json!({"captions": [b], "range": true})).unwrap();
+    assert_eq!(range["captions"], json!([b, a]));
+    let before_clear = s.project.clone();
+    s.execute("edit.clear", json!({})).unwrap();
+    let seq = s.active_sequence().unwrap();
+    assert!(seq.video_tracks.iter().flat_map(|t| &t.transitions).any(|t| t.id == transition));
+    assert!(seq.find_caption(ClipId(a)).is_none() && seq.find_caption(ClipId(b)).is_none());
+    assert!(seq.find_caption(ClipId(other)).is_some());
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project, before_clear);
+}
+
+#[test]
 fn caption_track_selection_rejects_bad_tracks_without_changing_selection() {
     let mut s = demo();
     s.execute("captions.newTrack", json!({"format": "Subtitle"})).unwrap();

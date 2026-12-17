@@ -230,20 +230,29 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                         .label_field(field, move |out| {
                             let response = &out.response;
                             let pointer = craft::ui::runtime::pointer::frame(&response.ctx);
-                            let modified = modified_pick(caption, pointer.click_mods.shift, pointer.click_mods.cmd);
-                            if let Some(action) = modified {
-                                // The text editor consumes Shift-click when it changes the caret selection.
-                                // Check the primary click at the field itself to pick the caption row.
-                                let click = response.ctx.input(|i| i.pointer.primary_clicked());
-                                if click && let Some(at) = pointer.pick_pos {
-                                    let local = response.ctx.layer_transform_from_global(response.layer_id).map_or(at, |map| map * at);
-                                    if response.ctx.layer_id_at(at) == Some(response.layer_id) && response.interact_rect.contains(local) {
-                                        response.surrender_focus();
-                                        actions.borrow_mut().push(action);
-                                    }
+                            // The text editor consumes Shift-click when it changes the caret selection.
+                            // Check the primary click at the field itself to pick the caption row.
+                            let modified_click = modified_pick(caption, pointer.click_mods.shift, pointer.click_mods.cmd).filter(|_| {
+                                response.ctx.input(|i| i.pointer.primary_clicked())
+                                    && pointer.pick_pos.is_some_and(|at| {
+                                        let local = response.ctx.layer_transform_from_global(response.layer_id).map_or(at, |map| map * at);
+                                        response.ctx.layer_id_at(at) == Some(response.layer_id) && response.interact_rect.contains(local)
+                                    })
+                            });
+                            // A modified mouse press can focus the field before release. Keep the range anchor
+                            // through that press, while allowing keyboard focus changes such as Shift+Tab.
+                            let modified_press = pointer.press_mods.is_some_and(|mods| mods.shift || mods.cmd);
+                            if let Some(action) = modified_click {
+                                response.surrender_focus();
+                                actions.borrow_mut().push(action);
+                            } else if !selected && !modified_press {
+                                // The inline editor's text part has a different focus ID from the field response.
+                                let gained_focus = response.gained_focus()
+                                    || (craft::ui::runtime::focus::has(&response.ctx, response.id)
+                                        && response.ctx.memory(|m| m.focused().is_some_and(|id| !m.had_focus_last_frame(id))));
+                                if gained_focus {
+                                    actions.borrow_mut().push(("captions.select".into(), json!({"captions": [caption.0]})));
                                 }
-                            } else if response.gained_focus() && !selected {
-                                actions.borrow_mut().push(("captions.select".into(), json!({"captions": [caption.0]})));
                             }
                             for event in &out.events {
                                 if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
