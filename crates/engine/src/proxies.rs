@@ -817,6 +817,9 @@ fn attach_checked(s: &mut Session, proxies: &[(ItemId, &str, Option<&JobOutput>)
         }
         Ok(())
     })?;
+    for (i, _, _) in proxies {
+        s.note_media_edit(*i);
+    }
     Ok(json!({"attached": proxies.iter().map(|(i, p, _)| json!({"item": i.0, "path": p})).collect::<Vec<_>>()}))
 }
 
@@ -1093,6 +1096,7 @@ pub fn commands() -> Vec<CommandSpec> {
             enabled: has_file_media,
             run: |s, p| {
                 let items = target_items_p(p, "media.detachProxies")?.unwrap_or_else(|| s.state.project_selection.clone());
+                let mut detached = Vec::new();
                 let n = s.edit("Detach Proxies", |proj, _| {
                     let mut n = 0;
                     for i in &items {
@@ -1100,10 +1104,14 @@ pub fn commands() -> Vec<CommandSpec> {
                             && m.detach_proxy().is_some()
                         {
                             n += 1;
+                            detached.push(*i);
                         }
                     }
                     Ok(n)
                 })?;
+                for i in detached {
+                    s.note_media_edit(i);
+                }
                 Ok(json!({"detached": n}))
             },
             journal: true,

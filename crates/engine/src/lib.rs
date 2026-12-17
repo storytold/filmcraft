@@ -658,6 +658,13 @@ pub enum Event {
     RevealInProject(ItemId),
 }
 
+/// The paths of a deferred `file.import` batch that already completed, so a retry with the same
+/// `importId` returns their result without importing them again.
+pub(crate) struct ImportProgress {
+    pub(crate) epoch: u64,
+    pub(crate) completed: std::collections::HashMap<String, Value>,
+}
+
 pub struct Session {
     pub project: Arc<Project>,
     /// Runtime identity of the opened project, stable across edits/undo and renewed on replacement.
@@ -676,6 +683,12 @@ pub struct Session {
     /// The media an interchange import opened while it waited for another file still loading (the web
     /// build), kept for its next attempt at the same document.
     pub(crate) interchange_preflight: Option<crate::interchange::Preflight>,
+    /// Completed paths of a `file.import` batch retried with the same `importId` in this document.
+    pub(crate) import_progress: std::collections::HashMap<String, ImportProgress>,
+    /// Per media item: how many attach/detach edits changed its media source, so queued UI work
+    /// can tell a media edit from fields that changed and changed back.
+    media_edits: std::collections::HashMap<filmcraft_project::ItemId, u64>,
+    media_edit_seq: u64,
     pub saved_revision: u64,
     pub path: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -865,6 +878,8 @@ impl Session {
         self.project_instance = Arc::new(());
         self.document_epoch = self.document_epoch.wrapping_add(1);
         self.interchange_preflight = None;
+        self.import_progress.clear();
+        self.media_edits.clear();
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.folder = None;
@@ -881,6 +896,9 @@ impl Session {
             document_epoch: 0,
             demo_epoch: None,
             interchange_preflight: None,
+            import_progress: std::collections::HashMap::new(),
+            media_edits: std::collections::HashMap::new(),
+            media_edit_seq: 0,
             saved_revision: 1,
             path: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1120,7 +1138,19 @@ impl Session {
     }
 
     /// Drop the retained preflight of one import attempt only.
+    /// How many committed attach/detach edits changed media item `item`.
+    pub fn media_edit_generation(&self, item: filmcraft_project::ItemId) -> u64 {
+        self.media_edits.get(&item).copied().unwrap_or(0)
+    }
+
+    /// Record a committed media edit (proxy attach/detach) for `item`.
+    pub(crate) fn note_media_edit(&mut self, item: filmcraft_project::ItemId) {
+        self.media_edit_seq = self.media_edit_seq.wrapping_add(1);
+        self.media_edits.insert(item, self.media_edit_seq);
+    }
+
     pub fn abandon_interchange_preflight_for(&mut self, owner: &str) {
+        self.import_progress.remove(owner);
         let empty = match self.interchange_preflight.as_mut() {
             Some(p) => {
                 p.entries.remove(owner);

@@ -279,9 +279,9 @@ pub struct MediaPool {
     proxies: RwLock<HashMap<ItemId, (String, SharedSource, String)>>,
     offline: Arc<RwLock<HashMap<ItemId, Option<OfflineStatus>>>>,
     use_proxies: AtomicBool,
-    /// Per item, source address, and source generation: video frames that failed in a row in the
-    /// monitors (see [`Self::monitor_source`]).
-    failures: Arc<Mutex<HashMap<(ItemId, usize, u64), u32>>>,
+    /// Per monitor item: the failing source, its media root and root generation (see
+    /// [`Self::monitor_source`]).
+    failures: Arc<Mutex<HashMap<ItemId, FailingSource>>>,
     /// Openers tried before the built-in ones (MP4/MOV + codecs register here).
     pub openers: RwLock<Vec<Opener>>,
     /// Media and proxy paths that came from a document, with that document's path (see
@@ -756,17 +756,24 @@ impl MediaPool {
         proxies.get(&root).filter(|(key, ..)| *key == format!("proxy:{path}")).map(|(_, src, _)| src.clone())
     }
 
-    /// Whether [`DAMAGED_AFTER`] of `item`'s video frames failed in a row for any source.
+    /// Whether [`DAMAGED_AFTER`] of `item`'s video frames failed in a row for the source shown by
+    /// its monitor wrapper. The failure binds to the media root's generation, so a change of the
+    /// root invalidates damage recorded through any subclip of that media.
     pub fn damaged(&self, item: ItemId) -> bool {
-        self.failures.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|((i, _, _), &count)| *i == item && count >= DAMAGED_AFTER)
+        self.failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&item)
+            .is_some_and(|f| f.generation == self.generation(f.root) && f.count >= DAMAGED_AFTER)
     }
 
     /// Whether the currently resolved original of `item` reached [`DAMAGED_AFTER`] failures.
     fn original_damaged(&self, p: &Project, item: ItemId, services: &dyn Services) -> bool {
-        let Some(original) = self.full_res_source(p, item, services) else { return false };
+        let Some((original, root, generation)) = self.full_res_source_with_generation(p, item, services) else { return false };
         let key = Arc::as_ptr(&original) as *const () as usize;
-        let generation = self.generation(item);
-        self.failures.lock().unwrap_or_else(PoisonError::into_inner).get(&(item, key, generation)).is_some_and(|&count| count >= DAMAGED_AFTER)
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner).get(&item).is_some_and(|f| {
+            f.source == key && f.root == root && f.generation == generation && f.generation == self.generation(root) && f.count >= DAMAGED_AFTER
+        })
     }
 
     /// Whether the cached original of `item` reached [`DAMAGED_AFTER`] failures, without opening
@@ -775,8 +782,12 @@ impl MediaPool {
         let Some(root) = p.resolve_media(item).map(|(root, _, _)| root) else { return false };
         let Some(original) = self.cached(root) else { return false };
         let key = Arc::as_ptr(&original) as *const () as usize;
-        let generation = self.generation(item);
-        self.failures.lock().unwrap_or_else(PoisonError::into_inner).get(&(item, key, generation)).is_some_and(|&count| count >= DAMAGED_AFTER)
+        let generation = self.generation(root);
+        self.failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&item)
+            .is_some_and(|f| f.source == key && f.root == root && f.generation == generation && f.count >= DAMAGED_AFTER)
     }
 
     /// The proxy the monitors show for `item` in place of its original: the original is recorded
@@ -797,11 +808,17 @@ impl MediaPool {
     /// instead of nothing, until a frame decodes again (#626, follow-up to #762). Only for preview:
     /// exports and other renders use the pool's sources directly, so they never contain the slate.
     pub fn monitor_source(&self, item: ItemId, src: SharedSource) -> SharedSource {
-        let generation = self.generation(item);
+        self.monitor_source_bound(item, item, self.generation(item), src)
+    }
+
+    /// [`Self::monitor_source`] with the media root and generation the source was obtained at, so
+    /// subclips of one media share the root's damage identity and generation.
+    pub fn monitor_source_bound(&self, item: ItemId, root: ItemId, generation: u64, src: SharedSource) -> SharedSource {
         Arc::new(DamagedAsSlate {
             slate: SlateSource::new(src.info().clone(), &src.info().name, OfflineReason::Unreadable),
             inner: src,
             item,
+            root,
             generation,
             failures: self.failures.clone(),
         })
@@ -857,7 +874,13 @@ impl MediaPool {
 
     /// Resolve (and cache) the source for a project item, using proxies when they are enabled.
     pub fn source_for(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<SharedSource> {
-        self.resolve(p, item, services, self.use_proxies())
+        self.source_with_generation(p, item, services, self.use_proxies()).map(|(src, _, _)| src)
+    }
+
+    /// Resolve the source together with the media root and generation it binds to, from one
+    /// lookup, so a later change of the root cannot be attributed to the source just returned.
+    pub fn source_with_generation(&self, p: &Project, item: ItemId, services: &dyn Services, proxies: bool) -> Option<(SharedSource, ItemId, u64)> {
+        self.resolve(p, item, services, proxies)
     }
 
     /// The path whose bytes supply audio for the resolved source, including proxy audio or the
@@ -903,6 +926,11 @@ impl MediaPool {
 
     /// Resolve the full-resolution source for an item (never a proxy).
     pub fn full_res_source(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<SharedSource> {
+        self.full_res_source_with_generation(p, item, services).map(|(src, _, _)| src)
+    }
+
+    /// [`Self::full_res_source`] with the media root and generation it binds to.
+    pub fn full_res_source_with_generation(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<(SharedSource, ItemId, u64)> {
         self.resolve(p, item, services, false)
     }
 
@@ -939,13 +967,14 @@ impl MediaPool {
         }
     }
 
-    fn resolve(&self, p: &Project, item: ItemId, services: &dyn Services, proxies: bool) -> Option<SharedSource> {
+    fn resolve(&self, p: &Project, item: ItemId, services: &dyn Services, proxies: bool) -> Option<(SharedSource, ItemId, u64)> {
         let (item, m, _) = p.resolve_media(item)?;
         let it = p.item(item)?;
-        if let Some(path) = proxy_in_use(m, proxies)
-            && let Some(s) = self.proxy_source(item, path, m, services)
-        {
-            return Some(s);
+        if let Some(path) = proxy_in_use(m, proxies) {
+            let seen = self.generation(item);
+            if let Some(s) = self.proxy_source(item, path, m, services) {
+                return Some((s, item, seen));
+            }
         }
         let key = media_key(m);
         // An open that lost to a change of the item is dropped, and the item resolved again from
@@ -955,7 +984,7 @@ impl MediaPool {
             let (seen, reopened_file) = {
                 let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
                 let reopened_file = match sources.cached.get(&item) {
-                    Some(cached) if cached.key.is_empty() || cached.key == key => return Some(cached.source.clone()),
+                    Some(cached) if cached.key.is_empty() || cached.key == key => return Some((cached.source.clone(), item, sources.generation(item))),
                     Some(cached)
                         if cached.reopened_for.is_some()
                             && cached.reopened_for == m.interpret.raw
@@ -987,7 +1016,7 @@ impl MediaPool {
                     // back media opens is cached next) caches nothing over that newer source and
                     // simply serves its slate.
                     self.commit_slate(item, seen, CachedSource { key, source: slate.clone(), reopened_for: None }, OfflineChange::Set(made_offline));
-                    return Some(slate);
+                    return Some((slate, item, seen));
                 }
                 // Develop the refreshed or relinked file on first use. A numbered sequence still
                 // needs its own opener.
@@ -1010,7 +1039,7 @@ impl MediaPool {
                     }
                     Err(_) if filmcraft_media::pending::is_set() => {
                         // the host is still fetching the file's bytes: show the slate for now, retry later
-                        return Some(Arc::new(SlateSource::new(m.info.clone(), &file_name(path), OfflineReason::Missing)));
+                        return Some((Arc::new(SlateSource::new(m.info.clone(), &file_name(path), OfflineReason::Missing)), item, seen));
                     }
                     Err(e) => {
                         log::warn!("media offline: {path}: {e}");
@@ -1023,7 +1052,7 @@ impl MediaPool {
                 },
             };
             if self.commit(item, seen, CachedSource { key: key.clone(), source: src.clone(), reopened_for: None }, offline) {
-                return Some(src);
+                return Some((src, item, seen));
             }
         }
     }
@@ -1274,14 +1303,15 @@ impl PoolProvider {
 
     /// The source of `item`: the proxy when proxies are on, unless `full` asks for the original
     /// (or this provider is a full-resolution one). Records the item as used, as every reader does.
-    fn source_at(&self, item: ItemId, full: bool) -> Option<SharedSource> {
+    fn source_binding_at(&self, item: ItemId, full: bool) -> Option<(SharedSource, ItemId, u64)> {
+        let root = self.project.resolve_media(item).map(|(root, _, _)| root).unwrap_or(item);
         let media = self.project.resolve_media(item).map(|(media, _, _)| media);
         let own = media.and_then(|media| self.own_copy(media));
         let shared = own.is_none();
-        let src = match own {
-            Some(copy) => Some(copy.source),
-            None if self.full_res || full => self.pool.full_res_source(&self.project, item, &*self.services),
-            None => self.pool.source_for(&self.project, item, &*self.services),
+        let bound = match own {
+            Some(copy) => Some((copy.source, root, copy.state.bound.load(Ordering::Relaxed))),
+            None if self.full_res || full => self.pool.full_res_source_with_generation(&self.project, item, &*self.services),
+            None => self.pool.source_with_generation(&self.project, item, &*self.services, self.pool.use_proxies()),
         };
         if let (Some(used), Some(media)) = (&self.used, media) {
             let mut used = used.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1290,31 +1320,46 @@ impl PoolProvider {
                 *seen = self.pool.offline_status(media);
             }
         }
-        src
+        bound
+    }
+
+    /// The proxy/original source for `item` with its media root and generation, for monitor wrappers.
+    pub fn source_with_binding(&self, item: ItemId) -> Option<(SharedSource, ItemId, u64)> {
+        self.source_binding_at(item, false)
+    }
+
+    /// The full-resolution source for `item` with its media root and generation.
+    pub fn full_res_source_with_binding(&self, item: ItemId) -> Option<(SharedSource, ItemId, u64)> {
+        self.source_binding_at(item, true)
+    }
+
+    /// The staged source for `item` with its media root and generation.
+    pub fn stage_source_with_binding(&self, item: ItemId) -> Option<(filmcraft_render::StageSource, ItemId, u64)> {
+        let (original, root, generation) = self.source_binding_at(item, true)?;
+        if !self.full_res {
+            // The original is missing or unreadable, or the monitor confirmed its frames damaged: its
+            // proxy stands in rather than the stage running on frames that can't be read.
+            if let Some(proxy) = self.pool.monitor_bypass(&self.project, item, &*self.services, true) {
+                return Some((filmcraft_render::StageSource::Bypassed(proxy), root, generation));
+            }
+        }
+        Some((filmcraft_render::StageSource::Original(original), root, generation))
     }
 }
 
 impl filmcraft_render::SourceProvider for PoolProvider {
     fn source(&self, item: ItemId) -> Option<SharedSource> {
-        self.source_at(item, false)
+        self.source_binding_at(item, false).map(|(src, _, _)| src)
     }
     fn full_res_source(&self, item: ItemId) -> Option<SharedSource> {
-        self.source_at(item, true)
+        self.source_binding_at(item, true).map(|(src, _, _)| src)
     }
     /// The original first: it is resolved before anything else is asked, which records it missing or
     /// unreadable when it is. Only then, and only for the monitors, its current proxy stands in for it,
     /// as it is: an original that resolves to a slate is a source like any other, so `None` is not
     /// the sign. Exports, previews and jobs read the original only.
     fn stage_source(&self, item: ItemId) -> Option<filmcraft_render::StageSource> {
-        let original = self.source_at(item, true)?;
-        if !self.full_res {
-            // The original is missing or unreadable, or the monitor confirmed its frames damaged: its
-            // proxy stands in rather than the stage running on frames that can't be read.
-            if let Some(proxy) = self.pool.monitor_bypass(&self.project, item, &*self.services, true) {
-                return Some(filmcraft_render::StageSource::Bypassed(proxy));
-            }
-        }
-        Some(filmcraft_render::StageSource::Original(original))
+        self.stage_source_with_binding(item).map(|(s, _, _)| s)
     }
 }
 
@@ -1537,20 +1582,33 @@ pub const DAMAGED_AFTER: u32 = 3;
 /// video and unsupported frames (already the slate, #762) pass through. So do optional reads
 /// ([`filmcraft_media::optional`]), whose failure the caller handles itself: they neither count,
 /// reset nor show the slate.
+/// The source whose video frames are failing for an item, and how many in a row. The original and
+/// its proxy count apart: a proxy that decodes keeps showing while the original stays damaged.
+#[derive(Clone, Copy)]
+struct FailingSource {
+    source: usize,
+    root: ItemId,
+    generation: u64,
+    count: u32,
+}
+
 struct DamagedAsSlate {
     inner: SharedSource,
     slate: SlateSource,
     item: ItemId,
+    /// The media root whose generation this source binds to.
+    root: ItemId,
+    /// The root's generation when this source was handed to the monitor: a failure recorded
+    /// against another generation belongs to a file the root no longer names.
     generation: u64,
-    failures: Arc<Mutex<HashMap<(ItemId, usize, u64), u32>>>,
+    failures: Arc<Mutex<HashMap<ItemId, FailingSource>>>,
 }
 
 impl DamagedAsSlate {
-    /// What the wrapper counts against: the source it wraps and the item generation, so the
-    /// original and a proxy of the same item keep separate runs of failures and a replacement
-    /// source can't inherit a dropped source's count through a reused address.
-    fn source_key(&self) -> (usize, u64) {
-        (Arc::as_ptr(&self.inner) as *const () as usize, self.generation)
+    /// What the wrapper counts against: the source it wraps, so the original and a proxy of the
+    /// same item keep separate runs of failures.
+    fn source_key(&self) -> usize {
+        Arc::as_ptr(&self.inner) as *const () as usize
     }
 }
 
@@ -1567,14 +1625,28 @@ impl MediaSource for DamagedAsSlate {
         let source = self.source_key();
         match r {
             Ok(f) => {
-                // A proxy that decodes says nothing about the original's damaged frames.
-                failures.remove(&(self.item, source.0, source.1));
+                // Only a frame of the source that was failing, at its current generation, clears
+                // the count: an older generation's success cannot clear a newer damage record, and
+                // a proxy that decodes says nothing about the original's damaged frames.
+                if let Some(failing) = failures.get(&self.item)
+                    && failing.root == self.root
+                    && (failing.generation <= self.generation)
+                    && (failing.source == source || failing.generation < self.generation)
+                {
+                    failures.remove(&self.item);
+                }
                 Ok(f)
             }
             Err(MediaError::Decode(_) | MediaError::Io(_)) if !filmcraft_media::pending::is_set() => {
-                let count = failures.entry((self.item, source.0, source.1)).or_insert(0);
-                *count = count.saturating_add(1);
-                if *count >= DAMAGED_AFTER {
+                if failures.get(&self.item).is_some_and(|f| f.root != self.root || f.generation > self.generation) {
+                    return r;
+                }
+                let failing = failures.entry(self.item).or_insert(FailingSource { source, root: self.root, generation: self.generation, count: 0 });
+                if failing.source != source || failing.root != self.root || failing.generation != self.generation {
+                    *failing = FailingSource { source, root: self.root, generation: self.generation, count: 0 };
+                }
+                failing.count = failing.count.saturating_add(1);
+                if failing.count >= DAMAGED_AFTER {
                     drop(failures);
                     return self.slate.video_frame(req);
                 }
@@ -1594,7 +1666,13 @@ impl MediaSource for DamagedAsSlate {
             Ok(f) => {
                 let source = self.source_key();
                 let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-                failures.remove(&(self.item, source.0, source.1));
+                if let Some(failing) = failures.get(&self.item)
+                    && failing.root == self.root
+                    && (failing.generation <= self.generation)
+                    && (failing.source == source || failing.generation < self.generation)
+                {
+                    failures.remove(&self.item);
+                }
                 Ok(f)
             }
             // failures are counted (and the slate drawn) as for any frame

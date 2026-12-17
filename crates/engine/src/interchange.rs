@@ -87,7 +87,15 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
 
 /// [`import`], with `owner` naming the caller's import attempt so independent attempts do not
 /// discard each other's retained preflight. Without an owner, the document path is the owner.
-pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Option<BinId>, owner: Option<&str>) -> Result<Value> {
+struct PreparedImport {
+    fragment: filmcraft_project::Project,
+    extracted: Vec<filmcraft_interchange::ExtractedMedia>,
+    report: filmcraft_interchange::Report,
+    opts: ImportOptions,
+    opened: HashMap<String, Opened>,
+}
+
+fn prepare_import(s: &mut Session, path: &str, bytes: &[u8], format: Format, owner: Option<&str>) -> Result<PreparedImport> {
     let p = std::path::Path::new(path);
     // A relative document is taken from the working directory, as `doc_path::resolve` takes it.
     // Its media paths then come out absolute, and following them as paths stored in the document
@@ -174,6 +182,18 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
         };
         opened.insert(mpath, outcome);
     }
+    Ok(PreparedImport { fragment, extracted, report, opts, opened })
+}
+
+/// Run an interchange import's preflight without changing the project: used before a `replace`
+/// import installs a fresh project, so a deferred read leaves the open project and its history as
+/// they are. The next attempt reuses the opened media kept by the preflight.
+pub(crate) fn preflight(s: &mut Session, path: &str, bytes: &[u8], format: Format, owner: Option<&str>) -> Result<()> {
+    prepare_import(s, path, bytes, format, owner).map(|_| ())
+}
+
+pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Option<BinId>, owner: Option<&str>) -> Result<Value> {
+    let PreparedImport { mut fragment, extracted, report, opts, mut opened } = prepare_import(s, path, bytes, format, owner)?;
     for m in extracted {
         let media = fragment
             .project
@@ -182,8 +202,17 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
             .ok_or_else(|| EngineError::Other(format!("{}: embedded audio has no media item", m.path)))?;
         let written_path = write_embedded_audio(s, &m.path, &m.wav)?;
         if written_path != m.path {
-            media.media = MediaRef::File { path: written_path };
+            media.media = MediaRef::File { path: written_path.clone() };
         }
+        // The embedded audio only now exists: open the WAV written by this import and put it in
+        // `opened`, replacing any earlier Unopened result for the same path, so the link loop below
+        // links this item to the file just written.
+        s.media.add_stored_paths(std::iter::once(written_path.clone()), Some(path));
+        let (src, record) = s
+            .media
+            .open_file_recorded(&written_path, &*s.services, crate::media_pool::Identify::IfReadable)
+            .map_err(|e| EngineError::Other(format!("{written_path}: {e}")))?;
+        opened.insert(written_path, Opened::File(src, record));
     }
     let before: std::collections::HashSet<ItemId> = s.project.items.keys().copied().collect();
     let name = opts.name.clone().unwrap_or_else(|| format.name().to_string());

@@ -38,6 +38,9 @@ pub(crate) struct LoadingRetry {
     params: Value,
     /// The media state of the items the command named when it was queued.
     media: Vec<(u64, Option<ItemMediaState>)>,
+    /// Per named item: the media edit generation when the retry was queued, so a later attach or
+    /// detach invalidates it even if the media fields return to their earlier values.
+    media_edits: Vec<(u64, u64)>,
     /// When the command stops being tried again.
     deadline: Instant,
     /// The `Session::document_epoch` the command was asked in, for a command that names items of that
@@ -90,6 +93,8 @@ impl FilmcraftApp {
     fn queue_loading(&mut self, command: &str, params: Value, in_document: bool, timeout: Duration, then: Then) {
         let document = in_document.then_some(self.session.document_epoch);
         let media = if in_document { named_items(&params).into_iter().map(|id| (id, self.item_media_state(id))).collect() } else { Vec::new() };
+        let media_edits =
+            if in_document { named_items(&params).into_iter().map(|id| (id, self.session.media_edit_generation(ItemId(id)))).collect() } else { Vec::new() };
         if in_document {
             let items = named_items(&params);
             if !items.is_empty() {
@@ -112,6 +117,7 @@ impl FilmcraftApp {
             deadline: Instant::now() + timeout,
             document,
             media,
+            media_edits,
             status: None,
             last_error: None,
             then,
@@ -123,7 +129,9 @@ impl FilmcraftApp {
             self.answer_loading(retry, Err(tl!("Nothing attached: another project opened meanwhile").to_string()));
             return;
         }
-        if retry.media.iter().any(|(id, state)| self.item_media_state(*id).as_ref() != state.as_ref()) {
+        if retry.media.iter().any(|(id, state)| self.item_media_state(*id).as_ref() != state.as_ref())
+            || retry.media_edits.iter().any(|(id, edit)| self.session.media_edit_generation(ItemId(*id)) != *edit)
+        {
             self.answer_loading(retry, Err(tl!("Not done: the clip's media changed while waiting").to_string()));
             return;
         }
