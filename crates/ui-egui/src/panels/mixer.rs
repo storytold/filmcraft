@@ -132,6 +132,8 @@ struct Ctx<'a> {
     seq: &'a Sequence,
     now: filmcraft_time::Tick,
     recording: bool,
+    slot_height: f32,
+    slot_scroll: f32,
     acts: Actions,
 }
 
@@ -180,8 +182,7 @@ pub(crate) fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     use craft::audio::ui::mixer::StripRow;
     use craft::behavior::IconId;
     use craft::ui::buttons::IconButton;
-    use craft::ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _, Trigger};
-    use craft::ui::controls::disclosure::Disclosure;
+    use craft::ui::contract::{Props as _, Scroll, Show as _, ShowContainer as _, Trigger};
     use craft::ui::layout_components::{Row, Stack};
     use craft::ui::menu::{Menu, MenuItem};
     use std::cell::RefCell;
@@ -191,7 +192,11 @@ pub(crate) fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         super::empty_state(tl!("(no sequence)")).show(ui);
         return;
     };
-    let mut cx = Ctx { seq, now: app.session.playhead(), recording: app.session.mixrec.active(), acts: Actions::default() };
+    // Reserve room for routing, the fader and meter before giving the slot rack space.
+    let slot_height = (ui.available_height() - 250.0).clamp(60.0, 160.0);
+    let scroll_id = egui::Id::new("mixer.sharedSlotScroll");
+    let slot_scroll = ui.ctx().data(|data| data.get_temp::<f32>(scroll_id).unwrap_or_default());
+    let mut cx = Ctx { seq, now: app.session.playhead(), recording: app.session.mixrec.active(), slot_height, slot_scroll, acts: Actions::default() };
     let ids: Vec<u64> = seq.strip_ids().into_iter().filter(|id| !app.ui.mixer_hidden.contains(&id.0)).map(|id| id.0).collect();
     let state = RefCell::new((app, &mut cx));
     Stack::new()
@@ -206,10 +211,16 @@ pub(crate) fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 // The gutter: the effects disclosure over the mixer's own menu (Show/Hide Tracks, Meter Input(s) Only).
                 Stack::new().show(ui, |ui, _| {
                     let mut state = state.borrow_mut();
-                    Disclosure::new(Bind::bound(&mut state.0.ui.mixer_fx_open))
-                        .label("Show/Hide Effects and Sends")
+                    let open = state.0.ui.mixer_fx_open;
+                    use craft::ui::controls::disclosure::DisclosureGlyph;
+                    let toggle = craft::ui::buttons::Button::new(tl!("Effects & Sends"))
+                        .trailing_icon(if open { DisclosureGlyph::dropdown() } else { DisclosureGlyph::submenu() })
+                        .expanded(open)
                         .automation_key("mixer.showEffects")
                         .show(ui);
+                    if toggle.clicked() {
+                        state.0.ui.mixer_fx_open = !open;
+                    }
                     let opener = IconButton::new(IconId::new("menu")).label("Audio Track Mixer menu").automation_key("mixer.menu").show(ui);
                     Menu::new("Audio Track Mixer menu").opened_by(&opener, Trigger::Click).show(ui, |ui, _| {
                         MenuItem::command("mixer.showHideTracks").automation_key("mixer.menu.showHide").show(ui);
@@ -227,6 +238,11 @@ pub(crate) fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             });
         });
     let (app, cx) = state.into_inner();
+    if cx.slot_scroll != slot_scroll {
+        ui.ctx().data_mut(|data| data.insert_temp(scroll_id, cx.slot_scroll));
+        // Earlier strips were drawn before the strip that moved the shared position.
+        ui.ctx().request_repaint();
+    }
     run_actions(app, ui.ctx(), std::mem::take(&mut cx.acts));
 }
 
@@ -250,12 +266,6 @@ fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, acts: Actions) {
     }
 }
 
-/// An empty slot paints an empty box; its label stays the accessible name.
-fn empty_face(button: craft::ui::buttons::Button<'_>, empty: bool) -> craft::ui::buttons::Button<'_> {
-    use craft::ui::runtime::env::Label;
-    if empty { button.painted(Label::Empty) } else { button }
-}
-
 fn mixer_slots(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackId) {
     use craft::ui::contract::{Gap, ShowContainer as _};
     use craft::ui::layout_components::Stack;
@@ -266,24 +276,69 @@ fn mixer_slots(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: 
     let seq = cx.seq;
     let Some(tr) = seq.strip(id).map(|track| track.into_owned()) else { return };
     let key = format!("mixer.{}", strip_label(seq, id));
-    // The inserts and the sends are two runs of slots with a gap between, each slot a strip wide and opening its menu.
-    Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
-        Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| inserts(app, ui, cx, id, &tr, &key));
-        if id != MASTER_STRIP {
-            Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| sends(ui, cx, id, &tr, &key));
-        }
-    });
+    // Scroll the rack itself so expanding it never pushes the fader out of the strip.
+    let height = cx.slot_height;
+    let offset = cx.slot_scroll;
+    let rack = egui::ScrollArea::vertical()
+        .id_salt(("mixer.slotRack", id.0))
+        .vertical_scroll_offset(offset)
+        .max_height(height)
+        .min_scrolled_height(height)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            Stack::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
+                Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+                    craft::ui::display::Text::new(tl!("Track Effects")).elide(craft::ui::display::Elide::End).show(ui);
+                    inserts(app, ui, cx, id, &tr, &key);
+                });
+                Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+                    craft::ui::display::Text::new(if id == MASTER_STRIP { " " } else { tl!("Sends") }).elide(craft::ui::display::Elide::End).show(ui);
+                    if id != MASTER_STRIP {
+                        sends(ui, cx, id, &tr, &key);
+                    } else {
+                        for _ in 0..filmcraft_project::mixer::MAX_SENDS {
+                            slot_space(ui);
+                        }
+                    }
+                });
+            });
+        });
+    // A shorter viewport may clamp the supplied offset without user input.
+    // Only movement beyond that passive clamp can change the shared position.
+    let max_offset = (rack.content_size.y - rack.inner_rect.height()).max(0.0);
+    let expected = offset.clamp(0.0, max_offset);
+    if (rack.state.offset.y - expected).abs() > 0.5 {
+        cx.slot_scroll = rack.state.offset.y.clamp(0.0, max_offset);
+    }
+}
+
+/// An unavailable slot occupies the same row without creating a focusable control.
+fn slot_space(ui: &mut egui::Ui) {
+    // Craft's inline Rack button uses a caption line plus the tight gap,
+    // with zero vertical padding (button.rs at the pinned Craft revision).
+    let tokens = &craft::ui::runtime::env::Env::of(ui).tokens;
+    let height = tokens.typography.get(craft::ui::style::TypeRole::Caption).line_height + tokens.space.gap.tight;
+    let _ = ui.allocate_space(egui::vec2(0.0, height));
+}
+
+/// Reveal a keyboard-focused slot in its rack.
+fn reveal_slot(response: &egui::Response) {
+    if response.gained_focus() {
+        response.scroll_to_me(None);
+    }
 }
 
 /// A strip's slot: a small strip-wide closed dropdown naming what the slot holds, with the menu arrow at its end. An
-/// empty slot paints the same box with no text; its label stays the accessible name.
+/// The next empty slot names the add action.
 fn slot_button<'a>(name: String, empty: bool, key: String) -> craft::ui::buttons::Button<'a> {
     use craft::theme::ControlSize;
     use craft::ui::buttons::{Button, ButtonFrame};
     use craft::ui::contract::{PopupKind, Props as _, Sizing};
     use craft::ui::controls::disclosure::DisclosureGlyph;
     use craft::ui::primitives::HAlign;
-    empty_face(Button::new(name), empty)
+    // Only the next empty slot is shown; later slots reserve space without controls.
+    let name = if empty { if key.contains(".fx.") { tl!("Add Effect") } else { tl!("Add Send") }.to_owned() } else { name };
+    Button::new(name)
         .frame(ButtonFrame::Dropdown)
         .size(ControlSize::Sm)
         .sizing(Sizing::FillWidth)
@@ -300,6 +355,11 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
     use craft::ui::menu::{Menu, MenuItem};
 
     for slot in 0..filmcraft_project::mixer::MAX_INSERTS {
+        if slot > tr.effects.len() {
+            // Keep the send heading aligned across strips without exposing unavailable controls.
+            slot_space(ui);
+            continue;
+        }
         let effect = tr.effects.get(slot);
         let slot_key = format!("{key}.fx.{slot}");
         let name = effect
@@ -312,6 +372,7 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
             slot_face = slot_face.ink(craft::ui::style::TextInk::Dimmed).description(tl!("Bypassed"));
         }
         let opener = slot_face.show(ui);
+        reveal_slot(&opener.response);
         if opener.clicks >= 2 && effect.is_some_and(|effect| super::audio_fx_editor::can_edit_insert(&effect.effect)) {
             super::audio_fx_editor::open(app, ui.ctx(), super::audio_fx_editor::FxTarget::Insert { strip: id.0, slot });
         }
@@ -371,12 +432,17 @@ fn sends(ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackId, tr: &Track, key: &str
 
     let seq = cx.seq;
     for slot in 0..filmcraft_project::mixer::MAX_SENDS {
+        if slot > tr.mixer.sends.len() {
+            slot_space(ui);
+            continue;
+        }
         let send = tr.mixer.sends.get(slot);
         let slot_key = format!("{key}.send.{slot}");
         let name = send
             .map(|send| format!("{}{} {}", if send.pre_fader { tl!("pre ") } else { "" }, strip_label(seq, send.target), db_text(send.level_db)))
             .unwrap_or_else(|| tlf!("Send slot {n}", n = slot + 1));
         let opener = slot_button(name, send.is_none(), slot_key.clone()).show(ui);
+        reveal_slot(&opener.response);
         Menu::new(tl!("Send slot")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
             if let Some(send) = send {
                 // The level's slider and its value in dB on one line, as production's menu wrote it.

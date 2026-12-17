@@ -57,6 +57,18 @@ impl Driver {
         self.frames(2);
     }
 
+    /// Scroll the slot rack in small steps so a short viewport cannot skip the requested slot.
+    fn scroll_rack_to(&mut self, rack: [f32; 4], id: &str) {
+        for _ in 0..40 {
+            if self.find_element(id).is_some() {
+                return;
+            }
+            self.ok("ui.scroll", json!({"x": rack[0] + rack[2] / 2.0, "y": rack[1] + rack[3] / 2.0, "dy": -20.0}));
+            self.frames(3);
+        }
+        panic!("{id} did not become available in the rack");
+    }
+
     fn undo_len(&mut self) -> usize {
         self.exec("history.list", json!({}))["undo"].as_array().unwrap().len()
     }
@@ -65,6 +77,95 @@ impl Driver {
         let m = self.exec("mixer.inspect", json!({}));
         m["strips"].as_array().unwrap().iter().find(|s| s["ref"] == r).cloned().unwrap_or(Value::Null)
     }
+}
+
+/// The rack keeps the fader available and exposes the next actions even in a short workspace.
+#[test]
+fn effects_and_sends_rack_is_named_and_scrolls_without_hiding_the_fader() {
+    for size in [egui::vec2(1600.0, 1100.0), egui::vec2(1120.0, 800.0)] {
+        let mut d = Driver::open(demo_session(), builder().with_size(size));
+        d.ok("ui.set", json!({"workspace": "Audio"}));
+        d.frames(3);
+        let toggle = d.find_element("mixer.showEffects").expect("named disclosure");
+        assert_eq!(toggle["label"], "Effects & Sends");
+        let widget = toggle["widgetId"].clone();
+        d.ok("ui.focus", json!({"id": widget}));
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(3);
+        let first = d.find_element("mixer.A1.fx.0").expect("first effect slot");
+        assert_eq!(first["label"], "Add Effect");
+        let fader = d.element("mixer.A1.fader").expect("fader remains available");
+        let meter = d.element("mixer.A1.meter").expect("meter remains available");
+        assert!(fader[3] > 0.0 && meter[3] > 0.0);
+        let before = d.strip("A1")["volumeDb"].as_f64().unwrap();
+        d.drag_frames("mixer.A1.fader", 30.0, 4, |_, _| {});
+        assert!(d.strip("A1")["volumeDb"].as_f64().unwrap() < before, "visible fader accepts a pointer drag");
+        let rack = d.element("mixer.A1.fx.0").expect("rack");
+        d.scroll_rack_to(rack, "mixer.A1.send.0");
+        assert_eq!(d.find_element("mixer.A1.send.0").expect("first send slot")["label"], "Add Send");
+        assert!(d.elements("mixer.Mix.send.").is_empty(), "Mix has no sends");
+        assert!(d.element("mixer.A1.fader").is_some(), "scrolling the rack leaves the fader in place");
+    }
+}
+
+/// Tracks with different occupancy share rack coordinates when either rack is scrolled.
+#[test]
+fn effects_and_sends_stay_aligned_when_either_track_scrolls() {
+    let mut d = Driver::open(demo_session(), builder().with_size(egui::vec2(1600.0, 850.0)));
+    d.exec("mixer.addInsert", json!({"strip": "A1", "effect": "amplify"}));
+    d.exec("mixer.addInsert", json!({"strip": "A1", "effect": "highpass"}));
+    d.exec("mixer.addInsert", json!({"strip": "A2", "effect": "amplify"}));
+    d.exec("mixer.addSubmix", json!({"name": "First"}));
+    d.exec("mixer.addSubmix", json!({"name": "Second"}));
+    d.exec("mixer.addSend", json!({"strip": "A1", "target": "S1"}));
+    d.exec("mixer.addSend", json!({"strip": "A2", "target": "S1"}));
+    d.exec("mixer.addSend", json!({"strip": "A2", "target": "S2"}));
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.click("mixer.showEffects");
+    let aligned = |d: &mut Driver, slot: &str| {
+        let a = d.element(&format!("mixer.A1.{slot}")).expect("A1 visible");
+        let b = d.element(&format!("mixer.A2.{slot}")).expect("A2 visible");
+        assert!(a[0] + a[2] < b[0] && (a[1] - b[1]).abs() < 1.0, "distinct visible tracks at the same row: {a:?}, {b:?}");
+        a
+    };
+    let first = aligned(&mut d, "fx.0");
+    aligned(&mut d, "fx.1");
+    let second = d.element("mixer.A2.fx.0").unwrap();
+    d.scroll_rack_to(second, "mixer.A2.send.0");
+    d.frames(3);
+    let send = aligned(&mut d, "send.0");
+    aligned(&mut d, "send.1");
+    // The Mix strip has no sends and must not pull the shared position back.
+    assert!(d.element("mixer.Mix.fader").is_some(), "Mix is visible too");
+    d.frames(10);
+    let settled = aligned(&mut d, "send.0");
+    assert!((settled[1] - send[1]).abs() < 1.0, "Mix cannot reset the shared rack");
+    d.ok("ui.scroll", json!({"x": send[0] + send[2] / 2.0, "y": send[1] + send[3] / 2.0, "dy": 2000.0}));
+    d.frames(5);
+    let restored = aligned(&mut d, "fx.0");
+    assert!((restored[1] - first[1]).abs() < 1.0, "scrolling A1 restores both racks");
+    assert!(d.find_element("mixer.A2.fx.2").is_none(), "unavailable slots have no controls");
+}
+
+/// The visible Add action and occupied menus still drive the same insert commands.
+#[test]
+fn effects_rack_add_bypass_and_remove_use_the_slot_menu() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.click("mixer.showEffects");
+    d.click("mixer.A1.fx.0");
+    d.click("mixer.A1.fx.0.folder.Amplitude and Compression");
+    d.click("mixer.A1.fx.0.amplify");
+    assert_eq!(d.harness.state().session.active_sequence().unwrap().audio_tracks[0].effects[0].effect, "amplify");
+    d.click("mixer.A1.fx.0");
+    d.click("mixer.A1.fx.0.bypass");
+    assert!(!d.harness.state().session.active_sequence().unwrap().audio_tracks[0].effects[0].enabled);
+    d.click("mixer.A1.fx.0");
+    d.click("mixer.A1.fx.0.remove");
+    assert!(d.harness.state().session.active_sequence().unwrap().audio_tracks[0].effects.is_empty());
+    assert_eq!(d.find_element("mixer.A1.fx.0").unwrap()["label"], "Add Effect");
 }
 
 #[test]
@@ -413,15 +514,16 @@ fn effect_and_send_slots_show_their_state_and_new_submix_sends_to_a_new_submix()
     d.frames(2);
     assert_eq!(bypassed(&mut d), 1, "the bypassed effect's slot says so");
 
-    // slot 1 is the first empty one; slot 2 can't take an effect yet
-    d.click("mixer.A1.fx.2");
-    assert!(d.harness.query_by_label("Fill the slots above first").is_some());
-    d.ok("ui.key", json!({"key": "Escape"}));
-    d.frames(2);
+    // The rack scrolls independently of the fader. Keep the pointer over its viewport.
+    let rack = d.element("mixer.A1.fx.0").expect("first effect slot");
+    // Only the first empty slot is actionable; later slots cannot create gaps.
+    assert!(d.find_element("mixer.A1.fx.1").is_some());
+    assert!(d.find_element("mixer.A1.fx.2").is_none());
 
     d.exec("mixer.addSubmix", json!({"name": "Reverb"}));
     d.exec("mixer.addSend", json!({"strip": "A1", "target": "S1", "preFader": true}));
     d.frames(2);
+    d.scroll_rack_to(rack, "mixer.A1.send.1");
     assert!(label(&mut d, "mixer.A1.send.0").starts_with("pre "), "{}", label(&mut d, "mixer.A1.send.0"));
     let submixes = d.harness.state().session.active_sequence().unwrap().submix_tracks.len();
     d.click("mixer.A1.send.1");
@@ -430,7 +532,7 @@ fn effect_and_send_slots_show_their_state_and_new_submix_sends_to_a_new_submix()
     let seq = d.harness.state().session.active_sequence().unwrap();
     assert_eq!(seq.submix_tracks.len(), submixes + 1, "New Submix adds a submix");
     assert_eq!(seq.audio_tracks[0].mixer.sends.len(), 2, "and sends to it");
-    // slot 2 is now the first empty send slot; slot 3 can't take a send yet
-    d.click("mixer.A1.send.3");
-    assert!(d.harness.query_by_label("Fill the slots above first").is_some());
+    // Slot 2 is next, and the later empty send is unavailable.
+    assert!(d.find_element("mixer.A1.send.2").is_some());
+    assert!(d.find_element("mixer.A1.send.3").is_none());
 }
