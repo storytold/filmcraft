@@ -68,9 +68,10 @@ pub use output::{OutputSink, path_is_file};
 #[cfg(test)]
 pub(crate) use registry::reset_frame_renderers_for_tests;
 pub use registry::{
-    AudioEncoder, AudioEncoderFactory, EncodedPacket, EncoderFactory, EncoderFrame, FrameRenderer, FrameRendererFactory, PrepareAhead, VideoEncoder, available,
-    cqp_available, encoder_registered, frame_renderer_registered, hdr_available, idle_renderer_count, register_audio_encoder, register_background_thread_start,
-    register_cqp_probe, register_encoder, register_format_probe, register_frame_renderer, register_hdr_probe, release_idle_renderers,
+    AudioEncoder, AudioEncoderFactory, EncodedPacket, EncoderFactory, EncoderFrame, FrameRenderer, FrameRendererFactory, GpuRgba8Frame, GpuRgba8Render,
+    PrepareAhead, VideoEncoder, available, cqp_available, encoder_registered, frame_renderer_registered, hdr_available, idle_renderer_count,
+    register_audio_encoder, register_background_thread_start, register_cqp_probe, register_encoder, register_format_probe, register_frame_renderer,
+    register_hdr_probe, release_idle_renderers,
 };
 use registry::{audio_factories, video_factories};
 pub(crate) use registry::{keep_idle_renderers, take_frame_renderer};
@@ -78,11 +79,13 @@ pub(crate) use registry::{keep_idle_renderers, take_frame_renderer};
 use run::gif_delay_cs;
 pub(crate) use run::sound_span;
 pub use run::{export, export_range, frame_span, on_own_threads, validate_range};
+#[cfg(test)]
+pub(crate) use stats::take_hw_encode_decline;
 pub use stats::{
     GpuRenderStats, HwEncodeStats, Stage, export_lock_wait, gpu_render_stats, hw_encode_stats, note_gpu_fallback, note_gpu_frame, note_hw_encode_declined,
     note_hw_encode_declined_by, note_hw_encode_frame, note_hw_encode_session, note_stage, reset_export_lock_wait, stage_times, timed,
 };
-pub(crate) use stats::{note_lock_wait, take_hw_encode_decline};
+pub(crate) use stats::{HwEncodeWalk, note_lock_wait};
 pub use still_encode::{encode_png, encode_still, encode_still_with, encode_still_with_quality};
 
 #[derive(Debug, thiserror::Error)]
