@@ -541,9 +541,8 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     layers_section(app, ui, clip, &it, sel);
                     // ---- template properties (a graphic made from a graphics template)
                     crate::panels::graphics_templates::template_controls(app, ui, clip, &it, mt);
-                    // Timing and roll settings belong to the clip, even when a layer is selected.
-                    crate::panels::graphics_templates::responsive_time(app, ui, clip, &it);
                     let Some(l) = sel else {
+                        crate::panels::graphics_templates::responsive_time(app, ui, clip, &it);
                         craft::ui::display::Text::new(tl!("Select a layer to edit its properties.")).shade(craft::ui::display::Shade::Faint).show(ui);
                         return;
                     };
@@ -894,6 +893,8 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                             app.ui.status = error;
                         }
                     }
+                    // Keep clip timing available after the layer properties, without moving their controls.
+                    crate::panels::graphics_templates::responsive_time(app, ui, clip, &it);
                 });
             });
     });
