@@ -283,6 +283,38 @@ fn solid(w: usize, h: usize, c: [f32; 3]) -> Image {
     let l = dec(c);
     Image::filled(w, h, [l[0], l[1], l[2], 1.0])
 }
+
+/// #6370: New Light Leaks cover both sides in different colours, with a darker centre.
+/// Speed zero freezes the wash, and saved instances keep their earlier defaults.
+#[test]
+fn light_leaks_washes_and_saved_defaults() {
+    let black = solid(320, 180, [0.0; 3]);
+    let mut effect = inst("light_leaks");
+    let start = run("light_leaks", &effect, &black, &cx());
+    let left = start.get(40, 90);
+    let right = start.get(280, 90);
+    let centre = start.get(160, 90);
+    assert!(left[0] > left[1] && right[2] > right[0], "left {left:?}, right {right:?}");
+    assert!(centre[0] < left[0] && centre[2] < right[2], "centre {centre:?}");
+
+    let later = FxCtx { seconds: 1.5, ..cx() };
+    assert!(max_diff(&start, &run("light_leaks", &effect, &black, &later)) > 0.01);
+    setf(&mut effect, "speed", 0.0);
+    assert_eq!(max_diff(&start, &run("light_leaks", &effect, &black, &later)), 0.0);
+
+    let mut saved = inst("light_leaks");
+    saved.params.remove(filmcraft_project::effect::REFERENCE_LIGHT_LEAKS);
+    set(&mut saved, "c1", ParamValue::Color([1.0, 0.45, 0.1, 1.0]));
+    set(&mut saved, "c2", ParamValue::Color([1.0, 0.15, 0.35, 1.0]));
+    setf(&mut saved, "intensity", 70.0);
+    setf(&mut saved, "direction", 30.0);
+    let original = run("light_leaks", &saved, &black, &later);
+    for id in ["c1", "c2", "intensity", "direction"] {
+        saved.params.remove(id);
+    }
+    assert_eq!(max_diff(&original, &run("light_leaks", &saved, &black, &later)), 0.0);
+}
+
 fn close(a: f32, b: f32, tol: f32) -> bool {
     (a - b).abs() <= tol
 }
@@ -723,6 +755,22 @@ fn four_color_gradient_points_default_to_the_old_positions_and_move() {
     assert!(max_diff(&old, &m) > 0.05, "moving Point 4 changes the picture");
     let (a, b) = (old.get(w / 4, 3 * h / 4), m.get(w / 4, 3 * h / 4));
     assert!(a[0] - b[0] > 0.3, "the pixel at the moved point loses Color 3's red to Color 4 (blue): {a:?} {b:?}");
+}
+
+/// New Lens Flares start at (0.3, 0.3) of the frame (#6370); a saved instance whose centre is
+/// still unresolved keeps rendering at the frame centre.
+#[test]
+fn unresolved_lens_flare_centre_keeps_the_frame_centre() {
+    let (w, h) = (40usize, 24usize);
+    let base = Image::filled(w, h, [0.0, 0.0, 0.0, 1.0]);
+    let at = |x: f64, y: f64| {
+        let mut e = inst("lens_flare");
+        set(&mut e, "center", ParamValue::Vec2(Vec2::new(x, y)));
+        run("lens_flare", &e, &base, &cx())
+    };
+    let unresolved = run("lens_flare", &inst("lens_flare"), &base, &cx());
+    assert!(max_diff(&unresolved, &at(w as f64 / 2.0, h as f64 / 2.0)) < 1e-5, "unresolved centre renders at the frame centre");
+    assert!(max_diff(&unresolved, &at(0.3 * w as f64, 0.3 * h as f64)) > 0.01, "and not at the new default");
 }
 
 #[test]
