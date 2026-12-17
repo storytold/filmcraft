@@ -125,18 +125,20 @@ try {
   if (process.argv.includes("--language-fonts")) {
     // Simplified Chinese is the one language the browser fetches (`filmcraft-cjk-sc.otf`). A failed
     // download keeps the current language and says so; choosing Chinese again applies it.
-    const checked = (id) => `filmcraft.request('ui.menu.list').then(items => items.some(i => i.id === '${id}' && i.checked === true))`;
+    // The language the app shows (`ui.language` in `inspect`), not the menu: the menu's language rows
+    // are one `app.language` command with a `lang` parameter, so they carry no `app.language.<name>` id.
+    const shows = (code) => `filmcraft.inspect().then(i => i.ui.language === '${code}')`;
     await js(`filmcraft.request('ui.menu.invoke', {command: 'app.language.english'})`);
-    await until(checked("app.language.english"));
+    await until(shows("en"));
     await js(`window.originalFontFetch = window.fetch; window.fetch = (url, ...args) => String(url).includes('filmcraft-cjk-sc.otf') ? Promise.resolve(new Response('', {status: 503})) : window.originalFontFetch(url, ...args)`);
     await js(`filmcraft.request('ui.menu.invoke', {command: 'app.language.chinese'})`);
     await until(`filmcraft.inspect().then(i => String(i.ui.status).includes('Could not load the language font'))`);
-    if (!(await js(checked("app.language.english")))) throw new Error("a failed language font download changed the language");
+    if (!(await js(shows("en")))) throw new Error("a failed language font download changed the language");
     await js(`window.fetch = window.originalFontFetch; delete window.originalFontFetch`);
     await js(`filmcraft.request('ui.menu.invoke', {command: 'app.language.chinese'})`);
-    await until(checked("app.language.chinese"), 120000);
+    await until(shows("zh-cn"), 120000);
     await js(`filmcraft.request('ui.menu.invoke', {command: 'app.language.english'})`);
-    await until(checked("app.language.english"));
+    await until(shows("en"));
     report.steps.languageFonts = "Simplified Chinese: failed download kept English; retry selected Chinese";
   }
   report.steps.demo = { screenshot: await shot("01-demo"), inspect: await js("filmcraft.inspect().then(i => ({window: i.window, activeSequence: i.activeSequence, fps: i.fps}))") };
