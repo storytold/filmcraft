@@ -12,7 +12,7 @@ use filmcraft_time::Tick;
 use serde_json::json;
 
 use crate::Session;
-use crate::media_test_util::{frame_rgba, make_movie, make_movie_at, psnr, session_with, tmp_dir};
+use crate::media_test_util::{FetchingFirst, frame_rgba, make_movie, make_movie_at, psnr, session_with, tmp_dir};
 
 const W: u32 = 320;
 const H: u32 = 180;
@@ -3035,49 +3035,77 @@ fn a_read_anew_of_a_file_replaced_after_a_jobs_copy_still_lands() {
 /// A saved project's original was replaced, while the project was closed, by another movie of the
 /// same length and rate with another start timecode. A proxy made before the open's read of it
 /// lands carries the replacement's start, as it shows its pictures, and not the start the project
-/// saved.
+/// saved. So it does where Modify Timecode had set a start that a read anew has since replaced,
+/// also in a project saved by a version that kept what Modify Timecode noted.
 #[test]
 fn a_proxy_made_while_a_replacements_read_is_held_carries_the_replacements_start() {
     use filmcraft_time::FrameRate;
-    let root = temp_root("proxy-replacement-start");
-    let (a, b, px) = (root.join("a.mxf"), root.join("b.mxf"), root.join("proxy.mp4"));
     // two movies of one length and rate, one start apiece
     let (saved_start, new_start) = (((14 * 60 + 30) * 60 + 42) * 25, ((19 * 60 + 5) * 60 + 33) * 25);
-    make_mxf(&a, FrameRate::FPS_25, saved_start, false, 1);
-    make_mxf(&b, FrameRate::FPS_25, new_start, false, 1);
-    make_movie_at(&px, DemoScene::Plasma, W / 4, H / 4, FrameRate::FPS_25, 12, 0);
-    let (mut s, items, _) = session_with(&[&a]);
-    let item = items[0];
-    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(saved_start), "the project saves the original's start");
-    s.execute("media.attachProxies", json!({"item": item.0, "path": px.to_string_lossy()})).unwrap();
-    let saved = root.join("p.fcproj").to_string_lossy().into_owned();
-    s.execute("file.saveAs", json!({"path": saved})).unwrap();
-    // the path names the other movie now, at a newer stamp: the open reads it anew, and that read
-    // is held while the proxy job opens its own copy of it
-    std::fs::rename(&b, &a).unwrap();
-    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
-    std::fs::File::options().write(true).open(&a).unwrap().set_modified(later).unwrap();
-    let files = std::sync::Arc::new(TestFiles::default());
-    let (release, reached) = files.hold_next_reader(false);
-    let mut t = Session::new(files.clone());
-    t.execute("file.open", json!({"path": saved})).unwrap();
-    reached.recv_timeout(std::time::Duration::from_secs(60)).expect("the open is about to read the replacement");
-    job_proxy_current_before_the_read(&mut t, item);
-    // the proxy the job attached was made from the copy that read the replacement, and says so
-    let out = match &t.project.item(item).unwrap().as_media().unwrap().proxy {
-        Some(MediaRef::File { path }) => path.clone(),
-        other => panic!("the job's proxy is attached: {other:?}"),
-    };
-    let info = filmcraft_codecs::open_bytes(&out, std::fs::read(&out).unwrap().into()).unwrap().info().clone();
-    assert_eq!(info.start_timecode, Some(new_start), "the proxy carries the replacement's start, not the one the project saved");
-    release.send(()).unwrap();
-    reads_landed(&mut t);
-    assert!(!t.project.item(item).unwrap().as_media().unwrap().proxy_is_stale(), "the read told the same replacement the copy did: the proxy stays current");
+    for (what, modified, note_kept) in [("as imported", false, false), ("modified, then read anew", true, false), ("the same, by an older version", true, true)]
+    {
+        let root = temp_root("proxy-replacement-start");
+        let (a, b, px) = (root.join("a.mxf"), root.join("b.mxf"), root.join("proxy.mp4"));
+        make_mxf(&a, FrameRate::FPS_25, saved_start, false, 1);
+        make_mxf(&b, FrameRate::FPS_25, new_start, false, 1);
+        make_movie_at(&px, DemoScene::Plasma, W / 4, H / 4, FrameRate::FPS_25, 12, 0);
+        let (mut s, items, _) = session_with(&[&a]);
+        let item = items[0];
+        if modified {
+            s.execute("clip.modifyTimecode", json!({"item": item.0, "timecode": "01:02:03:04"})).unwrap();
+            date_later(&a, 2);
+            s.execute("media.refreshChanged", json!({})).unwrap();
+        }
+        if note_kept {
+            keep_an_older_note(&mut s, item, saved_start);
+        }
+        assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(saved_start), "{what}: the project saves the original's start");
+        s.execute("media.attachProxies", json!({"item": item.0, "path": px.to_string_lossy()})).unwrap();
+        let saved = root.join("p.fcproj").to_string_lossy().into_owned();
+        s.execute("file.saveAs", json!({"path": saved})).unwrap();
+        // the path names the other movie now, at a newer stamp: the open reads it anew, and that read
+        // is held while the proxy job opens its own copy of it
+        std::fs::rename(&b, &a).unwrap();
+        date_later(&a, 4);
+        let files = std::sync::Arc::new(TestFiles::default());
+        let (release, reached) = files.hold_next_reader(false);
+        let mut t = Session::new(files.clone());
+        t.execute("file.open", json!({"path": saved})).unwrap();
+        reached.recv_timeout(std::time::Duration::from_secs(60)).expect("the open is about to read the replacement");
+        job_proxy_current_before_the_read(&mut t, item);
+        // the proxy the job attached was made from the copy that read the replacement, and says so
+        let out = match &t.project.item(item).unwrap().as_media().unwrap().proxy {
+            Some(MediaRef::File { path }) => path.clone(),
+            other => panic!("{what}: the job's proxy is attached: {other:?}"),
+        };
+        let info = filmcraft_codecs::open_bytes(&out, std::fs::read(&out).unwrap().into()).unwrap().info().clone();
+        assert_eq!(info.start_timecode, Some(new_start), "{what}: the proxy carries the replacement's start, not the one the project saved");
+        release.send(()).unwrap();
+        reads_landed(&mut t);
+        assert!(
+            !t.project.item(item).unwrap().as_media().unwrap().proxy_is_stale(),
+            "{what}: the read told the same replacement the copy did: the proxy stays current"
+        );
+    }
+}
+
+/// Leaves `item` as an older version did whose Modify Timecode kept `start`, the own start of a file
+/// that was then read anew or replaced with another.
+fn keep_an_older_note(s: &mut Session, item: ItemId, start: i64) {
+    let p = std::sync::Arc::make_mut(&mut s.project);
+    p.item_mut(item).unwrap().metadata.insert(crate::clip_ops::FILE_TC.to_string(), start.to_string());
+}
+
+/// Dates the file at `path` `secs` seconds from now, as a later write of it would.
+fn date_later(path: &std::path::Path, secs: u64) {
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(secs);
+    std::fs::File::options().write(true).open(path).unwrap().set_modified(later).unwrap();
 }
 
 /// A proxy carries the start Modify Timecode set, counted at the rate the footage is interpreted
 /// at, as it was typed. Once the file is read anew, which puts the file's own start back, a proxy
-/// carries that one, counted at the file's rate and carried over to the footage's.
+/// carries that one, counted at the file's rate and carried over to the footage's. So it does where
+/// an older version still keeps the start of a file it was linked to before.
 #[test]
 fn a_proxy_carries_a_start_modify_timecode_set_until_the_file_is_read_anew() {
     use filmcraft_time::FrameRate;
@@ -3090,21 +3118,120 @@ fn a_proxy_carries_a_start_modify_timecode_set_until_the_file_is_read_anew() {
     let mut p = (*s.project).clone();
     p.item_mut(item).and_then(|i| i.as_media_mut()).unwrap().interpret.frame_rate = Some(FrameRate::FPS_25);
     s.project = std::sync::Arc::new(p);
-    let proxy_start = |s: &mut Session| {
-        let r = s.execute("media.createProxies", json!({"items": [item.0], "wait": true})).unwrap();
-        let out = r["outputs"][0]["path"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
-        filmcraft_codecs::open_bytes(&out, std::fs::read(&out).unwrap().into()).unwrap().info().start_timecode
-    };
     s.execute("clip.modifyTimecode", json!({"item": item.0, "timecode": "01:02:03:04"})).unwrap();
-    assert_eq!(proxy_start(&mut s), Some((62 * 60 + 3) * 25 + 4), "the start the user set");
+    assert_eq!(made_proxys_start(&mut s, item), Some((62 * 60 + 3) * 25 + 4), "the start the user set");
 
-    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
-    std::fs::File::options().write(true).open(&a).unwrap().set_modified(later).unwrap();
+    date_later(&a, 2);
     s.execute("media.refreshChanged", json!({})).unwrap();
-    let it = s.project.item(item).unwrap();
-    assert_eq!(it.as_media().unwrap().info.start_timecode, Some(86_400), "the file's own start is back");
-    assert!(it.metadata.contains_key(crate::clip_ops::FILE_TC), "what Modify Timecode noted is still there");
-    assert_eq!(proxy_start(&mut s), Some(90_000), "one hour, the file's own start, at 25 fps");
+    assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(86_400), "the file's own start is back");
+    assert_eq!(made_proxys_start(&mut s, item), Some(90_000), "one hour, the file's own start, at 25 fps");
+
+    keep_an_older_note(&mut s, item, 100);
+    assert_eq!(made_proxys_start(&mut s, item), Some(90_000), "the same, with a start kept of another file");
+}
+
+/// A command that makes a master clip of another gives it the start Modify Timecode set on that one.
+/// A proxy of the new clip carries it, and a reset brings the file's own start back there too.
+#[test]
+fn a_clip_made_of_another_keeps_the_start_modify_timecode_set_and_its_reset() {
+    use filmcraft_time::FrameRate;
+    let root = temp_root("proxy-copied-start");
+    let a = root.join("a.mxf");
+    // one hour at 24 fps
+    make_mxf(&a, FrameRate::FPS_24, 86_400, false, 1);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    s.execute("clip.modifyTimecode", json!({"item": item.0, "timecode": "01:02:03:04"})).unwrap();
+    s.execute("project.select", json!({"items": [item.0]})).unwrap();
+    let duplicate = s.execute("edit.duplicate", json!({})).unwrap()["items"][0].clone();
+    let mono = s.execute("clip.breakoutToMono", json!({"items": [item.0]})).unwrap()["items"][0].clone();
+    let master = s.execute("clip.makeSubclip", json!({"item": item.0})).unwrap()["item"].clone();
+    s.execute("clip.editSubclip", json!({"item": master, "convertToMaster": true})).unwrap();
+    for (what, made) in [("Duplicate", duplicate), ("Breakout to Mono", mono), ("Convert to Master", master)] {
+        let made = ItemId(made.as_u64().unwrap());
+        assert_eq!(made_proxys_start(&mut s, made), Some((62 * 60 + 3) * 24 + 4), "{what}: the start the user set");
+        s.execute("clip.modifyTimecode", json!({"item": made.0, "reset": true})).unwrap();
+        assert_eq!(s.project.item(made).unwrap().as_media().unwrap().info.start_timecode, Some(86_400), "{what}: the reset");
+    }
+}
+
+/// Makes a proxy of `item` and reads the start timecode it carries.
+fn made_proxys_start(s: &mut Session, item: ItemId) -> Option<i64> {
+    let r = s.execute("media.createProxies", json!({"items": [item.0], "wait": true})).unwrap();
+    let out = r["outputs"][0]["path"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+    filmcraft_codecs::open_bytes(&out, std::fs::read(&out).unwrap().into()).unwrap().info().start_timecode
+}
+
+/// Modify Timecode's reset brings back the start of the file it was set on. Once that file is read
+/// anew or another is linked, the item has that file's own start, and a reset leaves it alone. So it
+/// does on a duplicate, and in a project of an older version, which still keeps the first file's.
+/// Only where the file can't be read is what was kept all there is.
+#[test]
+fn a_modify_timecode_reset_never_brings_back_the_start_of_a_file_since_replaced() {
+    use filmcraft_time::FrameRate;
+    for (linked, older_version) in [(false, false), (true, false), (true, true)] {
+        let root = temp_root("modified-start-replaced");
+        let (a, b) = (root.join("a.mxf"), root.join("b.mxf"));
+        make_mxf(&a, FrameRate::FPS_25, 100, false, 1);
+        make_mxf(&b, FrameRate::FPS_25, 300, false, 1);
+        let (mut s, items, _) = session_with(&[&a]);
+        let item = items[0];
+        s.execute("clip.modifyTimecode", json!({"item": item.0, "timecode": "01:02:03:04"})).unwrap();
+        if linked {
+            s.execute("media.relink", json!({"item": item.0, "path": b.to_string_lossy(), "force": true})).unwrap();
+        } else {
+            std::fs::rename(&b, &a).unwrap();
+            date_later(&a, 2);
+            s.execute("media.refreshChanged", json!({})).unwrap();
+        }
+        if older_version {
+            keep_an_older_note(&mut s, item, 100);
+        }
+        s.execute("project.select", json!({"items": [item.0]})).unwrap();
+        let made = s.execute("edit.duplicate", json!({})).unwrap()["items"][0].as_u64().unwrap();
+        for id in [item, ItemId(made)] {
+            let start = |s: &Session| s.project.item(id).unwrap().as_media().unwrap().info.start_timecode;
+            assert_eq!(start(&s), Some(300), "linked {linked}, older {older_version}: the new file's own start");
+            s.execute("clip.modifyTimecode", json!({"item": id.0, "reset": true})).unwrap();
+            assert_eq!(start(&s), Some(300), "linked {linked}, older {older_version}: after a reset");
+        }
+
+        s.execute("clip.modifyTimecode", json!({"item": item.0, "timecode": "01:02:03:04"})).unwrap();
+        std::fs::remove_file(if linked { &b } else { &a }).unwrap();
+        s.execute("clip.modifyTimecode", json!({"item": item.0, "reset": true})).unwrap();
+        assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(300), "linked {linked}, older {older_version}: offline");
+    }
+}
+
+/// A reset while the host is still fetching the file's bytes (the browser) changes nothing and says
+/// so: what was kept may be another file's start, and the file is there to ask in a moment. It
+/// leaves no mark for the next read to be taken for one still loading, and keeps another's.
+#[test]
+fn a_modify_timecode_reset_waits_for_a_file_still_being_fetched() {
+    use filmcraft_media::pending;
+    use filmcraft_time::FrameRate;
+    let root = temp_root("reset-still-fetching");
+    let a = root.join("a.mxf");
+    make_mxf(&a, FrameRate::FPS_25, 1234, false, 1);
+    let (mut s, items, _) = session_with(&[&a]);
+    let item = items[0];
+    let reset = json!({"item": item.0, "reset": true});
+    for earlier in [false, true] {
+        s.execute("clip.modifyTimecode", json!({"item": item.0, "frame": 500})).unwrap();
+        keep_an_older_note(&mut s, item, 100);
+        s.services = std::sync::Arc::new(FetchingFirst(std::fs::read(&a).unwrap().into(), Default::default()));
+        let before = s.project.item(item).unwrap().clone();
+        if earlier {
+            pending::mark();
+        }
+        let e = s.execute("clip.modifyTimecode", reset.clone()).unwrap_err().to_string();
+        assert!(e.contains("still loading"), "{e}");
+        assert_eq!(s.project.item(item).unwrap(), &before, "nothing changed");
+        assert_eq!(pending::take(), earlier, "only another read's mark is left");
+
+        s.execute("clip.modifyTimecode", reset.clone()).unwrap();
+        assert_eq!(s.project.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(1234), "the file's own start, once it is there");
+    }
 }
 
 /// A proxy job's own copy lands as the read anew the open asked for, then the original is
