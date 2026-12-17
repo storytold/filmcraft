@@ -57,8 +57,8 @@ struct Plan {
     changed: usize,
     /// The fields hold a strength the list is not of yet: it is made once the value rests.
     measuring: bool,
-    /// The rows of the dry run the list was made from, as the command answered them: OK compares them with a dry run
-    /// made right before it writes.
+    /// The rows of the dry run the list was made from, as the command answered them: OK gives them to the run that
+    /// writes (`expect`), which writes nothing when its own rows are other ones.
     listed: Value,
 }
 
@@ -286,15 +286,13 @@ impl FormOwner for LevelSpeechForm {
     fn accept(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, result: &ParamResult) -> Accepted {
         let v = self.values(&result.fields);
         // the list can be of audio that no longer plays with nothing in the project changed (a proxy that could not be
-        // opened opens now, a file changed on disk): OK writes only what the list shows, else it lists again and waits.
-        // A dry run that fails leaves the refusal to the run below.
-        let now = Plan::make(app, &self.clips, v);
-        let shown = now.listed.is_null() || self.plan.lock().unwrap_or_else(PoisonError::into_inner).listed == now.listed;
-        if !shown {
-            self.show(app, v, now);
-            return Accepted::Refused(tl!("The clips sound different now. Check the new list, then press OK again.").to_string());
+        // opened opens now, a file changed on disk): the run is given the rows the list shows and writes only those, in
+        // the same call that measures, else it is refused, and the dialog lists again and waits
+        let listed = self.plan.lock().unwrap_or_else(PoisonError::into_inner).listed.clone();
+        let mut params = json!({"clips": self.clips, "target": v.target, "strength": v.strength, "replaceKeyframes": v.replace});
+        if !listed.is_null() {
+            params["expect"] = listed.clone();
         }
-        let params = json!({"clips": self.clips, "target": v.target, "strength": v.strength, "replaceKeyframes": v.replace});
         match app.session.execute(CMD, params) {
             Ok(done) => {
                 let n = done["changed"].as_u64().unwrap_or_default();
@@ -304,7 +302,14 @@ impl FormOwner for LevelSpeechForm {
                 result.remember(ctx);
                 Accepted::Close
             }
-            Err(error) => Accepted::Refused(error.to_string()),
+            Err(error) => {
+                let now = Plan::make(app, &self.clips, v);
+                if now.listed.is_null() || now.listed == listed {
+                    return Accepted::Refused(error.to_string());
+                }
+                self.show(app, v, now);
+                Accepted::Refused(tl!("The clips sound different now. Check the new list, then press OK again.").to_string())
+            }
         }
     }
 }

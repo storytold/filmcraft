@@ -695,6 +695,20 @@ struct Probe<'a> {
 /// What the edit writes for one clip: its new gain, and a curve (base level, keys at media time).
 type Write = (ClipId, f64, Option<(f64, Vec<(Tick, f64)>)>);
 
+/// `a` and `b` are the same row: whole numbers equal, other numbers equal up to what writing a row out as JSON and
+/// reading it back can change.
+fn same_row(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) if x.is_f64() || y.is_f64() => match (x.as_f64(), y.as_f64()) {
+            (Some(x), Some(y)) => (x - y).abs() <= 1e-9 * x.abs().max(y.abs()).max(1.0),
+            _ => false,
+        },
+        (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_row(x, y)),
+        (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same_row(v, w))),
+        _ => a == b,
+    }
+}
+
 fn level_speech(s: &mut Session, p: &Value) -> Result<Value> {
     let dry = bool_p(p, "dryRun").unwrap_or(false);
     let ask = ask_p(s, p)?;
@@ -841,6 +855,13 @@ fn level_speech(s: &mut Session, p: &Value) -> Result<Value> {
     // kept for the next run on this project, also when this one is refused below
     s.level_speech_heard = Heard { project: Arc::downgrade(&s.project), levels: heard.into_inner() };
     if !dry {
+        // the rows the caller was shown: a clip can sound different with nothing in the project changed (a proxy that
+        // could not be opened opens now, a file changed on disk), and then this run writes nothing
+        if let Some(shown) = p.get("expect").filter(|v| !v.is_null())
+            && !shown.as_array().is_some_and(|shown| shown.len() == rows.len() && rows.iter().zip(shown).all(|(a, b)| same_row(a, b)))
+        {
+            return Err(bad(CMD, "the clips sound different from the rows in `expect`: list them again with a dry run"));
+        }
         if writes.is_empty() {
             return Err(bad(CMD, "nothing to change: every clip is at the target already or was left alone"));
         }
@@ -872,7 +893,7 @@ pub fn commands() -> Vec<CommandSpec> {
             label: "Level Speech…",
             menu: &["Clip", "Audio Options"],
             shortcut: None,
-            params: r#"{"clips":[id]?,"track":"A1"?,"preset":str?,"target":lufs?,"strength":0..100?,"replaceKeyframes":bool?,"dryRun":bool?} (moves each speech clip to the target loudness with clip gain, one undo step; exactly the clips named, or every clip of `track`, or the selection with its linked clips; `target` defaults to the Dialogue loudness target; `strength` above 0 also evens out the phrases inside each clip with Volume keyframes, keeping keyframes that are already there unless `replaceKeyframes`; `dryRun` changes nothing and answers the same rows; a row with `skipped` was left alone and says why)"#,
+            params: r#"{"clips":[id]?,"track":"A1"?,"preset":str?,"target":lufs?,"strength":0..100?,"replaceKeyframes":bool?,"dryRun":bool?,"expect":[row]?} (moves each speech clip to the target loudness with clip gain, one undo step; exactly the clips named, or every clip of `track`, or the selection with its linked clips; `target` defaults to the Dialogue loudness target; `strength` above 0 also evens out the phrases inside each clip with Volume keyframes, keeping keyframes that are already there unless `replaceKeyframes`; `dryRun` changes nothing and answers the same rows; `expect`, the `clips` rows of a dry run, writes only when the run's rows are those and is refused otherwise; a row with `skipped` was left alone and says why)"#,
             enabled: has_seq,
             run: level_speech,
             journal: true,

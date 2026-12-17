@@ -600,6 +600,45 @@ fn a_proxy_that_opens_later_is_listened_to_again() {
     assert!(now > fell_back + 10.0, "the louder proxy is heard once it opens: {fell_back} -> {now}");
 }
 
+/// A run given the rows a dry run listed (`expect`, as the dialog's OK sends them) writes only when the clips still
+/// sound as listed. A proxy that opens between the dry run and the run is another sound with nothing in the project
+/// changed: the run is refused and writes nothing, and the rows listed again are written.
+#[test]
+fn a_run_writes_only_the_rows_it_was_shown() {
+    let dir = std::env::temp_dir().join(format!("fc-level-speech-expect-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, proxy, away) = (dir.join("quiet.wav"), dir.join("loud.wav"), dir.join("loud.away"));
+    std::fs::write(&file, &*stereo_wav(&speech(4.0, 0.1, |_| true))).unwrap();
+    std::fs::write(&proxy, &*stereo_wav(&speech(4.0, 0.8, |_| true))).unwrap();
+    let mut s = session(2, "Standard");
+    let media = crate::commands::import_streamed(&mut s, &file.to_string_lossy(), None).unwrap();
+    s.execute("media.attachProxies", json!({"item": media.0, "path": proxy.to_string_lossy()})).unwrap();
+    let r = s.execute("timeline.place", json!({"item": media.0, "audioTrack": "A1", "seconds": 0.0})).unwrap();
+    let clip = ClipId(r["clips"][0].as_u64().unwrap());
+    std::fs::rename(&proxy, &away).unwrap();
+    s.media.set_use_proxies(true);
+    let ask = |dry: bool| json!({"clips": [clip.0], "target": -20.0, "strength": 50, "dryRun": dry});
+    // the rows as a client gets them: written out and read back
+    let listed = |s: &mut Session| -> Value { serde_json::from_str(&s.execute(CMD, ask(true)).unwrap()["clips"].to_string()).unwrap() };
+    let with = |expect: &Value| {
+        let mut p = ask(false);
+        p["expect"] = expect.clone();
+        p
+    };
+    let original = listed(&mut s);
+    // the proxy opens after the list was made: the clip plays it now
+    std::fs::rename(&away, &proxy).unwrap();
+    let (gain, project) = (item(&s, clip).gain_db, s.project.clone());
+    assert!(s.execute(CMD, with(&original)).is_err(), "a run whose rows differ from the ones it was shown is refused");
+    assert!(Arc::ptr_eq(&s.project, &project) && item(&s, clip).gain_db == gain, "and writes nothing");
+    let now = listed(&mut s);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(num(&now[0], "gainDb") < num(&original[0], "gainDb"), "premise: the louder proxy is listed with less gain");
+    let done = s.execute(CMD, with(&now)).unwrap();
+    assert_eq!(done["clips"], now, "the rows it was shown are written");
+    assert_eq!(item(&s, clip).gain_db, num(&now[0], "gainDb"), "with the gain the list shows");
+}
+
 /// Setting a strength after the dialog opened (its first plan has none) listens only to the clips with their new
 /// curve: the clips as they are were heard already.
 #[test]
