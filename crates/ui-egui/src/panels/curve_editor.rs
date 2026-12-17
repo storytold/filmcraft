@@ -2,6 +2,8 @@
 
 use craft::behavior::EditEvent;
 
+const LEVELS: f32 = 1000.0;
+
 /// Show an editable graph without rounding stored coordinates of untouched points.
 pub(super) fn show(ui: &mut egui::Ui, stored: &[[f32; 2]], curve: (&str, &str, bool), key: String, mut changed: impl FnMut(EditEvent<Vec<[f32; 2]>>)) {
     let (id, label, hue_family) = curve;
@@ -9,7 +11,6 @@ pub(super) fn show(ui: &mut egui::Ui, stored: &[[f32; 2]], curve: (&str, &str, b
     use craft::imaging::ui::histogram::ChannelColor;
     use craft::ui::contract::{Bind, Props as _, Show as _};
 
-    const LEVELS: f32 = 1000.0;
     let mut points = stored.to_vec();
     points.sort_by(|a, b| a[0].total_cmp(&b[0]));
     // The graph works in whole levels; each stored point keeps its own coordinates while the graph leaves it alone.
@@ -43,15 +44,27 @@ pub(super) fn show(ui: &mut egui::Ui, stored: &[[f32; 2]], curve: (&str, &str, b
     for event in output.edit.events {
         // Map every carried value, including the gesture's original value, so the
         // shared edit path retains Begin/Update/Commit/Cancel semantics.
-        changed(event.map(|value| {
-            value
-                .points()
-                .unwrap_or_default()
-                .iter()
-                .map(|p| shown.iter().find(|(level, _)| level == p).map_or([p[0] / LEVELS, p[1] / LEVELS], |(_, stored)| *stored))
-                .collect()
-        }));
+        changed(event.map(|value| restore_points(value.points().unwrap_or_default(), &shown)));
     }
+}
+
+/// Restore each untouched stored point at most once, even when two points round
+/// to the same graph coordinates. The graph returns points in host-list order.
+fn restore_points(levels: &[[f32; 2]], shown: &[([f32; 2], [f32; 2])]) -> Vec<[f32; 2]> {
+    let mut used = vec![false; shown.len()];
+    levels
+        .iter()
+        .map(|p| {
+            let original = shown.iter().enumerate().find(|(i, (level, _))| !used[*i] && level == p);
+            match original {
+                Some((i, (_, stored))) => {
+                    used[i] = true;
+                    *stored
+                }
+                None => [p[0] / LEVELS, p[1] / LEVELS],
+            }
+        })
+        .collect()
 }
 
 /// Hue-input curves wrap at the colour-wheel seam. Other "vs" curves use a free domain.
@@ -68,8 +81,17 @@ fn domain_for(id: &str, hue_family: bool) -> craft::imaging::ui::curve::CurveDom
 
 #[cfg(test)]
 mod tests {
-    use super::domain_for;
+    use super::{domain_for, restore_points};
     use craft::imaging::ui::curve::CurveDomain;
+
+    #[test]
+    fn unrelated_edit_preserves_distinct_points_at_the_same_level() {
+        let first = [0.23441, 0.76541];
+        let second = [0.23444, 0.76544];
+        let shown = [([234.0, 765.0], first), ([234.0, 765.0], second)];
+        let levels = [[234.0, 765.0], [234.0, 765.0], [750.0, 250.0]];
+        assert_eq!(restore_points(&levels, &shown), vec![first, second, [0.75, 0.25]]);
+    }
 
     #[test]
     fn curve_families_use_their_existing_domains() {

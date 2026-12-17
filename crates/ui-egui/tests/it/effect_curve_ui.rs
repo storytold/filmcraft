@@ -43,8 +43,9 @@ fn effect_controls_curve_edits_preserve_other_points_and_undo() {
     d.frames(3);
     let index =
         d.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects.iter().position(|e| e.effect == "lumetri").unwrap();
-    let fine = [0.2344_f32, 0.7654_f32];
-    d.exec("effects.setParam", json!({"clip": clip, "effect": index, "param": "curve_luma", "value": [[0.0, 0.0], fine, [1.0, 1.0]]}));
+    let fine = [0.23441_f32, 0.76541_f32];
+    let nearby = [0.23444_f32, 0.76544_f32];
+    d.exec("effects.setParam", json!({"clip": clip, "effect": index, "param": "curve_luma", "value": [[0.0, 0.0], fine, nearby, [1.0, 1.0]]}));
     let before = d.curve(clip, "curve_luma");
     let neighboring = d.curve(clip, "curve_red");
     let open = "effectControls.lumetri.curve_luma.open";
@@ -58,7 +59,8 @@ fn effect_controls_curve_edits_preserve_other_points_and_undo() {
     let edited = d.curve(clip, "curve_luma");
     assert_ne!(edited, before);
     assert_eq!(d.curve(clip, "curve_red"), neighboring, "another channel is unchanged");
-    assert!(edited.contains(&fine), "untouched point retains its stored precision");
+    assert!(edited.contains(&fine), "first untouched point retains its stored precision");
+    assert!(edited.contains(&nearby), "nearby untouched point retains its distinct stored precision");
     d.exec("edit.undo", json!({}));
     assert_eq!(d.curve(clip, "curve_luma"), before);
     d.exec("edit.redo", json!({}));
