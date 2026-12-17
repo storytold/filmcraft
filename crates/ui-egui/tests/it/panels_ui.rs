@@ -1293,3 +1293,64 @@ fn info_track_values_follow_the_shared_column_when_selection_shrinks() {
         assert!((live - track).abs() < 1.0, "playhead {live}, track {track}");
     }
 }
+
+#[test]
+fn effects_browser_announces_only_applied_effects() {
+    use egui::accesskit::{Live, Role};
+    use egui_kittest::kittest::NodeT;
+
+    let mut d = Driver::open(demo_session(), builder().with_step_dt(1.0 / 60.0));
+    d.ok("ui.panel.show", json!({"panel": "Effects"}));
+    d.ok("ui.set", json!({"effectsSearch": "Gaussian Blur"}));
+    let clip = d.app().session.active_sequence().expect("sequence").video_tracks[0].items[0].id.0;
+    let count = |d: &mut Driver| {
+        let seq = d.app().session.active_sequence().expect("sequence");
+        seq.video_tracks[0].items.iter().find(|item| item.id.0 == clip).expect("clip").effects.len()
+    };
+    let status = |d: &Driver| d.harness.query_all_by_label_contains("Applied Gaussian Blur").any(|n| n.accesskit_node().role() == Role::Status);
+    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.frames(3);
+    let before = count(&mut d);
+    d.click_settle("effects.item.gaussian_blur", 0);
+    assert_eq!(count(&mut d), before, "single click only selects the row");
+    assert!(!status(&d));
+    assert_eq!(d.app().session.state.selection.iter().map(|id| id.0).collect::<Vec<_>>(), vec![clip]);
+    d.ok("ui.key", json!({"key": "Enter"}));
+    assert_eq!(count(&mut d), before + 1, "Enter applies to the selected clip");
+    assert!(
+        d.harness
+            .query_all_by_label_contains("Applied Gaussian Blur")
+            .any(|n| n.accesskit_node().role() == Role::Status && n.accesskit_node().live() == Live::Polite)
+    );
+    d.frames(30);
+    assert!(!status(&d));
+    let at = d.rects("effects.item.gaussian_blur")[0].1.center();
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(at));
+    d.frames(1);
+    for click in 0..2 {
+        for pressed in [true, false] {
+            d.harness.input_mut().events.push(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            d.frames(1);
+        }
+        if click == 0 {
+            assert_eq!(count(&mut d), before + 1, "first click selects");
+            assert!(!status(&d));
+        }
+    }
+    assert_eq!(count(&mut d), before + 2, "double click applies");
+    assert!(status(&d));
+    d.frames(30);
+    d.exec("timeline.select", json!({"clips": []}));
+    d.click_settle("effects.item.gaussian_blur", 0);
+    assert!(!status(&d));
+    let project = d.app().session.project.clone();
+    d.ok("ui.key", json!({"key": "Enter"}));
+    assert_eq!(d.app().session.project, project, "rejection leaves the project unchanged");
+    assert_eq!(count(&mut d), before + 2, "rejection leaves the clip unchanged");
+    assert!(!status(&d));
+}
