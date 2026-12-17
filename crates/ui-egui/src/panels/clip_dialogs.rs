@@ -122,6 +122,8 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
 
 /// The field Speed/Duration keeps its refused duration's reason in: a row of its own under Duration while it is set.
 const DURATION_ERROR: &str = "durationError";
+/// The row saying why Speed/Duration has no speed to set.
+const REMAPPED_NOTE: &str = "remappedNote";
 
 /// Initial parameters (and display info) of a command's dialog.
 fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
@@ -195,7 +197,15 @@ fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
         "clip.speedDuration" => {
             // the first selected clip's current speed; its duration at that speed for the readout
             let q = s.active_sequence();
-            let it = q.and_then(|q| s.state.selection.iter().find_map(|c| q.find_item(*c).map(|x| x.1.clone())));
+            // a clip with Time Remapping keyframes takes no constant speed, and OK changes linked clips
+            // too: with one among them, the dialog shows its speed and leaves every speed alone
+            let remapped = q.and_then(|q| {
+                let clips = filmcraft_engine::commands::with_links(s, &s.state.selection);
+                let open = |t| q.track(t).is_some_and(|t| !t.locked);
+                clips.iter().filter_map(|c| q.find_item(*c)).find(|(t, it)| it.is_remapped() && open(*t)).map(|(_, it)| it.clone())
+            });
+            let keep_speed = remapped.is_some();
+            let it = remapped.or_else(|| q.and_then(|q| s.state.selection.iter().find_map(|c| q.find_item(*c).map(|x| x.1.clone()))));
             let fps = q.map(|q| q.settings.frame_rate.as_f64()).unwrap_or(24.0);
             let speed = it.as_ref().map_or(1.0, |i| i.speed);
             let interp = it.as_ref().map_or(filmcraft_project::TimeInterpolation::default(), |i| i.time_interpolation);
@@ -203,11 +213,12 @@ fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
             let rate = filmcraft_time::FrameRate::from_f64(if fps.is_finite() && fps > 0.0 { fps } else { 24.0 });
             let duration = it.as_ref().map_or(0, |i| i.duration.0);
             let duration_text = filmcraft_time::format_timecode_frames(rate.frame_at(filmcraft_time::Tick(duration)).max(1), rate, false);
+            let reverse = speed < 0.0 || it.as_ref().is_some_and(|i| i.reverse);
             (
-                json!({"speed": (speed.abs() * 100.0 * 100.0).round() / 100.0, "duration": duration_text, "reverse": speed < 0.0 || it.as_ref().is_some_and(|i| i.reverse), "maintainPitch": maintain_pitch, "ripple": false, "interpolation": interp.name()}),
+                json!({"speed": (speed.abs() * 100.0 * 100.0).round() / 100.0, "duration": duration_text, "reverse": reverse, "maintainPitch": maintain_pitch, "ripple": false, "interpolation": interp.name()}),
                 // the setting the checkbox starts at: sent on OK only when changed, so a selection whose
                 // clips differ keeps each clip's own setting unless the checkbox is used
-                json!({"duration": it.as_ref().map_or(0, |i| i.duration.0), "speed": speed.abs(), "fps": fps, "maintainPitch": maintain_pitch}),
+                json!({"duration": it.as_ref().map_or(0, |i| i.duration.0), "speed": speed.abs(), "fps": fps, "maintainPitch": maintain_pitch, "reverse": reverse, "keepSpeed": keep_speed}),
             )
         }
         _ => (json!({}), Value::Null),
@@ -445,8 +456,22 @@ fn params_for(command: &str, info: &Value, fields: &DialogFields) -> Vec<Param> 
             ));
         }
         "clip.speedDuration" => {
-            p.push(Param::number("speed", tl!("Speed:"), 100.0, 1.0, 2).bounds(Some(0.01), Some(100000.0)).unit(UnitKind::Percent));
-            p.push(text_row("duration", tl!("Duration:")));
+            // Time Remapping keyframes set the speed: it and the length they give are only shown
+            let keep_speed = info["keepSpeed"] == json!(true);
+            let unless_kept = |row: Param| if keep_speed { row.disabled() } else { row };
+            p.push(unless_kept(Param::number("speed", tl!("Speed:"), 100.0, 1.0, 2).bounds(Some(0.01), Some(100000.0)).unit(UnitKind::Percent)));
+            p.push(unless_kept(text_row("duration", tl!("Duration:"))));
+            if keep_speed {
+                p.push(
+                    Param::custom(REMAPPED_NOTE, "", |ui, _, _| {
+                        Text::new(tl!("Time Remapping keyframes set the speed. This is the average."))
+                            .shade(Shade::Muted)
+                            .automation_key("speedDuration.remapped")
+                            .show(ui)
+                    })
+                    .full_width(),
+                );
+            }
             // Production wrote why a duration is refused on one line under its row, across the dialog.
             if fields.text(DURATION_ERROR).is_some_and(|text| !text.is_empty()) {
                 p.push(
@@ -460,7 +485,8 @@ fn params_for(command: &str, info: &Value, fields: &DialogFields) -> Vec<Param> 
             for (k, l) in
                 [("reverse", tl!("Reverse Speed")), ("maintainPitch", tl!("Maintain Audio Pitch")), ("ripple", tl!("Ripple Edit, Shifting Trailing Clips"))]
             {
-                p.push(bool_row(k, l));
+                // a kept length leaves nothing to ripple
+                p.push(if k == "ripple" { unless_kept(bool_row(k, l)) } else { bool_row(k, l) });
             }
             p.push(radio(
                 "interpolation",
@@ -565,6 +591,16 @@ fn finish(command: &str, fields: &Value, info: &Value) -> Value {
             if let Some(m) = p.as_object_mut() {
                 m.remove("duration");
                 m.remove(DURATION_ERROR);
+                m.remove(REMAPPED_NOTE);
+                if info["keepSpeed"] == json!(true) {
+                    m.remove("speed");
+                    m.remove("ripple");
+                    m.insert("keepSpeed".into(), json!(true));
+                    // sent only when changed, as below
+                    if m.get("reverse") == info.get("reverse") {
+                        m.remove("reverse");
+                    }
+                }
                 // Maintain Audio Pitch is sent only when the checkbox changed: left out, every
                 // selected clip keeps its own setting
                 if m.get("maintainPitch") == info.get("maintainPitch") {

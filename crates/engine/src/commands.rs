@@ -2589,7 +2589,7 @@ fn build() -> Vec<CommandSpec> {
             "Speed/Duration…",
             ["Clip"],
             Some("Cmd+R"),
-            r#"{"clips":[id]?,"speed":percent=100,"reverse":bool,"ripple":bool,"maintainPitch":bool? (Maintain Audio Pitch; unchanged when left out),"interpolation":"frameSampling|frameBlending|opticalFlow"?}"#,
+            r#"{"clips":[id]?,"speed":percent=100,"reverse":bool,"keepSpeed":bool? (every clip keeps its speed, Time Remapping keyframes and length: `speed` and `ripple` are not used, and `reverse` is unchanged when left out),"ripple":bool,"maintainPitch":bool? (Maintain Audio Pitch; unchanged when left out),"interpolation":"frameSampling|frameBlending|opticalFlow"?}"#,
             has_selection,
             |s, p| {
                 // a `speed` that is present but not a number is an error, not "100 %"
@@ -2597,7 +2597,9 @@ fn build() -> Vec<CommandSpec> {
                     None | Some(Value::Null) => 100.0,
                     Some(v) => v.as_f64().ok_or_else(|| bad("clip.speedDuration", format!("`speed` must be a number (percent), got {v}")))?,
                 } / 100.0;
-                let reverse = bool_p(p, "reverse").unwrap_or(false);
+                let direction = bool_p(p, "reverse");
+                let reverse = direction.unwrap_or(false);
+                let keep_speed = bool_p(p, "keepSpeed").unwrap_or(false);
                 let ripple = bool_p(p, "ripple").unwrap_or(false);
                 let maintain_pitch = bool_p(p, "maintainPitch");
                 let interp = match str_p(p, "interpolation") {
@@ -2627,6 +2629,16 @@ fn build() -> Vec<CommandSpec> {
                             group.iter().copied().filter(|c| q.find_item(*c).is_some_and(|(t, _)| q.track(t).is_some_and(|tr| !tr.locked))).collect();
                         if unlocked.is_empty() {
                             return Err(edit::EditError::Locked.into());
+                        }
+                        if keep_speed {
+                            // the same media in the same time, played the other way: a ramp's
+                            // keyframes stay on their media, so it plays backwards too
+                            for c in &unlocked {
+                                if let (Some(reverse), Some((_, it))) = (direction, q.find_item_mut(*c)) {
+                                    it.reverse = reverse;
+                                }
+                            }
+                            continue;
                         }
                         // a Time Remapped clip's dialog shows its average speed (to two decimals): OK
                         // without changing it (to pick a Time Interpolation) leaves the ramp alone, and

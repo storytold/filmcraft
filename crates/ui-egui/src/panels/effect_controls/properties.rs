@@ -59,6 +59,11 @@ fn properties_nav(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
     }
 }
 
+/// What the Speed/Duration button says: the clip's speed, unless keyframes change it along the clip.
+fn speed_text(it: &TrackItem) -> String {
+    if it.is_remapped() { tl!("Time Remapping").to_owned() } else { tlf!("Speed {n}%", n = format!("{:.0}", it.speed * 100.0)) }
+}
+
 /// One number of the inspector: parameter `param` of effect `effect`, shown as `label` with its field's range, scrub
 /// step, decimals and unit.
 #[derive(Clone, Copy)]
@@ -302,7 +307,7 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
                                     row(app, ui, *ac, audio, amt, pan, false);
                                 });
                             }
-                            if clicked(&Button::new(tlf!("Speed {n}%", n = format!("{:.0}", it.speed * 100.0))).automation_key("properties.speed").show(ui))
+                            if clicked(&Button::new(speed_text(&it)).automation_key("properties.speed").show(ui))
                                 && let Err(error) = crate::menus::invoke(app, ui.ctx(), "clip.speedDuration", json!({}))
                             {
                                 app.ui.status = error;

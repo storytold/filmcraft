@@ -694,6 +694,38 @@ fn speed_duration_reopens_with_the_clips_reverse_state() {
     assert!(!d.v1(0).reverse, "the checkbox can explicitly restore forward playback");
 }
 
+/// A clip with Time Remapping keyframes has no constant speed to set: Speed/Duration shows the average greyed out and
+/// still reverses the clip.
+#[test]
+fn speed_duration_reverses_a_ramped_clip_and_keeps_its_speed() {
+    let mut d = Driver::demo();
+    let c = d.v1(0);
+    let other = d.v1(1);
+    for (at, speed) in [(0.5, 100.0), (1.5, 300.0)] {
+        let time = c.start + filmcraft_time::Tick::from_seconds_f64(at);
+        d.exec("effects.setParam", json!({"clip": c.id.0, "effect": "time_remap", "param": "speed", "value": speed, "keyframe": true, "time": time.0}));
+    }
+    d.exec("clip.speedDuration", json!({"clips": [other.id.0], "speed": 200}));
+    let (before, other) = (d.v1(0), d.v1(1));
+    assert!(before.is_remapped() && (before.speed - 1.0).abs() > 0.01);
+    // with a clip at a constant speed selected too, first
+    d.exec("timeline.select", json!({"clips": [other.id.0, c.id.0]}));
+    d.menu("clip.speedDuration");
+    assert!(d.find_element("speedDuration.remapped").is_some(), "the reason is shown");
+    for (field, enabled) in [("speed", false), ("duration", false), ("ripple", false), ("reverse", true), ("maintainPitch", true)] {
+        let e = d.find_element(&format!("speedDuration.{field}")).unwrap_or_else(|| panic!("no {field}"));
+        assert_eq!(e["enabled"], enabled, "{field}: {e}");
+    }
+    // OK without a change changes nothing
+    d.click("speedDuration.ok");
+    assert_eq!((d.v1(0), d.v1(1)), (before.clone(), other.clone()));
+    d.menu("clip.speedDuration");
+    d.click("speedDuration.reverse");
+    d.click("speedDuration.ok");
+    assert_eq!(d.v1(0), filmcraft_project::TrackItem { reverse: true, ..before });
+    assert_eq!(d.v1(1), filmcraft_project::TrackItem { reverse: true, ..other });
+}
+
 /// #786: the clip's right-click Label menu lists the labels by the user's names (with their
 /// colours, as Edit ▸ Label does) and each choice labels the clip.
 #[test]
