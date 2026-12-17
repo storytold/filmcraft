@@ -118,46 +118,107 @@ pub(crate) fn h264_random_access<'a>(mut nals: impl Iterator<Item = &'a [u8]>) -
 /// message (payloadType 6, H.264 D.1.7) with recovery_frame_cnt 0. The whole NAL is read, so a
 /// recovery point after a large user-data message still counts. The cursor moves by checked
 /// steps: a size that runs past the end ends the walk, where craft-media's
-/// `mpegts::sei_has_recovery_point` lets a crafted size wrap its cursor on wasm32 and loop.
+/// `mpegts::sei_has_recovery_point` lets a crafted size wrap its cursor on wasm32 and loop. The
+/// walk reads the RBSP bytes in place, without copying the NAL: deciding whether to trust a
+/// seek candidate takes no memory however large the sample.
 fn sei_has_recovery_point(nal: &[u8]) -> bool {
-    // undo emulation prevention so that payload sizes are in RBSP bytes
-    let mut b = Vec::with_capacity(nal.len());
-    let mut zeros = 0;
-    for &x in nal.iter().skip(1) {
-        if zeros >= 2 && x == 3 {
-            zeros = 0;
-            continue;
-        }
-        zeros = if x == 0 { zeros + 1 } else { 0 };
-        b.push(x);
-    }
+    let payload = nal.get(1..).unwrap_or_default();
+    // payload sizes are in RBSP bytes: emulation prevention bytes do not count
+    let total = Rbsp::new(payload).count();
+    let mut b = Rbsp::new(payload);
+    let mut at = 0usize;
     // payloadType / payloadSize: bytes of 0xFF followed by the last byte; `None` past the end
-    let read = |i: &mut usize| -> Option<usize> {
+    let read = |b: &mut Rbsp, at: &mut usize| -> Option<usize> {
         let mut v = 0usize;
         loop {
-            let x = *b.get(*i)?;
-            *i += 1;
+            let x = b.next()?;
+            *at += 1;
             v = v.checked_add(x as usize)?;
             if x != 0xFF {
                 return Some(v);
             }
         }
     };
-    let mut i = 0;
     // each message takes at least two bytes, so the walk ends at the end of the NAL
-    while b.len().saturating_sub(i) >= 2 {
-        let (Some(ty), Some(size)) = (read(&mut i), read(&mut i)) else { return false };
+    while total.saturating_sub(at) >= 2 {
+        let (Some(ty), Some(size)) = (read(&mut b, &mut at), read(&mut b, &mut at)) else { return false };
         // a payload that runs past the end of the NAL ends the walk
-        let Some(payload) = i.checked_add(size).and_then(|next| b.get(i..next)) else { return false };
+        if size > total - at {
+            return false;
+        }
         // recovery_frame_cnt is ue(v): a leading 1 bit is the value 0, i.e. decoding from here is
         // correct at once. A count above 0 (gradual intra refresh) is not a safe seek point. It is
         // read from the payload only, never from the bytes after an empty one.
-        if ty == 6 && payload.first().is_some_and(|x| x & 0x80 != 0) {
+        let mut payload = b.by_ref().take(size);
+        if payload.next().is_some_and(|x| ty == 6 && x & 0x80 != 0) {
             return true;
         }
-        i += size;
+        payload.for_each(drop);
+        at += size;
     }
     false
+}
+
+/// The RBSP bytes of a NAL payload, read in place: an emulation prevention byte (a 3 after two
+/// zeros) is left out.
+struct Rbsp<'a> {
+    bytes: std::slice::Iter<'a, u8>,
+    zeros: usize,
+}
+
+impl<'a> Rbsp<'a> {
+    fn new(payload: &'a [u8]) -> Self {
+        Self { bytes: payload.iter(), zeros: 0 }
+    }
+}
+
+impl Iterator for Rbsp<'_> {
+    type Item = u8;
+    fn next(&mut self) -> Option<u8> {
+        loop {
+            let x = *self.bytes.next()?;
+            if self.zeros >= 2 && x == 3 {
+                self.zeros = 0;
+                continue;
+            }
+            self.zeros = if x == 0 { self.zeros + 1 } else { 0 };
+            return Some(x);
+        }
+    }
+}
+
+/// The NAL units of a length-prefixed sample (`length_size` 1 to 4 bytes), walked in place
+/// instead of collected: the same units as `filmcraft_bitstream::length_prefixed_nals`, and
+/// `None` where it fails (a truncated sample, an invalid prefix width). The sample is checked
+/// whole before the first unit is handed out, so an answer never rests on a sample that turns out
+/// to be truncated.
+pub(crate) fn length_prefixed_units(sample: &[u8], length_size: usize) -> Option<impl Iterator<Item = &[u8]>> {
+    if !(1..=4).contains(&length_size) {
+        return None;
+    }
+    let next = move |rest: &mut &'_ [u8]| -> Option<Option<usize>> {
+        if rest.is_empty() {
+            return Some(None);
+        }
+        let (prefix, after) = rest.split_at_checked(length_size)?;
+        let len = prefix.iter().fold(0usize, |v, &b| (v << 8) | b as usize);
+        if len > after.len() {
+            return None;
+        }
+        *rest = after;
+        Some(Some(len))
+    };
+    let mut rest = sample;
+    while let Some(len) = next(&mut rest)? {
+        rest = rest.get(len..)?;
+    }
+    let mut rest = sample;
+    Some(std::iter::from_fn(move || {
+        let len = next(&mut rest).flatten()?;
+        let (unit, after) = rest.split_at_checked(len)?;
+        rest = after;
+        Some(unit)
+    }))
 }
 
 /// Whether an HEVC access unit (its NAL units) is a random-access point: an IRAP picture
@@ -485,8 +546,7 @@ impl VideoDecoder for H264Decoder {
         if self.length_size == 0 {
             return Some(h264_random_access(filmcraft_bitstream::annexb_nals(sample).into_iter()));
         }
-        let nals = filmcraft_bitstream::length_prefixed_nals(sample, self.length_size).ok()?;
-        Some(h264_random_access(nals.into_iter()))
+        Some(h264_random_access(length_prefixed_units(sample, self.length_size)?))
     }
 }
 
@@ -601,8 +661,7 @@ impl VideoDecoder for HevcDecoder {
         if self.length_size == 0 {
             return Some(hevc_random_access(filmcraft_bitstream::annexb_nals(sample).into_iter()));
         }
-        let nals = filmcraft_bitstream::length_prefixed_nals(sample, self.length_size).ok()?;
-        Some(hevc_random_access(nals.into_iter()))
+        Some(hevc_random_access(length_prefixed_units(sample, self.length_size)?))
     }
 }
 
@@ -1205,7 +1264,7 @@ pub fn mpeg2_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
 
 #[cfg(test)]
 mod sei_tests {
-    use super::{h264_random_access, sei_has_recovery_point};
+    use super::{h264_random_access, length_prefixed_units, sei_has_recovery_point};
 
     /// The wasm32 hang input: payloadType 0, then 16 843 009 `0xFF` size bytes and a `0x00`, a
     /// payloadSize of exactly `u32::MAX`, then the stop bit. On a 32-bit `usize` the old cursor
@@ -1307,6 +1366,78 @@ mod sei_tests {
         assert!(!sei_has_recovery_point(&[0x06, 0x06, 0x00, 0x80]));
         assert!(!sei_has_recovery_point(&[0x06, 0x06, 0x02, 0x80]));
         assert!(sei_has_recovery_point(&[0x06, 0x06, 0x01, 0x80, 0x80]));
+    }
+
+    /// The recovery point walk as it was, over a copy of the NAL with its emulation prevention
+    /// bytes taken out: the walk in place must answer as it does.
+    fn copying_walk(nal: &[u8]) -> bool {
+        let mut b = Vec::new();
+        let mut zeros = 0;
+        for &x in nal.iter().skip(1) {
+            if zeros >= 2 && x == 3 {
+                zeros = 0;
+                continue;
+            }
+            zeros = if x == 0 { zeros + 1 } else { 0 };
+            b.push(x);
+        }
+        let read = |i: &mut usize| -> Option<usize> {
+            let mut v = 0usize;
+            loop {
+                let x = *b.get(*i)?;
+                *i += 1;
+                v = v.checked_add(x as usize)?;
+                if x != 0xFF {
+                    return Some(v);
+                }
+            }
+        };
+        let mut i = 0;
+        while b.len().saturating_sub(i) >= 2 {
+            let (Some(ty), Some(size)) = (read(&mut i), read(&mut i)) else { return false };
+            let Some(payload) = i.checked_add(size).and_then(|next| b.get(i..next)) else { return false };
+            if ty == 6 && payload.first().is_some_and(|x| x & 0x80 != 0) {
+                return true;
+            }
+            i += size;
+        }
+        false
+    }
+
+    #[test]
+    fn the_walk_in_place_answers_as_the_copy_did() {
+        // emulation prevention inside a size and inside a payload, a recovery point behind it,
+        // and every truncation and bit flip of each
+        let escaped = vec![0x06, 0x05, 0x04, 0x00, 0x00, 0x03, 0x01, 0x11, 0x06, 0x01, 0x80, 0x80];
+        let plain = sei(&[(5, vec![0x11; 20]), (6, vec![0x80])]);
+        let late = sei(&[(6, vec![]), (6, vec![0x80])]);
+        for good in [escaped, plain, late] {
+            let mut variants: Vec<Vec<u8>> = (0..=good.len()).map(|n| good[..n].to_vec()).collect();
+            for bit in 0..good.len() * 8 {
+                let mut b = good.clone();
+                b[bit / 8] ^= 0x80 >> (bit % 8);
+                variants.push(b);
+            }
+            for v in variants {
+                assert_eq!(sei_has_recovery_point(&v), copying_walk(&v), "{v:02x?}");
+            }
+        }
+    }
+
+    #[test]
+    fn units_walk_in_place_as_the_splitter_splits() {
+        // empty units, a unit of each prefix width, every truncation, and widths out of range
+        let three = avcc_sample(&[&[0x06, 0x05, 0x80], &[], &[0x65, 0x88, 0x84]]);
+        let mut samples: Vec<(Vec<u8>, usize)> = (0..=three.len()).map(|n| (three[..n].to_vec(), 4)).collect();
+        samples.extend([(vec![1, 0x65], 1), (vec![0, 2, 0x65, 0x88, 0, 0], 2), (vec![0, 0, 1, 0x41], 3), (vec![0xFF; 8], 4)]);
+        samples.extend([(three.clone(), 0), (three.clone(), 5), (Vec::new(), 4), (Vec::new(), 0)]);
+        for (s, width) in samples {
+            assert_eq!(
+                length_prefixed_units(&s, width).map(|u| u.collect::<Vec<_>>()),
+                filmcraft_bitstream::length_prefixed_nals(&s, width).ok(),
+                "{s:02x?} at width {width}"
+            );
+        }
     }
 
     #[test]
