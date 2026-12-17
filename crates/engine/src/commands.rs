@@ -4788,15 +4788,18 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 if let Some(x) = f64_p(p, "outInfluence") {
                     k.out_influence = x.clamp(0.01, 1.0);
                 }
-                if let Some(x) = f64_p(p, "inTangentY") {
-                    if !x.is_finite() {
-                        return Err(bad("keyframe", "`inTangentY` must be finite"));
+                const MAX_TANGENT_Y: f64 = 100.0;
+                if let Some(raw) = p.get("inTangentY") {
+                    let x = raw.as_f64().ok_or_else(|| bad("keyframe", "`inTangentY` must be a number"))?;
+                    if !x.is_finite() || x.abs() > MAX_TANGENT_Y {
+                        return Err(bad("keyframe", format!("`inTangentY` must be finite and within -{MAX_TANGENT_Y}..={MAX_TANGENT_Y}")));
                     }
                     k.in_tangent_y = x;
                 }
-                if let Some(x) = f64_p(p, "outTangentY") {
-                    if !x.is_finite() {
-                        return Err(bad("keyframe", "`outTangentY` must be finite"));
+                if let Some(raw) = p.get("outTangentY") {
+                    let x = raw.as_f64().ok_or_else(|| bad("keyframe", "`outTangentY` must be a number"))?;
+                    if !x.is_finite() || x.abs() > MAX_TANGENT_Y {
+                        return Err(bad("keyframe", format!("`outTangentY` must be finite and within -{MAX_TANGENT_Y}..={MAX_TANGENT_Y}")));
                     }
                     k.out_tangent_y = x;
                 }
