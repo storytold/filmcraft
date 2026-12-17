@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::support::{Drive, Launch, builder, driver, save_snapshot, with_snapshots};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{By, NodeT, Queryable};
 use filmcraft_engine::Session;
 use filmcraft_engine::project::{ItemKind, Label, MediaClip, MediaRef, Project, SequenceSettings, TrackKind};
 use filmcraft_media::generators::GeneratorSource;
@@ -639,21 +639,42 @@ fn link_media_search_without_folder_asks_for_one() {
     std::fs::create_dir_all(&empty).unwrap();
     let mut s = Session::default();
     s.execute("file.open", json!({"path": path})).unwrap();
-    let mut d = Driver::new(s);
+    // frames 1/60 s apart, as on a display, so an announcement is held across several of them
+    let mut d = Driver::open(s, with_snapshots(builder()).with_step_dt(1.0 / 60.0));
     d.frames(6);
     let dialog = d.dialog_id("linkMedia").expect("Link Media is open");
-    let search_in = |d: &mut Driver, folder: &str| {
-        d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "folder", "value": folder}));
-        d.click("linkMedia.search");
-        d.frames(3);
+    let message = |d: &mut Driver| {
         let inspect = d.ok("ui.inspect", json!({}));
         let link = inspect["dialogs"].as_array().and_then(|open| open.iter().find(|one| one["key"] == "linkMedia")).cloned();
         link.and_then(|link| link["fields"]["message"].as_str().map(str::to_owned)).unwrap_or_default()
     };
-    let none_found = search_in(&mut d, &empty.to_string_lossy());
-    let no_folder = search_in(&mut d, "");
+    // the text of the polite live regions in the last frame
+    let heard = |d: &Driver| {
+        let live = By::new().predicate(|n| n.live() == egui::accesskit::Live::Polite);
+        let mut nodes: Vec<_> = d.harness.query_all(live).collect();
+        let mut text = String::new();
+        while let Some(node) = nodes.pop() {
+            text.extend(node.accesskit_node().label());
+            nodes.extend(node.children());
+        }
+        text
+    };
+    d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "folder", "value": empty.to_string_lossy()}));
+    d.click("linkMedia.search");
+    d.frames(3);
+    let none_found = message(&mut d);
+    d.ok("ui.dialog.set", json!({"dialog": dialog, "field": "folder", "value": ""}));
+    d.ok("ui.click", json!({"id": "linkMedia.search"}));
+    let mut said = heard(&d);
+    for _ in 0..3 {
+        d.frames(1);
+        said.push_str(&heard(&d));
+    }
+    let no_folder = message(&mut d);
     assert!(!none_found.is_empty() && !no_folder.is_empty(), "both searches say something: {none_found:?}, {no_folder:?}");
     assert_ne!(no_folder, none_found, "no folder is not told as a folder with no match");
+    // the dialog announces only a search's start and end; the request for a folder is said too
+    assert!(said.contains(&no_folder), "the request for a folder is announced: {no_folder:?}, heard {said:?}");
     let _ = std::fs::remove_dir_all(&root);
 }
 

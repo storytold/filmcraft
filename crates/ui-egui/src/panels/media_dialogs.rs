@@ -24,7 +24,7 @@ use craft::browse::ui::relink::{
 use craft::host::queue::Cancel;
 use craft::host::{PickRequest, Picked};
 use craft::theme::variant::Tone;
-use craft::ui::contract::Bind;
+use craft::ui::contract::{Bind, Politeness, announce};
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, PromptChoice, StackDialog, StandardPrompt, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::runtime::env::Label;
@@ -577,6 +577,8 @@ struct Update {
     /// The search result, with the candidate to select.
     found: Option<(Vec<Candidate>, Option<usize>)>,
     message: Option<String>,
+    /// Also say the message to a screen reader: the dialog announces only the start and end of a search.
+    announce: bool,
     skip: Option<u64>,
     /// A relink the engine wants reviewed: its params.
     review: Option<Value>,
@@ -697,6 +699,11 @@ pub(crate) fn poll_link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
         updates.push(run_link_request(app, request, params, slot));
     }
     for update in updates {
+        if update.announce
+            && let Some(message) = &update.message
+        {
+            announce(ctx, message.clone(), Politeness::Polite);
+        }
         finish(&host, update);
     }
 }
@@ -724,7 +731,7 @@ fn run_link_request(app: &mut FilmcraftApp, request: RelinkRequest<u64>, mut par
         // No folder was typed: nothing was searched, so the dialog asks for one instead of saying nothing matched, and
         // forgets an earlier search's candidates so none is left to link.
         RelinkRequest::Search { folder, .. } if folder.is_empty() => {
-            Update { clear: true, message: Some(tl!("Choose a folder to search.").into()), ..Update::default() }
+            Update { clear: true, message: Some(tl!("Choose a folder to search.").into()), announce: true, ..Update::default() }
         }
         RelinkRequest::Search { key, folder, exact_names, .. } => {
             params["folder"] = json!(folder);
