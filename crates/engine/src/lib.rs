@@ -30,6 +30,7 @@ pub mod graphics;
 pub mod interchange;
 pub mod keyboard;
 mod keyframe_move;
+pub mod link_commands;
 pub mod marker_color_commands;
 mod marker_edit;
 mod marker_export;
@@ -445,9 +446,29 @@ pub struct History {
     /// Set while [`Session::one_undo_step`] runs: how many undo steps there were before it. The
     /// first edit after them adds a step, and every later one folds into it.
     one_step_from: Option<usize>,
+    /// Clip selections to bring back when undo or redo switches to a given project snapshot. A
+    /// snapshot holds the project and nothing of the editor state, so a command that swaps the
+    /// selected clips for new ones (`link.editIn`) would leave an empty selection after its undo.
+    /// Entries are found by snapshot identity (`Arc::ptr_eq`). See [`History::remember_selection`].
+    selection_memo: Vec<(Arc<Project>, Vec<ClipId>)>,
 }
 
 impl History {
+    /// Select `selection` when undo or redo switches to `snapshot` (a project in `undo` or `redo`).
+    /// Replaces an earlier entry for `snapshot` and forgets entries whose snapshot left both stacks.
+    pub fn remember_selection(&mut self, snapshot: &Arc<Project>, selection: Vec<ClipId>) {
+        let (undo, redo) = (&self.undo, &self.redo);
+        self.selection_memo
+            .retain(|(kept, _)| !Arc::ptr_eq(kept, snapshot) && undo.iter().chain(redo.iter()).any(|(_, project, ..)| Arc::ptr_eq(project, kept)));
+        self.selection_memo.push((Arc::clone(snapshot), selection));
+    }
+
+    /// The selection remembered for `snapshot`, which is not remembered again.
+    fn take_selection(&mut self, snapshot: &Arc<Project>) -> Option<Vec<ClipId>> {
+        let at = self.selection_memo.iter().position(|(kept, _)| Arc::ptr_eq(kept, snapshot))?;
+        Some(self.selection_memo.swap_remove(at).1)
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -468,6 +489,7 @@ impl History {
         self.undo.clear();
         self.redo.clear();
         self.merge_key = None;
+        self.selection_memo.clear();
         n
     }
 }
@@ -719,6 +741,12 @@ pub struct Session {
     pub shortcuts: shortcuts::Shortcuts,
     /// Missing / offline media found by the last scan (Link Media dialog).
     pub offline: relink::OfflineState,
+    /// Badge text of each linked media item ("linked", "linked, not live: <reason>"). The link crate
+    /// fills it once per frame.
+    pub link_badges: std::collections::BTreeMap<ItemId, String>,
+    /// Frames each live linked item showed: `(live, late, fallback)`. The link crate fills it once
+    /// per frame.
+    pub link_frames: std::collections::BTreeMap<ItemId, (u64, u64, u64)>,
     /// Proxy / ingest / project-manager jobs whose results still have to be applied to the project.
     pub media_jobs: Vec<proxies::PendingJob>,
     /// Mask tracking jobs whose keyframes are still being written.
@@ -909,6 +937,8 @@ impl Session {
             trim_play: Default::default(),
             shortcuts: shortcuts::Shortcuts::new(),
             offline: Default::default(),
+            link_badges: Default::default(),
+            link_frames: Default::default(),
             media_jobs: Vec::new(),
             mask_jobs: Vec::new(),
             scene_jobs: Vec::new(),
@@ -1579,19 +1609,42 @@ impl Session {
     pub fn undo(&mut self) -> Option<String> {
         self.close_held_pass();
         let step = self.history.undo.pop()?;
-        let inverse = self.restore_history_step(step);
+        let (inverse, selection) = self.restore_history_step_selecting(step);
         let label = inverse.0.clone();
         self.history.redo.push(inverse);
+        self.select_after_history(selection);
         Some(label)
     }
 
     pub fn redo(&mut self) -> Option<String> {
         self.close_held_pass();
         let step = self.history.redo.pop()?;
-        let inverse = self.restore_history_step(step);
+        let (inverse, selection) = self.restore_history_step_selecting(step);
         let label = inverse.0.clone();
         self.history.undo.push(inverse);
+        self.select_after_history(selection);
         Some(label)
+    }
+
+    /// [`Session::restore_history_step`], and the selection the step remembered for the project it
+    /// switched to. The step on the other stack remembers the selection the switch left, so the
+    /// opposite move brings it back.
+    fn restore_history_step_selecting(&mut self, step: HistoryStep) -> (HistoryStep, Option<Vec<ClipId>>) {
+        let remembered = self.history.take_selection(&step.1);
+        let selected = self.state.selection.clone();
+        let inverse = self.restore_history_step(step);
+        if remembered.is_some() {
+            self.history.selection_memo.push((Arc::clone(&inverse.1), selected));
+        }
+        (inverse, remembered)
+    }
+
+    /// Select `clips` of the active sequence after an undo or redo whose step remembered a selection.
+    /// Clips that no longer exist are dropped.
+    fn select_after_history(&mut self, clips: Option<Vec<ClipId>>) {
+        let Some(clips) = clips else { return };
+        let Some(sequence) = self.active_sequence() else { return };
+        self.state.selection = clips.into_iter().filter(|clip| sequence.find_item(*clip).is_some()).collect();
     }
 
     fn restore_history_step(&mut self, (label, snapshot, origin, display_peer): HistoryStep) -> HistoryStep {

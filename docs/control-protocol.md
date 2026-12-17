@@ -21,6 +21,13 @@ a request is now answered `authentication required` and the connection is closed
 client must send the `auth` request first (the bundled CLI / MCP bridge does). Loopback alone does not restrict clients to the
 desktop owner's OS account.
 
+The Craft Link socket is a separate listener, not part of `--control`. It is always on, takes no flag
+and uses no TCP port. It is a local socket (`filmcraft-<pid>` in the per-user runtime directory) that
+`craft-ipc` checks: the socket file is owner-only, the peer user id must match, and each connection
+must present the token from the instance record within two seconds. Methods the link layer does not
+answer itself, such as `link.focus`, reach the same request queue as `--control` requests. See
+[craft-link.md](craft-link.md).
+
 Port 9886 is the documented example; the other Craft apps use their own (PhotoCraft 7878,
 GridCraft 7979, WordCraft 7981, EffectCraft 9877). Pick a port nothing else listens on: Blender's
 MCP add-ons default to 9876, a frequent neighbour of a video editor. If the port can't be bound
@@ -56,6 +63,7 @@ Methods (handlers in `crates/ui-egui/src/control.rs`):
 |---|---|---|
 | `engine.execute` / `ui.menu.invoke` | `{command, params}` | any engine or UI command id |
 | `engine.commands` / `ui.menu.list` | – | command registry / menu tree |
+| `link.focus`, `link.refresh` | `{link_id, place?, activation?}` / `{link_id, epoch?}` | Craft Link requests from EffectCraft. Each runs the engine command of the same name. `link.focus` opens the sequence that holds the link, moves the playhead, selection and view to `place`, and takes focus when `activation.token` is given. `link.refresh` records the epoch, deletes the render previews that cover the linked clips and bumps the view. Both answer `link_unknown` for an id no media item carries |
 | `ui.inspect` | – | UI state (tool, workspace, dock, timeline view, playback, fps…); `frameNumber` and `passNumber` count the UI frames and passes drawn so far, so a client can tell whether the window has drawn since an action; `control` reports the control listener `{port, listening, error}` (`null` when neither `--control` nor a non-empty `FILMCRAFT_CONTROL_PORT` was given) |
 | `ui.docking` | – | the panel layout (craft-ui `Layout`), the focused and maximized panel, and `hitRects`: each docking gesture source drawn last frame (`{hit, rect}`) |
 | `ui.elements` | `{prefix?}` | every on-screen interactive element: id, `widgetId` (its widget ID as `ui.focus` and `ui.click` take it), label, value, rect (`status.text` carries the status bar's whole message or hint, even when the bar shows it shortened); `window` (the `n` of `panel.float.<n>`) marks an element drawn in a floating panel's own OS window, whose rect is in that window's coordinates |

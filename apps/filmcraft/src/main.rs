@@ -570,6 +570,10 @@ fn app_creator(
         if control_input_only && let Some((_, _, Some(why))) = &server {
             return Err(Box::new(control_server::ControlServerRequired(why.reason())));
         }
+        // The Craft Link socket is always on, whether or not `--control` is.
+        filmcraft_link::commands::install();
+        let link_ready = Arc::new(AtomicBool::new(false));
+        let link_requests = control_server::start_link(None, &cc.egui_ctx, Arc::clone(&link_ready));
         // A fallback graphics mode says so in the window, with a button back to the default.
         let notice = {
             let graphics = lock_graphics(&graphics);
@@ -697,29 +701,36 @@ fn app_creator(
         // can take ~0.6 s, which must never happen in a playhead-drag frame.
         let document_rate = app.session.active_sequence().map(|q| q.settings.sample_rate);
         app.scrub_out = Some(Box::new(audio::CpalScrubOut::new(&app.session.prefs.audio_hardware, document_rate)));
-        if let Some((rx, listening, disabled)) = server {
-            // A listener that failed to bind has nothing to hold open.
-            if let Some(listening) = listening {
-                app = app.with_control_listener(listening);
-            }
-            // A listener that never came up is reported where a user or agent will see it:
-            // the status bar and `ui.inspect` → `control` (#3313).
-            if let Some(port) = control_port {
-                app.control_status = Some(filmcraft_ui_egui::ControlStatus { port, error: disabled.as_ref().map(control_server::DisabledWhy::reason) });
-            }
-            app = if control_input_only { app.with_control_input_only(rx) } else { app.with_control(rx) };
-            // Each cause is shown in the app as a fully translated sentence (the English
-            // `reason()` stays for the log and the input-only error).
-            match &disabled {
-                Some(control_server::DisabledWhy::Token) => {
-                    app = app.with_control_notice(filmcraft_ui_egui::ControlNotice::Token);
-                }
-                Some(control_server::DisabledWhy::Bind { port, error }) => {
-                    app = app.with_control_notice(filmcraft_ui_egui::ControlNotice::Bind { port: *port, error: error.clone() });
-                }
-                None => {}
-            }
+        let (tcp_requests, listening, disabled) = server.unwrap_or_else(|| (std::sync::mpsc::channel().1, None, None));
+        // A listener that failed to bind has nothing to hold open.
+        if let Some(listening) = listening {
+            app = app.with_control_listener(listening);
         }
+        // A listener that never came up is reported where a user or agent will see it:
+        // the status bar and `ui.inspect` → `control` (#3313).
+        if let Some(port) = control_port {
+            app.control_status = Some(filmcraft_ui_egui::ControlStatus { port, error: disabled.as_ref().map(control_server::DisabledWhy::reason) });
+        }
+        let requests = control_server::merge(link_requests, tcp_requests);
+        app = if control_input_only { app.with_control_input_only(requests) } else { app.with_control(requests) };
+        // Each cause is shown in the app as a fully translated sentence (the English
+        // `reason()` stays for the log and the input-only error).
+        match &disabled {
+            Some(control_server::DisabledWhy::Token) => {
+                app = app.with_control_notice(filmcraft_ui_egui::ControlNotice::Token);
+            }
+            Some(control_server::DisabledWhy::Bind { port, error }) => {
+                app = app.with_control_notice(filmcraft_ui_egui::ControlNotice::Bind { port: *port, error: error.clone() });
+            }
+            None => {}
+        }
+        app.hooks.on_exit = Some(Box::new(|| control_server::emit("app.closing", serde_json::json!({}))));
+        app.hooks.per_frame = Some(Box::new(|ctx, session| {
+            filmcraft_link::ui::show_translated(ctx, session, &|text| filmcraft_ui_egui::i18n::t(text).to_string());
+        }));
+        app.hooks.dialog_label = Some(Box::new(filmcraft_link::prompt::dialog_name));
+        // From here the app drains the queue on its first pass: stop rejecting link requests.
+        link_ready.store(true, Ordering::Relaxed);
         app.agents = agents(control_port, data_dir.clone().or_else(default_data_dir), &cc.egui_ctx);
         Ok(Box::new(app))
     })

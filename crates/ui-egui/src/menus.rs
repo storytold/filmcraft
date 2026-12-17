@@ -735,6 +735,9 @@ fn route_command(
 ) -> Result<Value, String> {
     app.ui.script.sync_project(&app.session.project_instance, &app.session.state.script_tabs);
     app.ui.project_panel.sync_project(&app.session.project_instance);
+    if id == crate::link_edit::EDIT_IN {
+        return crate::link_edit::invoke(app, ctx, params);
+    }
     if let Some(command) = export_preview_command(app, id, &params) {
         return crate::panels::export_mode::preview_command(app, command, &params);
     }

@@ -456,6 +456,9 @@ impl FilmcraftApp {
         self.theme.sync();
         appearance::save_accepted(self);
         self.drain_control(ctx);
+        if let Some(per_frame) = self.hooks.per_frame.as_mut() {
+            per_frame(ctx, &mut self.session);
+        }
         self.handle_shortcuts(ctx);
         self.logic_background(ctx, now);
         self.logic_session_events();
@@ -569,6 +572,9 @@ impl eframe::App for FilmcraftApp {
     /// update that waits for the exit.
     fn on_exit(&mut self) {
         self.cancel_control();
+        if let Some(on_exit) = self.hooks.on_exit.as_mut() {
+            on_exit();
+        }
         self.remember_layout();
         self.keep_timeline_setup(false, true);
         // Flush the recovery journal and stop the auto-save worker; a session with nothing unsaved

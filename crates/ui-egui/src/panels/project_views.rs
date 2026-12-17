@@ -124,6 +124,12 @@ impl BinModel<ProjectKey> for FilmBins<'_> {
                     let proxy = TileBadge::new(BadgeSlot::EndTop, kind, tone, Some(tip.into()));
                     item.badges.push(proxy.shape(BadgeShape::Tag).emphasis(emphasis).keyed("proxy"));
                 }
+                if let Some(text) = &badge.link {
+                    // The two words differ, so colour is not the only cue. The tip says why a link is not live.
+                    let (word, tone) = if text == "linked" { ("linked", Tone::Accent) } else { ("not live", Tone::Neutral) };
+                    let link = TileBadge::new(BadgeSlot::StartTop, BadgeKind::Text(word.into()), tone, Some(text.clone().into()));
+                    item.badges.push(link.shape(BadgeShape::Tag).emphasis(Emphasis::Solid).keyed("link"));
+                }
                 let sequence = matches!(source.kind, ItemKind::Sequence(_));
                 for (present, glyph, name) in [
                     (source.has_audio(), "audio", tl!("Audio")),
@@ -254,6 +260,8 @@ pub struct Badge {
     pub proxy_on: bool,
     /// The proxy was made from another file than the item reads now, so it is not read.
     pub proxy_stale: bool,
+    /// The item is linked to EffectCraft: the badge text from the link manager.
+    pub link: Option<String>,
 }
 
 /// An item's badges in the Project panel, read from its media (a subclip reads the media its chain
@@ -261,7 +269,8 @@ pub struct Badge {
 /// word the badge shows and, for an Unreadable file, the error the media pool recorded; then
 /// whether a proxy is attached, whether it is stale and whether proxies are on.
 pub fn media_badge(app: &FilmcraftApp, it: &filmcraft_project::ProjectItem) -> Badge {
-    let mut b = Badge { offline: false, unreadable: false, offline_text: None, offline_reason: None, proxy: false, proxy_on: false, proxy_stale: false };
+    let mut b =
+        Badge { offline: false, unreadable: false, offline_text: None, offline_reason: None, proxy: false, proxy_on: false, proxy_stale: false, link: None };
     let Some((id, m, _)) = app.session.project.resolve_media(it.id) else { return b };
     if m.offline {
         b.offline = true;
@@ -280,6 +289,7 @@ pub fn media_badge(app: &FilmcraftApp, it: &filmcraft_project::ProjectItem) -> B
     b.proxy = m.proxy.is_some();
     b.proxy_stale = m.proxy_is_stale();
     b.proxy_on = app.session.media.use_proxies();
+    b.link = app.session.link_badges.get(&id).cloned();
     b
 }
 
