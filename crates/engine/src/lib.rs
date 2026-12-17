@@ -68,6 +68,7 @@ pub mod script_commands;
 pub mod sequence_extras;
 pub mod sequence_tools;
 pub mod settings;
+pub mod shot_codes;
 pub mod shortcut_presets;
 pub mod shortcuts;
 pub mod slip;

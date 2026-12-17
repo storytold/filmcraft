@@ -1844,6 +1844,9 @@ fn build() -> Vec<CommandSpec> {
     const FILE_IMPORT_ARGS: &str =
         r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"fps":f64? (image sequence only),"replace":bool?,"force":bool? (with replace)}"#;
     let mut v = vec![
+        query!("shotCodes.decodeScheme", "Decode Shot-code Scheme", r#"{"json":str}"#, crate::shot_codes::decode),
+        query!("shotCodes.encodeScheme", "Encode Shot-code Scheme", r#"{"scheme":object}"#, crate::shot_codes::encode),
+        query!("shotCodes.allocate", "Allocate Shot Codes", r#"{"scheme":object,"scene":str?,"previous":str?,"clipName":str?,"left":str?,"right":str?,"used":[str],"count":int}"#, crate::shot_codes::allocate),
         // ================= File =================
         cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str?,"path":str?,"force":bool?}"#, always, new_project),
         cmd!("file.openDemoProject", "Demo Project", ["File", "New"], None, r#"{"force":bool?}"#, always, |s, p| {
