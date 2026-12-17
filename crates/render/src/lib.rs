@@ -58,6 +58,12 @@ pub trait SourceProvider: Sync {
     fn full_res_source(&self, item: ItemId) -> Option<SharedSource> {
         self.source(item)
     }
+    /// The item's current proxy alone, when one is available: the fallback for a staged read that
+    /// failed. Providers with no proxies need not override it.
+    fn proxy_source(&self, item: ItemId) -> Option<SharedSource> {
+        let _ = item;
+        None
+    }
     /// What a clip that a deinterlacing stage works on is read from (see [`StageSource`]). Providers
     /// without proxies need not override it.
     fn stage_source(&self, item: ItemId) -> Option<StageSource> {
@@ -646,9 +652,12 @@ pub(crate) fn item_layer_ex(
         let (op, bl) = opacity_blend(item, mt);
         return Some(Layer::Full { image: canvas, opacity: op, blend: bl, opaque: false });
     }
-    // plain media: nothing but the frame itself reaches the output
+    // plain media: nothing but the frame itself reaches the output (Deinterlace runs in the source
+    // fetch, not as an image effect here, and must not disable the direct-frame path)
+    let image_effects =
+        item.effects.iter().any(|e| e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e) && e.effect != deinterlace::EFFECT_ID);
     let plain_media = matches!(pi.kind, ItemKind::Media(_) | ItemKind::Subclip { .. })
-        && !(opts.effects && item.has_standard_effects())
+        && !(opts.effects && image_effects)
         && !item.effect("opacity").is_some_and(|e| e.enabled && !e.masks.is_empty());
     let mut fetched = None;
     if allow_region && plain_media {
@@ -779,7 +788,6 @@ fn media_frame(
             // the bypass after the read so the healthy proxy is shown instead.
             if stage.is_some()
                 && let Some(StageSource::Bypassed(proxy)) = sources.stage_source(item.item)
-                && !Arc::ptr_eq(&proxy, &src)
             {
                 let frame = deinterlace::fetch(&proxy, video_source_time(item, t, proxy.info().frame_rate()), want, None).ok()?;
                 (proxy, frame, None)
@@ -790,10 +798,7 @@ fn media_frame(
         // The original opened but a frame could not be read or decoded: with proxies on, show the
         // proxy as it is (without the stage) instead of losing the picture altogether.
         Err(_) if stage.is_some() => {
-            let proxy = sources.source(item.item)?;
-            if Arc::ptr_eq(&proxy, &src) {
-                return None;
-            }
+            let proxy = sources.proxy_source(item.item)?;
             let frame = deinterlace::fetch(&proxy, video_source_time(item, t, proxy.info().frame_rate()), want, None).ok()?;
             (proxy, frame, None)
         }

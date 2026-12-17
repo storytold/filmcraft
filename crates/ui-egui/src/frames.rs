@@ -387,6 +387,11 @@ impl filmcraft_render::SourceProvider for JobProvider {
         let s = self.inner.pool.monitor_source_bound(item, root, generation, s);
         Some(Arc::new(TimedSource(s, item)))
     }
+    /// The proxy alone, when one is available: the fallback for a failed staged read.
+    fn proxy_source(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
+        let (s, root, generation) = self.inner.proxy_source_with_binding(item)?;
+        Some(Arc::new(TimedSource(self.inner.pool.monitor_source_bound(item, root, generation, s), item)))
+    }
     /// The original, or its proxy as it is when the original is missing (a deinterlaced clip), shown and
     /// timed like [`Self::source`].
     fn stage_source(&self, item: ItemId) -> Option<filmcraft_render::StageSource> {
@@ -1565,7 +1570,8 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         // An optional read (a deinterlacer's neighbour) that wanted bytes still on
                         // their way drew a spatial fallback: the frame is shown but not cached, so
                         // it is drawn again once the bytes arrive.
-                        loading = filmcraft_media::pending::take() || filmcraft_media::optional::take_deferred();
+                        loading = filmcraft_media::pending::take();
+                        let _ = filmcraft_media::optional::take_deferred();
                         if !job.cancel.load(Ordering::Relaxed) && !loading {
                             // Convert texels for upload here, not on the UI thread when the frame is shown.
                             let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));

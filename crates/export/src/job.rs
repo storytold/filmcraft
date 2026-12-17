@@ -128,10 +128,14 @@ fn render_batch(pipe: &Pipeline, f: i64, end: i64, sources: &dyn SourceProvider,
         .into_par_iter()
         .map(|fi| {
             let frame = pipe.frame(fi, sources);
-            if filmcraft_media::pending::take() {
+            let required = filmcraft_media::pending::take();
+            let optional = filmcraft_media::optional::take_deferred();
+            if required || optional {
                 pending.store(true, Ordering::Relaxed);
             }
-            if let Some(prepare) = prepare {
+            if !(required || optional)
+                && let Some(prepare) = prepare
+            {
                 let index = u64::try_from(fi - f0).unwrap_or(u64::MAX);
                 prepare(&EncoderFrame { width: pipe.w, height: pipe.h, rgba: &frame.0, hdr: pipe.float_frames.then_some(frame.1.as_slice()), index });
             }

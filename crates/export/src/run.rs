@@ -237,8 +237,21 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                     return Err(ExportError::Cancelled);
                 }
                 let end = (f + batch).min(f1);
+                let deferred = std::sync::atomic::AtomicBool::new(false);
+                let render = |fi: i64| {
+                    let rgba = pipe.frame(fi, sources).0;
+                    let required = filmcraft_media::pending::take();
+                    let optional = filmcraft_media::optional::take_deferred();
+                    if required || optional {
+                        deferred.store(true, Ordering::Relaxed);
+                    }
+                    rgba
+                };
                 if let Some(enc) = gif.as_mut() {
-                    let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|fi| pipe.frame(fi, sources).0).collect();
+                    let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|fi| render(fi)).collect();
+                    if deferred.load(Ordering::Relaxed) {
+                        return Err(ExportError::Io("media data is still loading; retry the export once it has loaded".into()));
+                    }
                     for (fi, mut rgba) in (f..end).zip(frames) {
                         // GIF89a has one transparent palette index, not partial alpha. Decide
                         // coverage before quantization and keep the straight colour of visible pixels.
@@ -256,18 +269,15 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                         enc.encode_frame(image::Frame::from_parts(img, 0, 0, delay)).map_err(|e| ExportError::Encode(e.to_string()))?;
                     }
                 } else {
+                    let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|fi| render(fi)).collect();
+                    if deferred.load(Ordering::Relaxed) {
+                        return Err(ExportError::Io("media data is still loading; retry the export once it has loaded".into()));
+                    }
                     let written: Vec<Result<u64>> = (f..end)
                         .into_par_iter()
-                        .map(|fi| {
-                            let data = encode_still_with(
-                                settings.format,
-                                pipe.frame(fi, sources).0,
-                                w,
-                                h,
-                                settings.alpha,
-                                settings.quality,
-                                settings.exr_compression,
-                            )?;
+                        .zip(frames)
+                        .map(|(fi, rgba)| {
+                            let data = encode_still_with(settings.format, rgba, w, h, settings.alpha, settings.quality, settings.exr_compression)?;
                             write_output(settings, &pcm::image_sequence_path(&settings.path, (fi - f0) as u64, count), data)
                         })
                         .collect();

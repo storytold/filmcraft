@@ -641,8 +641,9 @@ pub enum Event {
 /// `importId` returns their result without importing them again.
 pub(crate) struct ImportProgress {
     pub(crate) epoch: u64,
-    pub(crate) revision: u64,
     pub(crate) completed: std::collections::HashMap<String, Value>,
+    /// Post-import errors already reported for completed paths (for example auto-transcription).
+    pub(crate) post_errors: Vec<String>,
 }
 
 pub struct Session {

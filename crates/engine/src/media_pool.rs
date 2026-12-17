@@ -1325,6 +1325,17 @@ impl PoolProvider {
         self.source_binding_at(item, true)
     }
 
+    /// The current proxy of `item` alone, with its root and generation, when proxies are enabled
+    /// and a proxy is available: the explicit fallback for a failed staged read.
+    pub fn proxy_source_with_binding(&self, item: ItemId) -> Option<(SharedSource, ItemId, u64)> {
+        if self.full_res {
+            return None;
+        }
+        let root = self.project.resolve_media(item).map(|(root, _, _)| root)?;
+        let src = self.pool.proxy_in_use(&self.project, item, &*self.services, true)?;
+        Some((src, root, self.pool.generation(root)))
+    }
+
     /// The staged source for `item` with its root and generation.
     pub fn stage_source_with_binding(&self, item: ItemId) -> Option<(filmcraft_render::StageSource, ItemId, u64)> {
         let (original, root, generation) = self.source_binding_at(item, true)?;
@@ -1345,6 +1356,9 @@ impl filmcraft_render::SourceProvider for PoolProvider {
     }
     fn full_res_source(&self, item: ItemId) -> Option<SharedSource> {
         self.source_binding_at(item, true).map(|(src, _, _)| src)
+    }
+    fn proxy_source(&self, item: ItemId) -> Option<SharedSource> {
+        self.proxy_source_with_binding(item).map(|(src, _, _)| src)
     }
     /// The original first: it is resolved before anything else is asked, which records it missing or
     /// unreadable when it is. Only then, and only for the monitors, its current proxy stands in for it,

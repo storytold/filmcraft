@@ -629,12 +629,9 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         let mut request = FrameRequest { time, scale: want };
         let fetched = filmcraft_frame::with_resident_nv12(resident, || crate::deinterlace::fetch_unturned(&src, time, want, stage.as_ref()));
         let (frame, turns) = match fetched {
-            Ok((frame, turns)) if stage.is_some() && !matches!(sources.stage_source(item.item), Some(crate::StageSource::Original(_))) => {
+            Ok(_) if stage.is_some() && !matches!(sources.stage_source(item.item), Some(crate::StageSource::Original(_))) => {
                 // The original became damaged or missing during the read: show its proxy without the stage.
-                let Some(proxy) = sources.source(item.item) else { return false };
-                if Arc::ptr_eq(&proxy, &src) {
-                    return false;
-                }
+                let Some(proxy) = sources.proxy_source(item.item) else { return false };
                 let proxy_time = crate::video_source_time(item, t, proxy.info().frame_rate());
                 let Ok((frame, turns)) = crate::deinterlace::fetch_unturned(&proxy, proxy_time, want, None) else { return false };
                 src = proxy;
@@ -644,10 +641,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
             Ok(pair) => pair,
             Err(_) if stage.is_some() => {
                 // As the CPU path: a failed staged read with proxies on shows the proxy without deinterlacing.
-                let Some(proxy) = sources.source(item.item) else { return false };
-                if Arc::ptr_eq(&proxy, &src) {
-                    return false;
-                }
+                let Some(proxy) = sources.proxy_source(item.item) else { return false };
                 let proxy_time = crate::video_source_time(item, t, proxy.info().frame_rate());
                 let Ok((frame, turns)) = crate::deinterlace::fetch_unturned(&proxy, proxy_time, want, None) else { return false };
                 src = proxy;

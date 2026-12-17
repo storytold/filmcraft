@@ -181,6 +181,9 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
             .and_then(|item| item.as_media_mut())
             .ok_or_else(|| EngineError::Other(format!("{}: embedded audio has no media item", m.path)))?;
         let written_path = write_embedded_audio(s, &m.path, &m.wav)?;
+        if !matches!(opened.get(&written_path), Some(Opened::File(..))) {
+            opened.remove(&written_path);
+        }
         if written_path != m.path {
             media.media = MediaRef::File { path: written_path };
         }

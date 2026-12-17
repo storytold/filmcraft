@@ -56,6 +56,15 @@ fn choice_selected(options: &[&str], value: u32, default: &ParamValue, effect: O
     } else if effect == Some("vr_color_gradients") && id == "point_count" && !options.is_empty() {
         // The renderer clamps the saved index to the last gradient point.
         options.len() as u32 - 1
+    } else if let Some(effective) = match (effect, id) {
+        // Renderer clamp/fallback rules for out-of-range saved choices.
+        (Some("auto_reframe"), "preset") => Some(2),
+        (Some("video_limiter"), "compression") => Some(4),
+        (Some("bokeh_blur"), "shape") => Some(5),
+        (Some("displacement"), "pinning") | (Some("warp_stabilizer"), "framing") => Some(0),
+        _ => None,
+    } {
+        effective.min(options.len().saturating_sub(1) as u32)
     } else {
         match default {
             ParamValue::Choice(d) if (*d as usize) < options.len() => *d,

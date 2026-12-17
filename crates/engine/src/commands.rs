@@ -1204,6 +1204,42 @@ pub(crate) fn import_label(paths: &[String]) -> String {
     }
 }
 
+/// Whether the results recorded for a completed import path still exist in the project (undo may
+/// have removed them since the batch first ran).
+fn import_completion_live(s: &Session, part: &Value) -> bool {
+    let exists = |id: ItemId| s.project.item(id).is_some();
+    let seq_exists = |id: ItemId| s.project.sequence(id).is_some();
+    if part.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).any(|id| !exists(ItemId(id))) {
+        return false;
+    }
+    if part.get("sequences").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).any(|id| !seq_exists(ItemId(id))) {
+        return false;
+    }
+    if part
+        .get("imageSequences")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|q| q.get("item").and_then(Value::as_u64))
+        .any(|id| !exists(ItemId(id)))
+    {
+        return false;
+    }
+    let report_live = |d: &Value| {
+        if d.get("sequence").and_then(Value::as_u64).is_some_and(|id| !seq_exists(ItemId(id))) {
+            return false;
+        }
+        if d.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).any(|id| !exists(ItemId(id))) {
+            return false;
+        }
+        if d.get("sequences").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).any(|id| !seq_exists(ItemId(id))) {
+            return false;
+        }
+        true
+    };
+    part.get("documents").and_then(Value::as_array).into_iter().flatten().all(report_live)
+}
+
 /// `file.import`'s work on `paths`, with the ingest and transcription they start.
 fn import_paths(
     s: &mut Session,
@@ -1222,12 +1258,20 @@ fn import_paths(
     // Settings ▸ Media ▸ Import image sequences on, a single numbered still is detected.
     let as_sequence = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
     let owner = p.get("importId").and_then(Value::as_str).map(str::to_owned);
+    let mut earlier_post_errors = Vec::new();
     let mut completed = owner
         .as_deref()
         .and_then(|id| s.import_progress.remove(id))
-        .filter(|progress| progress.epoch == s.document_epoch && progress.revision == s.revision)
-        .map(|progress| progress.completed)
+        .filter(|progress| progress.epoch == s.document_epoch)
+        .map(|progress| {
+            earlier_post_errors = progress.post_errors;
+            progress.completed
+        })
         .unwrap_or_default();
+    completed.retain(|_, part| import_completion_live(s, part));
+    if completed.is_empty() {
+        earlier_post_errors.clear();
+    }
     let mut fresh_ids: Vec<u64> = Vec::new();
     let earlier_pending = filmcraft_media::pending::save();
     let mut any_deferred = false;
@@ -1317,7 +1361,7 @@ fn import_paths(
             let _ = filmcraft_media::pending::take();
         }
         fresh_ids.extend_from_slice(&ids[before.0..]);
-        if !deferred && errors.len() == before.1 && owner.is_some() {
+        if errors.len() == before.1 && owner.is_some() {
             completed.insert(
                 tracked_path,
                 json!({
@@ -1339,6 +1383,10 @@ fn import_paths(
     if ids.is_empty() && sequences.is_empty() && reports.is_empty() && !errors.is_empty() {
         return Err(EngineError::Other(errors.join("; ")));
     }
+    let mut post_errors = earlier_post_errors;
+    if !post_errors.is_empty() {
+        errors.extend(post_errors.iter().cloned());
+    }
     // Project Settings ▸ Ingest: copy / transcode / create proxies
     // (image sequences are many files: ingest copies and transcodes single files only)
     let item_ids: Vec<ItemId> = fresh_ids.iter().filter(|i| !image_sequences.iter().any(|q| q["item"].as_u64() == Some(**i))).map(|i| ItemId(*i)).collect();
@@ -1351,14 +1399,18 @@ fn import_paths(
             // silently untranscribed (#89)
             let r = crate::transcript::can_transcribe(s).map_err(EngineError::Other).and_then(|()| s.execute("transcript.generate", json!({"items": audio})));
             if let Err(e) = r {
-                errors.push(format!("transcription: {e}"));
+                let message = format!("transcription: {e}");
+                errors.push(message.clone());
+                post_errors.push(message);
             }
         }
     }
     let ingest = match crate::proxies::ingest(s, &item_ids) {
         Ok(v) => v,
         Err(e) => {
-            errors.push(format!("ingest: {e}"));
+            let message = format!("ingest: {e}");
+            errors.push(message.clone());
+            post_errors.push(message);
             Value::Null
         }
     };
@@ -1389,7 +1441,7 @@ fn import_paths(
     if let Some(owner_id) = owner.as_deref() {
         if any_deferred {
             if !completed.is_empty() {
-                s.import_progress.insert(owner_id.to_owned(), crate::ImportProgress { epoch: s.document_epoch, revision: s.revision, completed });
+                s.import_progress.insert(owner_id.to_owned(), crate::ImportProgress { epoch: s.document_epoch, completed, post_errors });
             }
         } else {
             s.import_progress.remove(owner_id);

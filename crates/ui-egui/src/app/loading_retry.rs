@@ -30,8 +30,6 @@ pub(crate) struct LoadingRetry {
     reconnect_binding: Option<String>,
     /// The media bindings of the clips a queued proxy attach targets; a source replacement changes them.
     attach_bindings: Vec<(u64, String)>,
-    /// The project revision of a queued media picker edit, so undo and reimport cannot apply it to a replacement clip.
-    edit_revision: Option<u64>,
     then: Then,
 }
 
@@ -71,7 +69,6 @@ impl FilmcraftApp {
         } else {
             Vec::new()
         };
-        let edit_revision = (in_document && matches!(command, "media.attachProxies" | "media.reconnectFullRes")).then_some(self.session.revision);
         if in_document {
             let items = named_items(&params);
             if !items.is_empty() {
@@ -94,14 +91,16 @@ impl FilmcraftApp {
             last_error: None,
             reconnect_binding,
             attach_bindings,
-            edit_revision,
             then,
         });
     }
 
-    /// The media binding of project item `id`, for a reconnect that waits.
+    /// The target-scoped binding of project item `id`: its media and the pool's picture key change
+    /// when the clip is replaced, relinked, attached or removed, but not on unrelated edits.
     fn media_binding(&self, id: u64) -> Option<String> {
-        self.session.project.item(filmcraft_project::ItemId(id)).and_then(|i| i.as_media()).map(filmcraft_engine::media_pool::media_key)
+        let item = filmcraft_project::ItemId(id);
+        self.session.project.item(item)?.as_media()?;
+        self.session.media.picture_key(&self.session.project, item).map(|key| key.to_string())
     }
 
     /// The original file path of project item `id`, for splitting a by-name proxy batch.
@@ -126,15 +125,6 @@ impl FilmcraftApp {
         }
         if retry.attach_bindings.iter().any(|(id, expected)| self.media_binding(*id).as_deref() != Some(expected.as_str())) {
             self.answer_loading(retry, Err(tl!("Not attached: the clip's media changed meanwhile").to_string()));
-            return;
-        }
-        if retry.edit_revision.is_some_and(|revision| revision != self.session.revision) {
-            let message = if retry.command == "media.reconnectFullRes" {
-                tl!("Not connected: the clip's media changed meanwhile")
-            } else {
-                tl!("Not attached: the clip's media changed meanwhile")
-            };
-            self.answer_loading(retry, Err(message.to_string()));
             return;
         }
         // A retry whose time is up is answered with its last loading error before it runs: it changes nothing.
