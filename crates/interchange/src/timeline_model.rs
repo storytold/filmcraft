@@ -959,10 +959,14 @@ type SharedExport =
     fn(&shared::Project, shared::ItemId, &craft_timeline::ExportOptions, &mut craft_timeline::Report, Option<usize>) -> craft_timeline::Result<String>;
 
 /// Read `text` with a shared timeline reader, keeping its report notes, into FilmCraft's model.
-fn import_shared(text: &str, opts: &crate::ImportOptions, report: &mut crate::Report, import: SharedImport) -> crate::Result<crate::Imported> {
-    let catalog = FilmCatalog;
-    let shared_opts =
-        craft_timeline::ImportOptions { base_dir: opts.base_dir.as_deref(), name: opts.name.as_deref(), catalog: &catalog, namespace: "filmcraft" };
+fn import_shared(
+    text: &str,
+    opts: &crate::ImportOptions,
+    report: &mut crate::Report,
+    catalog: &dyn shared::Catalog,
+    import: SharedImport,
+) -> crate::Result<crate::Imported> {
+    let shared_opts = craft_timeline::ImportOptions { base_dir: opts.base_dir.as_deref(), name: opts.name.as_deref(), catalog, namespace: "filmcraft" };
     let mut shared_report = craft_timeline::Report::default();
     let result = import(text, &shared_opts, &mut shared_report, Some(crate::MAX_REPORT_ENTRIES));
     merge_report(report, shared_report);
@@ -1003,6 +1007,7 @@ fn export_shared(
 ) -> crate::Result<String> {
     crate::warn_marker_metadata_loss(project, seq, report);
     warn_mono_convolution_reverb(project, seq, report);
+    warn_saved_convolution_room_size(project, seq, report);
     warn_saved_light_leaks(project, seq, report);
     warn_saved_fft_curves(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
@@ -1067,6 +1072,7 @@ fn read_reference_signs(project: &mut film::Project) {
                 // the reference keeps the channels of a Convolution Reverb apart (#6503)
                 if e.effect == "convolution_reverb" {
                     e.params.insert(film::effect::REFERENCE_STEREO.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                    e.params.insert(film::effect::CONVOLUTION_ROOM_DECAY.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
                 if e.effect == "light_leaks" {
                     e.params.insert(film::effect::REFERENCE_LIGHT_LEAKS.to_string(), film::Param::new(film::ParamValue::Bool(true)));
@@ -1090,6 +1096,21 @@ fn warn_mono_convolution_reverb(project: &film::Project, seq: film::ItemId, repo
     });
     if mono {
         report.warn("A Convolution Reverb in this project sums its input to mono. This format cannot keep that: the file's reader keeps the channels apart. Use a FilmCraft project or OTIO to retain the mono sum.");
+    }
+}
+
+fn warn_saved_convolution_room_size(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let legacy = written_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|q| {
+        q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| {
+            e.effect == "convolution_reverb"
+                && !e.uses_convolution_room_decay()
+                && e.param("room_size").is_some_and(|p| {
+                    p.value.as_f64().is_some_and(|size| size < 100.0) || p.keyframes.iter().any(|key| key.value.as_f64().is_some_and(|size| size < 100.0))
+                })
+        })
+    });
+    if legacy {
+        report.warn("A saved Convolution Reverb changes the timing of its reflections with Room Size. This format will use the setting for decay. Use a FilmCraft project or OTIO to keep the original timing.");
     }
 }
 
@@ -1389,8 +1410,95 @@ fn write_fcpxml_adjust_conform(project: &film::Project, seq: film::ItemId, text:
     }
 }
 
+/// The catalog FCPXML is read with. The shared reader takes only the values of parameters that
+/// default to a number, so an effect's on/off switches are declared as numbers here, with NaN for
+/// "the file doesn't carry this one"; [`read_fcpxml_toggles`] turns them back into switches.
+struct FcpxmlCatalog;
+impl FcpxmlCatalog {
+    fn toggles_as_numbers(mut def: shared::EffectDef) -> shared::EffectDef {
+        if !def.intrinsic {
+            for p in &mut def.params {
+                if matches!(p.default, shared::ParamValue::Bool(_)) {
+                    p.default = shared::ParamValue::Float(f64::NAN);
+                }
+            }
+        }
+        def
+    }
+}
+impl shared::Catalog for FcpxmlCatalog {
+    fn effect(&self, id: &str) -> Option<shared::EffectDef> {
+        FilmCatalog.effect(id).map(Self::toggles_as_numbers)
+    }
+    fn effect_by_name(&self, name: &str) -> Option<shared::EffectDef> {
+        FilmCatalog.effect_by_name(name).map(Self::toggles_as_numbers)
+    }
+    fn generator_by_name(&self, name: &str) -> Option<shared::Generator> {
+        FilmCatalog.generator_by_name(name)
+    }
+    fn intrinsic(&self, kind: shared::TrackKind) -> Vec<shared::EffectInstance> {
+        FilmCatalog.intrinsic(kind)
+    }
+}
+
+/// The other half of [`FcpxmlCatalog`]. A switch the file doesn't carry (files from older builds
+/// carry none) takes the definition's default, except Dynamics', which takes the value a saved
+/// instance without the field has (its Compressor switch started on).
+fn read_fcpxml_toggles(project: &mut film::Project) {
+    for item in project.items.values_mut() {
+        let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()).chain(track.transitions.iter_mut().map(|t| &mut t.effect)) {
+                let Some(def) = e.def() else { continue };
+                for pd in def.params.iter().filter(|pd| matches!(pd.default, film::ParamValue::Bool(_))) {
+                    // Only Dynamics' Compressor switch changed its default here, and main's exports
+                    // carry none, so every other switch keeps the definition's default as on main
+                    // (the Notch Filter's `_on` and Lens Distortion's `fill_alpha` have saved-instance
+                    // fallbacks that must not apply to a file).
+                    let missing = if e.effect == "dynamics_rack" { e.missing_value(pd).clone() } else { pd.default.clone() };
+                    if let Some(p) = e.param_mut(pd.id)
+                        && let film::ParamValue::Float(x) = p.value
+                    {
+                        p.value = if x.is_nan() { missing } else { film::ParamValue::Bool(x >= 0.5) };
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The shared FCPXML writer writes numeric parameters only, so declared on/off switches go to it
+/// as 0 and 1.
+fn write_fcpxml_with_toggles(
+    project: &shared::Project,
+    seq: shared::ItemId,
+    opts: &craft_timeline::ExportOptions,
+    report: &mut craft_timeline::Report,
+    limit: Option<usize>,
+) -> craft_timeline::Result<String> {
+    let mut project = project.clone();
+    for item in project.items.values_mut() {
+        let shared::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in seq.video_tracks.iter_mut().chain(seq.audio_tracks.iter_mut()) {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                let Some(def) = film::find_effect(&e.effect).filter(|d| !d.intrinsic) else { continue };
+                for pd in def.params.iter().filter(|pd| matches!(pd.default, film::ParamValue::Bool(_))) {
+                    let Some(p) = e.params.get_mut(pd.id) else { continue };
+                    for v in std::iter::once(&mut p.value).chain(p.keyframes.iter_mut().map(|k| &mut k.value)) {
+                        if let shared::ParamValue::Bool(b) = *v {
+                            *v = shared::ParamValue::Float(f64::from(u8::from(b)));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    craft_timeline::fcpxml::export_with_report_limit(&project, seq, opts, report, limit)
+}
+
 pub(crate) fn import_fcpxml(text: &str, opts: &crate::ImportOptions, report: &mut crate::Report) -> crate::Result<crate::Imported> {
-    let mut imported = import_shared(text, opts, report, craft_timeline::fcpxml::import_with_report_limit)?;
+    let mut imported = import_shared(text, opts, report, &FcpxmlCatalog, craft_timeline::fcpxml::import_with_report_limit)?;
+    read_fcpxml_toggles(&mut imported.project);
     report_unusable_fcpxml_lanes(text, report);
     apply_fcpxml_adjust_conform(text, &mut imported, report);
     Ok(imported)
@@ -1468,13 +1576,13 @@ pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &c
         crate::FcpxmlVersion::V1_11 => craft_timeline::FcpxmlVersion::V1_11,
     };
     warn_lens_export_loss(project, seq, true, report);
-    let mut text = export_shared(project, seq, opts, version, report, craft_timeline::fcpxml::export_with_report_limit)?;
+    let mut text = export_shared(project, seq, opts, version, report, write_fcpxml_with_toggles)?;
     write_fcpxml_adjust_conform(project, seq, &mut text);
     Ok(text)
 }
 
 pub(crate) fn import_fcp7(text: &str, opts: &crate::ImportOptions, report: &mut crate::Report) -> crate::Result<crate::Imported> {
-    import_shared(text, opts, report, craft_timeline::fcp7::import_with_report_limit)
+    import_shared(text, opts, report, &FilmCatalog, craft_timeline::fcp7::import_with_report_limit)
 }
 pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
     warn_lens_export_loss(project, seq, false, report);
