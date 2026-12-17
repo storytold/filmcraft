@@ -28,6 +28,9 @@ pub(crate) struct RemapMove {
     room: f64,
     /// The media a moved speed key may sit on: the first and the last the clip shows.
     media: (f64, f64),
+    /// Timeline ticks to stay inside the end where the clip's last media plays, which moves up to this
+    /// far when the new length is made whole frames (`filmcraft_edit::remap`).
+    margin: f64,
     map: TimeMap,
     /// The Speed parameter without the keys that move away.
     rest: Param,
@@ -66,6 +69,7 @@ impl RemapMove {
             source_out: it.source_out().0 as f64,
             room: next_start.map_or(f64::INFINITY, |t| (t - it.start).0 as f64),
             media: (first.0 as f64, last.0 as f64),
+            margin: frame.0 as f64 / 100_000.0 + 1.0,
             map,
             rest,
             speed,
@@ -108,8 +112,9 @@ impl RemapMove {
     }
 
     /// Place every key `delta` further along the timeline. Err holds a shorter move to try when the
-    /// keys can't all go that far: past the clip's media, or where the curve jumps (a speed key that
-    /// passes another changes the speed of the media between them).
+    /// keys can't all go that far: past the clip's media, past the end the new speed gives the clip,
+    /// or where the curve jumps (a speed key that passes another changes the speed of the media
+    /// between them).
     pub fn place(&mut self, delta: i64) -> Result<(), i64> {
         self.placed.clear();
         let delta_f = delta as f64;
@@ -146,8 +151,21 @@ impl RemapMove {
         }
         let map = if at.is_empty() { None } else { self.curve(&at) };
         let map = map.as_ref().unwrap_or(&self.map);
+        let mut to: Vec<f64> = self.other.iter().map(|(_, k)| target(k)).collect();
+        if !self.speed.is_empty() {
+            // a new speed can make the clip shorter than where another parameter's key goes
+            let last = self.end(map) - map.timeline_at(self.source_in) - 1.0;
+            let over = to.iter().map(|t| t - last).fold(0.0, f64::max);
+            if over > 0.0 {
+                // the overshoot less, but the new length depends on the move: never past half of it
+                return Err(if delta > 0 { (delta_f - over.ceil()).max(delta_f / 2.0) as i64 } else { delta / 2 });
+            }
+            for t in &mut to {
+                *t = if self.reverse { t.max(self.margin) } else { t.min(last - self.margin) };
+            }
+        }
         let mut placed: Vec<(usize, Tick)> = self.speed.iter().zip(&at).map(|((i, _), m)| (*i, Tick(*m as i64))).collect();
-        placed.extend(self.other.iter().map(|(i, k)| (*i, Tick(self.media_at(map, target(k)).round() as i64))));
+        placed.extend(self.other.iter().zip(to).map(|((i, _), t)| (*i, Tick(self.media_at(map, t).round() as i64))));
         self.placed = placed;
         Ok(())
     }

@@ -3440,7 +3440,12 @@ fn build() -> Vec<CommandSpec> {
             |s, p| {
                 let t = time_p(s, p, "").ok_or_else(|| bad("playhead.set", "need time/frame/seconds/timecode"))?;
                 match (clip_p(p, "clip"), p.get("mediaTime").and_then(Value::as_i64)) {
-                    (Some(clip), Some(key)) => s.set_playhead_at_key(t, clip, Tick(key)),
+                    (Some(clip), Some(key)) => {
+                        s.set_playhead_at_key(t, clip, Tick(key));
+                        // another keyframe, also one on the same frame: a speed drag doesn't go on
+                        // with the one it had
+                        s.history.remap_anchor = None;
+                    }
                     _ => s.set_playhead(t),
                 }
                 Ok(json!({"time": s.playhead().0}))
@@ -4219,6 +4224,12 @@ fn build() -> Vec<CommandSpec> {
                 {
                     s.set_playhead_at_key(t, c, written_at);
                 }
+                // a static speed is kept within what a clip can play at
+                let stored = || {
+                    let (_, it) = s.active_sequence()?.find_item(c)?;
+                    Some(param_value_to_json(&it.effect("time_remap")?.param(&pid)?.value))
+                };
+                let value = if is_remap && keyframes == 0 { stored().unwrap_or(value) } else { value };
                 // 0 keyframes: the value is static (`time` was not used)
                 Ok(json!({"keyframes": keyframes, "param": pid, "value": value}))
             }

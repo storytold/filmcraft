@@ -549,6 +549,7 @@ impl Project {
             time_interpolation: TimeInterpolation::default(),
             maintain_pitch: false,
             hold_filters: false,
+            follows_remap: false,
             field_options: None,
             source_channels,
             audio_stream: 0,
