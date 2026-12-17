@@ -114,7 +114,7 @@ fn effect_controls_arrows_step_without_stealing_numeric_caret() {
     assert_eq!(d.app().session.playhead(), start);
 
     d.click("effectControls.motion.position.x");
-    d.key("Ctrl+A");
+    d.key("Cmd+A");
     d.ok("ui.type", json!({"text": "123"}));
     d.frames(2);
     d.key("Left");

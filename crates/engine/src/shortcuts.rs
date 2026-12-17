@@ -806,7 +806,7 @@ impl Shortcuts {
                 continue;
             }
             let command = CommandRef::new(id);
-            let trigger = Trigger::parse(key).unwrap();
+            let Ok(trigger) = Trigger::parse(key) else { continue };
             let bindings = self.keymap.bindings(&command);
             if !bindings.iter().any(|b| b.trigger == trigger && b.scope.as_ref().is_none_or(Scope::is_app))
                 || !matches!(self.keymap.lookup(&trigger.chord, false, &Active::panel("Effect Controls")), Lookup::Run(ref winner) if winner.id == id)
