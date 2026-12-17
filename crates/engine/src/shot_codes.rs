@@ -7,6 +7,15 @@ use crate::commands::bad;
 use crate::{Result, Session};
 
 const MAX_SCHEME_BYTES: usize = 65_536;
+const MAX_ALLOCATION_BYTES: usize = 16 * 1024 * 1024;
+
+// Namespace components are ASCII alphanumeric or underscore, joined by hyphens.
+// Reserve 20 decimal digits for a u64, a hyphen, JSON quotes and a comma.
+// The fixed allowance covers the response object and its field names.
+fn allocation_bytes(namespace_len: usize, count: usize) -> Option<usize> {
+    let per_code = namespace_len.checked_add(20 + 1 + 3)?;
+    64usize.checked_add(namespace_len)?.checked_add(per_code.checked_mul(count)?)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "source", rename_all = "camelCase")]
@@ -92,6 +101,9 @@ impl Scheme {
         }
         if count > 100_000 {
             return Err("too many shots".into());
+        }
+        if allocation_bytes(namespace.len(), count).is_none_or(|bytes| bytes > MAX_ALLOCATION_BYTES) {
+            return Err("allocation exceeds the output size limit".into());
         }
         let parse = |s: &str| -> std::result::Result<u64, String> {
             let n = s.strip_prefix(namespace).and_then(|s| s.strip_prefix('-')).and_then(|s| s.parse::<u64>().ok()).ok_or("code outside namespace")?;
@@ -253,6 +265,15 @@ mod tests {
         assert!(s.allocate(ns, Some("SHOW-E01-0010"), Some("SHOW-E01-0011"), &[], 1).is_err());
         assert!(s.allocate(ns, None, None, &[used[0].clone(), used[0].clone()], 1).is_err());
         assert_eq!(s.allocate(ns, Some(&used[2]), None, &used, 1).unwrap(), ["SHOW-E01-0030"]);
+    }
+
+    #[test]
+    fn allocation_budget_accounts_for_namespace_and_overflow() {
+        assert_eq!(allocation_bytes(4, 2), Some(64 + 4 + (4 + 24) * 2));
+        assert!(allocation_bytes(usize::MAX, 1).is_none());
+        assert!(allocation_bytes(1, usize::MAX).is_none());
+        assert!(allocation_bytes(16, 3).is_some_and(|bytes| bytes < MAX_ALLOCATION_BYTES));
+        assert!(allocation_bytes(MAX_ALLOCATION_BYTES, 1).is_some_and(|bytes| bytes > MAX_ALLOCATION_BYTES));
     }
 
     #[test]
