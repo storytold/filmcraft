@@ -520,23 +520,45 @@ mod tests {
     }
 
     /// The held menu skeleton is reused while its inputs hold and rebuilt when one moves:
-    /// a recent project appearing between syncs reaches the bar (the fingerprint covers it),
-    /// and an unchanged sync leaves the bar's revision alone.
+    /// a recent project appearing between syncs reaches the bar (the fingerprint covers it).
+    /// Reuse is observed directly, not by revision: a sentinel poked into the held skeleton
+    /// reaches the bar only if the next sync reuses that skeleton (an equal rebuild would
+    /// also preserve the revision, so a revision check cannot tell the two apart).
     #[test]
     fn sync_reuses_the_held_skeleton_until_an_input_moves() {
+        fn poke(nodes: &mut [Node]) -> bool {
+            for node in nodes {
+                match node {
+                    Node::Item(it) => {
+                        it.label = "Held skeleton sentinel".to_owned();
+                        return true;
+                    }
+                    Node::Submenu { children, .. } => {
+                        if poke(children) {
+                            return true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            false
+        }
+
         let _english = crate::i18n::English::hold();
         let ctx = egui::Context::default();
         let mut app = default_app();
         sync(&mut app, &ctx);
-        let revision = app.menu_bar.revision();
+        let held = app.menu_skeleton.as_mut().expect("the first sync holds a skeleton");
+        assert!(held.1.menus.iter_mut().any(|m| poke(&mut m.children)), "the skeleton has an item to poke");
         sync(&mut app, &ctx);
-        assert_eq!(app.menu_bar.revision(), revision, "nothing changed: the held bar stands");
+        let entries = list(&app.menu_bar);
+        assert!(entries.iter().any(|e| e.label == "Held skeleton sentinel"), "unchanged inputs: the held skeleton was reused, sentinel and all");
         let path = "/tmp/Some Recent Project.fcproj".to_owned();
         app.session.prefs.general.recent_projects.insert(0, path.clone());
         sync(&mut app, &ctx);
         let entries = list(&app.menu_bar);
         assert!(entries.iter().any(|e| e.label == menus::recent_name(&path)), "the new recent project is listed");
-        assert_ne!(app.menu_bar.revision(), revision, "an input moved: the bar was rebuilt");
+        assert!(!entries.iter().any(|e| e.label == "Held skeleton sentinel"), "an input moved: the bar was rebuilt, sentinel gone");
     }
 
     /// A-2: the catalog's revision is the cache key of the keymap and the menu.
