@@ -750,6 +750,10 @@ impl VideoDecoder for VtDecoder {
         self.name
     }
 
+    fn awaits_keyframe(&self) -> bool {
+        self.session.is_none() && matches!(&self.info, StreamInfo::Frame(info) if info.codec == FrameCodec::Vp9)
+    }
+
     fn is_random_access(&self, sample: &[u8]) -> Option<bool> {
         self.info.is_random_access(sample)
     }

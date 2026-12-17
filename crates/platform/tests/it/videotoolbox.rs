@@ -186,10 +186,15 @@ fn mid_stream_failure_continues_in_software() {
             let mut vt = VtDecoder::new(info.clone()).unwrap();
             vt.fail_after(fail_at as u64);
             let mut d = HybridDecoder::new(Box::new(vt), s.entry.clone(), info.clone()).defer_vp9_baseline();
-            let before = filmcraft_codecs::hw::hw_stats().fallbacks;
+            let before = filmcraft_codecs::hw::hw_stats();
             let out = decode_all(&mut d, &s.samples);
             assert!(!d.is_hardware(), "{name}: switched to software");
-            assert!(filmcraft_codecs::hw::hw_stats().fallbacks > before, "{name}: fallback counted");
+            let after = filmcraft_codecs::hw::hw_stats();
+            if fail_at == 0 && matches!(&info, StreamInfo::Frame(frame) if frame.codec == filmcraft_codecs::hw::FrameCodec::Vp9) {
+                assert!(after.declined > before.declined, "{name}: initial session declined");
+            } else {
+                assert!(after.fallbacks > before.fallbacks, "{name}: fallback counted");
+            }
             assert_same(&format!("{name} failing at sample {fail_at}"), &out, &reference);
             // the instance stays in software across seeks
             d.reset();
