@@ -1138,3 +1138,129 @@ fn only_a_sound_that_followed_returns_to_normal_speed() {
     remap_audio(&mut s, v, false);
     assert_eq!(clip(&s, a), own);
 }
+
+/// A keyframe trimmed off the clip is hidden: changing the parameter on the clip's first frame
+/// writes a keyframe there and leaves the hidden one, however close it is.
+#[test]
+fn a_trimmed_off_keyframe_is_not_the_one_on_the_first_frame() {
+    for reverse in [false, true] {
+        let mut s = Session::default();
+        let (v, _) = one_clip(&mut s);
+        if reverse {
+            s.execute("timeline.select", json!({"clips": [v.0]})).unwrap();
+            s.execute("clip.speedDuration", json!({"speed": 100, "reverse": true})).unwrap();
+        }
+        ramp(&mut s, v, &[(100.0, 0), (100.0, S)], Interpolation::Linear);
+        let near = s.sequence_rate().frame_duration().0 / 4;
+        let it = clip(&s, v);
+        let shown = (it.source_out() - it.source_in).0;
+        // past the edge that plays first, and the same distance inside it
+        let (hidden, inside) = if reverse { (shown + near, shown - near) } else { (-near, near) };
+        s.execute("playhead.set", json!({"time": it.start.0})).unwrap();
+        for (at, keys) in [(hidden, 2), (inside, 1)] {
+            put_keys(&mut s, v, "opacity", "opacity", &[(40.0, at)], Interpolation::Linear);
+            s.execute("effects.setParam", json!({"clip": v.0, "effect": "opacity", "param": "opacity", "value": 70})).unwrap();
+            let it = clip(&s, v);
+            let p = it.effect("opacity").unwrap().param("opacity").unwrap();
+            let value = p.keyframes.iter().find(|k| k.time == it.source_in + Tick(at)).unwrap().value.as_f64();
+            assert_eq!((p.keyframes.len(), value), (keys, Some(if keys == 2 { 40.0 } else { 70.0 })), "reverse {reverse}, key at {at}: {:?}", p.keyframes);
+            s.undo();
+            s.undo();
+        }
+    }
+}
+
+/// With a second Time Remapping on the clip, the reply is about the one that was changed.
+#[test]
+fn the_speed_reply_is_about_the_effect_that_was_changed() {
+    let mut s = Session::default();
+    let (v, _) = one_clip(&mut s);
+    let r = s.execute("effects.apply", json!({"clips": [v.0], "effect": "time_remap"})).unwrap();
+    let second = r["applied"][0]["index"].as_u64().unwrap();
+    let r = s.execute("effects.setParam", json!({"clip": v.0, "effect": second, "param": "speed", "value": 150})).unwrap();
+    assert_eq!(clip(&s, v).effects[second as usize].param("speed").unwrap().value.as_f64(), Some(150.0));
+    assert_eq!(r["value"].as_f64(), Some(150.0));
+}
+
+/// An unlinked sound that is given a speed of its own no longer follows, whatever other unlinked
+/// pictures of the same media play at.
+#[test]
+fn an_unlinked_sound_with_its_own_speed_no_longer_follows() {
+    let mut s = Session::default();
+    let (v, a) = one_clip(&mut s);
+    remap_audio(&mut s, v, true);
+    set_speed(&mut s, v, 200.0, None);
+    assert!(clip(&s, a).follows_remap);
+    let link = clip(&s, v).link;
+    let relink = |s: &mut Session, to: Option<u64>| {
+        s.edit_sequence("Link", |q, _, _| {
+            for c in [v, a] {
+                q.find_item_mut(c).unwrap().1.link = to;
+            }
+            Ok(())
+        })
+        .unwrap();
+    };
+    // unlinked and linked again as it was, it still follows
+    relink(&mut s, None);
+    relink(&mut s, link);
+    assert!(clip(&s, a).follows_remap);
+    // unlinked, the picture and then the sound go to the same speed
+    relink(&mut s, None);
+    set_speed(&mut s, v, 400.0, None);
+    s.edit_sequence("Sound speed", |q, _, _| {
+        let it = q.find_item_mut(a).unwrap().1;
+        it.duration = Tick(it.duration.0 / 2);
+        it.speed = 4.0;
+        Ok(())
+    })
+    .unwrap();
+    relink(&mut s, link);
+    let own = clip(&s, a);
+    remap_audio(&mut s, v, false);
+    assert_eq!(clip(&s, a), own);
+}
+
+/// A keyframe on the first frame of a reversed clip stays the one there when a speed change or a
+/// trim rounds the clip's end to a tick before it.
+#[test]
+fn a_keyframe_rounded_off_the_edge_is_still_on_the_first_frame() {
+    for interp in [Interpolation::Linear, Interpolation::Bezier] {
+        let mut s = Session::default();
+        let (v, _) = one_clip(&mut s);
+        s.execute("timeline.select", json!({"clips": [v.0]})).unwrap();
+        s.execute("clip.speedDuration", json!({"speed": 100, "reverse": true})).unwrap();
+        ramp(&mut s, v, &[(100.0, 0), (130.0, S), (170.0, 2 * S)], interp);
+        let frame = s.sequence_rate().frame_duration();
+        let set = |s: &mut Session, value: f64| {
+            s.execute("effects.setParam", json!({"clip": v.0, "effect": "opacity", "param": "opacity", "value": value, "keyframe": true})).unwrap();
+            clip(s, v).effect("opacity").unwrap().param("opacity").unwrap().keyframes.len()
+        };
+        s.execute("playhead.set", json!({"time": clip(&s, v).start.0})).unwrap();
+        for speed in [37.0, 83.0, 101.0, 133.0, 210.0, 399.0] {
+            assert_eq!(set(&mut s, 50.0), 1);
+            let key = keys_of(&clip(&s, v), "time_remap", "speed").1[1];
+            s.edit_sequence("Speed", |q, _, _| {
+                let it = q.find_item_mut(v).unwrap().1;
+                it.effect_mut("time_remap").unwrap().param_mut("speed").unwrap().put_keyframe(key, filmcraft_project::ParamValue::Float(speed));
+                Ok(())
+            })
+            .unwrap();
+            s.execute("playhead.set", json!({"time": clip(&s, v).start.0})).unwrap();
+            assert_eq!(set(&mut s, 60.0), 1, "{interp:?}, {speed} %");
+            for _ in 0..3 {
+                s.undo();
+            }
+        }
+        for f in 1..clip(&s, v).duration.0 / frame.0 - 1 {
+            s.execute("playhead.set", json!({"time": clip(&s, v).start.0 + f * frame.0})).unwrap();
+            assert_eq!(set(&mut s, 50.0), 1);
+            s.execute("timeline.trim", json!({"clip": v.0, "edge": "in", "deltaFrames": f})).unwrap();
+            s.execute("playhead.set", json!({"time": clip(&s, v).start.0})).unwrap();
+            assert_eq!(set(&mut s, 60.0), 1, "{interp:?}, trimmed by {f}");
+            for _ in 0..3 {
+                s.undo();
+            }
+        }
+    }
+}

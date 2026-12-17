@@ -68,10 +68,9 @@ pub fn follow_time_remapping(before: Option<&Sequence>, seq: &mut Sequence, fram
             let Some((_, _, picture, followed)) = changed.iter().find(|(link, item, ..)| it.link == Some(*link) && it.item == *item) else {
                 // a speed the edit gave the sound alone is its own from here on; one it gave the
                 // picture as well (Speed/Duration) is still the picture's
-                if it.follows_remap
-                    && old.is_some_and(|o| !same_speed(o, it))
-                    && !seq.video_tracks.iter().flat_map(|t| &t.items).any(|p| p.link == it.link && p.item == it.item && same_speed(it, p))
-                {
+                let with_picture =
+                    || it.link.is_some() && seq.video_tracks.iter().flat_map(|t| &t.items).any(|p| p.link == it.link && p.item == it.item && same_speed(it, p));
+                if it.follows_remap && old.is_some_and(|o| !same_speed(o, it)) && !with_picture() {
                     it.follows_remap = false;
                 }
                 continue;
