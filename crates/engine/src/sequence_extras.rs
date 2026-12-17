@@ -160,6 +160,8 @@ pub(crate) fn apply_to_selection(s: &mut Session, p: &Value, kind: TrackKind) ->
         Some(only) => edges.into_iter().filter(|e| e.2 == only).collect(),
         None => edges,
     };
+    // the Out of one clip and the In of the next are the same cut, selected as two edit points
+    let edges = if clips.is_empty() { one_per_cut(q, edges) } else { edges };
     if clips.is_empty() && edges.is_empty() {
         return Ok(None);
     }
@@ -191,10 +193,27 @@ fn clip_edges(q: &Sequence, clips: &[ClipId]) -> Vec<(TrackKind, ClipId, &'stati
     edges.into_iter().map(|(kind, clip, edge, _, _)| (kind, clip, edge)).collect()
 }
 
+/// `edges` with one edge per cut. A clip's Out and the In of the clip right after it on its track
+/// are the same cut, where a second transition would only replace the first.
+pub(crate) fn one_per_cut(q: &Sequence, edges: Vec<(TrackKind, ClipId, &'static str)>) -> Vec<(TrackKind, ClipId, &'static str)> {
+    let mut cuts: Vec<(TrackId, Tick)> = Vec::new();
+    edges
+        .into_iter()
+        .filter(|&(_, clip, edge)| {
+            let Some((tid, it)) = q.find_item(clip) else { return true };
+            let cut = (tid, if edge == "out" { it.end() } else { it.start });
+            let new = !cuts.contains(&cut);
+            cuts.push(cut);
+            new
+        })
+        .collect()
+}
+
 /// Apply a transition at each (track kind, clip, edge) with `settings`, as one undo step `label`.
 fn apply_at_edges(s: &mut Session, edges: Vec<(TrackKind, ClipId, &'static str)>, settings: &Value, label: &str) -> Result<Value> {
     let n0 = s.history.undo.len();
     let mut ids = Vec::new();
+    let mut short = Vec::new();
     let mut errors = Vec::new();
     for (kind, clip, edge) in edges {
         let cmd = if kind == TrackKind::Video { "sequence.applyVideoTransition" } else { "sequence.applyAudioTransition" };
@@ -202,7 +221,10 @@ fn apply_at_edges(s: &mut Session, edges: Vec<(TrackKind, ClipId, &'static str)>
         args.insert("clip".into(), json!(clip.0));
         args.insert("edge".into(), json!(edge));
         match s.execute(cmd, Value::Object(args)) {
-            Ok(r) => ids.push(r["transition"].clone()),
+            Ok(r) => {
+                ids.push(r["transition"].clone());
+                short.extend(r.get("short").and_then(Value::as_array).into_iter().flatten().cloned());
+            }
             Err(e) => errors.push(e.to_string()),
         }
     }
@@ -210,7 +232,7 @@ fn apply_at_edges(s: &mut Session, edges: Vec<(TrackKind, ClipId, &'static str)>
     if ids.is_empty() {
         return Err(EngineError::Other(errors.into_iter().next().unwrap_or_else(|| "no transition could be applied to the selection".into())));
     }
-    Ok(json!({"transitions": ids}))
+    Ok(json!({"transitions": ids, "short": short}))
 }
 
 // ---------------------------------------------------------------------------------------------

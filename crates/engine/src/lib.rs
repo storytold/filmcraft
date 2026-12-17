@@ -27,6 +27,7 @@ mod folder_edit;
 mod folder_recovery;
 pub mod graphic_templates;
 pub mod graphics;
+mod handles;
 pub mod interchange;
 pub mod keyboard;
 mod keyframe_move;
@@ -1950,6 +1951,8 @@ mod media_test_util;
 #[cfg(test)]
 mod media_watch_tests;
 #[cfg(test)]
+mod missing_handles_tests;
+#[cfg(test)]
 mod mixer_tests;
 #[cfg(test)]
 mod multicam_tests;
@@ -2027,6 +2030,8 @@ mod track_params_tests;
 mod transcript_cache_tests;
 #[cfg(test)]
 mod transcript_tests;
+#[cfg(test)]
+mod transition_handles_tests;
 #[cfg(test)]
 mod trim_tests;
 #[cfg(test)]
