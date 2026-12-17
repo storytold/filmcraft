@@ -1,5 +1,6 @@
 // image = width, height, progress, shader kind (0 Push, 1 Halftone Wipe).
-// style = direction and blur for Push, spacing, radius and half-edge width for Halftone.
+// style = direction, the gap between two samples (0 where none is spread), shutter and samples for Push;
+// spacing, radius and half-edge width for Halftone.
 struct Params { image: vec4<f32>, style: vec4<f32> }
 @group(0) @binding(0) var a: texture_2d<f32>;
 @group(0) @binding(1) var b: texture_2d<f32>;
@@ -41,6 +42,11 @@ fn eased(q: f32) -> f32 {
     let v = -2.0*q+2.0;
     return 1.0-v*v*v/2.0;
 }
+fn push_direction() -> vec2<f32> {
+    var direction = vec2(0.0,1.0);
+    switch u32(params.style.x) { case 1u: { direction=vec2(-1.0,0.0); } case 2u: { direction=vec2(0.0,-1.0); } case 3u: { direction=vec2(1.0,0.0); } default: {} }
+    return direction;
+}
 @fragment
 fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let p = params.image.z;
@@ -57,8 +63,7 @@ fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         let texel = vec2<u32>(at.xy);
         return pixel(0u, texel) * (1.0 - incoming) + pixel(1u, texel) * incoming;
     }
-    var direction = vec2(0.0,1.0);
-    switch u32(params.style.x) { case 1u: { direction=vec2(-1.0,0.0); } case 2u: { direction=vec2(0.0,-1.0); } case 3u: { direction=vec2(1.0,0.0); } default: {} }
+    let direction = push_direction();
     let travel = max(dot(abs(direction),params.image.xy),1.0);
     // CPU shutter (`transitions::push_shutter`): `count` samples spread over `shutter` of the
     // transition, both worked out on the CPU so the two renderers take the same samples.
@@ -73,4 +78,18 @@ fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         sum+=vb+va*(1.0-vb.a);
     }
     return sum*(1.0/f32(count));
+}
+// CPU `transitions::smear` with `transitions::push_gap`: the Push drawn in `a` spread over the way the frame goes
+// between two samples, a box of that length (trapezoid rule, taps at most a pixel apart).
+@fragment
+fn smear(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let step = push_direction()*params.style.y;
+    let pieces = u32(min(ceil(params.style.y),192.0));
+    var sum=vec4(0.0);
+    for(var j=0u;j<=pieces;j++) {
+        var weight=1.0;
+        if j==0u || j==pieces { weight=0.5; }
+        sum+=sample_clamped(0u,at.xy+step*(f32(j)/f32(pieces)-0.5))*weight;
+    }
+    return sum*(1.0/f32(pieces));
 }

@@ -333,7 +333,21 @@ pub(crate) fn transform_samples(im: &Image, e: &EffectInstance, cx: &FxCtx) -> u
 /// Transform: affine place, with optional shutter-angle motion blur when the override is on.
 pub fn transform_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let n = transform_samples(img, e, cx);
-    motion_blurred(img, n, |im, k| {
+    // Capped samples can land over a pixel apart: each few are spread over the way the picture goes from one to the
+    // next at their time, so a fast move is one smear and a fine pattern averages out. Each few on its own: a move
+    // that lasts far less than the shutter (a flash, a jump at a held keyframe) spreads only the few around it.
+    let half = 0.5 / n.saturating_sub(1).max(1) as f64;
+    let spread = |part: &Image, k: f64| {
+        let [open, close] = [k - half, k + half].map(|k| transform_at(part, e, cx, k.clamp(-0.5, 0.5)).m);
+        let step = close.then_apply(&open.inverse()?);
+        Some(crate::transitions::smear(part, |x, y| {
+            let at = Vec2::new(f64::from(x), f64::from(y));
+            let gap = step.apply(at) - at;
+            (gap.x as f32, gap.y as f32)
+        }))
+    };
+    let capped = n >= crate::transitions::MAX_BLUR_SAMPLES;
+    motion_blurred(img, n, capped.then_some(&spread as &Spread), |im, k| {
         let Placed { m, opacity: op, .. } = transform_at(im, e, cx, k);
         affine_warp(im, &m);
         if op < 1.0 - 1e-5 {
@@ -355,9 +369,13 @@ pub fn grow(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     place(img, c, Vec2::ZERO, s.max(1e-4), 0.0);
 }
 
+/// A batch of samples' sum, and the time in the middle of them, to the same sum spread over their move.
+type Spread<'a> = dyn Fn(&Image, f64) -> Option<Image> + 'a;
+
 /// Accumulate `n` renders of `f(img, k)` for k in −0.5..0.5 (motion blur). The renders are made
-/// a few at a time and summed in order, so many samples do not hold many pictures.
-fn motion_blurred(img: &mut Image, n: usize, f: impl Fn(&mut Image, f64) + Sync) {
+/// a few at a time and summed in order, so many samples do not hold many pictures. `spread`, if
+/// given, changes each few's sum before it is added.
+fn motion_blurred(img: &mut Image, n: usize, spread: Option<&Spread>, f: impl Fn(&mut Image, f64) + Sync) {
     /// Pictures alive at once.
     const BATCH: usize = 8;
     if n <= 1 {
@@ -375,7 +393,19 @@ fn motion_blurred(img: &mut Image, n: usize, f: impl Fn(&mut Image, f64) + Sync)
                 c
             })
             .collect();
-        for part in &parts {
+        let k = |i: usize| i as f64 / (n - 1) as f64 - 0.5;
+        let spread = spread.and_then(|spread| {
+            let mut part = Image::new(src.w, src.h);
+            for p in &parts {
+                part.px.par_iter_mut().zip(p.px.par_iter()).for_each(|(s, v)| *s += *v);
+            }
+            spread(&part, (k(first) + k(first + parts.len() - 1)) / 2.0)
+        });
+        let parts = match &spread {
+            Some(spread) => std::slice::from_ref(spread),
+            None => &parts[..],
+        };
+        for part in parts {
             sum.par_iter_mut().zip(part.px.par_iter()).for_each(|(s, v)| *s += *v);
         }
     }
@@ -392,7 +422,7 @@ pub fn move_fx(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let span = cx.env.map_or(0.0, |env| 1.0 / (env.frame_rate() * env.clip_seconds()).max(1.0));
     let c = Vec2::new(img.w as f64 / 2.0, img.h as f64 / 2.0);
     let n = if blur > 0.0 && span > 0.0 { 5 } else { 1 };
-    motion_blurred(img, n, |im, k| {
+    motion_blurred(img, n, None, |im, k| {
         let q = ease(kind, p + k * blur * span);
         place(im, c, a + (b - a) * q, 1.0, 0.0);
     });
@@ -444,7 +474,7 @@ pub fn camera_shake(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let c = Vec2::new(img.w as f64 / 2.0, img.h as f64 / 2.0);
     let t0 = cx.seconds;
     let n = if blur > 0.0 { 5 } else { 1 };
-    motion_blurred(img, n, |im, k| {
+    motion_blurred(img, n, None, |im, k| {
         let t = t0 + k * blur / fps;
         let off = Vec2::new(shake(t, 0) * amt, shake(t, 1) * amt);
         // zoom in a little with the shake so edges stay covered

@@ -2471,6 +2471,54 @@ fn transform_shutter_draws_one_smear() {
     assert!(darkest > mean * 0.5, "gaps inside the smear: darkest {darkest}, mean {mean}");
 }
 
+#[test]
+fn transform_shutter_averages_a_pattern_finer_than_its_sample_spacing() {
+    // Columns one pixel wide, black and white, moving 764 px a frame: a 180° shutter spans 382 px, 191 black and
+    // white pairs, but the samples are capped and land two pixels apart, all on the same phase of the pattern.
+    let (w, h) = (1920usize, 8usize);
+    let mut img = Image::new(w, h);
+    for (i, p) in img.px.chunks_mut(4).enumerate() {
+        let v = (i % w % 2) as f32;
+        p.copy_from_slice(&[v, v, v, 1.0]);
+    }
+    let mut e = inst("transform");
+    let at = |frame: f64, x: f64| {
+        let mut k = Keyframe::new(Tick::from_seconds_f64(frame / 24.0), ParamValue::Vec2(filmcraft_geom::Vec2::new(x, 4.0)));
+        k.interp = Interpolation::Linear;
+        k
+    };
+    e.params
+        .insert("position".into(), Param { value: ParamValue::Vec2(filmcraft_geom::Vec2::new(960.0, 4.0)), keyframes: vec![at(0.0, 196.0), at(2.0, 1724.0)] });
+    set(&mut e, "shutter_override", ParamValue::Bool(true));
+    setf(&mut e, "shutter_angle", 180.0);
+    let cx = FxCtx { t: Tick::from_seconds_f64(1.0 / 24.0), seconds: 1.0 / 24.0, ..cx() };
+    assert_eq!(distort::transform_samples(&img, &e, &cx), crate::transitions::MAX_BLUR_SAMPLES);
+    let out = run("transform", &e, &img, &cx);
+    for x in [960, 961] {
+        let v = out.get(x, 4)[0];
+        assert!((v - 0.5).abs() < 0.02, "x {x}: {v}, the mean of black and white is 0.5");
+    }
+}
+
+#[test]
+fn transform_shutter_shows_a_jump_as_two_places_not_a_smear() {
+    // The column holds at x = 64, then jumps 100 px in the middle of the shutter: half the time at each place.
+    let (mut e, img, cx) = sliding_transform();
+    set(&mut e, "shutter_override", ParamValue::Bool(true));
+    setf(&mut e, "shutter_angle", 360.0);
+    let held = |seconds: f64, x: f64| {
+        let mut k = Keyframe::new(Tick::from_seconds_f64(seconds), ParamValue::Vec2(filmcraft_geom::Vec2::new(x, 16.0)));
+        k.interp = Interpolation::Hold;
+        k
+    };
+    e.params.get_mut("position").unwrap().keyframes = vec![held(0.0, 128.0), held(1.0 / 24.0, 228.0)];
+    assert_eq!(distort::transform_samples(&img, &e, &cx), crate::transitions::MAX_BLUR_SAMPLES);
+    let out = run("transform", &e, &img, &cx);
+    let (before, after, between) = (out.get(64, 16)[0], out.get(164, 16)[0], out.get(114, 16)[0]);
+    assert!(before > 0.3 && after > 0.3, "both places hold the column: {before}, {after}");
+    assert!(between < 0.01, "nothing lies between them: {between}");
+}
+
 /// [`sliding_transform`] standing still, with a 360° shutter, at 1/24 s, and `param` at `values` at shutter open, the
 /// frame's time and shutter close.
 fn held_transform(param: &str, values: [f64; 3]) -> (EffectInstance, Image, FxCtx<'static>) {

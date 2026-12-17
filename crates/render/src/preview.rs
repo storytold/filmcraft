@@ -49,8 +49,9 @@ use serde::Serialize;
 pub const HASH_VERSION: &str = "filmcraft-preview-v1";
 
 /// Bump when motion-blurred pictures change. It goes only into the hash of a segment that draws a
-/// shutter, so every other preview stays valid. 2: a real shutter replaced the stack of copies.
-const SHUTTER_VERSION: u32 = 2;
+/// shutter, so every other preview stays valid. 2: a real shutter replaced the stack of copies. 3: capped samples are
+/// spread over the gap between them.
+const SHUTTER_VERSION: u32 = 3;
 
 /// Multiple of the frame duration a frame may take before a segment is marked red. Playback
 /// renders ahead on several worker threads (2–6), so a frame can take somewhat longer than its

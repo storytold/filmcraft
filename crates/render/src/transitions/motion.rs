@@ -4,8 +4,8 @@ use std::f32::consts::{FRAC_PI_2, PI};
 
 use super::cards::{Card, V3, eye, focal_for};
 use super::{
-    Tx, bell, ease_in, ease_in_out, ease_out, hash, line_frame, mix, mix_frames, over, paint, peak_travel, push_shutter, samples_for, scale4, shutter,
-    shutter_along, smoothstep, temporal, zoom_frame,
+    Tx, bell, ease_in, ease_in_out, ease_out, hash, line_frame, mix, mix_frames, over, paint, peak_travel, push_gap, push_shutter, samples_for, scale4,
+    shutter, shutter_along, smear, smoothstep, temporal, zoom_frame,
 };
 use crate::image::Image;
 
@@ -284,13 +284,20 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
     let far = focal_for(w, h, 0.0);
     Some(match id {
         // ---------------- Slide ----------------
-        "push" => scene_sampled(t, far, push_shutter(t.e, t.p, t.frames, w, h), |q| {
-            let e = ease_in_out(q);
-            vec![
-                Layer::new(Card::flat().translate([dx * travel * e, dy * travel * e, 0.0]), t.a),
-                Layer::new(Card::flat().translate([dx * travel * (e - 1.0), dy * travel * (e - 1.0), 0.0]), t.b),
-            ]
-        }),
+        "push" => {
+            let img = scene_sampled(t, far, push_shutter(t.e, t.p, t.frames, w, h), |q| {
+                let e = ease_in_out(q);
+                vec![
+                    Layer::new(Card::flat().translate([dx * travel * e, dy * travel * e, 0.0]), t.a),
+                    Layer::new(Card::flat().translate([dx * travel * (e - 1.0), dy * travel * (e - 1.0), 0.0]), t.b),
+                ]
+            });
+            // the whole frame moves as one, so the gap between two samples is the same everywhere
+            match push_gap(t.e, t.p, t.frames, w, h) {
+                Some(gap) => smear(&img, |_, _| (dx * gap, dy * gap)),
+                None => img,
+            }
+        }
         "slide" => scene(t, far, shutter(t, 0.12), |q| {
             let e = ease_in_out(q);
             vec![Layer::new(Card::flat(), t.a), Layer::new(Card::flat().translate([dx * travel * (e - 1.0), dy * travel * (e - 1.0), 0.0]), t.b)]

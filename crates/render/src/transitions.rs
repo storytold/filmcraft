@@ -89,6 +89,39 @@ pub(crate) fn samples_for(pixels: f32) -> usize {
     (pixels.max(0.0).ceil() as usize).saturating_add(1).clamp(2, MAX_BLUR_SAMPLES)
 }
 
+/// Spread each pixel of `img`, the mean of a move's samples, over the way the picture goes between two of them:
+/// `gap(x, y)`, in pixels at that pixel's centre. Where the samples are capped and land over a pixel apart, this fills
+/// the space between them, so a fine pattern averages out and a thin line leaves no gaps, at a cost of one tap a pixel
+/// of the gap. It is a box of that length (the trapezoid rule over taps at most a pixel apart). A gap of a pixel or
+/// less is left alone.
+pub fn smear(img: &Image, gap: impl Fn(f32, f32) -> (f32, f32) + Sync) -> Image {
+    let mut out = img.clone();
+    out.px.par_chunks_mut(img.w * 4).enumerate().for_each(|(y, row)| {
+        for (x, px) in row.chunks_mut(4).enumerate() {
+            let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (gx, gy) = gap(cx, cy);
+            let length = gx.hypot(gy);
+            if !length.is_finite() || length <= 1.0 {
+                continue;
+            }
+            let pieces = (length.ceil() as usize).min(MAX_BLUR_SAMPLES);
+            let mut sum = [0.0f32; 4];
+            for j in 0..=pieces {
+                let k = j as f32 / pieces as f32 - 0.5;
+                let weight = if j == 0 || j == pieces { 0.5 } else { 1.0 };
+                let v = img.sample_bilinear_clamped(cx + gx * k, cy + gy * k);
+                for c in 0..4 {
+                    sum[c] += v[c] * weight;
+                }
+            }
+            for c in 0..4 {
+                px[c] = sum[c] / pieces as f32;
+            }
+        }
+    });
+    out
+}
+
 /// The pieces a shutter is cut into to find how fast the picture moves in it.
 pub(crate) const SHUTTER_PIECES: usize = 8;
 
@@ -828,14 +861,33 @@ pub fn push_shutter(e: &EffectInstance, p: f32, frames: Option<f32>, w: f32, h: 
     let Some(frames) = frames.filter(|f| f.is_finite() && *f > 0.0) else {
         return untimed_shutter(mb, 0.12);
     };
-    let direction = e.param("direction").map(|v| v.value.clone()).or_else(|| e.def().and_then(|d| d.param("direction")).map(|v| v.default.clone()));
-    let travel = match direction {
-        Some(ParamValue::Choice(1 | 3)) => w,
-        _ => h,
-    }
-    .max(1.0);
+    let travel = push_travel(e, w, h);
     let sh = shutter_time(mb, frames);
     let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 };
     let moved = peak_travel(|k| Some(vec![(travel * ease_in_out((p + (k - 0.5) * sh).clamp(0.0, 1.0)), 0.0)]));
     (sh, samples_for(moved.unwrap_or(0.0)))
+}
+
+/// The frame side a Push moves along.
+fn push_travel(e: &EffectInstance, w: f32, h: f32) -> f32 {
+    let direction = e.param("direction").map(|v| v.value.clone()).or_else(|| e.def().and_then(|d| d.param("direction")).map(|v| v.default.clone()));
+    match direction {
+        Some(ParamValue::Choice(1 | 3)) => w,
+        _ => h,
+    }
+    .max(1.0)
+}
+
+/// The most pixels a Push moves between two of its samples ([`push_shutter`]) where they are capped and land over a
+/// pixel apart; `None` where they do not. Both renderers [`smear`] the picture over it along the move.
+pub fn push_gap(e: &EffectInstance, p: f32, frames: Option<f32>, w: f32, h: f32) -> Option<f32> {
+    // at either end the picture is the outgoing or incoming one as it is
+    let (sh, n) = push_shutter(e, p, frames, w, h);
+    if n < MAX_BLUR_SAMPLES || p.is_nan() || p <= 0.0 || p >= 1.0 {
+        return None;
+    }
+    let travel = push_travel(e, w, h);
+    let at = |i: usize| travel * ease_in_out((p + (i as f32 / (n - 1) as f32 - 0.5) * sh).clamp(0.0, 1.0));
+    let gap = (1..n).map(|i| (at(i) - at(i - 1)).abs()).fold(0.0, f32::max);
+    (gap > 1.0).then_some(gap)
 }
