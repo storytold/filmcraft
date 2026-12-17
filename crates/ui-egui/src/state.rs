@@ -715,6 +715,12 @@ pub struct UiState {
     /// The keyframes last copied in Effect Controls, pasted back at the playhead (#6443).
     #[serde(default)]
     pub keyframe_clipboard: Vec<KeyframeRef>,
+    /// Identity (effect id, mask name) of each copied keyframe at copy time, parallel to
+    /// `keyframe_clipboard`: effect and mask indices shift when one is removed, so Paste
+    /// verifies a reference still resolves to the same effect/mask instead of pasting onto
+    /// whatever replaced it (#6443 review).
+    #[serde(default)]
+    pub keyframe_clipboard_identity: Vec<(String, Option<String>)>,
     /// Essential Sound sub-tab: "Edit" or "Browse".
     #[serde(default)]
     pub essential_sound_tab: String,
@@ -935,6 +941,7 @@ impl Default for UiState {
             eyedropper: None,
             keyframe_selection: Vec::new(),
             keyframe_clipboard: Vec::new(),
+            keyframe_clipboard_identity: Vec::new(),
             essential_sound_tab: "Edit".into(),
             tts: Default::default(),
             export: Default::default(),
