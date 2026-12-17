@@ -829,7 +829,8 @@ fn a_timecode_the_proxy_cant_hold_is_reported_and_an_untimed_source_is_quiet() {
 }
 
 /// A proxy job that stops at a later item keeps the outputs it made, and so what they reported:
-/// the warning of the first item's dropped timecode still reaches the job's result.
+/// the warning of the first item's dropped timecode still reaches the job's result. The command
+/// that waited for it fails with the job's error (#6767).
 #[test]
 fn a_job_that_fails_later_keeps_the_warnings_of_what_it_made() {
     let root = temp_root("proxy-warn-then-fail");
@@ -845,8 +846,10 @@ fn a_job_that_fails_later_keeps_the_warnings_of_what_it_made() {
     *files.after.lock().unwrap() = Some(Box::new(move || std::fs::rename(&gone, &away).unwrap()));
     s.services = files;
     let dest = root.join("Proxies");
-    let r = s.execute("media.createProxies", json!({"items": [items[0].0, items[1].0], "destination": dest, "wait": true, "attach": false})).unwrap();
-    let job = r["job"]["job"].as_u64().or_else(|| r["job"].as_u64()).unwrap_or_else(|| panic!("{r}"));
+    let r = s.execute("media.createProxies", json!({"items": [items[0].0, items[1].0], "destination": dest, "wait": true, "attach": false}));
+    let e = r.expect_err("the second item failed, and so does the command that waited");
+    assert!(e.to_string().starts_with("b"), "{e}");
+    let job = s.jobs.last().unwrap().id;
     let listed = s.execute("jobs.list", json!({})).unwrap();
     let result = &listed.as_array().unwrap().iter().find(|j| j["id"] == json!(job)).unwrap_or_else(|| panic!("{listed}"))["result"];
     assert!(result["error"].as_str().is_some_and(|e| e.starts_with("b")), "the premise: the second item failed: {result}");
@@ -1608,7 +1611,7 @@ fn a_proxy_attached_by_an_older_build_is_never_stale() {
 
 /// A movie written over by bytes that won't open, which the watcher hasn't read (automatic refresh
 /// off): Create Proxies makes no proxy from the decoder the monitors still hold of the file as it
-/// was, and the job says why.
+/// was, and the job says why, as does the command that waited for it.
 #[test]
 fn create_proxies_makes_no_proxy_of_a_file_that_no_longer_opens() {
     let root = temp_root("proxy-of-unopenable");
@@ -1618,11 +1621,12 @@ fn create_proxies_makes_no_proxy_of_a_file_that_no_longer_opens() {
     let item = items[0];
     assert!(s.source(item).is_some_and(|src| !src.is_offline_slate()), "the monitors hold a decoder of the file");
     std::fs::write(&a, b"not a movie, and not the file the monitors read").unwrap();
-    let r = s.execute("media.createProxies", json!({"items": [item.0], "wait": true})).unwrap();
+    let e = s.execute("media.createProxies", json!({"items": [item.0], "wait": true})).expect_err("the file can't be read");
     let proxy = &s.project.item(item).unwrap().as_media().unwrap().proxy;
     assert!(proxy.is_none(), "no proxy of the file as it was: {proxy:?}");
-    let job = s.jobs.iter().find(|j| json!(j.id) == r["job"]).unwrap();
-    assert!(job.progress.error.lock().unwrap().is_some(), "the job says the file can't be read");
+    let job = s.jobs.last().unwrap();
+    let error = job.progress.error.lock().unwrap().clone();
+    assert_eq!(error.as_deref(), Some(e.to_string().as_str()), "the job says the file can't be read");
 }
 
 /// A generated proxy records the copy its job encoded, not the item's record as it is when the job's

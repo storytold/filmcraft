@@ -1595,6 +1595,19 @@ fn quick_export_uses_and_remembers_a_preset() {
     assert!(Path::new(&dir.path("q3.mov")).exists());
 }
 
+/// A quick export that fails while the caller waits fails the command with the job's error, as
+/// Export Media does, instead of returning the receipt of a file it did not write (#6767).
+#[test]
+fn a_waited_quick_export_that_fails_returns_its_error() {
+    let mut s = demo();
+    let dir = Scratch::new("quick-fails");
+    // a file is in the way of the output's folder
+    std::fs::write(dir.path("blocker"), b"x").unwrap();
+    let p = json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path("blocker/x.wav"), "range": "custom", "startSeconds": 0, "endSeconds": 0.1, "wait": true});
+    let e = s.execute("export.quick", p).expect_err("the export could not write its file");
+    assert!(e.to_string().contains("I/O"), "{e}");
+}
+
 #[test]
 fn ranges_resolve_and_sidecar_captions_are_written() {
     let mut s = demo();

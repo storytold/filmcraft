@@ -309,10 +309,14 @@ pub fn run(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);
-    if bool_p(p, "wait").unwrap_or(false) || cfg!(target_arch = "wasm32") {
+    let wait = bool_p(p, "wait").unwrap_or(false);
+    if wait || cfg!(target_arch = "wasm32") {
         run();
     } else {
         crate::export_tools::spawn_job(s, id, "filmcraft-project-manager", run)?;
+    }
+    if wait && let Some(e) = crate::export_tools::job_error(s, id) {
+        return Err(EngineError::Other(e));
     }
     let mut out = summary;
     out["job"] = json!(id);
