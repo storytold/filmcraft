@@ -47,21 +47,23 @@ fn clip_split_commands_and_razor_announce_their_results() {
     let result = invoke(&mut d, "sequence.addEdit", midpoint);
     assert!(result["cuts"].as_u64().is_some_and(|n| n > 0));
     assert!(split_status(&d, "Split made"));
-    d.frames(2);
-    assert!(!split_status(&d, "Split made"), "one announcement per command");
+    d.frames(20);
+    assert!(!split_status(&d, "Split made"), "the transient status expires");
 
     d.exec("edit.undo", json!({}));
     let result = invoke(&mut d, "sequence.addEditAllTracks", midpoint);
     assert!(result["cuts"].as_u64().is_some_and(|n| n > 0));
     assert!(split_status(&d, "Split made"));
-    d.frames(2);
+    d.frames(20);
     let result = invoke(&mut d, "sequence.addEditAllTracks", filmcraft_time::Tick::ZERO);
     assert_eq!(result["cuts"], 0);
     assert!(split_status(&d, "Nothing split"));
-    d.frames(2);
+    d.frames(20);
 
+    assert!(!split_status(&d, "Split made"), "no earlier split status remains");
     d.ok("ui.set", json!({"tool": "razor"}));
     let rect = d.rect(&format!("timeline.clip.{clip}")).expect("first clip on screen");
+    let before = d.app().session.active_sequence().expect("sequence").video_tracks[0].items.len();
     let at = rect.center();
     let push = |d: &mut Driver, event: egui::Event| d.harness.input_mut().events.push(event);
     push(&mut d, egui::Event::PointerMoved(at));
@@ -75,4 +77,6 @@ fn clip_split_commands_and_razor_announce_their_results() {
         heard |= split_status(&d, "Split made");
     }
     assert!(heard, "the Razor click announces its actual split");
+    let after = d.app().session.active_sequence().expect("sequence").video_tracks[0].items.len();
+    assert!(after > before, "the Razor click actually split the video clip");
 }

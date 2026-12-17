@@ -1394,10 +1394,7 @@ fn route_command(
     }
     let save_path = params.get("path").and_then(Value::as_str).map(str::to_string);
     let unlink_from = (menu && id == "clip.link" && params.get("clips").is_none() && params.get("clip").is_none()).then(|| selected_links(app));
-    let r = execute_engine(app, id, params).map_err(|e| e.to_string());
-    if let Ok(reply) = &r {
-        announce_split(ctx, id, reply);
-    }
+    let r = execute_engine(app, id, params).inspect(|reply| announce_split(ctx, id, reply)).map_err(|e| e.to_string());
     if let (Some(before), Ok(v)) = (unlink_from, &r)
         && v["linked"] == json!(false)
     {
