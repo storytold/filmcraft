@@ -77,6 +77,8 @@ impl Driver {
 
     /// Scroll in small steps until the whole slot is inside the actual rack viewport.
     fn scroll_rack_to(&mut self, rack: &str, id: &str) -> usize {
+        let first = format!("{}.fx.0", rack.trim_end_matches(".slotRack"));
+        let initial = (self.rack_rect(rack), self.rack_rect(id), self.rack_rect(&first));
         for step in 0..40 {
             if self.rack_contains(rack, id) {
                 return step;
@@ -86,7 +88,8 @@ impl Driver {
             self.ok("ui.scroll", json!({"x": r.center().x, "y": r.center().y, "dy": dy}));
             self.frames(3);
         }
-        panic!("{id} did not become available in the rack");
+        let final_bounds = (self.rack_rect(rack), self.rack_rect(id), self.rack_rect(&first));
+        panic!("{id} did not become available in {rack}: (viewport, target, first effect) {initial:?} -> {final_bounds:?}");
     }
 
     fn undo_len(&mut self) -> usize {
@@ -198,7 +201,10 @@ fn keyboard_focus_reveals_a_clipped_rack_slot() {
     d.frames(4);
     let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
     assert_eq!(focus["elementIds"], json!(["mixer.A1.send.0"]), "Tab reaches the next available action: {focus}");
-    assert!(d.rack_contains("mixer.A1.slotRack", "mixer.A1.send.0"), "focused send is inside the viewport");
+    let viewport = d.rack_rect("mixer.A1.slotRack");
+    let target = d.rack_rect("mixer.A1.send.0");
+    let first = d.rack_rect("mixer.A1.fx.0");
+    assert!(d.rack_contains("mixer.A1.slotRack", "mixer.A1.send.0"), "focused send is inside the viewport: {viewport:?}, {target:?}, first effect {first:?}");
 }
 
 /// The visible Add action and occupied menus still drive the same insert commands.
