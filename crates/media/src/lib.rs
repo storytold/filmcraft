@@ -508,12 +508,15 @@ mod importable_tests {
     /// is sanitizing once.
     #[test]
     fn stream_display_name_is_idempotent_and_rechecks_the_bounded_value() {
-        let padded_at_cap: String = format!("Mic{}", " ".repeat(MAX_STREAM_NAME_CHARS));
+        // The trailing "X" is past the cap and never kept: the input's ends are non-padding,
+        // so the old trim-then-cut implementation would return the exposed padding (the
+        // previous faulty code passes inputs that merely end with spaces).
+        let padded_at_cap: String = format!("Mic{}X", " ".repeat(MAX_STREAM_NAME_CHARS));
         let got = stream_display_name(&padded_at_cap).unwrap();
         assert_eq!(got, "Mic", "the cut cannot expose trailing padding");
         assert!(!got.ends_with(' '));
         // "SoundHandler" plus padding cut exactly at the cap is still the stock placeholder.
-        let stock_at_cap: String = format!("SoundHandler{}", " ".repeat(MAX_STREAM_NAME_CHARS));
+        let stock_at_cap: String = format!("SoundHandler{}X", " ".repeat(MAX_STREAM_NAME_CHARS));
         assert_eq!(stream_display_name(&stock_at_cap), None);
         for input in ["Mic", "  Full Mix\0", &"é".repeat(500), &padded_at_cap, &stock_at_cap, "!!! "] {
             let once = stream_display_name(input);
