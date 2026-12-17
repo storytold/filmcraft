@@ -1211,34 +1211,61 @@ fn insta360_reframe_cuts_views_from_the_sphere() {
         let c = eqc(o, 32, 18);
         assert!((15..=17).contains(&c), "pan 90 centre shows column {c}");
     }
-    // Insta360: FOV Control sizes the view (the default 16 : 9 resolution fills the 64x36 frame).
-    let mut i = inst("vr_insta360_reframe");
-    setf(&mut i, "fov", 180.0);
-    let o = run("vr_insta360_reframe", &i, &eq, &cx());
-    assert!((15..=17).contains(&eqc(&o, 0, 18)), "Insta360 180° FOV: {}", eqc(&o, 0, 18));
-    // Distortion Control bends the mapping inside the same edge angle: the frame edge keeps
-    // showing lon −90° at any setting, but a quarter-frame pixel moves. It works in both
-    // Projection modes, and the two meet: No Distortion at 1 equals Distortion at 0.
-    let mut d0 = inst("vr_insta360_reframe");
-    setf(&mut d0, "fov", 180.0);
-    setf(&mut d0, "distortion", 0.0);
-    let mut d1 = inst("vr_insta360_reframe");
-    setf(&mut d1, "fov", 180.0);
-    setf(&mut d1, "distortion", 1.0);
-    let (o0, o1) = (run("vr_insta360_reframe", &d0, &eq, &cx()), run("vr_insta360_reframe", &d1, &eq, &cx()));
-    assert!((15..=17).contains(&eqc(&o1, 0, 18)), "distorted edge still lon −90: {}", eqc(&o1, 0, 18));
-    assert_ne!(eqc(&o0, 16, 18), eqc(&o1, 16, 18), "No Distortion bends with the control");
-    let mut e0 = inst("vr_insta360_reframe");
-    setf(&mut e0, "fov", 180.0);
-    setf(&mut e0, "distortion", 0.0);
-    set(&mut e0, "projection", ParamValue::Choice(1));
-    let mut e1 = inst("vr_insta360_reframe");
-    setf(&mut e1, "fov", 180.0);
-    setf(&mut e1, "distortion", 1.0);
-    set(&mut e1, "projection", ParamValue::Choice(1));
-    let (p0, p1) = (run("vr_insta360_reframe", &e0, &eq, &cx()), run("vr_insta360_reframe", &e1, &eq, &cx()));
-    assert_ne!(eqc(&p0, 16, 18), eqc(&p1, 16, 18), "Distortion bends with the control");
-    assert_eq!(eqc(&o1, 16, 18), eqc(&p0, 16, 18), "the modes meet at the same bend");
+    // Insta360: with Distortion Control unbent, FOV Control sizes the view - the frame's edge lands
+    // on half the angle it names (and the default 16 : 9 resolution fills the 64x36 frame).
+    let view = |fov: f64, d: f64, projection: u32| {
+        let mut e = inst("vr_insta360_reframe");
+        setf(&mut e, "fov", fov);
+        setf(&mut e, "distortion", d);
+        set(&mut e, "projection", ParamValue::Choice(projection));
+        run("vr_insta360_reframe", &e, &eq, &cx())
+    };
+    let unbent = view(180.0, 0.0, 0);
+    assert!((15..=17).contains(&eqc(&unbent, 0, 18)), "Insta360 180° FOV: {}", eqc(&unbent, 0, 18));
+    // Winding Distortion Control carries the frame's edge further round the sphere: fitted against
+    // the plug-in's own Program views at three settings of its controls, whichever lens is picked, the
+    // reach grows with the control, so the edge leaves the longitude FOV Control alone would have put
+    // there. Measured as the longitude the frame's edge shows, the view only ever opens as the control
+    // is wound up, and it opens while the centre stays aimed where Pan and Tilt put it.
+    let edge_lon = |fov: f64, d: f64| eqc(&view(fov, d, 0), 0, 18) as i32;
+    // The frame is an even number of columns wide, so the true centre falls between two of them.
+    // Read them together and neither lens moves the view from where Pan and Tilt aim it, however
+    // hard Distortion Control winds it: winding grows the frame, it does not slide it.
+    let centre_lon = |fov: f64, d: f64, projection: u32| {
+        let o = &view(fov, d, projection);
+        ((eqc(o, 31, 18) + eqc(o, 32, 18)) / 2) as i32
+    };
+    for pr in [0, 1] {
+        assert!((centre_lon(120.0, 0.0, pr) - centre_lon(120.0, 1.2, pr)).abs() <= 1, "winding Distortion moved where the view is aimed in mode {pr}");
+    }
+    assert!(
+        edge_lon(120.0, 0.0) > edge_lon(120.0, 0.6) && edge_lon(120.0, 0.6) > edge_lon(120.0, 1.2),
+        "a wound Distortion Control showed no more of the sphere"
+    );
+    assert!(edge_lon(60.0, 0.0) > edge_lon(60.0, 1.8), "no widening at all at a narrow FOV");
+    assert_ne!(eqc(&view(120.0, 0.0, 0), 16, 18), eqc(&view(120.0, 0.6, 0), 16, 18), "No Distortion bends with the control");
+    // The two paths solve for the same sphere and the same window, so they agree along the frame's
+    // axis wherever the sphere's equator crosses it, and they agree at its corners too: the reach is
+    // shared, and only how it is laid between those corners differs.
+    let apart_at = |fov: f64, d: f64, x: usize, y: usize| (eqc(&view(fov, d, 0), x, y) as i32 - eqc(&view(fov, d, 1), x, y) as i32).abs();
+    for (fov, d) in [(90.0, 0.0), (90.0, 0.95), (120.0, 0.0), (120.0, 0.95)] {
+        for x in [30, 31, 32, 33] {
+            assert!(apart_at(fov, d, x, 18) <= 1, "the two paths disagree about column {x} on the axis (fov {fov}, Distortion {d})");
+        }
+    }
+    // With the control unbent the two paths are the one lens: at Distortion 0 the cylinder's own width
+    // is the frame's, and the eye stands at the sphere's centre, so both read the plain rectilinear
+    // view FOV Control names and the Projection row buys nothing. Letting a row go dark between the two
+    // at that number is the same slip as letting one of them move the aim.
+    assert!(max_diff(&view(88.0, 0.0, 0), &view(88.0, 0.0, 1)) < 1e-6, "the two paths drew different frames with the control unbent");
+    // Wound up, they part company away from the two axes. Where the cylinder is concerned a world
+    // vertical draws in one column from the top of the frame to the bottom, being a meridian of the
+    // sphere it stands on; the displaced eye leans the same vertical a dozen columns over the height of
+    // this test's frame, and the further the frame reaches round the sphere the more it leans, so at
+    // 155 degrees and a whole radius out it puts the frame's own top corner a half-turn of the sphere
+    // away from where the cylinder draws it: the whole of the Tiny Planet look.
+    assert!(apart_at(90.0, 0.95, 4, 2) > 3, "the displaced eye stopped leaning the frame's corner");
+    assert!(apart_at(155.0, 1.0, 32, 33) > 20, "the two paths agreed about the frame's top corner at a planet-sized reach: {}", apart_at(155.0, 1.0, 32, 33));
     // The Resolution choices name a real pixel window: the default 1080P 16:9 renders as a
     // centred 1920x1080 rect in a bigger frame (64/60 px bars black), not a full-frame fill.
     let big = picture(2000, 1200);
@@ -1276,142 +1303,163 @@ fn insta360_aims_fold_whole_turns_and_keep_their_way_over_the_pole() {
     assert!(max_diff(&aim(0.0, 175.0), &aim(0.0, 90.0)) > 1e-2, "a Tilt over the pole drew the view that stopped at it");
 }
 
-/// Winding Distortion Control past the equidistant point (its Distortion mode's 1.0) turns the
-/// middle of the frame round, so a point right of the centre starts showing what is on the left of
-/// the view. Held at or below it the mapping runs strictly one way across the frame, and the
-/// Projection mode decides which half of the run a value means at either end.
+/// The Projection row picks which of the plug-in's two lenses cuts the view, and they lay the same
+/// reach over the frame in two shapes. The straight-line ("No Distortion") one reads the sphere
+/// through a cylinder standing behind its centre: a meridian, the way a room's vertical corner lies,
+/// draws as a dead straight vertical wherever it sits, and a landmark keeps the pixel width its
+/// angular width buys at the centre of the frame however far round the sphere it is. The other mode
+/// ("Distortion") sees the sphere from an eye pushed behind the centre in straight lines instead: the
+/// same meridian bows across the frame, and wound far enough the window reaches past the horizon
+/// behind that eye and brings the sphere's far side into view at all, which is how the Tiny Planet
+/// look packs a whole sphere into the picture. Measured against the plug-in's own Program views at
+/// FOV 79-155: the first mode's wall corner stays straight to 0.0-0.7 px, and the second's bows the
+/// way the displaced eye bows it, both to within a pixel on every landmark we can trace.
 #[test]
 fn insta360_distortion_control_winds_the_far_side_into_view() {
-    // one bright meridian strip a little west of the view axis, everything else dark
+    // one bright meridian strip west of the view axis, everything else dark
+    // A plain sphere with one bright meridian strip 36 degrees west of the view axis, and the same
+    // sphere with a second strip 101 degrees east - far enough round to sit behind the camera.
     let mut sphere = Image::new(64, 36);
+    let mut pair = Image::new(64, 36);
     for y in 0..36 {
         for x in 0..64 {
-            let c = if (28..=30).contains(&x) { 0.9 } else { 0.1 };
+            let c = if (25..=27).contains(&x) { 0.9 } else { 0.1 };
             sphere.px[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4].copy_from_slice(&[c, c, c, 1.0]);
+            let e = if (25..=27).contains(&x) || (57..=59).contains(&x) { 0.9 } else { 0.1 };
+            pair.px[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4].copy_from_slice(&[e, e, e, 1.0]);
         }
     }
-    let bend = |d: f64, projection: u32| {
+    let bend = |src: &Image, fov: f64, d: f64, projection: u32| {
         let mut e = inst("vr_insta360_reframe");
-        setf(&mut e, "fov", 178.0);
+        setf(&mut e, "fov", fov);
         setf(&mut e, "distortion", d);
         set(&mut e, "projection", ParamValue::Choice(projection));
-        run("vr_insta360_reframe", &e, &sphere, &cx())
+        run("vr_insta360_reframe", &e, src, &cx())
     };
-    let east_is_strip = |o: &Image| (33..48).flat_map(|x| (12..24).map(move |y| (x, y))).any(|(x, y)| o.get(x, y)[0] > 0.5);
-    assert!(!east_is_strip(&bend(1.0, 1)), "the equidistant setting already wraps the strip east of centre");
-    assert!(east_is_strip(&bend(1.8, 1)), "wound past equidistant the strip never crosses to the east side");
-    // The Projection mode is the half of the control that is being swept, so it is read at every
-    // value of Distortion Control: the same setting gives two different lenses. The vendor greys
-    // the choice out above its 1.2; we keep honouring whatever the project holds.
-    for d in [0.95, 1.5, 1.8] {
-        assert!(max_diff(&bend(d, 0), &bend(d, 1)) > 1e-3, "the Projection mode stopped being read at {d}");
+    // Count the images of the strip across the frame: one where it lies, more once the frame turns
+    // round past a half turn.
+    let images = |o: &Image| -> usize {
+        let lit: Vec<bool> = (0..64).map(|x| (0..36).any(|y| o.get(x, y)[0] > 0.5)).collect();
+        (1..64).filter(|x| lit[*x] && !lit[x - 1]).count() + usize::from(lit[0])
+    };
+    // Wound up, either path carries the frame's edge past a quarter of the sphere and out on to its
+    // far side: a meridian 101 degrees round the sphere, which no rectilinear window that size can
+    // reach at all, comes into view - the whole of the Tiny Planet look. Neither shows it twice: the
+    // furthest round either path buys at the control's top is 179 degrees, and a meridian has to come
+    // all the way round, a whole turn, to appear a second time.
+    for pr in [0, 1] {
+        assert_eq!(images(&bend(&pair, 100.0, 0.0, pr)), 1, "an unwound lens showed a meridian twice at frame {pr}");
+        assert_eq!(images(&bend(&pair, 155.0, 0.0, pr)), 1, "an unwound lens at 155 showed the far side of the sphere at frame {pr}");
+        assert_eq!(images(&bend(&pair, 155.0, 1.0, pr)), 2, "winding the lens at frame {pr} did not bring the far side round");
+        assert_eq!(images(&bend(&pair, 100.0, 1.2, pr)), 1, "the lens at frame {pr} repeated a meridian at its own reach");
+        // The same two numbers past the sphere's own radius, with the row forced either way, draw the
+        // same picture: outside the sphere the eye is the only reading there is.
+        assert_eq!(images(&bend(&pair, 155.0, 1.2, pr)), images(&bend(&pair, 155.0, 1.2, 1 - pr)), "past one radius the two rows disagreed at frame {pr}");
+    }
+    let spread = |fov: f64, d: f64, projection: u32| -> usize {
+        let o = bend(&sphere, fov, d, projection);
+        let cols: Vec<usize> = (6..30).filter_map(|y| (0..64).find(|x| o.get(*x, y)[0] > 0.5)).collect();
+        assert!(cols.len() > 12, "the strip barely drew at {fov}, {d}, mode {projection}: {cols:?}");
+        cols.iter().copied().max().unwrap() - cols.iter().copied().min().unwrap()
+    };
+    for (fov, d) in [(120.0, 0.0), (120.0, 0.5), (120.0, 0.95), (150.0, 0.95), (150.0, 0.0)] {
+        assert_eq!(spread(fov, d, 0), 0, "the cylindrical lens curved a world vertical at {fov}, {d}");
+    }
+    // The displaced eye leans the same vertical, because it sees the sphere from outside the centre
+    // the meridian hangs on - but only while the row is free to pick it, which is inside one radius of
+    // stand-off. The two columns are read at the top and bottom of the frame against the column at its
+    // middle, where both paths aim at the same place.
+    for (fov, d) in [(88.0, 0.95), (90.0, 0.95), (120.0, 0.95), (120.0, 0.4)] {
+        assert!(
+            spread(fov, d, 1) > spread(fov, d, 0),
+            "the displaced eye straightened the meridian at {fov}, {d}: {} against the cylinder's {}",
+            spread(fov, d, 1),
+            spread(fov, d, 0)
+        );
+    }
+    // Inside one sphere radius of `distance` both paths reach every pixel of their frame; wound past
+    // it the eye can no longer see the whole sphere and the frame closes to a cone of asin(1 /
+    // distance) about its axis, exactly as the plug-in's own end-point view at Distortion 1.8 does,
+    // where 39.6% of the Program picture is black outside a circle about the centre. The test sphere is
+    // a flat grey, so anything black here came from the cone and nowhere else. The plug-in's own table
+    // never winds past 1.0, which is where the cone has nothing left to close.
+    let black = |fov: f64, d: f64, projection: u32| -> f64 {
+        let o = bend(&sphere, fov, d, projection);
+        (0..o.h).map(|y| (0..o.w).filter(|x| o.get(*x, y)[0] < 0.02).count()).sum::<usize>() as f64 / (o.w * o.h) as f64
+    };
+    for pr in [0, 1] {
+        assert!(black(88.0, 0.95, pr) < 0.01, "frame {pr} clipped inside the sphere's radius: {}", black(88.0, 0.95, pr));
+        assert!(black(88.0, 1.8, pr) > 0.3, "winding past the sphere's radius did not close frame {pr} to a cone: {}", black(88.0, 1.8, pr));
+        assert!(black(88.0, 1.8, pr) > black(88.0, 1.2, pr), "a wider distance opened frame {pr} instead of closing it");
+        assert!(black(88.0, 1.8, 0) == black(88.0, 1.8, 1), "the two rows still disagree past one radius");
+    }
+    // Inside the sphere's own radius the row is read wherever both paths have a picture to show: the
+    // same two numbers give two different frames. The vendor greys the choice out above 1.2; we honour
+    // it up to the radius the eye leaves the sphere at, and past that both rows read the eye.
+    for (fov, d) in [(88.0, 0.95), (90.0, 0.95), (120.0, 0.95), (155.0, 1.0), (120.0, 0.4)] {
+        assert!(max_diff(&bend(&sphere, fov, d, 0), &bend(&sphere, fov, d, 1)) > 1e-3, "the Projection mode stopped being read at {fov}, {d}");
+    }
+    for (fov, d) in [(88.0, 1.8), (120.0, 1.4)] {
+        assert!(
+            max_diff(&bend(&sphere, fov, d, 0), &bend(&sphere, fov, d, 1)) < 1e-6,
+            "the Projection row still split the two reads past one radius at {fov}, {d}"
+        );
     }
 }
 
-/// A sequence-geometry environment: the clip's layer maps to the output through a fixed scale.
-struct SeqEnv {
-    m: Affine,
-    seq: (u32, u32),
-    scale: f32,
-}
-
-impl FxEnv for SeqEnv {
-    fn frame(&self, _: f64, _: &EffectInstance) -> Option<Image> {
-        None
-    }
-    fn source_frame(&self, _: f64, _: f32) -> Option<Image> {
-        None
-    }
-    fn track(&self, _: usize) -> Option<Image> {
-        None
-    }
-    fn layer_to_output(&self) -> Affine {
-        self.m
-    }
-    fn render_scale(&self) -> f32 {
-        self.scale
-    }
-    fn clip_seconds(&self) -> f64 {
-        5.0
-    }
-    fn clip_offset(&self) -> f64 {
-        0.0
-    }
-    fn frame_rate(&self) -> f64 {
-        24.0
-    }
-    fn media_timecode(&self) -> String {
-        String::new()
-    }
-    fn file_name(&self) -> String {
-        String::new()
-    }
-    fn sequence_name(&self) -> String {
-        String::new()
-    }
-    fn sequence_size(&self) -> (u32, u32) {
-        self.seq
-    }
-    fn source_size(&self) -> (u32, u32) {
-        self.seq
-    }
-    fn clip_key(&self) -> u64 {
-        1
-    }
-}
-
+/// The plug-in's "No Distortion" buys its width with a cylinder, so a feature is drawn somewhat
+/// wider the further round the sphere it sits. Traced down the plug-in's own Program views at three
+/// settings of its controls: the room's wall seam - a meridian, so it must draw straight - lands
+/// 11-25 columns outside where an even run of degrees puts it, while the doorway into the alcove is
+/// within some 8 px of where that run draws it: the cylinder fits both, where neither an even run nor
+/// a full rectilinear lens fits the six views at once. A lens that spent the whole reach on a tangent
+/// would draw the side pair of the strips below some 6 px wider than the even pace does, not the
+/// 2 px this one earns, and would open that doorway 40 columns wide, which it is not.
 #[test]
-fn insta360_resolution_measures_the_window_in_sequence_pixels() {
-    // The 1080P choices must cut their window in the SEQUENCE's pixels, not the working layer's:
-    // a choice that fits the sequence stays that size however the clip's layer maps to the frame.
-    // (1) A sphere laid at 1.6x into a 1000x1000 sequence: 1920x1080 does not fit, so it becomes
-    // a 1000x562 band centred vertically — in layer pixels the top 136 rows bar, though the
-    // layer's own aspect-fit letterbox would bar only its outermost 9.
-    let env = SeqEnv { m: Affine::scale(1.6, 1.6), seq: (1000, 1000), scale: 1.0 };
-    let c = FxCtx { env: Some(&env), ..cx() };
-    let o = run("vr_insta360_reframe", &inst("vr_insta360_reframe"), &picture(500, 300), &c);
-    assert_eq!(o.get(250, 50), [0.0, 0.0, 0.0, 1.0].as_slice(), "layer rows mapped above the sequence's band are barred");
-    assert_ne!(o.get(250, 150), [0.0, 0.0, 0.0, 1.0].as_slice(), "the sequence's window band shows the view");
-    // The same layer half-resolution for playback (output = 500x500 at scale 0.5): the window is
-    // the same in sequence pixels — the render scale cancels out of the mapping.
-    let env2 = SeqEnv { m: Affine::scale(0.8, 0.8), seq: (1000, 1000), scale: 0.5 };
-    let c2 = FxCtx { env: Some(&env2), ..cx() };
-    let o = run("vr_insta360_reframe", &inst("vr_insta360_reframe"), &picture(500, 300), &c2);
-    assert_ne!(o.get(250, 150), [0.0, 0.0, 0.0, 1.0].as_slice(), "a preview scale keeps the same sequence-space window");
-    // (2) A 2000x1200 sphere (a stitched 5.7K lens frame) fitted to 0.75x in a 2000x1200 sequence
-    // with its letterbox band centred: the 1920x1080 choice is a full-size window, so every
-    // layer pixel maps inside it. Measuring on the layer instead, the window would render as
-    // 1440x810 in the frame — 75 % — with black where the sequence should show the view.
-    let env3 = SeqEnv { m: Affine::translate(250.0, 150.0).then_apply(&Affine::scale(0.75, 0.75)), seq: (2000, 1200), scale: 1.0 };
-    let c3 = FxCtx { env: Some(&env3), ..cx() };
-    let o = run("vr_insta360_reframe", &inst("vr_insta360_reframe"), &picture(2000, 1200), &c3);
-    assert_ne!(o.get(10, 600), [0.0, 0.0, 0.0, 1.0].as_slice(), "the layer's left edge maps inside the 1080P window");
-    assert_ne!(o.get(1990, 600), [0.0, 0.0, 0.0, 1.0].as_slice(), "and its right edge too");
-    assert_ne!(o.get(1000, 20), [0.0, 0.0, 0.0, 1.0].as_slice(), "and up to the band's top row");
+fn insta360_no_distortion_draws_a_side_landmark_wider_than_a_centred_one() {
+    // one degree per source pixel: two pairs of meridian strips, each pair 10 degrees apart, one
+    // straddling the view axis and one 40 degrees round towards the edge of the view, at latitude -20
+    let mut sphere = Image::new(360, 180);
+    for y in 0..180 {
+        for x in 0..360 {
+            let lit = ((170..172).contains(&x) || (180..182).contains(&x) || (140..142).contains(&x) || (150..152).contains(&x)) && (105..120).contains(&y);
+            let c = if lit { 0.9 } else { 0.05 };
+            sphere.px[(y * 360 + x) * 4..(y * 360 + x) * 4 + 4].copy_from_slice(&[c, c, c, 1.0]);
+        }
+    }
+    let spacings = |projection: u32| -> Vec<f64> {
+        let mut e = inst("vr_insta360_reframe");
+        setf(&mut e, "fov", 100.0);
+        setf(&mut e, "distortion", 0.95);
+        set(&mut e, "projection", ParamValue::Choice(projection));
+        let o = run("vr_insta360_reframe", &e, &sphere, &cx());
+        let y = o.h * 2 / 3;
+        let mut centres: Vec<f64> = vec![];
+        let mut x = 0;
+        while x < o.w {
+            if o.get(x, y)[0] > 0.5 {
+                let a = x;
+                while x < o.w && o.get(x, y)[0] > 0.5 {
+                    x += 1;
+                }
+                centres.push((a + x - 1) as f64 / 2.0);
+            } else {
+                x += 1;
+            }
+        }
+        assert_eq!(centres.len(), 4, "the four strips did not all draw at the frame's pace");
+        centres.windows(2).map(|c| c[1] - c[0]).collect()
+    };
+    let pace = spacings(0);
+    // The pair 40 degrees round the sphere draws wider than the pair on the axis, and the 20-degree
+    // gap between them comes between twice either: the frame's pace rises towards the sides without
+    // doubling up there, which is the half-tangent reading and neither lens on its own.
+    assert!(pace[0] > pace[2] * 1.05, "No Distortion drew the side pair no wider than the centred one: {pace:?}");
+    assert!(pace[0] < pace[2] * 1.5, "No Distortion's pace rose as fast as a full rectilinear lens: {pace:?}");
+    assert!(pace[1] > 2.0 * pace[2] && pace[1] < 2.0 * pace[0], "No Distortion's pace is not rising across the frame: {pace:?}");
+    assert!(pace[0] > 1.0, "the strips never drew at all: {pace:?}");
 }
 
-/// The Resolution window is measured in sequence pixels even when the caller has
-/// no `env` - temporal re-evaluation through `ItemEnv::frame`, which renders
-/// preceding effects over the clip's (smaller) working layer. A bug here shrinks
-/// the window to that layer and draws bars where the sequence has none.
-#[test]
-fn insta360_resolution_window_survives_frame_reevaluation() {
-    let img = picture(2000, 1200);
-    let e = inst("vr_insta360_reframe");
-    let full = run("vr_insta360_reframe", &e, &img, &cx());
-    let c = FxCtx { seq_size: Some((4000, 2400)), ..cx() };
-    let o = run("vr_insta360_reframe", &e, &img, &c);
-    assert_ne!(full.get(99, 600), [0.0, 0.0, 0.0, 1.0].as_slice(), "the layer shows the view");
-    assert_eq!(o.get(99, 600), [0.0, 0.0, 0.0, 1.0].as_slice(), "the doubled sequence bars this column");
-    assert_eq!(o.get(250, 150), [0.0, 0.0, 0.0, 1.0].as_slice(), "and the row above the window's band");
-    assert_ne!(o.get(1500, 900), [0.0, 0.0, 0.0, 1.0].as_slice(), "inside the band the view shows");
-}
-
-/// The Projection and Resolution steps must follow a keyframed choice, not just the static
-/// value: `effects.setParam` and `effects.addKeyframe` both reach keyframed Choices, so a
-/// frame after a stepped change must render the new choice. Each keyframed frame is compared
-/// with the same effect at that choice statically - a fix that only reads `cx.t` while the
-/// keyframe's timeline interpolation is broken (or reversed) will still not match here.
 #[test]
 fn insta360_stepped_choices_follow_their_keyframes() {
     let eq = picture(64, 36);

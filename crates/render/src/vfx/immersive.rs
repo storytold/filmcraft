@@ -475,16 +475,25 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             // rotation, so a positive Pan reveals content at negative longitude and a positive
             // Tilt looks up (toward positive latitude), matching the plugins.
             let r = transpose(rotation(pitch, yaw, roll));
-            // The radial blend weight between rectilinear (0) and fisheye/equidistant (1). The
-            // frame edge always maps to the half-angle, whatever the weight: only the interior of
-            // the view bends. The vendor plugin's Distortion Control sweeps its Projection mode's
-            // range, No Distortion from 0 to half and Distortion from half to full, so it works in
-            // both, and past its equidistant setting (1.0 in that mode) the weight passes 1 and the
-            // middle of the frame keeps turning round. Where the two lenses still part company is
-            // recorded in docs/target-app-parity.md: holding the frame edge at the half-angle means
-            // a wide view never covers more than its own FOV.
+            // The two Projection modes are the two readings of the one pass the plug-in's engine
+            // library ships as source. One is a rectilinear window on the sphere seen from an eye
+            // pushed `distance` sphere radii back along the view axis; the other is a generalised
+            // Panini: a cylinder of unit radius standing that same distance behind the centre, with the
+            // frame's window widened to the arc that eye then covers and one focal shared by both axes.
+            // "No Distortion" picks the cylinder, whose meridians and its verticals both draw straight,
+            // and "Distortion" picks the displaced eye, which leaning a meridian as it recedes and, once
+            // the frame reaches far enough round, brings the far side of the sphere into view: the whole
+            // of the Tiny Planet look. Both start from the same window, so the two agree along the
+            // frame's axes and where the sphere's equator crosses it, and part company everywhere else.
             let d = fix(fv(e, "distortion", cx) as f64, 0.95).clamp(0.0, 1.8);
-            let b = if chv_at(e, "projection", cx) == 1 { 0.5 + 0.5 * d } else { 0.5 * d };
+            // Which of the two the Projection row picks: "No Distortion" reads the sphere through the
+            // cylinder, "Distortion" through the displaced eye.
+            // Past one radius the eye stands outside the sphere, the cylinder's widened window has no
+            // solution across most of the frame, and the plug-in greys the Projection row out: the eye
+            // alone reads the frame then, whichever row the project holds. Its own reach is capped at
+            // asin(1 / distance) round the sphere, which is why winding past 1 closes the picture into
+            // a circle of view in a field of black instead of showing more of the world.
+            let displaced = chv_at(e, "projection", cx) == 1 || d > 1.0;
             // The chosen frame shape as (width, height) pixels; None (an unknown index) fills the
             // frame. The Resolution choices name a real size in SEQUENCE pixels, not only an
             // aspect and not in the clip's working pixels: a 1080P choice cuts a 1920x1080 view
@@ -519,7 +528,6 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                 None => Affine::IDENTITY,
             };
             let half = (deg / 2.0).to_radians();
-            let th = half.tan();
             // With a grown canvas the working image covers the whole output rectangle, but the
             // sphere to sample lon/lat from is the clip's own pre-growth picture; without one the
             // working image *is* the sphere (isolated tests, adjustment layers).
@@ -533,19 +541,76 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                         let o = if fx < 0.0 || fx >= bw || fy < 0.0 || fy >= bh {
                             [0.0, 0.0, 0.0, 1.0]
                         } else {
-                            let (px, py) = ((fx / bw - 0.5) * 2.0 * th, (0.5 - fy / bh) * 2.0 * th * ar);
-                            let rho = (px * px + py * py).sqrt();
-                            let d = if rho < 1e-9 {
-                                [0.0, 0.0, 1.0]
+                            let (ux, uy) = (fx / bw - 0.5, 0.5 - fy / bh);
+                            // Past one sphere radius of `distance` the eye stops seeing the frame whole:
+                            // a ray further off the axis than asin(1 / distance) misses the sphere, and
+                            // outside that cone the plug-in paints black rather than clamping to the
+                            // rim. The angle is read on the frame FOV Control names, not on the widened
+                            // one the cylinder below goes on to solve, so it is the control wound past 1
+                            // that closes the view into a circle about its centre.
+                            let (rx, ry) = (ux * 2.0 * half.tan(), uy * 2.0 * half.tan() * ar);
+                            // Every ray of the frame is also traced from an eye pushed `distance` sphere
+                            // radii back along the axis, and a ray that misses the sphere that way has
+                            // no source at all: it stands further off the axis than asin(1 / distance),
+                            // so the plug-in paints black there in both modes and the frame closes into
+                            // a circle about its centre whenever the control is wound past 1.
+                            let blind = d > 1.0 && rx * rx + ry * ry > 1.0 / (d * d - 1.0);
+                            let dir: Option<[f64; 3]> = if blind {
+                                None
+                            } else if displaced {
+                                // The displaced eye, which is all the "Distortion" reading is: the
+                                // frame's window is the plain rectilinear one FOV Control names, and the
+                                // sphere is read where the ray from that eye meets it. Inside one radius
+                                // the far meeting point is the one that counts, which is how winding the
+                                // control brings the far side round without the window changing at all;
+                                // outside it the ray stops reaching the sphere, and that is the cone
+                                // above. Nothing is fitted to the plug-in here but the eye's own distance.
+                                let n2 = 1.0 + rx * rx + ry * ry;
+                                let inv = 1.0 / n2.sqrt();
+                                let (ax, ay, az) = (rx * inv, ry * inv, inv);
+                                let disc = d * d * az * az - d * d + 1.0;
+                                let root = disc.max(0.0).sqrt();
+                                let far = d * az + root;
+                                let tau = if d < 1.0 || far > 0.0 { far } else { d * az - root };
+                                Some([ax * tau, ay * tau, az * tau - d])
                             } else {
-                                // Every mapping sends the frame edge (rho = th) to the half-angle,
-                                // so the view size is the same however the lens bends it.
-                                let alt = rho * half / th;
-                                let t = (1.0 - b) * rho.atan() + b * alt;
-                                let (st, ct) = t.sin_cos();
-                                [st * px / rho, st * py / rho, ct]
+                                // The straight-line one, as the plug-in's own pass builds it: the frame's
+                                // window is a rectilinear one widened to twice the angle below, and a
+                                // point of it stands where its ray meets a cylinder of unit radius
+                                // standing `distance` sphere radii behind the centre. Solving that
+                                // meeting gives the azimuth with no acos and so no branch across the
+                                // sphere's seam, and the pace rising towards the sides is a consequence
+                                // of the cylinder rather than a number to fit: at a zeroed control the
+                                // whole thing falls back to the plain rectilinear tangent, so the frame
+                                // then shows the angle FOV Control names and nothing more, and a world
+                                // vertical stays one column wide at any height.
+                                // The window the cylinder is read through, widened by the stand-off and
+                                // capped at a half turn of the sphere: past that the arc the eye covers
+                                // stops growing, its edge sits on the horizon behind the centre, and no
+                                // further distance buys more of the sphere in either direction.
+                                let delta = 2.0 * (half + (d * half.sin()).clamp(-1.0, 1.0).asin());
+                                // How far the cylinder's own width reaches, as a multiple of the frame's.
+                                let (sd, cd) = (delta / 2.0).sin_cos();
+                                let sh = (1.0 + d) * sd / (d + cd);
+                                let (hg, vg) = (ux * 2.0 * sh, uy * 2.0 * sh * ar);
+                                // The cylinder's own solve: k is the frame's x as a fraction of the
+                                // stand-off, cl the cosine of the azimuth it buys, and s the factor
+                                // that leaves nothing free to fit.
+                                let kk = (hg / (1.0 + d)).powi(2);
+                                let disc = kk * (1.0 - d * d) + 1.0;
+                                if disc < 0.0 {
+                                    // The line through the frame's point misses the cylinder's sphere:
+                                    // no azimuth to place it at, so black rather than a clamped rim.
+                                    None
+                                } else {
+                                    let cl = (disc.sqrt() - kk * d) / (kk + 1.0);
+                                    let s = (cl + d) / (1.0 + d);
+                                    let (lon, lat) = ((s * hg).atan2(cl), (s * vg).atan());
+                                    let ccl = lat.cos();
+                                    Some([lon.sin() * ccl, lat.sin(), lon.cos() * ccl])
+                                }
                             };
-                            sample_dir(&src, mvec(&r, d))
+                            dir.map_or([0.0, 0.0, 0.0, 1.0], |dir| sample_dir(&src, mvec(&r, dir)))
                         };
                         row[x * 4..x * 4 + 4].copy_from_slice(&o);
                     }

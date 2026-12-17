@@ -296,10 +296,14 @@ pub(super) fn reframes() -> Vec<EffectDef> {
             fs("roll", "Roll", 0.0, (-36000.0, 36000.0), (-180.0, 180.0), "°", 1),
             // The panel's hard stops: FOV Control runs the whole usable sphere (1° to 178°) and
             // Distortion Control 0 to 1.8, both far past what the Frame Range slider reaches.
-            // Distortion Control means something different in each Projection mode - it sweeps
-            // that mode's own half of the lens run - so the renderer reads the saved mode at
-            // every value, including the 1.2 above which the vendor greys the row out. Its Tiny
-            // Planet look is a separate thing: the Fov Preset reaches it by aiming at the nadir.
+            // Distortion Control is a distance, told in sphere radii: it says how far back from the
+            // sphere's centre the lens stands, and that is what lets a wound control show more of the
+            // sphere than FOV Control names on its own. Projection says through what that eye reads
+            // it - a cylinder, which keeps the world's verticals and its horizontals' converging
+            // heights straight, or the plain window, which lets both lean and (wound far enough round)
+            // brings the far side of the sphere into the frame at all: the Tiny Planet look. Stand the
+            // eye outside the sphere, past 1, and rays further off its axis than asin(1 / distance)
+            // miss the sphere clean; the view then closes into a circle of picture in a field of black.
             fs("fov", "FOV Control", 88.0, (1.0, 178.0), (1.0, 178.0), "°", 1),
             fs("distortion", "Distortion Control", 0.95, (0.0, 1.8), (0.0, 1.8), "", 2),
         ],
