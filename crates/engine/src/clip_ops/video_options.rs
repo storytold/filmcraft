@@ -196,9 +196,7 @@ pub fn deinterlace_status(s: &Session, clip: ClipId) -> Option<Value> {
 /// a deferred open's temporary slate says nothing, and the monitors may have read it since.
 fn original_is_known(s: &Session, item: ItemId, opened: Option<&filmcraft_media::SharedSource>) -> bool {
     let root = s.project.resolve_media(item).map_or(item, |(root, _, _)| root);
-    opened.is_some_and(|o| !o.is_offline_slate())
-        || s.media.offline_status(root).is_some()
-        || s.media.cached(root).is_some_and(|c| !c.is_offline_slate())
+    opened.is_some_and(|o| !o.is_offline_slate()) || s.media.offline_status(root).is_some() || s.media.cached(root).is_some_and(|c| !c.is_offline_slate())
 }
 
 pub(super) fn field_options(s: &mut Session, p: &Value) -> Result<Value> {

@@ -34,11 +34,16 @@ enum Opened {
     Unopened,
 }
 
-/// The document media opened by an import that waited for a file still loading (the web build): its next
-/// attempt at the same document reuses them instead of reading every file again. Kept only between those attempts.
+/// The media opened by one import attempt that waited for a file still loading (the web build):
+/// its next attempt reuses them instead of reading every file again. Independent imports of the
+/// same project keep separate entries, keyed by their import owner.
 pub(crate) struct Preflight {
-    document: String,
     epoch: u64,
+    entries: HashMap<String, PreflightEntry>,
+}
+
+struct PreflightEntry {
+    document: String,
     opened: HashMap<String, Opened>,
 }
 
@@ -77,6 +82,12 @@ fn write_embedded_audio(s: &Session, path: &str, wav: &[u8]) -> Result<String> {
 /// is written or changed, with the pending flag set: the caller imports it again once they are there
 /// (`file.import` from the browser does).
 pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Option<BinId>) -> Result<Value> {
+    import_with_owner(s, path, bytes, format, bin, None)
+}
+
+/// [`import`], with `owner` naming the caller's import attempt so independent attempts do not
+/// discard each other's retained preflight. Without an owner, the document path is the owner.
+pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Option<BinId>, owner: Option<&str>) -> Result<Value> {
     let p = std::path::Path::new(path);
     // A relative document is taken from the working directory, as `doc_path::resolve` takes it.
     // Its media paths then come out absolute, and following them as paths stored in the document
@@ -113,10 +124,22 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
     // source timecode is rebased on the file's header as for a file that was there at once.
     // Only a file that opened stays open across attempts: a file that was missing or still loading
     // is looked for again, so one supplied before the next attempt is linked then.
-    let mut opened: HashMap<String, Opened> = match s.interchange_preflight.take() {
-        Some(p) if p.document == path && p.epoch == s.document_epoch => p.opened.into_iter().filter(|(_, opened)| matches!(opened, Opened::File(..))).collect(),
-        _ => HashMap::new(),
+    let owner_key = owner.map(str::to_owned).unwrap_or_else(|| path.to_owned());
+    let mut opened: HashMap<String, Opened> = HashMap::new();
+    let stale = match s.interchange_preflight.as_mut() {
+        Some(p) if p.epoch == s.document_epoch => {
+            if let Some(e) = p.entries.remove(&owner_key)
+                && e.document == path
+            {
+                opened = e.opened.into_iter().filter(|(_, opened)| matches!(opened, Opened::File(..))).collect();
+            }
+            p.entries.is_empty()
+        }
+        _ => true,
     };
+    if stale {
+        s.interchange_preflight = None;
+    }
     let mut paths = Vec::new();
     for (id, item) in &fragment.project.items {
         if let ItemKind::Media(m) = &item.kind
@@ -140,7 +163,8 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
                 match r {
                     Ok((src, record)) => Opened::File(src, record),
                     Err(_) if deferred => {
-                        s.interchange_preflight = Some(Preflight { document: path.to_owned(), epoch: s.document_epoch, opened });
+                        let preflight = s.interchange_preflight.get_or_insert_with(|| Preflight { epoch: s.document_epoch, entries: HashMap::new() });
+                        preflight.entries.insert(owner_key, PreflightEntry { document: path.to_owned(), opened });
                         return Err(EngineError::Other(format!("{mpath}: {}", crate::media_pool::STILL_LOADING)));
                     }
                     Err(_) => Opened::Unopened,

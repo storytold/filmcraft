@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use filmcraft_project::{FileRecord, ItemId, MediaIdentity, MediaRef};
 use serde_json::Value;
 use web_time::Instant;
 
@@ -18,12 +19,25 @@ pub(crate) fn replaced_request_status() -> String {
     tl!("Not done: a newer request for the same clip replaced it").to_string()
 }
 
+/// The media state of a clip when a retry was queued.
+#[derive(Clone, PartialEq)]
+struct ItemMediaState {
+    media: MediaRef,
+    offline: bool,
+    proxy: Option<MediaRef>,
+    proxy_made_from: Option<FileRecord>,
+    identity: Option<MediaIdentity>,
+    last_read: Option<FileRecord>,
+}
+
 /// A command whose media was still loading: run again on a later frame (data arriving repaints).
 pub(crate) struct LoadingRetry {
     /// The request's own identifier, which owns its status independently of the status text.
     id: u64,
     command: String,
     params: Value,
+    /// The media state of the items the command named when it was queued.
+    media: Vec<(u64, Option<ItemMediaState>)>,
     /// When the command stops being tried again.
     deadline: Instant,
     /// The `Session::document_epoch` the command was asked in, for a command that names items of that
@@ -62,8 +76,20 @@ impl FilmcraftApp {
         self.queue_loading(command, params, true, LOADING_RETRY_TIMEOUT, Box::new(then));
     }
 
+    fn item_media_state(&self, id: u64) -> Option<ItemMediaState> {
+        self.session.project.items.get(&ItemId(id)).and_then(|i| i.as_media()).map(|m| ItemMediaState {
+            media: m.media.clone(),
+            offline: m.offline,
+            proxy: m.proxy.clone(),
+            proxy_made_from: m.proxy_made_from,
+            identity: m.identity,
+            last_read: m.last_read,
+        })
+    }
+
     fn queue_loading(&mut self, command: &str, params: Value, in_document: bool, timeout: Duration, then: Then) {
         let document = in_document.then_some(self.session.document_epoch);
+        let media = if in_document { named_items(&params).into_iter().map(|id| (id, self.item_media_state(id))).collect() } else { Vec::new() };
         if in_document {
             let items = named_items(&params);
             if !items.is_empty() {
@@ -85,6 +111,7 @@ impl FilmcraftApp {
             params,
             deadline: Instant::now() + timeout,
             document,
+            media,
             status: None,
             last_error: None,
             then,
@@ -94,6 +121,10 @@ impl FilmcraftApp {
     fn run_loading_attempt(&mut self, mut retry: LoadingRetry) {
         if retry.document.is_some_and(|epoch| epoch != self.session.document_epoch) {
             self.answer_loading(retry, Err(tl!("Nothing attached: another project opened meanwhile").to_string()));
+            return;
+        }
+        if retry.media.iter().any(|(id, state)| self.item_media_state(*id).as_ref() != state.as_ref()) {
+            self.answer_loading(retry, Err(tl!("Not done: the clip's media changed while waiting").to_string()));
             return;
         }
         // A retry whose time is up is answered with its last loading error before it runs: it changes nothing.
