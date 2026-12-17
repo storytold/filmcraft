@@ -221,7 +221,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             // another row or a previous selection must never edit this row.
             let id = ui.id().with(("effectControls.curve", app.session.document_epoch, format!("{target:?}"), &key));
             let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-            let opener = Button::new(tl!("Edit Curve")).automation_key(format!("{key}.open")).show(ui);
+            let opener = Button::new(tlf!("Edit Curve for {curve}", curve = label)).painted(tl!("Edit Curve")).automation_key(format!("{key}.open")).show(ui);
             if opener.clicked() {
                 open = !open;
             }
