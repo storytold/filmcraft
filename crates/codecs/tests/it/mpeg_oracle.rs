@@ -158,6 +158,14 @@ fn spec(name: &str) -> Vec<String> {
             NOISE,
             &["-t", "1.2", "-c:v", "mpeg1video", "-bf", "2", "-b:v", "1500k", "-c:a", "mp2", "-b:a", "128k", "-f", "mpeg"],
         ]),
+        // the same as ffmpeg's VCD writer lays it out: a system header for each stream, each in a
+        // pack of its own, padding, and zero bytes after the last packet of some packs (#5699)
+        "mpeg1_vcd.mpg" => cat(&[
+            &["-f", "lavfi", "-i", "testsrc2=size=352x240:rate=30000/1001"],
+            &["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100"],
+            &["-t", "1.2", "-c:v", "mpeg1video", "-b:v", "1150k", "-minrate", "1150k", "-maxrate", "1150k", "-bufsize", "327680", "-g", "15"],
+            &["-c:a", "mp2", "-b:a", "224k", "-f", "vcd"],
+        ]),
         // XDCAM HD422 in QuickTime (`xd5c`), MPEG-2 in MP4 (`mp4v`, esds object type 0x61) and
         // Matroska (`V_MPEG2`)
         "mov_xdcam_hd422.mov" => cat(&[
@@ -195,6 +203,7 @@ pub const ALL: &[&str] = &[
     "ps_mpeg2_lpcm16.vob",
     "ps_mpeg2_ac3.vob",
     "mpeg1_system.mpg",
+    "mpeg1_vcd.mpg",
     "mov_xdcam_hd422.mov",
     "mp4_mpeg2.mp4",
     "mkv_mpeg2.mkv",
@@ -558,6 +567,23 @@ fn program_streams() {
     let (worst, psnr) = check_video(&ff, &f, 4, 6);
     assert!(psnr >= 58.0);
     println!("mpeg1_system: video max diff {worst}, PSNR {psnr:.2} dB");
+    check_audio(&ff, &f, 2e-4);
+}
+
+/// An MPEG-1 system stream from ffmpeg's VCD writer (#5699): the first picture's packets lie on
+/// both sides of a pack holding the audio's system header and of the first audio pack, each ending
+/// in zero bytes that are not a packet. It opens and decodes as ffmpeg decodes it, as the same
+/// content in an ordinary system stream does.
+#[test]
+fn mpeg1_system_stream_from_the_vcd_writer() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    let f = make(&ff, "mpeg1_vcd.mpg");
+    let src = open(&f);
+    assert_eq!(src.info().container, "MPEG-1 System");
+    assert_eq!(src.info().video.as_ref().unwrap().codec, "MPEG-1 Video");
+    let (worst, psnr) = check_video(&ff, &f, 4, 6);
+    assert!(psnr >= 58.0);
+    println!("mpeg1_vcd: video max diff {worst}, PSNR {psnr:.2} dB");
     check_audio(&ff, &f, 2e-4);
 }
 
