@@ -1003,7 +1003,7 @@ fn bin_exports_of_a_clip_report_sequence_ids_nothing_else_reuses() {
     let mut s = Session::default();
     let clip = s.execute("file.newColorMatte", json!({"name": "Shot", "color": "#00ff00", "width": 64, "height": 36, "seconds": 0.2})).unwrap()["item"].clone();
     let bin = s.execute("file.newBinFromSelection", json!({"items": [clip], "name": "Shots"})).unwrap()["bin"].clone();
-    let mut add = |s: &mut Session, sub: &str| {
+    let add = |s: &mut Session, sub: &str| {
         let r = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0.join(sub), "format": "png"})).unwrap();
         r["items"].as_array().unwrap().last().unwrap()["sequence"].clone()
     };
