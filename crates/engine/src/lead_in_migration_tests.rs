@@ -400,7 +400,7 @@ fn a_file_still_loading_holds_the_project_until_it_has_loaded() {
     let _ = filmcraft_media::pending::take();
     assert!(r.execute("file.open", json!({"path": proj.to_string_lossy()})).is_err(), "the open waits for the bytes");
     assert!(filmcraft_media::pending::take(), "and says so, for the caller to retry");
-    assert!(r.path.is_none() && r.project.items.get(&item).is_none(), "nothing was installed");
+    assert!(r.path.is_none() && !r.project.items.contains_key(&item), "nothing was installed");
     let imported = r.execute("file.import", json!({"paths": [proj.to_string_lossy()]}));
     assert!(imported.is_err() || imported.as_ref().is_ok_and(|v| v["errors"].as_array().is_some_and(|e| !e.is_empty())), "{imported:?}");
     assert!(filmcraft_media::pending::take());
