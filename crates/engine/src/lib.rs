@@ -1105,7 +1105,7 @@ impl Session {
             .filter(|p| p.epoch == self.document_epoch)
             .and_then(|p| p.entries.get(owner))
             .filter(|e| e.document == document)
-            .map_or(0, |e| e.opened.len())
+            .map_or(0, |e| e.opened.values().filter(|o| matches!(o, crate::interchange::Opened::File(..))).count())
     }
 
     /// Drop the retained preflight of one import attempt only.

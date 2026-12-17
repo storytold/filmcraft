@@ -27,7 +27,7 @@ fn report_json(r: &filmcraft_interchange::Report) -> Vec<String> {
 }
 
 /// What opening one of a document's media files came to, before the import changes anything.
-enum Opened {
+pub(crate) enum Opened {
     File(filmcraft_media::SharedSource, filmcraft_project::FileRecord),
     /// The stored path can't be followed to a file (why).
     NotFollowed(String),
@@ -38,7 +38,7 @@ enum Opened {
 /// its next attempt reuses them instead of reading every file again. Independent imports of the
 /// same project keep separate entries, keyed by their import owner.
 pub(crate) struct Preflight {
-    epoch: u64,
+    pub(crate) epoch: u64,
     pub(crate) entries: HashMap<String, PreflightEntry>,
 }
 
