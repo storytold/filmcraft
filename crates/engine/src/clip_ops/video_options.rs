@@ -219,7 +219,9 @@ fn deinterlace_status_of(s: &Session, clip: ClipId, item: &filmcraft_project::Tr
         let bypassed = s.media.proxy_standing_in(&s.project, item.item, &*s.services, false).is_some() || (damaged && cached_proxy);
         if bypassed {
             st.bypassed_for_proxy();
-        } else if s.media.has_current_proxy(&s.project, item.item) && (!original_is_known(s, item.item, opened.as_ref()) || (damaged && !cached_proxy)) {
+        } else if s.media.has_current_proxy(&s.project, item.item)
+            && (!original_is_known(s, item.item, opened.as_ref()) || ((damaged || original_is_offline(s, item.item)) && !cached_proxy))
+        {
             // the original was never read here, or its configured proxy was never opened: whether
             // the proxy stands in stays unknown until the monitors read it
             proxy_unknown = true;
@@ -244,6 +246,12 @@ fn deinterlace_status_of(s: &Session, clip: ClipId, item: &filmcraft_project::Tr
 fn original_is_known(s: &Session, item: ItemId, opened: Option<&filmcraft_media::SharedSource>) -> bool {
     let root = s.project.resolve_media(item).map_or(item, |(root, _, _)| root);
     opened.is_some_and(|o| !o.is_offline_slate()) || s.media.offline_status(root).is_some() || s.media.cached(root).is_some_and(|c| !c.is_offline_slate())
+}
+
+/// Whether the original of `item` is recorded offline (missing or unreadable), from the cache only.
+fn original_is_offline(s: &Session, item: ItemId) -> bool {
+    let root = s.project.resolve_media(item).map_or(item, |(root, _, _)| root);
+    s.media.offline_status(root).is_some()
 }
 
 pub(super) fn field_options(s: &mut Session, p: &Value) -> Result<Value> {
