@@ -226,11 +226,6 @@ stream is cut into blocks (there are tests for this).
    {...}, "reverse": bool}` and edited with `sequence.setTransition`; `effects.list {"folder":
    "Video Transitions/Wipe", "detail": true}` lists it with its parameters.
 
-`effects.list {"search": "crop"}` searches effect names and IDs across folders,
-including Legacy. The case-insensitive substring search combines with `kind`
-and `folder`; an omitted or blank search leaves the listing unchanged.
-`detail` still includes parameter information for matching effects.
-
 For the Mosaic transition, `grid` defaults to **Pixels**. This preserves `block_size` and
 `dissolve` in existing projects. In Effect Controls or the transition popup, choose **Tile Count**
 to set 1–100 tiles across the frame. For example, pass
