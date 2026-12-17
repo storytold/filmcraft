@@ -371,6 +371,16 @@ pub(crate) fn checked_u64_p(p: &Value, k: &str) -> Option<u64> {
     }
 }
 
+/// `index` of one of a clip's effects. Omitted (or `null`) means the first effect, as before; a
+/// given value must be a whole number of 0 or more, so `-1`, `0.5` or `"bad"` are refused instead of
+/// being read as the first effect.
+fn effect_index_p(p: &Value, cmd: &str) -> Result<usize> {
+    if p.get("index").is_none_or(Value::is_null) {
+        return Ok(0);
+    }
+    checked_u64_p(p, "index").and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, "`index` must be a whole number of 0 or more"))
+}
+
 /// Typed dimensions/counts must not truncate, wrap or silently accept negative/fractional values.
 /// Integer-valued floats (`1920.0`, as JSON from many clients) are integers.
 pub(crate) fn checked_u32_p(p: &Value, key: &str, cmd: &str) -> Result<Option<u32>> {
@@ -4204,7 +4214,7 @@ fn build() -> Vec<CommandSpec> {
         ),
         cmd!("effects.toggleEnabled", "Toggle Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {
             let c = clip_p(p, "clip").ok_or_else(|| bad("effects.toggleEnabled", "need `clip`"))?;
-            let idx = u64_p(p, "index").unwrap_or(0) as usize;
+            let idx = effect_index_p(p, "effects.toggleEnabled")?;
             s.edit_sequence("Toggle Effect", |q, _, _| {
                 let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
                 let e = it.effects.get_mut(idx).ok_or_else(|| bad("effects.toggleEnabled", format!("clip {} has no effect {idx}", c.0)))?;
@@ -4215,7 +4225,7 @@ fn build() -> Vec<CommandSpec> {
         }),
         cmd!("effects.reset", "Reset Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {
             let c = clip_p(p, "clip").ok_or_else(|| bad("effects.reset", "need `clip`"))?;
-            let idx = u64_p(p, "index").unwrap_or(0) as usize;
+            let idx = effect_index_p(p, "effects.reset")?;
             let frame = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
             let source = s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, i)| s.project.source_size(i.item)).unwrap_or(frame);
             let ph = s.playhead();
