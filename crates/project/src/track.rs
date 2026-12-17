@@ -263,18 +263,30 @@ impl TrackItem {
     /// the timeline. A ramp's change moves the clip's keyframes off the sequence's frames, where a
     /// playhead (which snaps to frames) can no longer land on them exactly. On the clip's last frame
     /// that is any keyframe from there to the clip's end: the frame after it is outside the clip.
+    /// Keyframes trimmed off the clip don't count, however close to its edge they are; one that
+    /// rounding left a hair past the edge (a thousandth of a frame) does.
     pub fn keyframe_near(&self, param: &Param, mt: Tick, frame: Tick) -> Option<Tick> {
         if param.keyframes.iter().any(|k| k.time == mt) {
             return Some(mt);
         }
         let map = self.time_map()?;
+        let out = map.advance(self.source_in, self.duration);
+        let hair = Tick(frame.0.max(0) / 1000 + 1);
+        let shown = self.source_in - hair..out + hair;
         let frame = frame.0.max(1) as f64;
         let half = (frame / 2.0).floor();
         // timeline time from `mt` to the clip's end
-        let left = if self.reverse { map.span(self.source_in, mt + Tick(1)) } else { map.span(mt, map.advance(self.source_in, self.duration)) };
+        let left = if self.reverse { map.span(self.source_in, mt + Tick(1)) } else { map.span(mt, out) };
         let on = |d: f64| d.abs() <= half || (left <= frame + 1.0 && d > 0.0 && d < left);
         let away = |k: Tick| if self.reverse { map.span(k, mt) } else { map.span(mt, k) };
-        param.keyframes.iter().map(|k| (k.time, away(k.time))).filter(|(_, d)| on(*d)).min_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).map(|(k, _)| k)
+        param
+            .keyframes
+            .iter()
+            .filter(|k| shown.contains(&k.time))
+            .map(|k| (k.time, away(k.time)))
+            .filter(|(_, d)| on(*d))
+            .min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            .map(|(k, _)| k)
     }
     /// Timeline time at which the clip shows media time `m` (the inverse of
     /// [`TrackItem::moving_source_time_at`]; outside the clip for media it doesn't show).

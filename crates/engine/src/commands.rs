@@ -4060,15 +4060,15 @@ fn build() -> Vec<CommandSpec> {
                 let stabilize_on = pid == "stabilize" && mask_arg.is_none() && val.as_bool() == Some(true);
                 // a Time Remapping speed drag keeps writing the keyframe its first step wrote (each
                 // step retimes the clip, which moves the media under the playhead)
-                let is_remap = s
-                    .active_sequence()
-                    .and_then(|q| q.find_item(c))
-                    .and_then(|(_, it)| match &eff {
+                fn addressed<'a>(s: &'a Session, c: ClipId, eff: &Value) -> Option<&'a filmcraft_project::EffectInstance> {
+                    let (_, it) = s.active_sequence()?.find_item(c)?;
+                    match eff {
                         Value::Number(n) => it.effects.get(n.as_u64().unwrap_or(0) as usize),
                         Value::String(sid) => it.effects.iter().find(|e| &e.effect == sid),
                         _ => None,
-                    })
-                    .is_some_and(|e| e.effect == "time_remap");
+                    }
+                }
+                let is_remap = addressed(s, c, &eff).is_some_and(|e| e.effect == "time_remap");
                 let anchor = match (&s.history.remap_anchor, &merge) {
                     (Some((k, t)), Some(m)) if at.is_none() && is_remap && k == m && s.history.merge_key.as_ref() == Some(m) => Some(*t),
                     _ => None,
@@ -4225,10 +4225,7 @@ fn build() -> Vec<CommandSpec> {
                     s.set_playhead_at_key(t, c, written_at);
                 }
                 // a static speed is kept within what a clip can play at
-                let stored = || {
-                    let (_, it) = s.active_sequence()?.find_item(c)?;
-                    Some(param_value_to_json(&it.effect("time_remap")?.param(&pid)?.value))
-                };
+                let stored = || Some(param_value_to_json(&addressed(s, c, &eff)?.param(&pid)?.value));
                 let value = if is_remap && keyframes == 0 { stored().unwrap_or(value) } else { value };
                 // 0 keyframes: the value is static (`time` was not used)
                 Ok(json!({"keyframes": keyframes, "param": pid, "value": value}))
