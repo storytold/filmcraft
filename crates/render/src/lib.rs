@@ -16,6 +16,7 @@ pub mod color_match;
 pub mod colorman;
 pub mod deinterlace;
 pub mod effects;
+mod exact;
 pub mod flow;
 pub mod gpufx;
 pub mod graphic_clip;
@@ -46,6 +47,7 @@ use filmcraft_project::{ItemId, ItemKind, ParamValue, Project, Sequence, TrackIt
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 
 pub use blend::Blend;
+pub use exact::ExactSources;
 pub use image::Image;
 
 /// Resolves project items to media sources (the engine owns the media pool).

@@ -82,7 +82,13 @@ pub fn avc_presentation_order<H: AsRef<[u8]>>(heads: impl IntoIterator<Item = H>
     for (i, h) in heads.into_iter().enumerate() {
         let mut key = None;
         for nal in annexb_nals(h.as_ref()) {
-            let Ok(hdr) = NalHeader::parse(nal[0]) else { continue };
+            let hdr = match NalHeader::parse(nal[0]) {
+                Ok(hdr) => hdr,
+                Err(e) => {
+                    log::debug!("access unit {i}: skipping NAL with bad header: {e:?}");
+                    continue;
+                }
+            };
             let rbsp = unescape_rbsp(&nal[1..]);
             match hdr.nal_unit_type {
                 7 => {
@@ -613,6 +619,17 @@ impl VideoSamples for MxfVideo<'_> {
         self.src.file.read_sample(&self.src.bytes, self.track, i).map_err(|e| CodecError::Container(e.to_string()))
     }
     fn make_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        self.decoder(make_video_decoder)
+    }
+    fn make_exact_decoder(&self) -> crate::Result<Box<dyn VideoDecoder>> {
+        self.decoder(crate::exact_video_decoder)
+    }
+}
+
+impl MxfVideo<'_> {
+    /// The track's decoder, with `registered` making the ones that go through the registered
+    /// factories ([`make_video_decoder`], or [`crate::exact_video_decoder`] for exact pictures).
+    fn decoder(&self, registered: fn(&SampleEntry) -> crate::Result<Box<dyn VideoDecoder>>) -> crate::Result<Box<dyn VideoDecoder>> {
         if let Some(why) = &self.src.unsupported {
             return Err(CodecError::Unsupported(why.clone()));
         }
@@ -622,8 +639,8 @@ impl VideoSamples for MxfVideo<'_> {
         match t.codec {
             Codec::Avc { .. } => Ok(Box::new(crate::video::H264Decoder::annexb())),
             Codec::Mpeg2 => Ok(Box::new(crate::video::Mpeg2Decoder::new(self.src.mpeg2_header.clone()))),
-            Codec::Vc3 => make_video_decoder(&SampleEntry::dnx(FourCc(*b"AVdh"), w, h)),
-            Codec::ProRes { profile } => make_video_decoder(&SampleEntry::prores(prores_fourcc(profile), w, h)),
+            Codec::Vc3 => registered(&SampleEntry::dnx(FourCc(*b"AVdh"), w, h)),
+            Codec::ProRes { profile } => registered(&SampleEntry::prores(prores_fourcc(profile), w, h)),
             other => Err(CodecError::Unsupported(format!("{} video in MXF", other.name()))),
         }
     }
@@ -698,7 +715,20 @@ impl MediaSource for MxfSource {
     fn with_raw_settings(&self, settings: &filmcraft_media::raw::RawSettings) -> Option<SharedSource> {
         self.dng.as_ref()?;
         // a fresh source over the same reader (the index and metadata are read again)
-        let mut s = MxfSource::open_reader(&self.info.name, self.bytes.0.clone()).ok()?;
+        let mut s = match MxfSource::open_reader(&self.info.name, self.bytes.0.clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                // only the variant: the media name and the error text can repeat input
+                let category = match e {
+                    CodecError::Unsupported(_) => "unsupported",
+                    CodecError::Decode(_) => "decode",
+                    CodecError::Container(_) => "container",
+                    CodecError::Cancelled => "cancelled",
+                };
+                log::debug!("MXF reopening for raw settings failed: {category}");
+                return None;
+            }
+        };
         s.dng.as_mut()?.settings = *settings;
         Some(Arc::new(s))
     }

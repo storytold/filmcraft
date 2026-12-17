@@ -760,7 +760,34 @@ impl Para<'_> {
     }
 }
 
-/// Lay out `text` (paragraphs separated by `\n`).
+/// The paragraphs of `text` with the byte offset each starts at: the text split at every
+/// mandatory line break of UAX #14 (classes BK, CR, LF and NL: LF, VT, FF, CR, NEL, LINE
+/// SEPARATOR, PARAGRAPH SEPARATOR), CR LF counting as one break. The breaks themselves belong to
+/// no paragraph.
+pub fn hard_paragraphs(text: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let mut next = i + c.len_utf8();
+        match c {
+            '\r' => {
+                if chars.next_if(|&(_, n)| n == '\n').is_some() {
+                    next += 1;
+                }
+            }
+            '\n' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}' => {}
+            _ => continue,
+        }
+        out.push((start, text.get(start..i).unwrap_or_default()));
+        start = next;
+    }
+    out.push((start, text.get(start..).unwrap_or_default()));
+    out
+}
+
+/// Lay out `text` (paragraphs separated by mandatory line breaks: `\n`, `\r\n`, U+2028…; see
+/// [`hard_paragraphs`]).
 pub fn layout_uncached(text: &str, style: &TextStyle, para: &ParagraphStyle) -> Layout {
     layout_rich_uncached(text, style, &[], para)
 }
@@ -774,12 +801,9 @@ pub fn layout_rich_uncached(text: &str, style: &TextStyle, runs: &[StyleRun], pa
     if para.vertical {
         return layout_vertical(text, &sty, para, line_h, lay);
     }
-    let mut base = 0usize;
     let mut plines = Vec::new();
-    for p in text.split('\n') {
-        let p_clean = p.strip_suffix('\r').unwrap_or(p);
-        plines.extend(paragraph(p_clean, base, &sty, para));
-        base += p.len() + 1;
+    for (base, p) in hard_paragraphs(text) {
+        plines.extend(paragraph(p, base, &sty, para));
     }
     let rich = sty.rich();
     let first_baseline = match (para.width.is_some(), rich) {
@@ -888,11 +912,9 @@ fn layout_vertical(text: &str, sty: &Styles, para: &ParagraphStyle, col_w: f32, 
     let flat = ParagraphStyle { vertical: true, ..Default::default() };
     lay.vertical = true;
     let rich = sty.rich();
-    let mut base = 0usize;
     let mut ncols = 0usize;
-    for (c, p) in text.split('\n').enumerate() {
+    for (c, (base, p_clean)) in hard_paragraphs(text).into_iter().enumerate() {
         ncols = c + 1;
-        let p_clean = p.strip_suffix('\r').unwrap_or(p);
         let mut cells: Vec<ParaLine> = Vec::new();
         if p_clean.is_empty() {
             cells.extend(paragraph("", base, sty, &flat));
@@ -971,7 +993,6 @@ fn layout_vertical(text: &str, sty: &Styles, para: &ParagraphStyle, col_w: f32, 
                 carets: pl.carets.into_iter().map(|(b, x)| (b, x + shift)).collect(),
             });
         }
-        base += p.len() + 1;
     }
     let (mut y0, mut y1) = (f32::MAX, f32::MIN);
     for l in &lay.lines {
