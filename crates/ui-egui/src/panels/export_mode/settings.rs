@@ -345,7 +345,7 @@ pub(super) fn settings_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                         if let Some(i) = select_enabled(ui, tl!("Multiplexer"), "export.multiplexer", cur, &labels, |_| None)
                             && let Some((_, mux)) = choices.get(i)
                         {
-                            s.multiplexer = *mux;
+                            switch_multiplexer(s, *mux);
                         }
                     });
                 });
@@ -1098,6 +1098,15 @@ pub(crate) fn switch_format(settings: &mut ExportSettings, f: Format) {
     };
 }
 
+/// MP4 has no PCM: a PCM choice made for QuickTime or Matroska turns back to Auto, the AAC the
+/// Audio Format field already shows for MP4, so the export is not refused for a hidden setting.
+pub(crate) fn switch_multiplexer(settings: &mut ExportSettings, mux: Multiplexer) {
+    settings.multiplexer = mux;
+    if settings.audio.codec == AudioCodec::Pcm && settings.format.is_mp4_with(settings.effective_multiplexer()) {
+        settings.audio.codec = AudioCodec::Auto;
+    }
+}
+
 #[cfg(test)]
 mod switch_tests {
     use super::*;
@@ -1111,5 +1120,16 @@ mod switch_tests {
         assert_ne!(s.multiplexer, Multiplexer::Mkv);
         let summary = s.summary(64, 36, filmcraft_time::FrameRate::FPS_24, 48_000, filmcraft_time::Tick(filmcraft_time::TICKS_PER_SECOND));
         assert!(!summary.format.contains("Matroska"), "{}", summary.format);
+    }
+
+    #[test]
+    fn switching_quicktime_pcm_to_mp4_keeps_the_export_valid() {
+        let mut s = ExportSettings { format: Format::H264, multiplexer: Multiplexer::Mov, ..Default::default() };
+        s.audio.codec = AudioCodec::Pcm;
+        switch_multiplexer(&mut s, Multiplexer::Mkv);
+        assert_eq!(s.audio.codec, AudioCodec::Pcm);
+        switch_multiplexer(&mut s, Multiplexer::Mp4);
+        assert!(s.validate().is_ok());
+        assert_eq!(s.audio_codec(), AudioCodec::Aac);
     }
 }
