@@ -218,6 +218,19 @@ pub fn clean_aperture_crops(c: &CleanAperture, size: (u32, u32)) -> bool {
     clean_aperture(c, size).is_some()
 }
 
+/// Whether `file`'s video track at `track` has a clean aperture that crops its decoder output.
+pub fn track_clean_aperture_crops(file: &Mp4File, track: usize) -> bool {
+    let Some(t) = file.tracks.get(track) else { return false };
+    let Some(entry) = t.decoded_entry() else { return false };
+    let Some(vp) = entry.video.clone() else { return false };
+    let (w, h) = (if vp.width > 0 { vp.width as u32 } else { t.width }, if vp.height > 0 { vp.height as u32 } else { t.height });
+    let (w, h) = match crate::hw::NalStreamInfo::from_entry(entry) {
+        Some(Ok(n)) if n.crop.2 > 0 && n.crop.3 > 0 => (n.crop.2, n.crop.3),
+        _ => (w, h),
+    };
+    vp.clean_aperture.as_ref().is_some_and(|c| clean_aperture(c, (w, h)).is_some())
+}
+
 /// The clean aperture of interlaced media moved up onto the field grid: a start on an odd row would
 /// put the other field on the even rows, and on a chroma-subsampled picture a start that isn't a
 /// whole chroma field row would shift the chroma against the luma, so the fields would disagree.

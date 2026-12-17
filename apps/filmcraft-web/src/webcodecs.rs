@@ -244,13 +244,9 @@ pub fn reader_opener(name: &str, head: &[u8], reader: &SharedReader) -> Option<R
     // the description the samples name for their decoder, as Mp4Source makes its decoder from —
     // not necessarily the first in the file
     let Some(entry) = file.tracks.get(track).and_then(|t| t.decoded_entry()) else { return Some(Ok(inner)) };
-    let info = inner.info().clone();
-    // the decoder wants the coded size; `info` reports the display size after the track's rotation
-    let rotation = file.tracks[track].display_rotation().unwrap_or(0);
-    let (w, h) = info.video.as_ref().map(|v| if rotation % 2 == 1 { (v.height, v.width) } else { (v.width, v.height) }).unwrap_or((0, 0));
     // The browser decoder returns the coded picture; a track whose clean aperture actually crops
     // must come from FilmCraft's decoder, which cuts it before the fields are deinterlaced.
-    if entry.video.as_ref().is_some_and(|v| v.clean_aperture.as_ref().is_some_and(|c| filmcraft_codecs::mp4::clean_aperture_crops(c, (w, h)))) {
+    if filmcraft_codecs::mp4::track_clean_aperture_crops(&file, track) {
         return Some(Ok(inner));
     }
     let fourcc = entry.format.to_string();
@@ -258,6 +254,10 @@ pub fn reader_opener(name: &str, head: &[u8], reader: &SharedReader) -> Option<R
     if !SUPPORTED.with(|s| s.borrow().contains(&family)) {
         return Some(Ok(inner));
     }
+    let info = inner.info().clone();
+    // the decoder wants the coded size; `info` reports the display size after the track's rotation
+    let rotation = file.tracks[track].display_rotation().unwrap_or(0);
+    let (w, h) = info.video.as_ref().map(|v| if rotation % 2 == 1 { (v.height, v.width) } else { (v.width, v.height) }).unwrap_or((0, 0));
     let id = NEXT_ID.with(|n| {
         let id = n.get();
         n.set(id + 1);

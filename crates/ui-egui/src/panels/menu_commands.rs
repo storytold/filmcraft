@@ -190,16 +190,26 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             }))
         }
         "file.mediaPropertiesFile" if params.get("path").is_none() && dialogs => {
+            static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
             let exts: Vec<&str> =
                 filmcraft_media::VIDEO_EXTENSIONS.iter().chain(filmcraft_media::AUDIO_EXTENSIONS).chain(filmcraft_media::STILL_EXTENSIONS).copied().collect();
             let ctx = ctx.clone();
             Some(app.pick(PickRequest::open("file.mediaPropertiesFile").filter(tl!("Media"), &exts), move |app, picked| {
                 if let Some(path) = picked_path(picked) {
-                    // a header still being fetched (the browser) is retried once it is there
+                    // A header still being fetched (the browser) is retried once it is there, but an
+                    // older request must not replace a newer file's Properties dialog.
+                    let request = NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let key = egui::Id::new("file.mediaPropertiesFile.latest");
+                    ctx.data_mut(|d| d.insert_temp(key, request));
                     let ctx = ctx.clone();
-                    app.execute_when_loaded("file.mediaPropertiesFile", json!({"path": path.to_string_lossy()}), move |app, r| match r {
-                        Ok(v) => crate::panels::info_dialogs::open_properties(app, &ctx, &json!([v])),
-                        Err(e) => app.ui.status = e,
+                    app.execute_when_loaded("file.mediaPropertiesFile", json!({"path": path.to_string_lossy()}), move |app, r| {
+                        if ctx.data(|d| d.get_temp::<u64>(key)) != Some(request) {
+                            return;
+                        }
+                        match r {
+                            Ok(v) => crate::panels::info_dialogs::open_properties(app, &ctx, &json!([v])),
+                            Err(e) => app.ui.status = e,
+                        }
                     });
                 }
             }))

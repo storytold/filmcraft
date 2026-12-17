@@ -127,8 +127,9 @@ fn render_batch(pipe: &Pipeline, f: i64, end: i64, sources: &dyn SourceProvider,
     let frames: Vec<Frame> = (f..end)
         .into_par_iter()
         .map(|fi| {
+            let _ = filmcraft_media::optional::take_deferred();
             let frame = pipe.frame(fi, sources);
-            if filmcraft_media::pending::take() {
+            if filmcraft_media::pending::take() || filmcraft_media::optional::take_deferred() {
                 pending.store(true, Ordering::Relaxed);
             }
             if let Some(prepare) = prepare {
@@ -617,6 +618,7 @@ impl Exporter {
             return Err(ExportError::Cancelled);
         }
         let _ = filmcraft_media::pending::take();
+        let _ = filmcraft_media::optional::take_deferred();
         if !self.measured {
             if !self.settings.part_of_batch {
                 progress.set_status("Measuring loudness");
