@@ -479,6 +479,24 @@ fn run_waits_for_background_jobs() {
 }
 
 #[test]
+fn run_waits_when_a_lines_params_are_null() {
+    // #4143: `"params": null` is no params, so a job command on that line waits as with `{}`
+    let dir = private_dir("fc-cli-null-params");
+    let queued = dir.join("queued.wav");
+    let script =
+        [json!({"id": "export.queue.add", "params": {"path": queued.to_str().unwrap(), "format": "wav"}}), json!({"id": "export.queue.start", "params": null})]
+            .map(|line| format!("{line}\n"))
+            .concat();
+    let mut child = crate::filmcraft_command().args(["--demo", "run", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let o = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success(), "{stdout}");
+    assert!(std::fs::metadata(&queued).map(|m| m.len() > 44).unwrap_or(false), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn run_and_exec_keep_an_explicit_wait_false() {
     // #4143: a caller can still start a job and return at once, from both entry points
     let dir = private_dir("fc-cli-no-wait");

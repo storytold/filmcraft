@@ -68,11 +68,13 @@ USAGE
   filmcraft-cli [OPTIONS] <SUBCOMMAND> [ARGS]
 
 SUBCOMMANDS
-  exec <id> [key=value ...]     run one command; prints its result as JSON
+  exec <id> [key=value ...]     run one command; prints its result as JSON. A command that starts
+                                a background job (export, export queue, proxies, scene detection…)
+                                waits for it unless its params say \"wait\": false
   exec <id> '<json params>'     same, params as one JSON object
   run <script.jsonl | ->        run commands, one {\"id\",\"params\"} per line (# comments ok), in
-                                order: file.exportMedia waits for its file before the next line
-                                (and before exit) unless its params say \"wait\": false
+                                order: a command that starts a background job waits for it before
+                                the next line (and before exit) unless its params say \"wait\": false
   commands [filter] [--json]    list commands (id, label, shortcut, params)
   describe <id>                 one command as JSON (menu, shortcut, params, enabled now)
   inspect [project|sequence]    project tree or active sequence as JSON (default: both)
@@ -215,11 +217,15 @@ impl Backend {
             // scene detection, proxies, Project Manager, the export queue…) would never finish:
             // commands that take `wait` wait unless the caller says otherwise (#2342, #3302, #4143)
             Backend::Local(s) => {
-                if takes_wait(id)
-                    && let Some(p) = params.as_object_mut()
-                {
-                    // anything but an explicit `false` (missing, null, a typo'd value) waits
-                    if p.get("wait").and_then(Value::as_bool) != Some(false) {
+                if takes_wait(id) {
+                    // `"params": null` in a script is no params, as `{}` is
+                    if params.is_null() {
+                        params = json!({});
+                    }
+                    if let Some(p) = params.as_object_mut()
+                        // anything but an explicit `false` (missing, null, a typo'd value) waits
+                        && p.get("wait").and_then(Value::as_bool) != Some(false)
+                    {
                         p.insert("wait".into(), json!(true));
                     }
                 }
