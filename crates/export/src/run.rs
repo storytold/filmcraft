@@ -41,6 +41,15 @@ pub fn frame_span(rate: FrameRate, range: TimeRange) -> (i64, i64) {
     (f0, f1.max(f0))
 }
 
+/// The part of the sequence the sound of a picture export covers (EXP-2): from the start of the
+/// frame `range` starts in, which the first exported frame shows ([`frame_span`]), to the end of
+/// the range. Sound from `range.start` itself would lead the picture by up to a frame when the
+/// range does not start on a frame of the output `rate`.
+pub(crate) fn sound_span(rate: FrameRate, range: TimeRange) -> TimeRange {
+    let start = rate.snap(range.start).clamp(Tick::ZERO, range.start);
+    TimeRange::new(start, Tick(range.end().0.saturating_sub(start.0)))
+}
+
 /// The delay of the `i`th GIF frame (from the start of the export) in centiseconds, the unit GIF
 /// stores. Each frame runs from its rounded start time to the next frame's, so the delays add up
 /// to the exact duration (24 fps: 4, 4, 5, 4, 4, 4 cs …) instead of every frame truncating

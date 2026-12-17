@@ -21,7 +21,7 @@ use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, str_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, str_p, target_items_p, u64_p};
 use crate::media_pool::OfflineChange;
 use crate::{EngineError, MediaPool, Result, Services, Session};
 
@@ -281,7 +281,7 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
         }
     };
     if c.problems.is_empty() {
-        match s.media.open_input(path, input) {
+        match s.media.open_input(path, input).and_then(crate::dolby_vision::showable) {
             Ok(src) => {
                 let info = src.info().clone();
                 let fd = m.info.frame_rate().frame_duration();
@@ -467,8 +467,10 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
             if p.cand.info.is_some() {
                 // The item's size is now the file's own. Clips that came from an interchange import
                 // while the file was missing still have an "auto" (NaN) anchor waiting for it:
-                // centre it in the real picture. Points that are numbers are not touched.
-                proj.resolve_placed_auto_points(|_| true, |source| source.id == p.item);
+                // centre it in the real picture. Points that are numbers are not touched, and
+                // neither are points measured in the frame: one still "auto" in a saved project
+                // renders where it always did, which resolving it with today's default would move.
+                proj.resolve_placed_anchors(|source| source.id == p.item);
             }
         }
         for (seq, clip, effect) in &stabilizers {
@@ -554,10 +556,13 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     if c.source.is_none() {
         // Forced past a failed check: the file was never opened for its properties, so do it now
         // and let the item take the new file's own info instead of keeping the old file's, and
-        // what that open read as its record.
-        let Ok((src, record)) = s.media.open_file_recorded(&path, &*s.services, crate::media_pool::Identify::IfReadable) else {
-            return Err(EngineError::Other(format!("{path} can't be opened")));
-        };
+        // what that open read as its record. A file FilmCraft can't show is refused as the check
+        // refuses it, saying why.
+        let (src, record) = s
+            .media
+            .open_file_recorded(&path, &*s.services, crate::media_pool::Identify::IfReadable)
+            .and_then(|(src, record)| Ok((crate::dolby_vision::showable(src)?, record)))
+            .map_err(|e| EngineError::Other(format!("{path} can't be opened: {e}")))?;
         c.info = Some(src.info().clone());
         c.source = Some(src);
         c.record = Some(record);
@@ -717,10 +722,7 @@ fn deletable_media(s: &Session, id: ItemId, path: &str) -> bool {
 
 /// `media.makeOffline {items?, deleteFiles?}`.
 pub fn make_offline(s: &mut Session, p: &Value) -> Result<Value> {
-    let items: Vec<ItemId> = match p.get("items").and_then(Value::as_array) {
-        Some(a) => a.iter().filter_map(Value::as_u64).map(ItemId).collect(),
-        None => u64_p(p, "item").map(|i| vec![ItemId(i)]).unwrap_or_else(|| s.state.project_selection.clone()),
-    };
+    let items = target_items_p(p, "media.makeOffline")?.unwrap_or_else(|| s.state.project_selection.clone());
     let files: Vec<(ItemId, String)> = items
         .iter()
         .filter_map(|i| match s.project.item(*i).and_then(|it| it.as_media()).map(|m| &m.media) {
@@ -958,9 +960,12 @@ fn offline_all(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"offline": s.offline.missing.iter().map(|i| i.0).collect::<Vec<_>>()}))
 }
 
-/// After a project opens: find missing files and ask for them. Returns how many items miss a
-/// file (`missingMedia`): a proxy out of date is no missing file, and one whose original is being
-/// read anew is out of date only until the read lands.
+/// After a project opens: find missing files and ask for them. Returns `file.open`'s
+/// `missingMedia`: how many items `media.findMissing` lists ([`refresh`]), whatever their status
+/// (`missing`, `offline` for media made offline on purpose, `proxyMissing`), except those listed
+/// only for a proxy out of date (`proxyStale`): that is no file missing, and one whose original is
+/// being read anew is out of date only until the read lands. The prompt and its message count only
+/// the `missing` ones.
 pub fn on_open(s: &mut Session) -> usize {
     let list = refresh(s);
     let refused: Vec<String> =

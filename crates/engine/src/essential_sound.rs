@@ -39,8 +39,13 @@ pub fn targets(s: &Session, p: &Value) -> Vec<ClipId> {
             None => s.state.selection.clone(),
         },
     };
+    audio_clips(s, &sel)
+}
+
+/// The audio clips among `sel` and their linked partners.
+fn audio_clips(s: &Session, sel: &[ClipId]) -> Vec<ClipId> {
     let Some(seq) = s.active_sequence() else { return Vec::new() };
-    let all = with_links(s, &sel);
+    let all = with_links(s, sel);
     seq.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|i| all.contains(&i.id)).map(|i| i.id).collect()
 }
 
@@ -164,7 +169,9 @@ fn set_type(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn clear_type(s: &mut Session, p: &Value) -> Result<Value> {
-    let clips = targets(s, p);
+    // clips that are named must be readable: an unreadable name never clears the selection
+    let named = crate::commands::target_clips_p(s, p, "essentialSound.clearType")?;
+    let clips = audio_clips(s, &named.unwrap_or_else(|| s.state.selection.clone()));
     let n = update(s, "essentialSound.clearType", "Clear Audio Type", None, &clips, |_, e| {
         *e = None;
         Ok(())

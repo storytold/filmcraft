@@ -106,6 +106,7 @@ impl OggSource {
             audio_streams: vec![AudioStreamInfo { sample_rate: rate, channels: channels.max(1), codec: codec.into(), bits_per_sample: None }],
             container: "Ogg".into(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: Some(bytes.0.len()),
         };
         Ok(Self { info, bytes, file, stream, kind })
@@ -130,8 +131,13 @@ impl OggSource {
             d.reset();
             let from = timing.starts.partition_point(|&x| x <= timing.starts[i].saturating_sub(OPUS_PRE_ROLL as i64)).saturating_sub(1);
             for j in from..i {
-                if let Ok(prev) = read(j) {
-                    let _ = d.decode(&prev, 0);
+                match read(j) {
+                    Ok(prev) => {
+                        if let Err(e) = d.decode(&prev, 0) {
+                            log::debug!("stream {}: audio priming packet {j} failed: {e:?}", self.stream);
+                        }
+                    }
+                    Err(e) => log::debug!("stream {}: audio priming packet {j} unreadable: {e:?}", self.stream),
                 }
             }
         }
@@ -373,5 +379,31 @@ mod cut_tests {
         };
         let ratio = rms(-1_536) / rms(0);
         assert!((ratio - 0.5).abs() < 0.05, "-6 dB gain halves the level, got a ratio of {ratio}");
+    }
+
+    /// A packet decode failure after successful progress is returned to the caller, not
+    /// cached as silence: the decoder position is forgotten, and the retry decodes from
+    /// reset state like a fresh source would.
+    #[test]
+    fn a_failed_packet_is_returned_not_cached_and_retries_from_reset() {
+        let bytes: Arc<[u8]> = opus_file(10).into();
+        let src = OggSource::open("fail-once.opus", bytes.clone()).unwrap();
+        let Kind::Opus { state, .. } = &src.kind else { panic!("Opus source") };
+        // Packet 0 decodes first, so the decoder has progress (and a position) to lose.
+        src.audio(0, 960, 48_000).unwrap();
+        {
+            let mut st = state.lock().unwrap();
+            assert_eq!(st.last_decoded, Some(0));
+            st.decoder.as_mut().expect("decoder after packet 0").fail_next_decode();
+        }
+        assert!(src.audio(960, 960, 48_000).is_err(), "the decode failure must reach the caller");
+        {
+            let st = state.lock().unwrap();
+            assert!(!st.packets.contains_key(&1), "the failed packet must not be cached");
+            assert_eq!(st.last_decoded, None, "the decoder position must be forgotten for the retry");
+        }
+        let retried = src.audio(960, 960, 48_000).unwrap();
+        let fresh = OggSource::open("fresh.opus", bytes).unwrap().audio(960, 960, 48_000).unwrap();
+        assert_eq!(retried.channels, fresh.channels, "the retry decodes from reset state, like a fresh source");
     }
 }

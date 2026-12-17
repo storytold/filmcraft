@@ -45,6 +45,32 @@ fn hybrid(s: &Stream, fail_after: usize) -> HybridDecoder {
     HybridDecoder::new(Box::new(Failing { inner, fail_after, fed: 0 }), s.entry.clone(), info)
 }
 
+/// A decoder that gave a stream up part-way is reported with its name and its error. The list
+/// of causes is the process's and bounded: with it full (other tests of this binary), the event
+/// is counted as omitted.
+#[test]
+fn a_mid_stream_failure_is_reported_with_its_reason() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    let Some(path) = named(&ff, FIXTURES[0].0) else { return };
+    let s = read_stream(&path);
+    let reported = || {
+        let d = filmcraft_codecs::hw::hw_declines();
+        let mine = d
+            .causes
+            .iter()
+            .filter(|c| c.mid_stream && c.backend == "stand-in hardware" && c.codec == s.entry.codec.name() && c.reason.contains("session invalidated (test)"));
+        (mine.map(|c| c.count).sum::<u64>(), d.omitted)
+    };
+    let (listed, omitted) = reported();
+    let fallbacks = filmcraft_codecs::hw::hw_stats().fallbacks;
+    let mut d = hybrid(&s, 3);
+    decode_all(&mut d, &s.samples);
+    assert!(!d.is_hardware(), "fell back");
+    assert!(filmcraft_codecs::hw::hw_stats().fallbacks > fallbacks, "counted as before");
+    let (listed_after, omitted_after) = reported();
+    assert!(listed_after > listed || omitted_after > omitted, "the failure is reported with its reason, or as omitted");
+}
+
 #[test]
 fn failures_anywhere_continue_with_the_software_output() {
     let ff = filmcraft_testkit::require_ffmpeg!();

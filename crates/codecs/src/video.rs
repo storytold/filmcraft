@@ -51,6 +51,14 @@ pub trait VideoDecoder: Send {
     fn thread_limited(&self) -> bool {
         false
     }
+    /// Its pictures may differ from our own decoder's by the rounding its format leaves to
+    /// decoders: it was registered with [`crate::register_video_decoder_with_tolerance`]
+    /// (#6446). Requests for exact pictures
+    /// ([`filmcraft_media::cancel::with_exact`]) are never served by it. A decoder does not
+    /// implement this itself: the registration answers for it.
+    fn tolerance(&self) -> bool {
+        false
+    }
 }
 
 /// Worker threads of the H.264 decoders made for background work (thumbnails): a frame-threaded
@@ -58,22 +66,27 @@ pub trait VideoDecoder: Send {
 /// workers already decode different files in parallel.
 const BACKGROUND_H264_THREADS: usize = 2;
 
-/// NAL unit headers of a length-prefixed (avcC / hvcC) sample: the first two bytes of each unit.
-fn nal_headers(sample: &[u8], length_size: usize) -> impl Iterator<Item = (u8, u8)> + '_ {
-    let mut pos = 0usize;
+/// The NAL units of a length-prefixed (avcC / hvcC) sample one at a time, empty ones too, up to the
+/// first that is cut short. For looking something up: [`filmcraft_bitstream::length_prefixed_nals`],
+/// which the decoders need, lists all of them first, and the list of a damaged sample's empty units
+/// is many times the sample's size.
+pub(crate) fn nals(sample: &[u8], length_size: usize) -> impl Iterator<Item = &[u8]> {
+    let mut rest = sample;
     std::iter::from_fn(move || {
-        if length_size == 0 || length_size > 4 || pos + length_size > sample.len() {
+        if !(1..=4).contains(&length_size) {
             return None;
         }
-        let len = sample[pos..pos + length_size].iter().fold(0usize, |a, &b| (a << 8) | b as usize);
-        pos += length_size;
-        if len == 0 || pos + len > sample.len() {
-            return None;
-        }
-        let h = (sample[pos], if len > 1 { sample[pos + 1] } else { 0 });
-        pos += len;
-        Some(h)
+        let (prefix, after) = rest.split_at_checked(length_size)?;
+        let (nal, next) = after.split_at_checked(prefix.iter().fold(0usize, |a, &b| (a << 8) | usize::from(b)))?;
+        rest = next;
+        Some(nal)
     })
+}
+
+/// NAL unit headers of a length-prefixed (avcC / hvcC) sample: the first two bytes of each unit, up
+/// to the first empty one.
+fn nal_headers(sample: &[u8], length_size: usize) -> impl Iterator<Item = (u8, u8)> + '_ {
+    nals(sample, length_size).map_while(|n| Some((*n.first()?, n.get(1).copied().unwrap_or(0))))
 }
 
 /// H.264 (7.4.1): every coded slice (NAL types 1-5) of the access unit has nal_ref_idc 0.
@@ -148,7 +161,7 @@ pub fn vui_color(width: u32, height: u32, primaries: u8, matrix: u8, transfer: u
     if let Some(p) = primaries_from_code(primaries) {
         color.primaries = p;
     }
-    if let Some(m) = filmcraft_color::Matrix::from_code(matrix) {
+    if let Some(m) = crate::stream_color::matrix_from_code(matrix) {
         color.matrix = m;
     }
     if let Some(t) = filmcraft_color::Transfer::from_code(transfer) {
@@ -177,6 +190,44 @@ pub fn hvcc_length_size_and_tid(hvcc: &[u8]) -> (usize, Option<u8>) {
 
 /// A factory returns `None` when it does not handle the entry.
 pub type VideoDecoderFactory = fn(&SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>>;
+
+/// A decoder made by a factory registered with a tolerance
+/// ([`crate::register_video_decoder_with_tolerance`]): the same decoder, answering
+/// [`VideoDecoder::tolerance`] with true.
+pub(crate) struct WithTolerance(pub(crate) Box<dyn VideoDecoder>);
+
+impl VideoDecoder for WithTolerance {
+    fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
+        self.0.decode(sample, pts)
+    }
+    fn flush(&mut self) -> Vec<DecodedFrame> {
+        self.0.flush()
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+    fn intra_only(&self) -> bool {
+        self.0.intra_only()
+    }
+    fn is_random_access(&self, sample: &[u8]) -> Option<bool> {
+        self.0.is_random_access(sample)
+    }
+    fn is_disposable(&self, sample: &[u8]) -> bool {
+        self.0.is_disposable(sample)
+    }
+    fn set_draft(&mut self, on: bool) {
+        self.0.set_draft(on);
+    }
+    fn thread_limited(&self) -> bool {
+        self.0.thread_limited()
+    }
+    fn tolerance(&self) -> bool {
+        true
+    }
+}
 
 /// Motion-JPEG / Photo-JPEG (each sample is a complete JPEG).
 pub struct MjpegDecoder;
@@ -508,15 +559,8 @@ pub struct Vp9Decoder {
 
 /// Colour primaries from an ISO/IEC 23091-2 code.
 pub(crate) fn primaries_from_code(c: u8) -> Option<filmcraft_color::Primaries> {
-    use filmcraft_color::Primaries;
-    match c {
-        1 => Some(Primaries::Bt709),
-        5 => Some(Primaries::Bt601_625),
-        6 => Some(Primaries::Bt601_525),
-        9 => Some(Primaries::Bt2020),
-        12 => Some(Primaries::P3D65),
-        _ => None,
-    }
+    // FilmCraft has historically let the next source supply primaries for code 7.
+    if c == 7 { None } else { filmcraft_color::Primaries::from_code(c) }
 }
 
 impl Vp9Decoder {
@@ -640,7 +684,7 @@ impl Vp8Decoder {
         use filmcraft_frame::{Chroma, PixelData};
         use std::sync::Arc;
         // color_space 0 is BT.601 YUV (RFC 6386 9.2), studio swing; a container's Colour wins
-        let color = filmcraft_color::ColorInfo { matrix: filmcraft_color::Matrix::Bt601, ..filmcraft_color::ColorInfo::REC709 };
+        let color = crate::hw_frame::VP8_COLOR;
         let data = PixelData::Yuv8 { planes: [Arc::new(p.y), Arc::new(p.u), Arc::new(p.v)], chroma: Chroma::C420, alpha: None };
         let frame = VideoFrame { width: p.width, height: p.height, data, color, par: (1, 1), pts: filmcraft_time::Tick::ZERO };
         DecodedFrame { pts: p.pts, frame, draft: false }
@@ -780,7 +824,7 @@ impl VideoDecoder for ProResDecoder {
         // A header that leaves the matrix unspecified gets the one the stream info assumes for
         // the frame's size (BT.601 for SD), as H.264, HEVC, MPEG-2 and APV frames do.
         let mut color = filmcraft_color::ColorInfo { matrix: filmcraft_frame::default_matrix(f.width, f.height), ..filmcraft_color::ColorInfo::REC709 };
-        if let Some(m) = filmcraft_color::Matrix::from_code(f.color.matrix) {
+        if let Some(m) = crate::stream_color::matrix_from_code(f.color.matrix) {
             color.matrix = m;
         }
         if let Some(t) = filmcraft_color::Transfer::from_code(f.color.transfer) {
@@ -834,7 +878,7 @@ pub fn apv_to_video_frame(f: craft_video::apv::Frame) -> VideoFrame {
         }
     };
     let mut color = filmcraft_color::ColorInfo { matrix: filmcraft_frame::default_matrix(f.width, f.height), ..filmcraft_color::ColorInfo::REC709 };
-    if let Some(m) = filmcraft_color::Matrix::from_code(f.color.matrix) {
+    if let Some(m) = crate::stream_color::matrix_from_code(f.color.matrix) {
         color.matrix = m;
     }
     if let Some(t) = filmcraft_color::Transfer::from_code(f.color.transfer) {
@@ -975,8 +1019,10 @@ impl Mpeg2Decoder {
         d
     }
     fn prime(&mut self) {
-        if !self.header.is_empty() {
-            let _ = self.dec.decode(&self.header, 0);
+        if !self.header.is_empty()
+            && let Err(e) = self.dec.decode(&self.header, 0)
+        {
+            log::debug!("MPEG-2 sequence header priming failed: {e:?}");
         }
     }
 }
@@ -1000,7 +1046,7 @@ pub fn mpeg2_to_video_frame(p: craft_video::mpeg2::Picture) -> VideoFrame {
         color.primaries = if info.height == 576 || info.height == 608 { filmcraft_color::Primaries::Bt601_625 } else { filmcraft_color::Primaries::Bt601_525 };
     }
     if let Some((prim, transfer, matrix)) = info.colour {
-        if let Some(m) = filmcraft_color::Matrix::from_code(matrix) {
+        if let Some(m) = crate::stream_color::matrix_from_code(matrix) {
             color.matrix = m;
         }
         if let Some(t) = filmcraft_color::Transfer::from_code(transfer) {
