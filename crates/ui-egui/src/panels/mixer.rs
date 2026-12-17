@@ -194,7 +194,7 @@ pub(crate) fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     };
     // Reserve room for routing, the fader and meter before giving the slot rack space.
     let slot_height = (ui.available_height() - 250.0).clamp(60.0, 160.0);
-    let scroll_id = egui::Id::new("mixer.sharedSlotScroll");
+    let scroll_id = egui::Id::unique("mixer.sharedSlotScroll");
     let slot_scroll = ui.ctx().data(|data| data.get_temp::<f32>(scroll_id).unwrap_or_default());
     let mut cx = Ctx { seq, now: app.session.playhead(), recording: app.session.mixrec.active(), slot_height, slot_scroll, acts: Actions::default() };
     let ids: Vec<u64> = seq.strip_ids().into_iter().filter(|id| !app.ui.mixer_hidden.contains(&id.0)).map(|id| id.0).collect();
@@ -267,7 +267,7 @@ fn run_actions(app: &mut FilmcraftApp, ctx: &egui::Context, acts: Actions) {
 }
 
 fn mixer_slots(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackId) {
-    use craft::ui::contract::{Gap, ShowContainer as _};
+    use craft::ui::contract::{Gap, Show as _, ShowContainer as _};
     use craft::ui::layout_components::Stack;
 
     if !app.ui.mixer_fx_open {
@@ -307,8 +307,8 @@ fn mixer_slots(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: 
     // Only movement beyond that passive clamp can change the shared position.
     let max_offset = (rack.content_size.y - rack.inner_rect.height()).max(0.0);
     let expected = offset.clamp(0.0, max_offset);
-    if (rack.state.offset.y - expected).abs() > 0.5 {
-        cx.slot_scroll = rack.state.offset.y.clamp(0.0, max_offset);
+    if (rack.state.clamped_offset().y - expected).abs() > 0.5 {
+        cx.slot_scroll = rack.state.clamped_offset().y.clamp(0.0, max_offset);
     }
 }
 
