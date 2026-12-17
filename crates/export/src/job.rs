@@ -136,10 +136,11 @@ fn render_batch(
         .map(|fi| {
             let _ = filmcraft_media::optional::take_deferred();
             let frame = pipe.frame_for_encoder(fi, sources, accepts_gpu);
-            if filmcraft_media::pending::take() || filmcraft_media::optional::take_deferred() {
+            let deferred = filmcraft_media::pending::take() || filmcraft_media::optional::take_deferred();
+            if deferred {
                 pending.store(true, Ordering::Relaxed);
             }
-            if let (Some(prepare), Frame::Pixels(rgba, hdr)) = (prepare, &frame) {
+            if !deferred && let (Some(prepare), Frame::Pixels(rgba, hdr)) = (prepare, &frame) {
                 let index = u64::try_from(fi - f0).unwrap_or(u64::MAX);
                 prepare(&EncoderFrame { width: pipe.w, height: pipe.h, rgba, hdr: pipe.float_frames.then_some(hdr.as_slice()), index });
             }

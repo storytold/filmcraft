@@ -27,6 +27,7 @@ fn report_json(r: &filmcraft_interchange::Report) -> Vec<String> {
 }
 
 /// What opening one of a document's media files came to, before the import changes anything.
+#[derive(Clone)]
 enum Opened {
     File(filmcraft_media::SharedSource, filmcraft_project::FileRecord),
     /// The stored path can't be followed to a file (why).
@@ -36,15 +37,10 @@ enum Opened {
 
 /// The media opened by one import attempt that waited for a file still loading (the web build):
 /// its next attempt reuses them instead of reading every file again. Independent imports of the
-/// same project keep separate entries, keyed by their import owner.
+/// same project keep separate entries, keyed by import attempt and document.
 pub(crate) struct Preflight {
     epoch: u64,
-    pub(crate) entries: HashMap<String, PreflightEntry>,
-}
-
-pub(crate) struct PreflightEntry {
-    document: String,
-    opened: HashMap<String, Opened>,
+    pub(crate) entries: HashMap<(String, String), HashMap<String, Opened>>,
 }
 
 fn is_file_media(item: &filmcraft_project::ProjectItem) -> bool {
@@ -87,45 +83,48 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Op
 
 /// [`import`], with `owner` naming the caller's import attempt so independent attempts do not
 /// discard each other's retained preflight. Without an owner, the document path is the owner.
-struct PreparedImport {
-    fragment: filmcraft_project::Project,
+pub(crate) struct PreparedImport {
+    pub(crate) fragment: filmcraft_interchange::Imported,
     extracted: Vec<filmcraft_interchange::ExtractedMedia>,
     report: filmcraft_interchange::Report,
     opts: ImportOptions,
+    format: Format,
     opened: HashMap<String, Opened>,
+    preflight_key: (String, String),
 }
 
-fn prepare_import(s: &mut Session, path: &str, bytes: &[u8], format: Format, owner: Option<&str>) -> Result<PreparedImport> {
+pub(crate) fn prepare_import(s: &mut Session, path: &str, bytes: &[u8], format: Format, owner: Option<&str>) -> Result<PreparedImport> {
     let p = std::path::Path::new(path);
     // A relative document is taken from the working directory, as `doc_path::resolve` takes it.
     // Its media paths then come out absolute, and following them as paths stored in the document
     // doesn't join its folder a second time (#4001).
     let document = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let document_key = document.to_string_lossy().to_string();
     let opts = ImportOptions {
         base_dir: document.parent().map(|d| d.to_string_lossy().to_string()),
         name: p.file_stem().map(|n| n.to_string_lossy().to_string()),
         ..Default::default()
     };
-    let (mut fragment, extracted, report) = match format {
+    let (mut imported, extracted, report) = match format {
         // AAF / OMF may embed audio: it is written next to the document (the media items point
         // there) once the document's other media is known to open
         Format::Aaf | Format::Omf => {
             let r = if format == Format::Aaf { filmcraft_interchange::aaf::import(bytes, &opts) } else { filmcraft_interchange::omf::import(bytes, &opts) };
-            let (mut fragment, extracted, report) = r.map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-            crate::doc_path::absolutize(&mut fragment.project, Some(path), crate::doc_path::FindMedia::of(s));
-            (fragment, extracted, report)
+            let (mut imported, extracted, report) = r.map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+            crate::doc_path::absolutize(&mut imported.project, Some(path), crate::doc_path::FindMedia::of(s));
+            (imported, extracted, report)
         }
         _ => {
-            let (fragment, report) = filmcraft_interchange::import_with(bytes, format, &opts).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-            (fragment, Vec::new(), report)
+            let (imported, report) = filmcraft_interchange::import_with(bytes, format, &opts).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+            (imported, Vec::new(), report)
         }
     };
-    for item in fragment.project.items.values() {
+    for item in imported.project.items.values() {
         if let ItemKind::Sequence(sequence) = &item.kind {
             sequence.settings.validate().map_err(|e| EngineError::Other(format!("{path}: invalid imported sequence settings: {e}")))?;
         }
     }
-    crate::doc_path::absolutize(&mut fragment.project, Some(path), crate::doc_path::FindMedia::of(s));
+    crate::doc_path::absolutize(&mut imported.project, Some(path), crate::doc_path::FindMedia::of(s));
     // Open the document's media before anything is written or changed: a file whose bytes are still
     // being fetched fails the whole import, which the caller repeats once they are there: the files
     // already opened are kept for that next attempt. The sequence is then imported once, and its
@@ -133,13 +132,12 @@ fn prepare_import(s: &mut Session, path: &str, bytes: &[u8], format: Format, own
     // Only a file that opened stays open across attempts: a file that was missing or still loading
     // is looked for again, so one supplied before the next attempt is linked then.
     let owner_key = owner.map(str::to_owned).unwrap_or_else(|| path.to_owned());
+    let preflight_key = (owner_key, document_key);
     let mut opened: HashMap<String, Opened> = HashMap::new();
     let stale = match s.interchange_preflight.as_mut() {
         Some(p) if p.epoch == s.document_epoch => {
-            if let Some(e) = p.entries.remove(&owner_key)
-                && e.document == path
-            {
-                opened = e.opened.into_iter().filter(|(_, opened)| matches!(opened, Opened::File(..))).collect();
+            if let Some(saved) = p.entries.remove(&preflight_key) {
+                opened = saved.into_iter().filter(|(_, opened)| matches!(opened, Opened::File(..))).collect();
             }
             p.entries.is_empty()
         }
@@ -149,11 +147,13 @@ fn prepare_import(s: &mut Session, path: &str, bytes: &[u8], format: Format, own
         s.interchange_preflight = None;
     }
     let mut paths = Vec::new();
-    for (id, item) in &fragment.project.items {
+    let extracted_ids: std::collections::HashSet<ItemId> = extracted.iter().map(|e| e.item).collect();
+    let mut seen_paths = std::collections::HashSet::new();
+    for (id, item) in &imported.project.items {
         if let ItemKind::Media(m) = &item.kind
             && let MediaRef::File { path: mpath } = &m.media
-            && !extracted.iter().any(|e| e.item == *id)
-            && !paths.contains(mpath)
+            && !extracted_ids.contains(id)
+            && seen_paths.insert(mpath.clone())
         {
             paths.push(mpath.clone());
         }
@@ -172,7 +172,7 @@ fn prepare_import(s: &mut Session, path: &str, bytes: &[u8], format: Format, own
                     Ok((src, record)) => Opened::File(src, record),
                     Err(_) if deferred => {
                         let preflight = s.interchange_preflight.get_or_insert_with(|| Preflight { epoch: s.document_epoch, entries: HashMap::new() });
-                        preflight.entries.insert(owner_key, PreflightEntry { document: path.to_owned(), opened });
+                        preflight.entries.insert(preflight_key, opened);
                         return Err(EngineError::Other(format!("{mpath}: {}", crate::media_pool::STILL_LOADING)));
                     }
                     Err(_) => Opened::Unopened,
@@ -182,18 +182,19 @@ fn prepare_import(s: &mut Session, path: &str, bytes: &[u8], format: Format, own
         };
         opened.insert(mpath, outcome);
     }
-    Ok(PreparedImport { fragment, extracted, report, opts, opened })
-}
-
-/// Run an interchange import's preflight without changing the project: used before a `replace`
-/// import installs a fresh project, so a deferred read leaves the open project and its history as
-/// they are. The next attempt reuses the opened media kept by the preflight.
-pub(crate) fn preflight(s: &mut Session, path: &str, bytes: &[u8], format: Format, owner: Option<&str>) -> Result<()> {
-    prepare_import(s, path, bytes, format, owner).map(|_| ())
+    let preflight = s.interchange_preflight.get_or_insert_with(|| Preflight { epoch: s.document_epoch, entries: HashMap::new() });
+    preflight.entries.insert(preflight_key.clone(), opened.clone());
+    Ok(PreparedImport { fragment: imported, extracted, report, opts, format, opened, preflight_key })
 }
 
 pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Format, bin: Option<BinId>, owner: Option<&str>) -> Result<Value> {
-    let PreparedImport { mut fragment, extracted, report, opts, mut opened } = prepare_import(s, path, bytes, format, owner)?;
+    let prepared = prepare_import(s, path, bytes, format, owner)?;
+    import_prepared(s, path, prepared, bin)
+}
+
+/// Apply an interchange import prepared by [`prepare_import`], without reopening its media.
+pub(crate) fn import_prepared(s: &mut Session, path: &str, prepared: PreparedImport, bin: Option<BinId>) -> Result<Value> {
+    let PreparedImport { mut fragment, extracted, report, opts, format, mut opened, preflight_key } = prepared;
     for m in extracted {
         let media = fragment
             .project
@@ -206,13 +207,18 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
         }
         // The embedded audio only now exists: open the WAV written by this import and put it in
         // `opened`, replacing any earlier Unopened result for the same path, so the link loop below
-        // links this item to the file just written.
+        // links this item to the file just written. If it cannot be opened yet, report it offline
+        // without extracting it again.
         s.media.add_stored_paths(std::iter::once(written_path.clone()), Some(path));
-        let (src, record) = s
-            .media
-            .open_file_recorded(&written_path, &*s.services, crate::media_pool::Identify::IfReadable)
-            .map_err(|e| EngineError::Other(format!("{written_path}: {e}")))?;
-        opened.insert(written_path, Opened::File(src, record));
+        match s.media.open_file_recorded(&written_path, &*s.services, crate::media_pool::Identify::IfReadable) {
+            Ok((src, record)) => {
+                opened.insert(written_path, Opened::File(src, record));
+            }
+            Err(e) => {
+                log::warn!("{written_path} is not opened: {e}");
+                opened.insert(written_path, Opened::Unopened);
+            }
+        }
     }
     let before: std::collections::HashSet<ItemId> = s.project.items.keys().copied().collect();
     let name = opts.name.clone().unwrap_or_else(|| format.name().to_string());
@@ -288,6 +294,12 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
         proj.resolve_placed_auto_points(|seq| !before.contains(&seq), |source| !is_file_media(source) || linked.contains_key(&source.id));
         Ok((seqs, linked, offline))
     })?;
+    if let Some(p) = s.interchange_preflight.as_mut() {
+        p.entries.remove(&preflight_key);
+        if p.entries.is_empty() {
+            s.interchange_preflight = None;
+        }
+    }
     s.note_reads(&linked.keys().copied().collect::<Vec<_>>());
     let mut linked_count = 0;
     for (id, (mpath, src)) in linked {

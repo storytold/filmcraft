@@ -1204,10 +1204,25 @@ pub(crate) fn import_label(paths: &[String]) -> String {
     }
 }
 
+/// Prepared interchange imports for a `file.import` with `replace`, kept until the replacement
+/// project is installed.
+struct ReplaceImport {
+    prepared: std::collections::HashMap<String, crate::interchange::PreparedImport>,
+    failed: std::collections::HashSet<String>,
+    errors: Vec<String>,
+}
+
 /// Preflight interchange documents before `file.import` with `replace` installs a new project, so a
-/// deferred read leaves the open project and its undo history unchanged.
-fn preflight_replace_import(s: &mut Session, paths: &[String], owner: Option<&str>) -> Result<()> {
+/// deferred read leaves the open project and its undo history unchanged. Terminal file errors stay
+/// per path and do not block ready siblings.
+fn preflight_replace_import(s: &mut Session, paths: &[String], owner: Option<&str>) -> Result<ReplaceImport> {
+    let mut prepared = std::collections::HashMap::new();
+    let mut failed = std::collections::HashSet::new();
+    let mut errors = Vec::new();
+    let earlier_pending = filmcraft_media::pending::save();
+    let mut deferred: Option<(EngineError, filmcraft_media::pending::Saved)> = None;
     for path in paths {
+        let _ = filmcraft_media::pending::take();
         if crate::project_import::is_project_file(path) {
             continue;
         }
@@ -1215,12 +1230,72 @@ fn preflight_replace_import(s: &mut Session, paths: &[String], owner: Option<&st
         if !ext.as_deref().is_some_and(|e| crate::interchange::EXTENSIONS.contains(&e)) {
             continue;
         }
-        let bytes = s.services.read_file(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+        let bytes = match s.services.read_file(path) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                let error = format!("{path}: {e}");
+                if filmcraft_media::pending::is_set() {
+                    deferred = Some((EngineError::Other(error), filmcraft_media::pending::save()));
+                    break;
+                }
+                failed.insert(path.clone());
+                errors.push(error);
+                continue;
+            }
+        };
+        // Normal import checks captions first, so preflight skips caption files (also TTML saved as `.xml`).
+        if crate::captions::detect(path, &bytes).is_some() {
+            continue;
+        }
         if let Some(fmt) = crate::interchange::detect(path, &bytes) {
-            crate::interchange::preflight(s, path, &bytes, fmt, owner)?;
+            match crate::interchange::prepare_import(s, path, &bytes, fmt, owner) {
+                Ok(prepared_import) => {
+                    prepared.insert(path.clone(), prepared_import);
+                }
+                Err(e) => {
+                    let error = format!("{path}: {e}");
+                    if filmcraft_media::pending::is_set() {
+                        deferred = Some((EngineError::Other(error), filmcraft_media::pending::save()));
+                        break;
+                    }
+                    failed.insert(path.clone());
+                    errors.push(error);
+                }
+            }
         }
     }
-    Ok(())
+    if let Some((error, saved)) = deferred {
+        filmcraft_media::pending::restore(saved);
+        return Err(error);
+    }
+    filmcraft_media::pending::restore(earlier_pending);
+    Ok(ReplaceImport { prepared, failed, errors })
+}
+
+/// Whether a completed path of a deferred import still belongs to the open project.
+fn completed_current(s: &Session, part: &Value) -> bool {
+    let mut ids: Vec<u64> = part
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .chain(part.get("sequences").and_then(Value::as_array).into_iter().flatten())
+        .filter_map(Value::as_u64)
+        .collect();
+    ids.extend(part.get("imageSequences").and_then(Value::as_array).into_iter().flatten().filter_map(|q| q.get("item").and_then(Value::as_u64)));
+    let lifetimes = part.get("lifetimes").and_then(Value::as_object);
+    for id in ids {
+        if s.project.item(ItemId(id)).is_none() {
+            return false;
+        }
+        if let Some(map) = lifetimes {
+            let Some(expected) = map.get(&id.to_string()).and_then(Value::as_u64) else { return false };
+            if s.item_lifetime(ItemId(id)) != expected {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// `file.import`'s work on `paths`, with the ingest and transcription they start.
@@ -1230,9 +1305,17 @@ fn import_paths(
     paths: Vec<String>,
     bin: Option<filmcraft_project::BinId>,
     image_sequence_rate: Option<FrameRate>,
+    replace: Option<ReplaceImport>,
 ) -> Result<Value> {
     let mut ids = Vec::new();
     let mut errors = Vec::new();
+    let (mut prepared, mut failed) = match replace {
+        Some(r) => {
+            errors.extend(r.errors);
+            (r.prepared, r.failed)
+        }
+        None => (std::collections::HashMap::new(), std::collections::HashSet::new()),
+    };
     let mut sequences = Vec::new();
     let mut reports = Vec::new();
     let mut image_sequences = Vec::new();
@@ -1254,7 +1337,16 @@ fn import_paths(
     let detect = !as_sequence && s.prefs.media.import_image_sequences && paths.len() == 1;
     for path in paths {
         let tracked_path = path.clone();
+        if failed.remove(&path) {
+            continue;
+        }
         if let Some(part) = completed.get(&path) {
+            if !completed_current(s, part) {
+                if let Some(owner_id) = owner.as_deref() {
+                    s.abandon_interchange_preflight_for(owner_id);
+                }
+                return Err(EngineError::Other(format!("{path}: import canceled: an earlier completed item was undone")));
+            }
             let take = |key: &str| part.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
             ids.extend(take("items").iter().filter_map(Value::as_u64));
             errors.extend(take("errors").iter().filter_map(Value::as_str).map(str::to_owned));
@@ -1274,6 +1366,14 @@ fn import_paths(
                     reports.push(r);
                 }
                 Err(e) => errors.push(e.to_string()),
+            }
+        } else if let Some(prepared_import) = prepared.remove(&path) {
+            match crate::interchange::import_prepared(s, &path, prepared_import, bin) {
+                Ok(r) => {
+                    sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
+                    reports.push(r);
+                }
+                Err(e) => errors.push(format!("{path}: {e}")),
             }
         } else if (as_sequence && !crate::media_browser::is_document(&path)) || (detect && detect_image_sequence(s, &path)) {
             // So does a timeline document or a caption file: neither is a frame.
@@ -1336,7 +1436,16 @@ fn import_paths(
             let _ = filmcraft_media::pending::take();
         }
         fresh_ids.extend_from_slice(&ids[before.0..]);
-        if !deferred && errors.len() == before.1 && owner.is_some() {
+        let committed =
+            ids.len() > before.0 || sequences.len() > before.2 || reports.len() > before.3 || image_sequences.len() > before.4 || preset_names.len() > before.5;
+        if committed && errors.len() == before.1 && owner.is_some() {
+            let mut lifetimes = serde_json::Map::new();
+            let mut done_ids: Vec<u64> = ids[before.0..].to_vec();
+            done_ids.extend(sequences[before.2..].iter().filter_map(Value::as_u64));
+            done_ids.extend(image_sequences[before.4..].iter().filter_map(|q| q.get("item").and_then(Value::as_u64)));
+            for id in done_ids {
+                lifetimes.insert(id.to_string(), json!(s.item_lifetime(ItemId(id))));
+            }
             completed.insert(
                 tracked_path,
                 json!({
@@ -1346,6 +1455,7 @@ fn import_paths(
                     "documents": reports[before.3..].to_vec(),
                     "imageSequences": image_sequences[before.4..].to_vec(),
                     "presets": preset_names[before.5..].to_vec(),
+                    "lifetimes": lifetimes,
                 }),
             );
         }
@@ -2132,14 +2242,15 @@ fn build() -> Vec<CommandSpec> {
             let image_sequence_rate = fps_p(p, "file.import")?;
             // `force` only matters with `replace`; the replaced project's snapshot is in the answer
             let mut snapshot = Value::Null;
+            let mut replace = None;
             if bool_p(p, "replace").unwrap_or(false) {
-                preflight_replace_import(s, &paths, p.get("importId").and_then(Value::as_str))?;
+                replace = Some(preflight_replace_import(s, &paths, p.get("importId").and_then(Value::as_str))?);
                 let name = s.project.name.clone();
                 let replaced = s.execute("file.newProject", json!({ "name": name, "force": bool_p(p, "force").unwrap_or(false) }))?;
                 snapshot = replaced["snapshot"].clone();
             }
             let label = import_label(&paths);
-            let mut out = s.one_undo_step(&label, |s| import_paths(s, p, paths, bin, image_sequence_rate))?;
+            let mut out = s.one_undo_step(&label, |s| import_paths(s, p, paths, bin, image_sequence_rate, replace))?;
             if !snapshot.is_null() {
                 out["snapshot"] = snapshot;
             }

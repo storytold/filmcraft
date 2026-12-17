@@ -114,11 +114,11 @@ impl FilmcraftApp {
         let name = format!("thumb-{}-{}-{}", item.0, frame, width);
         // The texture may outlive the decoded image. Reusing the exact upload
         // avoids scheduling another decode after eviction from the frame cache.
+        let uploaded_provisional = self.textures.get(&name).is_some_and(|(_, _, provisional, _)| *provisional);
         if self.texture_key(&name) == Some(key) {
-            // A provisional upload must give way once the final frame for this key is ready;
+            // A provisional upload must be re-requested until the final frame for this key is ready;
             // a final upload keeps the shortcut even after its decoded frame was evicted.
-            let uploaded_provisional = self.textures.get(&name).is_some_and(|(_, _, provisional, _)| *provisional);
-            if !uploaded_provisional || !self.frames.is_ready(&key) {
+            if !uploaded_provisional {
                 self.thumb_touched(ctx, &name);
                 return self.texture_existing(&name);
             }
@@ -131,7 +131,9 @@ impl FilmcraftApp {
         {
             return self.thumbnail_stale(ctx, &name);
         }
-        if let Some(img) = self.frames.get(&key) {
+        if (!uploaded_provisional || self.frames.is_ready(&key))
+            && let Some(img) = self.frames.get(&key)
+        {
             let id = self.texture_for(ctx, &name, key, &img);
             self.thumb_touched(ctx, &name);
             return Some((id, egui::vec2(img.w as f32, img.h as f32)));

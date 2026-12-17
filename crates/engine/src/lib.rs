@@ -689,6 +689,10 @@ pub struct Session {
     /// can tell a media edit from fields that changed and changed back.
     media_edits: std::collections::HashMap<filmcraft_project::ItemId, u64>,
     media_edit_seq: u64,
+    /// Per item: a generation that changes when its media identity changes or history restores
+    /// another item with the same id, so deferred work cannot act on a successor.
+    item_lifetimes: std::collections::HashMap<filmcraft_project::ItemId, u64>,
+    item_lifetime_seq: u64,
     pub saved_revision: u64,
     pub path: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -880,6 +884,7 @@ impl Session {
         self.interchange_preflight = None;
         self.import_progress.clear();
         self.media_edits.clear();
+        self.item_lifetimes.clear();
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.folder = None;
@@ -899,6 +904,8 @@ impl Session {
             import_progress: std::collections::HashMap::new(),
             media_edits: std::collections::HashMap::new(),
             media_edit_seq: 0,
+            item_lifetimes: std::collections::HashMap::new(),
+            item_lifetime_seq: 0,
             saved_revision: 1,
             path: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1149,11 +1156,40 @@ impl Session {
         self.media_edits.insert(item, self.media_edit_seq);
     }
 
+    /// The current lifetime of `item`; changes when its media changes or an undo/redo restores
+    /// another item under the same id.
+    pub fn item_lifetime(&self, item: filmcraft_project::ItemId) -> u64 {
+        self.item_lifetimes.get(&item).copied().unwrap_or(0)
+    }
+
+    /// Bump the lifetime of media items added, removed or changed between `before` and the project.
+    fn note_item_lifetimes(&mut self, before: &Project) {
+        let mut ids: Vec<_> = before.items.keys().chain(self.project.items.keys()).copied().collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let changed: Vec<_> = ids
+            .into_iter()
+            .filter(|id| match (before.item(*id), self.project.item(*id)) {
+                (None, None) => false,
+                (Some(old), Some(new)) => match (old.as_media(), new.as_media()) {
+                    (Some(old), Some(new)) => old != new,
+                    (None, None) => false,
+                    _ => true,
+                },
+                _ => true,
+            })
+            .collect();
+        for id in changed {
+            self.item_lifetime_seq = self.item_lifetime_seq.wrapping_add(1);
+            self.item_lifetimes.insert(id, self.item_lifetime_seq);
+        }
+    }
+
     pub fn abandon_interchange_preflight_for(&mut self, owner: &str) {
         self.import_progress.remove(owner);
         let empty = match self.interchange_preflight.as_mut() {
             Some(p) => {
-                p.entries.remove(owner);
+                p.entries.retain(|(attempt, _), _| attempt != owner);
                 p.entries.is_empty()
             }
             None => false,
@@ -1422,6 +1458,7 @@ impl Session {
         }
         let old = std::mem::replace(&mut self.project, Arc::new(p));
         self.note_transcript_changes(&old);
+        self.note_item_lifetimes(&old);
         // in `one_undo_step`, only the project from before its first edit is kept
         if self.history.one_step_from.is_none_or(|n| self.history.undo.len() <= n) {
             self.history.undo.push((label.to_string(), old, self.command_origin.clone(), display_only.then(|| DisplayPeer(Arc::downgrade(&self.project)))));
@@ -1455,6 +1492,7 @@ impl Session {
         self.drop_orphan_transitions(&mut p);
         let before = std::mem::replace(&mut self.project, Arc::new(p));
         self.note_transcript_changes(&before);
+        self.note_item_lifetimes(&before);
         self.state = st;
         self.drop_stale_gap();
         self.bump();
@@ -1542,6 +1580,7 @@ impl Session {
         self.history.merge_key = None;
         let previous = std::mem::replace(&mut self.project, to.project);
         self.note_transcript_changes(&previous);
+        self.note_item_lifetimes(&previous);
         self.take_latest_reads();
         self.fix_media_after_history_change(None, &previous);
         self.state = to.state;
@@ -1572,6 +1611,7 @@ impl Session {
         if let Some(prev) = earliest {
             let cur = std::mem::replace(&mut self.project, prev);
             self.note_transcript_changes(&cur);
+            self.note_item_lifetimes(&cur);
             self.take_latest_reads();
             self.fix_media_after_history_change(None, &cur);
             self.history.merge_key = None;
@@ -1653,6 +1693,7 @@ impl Session {
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, snapshot);
         self.note_transcript_changes(&cur);
+        self.note_item_lifetimes(&cur);
         // A display-only step can reuse frames while both snapshots still match. A newer media
         // read or an edit outside the history may have replaced either of them.
         let restored = display_peer.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&cur)).map(|_| DisplayPeer(Arc::downgrade(&self.project)));

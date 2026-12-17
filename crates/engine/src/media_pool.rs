@@ -281,7 +281,7 @@ pub struct MediaPool {
     use_proxies: AtomicBool,
     /// Per monitor item: the failing source, its media root and root generation (see
     /// [`Self::monitor_source`]).
-    failures: Arc<Mutex<HashMap<ItemId, FailingSource>>>,
+    failures: Arc<Mutex<HashMap<(ItemId, usize), FailingSource>>>,
     /// Openers tried before the built-in ones (MP4/MOV + codecs register here).
     pub openers: RwLock<Vec<Opener>>,
     /// Media and proxy paths that came from a document, with that document's path (see
@@ -763,17 +763,19 @@ impl MediaPool {
         self.failures
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&item)
-            .is_some_and(|f| f.generation == self.generation(f.root) && f.count >= DAMAGED_AFTER)
+            .iter()
+            .any(|((i, _), f)| *i == item && f.generation == self.generation(f.root) && f.count >= DAMAGED_AFTER)
     }
 
     /// Whether the currently resolved original of `item` reached [`DAMAGED_AFTER`] failures.
     fn original_damaged(&self, p: &Project, item: ItemId, services: &dyn Services) -> bool {
         let Some((original, root, generation)) = self.full_res_source_with_generation(p, item, services) else { return false };
-        let key = Arc::as_ptr(&original) as *const () as usize;
-        self.failures.lock().unwrap_or_else(PoisonError::into_inner).get(&item).is_some_and(|f| {
-            f.source == key && f.root == root && f.generation == generation && f.generation == self.generation(root) && f.count >= DAMAGED_AFTER
-        })
+        let source = Arc::as_ptr(&original) as *const () as usize;
+        self.failures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(item, source))
+            .is_some_and(|f| f.root == root && f.generation == generation && f.generation == self.generation(root) && f.count >= DAMAGED_AFTER)
     }
 
     /// Whether the cached original of `item` reached [`DAMAGED_AFTER`] failures, without opening
@@ -781,13 +783,13 @@ impl MediaPool {
     pub fn original_damaged_cached(&self, p: &Project, item: ItemId) -> bool {
         let Some(root) = p.resolve_media(item).map(|(root, _, _)| root) else { return false };
         let Some(original) = self.cached(root) else { return false };
-        let key = Arc::as_ptr(&original) as *const () as usize;
+        let source = Arc::as_ptr(&original) as *const () as usize;
         let generation = self.generation(root);
         self.failures
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&item)
-            .is_some_and(|f| f.source == key && f.root == root && f.generation == generation && f.count >= DAMAGED_AFTER)
+            .get(&(item, source))
+            .is_some_and(|f| f.root == root && f.generation == generation && f.count >= DAMAGED_AFTER)
     }
 
     /// The proxy the monitors show for `item` in place of its original: the original is recorded
@@ -1586,7 +1588,6 @@ pub const DAMAGED_AFTER: u32 = 3;
 /// its proxy count apart: a proxy that decodes keeps showing while the original stays damaged.
 #[derive(Clone, Copy)]
 struct FailingSource {
-    source: usize,
     root: ItemId,
     generation: u64,
     count: u32,
@@ -1601,7 +1602,7 @@ struct DamagedAsSlate {
     /// The root's generation when this source was handed to the monitor: a failure recorded
     /// against another generation belongs to a file the root no longer names.
     generation: u64,
-    failures: Arc<Mutex<HashMap<ItemId, FailingSource>>>,
+    failures: Arc<Mutex<HashMap<(ItemId, usize), FailingSource>>>,
 }
 
 impl DamagedAsSlate {
@@ -1622,28 +1623,24 @@ impl MediaSource for DamagedAsSlate {
             return r;
         }
         let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-        let source = self.source_key();
+        let key = (self.item, self.source_key());
         match r {
             Ok(f) => {
                 // Only a frame of the source that was failing, at its current generation, clears
                 // the count: an older generation's success cannot clear a newer damage record, and
                 // a proxy that decodes says nothing about the original's damaged frames.
-                if let Some(failing) = failures.get(&self.item)
-                    && failing.root == self.root
-                    && (failing.generation <= self.generation)
-                    && (failing.source == source || failing.generation < self.generation)
-                {
-                    failures.remove(&self.item);
+                if failures.get(&key).is_some_and(|failing| failing.generation <= self.generation) {
+                    failures.remove(&key);
                 }
                 Ok(f)
             }
             Err(MediaError::Decode(_) | MediaError::Io(_)) if !filmcraft_media::pending::is_set() => {
-                if failures.get(&self.item).is_some_and(|f| f.root != self.root || f.generation > self.generation) {
+                if failures.get(&key).is_some_and(|f| f.generation > self.generation) {
                     return r;
                 }
-                let failing = failures.entry(self.item).or_insert(FailingSource { source, root: self.root, generation: self.generation, count: 0 });
-                if failing.source != source || failing.root != self.root || failing.generation != self.generation {
-                    *failing = FailingSource { source, root: self.root, generation: self.generation, count: 0 };
+                let failing = failures.entry(key).or_insert(FailingSource { root: self.root, generation: self.generation, count: 0 });
+                if failing.root != self.root || failing.generation != self.generation {
+                    *failing = FailingSource { root: self.root, generation: self.generation, count: 0 };
                 }
                 failing.count = failing.count.saturating_add(1);
                 if failing.count >= DAMAGED_AFTER {
@@ -1664,14 +1661,10 @@ impl MediaSource for DamagedAsSlate {
         }
         match r {
             Ok(f) => {
-                let source = self.source_key();
+                let key = (self.item, self.source_key());
                 let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-                if let Some(failing) = failures.get(&self.item)
-                    && failing.root == self.root
-                    && (failing.generation <= self.generation)
-                    && (failing.source == source || failing.generation < self.generation)
-                {
-                    failures.remove(&self.item);
+                if failures.get(&key).is_some_and(|failing| failing.generation <= self.generation) {
+                    failures.remove(&key);
                 }
                 Ok(f)
             }

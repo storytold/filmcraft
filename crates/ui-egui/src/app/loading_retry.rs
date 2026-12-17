@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use craft::ui::dialog::DialogId;
 use filmcraft_project::{FileRecord, ItemId, MediaIdentity, MediaRef};
 use serde_json::Value;
 use web_time::Instant;
@@ -41,6 +42,11 @@ pub(crate) struct LoadingRetry {
     /// Per named item: the media edit generation when the retry was queued, so a later attach or
     /// detach invalidates it even if the media fields return to their earlier values.
     media_edits: Vec<(u64, u64)>,
+    /// Per named item: the item lifetime when the retry was queued, so an undo/reimport with the
+    /// same id invalidates it even if the media fields match.
+    item_lifetimes: Vec<(u64, u64)>,
+    /// The Link Media dialog instance this retry belongs to, if any.
+    dialog: Option<DialogId>,
     /// When the command stops being tried again.
     deadline: Instant,
     /// The `Session::document_epoch` the command was asked in, for a command that names items of that
@@ -65,7 +71,7 @@ impl FilmcraftApp {
     /// by this run), it runs again on a later frame instead of reporting the error; `then` gets the
     /// final result. Other errors and successes reach `then` at once.
     pub fn execute_when_loaded(&mut self, command: &str, params: Value, then: impl FnOnce(&mut FilmcraftApp, Result<Value, String>) + Send + 'static) {
-        self.queue_loading(command, params, false, LOADING_RETRY_TIMEOUT, Box::new(then));
+        self.queue_loading(None, command, params, false, None, LOADING_RETRY_TIMEOUT, Box::new(then));
     }
 
     /// [`Self::execute_when_loaded`] for a command that names items of the open document: when another
@@ -76,7 +82,20 @@ impl FilmcraftApp {
         params: Value,
         then: impl FnOnce(&mut FilmcraftApp, Result<Value, String>) + Send + 'static,
     ) {
-        self.queue_loading(command, params, true, LOADING_RETRY_TIMEOUT, Box::new(then));
+        self.queue_loading(None, command, params, true, None, LOADING_RETRY_TIMEOUT, Box::new(then));
+    }
+
+    /// [`Self::execute_in_document_when_loaded`] bound to one Link Media dialog instance: the
+    /// command runs and delivers its result only while that dialog stays open.
+    pub fn execute_in_dialog_when_loaded(
+        &mut self,
+        ctx: &egui::Context,
+        command: &str,
+        params: Value,
+        dialog: DialogId,
+        then: impl FnOnce(&mut FilmcraftApp, Result<Value, String>) + Send + 'static,
+    ) {
+        self.queue_loading(Some(ctx), command, params, true, Some(dialog), LOADING_RETRY_TIMEOUT, Box::new(then));
     }
 
     fn item_media_state(&self, id: u64) -> Option<ItemMediaState> {
@@ -90,11 +109,22 @@ impl FilmcraftApp {
         })
     }
 
-    fn queue_loading(&mut self, command: &str, params: Value, in_document: bool, timeout: Duration, then: Then) {
+    fn queue_loading(
+        &mut self,
+        ctx: Option<&egui::Context>,
+        command: &str,
+        params: Value,
+        in_document: bool,
+        dialog: Option<DialogId>,
+        timeout: Duration,
+        then: Then,
+    ) {
         let document = in_document.then_some(self.session.document_epoch);
         let media = if in_document { named_items(&params).into_iter().map(|id| (id, self.item_media_state(id))).collect() } else { Vec::new() };
         let media_edits =
             if in_document { named_items(&params).into_iter().map(|id| (id, self.session.media_edit_generation(ItemId(id)))).collect() } else { Vec::new() };
+        let item_lifetimes =
+            if in_document { named_items(&params).into_iter().map(|id| (id, self.session.item_lifetime(ItemId(id)))).collect() } else { Vec::new() };
         if in_document {
             let items = named_items(&params);
             if !items.is_empty() {
@@ -110,27 +140,39 @@ impl FilmcraftApp {
         }
         let id = self.next_loading_id;
         self.next_loading_id = self.next_loading_id.wrapping_add(1);
-        self.run_loading_attempt(LoadingRetry {
-            id,
-            command: command.to_owned(),
-            params,
-            deadline: Instant::now() + timeout,
-            document,
-            media,
-            media_edits,
-            status: None,
-            last_error: None,
-            then,
-        });
+        self.run_loading_attempt(
+            LoadingRetry {
+                id,
+                command: command.to_owned(),
+                params,
+                deadline: Instant::now() + timeout,
+                document,
+                media,
+                media_edits,
+                item_lifetimes,
+                dialog,
+                status: None,
+                last_error: None,
+                then,
+            },
+            ctx,
+        );
     }
 
-    fn run_loading_attempt(&mut self, mut retry: LoadingRetry) {
+    fn run_loading_attempt(&mut self, mut retry: LoadingRetry, ctx: Option<&egui::Context>) {
         if retry.document.is_some_and(|epoch| epoch != self.session.document_epoch) {
             self.answer_loading(retry, Err(tl!("Nothing attached: another project opened meanwhile").to_string()));
             return;
         }
+        if let (Some(ctx), Some(dialog)) = (ctx, retry.dialog)
+            && !crate::panels::media_dialogs::link_dialog_open(ctx, dialog)
+        {
+            self.answer_loading(retry, Err(tl!("Not done: the dialog closed").to_string()));
+            return;
+        }
         if retry.media.iter().any(|(id, state)| self.item_media_state(*id).as_ref() != state.as_ref())
             || retry.media_edits.iter().any(|(id, edit)| self.session.media_edit_generation(ItemId(*id)) != *edit)
+            || retry.item_lifetimes.iter().any(|(id, lifetime)| self.session.item_lifetime(ItemId(*id)) != *lifetime)
         {
             self.answer_loading(retry, Err(tl!("Not done: the clip's media changed while waiting").to_string()));
             return;
@@ -148,6 +190,12 @@ impl FilmcraftApp {
         let result = self.session.execute(&retry.command, retry.params.clone()).map_err(|e| e.to_string());
         let deferred = filmcraft_media::pending::take();
         filmcraft_media::pending::restore(earlier);
+        if let (Some(ctx), Some(dialog)) = (ctx, retry.dialog)
+            && !crate::panels::media_dialogs::link_dialog_open(ctx, dialog)
+        {
+            self.answer_loading(retry, Err(tl!("Not done: the dialog closed").to_string()));
+            return;
+        }
         match result {
             Err(e) if deferred && e.contains(filmcraft_engine::media_pool::STILL_LOADING) && Instant::now() < retry.deadline => {
                 // The first deferral puts up the status. A later one never writes over a newer message,
@@ -194,7 +242,7 @@ impl FilmcraftApp {
             return;
         }
         for retry in std::mem::take(&mut self.loading_retries) {
-            self.run_loading_attempt(retry);
+            self.run_loading_attempt(retry, Some(ctx));
         }
         if !self.loading_retries.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(50));
