@@ -738,8 +738,9 @@ fn snap_to_frame(m: Tick, target: &TrackItem, rate: FrameRate) -> Tick {
     let offset = if target.reverse { target.source_out() - m - Tick(1) } else { m - target.source_in };
     let t = target.start + Tick((offset.0 as f64 / speed).round() as i64);
     let mut snapped = rate.snap_nearest(t);
-    // a key inside the clip stays on one of its frames: the nearest boundary can be the clip's end
-    if (target.start..target.end()).contains(&t) {
+    // a key inside the clip's media stays on one of its frames: the nearest boundary can be the clip's end, and so can
+    // a reversed offset rounded at another speed. Judged on the media time, before that rounding.
+    if (target.source_in..target.source_out()).contains(&m) {
         snapped = snapped.clamp(target.start, rate.snap(target.end() - Tick(1)).max(target.start));
     }
     target.moving_source_time_at(snapped)
@@ -759,10 +760,12 @@ fn sort_keeping_last(keys: &mut Vec<Keyframe>) {
 }
 
 /// Where a preset keyframe at `rel` lands on `target`: re-timed per the preset's mode, and a
-/// *Scale* time (a proportion of the clip, so usually between frames) moved to the nearest frame.
+/// *Scale* time (a proportion of the clip, so usually between frames) moved to the nearest frame. A clip that
+/// holds its filters evaluates effects only at the held time, so a key exactly there stays there.
 fn place_keyframe(rel: Tick, p: &EffectPreset, target: &TrackItem, rate: FrameRate) -> Tick {
     let m = retime(rel, p.keyframes, p.source_duration, target);
-    if p.keyframes == KeyframeMode::Scale { snap_to_frame(m, target, rate) } else { m }
+    let held = target.hold_filters && target.frame_hold == Some(m);
+    if p.keyframes == KeyframeMode::Scale && !held { snap_to_frame(m, target, rate) } else { m }
 }
 
 /// Scale geometric parameter values to fit target sequence dimensions.

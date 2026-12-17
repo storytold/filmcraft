@@ -188,6 +188,124 @@ fn scale_preset_onto_a_short_clip_keeps_keys_inside_and_the_later_value() {
     assert_eq!(keys.last().map(|k| k.value.clone()), Some(ParamValue::Float(10.0)), "the last key is kept: {keys:?}");
 }
 
+fn set(s: &mut Session, c: ClipId, change: impl FnOnce(&mut TrackItem)) {
+    s.edit_sequence("test", |q, _, _| {
+        change(q.find_item_mut(c).unwrap().1);
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// The first frame of `it` where Add/Remove Keyframe addresses media time `m`, if any.
+fn frame_reaching(it: &TrackItem, frame: Tick, m: Tick) -> Option<Tick> {
+    (0..).map(|i| it.start + frame * i).take_while(|t| *t < it.end()).find(|t| it.effect_time_at(*t) == m)
+}
+
+/// Saves a Scale preset `name` from clip `a` with a Gaussian Blur keyed at each `(timeline time, blurriness)`.
+fn save_scale_blur(s: &mut Session, a: ClipId, name: &str, keys: &[(Tick, f64)]) {
+    s.state.selection = vec![a];
+    s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+    s.set_playhead(keys[0].0);
+    s.execute("effects.toggleAnimation", json!({"clip": a.0, "effect": "gaussian_blur", "param": "blurriness", "time": keys[0].0.0})).unwrap();
+    for (t, v) in keys {
+        s.execute("effects.setParam", json!({"clip": a.0, "effect": "gaussian_blur", "param": "blurriness", "value": v, "time": t.0})).unwrap();
+    }
+    let ai = item(s, a).effects.iter().position(|e| e.effect == "gaussian_blur").unwrap();
+    assert_eq!(item(s, a).effects[ai].param("blurriness").unwrap().keyframes.len(), keys.len());
+    s.execute("presets.save", json!({"clip": a.0, "name": name, "keyframes": "scale", "effects": [ai]})).unwrap();
+}
+
+/// Applies preset `name` to clip `b` with `command` and returns the index of the blur it put there.
+fn apply_blur_preset(s: &mut Session, b: ClipId, name: &str, command: &str) -> usize {
+    if command == "presets.applyEffect" {
+        s.state.selection = vec![b];
+        s.execute("effects.apply", json!({"effect": "gaussian_blur"})).unwrap();
+        let bi = item(s, b).effects.iter().rposition(|e| e.effect == "gaussian_blur").unwrap();
+        s.execute(command, json!({"clip": b.0, "index": bi, "preset": name})).unwrap();
+    } else {
+        s.execute(command, json!({"preset": name, "clips": [b.0]})).unwrap();
+    }
+    item(s, b).effects.iter().rposition(|e| e.effect == "gaussian_blur").unwrap()
+}
+
+/// With Hold Filters on, effects are evaluated only at the held time. A Scale key that lands exactly there keeps its
+/// time, so the held value is the key's and Add/Remove Keyframe removes it; the other keys still go onto frames, so
+/// they can be removed once Hold Filters is off.
+#[test]
+fn scale_preset_keeps_a_key_at_the_held_time_of_a_clip_holding_filters() {
+    for command in ["presets.apply", "presets.applyEffect"] {
+        let (mut s, clips) = demo();
+        let (a, b) = (clips[0], clips[2]);
+        let rate = s.active_sequence().unwrap().settings.frame_rate;
+        let frame = rate.frame_duration();
+        let ia = item(&s, a);
+        save_scale_blur(&mut s, a, "held", &[(ia.start, 0.0), (ia.start + frame, 80.0), (ia.start + frame * 2, 0.0)]);
+        let la = media_len(&ia);
+        // B is half as long as A, so A's second frame scales to a time between two frames of B; B holds that time
+        set(&mut s, b, |it| it.duration = rate.snap(Tick(la.0 / 2)));
+        let h = retime(ia.moving_source_time_at(ia.start + frame) - ia.source_in, KeyframeMode::Scale, la, &item(&s, b));
+        let ib = item(&s, b);
+        let shown = ib.start + (h - ib.source_in);
+        assert_ne!(rate.snap_nearest(shown), shown, "{command}: the held key lies between two frames of B");
+        set(&mut s, b, |it| {
+            it.frame_hold = Some(h);
+            it.hold_filters = true;
+        });
+
+        let bi = apply_blur_preset(&mut s, b, "held", command);
+        let prm = item(&s, b).effects[bi].param("blurriness").unwrap().clone();
+        assert_eq!(prm.keyframes.len(), 3, "{command}: {:?}", prm.keyframes);
+        assert_eq!(prm.value_at(h), ParamValue::Float(80.0), "{command}: the hold shows the preset's held key");
+        s.set_playhead(ib.start + frame * 3);
+        let r = s.execute("effects.addKeyframe", json!({"clip": b.0, "effect": bi, "param": "blurriness"})).unwrap();
+        assert_eq!(r["added"], json!(false), "{command}: Add/Remove on the hold removes the held key");
+        s.undo();
+
+        set(&mut s, b, |it| it.hold_filters = false);
+        let it = item(&s, b);
+        for k in prm.keyframes.iter().filter(|k| k.time != h) {
+            let t = frame_reaching(&it, frame, k.time).unwrap_or_else(|| panic!("{command}: no frame reaches the key at {:?}", k.time));
+            s.set_playhead(t);
+            let r = s.execute("effects.addKeyframe", json!({"clip": b.0, "effect": bi, "param": "blurriness"})).unwrap();
+            assert_eq!(r["added"], json!(false), "{command}: with Hold Filters off the key at {:?} is removed", k.time);
+        }
+    }
+}
+
+/// On a reversed clip the key at the preset's start lands on the clip's last frame and Add/Remove Keyframe reaches it,
+/// also at 200 %, where the reversed offset halves to the clip's end.
+#[test]
+fn scale_preset_keys_on_a_reversed_clip_are_reachable_at_any_speed() {
+    for speed in [1.0, 2.0] {
+        let (mut s, clips) = demo();
+        let (a, b) = (clips[0], clips[2]);
+        let rate = s.active_sequence().unwrap().settings.frame_rate;
+        let frame = rate.frame_duration();
+        set(&mut s, a, |it| it.duration = secs(2.0));
+        let ia = item(&s, a);
+        save_scale_blur(&mut s, a, "rev", &[(ia.start, 20.0), (ia.start + secs(1.0), 40.0)]);
+        set(&mut s, b, |it| {
+            it.duration = secs(1.0);
+            it.speed = speed;
+            it.reverse = true;
+        });
+        let ib = item(&s, b);
+        let bi = apply_blur_preset(&mut s, b, "rev", "presets.apply");
+
+        let keys = item(&s, b).effects[bi].param("blurriness").unwrap().keyframes.clone();
+        assert_eq!(keys.len(), 2, "{speed}: {keys:?}");
+        for k in &keys {
+            let t = frame_reaching(&ib, frame, k.time).unwrap_or_else(|| panic!("{speed}: no frame reaches the key at {:?}: {keys:?}", k.time));
+            if k.value == ParamValue::Float(20.0) {
+                assert_eq!(t, rate.snap(ib.end() - Tick(1)), "{speed}: the preset's start shows on the reversed clip's last frame");
+            }
+            s.set_playhead(t);
+            let r = s.execute("effects.addKeyframe", json!({"clip": b.0, "effect": bi, "param": "blurriness"})).unwrap();
+            assert_eq!(r["added"], json!(false), "{speed}: Add/Remove at {t:?} removes the key at {:?}", k.time);
+        }
+    }
+}
+
 #[test]
 fn apply_effect_replaces_that_effect_in_place() {
     let (mut s, clips) = demo();
