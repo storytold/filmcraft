@@ -111,8 +111,9 @@ impl FilmcraftApp {
         filmcraft_media::pending::restore(earlier);
         match result {
             Err(e) if deferred && e.contains(filmcraft_engine::media_pool::STILL_LOADING) && Instant::now() < retry.deadline => {
-                // The first deferral puts up the status. A later one never writes over a newer message.
-                if retry.status.is_none() {
+                // The first deferral puts up the status. A later one never writes over a newer message,
+                // but it reclaims an empty status once the previous owner has cleared it.
+                if retry.status.is_none() || (self.status_owner.is_none() && self.ui.status.is_empty()) {
                     let name = retry
                         .params
                         .get("path")

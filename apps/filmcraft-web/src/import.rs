@@ -93,16 +93,19 @@ async fn prewarm(path: &str, size: u64) {
 async fn import_path(path: String, bin: u64) -> Result<Value, String> {
     let epoch = on_ui(|w, _| w.app.session.document_epoch).await;
     for _ in 0..2000 {
-        if on_ui(|w, _| w.app.session.document_epoch).await != epoch {
-            return Err(format!("{path}: another project opened meanwhile"));
-        }
         let p = path.clone();
-        let (r, pending) = on_ui(move |w, _| {
+        let (r, pending, stale) = on_ui(move |w, _| {
+            if w.app.session.document_epoch != epoch {
+                return (Err(format!("{p}: another project opened meanwhile")), false, true);
+            }
             let _ = filmcraft_media::pending::take();
             let r = w.app.session.execute("file.import", json!({"paths": [p], "bin": bin})).map_err(|e| e.to_string());
-            (r, filmcraft_media::pending::take())
+            (r, filmcraft_media::pending::take(), false)
         })
         .await;
+        if stale {
+            return r;
+        }
         let failed = match &r {
             Ok(v) => v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()),
             Err(_) => true,
@@ -113,12 +116,22 @@ async fn import_path(path: String, bin: u64) -> Result<Value, String> {
         }
         if failed {
             // A terminal failure leaves no import to resume: release what it opened.
-            on_ui(|w, _| w.app.session.abandon_interchange_preflight()).await;
+            on_ui(move |w, _| {
+                if w.app.session.document_epoch == epoch {
+                    w.app.session.abandon_interchange_preflight();
+                }
+            })
+            .await;
         }
         return r;
     }
     // The import is abandoned: the media the engine opened for it belongs to no document work.
-    on_ui(|w, _| w.app.session.abandon_interchange_preflight()).await;
+    on_ui(move |w, _| {
+        if w.app.session.document_epoch == epoch {
+            w.app.session.abandon_interchange_preflight();
+        }
+    })
+    .await;
     Err(format!("{path}: timed out loading the file"))
 }
 
