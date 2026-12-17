@@ -1,7 +1,7 @@
 //! Keyboard shortcuts: defaults, presets, conflicts, panel scope, twins, files.
 
 use super::*;
-use crate::shortcuts::{CommandInfo, DroppedKey, Shortcuts};
+use crate::shortcuts::{AVID_PRESET, CommandInfo, DEFAULT_PRESET, DroppedKey, PREMIERE_PRESET, Shortcuts};
 use craft::keymap::{Active, Chord, CommandRef, Lookup, Platform, Trigger};
 use serde_json::json;
 
@@ -689,6 +689,53 @@ fn write_profiles(dir: &std::path::Path, sets: &[(&str, &[(&str, &[&str])])]) {
     }
     std::fs::create_dir_all(dir.join("Keyboard Shortcuts")).unwrap();
     std::fs::write(dir.join("Keyboard Shortcuts").join("profiles.json"), serde_json::to_vec(&profiles).unwrap()).unwrap();
+}
+
+#[test]
+fn effect_controls_frame_keys_preserve_loaded_scoped_shortcuts() {
+    let dir = tempfile::tempdir().unwrap();
+    write_profiles(dir.path(), &[("Legacy", &[("playhead.nextEdit", &["Left"])])]);
+    let path = dir.path().join("Keyboard Shortcuts").join("profiles.json");
+    let saved = std::fs::read_to_string(&path).unwrap();
+    let scoped = saved.replace("\"Left\"", "\"Effect Controls: Left\"");
+    assert_ne!(saved, scoped);
+    let profiles: craft::keymap::Profiles = serde_json::from_str(&scoped).unwrap();
+    let before = serde_json::to_vec_pretty(&profiles).unwrap();
+    std::fs::write(&path, &before).unwrap();
+
+    let mut shortcuts = Shortcuts::new();
+    shortcuts.set_dir(dir.path());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    let projected = |s: &Shortcuts| s.keymap_for(Platform::current()).with_overrides((*s.overrides_for_current()).clone());
+    let scoped_step = |s: &Shortcuts, id: &str, key: &str| {
+        projected(s)
+            .bindings(&CommandRef::new(id))
+            .iter()
+            .any(|b| b.scope.as_ref().is_some_and(|scope| scope.as_str() == "Effect Controls") && b.trigger == Trigger::parse(key).unwrap())
+    };
+    let runs = |s: &Shortcuts, key: &str| match projected(s).lookup(&Chord::parse(key).unwrap(), false, &Active::panel("Effect Controls")) {
+        Lookup::Run(c) => Some(c.id),
+        _ => None,
+    };
+    assert_eq!(runs(&shortcuts, "Left").as_deref(), Some("playhead.nextEdit"));
+    assert!(!scoped_step(&shortcuts, "playhead.stepBack", "Left"));
+    assert_eq!(runs(&shortcuts, "Right").as_deref(), Some("playhead.stepForward"));
+    assert!(scoped_step(&shortcuts, "playhead.stepForward", "Right"));
+    shortcuts.clear("playhead.nextEdit", None, None).unwrap();
+    assert_eq!(runs(&shortcuts, "Left").as_deref(), Some("playhead.stepBack"));
+    assert!(scoped_step(&shortcuts, "playhead.stepBack", "Left"));
+    shortcuts.clear("playhead.stepBack", None, None).unwrap();
+    assert_ne!(runs(&shortcuts, "Left").as_deref(), Some("playhead.stepBack"));
+    assert!(!scoped_step(&shortcuts, "playhead.stepBack", "Left"));
+    for preset in [DEFAULT_PRESET, PREMIERE_PRESET] {
+        shortcuts.load_preset(preset).unwrap();
+        assert_eq!(runs(&shortcuts, "Left").as_deref(), Some("playhead.stepBack"));
+        assert_eq!(runs(&shortcuts, "Right").as_deref(), Some("playhead.stepForward"));
+        assert!(scoped_step(&shortcuts, "playhead.stepBack", "Left"));
+        assert!(scoped_step(&shortcuts, "playhead.stepForward", "Right"));
+    }
+    shortcuts.load_preset(AVID_PRESET).unwrap();
+    assert_ne!(runs(&shortcuts, "Left").as_deref(), Some("playhead.stepBack"));
 }
 
 fn lost(set: &str, command: &str, keys: &str, runs: &str) -> DroppedKey {

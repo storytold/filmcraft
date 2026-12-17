@@ -798,6 +798,25 @@ impl Shortcuts {
     fn refresh(&mut self) {
         self.revision += 1;
         let mut merged = self.keymap.overrides().clone();
+        // Give the ordinary frame keys a focused Effect Controls route only
+        // when the effective keymap still assigns them to the app-wide step.
+        // Keep this projection out of the editable and persisted profiles.
+        for (id, key) in [("playhead.stepBack", "Left"), ("playhead.stepForward", "Right")] {
+            if merged.get(id).is_some() {
+                continue;
+            }
+            let command = CommandRef::new(id);
+            let trigger = Trigger::parse(key).unwrap();
+            let bindings = self.keymap.bindings(&command);
+            if !bindings.iter().any(|b| b.trigger == trigger && b.scope.as_ref().is_none_or(Scope::is_app))
+                || !matches!(self.keymap.lookup(&trigger.chord, false, &Active::panel("Effect Controls")), Lookup::Run(ref winner) if winner.id == id)
+            {
+                continue;
+            }
+            let mut texts: Vec<String> = bindings.iter().map(|b| b.text(&Scope::app())).collect();
+            texts.push(format!("Effect Controls: {key}"));
+            merged.insert(id, texts);
+        }
         for (key, texts) in self.fixed.iter() {
             merged.insert(key, texts.to_vec());
         }

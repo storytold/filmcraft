@@ -72,6 +72,66 @@ impl Driver {
     }
 }
 
+/// Unconsumed arrows step the same playhead from either panel. A focused
+/// numeric editor keeps its arrows until the edit is committed.
+#[test]
+fn effect_controls_arrows_step_without_stealing_numeric_caret() {
+    use filmcraft_ui_egui::dock::PanelKind;
+
+    let mut d = Driver::with_session(demo_session());
+    d.ok("ui.set", json!({"workspace": "Effects"}));
+    d.frames(4);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = &seq["video"][0]["items"][0];
+    let id = clip["clip"].as_u64().unwrap();
+    let middle = clip["start"].as_i64().unwrap() + clip["duration"].as_i64().unwrap() / 2;
+    d.exec("timeline.select", json!({"clips": [id]}));
+    d.exec("playhead.set", json!({"time": middle}));
+    d.frames(4);
+
+    d.click("panel.tab.Timeline");
+    let start = d.app().session.playhead();
+    d.key("Right");
+    let next = d.app().session.playhead();
+    assert!(next > start);
+    d.key("Left");
+    assert_eq!(d.app().session.playhead(), start);
+
+    d.click("panel.tab.EffectControls");
+    d.click("effectControls.ruler");
+    d.exec("playhead.set", json!({"time": start.0}));
+    d.frames(2);
+    assert_eq!(d.app().ui.focused, PanelKind::EffectControls);
+    d.key("Right");
+    assert_eq!(d.app().session.playhead(), next, "the panel body also steps");
+    d.key("Left");
+    assert_eq!(d.app().session.playhead(), start);
+    d.click("effectControls.effect.motion");
+    assert_eq!(d.app().ui.focused, PanelKind::EffectControls);
+    d.key("Right");
+    assert_eq!(d.app().session.playhead(), next);
+    d.key("Left");
+    assert_eq!(d.app().session.playhead(), start);
+
+    d.click("effectControls.motion.position.x");
+    d.key("Ctrl+A");
+    d.ok("ui.type", json!({"text": "123"}));
+    d.frames(2);
+    d.key("Left");
+    assert_eq!(d.app().session.playhead(), start, "Left belongs to the numeric editor");
+    d.key("Right");
+    assert_eq!(d.app().session.playhead(), start, "Right belongs to the numeric editor");
+    d.key("Enter");
+    let item = d.app().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(id)).unwrap().1;
+    assert!(matches!(item.effect("motion").unwrap().param("position").unwrap().value_at(item.source_time_at(start)),
+        filmcraft_project::ParamValue::Vec2(p) if (p.x - 123.0).abs() < 0.01));
+    d.key("Right");
+    assert_eq!(d.app().session.playhead(), start, "the committed field retains keyboard focus");
+    d.click("effectControls.effect.motion");
+    d.key("Right");
+    assert_eq!(d.app().session.playhead(), next, "stepping resumes after commit");
+}
+
 #[test]
 fn premiere_table_has_no_dangling_ids_or_new_conflicts() {
     use craft::ui::runtime::commands::{CommandRef, CommandSet as _};
