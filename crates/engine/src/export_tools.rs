@@ -926,7 +926,8 @@ fn folder_names(s: &Session, path: &str) -> Vec<String> {
 ///   ([`export_version::next_number`]), stepped up until every file the export writes is free
 ///   ([`output_files`]). Taken is a name on disk or with the host, one a queued export holds (`claims`)
 ///   and one this session gave out before ([`ExportQueue::given`]: an export that has not written
-///   its file yet). So an automatic number never writes over a file.
+///   its file yet). So an automatic number never writes over a file. `queueing`, it is made only where no file is
+///   ([`only_new_queue_path`]).
 /// - `versionNumber: n`: that number as it is. On a file that is there the result carries a
 ///   warning, as the export replaces it; `queueing`, a file another queued export holds is refused.
 /// - No `versionNumber`: the Media setting switches the automatic number on where the app names the
@@ -948,6 +949,13 @@ fn versioned_path(s: &Session, p: &Value, cmd: &str, settings: &ExportSettings, 
     let number = match ask {
         VersionAsk::Typed(number) => number,
         _ => {
+            let queued;
+            let path = if queueing {
+                queued = only_new_queue_path(s, p, cmd, path)?;
+                queued.as_str()
+            } else {
+                path
+            };
             let (stem, extension) = export_version::stem_and_extension(&name);
             let names = folder_names(s, path);
             let first = export_version::next_number(names.iter().map(String::as_str), stem, extension.unwrap_or(""));
@@ -1201,7 +1209,7 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
         if !it.started && s.export_queue.given.iter().any(|(_, item)| *item == Some(it.id)) {
             let made = output_files(&settings, &settings.path).into_iter().find(|file| version_taken(s, file));
             match made.map_or_else(|| create_only_new(s, &mut settings), |file| Err(made_while_waiting(&file))) {
-                Ok(on) => exclusive = on,
+                Ok(()) => exclusive = true,
                 Err(error) => {
                     let x = &mut s.export_queue.items[i];
                     x.status = QueueStatus::Failed;
@@ -1243,16 +1251,49 @@ fn made_while_waiting(path: &str) -> String {
     format!("{} was made while the export waited in the queue; it is left as it is", file_name(path))
 }
 
+/// The host makes an export's files in `dir` only where none is ([`ExportSettings::exclusive_output`]): on disk always
+/// (the file is created new), on a host that holds the exports where it can add a file that way (not the browser's
+/// project storage, `/opfs`).
+fn makes_only_new(s: &Session, dir: &Path) -> bool {
+    !s.services.export_in_memory() || s.services.exclusive_writes(&dir.to_string_lossy())
+}
+
+/// The folder for exports that make their files only where none is, when none was given: `dir`, or the host's
+/// downloads folder (`/exports`) where it cannot make them that way in `dir` ([`makes_only_new`]).
+fn only_new_default_dir(s: &Session, dir: PathBuf) -> PathBuf {
+    if makes_only_new(s, &dir) { dir } else { PathBuf::from("/exports") }
+}
+
+/// Why `folder` cannot hold an export with an automatic version number ([`makes_only_new`]).
+fn no_only_new(folder: &Path) -> String {
+    format!("{} cannot hold an export with an automatic version number: it does not support creating files exclusively", folder.display())
+}
+
+/// The path of a queued export with an automatic version number, which is made only where no file is
+/// ([`create_only_new`]): where the host cannot do that, the name the app picked goes to its downloads folder, as a
+/// bin export's does ([`only_new_default_dir`]), and a `path` given there is refused.
+fn only_new_queue_path(s: &Session, p: &Value, cmd: &str, path: &str) -> Result<String> {
+    let folder = Path::new(path).parent().unwrap_or(Path::new(""));
+    if makes_only_new(s, folder) {
+        return Ok(path.to_owned());
+    }
+    if str_p(p, "path").is_some() {
+        return Err(bad(cmd, no_only_new(folder)));
+    }
+    Ok(only_new_default_dir(s, folder.to_path_buf()).join(file_name(path)).to_string_lossy().into_owned())
+}
+
 /// Have the export of `settings` make its files only where no file is ([`ExportSettings::exclusive_output`]): on disk
 /// its own file is made here, so a file there now fails the export before it starts, and the others (caption file,
-/// OP-Atom channel files) as it writes them; a host that holds the exports adds each file only if it has none. Returns
-/// whether it does: not on a host that cannot add a file that way, where the check before this one is all there is.
-fn create_only_new(s: &Session, settings: &mut ExportSettings) -> std::result::Result<bool, String> {
+/// OP-Atom channel files) as it writes them; a host that holds the exports adds each file only if it has none. A host
+/// that cannot add a file that way in the folder fails the export ([`makes_only_new`]).
+fn create_only_new(s: &Session, settings: &mut ExportSettings) -> std::result::Result<(), String> {
     let path = settings.path.clone();
     let folder = Path::new(&path).parent().filter(|folder| !folder.as_os_str().is_empty());
     if s.services.export_in_memory() {
-        if !s.services.exclusive_writes(&folder.map(|folder| folder.to_string_lossy().into_owned()).unwrap_or_default()) {
-            return Ok(false);
+        let folder = folder.unwrap_or(Path::new(""));
+        if !makes_only_new(s, folder) {
+            return Err(no_only_new(folder));
         }
     } else {
         if let Some(folder) = folder {
@@ -1268,7 +1309,7 @@ fn create_only_new(s: &Session, settings: &mut ExportSettings) -> std::result::R
         settings.output_file = Some(Arc::new(file));
     }
     settings.exclusive_output = true;
-    Ok(true)
+    Ok(())
 }
 
 fn queue_item_p(s: &Session, p: &Value, cmd: &str) -> Result<usize> {

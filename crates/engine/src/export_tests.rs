@@ -2226,6 +2226,86 @@ fn a_queued_automatic_version_is_created_only_where_no_file_is() {
     assert_eq!(queue(&mut s)[0]["status"], json!("done"), "{:?}", queue(&mut s));
 }
 
+/// Files of a host like the browser's: it holds the exports itself and adds a file only if none is there, except in
+/// its project storage (`/opfs`), where it cannot. `written` are files written over whatever was there.
+#[derive(Default)]
+struct BrowserFiles {
+    written: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    created: std::sync::Mutex<std::collections::BTreeSet<String>>,
+}
+
+impl crate::Services for BrowserFiles {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        if self.created.lock().unwrap().contains(path) { Ok(b"file".to_vec()) } else { Err(std::io::ErrorKind::NotFound.into()) }
+    }
+    fn write_file(&self, path: &str, _: &[u8]) -> std::io::Result<()> {
+        self.written.lock().unwrap().insert(path.to_owned());
+        Ok(())
+    }
+    fn write_file_new(&self, path: &str, _: &[u8]) -> std::io::Result<()> {
+        if !self.created.lock().unwrap().insert(path.to_owned()) {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
+        }
+        Ok(())
+    }
+    fn exclusive_writes(&self, dir: &str) -> bool {
+        dir != "/opfs" && !dir.starts_with("/opfs/")
+    }
+    fn export_in_memory(&self) -> bool {
+        true
+    }
+    fn list_dir(&self, _dir: &str) -> Option<std::io::Result<Vec<String>>> {
+        Some(Ok(Vec::new()))
+    }
+}
+
+/// A browser session whose project is saved in its project storage, with one sequence of sound.
+fn browser_session(host: std::sync::Arc<BrowserFiles>) -> Session {
+    let mut s = Session::new(host);
+    s.execute("file.newSequence", json!({"name": "Host", "fps": 25, "width": 16, "height": 16, "video": 0, "audio": 1})).unwrap();
+    s.path = Some("/opfs/projects/Movie.fcproj".into());
+    s
+}
+
+/// A queued export with an automatic version number is made only where no file is, which the browser cannot do in its
+/// project storage. Named by the app beside a project kept there, it goes to the downloads folder instead, as a bin
+/// export does, and is made there only where no file is.
+#[test]
+fn a_queued_automatic_version_beside_a_project_in_browser_storage_goes_to_the_downloads() {
+    let host = std::sync::Arc::new(BrowserFiles::default());
+    let mut s = browser_session(host.clone());
+    let added = s.execute("export.queue.add", short_wav(json!({"versionNumber": true}))).unwrap();
+    let path = added["items"][0]["path"].as_str().unwrap().to_string();
+    assert_eq!(Path::new(&path).parent(), Some(Path::new("/exports")), "{added}");
+    assert!(added["items"][0]["versionNumber"].is_u64(), "{added}");
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert_eq!(queue(&mut s)[0]["status"], json!("done"), "{:?}", queue(&mut s));
+    assert!(host.created.lock().unwrap().contains(&path), "made only where none is: {:?}", host.created.lock().unwrap());
+    assert!(host.written.lock().unwrap().is_empty(), "written over: {:?}", host.written.lock().unwrap());
+}
+
+/// A `path` in the browser's project storage for a queued automatic version is refused when it is added, with the
+/// reason, and nothing is queued: the export could write over a file made there after the check. A typed number and no
+/// number are queued there as before.
+#[test]
+fn a_queued_automatic_version_into_browser_storage_is_refused() {
+    let host = std::sync::Arc::new(BrowserFiles::default());
+    let mut s = browser_session(host);
+    for path in ["/opfs/renders/clip.wav", "/opfs/renders/"] {
+        let e = s.execute("export.queue.add", wav(path.into(), json!({"versionNumber": true}))).unwrap_err().to_string();
+        assert!(e.contains("/opfs/renders") && e.contains("exclusively"), "{path}: {e}");
+    }
+    assert!(queue(&mut s).is_empty());
+    for version in [json!(4), json!(false)] {
+        let added = s.execute("export.queue.add", wav("/opfs/renders/clip.wav".into(), json!({"versionNumber": version}))).unwrap();
+        let path = added["items"].as_array().unwrap().last().unwrap()["path"].as_str().unwrap().to_string();
+        assert!(path.starts_with("/opfs/renders/"), "{version}: {added}");
+    }
+    let plain = s.execute("export.queue.add", short_wav(json!({}))).unwrap();
+    let path = plain["items"].as_array().unwrap().last().unwrap()["path"].as_str().unwrap().to_string();
+    assert!(path.starts_with("/opfs/projects/"), "no number, the app's own name stays beside the project: {plain}");
+}
+
 /// A bin export holds its file's plain name; a queued export of that name with a version number writes another file,
 /// so it is queued.
 #[test]
