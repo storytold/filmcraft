@@ -276,3 +276,40 @@ fn a_slide_between_two_frames_keeps_the_picture_on_frames() {
         }
     }
 }
+
+/// At a rate whose frames are not whole ticks (23 fps), a roll or slide of a picture by whole frames lands its cut on
+/// the frame asked for, counted from where the cut stands: a frame length rounded to ticks, added to a frame, can end
+/// one tick short of the next frame or past it.
+#[test]
+fn rolls_and_slides_land_on_frames_at_a_rate_whose_frames_are_not_whole_ticks() {
+    let rate = filmcraft_time::FrameRate::new(23, 1);
+    let three = |s: &mut Session| -> [(ClipId, ClipId); 3] {
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.execute("file.newSequence", json!({"name": "Roll", "video": 1, "audio": 1})).unwrap();
+        let seq = s.state.active_sequence.unwrap();
+        std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().settings.frame_rate = rate;
+        let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+        for n in 0..3 {
+            s.execute("timeline.place", json!({"item": item.0, "frame": 23 * n, "sourceIn": rate.tick_of(23).0, "duration": rate.tick_of(23).0})).unwrap();
+        }
+        let q = s.active_sequence().unwrap();
+        std::array::from_fn(|n| (q.video_tracks[0].items[n].id, q.audio_tracks[0].items[n].id))
+    };
+    // the picture at the sequence start slides one frame later
+    let mut s = Session::default();
+    let [(v0, _), ..] = three(&mut s);
+    s.execute("timeline.slide", json!({"clip": v0.0, "deltaFrames": 1})).unwrap();
+    assert_eq!(range(&s, v0).0, rate.tick_of(1), "the picture at the start slides onto frame 1");
+    for frames in [1, -1] {
+        let mut s = Session::default();
+        let [_, (v1, a1), _] = three(&mut s);
+        s.execute("timeline.slide", json!({"clip": v1.0, "deltaFrames": frames})).unwrap();
+        assert_eq!(range(&s, v1).0, rate.tick_of(23 + frames), "{frames}: the picture slides onto the frame asked for");
+        assert_eq!(range(&s, a1).0, range(&s, v1).0, "{frames}: the sound slides with it");
+        let mut s = Session::default();
+        let [(v0, _), (v1, a1), _] = three(&mut s);
+        s.execute("timeline.roll", json!({"left": v0.0, "right": v1.0, "deltaFrames": frames})).unwrap();
+        assert_eq!(range(&s, v1).0, rate.tick_of(23 + frames), "{frames}: the cut rolls onto the frame asked for");
+        assert_eq!(range(&s, a1).0, range(&s, v1).0, "{frames}: the sound's cut rolls with it");
+    }
+}

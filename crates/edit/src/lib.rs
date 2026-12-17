@@ -27,7 +27,7 @@ pub mod transitions;
 use std::collections::{HashMap, HashSet};
 
 use filmcraft_project::{ClipId, ItemId, Sequence, Track, TrackId, TrackItem, TrackKind, Transition, TransitionAlign, TransitionId};
-use filmcraft_time::{Tick, TimeRange};
+use filmcraft_time::{FrameRate, Tick, TimeRange};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EditError {
@@ -1225,10 +1225,10 @@ pub fn slide_items(seq: &mut Sequence, clips: &[ClipId], delta: Tick, ctx: &mut 
     // A picture in the group stands on frames: a delta asked between two frames, or a partner's limit between two
     // frames (sound trimmed apart with Alt), stops the whole group on the frame inside it, so the picture and the
     // neighbours' cuts stay on the grid.
-    let frame = seq.settings.frame_rate.frame_duration();
-    let picture = clips.iter().any(|c| seq.find_item(*c).and_then(|(t, _)| seq.track(t)).is_some_and(|t| t.kind != TrackKind::Audio));
-    if picture && frame > Tick::ZERO {
-        d = Tick(d.0 / frame.0 * frame.0);
+    let picture =
+        clips.iter().find_map(|c| seq.find_item(*c).filter(|(t, _)| seq.track(*t).is_some_and(|t| t.kind != TrackKind::Audio)).map(|(_, it)| it.start));
+    if let Some(at) = picture {
+        d = whole_frames_from(seq.settings.frame_rate, at, d);
         // a clip whose limit does not shrink with the delta (an Out already past its media) would move by another
         // amount: then nothing moves, so the group keeps its sync
         for c in clips {
@@ -1243,6 +1243,19 @@ pub fn slide_items(seq: &mut Sequence, clips: &[ClipId], delta: Tick, ctx: &mut 
         }
     }
     Ok(d)
+}
+
+/// `delta` cut toward zero to whole frames of `rate`, counted from `at`: an edge at `at` that stands on a frame lands on
+/// a frame, also at a rate whose frames are not whole ticks (there a frame length rounded to ticks, added to a frame,
+/// can end a tick off the next one). An edge between two frames moves by whole frame lengths.
+pub fn whole_frames_from(rate: FrameRate, at: Tick, delta: Tick) -> Tick {
+    if rate.snap(at) == at {
+        let to = at.0.saturating_add(delta.0);
+        // the frame furthest from `at` inside the delta: at or before `to` going later, at or after it going earlier
+        let f = if delta.0 >= 0 { rate.frame_at(Tick(to)) } else { rate.frame_at(Tick(to.saturating_sub(1))).saturating_add(1) };
+        return Tick(rate.tick_of(f).0.saturating_sub(at.0));
+    }
+    if delta.0 < 0 { -rate.snap(Tick(delta.0.saturating_neg())) } else { rate.snap(delta) }
 }
 
 /// How far `clip` can rate-stretch on `edge` without overlapping a neighbour or going shorter than
