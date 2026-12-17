@@ -1,5 +1,7 @@
 //! Shot-code schemes and stable allocation. Codes are owned by the editorial team;
 //! allocation never rewrites an existing code. Settings are portable JSON files.
+use std::io::{self, Write};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -192,14 +194,38 @@ impl Scheme {
     }
 }
 
-fn scheme(p: &Value, cmd: &str) -> Result<Scheme> {
-    let s: Scheme = serde_json::from_value(p.clone()).map_err(|e| bad(cmd, e.to_string()))?;
-    s.validate().map_err(|e| bad(cmd, e))?;
-    // The portable representation emitted by encode must be accepted by decode.
-    let encoded = serde_json::to_string_pretty(&s).map_err(|e| bad(cmd, e.to_string()))?;
-    if encoded.len() > MAX_SCHEME_BYTES {
-        return Err(bad(cmd, "encoded scheme exceeds the portable size limit"));
+// Refuse a write before it can grow the destination beyond the portable limit.
+struct LimitedWriter<W> {
+    inner: W,
+    remaining: usize,
+}
+
+impl<W: Write> Write for LimitedWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > self.remaining {
+            return Err(io::Error::other("scheme exceeds the portable size limit"));
+        }
+        let written = self.inner.write(bytes)?;
+        self.remaining -= written;
+        Ok(written)
     }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn limited_writer<W>(inner: W) -> LimitedWriter<W> {
+    LimitedWriter { inner, remaining: MAX_SCHEME_BYTES }
+}
+
+fn scheme(p: &Value, cmd: &str) -> Result<Scheme> {
+    // Check the borrowed input before deserializing any owned strings.
+    serde_json::to_writer(limited_writer(io::sink()), p).map_err(|e| bad(cmd, e.to_string()))?;
+    let s = Scheme::deserialize(p).map_err(|e| bad(cmd, e.to_string()))?;
+    s.validate().map_err(|e| bad(cmd, e))?;
+    // Check the exact portable representation without materializing it.
+    serde_json::to_writer_pretty(limited_writer(io::sink()), &s).map_err(|e| bad(cmd, e.to_string()))?;
     Ok(s)
 }
 
@@ -212,7 +238,10 @@ pub(crate) fn decode(_: &mut Session, p: &Value) -> Result<Value> {
 
 pub(crate) fn encode(_: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "shotCodes.encodeScheme";
-    let value = serde_json::to_string_pretty(&scheme(&p["scheme"], cmd)?).map_err(|e| bad(cmd, e.to_string()))?;
+    let s = scheme(&p["scheme"], cmd)?;
+    let mut out = limited_writer(Vec::new());
+    serde_json::to_writer_pretty(&mut out, &s).map_err(|e| bad(cmd, e.to_string()))?;
+    let value = String::from_utf8(out.inner).map_err(|e| bad(cmd, e.to_string()))?;
     Ok(json!({"json": value}))
 }
 
@@ -285,6 +314,16 @@ mod tests {
         assert!(s.allocate(ns, Some("SHOW-E01-0010"), Some("SHOW-E01-0011"), &[], 1).is_err());
         assert!(s.allocate(ns, None, None, &[used[0].clone(), used[0].clone()], 1).is_err());
         assert_eq!(s.allocate(ns, Some(&used[2]), None, &used, 1).unwrap(), ["SHOW-E01-0030"]);
+    }
+
+    #[test]
+    fn limited_writer_refuses_over_budget_before_writing() {
+        let mut out = LimitedWriter { inner: Vec::new(), remaining: 3 };
+        out.write_all(b"ab").unwrap();
+        assert!(out.write_all(b"cd").is_err());
+        assert_eq!(out.inner, b"ab");
+        out.write_all(b"c").unwrap();
+        assert_eq!(out.inner, b"abc");
     }
 
     #[test]
