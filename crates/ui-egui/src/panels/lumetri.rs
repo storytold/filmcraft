@@ -486,9 +486,10 @@ fn curve_graph(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, cu
     let (id, label, hue_family) = curve;
     let (clip, idx) = target;
     let points = e.param(id).and_then(|p| p.value.as_curve()).unwrap_or_default();
-    super::curve_editor::show(ui, points, (id, label, hue_family), format!("lumetri.curve.{id}"), |event, points| {
+    super::curve_editor::show(ui, points, (id, label, hue_family), format!("lumetri.curve.{id}"), |event| {
+        let points = event.value().cloned().unwrap_or_else(|| points.to_vec());
         let key = format!("param:{}:{idx}:{id}", clip.0);
-        if let Err(err) = crate::value_edit::run(app, event, "effects.setParam", json!({"clip": clip.0, "effect": idx, "param": id, "value": points}), &key) {
+        if let Err(err) = crate::value_edit::run(app, &event, "effects.setParam", json!({"clip": clip.0, "effect": idx, "param": id, "value": points}), &key) {
             app.ui.status = err;
         }
     });

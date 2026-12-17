@@ -3,13 +3,7 @@
 use craft::behavior::EditEvent;
 
 /// Show an editable graph without rounding stored coordinates of untouched points.
-pub(super) fn show(
-    ui: &mut egui::Ui,
-    stored: &[[f32; 2]],
-    curve: (&str, &str, bool),
-    key: String,
-    mut changed: impl FnMut(&EditEvent<craft::imaging::ui::curve::Curve>, Vec<[f32; 2]>),
-) {
+pub(super) fn show(ui: &mut egui::Ui, stored: &[[f32; 2]], curve: (&str, &str, bool), key: String, mut changed: impl FnMut(EditEvent<Vec<[f32; 2]>>)) {
     let (id, label, hue_family) = curve;
     use craft::imaging::ui::curve::{Curve, CurveChannel, CurveDomain, CurveGraph, CurvePlot, CurveSampler};
     use craft::imaging::ui::histogram::ChannelColor;
@@ -46,15 +40,17 @@ pub(super) fn show(
     }
     // As wide as the panel, and as tall up to its size role's cap (`size.plot.grown`).
     let output = graph.show(ui);
-    for event in &output.edit.events {
-        let value = event.value().unwrap_or(&curve);
-        let points: Vec<_> = value
-            .points()
-            .unwrap_or_default()
-            .iter()
-            .map(|p| shown.iter().find(|(level, _)| level == p).map_or([p[0] / LEVELS, p[1] / LEVELS], |(_, stored)| *stored))
-            .collect();
-        changed(event, points);
+    for event in output.edit.events {
+        // Map every carried value, including the gesture's original value, so the
+        // shared edit path retains Begin/Update/Commit/Cancel semantics.
+        changed(event.map(|value| {
+            value
+                .points()
+                .unwrap_or_default()
+                .iter()
+                .map(|p| shown.iter().find(|(level, _)| level == p).map_or([p[0] / LEVELS, p[1] / LEVELS], |(_, stored)| *stored))
+                .collect()
+        }));
     }
 }
 
