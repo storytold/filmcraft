@@ -68,7 +68,7 @@ whole interface, one PR) at ~4–8 h per language for the catalog plus tests.
 | *Other shipped:* Swedish | sv | 3,581 (100%) | as Spanish | Latin (bundled fonts, å ä ö) | not recorded; welcome | partial | review |
 | *Other shipped:* Turkish | tr | 3,590 (same entries as Spanish, plus the macOS Settings item) | as Spanish | Latin (bundled fonts) | not recorded; welcome | partial | review |
 | *Other shipped:* Bosnian | bs | 3,749 (every entry of the other catalogs) | as Spanish | Latin (bundled fonts) | AI-assisted, not yet native-reviewed; welcome | partial | review |
-| *Other shipped:* Tamil | ta | 3,790 (every Swedish entry, the Slip Monitor's five, and 51 added on 2026-12-17) | as Spanish | Tamil script: a craft-fonts `Taml` face or an installed Tamil font (Nirmala UI, Tamil Sangam MN, Noto Sans Tamil, Lohit Tamil, Latha…); without one the interface stays in English | most entries from the craft-i18n Tamil catalog, 161 AI-assisted; reviewed in the running app by native speakers (Radhika and Mohan Raj, 2026-11-15); the 5 Slip Monitor entries added on 2026-11-22 and the 51 added on 2026-12-17 await review | partial | review |
+| *Other shipped:* Tamil | ta | 3,790 (every Swedish entry, the Slip Monitor's five, and 51 added on 2026-12-17) | as Spanish | Tamil script: a craft-fonts `Taml` face (craft-fonts c1db6d1 or later; CI pins an older revision without one); an installed Tamil font alone is not enough, and without the face the interface stays in English | most entries from the craft-i18n Tamil catalog, 161 AI-assisted; reviewed in the running app by native speakers (Radhika and Mohan Raj, 2026-11-15); the 5 Slip Monitor entries added on 2026-11-22 and the 51 added on 2026-12-17 await review | partial | review |
 | *Other shipped:* Ukrainian | uk | 351 (10.0%) | menus only | Cyrillic (bundled) | not recorded | menus only | 5–9 h |
 
 UI strings are catalog entries (the non-comment lines of `src/i18n/<code>.tsv`; English counts the
@@ -110,7 +110,7 @@ creative effect names, and the shared `Subtitle` key (caption format and graphic
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-12-17 | minor | Tamil (ta) covers the whole interface, reviewed in the running app by native speakers: Edit ▸ Language ▸ தமிழ், Settings ▸ General; System Language picks it for `ta` tags; it needs a craft-fonts `Taml` face or an installed Tamil font, and without one stays in English |
+| 2026-12-17 | minor | Tamil (ta) covers the whole interface, reviewed in the running app by native speakers: Edit ▸ Language ▸ தமிழ், Settings ▸ General; System Language picks it for `ta` tags; it needs a craft-fonts `Taml` face, which the pinned craft-fonts does not have yet, and without one stays in English |
 | 2026-12-13 | minor | Native Traditional Chinese (Taiwan) with locale detection, saved preferences and English fallback when fonts lack coverage |
 | 2026-12-09 | minor | Hindi (hi): catalog of 3,784 rows (#5745), its wording shared with craft-i18n `locales/hi/`; System Language picks it for `hi` tags; 10 of the 12 key languages near-complete |
 | 2026-10-31 | minor | Bosnian (bs): 41 strings added since it landed translated (markers, clip mismatch, updates, work area bar, track names), 3,651 entries |

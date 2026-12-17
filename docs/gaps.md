@@ -304,8 +304,8 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 - **Have:** Spanish, Japanese, Simplified Chinese, French (#498, #804), Portuguese (Brazil) (#859,
   #866), Indonesian (#867, #878), Korean (#508), Italian, German (#630), Russian, Czech, Polish,
   Swedish, Turkish, Bosnian, Hindi and Tamil catalogs cover the whole interface (about 99–100% of the
-  cataloged strings; Tamil needs a Tamil font, installed or from craft-fonts); Ukrainian is menus only
-  (~10%).
+  cataloged strings; Tamil needs a craft-fonts Tamil face, not yet in the pinned craft-fonts); Ukrainian
+  is menus only (~10%).
 - **Missing:** Arabic (no RTL interface layout or catalog; the interface has Arabic and Hebrew
   fallback fonts and shows captions in reading order, but other names and fields keep egui's
   left-to-right run order; Arabic titles reported broken, #395),
@@ -331,8 +331,9 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
   Settings ▸ General and the native macOS menu; System Language picks it for `tr-*` locales.
   Native-speaker review welcome.
 - **Done:** Tamil: `ta.tsv` has every entry of the Swedish catalog (~100%), in Edit ▸ Language,
-  Settings ▸ General and the native macOS menu; System Language picks it for `ta-*` locales. It draws
-  with a craft-fonts `Taml` face or an installed Tamil font and stays in English without one.
+  Settings ▸ General and the native macOS menu; System Language picks it for `ta-*` locales. It needs
+  a craft-fonts `Taml` face (craft-fonts c1db6d1 or later; CI pins an older revision without one). An
+  installed Tamil font alone is not enough, and without the face the interface stays in English.
   Native-speaker review welcome for the newest entries.
 - **Estimate:** 150–230 h. Doc: [localization-parity.md](localization-parity.md).
 
@@ -416,7 +417,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-12-17 | minor | G14: Tamil catalog covers the whole interface with a Tamil font, installed or from craft-fonts |
+| 2026-12-17 | minor | G14: Tamil catalog covers the whole interface with a craft-fonts Tamil face (not yet in the pinned craft-fonts) |
 | 2026-12-09 | minor | G2: Premiere projects import (`craft-prproj`); opening and saving them, and most effects, are left |
 | 2026-12-09 | minor | G14: Hindi catalog (#5745) covers the whole interface; two key languages have no catalog (Arabic, Vietnamese) |
 | 2026-10-30 | minor | G14: three key languages have no catalog (Hindi, Arabic, Vietnamese); Korean, Italian, German and Russian are near-complete; Ukrainian is menus only; G13 GIF transparency retained |

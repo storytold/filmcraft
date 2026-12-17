@@ -101,7 +101,7 @@ Premiere ships 10 interface languages. Measured from our catalogs (3,593 strings
 | German | partial (whole interface; menus native-reviewed, the rest welcome) | ~100% |
 | Vietnamese | none | 0% |
 
-Also shipped: Swedish (whole interface; native review welcome, ~100%), Ukrainian (menus only, 10%), Polish (whole interface; AI-drafted, native review welcome) and Tamil (whole interface with a Tamil font, installed or from craft-fonts; reviewed by native speakers). Detail: [docs/localization-parity.md](docs/localization-parity.md).
+Also shipped: Swedish (whole interface; native review welcome, ~100%), Ukrainian (menus only, 10%), Polish (whole interface; AI-drafted, native review welcome) and Tamil (whole interface with a craft-fonts Tamil face, not yet in the pinned craft-fonts; reviewed by native speakers). Detail: [docs/localization-parity.md](docs/localization-parity.md).
 
 ## Upcoming
 
@@ -190,7 +190,7 @@ Ranked; detail and "done when" in [docs/roadmap.md](docs/roadmap.md) and [docs/g
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-12-17 | minor | Also shipped: Tamil (whole interface with a Tamil font, installed or from craft-fonts; reviewed by native speakers) |
+| 2026-12-17 | minor | Also shipped: Tamil (whole interface with a craft-fonts Tamil face, not yet in the pinned craft-fonts; reviewed by native speakers) |
 | 2026-12-09 | minor | Item 3 (G3): H.264 High 10 / 4:2:2 decodes in software (storytold/craft-libs#7041, #5761); the item is now interlaced and 4:4:4 camera media, not estimated yet (the ~500–850 h total is not re-summed) |
 | 2026-12-09 | minor | Language table: Hindi catalog (#5745), whole interface, native review welcome |
 | 2026-12-07 | minor | Item 3 (G3): HEVC Main 4:2:2 10 decodes in software (storytold/craft-libs#1087); only H.264 High 10 / 4:2:2 is left, 15–25 h (the ~500–850 h total is not re-summed) |
