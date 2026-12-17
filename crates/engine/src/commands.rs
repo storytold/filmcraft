@@ -814,15 +814,24 @@ pub(crate) fn slip_together(q: &mut filmcraft_project::Sequence, ctx: &mut edit:
     // held back by a media end, a group with picture stops on a whole frame: the first picture's
     // scaled delta is cut toward zero to the last whole frame inside it, counted from the picture's
     // source In (inside every clip's limit), and every member takes the same scale, so the
-    // picture's source In stays on its frames and linked sound, at any speed, stops with it
+    // picture's source In stays on its frames and linked sound, at any speed, stops with it. A
+    // member asked the picture's delta takes that whole-frame delta as it is: rebuilt from the
+    // scale, a delta of hours can come back a tick off it
+    let mut whole = None;
     if scale < 1.0
         && let Some((at, lead)) = deltas.iter().filter(|(_, d)| d.0 != 0).find_map(|(c, d)| picture_source_in(q, std::iter::once(*c)).map(|at| (at, *d)))
     {
         let scaled = Tick((lead.0 as f64 * scale).round() as i64);
-        scale = edit::whole_frames_from(q.settings.frame_rate, at, scaled).0 as f64 / lead.0 as f64;
+        let w = edit::whole_frames_from(q.settings.frame_rate, at, scaled);
+        scale = w.0 as f64 / lead.0 as f64;
+        whole = Some((lead, w));
     }
     for (c, d) in deltas {
-        let dd = if scale < 1.0 { Tick((d.0 as f64 * scale).round() as i64) } else { *d };
+        let dd = match whole {
+            Some((lead, w)) if *d == lead => w,
+            _ if scale < 1.0 => Tick((d.0 as f64 * scale).round() as i64),
+            _ => *d,
+        };
         match edit::slip(q, *c, dd, ctx) {
             Err(edit::EditError::Locked) => continue,
             Err(e) => return Err(e.into()),

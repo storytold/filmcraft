@@ -1229,8 +1229,9 @@ pub fn slide_items(seq: &mut Sequence, clips: &[ClipId], delta: Tick, ctx: &mut 
         let rate = seq.settings.frame_rate;
         d = whole_frames_from(rate, at, d);
         // the limits above are in ticks from the picture's start: at a rate whose frames are not whole ticks, an edge
-        // that lands as many frames on can need a tick past one, and then the group stops a frame sooner
-        for _ in 0..2 {
+        // that lands as many frames on can need a tick past one, and then the group stops a frame sooner, as many
+        // times as it takes (a slide whose frames are whole ticks needs no tick, so it ends within that many frames)
+        loop {
             if d == Tick::ZERO {
                 return Ok(d);
             }
@@ -1246,9 +1247,12 @@ pub fn slide_items(seq: &mut Sequence, clips: &[ClipId], delta: Tick, ctx: &mut 
                 *seq = work;
                 return Ok(d);
             }
-            d = whole_frames_from(rate, at, d - Tick(d.0.signum()));
+            let sooner = whole_frames_from(rate, at, d - Tick(d.0.signum()));
+            if sooner.abs() >= d.abs() {
+                return Ok(Tick::ZERO);
+            }
+            d = sooner;
         }
-        return Ok(Tick::ZERO);
     }
     if d != Tick::ZERO {
         for c in clips {

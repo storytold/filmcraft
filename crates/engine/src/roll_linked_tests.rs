@@ -370,3 +370,33 @@ fn a_slide_at_a_rate_whose_frames_are_not_whole_ticks_keeps_both_picture_edges_o
         assert_eq!((range(&s, a1).1, range(&s, a2).0), (range(&s, v1).1, range(&s, v2).0), "{frames}: the sound's second cut stays with the picture's");
     }
 }
+
+/// At 23 fps a slide whose picture end needs a tick past its last frame length, against a limit with no tick to spare,
+/// stops on the largest slide that lands both edges on frames, however many frames sooner that is: a picture from
+/// frame 20 to frame 22 whose source Out is its media's end slides 1 frame of the 3 asked, as 3 and 2 frames would
+/// each end it a tick past the media.
+#[test]
+fn a_slide_that_cannot_land_its_end_stops_on_the_largest_slide_that_can() {
+    let rate = at_23_fps();
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "Slide"})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Sequence", "video": 1, "audio": 1})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().settings.frame_rate = rate;
+    let r = s.execute("file.newOfflineFile", json!({"name": "Media", "seconds": 1, "fps": 23, "video": true, "audio": false})).unwrap();
+    let item = r["item"].as_u64().unwrap();
+    let media_end = rate.tick_of(23);
+    let r = s
+        .execute(
+            "timeline.place",
+            json!({"item": item, "track": "V1", "time": rate.tick_of(20).0, "sourceIn": rate.tick_of(21).0, "duration": rate.tick_of(2).0}),
+        )
+        .unwrap();
+    let v = ClipId(r["clips"][0].as_u64().unwrap());
+    // the place gives whole frame lengths: the picture's source Out at the media's end makes it a tick shorter
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().find_item_mut(v).unwrap().1.duration = media_end - rate.tick_of(21);
+    assert_eq!(range(&s, v), (rate.tick_of(20), rate.tick_of(22)), "the picture spans frames 20 to 22");
+    s.execute("timeline.slide", json!({"clip": v.0, "deltaFrames": 3})).unwrap();
+    assert_eq!(range(&s, v), (rate.tick_of(21), rate.tick_of(23)), "the picture slides one frame, both edges on frames");
+    assert_eq!(source_in(&s, v), rate.tick_of(21), "a slide keeps the media the picture shows");
+}

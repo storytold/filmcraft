@@ -446,3 +446,38 @@ fn a_linked_slip_at_a_rate_whose_frames_are_not_whole_ticks_lands_the_picture_on
         assert_eq!(source_ins(&p), committed(&s, v, a), "{frames} frames from frame {from}: the preview shows what the slip commits");
     }
 }
+
+/// A long slip at 23 fps held back by the sound lands the picture's source In exactly on the frame inside the limit:
+/// the whole-frame delta is applied as it is, not rebuilt from a scale, whose floating-point round trip can add a tick
+/// to a delta of hours. Picture from frame 444, a request of 5531463460173913 ticks, the sound with room for
+/// 3209414850792608: the picture slips 3209414850782608 ticks, onto frame 291042.
+#[test]
+fn a_long_slip_held_back_by_its_sound_lands_the_picture_exactly_on_a_frame() {
+    let rate = filmcraft_time::FrameRate::new(23, 1);
+    let (pic_in, ask, sound_room) = (rate.tick_of(444), Tick(5_531_463_460_173_913), Tick(3_209_414_850_792_608));
+    let mut s = Session::default();
+    s.execute("file.newProject", json!({"name": "Slip"})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Sequence", "fps": 25, "video": 1, "audio": 1, "width": 16, "height": 16})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().settings.frame_rate = rate;
+    let r = s.execute("file.newOfflineFile", json!({"name": "Media", "seconds": 30000, "fps": 23, "video": true, "audio": true})).unwrap();
+    let item = r["item"].as_u64().unwrap();
+    let media_end = Tick(30000 * filmcraft_time::TICKS_PER_SECOND);
+    let used = rate.tick_of(46);
+    let r = s.execute("timeline.place", json!({"item": item, "track": "V1", "audioTrack": "A1", "time": 0, "sourceIn": pic_in.0, "duration": used.0})).unwrap();
+    let (v, a) = (r["clips"][0].as_u64().unwrap(), r["clips"][1].as_u64().unwrap());
+    assert!(media_end - used - pic_in >= ask, "the picture has media for the whole request");
+    // the sound's source In on its own, with `sound_room` of media after it
+    let sound_in = media_end - used - sound_room;
+    s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+    s.execute("timeline.slip", json!({"clip": a, "delta": (sound_in - clip(&s, a).source_in).0})).unwrap();
+    assert_eq!(clip(&s, a).source_in, sound_in, "the sound slipped on its own");
+    s.execute("sequence.linkedSelection", json!({"on": true})).unwrap();
+    let p = s.execute("timeline.slipPreview", json!({"clip": v, "delta": ask.0})).unwrap();
+    s.execute("timeline.slip", json!({"clip": v, "delta": ask.0})).unwrap();
+    let vin = clip(&s, v).source_in;
+    assert_eq!(vin - pic_in, Tick(3_209_414_850_782_608), "the picture slips to the last frame inside the sound's limit");
+    assert_eq!(vin, rate.tick_of(291_042), "the picture's source In lands on frame 291042");
+    assert_eq!(clip(&s, a).source_in - sound_in, vin - pic_in, "the sound moves with its picture");
+    assert_eq!(source_ins(&p), committed(&s, v, a), "the preview shows what the slip commits");
+}
