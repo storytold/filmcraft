@@ -180,6 +180,27 @@ fn mid_stream_failure_continues_in_software() {
             continue;
         };
         let reference = decode_all(software(&s).as_mut(), &s.samples);
+        if matches!(&info, StreamInfo::Frame(frame) if frame.codec == filmcraft_codecs::hw::FrameCodec::Vp9) {
+            let Some(inter) = (1..s.samples.len()).find(|&i| !s.sync[i]) else {
+                eprintln!("SKIPPED: no VP9 inter frame in {name}");
+                continue;
+            };
+            let mut vt = VtDecoder::new(info.clone()).unwrap();
+            assert!(vt.awaits_keyframe(), "{name}: session starts pending");
+            assert!(vt.decode(&s.samples[inter].0, s.samples[inter].1).is_err(), "{name}: inter frame cannot start a session");
+            assert!(vt.awaits_keyframe(), "{name}: rejected inter frame leaves session pending");
+            match vt.decode(&s.samples[0].0, s.samples[0].1) {
+                Ok(_) => {
+                    assert!(!vt.awaits_keyframe(), "{name}: session started");
+                    vt.reset();
+                    assert!(vt.awaits_keyframe(), "{name}: reset requires a new session");
+                }
+                Err(error) => {
+                    eprintln!("SKIPPED: {name} VP9 session unavailable: {error}");
+                    continue;
+                }
+            }
+        }
         // fail at the first sample, inside the first GOP, at a sync sample and just after one
         let k = (1..s.samples.len()).find(|&i| s.sync[i]).unwrap();
         for fail_at in [0, 5, k, k + 1, k + 9] {
@@ -187,10 +208,18 @@ fn mid_stream_failure_continues_in_software() {
             vt.fail_after(fail_at as u64);
             let mut d = HybridDecoder::new(Box::new(vt), s.entry.clone(), info.clone()).defer_vp9_baseline();
             let before = filmcraft_codecs::hw::hw_stats();
-            let out = decode_all(&mut d, &s.samples);
+            let vp9 = matches!(&info, StreamInfo::Frame(frame) if frame.codec == filmcraft_codecs::hw::FrameCodec::Vp9);
+            let out = if vp9 && fail_at > 0 {
+                let mut out = d.decode(&s.samples[0].0, s.samples[0].1).expect("first key frame");
+                assert!(d.is_hardware(), "{name}: VP9 session started before injected failure");
+                out.extend(decode_all(&mut d, &s.samples[1..]));
+                out
+            } else {
+                decode_all(&mut d, &s.samples)
+            };
             assert!(!d.is_hardware(), "{name}: switched to software");
             let after = filmcraft_codecs::hw::hw_stats();
-            if fail_at == 0 && matches!(&info, StreamInfo::Frame(frame) if frame.codec == filmcraft_codecs::hw::FrameCodec::Vp9) {
+            if fail_at == 0 && vp9 {
                 assert!(after.declined > before.declined, "{name}: initial session declined");
             } else {
                 assert!(after.fallbacks > before.fallbacks, "{name}: fallback counted");
