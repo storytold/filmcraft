@@ -46,17 +46,14 @@ fn try_open_device(adapter: &wgpu::Adapter, desc: &wgpu::DeviceDescriptor<'_>) -
     if !enabled() || adapter.get_info().vendor != 0x10de {
         return Ok(None);
     }
-    let cuda_uuid =
-        Device::new().map_err(|e| format!("opening the encoder's CUDA device: {e}"))?.uuid().map_err(|e| format!("reading the CUDA device id: {e}"))?;
+    // CUDA is not touched here: this runs for exports that encode in software too. Whether the
+    // adapter is the GPU the encoder uses is checked by the first GPU picture's `Allocation::new`.
     // SAFETY: the live Vulkan adapter supplies its instance and physical device. Only
     // advertised extensions are added, without removing wgpu's features or extensions.
     unsafe {
         let hal = adapter.as_hal::<Vulkan>().ok_or("the export adapter is not Vulkan")?;
         let instance = hal.shared_instance().raw_instance();
         let physical = hal.raw_physical_device();
-        if physical_uuid(instance, physical) != cuda_uuid {
-            return Err("the export adapter is not the GPU the encoder uses".into());
-        }
         let extensions = instance.enumerate_device_extension_properties(physical).map_err(|e| format!("listing the Vulkan device extensions: {e}"))?;
         if let Some(missing) = EXTENSIONS.iter().find(|name| !extensions.iter().any(|ext| ext.extension_name_as_c_str().ok() == Some(**name))) {
             return Err(format!("the Vulkan device lacks {}", missing.to_string_lossy()));
