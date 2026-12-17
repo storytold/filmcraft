@@ -22,8 +22,8 @@
 //!    ──► P010 input buffer ──NVENC──► same path; VUI BT.2020 + transfer, HDR10 SEI on every IDR (PQ)
 //! ```
 //!
-//! `unsafe` is confined to `ffi` (data), `device` (the device's lifetime) and `session` (every driver
-//! call); this module is safe
+//! `unsafe` is confined to `ffi` (data), `device` (the device's lifetime), `gpu` (64-bit Linux interop)
+//! and `session` (encoder driver calls); this module is safe
 //! code. Hardware H.264 encoding never replaces an export that works in software: the factory
 //! declines what NVENC cannot do (no NVIDIA GPU or driver, sizes, HDR, two-pass, MXF...) and the
 //! software encoder takes over. A declined HEVC export is an error that says why.
@@ -34,6 +34,9 @@ pub(crate) mod device;
 pub mod export;
 #[allow(unsafe_code)]
 mod ffi;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[allow(unsafe_code)]
+pub mod gpu;
 pub mod hevc;
 #[allow(unsafe_code)]
 mod session;
@@ -158,6 +161,8 @@ pub struct Nvenc {
     /// Slots submitted and not read yet, in submission order, and how many of them are ready.
     pending: VecDeque<usize>,
     ready: usize,
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    gpu_fallback_packet: Option<Packet>,
     emitted: i64,
     size: (u32, u32),
     /// Main 10: pictures go in as 10-bit P010 ([`Nvenc::encode_10`]), otherwise as 8-bit NV12 ([`Nvenc::encode`]).
@@ -568,6 +573,8 @@ impl Nvenc {
             free: (0..slots).rev().collect(),
             pending: VecDeque::new(),
             ready: 0,
+            #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+            gpu_fallback_packet: None,
             emitted: 0,
             size: (w, h),
             ten_bit,
@@ -629,6 +636,27 @@ impl Nvenc {
         self.submit_picture(index, |l| fill_rgba(l, rgba, w, h))
     }
 
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    fn encode_gpu_rgba(&mut self, frame: &gpu::Frame, index: u64) -> Option<Result<Vec<Packet>, String>> {
+        let (slot, oldest) = match self.reserve_slot() {
+            Ok(slot) => slot,
+            Err(error) => return Some(Err(error)),
+        };
+        if let Err(error) = self.session.prepare_gpu(slot, frame) {
+            if self.session.gpu_slot_is_mapped(slot) {
+                return Some(Err(error));
+            }
+            log::info!("NVENC GPU input unavailable for this export: {error}");
+            self.gpu_fallback_packet = oldest;
+            self.free.push(slot);
+            return None;
+        }
+        Some(self.session.submit_gpu(slot, index).map(|submitted| {
+            self.queue_slot(slot, submitted);
+            oldest.into_iter().collect()
+        }))
+    }
+
     /// Encode picture `index` from planar 8-bit 4:2:0 (`u`, `v` at half size, rows `w` and `w / 2` bytes).
     /// Returns the pictures that came out (usually the oldest; none while the ring fills). An error
     /// for a Main 10 encoder.
@@ -679,18 +707,11 @@ impl Nvenc {
     }
 
     fn submit_using(&mut self, submit: impl FnOnce(&mut Session, usize) -> Result<Submitted, String>) -> Result<Vec<Packet>, String> {
+        let (slot, oldest) = self.reserve_slot()?;
         let mut out = Vec::new();
-        let slot = match self.free.pop() {
-            Some(s) => s,
-            None => {
-                // the ring is full: the oldest picture must come out first
-                if self.ready == 0 {
-                    return Err("the encoder holds more pictures than it can".into());
-                }
-                out.push(self.read_oldest()?);
-                self.free.pop().ok_or("no free encoder buffer")?
-            }
-        };
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        out.extend(self.gpu_fallback_packet.take());
+        out.extend(oldest);
         let st = submit(&mut self.session, slot);
         let st = match st {
             Ok(s) => s,
@@ -699,11 +720,26 @@ impl Nvenc {
                 return Err(e);
             }
         };
+        self.queue_slot(slot, st);
+        Ok(out)
+    }
+
+    fn reserve_slot(&mut self) -> Result<(usize, Option<Packet>), String> {
+        if let Some(slot) = self.free.pop() {
+            return Ok((slot, None));
+        }
+        if self.ready == 0 {
+            return Err("the encoder holds more pictures than it can".into());
+        }
+        let oldest = self.read_oldest()?;
+        Ok((self.free.pop().ok_or("no free encoder buffer")?, Some(oldest)))
+    }
+
+    fn queue_slot(&mut self, slot: usize, submitted: Submitted) {
         self.pending.push_back(slot);
-        if st == Submitted::Ready {
+        if submitted == Submitted::Ready {
             self.ready = self.pending.len();
         }
-        Ok(out)
     }
 
     /// Finish the stream: every picture still inside comes out.
@@ -715,6 +751,11 @@ impl Nvenc {
         let mut out = Vec::new();
         while self.ready > 0 {
             out.push(self.read_oldest()?);
+        }
+        // A declined GPU picture may have freed a slot by reading the oldest accepted packet.
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        if let Some(oldest) = self.gpu_fallback_packet.take() {
+            out.insert(0, oldest);
         }
         Ok(out)
     }
@@ -751,6 +792,16 @@ fn copy_nv12(l: Locked<'_>, frame: &craft_video::h264::Nv12Frame<'_>, w: usize, 
     for (src, dst) in rows.zip(l.data.chunks_exact_mut(l.pitch)) {
         if let (Some(row), Some(out)) = (src.get(..w), dst.get_mut(..w)) {
             out.copy_from_slice(row);
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+impl Drop for Nvenc {
+    fn drop(&mut self) {
+        // Cancellation must drain pictures before destroying mapped GPU slots.
+        if self.session.has_mapped_gpu_inputs() {
+            let _ = self.flush();
         }
     }
 }

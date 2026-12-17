@@ -305,6 +305,26 @@ impl EffectInstance {
             // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
             ("camera_blur", "percent") => &ParamValue::Float(0.0),
             ("edge_feather", "amount") => &ParamValue::Float(0.0),
+            // the Scientific Filter, Chorus/Flanger, Flanger and Phaser started at these before #6411; a saved instance or preset without the field keeps them
+            ("scientific_filter", "order") => &ParamValue::Float(6.0),
+            ("scientific_filter", "cutoff") => &ParamValue::Float(1000.0),
+            ("scientific_filter", "gain") => &ParamValue::Float(0.0),
+            ("chorus_flanger", "speed") => &ParamValue::Float(0.8),
+            ("chorus_flanger", "width") => &ParamValue::Float(50.0),
+            ("chorus_flanger", "intensity") => &ParamValue::Float(30.0),
+            ("chorus_flanger", "transience") => &ParamValue::Float(0.0),
+            ("flanger", "initial_delay") => &ParamValue::Float(1.0),
+            ("flanger", "final_delay") => &ParamValue::Float(5.0),
+            ("flanger", "stereo_phasing") => &ParamValue::Float(90.0),
+            ("flanger", "feedback") => &ParamValue::Float(50.0),
+            ("flanger", "rate") => &ParamValue::Float(0.5),
+            ("flanger", "sinusoidal") => &ParamValue::Bool(true),
+            ("flanger", "mix") => &ParamValue::Float(50.0),
+            ("phaser", "stages") => &ParamValue::Float(4.0),
+            ("phaser", "intensity") => &ParamValue::Float(100.0),
+            ("phaser", "rate") => &ParamValue::Float(0.5),
+            ("phaser", "phase_diff") => &ParamValue::Float(90.0),
+            ("phaser", "upper_freq") => &ParamValue::Float(2500.0),
             // Dynamics and the DeEsser frequency took the reference panel's defaults in #6402. A saved instance without
             // the field keeps what it rendered with before (a lone stored comp_threshold still compresses 2:1).
             ("dynamics_rack", "gate_threshold") => &ParamValue::Float(-50.0),

@@ -45,6 +45,12 @@ pub trait VideoDecoder: Send {
     /// shortcuts that only change pictures nothing references, which come out flagged
     /// [`DecodedFrame::draft`]. Decoders without such a mode ignore it.
     fn set_draft(&mut self, _on: bool) {}
+    /// The decoder has not made its session yet and takes its parameters from the first key
+    /// frame (a lazily set-up hardware VP9 decoder). False once it is running, and for decoders
+    /// set up from the sample entry up front.
+    fn awaits_keyframe(&self) -> bool {
+        false
+    }
     /// Made with fewer worker threads than a decoder for playback gets, because it was made for
     /// background work ([`filmcraft_media::cancel::with_background`]). A request for a monitor
     /// replaces such a decoder.
@@ -1019,8 +1025,10 @@ impl Mpeg2Decoder {
         d
     }
     fn prime(&mut self) {
-        if !self.header.is_empty() {
-            let _ = self.dec.decode(&self.header, 0);
+        if !self.header.is_empty()
+            && let Err(e) = self.dec.decode(&self.header, 0)
+        {
+            log::debug!("MPEG-2 sequence header priming failed: {e:?}");
         }
     }
 }

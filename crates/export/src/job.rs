@@ -72,8 +72,9 @@ use rayon::prelude::*;
 use crate::audio_out::AudioOut;
 use crate::mkv_out::{EncodedAudio, MkvMux};
 use crate::mxf_out::{MxfMux, MxfSetup};
-use crate::pipeline::Pipeline;
+use crate::pipeline::{Frame, Pipeline};
 use crate::settings::{AudioCodec, BitrateMode, HardwareEncoding};
+use crate::stats::note_hw_resident_frame;
 use crate::{
     AudioEncoder, ColorSignal, EncodedPacket, EncoderFactory, EncoderFrame, ExportError, ExportSettings, Format, H264Pass, HwEncodeWalk, Out, PrepareAhead,
     Progress, Report, Result, Stage, VideoEncoder, audio_factories, export_range, frame_span, note_stage, sound_span, timed, video_factories,
@@ -87,12 +88,6 @@ pub const INTERLEAVE: i64 = 16;
 /// Most bytes of rendered frames an overlapped export keeps in flight (the batch being encoded and
 /// the one being rendered), see [`overlap_batch`].
 pub const IN_FLIGHT_BUDGET: u64 = 1 << 29;
-
-/// A rendered picture with its layout. The RGBA8 budget also bounds padded 4:2:0.
-enum Frame {
-    Color(Vec<u8>, Vec<f32>),
-    Yuv420(crate::Yuv420Frame),
-}
 
 /// Bytes of one [`Frame`] of a `w` x `h` export: RGBA8 (4 per pixel), three f32 per pixel for float
 /// frames, or both (16) for a float frame that also keeps its RGBA8 ([`Pipeline::keeps_rgba_with_floats`]).
@@ -126,10 +121,19 @@ fn missing_composition() -> ExportError {
     ExportError::Encode("Linked composition unavailable for this frame or encoder".into())
 }
 
+/// Select one input route per batch. A linked composition needs a verified
+/// 4:2:0 result even when the encoder also accepts a resident RGBA picture.
+#[derive(Clone, Copy)]
+enum EncoderInput {
+    Pixels,
+    ResidentRgba8,
+    Yuv420(crate::Yuv420Layout),
+}
+
 /// Render frames `f..end` in parallel. `None` when a source was not ready for one of them (the
 /// pending flag, taken after every frame because it is per thread): the batch is incomplete and
 /// must be rendered again.
-/// `prepare` (the encoder's [`VideoEncoder::prepare_ahead`]) then works on each frame, numbered
+/// `prepare` (the encoder's [`VideoEncoder::prepare_ahead`]) then works on host pixels, numbered
 /// from `f0` like [`EncoderFrame::index`].
 fn render_batch(
     pipe: &Pipeline,
@@ -137,7 +141,7 @@ fn render_batch(
     sources: &dyn SourceProvider,
     prepare: Option<&PrepareAhead>,
     f0: i64,
-    yuv420: Option<crate::Yuv420Layout>,
+    input: EncoderInput,
     linked_cancel: Option<&Arc<AtomicBool>>,
 ) -> RenderedBatch {
     let missing = AtomicBool::new(false);
@@ -151,7 +155,10 @@ fn render_batch(
             }
             // Install the job's flag on the actual Rayon worker, including
             // batches rendered concurrently with the preceding encode.
-            let render = || yuv420.and_then(|layout| pipe.try_yuv420(layout, fi, sources));
+            let render = || match input {
+                EncoderInput::Yuv420(layout) => pipe.try_yuv420(layout, fi, sources),
+                _ => None,
+            };
             let data = match linked_cancel {
                 Some(flag) => filmcraft_media::cancel::with_cancel(flag, render),
                 None => render(),
@@ -173,14 +180,17 @@ fn render_batch(
             }
             let frame = if let Some(data) = data {
                 Frame::Yuv420(data)
+            } else if matches!(input, EncoderInput::Yuv420(_)) {
+                // A failed direct draw must not re-enter the GPU planner.
+                let (rgba, hdr) = pipe.cpu_frame(fi, sources);
+                Frame::Pixels(rgba, hdr)
             } else {
-                let (rgba, hdr) = if yuv420.is_some() { pipe.cpu_fallback(fi, sources) } else { pipe.frame(fi, sources) };
-                Frame::Color(rgba, hdr)
+                pipe.frame_for_encoder(fi, sources, matches!(input, EncoderInput::ResidentRgba8))
             };
             if filmcraft_media::pending::take() {
                 pending.store(true, Ordering::Relaxed);
             }
-            if let (Some(prepare), Frame::Color(rgba, hdr)) = (prepare, &frame) {
+            if let (Some(prepare), Frame::Pixels(rgba, hdr)) = (prepare, &frame) {
                 let index = u64::try_from(fi - f0).unwrap_or(u64::MAX);
                 prepare(&EncoderFrame { width: pipe.w, height: pipe.h, rgba, hdr: pipe.float_frames.then_some(hdr.as_slice()), index });
             }
@@ -839,16 +849,19 @@ impl Exporter {
         let linked = crate::linked_composition_required();
         let linked_cancel = linked.then_some(&progress.cancel);
         let yuv420 = self.settings.gpu_yuv420.and_then(|layout| output_layout(self.venc.as_ref(), layout, linked));
-        if linked && yuv420.is_none() {
-            return Err(if progress.cancel.load(Ordering::Relaxed) { ExportError::Cancelled } else { missing_composition() });
-        }
+        let input = match yuv420 {
+            Some(layout) => EncoderInput::Yuv420(layout),
+            None if linked => return Err(if progress.cancel.load(Ordering::Relaxed) { ExportError::Cancelled } else { missing_composition() }),
+            None if self.venc.accepts_gpu_rgba8() => EncoderInput::ResidentRgba8,
+            None => EncoderInput::Pixels,
+        };
         let f0 = self.f0;
         let (f, frames) = match self.ahead.take() {
             Some(a) if a.first == self.next => (a.first, a.frames),
             _ => {
                 let (f, end) = (self.next, self.next.saturating_add(self.batch_len()).min(self.f1));
                 let pipe = &self.pipe;
-                match timed(Stage::Render, || render_batch(pipe, f..end, sources, prepare.as_ref(), f0, yuv420, linked_cancel))? {
+                match timed(Stage::Render, || render_batch(pipe, f..end, sources, prepare.as_ref(), f0, input, linked_cancel))? {
                     Some(frames) => (f, frames),
                     None if progress.cancel.load(Ordering::Relaxed) => return Err(ExportError::Cancelled),
                     None => return Ok(Step::Pending),
@@ -886,7 +899,7 @@ impl Exporter {
         let encoded = rayon::in_place_scope(|s| {
             s.spawn(|_| {
                 slot = Some(catch_unwind(AssertUnwindSafe(|| {
-                    timed(Stage::Render, || render_batch(&pipe, a..b, sources, prepare.as_ref(), f0, yuv420, linked_cancel))
+                    timed(Stage::Render, || render_batch(&pipe, a..b, sources, prepare.as_ref(), f0, input, linked_cancel))
                 })));
             });
             let r = self.encode_batch(f, frames, sources);
@@ -923,7 +936,7 @@ impl Exporter {
     fn encode_batch(&mut self, f: i64, frames: Vec<Frame>, sources: &dyn SourceProvider) -> Result<Encoded> {
         if self.first_pass {
             for (k, frame) in frames.into_iter().enumerate() {
-                timed(Stage::Encode, || self.encode(std::slice::from_ref(&frame), f + k as i64))?;
+                timed(Stage::Encode, || self.encode(frame, f + k as i64, sources))?;
             }
             return Ok(Encoded::Done);
         }
@@ -948,7 +961,7 @@ impl Exporter {
         let mut mixed = mixed.into_iter();
         for (k, frame) in frames.into_iter().enumerate() {
             let fi = f + k as i64;
-            let packets = timed(Stage::Encode, || self.encode(std::slice::from_ref(&frame), fi))?;
+            let packets = timed(Stage::Encode, || self.encode(frame, fi, sources))?;
             self.queued.extend(packets);
             if cuts.contains(&(fi + 1)) {
                 timed(Stage::Mux, || -> Result<()> {
@@ -965,25 +978,210 @@ impl Exporter {
         Ok(Encoded::Done)
     }
 
-    fn encode(&mut self, frames: &[Frame], f: i64) -> Result<Vec<EncodedPacket>> {
-        let mut packets = Vec::new();
-        for (k, frame) in frames.iter().enumerate() {
-            let index = (f - self.f0) as u64 + k as u64;
-            match frame {
-                Frame::Yuv420(frame) => packets.extend(self.venc.encode_yuv420(index, frame)?),
-                Frame::Color(rgba, hdr) => {
-                    let fr = EncoderFrame { width: self.pipe.w, height: self.pipe.h, rgba, hdr: self.pipe.float_frames.then_some(hdr.as_slice()), index };
-                    packets.extend(self.venc.encode(&fr)?);
+    fn encode(&mut self, frame: Frame, f: i64, sources: &dyn SourceProvider) -> Result<Vec<EncodedPacket>> {
+        let index = (f - self.f0) as u64;
+        let (rgba, hdr) = match frame {
+            Frame::Yuv420(frame) => {
+                let packets = self.venc.encode_yuv420(index, &frame)?;
+                // A mapped NV12 or I420 image still crossed host memory.
+                if matches!(frame, crate::Yuv420Frame::DeviceNv12 { .. }) {
+                    note_hw_resident_frame();
+                }
+                return Ok(packets);
+            }
+            Frame::Pixels(rgba, hdr) => (rgba, hdr),
+            Frame::Resident(frame) => {
+                if let Some(result) = self.venc.encode_gpu_rgba8(frame.encoder_input(), index) {
+                    let packets = result?;
+                    note_hw_resident_frame();
+                    crate::note_gpu_frame();
+                    return Ok(packets);
+                }
+                let expected = frame_bytes(self.pipe.w, self.pipe.h, false, false);
+                if let Some(rgba) = frame.read_rgba8().filter(|rgba| rgba.len() as u64 == expected) {
+                    crate::note_gpu_frame();
+                    (rgba, Vec::new())
+                } else {
+                    // A device failure can prevent readback too. The usual pipeline can still
+                    // render the picture on the CPU. Don't encode a pending source as a blank.
+                    let pixels = self.pipe.cpu_frame(f, sources);
+                    if filmcraft_media::pending::take() {
+                        return Err(ExportError::Encode("source not ready after GPU readback failed".into()));
+                    }
+                    pixels
                 }
             }
-        }
-        Ok(packets)
+        };
+        self.venc.encode(&EncoderFrame { width: self.pipe.w, height: self.pipe.h, rgba: &rgba, hdr: self.pipe.float_frames.then_some(hdr.as_slice()), index })
     }
 }
 
 #[cfg(test)]
+pub(crate) use tests::{a_frame_the_renderer_already_drew_on_the_cpu_is_not_rendered_again, a_resident_picture_reads_back_only_when_the_encoder_declines_it};
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    pub(crate) fn a_resident_picture_reads_back_only_when_the_encoder_declines_it() {
+        use std::sync::atomic::AtomicUsize;
+
+        use filmcraft_time::Tick;
+
+        struct Picture {
+            pixels: Option<Vec<u8>>,
+            readbacks: Arc<AtomicUsize>,
+        }
+
+        impl crate::GpuRgba8Frame for Picture {
+            fn dimensions(&self) -> (u32, u32) {
+                (320, 180)
+            }
+            fn encoder_input(&self) -> &dyn std::any::Any {
+                &self.pixels
+            }
+            fn read_rgba8(&self) -> Option<Vec<u8>> {
+                self.readbacks.fetch_add(1, Ordering::Relaxed);
+                self.pixels.clone()
+            }
+        }
+
+        struct Encoder(Option<bool>, Vec<u8>);
+
+        impl VideoEncoder for Encoder {
+            fn sample_entry(&self) -> SampleEntry {
+                Dummy(None).sample_entry()
+            }
+            fn timescale(&self) -> u32 {
+                24
+            }
+            fn encode(&mut self, frame: &EncoderFrame) -> Result<Vec<EncodedPacket>> {
+                assert_eq!((frame.width, frame.height, frame.index), (320, 180, 3));
+                assert_eq!(frame.rgba, self.1);
+                Ok(Vec::new())
+            }
+            fn encode_gpu_rgba8(&mut self, frame: &dyn std::any::Any, index: u64) -> Option<Result<Vec<EncodedPacket>>> {
+                assert_eq!(index, 3);
+                assert!(frame.is::<Option<Vec<u8>>>());
+                self.0.map(|success| if success { Ok(Vec::new()) } else { Err(ExportError::Encode("driver submit failed".into())) })
+            }
+            fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
+                Ok(Vec::new())
+            }
+        }
+
+        let (project, seq, sources) = crate::tests::project();
+        let settings = ExportSettings { format: Format::H264, include_audio: false, gpu_rendering: crate::GpuRendering::Off, ..Default::default() };
+        let mut job = Exporter::new(project, seq, &settings, &Progress::default()).unwrap();
+        let readbacks = Arc::new(AtomicUsize::new(0));
+        let rgba = [19, 53, 221, 255].repeat(320 * 180);
+        for (decision, expected_readbacks) in [(Some(true), 0), (Some(false), 0), (None, 1)] {
+            job.venc = Box::new(Encoder(decision, rgba.clone()));
+            let frame = Frame::Resident(Box::new(Picture { pixels: Some(rgba.clone()), readbacks: readbacks.clone() }));
+            let result = job.encode(frame, job.f0 + 3, &sources);
+            assert_eq!(result.is_err(), decision == Some(false));
+            assert_eq!(readbacks.load(Ordering::Relaxed), expected_readbacks);
+        }
+
+        struct WrongPicture;
+        impl crate::FrameRenderer for WrongPicture {
+            fn caps(&self) -> filmcraft_render::plan::DeviceCaps {
+                filmcraft_render::plan::DeviceCaps::ALL
+            }
+
+            fn render(
+                &mut self,
+                _: &Project,
+                _: ItemId,
+                _: Tick,
+                _: filmcraft_render::RenderOptions,
+                _: &dyn SourceProvider,
+            ) -> Option<filmcraft_render::Image> {
+                Some(filmcraft_render::Image { w: 320, h: 180, px: [1.0, 0.0, 1.0, 1.0].repeat(320 * 180) })
+            }
+        }
+        let expected = job.pipe.frame(job.f0 + 3, &sources).0;
+        crate::reset_frame_renderers_for_tests();
+        crate::register_frame_renderer(|| Some(Box::new(WrongPicture)));
+        let settings = ExportSettings { gpu_rendering: crate::GpuRendering::Auto, ..settings };
+        let mut job = Exporter::new(job.pipe.project.clone(), seq, &settings, &Progress::default()).unwrap();
+        assert_ne!(job.pipe.frame(job.f0 + 3, &sources).0, expected, "the mock GPU renderer is active");
+        job.venc = Box::new(Encoder(None, expected));
+        let frame = Frame::Resident(Box::new(Picture { pixels: None, readbacks: readbacks.clone() }));
+        job.encode(frame, job.f0 + 3, &sources).unwrap();
+        assert_eq!(readbacks.load(Ordering::Relaxed), 2);
+    }
+
+    /// A renderer whose plan fell back to one CPU image hands that picture over with its decline,
+    /// and the export uses it: the frame is drawn once, not again by the host path.
+    pub(crate) fn a_frame_the_renderer_already_drew_on_the_cpu_is_not_rendered_again() {
+        use std::sync::atomic::AtomicUsize;
+
+        use filmcraft_time::Tick;
+
+        static HANDED_OVER: AtomicUsize = AtomicUsize::new(0);
+        static DRAWN_AGAIN: AtomicUsize = AtomicUsize::new(0);
+        const PIXEL: [u8; 4] = [19, 53, 221, 255];
+
+        struct PlansOneImage;
+        impl crate::FrameRenderer for PlansOneImage {
+            fn caps(&self) -> filmcraft_render::plan::DeviceCaps {
+                filmcraft_render::plan::DeviceCaps::ALL
+            }
+
+            fn render(
+                &mut self,
+                _: &Project,
+                _: ItemId,
+                _: Tick,
+                _: filmcraft_render::RenderOptions,
+                _: &dyn SourceProvider,
+            ) -> Option<filmcraft_render::Image> {
+                DRAWN_AGAIN.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+
+            fn render_rgba8(
+                &mut self,
+                _: &Project,
+                _: ItemId,
+                _: Tick,
+                _: filmcraft_render::RenderOptions,
+                _: &dyn SourceProvider,
+            ) -> Option<(usize, usize, Vec<u8>)> {
+                DRAWN_AGAIN.fetch_add(1, Ordering::Relaxed);
+                None
+            }
+
+            fn render_gpu_rgba8(
+                &mut self,
+                _: &Project,
+                _: ItemId,
+                _: Tick,
+                _: filmcraft_render::RenderOptions,
+                _: &dyn SourceProvider,
+            ) -> Option<crate::GpuRgba8Render> {
+                HANDED_OVER.fetch_add(1, Ordering::Relaxed);
+                Some(crate::GpuRgba8Render::Host(320, 180, PIXEL.repeat(320 * 180)))
+            }
+        }
+
+        let (project, seq, sources) = crate::tests::project();
+        crate::reset_frame_renderers_for_tests();
+        crate::register_frame_renderer(|| Some(Box::new(PlansOneImage)));
+        let settings = ExportSettings { format: Format::H264, include_audio: false, gpu_rendering: crate::GpuRendering::Auto, ..Default::default() };
+        let job = Exporter::new(project, seq, &settings, &Progress::default()).unwrap();
+        match job.pipe.frame_for_encoder(job.f0 + 3, &sources, true) {
+            Frame::Pixels(rgba, hdr) => {
+                assert_eq!(rgba, PIXEL.repeat(320 * 180), "the renderer's picture is the one encoded");
+                assert!(hdr.is_empty());
+            }
+            Frame::Yuv420(_) => panic!("expected an RGBA picture"),
+            Frame::Resident(_) => panic!("a CPU picture is not resident"),
+        }
+        assert_eq!(HANDED_OVER.load(Ordering::Relaxed), 1);
+        assert_eq!(DRAWN_AGAIN.load(Ordering::Relaxed), 0, "the host path must not render the frame again");
+    }
 
     const MIB: u64 = 1 << 20;
 

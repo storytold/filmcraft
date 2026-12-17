@@ -1,6 +1,9 @@
 //! Opt-in Windows NV12 handoff. The render thread owns Vulkan until the
 //! release fence completes. Only the encoder thread maps the exported handle.
-use super::super::ffi::{Handle, NV_ENC_BUFFER_FORMAT_NV12, NV_ENC_MAP_INPUT_RESOURCE, NV_ENC_REGISTER_RESOURCE, NV_ENC_SUCCESS, struct_version};
+use super::super::ffi::{
+    Handle, NV_ENC_BUFFER_FORMAT_NV12, NV_ENC_INPUT_IMAGE, NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR, NV_ENC_MAP_INPUT_RESOURCE, NV_ENC_MAP_INPUT_RESOURCE_VER,
+    NV_ENC_REGISTER_RESOURCE, NV_ENC_REGISTER_RESOURCE_VER, NV_ENC_SUCCESS,
+};
 use super::{Api, Device, Session, Submitted, status};
 use filmcraft_gpu::export_renderer::Nv12Pass;
 use std::{
@@ -120,8 +123,9 @@ impl Input {
         // allocation covers both pitched planes and outlives the registration.
         unsafe {
             let mut r: NV_ENC_REGISTER_RESOURCE = std::mem::zeroed();
-            r.version = struct_version(4);
-            r.resourceType = 1; // NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR
+            r.version = NV_ENC_REGISTER_RESOURCE_VER;
+            r.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR;
+            r.bufferUsage = NV_ENC_INPUT_IMAGE;
             r.resourceToRegister = memory.pointer() as _;
             r.width = frame.width;
             r.height = frame.height;
@@ -143,7 +147,7 @@ impl Input {
         // SAFETY: the CUDA copy has completed and the registration belongs to this idle slot.
         unsafe {
             let mut m: NV_ENC_MAP_INPUT_RESOURCE = std::mem::zeroed();
-            m.version = struct_version(4);
+            m.version = NV_ENC_MAP_INPUT_RESOURCE_VER;
             m.registeredResource = self.registered;
             let st = map(self.encoder, &mut m);
             if st != NV_ENC_SUCCESS || m.mappedResource.is_null() {
@@ -198,7 +202,7 @@ impl Session {
         let input = s.external.as_mut().ok_or("missing device slot")?.map(frame)?;
         let output = s.output;
         let elapsed = started.elapsed();
-        let result = self.submit_handle(input, output, frame.pitch, pts);
+        let result = self.submit_input(input, output, frame.pitch, self.fmt, pts);
         if result.is_err() {
             if let Some(i) = self.slots[slot].external.as_mut() {
                 i.unmap()?;

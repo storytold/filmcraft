@@ -103,7 +103,7 @@ pub fn export_json() -> Value {
     let hw = filmcraft_export::hw_encode_stats();
     let stages: serde_json::Map<String, Value> =
         filmcraft_export::stage_times().into_iter().map(|(s, ns)| (format!("{}Ms", s.name()), json!(ns as f64 / 1e6))).collect();
-    json!({"hardware": {"frames": hw.frames, "sessions": hw.sessions, "declined": hw.declined}, "stages": stages, "gpu": gpu_json()})
+    json!({"hardware": {"frames": hw.frames, "residentFrames": hw.resident_frames, "sessions": hw.sessions, "declined": hw.declined}, "stages": stages, "gpu": gpu_json()})
 }
 
 /// Optional counter stream for synchronous exports where another command cannot

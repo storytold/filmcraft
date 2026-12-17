@@ -79,6 +79,8 @@ pub const NV_ENC_PIC_PARAMS_VER: u32 = struct_version(6) | (1 << 31);
 pub const NV_ENC_LOCK_BITSTREAM_VER: u32 = struct_version(1) | (1 << 31);
 pub const NV_ENC_LOCK_INPUT_BUFFER_VER: u32 = struct_version(1);
 pub const NV_ENC_SEQUENCE_PARAM_PAYLOAD_VER: u32 = struct_version(1);
+pub const NV_ENC_MAP_INPUT_RESOURCE_VER: u32 = struct_version(4);
+pub const NV_ENC_REGISTER_RESOURCE_VER: u32 = struct_version(4);
 
 pub type NvStatus = c_int;
 pub const NV_ENC_SUCCESS: NvStatus = 0;
@@ -90,6 +92,8 @@ pub const NV_ENC_ERR_LOCK_BUSY: NvStatus = 13;
 
 pub const NV_ENC_DEVICE_TYPE_DIRECTX: u32 = 0;
 pub const NV_ENC_DEVICE_TYPE_CUDA: u32 = 1;
+pub const NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR: u32 = 1;
+pub const NV_ENC_INPUT_IMAGE: u32 = 0;
 pub const NV_ENC_MEMORY_HEAP_SYSMEM_CACHED: u32 = 2;
 pub const NV_ENC_BUFFER_FORMAT_NV12: u32 = 0x1;
 /// P010: 10-bit 4:2:0, 16-bit little-endian samples with the value in the high 10 bits.
@@ -693,6 +697,18 @@ pub type CreateInstanceFn = unsafe extern "system" fn(*mut NV_ENCODE_API_FUNCTIO
 pub type MaxSupportedVersionFn = unsafe extern "system" fn(*mut u32) -> NvStatus;
 
 #[repr(C)]
+pub struct NV_ENC_MAP_INPUT_RESOURCE {
+    pub version: u32,
+    pub subResourceIndex: u32,
+    pub inputResource: *mut c_void,
+    pub registeredResource: *mut c_void,
+    pub mappedResource: *mut c_void,
+    pub mappedBufferFmt: u32,
+    pub reserved1: [u32; 251],
+    pub reserved2: [*mut c_void; 63],
+}
+
+#[repr(C)]
 pub struct NV_ENC_REGISTER_RESOURCE {
     pub version: u32,
     pub resourceType: u32,
@@ -708,15 +724,4 @@ pub struct NV_ENC_REGISTER_RESOURCE {
     pub chromaOffset: [u32; 2],
     pub reserved1: [u32; 245],
     pub reserved2: [*mut c_void; 61],
-}
-#[repr(C)]
-pub struct NV_ENC_MAP_INPUT_RESOURCE {
-    pub version: u32,
-    pub subResourceIndex: u32,
-    pub inputResource: *mut c_void,
-    pub registeredResource: *mut c_void,
-    pub mappedResource: *mut c_void,
-    pub mappedBufferFmt: u32,
-    pub reserved1: [u32; 251],
-    pub reserved2: [*mut c_void; 63],
 }

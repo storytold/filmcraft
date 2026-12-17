@@ -314,6 +314,15 @@ fn device_failed() -> bool {
     DEVICE_FAILED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// What [`ExportRenderer::render_gpu_rgba8`] hands back for one frame.
+pub enum ExportPicture {
+    /// The finished picture as its own RGBA8 texture on the export device.
+    Resident { device: wgpu::Device, queue: wgpu::Queue, texture: wgpu::Texture },
+    /// A frame the planner rendered on the CPU as one image, already as opaque 8-bit sRGB RGBA
+    /// (`width`, `height`, pixels), so the caller does not render it a second time.
+    Host(usize, usize, Vec<u8>),
+}
+
 /// Offscreen compositor on the monitor's device. Its own targets and caches
 /// are independent, but decoder textures are valid without another upload.
 #[cfg(windows)]
@@ -348,7 +357,7 @@ impl WindowExport {
             timing::initialized(self.backend, std::time::Duration::ZERO, std::time::Duration::ZERO, started.elapsed());
             programs
         });
-        let mut renderer = ExportRenderer::from_shared(None, programs.clone(), Some(self.decoder.clone()))?;
+        let mut renderer = ExportRenderer::from_shared(None, programs.clone(), Some(self.decoder.clone()), false)?;
         renderer.window_error = Some(self.broken.clone());
         (!renderer.failed()).then_some(renderer)
     }
@@ -363,6 +372,7 @@ pub struct ExportRenderer {
     device: wgpu::Device,
     decoder: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     queue: wgpu::Queue,
+    shared_with_encoder: bool,
     compositor: GpuCompositor,
     yuv420: Option<yuv420::Target>,
     nv12_pool: std::sync::Arc<std::sync::Mutex<yuv420::Pool>>,
@@ -374,25 +384,39 @@ impl ExportRenderer {
         self.filter = Some(Box::new(filter));
     }
     /// The off-screen device, or `None` when this host has no usable adapter or this build no
-    /// wgpu backend.
+    /// wgpu backend. The device is shared by the whole process and opened by whichever
+    /// constructor runs first: a process that hands frames to a hardware encoder must call
+    /// [`new_with_shared_device`](Self::new_with_shared_device) before any `new()`, or the
+    /// device is opened without that interoperability and stays so.
     pub fn new() -> Option<Self> {
-        Self::with_device_opener(|_, _| None)
+        Self::open(|_, _| None, false)
     }
 
     /// The headless host may enable platform interop on the first shared
     /// device. An unsupported extension leaves normal adapter selection intact.
     pub fn with_device_opener(open: impl FnOnce(&wgpu::Adapter, &wgpu::DeviceDescriptor<'_>) -> Option<(wgpu::Device, wgpu::Queue)>) -> Option<Self> {
-        let renderer = Self::try_new(open);
+        Self::open(open, false)
+    }
+
+    /// Offer an opener that enables the RGBA8 texture handoff to an encoder.
+    /// A failed attempt falls back to the same adapter with host pixels.
+    pub fn new_with_shared_device(open: fn(&wgpu::Adapter, &wgpu::DeviceDescriptor<'_>) -> Option<(wgpu::Device, wgpu::Queue)>) -> Option<Self> {
+        Self::open(open, true)
+    }
+
+    fn open(open: impl FnOnce(&wgpu::Adapter, &wgpu::DeviceDescriptor<'_>) -> Option<(wgpu::Device, wgpu::Queue)>, encoder: bool) -> Option<Self> {
+        let renderer = Self::try_new(open, encoder);
         if renderer.is_none() {
             timing::unavailable();
         }
         renderer
     }
 
-    fn try_new(open: impl FnOnce(&wgpu::Adapter, &wgpu::DeviceDescriptor<'_>) -> Option<(wgpu::Device, wgpu::Queue)>) -> Option<Self> {
-        // `None` is kept too: a machine without an adapter does not search again on every export
-        static SHARED: std::sync::OnceLock<Option<(wgpu::Instance, crate::CompositorPrograms)>> = std::sync::OnceLock::new();
-        let (instance, programs) = SHARED
+    fn try_new(open: impl FnOnce(&wgpu::Adapter, &wgpu::DeviceDescriptor<'_>) -> Option<(wgpu::Device, wgpu::Queue)>, encoder: bool) -> Option<Self> {
+        // Keep the first device and its actual encoder capability together. A decoder
+        // opener alone does not establish that the encoder accepts RGBA8 textures.
+        static SHARED: std::sync::OnceLock<Option<(wgpu::Instance, crate::CompositorPrograms, bool, bool)>> = std::sync::OnceLock::new();
+        let (instance, programs, shared_with_encoder, offered) = SHARED
             .get_or_init(|| {
                 let start = std::time::Instant::now();
                 // A library consumer may still build without any native backend.
@@ -417,7 +441,13 @@ impl ExportRenderer {
                     required_features |= adapter.features() & wgpu::Features::TIMESTAMP_QUERY;
                 }
                 let desc = wgpu::DeviceDescriptor { required_features, ..Default::default() };
-                let (device, queue) = open(&adapter, &desc).or_else(|| pollster::block_on(adapter.request_device(&desc)).ok())?;
+                let (device, queue, shared_with_encoder) = match open(&adapter, &desc) {
+                    Some((device, queue)) => (device, queue, encoder),
+                    None => {
+                        let (device, queue) = pollster::block_on(adapter.request_device(&desc)).ok()?;
+                        (device, queue, false)
+                    }
+                };
                 // wgpu's default handler panics on a validation or out-of-memory error; log it and
                 // send the remaining frames to the CPU instead.
                 device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| mark_device_failed(&format!("GPU error: {e}"))));
@@ -426,27 +456,42 @@ impl ExportRenderer {
                 let build = std::time::Instant::now();
                 let programs = crate::CompositorPrograms::new(&device, &queue);
                 timing::initialized(info.backend, selection, device_time, build.elapsed());
-                Some((instance, programs))
+                Some((instance, programs, shared_with_encoder, encoder))
             })
             .as_ref()?
             .clone();
+        if encoder && !offered {
+            log::warn!("the export device was opened before the encoder's opener was offered, so frames go to the encoder through host memory");
+        }
         if device_failed() {
             return None;
         }
-        Self::from_shared(Some(instance), programs, None)
+        Self::from_shared(Some(instance), programs, None, shared_with_encoder)
     }
 
     fn from_shared(
         instance: Option<wgpu::Instance>,
         programs: crate::CompositorPrograms,
         decoder: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        shared_with_encoder: bool,
     ) -> Option<Self> {
         let device = programs.device.clone();
         let queue = programs.queue.clone();
         let mut compositor = GpuCompositor::from_programs(programs);
         timing::renderer();
         compositor.layer_clock = crate::timestamps::Clock::new(&device, &queue);
-        Some(Self { filter: None, window_error: None, _instance: instance, device, queue, compositor, decoder, yuv420: None, nv12_pool: Default::default() })
+        Some(Self {
+            filter: None,
+            window_error: None,
+            _instance: instance,
+            device,
+            queue,
+            shared_with_encoder,
+            compositor,
+            decoder,
+            yuv420: None,
+            nv12_pool: Default::default(),
+        })
     }
 
     /// Attach the headless decoder to the shared export device. A desktop
@@ -524,6 +569,36 @@ impl ExportRenderer {
                 Some((w as usize, h as usize, px))
             }
         }
+    }
+
+    /// Resolve an eligible SDR frame into its own RGBA8 texture without mapping it to the CPU.
+    /// The resolve is submitted before returning. Later work on `queue` can consume the texture
+    /// in submission order, even while the renderer starts the next frame. A frame the planner
+    /// already rendered on the CPU (a plan that fell back to one image) comes back as that
+    /// picture's host pixels, the same bytes [`render_rgba8`](Self::render_rgba8) gives, so the
+    /// frame is not rendered twice.
+    pub fn render_gpu_rgba8(&mut self, project: &Project, seq: ItemId, t: Tick, opts: RenderOptions, sources: &dyn SourceProvider) -> Option<ExportPicture> {
+        if !self.shared_with_encoder || self.failed() || self.has_linear_filter() {
+            return None;
+        }
+        let plan = plan_frame(project, seq, t, opts, self.caps(), sources);
+        if let FramePlan::Image(img) = &plan {
+            timing::cpu_plan();
+            return Some(ExportPicture::Host(img.w, img.h, img.over_black_rgba8()));
+        }
+        let texture = self.compositor.render_export_rgba8_texture(&plan, None)?;
+        if self.failed() {
+            return None;
+        }
+        timing::add_frame();
+        Some(ExportPicture::Resident { device: self.device.clone(), queue: self.queue.clone(), texture })
+    }
+
+    /// Read the earlier resolve, if the selected encoder declines the resident texture.
+    pub fn read_rgba8_texture(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Option<Vec<u8>> {
+        let (w, h, pitch, rgba) = crate::read_rgba8_texture(device, queue, texture, timing::add_map_wait)?;
+        timing::readback(w, h, 4, pitch as usize);
+        Some(rgba)
     }
 }
 
@@ -782,6 +857,23 @@ mod tests {
         assert_parity(&cpu, &gpu, "solid");
     }
 
+    #[test]
+    fn resident_resolve_survives_the_next_frame_at_the_same_size() {
+        let Some(mut renderer) = ExportRenderer::new() else {
+            eprintln!("SKIPPED (resident export texture): no adapter");
+            return;
+        };
+        let (first, first_seq, first_sources) = project(false);
+        let (second, second_seq, second_sources) = project(true);
+        let options = RenderOptions::default();
+        let (_, _, expected) = renderer.render_rgba8(&first, first_seq, Tick::ZERO, options, &first_sources).unwrap();
+        let plan = plan_frame(&first, first_seq, Tick::ZERO, options, renderer.caps(), &first_sources);
+        let texture = renderer.compositor.render_export_rgba8_texture(&plan, None).unwrap();
+        let (_, _, next) = renderer.render_rgba8(&second, second_seq, Tick::ZERO, options, &second_sources).unwrap();
+        assert_ne!(expected, next, "the second render must change the resolved pixels");
+        assert_eq!(ExportRenderer::read_rgba8_texture(&renderer.device, &renderer.queue, &texture).unwrap(), expected);
+    }
+
     /// Without an effect stage the renderer says so (`DeviceCaps::NONE`): the export renders a
     /// frame with an adjustment layer on its own thread (`is_cpu_frame`) instead of taking this
     /// renderer, and a frame planned for it holds no adjustment step to composite on the CPU here.
@@ -816,6 +908,34 @@ mod tests {
         let img = r.render(&p, seq, t, opts, &m).expect("the CPU image the frame was planned as");
         assert_eq!(img.px, cpu.px);
         assert_eq!((r.compositor.gpu_adjustments, r.compositor.cpu_adjustments), counts, "no adjustment step reached the compositor");
+    }
+
+    /// A frame planned as one CPU image comes back from `render_gpu_rgba8` as its host pixels (what
+    /// `render_rgba8` returns), so the export that asked does not render it a second time.
+    #[test]
+    fn a_cpu_planned_frame_comes_back_as_host_pixels_from_the_resident_route() {
+        let Some(mut r) = ExportRenderer::new() else {
+            eprintln!("SKIPPED (gpu export cpu plan): no adapter");
+            return;
+        };
+        let (p, seq, m) = project(false);
+        let mut p = Arc::unwrap_or_clone(p);
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        let a = p.add_item("Adjustment Layer", Label::Lavender, ItemKind::AdjustmentLayer { width: 320, height: 180, rate, duration: rate.tick_of(24) }, None);
+        let mut ti = p.make_track_item(a, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(24)), rate).unwrap();
+        let mut e = filmcraft_project::find_effect("proc_amp").unwrap().instance();
+        e.param_mut("brightness").unwrap().value = filmcraft_project::ParamValue::Float(25.0);
+        ti.effects.insert(0, e);
+        p.sequence_mut(seq).unwrap().video_tracks[1].items.push(ti);
+        // no effect stage: the planner draws the whole frame on the CPU
+        r.compositor.fx = None;
+        r.shared_with_encoder = true;
+        let (t, opts) = (Tick::ZERO, RenderOptions::default());
+        let expected = filmcraft_render::render_sequence(&p, seq, t, opts, &m).over_black_rgba8();
+        let Some(ExportPicture::Host(w, h, rgba)) = r.render_gpu_rgba8(&p, seq, t, opts, &m) else {
+            panic!("the CPU image the frame was planned as");
+        };
+        assert_eq!((w, h, rgba), (320, 180, expected));
     }
 
     /// `g` as a media item of `p`, its source in `m`.

@@ -10,13 +10,23 @@ use std::sync::Arc;
 use filmcraft_geom::Vec2;
 use filmcraft_project::{ItemId, Project};
 use filmcraft_render::{Image, RenderOptions, SourceProvider};
-use filmcraft_time::FrameRate;
+use filmcraft_time::{FrameRate, Tick};
 use image::ImageDecoder;
 use image::metadata::Orientation;
 use rayon::prelude::*;
 
 use crate::settings::{ExportEffects, Placement, Scaling, TextOverlay};
-use crate::{ExportError, ExportSettings, FrameRenderer, GpuRendering, Result, keep_idle_renderers, note_gpu_fallback, note_gpu_frame, take_frame_renderer};
+use crate::{
+    ExportError, ExportSettings, FrameRenderer, GpuRendering, GpuRgba8Frame, GpuRgba8Render, Result, keep_idle_renderers, note_gpu_fallback, note_gpu_frame,
+    take_frame_renderer,
+};
+
+/// A finished encoder input. Host pixels are straight RGBA8 or encoded HDR R'G'B' floats.
+pub(crate) enum Frame {
+    Pixels(Vec<u8>, Vec<f32>),
+    Resident(Box<dyn GpuRgba8Frame>),
+    Yuv420(crate::Yuv420Frame),
+}
 
 /// Image overlays originate outside the project and are expanded to f32 working images. This
 /// admits ordinary 4K artwork while keeping both source decode and resampling bounded.
@@ -370,14 +380,6 @@ impl Pipeline {
         Some(planes)
     }
 
-    /// A failed direct export draw must not re-enter the GPU planner.
-    pub(crate) fn cpu_fallback(&self, f: i64, sources: &dyn SourceProvider) -> (Vec<u8>, Vec<f32>) {
-        let sources: &dyn SourceProvider = &filmcraft_render::ExactSources(sources);
-        let t = self.rate.tick_of(f);
-        note_gpu_fallback();
-        self.finish(filmcraft_render::render_sequence(&self.project, self.seq, t, self.opts, sources), t)
-    }
-
     /// Output frame `f` as straight sRGB RGBA8 at the output size, or the encoded R'G'B' floats
     /// (3 per pixel) for HDR exports and SDR exports to an encoder that codes more than 8 bits. With
     /// alpha, an SDR float frame also carries the RGBA8 picture, for its alpha.
@@ -386,14 +388,76 @@ impl Pipeline {
         // an export, a proxy or a render preview (#6446).
         let sources: &dyn SourceProvider = &filmcraft_render::ExactSources(sources);
         let t = self.rate.tick_of(f);
+        self.pixels(t, sources, self.gpu_pool(t))
+    }
+
+    /// Recover a picture without taking a renderer from the next render batch.
+    pub(crate) fn cpu_frame(&self, f: i64, sources: &dyn SourceProvider) -> (Vec<u8>, Vec<f32>) {
+        let sources: &dyn SourceProvider = &filmcraft_render::ExactSources(sources);
+        self.pixels(self.rate.tick_of(f), sources, None)
+    }
+
+    pub(crate) fn frame_for_encoder(&self, f: i64, sources: &dyn SourceProvider, accepts_gpu: bool) -> Frame {
+        let sources: &dyn SourceProvider = &filmcraft_render::ExactSources(sources);
+        let t = self.rate.tick_of(f);
+        let pool = self.gpu_pool(t);
+        if accepts_gpu
+            && self.rgba8_direct == Some((self.w as usize, self.h as usize))
+            && self.geom.offset == (0, 0)
+            && !self.effects.video_limiter.enabled
+            && let Some(pool) = pool
+        {
+            let asked = web_time::Instant::now();
+            // One renderer, one lock wait: a renderer that declines the resident picture draws
+            // the host picture while it is still held.
+            let (frame, host) = pool
+                .with(|r| {
+                    crate::note_lock_wait(asked.elapsed());
+                    match r.render_gpu_rgba8(&self.project, self.seq, t, self.opts, sources) {
+                        Some(frame) => (Some(frame), None),
+                        None => (None, r.render_rgba8(&self.project, self.seq, t, self.opts, sources)),
+                    }
+                })
+                .unwrap_or((None, None));
+            match frame {
+                Some(GpuRgba8Render::Resident(frame)) if frame.dimensions() == (self.w, self.h) => return Frame::Resident(frame),
+                // already rendered on the CPU while planning: use it, do not render it again
+                Some(GpuRgba8Render::Host(w, h, rgba)) => {
+                    if let Some(rgba) = self.direct_rgba8(Some((w, h, rgba))) {
+                        return Frame::Pixels(rgba, Vec::new());
+                    }
+                }
+                Some(GpuRgba8Render::Resident(_)) => {}
+                None => {
+                    if let Some(rgba) = self.direct_rgba8(host) {
+                        return Frame::Pixels(rgba, Vec::new());
+                    }
+                    // no renderer drew it: the CPU reference does, without taking a renderer again
+                    let (rgba, hdr) = self.pixels(t, sources, None);
+                    return Frame::Pixels(rgba, hdr);
+                }
+            }
+        }
+        let (rgba, hdr) = self.pixels(t, sources, pool);
+        Frame::Pixels(rgba, hdr)
+    }
+
+    fn gpu_pool(&self, t: Tick) -> Option<&RendererPool> {
         // The registered GPU renderer goes first; `None` (no adapter, a plan the GPU cannot
         // draw, any internal error) falls back to the CPU reference renderer below. A frame the
         // planner hands back as one CPU image anyway (an adjustment layer the GPU can't run, a
         // complex transition, HDR) does not take a pooled renderer: it would render on the CPU
         // inside the pool, as many frames at a time as there are renderers instead of one per
         // export thread.
-        let pool = self.renderer.as_ref().filter(|pool| !filmcraft_render::plan::is_cpu_frame(&self.project, self.seq, t, self.opts, pool.caps));
-        if let (Some(size), Some(pool)) = (self.rgba8_direct, pool) {
+        self.renderer.as_ref().filter(|pool| !filmcraft_render::plan::is_cpu_frame(&self.project, self.seq, t, self.opts, pool.caps))
+    }
+
+    fn pixels(&self, t: Tick, sources: &dyn SourceProvider, pool: Option<&RendererPool>) -> (Vec<u8>, Vec<f32>) {
+        if self.rgba8_direct.is_some()
+            && let Some(pool) = pool
+        {
+            // Nothing is done to this export's picture after rendering: the renderer hands over
+            // the final 8-bit frame instead of a float one for the CPU to convert.
             let asked = web_time::Instant::now();
             let got = pool
                 .with(|r| {
@@ -401,19 +465,11 @@ impl Pipeline {
                     r.render_rgba8(&self.project, self.seq, t, self.opts, sources)
                 })
                 .flatten();
-            if let Some((gw, gh, pixels)) = got
-                && (gw, gh) == size
-                && let Some(mut rgba) = self.geom.place_rgba8(pixels, size)
-            {
-                note_gpu_frame();
-                let lim = &self.effects.video_limiter;
-                if lim.enabled {
-                    limit_rgba8(&mut rgba, lim.min_percent, lim.max_percent);
-                }
+            if let Some(rgba) = self.direct_rgba8(got) {
                 return (rgba, Vec::new());
             }
             // a frame the renderer did not draw (a transition, an error): the CPU reference renders it
-            return self.cpu_fallback(f, sources);
+            return self.pixels(t, sources, None);
         }
         let gpu = match pool {
             Some(pool) => {
@@ -439,6 +495,19 @@ impl Pipeline {
             }
         };
         self.finish(img, t)
+    }
+
+    /// Validate the renderer size before pixel-aligned cropping or padding.
+    fn direct_rgba8(&self, got: Option<(usize, usize, Vec<u8>)>) -> Option<Vec<u8>> {
+        let size = self.rgba8_direct?;
+        let (_, _, pixels) = got.filter(|(gw, gh, _)| (*gw, *gh) == size)?;
+        let mut rgba = self.geom.place_rgba8(pixels, size)?;
+        note_gpu_frame();
+        let lim = &self.effects.video_limiter;
+        if lim.enabled {
+            limit_rgba8(&mut rgba, lim.min_percent, lim.max_percent);
+        }
+        Some(rgba)
     }
 
     /// The rest of [`frame`](Self::frame) for a rendered picture: fitted into the output frame,

@@ -2,6 +2,30 @@
 
 FilmCraft PR #6643. The original build checks ran on 16 December UTC and the counter checks on 17 December UTC.
 
+## Shared export accounting · 17 December 2026, 12:48:57 UTC
+
+This draft incorporates FilmCraft main at `0b5bcb0c6` and pairs with EffectCraft main at `4f9764be5` plus the EC draft. The integration keeps the new resident RGBA8 export API and the existing 4:2:0 route. We updated both drafts together to reconcile overlapping changes to export routing, telemetry, viewer eligibility and preview cache eviction.
+
+FilmCraft selects an input the encoder accepts. A required linked composition must return a marked composited picture or the export fails. Successful direct GPU submissions contribute to `export.hardware.residentFrames` for both resident RGBA8 and device NV12. Host planes and declined submissions do not. Reading a declined RGBA8 texture now records the map wait separately from screenshots.
+
+The upstream 64-bit Linux H.264 path can pass an RGBA texture to the encoder. The Windows test used GPU conversion to NV12 before encoding. The file format does not mandate either internal handoff. EffectCraft supplies a finished image through wgpu. The combined desktop currently relies on Windows adapter selection, memory reservation and shared-device setup. This run establishes no Linux or other adapter result.
+
+### Windows verification
+
+RTX 5090, Vulkan, development profile, concurrent compilation. Open the mixed EffectCraft overlay from the functional workflow below. Use Full at 1920 × 1080, 30 fps. Seek to 4, 45, 12, 45 and 0, play to natural stop, then export twice with automatic GPU rendering and hardware encoding. Difference the counters around each job. Verify resumed preview and reject an invalid linked composition. Playback showed 59/59 before the final position and 60/60 raw, with zero audio underruns. Job durations are functional observations under shared load.
+
+| Job | Seconds | EC GPU frames | Resident encoder inputs | Device counter | Intermediate readback bytes | EC source upload bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.522 | 60 | 60 | 60 | 0 | 78536304 |
+| 2 | 0.555 | 60 | 60 | 60 | 0 | 78536304 |
+
+Both files matched the earlier reference byte for byte. All 60 reduced comparisons and four full-size overlay checks per file passed. Both jobs restored frame 59. Invalid input left no nonempty output. Intermediate image IPC and FilmCraft host image uploads were zero. The source upload column is distinct from the composited handoff.
+
+- Executable SHA-256 `8a540307e5cf23eb3ec37aa9fe54e85415d3ec6f6b3c5b6575d78e4762ee4f61`
+- H.264 SHA-256 `84c147812bbdb234ef3e958f13c08e3a24b9e0a1dc76689f9d9ec9715f32186a`
+
+FilmCraft local checks covered formatting, locked package resolution, strict Clippy for eight packages and 1,007 library tests across five packages. Four additional GPU lifecycle tests passed separately. The export and GPU suites ran again after the counter change. Full CI is separate.
+
 ## Playback before the final frame · 17 December UTC
 
 Read `perf.stats.playback.excludingEndFrames` at natural stop. For this two-second clip, compare positions 0–58. Position 59 may also be painted as a paused still. The raw counters include it. Earlier captures below lack the split, so their totals alone cannot identify the missed position. Do not infer a visible stall or correct old results by subtracting one drop.
