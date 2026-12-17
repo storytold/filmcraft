@@ -592,6 +592,39 @@ fn a_move_held_at_the_sequence_start_keeps_the_picture_on_frames() {
     assert_eq!(rate.snap_nearest(vs), vs, "the picture that only changed track stands on a frame: {vs:?}");
 }
 
+/// At a rate whose frames are not whole ticks (29 fps), the whole-frame shift that keeps the call
+/// after the sequence start is counted on the picture's own frames: two frame lengths rounded to
+/// ticks and added together can end one tick past a frame.
+#[test]
+fn a_move_held_at_the_sequence_start_keeps_the_picture_on_frames_at_any_rate() {
+    let mut s = demo();
+    let (v_track, v, a_track, a) = pair_in_an_empty_sequence(&mut s, 10.0);
+    let rate = filmcraft_time::FrameRate::new(29, 1);
+    let seq = s.state.active_sequence.unwrap();
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().settings.frame_rate = rate;
+    let moves = json!({"moves": [{"clip": a.id.0, "track": a_track.0, "time": -rate.tick_of(5).0}, {"clip": v.id.0, "track": v_track.0, "time": rate.tick_of(24).0}], "linked": false});
+    s.execute("timeline.move", moves).unwrap();
+    let (vs, as_) = (state(&s, v.id).1, state(&s, a.id).1);
+    assert!(as_ >= Tick::ZERO, "nothing lands before the sequence start: {as_:?}");
+    assert_eq!(rate.snap(vs), vs, "the picture stands on a frame: {vs:?}");
+}
+
+/// A clip that only changes track keeps its time, also when it is linked to a picture of the same
+/// call that goes to its nearest frame: it does not take that picture's correction.
+#[test]
+fn a_linked_clip_that_only_changes_track_keeps_its_time_beside_a_snapped_picture() {
+    let mut s = demo();
+    let (v_track, v, _, a) = pair_in_an_empty_sequence(&mut s, 10.0);
+    let rate = s.sequence_rate();
+    let a2 = s.active_sequence().unwrap().audio_tracks[1].id;
+    let between = rate.tick_of(100) + Tick(rate.frame_duration().0 / 3);
+    let moves =
+        json!({"moves": [{"clip": v.id.0, "track": v_track.0, "time": between.0}, {"clip": a.id.0, "track": a2.0, "time": a.start.0}], "linked": false});
+    s.execute("timeline.move", moves).unwrap();
+    assert_eq!(state(&s, v.id), (v_track, rate.snap_nearest(between)), "the picture lands on its nearest frame");
+    assert_eq!(state(&s, a.id), (a2, a.start), "its sound, asked only to change track, keeps its time");
+}
+
 /// Two copies of one picture land each on the frame nearest its own time: the second copy does not
 /// take the first one's correction.
 #[test]
