@@ -104,7 +104,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                         );
                         let at = app.session.playhead();
                         let playhead = format_time(at, seq.settings.frame_rate, seq.settings.drop_frame, seq.settings.display, 48000);
-                        let playhead_sample = playhead.chars().map(|c| if c.is_ascii_digit() { '8' } else { c }).collect::<String>();
+                        // '4' is the widest digit in the bundled Inter face ('8' and '0' are narrower),
+                        // so the sample is never narrower than the value it reserves room for.
+                        let playhead_sample = playhead.chars().map(|c| if c.is_ascii_digit() { '4' } else { c }).collect::<String>();
                         line_sampled(ui, tl!("Playhead"), playhead, playhead_sample);
                         // Keep the timecode and performance counters live. Replay only unchanged track rows.
                         // Using the displayed names also catches renames with the playhead parked.
@@ -124,7 +126,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     Divider::horizontal().show(ui);
                     let (fps, queued) = app.holds.perf.unwrap_or((app.fps, app.frames.queue_len()));
                     let ui_value = tlf!("{fps} fps · {n} frames queued", fps = format!("{fps:.0}"), n = queued);
-                    let ui_sample = tlf!("{fps} fps · {n} frames queued", fps = "888", n = 8888);
+                    // Widest-digit template with headroom: fps clamps at 480, and a stalled queue can
+                    // reach five digits, so both stay inside the reservation.
+                    let ui_sample = tlf!("{fps} fps · {n} frames queued", fps = "4444", n = 44444);
                     line_sampled(ui, tl!("UI"), ui_value, ui_sample);
                 });
             },
