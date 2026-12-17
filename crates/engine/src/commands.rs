@@ -3756,18 +3756,17 @@ fn build() -> Vec<CommandSpec> {
                 clip_p(p, "left").ok_or_else(|| bad("timeline.roll", "need `left`"))?,
                 clip_p(p, "right").ok_or_else(|| bad("timeline.roll", "need `right`"))?,
             );
-            let d = p
-                .get("delta")
-                .and_then(Value::as_i64)
-                .map(Tick)
-                .or_else(|| p.get("deltaFrames").and_then(Value::as_i64).map(|f| s.sequence_rate().tick_of(f)))
-                .unwrap_or_default();
+            let delta = p.get("delta").and_then(Value::as_i64).map(Tick);
+            let frames = p.get("deltaFrames").and_then(Value::as_i64);
             // `followLinks: false` rolls only this pair; the default clamps linked cuts together.
             let follow = s.state.linked_selection && p.get("followLinks").and_then(Value::as_bool).unwrap_or(true);
             let (x, n, linked) = s.edit_sequence("Rolling Edit", |q, ctx, _| {
                 let pairs = linked_roll_pairs(q, l, r, follow);
                 let linked = pairs.len() > 1;
-                let d = RollLimits::new(q, follow).clamp(&pairs, d, ctx)?;
+                let limits = RollLimits::new(q, follow);
+                // frames are counted from the picture's cut, the frames the roll lands it on
+                let d = delta.or_else(|| frames.map(|f| edit::frames_from(q.settings.frame_rate, limits.picture_cut(&pairs), f))).unwrap_or_default();
+                let d = limits.clamp(&pairs, d, ctx)?;
                 if d != Tick::ZERO {
                     for &(pl, pr) in &pairs {
                         edit::roll(q, pl, pr, d, ctx)?;
@@ -3791,12 +3790,8 @@ fn build() -> Vec<CommandSpec> {
         }),
         cmd!("timeline.slide", "Slide", [], None, r#"{"clip":id,"delta":ticks|"deltaFrames":i64}"#, has_seq, |s, p| {
             let c = clip_p(p, "clip").ok_or_else(|| bad("timeline.slide", "need `clip`"))?;
-            let d = p
-                .get("delta")
-                .and_then(Value::as_i64)
-                .map(Tick)
-                .or_else(|| p.get("deltaFrames").and_then(Value::as_i64).map(|f| s.sequence_rate().tick_of(f)))
-                .unwrap_or_default();
+            let delta = p.get("delta").and_then(Value::as_i64).map(Tick);
+            let frames = p.get("deltaFrames").and_then(Value::as_i64);
             let clips = with_links(s, &[c]);
             // clamp across all linked partners, then slide them by the common delta
             s.edit_sequence("Slide", |q, ctx, _| {
@@ -3805,6 +3800,8 @@ fn build() -> Vec<CommandSpec> {
                 if unlocked.is_empty() {
                     return Err(edit::EditError::Locked.into());
                 }
+                // frames are counted from the picture's own frame, the frames the slide lands it on
+                let d = delta.or_else(|| frames.map(|f| edit::frames_from(q.settings.frame_rate, edit::picture_start(q, &unlocked), f))).unwrap_or_default();
                 Ok(edit::slide_items(q, &unlocked, d, ctx)?)
             })?;
             Ok(Value::Null)

@@ -91,10 +91,8 @@ impl<'a> RollLimits<'a> {
         }
         // A picture in the roll stands on frames: a delta asked between two frames, or a partner's limit between two
         // frames (sound trimmed apart with Alt), stops every cut on the frame inside it, so the picture stays on the grid.
-        if let Some(&(_, right)) = cuts.iter().find(|&&(left, right)| self.is_picture(left) || self.is_picture(right))
-            && let Some((_, item)) = self.clips.get(&right)
-        {
-            d = whole_frames_from(self.rate, item.start, d);
+        if let Some(at) = self.picture_cut(cuts) {
+            d = whole_frames_from(self.rate, at, d);
         }
         if d != Tick::ZERO {
             for &cut in cuts {
@@ -113,6 +111,12 @@ impl<'a> RollLimits<'a> {
         let mut next = s.project.next_id;
         let ctx = EditCtx { next_id: &mut next, media_duration: &durations, media_start: &starts, min_duration: self.min_duration };
         self.clamp(&self.cuts(left, right), delta, &ctx)
+    }
+
+    /// Where the first cut of `cuts` with a picture on either side stands: the edge a roll counts its frames from.
+    pub fn picture_cut(&self, cuts: &[Cut]) -> Option<Tick> {
+        let &(_, right) = cuts.iter().find(|&&(left, right)| self.is_picture(left) || self.is_picture(right))?;
+        self.clips.get(&right).map(|(_, item)| item.start)
     }
 
     /// Whether `id` is a clip on a track that is not sound.

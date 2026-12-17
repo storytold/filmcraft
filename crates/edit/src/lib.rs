@@ -1225,9 +1225,7 @@ pub fn slide_items(seq: &mut Sequence, clips: &[ClipId], delta: Tick, ctx: &mut 
     // A picture in the group stands on frames: a delta asked between two frames, or a partner's limit between two
     // frames (sound trimmed apart with Alt), stops the whole group on the frame inside it, so the picture and the
     // neighbours' cuts stay on the grid.
-    let picture =
-        clips.iter().find_map(|c| seq.find_item(*c).filter(|(t, _)| seq.track(*t).is_some_and(|t| t.kind != TrackKind::Audio)).map(|(_, it)| it.start));
-    if let Some(at) = picture {
+    if let Some(at) = picture_start(seq, clips) {
         d = whole_frames_from(seq.settings.frame_rate, at, d);
         // a clip whose limit does not shrink with the delta (an Out already past its media) would move by another
         // amount: then nothing moves, so the group keeps its sync
@@ -1243,6 +1241,22 @@ pub fn slide_items(seq: &mut Sequence, clips: &[ClipId], delta: Tick, ctx: &mut 
         }
     }
     Ok(d)
+}
+
+/// Where the first clip of `clips` that is not sound starts: the edge a slide of the group counts its frames from.
+pub fn picture_start(seq: &Sequence, clips: &[ClipId]) -> Option<Tick> {
+    clips.iter().find_map(|c| seq.find_item(*c).filter(|(t, _)| seq.track(*t).is_some_and(|t| t.kind != TrackKind::Audio)).map(|(_, it)| it.start))
+}
+
+/// A request of `frames` frames as a delta for an edge at `at`: from an edge that stands on a frame, the way to the
+/// frame that many frames away. At a rate whose frames are not whole ticks, `rate.tick_of(frames)` can be a tick short
+/// of that way, and [`whole_frames_from`] would then cut it to one frame less (to none for one frame back). From an
+/// edge between two frames, or with no edge, `frames` frame lengths.
+pub fn frames_from(rate: FrameRate, at: Option<Tick>, frames: i64) -> Tick {
+    match at.filter(|&a| rate.snap(a) == a) {
+        Some(a) => Tick(rate.tick_of(rate.frame_at(a).saturating_add(frames)).0.saturating_sub(a.0)),
+        None => rate.tick_of(frames),
+    }
 }
 
 /// `delta` cut toward zero to whole frames of `rate`, counted from `at`: an edge at `at` that stands on a frame lands on

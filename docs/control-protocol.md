@@ -208,6 +208,8 @@ sound), `delta` (the slip after clamping at the media's ends), `offsetFrames`, `
 the nearest whole frame, and a slip held back by the end of the media stops on a whole frame;
 sound alone slips by the exact `delta`. `timeline.roll` and `timeline.slide` move a picture by whole
 frames the same way (toward zero), its linked sound with it; a roll of sound alone keeps its `delta`.
+Their `deltaFrames` counts the frames from the frame the picture's edge stands on, so `-1` always
+reaches the frame before it, also at a rate whose frames are not whole ticks.
 
 **Replace With Clip**: `clip.replaceFromSource`, `clip.replaceFromSourceMatchFrame` and
 `clip.replaceFromBin {clips?, item?, keepSourceIn?}` swap the media of the clips and return

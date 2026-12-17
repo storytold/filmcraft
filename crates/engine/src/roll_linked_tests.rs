@@ -312,4 +312,27 @@ fn rolls_and_slides_land_on_frames_at_a_rate_whose_frames_are_not_whole_ticks() 
         assert_eq!(range(&s, v1).0, rate.tick_of(23 + frames), "{frames}: the cut rolls onto the frame asked for");
         assert_eq!(range(&s, a1).0, range(&s, v1).0, "{frames}: the sound's cut rolls with it");
     }
+    // one frame later, then one frame back: at 23 fps frame 24 is a tick further from frame 23 than one frame length
+    // rounded to ticks, and a request in frames still goes back to frame 23 (it applied nothing before)
+    let there_and_back: [(&str, fn(&mut Session, ClipId, ClipId, i64)); 3] = [
+        ("slide", |s, _, v1, f| {
+            s.execute("timeline.slide", json!({"clip": v1.0, "deltaFrames": f})).unwrap();
+        }),
+        ("roll", |s, v0, v1, f| {
+            s.execute("timeline.roll", json!({"left": v0.0, "right": v1.0, "deltaFrames": f})).unwrap();
+        }),
+        ("slide key", |s, _, v1, f| {
+            s.state.selection = vec![v1];
+            s.execute(if f > 0 { "timeline.slideRight" } else { "timeline.slideLeft" }, json!({})).unwrap();
+        }),
+    ];
+    for (edit, run) in there_and_back {
+        let mut s = Session::default();
+        let [(v0, _), (v1, a1), _] = three(&mut s);
+        run(&mut s, v0, v1, 1);
+        assert_eq!(range(&s, v1).0, rate.tick_of(24), "{edit}: one frame later lands on frame 24");
+        run(&mut s, v0, v1, -1);
+        assert_eq!(range(&s, v1).0, rate.tick_of(23), "{edit}: one frame back lands on frame 23 again");
+        assert_eq!(range(&s, a1).0, range(&s, v1).0, "{edit}: the sound stays with the picture");
+    }
 }

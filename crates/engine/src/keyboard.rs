@@ -294,10 +294,13 @@ fn slip_selection(s: &mut Session, frames: i64) -> Result<Value> {
 }
 
 fn slide_selection(s: &mut Session, frames: i64) -> Result<Value> {
-    let d = s.sequence_rate().tick_of(frames);
     let clips = with_links(s, &s.state.selection.clone());
-    // one common delta, clamped by the most restrictive member, keeps linked partners in sync
-    s.edit_sequence("Slide", |q, ctx, _| Ok(edit::slide_items(q, &clips, d, ctx)?))?;
+    // one common delta, clamped by the most restrictive member, keeps linked partners in sync; its frames are counted
+    // from the picture's own frame, the frames the slide lands it on
+    s.edit_sequence("Slide", |q, ctx, _| {
+        let d = edit::frames_from(q.settings.frame_rate, edit::picture_start(q, &clips), frames);
+        Ok(edit::slide_items(q, &clips, d, ctx)?)
+    })?;
     Ok(Value::Null)
 }
 
