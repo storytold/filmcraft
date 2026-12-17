@@ -656,6 +656,69 @@ fn a_move_held_at_the_sequence_start_keeps_every_picture_on_frames() {
     }
 }
 
+/// Two pictures in one link (a project file or an imported timeline can hold such a link; Link on
+/// two pictures makes one) each go to the frame nearest their own time: the second picture does not
+/// take the first one's correction. A sound of that link moves with its own picture, the one
+/// `clip.link` would pair it with (from the same media and overlapping it, else overlapping it);
+/// a sound that overlaps no picture of the link moves with the first picture of the call. At 29 fps
+/// the pictures' corrections differ, and the whole-frame shift at the sequence start is a tick longer
+/// from one frame than from another, so a sound that took the other picture's amount left sync.
+#[test]
+fn two_pictures_in_one_link_each_land_on_their_own_frame_with_their_own_sound() {
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Moves", "video": 2, "audio": 2})).unwrap();
+    let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+    for seconds in [0.0, 20.0, 40.0] {
+        s.execute("timeline.place", json!({"item": item.0, "seconds": seconds, "duration": {"seconds": 0.3}})).unwrap();
+    }
+    let q = s.active_sequence().unwrap();
+    let (v_track, a_track) = (q.video_tracks[0].id, q.audio_tracks[0].id);
+    let vs: Vec<TrackItem> = q.video_tracks[0].items.clone();
+    let partner = |v: &TrackItem| q.audio_tracks.iter().flat_map(|t| t.items.iter()).find(|a| a.link == v.link).unwrap().clone();
+    let (v1, v2, a1, a2, a3) = (vs[0].clone(), vs[1].clone(), partner(&vs[0]), partner(&vs[1]), partner(&vs[2]));
+    let rate = filmcraft_time::FrameRate::new(29, 1);
+    let seq = s.state.active_sequence.unwrap();
+    {
+        let q = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap();
+        q.settings.frame_rate = rate;
+        // one link: both pictures, their sounds, and a third sound that overlaps neither picture; the third picture leaves
+        q.find_item_mut(vs[2].id).unwrap().1.link = None;
+        for c in [&v1, &v2, &a1, &a2, &a3] {
+            q.find_item_mut(c.id).unwrap().1.link = v1.link;
+        }
+    }
+    let on_frame = |t: Tick| rate.snap_nearest(t) == t;
+    let between = rate.tick_of(30) + Tick(rate.frame_duration().0 / 3);
+    let sixty = rate.tick_of(60);
+    assert!(!on_frame(between) && on_frame(sixty));
+    // all five listed, as a drag sends them: the first picture between two frames, the second exactly on frame 60; the
+    // third sound once where it may go, once a tick more than two frames before the sequence start, which holds the
+    // call back by three frames: at 29 fps three frames from frame 30 are a tick shorter than three from frame 60
+    assert_ne!(rate.tick_of(33) - rate.tick_of(30), rate.tick_of(63) - rate.tick_of(60));
+    for (a3_at, held) in [(rate.tick_of(500), 0), (Tick(-rate.tick_of(2).0 - 1), 3)] {
+        let moves = json!({"moves": [
+            {"clip": v1.id.0, "track": v_track.0, "time": between.0},
+            {"clip": a1.id.0, "track": a_track.0, "time": (between + (a1.start - v1.start)).0},
+            {"clip": v2.id.0, "track": v_track.0, "time": sixty.0},
+            {"clip": a2.id.0, "track": a_track.0, "time": (sixty + (a2.start - v2.start)).0},
+            {"clip": a3.id.0, "track": a_track.0, "time": a3_at.0},
+        ], "linked": false});
+        s.execute("timeline.move", moves).unwrap();
+        let at = |c: &TrackItem| state(&s, c.id).1;
+        for v in [&v1, &v2] {
+            assert!(on_frame(at(v)), "every picture of the link stands on a frame (third sound at {a3_at:?}): {:?}", at(v));
+        }
+        assert_eq!(rate.frame_at(at(&v1)), 30 + held, "the first picture lands on the frame nearest its time");
+        assert_eq!(rate.frame_at(at(&v2)), 60 + held, "the second picture keeps its own frame");
+        for (v, a) in [(&v1, &a1), (&v2, &a2)] {
+            assert_eq!(at(a) - at(v), a.start - v.start, "a sound moves with its own picture (third sound at {a3_at:?})");
+        }
+        assert!(at(&a3) >= Tick::ZERO);
+        assert_eq!(at(&a3) - at(&v1), a3_at - between, "a sound that overlaps no picture moves with the first picture of the call");
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+}
+
 /// A clip that only changes track keeps its time, also when it is linked to a picture of the same
 /// call that goes to its nearest frame: it does not take that picture's correction.
 #[test]
