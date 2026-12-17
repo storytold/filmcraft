@@ -1271,6 +1271,7 @@ impl Worker {
             let stored = crate::doc_path::project_for_document(&s.project, s.path.as_deref(), |p| s.media.follow(p));
             let bytes = filmcraft_format::encode(&stored, false);
             serialize_ms = start.elapsed().as_secs_f64() * 1000.0;
+            filmcraft_format::check_project_size(bytes.len()).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
             filmcraft_format::atomic_write(&path, &bytes)?;
             Ok(bytes.len())
         })()
@@ -1340,7 +1341,9 @@ impl Worker {
         let bytes = filmcraft_format::encode(&stored, false);
         let serialize_ms = t0.elapsed().as_secs_f64() * 1000.0;
         let t1 = Instant::now();
-        let r = names::write_auto_save(&dir, &name, unix, (self.local_offset)(unix), &bytes, self.prefs.max_versions as usize);
+        let r = filmcraft_format::check_project_size(bytes.len())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+            .and_then(|()| names::write_auto_save(&dir, &name, unix, (self.local_offset)(unix), &bytes, self.prefs.max_versions as usize));
         let write_ms = t1.elapsed().as_secs_f64() * 1000.0;
         match r {
             Ok(path) => {
@@ -1353,7 +1356,11 @@ impl Worker {
                     && !std::path::Path::new(p).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("fcmod"))
                 {
                     let stored = crate::doc_path::project_for_document(&s.project, Some(p.as_str()), |x| s.media.follow(x));
-                    match filmcraft_format::atomic_write(Path::new(p), &filmcraft_format::encode(&stored, false)) {
+                    let project_bytes = filmcraft_format::encode(&stored, false);
+                    match filmcraft_format::check_project_size(project_bytes.len())
+                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+                        .and_then(|()| filmcraft_format::atomic_write(Path::new(p), &project_bytes))
+                    {
                         Ok(()) => {
                             let _ = self.events.send(WorkerEvent::SavedProject { path: p.clone(), revision: s.revision });
                         }

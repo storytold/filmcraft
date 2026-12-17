@@ -426,6 +426,7 @@ fn execute(
     }
     let stored = crate::doc_path::project_for_document(&proj, Some(project_path), |p| media.follow(p));
     let data = filmcraft_format::encode(&stored, false);
+    filmcraft_format::check_project_size(data.len()).map_err(|e| format!("{project_path}: {e}"))?;
     filmcraft_format::atomic_write(Path::new(project_path), &data).map_err(|e| format!("{project_path}: {e}"))?;
     prog.done.fetch_add(1, Ordering::Relaxed);
     let warnings = behind.into_iter().map(|(why, n)| format!("{n} proxy file{} left behind: {why}", if n == 1 { "" } else { "s" })).chain(notes).collect();
