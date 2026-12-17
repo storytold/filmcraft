@@ -323,6 +323,16 @@ pub trait MediaSource: Send + Sync {
     fn dropped_lead_in(&self) -> Tick {
         Tick::ZERO
     }
+    /// Where this source presents the picture that a reading from before it dropped its lead-in
+    /// (a project saved by an older build) showed at media time `t`; `None` when this source
+    /// leaves that picture out. Most sources only moved their start: `t - dropped_lead_in()`. A
+    /// source whose older reading also showed its pictures in another order (an MPEG-2 MXF track
+    /// without usable temporal offsets, shown in stored order before its order came from the
+    /// picture headers) maps each picture to its own place.
+    fn picture_time_from_earlier_reading(&self, t: Tick) -> Option<Tick> {
+        let now = t - self.dropped_lead_in();
+        (now >= Tick::ZERO).then_some(now)
+    }
 }
 
 /// Longest reel name kept, in characters (a damaged file can name one of any size).

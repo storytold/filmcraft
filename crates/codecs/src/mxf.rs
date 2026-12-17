@@ -67,6 +67,10 @@ pub struct MxfSource {
     aframes: u64,
     /// Media time the first-key floor left out at the front ([`MediaSource::dropped_lead_in`]).
     lead_in: Tick,
+    /// The first display position before the floor, and whether older builds showed this track's
+    /// pictures in stored order from there: an MPEG-2 track whose order now comes from its picture
+    /// headers ([`MediaSource::picture_time_from_earlier_reading`]).
+    earlier_reading: (i64, bool),
 }
 
 /// Picture order counts of AVC access units (Annex B), in stored order, as presentation
@@ -499,6 +503,11 @@ struct StoredPicture {
     second_field: bool,
     /// The sample holds a whole frame: a frame picture or both fields of one.
     whole_frame: bool,
+    /// The `closed_gop` flag of the GOP header in front of the picture; `None` without one. The
+    /// leading B pictures of a closed GOP predict only from its first I picture, so they decode
+    /// without the GOP before it. That holds when `broken_link` is set too: the flag only warns
+    /// that a forward reference may be missing, and a closed GOP has none.
+    closed_gop: Option<bool>,
 }
 
 impl StoredPicture {
@@ -518,6 +527,7 @@ impl StoredPicture {
             coding_type: picture.coding_type,
             structure,
             gop_header: au.gop.is_some(),
+            closed_gop: au.gop.as_ref().map(|g| g.closed_gop),
             second_field: false,
             // a frame picture, or a sample that holds both fields of a frame
             whole_frame: structure == 3 || au.pictures.len() > 1,
@@ -621,27 +631,32 @@ fn mpeg2_bitstream_order(r: &dyn filmcraft_media::ByteReader, samples: &[craft_m
     Ok(order)
 }
 
-/// Which file and track an [`Mpeg2Scan`] belongs to: the name the file was opened under, what its
-/// reader says of it, and a digest of the track's index (every picture's offset and size).
+/// Which bytes and track an [`Mpeg2Scan`] belongs to: the name the file was opened under, the
+/// bytes its reader reads ([`filmcraft_media::ByteReader::source_id`]), what the reader says of
+/// them, and a digest of the track's index (every picture's offset and size).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Mpeg2ScanKey {
     name: String,
+    source: u64,
     len: u64,
     modified: Option<std::time::SystemTime>,
     index: u64,
 }
 
 impl Mpeg2ScanKey {
-    fn of(name: &str, r: &dyn filmcraft_media::ByteReader, samples: &[craft_media::mxf::Sample]) -> Self {
+    /// `None` when the reader can't name its bytes: another reader with the same name, length and
+    /// layout may read other bytes, so no scan is carried to or from it.
+    fn of(name: &str, r: &dyn filmcraft_media::ByteReader, samples: &[craft_media::mxf::Sample]) -> Option<Self> {
         use std::hash::{Hash, Hasher};
+        let source = r.source_id()?;
         let mut h = std::hash::DefaultHasher::new();
         samples.len().hash(&mut h);
         samples.iter().for_each(|s| (s.offset, s.size).hash(&mut h));
-        Self { name: name.to_owned(), len: r.len(), modified: r.modified(), index: h.finish() }
+        Some(Self { name: name.to_owned(), source, len: r.len(), modified: r.modified(), index: h.finish() })
     }
 
     fn same_file(&self, name: &str, r: &dyn filmcraft_media::ByteReader) -> bool {
-        self.name == name && self.len == r.len() && self.modified == r.modified()
+        self.name == name && Some(self.source) == r.source_id()
     }
 }
 
@@ -694,38 +709,72 @@ fn mpeg2_scan_still_matches(r: &dyn filmcraft_media::ByteReader, samples: &[craf
     Ok(StoredPicture::read(&head).as_ref() == Some(read))
 }
 
-/// [`mpeg2_bitstream_order`] that goes on from the scan an earlier attempt to open the same file
+/// A track's presentation order read from its picture headers ([`mpeg2_bitstream_order`]), and
+/// what the same reads say of the GOP its first key picture opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Mpeg2Order {
+    /// Presentation position of each stored picture.
+    pts: Vec<i64>,
+    /// Whether that GOP is closed ([`StoredPicture::closed_gop`]); `None` when the key picture has no
+    /// GOP header or none was read, and the floor stays conservative.
+    key_gop_closed: Option<bool>,
+}
+
+impl Mpeg2Order {
+    fn of(pts: Vec<i64>, samples: &[craft_media::mxf::Sample], pictures: &[StoredPicture]) -> Self {
+        let key_gop_closed = samples.iter().position(|s| s.key).and_then(|k| pictures.get(k)).and_then(|p| p.closed_gop);
+        Self { pts, key_gop_closed }
+    }
+}
+
+/// The order of the GOPs `pictures` (a scan that stopped at a picture it could not read) holds
+/// whole, and stored order from the GOP it stopped in: every GOP before the last GOP header read
+/// is complete, and B pictures never present outside their GOP. `None` when no GOP header past
+/// the first was read.
+fn mpeg2_partial_order(pictures: &[StoredPicture], stored: usize) -> Option<Vec<i64>> {
+    let whole = pictures.iter().rposition(|p| p.gop_header).filter(|&g| g > 0)?;
+    let mut pts = mpeg2_order_of(pictures.get(..whole)?)?;
+    pts.extend(whole as i64..stored as i64);
+    Some(pts)
+}
+
+/// [`mpeg2_bitstream_order`] that goes on from the scan an earlier attempt to open the same bytes
 /// left in [`MPEG2_SCANS`] when one of its reads was deferred, and leaves its own there for the
-/// next attempt. A read that fails for good drops the scan.
-fn mpeg2_resumed_order(name: &str, r: &dyn filmcraft_media::ByteReader, samples: &[craft_media::mxf::Sample]) -> crate::Result<Option<Vec<i64>>> {
+/// next attempt. A picture that can't be read means stored order from its GOP on
+/// ([`mpeg2_partial_order`]): it fails when it is decoded, and the rest of the file, its sound
+/// too, still opens, with the GOPs read before it in order and the first key picture's floor where
+/// a complete reading puts it. Only a deferred read (bytes still loading) is an error, for the
+/// caller to retry, and the retry goes on from where this attempt stopped.
+fn mpeg2_readable_order(name: &str, r: &dyn filmcraft_media::ByteReader, samples: &[craft_media::mxf::Sample]) -> crate::Result<Option<Mpeg2Order>> {
     let key = Mpeg2ScanKey::of(name, r, samples);
-    let mut scan = take_mpeg2_scan(&key);
+    let mut scan = key.as_ref().map_or_else(Mpeg2Scan::default, take_mpeg2_scan);
     let order = match mpeg2_scan_still_matches(r, samples, &scan) {
         Ok(true) => mpeg2_bitstream_order(r, samples, &mut scan),
         Ok(false) => {
             scan = Mpeg2Scan::default();
             mpeg2_bitstream_order(r, samples, &mut scan)
         }
-        Err(e) => Err(e),
+        Err(e) => {
+            // what was read before can't be checked: read again from the start
+            scan = Mpeg2Scan::default();
+            Err(e)
+        }
     };
-    if order.is_ok() || filmcraft_media::pending::is_set() {
+    let deferred = order.is_err() && filmcraft_media::pending::is_set();
+    let result = match order {
+        Ok(pts) => Ok(pts.map(|pts| Mpeg2Order::of(pts, samples, &scan.pictures))),
+        Err(e) if deferred => Err(e),
+        Err(e) => {
+            log::warn!("{name}: {e}: using stored order from that picture's GOP");
+            Ok(mpeg2_partial_order(&scan.pictures, samples.len()).map(|pts| Mpeg2Order::of(pts, samples, &scan.pictures)))
+        }
+    };
+    if let Some(key) = key
+        && (result.is_ok() && scan.done.is_some() || deferred)
+    {
         keep_mpeg2_scan(key, scan);
     }
-    order
-}
-
-/// [`mpeg2_bitstream_order`], where a picture that can't be read means stored order (`Ok(None)`):
-/// it fails when it is decoded, and the rest of the file, its sound too, still opens. Only a
-/// deferred read (bytes still loading) is an error, for the caller to retry; the retry goes on
-/// from where this attempt stopped ([`mpeg2_resumed_order`]).
-fn mpeg2_readable_order(name: &str, r: &dyn filmcraft_media::ByteReader, samples: &[craft_media::mxf::Sample]) -> crate::Result<Option<Vec<i64>>> {
-    match mpeg2_resumed_order(name, r, samples) {
-        Err(e) if !filmcraft_media::pending::is_set() => {
-            log::warn!("{name}: {e}: using stored order");
-            Ok(None)
-        }
-        order => order,
-    }
+    result
 }
 
 /// Apply [`mpeg2_bitstream_order`] to a track being opened: when its index
@@ -733,48 +782,33 @@ fn mpeg2_readable_order(name: &str, r: &dyn filmcraft_media::ByteReader, samples
 /// picture headers instead (#5004). An excerpt cut with `ffmpeg -c copy`
 /// keeps offsets that reach past the cut; the demuxer counts the table
 /// inconsistent and hands back stored order. Updates `vorder`/`vpts` in
-/// place and returns whether the order now comes from the bitstream.
+/// place. `Some` when the order now comes from the bitstream, with whether
+/// the first key picture's GOP is closed, read by the same scan
+/// ([`Mpeg2Order::key_gop_closed`]); `None` when stored order stays.
 fn apply_mpeg2_bitstream_order(
     name: &str,
     reader: &dyn filmcraft_media::ByteReader,
     track: &craft_media::mxf::EssenceTrack,
     vorder: &mut Vec<usize>,
     vpts: &mut Vec<i64>,
-) -> crate::Result<bool> {
+) -> crate::Result<Option<Option<bool>>> {
     if track.temporal_offsets || !matches!(track.codec, Codec::Mpeg2) {
-        return Ok(false);
+        return Ok(None);
     }
     match mpeg2_readable_order(name, reader, &track.samples)? {
-        Some(pts) => {
-            *vorder = vec![0; pts.len()];
-            for (s, &d) in pts.iter().enumerate() {
-                vorder[d as usize] = s;
+        Some(order) => {
+            *vorder = vec![0; order.pts.len()];
+            for (s, &d) in order.pts.iter().enumerate() {
+                if let Some(slot) = usize::try_from(d).ok().and_then(|d| vorder.get_mut(d)) {
+                    *slot = s;
+                }
             }
-            *vpts = pts;
-            Ok(true)
+            *vpts = order.pts;
+            Ok(Some(order.key_gop_closed))
         }
         None => {
             log::warn!("{name}: no usable temporal offsets and no usable temporal references: using stored order");
-            Ok(false)
-        }
-    }
-}
-
-/// Whether the first random-access picture's GOP is closed, read from the GOP
-/// header in front of that picture. `None` when the header is absent or the
-/// read fails: the caller floors as before.
-fn first_gop_closed(r: &dyn filmcraft_media::ByteReader, samples: &[craft_media::mxf::Sample]) -> Option<bool> {
-    let key = samples.iter().find(|s| s.key)?;
-    let head = filmcraft_media::reader::read_range(r, key.offset, (key.size as usize).min(MPEG2_ORDER_HEAD)).ok()?;
-    match first_gop_closed_in(&head) {
-        // The ordering pass retries with the long cap when a picture header
-        // lies past the short head; the GOP header in front of it can sit
-        // past it too (large sequence-level user data), so retry the same way.
-        Some(closed) => Some(closed),
-        None if (key.size as usize) <= MPEG2_ORDER_HEAD => None,
-        None => {
-            let head = filmcraft_media::reader::read_range(r, key.offset, (key.size as usize).min(MPEG2_ORDER_HEAD_MAX)).ok()?;
-            first_gop_closed_in(&head)
+            Ok(None)
         }
     }
 }
@@ -790,15 +824,6 @@ fn first_slice_is_idr(head: &[u8]) -> Option<bool> {
         Some(1) => Some(false),
         _ => None,
     })
-}
-
-/// The closed-GOP flag in one access-unit head. The leading B pictures of a closed GOP predict
-/// only from its first I picture, so they decode without the GOP before it. That holds when
-/// `broken_link` is set too: the flag only warns that a forward reference may be missing, and a
-/// closed GOP has none.
-fn first_gop_closed_in(head: &[u8]) -> Option<bool> {
-    let g = craft_video::mpeg2::scan_access_unit(head).gop?;
-    Some(g.closed_gop)
 }
 
 /// Presentation start for a track whose order came from the bitstream: the
@@ -883,6 +908,7 @@ impl MxfSource {
         let mut video = None;
         let mut unsupported = None;
         let (mut vpts, mut vorder, mut vfirst, mut vcount) = (Vec::new(), Vec::new(), 0, 0);
+        let mut earlier_reading = (0, false);
         let mut explicit_color = None;
         let mut mpeg2_header = Vec::new();
         let mut dng = None;
@@ -896,12 +922,18 @@ impl MxfSource {
             vorder = t.display_order.clone();
             let avc_order = apply_avc_bitstream_order(name, &*bytes.0, t, &mut vorder, &mut vpts)?;
             let mpeg2_order = apply_mpeg2_bitstream_order(name, &*bytes.0, t, &mut vorder, &mut vpts)?;
-            let bitstream_order = avc_order.is_some() || mpeg2_order;
+            let bitstream_order = avc_order.is_some() || mpeg2_order.is_some();
             vfirst = t.first_edit_unit().min(vorder.len() as i64);
             let avail = vorder.len() as i64 - vfirst;
             vcount = t.duration.map_or(avail, |d| d.min(avail)).max(0);
-            let closed_first_gop = if mpeg2_order { first_gop_closed(&*bytes.0, &t.samples) } else { avc_order.flatten() };
+            // both read by the scan that gave the order
+            let closed_first_gop = match mpeg2_order {
+                Some(closed) => closed,
+                None => avc_order.flatten(),
+            };
             let unfloored = vfirst;
+            // older builds showed an MPEG-2 track in stored order; they already ordered AVC
+            earlier_reading = (unfloored, mpeg2_order.is_some());
             (vfirst, vcount) = floor_at_first_key(vfirst, vcount, &t.samples, &vpts, bitstream_order, closed_first_gop);
             let rate = if t.edit_rate.is_valid() { FrameRate::new(t.edit_rate.num as i64, t.edit_rate.den as i64) } else { FrameRate::FPS_25 };
             vskip_secs = ((vfirst - unfloored) as i128 * rate.den as i128, (rate.num as i128).max(1));
@@ -1067,6 +1099,7 @@ impl MxfSource {
             dng,
             atracks: combined,
             lead_in,
+            earlier_reading,
             aframes,
             file,
         })
@@ -1155,6 +1188,23 @@ impl MediaSource for MxfSource {
 
     fn dropped_lead_in(&self) -> Tick {
         self.lead_in
+    }
+
+    fn picture_time_from_earlier_reading(&self, t: Tick) -> Option<Tick> {
+        let (first, stored_order) = self.earlier_reading;
+        if !stored_order {
+            let now = t - self.lead_in;
+            return (now >= Tick::ZERO).then_some(now);
+        }
+        // the older reading showed display position `first + f` as stored picture `first + f`
+        let rate = self.info.frame_rate();
+        let shown = self.vcount + (self.vfirst - first);
+        if shown <= 0 {
+            return None;
+        }
+        let stored = first + rate.frame_at(t.max(Tick::ZERO)).clamp(0, shown - 1);
+        let now = *self.vpts.get(usize::try_from(stored).ok()?)? - self.vfirst;
+        (0..self.vcount).contains(&now).then(|| rate.tick_of(now))
     }
 
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>, MediaError> {
@@ -1587,22 +1637,31 @@ mod tests {
     /// A file behind a cache that holds `budget` reads: each attempt to open it serves that many,
     /// then defers the next and forgets what it served, like FilmCraft Web's chunk cache when the
     /// pictures a scan needs span more than it holds. `reads` counts the reads served.
+    /// `source` names its bytes ([`filmcraft_media::ByteReader::source_id`]), as a web Blob's id
+    /// does.
     struct Evicting {
         bytes: Vec<u8>,
         budget: usize,
+        source: u64,
         left: std::sync::atomic::AtomicUsize,
         reads: std::sync::atomic::AtomicUsize,
     }
 
     impl Evicting {
         fn new(bytes: Vec<u8>, budget: usize) -> Self {
-            Self { bytes, budget, left: budget.into(), reads: 0.into() }
+            Self::named(bytes, budget, 1)
+        }
+        fn named(bytes: Vec<u8>, budget: usize, source: u64) -> Self {
+            Self { bytes, budget, source, left: budget.into(), reads: 0.into() }
         }
     }
 
     impl filmcraft_media::ByteReader for Evicting {
         fn len(&self) -> u64 {
             self.bytes.len() as u64
+        }
+        fn source_id(&self) -> Option<u64> {
+            Some(self.source)
         }
         fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
             use std::sync::atomic::Ordering::SeqCst;
@@ -1630,7 +1689,7 @@ mod tests {
                 continue;
             }
             release_mpeg2_scans(name, r);
-            return Some((order.ok()?, attempt));
+            return Some((order.ok()?.map(|o| o.pts), attempt));
         }
         None
     }
@@ -1680,6 +1739,95 @@ mod tests {
         let reader = filmcraft_media::reader::MemReader(changed_bytes.into());
         let (order, _) = mpeg2_open_attempts("changed.mxf", &reader, &changed_samples, 1).expect("nothing defers");
         assert_eq!(order, mpeg2_presentation_order(&changed));
+    }
+
+    #[test]
+    fn another_file_with_the_same_layout_does_not_take_the_scan() {
+        // two files under one name, of one length and layout, whose last pictures read the same
+        // but whose first GOP differs: I(2) B(0) B(1) in one, I(0) P(1) P(2) in the other. The
+        // first one's scan stops part way; the second, read by another reader, is its own.
+        let first = mpeg2_ibb_heads(4);
+        let mut other = first.clone();
+        for (i, (r, t)) in [(0u16, 1u8), (1, 2), (2, 2)].into_iter().enumerate() {
+            other[i] = mpeg2_head(None, r, t);
+        }
+        let (bytes, samples) = mpeg2_track(&first, 64);
+        let (other_bytes, other_samples) = mpeg2_track(&other, 64);
+        assert_eq!(other_samples.iter().map(|s| (s.offset, s.size)).collect::<Vec<_>>(), samples.iter().map(|s| (s.offset, s.size)).collect::<Vec<_>>());
+        assert_eq!(other.last(), first.last());
+        let _ = filmcraft_media::pending::take();
+        assert!(mpeg2_readable_order("same.mxf", &Evicting::named(bytes, 12, 7), &samples).is_err());
+        assert!(filmcraft_media::pending::take());
+        let reader = Evicting::named(other_bytes, usize::MAX, 8);
+        let (order, _) = mpeg2_open_attempts("same.mxf", &reader, &other_samples, 1).expect("nothing defers");
+        assert_eq!(order, mpeg2_presentation_order(&other));
+        assert_ne!(order, mpeg2_presentation_order(&first));
+        release_mpeg2_scans("same.mxf", &Evicting::named(Vec::new(), 0, 7));
+    }
+
+    #[test]
+    fn a_reader_that_cannot_name_its_bytes_takes_no_scan() {
+        let heads = mpeg2_ibb_heads(2);
+        let (bytes, samples) = mpeg2_track(&heads, 64);
+        let reader = filmcraft_media::reader::MemReader(bytes.into());
+        let _ = filmcraft_media::pending::take();
+        let order = mpeg2_readable_order("unnamed.mxf", &reader, &samples).unwrap();
+        assert_eq!(order.map(|o| o.pts), mpeg2_presentation_order(&heads));
+        assert!(mpeg2_scans().iter().all(|(k, _)| k.name != "unnamed.mxf"), "nothing is kept for a reader that can't be matched again");
+    }
+
+    #[test]
+    fn an_unreadable_picture_keeps_the_gops_before_it_in_order() {
+        // GOPs with headers, stored I(2) B(0) B(1) P(5) B(3) B(4); the third GOP's pictures can't
+        // be read, for good
+        let heads: Vec<Vec<u8>> = (0..4)
+            .flat_map(|_| [(Some(false), 2, 1), (None, 0, 3), (None, 1, 3), (None, 5, 2), (None, 3, 3), (None, 4, 3)])
+            .map(|(g, r, t)| mpeg2_head(g, r, t))
+            .collect();
+        let (bytes, samples) = mpeg2_track(&heads, 64);
+        struct FailFrom(Vec<u8>, u64);
+        impl filmcraft_media::ByteReader for FailFrom {
+            fn len(&self) -> u64 {
+                self.0.len() as u64
+            }
+            fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+                if offset >= self.1 {
+                    return Err(std::io::Error::other("bad sector"));
+                }
+                filmcraft_media::ByteReader::read_at(&filmcraft_media::reader::MemReader(self.0.clone().into()), offset, buf)
+            }
+        }
+        let _ = filmcraft_media::pending::take();
+        let order = mpeg2_readable_order("bad.mxf", &FailFrom(bytes, samples[13].offset), &samples).unwrap().expect("the GOPs read whole keep their order");
+        assert!(!filmcraft_media::pending::take());
+        let whole = mpeg2_presentation_order(&heads).unwrap();
+        assert_eq!(order.pts[..12], whole[..12], "the two GOPs before the unreadable picture are in order");
+        assert!(order.pts[12..].iter().zip(12..).all(|(&p, s)| p == s), "from its GOP on, stored order");
+        // so the floor at the first key picture is where a complete reading puts it
+        assert_eq!(floor_at_first_key(0, 24, &samples, &order.pts, true, order.key_gop_closed), floor_at_first_key(0, 24, &samples, &whole, true, Some(false)));
+        assert!(floor_at_first_key(0, 24, &samples, &order.pts, true, order.key_gop_closed).0 > 0);
+    }
+
+    #[test]
+    fn the_key_gops_closed_flag_comes_from_the_scan() {
+        // a closed GOP whose leading B pictures stay: the flag is read with the picture headers,
+        // so a reader that defers every read after the scan still keeps them
+        let heads = [
+            mpeg2_head(Some(true), 2, 1),
+            mpeg2_head(None, 0, 3),
+            mpeg2_head(None, 1, 3),
+            mpeg2_head(None, 5, 2),
+            mpeg2_head(None, 3, 3),
+            mpeg2_head(None, 4, 3),
+        ];
+        let (bytes, samples) = mpeg2_track(&heads, 64);
+        let reader = Evicting::named(bytes, heads.len(), 9);
+        let _ = filmcraft_media::pending::take();
+        let order = mpeg2_readable_order("closed.mxf", &reader, &samples).unwrap().unwrap();
+        assert!(!filmcraft_media::pending::take(), "nothing past the scan was read");
+        assert_eq!(order.key_gop_closed, Some(true));
+        assert_eq!(floor_at_first_key(0, 6, &samples, &order.pts, true, order.key_gop_closed), (0, 6));
+        release_mpeg2_scans("closed.mxf", &reader);
     }
 
     #[test]
@@ -1808,6 +1956,7 @@ mod tests {
 
     #[test]
     fn closed_gop_flag_reads_from_the_head() {
+        let first_gop_closed_in = |h: &[u8]| StoredPicture::read(h).and_then(|p| p.closed_gop);
         assert_eq!(first_gop_closed_in(&mpeg2_head(Some(true), 2, 1)), Some(true));
         assert_eq!(first_gop_closed_in(&mpeg2_head(Some(false), 2, 1)), Some(false));
         assert_eq!(first_gop_closed_in(&mpeg2_head(None, 2, 1)), None);
@@ -1835,10 +1984,13 @@ mod tests {
             craft_media::mxf::Sample { offset: 0, size: open.len() as u32, pts: 0, key: false, b_picture: true },
             craft_media::mxf::Sample { offset: open.len() as u64, size: closed.len() as u32, pts: 0, key: true, b_picture: false },
         ];
-        assert_eq!(first_gop_closed(&reader, &samples), Some(true));
-        assert_eq!(first_gop_closed(&Failing, &samples), None);
+        let closed_of = |r: &dyn filmcraft_media::ByteReader, samples: &[craft_media::mxf::Sample]| {
+            mpeg2_readable_order("key.mxf", r, samples).ok().flatten().and_then(|o| o.key_gop_closed)
+        };
+        assert_eq!(closed_of(&reader, &samples), Some(true));
+        assert_eq!(closed_of(&Failing, &samples), None);
         let no_key: Vec<craft_media::mxf::Sample> = samples.iter().map(|s| craft_media::mxf::Sample { key: false, ..*s }).collect();
-        assert_eq!(first_gop_closed(&reader, &no_key), None);
+        assert_eq!(closed_of(&reader, &no_key), None);
     }
 
     #[test]
@@ -1852,7 +2004,7 @@ mod tests {
         let size = bytes.len() as u32;
         let reader = filmcraft_media::reader::MemReader(bytes.into());
         let samples = [craft_media::mxf::Sample { offset: 0, size, pts: 0, key: true, b_picture: false }];
-        assert_eq!(first_gop_closed(&reader, &samples), Some(true));
+        assert_eq!(mpeg2_readable_order("long.mxf", &reader, &samples).unwrap().and_then(|o| o.key_gop_closed), Some(true));
     }
 
     #[test]

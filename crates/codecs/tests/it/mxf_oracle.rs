@@ -379,6 +379,24 @@ fn mpeg2_rewrapped_excerpt_keeps_display_order() {
     assert!(src.dropped_lead_in() > Tick::ZERO);
     assert_eq!(src.dropped_lead_in(), rate.tick_of(moved));
     assert_eq!(cam_src.dropped_lead_in(), Tick::ZERO);
+    // Older builds showed the excerpt's pictures in stored order: its stored picture k, the camera
+    // file's stored picture 118 + k, at frame k. The camera's index says where that picture
+    // presents (display order, read through consistent offsets); the excerpt presents the camera's
+    // frames 120.. from its frame 0, and leaves out the two before.
+    let cam_track = &cam_src.file().tracks[cam_src.file().track_of_kind(craft_media::mxf::TrackKind::Picture).unwrap()];
+    assert!(cam_track.temporal_offsets);
+    let mut placed = 0;
+    for k in 0..238 {
+        let shown = cam_track.display_order.iter().position(|&s| s == 118 + k).expect("the camera stores the picture") as i64;
+        let got = src.picture_time_from_earlier_reading(rate.tick_of(k as i64));
+        if shown < 120 {
+            assert_eq!(got, None, "stored picture {k}, a leading picture, is left out");
+        } else if shown < 359 {
+            assert_eq!(got, Some(rate.tick_of(shown - 120)), "stored picture {k}");
+            placed += usize::from(shown - 120 != k as i64 - moved);
+        }
+    }
+    assert!(placed > 0, "some pictures sit elsewhere than a move by the lead-in puts them");
     let check = |src: &MxfSource, i: i64| {
         // The cut also drops one picture at the tail: the B picture that would present
         // at the camera file's frame 359 is stored past the excerpt's last packet, so
