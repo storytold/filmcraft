@@ -104,19 +104,18 @@ impl Scheme {
             return Err("neighbours out of order".into());
         }
         let mut occupied = std::collections::BTreeSet::new();
-        let mut all = std::collections::BTreeSet::new();
-        for code in used.iter().map(String::as_str).chain(left).chain(right) {
-            all.insert(code);
-        }
-        // Duplicate entries in the supplied list are ambiguous and must be corrected.
-        if used.iter().collect::<std::collections::BTreeSet<_>>().len() != used.len() {
-            return Err("duplicate existing code".into());
-        }
-        for code in all {
-            if code.starts_with(&format!("{namespace}-")) {
+        let mut seen = std::collections::BTreeSet::new();
+        for code in used {
+            if !seen.insert(code.as_str()) {
+                return Err("duplicate existing code".into());
+            }
+            if code.rsplit_once('-').is_some_and(|(ns, _)| ns == namespace) {
                 occupied.insert(parse(code)?);
             }
         }
+        // Bounds may be present in used or supplied separately.
+        occupied.extend(lo);
+        occupied.extend(hi);
         if count == 0 {
             return Ok(Vec::new());
         }
@@ -130,13 +129,12 @@ impl Scheme {
             let mut result = Vec::with_capacity(count);
             let mut cursor = a + 1;
             let mut skipped = 0u64;
+            let mut blocked = blocked.into_iter().peekable();
             for i in 1..=count {
                 let rank = (i as u128 * (free as u128 + 1) / (count as u128 + 1)) as u64;
                 let mut n = cursor.checked_add(rank - skipped - 1).ok_or("number overflow")?;
-                for &v in blocked.iter().filter(|&&v| v >= cursor) {
-                    if v > n {
-                        break;
-                    }
+                while blocked.peek().is_some_and(|&v| v <= n) {
+                    blocked.next();
                     n = n.checked_add(1).ok_or("number overflow")?;
                 }
                 result.push(self.code(namespace, n));
@@ -226,12 +224,26 @@ mod tests {
         let ns = "SHOW-E01";
         let used = vec!["SHOW-E01-0010".into(), "SHOW-E01-0015".into(), "SHOW-E01-0020".into()];
         let codes = s.allocate(ns, Some(&used[0]), Some(&used[2]), &used, 2).unwrap();
+        assert_eq!(codes, ["SHOW-E01-0013", "SHOW-E01-0017"]);
+        let mut with_nested = used.clone();
+        with_nested.push("SHOW-E01-S2-0010".into());
+        assert_eq!(s.allocate(ns, Some(&used[0]), Some(&used[2]), &with_nested, 2).unwrap(), codes);
         assert!(codes.iter().all(|c| !used.contains(c)));
         assert!(codes[0] < codes[1]);
         assert_eq!(s.allocate(ns, Some(&used[0]), Some(&used[2]), &used, 1).unwrap().len(), 1);
         assert!(s.allocate(ns, Some("SHOW-E01-0010"), Some("SHOW-E01-0011"), &[], 1).is_err());
         assert!(s.allocate(ns, None, None, &[used[0].clone(), used[0].clone()], 1).is_err());
         assert_eq!(s.allocate(ns, Some(&used[2]), None, &used, 1).unwrap(), ["SHOW-E01-0030"]);
+    }
+
+    #[test]
+    fn registered_scheme_commands_roundtrip() {
+        let mut session = Session::default();
+        let scheme = serde_json::to_value(example()).unwrap();
+        let encoded = session.execute("shotCodes.encodeScheme", json!({"scheme": scheme})).unwrap();
+        let decoded = session.execute("shotCodes.decodeScheme", json!({"json": encoded["json"]})).unwrap();
+        assert_eq!(decoded, scheme);
+        assert!(session.execute("shotCodes.decodeScheme", json!({"json": "{}"})).is_err());
     }
 
     #[test]
