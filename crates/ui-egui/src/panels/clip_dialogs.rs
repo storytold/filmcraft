@@ -507,13 +507,7 @@ impl FormOwner for Owner {
                 form.set_field("duration", FieldValue::Text(filmcraft_time::format_timecode_frames(rate.frame_at(ticks).max(1), rate, false)));
                 form.set_field(DURATION_ERROR, FieldValue::Text(String::new()));
             } else if keys.iter().any(|k| k == "duration") {
-                let speed = filmcraft_time::parse_timecode(form.fields().text("duration").unwrap_or_default(), rate, false, 0)
-                    .ok()
-                    .filter(|f| *f > 0)
-                    .map(|f| rate.tick_of(f))
-                    .filter(|t| t.0 > 0)
-                    .map(|t| span * 100.0 / t.0 as f64);
-                if let Some(speed) = speed.filter(|s| s.is_finite() && (0.01..=100000.0).contains(s)) {
+                if let Some(speed) = speed_for_duration(&self.info, form.fields().text("duration").unwrap_or_default()) {
                     form.set_field("speed", FieldValue::Number(speed));
                     form.set_field(DURATION_ERROR, FieldValue::Text(String::new()));
                 } else {
@@ -540,6 +534,21 @@ impl FormOwner for Owner {
             Err(e) => Accepted::Refused(e.to_string()),
         }
     }
+}
+
+/// The speed, as a percentage, that a Duration edit to `text` works out for the clip in `info`; None for a
+/// duration that is not a positive timecode or gives a speed outside the supported range.
+fn speed_for_duration(info: &Value, text: &str) -> Option<f64> {
+    let fps = info["fps"].as_f64().unwrap_or(24.0);
+    let rate = filmcraft_time::FrameRate::from_f64(if fps.is_finite() && fps > 0.0 { fps } else { 24.0 });
+    let span = info["duration"].as_i64().unwrap_or(0) as f64 * info["speed"].as_f64().unwrap_or(1.0);
+    filmcraft_time::parse_timecode(text, rate, false, 0)
+        .ok()
+        .filter(|f| *f > 0)
+        .map(|f| rate.tick_of(f))
+        .filter(|t| t.0 > 0)
+        .map(|t| span * 100.0 / t.0 as f64)
+        .filter(|s| s.is_finite() && (0.01..=100000.0).contains(s))
 }
 
 /// The Speed field's seed: the clip's speed as a percentage, to the 2 decimals the field shows.
@@ -672,10 +681,18 @@ pub(crate) mod tests {
         // an edited Speed is sent as typed
         fields.set("speed", 150.0);
         assert_eq!(finish("clip.speedDuration", &serde_json::to_value(&fields).unwrap(), &info)["speed"], json!(150.0));
-        // a Duration edit whose worked-out speed rounds to the seed keeps that speed, not the clip's
-        fields.set("speed", shown);
-        fields.set("duration", FieldValue::Text("00:00:04:01".into()));
-        assert_eq!(finish("clip.speedDuration", &serde_json::to_value(&fields).unwrap(), &info)["speed"], json!(shown), "the Duration edit is kept");
+        // a Duration edit whose worked-out speed rounds to the seed keeps that speed, not the clip's:
+        // 25 000 frames at 25 001/25 000 show 100.00 %, and 25 001 frames work out 100 %
+        let exact = 25_001.0 / 25_000.0;
+        let rate = filmcraft_time::FrameRate::FPS_24;
+        let info = json!({"speed": exact, "maintainPitch": false, "fps": 24.0, "duration": rate.tick_of(25_000).0});
+        let longer = filmcraft_time::format_timecode_frames(25_001, rate, false);
+        let worked_out = speed_for_duration(&info, &longer).unwrap();
+        assert!((worked_out - shown_percent(exact)).abs() < 1e-9, "the worked-out speed {worked_out} rounds to the seed");
+        fields.set("speed", worked_out);
+        fields.set("duration", FieldValue::Text(longer));
+        let sent = finish("clip.speedDuration", &serde_json::to_value(&fields).unwrap(), &info)["speed"].as_f64().unwrap();
+        assert!((sent - worked_out).abs() < 1e-12, "the Duration edit is kept: sent {sent}, worked out {worked_out}");
     }
 
     /// Asserts that every undoable engine command that `opens` says opens a dialog of `table` (run
