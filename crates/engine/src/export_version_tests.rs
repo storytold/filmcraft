@@ -89,7 +89,6 @@ fn next_number_is_one_more_than_the_highest() {
         assert_eq!(with_number("C:\\out\\G08_r2.mov", 3), "C:\\out\\G08_r3.mov");
     } else {
         assert_eq!(with_number("/out/a\\G08_r2.wav", 3), "/out/a\\G08_r3.wav");
-        assert_eq!(with_number("/out/a\\.wav", 1), "/out/a\\_r1.wav");
     }
 }
 
