@@ -294,8 +294,10 @@ impl ClipGesture {
                         }
                     }
                     // the transitions on the moved cuts go with them, as the commit leaves them
+                    let mut kept = HashSet::new();
                     for tr in after.all_tracks() {
                         for trn in &tr.transitions {
+                            kept.insert(trn.id);
                             let was = seq.track(tr.id).and_then(|old| old.transitions.iter().find(|x| x.id == trn.id));
                             if was.is_none_or(|was| was.range() != trn.range()) {
                                 g.transitions.insert(trn.id, (trn.start, trn.end(), tr.id));
@@ -304,7 +306,7 @@ impl ClipGesture {
                     }
                     // a transition whose two clips the block pulls apart: the release drops it, so it is not drawn
                     for trn in seq.all_tracks().flat_map(|t| &t.transitions) {
-                        if !after.all_tracks().any(|t| t.transitions.iter().any(|x| x.id == trn.id)) {
+                        if !kept.contains(&trn.id) {
                             g.removed.insert(trn.id);
                         }
                     }
