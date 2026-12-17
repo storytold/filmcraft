@@ -15,6 +15,15 @@ fn line(ui: &mut egui::Ui, label: impl Into<craft::ui::runtime::env::Label>, val
     });
 }
 
+/// As [`line`], but the layout reserves the widest text this row has shown: a value that changes
+/// width every pass (the playhead, the fps) otherwise re-lays-out the window each pass, and the
+/// discard pass that follows re-runs the whole UI.
+fn line_sampled(ui: &mut egui::Ui, label: impl Into<craft::ui::runtime::env::Label>, value: String) {
+    Field::new(label).value(value.clone()).show(ui, |ui, _| {
+        Text::new(value.clone()).sampled_width().show(ui);
+    });
+}
+
 fn clip_names(tracks: &[filmcraft_project::Track], at: filmcraft_time::Tick) -> Vec<&str> {
     tracks.iter().map(|track| track.item_at(at).map_or("", |clip| clip.name.as_str())).collect()
 }
@@ -94,7 +103,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                             ),
                         );
                         let at = app.session.playhead();
-                        line(ui, tl!("Playhead"), format_time(at, seq.settings.frame_rate, seq.settings.drop_frame, seq.settings.display, 48000));
+                        line_sampled(ui, tl!("Playhead"), format_time(at, seq.settings.frame_rate, seq.settings.drop_frame, seq.settings.display, 48000));
                         // Keep the timecode and performance counters live. Replay only unchanged track rows.
                         // Using the displayed names also catches renames with the playhead parked.
                         let captions = (item.is_some(), has_video, has_dolby, has_audio);
@@ -112,7 +121,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     }
                     Divider::horizontal().show(ui);
                     let (fps, queued) = app.holds.perf.unwrap_or((app.fps, app.frames.queue_len()));
-                    line(ui, tl!("UI"), tlf!("{fps} fps · {n} frames queued", fps = format!("{fps:.0}"), n = queued));
+                    line_sampled(ui, tl!("UI"), tlf!("{fps} fps · {n} frames queued", fps = format!("{fps:.0}"), n = queued));
                 });
             },
         );
