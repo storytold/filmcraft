@@ -157,6 +157,8 @@ struct Shared {
     cv: Condvar,
     done: Mutex<Cache>,
     plans: Mutex<PlanCache>,
+    /// Frames cached from a provisional fallback while an optional neighbour is still loading.
+    provisional: Mutex<HashSet<FrameKey>>,
     /// Running jobs: key, cancel flag, prefetch, view.
     in_flight: Mutex<Vec<(FrameKey, Arc<std::sync::atomic::AtomicBool>, bool, u32)>>,
     /// Per-job timings, collected while profiling is on (benchmarks, `ui.inspect`).
@@ -840,6 +842,7 @@ impl FrameServer {
             cv: Condvar::new(),
             done: Mutex::new(Cache { map: HashMap::new(), bytes: 0, budget: 768 << 20, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() }),
             plans: Mutex::new(PlanCache::default()),
+            provisional: Mutex::new(HashSet::new()),
             in_flight: Mutex::new(Vec::new()),
             profiling: AtomicBool::new(false),
             records: Mutex::new(Vec::new()),
@@ -936,8 +939,11 @@ impl FrameServer {
         self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).get(k)
     }
 
-    /// Whether the exact frame (image or plan) is ready.
+    /// Whether the exact frame (image or plan) is ready as a final result, not a provisional one.
     pub fn is_ready(&self, k: &FrameKey) -> bool {
+        if self.shared.provisional.lock().unwrap_or_else(PoisonError::into_inner).contains(k) {
+            return false;
+        }
         match k.target {
             Target::SequencePlan(..) => self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(k),
             _ => self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(k),
@@ -1557,27 +1563,41 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                     }
                     if let Target::SequencePlan(seq, caps) = job.key.target {
                         let (plan, pv) = plan_job(job, seq, caps, pool, services, previews);
-                        // An optional read (a deinterlacer's neighbour) that wanted bytes still on
-                        // their way drew a spatial fallback: the frame is shown but not cached, so
-                        // it is drawn again once the bytes arrive.
-                        loading = filmcraft_media::pending::take() || filmcraft_media::optional::take_deferred();
-                        if !job.cancel.load(Ordering::Relaxed) && !loading {
+                        // Required reads still loading mean nothing usable yet. An optional
+                        // neighbour deferred instead leaves a usable spatial fallback: publish
+                        // it provisionally so the monitor can show it, and replace it when the
+                        // neighbour arrives.
+                        loading = filmcraft_media::pending::take();
+                        let optional = filmcraft_media::optional::take_deferred();
+                        if !loading && !job.cancel.load(Ordering::Relaxed) {
                             // Convert texels for upload here, not on the UI thread when the frame is shown.
                             let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
                             if !job.cancel.load(Ordering::Relaxed) {
                                 sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
+                                let mut provisional = sh.provisional.lock().unwrap_or_else(PoisonError::into_inner);
+                                if optional {
+                                    provisional.insert(job.key);
+                                } else {
+                                    provisional.remove(&job.key);
+                                }
                             }
+                            loading = optional;
                         }
                         pv
                     } else {
                         let result = render_job(job, pool, services, previews);
-                        // An optional read (a deinterlacer's neighbour) that wanted bytes still
-                        // on their way drew a spatial fallback: the frame is shown but not
-                        // cached, so it is drawn again once the bytes arrive.
-                        loading = filmcraft_media::pending::take() || filmcraft_media::optional::take_deferred();
+                        loading = filmcraft_media::pending::take();
+                        let optional = filmcraft_media::optional::take_deferred();
                         let Some((img, pv)) = result else { return false };
-                        if !job.cancel.load(Ordering::Relaxed) && !loading {
+                        if !loading && !job.cancel.load(Ordering::Relaxed) {
                             sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, Arc::new(img));
+                            let mut provisional = sh.provisional.lock().unwrap_or_else(PoisonError::into_inner);
+                            if optional {
+                                provisional.insert(job.key);
+                            } else {
+                                provisional.remove(&job.key);
+                            }
+                            loading = optional;
                         }
                         pv
                     }

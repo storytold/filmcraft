@@ -156,12 +156,56 @@ pub(super) fn insert_frame_hold_segment(s: &mut Session, p: &Value) -> Result<Va
     Ok(json!({"clip": id.0, "duration": dur.0}))
 }
 
+/// A deferral seen while resolving a clip's status: enough to set the thread's pending flag again.
+type ProbeDeferral = (Option<u64>, Option<u64>);
+
+/// Run `f` with a clean pending-read scope, then put the earlier state back. The returned
+/// deferral, if any, is this probe's own.
+fn isolate_probe<T>(f: impl FnOnce() -> T) -> (T, Option<ProbeDeferral>) {
+    let earlier = filmcraft_media::pending::save();
+    let result = f();
+    let deferred = filmcraft_media::pending::take();
+    let own = deferred.then(|| (filmcraft_media::pending::available_bytes(), filmcraft_media::pending::requested_chunk()));
+    filmcraft_media::pending::restore(earlier);
+    (result, own)
+}
+
+fn signal_probe_deferral(deferral: Option<ProbeDeferral>) {
+    if let Some((available, chunk)) = deferral {
+        match (available, chunk) {
+            (Some(available), Some(chunk)) => {
+                let _ = filmcraft_media::pending::would_block_with_request(available, chunk);
+            }
+            (Some(available), None) => {
+                let _ = filmcraft_media::pending::would_block_with(available);
+            }
+            _ => filmcraft_media::pending::mark(),
+        }
+    }
+}
+
 /// What the deinterlacing source stage does for `clip` in the active sequence, for the results of the
 /// commands that change it and for the Effect Controls: whether it runs, where it comes from, the
 /// field order it uses (and whether that is a guess) and notes on what it can't do.
 pub fn deinterlace_status(s: &Session, clip: ClipId) -> Option<Value> {
-    let q = s.active_sequence()?;
-    let (_, item) = q.find_item(clip)?;
+    let (status, deferral) = deinterlace_status_inner(s, clip);
+    signal_probe_deferral(deferral);
+    status
+}
+
+fn deinterlace_status_inner(s: &Session, clip: ClipId) -> (Option<Value>, Option<ProbeDeferral>) {
+    let q = match s.active_sequence() {
+        Some(q) => q,
+        None => return (None, None),
+    };
+    let (_, item) = match q.find_item(clip) {
+        Some(item) => item,
+        None => return (None, None),
+    };
+    isolate_probe(|| deinterlace_status_of(s, clip, item))
+}
+
+fn deinterlace_status_of(s: &Session, clip: ClipId, item: &filmcraft_project::TrackItem) -> Option<Value> {
     // A project saved before field orders were recorded has none: the file is asked, and only then
     // (never when the project opens).
     let opened =
@@ -220,7 +264,20 @@ pub(super) fn field_options(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     // what the setting does, per clip (Flicker Removal is stored but nothing applies it yet)
-    let status: Vec<Value> = clips.iter().filter_map(|c| deinterlace_status(s, *c)).collect();
+    let earlier = filmcraft_media::pending::save();
+    let mut deferred: Option<ProbeDeferral> = None;
+    let status: Vec<Value> = clips
+        .iter()
+        .filter_map(|c| {
+            let (status, own) = deinterlace_status_inner(s, *c);
+            if own.is_some() {
+                deferred = own;
+            }
+            status
+        })
+        .collect();
+    filmcraft_media::pending::restore(earlier);
+    signal_probe_deferral(deferred);
     Ok(json!({"clips": clips.len(), "status": status}))
 }
 

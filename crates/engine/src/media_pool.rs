@@ -279,8 +279,8 @@ pub struct MediaPool {
     proxies: RwLock<HashMap<ItemId, (String, SharedSource, String)>>,
     offline: Arc<RwLock<HashMap<ItemId, Option<OfflineStatus>>>>,
     use_proxies: AtomicBool,
-    /// Per item: video frames that failed in a row in the monitors (see [`Self::monitor_source`]).
-    failures: Arc<Mutex<HashMap<ItemId, FailingSource>>>,
+    /// Per item and source: video frames that failed in a row in the monitors (see [`Self::monitor_source`]).
+    failures: Arc<Mutex<HashMap<(ItemId, usize), u32>>>,
     /// Openers tried before the built-in ones (MP4/MOV + codecs register here).
     pub openers: RwLock<Vec<Opener>>,
     /// Media and proxy paths that came from a document, with that document's path (see
@@ -755,10 +755,17 @@ impl MediaPool {
         proxies.get(&root).filter(|(key, ..)| *key == format!("proxy:{path}")).map(|(_, src, _)| src.clone())
     }
 
-    /// Whether [`DAMAGED_AFTER`] of `item`'s video frames failed in a row: the monitors draw the
-    /// unreadable slate, and a deinterlaced clip whose original is damaged shows its proxy.
+    /// Whether [`DAMAGED_AFTER`] of `item`'s video frames failed in a row for any source.
     pub fn damaged(&self, item: ItemId) -> bool {
-        self.failures.lock().unwrap_or_else(PoisonError::into_inner).get(&item).is_some_and(|f| f.count >= DAMAGED_AFTER)
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|((i, _), &count)| *i == item && count >= DAMAGED_AFTER)
+    }
+
+    /// Whether the currently resolved original of `item` reached [`DAMAGED_AFTER`] failures.
+    fn original_damaged(&self, p: &Project, item: ItemId, services: &dyn Services) -> bool {
+        let Some(root) = p.resolve_media(item).map(|(root, _, _)| root) else { return false };
+        let Some(original) = self.full_res_source(p, root, services) else { return false };
+        let key = Arc::as_ptr(&original) as *const () as usize;
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner).get(&(root, key)).is_some_and(|&count| count >= DAMAGED_AFTER)
     }
 
     /// The proxy the monitors show for `item` in place of its original: the original is recorded
@@ -768,7 +775,7 @@ impl MediaPool {
         if let Some(proxy) = self.proxy_standing_in(p, item, services, open) {
             return Some(proxy);
         }
-        if self.damaged(item) {
+        if self.original_damaged(p, item, services) {
             return self.proxy_in_use(p, item, services, open);
         }
         None
@@ -1510,14 +1517,6 @@ impl MediaSource for UnsupportedAsSlate {
 /// in a row (an eighth of a second at 24 fps) mean the file itself is damaged.
 pub const DAMAGED_AFTER: u32 = 3;
 
-/// The source whose video frames are failing for an item, and how many in a row. The original and
-/// its proxy count apart: a proxy that decodes keeps showing while the original stays damaged.
-#[derive(Clone, Copy)]
-struct FailingSource {
-    source: usize,
-    count: u32,
-}
-
 /// See [`MediaPool::monitor_source`]. Counts `Decode` / `Io` failures per source; a successful frame
 /// resets the count of the source that reads the frames, not of another source of the same item (a
 /// proxy's success leaves the original's count). Data still on its way (the web build's pending
@@ -1529,7 +1528,7 @@ struct DamagedAsSlate {
     inner: SharedSource,
     slate: SlateSource,
     item: ItemId,
-    failures: Arc<Mutex<HashMap<ItemId, FailingSource>>>,
+    failures: Arc<Mutex<HashMap<(ItemId, usize), u32>>>,
 }
 
 impl DamagedAsSlate {
@@ -1553,20 +1552,14 @@ impl MediaSource for DamagedAsSlate {
         let source = self.source_key();
         match r {
             Ok(f) => {
-                // Only a frame of the source that was failing clears the count: a proxy that decodes
-                // says nothing about the original's damaged frames.
-                if failures.get(&self.item).is_some_and(|f| f.source == source) {
-                    failures.remove(&self.item);
-                }
+                // A proxy that decodes says nothing about the original's damaged frames.
+                failures.remove(&(self.item, source));
                 Ok(f)
             }
             Err(MediaError::Decode(_) | MediaError::Io(_)) if !filmcraft_media::pending::is_set() => {
-                let failing = failures.entry(self.item).or_insert(FailingSource { source, count: 0 });
-                if failing.source != source {
-                    *failing = FailingSource { source, count: 0 };
-                }
-                failing.count = failing.count.saturating_add(1);
-                if failing.count >= DAMAGED_AFTER {
+                let count = failures.entry((self.item, source)).or_insert(0);
+                *count = count.saturating_add(1);
+                if *count >= DAMAGED_AFTER {
                     drop(failures);
                     return self.slate.video_frame(req);
                 }
@@ -1586,9 +1579,7 @@ impl MediaSource for DamagedAsSlate {
             Ok(f) => {
                 let source = self.source_key();
                 let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-                if failures.get(&self.item).is_some_and(|f| f.source == source) {
-                    failures.remove(&self.item);
-                }
+                failures.remove(&(self.item, source));
                 Ok(f)
             }
             // failures are counted (and the slate drawn) as for any frame

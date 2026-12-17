@@ -114,8 +114,12 @@ pub struct Params {
 }
 
 impl Params {
-    /// The settings of Field Options ▸ Always Deinterlace: Motion Adaptive at its default threshold,
-    /// the field order of the media (Auto), frame rate.
+    /// The settings of Field Options ▸ Always Deinterlace: Motion Adaptive at its default threshold
+    /// and automatic field-order detection (the field order recorded by the project, else the one
+    /// the media reports; Upper First when it is progressive or says nothing), frame rate.
+    /// The Program monitor runs the stage on the original when readable and falls back to the
+    /// current proxy undeinterlaced when the original is missing or unreadable; exports always
+    /// read the original at full resolution, so Always Deinterlace is applied to exported frames.
     pub const FIELD_OPTIONS: Params = Params { origin: Origin::FieldOptions, order: None, method: Method::MotionAdaptive, threshold: 10.0 };
 }
 

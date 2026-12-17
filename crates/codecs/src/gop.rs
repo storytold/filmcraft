@@ -247,7 +247,7 @@ struct State {
     background: bool,
     /// The chroma format the decoder outputs (YUV pictures), as the last decoded frame had it: a display
     /// rotation widens 4:2:2 to 4:4:4, and [`GopCache::coded`] turns that back.
-    raw_chroma: Option<filmcraft_frame::Chroma>,
+    raw_chroma: BTreeMap<i64, filmcraft_frame::Chroma>,
     /// A decoder with a tolerance ([`VideoDecoder::tolerance`]) may have decoded some of the
     /// cached frames, or be the decoder or one of the spares. While this is false none has: a
     /// request for exact pictures empties the cache and gives the decoders up to make it so.
@@ -289,6 +289,7 @@ impl State {
             let Some((pts, f)) = self.frames.pop_first() else { break };
             self.drafts.remove(&pts);
             self.raw.remove(&pts);
+            self.raw_chroma.remove(&pts);
             self.bytes = self.bytes.saturating_sub(f.byte_size());
             pool.bytes.fetch_sub(f.byte_size(), Ordering::Relaxed);
             EVICTED.fetch_add(1, Ordering::Relaxed);
@@ -307,7 +308,7 @@ impl State {
             Some(f) => (pts, f),
             None => self.frames.range(..=pts).rev().find(|(p, _)| draft_ok || !self.drafts.contains(p)).map(|(p, f)| (*p, f))?,
         };
-        Some(Taken { pts, frame: frame.clone(), raw: self.raw.contains(&pts) })
+        Some(Taken { pts, frame: frame.clone(), raw: self.raw.contains(&pts), chroma: self.raw_chroma.get(&pts).copied() })
     }
 }
 
@@ -316,6 +317,8 @@ struct Taken {
     pts: i64,
     frame: Arc<VideoFrame>,
     raw: bool,
+    /// The chroma format the decoder produced for this frame, before display rotation widened it.
+    chroma: Option<filmcraft_frame::Chroma>,
 }
 
 thread_local! {
@@ -754,7 +757,7 @@ impl GopCache {
                 last_used: Instant::now(),
                 pin: i64::MIN,
                 background: false,
-                raw_chroma: None,
+                raw_chroma: BTreeMap::new(),
                 inexact: false,
                 preferred: None,
                 for_exact: false,
@@ -807,19 +810,20 @@ impl GopCache {
     /// Returns the stored picture as a request would take it, which the caller keeps even when
     /// the cache evicts it again to meet the budget.
     fn store(&self, st: &mut State, pts: i64, f: VideoFrame, draft: bool) -> Taken {
-        if let Some(chroma) = yuv_chroma(&f) {
-            st.raw_chroma = Some(chroma);
+        let chroma = yuv_chroma(&f);
+        if let Some(c) = chroma {
+            st.raw_chroma.insert(pts, c);
         }
         if self.crop.is_none() && self.rotation == 0 {
             let frame = self.store_finished(st, pts, self.finish(f), draft);
-            return Taken { pts, frame, raw: false };
+            return Taken { pts, frame, raw: false, chroma };
         }
         let frame = self.store_finished(st, pts, self.colored(f), draft);
         // an evicted frame leaves no entry to mark
         if st.frames.contains_key(&pts) {
             st.raw.insert(pts);
         }
-        Taken { pts, frame, raw: true }
+        Taken { pts, frame, raw: true, chroma }
     }
 
     /// `t`'s frame with [`Self::finish`] applied, which must run without the cache's lock. The
@@ -1020,12 +1024,12 @@ impl GopCache {
     /// `f`, a finished frame turned back, in the chroma format the decoder outputs: a quarter turn widened 4:2:2 to
     /// 4:4:4 by repeating each chroma sample, so taking every second column back is exact. A neighbour that came raw
     /// and this one then have one format, as a deinterlacer needs.
-    fn in_raw_chroma(&self, f: Arc<VideoFrame>) -> Arc<VideoFrame> {
+    fn in_raw_chroma(&self, f: Arc<VideoFrame>, chroma: Option<filmcraft_frame::Chroma>) -> Arc<VideoFrame> {
         use filmcraft_frame::Chroma;
         if self.rotation.is_multiple_of(2) || yuv_chroma(&f) != Some(Chroma::C444) {
             return f;
         }
-        if self.shared.state.lock().unwrap_or_else(PoisonError::into_inner).raw_chroma != Some(Chroma::C422) {
+        if chroma != Some(Chroma::C422) {
             return f;
         }
         Arc::new(narrowed_to_422(&f))
@@ -1041,13 +1045,13 @@ impl GopCache {
             match t.frame.cpu_pixels() {
                 Ok(f) => f,
                 // the recovered frame is a finished one
-                Err(err) => return self.recover_cpu(&t, s, target, &err).map(|f| self.in_raw_chroma(back(&f))),
+                Err(err) => return self.recover_cpu(&t, s, target, &err).map(|f| self.in_raw_chroma(back(&f), t.chroma)),
             }
         } else {
             VideoFrame::clone(&t.frame)
         };
         if !t.raw {
-            return Ok(self.in_raw_chroma(back(&cpu)));
+            return Ok(self.in_raw_chroma(back(&cpu), t.chroma));
         }
         Ok(Arc::new(match self.crop {
             Some(r) => cpu.cropped(r),
@@ -1087,7 +1091,7 @@ impl GopCache {
             HITS.fetch_add(1, Ordering::Relaxed);
             // a monitor asking for a frame of a thumbnail's clip makes its decoder one in use
             st.background &= background;
-            return Ok(Taken { pts: want_pts, frame, raw: st.raw.contains(&want_pts) });
+            return Ok(Taken { pts: want_pts, frame, raw: st.raw.contains(&want_pts), chroma: st.raw_chroma.get(&want_pts).copied() });
         }
         MISSES.fetch_add(1, Ordering::Relaxed);
         if !background {
@@ -1232,8 +1236,9 @@ impl GopCache {
             }
             Err(cause) => return Err(CodecError::Decode(cause)),
         };
+        let chroma = yuv_chroma(&picture.frame);
         let frame = Arc::new(self.finish(pixels));
-        Ok((Taken { pts: picture.pts, frame, raw: false }, d.tolerance()))
+        Ok((Taken { pts: picture.pts, frame, raw: false, chroma }, d.tolerance()))
     }
 
     /// Decode with `d` (positioned at `next`) until the picture with `want_pts` (sample `i`) comes out.

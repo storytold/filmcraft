@@ -133,10 +133,18 @@ fn motion_adaptive_keeps_static_areas_intact() {
 /// and after and in this one, but the rows around it are not, so the line is rebuilt, not woven.
 #[test]
 fn motion_adaptive_rebuilds_a_row_that_only_the_kept_field_shows_moving() {
-    let (p, c, n) = (interlaced(W, H, 0, 6), interlaced(W, H, 10, 6), interlaced(W, H, 20, 6));
-    // setup: at x = 11 the missing (odd) rows read 30 in all three pictures, the kept (even) rows 230 in this one
+    let (p, mut c, n) = (interlaced(W, H, 0, 6), interlaced(W, H, 10, 6), interlaced(W, H, 20, 6));
+    // Make the spatial score at (11, 7) zero: the kept-field samples above and below read 230 like
+    // the neighbouring kept rows, while the missing odd rows read 30 in all three pictures.
+    if let PixelData::Yuv8 { planes, .. } = &mut c.data {
+        let luma = Arc::make_mut(&mut planes[0]);
+        luma[5 * W + 11] = 230;
+        luma[9 * W + 11] = 230;
+    }
     assert_eq!((luma(&p)[7 * W + 11], luma(&c)[7 * W + 11], luma(&n)[7 * W + 11]), (30, 30, 30));
-    assert_eq!((luma(&c)[6 * W + 11], luma(&c)[8 * W + 11]), (230, 230));
+    assert_eq!((luma(&c)[5 * W + 11], luma(&c)[6 * W + 11], luma(&c)[8 * W + 11], luma(&c)[9 * W + 11]), (230, 230, 230, 230));
+    let still = deinterlace(&c, None, None, settings(Method::MotionAdaptive, Field::Upper));
+    assert_eq!(luma(&still)[7 * W + 11], 30, "with no references the zero spatial score leaves the row woven");
     let out = deinterlace(&c, Some(&p), Some(&n), settings(Method::MotionAdaptive, Field::Upper));
     assert!(luma(&out)[7 * W + 11] > 100, "rebuilt from the rows around it: {}", luma(&out)[7 * W + 11]);
 }
