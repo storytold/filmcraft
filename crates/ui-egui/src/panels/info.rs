@@ -15,12 +15,12 @@ fn line(ui: &mut egui::Ui, label: impl Into<craft::ui::runtime::env::Label>, val
     });
 }
 
-/// As [`line`], but the layout reserves the widest text this row has shown: a value that changes
-/// width every pass (the playhead, the fps) otherwise re-lays-out the window each pass, and the
-/// discard pass that follows re-runs the whole UI.
-fn line_sampled(ui: &mut egui::Ui, label: impl Into<craft::ui::runtime::env::Label>, value: String) {
+/// As [`line`], but the layout reserves the width of `sample`: a value that changes width every
+/// pass (the playhead, the fps) otherwise re-lays-out the window each pass, and the discard pass
+/// that follows re-runs the whole UI.
+fn line_sampled(ui: &mut egui::Ui, label: impl Into<craft::ui::runtime::env::Label>, value: String, sample: String) {
     Field::new(label).value(value.clone()).show(ui, |ui, _| {
-        Text::new(value.clone()).sampled_width().show(ui);
+        Text::new(value.clone()).sample(sample.clone()).show(ui);
     });
 }
 
@@ -103,7 +103,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                             ),
                         );
                         let at = app.session.playhead();
-                        line_sampled(ui, tl!("Playhead"), format_time(at, seq.settings.frame_rate, seq.settings.drop_frame, seq.settings.display, 48000));
+                        let playhead = format_time(at, seq.settings.frame_rate, seq.settings.drop_frame, seq.settings.display, 48000);
+                        let playhead_sample = playhead.chars().map(|c| if c.is_ascii_digit() { '8' } else { c }).collect::<String>();
+                        line_sampled(ui, tl!("Playhead"), playhead, playhead_sample);
                         // Keep the timecode and performance counters live. Replay only unchanged track rows.
                         // Using the displayed names also catches renames with the playhead parked.
                         let captions = (item.is_some(), has_video, has_dolby, has_audio);
@@ -121,7 +123,9 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     }
                     Divider::horizontal().show(ui);
                     let (fps, queued) = app.holds.perf.unwrap_or((app.fps, app.frames.queue_len()));
-                    line_sampled(ui, tl!("UI"), tlf!("{fps} fps · {n} frames queued", fps = format!("{fps:.0}"), n = queued));
+                    let ui_value = tlf!("{fps} fps · {n} frames queued", fps = format!("{fps:.0}"), n = queued);
+                    let ui_sample = tlf!("{fps} fps · {n} frames queued", fps = "888", n = 8888);
+                    line_sampled(ui, tl!("UI"), ui_value, ui_sample);
                 });
             },
         );
