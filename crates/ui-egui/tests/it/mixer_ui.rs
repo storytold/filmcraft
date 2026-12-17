@@ -115,6 +115,7 @@ fn effects_and_sends_rack_is_named_and_scrolls_without_hiding_the_fader() {
         let first = d.find_element("mixer.A1.fx.0").expect("first effect slot");
         assert_eq!(first["label"], "Add Effect");
         let fader = d.element("mixer.A1.fader").expect("fader remains available");
+        let fader_rect = d.rack_rect("mixer.A1.fader").expect("fader bounds");
         let meter = d.element("mixer.A1.meter").expect("meter remains available");
         assert!(fader[3] > 0.0 && meter[3] > 0.0);
         let before = d.strip("A1")["volumeDb"].as_f64().unwrap();
@@ -123,6 +124,17 @@ fn effects_and_sends_rack_is_named_and_scrolls_without_hiding_the_fader() {
         let steps = d.scroll_rack_to("mixer.A1.slotRack", "mixer.A1.send.0");
         if size == egui::vec2(1120.0, 800.0) {
             assert!(steps > 0, "wheel reveals the send in the short panel");
+            let after = d.rack_rect("mixer.A1.fader").expect("fader bounds after scrolling");
+            assert!(
+                after.is_positive() && after.min.distance(fader_rect.min) < 1.0 && after.max.distance(fader_rect.max) < 1.0,
+                "fader stays in place after scrolling: {fader_rect:?} -> {after:?}"
+            );
+            let panel = d.rack_rect("panel.AudioTrackMixer").expect("visible mixer panel");
+            assert!(panel.contains(after.center()), "the fader hit point is inside the mixer panel");
+            let before = d.strip("A1")["volumeDb"].as_f64().unwrap();
+            // The drag starts at the visible fader's center, after the rack wheel gesture.
+            d.drag_frames("mixer.A1.fader", 30.0, 4, |_, _| {});
+            assert!(d.strip("A1")["volumeDb"].as_f64().unwrap() < before, "the visible fader still accepts a pointer drag after scrolling");
         }
         assert_eq!(d.find_element("mixer.A1.send.0").expect("first send slot")["label"], "Add Send");
         assert!(d.elements("mixer.Mix.send.").is_empty(), "Mix has no sends");
