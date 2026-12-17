@@ -4742,9 +4742,11 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                                 return Err(bad("keyframe", format!("`{pid}` must be between {min} and {max}, got {x}")));
                             }
                             key.value = v;
-                        } else if let ParamValue::Float(x) = &key.value
-                            && !x.is_finite()
-                        {
+                        } else if match &key.value {
+                            ParamValue::Float(x) => !x.is_finite(),
+                            ParamValue::Color(c) => c.iter().any(|x| !x.is_finite()), // if [f32; 4]
+                            _ => false,
+                        } {
                             prm.remove_keyframe_at(mt_now);
                             return Err(bad("keyframe", format!("`{pid}` sampled a non-finite value")));
                         }
