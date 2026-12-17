@@ -4731,6 +4731,7 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                 if added {
                     prm.add_keyframe(mt_now);
                     let value = p.get("value");
+                    let interp = str_p(p, "interp").map(parse_interpolation);
                     if let Ok(i) = prm.keyframes.binary_search_by_key(&mt_now, |k| k.time) {
                         let key = &mut prm.keyframes[i];
                         if let Some(v) = value {
@@ -4749,11 +4750,9 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
                         } {
                             prm.remove_keyframe_at(mt_now);
                             return Err(bad("keyframe", format!("`{pid}` sampled a non-finite value")));
-                        } 
-                        
-                         {
-                            prm.remove_keyframe_at(mt_now);
-                            return Err(bad("keyframe", format!("`{pid}` sampled a non-finite value")));
+                        }
+                        if let Some(interp) = interp {
+                            key.interp = interp;
                         }
                     }
                 }
