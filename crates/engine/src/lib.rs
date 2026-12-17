@@ -641,6 +641,7 @@ pub enum Event {
 /// `importId` returns their result without importing them again.
 pub(crate) struct ImportProgress {
     pub(crate) epoch: u64,
+    pub(crate) revision: u64,
     pub(crate) completed: std::collections::HashMap<String, Value>,
 }
 

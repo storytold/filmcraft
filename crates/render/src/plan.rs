@@ -607,7 +607,8 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         let motion = motion_matrix(seq, item, size, crate::source_par(project, item.item), mt);
         let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
         let want = (lin * opts.scale as f64).clamp(1.0 / 64.0, 1.0) as f32;
-        let time = crate::video_source_time(item, t, src.info().frame_rate());
+        let mut src = src;
+        let mut time = crate::video_source_time(item, t, src.info().frame_rate());
         // A blended in-between frame is built on the CPU, with its partner: reconstructing the
         // current picture (and its neighbours, if it is deinterlaced) here would be thrown away.
         if crate::media_interpolation(item, t, &src, seq.settings.frame_rate).is_some() {
@@ -625,10 +626,37 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         // layer's matrix or its effect stage: turning a 4K frame on the CPU is too slow to play (#3467).
         // Deinterlacing reads the picture's planes on the CPU: a picture resident on the device only without it
         let resident = caps.resident_nv12 && !filmcraft_media::cancel::draft() && stage.is_none();
-        let request = FrameRequest { time, scale: want };
-        let Ok((frame, turns)) = filmcraft_frame::with_resident_nv12(resident, || crate::deinterlace::fetch_unturned(&src, time, want, stage.as_ref())) else {
-            return false;
+        let mut request = FrameRequest { time, scale: want };
+        let fetched = filmcraft_frame::with_resident_nv12(resident, || crate::deinterlace::fetch_unturned(&src, time, want, stage.as_ref()));
+        let (frame, turns) = match fetched {
+            Ok((frame, turns)) if stage.is_some() && !matches!(sources.stage_source(item.item), Some(crate::StageSource::Original(_))) => {
+                // The original became damaged or missing during the read: show its proxy without the stage.
+                let Some(proxy) = sources.source(item.item) else { return false };
+                if Arc::ptr_eq(&proxy, &src) {
+                    return false;
+                }
+                let proxy_time = crate::video_source_time(item, t, proxy.info().frame_rate());
+                let Ok((frame, turns)) = crate::deinterlace::fetch_unturned(&proxy, proxy_time, want, None) else { return false };
+                src = proxy;
+                time = proxy_time;
+                (frame, turns)
+            }
+            Ok(pair) => pair,
+            Err(_) if stage.is_some() => {
+                // As the CPU path: a failed staged read with proxies on shows the proxy without deinterlacing.
+                let Some(proxy) = sources.source(item.item) else { return false };
+                if Arc::ptr_eq(&proxy, &src) {
+                    return false;
+                }
+                let proxy_time = crate::video_source_time(item, t, proxy.info().frame_rate());
+                let Ok((frame, turns)) = crate::deinterlace::fetch_unturned(&proxy, proxy_time, want, None) else { return false };
+                src = proxy;
+                time = proxy_time;
+                (frame, turns)
+            }
+            Err(_) => return false,
         };
+        request.time = time;
         let frame = recoverable(frame, &src, request, turns);
         let upright = |f: &VideoFrame| if turns % 2 == 1 { (f.height, f.width) } else { (f.width, f.height) };
         let cs = crate::colorman::source_space(project, item.item, &frame);

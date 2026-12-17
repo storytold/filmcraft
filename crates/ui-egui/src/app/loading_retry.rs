@@ -30,6 +30,8 @@ pub(crate) struct LoadingRetry {
     reconnect_binding: Option<String>,
     /// The media bindings of the clips a queued proxy attach targets; a source replacement changes them.
     attach_bindings: Vec<(u64, String)>,
+    /// The project revision of a queued media picker edit, so undo and reimport cannot apply it to a replacement clip.
+    edit_revision: Option<u64>,
     then: Then,
 }
 
@@ -69,6 +71,7 @@ impl FilmcraftApp {
         } else {
             Vec::new()
         };
+        let edit_revision = (in_document && matches!(command, "media.attachProxies" | "media.reconnectFullRes")).then_some(self.session.revision);
         if in_document {
             let items = named_items(&params);
             if !items.is_empty() {
@@ -91,6 +94,7 @@ impl FilmcraftApp {
             last_error: None,
             reconnect_binding,
             attach_bindings,
+            edit_revision,
             then,
         });
     }
@@ -122,6 +126,15 @@ impl FilmcraftApp {
         }
         if retry.attach_bindings.iter().any(|(id, expected)| self.media_binding(*id).as_deref() != Some(expected.as_str())) {
             self.answer_loading(retry, Err(tl!("Not attached: the clip's media changed meanwhile").to_string()));
+            return;
+        }
+        if retry.edit_revision.is_some_and(|revision| revision != self.session.revision) {
+            let message = if retry.command == "media.reconnectFullRes" {
+                tl!("Not connected: the clip's media changed meanwhile")
+            } else {
+                tl!("Not attached: the clip's media changed meanwhile")
+            };
+            self.answer_loading(retry, Err(message.to_string()));
             return;
         }
         // A retry whose time is up is answered with its last loading error before it runs: it changes nothing.
@@ -239,14 +252,24 @@ impl FilmcraftApp {
                 continue;
             };
             let by_name = retry.params.get("byName").and_then(Value::as_bool).unwrap_or(false);
+            let partial = retry.params.get("partial").and_then(Value::as_bool).unwrap_or(false);
             let pairs: Option<Vec<(u64, String)>> = if by_name {
                 let originals: Vec<(filmcraft_project::ItemId, String)> =
                     batch_items.iter().filter_map(|id| self.media_file_path(*id).map(|path| (filmcraft_project::ItemId(*id), path))).collect();
                 let paths: Vec<String> = paths.iter().filter_map(Value::as_str).map(str::to_owned).collect();
                 if originals.len() == batch_items.len() {
-                    filmcraft_engine::proxies::match_by_name(&originals, &paths)
-                        .ok()
-                        .map(|pairs| pairs.into_iter().map(|(item, path)| (item.0, path)).collect())
+                    if partial {
+                        Some(
+                            filmcraft_engine::proxies::partial_pairs_by_name(&originals, &paths)
+                                .into_iter()
+                                .filter_map(|(item, file)| paths.get(file).map(|path| (item.0, path.clone())))
+                                .collect(),
+                        )
+                    } else {
+                        filmcraft_engine::proxies::match_by_name(&originals, &paths)
+                            .ok()
+                            .map(|pairs| pairs.into_iter().map(|(item, path)| (item.0, path)).collect())
+                    }
                 } else {
                     None
                 }
@@ -264,6 +287,7 @@ impl FilmcraftApp {
             }
             retry.params["items"] = serde_json::json!(remaining.iter().map(|(id, _)| *id).collect::<Vec<_>>());
             retry.params["paths"] = serde_json::json!(remaining.iter().map(|(_, path)| path).collect::<Vec<_>>());
+            retry.attach_bindings.retain(|(id, _)| remaining.iter().any(|(kept, _)| kept == id));
             kept.push(retry);
         }
         self.loading_retries = kept;

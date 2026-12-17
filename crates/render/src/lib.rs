@@ -774,7 +774,19 @@ fn media_frame(
 ) -> Option<SourceFrame> {
     let (src, stage) = clip_source(project, seq, item, t, sources)?;
     let frame = match deinterlace::fetch(&src, video_source_time(item, t, src.info().frame_rate()), want, stage.as_ref()) {
-        Ok(frame) => (src, frame, stage),
+        Ok(frame) => {
+            // A monitor source reports a damaged original's slate as a successful frame: recheck
+            // the bypass after the read so the healthy proxy is shown instead.
+            if stage.is_some()
+                && let Some(StageSource::Bypassed(proxy)) = sources.stage_source(item.item)
+                && !Arc::ptr_eq(&proxy, &src)
+            {
+                let frame = deinterlace::fetch(&proxy, video_source_time(item, t, proxy.info().frame_rate()), want, None).ok()?;
+                (proxy, frame, None)
+            } else {
+                (src, frame, stage)
+            }
+        }
         // The original opened but a frame could not be read or decoded: with proxies on, show the
         // proxy as it is (without the stage) instead of losing the picture altogether.
         Err(_) if stage.is_some() => {

@@ -473,6 +473,11 @@ fn partial_matching(originals: &[(ItemId, String)], paths: &[String]) -> Vec<std
         .collect()
 }
 
+/// The matched `(clip, path index)` pairs of a partial by-name pick.
+pub fn partial_pairs_by_name(originals: &[(ItemId, String)], paths: &[String]) -> Vec<(ItemId, usize)> {
+    originals.iter().zip(partial_matching(originals, paths)).filter_map(|((item, _), chosen)| chosen.ok().map(|f| (*item, f))).collect()
+}
+
 fn attach_partial(s: &mut Session, originals: &[(ItemId, String)], paths: &[String]) -> Result<Value> {
     let mut pairs = Vec::new();
     let mut skipped = Vec::new();

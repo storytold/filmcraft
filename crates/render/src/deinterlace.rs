@@ -1046,6 +1046,121 @@ fn packed<T: Sample>(
     Some(if straight { rebuild_straight(&planes, g, mode, s.keep, alpha.as_deref()) } else { rebuild(&planes, g, mode, s.keep, alpha.as_deref()) })
 }
 
+/// Mix colour samples of a straight-alpha planar YUV plane: transparent samples contribute no
+/// colour, while their stored colour still stays out of opaque neighbours. `neutral` is the colour
+/// returned when every contributing sample is transparent.
+fn mix_yuv(samples: &[(f32, f32, f32)], neutral: f32) -> f32 {
+    let alpha_sum: f32 = samples.iter().map(|(_, alpha, weight)| *weight * *alpha).sum();
+    if alpha_sum > 0.0 { samples.iter().map(|(value, alpha, weight)| *weight * *value * *alpha).sum::<f32>() / alpha_sum } else { neutral }
+}
+
+/// Resample an alpha plane to the chroma grid by averaging the full-resolution samples each
+/// chroma sample covers.
+fn resampled_alpha(alpha: &[f32], luma: (usize, usize), plane: (usize, usize), shifts: (u32, u32)) -> Vec<f32> {
+    let (w, h) = luma;
+    let (pw, ph) = plane;
+    let mut out = vec![0.0f32; pw * ph];
+    if pw == 0 || ph == 0 || w == 0 || h == 0 {
+        return out;
+    }
+    out.par_chunks_mut(pw).enumerate().for_each(|(py, row)| {
+        let y0 = py << shifts.1;
+        let y1 = ((py + 1) << shifts.1).min(h);
+        for (px, o) in row.iter_mut().enumerate() {
+            let x0 = px << shifts.0;
+            let x1 = ((px + 1) << shifts.0).min(w);
+            let (mut sum, mut n) = (0.0f32, 0u32);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    sum += alpha[y * w + x];
+                    n += 1;
+                }
+            }
+            *o = if n == 0 { 0.0 } else { sum / n as f32 };
+        }
+    });
+    out
+}
+
+/// [`rebuild`] for a straight-alpha planar YUV colour plane: interpolation weights colour by the
+/// alpha matte on the matching grid, and kept rows stay byte-for-byte as they were.
+fn rebuild_alpha_aware<T: Sample>(planes: &Planes<'_, T>, g: Geo, mode: Mode, keep: Field, weights: Option<&[f32]>, alpha: &[f32], neutral: f32) -> Vec<T> {
+    let rl = g.row_len();
+    let mut out = vec![T::put(0.0, g.max); g.len()];
+    if rl == 0 {
+        return out;
+    }
+    let cur = planes.cur;
+    let neighbour_rows = |y: usize| -> (usize, usize) {
+        match (y.checked_sub(1), (y + 1 < g.h).then_some(y + 1)) {
+            (Some(a), Some(b)) => (a, b),
+            (Some(a), None) => (a, a),
+            (None, Some(b)) => (b, b),
+            (None, None) => (y, y),
+        }
+    };
+    out.par_chunks_mut(rl).enumerate().for_each(|(y, row)| {
+        let src = &cur[y * rl..(y + 1) * rl];
+        let yr = &alpha[y * g.w..(y + 1) * g.w];
+        let (ya, yb) = neighbour_rows(y);
+        let mut ar = &alpha[ya * g.w..(ya + 1) * g.w];
+        let mut br = &alpha[yb * g.w..(yb + 1) * g.w];
+        if mode == Mode::Blend {
+            let (mut a, mut b) = neighbours_of(cur, g, y);
+            if y == 0 {
+                a = src;
+                ar = yr;
+            } else if y + 1 == g.h {
+                b = src;
+                br = yr;
+            }
+            for x in 0..g.w {
+                let v = mix_yuv(&[(a[x].get(), ar[x], 0.25), (src[x].get(), yr[x], 0.5), (b[x].get(), br[x], 0.25)], neutral);
+                row[x] = T::put(v, g.max);
+            }
+            return;
+        }
+        if y % 2 == keep.parity() {
+            for (o, s) in row.iter_mut().zip(src) {
+                *o = T::put(s.get(), g.max);
+            }
+            return;
+        }
+        let (a, b) = neighbours_of(cur, g, y);
+        match mode {
+            Mode::Line => {
+                for x in 0..g.w {
+                    let v = mix_yuv(&[(a[x].get(), ar[x], 0.5), (b[x].get(), br[x], 0.5)], neutral);
+                    row[x] = T::put(v, g.max);
+                }
+            }
+            Mode::Edge | Mode::Adaptive | Mode::Blend => {
+                let col = |i: isize| i.clamp(0, g.w as isize - 1) as usize;
+                for x in 0..g.w {
+                    let w = if mode == Mode::Adaptive { weights.and_then(|m| m.get(y * g.w + x)).copied().unwrap_or(1.0) } else { 1.0 };
+                    let src_value = src[x].get();
+                    if w <= 0.0 {
+                        row[x] = T::put(src_value, g.max);
+                        continue;
+                    }
+                    let d = edge_shift(a, b, g, x);
+                    let (xa, xb) = (col(x as isize + d), col(x as isize - d));
+                    let raw = mix_yuv(&[(a[xa].get(), ar[xa], 0.5), (b[xb].get(), br[xb], 0.5)], neutral);
+                    let (lo, hi) = (a[x].get().min(b[x].get()), a[x].get().max(b[x].get()));
+                    let e = raw.clamp(lo, hi);
+                    if w >= 1.0 {
+                        row[x] = T::put(e, g.max);
+                    } else {
+                        let edge_alpha = (0.5 * ar[xa] + 0.5 * br[xb]).clamp(ar[x].min(br[x]), ar[x].max(br[x]));
+                        row[x] = T::put(mix_yuv(&[(src_value, yr[x], 1.0 - w), (e, edge_alpha, w)], neutral), g.max);
+                    }
+                }
+            }
+        }
+    });
+    out
+}
+
 /// The planes and the optional alpha plane of a deinterlaced Y'CbCr frame.
 type YuvOut<T> = ([Arc<Vec<T>>; 3], Option<Arc<Vec<T>>>);
 
@@ -1072,8 +1187,22 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
     }
     let plane = |i: usize| Planes { cur: input.planes[i].as_slice(), prev: sized_plane(&input.prev, i, geos[i]), next: sized_plane(&input.next, i, geos[i]) };
     let mode = mode_of(s);
+    let alpha_motion = if mode == Mode::Adaptive {
+        input.alpha.as_ref().map(|a| {
+            let p = Planes { cur: a.as_slice(), prev: sized(&input.prev_alpha, luma), next: sized(&input.next_alpha, luma) };
+            motion_map(&p, luma, s.keep)
+        })
+    } else {
+        None
+    };
     let (luma_weights, chroma_weights, alpha_weights) = if mode == Mode::Adaptive {
-        let motion = motion_map(&plane(0), luma, s.keep);
+        let mut motion = motion_map(&plane(0), luma, s.keep);
+        // A moving matte moves the colour too, as the packed straight-alpha path measures it.
+        if let Some(own) = &alpha_motion {
+            for (m, own) in motion.iter_mut().zip(own) {
+                *m = m.max(*own);
+            }
+        }
         // A chroma sample moves where the luma around it moves, or where the chroma planes themselves
         // do: a coloured edge can move with no luminance step (the larger of Cb and Cr counts).
         let mut shared = resampled_motion(&motion, (w, h), (cw, ch), shifts);
@@ -1082,24 +1211,35 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
                 *m = m.max(own);
             }
         }
-        // alpha moves where the luma does, or where the matte itself does; a frame without alpha
-        // builds neither the map nor the weights
-        let alpha_weights = input.alpha.as_ref().map(|a| {
-            let p = Planes { cur: a.as_slice(), prev: sized(&input.prev_alpha, luma), next: sized(&input.next_alpha, luma) };
-            let mut with_alpha = motion.clone();
-            for (m, own) in with_alpha.iter_mut().zip(motion_map(&p, luma, s.keep)) {
-                *m = m.max(own);
-            }
-            weights(&with_alpha, s.threshold)
-        });
-        (Some(weights(&motion, s.threshold)), Some(weights(&shared, s.threshold)), alpha_weights)
+        let luma_weights = weights(&motion, s.threshold);
+        let alpha_weights = input.alpha.as_ref().map(|_| luma_weights.clone());
+        (Some(luma_weights), Some(weights(&shared, s.threshold)), alpha_weights)
     } else {
         (None, None, None)
     };
+    let opaque = input.alpha.as_ref().is_some_and(|a| a.iter().all(|v| v.get() >= max));
+    let use_alpha = input.alpha.is_some() && !opaque;
+    let alpha_full: Option<Vec<f32>> = input.alpha.as_ref().filter(|_| use_alpha).map(|a| a.iter().map(|v| v.get()).collect());
+    let chroma_alpha: Option<Vec<f32>> = alpha_full.as_ref().filter(|_| shifts != (0, 0)).map(|a| resampled_alpha(a, (w, h), (cw, ch), shifts));
+    let alpha_luma = if use_alpha { alpha_full.as_deref() } else { None };
+    let alpha_chroma = if !use_alpha {
+        None
+    } else if shifts == (0, 0) {
+        alpha_full.as_deref()
+    } else {
+        chroma_alpha.as_deref()
+    };
+    let rebuild_plane = |i: usize, geo: Geo, wgt: Option<&[f32]>, alpha: Option<&[f32]>, neutral: f32| -> Arc<Vec<T>> {
+        let p = plane(i);
+        Arc::new(match alpha {
+            Some(alpha) => rebuild_alpha_aware(&p, geo, mode, s.keep, wgt, alpha, neutral),
+            None => rebuild(&p, geo, mode, s.keep, wgt),
+        })
+    };
     let out = [
-        Arc::new(rebuild(&plane(0), luma, mode, s.keep, luma_weights.as_deref())),
-        Arc::new(rebuild(&plane(1), chroma, mode, s.keep, chroma_weights.as_deref())),
-        Arc::new(rebuild(&plane(2), chroma, mode, s.keep, chroma_weights.as_deref())),
+        rebuild_plane(0, luma, luma_weights.as_deref(), alpha_luma, 0.0),
+        rebuild_plane(1, chroma, chroma_weights.as_deref(), alpha_chroma, max / 2.0),
+        rebuild_plane(2, chroma, chroma_weights.as_deref(), alpha_chroma, max / 2.0),
     ];
     let alpha = input.alpha.as_ref().map(|a| {
         let p = Planes { cur: a.as_slice(), prev: None, next: None };

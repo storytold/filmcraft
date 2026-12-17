@@ -1225,7 +1225,7 @@ fn import_paths(
     let mut completed = owner
         .as_deref()
         .and_then(|id| s.import_progress.remove(id))
-        .filter(|progress| progress.epoch == s.document_epoch)
+        .filter(|progress| progress.epoch == s.document_epoch && progress.revision == s.revision)
         .map(|progress| progress.completed)
         .unwrap_or_default();
     let mut fresh_ids: Vec<u64> = Vec::new();
@@ -1256,10 +1256,8 @@ fn import_paths(
                 }
                 Err(e) => errors.push(e.to_string()),
             }
-            continue;
-        }
-        // So does a timeline document or a caption file: neither is a frame.
-        if (as_sequence && !crate::media_browser::is_document(&path)) || (detect && detect_image_sequence(s, &path)) {
+        } else if (as_sequence && !crate::media_browser::is_document(&path)) || (detect && detect_image_sequence(s, &path)) {
+            // So does a timeline document or a caption file: neither is a frame.
             let imported = import_image_sequence_at_rate(s, &path, bin, image_sequence_rate);
             match imported {
                 Ok((id, frames, missing)) => {
@@ -1268,48 +1266,48 @@ fn import_paths(
                 }
                 Err(e) => errors.push(format!("{path}: {e}")),
             }
-            continue;
-        }
-        // Media files through the host's reader (no whole-file read) when it has one.
-        let streamed = filmcraft_media::is_importable(std::path::Path::new(&path)) && s.services.reader(&path).is_some();
-        let read = if streamed { Ok(Vec::new()) } else { s.services.read_file(&path) };
-        match read {
-            Ok(_) if streamed => match import_streamed(s, &path, bin) {
-                Ok(id) => ids.push(id.0),
-                Err(e) => errors.push(format!("{path}: {e}")),
-            },
-            Ok(b) => {
-                if let Some(fmt) = crate::captions::detect(&path, &b) {
-                    match crate::captions::import(s, &path, &b, fmt, None, None) {
-                        Ok(r) => reports.push(r),
-                        Err(e) => errors.push(format!("{path}: {e}")),
-                    }
-                } else if let Some(fmt) = crate::interchange::detect(&path, &b) {
-                    match crate::interchange::import_with_owner(s, &path, &b, fmt, bin, owner) {
-                        Ok(r) => {
-                            sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
-                            reports.push(r);
+        } else {
+            // Media files through the host's reader (no whole-file read) when it has one.
+            let streamed = filmcraft_media::is_importable(std::path::Path::new(&path)) && s.services.reader(&path).is_some();
+            let read = if streamed { Ok(Vec::new()) } else { s.services.read_file(&path) };
+            match read {
+                Ok(_) if streamed => match import_streamed(s, &path, bin) {
+                    Ok(id) => ids.push(id.0),
+                    Err(e) => errors.push(format!("{path}: {e}")),
+                },
+                Ok(b) => {
+                    if let Some(fmt) = crate::captions::detect(&path, &b) {
+                        match crate::captions::import(s, &path, &b, fmt, None, None) {
+                            Ok(r) => reports.push(r),
+                            Err(e) => errors.push(format!("{path}: {e}")),
                         }
-                        Err(e) => errors.push(format!("{path}: {e}")),
-                    }
-                } else if crate::presets::is_preset_file(std::path::Path::new(&path), &b) {
-                    match s.execute("presets.import", json!({"path": path})) {
-                        Ok(r) => {
-                            if let Some(arr) = r["imported"].as_array() {
-                                preset_names.extend(arr.iter().filter_map(|v| v.as_str().map(str::to_string)));
+                    } else if let Some(fmt) = crate::interchange::detect(&path, &b) {
+                        match crate::interchange::import_with_owner(s, &path, &b, fmt, bin, owner.as_deref()) {
+                            Ok(r) => {
+                                sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
+                                reports.push(r);
                             }
-                            reports.push(r);
+                            Err(e) => errors.push(format!("{path}: {e}")),
                         }
-                        Err(e) => errors.push(format!("{path}: {e}")),
-                    }
-                } else {
-                    match import_bytes(s, &path, b.into(), bin) {
-                        Ok(id) => ids.push(id.0),
-                        Err(e) => errors.push(format!("{path}: {e}")),
+                    } else if crate::presets::is_preset_file(std::path::Path::new(&path), &b) {
+                        match s.execute("presets.import", json!({"path": path})) {
+                            Ok(r) => {
+                                if let Some(arr) = r["imported"].as_array() {
+                                    preset_names.extend(arr.iter().filter_map(|v| v.as_str().map(str::to_string)));
+                                }
+                                reports.push(r);
+                            }
+                            Err(e) => errors.push(format!("{path}: {e}")),
+                        }
+                    } else {
+                        match import_bytes(s, &path, b.into(), bin) {
+                            Ok(id) => ids.push(id.0),
+                            Err(e) => errors.push(format!("{path}: {e}")),
+                        }
                     }
                 }
+                Err(e) => errors.push(format!("{path}: {e}")),
             }
-            Err(e) => errors.push(format!("{path}: {e}")),
         }
         let deferred = filmcraft_media::pending::is_set();
         if deferred {
@@ -1337,15 +1335,6 @@ fn import_paths(
         filmcraft_media::pending::restore(saved);
     } else {
         filmcraft_media::pending::restore(earlier_pending);
-    }
-    if let Some(owner_id) = owner.as_deref() {
-        if any_deferred {
-            if !completed.is_empty() {
-                s.import_progress.insert(owner_id.to_owned(), crate::ImportProgress { epoch: s.document_epoch, completed });
-            }
-        } else {
-            s.import_progress.remove(owner_id);
-        }
     }
     if ids.is_empty() && sequences.is_empty() && reports.is_empty() && !errors.is_empty() {
         return Err(EngineError::Other(errors.join("; ")));
@@ -1397,6 +1386,15 @@ fn import_paths(
         s.media.remove(*item);
     }
     s.read_anew(&back);
+    if let Some(owner_id) = owner.as_deref() {
+        if any_deferred {
+            if !completed.is_empty() {
+                s.import_progress.insert(owner_id.to_owned(), crate::ImportProgress { epoch: s.document_epoch, revision: s.revision, completed });
+            }
+        } else {
+            s.import_progress.remove(owner_id);
+        }
+    }
     Ok(out)
 }
 
@@ -4175,6 +4173,7 @@ fn build() -> Vec<CommandSpec> {
                     {
                         e.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
                     }
+                    let motion_legacy = e.effect == "motion" && pid == "uniform_scale";
                     let (keyframes, v) = {
                         let prm = crate::masks::target_param(e, &pq, &pid).ok_or_else(|| bad("effects.setParam", format!("no param `{pid}`")))?;
                         let v = json_to_param(&prm.value, &val).ok_or_else(|| bad("effects.setParam", "value has the wrong type"))?;
@@ -4189,7 +4188,7 @@ fn build() -> Vec<CommandSpec> {
                         if keyframe {
                             // the stopwatch and the value in one step
                             prm.put_keyframe(mt, v.clone());
-                        } else if def.is_some_and(|d| !d.animatable) && !(e.effect == "motion" && pid == "uniform_scale") {
+                        } else if def.is_some_and(|d| !d.animatable) && !motion_legacy {
                             // a static write to a non-animatable parameter replaces any stray saved keys
                             prm.keyframes.clear();
                             prm.value = v.clone();

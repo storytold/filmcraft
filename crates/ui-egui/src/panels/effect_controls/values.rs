@@ -50,6 +50,12 @@ fn choice_selected(options: &[&str], value: u32, default: &ParamValue, effect: O
         value
     } else if effect == Some("radial_wipe_legacy") && id == "direction" && options.len() > 4 {
         4
+    } else if effect == Some("radial_wipe") && id == "style" {
+        // The renderer only treats Choice(1) as Iris; every other out-of-range value draws Corner Sweep.
+        0
+    } else if effect == Some("vr_color_gradients") && id == "point_count" && !options.is_empty() {
+        // The renderer clamps the saved index to the last gradient point.
+        options.len() as u32 - 1
     } else {
         match default {
             ParamValue::Choice(d) if (*d as usize) < options.len() => *d,

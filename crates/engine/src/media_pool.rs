@@ -617,6 +617,8 @@ impl MediaPool {
 
     pub fn remove(&self, item: ItemId) {
         self.drop_sources(item, OfflineChange::Clear);
+        // A converted subclip has a new media identity: drop its old-root damage record.
+        self.failures.lock().unwrap_or_else(PoisonError::into_inner).remove(&item);
     }
 
     /// Let go of every source held for `item`, its proxy's included (which may read the original's
@@ -1619,16 +1621,15 @@ impl MediaSource for DamagedAsSlate {
                 // the count: an older generation's success cannot clear a newer damage record, and
                 // a proxy that decodes says nothing about the original's damaged frames.
                 if let Some(failing) = failures.get(&self.item)
-                    && failing.root == self.root
-                    && (failing.generation <= self.generation)
-                    && (failing.source == source || failing.generation < self.generation)
+                    && (failing.generation < self.generation
+                        || (failing.generation == self.generation && failing.root == self.root && failing.source == source))
                 {
                     failures.remove(&self.item);
                 }
                 Ok(f)
             }
             Err(MediaError::Decode(_) | MediaError::Io(_)) if !filmcraft_media::pending::is_set() => {
-                if failures.get(&self.item).is_some_and(|f| f.root != self.root || f.generation > self.generation) {
+                if failures.get(&self.item).is_some_and(|f| f.generation > self.generation || (f.generation == self.generation && f.root != self.root)) {
                     return r;
                 }
                 let failing = failures.entry(self.item).or_insert(FailingSource { source, root: self.root, generation: self.generation, count: 0 });
@@ -1657,9 +1658,8 @@ impl MediaSource for DamagedAsSlate {
                 let source = self.source_key();
                 let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(failing) = failures.get(&self.item)
-                    && failing.root == self.root
-                    && (failing.generation <= self.generation)
-                    && (failing.source == source || failing.generation < self.generation)
+                    && (failing.generation < self.generation
+                        || (failing.generation == self.generation && failing.root == self.root && failing.source == source))
                 {
                     failures.remove(&self.item);
                 }
