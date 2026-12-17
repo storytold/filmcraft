@@ -175,7 +175,8 @@ same call move by the same amount, so picture and sound stay in sync; sound on i
 exact `time`, between two frames included, and a clip that only changes track keeps its time. `moved`
 lists every clip that moved, partners included. No clip is moved before the sequence
 start: if one would be, all clips of the call land later by the same amount (their spacing is
-kept; whole frames when a picture moves). A `time` beyond the representable range is an "invalid parameters" error. The timeline
+kept; when a picture moves, by whole frames counted from each picture's own frame, the clips
+linked to it going with it, so at a rate whose frames are not whole ticks the spacing can differ by a tick). A `time` beyond the representable range is an "invalid parameters" error. The timeline
 panel's drag passes `linked: false`, because it already lists exactly the clips it moves. With
 `copy: true` (Option-drag in the timeline) the clips stay where they are and copies land at the
 destinations instead (linked partners are copied too, unless `linked: false`); the result lists

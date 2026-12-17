@@ -609,6 +609,53 @@ fn a_move_held_at_the_sequence_start_keeps_the_picture_on_frames_at_any_rate() {
     assert_eq!(rate.snap(vs), vs, "the picture stands on a frame: {vs:?}");
 }
 
+/// With several pictures in a call held at the sequence start, each picture counts the shift on its
+/// own frames and its linked sound moves with it. At 29 fps the same number of frames is one tick
+/// longer from one frame than from the next, so one shift in ticks for the whole call left the
+/// second picture one tick before a frame.
+#[test]
+fn a_move_held_at_the_sequence_start_keeps_every_picture_on_frames() {
+    let mut s = demo();
+    // short clips, so that none lands on another where the moves below put them
+    s.execute("file.newSequence", json!({"name": "Moves", "video": 2, "audio": 2})).unwrap();
+    let item = s.project.items.values().find(|i| i.has_video() && i.has_audio() && i.as_media().is_some()).map(|i| i.id).unwrap();
+    for seconds in [0.0, 20.0, 40.0] {
+        s.execute("timeline.place", json!({"item": item.0, "seconds": seconds, "duration": {"seconds": 0.3}})).unwrap();
+    }
+    let q = s.active_sequence().unwrap();
+    let (v_track, v2_track, a_track) = (q.video_tracks[0].id, q.video_tracks[1].id, q.audio_tracks[0].id);
+    let vs: Vec<TrackItem> = q.video_tracks[0].items.clone();
+    let (v1, v2, v3) = (vs[0].clone(), vs[1].clone(), vs[2].clone());
+    let partner = |v: &TrackItem| q.audio_tracks.iter().flat_map(|t| t.items.iter()).find(|a| a.link == v.link).unwrap().clone();
+    let (a1, a2, a3) = (partner(&v1), partner(&v2), partner(&v3));
+    let rate = filmcraft_time::FrameRate::new(29, 1);
+    let seq = s.state.active_sequence.unwrap();
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().settings.frame_rate = rate;
+    // two pictures on frames 24 and 60 of two tracks, and a sound before the start: alone, one tick before it; with
+    // its picture following (linked), three frames and a tick before it
+    for (linked, before) in [(false, Tick(-1)), (true, Tick(-rate.tick_of(3).0 - 1))] {
+        let moves = json!({"moves": [
+            {"clip": v1.id.0, "track": v_track.0, "time": rate.tick_of(24).0},
+            {"clip": v2.id.0, "track": v2_track.0, "time": rate.tick_of(60).0},
+            {"clip": a3.id.0, "track": a_track.0, "time": before.0},
+        ], "linked": linked});
+        s.execute("timeline.move", moves).unwrap();
+        let at = |c: &TrackItem| state(&s, c.id).1;
+        assert!(at(&a3) >= Tick::ZERO, "nothing lands before the sequence start: {:?}", at(&a3));
+        let pictures = if linked { vec![&v1, &v2, &v3] } else { vec![&v1, &v2] };
+        for v in pictures {
+            assert_eq!(rate.snap(at(v)), at(v), "every picture of the call stands on a frame (linked: {linked}): {:?}", at(v));
+        }
+        assert_eq!(rate.frame_at(at(&v2)) - rate.frame_at(at(&v1)), 60 - 24, "the pictures keep their spacing in frames");
+        if linked {
+            for (v, a) in [(&v1, &a1), (&v2, &a2), (&v3, &a3)] {
+                assert_eq!(at(a) - at(v), a.start - v.start, "a picture's sound moves with it");
+            }
+        }
+        s.execute("edit.undo", json!({})).unwrap();
+    }
+}
+
 /// A clip that only changes track keeps its time, also when it is linked to a picture of the same
 /// call that goes to its nearest frame: it does not take that picture's correction.
 #[test]
