@@ -81,9 +81,9 @@ impl FilmcraftApp {
             media: m.media.clone(),
             offline: m.offline,
             proxy: m.proxy.clone(),
-            proxy_made_from: m.proxy_made_from,
+            proxy_made_from: m.proxy_made_from.clone(),
             identity: m.identity,
-            last_read: m.last_read,
+            last_read: m.last_read.clone(),
         })
     }
 
