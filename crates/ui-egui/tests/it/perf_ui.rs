@@ -356,10 +356,17 @@ fn a_change_made_while_a_frame_renders_is_shown() {
     d.exec("playhead.set", json!({"seconds": 1.0}));
     let at_rest = d.settled();
     d.exec("effects.setParam", json!({"clip": clip, "effect": "crop", "param": "left", "value": 5.0}));
+    let first = d.due(at_rest);
+    assert_ne!(first.revision, at_rest.revision, "each change is a new revision");
     // the worker has taken the first frame (or finished it): change again without waiting for it
     wait_for("a worker to take the frame", Duration::from_micros(50), || d.harness.state().frames.queue_len() == 0);
     d.exec("effects.setParam", json!({"clip": clip, "effect": "crop", "param": "left", "value": 6.0}));
     let due = d.due(at_rest);
-    assert_ne!(due.revision, at_rest.revision, "each change is a new revision");
+    assert!(due.revision > first.revision, "the second change is a new revision: first {first:?}, second {due:?}");
+    // the picture moves on past the frame at rest before it settles on the newest change
+    wait_for("the Program monitor to show a frame of a change", Duration::from_millis(5), || {
+        d.frames(1);
+        d.harness.state().program_picture().is_some_and(|k| k.revision > at_rest.revision)
+    });
     assert_eq!(d.settled().revision, due.revision, "the picture moved on to the newest change");
 }
