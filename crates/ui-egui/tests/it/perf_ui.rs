@@ -37,6 +37,11 @@ impl Driver {
         wait_for(&format!("{key:?} to be rendered"), Duration::from_millis(5), || self.harness.state().frames.is_ready(&key));
     }
 
+    /// Wait (without a UI pass) until the frame workers have finished every job asked for so far.
+    fn workers_idle(&self) {
+        wait_for("the frame workers to finish their jobs", Duration::from_millis(5), || self.harness.state().frames.pending_jobs() == 0);
+    }
+
     /// The Program monitor at rest: the picture of the frame due is on screen.
     fn settled(&mut self) -> FrameKey {
         let mut shown = None;
@@ -319,8 +324,7 @@ fn program_monitor_plays_on_while_a_value_is_dragged() {
     d.harness.state_mut().play(1.0);
     let mut frames = std::collections::BTreeSet::new();
     let mut newest = at_rest.revision;
-    // Drag for up to ten seconds of playback. Keep yielding to the real frame workers
-    // between changes, even when the host is slower than the simulated transport.
+    // Drag for up to ten seconds of playback.
     for i in 0..600 {
         // one change and one UI pass, as a mouse move while dragging the value
         d.exec("effects.setParam", json!({"clip": clip, "effect": "crop", "param": "left", "value": (i % 30) as f64}));
@@ -330,7 +334,11 @@ fn program_monitor_plays_on_while_a_value_is_dragged() {
         if frames.len() >= 5 && newest > at_rest.revision {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(16));
+        // Let the workers finish what this pass asked for before the next change: a change drops
+        // the queued jobs of the revision before and cancels the ones still rendering, so a host
+        // whose UI pass is slower than one frame render (the coverage build) would never show a
+        // frame. A fixed sleep only guessed at that time; the workers' own idle state is the signal.
+        d.workers_idle();
     }
     assert!(frames.len() >= 5, "the picture kept playing during the drag: frames shown {frames:?}");
     assert!(newest > at_rest.revision, "the picture showed the dragged value, not only the one from before");
