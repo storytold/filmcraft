@@ -580,10 +580,17 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
         cue.start < cue.end
     });
     let warnings = filmcraft_captions::charset_warnings(&doc, format, opts);
-    let ext = if format == filmcraft_captions::Format::WebVtt { "vtt" } else { kind };
-    let path = format!("{}.{ext}", settings.path.rsplit_once('.').map_or(settings.path.as_str(), |x| x.0));
+    let path = sidecar_path(settings, &settings.path).unwrap_or_default();
     crate::captions::write_streamed(s, &path, &doc, format, opts).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(Some(json!({"path": path, "format": format.name(), "captions": doc.cues.len(), "warnings": warnings})))
+}
+
+/// Where the caption sidecar of an export to `path` goes, as [`write_sidecar`] writes it: beside the file, with the
+/// caption format's extension. `None` when the export writes none.
+fn sidecar_path(settings: &ExportSettings, path: &str) -> Option<String> {
+    let kind = settings.caption_sidecar.as_deref()?;
+    let ext = if filmcraft_captions::Format::from_name(kind) == Some(filmcraft_captions::Format::WebVtt) { "vtt" } else { kind };
+    Some(format!("{}.{ext}", path.rsplit_once('.').map_or(path, |x| x.0)))
 }
 
 /// Run an export of `seq` in `project` as a background job (or now, with `wait`); returns the job id
@@ -893,10 +900,14 @@ fn versioned_path(s: &Session, p: &Value, cmd: &str, settings: &ExportSettings, 
             let (stem, extension) = export_version::stem_and_extension(&name);
             let names = folder_names(s, path);
             let first = export_version::next_number(names.iter().map(String::as_str), stem, extension.unwrap_or(""));
+            // a number is free when its file is, and the caption file the export writes beside it too
             let free = |number: &u32| {
                 let candidate = export_version::with_number(path, *number);
                 let key = queue_path_key(&candidate);
-                !version_taken(s, &candidate) && !claims.paths.contains(&key) && !s.export_queue.given.contains(&key)
+                !version_taken(s, &candidate)
+                    && !claims.paths.contains(&key)
+                    && !s.export_queue.given.iter().any(|(given, _)| *given == key)
+                    && sidecar_path(settings, &candidate).is_none_or(|sidecar| !version_taken(s, &sidecar))
             };
             let Some(number) = (first..=u32::MAX).take(VERSION_STEPS).find(free) else {
                 return Err(bad(cmd, format!("no free version number for {name} in its folder")));
@@ -930,16 +941,15 @@ fn version_single(s: &mut Session, p: &Value, cmd: &str, settings: &mut ExportSe
 /// yet. An export that was refused as it started keeps nothing, so its number goes to the next one.
 fn keep_version_name(s: &mut Session, version: &Option<Versioned>) {
     if let Some(version) = version.as_ref().filter(|version| version.automatic) {
-        s.export_queue.given.push(queue_path_key(&version.path));
+        s.export_queue.given.push((queue_path_key(&version.path), None));
     }
 }
 
 /// Queued exports were taken off the queue: nothing will write their names, so the automatic numbers they held are
-/// free again.
+/// free again. A name an export that is not queued holds stays held.
 fn release_version_names(s: &mut Session, removed: &[QueueItem]) {
-    // only the names these items hold: an export that has started may hold the same name
-    let keys: Vec<String> = removed.iter().filter(|item| item.automatic_version).map(|item| queue_path_key(&item.settings.path)).collect();
-    s.export_queue.given.retain(|key| !keys.contains(key));
+    let ids: Vec<u64> = removed.iter().map(|item| item.id).collect();
+    s.export_queue.given.retain(|(_, item)| item.is_none_or(|item| !ids.contains(&item)));
 }
 
 /// A command's `warnings` with the one of its version number.
@@ -986,10 +996,9 @@ pub struct QueueItem {
     /// The version number in the file name, when Version Number put one there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version_number: Option<u32>,
-    /// The version number was given automatically: its name is held in [`ExportQueue::given`] until the item is
-    /// taken off the queue.
+    /// An export of the item has started: a file at its path may be its own.
     #[serde(skip)]
-    pub automatic_version: bool,
+    pub started: bool,
     /// The project as it was when the item was queued.
     #[serde(skip)]
     pub project: Arc<Project>,
@@ -1004,9 +1013,10 @@ pub struct ExportQueue {
     next_id: u64,
     /// Quick Export's preset (the last one used).
     pub quick_preset: Option<String>,
-    /// The paths this session gave out with an automatic version number, as [`queue_path_key`]s:
-    /// an export that has not written its file yet keeps its name (not saved).
-    given: Vec<String>,
+    /// The paths this session gave out with an automatic version number, as [`queue_path_key`]s, with the queue item
+    /// that holds each (`None`: an export started at once): an export that has not written its file yet keeps its
+    /// name (not saved).
+    given: Vec<(String, Option<u64>)>,
 }
 
 impl ExportQueue {
@@ -1105,6 +1115,14 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
             return;
         };
         let it = s.export_queue.items[i].clone();
+        // An automatic version number writes over no file: one that took the name while the item waited fails it, and
+        // the file stays as it is. Once the item has started, the file there may be its own, and a retry writes it again.
+        if !it.started && s.export_queue.given.iter().any(|(_, item)| *item == Some(it.id)) && version_taken(s, &it.settings.path) {
+            let x = &mut s.export_queue.items[i];
+            x.status = QueueStatus::Failed;
+            x.error = Some(format!("{} was made while the export waited in the queue; it is left as it is", file_name(&it.settings.path)));
+            continue;
+        }
         let label = format!("Queue: {} → {}", it.sequence_name, file_name(&it.settings.path));
         match spawn_export(s, it.project.clone(), it.sequence, it.settings.clone(), label, crate::JobKind::Queue, wait) {
             Ok((job, _)) => {
@@ -1112,6 +1130,7 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
                 x.status = QueueStatus::Encoding;
                 x.job = Some(job);
                 x.error = None;
+                x.started = true;
             }
             Err(e) => {
                 let x = &mut s.export_queue.items[i];
@@ -1334,11 +1353,11 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
         settled.push((seq, st, version));
     }
     for (seq, st, version) in settled {
-        if version.as_ref().is_some_and(|version| version.automatic) {
-            s.export_queue.given.push(queue_path_key(&st.path));
-        }
         s.export_queue.next_id += 1;
         let id = s.export_queue.next_id;
+        if version.as_ref().is_some_and(|version| version.automatic) {
+            s.export_queue.given.push((queue_path_key(&st.path), Some(id)));
+        }
         let name = s.project.item(seq).map(|i| i.name.clone()).unwrap_or_default();
         s.export_queue.items.push(QueueItem {
             id,
@@ -1350,8 +1369,8 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
             job: None,
             error: None,
             reached: None,
-            automatic_version: version.as_ref().is_some_and(|version| version.automatic),
             version_number: version.map(|version| version.number),
+            started: false,
             project: project.clone(),
         });
         ids.push(id);
@@ -1435,16 +1454,13 @@ fn queue_retry(s: &mut Session, p: &Value) -> Result<Value> {
     // a cancelled or failed item let go of its file: if another item has it since, number this one
     let mut warnings = Vec::new();
     let renamed = QueueClaims::of(s, Some(it.id)).free_path(s, &it.project, it.sequence, &it.settings);
+    // a renamed versioned file would lose its version ending (`clip_r2_2.wav`): refused
+    if renamed.is_some() && it.version_number.is_some() {
+        return Err(bad(cmd, format!("{} is taken since; export it again for another number", file_name(&it.settings.path))));
+    }
     let Some(it) = s.export_queue.items.get_mut(i) else { return Err(bad(cmd, "no such item")) };
     if let Some(path) = renamed {
-        // the new name has no version ending of its own, and the automatic name is let go
-        if it.automatic_version {
-            let key = queue_path_key(&it.settings.path);
-            s.export_queue.given.retain(|given| *given != key);
-        }
         it.settings.path = path;
-        it.version_number = None;
-        it.automatic_version = false;
         warnings.push(RENAMED_WARNING);
     }
     it.status = QueueStatus::Ready;

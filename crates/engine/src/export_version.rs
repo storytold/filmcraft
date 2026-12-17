@@ -68,7 +68,7 @@ pub(crate) fn next_number<'a>(names: impl IntoIterator<Item = &'a str>, stem: &s
 /// `path` with the version ending `number` before its extension. A name that has a version ending
 /// keeps its separator and letter and gets the number; a plain name gets `_r` and the number.
 pub(crate) fn with_number(path: &str, number: u32) -> String {
-    // a backslash separates folders on Windows only: elsewhere it is part of a file name
+    // the host's separators: on Unix a backslash is a character of the name
     let separators: &[char] = if cfg!(windows) { &['/', '\\'] } else { &['/'] };
     let (folder, name) = path.split_at(path.rfind(separators).map_or(0, |at| at + 1));
     let (stem, extension) = stem_and_extension(name);

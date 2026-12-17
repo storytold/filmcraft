@@ -1469,6 +1469,20 @@ fn wait_for_job(s: &mut Session, job: &Value) {
     }
 }
 
+/// An automatic version number is free only when the caption file the export writes beside it is too: a caption file
+/// of that name stays as it is.
+#[test]
+fn an_automatic_version_number_skips_a_taken_caption_file() {
+    let mut s = demo();
+    s.execute("captions.add", json!({"seconds": 0.0, "durationSeconds": 0.2, "text": "Hello sidecar"})).unwrap();
+    let dir = Scratch::new("version-sidecar");
+    std::fs::write(dir.path("clip_r1.srt"), b"keep").unwrap();
+    let out = s.execute("file.exportMedia", wav(dir.path("clip.wav"), json!({"versionNumber": true, "captionSidecar": "srt", "wait": true}))).unwrap();
+    assert_eq!(out["path"], json!(dir.path("clip_r2.wav")), "{out}");
+    assert_eq!(std::fs::read(dir.path("clip_r1.srt")).unwrap(), b"keep");
+    assert!(std::fs::read_to_string(dir.path("clip_r2.srt")).unwrap().contains("Hello sidecar"));
+}
+
 /// With `versionNumber: true` the export takes the next free version of its name: the files that
 /// are there stay as they are, every export gets a higher name, also two that are started before
 /// either has written its file. Without the parameter the path is used as it is.
@@ -1608,6 +1622,59 @@ fn a_queued_export_taken_off_the_queue_gives_its_version_number_back() {
     assert_eq!(queue(&mut s).len(), 0, "premise: the queue is empty");
     let (_, third) = add(&mut s);
     assert_eq!(third, first, "and so is the name of an item cleared off the queue");
+}
+
+/// A cancelled versioned export whose file another queued export writes since is not retried under a renamed file,
+/// which would lose its version ending: it is refused as a typed number another export holds is.
+#[test]
+fn a_retried_versioned_export_whose_name_is_taken_is_refused() {
+    let mut s = demo();
+    let dir = Scratch::new("version-retry");
+    let add = |s: &mut Session| {
+        s.execute("export.queue.add", wav(dir.path("clip.wav"), json!({"versionNumber": 2}))).unwrap();
+        queue(s).pop().unwrap()["id"].as_u64().unwrap()
+    };
+    let first = add(&mut s);
+    s.execute("export.queue.cancel", json!({"id": first})).unwrap();
+    add(&mut s);
+    let e = s.execute("export.queue.retry", json!({"id": first})).unwrap_err().to_string();
+    assert!(e.contains("clip_r2.wav is taken since"), "{e}");
+    assert!(queue(&mut s).iter().all(|item| version_of(item["path"].as_str().unwrap()).1 == Some(2)), "no file name lost its version ending");
+}
+
+/// A queued export with an automatic version number whose file was made while it waited writes nothing over it: the
+/// item fails and says why.
+#[test]
+fn a_queued_automatic_version_does_not_write_over_a_file_made_while_it_waited() {
+    let mut s = demo();
+    let dir = Scratch::new("version-queue-late-file");
+    s.execute("export.queue.add", wav(dir.path("clip.wav"), json!({"versionNumber": true}))).unwrap();
+    let item = queue(&mut s).pop().unwrap();
+    let path = item["path"].as_str().unwrap().to_string();
+    std::fs::write(&path, b"made meanwhile").unwrap();
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"made meanwhile");
+    let item = queue(&mut s).pop().unwrap();
+    assert_eq!(item["status"], json!("failed"), "{item}");
+}
+
+/// A queued export with an automatic version number that has run is retried under its own name: the file it wrote is
+/// its own, not one made while it waited.
+#[test]
+fn a_finished_automatic_version_can_be_retried() {
+    let mut s = demo();
+    let dir = Scratch::new("version-queue-retry-own");
+    s.execute("export.queue.add", wav(dir.path("clip.wav"), json!({"versionNumber": true}))).unwrap();
+    let id = queue(&mut s).pop().unwrap()["id"].as_u64().unwrap();
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    let item = queue(&mut s).pop().unwrap();
+    assert_eq!(item["status"], json!("done"), "premise: it ran: {item}");
+    let path = item["path"].as_str().unwrap().to_string();
+    std::fs::write(&path, b"written before the retry").unwrap();
+    s.execute("export.queue.retry", json!({"id": id, "start": true, "wait": true})).unwrap();
+    let item = queue(&mut s).pop().unwrap();
+    assert_eq!((item["status"].clone(), item["path"].clone()), (json!("done"), json!(path)), "{item}");
+    assert_ne!(std::fs::read(&path).unwrap(), b"written before the retry", "the retry wrote its file again");
 }
 
 /// A name that fits without the version ending and not with it is refused before anything starts, with the reason;
