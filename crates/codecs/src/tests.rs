@@ -1,6 +1,6 @@
 //! Oracle-backed tests (skipped when ffmpeg is unavailable).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,8 +9,8 @@ use filmcraft_media::FrameRequest;
 use filmcraft_media::reader::{ByteReader, MemReader};
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
-pub(crate) fn ffmpeg() -> Option<&'static str> {
-    ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"].into_iter().find(|p| std::path::Path::new(p).exists())
+pub(crate) fn ffmpeg() -> Option<PathBuf> {
+    filmcraft_testkit::ffmpeg_or_skip(concat!(module_path!(), ": ffmpeg"))
 }
 
 /// The crate's fixture folder, which its integration tests share. `None` without ffmpeg: every
@@ -370,13 +370,10 @@ fn matroska_reordered_video_without_default_duration_keeps_its_rate() {
 /// Path of a fixture under `target/fixtures/codecs/`, generated with ffmpeg when missing
 /// (`None` when ffmpeg or the encoder is unavailable).
 pub(crate) fn fixture_path(name: &str, args: &[&str]) -> Option<PathBuf> {
-    let Some(ff) = ffmpeg() else {
-        eprintln!("ffmpeg not found; skipping");
-        return None;
-    };
+    let ff = ffmpeg()?;
     // Tests in other processes may want the same fixture at once, so ffmpeg writes a file of its
     // own that is published whole.
-    filmcraft_testkit::fixtures::generate_with_ffmpeg(Path::new(ff), &dir()?.join(name), args)
+    filmcraft_testkit::fixtures::generate_with_ffmpeg(&ff, &dir()?.join(name), args)
 }
 
 /// A reader that fails the first read starting at `at` with `WouldBlock`, marking it pending, and

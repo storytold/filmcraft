@@ -325,6 +325,9 @@ pub struct FilmcraftApp {
     native_dialog: Option<native_dialogs::PendingDialog>,
     /// Commands whose media was still loading, run again each frame ([`Self::execute_when_loaded`]).
     loading_retries: Vec<app::loading_retry::LoadingRetry>,
+    /// The next identifier a queued loading request gets, and which request owns the current status.
+    next_loading_id: u64,
+    status_owner: Option<u64>,
     /// Named textures (monitors, thumbnails) with the key they show.
     textures: HashMap<String, (FrameKey, TextureHandle)>,
     /// The UI pass each thumbnail texture was last used in: thumbnails beyond
