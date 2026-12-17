@@ -343,3 +343,23 @@ fn program_monitor_plays_on_while_a_value_is_dragged() {
     assert!(frames.len() >= 5, "the picture kept playing during the drag: frames shown {frames:?}");
     assert!(newest > at_rest.revision, "the picture showed the dragged value, not only the one from before");
 }
+
+/// #1673: a change made while a worker is still rendering the revision before it (the next pass of
+/// a drag, on a host where a UI pass is slower than a frame render) does not stop the Program
+/// monitor: the frame of the newest change is rendered and shown. The drag test waits for the
+/// workers between changes, so this is the case that keeps the overtaking path covered.
+#[test]
+fn a_change_made_while_a_frame_renders_is_shown() {
+    let mut d = Driver::demo();
+    let clip = d.exec("sequence.inspect", json!({}))["video"][0]["items"][0]["clip"].as_u64().unwrap();
+    d.exec("effects.apply", json!({"clips": [clip], "effect": "crop"}));
+    d.exec("playhead.set", json!({"seconds": 1.0}));
+    let at_rest = d.settled();
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "crop", "param": "left", "value": 5.0}));
+    // the worker has taken the first frame (or finished it): change again without waiting for it
+    wait_for("a worker to take the frame", Duration::from_micros(50), || d.harness.state().frames.queue_len() == 0);
+    d.exec("effects.setParam", json!({"clip": clip, "effect": "crop", "param": "left", "value": 6.0}));
+    let due = d.due(at_rest);
+    assert_ne!(due.revision, at_rest.revision, "each change is a new revision");
+    assert_eq!(d.settled().revision, due.revision, "the picture moved on to the newest change");
+}
