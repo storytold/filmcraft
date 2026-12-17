@@ -5,4 +5,4 @@ source:       https://github.com/rsms/inter
 license:      OFL-1.1
 license-file: assets/fonts/OFL-Inter.txt
 added:        2026-09-30 by Claude (agent) for Brandon Thomas
-notes:        Unmodified font file, embedded via include_bytes! in the text engine (crates/text/src/fonts.rs), which also supplies it to the UI (crates/ui-egui/src/theme.rs).
+notes:        Unmodified font file, embedded via include_bytes! in the text engine (crates/text/src/fonts.rs), which also supplies it to the UI (crates/ui-egui/src/appearance.rs).
