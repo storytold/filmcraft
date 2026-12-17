@@ -2807,15 +2807,11 @@ fn build() -> Vec<CommandSpec> {
         // select the item in the Project panel and show it there
         cmd!("clip.revealInProject", "Reveal in Project", [], None, r#"{"clip":id?}"#, has_seq, |s, p| {
             let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-            let t = s.playhead();
-            let tg = s.targeting().targeted;
             // the named or first selected clip, else the topmost clip under the playhead on a targeted track
             let item = clips_p(s, p)
                 .iter()
                 .find_map(|c| seq.find_item(*c).map(|(_, i)| i.item))
-                .or_else(|| {
-                    seq.video_tracks.iter().rev().chain(seq.audio_tracks.iter()).filter(|tr| tg.contains(&tr.id)).find_map(|tr| tr.item_at(t).map(|i| i.item))
-                })
+                .or_else(|| s.targeted_clip_at_playhead().map(|(_, clip)| clip.item))
                 .ok_or_else(|| EngineError::Other("select a clip to reveal".into()))?;
             reveal_in_project(s, item)
         }),
@@ -4625,6 +4621,13 @@ fn build() -> Vec<CommandSpec> {
 fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, frame: (u32, u32), source: (u32, u32), mt: Tick) -> bool {
     let Some(d) = e.def() else { return false };
     let mut fresh = d.instance();
+    if e.effect == "light_leaks" && !e.uses_light_leak_washes() {
+        for pd in &d.params {
+            if let Some(param) = fresh.params.get_mut(pd.id) {
+                param.value = e.missing_value(pd).clone();
+            }
+        }
+    }
     if e.effect == "fft_filter"
         && !e.uses_linear_fft_hz()
         && let Some(pd) = d.param("interp")
@@ -5345,6 +5348,9 @@ fn set_transition_params(e: &mut filmcraft_project::EffectInstance, params: &Val
     for (k, v) in obj {
         let pd = def.param(k).ok_or_else(|| bad(cmd, format!("`{}` has no param `{k}`", def.name)))?;
         let val = match (&pd.kind, v) {
+            (K::Float { .. }, Value::Number(n)) if k == "tile_count" && e.effect == "mosaic_transition" => {
+                V::Float(n.as_f64().ok_or_else(|| bad(cmd, "invalid tile count"))?.round())
+            }
             (K::Choice(opts), Value::String(sv)) => {
                 V::Choice(opts.iter().position(|o| o.eq_ignore_ascii_case(sv)).ok_or_else(|| bad(cmd, format!("`{k}` must be one of {opts:?}")))? as u32)
             }
@@ -5352,8 +5358,12 @@ fn set_transition_params(e: &mut filmcraft_project::EffectInstance, params: &Val
         };
         let val = match (&pd.kind, val) {
             (K::Choice(opts), V::Choice(c)) if c as usize >= opts.len() => return Err(bad(cmd, format!("`{k}` must be < {}", opts.len()))),
-            // Seeds and frame holds are discrete. Other zero-decimal controls can still have meaningful fractions.
-            (K::Float { min, max, .. }, V::Float(f)) if k == "seed" || (e.effect == "flicker" && k == "hold_frames") => V::Float(f.round().clamp(*min, *max)),
+            // Counts are discrete. Other zero-decimal controls can still have meaningful fractions.
+            (K::Float { min, max, .. }, V::Float(f))
+                if k == "seed" || matches!((e.effect.as_str(), k.as_str()), ("flicker", "hold_frames") | ("roll_3d", "rolls")) =>
+            {
+                V::Float(f.round().clamp(*min, *max))
+            }
             (K::Float { min, max, .. }, V::Float(f)) => V::Float(f.clamp(*min, *max)),
             (_, v) => v,
         };

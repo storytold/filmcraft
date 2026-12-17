@@ -95,6 +95,10 @@ impl EffectDef {
         }
         if self.id == "convolution_reverb" {
             params.insert(REFERENCE_STEREO.to_string(), Param::new(ParamValue::Bool(true)));
+            params.insert(CONVOLUTION_ROOM_DECAY.to_string(), Param::new(ParamValue::Bool(true)));
+        }
+        if self.id == "light_leaks" {
+            params.insert(REFERENCE_LIGHT_LEAKS.to_string(), Param::new(ParamValue::Bool(true)));
         }
         if self.id == "fft_filter" {
             params.insert(FFT_LINEAR_HZ.to_string(), Param::new(ParamValue::Bool(true)));
@@ -127,6 +131,13 @@ pub const REFERENCE_SIGN: &str = "reference_sign";
 /// it keeps the mono sum, so opening a saved project never changes its sound. Like
 /// [`REFERENCE_SIGN`] it is not a declared parameter and no command can set, keyframe or reset it.
 pub const REFERENCE_STEREO: &str = "reference_stereo";
+
+/// Hidden flag that applies Room Size to the generated Convolution Reverb tail (#6466).
+pub const CONVOLUTION_ROOM_DECAY: &str = "convolution_room_decay";
+
+/// Hidden flag for the procedural wash and streak model in Light Leaks (#6370).
+/// Instances saved without it retain their earlier noise-based render.
+pub const REFERENCE_LIGHT_LEAKS: &str = "reference_light_leaks";
 
 /// Hidden flag that makes the FFT Filter's Linear setting interpolate gains in hertz (#6500).
 pub const FFT_LINEAR_HZ: &str = "fft_linear_hz";
@@ -248,6 +259,10 @@ impl EffectInstance {
     pub fn param_mut(&mut self, id: &str) -> Option<&mut Param> {
         self.params.get_mut(id)
     }
+    /// Whether this convolution reverb keeps early reflection times when changing room size.
+    pub fn uses_convolution_room_decay(&self) -> bool {
+        self.param(CONVOLUTION_ROOM_DECAY).and_then(|p| p.value.as_bool()) == Some(true)
+    }
     /// Whether the hidden [`REFERENCE_SIGN`] flag is set.
     pub fn has_reference_flag(&self) -> bool {
         matches!(self.params.get(REFERENCE_SIGN).map(|p| &p.value), Some(ParamValue::Bool(true)))
@@ -274,15 +289,64 @@ impl EffectInstance {
     /// sampled every frame and used only the shot chosen by the pattern.
     pub fn missing_value<'a>(&self, pd: &'a ParamDef) -> &'a ParamValue {
         match (self.effect.as_str(), pd.id) {
+            ("light_leaks", _) if !self.uses_light_leak_washes() => match pd.id {
+                "c1" => &ParamValue::Color([1.0, 0.45, 0.1, 1.0]),
+                "c2" => &ParamValue::Color([1.0, 0.15, 0.35, 1.0]),
+                "intensity" => &ParamValue::Float(70.0),
+                "direction" => &ParamValue::Float(30.0),
+                _ => &pd.default,
+            },
             ("fft_filter", "interp") if !self.uses_linear_fft_hz() => &ParamValue::Choice(1),
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
             // Before Direction was available this transition always turned about the centre.
             ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
-            ("plateau_wipe", "style") => &ParamValue::Choice(0),
+            ("plateau_wipe" | "roll_3d", "style") => &ParamValue::Choice(0),
             // Camera Blur and Edge Feather started at 0 before #6374; a saved instance without the field keeps that
             ("camera_blur", "percent") => &ParamValue::Float(0.0),
             ("edge_feather", "amount") => &ParamValue::Float(0.0),
+            // the Scientific Filter, Chorus/Flanger, Flanger and Phaser started at these before #6411; a saved instance or preset without the field keeps them
+            ("scientific_filter", "order") => &ParamValue::Float(6.0),
+            ("scientific_filter", "cutoff") => &ParamValue::Float(1000.0),
+            ("scientific_filter", "gain") => &ParamValue::Float(0.0),
+            ("chorus_flanger", "speed") => &ParamValue::Float(0.8),
+            ("chorus_flanger", "width") => &ParamValue::Float(50.0),
+            ("chorus_flanger", "intensity") => &ParamValue::Float(30.0),
+            ("chorus_flanger", "transience") => &ParamValue::Float(0.0),
+            ("flanger", "initial_delay") => &ParamValue::Float(1.0),
+            ("flanger", "final_delay") => &ParamValue::Float(5.0),
+            ("flanger", "stereo_phasing") => &ParamValue::Float(90.0),
+            ("flanger", "feedback") => &ParamValue::Float(50.0),
+            ("flanger", "rate") => &ParamValue::Float(0.5),
+            ("flanger", "sinusoidal") => &ParamValue::Bool(true),
+            ("flanger", "mix") => &ParamValue::Float(50.0),
+            ("phaser", "stages") => &ParamValue::Float(4.0),
+            ("phaser", "intensity") => &ParamValue::Float(100.0),
+            ("phaser", "rate") => &ParamValue::Float(0.5),
+            ("phaser", "phase_diff") => &ParamValue::Float(90.0),
+            ("phaser", "upper_freq") => &ParamValue::Float(2500.0),
+            // Dynamics and the DeEsser frequency took the reference panel's defaults in #6402. A saved instance without
+            // the field keeps what it rendered with before (a lone stored comp_threshold still compresses 2:1).
+            ("dynamics_rack", "gate_threshold") => &ParamValue::Float(-50.0),
+            ("dynamics_rack", "gate_attack") => &ParamValue::Float(2.0),
+            ("dynamics_rack", "gate_hold") => &ParamValue::Float(50.0),
+            ("dynamics_rack", "comp_on") => &ParamValue::Bool(true),
+            ("dynamics_rack", "comp_ratio") => &ParamValue::Float(2.0),
+            ("dynamics_rack", "comp_attack") => &ParamValue::Float(10.0),
+            ("dynamics_rack", "comp_release") => &ParamValue::Float(100.0),
+            ("dynamics_rack", "exp_threshold") => &ParamValue::Float(-60.0),
+            ("dynamics_rack", "exp_ratio") => &ParamValue::Float(2.0),
+            ("deesser", "frequency") => &ParamValue::Float(6000.0),
+            // the Notch Filter's notches started off before #6500 (and it had no parameters before M7.7)
+            ("notch", "n1_on" | "n2_on" | "n3_on" | "n4_on" | "n5_on" | "n6_on") => &ParamValue::Bool(false),
+            // ... and sat at 60, 120, …, 360 Hz with −30 dB before #6500, so a saved instance or preset that omits them keeps those
+            ("notch", "n1_freq") => &ParamValue::Float(60.0),
+            ("notch", "n2_freq") => &ParamValue::Float(120.0),
+            ("notch", "n3_freq") => &ParamValue::Float(180.0),
+            ("notch", "n4_freq") => &ParamValue::Float(240.0),
+            ("notch", "n5_freq") => &ParamValue::Float(300.0),
+            ("notch", "n6_freq") => &ParamValue::Float(360.0),
+            ("notch", "n1_gain" | "n2_gain" | "n3_gain" | "n4_gain" | "n5_gain" | "n6_gain") => &ParamValue::Float(-30.0),
             // Lens Distortion saved before #6510 left the uncovered corners transparent
             ("lens_distortion", "fill_alpha") => &ParamValue::Bool(false),
             // Lighting Effects lights started at Major Radius 20, Angle 0° and Intensity 20, and the
@@ -305,6 +369,11 @@ impl EffectInstance {
             _ => &pd.default,
         }
     }
+    /// Whether this Light Leaks instance uses the wash and streak model.
+    pub fn uses_light_leak_washes(&self) -> bool {
+        self.param(REFERENCE_LIGHT_LEAKS).and_then(|p| p.value.as_bool()) == Some(true)
+    }
+
     pub fn f64_at(&self, id: &str, t: filmcraft_time::Tick) -> f64 {
         self.params.get(id).map(|p| p.f64_at(t)).or_else(|| self.def().and_then(|d| d.param(id)).and_then(|p| self.missing_value(p).as_f64())).unwrap_or(0.0)
     }
@@ -1156,7 +1225,11 @@ mod tests {
             // every declared parameter, and nothing else but the hidden reference flags
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
-            assert!(extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, FFT_LINEAR_HZ].contains(&k.as_str())), "{}: {extra:?}", e.id);
+            assert!(
+                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ].contains(&k.as_str())),
+                "{}: {extra:?}",
+                e.id
+            );
         }
         assert!(effect_defs().len() > 90);
         assert_eq!(find_effect_by_name("Gaussian Blur").unwrap().id, "gaussian_blur");
