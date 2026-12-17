@@ -333,10 +333,10 @@ fn forced_relink_takes_the_new_files_properties() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// Offline to online: a clip cut on a half-size proxy is linked to its full-size original. The
-/// Motion anchor (source pixels) keeps its spot in the picture, keyframes too, so the picture
-/// stays centred instead of moving right and down by half the proxy's size. Position and Scale
-/// are untouched.
+/// A relink between two files of different sizes: a clip cut on a half-size proxy is linked to its
+/// full-size original. The Motion anchor (source pixels) keeps its spot in the picture, keyframes
+/// too, so the picture stays centred instead of moving right and down by half the proxy's size.
+/// Position and Scale are untouched.
 #[test]
 fn relinking_to_another_frame_size_keeps_the_anchor_on_the_same_spot_of_the_picture() {
     use filmcraft_geom::Vec2;

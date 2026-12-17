@@ -375,7 +375,7 @@ fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32,
     if from == to || from.0 == 0 || from.1 == 0 || to.0 == 0 || to.1 == 0 {
         return;
     }
-    let (kx, ky) = (f64::from(to.0) / f64::from(from.0), f64::from(to.1) / f64::from(from.1));
+    let ((fw, fh), (tw, th)) = ((f64::from(from.0), f64::from(from.1)), (f64::from(to.0), f64::from(to.1)));
     let shows: Vec<ItemId> = proj.items.keys().copied().filter(|&i| proj.resolve_media(i).is_some_and(|(media, _, _)| media == item)).collect();
     let shown_in = |q: &filmcraft_project::Sequence| q.video_tracks.iter().flat_map(|t| t.items.iter()).any(|c| shows.contains(&c.item));
     let seqs: Vec<ItemId> = proj.sequences().filter(|i| i.as_sequence().is_some_and(shown_in)).map(|i| i.id).collect();
@@ -384,7 +384,7 @@ fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32,
         for clip in q.video_tracks.iter_mut().flat_map(|t| t.items.iter_mut()).filter(|c| shows.contains(&c.item)) {
             if let Some(anchor) = clip.effect_mut("motion").and_then(|m| m.param_mut("anchor")) {
                 anchor.map_values(|v| match v {
-                    ParamValue::Vec2(v) => ParamValue::Vec2(Vec2::new(v.x * kx, v.y * ky)),
+                    ParamValue::Vec2(v) => ParamValue::Vec2(Vec2::new(v.x * tw / fw, v.y * th / fh)),
                     other => other,
                 });
             }
