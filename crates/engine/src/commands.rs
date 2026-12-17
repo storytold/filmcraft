@@ -1561,7 +1561,13 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
     let rate = s.sequence_rate();
     let end = rate.snap_nearest(Tick(at.0.saturating_add(dur.0)));
     let at = rate.snap_nearest(at);
-    let end = sound_end_inside_media(v.is_none(), rate, (at, end), dur, full - sin);
+    // `sin` is in the media's time; a subclip's length is its own, so its media ends at the
+    // subclip's end (or the media's, when the subclip was cut past it)
+    let media_end = match &pi.kind {
+        ItemKind::Subclip { parent, range, .. } => s.project.item(*parent).map_or(range.end(), |m| range.end().min(full_duration(s, m))),
+        _ => full,
+    };
+    let end = sound_end_inside_media(v.is_none(), rate, (at, end), dur, media_end - sin);
     let dur = end - at;
     let ids = place_item(
         s,
