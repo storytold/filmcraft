@@ -227,12 +227,12 @@ fn apply_video_transition_commits_bulk_selection_in_one_edit_and_keeps_per_edge_
     s.execute("edit.undo", json!({})).unwrap();
     assert!(Arc::ptr_eq(&s.project, &before));
 
-    // 2. Mixed valid and failing edges still apply the valid ones in one edit and ignore locked ones.
+    // 2. Mixed valid and failing edges still apply the valid ones in one edit and skip unplaceable ones.
     let mut s = demo();
     let seq_id = s.state.active_sequence.unwrap();
     let v1_clip = s.active_sequence().unwrap().video_tracks[0].items[2].id;
     let v2_clip = s.active_sequence().unwrap().video_tracks[1].items[0].id;
-    Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap().video_tracks[1].locked = true;
+    Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap().video_tracks[1].items[0].duration = Tick(1);
     s.execute("timeline.select", json!({"clips": [v1_clip.0, v2_clip.0]})).unwrap();
     let before = s.project.clone();
     let before_v1 = s.active_sequence().unwrap().video_tracks[0].transitions.len();
@@ -254,7 +254,7 @@ fn apply_video_transition_commits_bulk_selection_in_one_edit_and_keeps_per_edge_
     let undo_len = s.history.undo.len();
     let redo_len = s.history.redo.len();
     let err = s.execute("sequence.applyVideoTransition", json!({})).unwrap_err();
-    assert!(err.to_string().contains("track is locked"), "{err}");
+    assert!(err.to_string().contains("no room for a transition"), "{err}");
     assert_eq!(s.revision, rev);
     assert_eq!(s.history.undo.len(), undo_len);
     assert_eq!(s.history.redo.len(), redo_len);
