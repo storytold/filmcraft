@@ -1307,7 +1307,8 @@ fn import_paths(
             }
         }
     }
-    let ingest = match crate::proxies::ingest(s, &item_ids) {
+    // with `wait`, the ingest's proxy or transcode job runs here, and is applied when this returns
+    let ingest = match crate::proxies::ingest(s, &item_ids, bool_p(p, "wait").unwrap_or(false)) {
         Ok(v) => v,
         Err(e) => {
             errors.push(format!("ingest: {e}"));
@@ -1841,8 +1842,7 @@ fn marker_list_mut(s: &mut Session) -> Result<(ItemId, Tick)> {
 
 /// Builds the command registry shared by the UI, CLI and control interfaces.
 fn build() -> Vec<CommandSpec> {
-    const FILE_IMPORT_ARGS: &str =
-        r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"fps":f64? (image sequence only),"replace":bool?,"force":bool? (with replace)}"#;
+    const FILE_IMPORT_ARGS: &str = r#"{"paths":[str],"bin":binId?,"imageSequence":bool?,"fps":f64? (image sequence only),"replace":bool?,"force":bool? (with replace),"wait":bool=false (ingest jobs)}"#;
     let mut v = vec![
         // ================= File =================
         cmd!("file.newProject", "Project…", ["File", "New"], Some("Cmd+Alt+N"), r#"{"name":str?,"path":str?,"force":bool?}"#, always, new_project),

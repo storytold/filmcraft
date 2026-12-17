@@ -332,6 +332,46 @@ fn ingest_copies_and_creates_proxies_on_import() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Import one movie with ingest `action` and `"wait": true`. Returns the session, the item and
+/// the movie's path. Nothing polls the session after the import, so what the item uses is what
+/// the import itself applied.
+fn waited_ingest(name: &str, action: &str) -> (Session, ItemId, PathBuf, PathBuf) {
+    let root = tmp_dir(name);
+    let a = root.join("A001.mov");
+    make_movie(&a, DemoScene::Forest, W, H, 8);
+    let mut s = Session::default();
+    s.execute("project.ingestSettings", json!({"enabled": true, "action": action})).unwrap();
+    let r = s.execute("file.import", json!({"paths": [a.to_string_lossy()], "wait": true})).unwrap();
+    let item = ItemId(r["items"][0].as_u64().unwrap_or_else(|| panic!("{r}")));
+    assert!(r["ingest"]["job"].is_object(), "the import started an ingest job: {r}");
+    (s, item, a, root)
+}
+
+fn non_empty(m: Option<&MediaRef>) -> bool {
+    matches!(m, Some(MediaRef::File { path }) if std::fs::metadata(path).is_ok_and(|f| f.len() > 0))
+}
+
+/// With `wait`, the import makes and attaches the ingest proxy before it returns, so a script
+/// that saves right after keeps it (#6772).
+#[test]
+fn a_waited_import_attaches_its_ingest_proxy() {
+    let (s, item, _, root) = waited_ingest("ingest-wait-proxy", "createProxies");
+    let proxy = s.project.item(item).unwrap().as_media().unwrap().proxy.clone();
+    assert!(non_empty(proxy.as_ref()), "the import returned before its proxy was made and attached: {proxy:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// With `wait`, the import makes the ingest transcode and switches the clip to it before it
+/// returns (#6772).
+#[test]
+fn a_waited_import_uses_its_ingest_transcode() {
+    let (s, item, a, root) = waited_ingest("ingest-wait-transcode", "transcode");
+    let media = s.project.item(item).unwrap().as_media().unwrap().media.clone();
+    assert_ne!(media, MediaRef::File { path: a.to_string_lossy().into_owned() }, "the import returned before the clip used its transcode");
+    assert!(non_empty(Some(&media)), "{media:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Import two different camera takes with the same basename into a folder that already has
 /// that name. Check the saved project with a new media pool so cached decoders cannot hide a
 /// replaced file.
@@ -477,7 +517,7 @@ fn ingest_copy_does_not_create_a_destination_when_the_source_is_missing() {
     s.execute("project.ingestSettings", json!({"enabled": true, "action": "copy", "destination": dest.to_string_lossy()})).unwrap();
     let before = s.project.clone();
     std::fs::rename(&source, root.join("Moved.wav")).unwrap();
-    assert!(crate::proxies::ingest(&mut s, &[item]).is_err());
+    assert!(crate::proxies::ingest(&mut s, &[item], false).is_err());
     assert_eq!(s.project, before, "failed copy does not relink the item");
     assert!(!dest.exists(), "no destination is created before the source can be opened");
     let _ = std::fs::remove_dir_all(root);
@@ -1020,7 +1060,7 @@ fn ingest_transcode_takes_no_item_whose_file_has_no_video() {
     let dest = root.join("Ingested");
     s.execute("project.ingestSettings", json!({"enabled": true, "action": "transcode", "destination": dest.to_string_lossy(), "preset": "prores_proxy_half"}))
         .unwrap();
-    let r = crate::proxies::ingest(&mut s, &[sound]).unwrap();
+    let r = crate::proxies::ingest(&mut s, &[sound], false).unwrap();
     assert_eq!(r["job"], json!(null), "no transcode is started of the sound file: {r}");
     let written = std::fs::read_dir(&dest).map_or(0, |d| d.count());
     assert_eq!(written, 0, "nothing is written for it");

@@ -909,7 +909,9 @@ extension (`A001 2.mov`) and never replace an existing file. Transcodes reserve 
 names for every clip in the import batch. Copies keep their source fingerprint, and each proxy
 stays attached to its corresponding take.
 
-`file.import` reports this under `ingest`.
+`file.import` reports this under `ingest`. It returns while a transcode or proxy job still runs
+(`jobs.list` follows it), unless it is called with `"wait": true`: then the job runs before the
+import returns, and the clip already uses its transcode or proxy, so a script can save right after.
 
 ## Project Manager
 
