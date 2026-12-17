@@ -51,7 +51,8 @@ struct VideoTrack {
     pts: Vec<i64>,
     /// Display position → sample.
     order: Vec<usize>,
-    /// MPEG-2 sequence header for priming decoders.
+    /// For priming decoders: the MPEG-2 sequence header, or the H.264 parameter sets of the first
+    /// picture (Annex B), which a stream copied from MP4 does not repeat at its later key pictures.
     header: Vec<u8>,
 }
 
@@ -431,6 +432,9 @@ impl MpegSource {
                 seq_header = Some(header);
             }
             VKind::H264 | VKind::Hevc => {
+                if v.kind == VKind::H264 {
+                    seq_header = Some(h264_parameter_sets(&first));
+                }
                 // decode up to the first frame for size, aspect and colour
                 let mut dec: Box<dyn VideoDecoder> = if v.kind == VKind::H264 { Box::new(H264Decoder::annexb()) } else { Box::new(HevcDecoder::annexb()) };
                 let mut frame = None;
@@ -717,6 +721,18 @@ fn interpolate_pts(raw: &[Option<i64>], dur: impl Fn(i64) -> i64) -> Vec<Option<
         .collect()
 }
 
+/// The SPS and PPS NAL units of an Annex B H.264 sample, with start codes, in stream order.
+fn h264_parameter_sets(sample: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for n in filmcraft_bitstream::annexb_nals(sample) {
+        if matches!(n.first().map(|h| h & 0x1f), Some(7 | 8)) {
+            out.extend_from_slice(&[0, 0, 0, 1]);
+            out.extend_from_slice(n);
+        }
+    }
+    out
+}
+
 fn chroma_name(c: filmcraft_frame::Chroma) -> &'static str {
     match c {
         filmcraft_frame::Chroma::C420 => "4:2:0",
@@ -809,7 +825,7 @@ impl VideoSamples for MpegVideo<'_> {
         }
         Ok(match self.v.kind {
             VKind::Mpeg2 => Box::new(Mpeg2Decoder::new(self.v.header.clone())),
-            VKind::H264 => Box::new(H264Decoder::annexb()),
+            VKind::H264 => Box::new(H264Decoder::annexb_with(self.v.header.clone())),
             VKind::Hevc => Box::new(HevcDecoder::annexb()),
         })
     }

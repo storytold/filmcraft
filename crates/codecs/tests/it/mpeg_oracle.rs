@@ -466,6 +466,58 @@ fn transport_stream_h264_recovery_points() {
     }
 }
 
+/// A transport stream made from an MP4 by stream copy (`ffmpeg -c copy`) has its H.264 parameter
+/// sets only in front of its first picture: the non-IDR I pictures that start its later open GOPs
+/// come without them. A picture asked for first in a later GOP decodes with the sets from the head
+/// of the stream, as ffmpeg's does; it failed with a missing PPS (#6769).
+#[test]
+fn transport_stream_h264_with_its_parameter_sets_only_at_the_head() {
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    if !filmcraft_testkit::ffmpeg_has_encoder(&ff, "libx264") {
+        filmcraft_testkit::skip(module_path!(), "ffmpeg without libx264");
+        return;
+    }
+    let args = [
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=320x240:rate=25",
+        "-t",
+        "2.4",
+        "-c:v",
+        "libx264",
+        "-bf",
+        "2",
+        "-pix_fmt",
+        "yuv420p",
+        "-x264-params",
+        "open-gop=1:keyint=12:min-keyint=12:scenecut=0",
+    ];
+    let mp4 = fixture(&ff, "mp4_h264_opengop.mp4", &args).expect("libx264 writes the stream");
+    let f = fixture(&ff, "ts_h264_opengop_copy.ts", &["-i", mp4.to_str().unwrap(), "-c", "copy"]).expect("stream copy into a transport stream");
+    // the copy's later random-access pictures carry no SPS or PPS
+    let data = bytes(&f);
+    let idx = craft_media::mpegts::open(&data[..]).unwrap();
+    let vi = idx.streams.iter().position(|s| s.codec == craft_media::mpegts::Codec::H264).unwrap();
+    let units = &idx.streams[vi].units;
+    let keys: Vec<usize> = (0..units.len()).filter(|&i| units[i].key).collect();
+    let sets = |u: usize| {
+        let unit = idx.read_unit(&data[..], vi, u).unwrap();
+        filmcraft_bitstream::annexb_nals(&unit).iter().filter(|n| matches!(n.first().map(|h| h & 0x1f), Some(7 | 8))).count()
+    };
+    assert!(keys.len() >= 4 && sets(keys[0]) > 0 && keys[1..].iter().all(|&k| sets(k) == 0), "parameter sets only at the head: {keys:?}");
+    let (w, h) = (320, 240);
+    let fsize = w * h * 3 / 2;
+    let raw = ffmpeg_frames(&ff, &f, "yuv420p");
+    let n = raw.len() / fsize;
+    let rate = open(&f).info().frame_rate();
+    // a picture in each later GOP, each asked for first of a fresh source
+    for i in [14, 24, 40, n - 1] {
+        let got = open(&f).video_frame(FrameRequest::full(rate.tick_of(i as i64))).unwrap_or_else(|e| panic!("frame {i}: {e}"));
+        assert!(planes(&got) == raw_planes(&raw[i * fsize..(i + 1) * fsize], w, h, w / 2, h / 2, 1), "frame {i} differs from ffmpeg's");
+    }
+}
+
 /// Gradual decoder refresh (recovery_frame_cnt > 0): its recovery points are not key units, so a
 /// stream cut mid-refresh is refused cleanly.
 #[test]
