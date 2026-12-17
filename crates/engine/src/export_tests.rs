@@ -2227,7 +2227,9 @@ fn a_queued_automatic_version_is_created_only_where_no_file_is() {
 }
 
 /// Files of a host like the browser's: it holds the exports itself and adds a file only if none is there, except in
-/// its project storage (`/opfs`), where it cannot. `written` are files written over whatever was there.
+/// its project storage (`/opfs`), where it cannot. `written` are files written over whatever was there. Its folders are
+/// compared as paths: on Windows the engine hands them with `\` ([`crate::export_tools::expand_home`]), which the
+/// browser build never does.
 #[derive(Default)]
 struct BrowserFiles {
     written: std::sync::Mutex<std::collections::BTreeSet<String>>,
@@ -2249,7 +2251,7 @@ impl crate::Services for BrowserFiles {
         Ok(())
     }
     fn exclusive_writes(&self, dir: &str) -> bool {
-        dir != "/opfs" && !dir.starts_with("/opfs/")
+        !Path::new(dir).starts_with("/opfs")
     }
     fn export_in_memory(&self) -> bool {
         true
@@ -2291,19 +2293,21 @@ fn a_queued_automatic_version_beside_a_project_in_browser_storage_goes_to_the_do
 fn a_queued_automatic_version_into_browser_storage_is_refused() {
     let host = std::sync::Arc::new(BrowserFiles::default());
     let mut s = browser_session(host);
+    // the folder as the engine writes it, with the host's separators
+    let renders = crate::export_tools::expand_home("/opfs/renders");
     for path in ["/opfs/renders/clip.wav", "/opfs/renders/"] {
         let e = s.execute("export.queue.add", wav(path.into(), json!({"versionNumber": true}))).unwrap_err().to_string();
-        assert!(e.contains("/opfs/renders") && e.contains("exclusively"), "{path}: {e}");
+        assert!(e.contains(&renders) && e.contains("exclusively"), "{path}: {e}");
     }
     assert!(queue(&mut s).is_empty());
     for version in [json!(4), json!(false)] {
         let added = s.execute("export.queue.add", wav("/opfs/renders/clip.wav".into(), json!({"versionNumber": version}))).unwrap();
         let path = added["items"].as_array().unwrap().last().unwrap()["path"].as_str().unwrap().to_string();
-        assert!(path.starts_with("/opfs/renders/"), "{version}: {added}");
+        assert_eq!(Path::new(&path).parent(), Some(Path::new("/opfs/renders")), "{version}: {added}");
     }
     let plain = s.execute("export.queue.add", short_wav(json!({}))).unwrap();
     let path = plain["items"].as_array().unwrap().last().unwrap()["path"].as_str().unwrap().to_string();
-    assert!(path.starts_with("/opfs/projects/"), "no number, the app's own name stays beside the project: {plain}");
+    assert_eq!(Path::new(&path).parent(), Some(Path::new("/opfs/projects")), "no number, the app's own name stays beside the project: {plain}");
 }
 
 /// A bin export holds its file's plain name; a queued export of that name with a version number writes another file,
