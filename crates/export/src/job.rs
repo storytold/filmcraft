@@ -884,19 +884,26 @@ impl Exporter {
                 // deferred pull's silence is dropped with the rest of the batch's frames
                 let upto = cuts[k - 1];
                 let n = usize::try_from(upto - f).unwrap_or(0).min(frames.len());
-                self.encode_frames(f, frames.into_iter().take(n).collect(), &cuts[..k], mixed.into_iter())?;
+                self.encode_frames(f, frames.into_iter().take(n).collect(), &cuts[..k], mixed.into_iter(), sources)?;
                 return Ok(Encoded::Partial(upto));
             }
             note_stage(Stage::Audio, t.elapsed());
         }
-        self.encode_frames(f, frames, &cuts, mixed.into_iter())?;
+        self.encode_frames(f, frames, &cuts, mixed.into_iter(), sources)?;
         Ok(Encoded::Done)
     }
 
     /// Encode `frames` (starting at frame `f`), muxing each entry of `mixed` after the frame
     /// that ends its interleave group (the `cuts`). Used for a whole batch and for the prefix
     /// of one whose later pull deferred, so both paths encode identically.
-    fn encode_frames(&mut self, f: i64, frames: Vec<Frame>, cuts: &[i64], mixed: impl Iterator<Item = Option<Vec<Vec<f32>>>>) -> Result<()> {
+    fn encode_frames(
+        &mut self,
+        f: i64,
+        frames: Vec<Frame>,
+        cuts: &[i64],
+        mixed: impl Iterator<Item = Option<Vec<Vec<f32>>>>,
+        sources: &dyn SourceProvider,
+    ) -> Result<()> {
         let mut mixed = mixed;
         for (k, frame) in frames.into_iter().enumerate() {
             let fi = f + k as i64;
