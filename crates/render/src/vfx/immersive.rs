@@ -462,20 +462,28 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
             // chosen frame shape. The Insta360 plugin takes the angle from FOV Control (which
             // Frame Range and the Fov Preset write in the engine) and bends it with Distortion
             // Control, in either of its Projection modes; it aims with Pan/Tilt and Roll.
-            let deg = fix(fv(e, "fov", cx) as f64, 88.0).clamp(1.0, 179.0);
+            let deg = fix(fv(e, "fov", cx) as f64, 88.0).clamp(1.0, 178.0);
+            // The three aiming controls are plain rotations, so a value of 7 turns plus 115°
+            // aims exactly where 115° does: fold to the principal turn rather than clamping,
+            // which used to draw a Tilt of 175° as a straight-up 90°.
             let (yaw, pitch, roll) = (
-                fix(fv(e, "pan", cx) as f64, 0.0).clamp(-360.0, 360.0),
-                fix(fv(e, "tilt", cx) as f64, 0.0).clamp(-90.0, 90.0),
-                fix(fv(e, "roll", cx) as f64, 0.0),
+                fix(fv(e, "pan", cx) as f64, 0.0).rem_euclid(360.0),
+                fix(fv(e, "tilt", cx) as f64, 0.0).rem_euclid(360.0),
+                fix(fv(e, "roll", cx) as f64, 0.0).rem_euclid(360.0),
             );
             // Same convention as VR Projection: the view direction is the transpose of the
             // rotation, so a positive Pan reveals content at negative longitude and a positive
             // Tilt looks up (toward positive latitude), matching the plugins.
             let r = transpose(rotation(pitch, yaw, roll));
-            // The radial blend weight between rectilinear (0) and fisheye/equidistant (1):
-            // The vendor plugin's Distortion Control sweeps its Projection mode's range, No Distortion
-            // rectilinear→half and Distortion half→full, so it works in both.
-            let d = fix(fv(e, "distortion", cx) as f64, 0.95).clamp(0.0, 1.0);
+            // The radial blend weight between rectilinear (0) and fisheye/equidistant (1). The
+            // frame edge always maps to the half-angle, whatever the weight: only the interior of
+            // the view bends. The vendor plugin's Distortion Control sweeps its Projection mode's
+            // range, No Distortion from 0 to half and Distortion from half to full, so it works in
+            // both, and past its equidistant setting (1.0 in that mode) the weight passes 1 and the
+            // middle of the frame keeps turning round. Where the two lenses still part company is
+            // recorded in docs/target-app-parity.md: holding the frame edge at the half-angle means
+            // a wide view never covers more than its own FOV.
+            let d = fix(fv(e, "distortion", cx) as f64, 0.95).clamp(0.0, 1.8);
             let b = if chv_at(e, "projection", cx) == 1 { 0.5 + 0.5 * d } else { 0.5 * d };
             // The chosen frame shape as (width, height) pixels; None (an unknown index) fills the
             // frame. The Resolution choices name a real size in SEQUENCE pixels, not only an

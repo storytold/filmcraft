@@ -278,36 +278,55 @@ pub(super) fn reframes() -> Vec<EffectDef> {
                 0,
             ),
             ch("projection", "Projection", &["No Distortion", "Distortion"], 0),
-            ch("fov_preset", "Fov Preset", &["MegaView", "UltraWide", "Dewarp"], 0),
+            // The vendor's four named looks, in its own order. MegaView stays the default: it is
+            // what a fresh instance of the plugin reads (76 / 88.0 / 0.95), which is also the
+            // default of the two controls the preset writes.
+            ch("fov_preset", "Fov Preset", &["TinyPlanet", "MegaView", "UltraWide", "Dewarp"], 1),
             // Derived on every edit by the engine's companion sync (it drives `fov`
             // and `distortion`), never read back at render time - keyframes here
             // would be wiped by the next edit, so the parameter is not animatable.
             fixed(fs("frame_range", "Frame Range", 76.0, (0.0, 100.0), (0.0, 100.0), "", 0)),
-            fs("pan", "Pan", 0.0, (-180.0, 180.0), (-180.0, 180.0), "°", 1),
-            fs("tilt", "Tilt", 0.0, (-90.0, 90.0), (-90.0, 90.0), "°", 1),
-            fs("roll", "Roll", 0.0, (-180.0, 180.0), (-180.0, 180.0), "°", 1),
-            fs("fov", "FOV Control", 88.0, (20.0, 150.0), (20.0, 150.0), "°", 1),
-            fs("distortion", "Distortion Control", 0.95, (0.0, 1.0), (0.0, 1.0), "", 2),
+            // The vendor aims its view with plain rotations: the plugin's own fields read
+            // `7x115.0°` - seven turns plus 115° - so these take any angle, held to ±36 000°
+            // (100 turns, the ceiling the Angle rows use) with the scrub range left at the
+            // single turn an editor actually drags. The renderer folds them with
+            // `rem_euclid(360)`, as every rotation is periodic.
+            fs("pan", "Pan", 0.0, (-36000.0, 36000.0), (-180.0, 180.0), "°", 1),
+            fs("tilt", "Tilt", 0.0, (-36000.0, 36000.0), (-90.0, 90.0), "°", 1),
+            fs("roll", "Roll", 0.0, (-36000.0, 36000.0), (-180.0, 180.0), "°", 1),
+            // The panel's hard stops: FOV Control runs the whole usable sphere (1° to 178°) and
+            // Distortion Control 0 to 1.8, both far past what the Frame Range slider reaches.
+            // Distortion Control means something different in each Projection mode - it sweeps
+            // that mode's own half of the lens run - so the renderer reads the saved mode at
+            // every value, including the 1.2 above which the vendor greys the row out. Its Tiny
+            // Planet look is a separate thing: the Fov Preset reaches it by aiming at the nadir.
+            fs("fov", "FOV Control", 88.0, (1.0, 178.0), (1.0, 178.0), "°", 1),
+            fs("distortion", "Distortion Control", 0.95, (0.0, 1.8), (0.0, 1.8), "", 2),
         ],
     )]
 }
 
-/// Parameter values written when Sphere Reframe's Fov Preset is MegaView, UltraWide or Dewarp:
-/// (Frame Range, FOV Control, Distortion Control). Dragging Frame Range afterwards keeps syncing
-/// FOV Control and Distortion Control one way (through [`insta360_frame_range`]); editing those
-/// two never moves Frame Range.
-pub fn insta360_fov_preset(preset: u32) -> Option<(f64, f64, f64)> {
+/// Parameter values written when Sphere Reframe's Fov Preset moves to one of the vendor's four
+/// named looks: (Frame Range, FOV Control, Distortion Control, and the Tilt that look aims at).
+/// Tiny Planet is a view as much as an angle - the planet is the ground under the camera, so the
+/// look aims at the nadir - while the other three frame straight ahead and leave the editor's own
+/// Tilt alone (`None`). Dragging Frame Range afterwards keeps syncing FOV Control and Distortion
+/// Control one way (through [`insta360_frame_range`]); editing those two never moves Frame Range.
+pub fn insta360_fov_preset(preset: u32) -> Option<(f64, f64, f64, Option<f64>)> {
     match preset {
-        0 => Some((76.0, 88.0, 0.95)),
-        1 => Some((73.0, 79.0, 0.95)),
-        2 => Some((52.0, 100.0, 0.40)),
+        0 => Some((98.0, 155.0, 1.00, Some(-90.0))),
+        1 => Some((76.0, 88.0, 0.95, None)),
+        2 => Some((73.0, 79.0, 0.95, None)),
+        3 => Some((52.0, 100.0, 0.40, None)),
         _ => None,
     }
 }
 
 /// What Frame Range `range` (0–100) sets FOV Control and Distortion Control to, one way: the
-/// plugin maps the slider linearly from (20°, 0) at 0 to (150°, 0.95) at 100. Editing FOV Control
-/// or Distortion Control never moves Frame Range back.
+/// plugin maps the slider linearly from (20°, 0) at 0 to (150°, 0.95) at 100, which is what the
+/// panel reads back at 50 too (85°, 0.475). Typing into the two controls reaches past the slider's
+/// travel, which spans 20° to 150° and 0 to 0.95 of their wider run to 178° and 1.8. Editing FOV
+/// Control or Distortion Control never moves Frame Range back.
 pub fn insta360_frame_range(range: f64) -> (f64, f64) {
     let r = range.clamp(0.0, 100.0);
     ((20.0 + 1.3 * r).clamp(20.0, 150.0), (0.0095 * r).clamp(0.0, 1.0))

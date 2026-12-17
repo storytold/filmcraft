@@ -57,7 +57,19 @@ issues now document. That is new evidence, not drift: see [Calibration](#calibra
   catalogue against Premiere's Effects panel: video effects 93/93 (+Legacy, Obsolete), audio
   effects 53/53, video transitions 84/84 (+21 Legacy), audio transitions 3/3. Beyond Premiere we
   ship a 360 re-cut (Immersive Video ▸ Sphere Reframe), recreated from the vendor
-  plugin's parameter surface. `cargo xtask
+  plugin's parameter surface, ranges and presets included: FOV Control runs 1° to 178° and
+  Distortion Control 0 to 1.8, the derived Frame Range covers part of that travel and carries no
+  stopwatch, Pan/Tilt/Roll hold any number of turns, and Fov Preset writes the four rows the plugin
+  names - TinyPlanet (98, 155°, 1.0, aimed at the nadir), MegaView (76, 88°, 0.95), UltraWide (73,
+  79°, 0.95) and Dewarp (52, 100°, 0.4). Three differences are open. Above Distortion 1.2 the
+  vendor greys its Projection row out; we keep reading the mode the project holds, so a value
+  saved there still decides which half of the lens run Distortion Control means, and our row stays
+  editable where its own is dimmed. Our lens pins the edge of the frame to FOV Control's
+  half-angle, so at Tiny Planet's own values it cuts a wide view of the floor rather than the disc
+  of ground ringed by sky that the plugin's picture shows - matching that needs the bend measured
+  against the plugin's output, not only its parameter list. And #4931 names three looks beyond
+  these four (a crystal ball among them) that only the vendor's standalone app offers, which nobody
+  has pinned down yet. `cargo xtask
   parity --area effects|transitions` measures the shipped catalogue against a reference list too
   (presence and folder placement, [G7](gaps.md#g7-no-measured-parity-tool-in-ci)).
 - **The installed app (file names and listings only, per [clean-room.md](https://github.com/storytold/craft-contrib/blob/main/standards/clean-room.md); nothing

@@ -4703,10 +4703,16 @@ fn insta360_companion_sync(e: &mut filmcraft_project::EffectInstance, pid: &str,
     }
     match (pid, v) {
         ("fov_preset", ParamValue::Choice(preset)) => {
-            if let Some((range, fov, distortion)) = filmcraft_project::effect::insta360_fov_preset(*preset) {
+            if let Some((range, fov, distortion, tilt)) = filmcraft_project::effect::insta360_fov_preset(*preset) {
                 write(e, "frame_range", range);
                 write(e, "fov", fov);
                 write(e, "distortion", distortion);
+                // Only the look that is a view rather than an angle moves the aim; the others
+                // leave whatever Pan/Tilt/Roll the editor set alone. An index the table has not got
+                // writes nothing at all.
+                if let Some(tilt) = tilt {
+                    write(e, "tilt", tilt);
+                }
             }
         }
         ("frame_range", ParamValue::Float(range)) => {

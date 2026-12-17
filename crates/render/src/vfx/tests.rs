@@ -1258,6 +1258,56 @@ fn insta360_reframe_cuts_views_from_the_sphere() {
     assert!(o.px.iter().all(|v| v.is_finite()));
 }
 
+/// The plugin aims its view with plain rotations - its fields read `7x115.0°`, seven turns of the
+/// sphere plus 115° - so an angle beyond one turn must draw the view its principal angle draws.
+/// Clamping instead drew a different view, and pinned a Tilt over the pole to the pole.
+#[test]
+fn insta360_aims_fold_whole_turns_and_keep_their_way_over_the_pole() {
+    let eq = picture(64, 36);
+    let aim = |pan: f64, tilt: f64| {
+        let mut e = inst("vr_insta360_reframe");
+        setf(&mut e, "pan", pan);
+        setf(&mut e, "tilt", tilt);
+        setf(&mut e, "fov", 100.0);
+        run("vr_insta360_reframe", &e, &eq, &cx())
+    };
+    assert!(max_diff(&aim(115.0 + 7.0 * 360.0, 20.0), &aim(115.0, 20.0)) < 1e-4, "seven turns of Pan moved the view");
+    assert!(max_diff(&aim(0.0, 175.0 + 2.0 * 360.0), &aim(0.0, 175.0)) < 1e-4, "two turns of Tilt moved the view");
+    assert!(max_diff(&aim(0.0, 175.0), &aim(0.0, 90.0)) > 1e-2, "a Tilt over the pole drew the view that stopped at it");
+}
+
+/// Winding Distortion Control past the equidistant point (its Distortion mode's 1.0) turns the
+/// middle of the frame round, so a point right of the centre starts showing what is on the left of
+/// the view. Held at or below it the mapping runs strictly one way across the frame, and the
+/// Projection mode decides which half of the run a value means at either end.
+#[test]
+fn insta360_distortion_control_winds_the_far_side_into_view() {
+    // one bright meridian strip a little west of the view axis, everything else dark
+    let mut sphere = Image::new(64, 36);
+    for y in 0..36 {
+        for x in 0..64 {
+            let c = if (28..=30).contains(&x) { 0.9 } else { 0.1 };
+            sphere.px[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4].copy_from_slice(&[c, c, c, 1.0]);
+        }
+    }
+    let bend = |d: f64, projection: u32| {
+        let mut e = inst("vr_insta360_reframe");
+        setf(&mut e, "fov", 178.0);
+        setf(&mut e, "distortion", d);
+        set(&mut e, "projection", ParamValue::Choice(projection));
+        run("vr_insta360_reframe", &e, &sphere, &cx())
+    };
+    let east_is_strip = |o: &Image| (33..48).flat_map(|x| (12..24).map(move |y| (x, y))).any(|(x, y)| o.get(x, y)[0] > 0.5);
+    assert!(!east_is_strip(&bend(1.0, 1)), "the equidistant setting already wraps the strip east of centre");
+    assert!(east_is_strip(&bend(1.8, 1)), "wound past equidistant the strip never crosses to the east side");
+    // The Projection mode is the half of the control that is being swept, so it is read at every
+    // value of Distortion Control: the same setting gives two different lenses. The vendor greys
+    // the choice out above its 1.2; we keep honouring whatever the project holds.
+    for d in [0.95, 1.5, 1.8] {
+        assert!(max_diff(&bend(d, 0), &bend(d, 1)) > 1e-3, "the Projection mode stopped being read at {d}");
+    }
+}
+
 /// A sequence-geometry environment: the clip's layer maps to the output through a fixed scale.
 struct SeqEnv {
     m: Affine,
