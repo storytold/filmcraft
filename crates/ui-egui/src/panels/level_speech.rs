@@ -57,6 +57,9 @@ struct Plan {
     changed: usize,
     /// The fields hold a strength the list is not of yet: it is made once the value rests.
     measuring: bool,
+    /// The rows of the dry run the list was made from, as the command answered them: OK compares them with a dry run
+    /// made right before it writes.
+    listed: Value,
 }
 
 /// How long (seconds) a new strength rests before the list is made for it: the clips are listened to again with their
@@ -69,7 +72,7 @@ impl Plan {
         let params = json!({"clips": clips, "target": values.target, "strength": values.strength, "replaceKeyframes": values.replace, "dryRun": true});
         match app.session.execute(CMD, params) {
             Ok(listed) => Self::from_result(app, &listed),
-            Err(error) => Self { rows: Vec::new(), summary: error.to_string(), reading: String::new(), changed: 0, measuring: false },
+            Err(error) => Self { rows: Vec::new(), summary: error.to_string(), reading: String::new(), changed: 0, measuring: false, listed: Value::Null },
         }
     }
 
@@ -133,7 +136,7 @@ impl Plan {
             Some("mono") => tl!("Mono sequence: each clip is read as one channel.").to_string(),
             _ => tl!("Stereo sequence: each clip is read as the stereo mix plays it.").to_string(),
         };
-        Self { rows, summary, reading, changed, measuring: false }
+        Self { rows, summary, reading, changed, measuring: false, listed: listed["clips"].clone() }
     }
 }
 
@@ -198,6 +201,15 @@ impl LevelSpeechForm {
             strength: fields.number("strength").unwrap_or(self.made_from.strength),
             replace: fields.bool("replaceKeyframes").unwrap_or(self.made_from.replace),
         }
+    }
+
+    /// Show `plan`, made just now from `values`.
+    fn show(&mut self, app: &FilmcraftApp, values: Values, plan: Plan) {
+        *self.plan.lock().unwrap_or_else(PoisonError::into_inner) = plan;
+        self.made_from = values;
+        self.made_of = Arc::downgrade(&app.session.project);
+        self.made_with_proxies = app.session.media.use_proxies();
+        self.waiting = None;
     }
 }
 
@@ -266,16 +278,22 @@ impl FormOwner for LevelSpeechForm {
                 return ActionDone::Stay;
             }
         }
-        *self.plan.lock().unwrap_or_else(PoisonError::into_inner) = Plan::make(app, &self.clips, values);
-        self.made_from = values;
-        self.made_of = Arc::downgrade(&app.session.project);
-        self.made_with_proxies = app.session.media.use_proxies();
-        self.waiting = None;
+        let plan = Plan::make(app, &self.clips, values);
+        self.show(app, values, plan);
         ActionDone::Stay
     }
 
     fn accept(&mut self, app: &mut FilmcraftApp, ctx: &egui::Context, result: &ParamResult) -> Accepted {
         let v = self.values(&result.fields);
+        // the list can be of audio that no longer plays with nothing in the project changed (a proxy that could not be
+        // opened opens now, a file changed on disk): OK writes only what the list shows, else it lists again and waits.
+        // A dry run that fails leaves the refusal to the run below.
+        let now = Plan::make(app, &self.clips, v);
+        let shown = now.listed.is_null() || self.plan.lock().unwrap_or_else(PoisonError::into_inner).listed == now.listed;
+        if !shown {
+            self.show(app, v, now);
+            return Accepted::Refused(tl!("The clips sound different now. Check the new list, then press OK again.").to_string());
+        }
         let params = json!({"clips": self.clips, "target": v.target, "strength": v.strength, "replaceKeyframes": v.replace});
         match app.session.execute(CMD, params) {
             Ok(done) => {

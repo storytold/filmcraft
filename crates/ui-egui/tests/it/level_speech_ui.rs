@@ -181,6 +181,50 @@ fn level_speech_lists_again_when_proxies_are_switched() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A proxy that could not be opened when the list was made and opens later, with nothing in the project changed: the
+/// clip now plays (and is read) from the proxy, so OK does not write what the old list showed. It makes the list
+/// again and waits for a second OK, which writes what the new list shows.
+#[test]
+fn level_speech_ok_lists_again_when_a_proxy_opens_later() {
+    let dir = std::env::temp_dir().join(format!("fc-level-speech-late-proxy-ui-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (file, proxy, away) = (dir.join("quiet.wav"), dir.join("loud.wav"), dir.join("loud.away"));
+    std::fs::write(&file, filmcraft_engine::previews::write_wav_f32(&voice(4.0, 0.1), SR)).unwrap();
+    std::fs::write(&proxy, filmcraft_engine::previews::write_wav_f32(&voice(4.0, 0.8), SR)).unwrap();
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "level", "audio": 2, "video": 1})).unwrap();
+    let item = filmcraft_engine::commands::import_streamed(&mut s, &file.to_string_lossy(), None).unwrap();
+    s.execute("media.attachProxies", json!({"item": item.0, "path": proxy.to_string_lossy()})).unwrap();
+    let r = s.execute("timeline.place", json!({"item": item.0, "audioTrack": "A1", "seconds": 0.0})).unwrap();
+    let clip = r["clips"][0].as_u64().unwrap();
+    s.execute("timeline.select", json!({"clips": [clip], "add": false, "toggle": false})).unwrap();
+    let mut d = Driver::on(s);
+    // proxies on, but the proxy cannot be opened: the original plays
+    std::fs::rename(&proxy, &away).unwrap();
+    d.exec("prefs.set", json!({"key": "media.enableProxies", "value": true}));
+    d.menu("clip.levelSpeech");
+    assert!(d.dialog_open());
+    let measured = |d: &mut Driver| d.exec("clip.levelSpeech", json!({"clips": [clip], "dryRun": true}))["clips"][0]["measuredLufs"].as_f64().unwrap();
+    let listed = |d: &Driver, lufs: f64| d.harness.query_all_by_label_contains(&format!("{lufs:.1} → ")).count() > 0;
+    let was = measured(&mut d);
+    assert!(listed(&d, was), "premise: the list shows the original at {was:.1} LUFS");
+    // the proxy opens again, nothing else changes
+    std::fs::rename(&away, &proxy).unwrap();
+    let now = measured(&mut d);
+    assert!(now > was + 10.0, "premise: the proxy is louder than the original: {was} -> {now}");
+    let steps = d.steps();
+    d.click("levelSpeech.ok");
+    d.frames(3);
+    assert!(d.dialog_open(), "OK keeps the dialog open when its list is of audio that no longer plays");
+    assert_eq!((d.steps(), d.gain(clip)), (steps, 0.0), "nothing was written from the old list");
+    assert!(listed(&d, now) && !listed(&d, was), "the list is of the proxy that plays now");
+    d.click("levelSpeech.ok");
+    d.frames(3);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!d.dialog_open(), "the second OK levels");
+    assert!(d.gain(clip) < 0.0, "the loud proxy was turned down, as the list showed: {}", d.gain(clip));
+}
+
 /// Another sequence opened while the dialog is open (here by automation): its clips are not the ones listed, so the
 /// dialog closes, as it does for another project.
 #[test]
