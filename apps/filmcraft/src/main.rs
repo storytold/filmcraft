@@ -299,6 +299,8 @@ fn main() -> eframe::Result {
     }
     // The GPU export renderer creates its own wgpu instance with every backend; after a start
     // fell back, that would load the driver that failed. Exports then composite on the CPU.
+    // The factory re-checks GPU_EXPORT_ENABLED at export time, so an in-process step-down
+    // after this registration declines GPU export too instead of loading the failed adapter.
     if graphics.mode() == Mode::Default {
         register_gpu_frame_renderer();
     }
@@ -380,6 +382,7 @@ fn main() -> eframe::Result {
             // wgpu reported the failure (no adapter, device creation failed) before the app
             // existed: try the next mode in this process.
             Err(e) if !app_created && startup::is_graphics_failure(e) && lock_graphics(&graphics).step_down(&e.to_string()) => {
+                GPU_EXPORT_ENABLED.store(false, Ordering::SeqCst);
                 log::warn!("graphics start failed: {e}");
                 continue;
             }
@@ -457,8 +460,29 @@ fn apply_graphics(setup: &mut eframe::egui_wgpu::WgpuSetupCreateNew, mode: Mode)
         // adapter cannot present, the ladder's saved low-power mode remains the fallback (#2553).
         let power = eframe::egui_wgpu::wgpu::PowerPreference::from_env().unwrap_or(eframe::egui_wgpu::wgpu::PowerPreference::HighPerformance);
         setup.power_preference = power;
-        let name = std::env::var("WGPU_ADAPTER_NAME").ok();
-        setup.native_adapter_selector = Some(Arc::new(move |adapters, surface| filmcraft_gpu::adapter::pick_named(adapters, surface, power, name.as_deref())));
+        let name = std::env::var("WGPU_ADAPTER_NAME").ok().filter(|n| !n.is_empty());
+        // On Windows the shared policy's Default selector already ranks hardware adapters by
+        // the requested limits and DX12 first; keep it for automatic selection and compose it
+        // with an explicitly named adapter (a deliberate software ask falls through to
+        // pick_named, whose automatic choice skips software adapters while hardware draws).
+        let base_selector = setup.native_adapter_selector.clone();
+        if !(cfg!(windows) && name.is_none()) {
+            setup.native_adapter_selector = Some(Arc::new(move |adapters, surface| {
+                if cfg!(windows)
+                    && let Some(asked) = name.as_deref()
+                {
+                    let want = asked.to_lowercase();
+                    let named: Vec<_> = adapters.iter().filter(|a| a.get_info().name.to_lowercase().contains(&want)).cloned().collect();
+                    if let Some(base) = &base_selector
+                        && !named.is_empty()
+                        && let Ok(adapter) = base(&named, surface)
+                    {
+                        return Ok(adapter);
+                    }
+                }
+                filmcraft_gpu::adapter::pick_named(adapters, surface, power, name.as_deref())
+            }));
+        }
     }
     let device_descriptor = setup.device_descriptor.clone();
     setup.device_descriptor = Arc::new(move |adapter| {
@@ -827,14 +851,25 @@ impl filmcraft_export::GpuRgba8Frame for NvencFrame {
     }
 }
 
+/// Cleared when the start-up ladder steps down from Default in this process, so GPU export
+/// follows the mode that actually brought up the window (the factory is a plain `fn` pointer
+/// and cannot capture state).
+static GPU_EXPORT_ENABLED: AtomicBool = AtomicBool::new(false);
+
+fn gpu_frame_renderer() -> Option<Box<dyn filmcraft_export::FrameRenderer>> {
+    if !GPU_EXPORT_ENABLED.load(Ordering::SeqCst) {
+        return None;
+    }
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    let renderer = filmcraft_gpu::ExportRenderer::new_with_shared_device(filmcraft_platform::nvenc::gpu::open_device)?;
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    let renderer = filmcraft_gpu::ExportRenderer::new()?;
+    Some(Box::new(GpuFrameRenderer(renderer)))
+}
+
 fn register_gpu_frame_renderer() {
-    filmcraft_export::register_frame_renderer(|| {
-        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-        let renderer = filmcraft_gpu::ExportRenderer::new_with_shared_device(filmcraft_platform::nvenc::gpu::open_device)?;
-        #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
-        let renderer = filmcraft_gpu::ExportRenderer::new()?;
-        Some(Box::new(GpuFrameRenderer(renderer)))
-    });
+    GPU_EXPORT_ENABLED.store(true, Ordering::SeqCst);
+    filmcraft_export::register_frame_renderer(gpu_frame_renderer);
 }
 
 /// Put the OS hardware video decoders in front of our own. Registered in a statement of its own:

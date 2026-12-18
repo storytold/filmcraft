@@ -161,18 +161,34 @@ pub fn choose(candidates: &[Candidate], power: PowerPreference) -> Option<usize>
 /// [`choose`] restricted to the usable adapters whose name contains `name` (any case, as
 /// `WGPU_ADAPTER_NAME` asks): the named GPU wins over the power preference, and within it
 /// [`choose`] orders its entries as usual. No name, an empty one, or no usable match leaves
-/// the choice to `power`.
+/// the choice to `power`. Automatic selection never takes a software (`Cpu`) adapter while a
+/// hardware one can draw; naming one explicitly is a deliberate request for it.
 pub fn choose_named(candidates: &[Candidate], power: PowerPreference, name: Option<&str>) -> Option<usize> {
-    let Some(want) = name.map(str::to_lowercase).filter(|n| !n.is_empty()) else {
-        return choose(candidates, power);
+    let want = name.map(str::to_lowercase).filter(|n| !n.is_empty());
+    let asked_software =
+        want.as_deref().is_some_and(|w| candidates.iter().any(|c| c.usable && c.device_type == DeviceType::Cpu && c.name.to_lowercase().contains(w)));
+    let hardware_draws = candidates.iter().any(|c| c.usable && c.device_type != DeviceType::Cpu);
+    let pool: Vec<usize> = if asked_software || !hardware_draws {
+        (0..candidates.len()).collect()
+    } else {
+        candidates.iter().enumerate().filter(|(_, c)| c.device_type != DeviceType::Cpu).map(|(index, _)| index).collect()
     };
-    let matched: Vec<usize> =
-        candidates.iter().enumerate().filter(|(_, c)| c.usable && c.name.to_lowercase().contains(&want)).map(|(index, _)| index).collect();
-    if matched.is_empty() {
-        return choose(candidates, power);
+    let subset: Vec<Candidate> = pool.iter().filter_map(|&index| candidates.get(index).cloned()).collect();
+    if let Some(want) = want.as_deref() {
+        let matched: Vec<usize> = subset
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.usable && c.name.to_lowercase().contains(want))
+            .filter_map(|(position, _)| pool.get(position).copied())
+            .collect();
+        if !matched.is_empty() {
+            let named: Vec<Candidate> = matched.iter().filter_map(|&index| candidates.get(index).cloned()).collect();
+            if let Some(chosen) = choose(&named, power).and_then(|index| matched.get(index).copied()) {
+                return Some(chosen);
+            }
+        }
     }
-    let subset: Vec<Candidate> = matched.iter().filter_map(|&index| candidates.get(index).cloned()).collect();
-    choose(&subset, power).and_then(|index| matched.get(index).copied())
+    choose(&subset, power).and_then(|index| pool.get(index).copied())
 }
 
 /// PCI vendor id of Intel.
@@ -468,6 +484,24 @@ mod tests {
         let fallback = choose_named(&unusable_named, HighPerformance, Some("nvidia")).expect("fallback adapter");
         assert!(unusable_named[fallback].usable);
         assert_eq!(unusable_named[fallback].device_type, IntegratedGpu);
+    }
+
+    #[test]
+    fn automatic_selection_skips_software_adapters_but_a_name_can_ask_for_one() {
+        let mut adapters = vec![
+            gpu("llvmpipe (LLVM 19.1.0, 256 bits)", Vulkan, Cpu, 0x10005, 0, "", "llvmpipe", "", 50),
+            gpu("NVIDIA GeForce RTX 4070", Vulkan, DiscreteGpu, 0x10de, 0x2786, "0000:01:00.0", "NVIDIA", "", 70),
+        ];
+        for power in POWERS {
+            assert_eq!(choose_named(&adapters, power, None).map(|i| adapters[i].device_type), Some(DiscreteGpu), "{power:?}");
+            assert_eq!(choose_named(&adapters, power, Some("radeon")).map(|i| adapters[i].device_type), Some(DiscreteGpu), "{power:?}");
+        }
+        // naming the software adapter is a deliberate request for it
+        let asked = choose_named(&adapters, HighPerformance, Some("llvmpipe")).expect("asked software adapter");
+        assert_eq!(adapters[asked].device_type, Cpu);
+        // with only the software adapter there, automatic selection still draws with it
+        adapters.remove(1);
+        assert_eq!(choose_named(&adapters, HighPerformance, None), Some(0));
     }
 
     #[test]
