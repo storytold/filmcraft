@@ -482,6 +482,18 @@ fn audio(id: &'static str, name: &'static str, cat: &'static [&'static str], par
 
 const ADJUST: &[&str] = &["Video Effects", "Adjust"];
 const BLUR: &[&str] = &["Video Effects", "Blur & Sharpen"];
+/// Former picker paths retained for clients filtering the effect list.
+pub fn previous_picker_path(id: &str) -> Option<&'static str> {
+    match id {
+        "black_white" | "channel_mix" | "color_pass" | "color_replace" | "gamma_correction" | "invert" | "rounded_crop" => Some("Video Effects/Image Control"),
+        "levels" | "proc_amp" | "extract" | "lighting_effects" => Some("Video Effects/Adjust"),
+        "alpha_adjust" => Some("Video Effects/Keying"),
+        "metadata_burnin" => Some("Video Effects/Video"),
+        "color_emboss" => Some("Video Effects/Stylize"),
+        _ => None,
+    }
+}
+
 const COLOR_CORR: &[&str] = &["Video Effects", "Color Correction"];
 const DISTORT: &[&str] = &["Video Effects", "Distort"];
 const GENERATE: &[&str] = &["Video Effects", "Generate"];

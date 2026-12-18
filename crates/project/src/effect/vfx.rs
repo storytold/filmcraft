@@ -7,8 +7,8 @@
 //! `filmcraft_render::vfx`.
 
 use super::{
-    ADJUST, BLUR, COLOR_CORR, DISTORT, EffectDef, EffectKind, GENERATE, KEYING, PERSPECTIVE, ParamDef, ParamKind, ParamValue, STYLIZE,
-    TRANSFORM, VIDEO, ang, b, ch, col, f, fs, grp, pt, txt, video,
+    ADJUST, BLUR, COLOR_CORR, DISTORT, EffectDef, EffectKind, GENERATE, KEYING, PERSPECTIVE, ParamDef, ParamKind, ParamValue, STYLIZE, TRANSFORM, VIDEO, ang,
+    b, ch, col, f, fs, grp, pt, txt, video,
 };
 
 const IMMERSIVE: &[&str] = &["Video Effects", "Immersive Video"];
@@ -1197,7 +1197,7 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
                 | "spin"
                 | "wiggle"
                 | "proc_amp"
-        ) || folder == "Lights & Glows";
+        ) || (folder == "Lights & Glows" && id != "lighting_effects");
         let yuv = matches!(id, "proc_amp" | "lumetri" | "video_limiter" | "black_white" | "alpha_adjust" | "luma_key" | "track_matte");
         let accel = match e.category.first().copied() {
             Some("Legacy") => !matches!(id, "camera_blur"),
@@ -1232,7 +1232,26 @@ mod tests {
                 "Unsharp Mask",
             ],
         ),
-        ("Color Correction", &["Alpha Adjust", "Black & White", "Channel Mix", "Color Pass", "Color Replace", "Gamma Correction", "Invert", "Levels", "ProcAmp", "ASC CDL", "Brightness & Contrast", "Color Grading", "Tint", "Video Limiter", "Vignette"]),
+        (
+            "Color Correction",
+            &[
+                "Alpha Adjust",
+                "Black & White",
+                "Channel Mix",
+                "Color Pass",
+                "Color Replace",
+                "Gamma Correction",
+                "Invert",
+                "Levels",
+                "ProcAmp",
+                "ASC CDL",
+                "Brightness & Contrast",
+                "Color Grading",
+                "Tint",
+                "Video Limiter",
+                "Vignette",
+            ],
+        ),
         ("Distort", &["Corner Pin", "Lens Distortion", "Magnify", "Mirror", "Spherize", "Turbulent Displace", "Twirl", "Warp Stabilizer", "Wave Warp"]),
         ("Generate", &["4-Color Gradient", "Gradient"]),
         (
@@ -1252,7 +1271,10 @@ mod tests {
             ],
         ),
         ("Keying", &["Extract", "Color Key", "Logo Cutout", "Luma Key", "Track Matte Key", "Ultra Key"]),
-        ("Lights & Glows", &["Lighting Effects", "Echo Glow", "Edge Glow", "Glint", "Lens Flare", "Light Leaks", "RGB Split", "Volumetric Rays", "Wonder Glow"]),
+        (
+            "Lights & Glows",
+            &["Lighting Effects", "Echo Glow", "Edge Glow", "Glint", "Lens Flare", "Light Leaks", "RGB Split", "Volumetric Rays", "Wonder Glow"],
+        ),
         ("Noise & Grain", &["Noise"]),
         ("Perspective", &["Basic 3D", "Drop Shadow", "Long Shadow"]),
         ("Stylize", &["Brush Strokes", "Find Edges", "Mosaic", "Posterize", "Roughen Edges", "Strobe Light"]),
@@ -1338,15 +1360,47 @@ mod tests {
     }
 
     #[test]
+    fn moved_picker_effects_keep_badges() {
+        for id in [
+            "black_white",
+            "channel_mix",
+            "color_pass",
+            "color_replace",
+            "gamma_correction",
+            "invert",
+            "levels",
+            "proc_amp",
+            "alpha_adjust",
+            "extract",
+            "lighting_effects",
+            "rounded_crop",
+            "metadata_burnin",
+            "color_emboss",
+        ] {
+            let d = find_effect(id).unwrap();
+            let float32 = matches!(id, "channel_mix" | "proc_amp" | "rounded_crop");
+            let yuv = matches!(id, "black_white" | "proc_amp" | "alpha_adjust");
+            assert_eq!((d.accelerated, d.float32, d.yuv), (true, float32, yuv), "{id}");
+        }
+    }
+
+    #[test]
     fn current_picker_destinations_keep_unique_saved_ids() {
         let destinations = [
-            ("black_white", COLOR_CORR), ("channel_mix", COLOR_CORR),
-            ("color_pass", COLOR_CORR), ("color_replace", COLOR_CORR),
-            ("gamma_correction", COLOR_CORR), ("invert", COLOR_CORR),
-            ("levels", COLOR_CORR), ("proc_amp", COLOR_CORR),
-            ("alpha_adjust", COLOR_CORR), ("extract", KEYING),
-            ("lighting_effects", LIGHTS), ("rounded_crop", UTILITY),
-            ("metadata_burnin", UTILITY), ("color_emboss", LEGACY),
+            ("black_white", COLOR_CORR),
+            ("channel_mix", COLOR_CORR),
+            ("color_pass", COLOR_CORR),
+            ("color_replace", COLOR_CORR),
+            ("gamma_correction", COLOR_CORR),
+            ("invert", COLOR_CORR),
+            ("levels", COLOR_CORR),
+            ("proc_amp", COLOR_CORR),
+            ("alpha_adjust", COLOR_CORR),
+            ("extract", KEYING),
+            ("lighting_effects", LIGHTS),
+            ("rounded_crop", UTILITY),
+            ("metadata_burnin", UTILITY),
+            ("color_emboss", LEGACY),
         ];
         for (id, category) in destinations {
             let rows: Vec<_> = crate::effect_defs().iter().filter(|d| d.id == id).collect();

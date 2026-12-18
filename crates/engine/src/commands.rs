@@ -5291,7 +5291,11 @@ fn list_effects(p: &Value) -> Value {
     let out = filmcraft_project::effect_defs()
         .iter()
         .filter(|d| kind.is_none_or(|k| format!("{:?}", d.kind).eq_ignore_ascii_case(k)))
-        .filter(|d| folder.is_none_or(|f| d.category.join("/").starts_with(f)))
+        .filter(|d| {
+            folder.is_none_or(|f| {
+                d.category.join("/").starts_with(f) || filmcraft_project::effect::previous_picker_path(d.id).is_some_and(|old| old.starts_with(f))
+            })
+        })
         .map(|d| {
             let mut v = json!({
                 "id": d.id,
@@ -5310,6 +5314,33 @@ fn list_effects(p: &Value) -> Value {
         })
         .collect();
     Value::Array(out)
+}
+
+#[cfg(test)]
+mod picker_path_tests {
+    use super::*;
+
+    #[test]
+    fn list_effects_preserves_previous_folder_filters() {
+        let ids = |folder: &str| {
+            let rows = list_effects(&json!({"folder": folder, "kind": "Video"}));
+            rows.as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        for (id, old, current) in [
+            ("black_white", "Video Effects/Image Control", "Video Effects/Color Correction"),
+            ("extract", "Video Effects/Adjust", "Video Effects/Keying"),
+            ("lighting_effects", "Video Effects/Adjust", "Video Effects/Lights & Glows"),
+            ("rounded_crop", "Video Effects/Image Control", "Video Effects/Utility"),
+            ("metadata_burnin", "Video Effects/Video", "Video Effects/Utility"),
+            ("color_emboss", "Video Effects/Stylize", "Legacy/Video Effects"),
+        ] {
+            assert_eq!(ids(old).iter().filter(|x| x.as_str() == id).count(), 1);
+            assert_eq!(ids(current).iter().filter(|x| x.as_str() == id).count(), 1);
+            assert_eq!(ids("").iter().filter(|x| x.as_str() == id).count(), 1);
+        }
+        assert!(ids("Video Effects/Blur & Sharpen").contains(&"gaussian_blur".to_owned()));
+        assert!(!ids("Video Effects/Adjust").contains(&"black_white".to_owned()));
+    }
 }
 
 fn param_info(p: &filmcraft_project::ParamDef) -> Value {
