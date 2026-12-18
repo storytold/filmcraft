@@ -179,6 +179,9 @@ pub(super) fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
     // stray `format` with an empty project selection, #1845) then reset the selected clips'
     // `source_channels` to `[]` via `unwrap_or_default()` instead of being rejected.
     if let Some(chans) = channels {
+        if p.get("format").is_some_and(|format| !format.is_string()) {
+            return Err(bad(command, "format must be a string"));
+        }
         // timeline audio clips: which source channels each plays
         let clips = if let Some(a) = clips_values {
             a.iter().map(|v| v.as_u64().map(ClipId).ok_or_else(|| bad(command, "clips must contain clip ids"))).collect::<Result<Vec<_>>>()?

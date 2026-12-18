@@ -864,6 +864,7 @@ fn audio_channels_validates_supplied_targets_before_editing() {
         json!({"format": "mono", "clips": [[0, "bad"]]}),
         json!({"format": "mono", "channels": ["bad"]}),
         json!({"format": 7}),
+        json!({"clips": [a1.0], "channels": [0], "format": 7}),
         json!({"items": "bad", "format": "mono"}),
         json!({"clips": [a1.0], "channels": [0], "items": "bad"}),
         json!({"items": [ocean.0, "bad"], "format": "mono"}),
