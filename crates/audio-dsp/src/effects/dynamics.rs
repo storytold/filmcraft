@@ -379,8 +379,8 @@ impl LimiterGain {
 
 impl Limiter {
     pub const PARAMS: &'static [ParamSpec] = &[
-        ParamSpec::new("input_gain", "Input Boost", 0.0, 24.0, 0.0, Unit::Decibels),
-        ParamSpec::new("ceiling", "Ceiling", -24.0, 0.0, -1.0, Unit::Decibels),
+        ParamSpec::new("input_gain", "Input Boost", -30.0, 30.0, 0.0, Unit::Decibels),
+        ParamSpec::new("ceiling", "Ceiling", -30.0, 0.0, -1.0, Unit::Decibels),
         ParamSpec::log("release", "Release", 1.0, 1000.0, 60.0, Unit::Milliseconds),
         ParamSpec::new("lookahead", "Look-Ahead", 0.0, Self::MAX_LOOKAHEAD_MS, 5.0, Unit::Milliseconds),
         ParamSpec::toggle("true_peak", "True Peak", true),
