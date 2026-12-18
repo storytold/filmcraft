@@ -261,7 +261,7 @@ fn neighbours(src: &SharedSource, time: Tick) -> (Option<Arc<VideoFrame>>, Optio
     let catch_up = filmcraft_media::cancel::playback() && filmcraft_media::cancel::catch_up().is_some();
     let prev = if catch_up {
         let at = rate.tick_of(f - 1);
-        if f - 1 >= 0 && at < info.duration && src.frame_read_without_restart(FrameRequest { time: at, scale: 1.0 }) { get(f - 1) } else { None }
+        if f > 0 && at < info.duration && src.frame_read_without_restart(FrameRequest { time: at, scale: 1.0 }) { get(f - 1) } else { None }
     } else {
         get(f - 1)
     };
