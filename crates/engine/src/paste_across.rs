@@ -1,9 +1,10 @@
 //! Paste timeline clips into another project. Copied clips name their source by project item id, which
 //! means nothing in a different project, so the clipboard remembers the project it was copied from
 //! ([`ClipboardSource`]). Pasting into another project first brings in the items the clips use: media the
-//! target already has (the same file or identical generator) is reused, and everything else (media, subclips
-//! with their parent, nested, multicam and merged sequences with what they contain, adjustment layers,
-//! graphics and the project LUTs the effects use) is copied in with fresh ids.
+//! target already has (matching file or generator with the same proxy, interpretation, playback metadata,
+//! and transcript/narration/source graphic) is reused, and everything else (media, subclips with their
+//! parent, nested, multicam and merged sequences with what they contain, adjustment layers, graphics and
+//! the project LUTs the effects use) is copied in with fresh ids.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -86,16 +87,23 @@ pub fn bring_in(
         needed.push(id);
         todo.extend(dependencies(it));
     }
-    // Media `dst` already has, by the file it opens (or an identical generator), is reused.
-    let existing: BTreeMap<String, ItemId> = dst.items.values().filter_map(|i| Some((media_identity(i.as_media()?, resolve_dst)?, i.id))).collect();
+    // Media `dst` already has with matching source, proxy, metadata, interpretation, and sidecars is reused.
+    let mut existing: BTreeMap<String, ItemId> = BTreeMap::new();
+    for i in dst.items.values() {
+        if let Some(m) = i.as_media()
+            && let Some(key) = media_identity(dst, i.id, m, resolve_dst)
+        {
+            existing.entry(key).or_insert(i.id);
+        }
+    }
     let mut map: BTreeMap<ItemId, ItemId> = BTreeMap::new();
     let mut added: Vec<(ItemId, ItemId)> = Vec::new();
     for id in &needed {
         let Some(it) = src.item(*id) else { continue };
         let reused = reuse
             .and_then(|r| r.get(id).copied())
-            .filter(|prev| dst.item(*prev).is_some_and(|d| std::mem::discriminant(&d.kind) == std::mem::discriminant(&it.kind)))
-            .or_else(|| it.as_media().and_then(|m| media_identity(m, resolve_src)).and_then(|k| existing.get(&k).copied()));
+            .filter(|prev| dst.item(*prev).is_some_and(|d| reuse_matches(src, *id, it, dst, *prev, d, resolve_src, resolve_dst)))
+            .or_else(|| it.as_media().and_then(|m| media_identity(src, *id, m, resolve_src)).and_then(|k| existing.get(&k).copied()));
         let new = match reused {
             Some(prev) => prev,
             None => {
@@ -196,16 +204,82 @@ fn dependencies(it: &ProjectItem) -> Vec<ItemId> {
     }
 }
 
-/// What makes two media items the same media: the file they open (when allowed), or the generator
-/// with its output-defining metadata (duration, stream geometry/rate, interpretation).
-fn media_identity(media: &MediaClip, resolve: &dyn Fn(&str) -> Option<String>) -> Option<String> {
-    match &media.media {
-        MediaRef::File { path } => Some(format!("file:{}", resolve(path)?)),
-        MediaRef::Generator(g) => {
-            serde_json::to_string(&(g, media.info.duration, &media.info.video, &media.info.audio_streams, media.info.start_timecode, &media.interpret))
-                .ok()
-                .map(|key| format!("gen:{key}"))
+/// Resolve a [`MediaRef`] for cross-project comparison: a file reference is resolved to the file
+/// it opens (or `None` when the project refuses to follow it); a generator stays as-is.
+fn resolved_media_ref(r: &MediaRef, resolve: &dyn Fn(&str) -> Option<String>) -> Option<MediaRef> {
+    match r {
+        MediaRef::File { path } => Some(MediaRef::File { path: resolve(path)? }),
+        MediaRef::Generator(g) => Some(MediaRef::Generator(g.clone())),
+    }
+}
+
+/// Serialized comparison key for a media item given already-resolved (or raw) media and proxy refs.
+fn media_metadata_key(project: &Project, id: ItemId, media: &MediaClip, media_ref: &MediaRef, proxy_ref: Option<&MediaRef>) -> Option<String> {
+    serde_json::to_string(&(
+        media_ref,
+        proxy_ref,
+        &media.proxy_made_from,
+        media.proxy_is_stale(),
+        media.info.kind,
+        media.info.duration,
+        &media.info.video,
+        &media.info.audio_streams,
+        media.info.start_timecode,
+        media.info.drop_frame_timecode,
+        &media.interpret,
+        media.offline,
+        &media.identity,
+        project.transcripts.get(&id).map(Arc::as_ref),
+        project.narrations.get(&id),
+        project.source_graphics.get(&id),
+    ))
+    .ok()
+}
+
+/// What makes two media items interchangeable across projects: the resolved media and proxy
+/// references (refused file paths never match), playback-defining metadata (stream info,
+/// interpretation, offline flag, proxy origin/staleness, file identity), and item sidecars
+/// (transcript, narration, source graphic).
+fn media_identity(project: &Project, id: ItemId, media: &MediaClip, resolve: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let resolved_media = resolved_media_ref(&media.media, resolve)?;
+    let resolved_proxy = match &media.proxy {
+        Some(p) => Some(resolved_media_ref(p, resolve)?),
+        None => None,
+    };
+    media_metadata_key(project, id, media, &resolved_media, resolved_proxy.as_ref())
+}
+
+/// Whether a previously brought-in destination item is still a valid reuse target for `src_item`.
+#[allow(clippy::too_many_arguments)]
+fn reuse_matches(
+    src: &Project,
+    src_id: ItemId,
+    src_item: &ProjectItem,
+    dst: &Project,
+    dst_id: ItemId,
+    dst_item: &ProjectItem,
+    resolve_src: &dyn Fn(&str) -> Option<String>,
+    resolve_dst: &dyn Fn(&str) -> Option<String>,
+) -> bool {
+    if std::mem::discriminant(&dst_item.kind) != std::mem::discriminant(&src_item.kind) {
+        return false;
+    }
+    let (Some(src_m), Some(dst_m)) = (src_item.as_media(), dst_item.as_media()) else {
+        return true;
+    };
+    match (media_identity(src, src_id, src_m, resolve_src), media_identity(dst, dst_id, dst_m, resolve_dst)) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => {
+            // Both refused to resolve at least one path (e.g. an unsaved relative path brought in with its guard):
+            // reuse only if every resolvable path, raw refused path, metadata, and sidecar still match.
+            let key = |p: &Project, id: ItemId, m: &MediaClip, resolve: &dyn Fn(&str) -> Option<String>| {
+                let media_ref = resolved_media_ref(&m.media, resolve).unwrap_or_else(|| m.media.clone());
+                let proxy_ref = m.proxy.as_ref().map(|pr| resolved_media_ref(pr, resolve).unwrap_or_else(|| pr.clone()));
+                media_metadata_key(p, id, m, &media_ref, proxy_ref.as_ref())
+            };
+            key(src, src_id, src_m, resolve_src).is_some_and(|a| key(dst, dst_id, dst_m, resolve_dst).as_deref() == Some(a.as_str()))
         }
+        _ => false,
     }
 }
 

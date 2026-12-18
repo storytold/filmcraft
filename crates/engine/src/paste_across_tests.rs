@@ -458,3 +458,237 @@ fn rejects_exhausted_id_space_without_exceeding_max_next_id() {
     );
     assert!(full_dst.next_id <= Project::MAX_NEXT_ID);
 }
+
+#[test]
+fn same_file_with_different_proxy_interpret_transcript_or_narration_is_not_reused() {
+    let s = demo();
+    let base_clip = s.active_sequence().unwrap().video_tracks[0].items[0].clone();
+    let src_base = (*s.project).clone();
+    let src_item_id = base_clip.item;
+
+    let doc = std::env::temp_dir().join("projects").join("show").join("edit.filmcraft");
+    let resolved_media = crate::doc_path::resolve("media/a.mov", Some(&doc)).unwrap();
+    let resolved_proxy = crate::doc_path::resolve("proxies/a_proxy.mov", Some(&doc)).unwrap();
+    let resolve_src = |p: &str| crate::doc_path::resolve(p, Some(&doc)).ok();
+    let resolve_dst = |p: &str| Some(p.to_string());
+
+    let make_pair = |mutate_src: &dyn Fn(&mut Project, ItemId)| -> (Project, Project, ItemId, Vec<(filmcraft_project::TrackKind, usize, TrackItem)>) {
+        let mut src = src_base.clone();
+        src.item_mut(src_item_id).unwrap().as_media_mut().unwrap().media = MediaRef::File { path: "media/a.mov".into() };
+        mutate_src(&mut src, src_item_id);
+
+        let mut dst = Project::new("Dst");
+        let mut dst_media = src_base.item(src_item_id).unwrap().as_media().unwrap().clone();
+        dst_media.media = MediaRef::File { path: resolved_media.clone() };
+        let dst_existing = dst.add_item("A", filmcraft_project::Label::Blue, ItemKind::Media(Box::new(dst_media)), None);
+
+        let clips = vec![(filmcraft_project::TrackKind::Video, 0, base_clip.clone())];
+        (src, dst, dst_existing, clips)
+    };
+
+    // 1. Different interpretation (frame rate override) -> must not reuse destination item.
+    {
+        let override_rate = filmcraft_time::FrameRate::new(24, 1);
+        let (src, mut dst, dst_existing, mut clips) = make_pair(&|p, id| {
+            p.item_mut(id).unwrap().as_media_mut().unwrap().interpret.frame_rate = Some(override_rate);
+        });
+        let res = crate::paste_across::bring_in(&mut dst, &src, &mut clips, &resolve_src, &resolve_dst, None).unwrap();
+        assert_eq!(res.added.len(), 1, "different interpretation must bring in a new item");
+        let pasted_id = clips[0].2.item;
+        assert_ne!(pasted_id, dst_existing);
+        assert_eq!(dst.item(pasted_id).unwrap().as_media().unwrap().interpret.frame_rate, Some(override_rate));
+        assert_eq!(dst.item(dst_existing).unwrap().as_media().unwrap().interpret.frame_rate, None, "existing destination item untouched");
+    }
+
+    // 2. Source has a proxy while destination does not -> must bring in new item with remapped proxy.
+    {
+        let (src, mut dst, dst_existing, mut clips) = make_pair(&|p, id| {
+            p.item_mut(id).unwrap().as_media_mut().unwrap().proxy = Some(MediaRef::File { path: "proxies/a_proxy.mov".into() });
+        });
+        let res = crate::paste_across::bring_in(&mut dst, &src, &mut clips, &resolve_src, &resolve_dst, None).unwrap();
+        assert_eq!(res.added.len(), 1, "source proxy must bring in a new item");
+        let pasted_id = clips[0].2.item;
+        assert_ne!(pasted_id, dst_existing);
+        assert_eq!(dst.item(pasted_id).unwrap().as_media().unwrap().proxy, Some(MediaRef::File { path: resolved_proxy.clone() }));
+        assert_eq!(dst.item(dst_existing).unwrap().as_media().unwrap().proxy, None, "existing destination item untouched");
+    }
+
+    // 3. Source has a transcript while destination does not -> must preserve source transcript.
+    {
+        let transcript = std::sync::Arc::new(filmcraft_project::Transcript {
+            language: "en".into(),
+            source: "manual".into(),
+            speakers: vec![filmcraft_project::Speaker { name: "Host".into() }],
+            words: vec![filmcraft_project::Word::new("Hello", filmcraft_time::Tick::ZERO, filmcraft_time::Tick(1000))],
+        });
+        let (src, mut dst, dst_existing, mut clips) = make_pair(&|p, id| {
+            p.transcripts.insert(id, transcript.clone());
+        });
+        let res = crate::paste_across::bring_in(&mut dst, &src, &mut clips, &resolve_src, &resolve_dst, None).unwrap();
+        assert_eq!(res.added.len(), 1, "source transcript must bring in a new item");
+        let pasted_id = clips[0].2.item;
+        assert_ne!(pasted_id, dst_existing);
+        assert_eq!(dst.transcripts.get(&pasted_id), Some(&transcript));
+        assert!(!dst.transcripts.contains_key(&dst_existing), "existing destination item untouched");
+    }
+
+    // 4. Source has a narration while destination does not -> must preserve source narration.
+    {
+        let narration = filmcraft_project::Narration {
+            text: "Welcome back.".into(),
+            language: "en-US".into(),
+            voice: "basic-female".into(),
+            pitch: filmcraft_project::VocalPitch::Default,
+            pace: 1.0,
+            speech_duration: filmcraft_time::Tick(2000),
+        };
+        let (src, mut dst, dst_existing, mut clips) = make_pair(&|p, id| {
+            p.narrations.insert(id, narration.clone());
+        });
+        let res = crate::paste_across::bring_in(&mut dst, &src, &mut clips, &resolve_src, &resolve_dst, None).unwrap();
+        assert_eq!(res.added.len(), 1, "source narration must bring in a new item");
+        let pasted_id = clips[0].2.item;
+        assert_ne!(pasted_id, dst_existing);
+        assert_eq!(dst.narrations.get(&pasted_id), Some(&narration));
+        assert!(!dst.narrations.contains_key(&dst_existing), "existing destination item untouched");
+    }
+
+    // 5. Source has a source graphic while destination does not -> must preserve source graphic.
+    {
+        let graphic = filmcraft_project::SourceGraphic {
+            layers: vec![filmcraft_project::graphic::new_text_layer("Title", filmcraft_geom::Vec2::new(0.0, 0.0), 48.0)],
+            meta: None,
+        };
+        let (src, mut dst, dst_existing, mut clips) = make_pair(&|p, id| {
+            p.source_graphics.insert(id, graphic.clone());
+        });
+        let res = crate::paste_across::bring_in(&mut dst, &src, &mut clips, &resolve_src, &resolve_dst, None).unwrap();
+        assert_eq!(res.added.len(), 1, "source graphic must bring in a new item");
+        let pasted_id = clips[0].2.item;
+        assert_ne!(pasted_id, dst_existing);
+        assert_eq!(dst.source_graphics.get(&pasted_id), Some(&graphic));
+        assert!(!dst.source_graphics.contains_key(&dst_existing), "existing destination item untouched");
+    }
+}
+
+#[test]
+fn identical_file_media_with_matching_metadata_and_sidecars_is_reused() {
+    let s = demo();
+    let base_clip = s.active_sequence().unwrap().video_tracks[0].items[0].clone();
+    let src_item_id = base_clip.item;
+
+    let doc = std::env::temp_dir().join("projects").join("show").join("edit.filmcraft");
+    let resolved_media = crate::doc_path::resolve("media/a.mov", Some(&doc)).unwrap();
+    let resolved_proxy = crate::doc_path::resolve("proxies/a_proxy.mov", Some(&doc)).unwrap();
+    let resolve_src = |p: &str| crate::doc_path::resolve(p, Some(&doc)).ok();
+    let resolve_dst = |p: &str| Some(p.to_string());
+
+    let transcript = std::sync::Arc::new(filmcraft_project::Transcript {
+        language: "en".into(),
+        source: "manual".into(),
+        speakers: Vec::new(),
+        words: vec![filmcraft_project::Word::new("Match", filmcraft_time::Tick::ZERO, filmcraft_time::Tick(500))],
+    });
+    let narration = filmcraft_project::Narration {
+        text: "Match".into(),
+        language: "en-US".into(),
+        voice: "basic-female".into(),
+        pitch: filmcraft_project::VocalPitch::Default,
+        pace: 1.0,
+        speech_duration: filmcraft_time::Tick(500),
+    };
+
+    // Case A: plain matching file media (no proxy/interpret/sidecars).
+    {
+        let mut src = (*s.project).clone();
+        src.item_mut(src_item_id).unwrap().as_media_mut().unwrap().media = MediaRef::File { path: "media/a.mov".into() };
+        let mut dst = Project::new("Dst");
+        let mut dst_media = src.item(src_item_id).unwrap().as_media().unwrap().clone();
+        dst_media.media = MediaRef::File { path: resolved_media.clone() };
+        let dst_existing = dst.add_item("A", filmcraft_project::Label::Blue, ItemKind::Media(Box::new(dst_media)), None);
+        let before = dst.items.len();
+
+        let mut clips = vec![(filmcraft_project::TrackKind::Video, 0, base_clip.clone())];
+        let res = crate::paste_across::bring_in(&mut dst, &src, &mut clips, &resolve_src, &resolve_dst, None).unwrap();
+        assert!(res.added.is_empty(), "matching plain file media should be reused");
+        assert_eq!(dst.items.len(), before);
+        assert_eq!(clips[0].2.item, dst_existing);
+    }
+
+    // Case B: matching file media with identical resolved proxy, interpretation, transcript, and narration.
+    {
+        let mut src = (*s.project).clone();
+        let src_m = src.item_mut(src_item_id).unwrap().as_media_mut().unwrap();
+        src_m.media = MediaRef::File { path: "media/a.mov".into() };
+        src_m.proxy = Some(MediaRef::File { path: "proxies/a_proxy.mov".into() });
+        src_m.interpret.ignore_alpha = true;
+        src.transcripts.insert(src_item_id, transcript.clone());
+        src.narrations.insert(src_item_id, narration.clone());
+
+        let mut dst = Project::new("Dst");
+        let mut dst_media = src.item(src_item_id).unwrap().as_media().unwrap().clone();
+        dst_media.media = MediaRef::File { path: resolved_media };
+        dst_media.proxy = Some(MediaRef::File { path: resolved_proxy });
+        let dst_existing = dst.add_item("A", filmcraft_project::Label::Blue, ItemKind::Media(Box::new(dst_media)), None);
+        dst.transcripts.insert(dst_existing, transcript);
+        dst.narrations.insert(dst_existing, narration);
+        let before = dst.items.len();
+
+        let mut clips = vec![(filmcraft_project::TrackKind::Video, 0, base_clip)];
+        let res = crate::paste_across::bring_in(&mut dst, &src, &mut clips, &resolve_src, &resolve_dst, None).unwrap();
+        assert!(res.added.is_empty(), "matching file media with identical proxy/interpret/transcript/narration should be reused");
+        assert_eq!(dst.items.len(), before);
+        assert_eq!(clips[0].2.item, dst_existing);
+    }
+}
+
+#[test]
+fn repeated_paste_does_not_reuse_brought_in_media_after_it_is_modified() {
+    let mut s = demo();
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].clone();
+    let src_rate = filmcraft_time::FrameRate::new(24, 1);
+    let dst_rate = filmcraft_time::FrameRate::new(60, 1);
+    let media_path = std::env::temp_dir().join("fc-repeat-paste.mov").to_string_lossy().into_owned();
+    let transcript = std::sync::Arc::new(filmcraft_project::Transcript {
+        language: "en".into(),
+        source: "manual".into(),
+        speakers: Vec::new(),
+        words: vec![filmcraft_project::Word::new("Original", filmcraft_time::Tick::ZERO, filmcraft_time::Tick(1000))],
+    });
+    s.edit("Configure file media", |p, _| {
+        let m = p.item_mut(clip.item).unwrap().as_media_mut().unwrap();
+        m.media = MediaRef::File { path: media_path.clone() };
+        m.interpret.frame_rate = Some(src_rate);
+        p.transcripts.insert(clip.item, transcript.clone());
+        Ok(())
+    })
+    .unwrap();
+    s.execute("timeline.select", json!({"clips": [clip.id.0], "linked": false})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+
+    new_project(&mut s);
+    s.execute("edit.paste", json!({})).unwrap();
+    let first_video = &s.active_sequence().unwrap().video_tracks[0].items;
+    assert_eq!(first_video.len(), 1);
+    let first_item = first_video[0].item;
+    assert_eq!(s.project.item(first_item).unwrap().as_media().unwrap().interpret.frame_rate, Some(src_rate));
+    assert_eq!(s.project.transcripts.get(&first_item), Some(&transcript));
+
+    // Modify the brought-in media item in the destination project, then paste again.
+    s.edit("Modify brought-in item", |p, _| {
+        p.item_mut(first_item).unwrap().as_media_mut().unwrap().interpret.frame_rate = Some(dst_rate);
+        p.transcripts.remove(&first_item);
+        Ok(())
+    })
+    .unwrap();
+
+    s.execute("edit.paste", json!({})).unwrap();
+    let video_clips = &s.active_sequence().unwrap().video_tracks[0].items;
+    assert_eq!(video_clips.len(), 2);
+    let second_item = video_clips[1].item;
+    assert_ne!(second_item, first_item, "modified brought-in item must not be reused");
+    assert_eq!(s.project.item(second_item).unwrap().as_media().unwrap().interpret.frame_rate, Some(src_rate));
+    assert_eq!(s.project.transcripts.get(&second_item), Some(&transcript));
+    assert_eq!(s.project.item(first_item).unwrap().as_media().unwrap().interpret.frame_rate, Some(dst_rate));
+    assert!(!s.project.transcripts.contains_key(&first_item));
+}
