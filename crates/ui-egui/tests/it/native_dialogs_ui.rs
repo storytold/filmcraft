@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc::channel};
 
-use crate::support::{Drive, builder, demo_session, driver, start};
+use crate::support::{Drive, bars_and_subclip, builder, demo_session, driver, start};
 use craft::host::{PickKind, Picked, ScriptedFiles};
 use craft::window::system::NoWindows;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -649,26 +649,18 @@ fn file_import_announces_only_media_inserted_from_the_native_picker() {
     let media_dir = tempfile::tempdir().unwrap();
     let media = media_dir.path().join("picked.wav");
     write_wav(&media);
-    let source = demo_session();
-    let source_media = source.project.items.values().filter(|item| item.as_media().is_some()).count();
-    let source_sequences = source.project.items.values().filter(|item| item.as_sequence().is_some()).count();
-    assert!(source_media > 0 && source_sequences > 0, "the imported project covers media and timeline sequences");
-    let project = media_dir.path().join("source.fcproj");
-    std::fs::write(&project, filmcraft_format::encode(&source.project, false)).unwrap();
     let missing_dir = tempfile::tempdir().unwrap();
     let missing = missing_dir.path().join("not-present.wav");
-    let imported_media = source_media + 1;
-    let announcement = if imported_media == 1 { "Imported 1 media item".to_string() } else { format!("Imported {imported_media} media items") };
 
     assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.import"})), json!({"dialog": "open"}));
     d.wait_until("the native import picker", |d| !d.files.requests().is_empty());
     let focus_before = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
     assert!(
-        d.answer_and_hear_import(Picked::Paths(vec![media, project, missing]), &announcement),
+        d.answer_and_hear_import(Picked::Paths(vec![media, missing]), "Imported 1 media item"),
         "the exact successful insertion count is announced politely"
     );
-    assert_eq!(d.media_items(), before_media + imported_media, "ordinary and project-imported media are counted");
-    assert!(d.items() - before > imported_media, "project timeline sequences are present but excluded from the media count");
+    assert_eq!(d.items(), before + 1, "the successful file was added despite the other path failing");
+    assert_eq!(d.media_items(), before_media + 1);
     assert!(d.app().ui.status.contains("not-present.wav"), "the partial-import error remains available in the status line");
     let focus_after = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
     assert_eq!(focus_after, focus_before, "the announcement leaves keyboard focus where it was");
@@ -685,6 +677,29 @@ fn file_import_announces_only_media_inserted_from_the_native_picker() {
     d.wait_until("the final native import picker", |d| d.files.requests().len() >= 3);
     assert!(!d.answer_and_hear_import(Picked::Paths(vec![missing_dir.path().join("also-missing.wav")]), "Imported "), "failure does not announce an import");
     assert_eq!(d.items(), before_cancel, "a failed import adds no item");
+}
+
+#[test]
+fn file_import_announces_media_from_imported_native_project_reports() {
+    let mut d = Driver::new();
+    let before = d.items();
+    let before_media = d.media_items();
+    let (mut source, _, _) = bars_and_subclip((1920, 1080), (0, 100), false);
+    source.execute("file.newBarsAndTone", json!({"seconds": 4})).unwrap();
+    let source_media = source.project.items.values().filter(|item| item.as_media().is_some()).count();
+    let source_sequences = source.project.items.values().filter(|item| item.as_sequence().is_some()).count();
+    let source_other_items = source.project.items.values().filter(|item| item.as_media().is_none() && item.as_sequence().is_none()).count();
+    assert!(source_media >= 2 && source_sequences > 0 && source_other_items > 0, "the fixture includes media, a timeline sequence and a non-media item");
+
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("source.fcproj");
+    std::fs::write(&project, filmcraft_format::encode(&source.project, false)).unwrap();
+    let announcement = format!("Imported {source_media} media items");
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.import"})), json!({"dialog": "open"}));
+    d.wait_until("the native project import picker", |d| !d.files.requests().is_empty());
+    assert!(d.answer_and_hear_import(Picked::Paths(vec![project]), &announcement), "only imported media IDs are counted from the native-project report");
+    assert_eq!(d.media_items(), before_media + source_media);
+    assert!(d.items() - before > source_media, "the native project sequence and subclip do not inflate the media count");
 }
 
 #[test]

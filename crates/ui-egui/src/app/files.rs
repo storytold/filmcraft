@@ -20,8 +20,8 @@ fn report(app: &mut FilmcraftApp, result: Result<Value, String>) {
     }
 }
 
-/// Counts media items created by `file.import`, including media returned by imported documents.
-fn imported_media_count(app: &FilmcraftApp, result: &Value, existing: &HashSet<filmcraft_project::ItemId>) -> usize {
+/// Counts media items returned by `file.import`, including IDs nested in native-project reports.
+fn imported_media_count(app: &FilmcraftApp, result: &Value) -> usize {
     let mut ids = HashSet::new();
     if let Some(items) = result.get("items").and_then(Value::as_array) {
         ids.extend(items.iter().filter_map(Value::as_u64).map(filmcraft_project::ItemId));
@@ -33,7 +33,7 @@ fn imported_media_count(app: &FilmcraftApp, result: &Value, existing: &HashSet<f
             }
         }
     }
-    ids.into_iter().filter(|id| !existing.contains(id)).filter(|id| app.session.project.item(*id).and_then(|item| item.as_media()).is_some()).count()
+    ids.into_iter().filter(|id| app.session.project.item(*id).and_then(|item| item.as_media()).is_some()).count()
 }
 
 /// Forwards browser-held files through the window intake, so they reach import as dropped files do.
@@ -67,9 +67,8 @@ fn import_picked(app: &mut FilmcraftApp, ctx: &egui::Context, picked: Picked, bi
         return;
     }
     let bin = bin.unwrap_or_else(|| json!(app.import_bin().0));
-    let existing = app.session.project.items.keys().copied().collect();
     let r = app.session.execute("file.import", json!({"paths": paths, "bin": bin})).map_err(|e| e.to_string());
-    let imported = r.as_ref().map_or(0, |v| imported_media_count(app, v, &existing));
+    let imported = r.as_ref().map_or(0, |v| imported_media_count(app, v));
     if let Ok(v) = &r {
         if let Some(errs) = v.get("errors").and_then(Value::as_array)
             && !errs.is_empty()
