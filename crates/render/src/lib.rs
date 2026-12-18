@@ -682,7 +682,7 @@ pub(crate) fn item_layer_ex(
     }
     let mut layer = match fetched {
         Some((_, frame, n, _, partner)) => {
-            media_image(project, seq, item, MediaFrame { frame: &frame, n, partner: partner.as_ref().map(|(f, w)| (f.as_ref(), *w)) }, want)
+            media_image(project, seq, item, MediaFrame { frame: &frame, n, partner: partner.as_ref().map(|(f, w)| (f.as_ref(), *w)) })
         }
         None => base_layer(project, seq, item, t, opts, sources, want)?,
     };
@@ -931,7 +931,7 @@ pub(crate) fn base_layer(
     Some(match &pi.kind {
         ItemKind::Media(_) | ItemKind::Subclip { .. } => {
             let (_, frame, n, _, partner) = media_frame(project, seq, item, t, sources, want, src_size)?;
-            media_image(project, seq, item, MediaFrame { frame: &frame, n, partner: partner.as_ref().map(|(f, w)| (f.as_ref(), *w)) }, want)
+            media_image(project, seq, item, MediaFrame { frame: &frame, n, partner: partner.as_ref().map(|(f, w)| (f.as_ref(), *w)) })
         }
         ItemKind::Sequence(nested) => {
             let sub = RenderOptions { scale: want, effects: opts.effects, depth: opts.depth + 1, captions: false, working_output: true };
