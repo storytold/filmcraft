@@ -469,7 +469,7 @@ fn parse_prfpset_skips_reference_spacer_but_resolves_clip_inset() {
 
     let combined = crate::presets::parse_file_detailed(xml_for("AE.ADBE Spacer", Some("Spacer")).as_bytes()).expect("parse Spacer names with display name");
     assert!(combined.presets.is_empty());
-    assert_eq!(combined.skipped[0].effects, ["Spacer (AE.ADBE Spacer)"]);
+    assert_eq!(combined.skipped[0].effects, ["AE.ADBE Spacer"]);
 
     for display_name in ["Spacer", "AE.ADBE Spacer2"] {
         let skipped =
