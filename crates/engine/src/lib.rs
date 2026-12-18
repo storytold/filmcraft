@@ -544,7 +544,7 @@ pub struct Session {
     pub journal: Vec<(String, Value)>,
     /// Background jobs (exports, render previews…).
     pub jobs: Vec<Job>,
-    /// Export job → the offline items it drew the slate for, filled when the export finishes
+    /// Export job → the unavailable media items it used, filled when the export finishes
     /// (#1054; `offlineMedia` in `file.exportMedia` and queue results).
     pub export_offline: std::collections::HashMap<u64, Arc<std::sync::Mutex<Vec<media_pool::OfflineMedia>>>>,
     /// User preferences (`prefs.*` commands) and where they persist (None = not persisted).
@@ -725,6 +725,9 @@ impl Session {
                     self.stepped.remove(0);
                 }
                 Err(e) => {
+                    if let Some(offline) = self.export_offline.get(&j.job) {
+                        *offline.lock().unwrap_or_else(|e| e.into_inner()) = j.provider.offline_used();
+                    }
                     let e = e.to_string();
                     *j.progress.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
                     j.progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);

@@ -93,7 +93,7 @@ SUBCOMMANDS
                                 accepts the output
   export --list-presets [query] list export presets (name, category, format) as JSON
   render --seconds S --out f.png [--scale 0.5] [--allow-offline]
-                                render one Program frame to PNG (offline media: as for export)
+                                render one Program frame to PNG (missing, offline or unreadable media: as for export)
   probe <media> [--image-sequence]
                                 media info as JSON, with MXF / Ogg / BWF details; with
                                 --image-sequence <media> is the first numbered still of a sequence
@@ -127,7 +127,7 @@ VALUES
   Times: 254016000000 ticks per second; most commands also take seconds=, frame= or timecode=.
 
 EXIT STATUS
-  0 success · 1 a command failed, or export/render drew offline media without --allow-offline
+  0 success · 1 a command failed, or export/render used missing, offline or unreadable media without --allow-offline
   · 2 usage error
 ";
 
@@ -664,10 +664,13 @@ fn written_paths(result: &Value, requested: &str) -> Vec<String> {
     if paths.is_empty() { vec![requested.to_string()] } else { paths }
 }
 
-/// The offline items an export result reports (`offlineMedia` of a direct export, or of each
-/// queued item), once each.
+/// The unavailable media an export result reports (`offlineMedia` of a direct export, or of each
+/// queued item), once each. `export.queue.add` answers with the whole queue, so only the items it
+/// `added` count: one that finished earlier (in the app, with `--bridge`) is not this export's.
 fn offline_media(result: &Value) -> Vec<Value> {
-    let lists = std::iter::once(result).chain(result.get("items").and_then(Value::as_array).into_iter().flatten());
+    let added: Vec<&Value> = result.get("added").and_then(Value::as_array).into_iter().flatten().collect();
+    let queued = result.get("items").and_then(Value::as_array).into_iter().flatten().filter(|i| i.get("id").is_some_and(|id| added.contains(&id)));
+    let lists = std::iter::once(result).chain(queued);
     let mut out: Vec<Value> = Vec::new();
     for o in lists.filter_map(|r| r.get("offlineMedia").and_then(Value::as_array)).flatten() {
         if !out.iter().any(|x| x.get("item") == o.get("item")) {
@@ -809,8 +812,12 @@ mod format_tests {
         let a = json!({"item": 8, "name": "a.mp4", "path": "/m/a.mp4", "status": "missing", "error": ""});
         let b = json!({"item": 9, "name": "b.mov", "path": "/m/b.mov", "status": "unreadable", "error": "could not decode frame"});
         assert_eq!(super::offline_media(&json!({"path": "x.mp4", "offlineMedia": [a]})), std::slice::from_ref(&a));
-        let queued = json!({"items": [{"offlineMedia": [a, b]}, {"offlineMedia": [a]}, {"offlineMedia": []}]});
+        let queued = json!({"added": [2, 3, 4], "items": [{"id": 2, "offlineMedia": [a, b]}, {"id": 3, "offlineMedia": [a]}, {"id": 4, "offlineMedia": []}]});
         assert_eq!(super::offline_media(&queued), [a.clone(), b.clone()]);
+        // an entry queued earlier is not this export's
+        let older = json!({"item": 7, "name": "c.mov", "path": "/m/c.mov", "status": "unreadable", "error": "x"});
+        let after_older = json!({"added": [2], "items": [{"id": 1, "offlineMedia": [older]}, {"id": 2, "offlineMedia": []}]});
+        assert!(super::offline_media(&after_older).is_empty());
         assert!(super::offline_media(&json!({"path": "x.mp4"})).is_empty());
         let w = super::offline_warning(&[a, b]);
         assert!(

@@ -31,7 +31,8 @@ use filmcraft_render::offline::OfflineReason;
 
 use crate::Services;
 
-/// Why an item renders the offline slate, as last seen by the pool.
+/// Why an item's media is unavailable (it renders the offline slate, or its frame failed to
+/// decode), as last seen by the pool.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OfflineStatus {
     pub reason: OfflineReason,

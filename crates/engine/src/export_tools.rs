@@ -729,7 +729,7 @@ pub(crate) fn job_json(s: &Session, j: &crate::Job) -> Value {
     v
 }
 
-/// The offline items export job `job` drew the slate for, as JSON (`[]` while it runs or when none).
+/// The unavailable media items export job `job` used, as JSON (`[]` while it runs or when none).
 fn offline_media_json(s: &Session, job: u64) -> Value {
     let list = s.export_offline.get(&job).map(|o| o.lock().unwrap_or_else(|e| e.into_inner()).clone()).unwrap_or_default();
     serde_json::to_value(list).unwrap_or_else(|_| json!([]))
