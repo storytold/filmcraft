@@ -1340,7 +1340,13 @@ impl Worker {
                 let p = Path::new(p);
                 (names::auto_save_dir(p), p.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| s.project.name.clone()))
             }
-            (None, _) => (self.data_dir.join(names::AUTO_SAVE_DIR), s.project.name.clone()),
+            (None, _) => {
+                // A never-saved project's copies live in the data dir, not beside a project file:
+                // keep the folder owner-only on Unix. A failure here resurfaces from the write below.
+                let dir = self.data_dir.join(names::AUTO_SAVE_DIR);
+                let _ = create_private_dir(&dir);
+                (dir, s.project.name.clone())
+            }
         };
         let unix = unix_now();
         let t0 = Instant::now();
@@ -1540,6 +1546,19 @@ mod worker_failure_tests {
     #[test]
     fn worker_disconnect_request_reports_once() {
         disconnected_handoff("request");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unsaved_project_auto_save_folder_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let (mut s, dir) = session("private-dir", |_| 0);
+        let saved = s.execute("file.autoSaveNow", json!({})).unwrap();
+        assert!(Path::new(saved["path"].as_str().unwrap()).is_file());
+        let mode = fs::metadata(dir.join(names::AUTO_SAVE_DIR)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        s.shutdown();
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
