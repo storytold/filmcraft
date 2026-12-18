@@ -634,6 +634,11 @@ impl ExportSettings {
 
     /// Reject settings the encoders cannot honour.
     pub fn validate(&self) -> Result<()> {
+        // Only the stepped exporter verifies the composition on every picture.
+        // Reject unverified writers before the command reserves any output files.
+        if self.has_video() && !crate::stepped(self.format) && crate::linked_composition_required() {
+            return Err(ExportError::Unsupported(format!("{} cannot include the required linked composition", self.format.label())));
+        }
         if let Some(range) = self.range {
             validate_range(range)?;
         }
