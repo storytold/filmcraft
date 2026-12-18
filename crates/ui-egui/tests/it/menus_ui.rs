@@ -27,6 +27,14 @@ impl Driver {
         start(Driver { harness, tx })
     }
 
+    fn with_step_dt(step_dt: f32) -> Self {
+        let s = demo_session();
+        let (tx, rx) = channel();
+        let app = FilmcraftApp::new(s, &egui::Context::default()).with_control(rx);
+        let harness = build(builder().with_step_dt(step_dt), app);
+        start(Driver { harness, tx })
+    }
+
     fn item_named(&mut self, name: &str) -> u64 {
         self.app().session.project.items.values().find(|i| i.name == name).unwrap().id.0
     }
@@ -118,7 +126,7 @@ fn timeline_undo_and_redo_announce_only_successful_edits() {
     let announced = |d: &Driver, text: &str| {
         d.harness.query_all_by_label_contains(text).any(|node| node.accesskit_node().role() == Role::Status && node.accesskit_node().live() == Live::Polite)
     };
-    let mut d = Driver::new();
+    let mut d = Driver::with_step_dt(1.0 / 60.0);
     let [x, y, width, height] = d.element("timeline.tracks").expect("Timeline tracks");
     d.ok("ui.click", json!({"x": x + width * 0.95, "y": y + height * 0.95}));
     d.frames(2);
@@ -172,7 +180,7 @@ fn timeline_batches_successful_undo_actions_from_one_ui_command_frame() {
     use egui::accesskit::{Live, Role};
     use egui_kittest::kittest::{NodeT, Queryable};
 
-    let mut d = Driver::new();
+    let mut d = Driver::with_step_dt(1.0 / 60.0);
     let [x, y, width, height] = d.element("timeline.tracks").expect("Timeline tracks");
     d.ok("ui.click", json!({"x": x + width * 0.95, "y": y + height * 0.95}));
     d.frames(2);
