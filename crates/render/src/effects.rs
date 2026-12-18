@@ -527,6 +527,8 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
 
 /// A stylized compression look. It quantizes higher luma frequencies in fixed 8×8 blocks and
 /// shares alpha-weighted chroma within those blocks without encoding or decoding a file.
+/// The 8×8 transform and frequency-quantization inspiration follows ITU-T T.81 §4.3; this is a
+/// creative working-pixel effect, not an implementation of the JPEG file format.
 fn compression_artifacts(img: &mut Image, block_size: f32, strength: f32) {
     let block = if block_size.is_finite() { block_size.round().clamp(8.0, 32.0) as usize } else { 8 };
     let strength = if strength.is_finite() { (strength.clamp(0.0, 100.0) / 100.0).clamp(0.0, 1.0) } else { 0.0 };

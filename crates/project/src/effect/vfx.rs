@@ -1167,6 +1167,7 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
         let a32 = matches!(
             id,
             "bokeh_blur"
+                | "compression_artifacts"
                 | "channel_blur"
                 | "compound_blur"
                 | "directional_blur"
@@ -1197,7 +1198,6 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
                 | "spin"
                 | "wiggle"
                 | "proc_amp"
-                | "compression_artifacts"
         ) || folder == "Lights & Glows";
         let yuv = matches!(id, "proc_amp" | "lumetri" | "video_limiter" | "black_white" | "alpha_adjust" | "luma_key" | "track_matte");
         let accel = match e.category.first().copied() {
@@ -1338,9 +1338,6 @@ mod tests {
         assert_eq!(b("Black & White"), (true, false, true));
         assert_eq!(b("Glint"), (true, true, false));
         assert_eq!(b("Sharpen"), (true, false, false));
-        let compression = find_effect("compression_artifacts").unwrap();
-        assert_eq!(compression.category, &["Video Effects", "Stylize"]);
-        assert_eq!((compression.accelerated, compression.float32, compression.yuv), (false, true, false));
     }
 
     #[test]
@@ -1369,5 +1366,12 @@ mod tests {
         for (k, x, y) in [("p1", 480.0, 270.0), ("p2", 1440.0, 270.0), ("p3", 480.0, 810.0), ("p4", 1440.0, 810.0)] {
             assert_eq!((v(k).x, v(k).y), (x, y), "{k}");
         }
+    }
+
+    #[test]
+    fn compression_artifacts_has_an_explicit_stylize_catalogue_entry_and_badges() {
+        let compression = find_effect("compression_artifacts").unwrap();
+        assert_eq!(compression.category, &["Video Effects", "Stylize"]);
+        assert_eq!((compression.accelerated, compression.float32, compression.yuv), (false, true, false));
     }
 }
