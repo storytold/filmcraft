@@ -130,13 +130,15 @@ fn timeline_undo_and_redo_announce_only_successful_edits() {
     d.exec("markers.markIn", json!({"seconds": 1.0}));
     let after_mark = d.app().session.active_sequence().unwrap().mark_in;
     assert_ne!(after_mark, before_mark, "the fixture creates a real Timeline edit");
-    d.menu("edit.undo");
+    let undo = d.menu("edit.undo");
+    assert!(undo["undone"].as_str().is_some(), "the menu route performs a Timeline Undo: {undo}");
     d.frames(2);
     assert!(announced(&d, "Edit undone"), "Undo announces through a polite Status node");
     assert_eq!(d.harness.ctx.memory(|memory| memory.focused()), focus, "Undo leaves Timeline focus unchanged");
     assert_eq!(d.app().session.active_sequence().unwrap().mark_in, before_mark, "Undo restores the original marker");
 
-    d.menu("edit.redo");
+    let redo = d.menu("edit.redo");
+    assert!(redo["redone"].as_str().is_some(), "the menu route performs a Timeline Redo: {redo}");
     d.frames(2);
     assert!(announced(&d, "Edit redone"), "Redo announces through a polite Status node");
     assert_eq!(d.harness.ctx.memory(|memory| memory.focused()), focus, "Redo leaves Timeline focus unchanged");

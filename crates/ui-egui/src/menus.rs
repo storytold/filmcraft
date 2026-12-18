@@ -1467,7 +1467,7 @@ fn parks_playhead(id: &str) -> bool {
     )
 }
 
-fn announce_timeline_history_result(app: &FilmcraftApp, ctx: &egui::Context, id: &str, result: &Result<Value, String>) {
+fn announce_timeline_history_result(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, result: &Result<Value, String>) {
     if app.engine_call || app.ui.mode != Mode::Edit || app.ui.focused != PanelKind::Timeline {
         return;
     }
