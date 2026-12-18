@@ -743,6 +743,46 @@ fn speed_and_reverse_on_a_nest_change_its_sound_like_a_clips() {
     assert!(w < 0.01, "reversed: off by {w}");
 }
 
+/// The block after `start` (4800 samples) of `outer`, mixed once after a complete block and once
+/// after a block whose nested sound was refused for a spent budget (the outer mix itself fit).
+fn after_a_refused_nest(p: &Project, outer: ItemId, map: &SourceMap) -> (AudioBuffer, AudioBuffer) {
+    use crate::nest_budget::{MAX_NESTED_VISITS, Visit};
+    let seq = p.sequence(outer).unwrap();
+    let (start, n) = (48_000 * 2, 4800usize);
+    let _ = mix_graph(p, seq, start, n, map, None);
+    let want = mix_graph(p, seq, start + n as i64, n, map, None);
+    {
+        let _spent: Vec<Visit> = (0..MAX_NESTED_VISITS - 1).map(|_| Visit::enter()).collect();
+        let _ = mix_graph(p, seq, start, n, map, None);
+    }
+    (want, mix_graph(p, seq, start + n as i64, n, map, None))
+}
+
+fn largest_gap(a: &AudioBuffer, b: &AudioBuffer) -> f32 {
+    a.channels[0].iter().zip(&b.channels[0]).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+}
+
+/// A refused nested mix is silence; a track insert's state fed that silence used to be kept, so
+/// the next block (with a fresh budget) played the insert's tail of silence instead of the tone.
+#[test]
+fn a_track_insert_fed_a_refused_nest_is_not_carried_on() {
+    let (mut p, outer, map, _) = nested_tone(48_000);
+    let delay = filmcraft_project::find_effect("delay").unwrap().instance();
+    p.sequence_mut(outer).unwrap().audio_tracks[0].effects.push(delay);
+    let (want, got) = after_a_refused_nest(&p, outer, &map);
+    assert!(largest_gap(&want, &got) < 1e-3, "off by {}", largest_gap(&want, &got));
+}
+
+/// The same for a clip effect on the nest.
+#[test]
+fn a_clip_effect_fed_a_refused_nest_is_not_carried_on() {
+    let (mut p, outer, map, _) = nested_tone(48_000);
+    let delay = filmcraft_project::find_effect("delay").unwrap().instance();
+    p.sequence_mut(outer).unwrap().audio_tracks[0].items[0].effects.push(delay);
+    let (want, got) = after_a_refused_nest(&p, outer, &map);
+    assert!(largest_gap(&want, &got) < 1e-3, "off by {}", largest_gap(&want, &got));
+}
+
 #[test]
 fn a_nest_trimmed_in_starts_later_in_its_sequence() {
     let (mut p, outer, map, tone) = nested_tone(44_100);
