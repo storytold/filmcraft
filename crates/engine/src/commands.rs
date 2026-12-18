@@ -883,7 +883,8 @@ fn with_groups(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
 }
 
 /// The delta a trim of `clips` (a clip and its linked partners) can apply together: `delta`
-/// clamped by each one's media and neighbours.
+/// clamped by each one's media and neighbours, then pulled back onto the video clip's frame grid
+/// when the group links picture with a non-video partner.
 fn clamp_trim_linked(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Edge, mode: TrimMode, delta: Tick, ctx: &edit::EditCtx) -> Result<Tick> {
     Ok(edit::clamp_trim_group(q, clips, edge, mode, delta, ctx)?)
 }
@@ -2249,10 +2250,11 @@ fn build() -> Vec<CommandSpec> {
                         continue;
                     }
                     let start = live.iter().map(|(_, s, _)| *s).min().unwrap_or(ph);
-                    edit::ripple_trim_group(q, &ids, Edge::In, head, ctx)?;
+                    // the group trim may apply less than `head` (media limits, video frame grid)
+                    let applied = edit::ripple_trim_group(q, &ids, Edge::In, head, ctx)?;
                     if st.ripple_sequence_markers {
-                        // the head [start, start + head) closes: later markers move back by it
-                        crate::sequence_tools::ripple_markers(&mut q.markers, start + head, Tick::ZERO - head);
+                        // the head [start, start + applied) closes: later markers move back by it
+                        crate::sequence_tools::ripple_markers(&mut q.markers, start + applied, Tick::ZERO - applied);
                     }
                 }
                 Ok(())
