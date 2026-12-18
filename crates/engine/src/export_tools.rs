@@ -18,7 +18,7 @@
 //!   initially Match Source – Adaptive High Bitrate) to a default path next to the project.
 //!
 //! Commands: `export.presets.{list,get,save,delete,favorite,import,export}`, `export.formats`,
-//! `export.resolve`, `export.queue.{add,list,start,stop,cancel,retry,remove,move,clear}`,
+//! `export.resolve`, `export.queue.{add,addBin,list,start,stop,cancel,retry,remove,move,clear}`,
 //! `export.quick`; `file.exportMedia` uses the same settings builder.
 
 use std::path::{Path, PathBuf};
@@ -34,6 +34,8 @@ use serde_json::{Value, json};
 
 use crate::commands::{CommandSpec, always, bad, bool_p, f64_p, has_seq, str_p, time_p, u64_p};
 use crate::{EngineError, Event, Result, Session};
+
+mod bin;
 
 pub const FILE_FORMAT: &str = "filmcraft.export-presets";
 const LIBRARY_FILE: &str = "export-presets.json";
@@ -574,10 +576,21 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
         cue.start < cue.end
     });
     let warnings = filmcraft_captions::charset_warnings(&doc, format, opts);
-    let ext = if format == filmcraft_captions::Format::WebVtt { "vtt" } else { kind };
-    let path = format!("{}.{ext}", settings.path.rsplit_once('.').map_or(settings.path.as_str(), |x| x.0));
-    crate::captions::write_streamed(s, &path, &doc, format, opts).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let path = sidecar_path(&settings.path, kind, format);
+    // An exclusive export (a bin sent to the queue) reserves its sidecar's name: the host creates it
+    // only if it is free, and may hold the bytes until the media succeeds.
+    let written = if settings.exclusive_output {
+        s.services.stage_export_sidecar(&path, &filmcraft_captions::write(&doc, format, opts))
+    } else {
+        crate::captions::write_streamed(s, &path, &doc, format, opts).map(drop)
+    };
+    written.map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     Ok(Some(json!({"path": path, "format": format.name(), "captions": doc.cues.len(), "warnings": warnings})))
+}
+
+fn sidecar_path(path: &str, kind: &str, format: filmcraft_captions::Format) -> String {
+    let ext = if format == filmcraft_captions::Format::WebVtt { "vtt" } else { kind };
+    format!("{}.{ext}", path.rsplit_once('.').map_or(path, |x| x.0))
 }
 
 /// Run an export of `seq` in `project` as a background job (or now, with `wait`); returns the job id
@@ -597,12 +610,39 @@ pub fn spawn_export(
     }
     if s.services.export_in_memory() {
         let services = s.services.clone();
-        settings.sink = Some(filmcraft_export::OutputSink(Arc::new(move |path: &str, data: Vec<u8>| services.write_file(path, &data))));
+        let exclusive = settings.exclusive_output;
+        settings.sink =
+            Some(filmcraft_export::OutputSink(Arc::new(
+                move |path: &str, data: Vec<u8>| {
+                    if exclusive { services.write_file_new(path, &data) } else { services.write_file(path, &data) }
+                },
+            )));
     }
     if let Some(dir) = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
         let _ = std::fs::create_dir_all(dir);
     }
     let sidecar = write_sidecar(s, &project, seq, &settings)?;
+    let exclusive = settings.exclusive_output;
+    let started = start_export(s, project, seq, settings, label, kind, wait);
+    if started.is_err() {
+        // The job never ran: the exclusive sidecar written above would stay behind, and a retry
+        // writes another one under a new name. A failed `write_sidecar` returned before this point.
+        discard_sidecar(s, exclusive, sidecar.as_ref().and_then(|v| v["path"].as_str()));
+    }
+    started.map(|id| (id, sidecar))
+}
+
+/// Remove the caption sidecar an exclusive export wrote when its job did not run to the end.
+/// Only a path this job created exclusively reaches here, never a file that was already there.
+pub(crate) fn discard_sidecar(s: &Session, exclusive: bool, sidecar: Option<&str>) {
+    if let Some(path) = sidecar.filter(|_| exclusive) {
+        let _ = s.services.remove_file(path);
+    }
+}
+
+/// The part of [`spawn_export`] after the sidecar: create the exporter and start the job.
+fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: ExportSettings, label: String, kind: crate::JobKind, wait: bool) -> Result<u64> {
+    let format = settings.format;
     let id = s.next_job_id();
     let job = crate::Job::new(id, label, kind);
     // Export always renders full-resolution media, whatever the proxy toggle says, from its own
@@ -616,7 +656,7 @@ pub fn spawn_export(
         exporter.set_batch(1);
         s.jobs.push(job);
         s.stepped.push(crate::SteppedJob { job: id, exporter, provider, progress: prog, result: res });
-        return Ok((id, sidecar));
+        return Ok(id);
     }
     let run = move || {
         let r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
@@ -635,7 +675,7 @@ pub fn spawn_export(
     } else {
         spawn_job(s, id, "filmcraft-export", run)?;
     }
-    Ok((id, sidecar))
+    Ok(id)
 }
 
 /// Last-resort guard for a background job body (export, previews, proxies, …): a panic marks the
@@ -794,6 +834,9 @@ pub struct QueueItem {
     pub id: u64,
     pub sequence: ItemId,
     pub sequence_name: String,
+    /// The original media or subclip when `sequence` exists only in the export snapshot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_item: Option<ItemId>,
     /// Preset the settings came from ("" = custom).
     pub preset: String,
     pub settings: ExportSettings,
@@ -847,7 +890,7 @@ fn item_json(s: &Session, it: &QueueItem) -> Value {
         Some(j) => (j.progress.fraction() as f64, j.progress.status.lock().unwrap_or_else(|e| e.into_inner()).clone()),
         None => (if it.status == QueueStatus::Done { 1.0 } else { it.reached.unwrap_or(0.0) }, String::new()),
     };
-    json!({
+    let mut value = json!({
         "id": it.id,
         "sequence": it.sequence.0,
         "sequenceName": it.sequence_name,
@@ -865,7 +908,11 @@ fn item_json(s: &Session, it: &QueueItem) -> Value {
         // the finished export's report, as `file.exportMedia` and `jobs.list` give it: the encoder
         // that ran and its warnings (`null` until it is done, and when it failed)
         "result": job.and_then(|j| j.result.lock().unwrap_or_else(|e| e.into_inner()).clone()).and_then(std::result::Result::ok),
-    })
+    });
+    if let Some(item) = it.source_item {
+        value["sourceItem"] = json!(item.0);
+    }
+    value
 }
 
 /// Advance the queue: settle finished encodes, start the next ready item. `wait` encodes all of
@@ -894,6 +941,17 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
                     it.status = QueueStatus::Failed;
                     it.error = Some(e);
                     it.reached = Some(reached);
+                }
+            }
+            // Only successful bin exports offer the previously reserved sidecar for download.
+            // Failed and cancelled jobs release the file so a retry can use the same name.
+            if it.settings.exclusive_output
+                && let Some(sidecar) = bin::caption_sidecar(&it.project, it.sequence, &it.settings)
+            {
+                if it.status == QueueStatus::Done {
+                    s.services.publish_export_sidecar(&sidecar);
+                } else {
+                    discard_sidecar(s, true, Some(&sidecar));
                 }
             }
             finished_any = true;
@@ -1101,7 +1159,6 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let project = s.project.clone();
     let many = seqs.len() * ranges.len() > 1;
-    let mut ids = Vec::new();
     let mut n = 0usize;
     let mut items = Vec::new();
     let mut warnings = Vec::new();
@@ -1119,25 +1176,41 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
             let suffix = if many && (ranges.len() > 1 || str_p(p, "path").is_some_and(|x| !is_folder(&expand_home(x)))) { Some(n) } else { None };
             st.path = output_path(s, p, seq, &st, suffix);
             n += 1;
-            items.push((seq, st));
+            items.push(PendingExport { sequence: seq, settings: st, source_item: None });
         }
     }
+    bin::check_output_reservations(s, &project, &items)?;
     let mut claims = QueueClaims::of(s, None);
-    for (seq, mut st) in items {
-        if let Some(path) = claims.free_path(s, &project, seq, &st) {
-            st.path = path;
+    for item in &mut items {
+        if let Some(path) = claims.free_path(s, &project, item.sequence, &item.settings) {
+            item.settings.path = path;
             warnings.push(RENAMED_WARNING);
         }
-        claims.add(&project, seq, &st);
+        claims.add(&project, item.sequence, &item.settings);
+    }
+    let ids = enqueue(s, p, project, preset.as_ref(), items);
+    Ok(json!({"added": ids, "items": queue_list_json(s), "warnings": warnings}))
+}
+
+struct PendingExport {
+    sequence: ItemId,
+    settings: ExportSettings,
+    source_item: Option<ItemId>,
+}
+
+fn enqueue(s: &mut Session, p: &Value, project: Arc<Project>, preset: Option<&ExportPreset>, items: Vec<PendingExport>) -> Vec<u64> {
+    let mut ids = Vec::new();
+    for PendingExport { sequence, settings, source_item } in items {
         s.export_queue.next_id += 1;
         let id = s.export_queue.next_id;
-        let name = s.project.item(seq).map(|i| i.name.clone()).unwrap_or_default();
+        let name = project.item(sequence).map(|i| i.name.clone()).unwrap_or_default();
         s.export_queue.items.push(QueueItem {
             id,
-            sequence: seq,
+            sequence,
             sequence_name: name,
-            preset: preset.as_ref().map(|x| x.name.clone()).unwrap_or_default(),
-            settings: st,
+            source_item,
+            preset: preset.map(|x| x.name.clone()).unwrap_or_default(),
+            settings,
             status: QueueStatus::Ready,
             job: None,
             error: None,
@@ -1150,7 +1223,7 @@ fn queue_add(s: &mut Session, p: &Value) -> Result<Value> {
         s.export_queue.running = true;
         pump_queue(s, bool_p(p, "wait").unwrap_or(false));
     }
-    Ok(json!({"added": ids, "items": queue_list_json(s), "warnings": warnings}))
+    ids
 }
 
 fn queue_list_json(s: &Session) -> Value {
@@ -1222,13 +1295,21 @@ fn queue_retry(s: &mut Session, p: &Value) -> Result<Value> {
     if matches!(it.status, QueueStatus::Encoding | QueueStatus::Ready) {
         return Err(bad(cmd, "only finished, failed or cancelled exports can be retried"));
     }
-    // a cancelled or failed item let go of its file: if another item has it since, number this one
     let mut warnings = Vec::new();
-    let renamed = QueueClaims::of(s, Some(it.id)).free_path(s, &it.project, it.sequence, &it.settings);
+    let renamed = if it.settings.exclusive_output {
+        // a bin export keeps its files: a retry takes an unused name where the old one is gone or taken
+        Some(bin::retry_path(s, it)?)
+    } else {
+        // a cancelled or failed item let go of its file: if another item has it since, number this one
+        let renamed = QueueClaims::of(s, Some(it.id)).free_path(s, &it.project, it.sequence, &it.settings);
+        if renamed.is_some() {
+            warnings.push(RENAMED_WARNING);
+        }
+        renamed
+    };
     let Some(it) = s.export_queue.items.get_mut(i) else { return Err(bad(cmd, "no such item")) };
     if let Some(path) = renamed {
         it.settings.path = path;
-        warnings.push(RENAMED_WARNING);
     }
     it.status = QueueStatus::Ready;
     it.error = None;
@@ -1545,6 +1626,14 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             r#"{…settings params,"path":str|dir?,"sequences":[id]?,"ranges":[range]?,"start":bool?,"wait":bool?}"#,
             has_seq,
             queue_add,
+            true,
+        ),
+        spec(
+            "export.queue.addBin",
+            "Send Bin to Export Queue",
+            r#"{…settings params,"bin":id,"path":dir?,"start":bool?,"wait":bool?}"#,
+            always,
+            bin::queue_add_bin,
             true,
         ),
         spec("export.queue.list", "List Export Queue", "{}", always, queue_list, false),
