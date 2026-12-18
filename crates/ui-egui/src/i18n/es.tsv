@@ -272,7 +272,6 @@
 	Rectangle	Rectángulo
 	Red	Rojo
 	Redo	Rehacer
-	Redo {n} times	Rehacer {n} veces
 	Reference Monitor	Monitor de referencia
 	Remix	Remezcla
 	Remix Properties…	Propiedades de remezcla…
@@ -364,8 +363,6 @@
 	Trim Edit	Edición de recorte
 	Trim…	Recorte…
 	Undo	Deshacer
-	Undo and redo completed. Undo: {undos}. Redo: {redos}.	Se completaron las acciones. Deshacer: {undos}. Rehacer: {redos}.
-	Undo {n} times	Deshacer {n} veces
 	Ungroup	Desagrupar
 	Universal Counting Leader…	Cuenta atrás universal…
 	Update Metadata…	Actualizar metadatos…
