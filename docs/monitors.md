@@ -153,7 +153,7 @@ including the Program sequence's drop-frame setting, and stays captured while th
 A folder you choose (Browse or editing Path) is reused during the current app session. Until you
 choose one, the dialog shows the Default Output Folder from Preferences ▸ General and follows
 changes to it; with that preference empty it shows the folder beside the saved project (the home
-folder for an unsaved project). A preferred folder that does not exist yet is created on export.
+folder for an unsaved project). A destination folder that does not exist yet (such as a preferred folder that was deleted) is created on export.
 
 PNG and TIFF support 8 or 16 bits per channel. The 16-bit path quantizes directly from the
 float image, preserving precision beyond 8 bits. JPEG (quality 95) and BMP support 8-bit output;

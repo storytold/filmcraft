@@ -51,6 +51,10 @@ fn frame_export_creates_a_missing_preferred_folder() {
     let path = std::path::Path::new(still["path"].as_str().unwrap());
     assert_eq!(path.parent(), Some(preferred.as_path()));
     assert!(path.is_file());
+    // the dialog passes the folder it shows as part of an explicit path
+    let explicit = dir.join("also missing").join("chosen.png");
+    s.execute("file.exportFrame", json!({"path": explicit})).unwrap();
+    assert!(explicit.is_file());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
