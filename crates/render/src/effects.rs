@@ -1174,7 +1174,7 @@ mod tests {
         compression_artifacts(&mut img, 8.0, 70.0);
         assert_ne!(img.px, original.px, "positive strength creates visible block/quantization changes");
         assert_eq!(img.get(8, 6)[3], 0.0, "transparent pixels stay transparent");
-        for (before, after) in original.px.chunks_exact(4).zip(img.px.chunks_exact(4)) {
+        for (before, after) in original.px.as_chunks::<4>().0.iter().zip(img.px.as_chunks::<4>().0) {
             assert_eq!(before[3], after[3], "coverage is preserved");
             assert!(after.iter().all(|v| v.is_finite()), "odd edge tiles remain finite");
         }
