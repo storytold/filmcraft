@@ -188,7 +188,7 @@ pub fn stats(app: &FilmcraftApp) -> Value {
         ] {
             v["gpu"][field] = json!(v["gpu"][field].as_u64().unwrap_or_default() + extra);
         }
-        v["gpu"]["playbackWorker"] = json!({"audioTwoFrameSteps":c.audio_jumps,"retainedPredictions":c.retained,"maxBoundaryOverrunMs":c.max_overrun.seconds()*1000.0,"peakReady":c.peak_ready,"extendedReady":c.extended_ready,"extendedDisplayed":c.extended_used,"peakReservedBytes":c.peak_bytes,"reservedBytes":app.frames.prediction_charge().load(std::sync::atomic::Ordering::Acquire),"submitted":c.rendered,"displayed":c.used,"discarded":c.discarded,"declined":c.rejected,"submitNs":c.submit_ns,"residentLayers":c.layers});
+        v["gpu"]["playbackWorker"] = json!({"audioTwoFrameSteps":c.audio_jumps,"retainedPredictions":c.retained,"maxBoundaryOverrunMs":c.max_overrun.seconds()*1000.0,"peakReady":c.peak_ready,"extendedReady":c.extended_ready,"extendedDisplayed":c.extended_used,"peakReservedBytes":c.peak_bytes,"reservedBytes":app.frames.prediction_charge().load(std::sync::atomic::Ordering::Acquire),"submitted":c.submitted,"reusedPictures":c.reused,"displayed":c.used,"discarded":c.discarded,"declined":c.rejected,"submitNs":c.submit_ns,"residentLayers":c.layers});
     }
     if let Some(g) = &app.gpu {
         let timing = g.compositor.preview_timing_counters();

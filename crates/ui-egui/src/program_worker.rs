@@ -7,7 +7,50 @@ use filmcraft_time::{FrameRate, Tick};
 use std::sync::{Arc, Mutex, PoisonError, Weak, atomic::Ordering, mpsc};
 use std::time::{Duration, Instant};
 
+// A held shot may already have a finished display texture in this window.
+// A weak identity never extends the decoder allocation or a CPU retry closure.
+#[derive(Clone)]
+struct HeldInput {
+    owner: Weak<dyn filmcraft_frame::Nv12Surface>,
+    source: (u32, u32),
+    output: (usize, usize),
+    color: filmcraft_color::ColorInfo,
+    matrix: filmcraft_geom::Affine,
+    opacity: f32,
+}
+
+impl HeldInput {
+    fn new(plan: &FramePlan) -> Option<Self> {
+        let FramePlan::Layers { width, height, layers } = plan else { return None };
+        let [layer] = layers.as_slice() else { return None };
+        if layer.fx.is_some() || layer.input.is_some() || layer.blend != filmcraft_render::Blend::Normal {
+            return None;
+        }
+        let frame = &layer.frame;
+        let filmcraft_frame::PixelData::Nv12(surface) = &frame.data else { return None };
+        Some(Self {
+            owner: Arc::downgrade(surface.texture_owner().unwrap_or(surface)),
+            source: (frame.width, frame.height),
+            output: (*width, *height),
+            color: frame.color,
+            matrix: layer.matrix,
+            opacity: layer.opacity,
+        })
+    }
+
+    fn same_picture(&self, other: &Self) -> bool {
+        self.owner.ptr_eq(&other.owner)
+            && self.source == other.source
+            && self.output == other.output
+            && self.color == other.color
+            && self.matrix == other.matrix
+            && self.opacity == other.opacity
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct Picture {
+    held: Option<HeldInput>,
     pub view: eframe::wgpu::TextureView,
     pub size: (u32, u32),
 }
@@ -40,7 +83,8 @@ pub(crate) struct Counts {
     pub retained: u64,
     pub max_overrun: Tick,
     pub peak_bytes: usize,
-    pub rendered: u64,
+    pub submitted: u64,
+    pub reused: u64,
     pub used: u64,
     pub discarded: u64,
     pub rejected: u64,
@@ -164,7 +208,6 @@ impl<T> State<T> {
     }
 
     fn publish(&mut self, generation: u64, key: FrameKey, value: T) {
-        self.counts.rendered += 1;
         if self.wants(generation, key) {
             let extended = self.window.is_some_and(|w| !w.contains(key));
             self.counts.extended_ready += u64::from(extended);
@@ -338,6 +381,7 @@ fn render_one(shared: &Shared, source: &Weak<FrameServer>, compositor: &mut GpuC
     };
     let budget = frames.playback_budget();
     let scratch = working_bytes(&plan.plan, max, compositor.caps().adjust_side);
+    let held = HeldInput::new(&plan.plan);
     {
         let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
         if !state.wants(generation, key) {
@@ -359,20 +403,34 @@ fn render_one(shared: &Shared, source: &Weak<FrameServer>, compositor: &mut GpuC
             return false;
         }
         state.counts.peak_bytes = state.counts.peak_bytes.max(bytes);
+        // Keep the conservative charge per queued frame even when views alias.
+        // The source entry may leave the window before the new entry does.
+        if let Some(input) = &held
+            && let Some(entry) = state.ready.iter().find(|e| e.value.held.as_ref().is_some_and(|prev| prev.same_picture(input)))
+        {
+            let picture = entry.value.clone();
+            state.counts.reused += 1;
+            state.publish(generation, key, picture);
+            return true;
+        }
     }
     drop(frames);
+    let before = compositor.resident_layers;
     let started = Instant::now();
     let (view, size) = compositor.composite_playback(&plan.plan, &plan.prepared);
     let elapsed = started.elapsed();
     let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
     let c = &mut state.counts;
+    c.submitted += 1;
     c.submit_ns += elapsed.as_nanos() as u64;
     c.layers = compositor.resident_layers;
     c.bytes = compositor.uploaded_bytes;
     c.uploads = compositor.plane_uploads;
     c.hits = compositor.upload_hits;
     (c.reads, c.read_bytes) = compositor.readback_stats();
-    state.publish(generation, key, Picture { view, size });
+    // Never cache a fallback as proof of a successful resident draw.
+    let held = held.filter(|_| compositor.resident_layers > before);
+    state.publish(generation, key, Picture { view, size, held });
     true
 }
 
@@ -400,6 +458,43 @@ impl crate::FilmcraftApp {
 mod tests {
     use super::*;
     use filmcraft_project::ItemId;
+
+    #[test]
+    fn held_shots_reuse_only_identical_draws_without_pinning_the_decoder() {
+        use filmcraft_frame::{Nv12Surface, PixelData, VideoFrame};
+        use filmcraft_geom::Affine;
+        use filmcraft_render::{Blend, plan::PlanLayer};
+
+        #[derive(Debug)]
+        struct Surface;
+        impl Nv12Surface for Surface {
+            fn textures(&self) -> &dyn std::any::Any {
+                self
+            }
+            fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
+                panic!("comparing held pictures must not read pixels")
+            }
+        }
+        let source: Arc<dyn Nv12Surface> = Arc::new(Surface);
+        let layer = |src: Arc<dyn Nv12Surface>| {
+            let frame = VideoFrame { data: PixelData::Nv12(src), ..VideoFrame::transparent_f32(4, 2) };
+            PlanLayer::new(Arc::new(frame.with_cpu_recovery(|_| panic!("no CPU fallback"))), Affine::IDENTITY, 1.0, Blend::Normal)
+        };
+        let draw = |layers| HeldInput::new(&FramePlan::Layers { width: 4, height: 2, layers });
+        let first = draw(vec![layer(source.clone())]).unwrap();
+        let same = |l| draw(vec![l]).is_some_and(|next| first.same_picture(&next));
+        assert!(same(layer(source.clone())));
+        assert!(!same(layer(Arc::new(Surface))));
+        let mut shifted = layer(source.clone());
+        shifted.matrix.e += 1.0;
+        assert!(!same(shifted));
+        let mut faded = layer(source.clone());
+        faded.opacity = 0.5;
+        assert!(!same(faded));
+        assert!(draw(vec![layer(source.clone()), layer(source.clone())]).is_none());
+        drop(source);
+        assert!(first.owner.upgrade().is_none());
+    }
 
     fn at(frame: i64) -> Window {
         let caps = filmcraft_render::plan::DeviceCaps { resident_nv12: true, ..filmcraft_render::plan::DeviceCaps::NONE };
