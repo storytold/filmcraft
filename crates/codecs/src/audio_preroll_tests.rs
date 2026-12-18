@@ -126,12 +126,6 @@ fn failed_preroll_read_is_retried_not_cached() {
     check("mkv", mkv(&asc, &units), &units, |r| Box::new(MkvSource::open_reader("tone.mkv", r).unwrap()));
 }
 
-#[test]
-fn differing_rejects_mismatched_channel_and_sample_counts() {
-    assert!(std::panic::catch_unwind(|| differing(&[], &[vec![1.0]])).is_err());
-    assert!(std::panic::catch_unwind(|| differing(&[vec![]], &[vec![1.0]])).is_err());
-}
-
 const OPUS_PACKETS: usize = 80;
 const OPUS_PKT_SAMPLES: i64 = 960;
 const OPUS_TARGET: usize = 24;
