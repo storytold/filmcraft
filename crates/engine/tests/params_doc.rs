@@ -225,7 +225,7 @@ fn the_warning_names_the_keys_and_what_the_command_takes() {
 #[test]
 fn every_command_is_checked_but_the_open_ones() {
     // these take any flat export setting (`…settings params`) on top of their own keys
-    let open = ["export.presets.save", "export.resolve", "export.queue.add", "export.quick"];
+    let open = ["export.presets.save", "export.resolve", "export.queue.add", "export.queue.addBin", "export.quick"];
     let unchecked: Vec<&str> = command_specs().iter().filter(|s| doc_keys(s.params).is_none()).map(|s| s.id).collect();
     assert_eq!(unchecked, open);
 }
