@@ -920,8 +920,11 @@ fn a_cancelled_export_uploads_nothing() {
     assert_eq!(jobs[1]["label"], "Uploading “Chain test” to YouTube");
     assert_eq!(jobs[1]["status"], filmcraft_engine::publish::WAITING_FOR_EXPORT);
     d.frames(2);
-    assert!(d.harness.query_by(|node| node.label().is_some_and(|label| label.starts_with("Exporting…"))).is_some(), "the status bar shows the export");
-    assert!(d.harness.query_by(|node| node.label().is_some_and(|label| label.starts_with("Uploading…"))).is_none(), "not the upload waiting for it");
+    assert!(
+        d.harness.query_all_by(|node| node.label().is_some_and(|label| label.starts_with("Exporting…"))).next().is_some(),
+        "the status bar shows the export"
+    );
+    assert!(d.harness.query_all_by(|node| node.label().is_some_and(|label| label.starts_with("Uploading…"))).next().is_none(), "not the upload waiting for it");
 
     d.click("export.button"); // Cancel
     let upload = jobs[1]["id"].as_u64().unwrap();
