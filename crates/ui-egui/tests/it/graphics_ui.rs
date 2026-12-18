@@ -110,6 +110,34 @@ fn layers_list_selects_ranges_and_select_all_only_when_focused() {
     d.frames(3);
     assert_eq!(d.harness.state().session.state.graphic_layers, [2], "Properties selection updates the Program Monitor group");
 
+    let other_clip = d.exec("graphics.newShape", json!({"shape": "rectangle", "position": [900, 1200]}))["clip"].as_u64().unwrap();
+    d.exec("graphics.newShape", json!({"clip": other_clip, "shape": "ellipse"}));
+    d.exec("graphics.newShape", json!({"clip": other_clip, "shape": "rectangle"}));
+    d.exec("project.select", json!({"items": [clip, other_clip]}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "graphics.layers.1"}));
+    d.frames(3);
+    assert_eq!(d.harness.state().session.state.selection, [clip, other_clip], "editing the selected graphic layers preserves a multi-clip Timeline selection");
+
+    d.exec("project.select", json!({"items": [other_clip]}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "graphics.layers.1"}));
+    d.frames(3);
+    d.exec("project.select", json!({"items": [clip]}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "graphics.layers.0"}));
+    d.frames(3);
+    d.exec("project.select", json!({"items": [other_clip]}));
+    d.frames(3);
+    let row2 = d.rect("graphics.layers.2");
+    d.ok("ui.click", json!({"x": row2[0] + row2[2] / 2.0, "y": row2[1] + row2[3] / 2.0, "modifiers": {"shift": true}}));
+    d.frames(3);
+    let mut returned_range = d.harness.state().session.state.graphic_layers.clone();
+    returned_range.sort_unstable();
+    assert_eq!(returned_range, [0, 1, 2], "A-to-B-to-A clip changes reset the range anchor to the live selection");
+    d.exec("project.select", json!({"items": [clip]}));
+    d.frames(3);
+
     let timeline_selection = d.harness.state().session.state.selection.clone();
     d.ok("ui.key", json!({"key": "Cmd+A"}));
     d.frames(3);

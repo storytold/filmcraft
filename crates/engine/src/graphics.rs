@@ -1195,11 +1195,21 @@ pub fn commands() -> Vec<CommandSpec> {
                 Ok(json!({"clip": clip.0, "layers": layers}))
             },
         ),
-        spec("graphics.selectLayer", "Select Graphic Layer", &[], None, r#"{"clip":id?,"layers":[n]}"#, has_graphic, |s, p| {
+        spec("graphics.selectLayer", "Select Graphic Layer", &[], None, r#"{"clip":id?,"layers":[n],"preserveSelection":bool?}"#, has_graphic, |s, p| {
             let clip = target_clip(s, p).ok_or_else(|| bad("graphics.selectLayer", "no graphic clip"))?;
+            let preserve_selection = match p.get("preserveSelection") {
+                None => false,
+                Some(Value::Bool(preserve)) => *preserve,
+                Some(_) => return Err(bad("graphics.selectLayer", "`preserveSelection` must be a boolean")),
+            };
+            if preserve_selection && (!s.state.selection.contains(&clip) || target_clip(s, &Value::Null) != Some(clip)) {
+                return Err(bad("graphics.selectLayer", "can preserve selection only for its first selected graphic clip"));
+            }
             let layers: Vec<usize> =
                 p.get("layers").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(|v| v as usize).collect()).unwrap_or_default();
-            s.state.selection = vec![clip];
+            if !preserve_selection {
+                s.state.selection = vec![clip];
+            }
             s.state.graphic_layers = layers;
             Ok(Value::Null)
         }),

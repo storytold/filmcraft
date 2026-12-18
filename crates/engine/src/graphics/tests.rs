@@ -537,6 +537,29 @@ fn arrange_select_and_reset() {
 }
 
 #[test]
+fn select_layer_can_preserve_only_an_already_selected_graphic_clip() {
+    let mut s = demo();
+    let first = three_shapes(&mut s);
+    let second = three_shapes(&mut s);
+    s.state.selection = vec![first, second];
+
+    s.execute("graphics.selectLayer", json!({"clip": first, "layers": [0, 2], "preserveSelection": true})).unwrap();
+    assert_eq!(s.state.selection, [first, second], "the UI-scoped option keeps other selected timeline clips");
+    assert_eq!(s.state.graphic_layers, [0, 2]);
+
+    s.execute("graphics.selectLayer", json!({"clip": first, "layers": [1]})).unwrap();
+    assert_eq!(s.state.selection, [first], "omitting the option retains explicit command behavior");
+    assert!(s.execute("graphics.selectLayer", json!({"clip": first, "layers": [0], "preserveSelection": "yes"})).is_err());
+    s.state.selection = vec![second];
+    assert!(s.execute("graphics.selectLayer", json!({"clip": first, "layers": [0], "preserveSelection": true})).is_err());
+    s.state.selection = vec![second, first];
+    assert!(
+        s.execute("graphics.selectLayer", json!({"clip": first, "layers": [0], "preserveSelection": true})).is_err(),
+        "the ownerless layer selection stays with the first selected graphic"
+    );
+}
+
+#[test]
 fn select_next_graphic_and_reset_duration() {
     let mut s = demo();
     s.execute("playhead.set", json!({"seconds": 1})).unwrap();

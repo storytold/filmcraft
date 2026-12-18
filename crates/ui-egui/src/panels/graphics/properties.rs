@@ -395,7 +395,7 @@ pub(crate) fn select_all_focused_layer_list(app: &mut FilmcraftApp, ctx: &egui::
         return Ok(false);
     }
     let layers: Vec<usize> = layer_indices(&item.effects).into_iter().enumerate().map(|(layer, _)| layer).collect();
-    app.session.execute("graphics.selectLayer", json!({"clip": clip, "layers": layers})).map_err(|error| error.to_string())?;
+    app.session.execute("graphics.selectLayer", json!({"clip": clip, "layers": layers, "preserveSelection": true})).map_err(|error| error.to_string())?;
     Ok(true)
 }
 
@@ -454,7 +454,7 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
     let structure: Vec<u64> = indices.iter().map(|index| it.effects[*index].layer.as_ref().map_or(0, |layer| layer.uid)).collect();
     let epoch = app.session.document_epoch;
     let sequence = app.session.state.active_sequence.map(|sequence| sequence.0);
-    let selection_id = ui.make_persistent_id(("graphics-layer-list-selection", clip.0));
+    let selection_id = ui.make_persistent_id("graphics-layer-list-selection");
     let project = std::sync::Arc::downgrade(&app.session.project_instance);
     let saved = ui.ctx().data(|data| data.get_temp::<LayerListSelection>(selection_id));
     let mut selection = match saved {
@@ -559,7 +559,7 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
         app.ui.collapsed_fx.push(key);
     }
     if selection != previous {
-        commands.push(("graphics.selectLayer", json!({"clip": clip.0, "layers": selection.items})));
+        commands.push(("graphics.selectLayer", json!({"clip": clip.0, "layers": selection.items, "preserveSelection": true})));
     }
     ui.ctx().data_mut(|data| {
         data.insert_temp(selection_id, LayerListSelection { clip: clip.0, structure, epoch, sequence, project, selection: selection.clone() })
