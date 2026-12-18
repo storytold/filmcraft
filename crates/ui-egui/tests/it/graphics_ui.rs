@@ -185,10 +185,9 @@ fn layers_list_selects_ranges_and_select_all_only_when_focused() {
     d.exec("edit.undo", json!({}));
     assert_eq!(layer_positions(&mut d), before, "one Undo restores every mixed layer");
 
-    let list = d.rect("graphics.layers.list");
-    d.ok("ui.click", json!({"x": list[0] + list[2] - 6.0, "y": list[1] + list[3] - 3.0}));
+    d.ok("ui.click", json!({"id": "graphics.layers.clearSelection"}));
     d.frames(3);
-    assert!(d.harness.state().session.state.graphic_layers.is_empty(), "blank list space clears the layer selection");
+    assert!(d.harness.state().session.state.graphic_layers.is_empty(), "the named blank strip clears a short list selection");
     d.ok("ui.panel.show", json!({"panel": "Timeline"}));
     d.frames(3);
     d.ok("ui.key", json!({"key": "Cmd+A"}));
@@ -203,12 +202,9 @@ fn layers_list_selects_ranges_and_select_all_only_when_focused() {
     d.ok("ui.click", json!({"id": "graphics.layers.6"}));
     d.frames(3);
     assert_eq!(d.harness.state().session.state.graphic_layers, [6], "the longer list still selects its final row");
-    let list = d.rect("graphics.layers.list");
-    let item_spacing = f64::from(d.harness.ctx.global_style().spacing.item_spacing.y);
-    let clear_strip_y = list[1] + list[3] + item_spacing + item_spacing / 2.0;
-    d.ok("ui.click", json!({"x": list[0] + list[2] / 2.0, "y": clear_strip_y}));
+    d.ok("ui.click", json!({"id": "graphics.layers.clearSelection"}));
     d.frames(3);
-    assert!(d.harness.state().session.state.graphic_layers.is_empty(), "the blank strip clears when six or more rows fill the viewport");
+    assert!(d.harness.state().session.state.graphic_layers.is_empty(), "the named blank strip clears a list with seven rows");
 }
 
 #[test]
