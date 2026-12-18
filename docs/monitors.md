@@ -150,7 +150,10 @@ The dialog's own dropdowns and Browse button keep it open. The white
 header and dark body use original generic controls. Source details and frame time appear below
 the settings. Frame time uses the same hours/minutes/seconds/frames timecode as its monitor,
 including the Program sequence's drop-frame setting, and stays captured while the dialog is open.
-The last successful folder is reused during the current app session.
+A folder you choose (Browse or editing Path) is reused during the current app session. Until you
+choose one, the dialog shows the Default Output Folder from Preferences ▸ General and follows
+changes to it; with that preference empty it shows the folder beside the saved project (the home
+folder for an unsaved project). A preferred folder that does not exist yet is created on export.
 
 PNG and TIFF support 8 or 16 bits per channel. The 16-bit path quantizes directly from the
 float image, preserving precision beyond 8 bits. JPEG (quality 95) and BMP support 8-bit output;

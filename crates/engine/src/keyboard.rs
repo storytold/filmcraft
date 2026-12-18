@@ -650,6 +650,10 @@ fn export_frame(s: &mut Session, p: &Value) -> Result<Value> {
             let dir = crate::export_tools::configured_export_dir(s)
                 .or_else(|| s.path.as_deref().and_then(|p| std::path::Path::new(p).parent()).map(std::path::Path::to_path_buf))
                 .unwrap_or_default();
+            // A preferred folder may be missing (deleted, unmounted); create it like video exports do.
+            if !dir.as_os_str().is_empty() && !s.services.export_in_memory() {
+                let _ = std::fs::create_dir_all(&dir);
+            }
             let base = sanitize(&target.name);
             let candidate =
                 (1..=9999).map(|n| dir.join(format!("{base}.Still{n:03}.{ext}")).to_string_lossy().into_owned()).find(|p| s.services.file_size(p).is_err());

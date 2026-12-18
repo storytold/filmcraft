@@ -15,7 +15,8 @@
 //!   another as ordinary background jobs ([`crate::Job`], visible in `jobs.list`); the frontend's
 //!   per-frame [`Session::poll_persistence`] (or `export.queue.list`) advances it.
 //! - **Quick Export** (`export.quick`): the active sequence with a preset (the last one used,
-//!   initially Match Source – Adaptive High Bitrate) to a default path next to the project.
+//!   initially Match Source – Adaptive High Bitrate) to the Default Output Folder preference
+//!   (`general.defaultOutputFolder`) when set, else a default path next to the project.
 //!
 //! Commands: `export.presets.{list,get,save,delete,favorite,import,export}`, `export.formats`,
 //! `export.resolve`, `export.queue.{add,list,start,stop,cancel,retry,remove,move,clear}`,
@@ -429,9 +430,20 @@ fn range_with_warnings(s: &Session, project: &Project, seq: ItemId, v: Option<&V
 }
 
 /// User preference for native exports. The web build continues to use virtual destinations.
+/// `~`, `~/x` (and `~\x` on Windows) expand to the home folder. A value that is still relative
+/// (or `~` with no home folder) is ignored, so exports never land in the working directory.
 pub fn configured_export_dir(s: &Session) -> Option<PathBuf> {
     let folder = s.prefs.general.default_output_folder.trim();
-    (!cfg!(target_arch = "wasm32") && !folder.is_empty()).then(|| PathBuf::from(expand_home(folder)))
+    if cfg!(target_arch = "wasm32") || folder.is_empty() {
+        return None;
+    }
+    let expanded = match folder {
+        "~" => crate::media_browser::std_home_dir()?,
+        _ if cfg!(windows) && folder.starts_with("~\\") => expand_home(&folder.replacen('\\', "/", 1)),
+        _ => expand_home(folder),
+    };
+    let dir = PathBuf::from(expanded);
+    dir.is_absolute().then_some(dir)
 }
 
 /// Where exports go when no path is given: the preferred folder, beside the saved project, or

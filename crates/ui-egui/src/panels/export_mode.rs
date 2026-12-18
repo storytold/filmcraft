@@ -83,6 +83,10 @@ pub struct ExportUi {
     pub quick_path: String,
     #[serde(skip)]
     pub(crate) quick_folder_uses_default: bool,
+    /// The default folder last worked out and what it came from (the preference and the project
+    /// path), so the per-frame sync does not touch the filesystem again until either changes.
+    #[serde(skip)]
+    pub(crate) default_dir: Option<((String, Option<String>), std::path::PathBuf)>,
     pub quick_preset: String,
     /// The sequence and its In/Out marks the Range was last chosen for: when either changes, the
     /// Range follows them again (Source In/Out with marks set, else Entire Source; #2749). Part of
@@ -108,6 +112,7 @@ impl Default for ExportUi {
             quick_open: false,
             quick_path: String::new(),
             quick_folder_uses_default: false,
+            default_dir: None,
             quick_preset: String::new(),
             range_for: None,
         }
@@ -179,6 +184,20 @@ pub fn export_params(app: &FilmcraftApp) -> Value {
     p
 }
 
+/// [`filmcraft_engine::export_tools::default_export_dir`], worked out again only when the
+/// preference or the project path changes (it can stat `~/Movies`, and this runs every frame).
+pub(crate) fn default_dir(app: &mut FilmcraftApp) -> std::path::PathBuf {
+    let key = (app.session.prefs.general.default_output_folder.clone(), app.session.path.clone());
+    if let Some((cached, dir)) = &app.ui.export.default_dir
+        && *cached == key
+    {
+        return dir.clone();
+    }
+    let dir = filmcraft_engine::export_tools::default_export_dir(&app.session);
+    app.ui.export.default_dir = Some((key, dir.clone()));
+    dir
+}
+
 fn sync_sequence(app: &mut FilmcraftApp) {
     let Some(seq) = app.session.state.active_sequence else { return };
     if app.ui.export.for_sequence != Some(seq.0) || app.ui.export.file_name.is_empty() {
@@ -186,7 +205,7 @@ fn sync_sequence(app: &mut FilmcraftApp) {
         app.ui.export.for_sequence = Some(seq.0);
     }
     if app.ui.export.location_uses_default || app.ui.export.location.trim().is_empty() {
-        app.ui.export.location = filmcraft_engine::export_tools::default_export_dir(&app.session).to_string_lossy().into_owned();
+        app.ui.export.location = default_dir(app).to_string_lossy().into_owned();
         app.ui.export.location_uses_default = true;
     }
     // As Premiere does: a sequence with In/Out marks exports that range unless another is chosen.

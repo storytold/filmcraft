@@ -1021,6 +1021,16 @@ fn default_output_folder_persists_and_explicit_export_paths_take_precedence() {
     assert_eq!(resolve(&mut s, json!({})).parent(), Some(Path::new(&project)));
 }
 
+#[test]
+fn relative_default_output_folder_is_ignored() {
+    let mut s = Session { path: Some("/projects/show/edit.fcproj".into()), ..Default::default() };
+    for value in ["renders", "./renders", "~renders"] {
+        s.execute("prefs.set", json!({"key": "general.defaultOutputFolder", "value": value})).unwrap();
+        assert_eq!(crate::export_tools::configured_export_dir(&s), None, "{value}");
+        assert_eq!(crate::export_tools::default_export_dir(&s), PathBuf::from("/projects/show"), "{value}");
+    }
+}
+
 /// Export mode asks for a default folder as soon as it opens. With no saved project and no
 /// HOME (the web build) this used to reach `std::env::temp_dir()`, which panics on wasm32 and
 /// killed the web app whenever the Export tab was clicked.
