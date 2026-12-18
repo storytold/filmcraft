@@ -447,9 +447,55 @@ fn effect_param_value_at(
     ph: Tick,
 ) -> Option<ParamValue> {
     let (_, it) = seq.find_item(c)?;
-    let mt = it.effect_time_at(at.unwrap_or_else(|| ph.clamp(it.start, (it.end() - Tick(1)).max(it.start))));
+    let mt = it.effect_time_at(at.unwrap_or_else(|| implicit_edit_time(it, ph, seq.settings.frame_rate)));
     let e = nth_effect(it, effect_id, nth)?;
     e.param(pid).map(|p| p.value_at(mt)).or_else(|| e.def().and_then(|d| d.param(pid)).map(|d| d.default.clone()))
+}
+
+/// The timeline time an edit at playhead `ph` keys on `it` when no explicit `time` is given: the
+/// playhead held on one of the clip's sequence frames at `rate`, the mapping #5012 uses. With the
+/// playhead past a shorter clip's out point, the key lands on the start of its last frame, where the
+/// keyframe navigator can stop, not on the tick before the out point between two frames (#4840).
+/// A clip with no sequence-frame start keeps the playhead pinned to `[start, end)`.
+fn implicit_edit_time(it: &filmcraft_project::TrackItem, ph: Tick, rate: filmcraft_time::FrameRate) -> Tick {
+    playhead_frame_in(it, ph, rate).unwrap_or_else(|| ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)))
+}
+
+/// The playhead `ph` held on the first or last sequence frame that starts inside `it`'s
+/// `[start, end)`, or snapped to a frame between them; `None` when no frame starts inside it.
+fn playhead_frame_in(it: &filmcraft_project::TrackItem, ph: Tick, rate: filmcraft_time::FrameRate) -> Option<Tick> {
+    if it.duration <= Tick::ZERO {
+        return None;
+    }
+    let end_minus_one = it.start.0.checked_add(it.duration.0)?.checked_sub(1)?;
+    let start = it.start.max(Tick::ZERO);
+    if end_minus_one < 0 || start.0 > end_minus_one {
+        return None;
+    }
+    let last = rate.snap(Tick(end_minus_one));
+    if last < start || last.0 > end_minus_one {
+        return None;
+    }
+    let snapped_start = rate.snap(start);
+    let first = if snapped_start >= start {
+        snapped_start
+    } else {
+        let next_tick = rate.tick_of(rate.frame_at(start).checked_add(1)?);
+        if next_tick < start || rate.snap(next_tick) != next_tick {
+            return None;
+        }
+        next_tick
+    };
+    if first > last {
+        return None;
+    }
+    Some(if ph <= first {
+        first
+    } else if ph >= last {
+        last
+    } else {
+        rate.snap(ph).clamp(first, last)
+    })
 }
 
 /// Ultra Key's Setting writes the preset's dependent parameters onto the effect, so the matte the
@@ -3906,8 +3952,9 @@ fn build() -> Vec<CommandSpec> {
                 let before = if merged { s.history.undo.last().map(|u| u.1.clone()) } else { None };
                 let start_seq = before.as_deref().and_then(|p| s.state.active_sequence.and_then(|id| p.sequence(id)));
                 let (keyframes, value) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
+                    let rate = q.settings.frame_rate;
                     let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                    let mt = it.effect_time_at(at.unwrap_or_else(|| ph.clamp(it.start, (it.end() - Tick(1)).max(it.start))));
+                    let mt = it.effect_time_at(at.unwrap_or_else(|| implicit_edit_time(it, ph, rate)));
                     let idx = match &eff {
                         Value::Number(n) => n.as_u64().and_then(|i| usize::try_from(i).ok()).filter(|&i| i < it.effects.len()),
                         Value::String(sid) => it.effects.iter().position(|e| &e.effect == sid),
@@ -3973,7 +4020,7 @@ fn build() -> Vec<CommandSpec> {
                     // #4603: the other selected clips change by the same amount, in the same step
                     for &oc in &with {
                         let Some((_, oit)) = q.find_item_mut(oc) else { continue };
-                        let omt = oit.effect_time_at(at.unwrap_or_else(|| ph.clamp(oit.start, (oit.end() - Tick(1)).max(oit.start))));
+                        let omt = oit.effect_time_at(at.unwrap_or_else(|| implicit_edit_time(oit, ph, rate)));
                         let Some(oe) = nth_effect_mut(oit, &eff_id, eff_nth) else {
                             continue;
                         };

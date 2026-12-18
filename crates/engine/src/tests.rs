@@ -721,7 +721,8 @@ fn set_param_keeps_a_keyframe_outside_the_clip_at_its_time() {
     s.execute("playhead.set", json!({"time": (end + len).0})).unwrap();
     s.execute("effects.setParam", json!({"clip": c, "effect": "opacity", "param": "opacity", "value": 40.0})).unwrap();
     let (keys, it) = opacity(&s);
-    assert!(keys.contains(&(it.source_time_at(end - Tick(1)), 40.0)), "{keys:?}");
+    let last = s.sequence_rate().snap(end - Tick(1));
+    assert!(keys.contains(&(it.source_time_at(last), 40.0)), "{keys:?}");
 }
 
 /// A choice parameter takes its option name as well as its index, as transition parameters do

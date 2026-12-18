@@ -248,6 +248,38 @@ fn a_drag_baseline_reads_the_default_of_a_parameter_the_primary_lacks() {
     assert_eq!(f64_param(&clip(&s, b), "motion", "scale"), 120.0, "B moved by the whole drag's change");
 }
 
+/// #4817: with the playhead past an animated companion's out point, the companion is keyed on the
+/// start of its last sequence frame, where the keyframe navigator can stop, not on the tick before
+/// its out point (#4840); the drag baseline reads the same time, and one undo removes the key.
+#[test]
+fn a_companion_past_the_playhead_is_keyed_on_its_last_frame() {
+    let mut s = demo();
+    let (a, b) = (v1(&s)[0].clone(), v1(&s)[1].clone());
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let last = rate.snap(a.end() - Tick(1));
+    assert!(last < a.end() - Tick(1) && a.end() <= b.start, "the tick before A's out point is between frames, and B follows A");
+    s.execute("playhead.set", json!({"time": a.start.0})).unwrap();
+    s.execute("effects.toggleAnimation", json!({"clip": a.id.0, "effect": "motion", "param": "scale"})).unwrap();
+    s.execute("playhead.set", json!({"time": (b.start + rate.tick_of(5)).0})).unwrap();
+    let undo = s.history.undo.len();
+    // one drag on B: Scale 100 % to 110 % to 120 %
+    for (i, v) in [110.0, 120.0].into_iter().enumerate() {
+        let mut p = json!({"clip": b.id.0, "effect": "motion", "param": "scale", "value": v, "with": [a.id.0], "merge": true});
+        if i == 0 {
+            p["begin"] = json!(true);
+        }
+        s.execute("effects.setParam", p).unwrap();
+    }
+    let keys = |s: &Session| clip(s, a.id.0).effect("motion").unwrap().param("scale").unwrap().keyframes.clone();
+    let k = keys(&s);
+    assert_eq!(k.len(), 2, "the key at A's start and one at its last frame: {k:?}");
+    assert_eq!(k[1].time, a.effect_time_at(last), "keyed on A's last frame");
+    assert_eq!(k[1].value.as_f64(), Some(120.0), "moved by the whole drag's change from its value there");
+    assert_eq!(s.history.undo.len(), undo + 1, "the drag is one undo step");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(keys(&s).len(), 1, "one undo removes the new key");
+}
+
 /// #4817: an indexed `effects.setParam` with `with` matches the primary effect's identity and
 /// instance occurrence on each companion and reads drag baselines using that same mapping.
 #[test]
