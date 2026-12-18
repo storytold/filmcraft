@@ -219,6 +219,7 @@ fn over_linear_gradient(px: &mut [f32], msk: &Mask, grad: &LinearGradient, lb: [
     let half = corners.iter().map(|(x, y)| ((x - cx) * ax + (y - cy) * ay).abs()).fold(1e-3_f32, f32::max);
     let w = msk.w;
     let (start, end) = (grad.start, grad.end);
+    let center = 1.0 - grad.offset / 50.0;
     px.par_chunks_mut(4 * w).enumerate().for_each(|(row, dest)| {
         let py = origin.1 as f32 + row as f32 + 0.5;
         let mrow = &msk.a[row * w..(row + 1) * w];
@@ -227,7 +228,7 @@ fn over_linear_gradient(px: &mut [f32], msk: &Mask, grad: &LinearGradient, lb: [
                 continue;
             }
             let (lx, ly) = apply(inv, origin.0 as f32 + col as f32 + 0.5, py);
-            let t = (((((lx - cx) * ax + (ly - cy) * ay) / half) + 1.0) * 0.5).clamp(0.0, 1.0);
+            let t = (((((lx - cx) * ax + (ly - cy) * ay) / half) + center) * 0.5).clamp(0.0, 1.0);
             let c = premul_linear_lerp(start, end, t);
             let k = 1.0 - c[3] * cov;
             for i in 0..4 {
@@ -561,6 +562,7 @@ fn raster_cache() -> &'static Cache {
 /// [`raster_layer`] through a small cache (static titles re-composite without re-rasterising).
 pub fn raster_layer_cached(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option<Arc<LayerRaster>> {
     let mut hs = std::collections::hash_map::DefaultHasher::new();
+    filmcraft_text::fonts::generation().hash(&mut hs);
     format!("{spec:?}").hash(&mut hs);
     m.iter().for_each(|v| v.to_bits().hash(&mut hs));
     (cw, ch).hash(&mut hs);

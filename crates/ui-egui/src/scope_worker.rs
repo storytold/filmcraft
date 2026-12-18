@@ -291,9 +291,11 @@ mod tests {
         while !w.busy("block") || w.state().pending.contains_key("block") {
             std::thread::sleep(Duration::from_millis(1));
         }
-        let queued = Arc::new(());
-        let held = queued.clone();
-        w.submit(&ctx, "sig", 1, move || Some(Arc::new(held) as Done));
+        let (queued_tx, queued_rx) = std::sync::mpsc::channel::<()>();
+        w.submit(&ctx, "sig", 1, move || {
+            let _ = queued_tx.send(());
+            None
+        });
         let shared = Arc::downgrade(&w.shared);
         drop(w);
         let _ = tx.send(());
@@ -302,6 +304,12 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert_eq!(shared.strong_count(), 0, "the worker thread still holds its state");
-        assert_eq!(Arc::strong_count(&queued), 1, "the queued job was neither run nor dropped");
+        // The last Shared reference can report zero before it drops the queued closure.
+        // Disconnection confirms destruction; a message would mean the job ran.
+        assert_eq!(
+            queued_rx.recv_timeout(Duration::from_secs(10)),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected),
+            "the queued job must be dropped without running"
+        );
     }
 }
