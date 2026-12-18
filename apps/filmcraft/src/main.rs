@@ -473,8 +473,13 @@ fn apply_graphics(setup: &mut eframe::egui_wgpu::WgpuSetupCreateNew, mode: Mode)
                 {
                     let want = asked.to_lowercase();
                     let named: Vec<_> = adapters.iter().filter(|a| a.get_info().name.to_lowercase().contains(&want)).cloned().collect();
-                    if let Some(base) = &base_selector
-                        && !named.is_empty()
+                    if named.is_empty() {
+                        // No adapter matches the name: the shared policy decides over the full
+                        // list, as it did before this override (its limits screening included).
+                        if let Some(base) = &base_selector {
+                            return base(adapters, surface);
+                        }
+                    } else if let Some(base) = &base_selector
                         && let Ok(adapter) = base(&named, surface)
                     {
                         return Ok(adapter);
@@ -986,7 +991,10 @@ mod tests {
             super::apply_graphics(setup, mode);
             (setup.native_adapter_selector.is_some(), setup.power_preference)
         };
-        assert!(apply(super::Mode::Default).0);
+        // 32-bit Windows installs no shared selector and the guard above keeps it that way.
+        if !cfg!(all(windows, target_arch = "x86")) {
+            assert!(apply(super::Mode::Default).0);
+        }
         let (low_selector, low_power) = apply(super::Mode::LowPower);
         assert!(!low_selector);
         assert_eq!(low_power, PowerPreference::LowPower);

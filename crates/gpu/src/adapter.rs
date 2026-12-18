@@ -630,7 +630,10 @@ mod tests {
                     let newer_version = same_gpu_and_driver(wgpu_own, picked) && picked.features > wgpu_own.features;
                     let intel_dx12 =
                         wgpu_own.vendor == INTEL && intel_gen9_to_gen11(wgpu_own.device) && picked.backend == Backend::Dx12 && picked.device == wgpu_own.device;
-                    assert!(newer_version || intel_dx12, "{power:?}: {picked} instead of {wgpu_own}");
+                    // with no preference wgpu takes the first listed adapter, software included;
+                    // automatic selection takes usable hardware instead
+                    let hardware_for_cpu = wgpu_own.device_type == Cpu && picked.device_type != Cpu;
+                    assert!(newer_version || intel_dx12 || hardware_for_cpu, "{power:?}: {picked} instead of {wgpu_own}");
                 }
                 _ => assert_eq!(picked, wgpu_own, "{power:?}"),
             }
