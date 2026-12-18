@@ -984,6 +984,7 @@ impl Session {
         self.presets.set_dir(&cfg.data_dir);
         self.caption_style_presets.set_dir(&cfg.data_dir);
         self.export_presets.set_dir(&cfg.data_dir);
+        self.publish.set_dir(cfg.data_dir.join("publish"));
         self.prefs_path = Some(prefs_path);
         self.apply_media_cache();
         self.persistence = Some(autosave::Persistence::start(&cfg, self.prefs.auto_save.clone())?);

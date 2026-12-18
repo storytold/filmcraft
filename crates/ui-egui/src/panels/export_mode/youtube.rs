@@ -7,7 +7,7 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
 use craft::ui::display::Text;
 use craft::ui::form::{Field, FieldGroup};
-use craft::ui::layout_components::Stack;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::pickers::Select;
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
@@ -266,8 +266,14 @@ pub(super) fn youtube_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     Text::new(tl!("YouTube")).role(TypeRole::Title).show(ui);
     settings_form(ui, |ui| {
         FieldGroup::new(tl!("YouTube")).show(ui, |ui, _| {
+            // in a row, the check box shows its own text
             unlabelled(tl!("Upload")).show(ui, |ui, _| {
-                Checkbox::new(Bind::bound(&mut yt.enabled)).label(tl!("Upload to YouTube after the export")).automation_key("export.youtube.enabled").show(ui);
+                Row::new().show(ui, |ui, _| {
+                    Checkbox::new(Bind::bound(&mut yt.enabled))
+                        .label(tl!("Upload to YouTube after the export"))
+                        .automation_key("export.youtube.enabled")
+                        .show(ui);
+                });
             });
             Field::new(tl!("Account")).show(ui, |ui, _| {
                 Stack::new().show(ui, |ui, _| account(ui, &st, signing_in, uploading, &mut action));
@@ -297,7 +303,9 @@ pub(super) fn youtube_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 }
             });
             Field::new(tl!("Audience")).show(ui, |ui, _| {
-                Checkbox::new(Bind::bound(&mut yt.made_for_kids)).label(tl!("Made for kids")).automation_key("export.youtube.madeForKids").show(ui);
+                Row::new().show(ui, |ui, _| {
+                    Checkbox::new(Bind::bound(&mut yt.made_for_kids)).label(tl!("Made for kids")).automation_key("export.youtube.madeForKids").show(ui);
+                });
             });
             unlabelled(tl!("YouTube")).show(ui, |ui, _| {
                 Text::new(tl!("Export writes the file, then uploads it. A private video is visible only to you until you change it in YouTube Studio."))

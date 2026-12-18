@@ -866,6 +866,10 @@ fn the_youtube_destination_asks_for_an_account_before_exporting() {
     assert_eq!(d.app().ui.export.destination, "youtube");
     assert!(d.has("export.youtube.client"), "asks for the client file first");
     assert!(!d.has("export.fileName"));
+    let painted: Vec<String> = crate::support::painted_texts(&d.harness).iter().map(|t| t.galley.text().to_owned()).collect();
+    for text in ["Upload to YouTube after the export", "Made for kids"] {
+        assert!(painted.iter().any(|p| p == text), "the check box shows its text {text:?}: {painted:?}");
+    }
     assert_eq!(d.app().ui.export.youtube.privacy, "private");
 
     d.click("export.destination.youtube.enabled");

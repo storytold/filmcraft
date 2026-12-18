@@ -302,6 +302,20 @@ fn the_client_file_is_checked_and_kept() {
     assert!(!st.to_string().contains("GOCSPX"), "the secret is never shown");
 }
 
+/// `--data-dir` keeps a run's client and account apart from the user's own.
+#[test]
+fn the_files_follow_the_data_directory_of_the_session() {
+    let dir = tmp("data-dir");
+    let mut s = Session::default();
+    s.start_autosave(crate::autosave::AutosaveConfig::new(dir.join("data"))).unwrap();
+    assert_eq!(s.execute("publish.youtube.status", json!({})).unwrap()["client"], Value::Null, "not the user's own client");
+    let client = dir.join("client_secret.json");
+    std::fs::write(&client, desktop_client_file()).unwrap();
+    s.execute("publish.youtube.setClient", json!({"path": client})).unwrap();
+    assert!(dir.join("data").join("publish").join(CLIENT_FILE).is_file());
+    s.shutdown();
+}
+
 #[test]
 fn uploads_need_an_account_and_valid_details() {
     let fake = Fake::start();
