@@ -7,7 +7,7 @@
 //! `filmcraft_render::vfx`.
 
 use super::{
-    ADJUST, BLUR, COLOR_CORR, DISTORT, EffectDef, EffectKind, GENERATE, IMAGE_CONTROL, KEYING, PERSPECTIVE, ParamDef, ParamKind, ParamValue, STYLIZE,
+    ADJUST, BLUR, COLOR_CORR, DISTORT, EffectDef, EffectKind, GENERATE, KEYING, PERSPECTIVE, ParamDef, ParamKind, ParamValue, STYLIZE,
     TRANSFORM, VIDEO, ang, b, ch, col, f, fs, grp, pt, txt, video,
 };
 
@@ -122,7 +122,7 @@ fn lighting_effects() -> EffectDef {
     ps.push(fs("exposure", "Exposure", 0.0, (-100.0, 100.0), (-100.0, 100.0), "", 1));
     ps.push(fs("bump_height", "Bump Height", 0.0, (-100.0, 100.0), (-100.0, 100.0), "", 1));
     ps.push(b("white_high", "White Is High", true));
-    video("lighting_effects", "Lighting Effects", ADJUST, ps)
+    video("lighting_effects", "Lighting Effects", LIGHTS, ps)
 }
 
 fn immersive() -> Vec<EffectDef> {
@@ -454,7 +454,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
         video(
             "channel_mix",
             "Channel Mix",
-            IMAGE_CONTROL,
+            COLOR_CORR,
             vec![
                 f("rr", "Red-Red", 100.0, -200.0, 200.0, ""),
                 f("rg", "Red-Green", 0.0, -200.0, 200.0, ""),
@@ -474,7 +474,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
         video(
             "color_replace",
             "Color Replace",
-            IMAGE_CONTROL,
+            COLOR_CORR,
             vec![
                 pct("similarity", "Similarity", 10.0),
                 b("solid", "Solid Colors", false),
@@ -485,7 +485,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
         video(
             "rounded_crop",
             "Rounded Crop",
-            IMAGE_CONTROL,
+            UTILITY,
             vec![
                 pct("left", "Left", 0.0),
                 pct("top", "Top", 0.0),
@@ -501,7 +501,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
         video(
             "alpha_adjust",
             "Alpha Adjust",
-            KEYING,
+            COLOR_CORR,
             vec![pct("opacity", "Opacity", 100.0), b("ignore", "Ignore Alpha", false), b("invert", "Invert Alpha", false), b("mask_only", "Mask Only", false)],
         ),
         video(
@@ -645,7 +645,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
         video(
             "color_emboss",
             "Color Emboss",
-            STYLIZE,
+            LEGACY,
             vec![
                 ang("direction", "Direction", 45.0),
                 fs("relief", "Relief", 1.0, (0.0, 10.0), (0.0, 10.0), "", 2),
@@ -837,7 +837,7 @@ pub(super) fn defs() -> Vec<EffectDef> {
         video(
             "metadata_burnin",
             "Metadata & Timecode Burn-in",
-            VIDEO,
+            UTILITY,
             vec![
                 ch("source", "Source", &["Sequence Timecode", "Media Timecode", "Clip Name", "File Name", "Frame Count", "Sequence Name"], 0),
                 ch("time_format", "Time Format", &["Timecode", "Feet + Frames 35mm", "Feet + Frames 16mm", "Frames"], 0),
@@ -1218,7 +1218,6 @@ mod tests {
 
     /// Premiere 26's Video Effects bin: every effect, in its folder (names are functional facts).
     const CATALOGUE: &[(&str, &[&str])] = &[
-        ("Adjust", &["Extract", "Levels", "Lighting Effects", "ProcAmp"]),
         (
             "Blur & Sharpen",
             &[
@@ -1233,10 +1232,9 @@ mod tests {
                 "Unsharp Mask",
             ],
         ),
-        ("Color Correction", &["ASC CDL", "Brightness & Contrast", "Color Grading", "Tint", "Video Limiter", "Vignette"]),
+        ("Color Correction", &["Alpha Adjust", "Black & White", "Channel Mix", "Color Pass", "Color Replace", "Gamma Correction", "Invert", "Levels", "ProcAmp", "ASC CDL", "Brightness & Contrast", "Color Grading", "Tint", "Video Limiter", "Vignette"]),
         ("Distort", &["Corner Pin", "Lens Distortion", "Magnify", "Mirror", "Spherize", "Turbulent Displace", "Twirl", "Warp Stabilizer", "Wave Warp"]),
         ("Generate", &["4-Color Gradient", "Gradient"]),
-        ("Image Control", &["Black & White", "Channel Mix", "Color Pass", "Color Replace", "Gamma Correction", "Invert", "Rounded Crop"]),
         (
             "Immersive Video",
             &[
@@ -1253,11 +1251,11 @@ mod tests {
                 "VR Sharpen",
             ],
         ),
-        ("Keying", &["Alpha Adjust", "Color Key", "Logo Cutout", "Luma Key", "Track Matte Key", "Ultra Key"]),
-        ("Lights & Glows", &["Echo Glow", "Edge Glow", "Glint", "Lens Flare", "Light Leaks", "RGB Split", "Volumetric Rays", "Wonder Glow"]),
+        ("Keying", &["Extract", "Color Key", "Logo Cutout", "Luma Key", "Track Matte Key", "Ultra Key"]),
+        ("Lights & Glows", &["Lighting Effects", "Echo Glow", "Edge Glow", "Glint", "Lens Flare", "Light Leaks", "RGB Split", "Volumetric Rays", "Wonder Glow"]),
         ("Noise & Grain", &["Noise"]),
         ("Perspective", &["Basic 3D", "Drop Shadow", "Long Shadow"]),
-        ("Stylize", &["Brush Strokes", "Color Emboss", "Find Edges", "Mosaic", "Posterize", "Roughen Edges", "Strobe Light"]),
+        ("Stylize", &["Brush Strokes", "Find Edges", "Mosaic", "Posterize", "Roughen Edges", "Strobe Light"]),
         ("Time", &["Posterize Time"]),
         (
             "Transform",
@@ -1277,11 +1275,11 @@ mod tests {
                 "Wiggle",
             ],
         ),
-        ("Utility", &["Auto Align", "Cineon Converter", "Clone", "Simple Text", "Stroke"]),
-        ("Video", &["Metadata & Timecode Burn-in"]),
+        ("Utility", &["Rounded Crop", "Metadata & Timecode Burn-in", "Auto Align", "Cineon Converter", "Clone", "Simple Text", "Stroke"]),
     ];
 
     const LEGACY_NAMES: &[&str] = &[
+        "Color Emboss",
         "Alpha Glow",
         "Block Dissolve",
         "Camera Blur",
@@ -1311,8 +1309,8 @@ mod tests {
                 n += 1;
             }
         }
-        assert_eq!(n, 93);
-        assert_eq!(CATALOGUE.len(), 16);
+        assert_eq!(n, 92);
+        assert_eq!(CATALOGUE.len(), 14);
         // Keep the 26 baseline above intact and check the additional Generate effect separately.
         let fill = find_effect_by_name("Fill").unwrap();
         assert_eq!(fill.kind, EffectKind::Video);
@@ -1337,6 +1335,25 @@ mod tests {
         assert_eq!(b("Black & White"), (true, false, true));
         assert_eq!(b("Glint"), (true, true, false));
         assert_eq!(b("Sharpen"), (true, false, false));
+    }
+
+    #[test]
+    fn current_picker_destinations_keep_unique_saved_ids() {
+        let destinations = [
+            ("black_white", COLOR_CORR), ("channel_mix", COLOR_CORR),
+            ("color_pass", COLOR_CORR), ("color_replace", COLOR_CORR),
+            ("gamma_correction", COLOR_CORR), ("invert", COLOR_CORR),
+            ("levels", COLOR_CORR), ("proc_amp", COLOR_CORR),
+            ("alpha_adjust", COLOR_CORR), ("extract", KEYING),
+            ("lighting_effects", LIGHTS), ("rounded_crop", UTILITY),
+            ("metadata_burnin", UTILITY), ("color_emboss", LEGACY),
+        ];
+        for (id, category) in destinations {
+            let rows: Vec<_> = crate::effect_defs().iter().filter(|d| d.id == id).collect();
+            assert_eq!(rows.len(), 1, "{id}");
+            assert_eq!(rows[0].category, category, "{id}");
+            assert_eq!(crate::find_effect(id).unwrap().instance().effect, id);
+        }
     }
 
     #[test]
