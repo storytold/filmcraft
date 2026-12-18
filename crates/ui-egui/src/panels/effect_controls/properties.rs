@@ -13,6 +13,7 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::with_env;
 use craft::ui::sections::Section;
 use craft::ui::text::{FieldLook, NumberField, NumberFit};
+use filmcraft_engine::keyboard::{AudioParam, audio_from};
 use filmcraft_project::{ClipId, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
@@ -78,6 +79,7 @@ struct Group<'a> {
     clips: &'a [u64],
     /// The `clip.adjustAudio` parameter that takes the field's change.
     delta: &'a str,
+    audio: AudioParam,
 }
 
 /// The range of a group's field. The change is a difference that `clip.adjustAudio` clamps clip by clip: the shown
@@ -91,6 +93,8 @@ pub(crate) struct GroupShift {
     param: String,
     /// The shown clip's value when the gesture began.
     from: f64,
+    /// Every clip's values when the gesture began, which its updates add the whole change to.
+    start: Value,
     /// The field's value, past the shown clip's range once that clip is at its bound.
     proposed: f64,
     /// The shown clip's value after the last change.
@@ -118,34 +122,33 @@ fn group_number(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, prop: P
         .unit(unit.to_string())
         .show(ui);
     for event in &out.edit.events {
+        let shift = app.group_shift.take();
+        // An update sends the whole change since the gesture began, added to the values it began with: a clip that was
+        // held at its bound keeps its distance to the others when the drag turns back, and edits made meanwhile stay.
         let running = match event {
-            EditEvent::Begin { id, .. } => Some((*id, value)),
-            EditEvent::Update { id, .. } => {
-                let from = app.group_shift.as_ref().filter(|s| s.gesture == *id).map_or(value, |s| s.from);
-                // The whole change since the gesture began, from where it began: a clip that was held at its bound
-                // keeps its distance to the others when the drag turns back.
-                if let Some(mark) = app.edit_marks.get(id).copied() {
-                    app.session.revert_to(mark);
-                }
-                Some((*id, from))
-            }
-            _ => {
-                app.group_shift = None;
-                None
-            }
-        };
-        let from = running.map_or(value, |(_, from)| from);
+            EditEvent::Begin { id, .. } => Some((*id, None)),
+            EditEvent::Update { id, .. } => Some((*id, shift.filter(|s| s.gesture == *id))),
+            _ => None,
+        }
+        .map(|(id, shift)| match shift {
+            Some(s) => (id, s.from, s.start),
+            None => (id, value, audio_from(&app.session, group.clips, group.audio)),
+        });
+        let from = running.as_ref().map_or(value, |(_, from, _)| *from);
         let v = event.value().copied().flatten().unwrap_or(from);
-        let params = json!({"clips": group.clips, (group.delta): v - from});
+        let mut params = json!({"clips": group.clips, (group.delta): v - from});
+        if let Some((_, _, start)) = &running {
+            params["from"] = start.clone();
+        }
         if let Err(error) = crate::value_edit::run(app, event, "clip.adjustAudio", params, &format!("adjustAudio:{effect}")) {
             app.ui.status = error;
         }
-        if let Some((gesture, from)) = running {
+        if let Some((gesture, from, start)) = running {
             let now = app.session.active_sequence().and_then(|s| s.find_item(clip)).and_then(|(_, it)| {
                 let mt = effect_time_now(it, app.session.playhead());
                 it.effect(effect)?.param(param)?.value_at(mt).as_f64()
             });
-            app.group_shift = Some(GroupShift { gesture, clip, param: param.to_owned(), from, proposed: v, written: now.unwrap_or(v) });
+            app.group_shift = Some(GroupShift { gesture, clip, param: param.to_owned(), from, start, proposed: v, written: now.unwrap_or(v) });
         }
     }
 }
@@ -389,7 +392,7 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
                                         step: 0.1,
                                         decimals: 1,
                                         unit: " dB",
-                                        group: several.then_some(Group { clips: &ids, delta: "volumeDb" }),
+                                        group: several.then_some(Group { clips: &ids, delta: "volumeDb", audio: AudioParam::Volume }),
                                     };
                                     row(app, ui, *ac, audio, amt, level, true);
                                     let pan = Prop {
@@ -400,7 +403,7 @@ pub fn properties_panel(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::R
                                         step: 0.5,
                                         decimals: 0,
                                         unit: "",
-                                        group: several.then_some(Group { clips: &ids, delta: "pan" }),
+                                        group: several.then_some(Group { clips: &ids, delta: "pan", audio: AudioParam::Pan }),
                                     };
                                     row(app, ui, *ac, audio, amt, pan, false);
                                 });

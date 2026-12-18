@@ -2,6 +2,7 @@
 //! nudging, targeting, clip volume, text layers, poster and export frames.
 
 use super::*;
+use crate::keyboard::{AudioParam, audio_from};
 use crate::shortcut_presets as presets;
 use craft::keymap::Chord;
 use filmcraft_project::ParamValue;
@@ -355,6 +356,53 @@ fn adjust_audio_moves_every_selected_clip_by_the_same_amount() {
     let v = items(&s, TrackKind::Video, 0)[0].0;
     s.state.linked_selection = false;
     assert!(s.execute("clip.adjustAudio", json!({"clips": [v], "volumeDb": 1.0})).is_err(), "a video clip alone has no audio to change");
+}
+
+/// #3738 review: a drag passes the values it began with as `from`, so each change counts from them.
+/// A clip held at its bound gets its distance back, edits made during the drag stay, and a keyframe
+/// made since the drag began is left alone.
+#[test]
+fn adjust_audio_from_the_start_of_a_drag_keeps_later_edits() {
+    let mut s = demo();
+    s.state.linked_selection = false;
+    let (first, start, end) = items(&s, TrackKind::Audio, 0)[0];
+    let half = Tick((end.0 - start.0) / 2);
+    s.execute("timeline.razor", json!({"clip": first, "time": (start + half).0})).unwrap();
+    let (a, b) = (items(&s, TrackKind::Audio, 0)[0].0, items(&s, TrackKind::Audio, 0)[1].0);
+    s.execute("effects.setParam", json!({"clip": a, "effect": "volume", "param": "level", "value": 10.0})).unwrap();
+    let key = |s: &mut Session, at: Tick, v: f64| {
+        s.execute("effects.setParam", json!({"clip": b, "effect": "volume", "param": "level", "value": v, "keyframe": true, "time": at.0})).unwrap();
+    };
+    let b_start = clip(&s, b).start;
+    key(&mut s, b_start, 1.0);
+    key(&mut s, b_start + Tick(half.0 / 2), 2.0);
+
+    let from = audio_from(&s, &[a, b], AudioParam::Volume);
+    let drag = |s: &mut Session, db: f64, begin: bool| {
+        s.execute("clip.adjustAudio", json!({"clips": [a, b], "volumeDb": db, "from": from, "merge": "drag", "begin": begin})).unwrap();
+    };
+    let steps = s.history.undo.len();
+    drag(&mut s, 2.0, true);
+    drag(&mut s, 9.0, false);
+    assert_eq!(level(&s, a), 15.0, "held at its bound");
+    assert_eq!(level_keys(&s, b), vec![10.0, 11.0], "from the start, not from the last change");
+    assert_eq!(s.history.undo.len(), steps + 1, "one undo step");
+
+    let markers = s.active_sequence().unwrap().markers.len();
+    s.execute("markers.add", json!({"time": 0})).unwrap();
+    key(&mut s, b_start + Tick(half.0 / 4), -30.0);
+    drag(&mut s, 3.0, false);
+    assert_eq!((level(&s, a), level_keys(&s, b)), (13.0, vec![4.0, -30.0, 5.0]));
+    assert_eq!(s.active_sequence().unwrap().markers.len(), markers + 1, "the marker stays");
+
+    // a clip that `from` doesn't name stays; a malformed one, or one with both parameters, is refused
+    s.execute("clip.adjustAudio", json!({"clips": [a, b], "volumeDb": 1.0, "from": [{"clip": a, "value": 0.0}]})).unwrap();
+    assert_eq!((level(&s, a), level_keys(&s, b)), (1.0, vec![4.0, -30.0, 5.0]));
+    for bad in [json!({"volumeDb": 1.0, "from": 3}), json!({"volumeDb": 1.0, "from": [{"clip": a}]}), json!({"volumeDb": 1.0, "pan": 1.0, "from": from})] {
+        let mut p = bad.clone();
+        p["clips"] = json!([a, b]);
+        assert!(s.execute("clip.adjustAudio", p).is_err(), "{bad}");
+    }
 }
 
 /// #3738 review: a selection that mixes audio with video clips and with a clip on a locked track

@@ -35,6 +35,18 @@ impl Driver {
     fn a1(&self) -> Vec<u64> {
         self.harness.state().session.active_sequence().unwrap().audio_tracks[0].items.iter().map(|i| i.id.0).collect()
     }
+    fn a1_start(&self, clip: u64) -> i64 {
+        self.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.start.0
+    }
+    /// A Level keyframe of `clip` at sequence time `time`.
+    fn key_level(&mut self, clip: u64, time: i64, value: f64) {
+        self.exec("effects.setParam", json!({"clip": clip, "effect": "volume", "param": "level", "value": value, "keyframe": true, "time": time}));
+    }
+    fn level_keys(&self, clip: u64) -> Vec<f64> {
+        let seq = self.harness.state().session.active_sequence().unwrap();
+        let level = seq.find_item(ClipId(clip)).unwrap().1.effect("volume").unwrap().param("level").unwrap();
+        level.keyframes.iter().filter_map(|k| k.value.as_f64()).collect()
+    }
     fn set(&mut self, clip: u64, effect: &str, param: &str, value: f64) {
         self.exec("effects.setParam", json!({"clip": clip, "effect": effect, "param": param, "value": value}));
     }
@@ -133,6 +145,47 @@ fn a_drag_past_a_bound_and_back_keeps_the_differences() {
     d.frames(2);
     d.exec("edit.undo", json!({}));
     assert_eq!(d.pans(&ids), [90.0, 0.0, 0.0], "one undo step");
+}
+
+/// Edits made while a drag is held stay: the drag changes only the values it drags, and takes nothing else back
+/// (#3738 review). A marker from the keyboard, and one clip's Pan and a new Level keyframe over the control channel.
+#[test]
+fn edits_made_during_a_drag_stay() {
+    let (mut d, ids, _) = Driver::three_clips();
+    let markers = |d: &Driver| d.harness.state().session.active_sequence().unwrap().markers.len();
+    // the third clip's Level has keyframes: they move with the drag too
+    let third = d.a1_start(ids[2]);
+    d.key_level(ids[2], third, 1.0);
+    d.key_level(ids[2], third + 254_016_000_000 / 2, 2.0);
+    d.select(&ids);
+    let before = markers(&d);
+    let (x, y) = d.centre(LEVEL);
+    d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x - 30.0, "y": y}, "steps": 6, "hold": true}));
+    d.frames(2);
+    assert!(d.levels(&ids)[0] < -6.5, "the drag runs: {:?}", d.levels(&ids));
+
+    d.ok("ui.key", json!({"key": "M"}));
+    d.frames(2);
+    assert_eq!(markers(&d), before + 1, "M adds a marker while the drag is held");
+    d.set(ids[1], "panner", "balance", 25.0);
+    d.key_level(ids[2], third + 254_016_000_000 / 4, -20.0);
+    for by in [40.0, 50.0] {
+        d.ok("ui.move", json!({"x": x - by, "y": y}));
+        d.frames(2);
+    }
+    d.ok("ui.release", json!({"button": "left", "x": x - 50.0, "y": y}));
+    d.frames(2);
+
+    assert_eq!(markers(&d), before + 1, "the marker stays");
+    assert_eq!(d.pans(&ids), [0.0, 25.0, 0.0], "so does the other clip's Pan");
+    let levels = d.levels(&ids);
+    let moved = levels[0] + 6.0;
+    assert!(moved < -1.5, "the drag went on after the edits: {levels:?}");
+    assert!((levels[1] - moved).abs() < 1e-9, "the same amount for every clip: {levels:?}");
+    let keys = d.level_keys(ids[2]);
+    assert_eq!(keys.len(), 3, "the new keyframe stays: {keys:?}");
+    assert!((keys[0] - 1.0 - moved).abs() < 1e-9 && (keys[2] - 2.0 - moved).abs() < 1e-9, "the keyframes move by it too: {keys:?}");
+    assert_eq!(keys[1], -20.0, "a keyframe made during the drag keeps its own value");
 }
 
 /// The Audio section shows a clip its Level changes: not a selected clip on a locked track (whose
