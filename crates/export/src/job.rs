@@ -360,6 +360,10 @@ fn pick_encoder(
     pick_for_output(factories, format, w, h, rate, settings, crate::linked_composition_required())
 }
 
+fn permits_gpu_yuv420(settings: &ExportSettings) -> bool {
+    settings.gpu_rendering == crate::GpuRendering::Auto && settings.signal == ColorSignal::default() && !settings.keeps_alpha()
+}
+
 fn output_layout(enc: &dyn VideoEncoder, layout: crate::Yuv420Layout, linked: bool) -> Option<crate::Yuv420Layout> {
     if enc.accepts_yuv420(layout) {
         Some(layout)
@@ -455,9 +459,7 @@ impl Exporter {
         } else {
             None
         };
-        settings.gpu_yuv420 = requested.filter(|_| {
-            settings.gpu_rendering == crate::GpuRendering::Auto && settings.signal == ColorSignal::default() && !settings.alpha && pipe.supports_yuv420(f0)
-        });
+        settings.gpu_yuv420 = requested.filter(|_| permits_gpu_yuv420(&settings) && pipe.supports_yuv420(f0));
         let (venc, declined) = make_venc(&settings, pipe.w, pipe.h, pipe.rate)?;
         log::info!("{} export: {} encoder", settings.video_format().label(), venc.hardware().unwrap_or("software"));
         let warnings: Vec<String> = software_fallback(&settings, venc.as_ref(), declined).into_iter().collect();
@@ -1018,6 +1020,16 @@ pub(crate) use tests::{a_frame_the_renderer_already_drew_on_the_cpu_is_not_rende
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn yuv_negotiation_uses_output_alpha_instead_of_a_retained_setting() {
+        let mut settings =
+            ExportSettings { format: Format::H264, gpu_rendering: crate::GpuRendering::Auto, alpha: true, prores_profile: "4444".into(), ..Default::default() };
+        assert!(permits_gpu_yuv420(&settings));
+        settings.format = Format::ProRes;
+        assert!(settings.keeps_alpha());
+        assert!(!permits_gpu_yuv420(&settings));
+    }
 
     pub(crate) fn a_resident_picture_reads_back_only_when_the_encoder_declines_it() {
         use std::sync::atomic::AtomicUsize;
