@@ -201,12 +201,14 @@ pub struct Posters(crate::GpuCompositor);
 
 impl crate::GpuCompositor {
     pub fn posters(&self) -> Posters {
-        Posters(Self::from_programs(self.shared_programs()))
+        let mut programs = self.shared_programs();
+        programs.final_pipeline = self.poster_pipeline.clone();
+        Posters(Self::from_programs(programs))
     }
 }
 
 impl Posters {
-    /// Return one small opaque RGBA image for a sequence of native layers.
+    /// Return the small sequence image over black with its original alpha.
     /// The output belongs to this compositor, so copy it before the next job.
     pub fn render(&mut self, plan: &crate::FramePlan) -> Option<(u32, u32, Vec<u8>)> {
         let crate::FramePlan::Layers { width, height, layers } = plan else { return None };
@@ -310,6 +312,23 @@ mod tests {
                 assert_eq!(gpu.read_output().expect("monitor still present"), expected);
             }
             let planes = [Arc::new(y), Arc::new(u), Arc::new(v)];
+            // The sequence canvas is larger than the clip. Compare a translated,
+            // partially transparent resident layer against the CPU poster and
+            // verify that the monitor remains opaque over the uncovered area.
+            let poster = |source| crate::FramePlan::Layers {
+                width: width as usize + 2,
+                height: height as usize + 2,
+                layers: vec![crate::PlanLayer::new(Arc::new(source), filmcraft_geom::Affine::translate(1.0, 1.0), 0.6, crate::Blend::Normal)],
+            };
+            let partial = poster(frame.clone());
+            let reference = poster(VideoFrame { data: PixelData::Yuv8 { planes: planes.clone(), chroma: Chroma::C420, alpha: None }, ..frame.clone() });
+            let expected = filmcraft_render::plan::execute_cpu(&reference).over_black_with_alpha_rgba8();
+            let actual = posters.render(&partial).expect("translated poster").2;
+            assert_eq!(actual.len(), expected.len());
+            assert!(actual.chunks_exact(4).zip(expected.chunks_exact(4)).all(|(a, b)| a[3].abs_diff(b[3]) <= 1));
+            gpu.composite(&partial);
+            assert!(gpu.read_output().unwrap().2.chunks_exact(4).all(|p| p[3] == 255));
+
             assert!(thumbnails.render(&frame, 2).is_none());
             for (matrix, range, transfer) in [
                 (Matrix::Bt709, Range::Limited, Transfer::Bt709),

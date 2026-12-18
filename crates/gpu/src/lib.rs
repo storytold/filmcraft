@@ -116,6 +116,7 @@ struct CompositorPrograms {
     /// Blend modes that read the destination: `fs_blend`, no fixed-function blending.
     blend_pipeline: wgpu::RenderPipeline,
     final_pipeline: wgpu::RenderPipeline,
+    poster_pipeline: wgpu::RenderPipeline,
     layer_bgl: wgpu::BindGroupLayout,
     blend_bgl: wgpu::BindGroupLayout,
     final_bgl: wgpu::BindGroupLayout,
@@ -137,6 +138,7 @@ pub struct GpuCompositor {
     /// Blend modes that read the destination: `fs_blend`, no fixed-function blending.
     blend_pipeline: wgpu::RenderPipeline,
     final_pipeline: wgpu::RenderPipeline,
+    poster_pipeline: wgpu::RenderPipeline,
     layer_bgl: wgpu::BindGroupLayout,
     blend_bgl: wgpu::BindGroupLayout,
     final_bgl: wgpu::BindGroupLayout,
@@ -604,22 +606,24 @@ impl CompositorPrograms {
         });
         let fpl =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("final"), bind_group_layouts: &[Some(&final_bgl)], immediate_size: 0 });
-        let final_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("final"),
-            layout: Some(&fpl),
-            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_full"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: OUTPUT_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let resolve = |label, write_mask| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&fpl),
+                vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_full"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: OUTPUT_FORMAT, blend: None, write_mask })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         let epl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("export-resolve"),
             bind_group_layouts: &[Some(&export_bgl)],
@@ -662,7 +666,10 @@ impl CompositorPrograms {
             queue: queue.clone(),
             layer_pipeline,
             blend_pipeline,
-            final_pipeline,
+            // The resolve pass clears to opaque black. Monitors keep that alpha
+            // while sequence posters store the accumulator's coverage.
+            final_pipeline: resolve("final", wgpu::ColorWrites::COLOR),
+            poster_pipeline: resolve("poster", wgpu::ColorWrites::ALL),
             layer_bgl,
             blend_bgl,
             final_bgl,
@@ -697,6 +704,7 @@ impl GpuCompositor {
             layer_pipeline: self.layer_pipeline.clone(),
             blend_pipeline: self.blend_pipeline.clone(),
             final_pipeline: self.final_pipeline.clone(),
+            poster_pipeline: self.poster_pipeline.clone(),
             layer_bgl: self.layer_bgl.clone(),
             blend_bgl: self.blend_bgl.clone(),
             final_bgl: self.final_bgl.clone(),
@@ -734,6 +742,7 @@ impl GpuCompositor {
             layer_pipeline: p.layer_pipeline,
             blend_pipeline: p.blend_pipeline,
             final_pipeline: p.final_pipeline,
+            poster_pipeline: p.poster_pipeline,
             layer_bgl: p.layer_bgl,
             blend_bgl: p.blend_bgl,
             final_bgl: p.final_bgl,
@@ -1224,18 +1233,8 @@ impl GpuCompositor {
             .collect();
         let resolved: Vec<&PlanLayer> = layers.iter().zip(&cpu_fx).map(|(l, c)| c.as_ref().unwrap_or(l)).collect();
         let layers = resolved;
-        let keys: Vec<UploadKey> = layers
-            .iter()
-            .enumerate()
-            .map(|(i, l)| {
-                let p = prep.and_then(|p| if matches!(plan, FramePlan::Image(_)) { p.image.as_ref() } else { p.layers.get(i).and_then(Option::as_deref) });
-                // (texels converted beforehand belong to the plan's own frame)
-                let p = if cpu_fx.get(i).is_some_and(Option::is_some) { None } else { p };
-                self.upload(&l.frame, p)
-            })
-            .collect();
-        // (bind group, None for a fixed-function layer or Some(region of the accumulator to copy
-        // into the backdrop) for a layer that reads the destination; Some(None): off the output)
+        // Keep residency with the binding. The optional region describes
+        // destination reads, with Some(None) for a layer off the output.
         let mut bind_groups = Vec::with_capacity(layers.len());
         let mut uniforms = LayerUniforms::begin(&self.device, &mut self.layer_uniforms, layers.len());
         // the effect stage of each layer with effects (recorded right before its draw)
@@ -1243,9 +1242,15 @@ impl GpuCompositor {
         if let Some(f) = self.fx.as_mut() {
             f.begin_frame();
         }
-        for (l, k) in layers.iter().zip(&keys) {
-            // (every frame was just uploaded; a missing upload draws transparent texels)
-            let src = self.src_info(&l.frame, *k).unwrap_or(SrcInfo {
+        for (i, l) in layers.iter().enumerate() {
+            // Bind each upload before the next insertion can evict it. The
+            // bind group owns its views through submission, including stacks
+            // deeper than the inter-frame LRU.
+            let p = prep.and_then(|p| if matches!(plan, FramePlan::Image(_)) { p.image.as_ref() } else { p.layers.get(i).and_then(Option::as_deref) });
+            // Preconverted texels only belong to the plan's own frame.
+            let p = if cpu_fx.get(i).is_some_and(Option::is_some) { None } else { p };
+            let key = self.upload(&l.frame, p);
+            let src = self.src_info(&l.frame, key).unwrap_or(SrcInfo {
                 kind: 1,
                 code_scale: 1.0,
                 code_levels: 1.0,
@@ -1257,7 +1262,7 @@ impl GpuCompositor {
             });
             // HDR / wide-gamut Y'CbCr: the planner's input transform, in the shader (#965)
             let src = SrcInfo { input: l.input.as_ref().filter(|_| matches!(src.kind, 2 | 3)).and_then(|t| t.gpu_params()), ..src };
-            let views = self.uploads.get(k).map_or_else(|| std::array::from_fn(|_| self.dummy.clone()), |up| up.views.clone());
+            let views = self.uploads.get(&key).map_or_else(|| std::array::from_fn(|_| self.dummy.clone()), |up| up.views.clone());
             let job = match &l.fx {
                 Some(lfx) => {
                     // the source drawn onto the working image (box-decimated by n, as the CPU decodes)
@@ -1329,7 +1334,7 @@ impl GpuCompositor {
                 _ => (&self.layer_bgl, None),
             };
             let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("layer"), layout, entries: &entries });
-            bind_groups.push((bg, region));
+            bind_groups.push((bg, region, src.kind == 3));
         }
         // Each compositor submits or discards its frame before starting the
         // next one. Queue writes are ordered after prior draws, even when
@@ -1349,8 +1354,6 @@ impl GpuCompositor {
         let backdrop_tex = self.backdrop.as_ref().map(|b| b.0.clone());
         let mut cleared = !clear;
         let mut i = 0;
-        // Which layers show a resident picture; the stat counts those actually drawn (a destination-reading layer off the output is not)
-        let resident: Vec<bool> = keys.iter().map(|k| self.uploads.get(k).is_some_and(|up| up.kind == 3)).collect();
         let mut resident_drawn = 0;
         while i < bind_groups.len() || !cleared {
             // a layer's effects run right before it is drawn (pooled working textures are reused
@@ -1358,8 +1361,7 @@ impl GpuCompositor {
             if let (Some(Some(job)), Some(f)) = (jobs.get(i), self.fx.as_ref()) {
                 f.record(&mut enc, job);
             }
-            if let Some((bg, Some(region))) = bind_groups.get(i) {
-                let layer = i;
+            if let Some((bg, Some(region), resident)) = bind_groups.get(i) {
                 i += 1;
                 let (Some(rect), Some(src), Some(dst)) = (region, &accum_tex, &backdrop_tex) else { continue };
                 if !cleared {
@@ -1376,22 +1378,22 @@ impl GpuCompositor {
                 pass.set_pipeline(&self.blend_pipeline);
                 pass.set_bind_group(0, bg, &[]);
                 pass.draw(0..6, 0..1);
-                resident_drawn += u64::from(resident.get(layer).copied().unwrap_or(false));
+                resident_drawn += u64::from(*resident);
                 continue;
             }
             // a run of fixed-function layers, up to the next one that reads the destination or
             // has effects to run first
-            let breaks = |j: &usize| bind_groups.get(*j).is_some_and(|(_, r)| r.is_some()) || jobs.get(*j).is_some_and(Option::is_some);
+            let breaks = |j: &usize| bind_groups.get(*j).is_some_and(|(_, r, _)| r.is_some()) || jobs.get(*j).is_some_and(Option::is_some);
             let end = (i + 1..bind_groups.len()).find(breaks).unwrap_or(bind_groups.len()).max(i);
             let load = if cleared { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) };
             let mut pass = timed_accum_pass(&mut enc, &accum_view, load, times.writes());
             cleared = true;
             pass.set_pipeline(&self.layer_pipeline);
-            for (bg, _) in bind_groups.get(i..end).unwrap_or_default() {
+            for (bg, _, resident) in bind_groups.get(i..end).unwrap_or_default() {
+                resident_drawn += u64::from(*resident);
                 pass.set_bind_group(0, bg, &[]);
                 pass.draw(0..6, 0..1);
             }
-            resident_drawn += resident.get(i..end).unwrap_or_default().iter().map(|&shown| u64::from(shown)).sum::<u64>();
             i = end;
         }
         self.resident_layers += resident_drawn;

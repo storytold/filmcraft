@@ -120,6 +120,32 @@ fn shared_luma_does_not_reuse_stale_chroma_or_alpha() {
 }
 
 #[test]
+fn current_draw_keeps_every_alpha_plane_beyond_the_upload_cache() {
+    let Some((device, queue)) = device() else { return };
+    let mut gpu = GpuCompositor::new(&device, &queue);
+    let planes = [Arc::new(vec![235; 4]), Arc::new(vec![128]), Arc::new(vec![128])];
+    let layers = (0..32)
+        .map(|i| {
+            let frame = VideoFrame {
+                width: 2,
+                height: 2,
+                data: PixelData::Yuv8 { planes: planes.clone(), chroma: Chroma::C420, alpha: Some(Arc::new(vec![255 - i * 4; 4])) },
+                color: filmcraft_color::ColorInfo::REC709,
+                par: (1, 1),
+                pts: Default::default(),
+            };
+            PlanLayer::new(Arc::new(frame), Affine::translate(f64::from(i) * 2.0, 0.0), 1.0, Blend::Normal)
+        })
+        .collect();
+    let plan = FramePlan::Layers { width: 64, height: 2, layers };
+    let expected = execute_cpu(&plan).over_black_rgba8();
+    let actual = gpu.render_export_rgba8_prepared(&plan, None).unwrap().2;
+    assert!(gpu.uploads.len() < 32);
+    assert_eq!(actual.len(), expected.len());
+    assert!(actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2));
+}
+
+#[test]
 fn yuv_code_range_uniforms() {
     let mut mismatches = Vec::new();
     for bits in [8, 10, 12, 16] {
