@@ -205,14 +205,14 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             }
         }
         (ParamKind::Choice(options), ParamValue::Choice(v)) => {
-            let invalid = (*v as usize) >= options.len() && invalid_choice_label(effect_name.as_deref(), &pd.id, *v).is_some();
-            let selected = if invalid { *v } else { choice_selected(options, *v, &pd.default, effect_name.as_deref(), &pd.id) };
+            let invalid = (*v as usize) >= options.len() && invalid_choice_label(effect_name.as_deref(), pd.id, *v).is_some();
+            let selected = if invalid { *v } else { choice_selected(options, *v, &pd.default, effect_name.as_deref(), pd.id) };
             let entries: Vec<_> = options
                 .iter()
                 .enumerate()
                 .map(|(i, name)| Entry::new(i as u32, crate::i18n::t(name).to_owned()).key(format!("option.{i}")))
                 .chain(invalid.then(|| {
-                    Entry::new(*v, invalid_choice_label(effect_name.as_deref(), &pd.id, *v).unwrap_or_else(|| format!("{v} (invalid)")))
+                    Entry::new(*v, invalid_choice_label(effect_name.as_deref(), pd.id, *v).unwrap_or_else(|| format!("{v} (invalid)")))
                         .key(format!("option.{}", *v))
                 }))
                 .collect();
