@@ -2,8 +2,11 @@
 //! OS backends provide samples. The renderer plans its lane count against the
 //! remaining allowance before it allocates any shared images.
 use crate::transfers::{DEFERRED_LIVE, IMPORT_LIVE, LINK_ADMISSION_FREE, LINK_SHARED, LINK_SINGLE, LINK_UNMEASURED, LINK_WORK, LOCAL_BUDGET, LOCAL_USAGE};
-use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex, PoisonError, atomic::Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::{
+    Arc, Mutex, PoisonError, Weak,
+    atomic::Ordering::{Acquire, Relaxed},
+};
 use std::time::{Duration, Instant};
 
 const MIB: u64 = 1024 * 1024;
@@ -155,10 +158,13 @@ impl Drop for ImportCharge<'_> {
     }
 }
 
-static ADMISSION: Mutex<()> = Mutex::new(());
+static ADMISSION: Mutex<Vec<Weak<Lease>>> = Mutex::new(Vec::new());
 struct Lease {
     shared: u64,
     work: u64,
+    adapter: Adapter,
+    before: Option<u64>,
+    allocated: Option<Arc<AtomicBool>>,
 }
 impl Drop for Lease {
     fn drop(&mut self) {
@@ -169,7 +175,7 @@ impl Drop for Lease {
 
 /// Re-sample the window's physical device for each preview or export claim.
 /// A missing OS sample never permits speculative extra lanes.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Adapter {
     #[cfg(windows)]
     native: Option<([u8; 8], bool)>,
@@ -205,29 +211,42 @@ impl Adapter {
         double: bool,
         choose: impl FnOnce(Option<u64>, Option<u64>, u64) -> Option<(usize, u64, u64)>,
     ) -> Result<(usize, Arc<dyn Send + Sync>), String> {
-        self.reserve_planned(double, |sample, live, pending| admit(sample, live, pending, double, choose))
+        self.reserve_planned(double, None, |sample, live, pending, covered| admit(sample, live.uncovered(covered), pending, double, choose))
     }
 
     /// Like [`Self::reserve`], but also check if retiring other links could
     /// make a refused request fit. The hint never authorizes an allocation.
     /// Each retry must take a fresh sample and use the real charges.
+    /// Set `allocated` with release ordering only once all buffers exist.
     pub fn reserve_for_handoff(
         self,
         double: bool,
         blocked: &mut bool,
+        allocated: &Arc<AtomicBool>,
         choose: impl Fn(Option<u64>, Option<u64>, u64) -> Option<(usize, u64, u64)>,
     ) -> Result<(usize, Arc<dyn Send + Sync>), String> {
-        self.reserve_planned(double, |sample, live, pending| {
-            let plan = admit(sample, live, pending, double, &choose);
+        self.reserve_planned(double, Some(allocated.clone()), |sample, live, pending, covered| {
+            let plan = admit(sample, live.uncovered(covered), pending, double, &choose);
             *blocked = plan.is_none() && could_fit_after_retirement(sample, live, pending, double, choose);
             plan
         })
     }
 
-    fn reserve_planned(self, double: bool, plan: impl FnOnce(Option<Sample>, Charges, u64) -> Option<Plan>) -> Result<(usize, Arc<dyn Send + Sync>), String> {
-        let _guard = ADMISSION.lock().unwrap_or_else(PoisonError::into_inner);
+    fn reserve_planned(
+        self,
+        double: bool,
+        allocated: Option<Arc<AtomicBool>>,
+        plan: impl FnOnce(Option<Sample>, Charges, u64, u64) -> Option<Plan>,
+    ) -> Result<(usize, Arc<dyn Send + Sync>), String> {
+        let mut leases = ADMISSION.lock().unwrap_or_else(PoisonError::into_inner);
+        leases.retain(|l| l.strong_count() > 0);
+        // Pin completed allocations across the fresh sample. A pending
+        // allocation or a different adapter never earns a credit.
+        let ready: Vec<_> =
+            leases.iter().filter_map(Weak::upgrade).filter(|l| l.adapter == self && l.allocated.as_ref().is_some_and(|v| v.load(Acquire))).collect();
         let sample = self.sample();
-        let (lanes, shared, work, headroom) = plan(sample, Charges::read(), LINK_WORK.load(Relaxed))
+        let covered = sample.map_or(0, |s| covered_by(s.usage, ready.iter().filter_map(|l| Some((l.before?, l.shared)))));
+        let (lanes, shared, work, headroom) = plan(sample, Charges::read(), LINK_WORK.load(Relaxed), covered)
             .ok_or_else(|| format!("GPU budget too small for linked composition (room={:?})", sample.map(Sample::room)))?;
         if double && lanes == 1 {
             LINK_SINGLE.fetch_add(1, Relaxed);
@@ -238,7 +257,31 @@ impl Adapter {
         LINK_ADMISSION_FREE.store(headroom.unwrap_or(0), Relaxed);
         LINK_SHARED.fetch_add(shared, Relaxed);
         LINK_WORK.fetch_add(work, Relaxed);
-        Ok((lanes, Arc::new(Lease { shared, work })))
+        let lease = Arc::new(Lease { shared, work, adapter: self, before: sample.map(|s| s.usage), allocated });
+        leases.push(Arc::downgrade(&lease));
+        Ok((lanes, lease))
+    }
+}
+
+// DXGI reports aggregate usage rather than per-buffer residency. Credit
+// at most the observed growth since each reservation. Overlapping claims
+// cannot spend the same growth twice, even if they started together.
+fn covered_by(usage: u64, ready: impl Iterator<Item = (u64, u64)>) -> u64 {
+    let mut end = 0;
+    let mut covered = 0;
+    for (before, bytes) in ready {
+        let start = before.max(end);
+        if bytes <= usage.saturating_sub(start) {
+            end = start + bytes;
+            covered += bytes;
+        }
+    }
+    covered
+}
+
+impl Charges {
+    fn uncovered(self, covered: u64) -> Self {
+        Self { shared: self.shared.saturating_sub(covered), ..self }
     }
 }
 
@@ -392,6 +435,19 @@ mod tests {
         let mut exhausted = super::Monitor::default();
         assert_eq!(exhausted.limits(64 * MIB, || Some(Sample { budget: MIB, usage: MIB, dedicated: MIB })), (0, 0));
         assert!(exhausted.has_sample());
+    }
+
+    #[test]
+    fn only_observed_growth_credits_completed_handoff_buffers() {
+        let card = Sample { budget: 1024 * MIB, usage: 640 * MIB, dedicated: 1024 * MIB };
+        let live = Charges { shared: 128 * MIB, ..Default::default() };
+        let request = |_: Option<u64>, _: Option<u64>, _| Some((1, 64 * MIB, 128 * MIB));
+        let fits = |covered| super::admit(Some(card), live.uncovered(covered), 32 * MIB, false, request).is_some();
+        let ready = [(512 * MIB, live.shared)];
+        assert!(!fits(super::covered_by(card.usage, std::iter::empty())));
+        assert!(!fits(super::covered_by(512 * MIB, ready.into_iter())));
+        assert!(fits(super::covered_by(card.usage, ready.into_iter())));
+        assert_eq!(super::covered_by(card.usage, ready.into_iter().chain(ready)), live.shared);
     }
 
     #[test]

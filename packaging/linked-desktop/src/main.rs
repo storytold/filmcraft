@@ -37,12 +37,13 @@ fn connect(request: filmcraft::link::Request<'_>) -> Result<Vec<filmcraft::link:
     // allocates any shared images. Startup must never wait for a handoff.
     let background = !matches!(request.operation, Operation::Preview);
     let busy = std::cell::Cell::new(false);
+    let allocated = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let reserve = |frame, buffers: Buffers, export: bool, double: bool| {
         admit_link(
             background,
             cancelled,
             |blocked| {
-                let mut claim = |buffers, double| reserve_buffers(budget, buffers, export, double, blocked);
+                let mut claim = |buffers, double| reserve_buffers(budget, buffers, export, double, blocked, &allocated);
                 if matches!(buffers, Buffers::ParallelForeground { .. }) {
                     RENDERERS
                         .reserve(frame, (request.available_ram)(), |parallel| claim(if parallel { buffers } else { Buffers::Foreground { frame } }, parallel))
@@ -80,6 +81,9 @@ fn connect(request: filmcraft::link::Request<'_>) -> Result<Vec<filmcraft::link:
         }),
     }
     .map_err(|error| if busy.get() { OpenError::Busy(error.to_string()) } else { OpenError::Failed(error.to_string()) })?;
+    // Admission precedes allocation. Only a successful connection can
+    // contribute to usage observed by the next adapter sample.
+    allocated.store(true, std::sync::atomic::Ordering::Release);
     Ok(lanes.into_iter().map(lane::wrap).collect())
 }
 
@@ -154,8 +158,10 @@ fn reserve_buffers(
     export: bool,
     double: bool,
     blocked: &mut bool,
+    allocated: &std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<(usize, std::sync::Arc<dyn Send + Sync>), String> {
-    budget.reserve_for_handoff(double, blocked, |room, storage, active| craft_gpu_link::budget::choose(room, storage, active, buffers, export, double))
+    budget
+        .reserve_for_handoff(double, blocked, allocated, |room, storage, active| craft_gpu_link::budget::choose(room, storage, active, buffers, export, double))
 }
 
 #[test]
@@ -164,20 +170,21 @@ fn export_can_reclaim_unmeasured_preview_memory_only_after_the_last_reader() {
     let adapter = filmcraft::link::LinkAdapter::unmeasured();
     let frame = 1920 * 1080 * 16;
     let ram = RendererMemory::default();
-    let (slots, preview) =
-        ram.reserve(frame, None, |_| reserve_buffers(adapter, Buffers::BufferedPreview { frame, allocation: frame }, false, true, &mut false)).unwrap();
+    let (slots, preview) = ram
+        .reserve(frame, None, |_| reserve_buffers(adapter, Buffers::BufferedPreview { frame, allocation: frame }, false, true, &mut false, &Default::default()))
+        .unwrap();
     assert_eq!(slots, 1);
     let viewer = preview.clone();
     drop(preview);
-    assert!(reserve_buffers(adapter, Buffers::ParallelForeground { frame }, true, true, &mut false).is_err());
-    let oversized = |blocked: &mut bool| reserve_buffers(adapter, Buffers::Foreground { frame: frame * 4 }, true, false, blocked);
+    assert!(reserve_buffers(adapter, Buffers::ParallelForeground { frame }, true, true, &mut false, &Default::default()).is_err());
+    let oversized = |blocked: &mut bool| reserve_buffers(adapter, Buffers::Foreground { frame: frame * 4 }, true, false, blocked, &Default::default());
     assert!(admit_link(true, &|| false, oversized, |_| panic!("permanent refusal retried")).is_err());
     let released = std::cell::Cell::new(false);
     let export = |blocked: &mut bool| {
         ram.reserve(frame, Some(5 << 30), |pair| {
             assert_eq!(pair, released.get());
             let buffers = if pair { Buffers::ParallelForeground { frame } } else { Buffers::Foreground { frame } };
-            reserve_buffers(adapter, buffers, true, pair, blocked)
+            reserve_buffers(adapter, buffers, true, pair, blocked, &Default::default())
         })
     };
     assert!(admit_link(false, &|| false, export, |_| panic!("startup must not wait")).is_err());
