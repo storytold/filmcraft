@@ -383,7 +383,9 @@ fn show_caption_notice(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, la
     app.auto.add_response("export.captions.burn", &burn, label);
     let enabled = burn.clicked();
     if enabled {
+        // The same choice as Burn in the Captions section: the modes are exclusive, so the sidecar goes.
         app.ui.export.settings.burn_captions = true;
+        app.ui.export.settings.caption_sidecar = None;
         ui.ctx().request_repaint();
     }
     enabled

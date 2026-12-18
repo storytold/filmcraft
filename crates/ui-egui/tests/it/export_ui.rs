@@ -141,6 +141,15 @@ fn caption_notices_follow_the_text_that_export_keeps() {
     d.ok("ui.set", json!({"export": {"settings":{"burnCaptions":false,"captionSidecar":"srt"}}}));
     d.frames(3);
     assert!(d.has(warning), "the sidecar holds only the first track");
+    let burn = "Burn Captions Into Video";
+    d.harness.get_by_role_and_label(egui::Role::Button, burn).focus();
+    d.frames(3);
+    d.harness.key_press(egui::Key::Enter);
+    d.frames(3);
+    let settings = &d.app().ui.export.settings;
+    assert!(settings.burn_captions && settings.caption_sidecar.is_none(), "burning replaces the sidecar, as the Captions menu does");
+    d.ok("ui.set", json!({"export": {"settings":{"burnCaptions":false,"captionSidecar":"srt"}}}));
+    d.frames(3);
     d.exec("captions.add", json!({"track": first, "seconds": 3, "durationSeconds": 1, "text": "First track"}));
     d.exec("captions.setTrack", json!({"track": second, "enabled": false}));
     d.frames(3);
