@@ -1,6 +1,33 @@
 # Independent builds and linked GPU verification
 
-FilmCraft PR #6643. The original build checks ran on 16 December UTC and the counter checks on 17 December UTC.
+FilmCraft PR #6643. All dates in UTC.
+
+## Linked playback and export · 18 December 2026
+
+FilmCraft now reuses the GPU bindings for both scratch textures that alternate during composition. Each 60-frame export created eight binding pairs and reused 52. All six MP4 files had the same SHA-256 digest. The checks below establish reuse and output consistency. Build load varied too much to attribute a speed change to this fix.
+
+### Method
+
+Use the combined development build on Windows, GeForce RTX 5090, Vulkan. Open the mixed EffectCraft foreground over video on the shared device. Use Full resolution at 1920 × 1080 and 30 fps. Seek to frames 4, 45, 12, 45 and 0, play to the end and export H.264 twice. Attempt a third export with an invalid composition. Each launch used a separate profile.
+
+Read `playback.excludingEndFrames` to avoid counting the stop at the endpoint as a missed presentation. Count resolve and conversion bindings together using `yuv420BindingBuilds` and `yuv420BindingReuses`. These count recorded draws. Separately check the encoder input count, decoded frame order and the foreground against CPU reference images over decoded source video.
+
+### Recorded runs
+
+| FilmCraft | System CPU during playback | Shown | No refresh | No exact picture | Builds / reuses per export | Export times (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `959ec005f` | 27.74% | 59/59 | 0 | 0 | 60 / 0 | 0.548, 0.596 |
+| `5f15b7a95` | 91.31% | 51/59 | 7 | 1 | 8 / 52 | 1.154, 1.038 |
+| `5f15b7a95` | 32.87% | 59/59 | 0 | 0 | 8 / 52 | 0.756, 0.757 |
+
+- Every export used 60 GPU encoder inputs. Across all six jobs the linked foreground recorded zero EC download bytes and zero FC handoff upload bytes. Source images still required uploads. These are logical payload counters.
+- All six jobs passed the foreground and frame-order checks. Each invalid export was rejected without leaving a nonempty video. The three playback runs recorded zero audio underruns.
+- The first implementation cached only the most recent binding. Compositing swaps the accumulator and backdrop every frame. The replacement keeps bindings only while the matching scratch view and output still belong to the compositor. Replacing a texture at the same size invalidates its binding.
+- A focused test reproduced the missed reuse before the fix. All three targeted tests passed afterward. The GPU library suite passed 87 tests with four existing ignores before the two-view fix. The UI library passed 395 tests. The combined launcher test and strict Clippy passed.
+
+This check used craft-libs `51dcd2a10b`. The host charges each live renderer once and keeps its reservation through teardown, GPU completion and the last reader. The earlier 17 December checks below describe the budget policy.
+
+Standalone release builds were cancelled during optimization because the workstation was busy. No standalone release timing is available from this session. Earlier standalone results use development builds. AMD and Intel validation remains open.
 
 ## Shared GPU budget and native desktop handoff · 17 December 2026
 
