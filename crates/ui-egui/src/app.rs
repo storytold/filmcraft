@@ -526,6 +526,8 @@ impl FilmcraftApp {
         // A panic in one panel must not close the app (losing unsaved work) or leave a blank
         // window: catch it, keep the session, and say what happened.
         let draw = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ui)));
+        self.monitor_stats.program.finish_pass(draw.is_err(), ctx.will_discard());
+        self.monitor_stats.source.finish_pass(draw.is_err(), ctx.will_discard());
         // Docked, detached and fullscreen monitors all request their pictures
         // inside frame(). A closed tab has no monitor call to cancel its work.
         #[cfg(not(target_arch = "wasm32"))]

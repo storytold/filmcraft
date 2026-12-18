@@ -171,7 +171,7 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     // while playing, which way: frames on the other side of the playhead are not due yet
     let dir = playing.then(|| play_direction(speed));
     #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
-    let paused_for_export = app.gpu.as_ref().is_some_and(|g| g.link.suspended());
+    let paused_for_export = which == Which::Program && app.gpu.as_ref().is_some_and(|g| g.link.suspended());
     #[cfg(any(target_arch = "wasm32", not(feature = "linked-preview")))]
     let paused_for_export = false;
     #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]

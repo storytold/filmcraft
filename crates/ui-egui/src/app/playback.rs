@@ -304,14 +304,15 @@ impl FilmcraftApp {
                 // A pass is open on every normal play, even with no armed lanes.
                 && self.session.mixrec.gestures.is_empty()
                 && !self.session.mcrec.active()
+                && !self.playback.hidden
+                && crate::panels::monitor_view::uses_gpu_compositor(self, crate::panels::monitor::Which::Program, &self.ui.program)
                 && let Some(g) = self.gpu.as_mut()
         {
             #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
             if g.link.active() || g.link.suspended() {
                 return g.link.picture_time(before, t, rate);
             }
-            if !self.playback.hidden
-                && rate.frames_between(before, t) == 2
+            if rate.frames_between(before, t) == 2
                 && let Some(worker) = &g.worker
                 && let Some(shown) = self.program_shown
                 && shown.frame == rate.frame_at(before)

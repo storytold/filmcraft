@@ -11,6 +11,7 @@ use crate::{FilmcraftApp, FrameKey};
 /// Matching the monitor texture is a submission proxy, not a display fence.
 #[derive(Default)]
 pub(crate) struct PictureStats {
+    requested: bool,
     key: Option<FrameKey>,
     pending: Option<web_time::Instant>,
     requests: u64,
@@ -24,11 +25,20 @@ pub(crate) struct PictureStats {
 
 impl PictureStats {
     pub(crate) fn request(&mut self, key: FrameKey) {
+        self.requested = true;
         if self.key != Some(key) {
             self.requests += 1;
             self.superseded += u64::from(self.pending.is_some());
             self.key = Some(key);
             self.pending = Some(web_time::Instant::now());
+        }
+    }
+
+    pub(crate) fn finish_pass(&mut self, failed: bool, discarded: bool) {
+        let requested = std::mem::take(&mut self.requested);
+        if failed || (!discarded && !requested) {
+            self.key = None;
+            self.superseded += u64::from(self.pending.take().is_some());
         }
     }
 
@@ -212,4 +222,23 @@ pub fn stats(app: &FilmcraftApp) -> Value {
     v["ui"] = json!({"fps": app.fps, "frameMs": if app.fps > 0.0 { 1000.0 / app.fps as f64 } else { 0.0 }});
     v["process"] = json!({"cpuS": crate::frames::process_cpu_time().map(|d| d.as_secs_f64())});
     v
+}
+
+#[test]
+fn picture_request_expires_when_monitor_closes_or_draw_fails() {
+    let key = FrameKey { target: crate::frames::Target::Sequence(filmcraft_project::ItemId(1)), frame: 1, size: 1000, revision: 1, draft: false };
+    let mut stats = PictureStats::default();
+    stats.request(key);
+    stats.finish_pass(false, false);
+    stats.finish_pass(false, true);
+    assert!(stats.pending.is_some());
+    stats.finish_pass(false, false);
+    assert!(stats.pending.is_none());
+    stats.request(key);
+    stats.finish_pass(true, false);
+    assert!(stats.pending.is_none());
+    stats.request(key);
+    stats.picture(Some(key));
+    assert_eq!(stats.matched, 1);
+    assert_eq!(stats.superseded, 2);
 }

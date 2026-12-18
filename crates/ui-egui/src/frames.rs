@@ -758,7 +758,7 @@ pub struct FrameServer {
     shared: Arc<Shared>,
     plan_prefetch_budget: OnceLock<fn() -> usize>,
     prediction_bytes: Arc<AtomicUsize>,
-    exporting: AtomicBool,
+    exporting: Mutex<bool>,
     pub pool: Arc<MediaPool>,
     pub services: Arc<dyn Services>,
     pub previews: Arc<PreviewStore>,
@@ -945,8 +945,19 @@ impl FrameServer {
         }
     }
 
+    /// Linearize admission with export priority, without holding the gate during GPU work.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn admit_prediction(&self, bytes: usize) -> bool {
+        let exporting = self.exporting.lock().unwrap_or_else(PoisonError::into_inner);
+        if *exporting {
+            return false;
+        }
+        self.prediction_bytes.store(bytes, Ordering::Release);
+        true
+    }
+
     pub(crate) fn playback_budget(&self) -> usize {
-        if self.exporting.load(Ordering::Acquire) {
+        if *self.exporting.lock().unwrap_or_else(PoisonError::into_inner) {
             return 0;
         }
         let (held, limit) = self.cache_usage();
@@ -961,7 +972,8 @@ impl FrameServer {
     /// Keep the displayed frame. Release speculative decoder references when
     /// export takes priority, even if the Program panel is currently hidden.
     pub(crate) fn export_priority(&self, active: bool, shown: Option<FrameKey>) -> bool {
-        if self.exporting.swap(active, Ordering::AcqRel) == active || !active {
+        let was_active = std::mem::replace(&mut *self.exporting.lock().unwrap_or_else(PoisonError::into_inner), active);
+        if was_active == active || !active {
             return false;
         }
         self.stop_prefetch();
@@ -1056,7 +1068,7 @@ impl FrameServer {
             shared,
             plan_prefetch_budget: OnceLock::new(),
             prediction_bytes: Arc::default(),
-            exporting: AtomicBool::new(false),
+            exporting: Mutex::new(false),
             pool,
             services,
             previews,
@@ -1225,6 +1237,10 @@ impl FrameServer {
     }
 
     fn request_job(&self, request: FrameRequest<'_>) {
+        self.request_job_keeping(request, |_| false);
+    }
+
+    fn request_job_keeping(&self, request: FrameRequest<'_>, keep: impl Fn(&FrameKey) -> bool) {
         let FrameRequest { key, time, scale, project, priority: prio, prefetch, scrub, mut catch_up, view, shown } = request;
         let hit = || self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_hits += 1;
         let cached = {
@@ -1278,7 +1294,7 @@ impl FrameServer {
             q.retain(|j| !(j.key != key && j.prio == 0 && !j.prefetch && same_view((&key, view), (&j.key, j.view))));
             self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).replaced += waiting.saturating_sub(q.len()) as u64;
             for (k, c, prefetch, v) in running.iter() {
-                if !prefetch && same_view((&key, view), (k, *v)) && k.frame != key.frame {
+                if !prefetch && same_view((&key, view), (k, *v)) && k.frame != key.frame && !keep(k) {
                     c.store(true, Ordering::Relaxed);
                 }
             }
@@ -1341,28 +1357,33 @@ impl FrameServer {
             prefetch_depth(speed)
         };
         let distance = |count: i64| lead.saturating_add((count - 1).saturating_mul(stride)).saturating_mul(step);
-        let (ahead, ready) = if !preroll && matches!(key.target, Target::SequencePlan(..)) {
-            let remaining = if dir > 0 { last.saturating_sub(key.frame) } else { key.frame };
-            let span = distance(requested).min(remaining);
-            self.plan_prefetch_depth(key, dir, step, span, requested)
-        } else {
-            (requested, 0)
-        };
+        let remaining = if dir > 0 { last.saturating_sub(key.frame) } else { key.frame };
+        let candidates = (1..=requested).take_while(|&n| distance(n) <= remaining).count() as i64;
+        let planning = !preroll && matches!(key.target, Target::SequencePlan(..));
+        let (ahead, ready) = if planning { self.plan_prefetch_depth(key, dir, step, distance(requested).min(remaining), candidates) } else { (candidates, 0) };
+        // With no predictions a slow plan is the only picture that can arrive.
+        // Retain already claimed work only while the monitor can still use it.
+        let lag = if planning && ahead == 0 && lead > 1 { self.plan_lookback(key.target, rate.as_f64()) } else { 0 };
+        let keep =
+            |k: &FrameKey| lag > 0 && *k == (FrameKey { frame: k.frame, ..key }) && (1..=lag).contains(&key.frame.saturating_sub(k.frame).saturating_mul(dir));
         let now = rate.tick_of(key.frame);
         if lead <= 1 || ahead == 0 {
             // the frame due now; once the clock runs, the frames before it are late
-            self.request_job(FrameRequest {
-                key,
-                time: now,
-                scale,
-                project,
-                priority: 0,
-                prefetch: false,
-                scrub: false,
-                catch_up: (!preroll && dir > 0).then_some(Tick::ZERO),
-                view: 0,
-                shown: true,
-            });
+            self.request_job_keeping(
+                FrameRequest {
+                    key,
+                    time: now,
+                    scale,
+                    project,
+                    priority: 0,
+                    prefetch: false,
+                    scrub: false,
+                    catch_up: (!preroll && dir > 0).then_some(Tick::ZERO),
+                    view: 0,
+                    shown: true,
+                },
+                keep,
+            );
         }
         // The budget scan already saw cached GPU plans. Skip their extra
         // cache and stats locks, but always retry misses and retire stale jobs.
@@ -1433,6 +1454,7 @@ impl FrameServer {
             |k, prefetch| k.target != target || (compatible(k, prefetch) && k.revision == rev && wanted(k, 0)),
             |k, prefetch| {
                 k.target != target
+                    || (!prefetch && keep(k))
                     || (compatible(k, prefetch) && k.revision.saturating_add(PLAYING_REVISION_LAG) >= rev && k.revision <= rev && wanted(k, behind))
             },
         );
@@ -2526,9 +2548,13 @@ mod tests {
         assert!(fs.get_plan(&key(4)).is_none());
         fs.prediction_bytes.store(0, std::sync::atomic::Ordering::Release);
         assert_eq!(fs.playback_budget(), 0);
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(!fs.admit_prediction(1));
         assert!(fs.get_plan(&key(1)).is_some());
         assert!(fs.get_plan(&key(2)).is_none());
         assert!(!fs.export_priority(false, None));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(fs.admit_prediction(1));
         assert!(fs.plan_prefetch_depth(key(1), 1, 1, 4, 3).0 > 0);
     }
 
@@ -2558,6 +2584,47 @@ mod tests {
             schedule();
             assert!(requested(1) && requested(2), "same playhead must retry evicted and cancelled predictions");
         }
+    }
+
+    #[test]
+    fn slow_plan_requests_due_picture_at_either_end_of_playback() {
+        use filmcraft_render::plan::DeviceCaps;
+        use filmcraft_time::FrameRate;
+        let s = filmcraft_engine::Session::default();
+        for (frame, speed) in [(58, 1.0), (1, -1.0)] {
+            let fs = super::FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+            *fs.shared.render_cost.lock().unwrap() = 0.5;
+            let key = FrameKey { target: Target::SequencePlan(ItemId(1), DeviceCaps::ALL), frame, size: 1000, revision: 1, draft: false };
+            fs.schedule_playback_window(key, FrameRate::FPS_24, 1.0, &s.project, super::PlaybackWindow { speed, preroll: false, last: 59 });
+            assert!(fs.shared.queue.lock().unwrap().iter().any(|j| j.key == key && !j.prefetch));
+        }
+    }
+
+    #[test]
+    fn slow_plan_survives_continuous_playback_without_prefetch_but_not_a_seek() {
+        use filmcraft_render::plan::DeviceCaps;
+        use filmcraft_time::FrameRate;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let s = filmcraft_engine::Session::default();
+        let fs = super::FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let rate = FrameRate::FPS_24;
+        let key = |frame| FrameKey { target: Target::SequencePlan(ItemId(1), DeviceCaps::ALL), frame, size: 1000, revision: 1, draft: false };
+        fs.set_plan_prefetch_budget(|| 0);
+        *fs.shared.render_cost.lock().unwrap() = 0.5;
+        let cancel = Arc::new(AtomicBool::new(false));
+        fs.shared.in_flight.lock().unwrap().push((key(10), cancel.clone(), false, 0));
+        for frame in [11, 12] {
+            fs.schedule_playback(key(frame), rate, 1.0, &s.project, 1.0, false);
+            assert!(!cancel.load(Ordering::Relaxed));
+            let queue = fs.shared.queue.lock().unwrap();
+            assert_eq!(queue.len(), 1);
+            assert!(queue.iter().all(|j| j.key == key(frame) && !j.prefetch));
+        }
+        fs.request(key(20), rate.tick_of(20), 1.0, &s.project, 0);
+        assert!(cancel.load(Ordering::Relaxed));
     }
 
     #[test]

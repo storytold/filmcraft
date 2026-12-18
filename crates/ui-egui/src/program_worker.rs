@@ -118,7 +118,7 @@ impl<T> State<T> {
             return Some(deadline.duration_since(now));
         }
         self.extra += 1;
-        self.deadline = deadline.checked_add(interval);
+        self.deadline = now.checked_add(interval);
         Some(Duration::ZERO)
     }
 
@@ -354,11 +354,10 @@ fn render_one(shared: &Shared, source: &Weak<FrameServer>, compositor: &mut GpuC
         }
         // Keep at least half the allowance for decoding and the current frame.
         // Re-evaluate on the next clock step as ready pictures leave the queue.
-        if bytes > budget / 2 {
+        if bytes > budget / 2 || !frames.admit_prediction(bytes) {
             state.counts.rejected += 1;
             return false;
         }
-        frames.prediction_charge().store(bytes, Ordering::Release);
         state.counts.peak_bytes = state.counts.peak_bytes.max(bytes);
     }
     drop(frames);
@@ -510,7 +509,7 @@ mod tests {
             let mut state = State::default();
             let start = Window { interval: Some(Duration::from_millis(33)), last, ..at(10) };
             state.advance(Some(start));
-            let now = state.deadline.unwrap() + Duration::from_secs(5);
+            let mut now = state.deadline.unwrap() + Duration::from_secs(5);
             for _ in 0..=start.depth {
                 while let Some((generation, key)) = state.next(None) {
                     assert!(key.frame <= last && key.frame <= start.due.frame + i64::from(start.depth) * 2);
@@ -519,6 +518,13 @@ mod tests {
                 if state.next_wake(now).is_none() {
                     break;
                 }
+                if let Some((generation, key)) = state.next(None) {
+                    assert!(key.frame <= last && key.frame <= start.due.frame + i64::from(start.depth) * 2);
+                    state.publish(generation, key, key.frame);
+                    // A late decode must not release several predictions in a burst.
+                    assert!(state.next_wake(now).is_none_or(|delay| !delay.is_zero()));
+                }
+                now += start.interval.unwrap();
             }
             assert!(state.next_wake(now).is_none());
             assert!(state.counts.extended_ready > 0);

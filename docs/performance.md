@@ -7,9 +7,11 @@ and `.md` (options and sections: [testing.md](testing.md) §5). Agents read live
 ## Comparing Program playback through a natural stop
 
 Read `perf.stats.playback.excludingEndFrames` after playback stops. Use
-`shown / (shown + dropped)` for the positions before the final scheduled frame of each
-completed pass. Report an empty sample if the denominator is zero. The same rule applies
-whether the monitor showed that frame during playback or only painted it after stopping.
+`shown / (shown + dropped)` for all measured positions minus measured endpoints.
+After a loop, this includes interior positions from a partially played next pass.
+For whole-pass comparisons, stop at a natural endpoint before the next pass starts.
+Report an empty sample if the denominator is zero. The same rule applies whether
+the monitor displayed the endpoint during playback or only painted it after stopping.
 A gap spanning several positions still counts every earlier miss. The two drop counters
 separate intervals without a refresh from refreshed intervals without an exact picture.
 
