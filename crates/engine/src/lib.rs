@@ -662,7 +662,14 @@ pub enum Event {
 /// `importId` returns their result without importing them again.
 pub(crate) struct ImportProgress {
     pub(crate) epoch: u64,
-    pub(crate) completed: std::collections::HashMap<String, Value>,
+    pub(crate) completed: std::collections::HashMap<(String, usize), Value>,
+}
+
+/// A `file.import` replacement attempt, bound to the document epoch it started in.
+#[derive(Clone, Copy)]
+pub(crate) struct ReplaceImportAttempt {
+    pub(crate) epoch: u64,
+    pub(crate) installed: bool,
 }
 
 pub struct Session {
@@ -687,7 +694,7 @@ pub struct Session {
     pub(crate) import_progress: std::collections::HashMap<String, ImportProgress>,
     /// `importId` → document epoch a `file.import` with `replace` installed. A retry in that
     /// epoch reuses the installed project; another epoch rejects the stale retry.
-    pub(crate) replace_imports: std::collections::HashMap<String, u64>,
+    pub(crate) replace_imports: std::collections::HashMap<String, ReplaceImportAttempt>,
     /// Per media item: how many attach/detach edits changed its media source, so queued UI work
     /// can tell a media edit from fields that changed and changed back.
     media_edits: std::collections::HashMap<filmcraft_project::ItemId, u64>,

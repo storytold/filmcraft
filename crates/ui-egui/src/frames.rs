@@ -143,6 +143,8 @@ struct Job {
     /// zero for the frame due now), so a decoder catching up may skip pictures only late frames
     /// need (`filmcraft_media::cancel::with_catch_up`).
     catch_up: Option<Tick>,
+    /// Queued by playback scheduling: this job may use the catch-up deinterlace shortcut.
+    playback: bool,
     time: Tick,
     /// Output scale relative to the target's frame size.
     scale: f32,
@@ -359,7 +361,7 @@ impl filmcraft_media::MediaSource for TimedSource {
     }
     /// The inner source's unturned frame, timed like [`Self::video_frame`].
     fn video_frame_unturned(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<(Arc<filmcraft_frame::VideoFrame>, u8)> {
-        timed_source(|| self.0.video_frame_unturned(req))
+        timed_source_of(Some(self.1), || self.0.video_frame_unturned(req))
     }
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
         self.0.audio(start, frames, sample_rate)
@@ -422,6 +424,8 @@ pub struct PlanRead {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Provisional {
     data_generation: u64,
+    /// The result used the playback catch-up shortcut and is not a full-quality paused result.
+    catch_up: bool,
 }
 
 /// A GPU frame plan with its layers' texel conversions already done (off the UI thread).
@@ -501,8 +505,8 @@ impl PlanCache {
     /// Publish a plan built with an optional neighbour still loading. A new render after a
     /// media-data notification publishes its result even when the last deferred read reports the
     /// same progress: another layer may have improved.
-    fn insert_provisional(&mut self, k: FrameKey, p: GpuPlan, data_generation: u64) {
-        self.insert_entry(k, p, Some(Provisional { data_generation }));
+    fn insert_provisional(&mut self, k: FrameKey, p: GpuPlan, data_generation: u64, catch_up: bool) {
+        self.insert_entry(k, p, Some(Provisional { data_generation, catch_up }));
     }
 }
 
@@ -631,8 +635,8 @@ impl Cache {
     /// Publish an image drawn with an optional neighbour still loading. A new render after a
     /// media-data notification publishes its result even when the last deferred read reports the
     /// same progress: another layer may have improved.
-    fn insert_provisional(&mut self, k: FrameKey, v: Arc<Rgba>, data_generation: u64) {
-        self.insert_entry(k, v, Some(Provisional { data_generation }));
+    fn insert_provisional(&mut self, k: FrameKey, v: Arc<Rgba>, data_generation: u64, catch_up: bool) {
+        self.insert_entry(k, v, Some(Provisional { data_generation, catch_up }));
     }
 
     /// Back down to 80% of the budget, oldest first, once past it; the frames on screen are kept
@@ -1077,7 +1081,7 @@ impl FrameServer {
     }
 
     /// A media fetch made progress or settled: provisional fallbacks become eligible to retry.
-    pub fn media_data_arrived(&self) {
+    pub fn media_data_arrived() {
         DATA_GENERATION.fetch_add(1, Ordering::Release);
     }
 
@@ -1155,6 +1159,13 @@ impl FrameServer {
         let FrameRequest { key, time, scale, project, priority: prio, prefetch, scrub, mut catch_up, view, shown } = request;
         let hit = || self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_hits += 1;
         let data_generation = data_generation();
+        // Playback scheduling asks for forward catch-up with scrub false; a paused or scrubbed
+        // foreground request must ignore a reduced catch-up result and render at full quality.
+        let playback = !scrub && catch_up.is_some();
+        let accepts = |p: Option<Provisional>| match p {
+            None => true,
+            Some(p) => p.data_generation == data_generation && (!p.catch_up || playback),
+        };
         let cached = {
             let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
             c.drop_stopped(Instant::now());
@@ -1164,17 +1175,9 @@ impl FrameServer {
             if shown && !prefetch {
                 c.show(key);
             }
-            c.map.get(&key).is_some_and(|e| e.provisional.is_none_or(|p| p.data_generation == data_generation))
+            c.map.get(&key).is_some_and(|e| accepts(e.provisional))
         };
-        let cached = cached
-            || self
-                .shared
-                .plans
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .map
-                .get(&key)
-                .is_some_and(|e| e.provisional.is_none_or(|p| p.data_generation == data_generation));
+        let cached = cached || self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.get(&key).is_some_and(|e| accepts(e.provisional));
         if cached && !scrub {
             hit();
             return;
@@ -1233,6 +1236,7 @@ impl FrameServer {
                 self.shared.cv.notify_one();
             }
             j.prefetch &= prefetch;
+            j.playback &= playback;
             // the playhead only moves on: the newest (smallest) margin
             j.catch_up = match (j.catch_up, catch_up) {
                 (Some(a), Some(b)) => Some(a.min(b)),
@@ -1243,7 +1247,19 @@ impl FrameServer {
             return;
         }
         self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_misses += 1;
-        q.push_back(Job { key, queued: Instant::now(), cancel: Default::default(), prefetch, catch_up, time, scale, project: project.clone(), prio, view });
+        q.push_back(Job {
+            key,
+            queued: Instant::now(),
+            cancel: Default::default(),
+            prefetch,
+            catch_up,
+            playback,
+            time,
+            scale,
+            project: project.clone(),
+            prio,
+            view,
+        });
         drop(q);
         self.shared.cv.notify_one();
     }
@@ -1457,7 +1473,7 @@ impl FrameServer {
                 .unwrap_or_else(PoisonError::into_inner)
                 .map
                 .get(key)
-                .is_some_and(|e| e.provisional.is_some_and(|p| p.data_generation == data_generation)),
+                .is_some_and(|e| e.provisional.is_some_and(|p| p.data_generation == data_generation && !p.catch_up)),
             _ => self
                 .shared
                 .done
@@ -1465,7 +1481,7 @@ impl FrameServer {
                 .unwrap_or_else(PoisonError::into_inner)
                 .map
                 .get(key)
-                .is_some_and(|e| e.provisional.is_some_and(|p| p.data_generation == data_generation)),
+                .is_some_and(|e| e.provisional.is_some_and(|p| p.data_generation == data_generation && !p.catch_up)),
         }
     }
 
@@ -1710,51 +1726,55 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
     let mut loading = false;
     let preview = filmcraft_media::cancel::with_cancel(&job.cancel, || {
         filmcraft_media::cancel::with_catch_up(job.catch_up, || {
-            filmcraft_media::cancel::with_draft(job.key.draft, || {
-                filmcraft_media::cancel::with_background(is_background(job), || {
-                    if job.cancel.load(Ordering::Relaxed) {
-                        return false;
-                    }
-                    if let Target::SequencePlan(seq, caps) = job.key.target {
-                        let (plan, pv) = plan_job(job, seq, caps, pool, services, previews);
-                        // Required reads still loading mean nothing usable yet. An optional
-                        // neighbour deferred instead leaves a usable spatial fallback: publish
-                        // it provisionally so the monitor can show it, and replace it when the
-                        // neighbour arrives.
-                        loading = filmcraft_media::pending::take();
-                        let optional = filmcraft_media::optional::take_deferred_state();
-                        if !loading && !job.cancel.load(Ordering::Relaxed) {
-                            // Convert texels for upload here, not on the UI thread when the frame is shown.
-                            let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
-                            if !job.cancel.load(Ordering::Relaxed) {
-                                let data_generation = data_generation();
-                                let mut plans = sh.plans.lock().unwrap_or_else(PoisonError::into_inner);
-                                if optional.is_active() {
-                                    plans.insert_provisional(job.key, GpuPlan { plan, prepared }, data_generation);
-                                } else {
-                                    plans.insert(job.key, GpuPlan { plan, prepared });
+            filmcraft_media::cancel::with_playback(job.playback, || {
+                filmcraft_media::cancel::with_draft(job.key.draft, || {
+                    filmcraft_media::cancel::with_background(is_background(job), || {
+                        if job.cancel.load(Ordering::Relaxed) {
+                            return false;
+                        }
+                        if let Target::SequencePlan(seq, caps) = job.key.target {
+                            let (plan, pv) = plan_job(job, seq, caps, pool, services, previews);
+                            // Required reads still loading mean nothing usable yet. An optional
+                            // neighbour deferred instead leaves a usable spatial fallback: publish
+                            // it provisionally so the monitor can show it, and replace it when the
+                            // neighbour arrives.
+                            loading = filmcraft_media::pending::take();
+                            let optional = filmcraft_media::optional::take_deferred_state();
+                            if !loading && !job.cancel.load(Ordering::Relaxed) {
+                                // Convert texels for upload here, not on the UI thread when the frame is shown.
+                                let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
+                                if !job.cancel.load(Ordering::Relaxed) {
+                                    let data_generation = data_generation();
+                                    let catch_up = job.playback && job.catch_up.is_some();
+                                    let mut plans = sh.plans.lock().unwrap_or_else(PoisonError::into_inner);
+                                    if optional.is_active() || catch_up {
+                                        plans.insert_provisional(job.key, GpuPlan { plan, prepared }, data_generation, catch_up);
+                                    } else {
+                                        plans.insert(job.key, GpuPlan { plan, prepared });
+                                    }
                                 }
+                                loading = optional.is_active();
                             }
-                            loading = optional.is_active();
-                        }
-                        pv
-                    } else {
-                        let result = render_job(job, pool, services, previews);
-                        loading = filmcraft_media::pending::take();
-                        let optional = filmcraft_media::optional::take_deferred_state();
-                        let Some((img, pv)) = result else { return false };
-                        if !loading && !job.cancel.load(Ordering::Relaxed) {
-                            let data_generation = data_generation();
-                            let mut done = sh.done.lock().unwrap_or_else(PoisonError::into_inner);
-                            if optional.is_active() {
-                                done.insert_provisional(job.key, Arc::new(img), data_generation);
-                            } else {
-                                done.insert(job.key, Arc::new(img));
+                            pv
+                        } else {
+                            let result = render_job(job, pool, services, previews);
+                            loading = filmcraft_media::pending::take();
+                            let optional = filmcraft_media::optional::take_deferred_state();
+                            let Some((img, pv)) = result else { return false };
+                            if !loading && !job.cancel.load(Ordering::Relaxed) {
+                                let data_generation = data_generation();
+                                let catch_up = job.playback && job.catch_up.is_some();
+                                let mut done = sh.done.lock().unwrap_or_else(PoisonError::into_inner);
+                                if optional.is_active() || catch_up {
+                                    done.insert_provisional(job.key, Arc::new(img), data_generation, catch_up);
+                                } else {
+                                    done.insert(job.key, Arc::new(img));
+                                }
+                                loading = optional.is_active();
                             }
-                            loading = optional.is_active();
+                            pv
                         }
-                        pv
-                    }
+                    })
                 })
             })
         })
@@ -2635,6 +2655,7 @@ mod tests {
             cancel: Default::default(),
             prefetch: false,
             catch_up: None,
+            playback: false,
             time: filmcraft_time::Tick::ZERO,
             scale: 0.1,
             project: Arc::new(filmcraft_project::Project::new("Tiles")),
@@ -2671,6 +2692,7 @@ mod tests {
             cancel: Default::default(),
             prefetch: false,
             catch_up: None,
+            playback: false,
             time: filmcraft_time::Tick::ZERO,
             scale: 0.1,
             project: Arc::new(filmcraft_project::Project::new("Frames")),

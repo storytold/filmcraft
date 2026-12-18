@@ -290,7 +290,7 @@ pub struct MediaPool {
     /// is dropped (as every project open drops the one it replaces) would never free the file
     /// sources and decoders still in its cache.
     sources: Arc<RwLock<Sources>>,
-    proxies: RwLock<HashMap<ItemId, (String, SharedSource, String)>>,
+    proxies: RwLock<HashMap<ItemId, (String, u64, SharedSource, String)>>,
     offline: Arc<RwLock<HashMap<ItemId, Option<OfflineStatus>>>>,
     use_proxies: AtomicBool,
     /// Per monitor item: the failing source, its media root and root generation (see
@@ -786,8 +786,9 @@ impl MediaPool {
             return self.proxy_source(root, path, m, services);
         }
         let key = proxy_cache_key(path, m);
+        let generation = self.generation(root);
         let proxies = self.proxies.read().unwrap_or_else(PoisonError::into_inner);
-        proxies.get(&root).filter(|(cached, ..)| *cached == key).map(|(_, src, _)| src.clone())
+        proxies.get(&root).filter(|(cached, cached_generation, ..)| *cached == key && *cached_generation == generation).map(|(_, _, src, _)| src.clone())
     }
 
     /// Whether [`DAMAGED_AFTER`] of `item`'s video frames failed in a row for the source shown by
@@ -923,8 +924,10 @@ impl MediaPool {
         if let Some(path) = proxy_in_use(media, self.use_proxies())
             && self.proxy_source(root, path, media, services).is_some()
             && let key = proxy_cache_key(path, media)
-            && let Some((cached, _, audio_path)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&root)
+            && let generation = self.generation(root)
+            && let Some((cached, cached_gen, _, audio_path)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&root)
             && *cached == key
+            && *cached_gen == generation
         {
             return self.follow(audio_path).ok();
         }
@@ -944,8 +947,10 @@ impl MediaPool {
         let (root, media, _) = p.resolve_media(item)?;
         if let Some(path) = proxy_in_use(media, self.use_proxies()) {
             let key = proxy_cache_key(path, media);
-            if let Some((cached, _, audio_path)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&root)
+            let generation = self.generation(root);
+            if let Some((cached, cached_gen, _, audio_path)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&root)
                 && *cached == key
+                && *cached_gen == generation
             {
                 return Some((src, self.follow(audio_path).unwrap_or_else(|_| audio_path.clone())));
             }
@@ -1190,8 +1195,10 @@ impl MediaPool {
 
     fn proxy_source(&self, item: ItemId, path: &str, m: &MediaClip, services: &dyn Services) -> Option<SharedSource> {
         let key = proxy_cache_key(path, m);
-        if let Some((k, s, _)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
+        let seen = self.generation(item);
+        if let Some((k, generation, s, _)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
             && *k == key
+            && *generation == seen
         {
             return Some(s.clone());
         }
@@ -1218,7 +1225,10 @@ impl MediaPool {
                     path.to_string()
                 };
                 let src: SharedSource = Arc::new(ProxySource { proxy: s, info: m.info.clone(), audio_from });
-                self.proxies.write().unwrap_or_else(PoisonError::into_inner).insert(item, (key, src.clone(), audio_path));
+                if self.generation(item) != seen {
+                    return None;
+                }
+                self.proxies.write().unwrap_or_else(PoisonError::into_inner).insert(item, (key, seen, src.clone(), audio_path));
                 Some(src)
             }
             Err(e) => {

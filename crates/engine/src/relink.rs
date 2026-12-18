@@ -699,12 +699,16 @@ pub fn search(s: &Session, p: &Value) -> Result<Value> {
                 continue;
             }
             for f in paths {
-                if let Ok(mut c) = check_candidate(s, id, &f.to_string_lossy(), &o) {
-                    // results are listed, not played: holding every candidate's decoder (and a
-                    // decoded still for each alias of one image) kept them all in memory;
-                    // relinking reopens the chosen file
-                    c.source = None;
-                    cands.push(c);
+                match check_candidate(s, id, &f.to_string_lossy(), &o) {
+                    Ok(mut c) => {
+                        // results are listed, not played: holding every candidate's decoder (and a
+                        // decoded still for each alias of one image) kept them all in memory;
+                        // relinking reopens the chosen file
+                        c.source = None;
+                        cands.push(c);
+                    }
+                    Err(e) if e.to_string().contains(crate::media_pool::STILL_LOADING) => return Err(e),
+                    Err(_) => {}
                 }
             }
         }

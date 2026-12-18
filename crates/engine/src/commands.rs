@@ -1284,6 +1284,7 @@ fn completed_current(s: &Session, part: &Value) -> bool {
         .collect();
     ids.extend(part.get("imageSequences").and_then(Value::as_array).into_iter().flatten().filter_map(|q| q.get("item").and_then(Value::as_u64)));
     for d in part.get("documents").and_then(Value::as_array).into_iter().flatten() {
+        ids.extend(d.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64));
         if let Some(track) = d.get("track").and_then(Value::as_u64) {
             let Some(seq) = d.get("sequence").and_then(Value::as_u64).and_then(|id| s.project.sequence(ItemId(id))) else { return false };
             if seq.caption_track(TrackId(track)).is_none() {
@@ -1318,7 +1319,7 @@ fn completed_current(s: &Session, part: &Value) -> bool {
 
 /// A path this import attempt committed, with the item ids and caption tracks whose lifetimes
 /// must be recorded after the command's own synchronous edits (ingest, relinks).
-type PendingCompletion = (String, Value, Vec<u64>, Vec<(u64, u64)>);
+type PendingCompletion = (String, usize, Value, Vec<u64>, Vec<(u64, u64)>);
 
 /// Everything one imported path (or a completed path replayed from a deferred import) contributed.
 #[derive(Default)]
@@ -1358,8 +1359,8 @@ impl PathImport {
     }
 }
 
-fn record_completed_imports(s: &Session, completed: &mut std::collections::HashMap<String, Value>, pending: Vec<PendingCompletion>) {
-    for (path, mut part, ids, tracks) in pending {
+fn record_completed_imports(s: &Session, completed: &mut std::collections::HashMap<(String, usize), Value>, pending: Vec<PendingCompletion>) {
+    for (path, occurrence, mut part, ids, tracks) in pending {
         let mut lifetimes = serde_json::Map::new();
         for id in ids {
             lifetimes.insert(id.to_string(), json!(s.item_lifetime(ItemId(id))));
@@ -1372,11 +1373,11 @@ fn record_completed_imports(s: &Session, completed: &mut std::collections::HashM
             }
             part["trackLifetimes"] = Value::Object(map);
         }
-        completed.insert(path, part);
+        completed.insert((path, occurrence), part);
     }
 }
 
-fn keep_import_progress(s: &mut Session, owner: Option<&str>, any_deferred: bool, completed: std::collections::HashMap<String, Value>) {
+fn keep_import_progress(s: &mut Session, owner: Option<&str>, any_deferred: bool, completed: std::collections::HashMap<(String, usize), Value>) {
     let Some(owner_id) = owner else { return };
     if any_deferred {
         if !completed.is_empty() {
@@ -1392,14 +1393,21 @@ fn validate_completed_imports(
     s: &mut Session,
     paths: &[String],
     failed: &std::collections::HashSet<String>,
-    completed: &std::collections::HashMap<String, Value>,
+    completed: &std::collections::HashMap<(String, usize), Value>,
     owner: Option<&str>,
 ) -> Result<()> {
+    let mut occurrences: std::collections::HashMap<&String, usize> = std::collections::HashMap::new();
     for path in paths {
+        let occurrence = {
+            let n = occurrences.entry(path).or_insert(0);
+            let o = *n;
+            *n += 1;
+            o
+        };
         if failed.contains(path) {
             continue;
         }
-        if let Some(part) = completed.get(path)
+        if let Some(part) = completed.get(&(path.clone(), occurrence))
             && !completed_current(s, part)
         {
             if let Some(owner_id) = owner {
@@ -1503,10 +1511,13 @@ fn import_buffered_file(s: &mut Session, path: &str, bytes: Vec<u8>, bin: Option
     }
 }
 
-fn completion_of(path: String, part: &PathImport) -> PendingCompletion {
+fn completion_of(path: String, occurrence: usize, part: &PathImport) -> PendingCompletion {
     let mut done_ids = part.ids.clone();
     done_ids.extend(part.sequences.iter().filter_map(Value::as_u64));
     done_ids.extend(part.image_sequences.iter().filter_map(|q| q.get("item").and_then(Value::as_u64)));
+    for d in &part.reports {
+        done_ids.extend(d.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64));
+    }
     let mut done_tracks: Vec<(u64, u64)> = Vec::new();
     for d in &part.reports {
         if let (Some(seq), Some(track)) = (d.get("sequence").and_then(Value::as_u64), d.get("track").and_then(Value::as_u64))
@@ -1523,7 +1534,7 @@ fn completion_of(path: String, part: &PathImport) -> PendingCompletion {
         "imageSequences": part.image_sequences.clone(),
         "presets": part.preset_names.clone(),
     });
-    (path, json_part, done_ids, done_tracks)
+    (path, occurrence, json_part, done_ids, done_tracks)
 }
 
 /// `file.import`'s work on `paths`, with the ingest and transcription they start.
@@ -1560,12 +1571,19 @@ fn import_paths(
     let mut last_deferred: Option<filmcraft_media::pending::Saved> = None;
     let mut pending_completions: Vec<PendingCompletion> = Vec::new();
     let detect = !as_sequence && s.prefs.media.import_image_sequences && paths.len() == 1;
+    let mut occurrences: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for path in paths {
         let tracked_path = path.clone();
+        let occurrence = {
+            let n = occurrences.entry(path.clone()).or_insert(0);
+            let o = *n;
+            *n += 1;
+            o
+        };
         if failed.remove(&path) {
             continue;
         }
-        if let Some(part) = completed.get(&path) {
+        if let Some(part) = completed.get(&(path.clone(), occurrence)) {
             acc.absorb(PathImport::from_completed(part));
             continue;
         }
@@ -1579,7 +1597,7 @@ fn import_paths(
         }
         fresh_ids.extend_from_slice(&imported.ids);
         if imported.committed() && imported.errors.is_empty() && owner.is_some() {
-            pending_completions.push(completion_of(tracked_path, &imported));
+            pending_completions.push(completion_of(tracked_path, occurrence, &imported));
         }
         acc.absorb(imported);
     }
@@ -1600,7 +1618,7 @@ fn finish_import(
     s: &mut Session,
     owner: Option<&str>,
     any_deferred: bool,
-    mut completed: std::collections::HashMap<String, Value>,
+    mut completed: std::collections::HashMap<(String, usize), Value>,
     pending_completions: Vec<PendingCompletion>,
     fresh_ids: Vec<u64>,
     mut acc: PathImport,
@@ -2377,18 +2395,22 @@ fn build() -> Vec<CommandSpec> {
             let mut replace = None;
             if bool_p(p, "replace").unwrap_or(false) {
                 let owner = p.get("importId").and_then(Value::as_str);
-                let installed = owner.and_then(|id| s.replace_imports.get(id).copied());
-                if let Some(epoch) = installed {
-                    if epoch != s.document_epoch {
-                        return Err(EngineError::Other("import canceled: the project changed since this replacement started".into()));
-                    }
-                } else {
+                let attempt = owner.and_then(|id| s.replace_imports.get(id).copied());
+                if let Some(attempt) = attempt
+                    && attempt.epoch != s.document_epoch
+                {
+                    return Err(EngineError::Other("import canceled: the project changed since this replacement started".into()));
+                }
+                if owner.is_some() && attempt.is_none() {
+                    s.replace_imports.insert(owner.unwrap_or_default().to_owned(), crate::ReplaceImportAttempt { epoch: s.document_epoch, installed: false });
+                }
+                if attempt.is_none_or(|a| !a.installed) {
                     replace = Some(preflight_replace_import(s, &paths, owner)?);
                     let name = s.project.name.clone();
                     let replaced = s.execute("file.newProject", json!({ "name": name, "force": bool_p(p, "force").unwrap_or(false) }))?;
                     snapshot = replaced["snapshot"].clone();
                     if let Some(id) = owner {
-                        s.replace_imports.insert(id.to_owned(), s.document_epoch);
+                        s.replace_imports.insert(id.to_owned(), crate::ReplaceImportAttempt { epoch: s.document_epoch, installed: true });
                     }
                 }
             }

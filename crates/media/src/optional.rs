@@ -45,7 +45,6 @@ pub fn read<R>(f: impl FnOnce() -> R) -> R {
     struct Restore {
         active: bool,
         deferral: Option<crate::pending::Saved>,
-        was_pending: bool,
     }
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -55,7 +54,7 @@ pub fn read<R>(f: impl FnOnce() -> R) -> R {
             if let Some(s) = self.deferral.take() {
                 // The scope deferred: what it drew is not the final picture, even though the wait is
                 // not the caller's to retry.
-                if crate::pending::is_set() && !self.was_pending {
+                if crate::pending::is_set() {
                     let available = crate::pending::available_bytes();
                     let requested = crate::pending::requested_chunk();
                     DEFERRED.with(|d| d.set(Deferred { active: true, available, requested }));
@@ -64,8 +63,7 @@ pub fn read<R>(f: impl FnOnce() -> R) -> R {
             }
         }
     }
-    // `was_pending` is evaluated before `save` clears the caller's deferral.
-    let _restore = Restore { active: ACTIVE.with(|a| a.replace(true)), was_pending: crate::pending::is_set(), deferral: Some(crate::pending::save()) };
+    let _restore = Restore { active: ACTIVE.with(|a| a.replace(true)), deferral: Some(crate::pending::save()) };
     f()
 }
 

@@ -258,7 +258,7 @@ fn neighbours(src: &SharedSource, time: Tick) -> (Option<Arc<VideoFrame>>, Optio
     // During catch-up a skipped previous picture is not cached; reading it would fail the
     // decoder's continuation test and re-walk the GOP for a motion reference. Omit it while the
     // current and next pictures still decode forward.
-    let prev = if filmcraft_media::cancel::catch_up().is_some() { None } else { get(f - 1) };
+    let prev = if filmcraft_media::cancel::playback() && filmcraft_media::cancel::catch_up().is_some() { None } else { get(f - 1) };
     (prev, get(f + 1))
 }
 

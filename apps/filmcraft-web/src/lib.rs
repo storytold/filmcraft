@@ -300,9 +300,8 @@ pub async fn start(canvas_id: String, asset_base: Option<String>) -> Result<(), 
                 let mut app = FilmcraftApp::new(session, &ctx)
                     .with_font_source(filmcraft_ui_egui::appearance::FontSource::default().with_fetcher(Arc::new(fonts::BrowserFetcher)));
                 let data_wake = ctx.clone();
-                let data_frames = app.frames.clone();
                 fs::set_on_data(move || {
-                    data_frames.media_data_arrived();
+                    filmcraft_ui_egui::frames::FrameServer::media_data_arrived();
                     data_wake.request_repaint();
                 });
                 app.hooks.request_language_font = Some(Box::new(request_language_font));

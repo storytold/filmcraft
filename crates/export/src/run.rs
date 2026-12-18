@@ -1,5 +1,5 @@
 use super::format::{ExportSettings, Format};
-use super::output::{AudioWriter, Out, OutputIdentity, SharedBuf, output_identity, remove_if_owned, write_output};
+use super::output::{AudioWriter, Out, SharedBuf, write_output};
 use super::still_encode::encode_still_with;
 use super::{
     Arc, ExportError, Exporter, FrameRate, IndexedParallelIterator, IntoParallelIterator, ItemId, Ordering, ParallelIterator, PoisonError, Progress, Project,
@@ -153,26 +153,59 @@ impl StillStager {
         Self { items: Vec::new(), memory_bytes: 0, token, next: 0 }
     }
 
-    fn stage(&mut self, settings: &ExportSettings, path: String, data: Vec<u8>) -> Result<()> {
-        if settings.sink.is_some() {
-            self.memory_bytes = self.memory_bytes.saturating_add(data.len());
-            if self.memory_bytes > MAX_MEMORY_STAGED_STILLS {
-                return Err(ExportError::Unsupported("the image sequence is too large to stage in memory for this output".into()));
+    fn create_temp(&mut self, settings: &ExportSettings, path: &str) -> Result<(std::path::PathBuf, std::fs::File)> {
+        let dir = if settings.sink.is_some() {
+            std::env::temp_dir()
+        } else {
+            let output = std::path::Path::new(path);
+            output.parent().filter(|parent| !parent.as_os_str().is_empty()).map_or_else(|| std::path::PathBuf::from("."), std::path::Path::to_path_buf)
+        };
+        loop {
+            let temp = dir.join(format!(".fcstage-{}-{}-{}.tmp", std::process::id(), self.token, self.next));
+            self.next += 1;
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&temp) {
+                Ok(file) => return Ok((temp, file)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(ExportError::Io(format!("{}: {e}", temp.display()))),
             }
-            self.items.push(StagedStill { path, temp: None, data });
-            return Ok(());
         }
-        let temp = std::path::PathBuf::from(format!("{path}.fcstage-{}-{}.tmp", self.token, self.next));
-        self.next += 1;
+    }
+
+    fn stage_to_temp(&mut self, settings: &ExportSettings, path: String, data: &[u8]) -> Result<()> {
+        let (temp, mut file) = self.create_temp(settings, &path)?;
         let io = |e: std::io::Error| ExportError::Io(format!("{}: {e}", temp.display()));
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp).map_err(io)?;
-        std::io::Write::write_all(&mut file, &data).map_err(io)?;
+        // Register the file before writing so a failed write still removes the partial staging file.
+        self.items.push(StagedStill { path, temp: Some(temp.clone()), data: Vec::new() });
+        std::io::Write::write_all(&mut file, data).map_err(io)?;
         std::io::Write::flush(&mut file).map_err(io)?;
-        self.items.push(StagedStill { path, temp: Some(temp), data: Vec::new() });
         Ok(())
     }
 
-    fn publish(&mut self, settings: &ExportSettings, cancelled: &impl Fn() -> bool, written: &mut Vec<(String, Option<OutputIdentity>)>) -> Result<u64> {
+    fn stage(&mut self, settings: &ExportSettings, path: String, data: Vec<u8>) -> Result<()> {
+        if settings.sink.is_some() && self.memory_bytes.saturating_add(data.len()) <= MAX_MEMORY_STAGED_STILLS {
+            self.memory_bytes += data.len();
+            self.items.push(StagedStill { path, temp: None, data });
+            return Ok(());
+        }
+        if settings.sink.is_some() {
+            // Larger sink sequences spill staged frames to host-backed temporary files.
+            for idx in 0..self.items.len() {
+                if self.items[idx].temp.is_none() {
+                    let data = std::mem::take(&mut self.items[idx].data);
+                    let path = self.items[idx].path.clone();
+                    let (temp, mut file) = self.create_temp(settings, &path)?;
+                    let io = |e: std::io::Error| ExportError::Io(format!("{}: {e}", temp.display()));
+                    self.items[idx].temp = Some(temp.clone());
+                    self.memory_bytes = self.memory_bytes.saturating_sub(data.len());
+                    std::io::Write::write_all(&mut file, &data).map_err(io)?;
+                    std::io::Write::flush(&mut file).map_err(io)?;
+                }
+            }
+        }
+        self.stage_to_temp(settings, path, &data)
+    }
+
+    fn publish(&mut self, settings: &ExportSettings, cancelled: &impl Fn() -> bool, written: &mut Vec<String>) -> Result<u64> {
         if cancelled() {
             return Err(ExportError::Cancelled);
         }
@@ -188,10 +221,11 @@ impl StillStager {
             };
             let n = write_output(settings, &path, data)?;
             total += n;
-            let identity = if settings.sink.is_none() && settings.exclusive_output { output_identity(&path) } else { None };
-            written.push((path, identity));
-            if let Some(temp) = self.items[i].temp.take() {
-                let _ = std::fs::remove_file(temp);
+            written.push(path);
+            if let Some(temp) = self.items[i].temp.clone()
+                && std::fs::remove_file(&temp).is_ok()
+            {
+                self.items[i].temp = None;
             }
         }
         Ok(total)
@@ -208,14 +242,10 @@ impl Drop for StillStager {
     }
 }
 
-fn rollback_owned(written: &[(String, Option<OutputIdentity>)]) -> Vec<String> {
-    let mut left = Vec::new();
-    for (path, identity) in written {
-        if !identity.is_some_and(|id| remove_if_owned(path, id)) {
-            left.push(path.clone());
-        }
-    }
-    left
+/// Published files are left in place: a removal cannot guarantee it still removes the job's own
+/// file after a separate identity check, so report them instead.
+fn rollback_owned(written: &[String]) -> Vec<String> {
+    written.to_vec()
 }
 
 /// [`export`] on the threads it is called from.
@@ -305,7 +335,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
             (n, frames)
         }
         f if f.is_image_sequence() || f == Format::Gif => {
-            let mut written_paths: Vec<(String, Option<OutputIdentity>)> = Vec::new();
+            let mut written_paths: Vec<String> = Vec::new();
             let result = (|| -> Result<(u64, u64)> {
                 let pipe = pipeline::Pipeline::new(project.clone(), seq, settings, false)?;
                 let batch = pipe.render_batch_limit(batch);

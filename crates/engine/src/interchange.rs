@@ -108,6 +108,12 @@ pub(crate) fn prepare_import(s: &mut Session, path: &str, bytes: &[u8], format: 
     // doesn't join its folder a second time (#4001).
     let document = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
     let document_key = document.to_string_lossy().to_string();
+    let content_key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        bytes.hash(&mut h);
+        h.finish()
+    };
     let opts = ImportOptions {
         base_dir: document.parent().map(|d| d.to_string_lossy().to_string()),
         name: p.file_stem().map(|n| n.to_string_lossy().to_string()),
@@ -139,7 +145,7 @@ pub(crate) fn prepare_import(s: &mut Session, path: &str, bytes: &[u8], format: 
     // source timecode is rebased on the file's header as for a file that was there at once.
     // Only a file that opened stays open across attempts: a file that was missing or still loading
     // is looked for again, so one supplied before the next attempt is linked then.
-    let owner_key = owner.map(str::to_owned).unwrap_or_else(|| path.to_owned());
+    let owner_key = owner.map(str::to_owned).unwrap_or_else(|| format!("{path}\0{content_key}"));
     let preflight_key = (owner_key, document_key);
     let mut opened: HashMap<String, Opened> = HashMap::new();
     let stale = match s.interchange_preflight.as_mut() {
