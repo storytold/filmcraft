@@ -1184,6 +1184,11 @@ pub fn commands() -> Vec<CommandSpec> {
                 // undo step, each keeping its place relative to the others (pinned layers keep
                 // following their targets from the new place, as with Align)
                 let clip = target_clip(s, p).ok_or_else(|| bad("graphics.moveLayers", "no graphic clip"))?;
+                let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+                let track = seq.find_item(clip).map(|(track, _)| track).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+                if seq.track(track).is_some_and(|track| track.locked) {
+                    return Err(filmcraft_edit::EditError::Locked.into());
+                }
                 let mut layers = layers_p(s, clip, p)?;
                 layers.sort_unstable();
                 layers.dedup();

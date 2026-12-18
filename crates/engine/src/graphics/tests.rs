@@ -953,6 +953,18 @@ fn selected_layers_move_together_in_one_undo_step() {
     assert!(s.execute("graphics.moveLayers", json!({"clip": clip, "layers": [0], "delta": [f64::MAX, "x"]})).is_err());
     assert!(s.execute("graphics.moveLayers", json!({"clip": clip, "layers": [9], "delta": [1, 1]})).is_err());
     assert!(s.execute("graphics.moveLayers", json!({"clip": clip, "layers": [0]})).is_err());
+    let track = s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().0;
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(s.state.active_sequence.unwrap()).unwrap().track_mut(track).unwrap().locked = true;
+    let before_locked_move = layers(&s, ClipId(clip));
+    let undo_before_locked_move = s.history.undo.len();
+    let error = s.execute("graphics.moveLayers", json!({"clip": clip, "layers": [0, 2], "delta": [40, -25]})).unwrap_err();
+    assert_eq!(error.to_string(), "track is locked");
+    assert_eq!(
+        layers(&s, ClipId(clip)).iter().map(|layer| layer.transform.position).collect::<Vec<_>>(),
+        before_locked_move.iter().map(|layer| layer.transform.position).collect::<Vec<_>>(),
+        "a locked track's graphic layers do not move"
+    );
+    assert_eq!(s.history.undo.len(), undo_before_locked_move, "a refused move creates no history step");
 }
 
 /// a pinned layer moved together with the layer it is pinned to moves once, with
