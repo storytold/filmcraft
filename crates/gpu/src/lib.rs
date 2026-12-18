@@ -82,7 +82,7 @@ impl UploadKey {
             Arc::as_ptr(data).cast::<()>() as usize
         }
         let pixels = match &frame.data {
-            PixelData::Nv12(surface) => PixelKey::Nv12(id(surface)),
+            PixelData::Nv12(surface) => PixelKey::Nv12(id(surface.texture_owner().unwrap_or(surface))),
             PixelData::Rgba8(data) => PixelKey::Rgba8(id(data)),
             PixelData::RgbaF32(data) => PixelKey::RgbaF32(id(data)),
             PixelData::Yuv8 { planes, alpha, chroma } => PixelKey::Yuv8(planes.each_ref().map(id), alpha.as_ref().map(id), *chroma),
@@ -873,7 +873,8 @@ impl GpuCompositor {
                         alpha_scale: 0.0,
                         chroma: (w / 2, h / 2),
                         last_used: self.clock,
-                        _pixels: f.data.clone(),
+                        // Retain the keyed decoder surface without pinning a plan's CPU recovery closure.
+                        _pixels: PixelData::Nv12(surface.texture_owner().unwrap_or(surface).clone()),
                     }
                 } else if let Ok(cpu) = f.cpu_pixels() {
                     return self.upload(&cpu, None);

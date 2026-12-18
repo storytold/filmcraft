@@ -1337,6 +1337,46 @@ fn playback_worker_preserves_held_frames_without_pinning_decoder_surfaces() {
 }
 
 #[test]
+fn resident_nv12_reuses_views_across_cpu_recovery_wrappers() {
+    let Some((device, queue)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut comp = GpuCompositor::new(&device, &queue);
+    let frame = |comp: &mut GpuCompositor, luma| {
+        let surface = Arc::new(Surface(Nv12Textures {
+            device: device.clone(),
+            y: comp.plane_texture(4, 2, wgpu::TextureFormat::R8Unorm, &[luma; 8], 1),
+            uv: comp.plane_texture(2, 1, wgpu::TextureFormat::Rg8Unorm, &[128; 4], 2),
+        }));
+        VideoFrame { width: 4, height: 2, data: PixelData::Nv12(surface), color: filmcraft_color::ColorInfo::REC709, par: (1, 1), pts: Default::default() }
+    };
+    let draw = |comp: &mut GpuCompositor, frame: VideoFrame| {
+        let plan = FramePlan::Layers { width: 4, height: 2, layers: vec![PlanLayer::new(Arc::new(frame), Affine::IDENTITY, 1.0, Blend::Normal)] };
+        comp.render_export_rgba8_prepared(&plan, None).expect("GPU draw of resident picture").2
+    };
+    let weak = |frame: &VideoFrame| {
+        let PixelData::Nv12(surface) = &frame.data else { unreachable!() };
+        Arc::downgrade(surface)
+    };
+    let recover = |_: &str| -> Result<VideoFrame, String> { panic!("resident planes should be sampled directly") };
+    let dark = frame(&mut comp, 32);
+    let owner = weak(&dark);
+    let first = dark.clone().with_cpu_recovery(recover);
+    let wrapper = weak(&first);
+    let pixels = draw(&mut comp, first);
+    assert!(wrapper.upgrade().is_none(), "cached views must not pin per-request fallback state");
+    let hits = comp.upload_hits;
+    assert_eq!(draw(&mut comp, dark.with_cpu_recovery(recover).with_cpu_recovery(recover)), pixels);
+    assert!(comp.upload_hits > hits, "a second plan should reuse the same decoder surface");
+    assert!(owner.upgrade().is_some(), "the cache key must keep its owner alive");
+    let light = frame(&mut comp, 210);
+    assert_ne!(draw(&mut comp, light.with_cpu_recovery(recover)), pixels);
+    comp.release_playback_frames();
+    assert!(owner.upgrade().is_none());
+}
+
+#[test]
 fn resident_nv12_matches_planar_yuv_colors() {
     let Some((device, queue)) = device() else {
         eprintln!("no GPU adapter; skipping");

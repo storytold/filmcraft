@@ -49,6 +49,12 @@ impl Chroma {
 /// A decoder's NV12 textures, with an explicit CPU materialization path.
 pub trait Nv12Surface: std::fmt::Debug + Send + Sync {
     fn textures(&self) -> &dyn std::any::Any;
+    /// A transparent wrapper may delegate its GPU cache identity to the owner
+    /// of exactly the same immutable views. By default each surface owns its
+    /// views. CPU downloads always go through the requested surface.
+    fn texture_owner(&self) -> Option<&Arc<dyn Nv12Surface>> {
+        None
+    }
     /// Only confirmed views on the active renderer can hide lower tracks.
     /// An unavailable surface can still fall back to a CPU picture.
     fn has_gpu_views(&self) -> bool {
@@ -74,6 +80,10 @@ impl std::fmt::Debug for Recovering {
 }
 
 impl Nv12Surface for Recovering {
+    fn texture_owner(&self) -> Option<&Arc<dyn Nv12Surface>> {
+        Some(self.inner.texture_owner().unwrap_or(&self.inner))
+    }
+
     fn has_gpu_views(&self) -> bool {
         self.inner.has_gpu_views()
     }
