@@ -16,7 +16,9 @@ The shared library plans GPU work from byte counts. FilmCraft owns the live rese
 
 The linked image stays on the shared queue independently of how input footage arrives. The final video encoder has a separate capability check. A compatible device input can keep the output resident. Other encoders may need mapped NV12 or host I420. A requested composition must produce a marked composited frame on every platform. The ordinary standalone export can still use its existing RGBA8 route.
 
-When a linked composition is required, FilmCraft rejects animated GIF, numbered image sequences and Program monitor stills before opening the output. These writers cannot verify the composition on each frame. Audio-only exports remain available. Source monitor stills capture the original media.
+When a linked composition is required, FilmCraft rejects animated GIF, numbered image sequences and Program monitor stills before opening the output. These writers cannot verify the composition on each frame. Audio-only exports remain available. Source monitor stills, proxies, ingest transcodes and Project Manager source trims use the selected source without the Program foreground.
+
+Linked MP4, MOV, MKV and MXF exports to ordinary desktop paths write to temporary files until muxing succeeds. When replacing an existing file, FilmCraft briefly moves it aside to check its identity before publishing. If a competing writer takes the name during that interval, the error gives the recovery path for the displaced file. Linked MXF OP-Atom with audio needs unused picture and audio paths. FilmCraft checks the whole set before publishing the audio files and then the picture. A late cancellation or write failure can leave completed audio files. Caller-owned handles, exclusive outputs and memory sinks retain their own output policies.
 
 ## Build and run on Windows
 

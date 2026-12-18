@@ -25,91 +25,57 @@ pub(crate) enum Out {
     Mem(std::io::Cursor<Vec<u8>>),
 }
 
-/// Linked rendering can invalidate an export after the muxer has written its
-/// first packet. Keep the old file untouched until fast-start relocation ends.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) struct Destination {
-    path: std::path::PathBuf,
-    original: Option<std::fs::File>,
-}
-
+mod staged;
 #[cfg(not(target_arch = "wasm32"))]
-impl Destination {
-    fn stage(path: &str) -> std::io::Result<Out> {
-        use std::{fs, io};
-        // Resolve relative paths once. Do not silently replace a symlink,
-        // device or pipe with a regular file.
-        let path = std::path::absolute(path)?;
-        let parent = path.parent().ok_or_else(|| io::Error::other("missing output directory"))?;
-        let original = match fs::symlink_metadata(&path) {
-            Ok(meta) if !meta.is_file() || meta.permissions().readonly() => return Err(io::Error::other("expected a writable regular output file")),
-            Ok(_) => Some(fs::OpenOptions::new().read(true).write(true).open(&path)?),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
-        let temp = tempfile::NamedTempFile::new_in(parent)?;
-        Ok(Out::Staged(io::BufWriter::new(temp), Box::new(Self { path, original })))
-    }
-
-    fn publish(self, mut writer: std::io::BufWriter<tempfile::NamedTempFile>, progress: &crate::Progress) -> Result<u64> {
-        use std::fs;
-        let io = |e: std::io::Error| ExportError::Io(format!("{}: {e}", self.path.display()));
-        writer.flush().map_err(io)?;
-        let temp = writer.into_inner().map_err(|e| io(e.into_error()))?;
-        let bytes = temp.as_file().metadata().map_err(io)?.len();
-        if let Some(original) = &self.original {
-            let current = fs::symlink_metadata(&self.path).map_err(io)?;
-            let previous = original.metadata().map_err(io)?;
-            if !current.is_file()
-                || current.permissions().readonly()
-                || current.len() != previous.len()
-                || current.modified().ok() != previous.modified().ok()
-                || !same_file(&self.path, original)
-            {
-                return Err(ExportError::Io(format!("{} was replaced or made read-only during export", self.path.display())));
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                temp.as_file().set_permissions(fs::Permissions::from_mode(current.permissions().mode() & 0o777)).map_err(io)?;
-            }
-        }
-        // Cancellation can arrive while the muxer moves the media payload.
-        if progress.cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(ExportError::Cancelled);
-        }
-        if let Some(original) = self.original {
-            // Windows can refuse an atomic replacement while our validation
-            // handle on the destination is still open.
-            drop(original);
-            temp.persist(&self.path).map_err(|e| io(e.error))?;
-        } else {
-            // A file another writer created after staging is not ours to overwrite.
-            temp.persist_noclobber(&self.path).map_err(|e| io(e.error))?;
-        }
-        Ok(bytes)
-    }
-}
+use staged::Destination;
 
 impl Out {
-    pub(crate) fn create_video(settings: &ExportSettings, linked_mp4: bool) -> Result<Out> {
-        #[cfg(target_arch = "wasm32")]
-        let _ = linked_mp4;
+    pub(crate) fn create_video(settings: &ExportSettings, linked: bool) -> Result<Out> {
         #[cfg(not(target_arch = "wasm32"))]
-        if linked_mp4 && !settings.exclusive_output && settings.output_file.is_none() && settings.sink.is_none() {
-            return Destination::stage(&settings.path).map_err(|e| ExportError::Io(format!("{}: {e}", settings.path)));
+        if linked && !settings.exclusive_output && settings.output_file.is_none() && settings.sink.is_none() {
+            return Destination::stage(&settings.path, false).map_err(|e| ExportError::Io(format!("{}: {e}", settings.path)));
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = linked;
         Self::create(settings)
     }
 
+    pub(crate) fn create_new_video_path(settings: &ExportSettings, path: &str, linked: bool) -> Result<Out> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if linked && !settings.exclusive_output && (path != settings.path || settings.output_file.is_none()) && settings.sink.is_none() {
+            return Destination::stage(path, true).map_err(|e| ExportError::Io(format!("{path}: {e}")));
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = linked;
+        Self::create_path(settings, path)
+    }
+
+    /// Check the entire group before publishing the first OP-Atom file.
+    pub(crate) fn preflight_video(&mut self, progress: &crate::Progress) -> Result<()> {
+        if progress.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(ExportError::Cancelled);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Self::Staged(writer, destination) = self {
+            writer.flush().map_err(|e| ExportError::Io(e.to_string()))?;
+            destination.check_unoccupied()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn finish_video(self, settings: &ExportSettings, progress: &crate::Progress) -> Result<u64> {
+        self.finish_video_path(settings, &settings.path, progress)
+    }
+
+    pub(crate) fn finish_video_path(self, settings: &ExportSettings, path: &str, progress: &crate::Progress) -> Result<u64> {
         #[cfg(not(target_arch = "wasm32"))]
         if let Self::Staged(writer, destination) = self {
             return destination.publish(writer, progress);
         }
         #[cfg(target_arch = "wasm32")]
         let _ = progress;
-        self.finish(settings)
+        self.finish_path(settings, path)
     }
 
     pub(crate) fn create(settings: &ExportSettings) -> Result<Out> {
@@ -170,9 +136,9 @@ fn open_output_file(settings: &ExportSettings, path: &str) -> std::io::Result<st
     options.open(path)
 }
 
-/// Whether `path` still names the open `file` (the same device and inode). Another process can
+/// Whether `path` still names the open `file` (device and inode or volume and file index). Another process can
 /// replace a reserved output's directory entry while the handle stays open; a write through the
-/// handle then lands in a file nobody can reach. Where the identity cannot be read (non-Unix
+/// handle then lands in a file nobody can reach. Where the identity cannot be read (other
 /// targets) this says yes, as an unchecked write did before.
 pub fn path_is_file(path: &str, file: &std::fs::File) -> bool {
     same_file(std::path::Path::new(path), file)
@@ -187,7 +153,17 @@ fn same_file(path: &std::path::Path, file: &std::fs::File) -> bool {
             _ => false,
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Inspect the directory entry itself if a reparse point replaced the output.
+        let Ok(current) = std::fs::OpenOptions::new().access_mode(0).custom_flags(0x0020_0000).open(path) else { return false };
+        let identity = |f: &std::fs::File| {
+            winapi_util::file::information(winapi_util::HandleRef::from_file(f)).map(|info| (info.volume_serial_number(), info.file_index()))
+        };
+        matches!((identity(&current), identity(file)), (Ok(a), Ok(b)) if a == b)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (path, file);
         true
@@ -345,6 +321,35 @@ mod linked_tests {
             assert_eq!(fs::read(&settings.path).unwrap(), b"existing");
             assert_eq!(dir.path().read_dir().unwrap().count(), 1);
         }
+    }
+
+    #[test]
+    fn linked_publish_preserves_an_in_place_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = settings(&dir);
+        fs::write(&settings.path, b"old").unwrap();
+        let mut out = Out::create_video(&settings, true).unwrap();
+        out.write_all(b"export").unwrap();
+        fs::write(&settings.path, b"change from another writer").unwrap();
+        assert!(out.finish_video(&settings, &crate::Progress::default()).is_err());
+        assert_eq!(fs::read(&settings.path).unwrap(), b"change from another writer");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[test]
+    fn linked_publish_refuses_a_same_size_successor_with_the_same_timestamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = settings(&dir);
+        fs::write(&settings.path, b"old").unwrap();
+        let stamp = fs::metadata(&settings.path).unwrap().modified().unwrap();
+        let mut out = Out::create_video(&settings, true).unwrap();
+        out.write_all(b"export").unwrap();
+        fs::rename(&settings.path, dir.path().join("old")).unwrap();
+        fs::write(&settings.path, b"new").unwrap();
+        fs::OpenOptions::new().write(true).open(&settings.path).unwrap().set_modified(stamp).unwrap();
+        assert_eq!(fs::metadata(&settings.path).unwrap().modified().unwrap(), stamp);
+        assert!(out.finish_video(&settings, &crate::Progress::default()).is_err());
+        assert_eq!(fs::read(&settings.path).unwrap(), b"new");
     }
 
     #[test]

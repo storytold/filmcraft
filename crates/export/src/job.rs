@@ -357,7 +357,7 @@ fn pick_encoder(
     rate: FrameRate,
     settings: &ExportSettings,
 ) -> Result<(Box<dyn VideoEncoder>, Option<String>)> {
-    pick_for_output(factories, format, w, h, rate, settings, crate::linked_composition_required())
+    pick_for_output(factories, format, w, h, rate, settings, settings.requires_linked_composition())
 }
 
 fn permits_gpu_yuv420(settings: &ExportSettings) -> bool {
@@ -454,7 +454,7 @@ impl Exporter {
             Some(crate::Yuv420Layout::Nv12)
         } else if std::env::var("FILMCRAFT_GPU_I420").as_deref() == Ok("1") {
             Some(crate::Yuv420Layout::I420)
-        } else if crate::linked_composition_required() {
+        } else if settings.requires_linked_composition() {
             Some(crate::Yuv420Layout::Nv12)
         } else {
             None
@@ -678,7 +678,7 @@ impl Exporter {
             // opened with what is known now, and its sample entry is replaced after the flush.
             self.mux_entry_pending = true;
         }
-        let file = Out::create_video(&self.settings, self.brand == Brand::Mp4 && crate::linked_composition_required())?;
+        let file = Out::create_video(&self.settings, self.settings.requires_linked_composition())?;
         let mut opts = WriterOptions::new(self.brand);
         opts.metadata = self.settings.metadata.udta();
         let mut mux = Mp4Writer::new(file, opts).map_err(|e| ExportError::Io(e.to_string()))?;
@@ -803,9 +803,9 @@ impl Exporter {
             }
         }
         let (bytes, extra_files) = match self.mkv.take() {
-            Some(m) => m.finish(&self.settings)?,
+            Some(m) => m.finish(&self.settings, progress)?,
             None => match self.mxf.take() {
-                Some(m) => m.finish(&self.settings)?,
+                Some(m) => m.finish(&self.settings, progress)?,
                 None => {
                     let mux = self.mux.take().ok_or_else(|| ExportError::Encode("internal: the container writer was not created".into()))?;
                     // Upload services and progressive players need the MP4 metadata before media.
@@ -844,7 +844,7 @@ impl Exporter {
     /// Encode (and mux) the batch starting at `self.next`, rendering the one after it meanwhile.
     fn step_batch(&mut self, sources: &dyn SourceProvider, progress: &Progress) -> Result<Step> {
         let prepare = self.venc.prepare_ahead();
-        let linked = crate::linked_composition_required();
+        let linked = self.settings.requires_linked_composition();
         let linked_cancel = linked.then_some(&progress.cancel);
         let yuv420 = self.settings.gpu_yuv420.and_then(|layout| output_layout(self.venc.as_ref(), layout, linked));
         let input = match yuv420 {
