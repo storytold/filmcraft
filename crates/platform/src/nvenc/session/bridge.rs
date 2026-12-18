@@ -183,15 +183,31 @@ impl Input {
         Ok(())
     }
 }
-impl Drop for Input {
-    fn drop(&mut self) {
-        let _ = self.unmap();
-        if let Some(unregister) = self.api.list.nvEncUnregisterResource {
-            // SAFETY: Session destroys its slots before the encoder. Memory drops last.
-            unsafe {
-                unregister(self.encoder, self.registered);
-            }
-        }
+impl Input {
+    pub(super) fn retire(self) -> Option<Self> {
+        retire(
+            self,
+            |input| input.unmap().is_ok(),
+            |input| {
+                let Some(unregister) = input.api.list.nvEncUnregisterResource else { return false };
+                // SAFETY: the session is still alive and this registration has
+                // no outstanding mapping. The allocation remains held on failure.
+                unsafe { unregister(input.encoder, input.registered) == NV_ENC_SUCCESS }
+            },
+        )
+    }
+}
+
+fn retire<T>(mut value: T, unmap: impl FnOnce(&mut T) -> bool, unregister: impl FnOnce(&T) -> bool) -> Option<T> {
+    if unmap(&mut value) && unregister(&value) { None } else { Some(value) }
+}
+
+pub(super) fn finish_teardown<T>(unresolved: Vec<T>, destroyed: bool) {
+    if !destroyed && !unresolved.is_empty() {
+        // The driver may still own these addresses. Never free them without
+        // either a successful unregister or a confirmed encoder destruction.
+        log::error!("NVENC teardown incomplete, retaining {} registered inputs", unresolved.len());
+        std::mem::forget(unresolved);
     }
 }
 impl Session {
@@ -217,5 +233,32 @@ impl Session {
             crate::transfers::device_encoded(frame.width, frame.height, frame.pitch, frame.elapsed, elapsed);
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unregister_only_after_unmap_and_hold_failed_slots_through_teardown() {
+        use std::{cell::Cell, rc::Rc};
+        for (unmapped, unregistered) in [(false, true), (true, false), (true, true)] {
+            let allocation = Rc::new(());
+            let weak = Rc::downgrade(&allocation);
+            let called = Cell::new(false);
+            let pending = retire(
+                allocation,
+                |_| unmapped,
+                |_| {
+                    called.set(true);
+                    unregistered
+                },
+            );
+            assert_eq!(called.get(), unmapped);
+            assert_eq!(weak.upgrade().is_some(), !(unmapped && unregistered));
+            finish_teardown(pending.into_iter().collect(), true);
+            assert!(weak.upgrade().is_none());
+        }
     }
 }

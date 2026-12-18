@@ -752,11 +752,11 @@ impl Drop for Session {
         }
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         let allocations = self.unregister_gpu_inputs();
+        #[cfg(windows)]
+        let unresolved: Vec<_> = self.slots.iter_mut().filter_map(|s| s.external.take()).filter_map(bridge::Input::retire).collect();
         // SAFETY: every handle was created by this session and is destroyed once, buffers first.
         let destroyed = unsafe {
             for s in self.slots.drain(..) {
-                #[cfg(windows)]
-                drop(s.external);
                 if let Some(d) = self.api.list.nvEncDestroyInputBuffer {
                     d(self.enc, s.input);
                 }
@@ -772,7 +772,9 @@ impl Drop for Session {
             // and NVENC no longer owns it.
             unsafe { self._device.free(address) };
         });
-        #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+        #[cfg(windows)]
+        bridge::finish_teardown(unresolved, destroyed);
+        #[cfg(not(any(windows, all(target_os = "linux", target_pointer_width = "64"))))]
         let _ = destroyed;
     }
 }
