@@ -68,7 +68,6 @@ impl FilmcraftApp {
         }
         let ctx = ui.ctx().clone();
         self.settle_project_open();
-        self.cancel_hidden_caption_text_focus();
         // Text to Speech panel selection and its repaint cadence are presentation state; they do
         // not poll a background queue.
         panels::tts::follow_selection(self);
@@ -132,6 +131,7 @@ impl FilmcraftApp {
             )
             .body(|ui, _, app: &mut FilmcraftApp| {
                 panels::dialogs::windows(app, ui);
+                app.cancel_hidden_caption_text_focus();
                 if app.ui.fullscreen_program {
                     // The backdrop and the hidden pointer of `ScreenMode::FullScreen` belong to the framework shell's full-screen mode; the body draws the monitor only.
                     let full = ui.max_rect();
@@ -178,9 +178,12 @@ impl FilmcraftApp {
     }
 
     /// Consume a one-shot caption-focus request if the UI route that owns its field is no longer drawn.
-    /// `show_panel(Text)` has already activated the panel when a command creates a request, so this check keeps
-    /// that first frame and only cancels after a real mode, screen, dock-tab or maximized-frame change.
-    fn cancel_hidden_caption_text_focus(&mut self) {
+    /// `show_panel(Text)` has already activated the panel when a command creates a request, so body dispatch keeps
+    /// that first frame and dock completion cancels a close or tab change applied during the pass.
+    pub(crate) fn cancel_hidden_caption_text_focus(&mut self) {
+        if self.ui.caption_text_focus.is_none() {
+            return;
+        }
         use crate::dock::LayoutExt as _;
         let text_is_drawn = self.ui.mode == state::Mode::Edit
             && !self.ui.fullscreen_program

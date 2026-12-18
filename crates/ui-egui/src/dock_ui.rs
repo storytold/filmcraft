@@ -480,6 +480,7 @@ impl FilmcraftApp {
             self.raise_program_for_timeline();
         }
         crate::sequence_tabs::apply(self, &ctx, seq_events);
+        self.cancel_hidden_caption_text_focus();
     }
 
     /// The Timeline's tabs stand for its open sequences: a close from the dock area (Close Panel,
