@@ -8,7 +8,7 @@ use craft::font_catalog::Catalog;
 use craft::font_manager::picker::FontPicker;
 use craft::theme::{ControlSize, Srgba};
 use craft::timeline::ui::keyframes::AnimationToggle;
-use craft::ui::buttons::{Button, IconButton, ToggleButton};
+use craft::ui::buttons::{IconButton, ToggleButton};
 use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{
     Bind, CollectionEvent, ColumnSpec, Entry, LabelKind, LabelScheme, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, SideLabel,
@@ -547,7 +547,13 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
                         .automation_key(format!("graphics.layers.{layer}"))
                 });
             register_layer_list(app, ui.ctx(), out.response.id, clip.0);
-            clear_strip_clicked = Button::new(tl!("Clear layer selection")).automation_key("graphics.layers.clearSelection").show(ui).clicked();
+            let clear_label = tl!("Clear layer selection");
+            let clear_response = ui.add_sized(egui::vec2(out.response.rect.width(), ui.spacing().interact_size.y), egui::Button::new(""));
+            clear_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, clear_response.enabled(), clear_label));
+            clear_response.ctx.accesskit_node_builder(clear_response.id, |node| {
+                node.set_author_id("graphics.layers.clearSelection".to_owned());
+            });
+            clear_strip_clicked = clear_response.clicked();
             for event in out.events {
                 if let CollectionEvent::Toggle(edit) = event {
                     toggles.push(edit);

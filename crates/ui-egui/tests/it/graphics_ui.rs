@@ -185,7 +185,8 @@ fn layers_list_selects_ranges_and_select_all_only_when_focused() {
     d.exec("edit.undo", json!({}));
     assert_eq!(layer_positions(&mut d), before, "one Undo restores every mixed layer");
 
-    d.ok("ui.click", json!({"id": "graphics.layers.clearSelection"}));
+    let clear = d.rect("graphics.layers.clearSelection");
+    d.ok("ui.click", json!({"x": clear[0] + clear[2] / 2.0, "y": clear[1] + clear[3] / 2.0}));
     d.frames(3);
     assert!(d.harness.state().session.state.graphic_layers.is_empty(), "the accessible clear button clears a short list selection");
     d.ok("ui.panel.show", json!({"panel": "Timeline"}));
@@ -202,7 +203,12 @@ fn layers_list_selects_ranges_and_select_all_only_when_focused() {
     d.ok("ui.click", json!({"id": "graphics.layers.6"}));
     d.frames(3);
     assert_eq!(d.harness.state().session.state.graphic_layers, [6], "the longer list still selects its final row");
-    d.ok("ui.click", json!({"id": "graphics.layers.clearSelection"}));
+    let tree = craft::ui::runtime::windows::WindowHost::of(&d.harness.ctx).access_tree_view(egui::ViewportId::ROOT).expect("graphics access tree");
+    let clear_node = tree.find_key("graphics.layers.clearSelection").into_iter().next().expect("named clear control");
+    assert_eq!(tree.role_of(clear_node), Some(craft::ui::runtime::access::Role::BUTTON), "the blank clear region is an accessible button");
+    assert!(tree.name_of(clear_node).is_some_and(|label| !label.trim().is_empty()), "the clear action has an accessible name");
+    d.ok("ui.focus", json!({"id": "graphics.layers.clearSelection"}));
+    d.ok("ui.key", json!({"key": "Enter"}));
     d.frames(3);
     assert!(d.harness.state().session.state.graphic_layers.is_empty(), "the accessible clear button clears a list with seven rows");
 }
