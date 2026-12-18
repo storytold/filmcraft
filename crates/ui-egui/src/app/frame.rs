@@ -290,6 +290,40 @@ impl FilmcraftApp {
     }
 }
 
+impl FilmcraftApp {
+    /// The "FilmCraft hit an error" prompt after a caught UI panic, drawn every pass while the
+    /// error is open. Save Project runs `file.save` and leaves the prompt open; Continue, Escape
+    /// and the close action clear the error.
+    ///
+    /// Called by `ui_inner` after the panic guard, so a panel that panics on every pass cannot hide it.
+    pub(super) fn error_window(&mut self, ui: &mut egui::Ui) {
+        let Some(msg) = self.ui_error.clone() else { return };
+        let mut prompt = Prompt::new(
+            tl!("FilmCraft hit an error").to_string(),
+            tl!("Something went wrong while drawing the window. Your project is still open; save it to be safe.").to_string(),
+        )
+        .paragraph(msg)
+        .automation_key("error")
+        .answers([
+            FooterButton::new(tl!("Save Project").to_string(), DialogRole::Accept).stays_open(true).key("save").start_place(0),
+            FooterButton::new(tl!("Continue").to_string(), DialogRole::Cancel).key("dismiss").start_place(1),
+        ]);
+        if let Some(path) = craft::platform::logs::crash::log_path() {
+            prompt = prompt.note(tlf!("Details: {path}", path = path.display()));
+        }
+        // Production's error window was one of its small dialogs, not a message box: the bold title centred on its
+        // title bar, Save Project then Continue at the start.
+        let out = craft::ui::runtime::env::with_env(ui, crate::panels::dialogs::small_window, |ui| prompt.show(ui));
+        if out.picked == Some(0) {
+            let ctx = ui.ctx().clone();
+            let _ = crate::menus::invoke(self, &ctx, "file.save", serde_json::json!({}));
+        }
+        if out.closed.is_some() {
+            self.ui_error = None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod caption_focus_lifecycle_tests {
     use super::FilmcraftApp;
@@ -323,39 +357,5 @@ mod caption_focus_lifecycle_tests {
         app.show_panel(PanelKind::Text);
         app.cancel_hidden_caption_text_focus();
         assert!(app.ui.caption_text_focus.is_none(), "restoring Text does not replay the closed request");
-    }
-}
-
-impl FilmcraftApp {
-    /// The "FilmCraft hit an error" prompt after a caught UI panic, drawn every pass while the
-    /// error is open. Save Project runs `file.save` and leaves the prompt open; Continue, Escape
-    /// and the close action clear the error.
-    ///
-    /// Called by `ui_inner` after the panic guard, so a panel that panics on every pass cannot hide it.
-    pub(super) fn error_window(&mut self, ui: &mut egui::Ui) {
-        let Some(msg) = self.ui_error.clone() else { return };
-        let mut prompt = Prompt::new(
-            tl!("FilmCraft hit an error").to_string(),
-            tl!("Something went wrong while drawing the window. Your project is still open; save it to be safe.").to_string(),
-        )
-        .paragraph(msg)
-        .automation_key("error")
-        .answers([
-            FooterButton::new(tl!("Save Project").to_string(), DialogRole::Accept).stays_open(true).key("save").start_place(0),
-            FooterButton::new(tl!("Continue").to_string(), DialogRole::Cancel).key("dismiss").start_place(1),
-        ]);
-        if let Some(path) = craft::platform::logs::crash::log_path() {
-            prompt = prompt.note(tlf!("Details: {path}", path = path.display()));
-        }
-        // Production's error window was one of its small dialogs, not a message box: the bold title centred on its
-        // title bar, Save Project then Continue at the start.
-        let out = craft::ui::runtime::env::with_env(ui, crate::panels::dialogs::small_window, |ui| prompt.show(ui));
-        if out.picked == Some(0) {
-            let ctx = ui.ctx().clone();
-            let _ = crate::menus::invoke(self, &ctx, "file.save", serde_json::json!({}));
-        }
-        if out.closed.is_some() {
-            self.ui_error = None;
-        }
     }
 }
