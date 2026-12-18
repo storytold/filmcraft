@@ -119,8 +119,18 @@ fn nv12_stride(layout: &craft_gpu_yuv::FrameLayout) -> Option<usize> {
 pub(super) struct Target {
     converter: Converter,
     planes: Planes,
+    bindings: Option<Bindings>,
     // Device handoff never needs a host-readable copy of the planes.
     staging: Option<wgpu::Buffer>,
+}
+
+/// One pair per target. These views are renderer-owned scratch textures.
+/// A same-size replacement must rebind even when the plane layout still fits.
+struct Bindings {
+    accum: wgpu::TextureView,
+    output: wgpu::TextureView,
+    resolve: wgpu::BindGroup,
+    source: craft_gpu_yuv::Source,
 }
 
 impl Target {
@@ -128,7 +138,7 @@ impl Target {
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let converter = Converter::new(device, Conversion::new(format, Matrix::Bt709, Range::Limited));
-        let target = converter.planes(device, w, h).map(|planes| Self { converter, planes, staging: None });
+        let target = converter.planes(device, w, h).map(|planes| Self { converter, planes, bindings: None, staging: None });
         let errors = [crate::poll_now(validation.pop()), crate::poll_now(internal.pop())];
         if errors.iter().any(|e| !matches!(e, Some(None))) {
             log::warn!("{format:?} conversion unavailable on this device: {errors:?}");
@@ -166,7 +176,10 @@ impl Target {
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        let mapped = crate::wait_submission_mapped(device, Some(submission), &rx);
+        let mapped = wait_for_planes(&rx, || {
+            device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(crate::MAP_TIMEOUT) }).ok()?;
+            Some(())
+        });
         timing::add_map_wait(started.elapsed());
         mapped?;
         let started = Instant::now();
@@ -190,6 +203,26 @@ impl Target {
         result.ok()?;
         timing::yuv420_readback(layout.format, bytes, layout.buffer_size.saturating_sub(bytes));
         Some(Readback::Packed(frame))
+    }
+}
+
+/// A different export worker may have dispatched this callback already. Only
+/// poll our own submission when pending. Both waits share one timeout budget.
+fn wait_for_planes<T>(rx: &std::sync::mpsc::Receiver<Result<(), T>>, poll: impl FnOnce() -> Option<()>) -> Option<()> {
+    use std::sync::mpsc::TryRecvError;
+    match rx.try_recv() {
+        Ok(result) => {
+            result.ok()?;
+            timing::yuv420_map(false);
+            Some(())
+        }
+        Err(TryRecvError::Disconnected) => None,
+        Err(TryRecvError::Empty) => {
+            timing::yuv420_map(true);
+            let started = Instant::now();
+            poll()?;
+            rx.recv_timeout(crate::MAP_TIMEOUT.saturating_sub(started.elapsed())).ok()?.ok()
+        }
     }
 }
 
@@ -235,6 +268,14 @@ impl<'a> Nv12Pass<'a> {
 }
 
 impl ExportRenderer {
+    /// A non-YUV draw can replace or hand off the output texture. Release its
+    /// references while keeping the converter and plane allocations reusable.
+    pub(super) fn release_yuv_bindings(&mut self) {
+        if let Some(target) = &mut self.yuv420 {
+            target.bindings = None;
+        }
+    }
+
     /// A successful YUV draw must include the installed external composition.
     pub fn has_linear_filter(&self) -> bool {
         self.filter.is_some()
@@ -346,7 +387,7 @@ impl ExportRenderer {
         };
         let c = &mut self.compositor;
         // Check the conversion target before recording any compositing work.
-        let target = match self.yuv420.take() {
+        let mut target = match self.yuv420.take() {
             Some(target) if target.key() == (w, h, format) => target,
             _ => {
                 self.nv12_pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner).resize(0);
@@ -367,9 +408,20 @@ impl ExportRenderer {
         if *size != (w, h) {
             return None;
         }
-        c.resolve_export_rgba8(&mut enc)?;
-        let source = target.converter.bind(&c.device, view);
-        target.converter.draw(&mut enc, &source, &target.planes).ok()?;
+        let (_, accum, _) = c.accum.as_ref()?;
+        let reused = target.bindings.as_ref().is_some_and(|b| b.accum == *accum && b.output == *view);
+        if !reused {
+            target.bindings = Some(Bindings {
+                accum: accum.clone(),
+                output: view.clone(),
+                resolve: c.export_resolve_binding(accum),
+                source: target.converter.bind(&c.device, view),
+            });
+        }
+        let bindings = target.bindings.as_ref()?;
+        c.draw_export_resolve(&mut enc, view, &bindings.resolve);
+        target.converter.draw(&mut enc, &bindings.source, &target.planes).ok()?;
+        timing::yuv420_bindings(reused);
         Some((target, enc))
     }
 
@@ -470,6 +522,56 @@ impl ExportRenderer {
         timing::add_frame();
         Some((w as usize, h as usize, data))
     }
+}
+
+#[test]
+fn completed_plane_maps_do_not_poll_another_frame() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    tx.send(Ok(())).unwrap();
+    assert!(wait_for_planes(&rx, || panic!("already mapped")).is_some());
+    tx.send(Err(())).unwrap();
+    assert!(wait_for_planes(&rx, || panic!("already failed")).is_none());
+    assert!(wait_for_planes(&rx, || None).is_none());
+    assert!(wait_for_planes(&rx, || tx.send(Ok(())).ok()).is_some());
+    drop(tx);
+    assert!(wait_for_planes(&rx, || panic!("disconnected")).is_none());
+}
+
+#[test]
+fn yuv_bindings_follow_same_size_view_replacements() {
+    let Some(mut renderer) = ExportRenderer::new() else {
+        assert!(std::env::var_os("FILMCRAFT_REQUIRE_GPU").is_none(), "required YUV test could not initialize the export renderer");
+        eprintln!("SKIPPED (GPU YUV bindings): no adapter");
+        return;
+    };
+    let black = FramePlan::Layers { width: 16, height: 16, layers: Vec::new() };
+    let white = FramePlan::Layers {
+        width: 16,
+        height: 16,
+        layers: vec![crate::PlanLayer::new(
+            Arc::new(filmcraft_frame::VideoFrame::rgba_f32(16, 16, vec![1.0; 16 * 16 * 4])),
+            filmcraft_geom::Affine::IDENTITY,
+            1.0,
+            filmcraft_render::Blend::Normal,
+        )],
+    };
+    let draw = |r: &mut ExportRenderer, plan: &FramePlan| {
+        let (_, _, bytes) = r.draw_yuv420(plan, Format::Nv12, false, Tick::ZERO).expect("GPU NV12");
+        let bindings = r.yuv420.as_ref().and_then(|t| t.bindings.as_ref()).expect("resolve and conversion");
+        (bindings.resolve.clone(), bytes.as_ref()[0])
+    };
+    let (initial, dark) = draw(&mut renderer, &black);
+    let (reused, bright) = draw(&mut renderer, &white);
+    assert_eq!(reused, initial);
+    assert!(bright > dark);
+    renderer.compositor.output = None;
+    let (rebound, luma) = draw(&mut renderer, &black);
+    assert_ne!(rebound, initial);
+    assert_eq!(luma, dark);
+    renderer.compositor.accum = None;
+    let (next, luma) = draw(&mut renderer, &white);
+    assert_ne!(next, rebound);
+    assert_eq!(luma, bright);
 }
 
 #[test]

@@ -119,6 +119,10 @@ pub mod timing {
         LINKED.fetch_add(1, Ordering::Relaxed);
         add(&LINKED_NS, elapsed);
     }
+    static YUV_BINDING_BUILDS: AtomicU64 = AtomicU64::new(0);
+    static YUV_BINDING_REUSES: AtomicU64 = AtomicU64::new(0);
+    static YUV_MAP_POLLS: AtomicU64 = AtomicU64::new(0);
+    static YUV_MAP_READY: AtomicU64 = AtomicU64::new(0);
     static NV12_MAPPED_FRAMES: AtomicU64 = AtomicU64::new(0);
     static NV12_MAPPED_BYTES: AtomicU64 = AtomicU64::new(0);
     static NV12_FRAMES: AtomicU64 = AtomicU64::new(0);
@@ -175,6 +179,17 @@ pub mod timing {
         extra.fetch_add(padding, Ordering::Relaxed);
     }
 
+    /// One pair per recorded resolve and conversion, including declined device imports.
+    pub(super) fn yuv420_bindings(reused: bool) {
+        let counter = if reused { &YUV_BINDING_REUSES } else { &YUV_BINDING_BUILDS };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn yuv420_map(polled: bool) {
+        let counter = if polled { &YUV_MAP_POLLS } else { &YUV_MAP_READY };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub(super) fn nv12_mapped(bytes: u64) {
         NV12_MAPPED_FRAMES.fetch_add(1, Ordering::Relaxed);
         NV12_MAPPED_BYTES.fetch_add(bytes, Ordering::Relaxed);
@@ -227,6 +242,10 @@ pub mod timing {
         ("linkedSourceGpuFrames", &LINK_GPU),
         ("linkedSourceCpuFrames", &LINK_CPU),
         ("linkedImageCacheHits", &LINK_HITS),
+        ("yuv420BindingBuilds", &YUV_BINDING_BUILDS),
+        ("yuv420BindingReuses", &YUV_BINDING_REUSES),
+        ("yuv420MapPolls", &YUV_MAP_POLLS),
+        ("yuv420MapsReady", &YUV_MAP_READY),
         ("nv12MappedFrames", &NV12_MAPPED_FRAMES),
         ("nv12MappedBytes", &NV12_MAPPED_BYTES),
         ("nv12Readbacks", &NV12_FRAMES),
@@ -245,8 +264,13 @@ pub mod timing {
         ("frames", &FRAMES),
     ];
 
-    /// Cumulative successful pixel transfers and host timings. Live reads are
-    /// approximate across workers and never wait for the GPU.
+    /// Cumulative pixel transfers, recorded work and host timings. Live reads
+    /// are approximate across workers and never wait for the GPU.
+    /// `yuv420BindingBuilds` and `yuv420BindingReuses` count pairs of resolve
+    /// and conversion bindings per draw, even when an encoder declines it.
+    /// `yuv420MapPolls` counts host readback waits attempted on the device.
+    /// `yuv420MapsReady` counts completed maps that needed no further poll.
+    /// Resident handoffs use neither map path.
     pub fn counters() -> Vec<(&'static str, u64)> {
         let mut out = COUNTERS.iter().map(|&(name, c)| (name, c.load(Ordering::Relaxed))).collect();
         crate::timestamps::counters(&mut out);
@@ -524,6 +548,7 @@ impl ExportRenderer {
                     return None;
                 }
                 // Already on the export worker. Let upload check residency before converting any planes.
+                self.release_yuv_bindings();
                 let (w, h, px) = self.compositor.render_export_prepared(&plan, None)?;
                 // an error reported while this frame was drawn leaves its pixels untrusted
                 if self.failed() {
@@ -559,6 +584,7 @@ impl ExportRenderer {
                     return None;
                 }
                 // Already on the export worker. Let upload check residency before converting any planes.
+                self.release_yuv_bindings();
                 let (w, h, px) = self.compositor.render_export_rgba8_prepared(&plan, None)?;
                 if self.failed() {
                     return None;
@@ -584,6 +610,7 @@ impl ExportRenderer {
             timing::cpu_plan();
             return Some(ExportPicture::Host(img.w, img.h, img.over_black_rgba8()));
         }
+        self.release_yuv_bindings();
         let texture = self.compositor.render_export_rgba8_texture(&plan, None)?;
         if self.failed() {
             return None;

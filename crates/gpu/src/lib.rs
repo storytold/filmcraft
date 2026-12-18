@@ -1796,14 +1796,23 @@ impl GpuCompositor {
     pub(crate) fn resolve_export_rgba8(&self, enc: &mut wgpu::CommandEncoder) -> Option<()> {
         let (_, accum_view, _) = self.accum.as_ref()?;
         let (_, out_view, _) = self.output.as_ref()?;
-        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bg = self.export_resolve_binding(accum_view);
+        self.draw_export_resolve(enc, out_view, &bg);
+        Some(())
+    }
+
+    fn export_resolve_binding(&self, accum_view: &wgpu::TextureView) -> wgpu::BindGroup {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("export-resolve"),
             layout: &self.export_bgl,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(accum_view) },
                 wgpu::BindGroupEntry { binding: 1, resource: self.srgb_lut_buf.as_entire_binding() },
             ],
-        });
+        })
+    }
+
+    fn draw_export_resolve(&self, enc: &mut wgpu::CommandEncoder, out_view: &wgpu::TextureView, bg: &wgpu::BindGroup) {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("export-resolve"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1818,9 +1827,8 @@ impl GpuCompositor {
             multiview_mask: None,
         });
         pass.set_pipeline(&self.export_pipeline);
-        pass.set_bind_group(0, &bg, &[]);
+        pass.set_bind_group(0, bg, &[]);
         pass.draw(0..3, 0..1);
-        Some(())
     }
 
     /// Record a copy of the output texture into its staging buffer (grown when too small, reused
