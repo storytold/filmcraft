@@ -82,7 +82,7 @@ pub fn js_failure(op: &str, e: &wasm_bindgen::JsValue) -> String {
 
 /// Register a browser `File` (or named `Blob`) at an unused virtual path; collisions get numbered names.
 /// Name + size do not identify content: replacing an occupied path changes every project item referencing it.
-pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
+pub fn register_blob(name: &str, blob: web_sys::Blob) -> (String, u32) {
     let size = blob.size() as u64;
     FS.with(|fs| {
         let mut fs = fs.borrow_mut();
@@ -92,18 +92,17 @@ pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
         fs.blobs.insert(id, blob);
         fs.entries.insert(path.clone(), Entry::Blob { id, size });
         fs.recount();
-        path
+        (path, id)
     })
 }
 
 /// Drop a Blob registration that no import has taken yet (prewarm cancelled the import).
-pub fn release_blob(path: &str) {
+pub fn release_blob(path: &str, id: u32) {
     FS.with(|fs| {
         let mut fs = fs.borrow_mut();
-        if !matches!(fs.entries.get(path), Some(Entry::Blob { .. })) {
-            return;
+        if matches!(fs.entries.get(path), Some(Entry::Blob { id: current, .. }) if *current == id) {
+            let _ = fs.entries.remove(path);
         }
-        let Some(Entry::Blob { id, .. }) = fs.entries.remove(path) else { return };
         fs.blobs.remove(&id);
         fs.chunks.retain(|(blob, _), _| *blob != id);
         fs.failed.retain(|(blob, _), _| *blob != id);

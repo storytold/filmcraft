@@ -674,13 +674,19 @@ pub enum Event {
 /// `importId` returns their result without importing them again.
 pub(crate) struct ImportProgress {
     pub(crate) epoch: u64,
+    pub(crate) bin: Option<u64>,
     pub(crate) completed: std::collections::HashMap<(String, usize), Value>,
+    pub(crate) post_errors: Vec<String>,
+    pub(crate) ingest: Value,
+    pub(crate) open_sequences: Vec<u64>,
+    pub(crate) active_sequence: Option<u64>,
 }
 
 /// A `file.import` replacement attempt, bound to the document epoch it started in.
 #[derive(Clone, Copy)]
 pub(crate) struct ReplaceImportAttempt {
     pub(crate) epoch: u64,
+    pub(crate) bin: Option<u64>,
     pub(crate) installed: bool,
     pub(crate) completed: bool,
 }
@@ -1212,10 +1218,11 @@ impl Session {
                 .flat_map(|(id, seq)| seq.caption_tracks.iter().map(move |t| (id, t.id)))
                 .collect()
         };
-        let old = keys(before);
-        let new = keys(&self.project);
+        let old: std::collections::HashSet<_> = keys(before).into_iter().collect();
+        let new_keys = keys(&self.project);
+        let new: std::collections::HashSet<_> = new_keys.iter().copied().collect();
         self.caption_track_lifetimes.retain(|key, _| new.contains(key));
-        for key in &new {
+        for key in &new_keys {
             if !old.contains(key) && !self.caption_track_lifetimes.contains_key(key) {
                 self.caption_track_lifetime_seq = self.caption_track_lifetime_seq.wrapping_add(1);
                 self.caption_track_lifetimes.insert(*key, self.caption_track_lifetime_seq);
@@ -1238,7 +1245,7 @@ impl Session {
     }
 
     /// Bump the lifetime of media items added, removed or changed between `before` and the project.
-    fn note_item_lifetimes(&mut self, before: &Project) {
+    pub(crate) fn note_item_lifetimes(&mut self, before: &Project) {
         let mut ids: Vec<_> = before.items.keys().chain(self.project.items.keys()).copied().collect();
         ids.sort_unstable();
         ids.dedup();

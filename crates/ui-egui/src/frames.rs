@@ -1029,7 +1029,7 @@ impl FrameServer {
     }
 
     pub fn get(&self, k: &FrameKey) -> Option<Arc<Rgba>> {
-        self.read(k).map(|r| r.image)
+        self.read(k).filter(|r| !r.provisional).map(|r| r.image)
     }
 
     /// Identity of the cached result for `k`: it changes when a final result replaces a

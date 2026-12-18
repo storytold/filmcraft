@@ -21,7 +21,7 @@ pub(crate) fn replaced_request_status() -> String {
 }
 
 /// The media state of a clip when a retry was queued.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 struct ItemMediaState {
     media: MediaRef,
     offline: bool,
@@ -29,6 +29,22 @@ struct ItemMediaState {
     proxy_made_from: Option<FileRecord>,
     identity: Option<MediaIdentity>,
     last_read: Option<FileRecord>,
+}
+
+impl PartialEq for ItemMediaState {
+    fn eq(&self, other: &Self) -> bool {
+        let same_read = match (&self.last_read, &other.last_read) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.file == b.file && a.stamp == b.stamp,
+            _ => false,
+        };
+        self.media == other.media
+            && self.offline == other.offline
+            && self.proxy == other.proxy
+            && self.proxy_made_from == other.proxy_made_from
+            && self.identity == other.identity
+            && same_read
+    }
 }
 
 /// A command whose media was still loading: run again on a later frame (data arriving repaints).
@@ -267,7 +283,7 @@ impl FilmcraftApp {
                 kept.push(retry);
             }
         }
-        self.loading_retries = kept;
+        self.loading_retries.extend(kept);
         self.poll_loading_retries_matching(ctx, Some(false));
     }
 
@@ -283,7 +299,7 @@ impl FilmcraftApp {
         }
         let (run, kept): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.loading_retries).into_iter().partition(|retry| dialog.is_none_or(|wanted| retry.dialog.is_some() == wanted));
-        self.loading_retries = kept;
+        self.loading_retries.extend(kept);
         for retry in run {
             self.run_loading_attempt(retry, Some(ctx));
         }

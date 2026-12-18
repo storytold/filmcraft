@@ -138,7 +138,7 @@ struct StagedStill {
 enum StagedTemp {
     /// A job-owned file opened with owner-only permissions and retained by this handle, so
     /// publishing never reopens a pathname another account could replace with a symlink.
-    File { path: std::path::PathBuf, file: std::fs::File },
+    File { path: std::path::PathBuf, file: Option<std::fs::File> },
     /// A host-private staging entry for a filesystem-free sink (the browser).
     Host { staging: SinkStaging, path: String },
 }
@@ -149,7 +149,8 @@ impl StagedTemp {
         match self {
             Self::File { path, file } => {
                 let io = |e: std::io::Error| ExportError::Io(format!("{}: {e}", path.display()));
-                let mut f = file.try_clone().map_err(io)?;
+                let handle = file.as_ref().ok_or_else(|| ExportError::Io(format!("{}: staging file is closed", path.display())))?;
+                let mut f = handle.try_clone().map_err(io)?;
                 std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(0)).map_err(io)?;
                 let mut data = Vec::new();
                 std::io::Read::read_to_end(&mut f, &mut data).map_err(io)?;
@@ -160,13 +161,20 @@ impl StagedTemp {
     }
 
     /// Remove the staged entry, closing a file handle before unlinking where required.
-    fn remove(self) -> bool {
+    /// Returns the entry back when removal fails so the caller can keep it for a later retry.
+    fn remove(self) -> std::result::Result<(), Self> {
         match self {
-            Self::File { path, file } => {
-                drop(file);
-                std::fs::remove_file(&path).is_ok()
+            Self::File { path, mut file } => {
+                drop(file.take());
+                if std::fs::remove_file(&path).is_ok() { Ok(()) } else { Err(Self::File { path, file: None }) }
             }
-            Self::Host { staging, path } => (staging.remove)(&path).is_ok(),
+            Self::Host { staging, path } => {
+                if (staging.remove)(&path).is_ok() {
+                    Ok(())
+                } else {
+                    Err(Self::Host { staging, path })
+                }
+            }
         }
     }
 }
@@ -176,6 +184,7 @@ impl StagedTemp {
 /// to host-backed staging (or job-owned temporary files without one).
 struct StillStager {
     items: Vec<StagedStill>,
+    leftovers: Vec<StagedTemp>,
     memory_bytes: usize,
     token: u64,
     next: u64,
@@ -188,32 +197,47 @@ impl StillStager {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
-        Self { items: Vec::new(), memory_bytes: 0, token, next: 0 }
+        Self { items: Vec::new(), leftovers: Vec::new(), memory_bytes: 0, token, next: 0 }
     }
 
     fn create_temp(&mut self, settings: &ExportSettings, path: &str) -> Result<(std::path::PathBuf, std::fs::File)> {
-        let dir = if settings.sink.is_some() {
-            std::env::temp_dir()
+        let fallback = std::env::temp_dir();
+        let sibling = if settings.sink.is_some() {
+            None
         } else {
             let output = std::path::Path::new(path);
-            output.parent().filter(|parent| !parent.as_os_str().is_empty()).map_or_else(|| std::path::PathBuf::from("."), std::path::Path::to_path_buf)
+            Some(output.parent().filter(|parent| !parent.as_os_str().is_empty()).map_or_else(|| std::path::PathBuf::from("."), std::path::Path::to_path_buf))
         };
-        loop {
-            let temp = dir.join(format!(".fcstage-{}-{}-{}.tmp", std::process::id(), self.token, self.next));
-            self.next += 1;
-            let mut options = std::fs::OpenOptions::new();
-            options.read(true).write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            match options.open(&temp) {
-                Ok(file) => return Ok((temp, file)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(ExportError::Io(format!("{}: {e}", temp.display()))),
+        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+        if let Some(sibling) = sibling
+            && sibling != fallback
+        {
+            dirs.push(sibling);
+        }
+        dirs.push(fallback);
+        let mut last_error = None;
+        for dir in dirs {
+            loop {
+                let temp = dir.join(format!(".fcstage-{}-{}-{}.tmp", std::process::id(), self.token, self.next));
+                self.next += 1;
+                let mut options = std::fs::OpenOptions::new();
+                options.read(true).write(true).create_new(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                match options.open(&temp) {
+                    Ok(file) => return Ok((temp, file)),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => {
+                        last_error = Some(ExportError::Io(format!("{}: {e}", temp.display())));
+                        break;
+                    }
+                }
             }
         }
+        Err(last_error.unwrap_or_else(|| ExportError::Io("could not create a staging file".into())))
     }
 
     fn place_temp(&mut self, settings: &ExportSettings, path: &str, data: &[u8]) -> Result<StagedTemp> {
@@ -226,12 +250,15 @@ impl StillStager {
             return Ok(StagedTemp::Host { staging, path: temp });
         }
         let (temp, mut file) = self.create_temp(settings, path)?;
-        let io = |e: std::io::Error| ExportError::Io(format!("{}: {e}", temp.display()));
         if let Err(e) = std::io::Write::write_all(&mut file, data).and_then(|_| std::io::Write::flush(&mut file)) {
-            let _ = std::fs::remove_file(&temp);
-            return Err(io(e));
+            let error = ExportError::Io(format!("{}: {e}", temp.display()));
+            let staged = StagedTemp::File { path: temp, file: Some(file) };
+            if let Err(leftover) = staged.remove() {
+                self.leftovers.push(leftover);
+            }
+            return Err(error);
         }
-        Ok(StagedTemp::File { path: temp, file })
+        Ok(StagedTemp::File { path: temp, file: Some(file) })
     }
 
     fn stage_to_temp(&mut self, settings: &ExportSettings, path: String, data: &[u8]) -> Result<()> {
@@ -301,8 +328,10 @@ impl StillStager {
             };
             total += n;
             written.push(path);
-            if let Some(t) = temp {
-                let _ = t.remove();
+            if let Some(t) = temp
+                && let Err(leftover) = t.remove()
+            {
+                self.items[i].temp = Some(leftover);
             }
         }
         Ok(total)
@@ -315,6 +344,9 @@ impl Drop for StillStager {
             if let Some(temp) = item.temp.take() {
                 let _ = temp.remove();
             }
+        }
+        for temp in self.leftovers.drain(..) {
+            let _ = temp.remove();
         }
     }
 }

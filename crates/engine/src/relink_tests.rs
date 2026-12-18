@@ -846,7 +846,8 @@ fn edl_media_whose_identity_is_still_loading_is_linked() {
 /// its caller runs it again once the bytes are there. Once they are, the file relinks.
 #[test]
 fn relinking_to_a_file_still_loading_says_so() {
-    let root = tmp_dir("relink-still-loading");
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
     let (a, moved) = (root.join("a.mov"), root.join("Moved").join("a.mov"));
     make_movie(&a, DemoScene::Aurora, W, H, 12);
     std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
@@ -865,7 +866,6 @@ fn relinking_to_a_file_still_loading_says_so() {
     let relinked = s.project.item(items[0]).unwrap().as_media().unwrap().media.clone();
     assert!(matches!(relinked, filmcraft_project::MediaRef::File { path } if path == moved.to_string_lossy()), "relinked once it has loaded");
     assert!(!filmcraft_media::pending::take(), "nothing was left loading");
-    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// The file system, whose first read of a file ending in the extension it is made with (`.mxf`) is

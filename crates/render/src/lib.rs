@@ -79,6 +79,7 @@ pub(crate) fn clip_source(project: &Project, item: &TrackItem, sources: &dyn Sou
     match deinterlace::stage_for(project, item) {
         None => Some((sources.source(item.item)?, None)),
         Some(stage) => match sources.stage_source(item.item)? {
+            StageSource::Original(src) if src.is_offline_slate() => Some((src, None)),
             StageSource::Original(src) => Some((src, Some(stage))),
             StageSource::Bypassed(src) => Some((src, None)),
         },

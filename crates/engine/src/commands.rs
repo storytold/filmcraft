@@ -1382,14 +1382,80 @@ fn record_completed_imports(s: &Session, completed: &mut std::collections::HashM
     }
 }
 
-fn keep_import_progress(s: &mut Session, owner: Option<&str>, any_deferred: bool, completed: std::collections::HashMap<(String, usize), Value>) {
+#[allow(clippy::too_many_arguments)]
+fn keep_import_progress(
+    s: &mut Session,
+    owner: Option<&str>,
+    bin: Option<filmcraft_project::BinId>,
+    any_deferred: bool,
+    completed: std::collections::HashMap<(String, usize), Value>,
+    post_errors: Vec<String>,
+    ingest: Value,
+) {
     let Some(owner_id) = owner else { return };
     if any_deferred {
-        if !completed.is_empty() {
-            s.import_progress.insert(owner_id.to_owned(), crate::ImportProgress { epoch: s.document_epoch, completed });
-        }
+        let open_sequences = s.state.open_sequences.iter().map(|id| id.0).collect();
+        let active_sequence = s.state.active_sequence.map(|id| id.0);
+        s.import_progress.insert(
+            owner_id.to_owned(),
+            crate::ImportProgress { epoch: s.document_epoch, bin: bin.map(|b| b.0), completed, post_errors, ingest, open_sequences, active_sequence },
+        );
     } else {
         s.import_progress.remove(owner_id);
+    }
+}
+
+fn merge_ingest(into: &mut Value, new: Value) {
+    if new.is_null() {
+        return;
+    }
+    if into.is_null() {
+        *into = new;
+        return;
+    }
+    if let (Some(old), Some(new)) = (into.as_object_mut(), new.as_object()) {
+        for (key, value) in new {
+            match old.get_mut(key) {
+                Some(Value::Array(a)) if value.is_array() => {
+                    if let Some(b) = value.as_array() {
+                        a.extend(b.iter().cloned());
+                    }
+                }
+                Some(slot) => {
+                    if slot.is_null() && !value.is_null() {
+                        *slot = value.clone();
+                    }
+                }
+                None => {
+                    old.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        return;
+    }
+    let old = std::mem::replace(into, Value::Null);
+    *into = json!([old, new]);
+}
+
+fn restore_batch_tabs(s: &mut Session, opened: &[ItemId]) {
+    let mut unique: Vec<ItemId> = Vec::new();
+    for id in opened {
+        if !unique.contains(id) {
+            unique.push(*id);
+        }
+    }
+    for id in &unique {
+        if !s.state.open_sequences.contains(id) {
+            s.state.open_sequences.push(*id);
+        }
+    }
+    let slots: Vec<usize> = s.state.open_sequences.iter().enumerate().filter(|(_, id)| unique.contains(id)).map(|(i, _)| i).collect();
+    let present: Vec<ItemId> = unique.iter().copied().filter(|id| s.state.open_sequences.contains(id)).collect();
+    for (slot, id) in slots.into_iter().zip(present) {
+        s.state.open_sequences[slot] = id;
+    }
+    if let Some(last) = unique.iter().rev().find(|id| s.state.open_sequences.contains(id)) {
+        s.state.active_sequence = Some(*last);
     }
 }
 
@@ -1567,12 +1633,23 @@ fn import_paths(
     // Settings ▸ Media ▸ Import image sequences on, a single numbered still is detected.
     let as_sequence = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
     let owner = p.get("importId").and_then(Value::as_str).map(str::to_owned);
-    let mut completed = owner
-        .as_deref()
-        .and_then(|id| s.import_progress.remove(id))
-        .filter(|progress| progress.epoch == s.document_epoch)
-        .map(|progress| progress.completed)
-        .unwrap_or_default();
+    let restored = owner.as_deref().and_then(|id| s.import_progress.remove(id)).filter(|progress| progress.epoch == s.document_epoch);
+    let restored = match restored {
+        Some(progress) if progress.bin != bin.map(|b| b.0) => {
+            if let Some(id) = owner.as_deref() {
+                s.import_progress.insert(id.to_owned(), progress);
+            }
+            return Err(EngineError::Other("import canceled: the destination bin changed since this import started".into()));
+        }
+        other => other,
+    };
+    let mut completed = restored.as_ref().map(|progress| progress.completed.clone()).unwrap_or_default();
+    let mut post_errors = restored.as_ref().map(|progress| progress.post_errors.clone()).unwrap_or_default();
+    let ingest = restored.as_ref().map(|progress| progress.ingest.clone()).unwrap_or(Value::Null);
+    let timeline_unchanged = restored.as_ref().is_none_or(|progress| {
+        s.state.open_sequences.iter().map(|id| id.0).eq(progress.open_sequences.iter().copied())
+            && s.state.active_sequence.map(|id| id.0) == progress.active_sequence
+    });
     validate_completed_imports(s, &paths, &failed, &completed, owner.as_deref())?;
     let mut fresh_ids: Vec<u64> = Vec::new();
     let earlier_pending = filmcraft_media::pending::save();
@@ -1581,6 +1658,7 @@ fn import_paths(
     let mut pending_completions: Vec<PendingCompletion> = Vec::new();
     let detect = !as_sequence && s.prefs.media.import_image_sequences && paths.len() == 1;
     let mut occurrences: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut batch_opened: Vec<ItemId> = Vec::new();
     for path in paths {
         let tracked_path = path.clone();
         let occurrence = {
@@ -1593,13 +1671,15 @@ fn import_paths(
             continue;
         }
         if let Some(part) = completed.get(&(path.clone(), occurrence)) {
-            // A resumed batch replays its completed documents in request order, so the last one
-            // that opened a sequence stays active as it would have in an uninterrupted import.
+            // A resumed batch replays its completed documents in request order. Unless the user
+            // changed the Timeline meanwhile, keep the tabs in request order and the last one active.
             if let Some(seq) = part.get("openedSequence").and_then(Value::as_u64) {
                 let id = ItemId(seq);
-                s.state.active_sequence = Some(id);
-                if !s.state.open_sequences.contains(&id) {
-                    s.state.open_sequences.push(id);
+                if timeline_unchanged {
+                    if !s.state.open_sequences.contains(&id) {
+                        s.state.open_sequences.push(id);
+                    }
+                    batch_opened.push(id);
                 }
             }
             acc.absorb(PathImport::from_completed(part));
@@ -1614,10 +1694,16 @@ fn import_paths(
             let _ = filmcraft_media::pending::take();
         }
         fresh_ids.extend_from_slice(&imported.ids);
+        if let Some(seq) = imported.opened_sequence {
+            batch_opened.push(ItemId(seq));
+        }
         if imported.committed() && imported.errors.is_empty() && owner.is_some() {
             pending_completions.push(completion_of(tracked_path, occurrence, &imported));
         }
         acc.absorb(imported);
+    }
+    if timeline_unchanged && !batch_opened.is_empty() {
+        restore_batch_tabs(s, &batch_opened);
     }
     if let Some(saved) = last_deferred {
         filmcraft_media::pending::restore(saved);
@@ -1626,21 +1712,27 @@ fn import_paths(
     }
     if acc.ids.is_empty() && acc.sequences.is_empty() && acc.reports.is_empty() && !acc.errors.is_empty() {
         record_completed_imports(s, &mut completed, pending_completions);
-        keep_import_progress(s, owner.as_deref(), any_deferred, completed);
+        keep_import_progress(s, owner.as_deref(), bin, any_deferred, completed, post_errors, ingest);
         return Err(EngineError::Other(acc.errors.join("; ")));
     }
-    finish_import(s, owner.as_deref(), any_deferred, completed, pending_completions, fresh_ids, acc)
+    finish_import(s, owner.as_deref(), bin, any_deferred, completed, pending_completions, fresh_ids, acc, post_errors, ingest)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_import(
     s: &mut Session,
     owner: Option<&str>,
+    bin: Option<filmcraft_project::BinId>,
     any_deferred: bool,
     mut completed: std::collections::HashMap<(String, usize), Value>,
     pending_completions: Vec<PendingCompletion>,
     fresh_ids: Vec<u64>,
     mut acc: PathImport,
+    previous_post_errors: Vec<String>,
+    mut ingest_result: Value,
 ) -> Result<Value> {
+    let mut post_errors = previous_post_errors;
+    acc.errors.extend(post_errors.iter().cloned());
     // Project Settings ▸ Ingest: copy / transcode / create proxies
     // (image sequences are many files: ingest copies and transcodes single files only)
     let item_ids: Vec<ItemId> = fresh_ids.iter().filter(|i| !acc.image_sequences.iter().any(|q| q["item"].as_u64() == Some(**i))).map(|i| ItemId(*i)).collect();
@@ -1653,23 +1745,29 @@ fn finish_import(
             // silently untranscribed (#89)
             let r = crate::transcript::can_transcribe(s).map_err(EngineError::Other).and_then(|()| s.execute("transcript.generate", json!({"items": audio})));
             if let Err(e) = r {
-                acc.errors.push(format!("transcription: {e}"));
+                let message = format!("transcription: {e}");
+                acc.errors.push(message.clone());
+                post_errors.push(message);
             }
         }
     }
     let ingest = match crate::proxies::ingest(s, &item_ids) {
         Ok(v) => v,
         Err(e) => {
-            acc.errors.push(format!("ingest: {e}"));
+            let message = format!("ingest: {e}");
+            acc.errors.push(message.clone());
+            post_errors.push(message);
             Value::Null
         }
     };
+    merge_ingest(&mut ingest_result, ingest);
+    let deferred = any_deferred || filmcraft_media::pending::is_set();
     // Record the lifetimes after the command's own synchronous edits (ingest, copy relink) so a
     // retry accepts the items as this attempt leaves them.
     record_completed_imports(s, &mut completed, pending_completions);
-    keep_import_progress(s, owner, any_deferred, completed);
-    let mut out = if !ingest.is_null() {
-        json!({"items": acc.ids, "sequences": acc.sequences, "documents": acc.reports, "errors": acc.errors, "ingest": ingest})
+    keep_import_progress(s, owner, bin, deferred, completed, post_errors, ingest_result.clone());
+    let mut out = if !ingest_result.is_null() {
+        json!({"items": acc.ids, "sequences": acc.sequences, "documents": acc.reports, "errors": acc.errors, "ingest": ingest_result})
     } else if acc.reports.is_empty() {
         json!({"items": acc.ids, "errors": acc.errors})
     } else {
@@ -2420,10 +2518,15 @@ fn build() -> Vec<CommandSpec> {
                 {
                     return Err(EngineError::Other("import canceled: the project changed since this replacement started".into()));
                 }
+                if let Some(attempt) = attempt
+                    && attempt.bin != bin.map(|b| b.0)
+                {
+                    return Err(EngineError::Other("import canceled: the destination bin changed since this replacement started".into()));
+                }
                 if owner.is_some() && attempt.is_none() {
                     s.replace_imports.insert(
                         owner.unwrap_or_default().to_owned(),
-                        crate::ReplaceImportAttempt { epoch: s.document_epoch, installed: false, completed: false },
+                        crate::ReplaceImportAttempt { epoch: s.document_epoch, bin: bin.map(|b| b.0), installed: false, completed: false },
                     );
                 }
                 if let Some(attempt) = attempt
@@ -2455,18 +2558,22 @@ fn build() -> Vec<CommandSpec> {
                     replace = Some(preflight);
                     snapshot = replaced["snapshot"].clone();
                     if let Some(id) = owner {
-                        s.replace_imports.insert(id.to_owned(), crate::ReplaceImportAttempt { epoch: s.document_epoch, installed: true, completed: false });
+                        s.replace_imports.insert(
+                            id.to_owned(),
+                            crate::ReplaceImportAttempt { epoch: s.document_epoch, bin: bin.map(|b| b.0), installed: true, completed: false },
+                        );
                     }
                 }
             }
             let label = import_label(&paths);
-            let mut out = s.one_undo_step(&label, |s| import_paths(s, p, paths, bin, image_sequence_rate, replace))?;
+            let result = s.one_undo_step(&label, |s| import_paths(s, p, paths, bin, image_sequence_rate, replace));
             if let Some(id) = owner
                 && !filmcraft_media::pending::is_set()
                 && let Some(attempt) = s.replace_imports.get_mut(id)
             {
                 attempt.completed = true;
             }
+            let mut out = result?;
             if !snapshot.is_null() {
                 out["snapshot"] = snapshot;
             }

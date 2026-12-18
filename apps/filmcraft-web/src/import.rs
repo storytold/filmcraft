@@ -118,24 +118,26 @@ async fn prewarm(path: &str, size: u64, epoch: u64) -> bool {
 static NEXT_IMPORT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// `file.import` one path, retried while its bytes are loading, bound to `epoch`.
-async fn import_path(path: String, bin: u64, epoch: u64) -> Result<Value, String> {
+async fn import_path(path: String, bin: u64, epoch: u64) -> (Result<Value, String>, bool) {
     let import_id = format!("web-{}", NEXT_IMPORT_ID.fetch_add(1, Ordering::Relaxed));
+    let mut dispatched = false;
     for _ in 0..2000 {
         let p = path.clone();
         let id = import_id.clone();
-        let (r, pending) = on_ui(move |w, _| {
+        let (r, pending, ran) = on_ui(move |w, _| {
             if w.app.session.document_epoch != epoch {
-                return (Err("Nothing imported: another project opened meanwhile".to_string()), false);
+                return (Err("Nothing imported: another project opened meanwhile".to_string()), false, false);
             }
             if w.app.session.project.root.find_bin(filmcraft_engine::project::BinId(bin)).is_none() {
                 w.app.session.abandon_interchange_preflight_for(&id);
-                return (Err("Import canceled: the destination bin no longer exists".to_string()), false);
+                return (Err("Import canceled: the destination bin no longer exists".to_string()), false, false);
             }
             let _ = filmcraft_media::pending::take();
             let r = w.app.session.execute("file.import", json!({"paths": [p], "bin": bin, "importId": id})).map_err(|e| e.to_string());
-            (r, filmcraft_media::pending::take())
+            (r, filmcraft_media::pending::take(), true)
         })
         .await;
+        dispatched |= ran;
         let failed = match &r {
             Ok(v) => v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()),
             Err(_) => true,
@@ -144,7 +146,16 @@ async fn import_path(path: String, bin: u64, epoch: u64) -> Result<Value, String
             fs::idle().await;
             continue;
         }
-        return r;
+        if failed {
+            let id = import_id.clone();
+            on_ui(move |w, _| {
+                if w.app.session.document_epoch == epoch {
+                    w.app.session.abandon_interchange_preflight_for(&id);
+                }
+            })
+            .await;
+        }
+        return (r, dispatched);
     }
     // The import is abandoned: drop only the media this attempt opened.
     let id = import_id.clone();
@@ -154,19 +165,20 @@ async fn import_path(path: String, bin: u64, epoch: u64) -> Result<Value, String
         }
     })
     .await;
-    Err(format!("{path}: timed out loading the file"))
+    (Err(format!("{path}: timed out loading the file")), dispatched)
 }
 
 /// Import browser files (no copies). Project imports also report their sequences and missing media.
 pub async fn import_files(files: Vec<web_sys::File>) -> Value {
-    import_files_into(files, None).await
+    let epoch = on_ui(|w, _| w.app.session.document_epoch).await;
+    import_files_into(files, None, epoch).await
 }
 
 /// [`import_files`] into `bin`, else the shown Project bin.
-async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value {
+async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>, epoch: u64) -> Value {
     // Capture the destination and the document together once per batch: navigation or another
     // project opened while prewarming must not redirect pending imports or reuse a bin id.
-    let (bin, epoch) = on_ui(move |w, _| (bin.unwrap_or_else(|| w.app.import_bin().0), w.app.session.document_epoch)).await;
+    let bin = on_ui(move |w, _| bin.unwrap_or_else(|| w.app.import_bin().0)).await;
     let mut items = Vec::new();
     let mut errors = Vec::new();
     let mut paths = Vec::new();
@@ -180,13 +192,13 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value
         }
         let name = f.name();
         let size = f.size() as u64;
-        let path = fs::register_blob(&name, f.clone().into());
+        let (path, blob_id) = fs::register_blob(&name, f.clone().into());
         if !prewarm(&path, size, epoch).await {
-            fs::release_blob(&path);
+            fs::release_blob(&path, blob_id);
             errors.push(json!(format!("{name}: another project opened meanwhile")));
             break;
         }
-        let result = import_path(path.clone(), bin, epoch).await;
+        let (result, dispatched) = import_path(path.clone(), bin, epoch).await;
         let stale = !same_epoch(epoch).await;
         match result {
             Ok(v) => {
@@ -199,7 +211,12 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value
                     crate::recovery::keep_media(&path, &f);
                 }
             }
-            Err(e) => errors.push(json!(e)),
+            Err(e) => {
+                if !dispatched {
+                    fs::release_blob(&path, blob_id);
+                }
+                errors.push(json!(e));
+            }
         }
         paths.push(json!(path));
         if stale {
@@ -245,20 +262,25 @@ pub async fn open_project_bytes(path: String, bytes: Vec<u8>) -> Result<Value, S
 pub async fn import_blob(name: String, blob: web_sys::Blob) {
     let (bin, epoch) = on_ui(|w, _| (w.app.import_bin().0, w.app.session.document_epoch)).await;
     let size = blob.size() as u64;
-    let path = fs::register_blob(&name, blob);
+    let (path, blob_id) = fs::register_blob(&name, blob);
     if !prewarm(&path, size, epoch).await {
-        fs::release_blob(&path);
+        fs::release_blob(&path, blob_id);
         crate::post(move |w, _| w.app.status("Nothing imported: another project opened meanwhile".into()));
         return;
     }
-    match import_path(path, bin, epoch).await {
-        Ok(v) => {
+    match import_path(path.clone(), bin, epoch).await {
+        (Ok(v), _) => {
             if let Some(errors) = v.get("errors").and_then(Value::as_array).filter(|e| !e.is_empty()) {
                 let msg = errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
                 crate::post(move |w, _| w.app.status(msg));
             }
         }
-        Err(e) => crate::post(move |w, _| w.app.status(e)),
+        (Err(e), dispatched) => {
+            if !dispatched {
+                fs::release_blob(&path, blob_id);
+            }
+            crate::post(move |w, _| w.app.status(e));
+        }
     }
 }
 
@@ -286,6 +308,7 @@ pub fn take_dropped(app: &mut FilmcraftApp, dropped: Vec<craft::platform::open::
                 crate::post(move |w, _| w.app.status(e));
             }
         }
+        let epoch = on_ui(|w, _| w.app.session.document_epoch).await;
         // one import per bin: the dropped files into the shown bin, each pick into the bin it asked for
         let mut bins: Vec<(Option<u64>, Vec<web_sys::File>)> = Vec::new();
         for (file, picked) in rest {
@@ -296,52 +319,45 @@ pub fn take_dropped(app: &mut FilmcraftApp, dropped: Vec<craft::platform::open::
             }
         }
         for (bin, media) in bins {
-            import_files_into(media, bin).await;
+            if !same_epoch(epoch).await {
+                break;
+            }
+            import_files_into(media, bin, epoch).await;
         }
     });
 }
 
 fn relink_file(f: web_sys::File, command: String, mut params: Value, dialog: Option<craft::ui::dialog::DialogId>, epoch: u64) {
-    wasm_bindgen_futures::spawn_local(async move {
-        let (valid, dialog) = on_ui(move |w, ctx| {
-            let valid = w.app.session.document_epoch == epoch
-                && match &dialog {
-                    None => true,
-                    Some(instance) => filmcraft_ui_egui::panels::media_dialogs::link_dialog_open(ctx, *instance),
-                };
-            (valid, dialog)
-        })
-        .await;
-        if !valid {
+    if !params.is_object() {
+        params = json!({});
+    }
+    crate::post(move |w, ctx| {
+        if w.app.session.document_epoch != epoch {
             return;
         }
-        let path = fs::register_blob(&f.name(), f.clone().into());
-        crate::recovery::keep_media(&path, &f);
-        if !params.is_object() {
-            params = json!({});
-        }
-        params["path"] = json!(path);
-        crate::post(move |w, ctx| {
-            if w.app.session.document_epoch != epoch {
+        // Link Media's Locate…: the dialog relinks it, asking the Script-marks question when the engine wants one.
+        // An answer for a closed or replaced dialog is discarded, never falling back to an unguarded relink.
+        let (path, blob_id) = fs::register_blob(&f.name(), f.clone().into());
+        if command == "media.relink"
+            && let Some(instance) = dialog
+        {
+            if !filmcraft_ui_egui::panels::media_dialogs::locate_answered(ctx, params, path.clone(), instance) {
+                fs::release_blob(&path, blob_id);
                 return;
             }
-            // Link Media's Locate…: the dialog relinks it, asking the Script-marks question when the engine wants one.
-            // An answer for a closed or replaced dialog is discarded, never falling back to an unguarded relink.
-            if command == "media.relink" {
-                if let Some(instance) = dialog {
-                    let _ = filmcraft_ui_egui::panels::media_dialogs::locate_answered(ctx, params, path, instance);
-                    return;
+            crate::recovery::keep_media(&path, &f);
+            return;
+        }
+        crate::recovery::keep_media(&path, &f);
+        params["path"] = json!(path);
+        // A header still being fetched is retried on a later frame, once its bytes have arrived.
+        w.app.execute_in_document_when_loaded(&command, params, |app, r| match r {
+            Ok(v) => {
+                if let Some(n) = v.get("relinked").and_then(Value::as_array).map(Vec::len) {
+                    app.status(format!("Linked {n} clip(s)"));
                 }
             }
-            // A header still being fetched is retried on a later frame, once its bytes have arrived.
-            w.app.execute_in_document_when_loaded(&command, params, |app, r| match r {
-                Ok(v) => {
-                    if let Some(n) = v.get("relinked").and_then(Value::as_array).map(Vec::len) {
-                        app.status(format!("Linked {n} clip(s)"));
-                    }
-                }
-                Err(e) => app.status(e),
-            });
+            Err(e) => app.status(e),
         });
     });
 }
