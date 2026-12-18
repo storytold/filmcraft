@@ -856,6 +856,12 @@ fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
             app.ui.caption_text_focus = None;
             return Err("unlock the caption track before editing its text".into());
         }
+        let text_floats = app.ui.dock.floating.iter().any(|window| window.contains(PanelKind::Text));
+        if app.ui.keys.maximized == Some(PanelKind::Timeline) && !text_floats {
+            app.ui.keys.maximized = None;
+        } else if app.ui.keys.maximized.is_some_and(|panel| panel != PanelKind::Text) && !text_floats {
+            return Err("restore the maximized panel before focusing caption text".into());
+        }
         app.ui.text_tab = "Captions".into();
         app.ui.caption_track = Some(track_id);
         app.ui.caption_search.clear();
@@ -983,10 +989,11 @@ mod selected_caption_focus_tests {
     #[test]
     fn selected_caption_focus_rejects_no_selection_and_locked_tracks_without_changing_selection() {
         let (mut app, caption, track) = app_with_caption();
+        app.session.execute("captions.select", json!({"captions": []})).unwrap();
         assert!(text_panel(&mut app, "focusSelectedCaption").is_err());
         assert!(app.ui.caption_text_focus.is_none());
 
-        app.session.state.caption_selection = vec![caption];
+        app.session.execute("captions.select", json!({"captions": [caption.0]})).unwrap();
         app.session.execute("captions.setTrack", json!({"track": track.0, "locked": true})).unwrap();
         assert!(text_panel(&mut app, "focusSelectedCaption").is_err());
         assert_eq!(app.session.state.caption_selection, vec![caption]);

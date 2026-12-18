@@ -95,7 +95,7 @@ captions and a one-frame minimum. Sync-locked caption tracks follow insert, extr
 edits on the media tracks (a caption across an insert point is split). `Add Edit to All Tracks` (⇧⌘K)
 also splits captions.
 
-The Text panel commits caption text when its field loses focus. `Focus Selected Caption Text` targets the single selected caption and reveals its field in the Captions tab; it does not select a cue at the playhead. A caption on a locked track cannot be edited this way. This is the selected-caption focus portion of #5147. Selecting a caption at the playhead (#5245) and committing with Return (#3043) remain separate work.
+The Text panel commits caption text when its field loses focus. `Focus Selected Caption Text` targets the single selected caption and reveals its field in the Captions tab; it does not select a cue at the playhead. A caption on a locked track cannot be edited this way. If the Timeline is maximized, the command restores the layout so the Text panel is visible; another maximized panel is left unchanged and must be restored first. This is the selected-caption focus portion of #5147. Selecting a caption at the playhead (#5245) and committing with Return (#3043) remain separate work.
 
 ## Timeline and Text panel
 

@@ -34,8 +34,12 @@ fn selected_caption_focus_reveals_and_edits_the_exact_offscreen_text_field() {
     for i in 0..30 {
         last = d.exec("captions.add", json!({"seconds": i as f64, "durationSeconds": 0.5, "text": format!("word {i}")}))["caption"].as_u64().expect("id");
     }
+    d.ok("ui.panel.show", json!({"panel": "Timeline"}));
+    d.ok("ui.menu.invoke", json!({"command": "window.maximizeFrame"}));
+    assert_eq!(d.harness.state().ui.keys.maximized, Some(filmcraft_ui_egui::dock::PanelKind::Timeline));
     d.exec("captions.select", json!({"captions": [last]}));
     d.ok("ui.menu.invoke", json!({"command": "textPanel.focusSelectedCaption"}));
+    assert_eq!(d.harness.state().ui.keys.maximized, None, "the Timeline maximize is cleared so the Text field can be shown");
     d.frames(4);
 
     let field = format!("text.captions.{last}.text");
