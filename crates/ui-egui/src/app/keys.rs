@@ -150,18 +150,17 @@ impl FilmcraftApp {
             let shown = crate::panels::effect_controls::selected_clips(self);
             let selected_fx = crate::panels::effect_controls::selected_effect_items(self, &shown);
             if !selected_fx.is_empty() {
-                let mut removable: Vec<(filmcraft_project::ClipId, usize)> = selected_fx
+                let removable: Vec<serde_json::Value> = selected_fx
                     .into_iter()
                     .filter(|&(c, idx)| {
                         shown.iter().find(|(cid, ..)| *cid == c).and_then(|(_, it, _)| it.effects.get(idx)).and_then(|e| e.def()).is_some_and(|d| !d.intrinsic)
                     })
+                    .map(|(c, idx)| json!({"clip": c.0, "index": idx}))
                     .collect();
-                // Remove higher indices first so earlier removals don't shift later indices.
-                removable.sort_by_key(|a| std::cmp::Reverse(a.1));
-                for (c, idx) in removable {
-                    if let Err(e) = menus::invoke(self, ctx, "effects.remove", json!({"clip": c.0, "index": idx})) {
-                        self.ui.status = e;
-                    }
+                if !removable.is_empty()
+                    && let Err(e) = menus::invoke(self, ctx, "effects.remove", json!({"items": removable}))
+                {
+                    self.ui.status = e;
                 }
                 return true;
             }

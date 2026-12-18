@@ -262,7 +262,7 @@ pub(crate) fn effect_menu(
         reset = MenuItem::new(tl!("Reset Effect")).automation_key(format!("effectControls.effect.{}.resetEffect", effect.effect)).show(ui).ran;
         if !removable_targets.is_empty() {
             Divider::horizontal().show(ui);
-            clear = MenuItem::new(tl!("Clear")).show(ui).ran;
+            clear = MenuItem::new(tl!("Clear")).automation_key(format!("effectControls.effect.{}.clear", effect.effect)).show(ui).ran;
         }
     });
     if copy && let Err(err) = crate::menus::invoke(app, ui.ctx(), "effects.copy", json!({"items": menu_items})) {
@@ -282,13 +282,10 @@ pub(crate) fn effect_menu(
     if reset && let Err(err) = app.session.execute("effects.reset", json!({"clip": clip.0, "index": idx})) {
         app.ui.status = err.to_string();
     }
-    if clear {
-        let mut sorted = removable_targets;
-        sorted.sort_by_key(|a| std::cmp::Reverse(a.1));
-        for (c, i) in sorted {
-            if let Err(err) = app.session.execute("effects.remove", json!({"clip": c.0, "index": i})) {
-                app.ui.status = err.to_string();
-            }
+    if clear && !removable_targets.is_empty() {
+        let items: Vec<Value> = removable_targets.into_iter().map(|(c, i)| json!({"clip": c.0, "index": i})).collect();
+        if let Err(err) = crate::menus::invoke(app, ui.ctx(), "effects.remove", json!({"items": items})) {
+            app.ui.status = err;
         }
     }
 }

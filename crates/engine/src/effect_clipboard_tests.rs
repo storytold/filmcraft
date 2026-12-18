@@ -107,10 +107,14 @@ fn the_clipboard_holds_clips_or_effects() {
     let a = graded(&mut s);
     s.execute("timeline.select", json!({"clips": [a.0]})).unwrap();
     s.execute("edit.copy", json!({})).unwrap();
+    s.state.attribute_choice = Some(json!({"motion": ["scale"]}));
+    let copies = s.state.clipboard_copies;
     assert!(!s.state.clipboard.is_empty());
     s.execute("effects.copy", json!({})).unwrap();
     assert!(s.state.clipboard.is_empty(), "copying an effect replaces the copied clips");
     assert!(s.state.effect_clipboard.is_some());
+    assert!(s.state.clipboard_copies > copies, "copying an effect advances clipboard_copies");
+    assert_eq!(s.state.attribute_choice, None, "copying an effect forgets saved Paste Attributes choices");
     s.execute("edit.copy", json!({})).unwrap();
     assert!(s.state.effect_clipboard.is_none(), "copying clips replaces the copied effect");
     // and Paste pastes clips again
@@ -122,19 +126,46 @@ fn the_clipboard_holds_clips_or_effects() {
 #[test]
 fn paste_needs_a_clip_of_the_effects_kind() {
     let mut s = demo();
+    let layer = adjustment_layer(&mut s);
     graded(&mut s);
     s.execute("effects.copy", json!({})).unwrap();
     s.execute("timeline.select", json!({"none": true})).ok();
     s.state.selection.clear();
     assert!(!s.is_enabled("edit.paste"), "nothing to paste on");
+    let before_empty = (s.project.clone(), s.revision, s.history.undo.len(), s.history.redo.len(), s.is_dirty());
+    assert!(s.execute("edit.paste", json!({})).is_err());
+    assert!(s.execute("effects.paste", json!({})).is_err());
+    assert_eq!(
+        (s.project.clone(), s.revision, s.history.undo.len(), s.history.redo.len(), s.is_dirty()),
+        before_empty,
+        "pasting with no selected target leaves the timeline and history untouched"
+    );
+
     // a video effect on an audio clip: refused, nothing changes
     let audio = s.active_sequence().unwrap().audio_tracks[0].items[0].clone();
     s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
     s.execute("timeline.select", json!({"clips": [audio.id.0]})).unwrap();
-    let (rev, undo, redo) = (s.project.clone(), s.history.undo.len(), s.history.redo.len());
+    let before_audio = (s.project.clone(), s.revision, s.history.undo.len(), s.history.redo.len(), s.is_dirty());
     assert!(s.execute("edit.paste", json!({})).is_err());
-    assert_eq!(s.project, rev);
-    assert_eq!((s.history.undo.len(), s.history.redo.len()), (undo, redo), "a refused paste adds no undo step");
+    assert!(s.execute("effects.paste", json!({})).is_err());
+    assert_eq!(
+        (s.project.clone(), s.revision, s.history.undo.len(), s.history.redo.len(), s.is_dirty()),
+        before_audio,
+        "a refused video-on-audio paste leaves the timeline and history untouched"
+    );
+
+    // an audio effect on a video-only target (adjustment layer): refused, nothing changes
+    let vol_idx = clip(&s, audio.id).effects.iter().position(|e| e.effect == "volume").unwrap();
+    s.execute("effects.copy", json!({"clip": audio.id.0, "effect": vol_idx})).unwrap();
+    s.execute("timeline.select", json!({"clips": [layer.0]})).unwrap();
+    let before_video = (s.project.clone(), s.revision, s.history.undo.len(), s.history.redo.len(), s.is_dirty());
+    assert!(s.execute("edit.paste", json!({})).is_err());
+    assert!(s.execute("effects.paste", json!({})).is_err());
+    assert_eq!(
+        (s.project.clone(), s.revision, s.history.undo.len(), s.history.redo.len(), s.is_dirty()),
+        before_video,
+        "a refused audio-on-video paste leaves the timeline and history untouched"
+    );
 }
 
 #[test]
@@ -342,4 +373,53 @@ fn copy_mixed_video_and_audio_effects_pastes_each_onto_linked_clips() {
 
     assert!((float(&clip(&s, b), "lumetri", "exposure") - 1.25).abs() < 1e-6);
     assert!((float(&clip(&s, b_audio), "volume", "level") - -6.0).abs() < 1e-6);
+}
+
+#[test]
+fn remove_multiple_effects_is_one_atomic_undo_step() {
+    let mut s = demo();
+    let a = v1(&s)[0].id;
+    s.execute("effects.apply", json!({"clips": [a.0], "effect": "lumetri"})).unwrap();
+    s.execute("effects.apply", json!({"clips": [a.0], "effect": "transform"})).unwrap();
+
+    let ai = clip(&s, a);
+    let m_idx = ai.effects.iter().position(|e| e.effect == "motion").unwrap();
+    let l_idx = ai.effects.iter().position(|e| e.effect == "lumetri").unwrap();
+    let t_idx = ai.effects.iter().position(|e| e.effect == "transform").unwrap();
+    s.execute(
+        "effects.select",
+        json!({
+            "items": [
+                {"clip": a.0, "effect": m_idx},
+                {"clip": a.0, "effect": l_idx},
+                {"clip": a.0, "effect": t_idx}
+            ],
+            "anchor": {"clip": a.0, "effect": m_idx}
+        }),
+    )
+    .unwrap();
+
+    // A batch containing an intrinsic effect or missing clip fails atomically without partial deletion.
+    let before_err = (s.project.clone(), s.revision, s.history.undo.len(), s.history.redo.len());
+    assert!(s.execute("effects.remove", json!({"items": [{"clip": a.0, "index": l_idx}, {"clip": a.0, "index": m_idx}]})).is_err());
+    assert!(s.execute("effects.remove", json!({"items": [{"clip": a.0, "index": l_idx}, {"clip": 999_999, "index": 0}]})).is_err());
+    assert_eq!(
+        (s.project.clone(), s.revision, s.history.undo.len(), s.history.redo.len()),
+        before_err,
+        "failed batch remove leaves project, revision, and history untouched"
+    );
+    assert!(has(&clip(&s, a), "lumetri") && has(&clip(&s, a), "transform"));
+
+    // Removing both added effects creates one undo step; one undo restores both.
+    let undo_before = s.history.undo.len();
+    s.execute("effects.remove", json!({"items": [{"clip": a.0, "index": l_idx}, {"clip": a.0, "index": t_idx}]})).unwrap();
+    assert_eq!(s.history.undo.len(), undo_before + 1, "multi-effect remove is one undo step");
+    assert!(!has(&clip(&s, a), "lumetri") && !has(&clip(&s, a), "transform"));
+    assert!(has(&clip(&s, a), "motion"));
+    assert_eq!(s.state.effect_selection().len(), 1, "Motion remains selected");
+
+    s.execute("edit.undo", json!({})).unwrap();
+    let restored = clip(&s, a);
+    assert!(has(&restored, "lumetri") && has(&restored, "transform"), "one undo restores all removed effects");
+    assert_eq!(s.history.undo.len(), undo_before);
 }

@@ -165,54 +165,77 @@ fn copy(s: &mut Session, p: &Value, cut: bool) -> Result<Value> {
     let copied = CopiedEffects { entries };
     let removed = !to_remove.is_empty();
     if removed {
-        let before_effects: BTreeMap<ClipId, Vec<EffectInstance>> =
-            to_remove.keys().filter_map(|&c| q.find_item(c).map(|(_, it)| (c, it.effects.clone()))).collect();
         let label = if to_remove.values().map(Vec::len).sum::<usize>() == 1 { "Cut Effect" } else { "Cut Effects" };
-        s.edit_sequence(label, |q, _, _| {
-            for (&clip, indices) in &to_remove {
-                let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-                let mut desc = indices.clone();
-                desc.sort_unstable();
-                desc.dedup();
-                for idx in desc.into_iter().rev() {
-                    if idx < it.effects.len() {
-                        it.effects.remove(idx);
-                    }
-                }
-            }
-            Ok(())
-        })?;
-        // Remap surviving selections after removing cut indices.
-        let remap = |sel: &crate::EffectSel| -> Option<crate::EffectSel> {
-            let Some(removed_idxs) = to_remove.get(&sel.clip) else { return Some(sel.clone()) };
-            let old = before_effects.get(&sel.clip)?;
-            let old_idx = sel.index(old)?;
-            if removed_idxs.contains(&old_idx) {
-                return None;
-            }
-            let shift = removed_idxs.iter().filter(|&&r| r < old_idx).count();
-            let mut rest = old.clone();
-            let mut desc = removed_idxs.clone();
-            desc.sort_unstable();
-            desc.dedup();
-            for r in desc.into_iter().rev() {
-                if r < rest.len() {
-                    rest.remove(r);
-                }
-            }
-            crate::EffectSel::of(sel.clip, &rest, old_idx - shift)
-        };
-        let next_all: Vec<crate::EffectSel> = s.state.effect_selection().iter().filter_map(remap).collect();
-        let next_primary = s.state.selected_effect.as_ref().and_then(remap).or_else(|| next_all.last().cloned());
-        s.state.selected_effect = next_primary;
-        s.state.selected_effects = next_all;
+        remove_effects(s, label, &to_remove)?;
     }
     s.state.effect_clipboard = Some(copied);
     s.state.clipboard.clear();
     s.state.clipboard_markers.clear();
     s.state.clipboard_transitions.clear();
     s.state.caption_clipboard.clear();
+    s.state.clipboard_copies += 1;
+    s.state.attribute_choice = None;
     Ok(json!({"copied": copied_count, "removed": removed}))
+}
+
+/// Remove effects across one or more clips in a single atomic undo step and remap any surviving
+/// Effect Controls selections. Rejects missing clips and intrinsic effects before committing.
+pub(crate) fn remove_effects(s: &mut Session, label: &str, targets: &BTreeMap<ClipId, Vec<usize>>) -> Result<()> {
+    let mut normalized: BTreeMap<ClipId, Vec<usize>> = BTreeMap::new();
+    for (&clip, indices) in targets {
+        let mut sorted = indices.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        if !sorted.is_empty() {
+            normalized.insert(clip, sorted);
+        }
+    }
+    if normalized.is_empty() {
+        return Ok(());
+    }
+    let before_effects: BTreeMap<ClipId, Vec<EffectInstance>> =
+        s.active_sequence().map(|q| normalized.keys().filter_map(|&c| q.find_item(c).map(|(_, it)| (c, it.effects.clone()))).collect()).unwrap_or_default();
+    let had_sel = s.state.selected_effect.as_ref().is_some_and(|e| normalized.contains_key(&e.clip))
+        || s.state.selected_effects.iter().any(|e| normalized.contains_key(&e.clip));
+    let remap = |sel: &crate::EffectSel| -> Option<crate::EffectSel> {
+        let Some(removed_idxs) = normalized.get(&sel.clip) else { return Some(sel.clone()) };
+        let old = before_effects.get(&sel.clip)?;
+        let old_idx = sel.index(old)?;
+        if removed_idxs.contains(&old_idx) {
+            return None;
+        }
+        let shift = removed_idxs.iter().filter(|&&r| r < old_idx).count();
+        let mut rest = old.clone();
+        for &r in removed_idxs.iter().rev() {
+            if r < rest.len() {
+                rest.remove(r);
+            }
+        }
+        crate::EffectSel::of(sel.clip, &rest, old_idx - shift)
+    };
+    let next_all: Vec<crate::EffectSel> = s.state.effect_selection().iter().filter_map(remap).collect();
+    let next_primary = s.state.selected_effect.as_ref().and_then(remap).or_else(|| next_all.last().cloned());
+    s.edit_sequence(label, |q, _, _| {
+        for (&clip, indices) in &normalized {
+            let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+            for &idx in indices {
+                if it.effects.get(idx).and_then(|e| e.def()).is_some_and(|d| d.intrinsic) {
+                    return Err(EngineError::Other("intrinsic effects cannot be removed".into()));
+                }
+            }
+            for &idx in indices.iter().rev() {
+                if idx < it.effects.len() {
+                    it.effects.remove(idx);
+                }
+            }
+        }
+        Ok(())
+    })?;
+    if had_sel {
+        s.state.selected_effect = next_primary;
+        s.state.selected_effects = next_all;
+    }
+    Ok(())
 }
 
 /// Where a pasted standard effect goes: before the intrinsic ones (render order), as Apply Effect

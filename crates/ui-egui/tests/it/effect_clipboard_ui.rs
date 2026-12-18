@@ -347,7 +347,8 @@ fn shift_click_range_of_effects_copy_and_paste() {
     assert!((float_val(&pasted, "transform", "scale_height") - 80.0).abs() < 1e-6);
 }
 
-/// Deleting with multiple effects selected in Effect Controls removes all non-intrinsic ones.
+/// Deleting with multiple effects selected in Effect Controls removes all non-intrinsic ones in a
+/// single atomic undo step, so one Undo restores them all.
 #[test]
 fn delete_with_multiple_effects_selected_removes_all_non_intrinsic() {
     let mut d = Driver::demo();
@@ -366,10 +367,85 @@ fn delete_with_multiple_effects_selected_removes_all_non_intrinsic() {
     d.click_with("effectControls.effect.transform", CMD);
 
     let clips = d.all_clips();
+    let undo_before = d.harness.state_mut().session.history.undo.len();
     d.press(egui::Key::Backspace, egui::Modifiers::NONE);
 
     assert_eq!(d.all_clips(), clips, "clip stays");
     let after = d.clip(a);
     assert!(has(&after, "motion"), "Motion stays");
     assert!(!has(&after, "lumetri") && !has(&after, "transform"), "both added effects removed");
+    assert_eq!(d.harness.state_mut().session.history.undo.len(), undo_before + 1, "multi-effect Delete is one undo step");
+
+    // One Undo restores every deleted effect at once
+    d.press(egui::Key::Z, CMD);
+    let restored = d.clip(a);
+    assert!(has(&restored, "lumetri") && has(&restored, "transform"), "one Undo restores both effects");
+    assert_eq!(d.harness.state_mut().session.history.undo.len(), undo_before);
+}
+
+/// Clear from the Effect Controls context menu with multiple effects selected removes all
+/// non-intrinsic effects in one atomic undo step.
+#[test]
+fn clear_context_menu_with_multiple_effects_selected_is_one_undo_step() {
+    let mut d = Driver::demo();
+    let a = d.harness.state_mut().session.active_sequence().unwrap().video_tracks[0].items[0].id;
+    d.exec("effects.apply", json!({"clips": [a.0], "effect": "lumetri"}));
+    d.exec("effects.apply", json!({"clips": [a.0], "effect": "transform"}));
+    d.exec("timeline.select", json!({"clips": [a.0]}));
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.frames(4);
+    for fx in ["motion", "opacity", "time_remap", "lumetri"] {
+        d.ok("ui.click", json!({"id": format!("effectControls.effect.{fx}.twirl")}));
+    }
+    d.frames(2);
+    d.click_with("effectControls.effect.motion", egui::Modifiers::NONE);
+    d.click_with("effectControls.effect.lumetri", CMD);
+    d.click_with("effectControls.effect.transform", CMD);
+
+    let undo_before = d.harness.state_mut().session.history.undo.len();
+    d.ok("ui.click", json!({"id": "effectControls.effect.lumetri", "button": "right"}));
+    d.frames(2);
+    d.ok("ui.click", json!({"id": "effectControls.effect.lumetri.clear"}));
+    d.frames(3);
+
+    let after = d.clip(a);
+    assert!(has(&after, "motion"), "Motion stays");
+    assert!(!has(&after, "lumetri") && !has(&after, "transform"), "Clear removed both added effects");
+    assert_eq!(d.harness.state_mut().session.history.undo.len(), undo_before + 1, "Clear is one undo step");
+
+    d.press(egui::Key::Z, CMD);
+    let restored = d.clip(a);
+    assert!(has(&restored, "lumetri") && has(&restored, "transform"), "one Undo restores both effects");
+    assert_eq!(d.harness.state_mut().session.history.undo.len(), undo_before);
+}
+
+/// Pasting copied effects via Cmd+V with no eligible clip selected (empty selection or track-kind
+/// mismatch) leaves the timeline, revision, and undo history completely untouched.
+#[test]
+fn paste_with_no_eligible_target_leaves_timeline_untouched() {
+    let mut d = Driver::demo();
+    let _ = d.graded_clip_and_layer();
+    d.press(egui::Key::C, CMD);
+
+    // No clip selected
+    d.exec("timeline.select", json!({"none": true}));
+    d.focus("Timeline");
+    d.frames(2);
+    let snap = |d: &mut Driver| {
+        let s = &d.harness.state_mut().session;
+        (s.project.clone(), s.revision, s.history.undo.len(), s.history.redo.len())
+    };
+    let before_empty = snap(&mut d);
+    d.press(egui::Key::V, CMD);
+    assert_eq!(snap(&mut d), before_empty, "Cmd+V with no selection leaves timeline untouched");
+
+    // Only an audio clip selected for a copied video effect (linked selection off)
+    let audio = d.harness.state_mut().session.active_sequence().unwrap().audio_tracks[0].items[0].id;
+    d.exec("sequence.linkedSelection", json!({"on": false}));
+    d.exec("timeline.select", json!({"clips": [audio.0]}));
+    d.focus("Timeline");
+    d.frames(2);
+    let before_mismatch = snap(&mut d);
+    d.press(egui::Key::V, CMD);
+    assert_eq!(snap(&mut d), before_mismatch, "Cmd+V with only an audio clip selected leaves timeline untouched");
 }

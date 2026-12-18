@@ -3944,42 +3944,34 @@ fn build() -> Vec<CommandSpec> {
             })?;
             Ok(json!({"applied": applied}))
         }),
-        cmd!("effects.remove", "Remove Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {
-            let c = clip_p(p, "clip").ok_or_else(|| bad("effects.remove", "need `clip`"))?;
-            let idx = u64_p(p, "index").ok_or_else(|| bad("effects.remove", "need `index`"))? as usize;
-            // the selected effect: where it is, and its selection once the effect at `idx` is gone
-            let effects = s.active_sequence().and_then(|q| q.find_item(c)).map(|(_, it)| it.effects.clone()).unwrap_or_default();
-            let remap = |sel: &crate::EffectSel| -> Option<crate::EffectSel> {
-                if sel.clip != c {
-                    return Some(sel.clone());
+        cmd!("effects.remove", "Remove Effect", [], None, r#"{"clip":id,"index":n}|{"items":[{"clip":id,"index":n}]}"#, has_seq, |s, p| {
+            let mut to_remove: std::collections::BTreeMap<ClipId, Vec<usize>> = std::collections::BTreeMap::new();
+            if let Some(items_v) = p.get("items") {
+                let items = items_v.as_array().ok_or_else(|| bad("effects.remove", "`items` must be a list of `{clip, index}`"))?;
+                if items.is_empty() {
+                    return Err(bad("effects.remove", "need at least one effect to remove"));
                 }
-                let i = sel.index(&effects)?;
-                if i == idx {
-                    return None;
+                for item in items {
+                    let c = clip_p(item, "clip").ok_or_else(|| bad("effects.remove", "each item needs `clip` and `index`"))?;
+                    let idx = item
+                        .get("index")
+                        .or_else(|| item.get("effect"))
+                        .and_then(Value::as_u64)
+                        .and_then(|i| usize::try_from(i).ok())
+                        .ok_or_else(|| bad("effects.remove", "each item needs `clip` and `index`"))?;
+                    let entry = to_remove.entry(c).or_default();
+                    if !entry.contains(&idx) {
+                        entry.push(idx);
+                    }
                 }
-                let mut rest = effects.clone();
-                if idx < rest.len() {
-                    rest.remove(idx);
-                }
-                crate::EffectSel::of(c, &rest, if i > idx { i - 1 } else { i })
-            };
-            let had_sel = s.state.selected_effect.as_ref().is_some_and(|e| e.clip == c) || s.state.selected_effects.iter().any(|e| e.clip == c);
-            let next_all: Vec<crate::EffectSel> = s.state.effect_selection().iter().filter_map(remap).collect();
-            let next_primary = s.state.selected_effect.as_ref().and_then(remap).or_else(|| next_all.last().cloned());
-            s.edit_sequence("Remove Effect", |q, _, _| {
-                let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                if it.effects.get(idx).and_then(|e| e.def()).is_some_and(|d| d.intrinsic) {
-                    return Err(EngineError::Other("intrinsic effects cannot be removed".into()));
-                }
-                if idx < it.effects.len() {
-                    it.effects.remove(idx);
-                }
-                Ok(())
-            })?;
-            if had_sel {
-                s.state.selected_effect = next_primary;
-                s.state.selected_effects = next_all;
+            } else {
+                let c = clip_p(p, "clip").ok_or_else(|| bad("effects.remove", "need `clip`"))?;
+                let idx = u64_p(p, "index").ok_or_else(|| bad("effects.remove", "need `index`"))? as usize;
+                to_remove.entry(c).or_default().push(idx);
             }
+            let count: usize = to_remove.values().map(Vec::len).sum();
+            let label = if count == 1 { "Remove Effect" } else { "Remove Effects" };
+            crate::effect_clipboard::remove_effects(s, label, &to_remove)?;
             Ok(Value::Null)
         }),
         CommandSpec {
