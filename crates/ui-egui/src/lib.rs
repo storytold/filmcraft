@@ -210,7 +210,7 @@ pub enum ControlNotice {
 }
 
 /// A relink pick's command, params and the document/dialog that opened it.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RelinkPickHint {
     pub command: String,
     pub params: serde_json::Value,

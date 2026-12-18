@@ -841,7 +841,7 @@ pub fn current_link_dialog(ctx: &egui::Context) -> Option<DialogId> {
 }
 
 /// Whether the Link Media dialog instance that queued `instance` is still open.
-pub(crate) fn link_dialog_open(ctx: &egui::Context, instance: DialogId) -> bool {
+pub fn link_dialog_open(ctx: &egui::Context, instance: DialogId) -> bool {
     super::dialogs::host(ctx).with(|h| h.get::<LinkMedia>().is_some_and(|link| link.instance == instance))
 }
 

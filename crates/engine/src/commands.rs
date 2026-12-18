@@ -1330,6 +1330,7 @@ struct PathImport {
     reports: Vec<Value>,
     image_sequences: Vec<Value>,
     preset_names: Vec<String>,
+    opened_sequence: Option<u64>,
 }
 
 impl PathImport {
@@ -1344,6 +1345,9 @@ impl PathImport {
         self.reports.append(&mut other.reports);
         self.image_sequences.append(&mut other.image_sequences);
         self.preset_names.append(&mut other.preset_names);
+        if other.opened_sequence.is_some() {
+            self.opened_sequence = other.opened_sequence;
+        }
     }
 
     fn from_completed(part: &Value) -> Self {
@@ -1355,6 +1359,7 @@ impl PathImport {
             reports: take("documents"),
             image_sequences: take("imageSequences"),
             preset_names: take("presets").iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+            opened_sequence: part.get("openedSequence").and_then(Value::as_u64),
         }
     }
 }
@@ -1449,6 +1454,7 @@ fn import_one_path(
         match crate::interchange::import_prepared(s, path, prepared_import, bin) {
             Ok(r) => {
                 out.sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
+                out.opened_sequence = r["sequences"].as_array().and_then(|a| a.first()).and_then(Value::as_u64);
                 out.reports.push(r);
             }
             Err(e) => out.errors.push(format!("{path}: {e}")),
@@ -1490,6 +1496,7 @@ fn import_buffered_file(s: &mut Session, path: &str, bytes: Vec<u8>, bin: Option
         match crate::interchange::import_with_owner(s, path, &bytes, fmt, bin, owner) {
             Ok(r) => {
                 out.sequences.extend(r["sequences"].as_array().cloned().unwrap_or_default());
+                out.opened_sequence = r["sequences"].as_array().and_then(|a| a.first()).and_then(Value::as_u64);
                 out.reports.push(r);
             }
             Err(e) => out.errors.push(format!("{path}: {e}")),
@@ -1534,6 +1541,7 @@ fn completion_of(path: String, occurrence: usize, part: &PathImport) -> PendingC
         "documents": part.reports.clone(),
         "imageSequences": part.image_sequences.clone(),
         "presets": part.preset_names.clone(),
+        "openedSequence": part.opened_sequence,
     });
     (path, occurrence, json_part, done_ids, done_tracks)
 }
@@ -1548,7 +1556,7 @@ fn import_paths(
     replace: Option<ReplaceImport>,
 ) -> Result<Value> {
     let mut acc = PathImport::default();
-    let (mut prepared, mut failed) = match replace {
+    let (mut prepared, failed) = match replace {
         Some(r) => {
             acc.errors.extend(r.errors);
             (r.prepared, r.failed)
@@ -1587,7 +1595,7 @@ fn import_paths(
         if let Some(part) = completed.get(&(path.clone(), occurrence)) {
             // A resumed batch replays its completed documents in request order, so the last one
             // that opened a sequence stays active as it would have in an uninterrupted import.
-            if let Some(seq) = part.get("sequences").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_u64) {
+            if let Some(seq) = part.get("openedSequence").and_then(Value::as_u64) {
                 let id = ItemId(seq);
                 s.state.active_sequence = Some(id);
                 if !s.state.open_sequences.contains(&id) {
@@ -2403,8 +2411,9 @@ fn build() -> Vec<CommandSpec> {
             // `force` only matters with `replace`; the replaced project's snapshot is in the answer
             let mut snapshot = Value::Null;
             let mut replace = None;
-            if bool_p(p, "replace").unwrap_or(false) {
-                let owner = p.get("importId").and_then(Value::as_str);
+            let replace_requested = bool_p(p, "replace").unwrap_or(false);
+            let owner = replace_requested.then(|| p.get("importId").and_then(Value::as_str)).flatten();
+            if replace_requested {
                 let attempt = owner.and_then(|id| s.replace_imports.get(id).copied());
                 if let Some(attempt) = attempt
                     && attempt.epoch != s.document_epoch
@@ -2433,7 +2442,7 @@ fn build() -> Vec<CommandSpec> {
                                 let mut empty = false;
                                 for prepared in preflight.prepared.values() {
                                     if let Some(p) = s.interchange_preflight.as_mut() {
-                                        empty = p.remove(&prepared.preflight_key);
+                                        empty = p.remove(prepared.preflight_key());
                                     }
                                 }
                                 if empty {

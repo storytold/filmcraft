@@ -128,6 +128,7 @@ async fn import_path(path: String, bin: u64, epoch: u64) -> Result<Value, String
                 return (Err("Nothing imported: another project opened meanwhile".to_string()), false);
             }
             if w.app.session.project.root.find_bin(filmcraft_engine::project::BinId(bin)).is_none() {
+                w.app.session.abandon_interchange_preflight_for(&id);
                 return (Err("Import canceled: the destination bin no longer exists".to_string()), false);
             }
             let _ = filmcraft_media::pending::take();
@@ -171,7 +172,8 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value
     let mut paths = Vec::new();
     let mut sequences = Vec::new();
     let mut documents = Vec::new();
-    for f in files {
+    let total = files.len();
+    for (index, f) in files.into_iter().enumerate() {
         if !same_epoch(epoch).await {
             errors.push(json!("Nothing imported: another project opened meanwhile"));
             break;
@@ -201,6 +203,9 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value
         }
         paths.push(json!(path));
         if stale {
+            if index + 1 < total {
+                errors.push(json!("Nothing imported: another project opened meanwhile (remaining files skipped)"));
+            }
             break;
         }
     }
@@ -298,6 +303,18 @@ pub fn take_dropped(app: &mut FilmcraftApp, dropped: Vec<craft::platform::open::
 
 fn relink_file(f: web_sys::File, command: String, mut params: Value, dialog: Option<craft::ui::dialog::DialogId>, epoch: u64) {
     wasm_bindgen_futures::spawn_local(async move {
+        let (valid, dialog) = on_ui(move |w, ctx| {
+            let valid = w.app.session.document_epoch == epoch
+                && match &dialog {
+                    None => true,
+                    Some(instance) => filmcraft_ui_egui::panels::media_dialogs::link_dialog_open(ctx, *instance),
+                };
+            (valid, dialog)
+        })
+        .await;
+        if !valid {
+            return;
+        }
         let path = fs::register_blob(&f.name(), f.clone().into());
         crate::recovery::keep_media(&path, &f);
         if !params.is_object() {

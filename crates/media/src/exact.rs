@@ -29,7 +29,7 @@ impl MediaSource for Exact {
         cancel::with_exact(true, || self.0.video_frame_unturned(req))
     }
     fn frame_read_without_restart(&self, req: FrameRequest) -> bool {
-        self.0.frame_read_without_restart(req)
+        cancel::with_exact(true, || self.0.frame_read_without_restart(req))
     }
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer> {
         self.0.audio(start, frames, sample_rate)

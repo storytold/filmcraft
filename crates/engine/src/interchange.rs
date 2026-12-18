@@ -107,6 +107,12 @@ pub(crate) struct PreparedImport {
     preflight_key: (String, String),
 }
 
+impl PreparedImport {
+    pub(crate) fn preflight_key(&self) -> &(String, String) {
+        &self.preflight_key
+    }
+}
+
 pub(crate) fn prepare_import(s: &mut Session, path: &str, bytes: &[u8], format: Format, owner: Option<&str>) -> Result<PreparedImport> {
     let p = std::path::Path::new(path);
     // A relative document is taken from the working directory, as `doc_path::resolve` takes it.
@@ -160,7 +166,7 @@ pub(crate) fn prepare_import(s: &mut Session, path: &str, bytes: &[u8], format: 
                 // Ownerless attempts keep one retained version per document path: drop an older
                 // content hash's opens before reusing the current one.
                 let prefix = format!("{path}\0");
-                p.entries.retain(|(attempt, doc), _| doc != &document_key || attempt == &owner_key || !attempt.starts_with(&prefix));
+                p.entries.retain(|(attempt, doc), _| doc != &preflight_key.1 || attempt == &preflight_key.0 || !attempt.starts_with(&prefix));
             }
             if let Some(saved) = p.entries.remove(&preflight_key) {
                 opened = saved.into_iter().filter(|(_, opened)| matches!(opened, Opened::File(..))).collect();

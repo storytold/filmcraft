@@ -908,7 +908,7 @@ impl MediaPool {
 
     /// Resolve (and cache) the source for a project item, using proxies when they are enabled.
     pub fn source_for(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<SharedSource> {
-        self.source_with_generation(p, item, services, self.use_proxies()).map(|(src, _, _, _)| src)
+        self.source_with_generation(p, item, services, self.use_proxies()).map(|(src, _, _)| src)
     }
 
     /// Resolve the source together with the media root and generation it binds to, from one
@@ -1187,7 +1187,7 @@ impl MediaPool {
     fn proxy_source(&self, item: ItemId, path: &str, m: &MediaClip, services: &dyn Services) -> Option<(SharedSource, u64, String)> {
         let key = proxy_cache_key(path, m);
         let seen = self.generation(item);
-        if let Some((k, generation, s, _)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
+        if let Some((k, generation, s, audio_path)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
             && *k == key
             && *generation == seen
         {
