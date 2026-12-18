@@ -1567,7 +1567,9 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
         ItemKind::Subclip { parent, range, .. } => s.project.item(*parent).map_or(range.end(), |m| range.end().min(full_duration(s, m))),
         _ => full,
     };
-    let end = sound_end_inside_media(v.is_none(), rate, (at, end), dur, media_end - sin);
+    // a sound alone: no picture is placed, because none was asked for or the item has none (a
+    // video track named or targeted places nothing for a sound)
+    let end = sound_end_inside_media(v.is_none() || !has_video, rate, (at, end), dur, media_end - sin);
     let dur = end - at;
     let ids = place_item(
         s,

@@ -301,3 +301,37 @@ fn placed_sound_subclip_ends_inside_its_media() {
     assert!(it.source_out() <= media, "the clip ends at {:?}, past its media's end {media:?}", it.source_out());
     assert_eq!(rate.snap(it.end()), it.end(), "a placed clip still ends on a frame");
 }
+
+/// Places the score (a sound alone, not a whole number of frames long) at 0 in a 23.976 sequence
+/// with V1 and A1 targeted, with `extra` added to the call, and checks its one clip ends inside its
+/// media and on a frame: a video track targeted or named places no picture for a sound.
+fn assert_placed_sound_ends_inside_its_media(extra: serde_json::Value) {
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Score", "fps": 23.976, "video": 1, "audio": 1})).unwrap();
+    let rate = s.sequence_rate();
+    let music = s.project.items.values().find(|i| i.name == "Ambient_Score.wav").map(|i| i.id).unwrap();
+    let media = s.project.item(music).unwrap().duration();
+    assert_ne!(rate.snap(media), media, "fixture: the score is not a whole number of frames long");
+    let mut p = json!({"item": music.0, "time": 0});
+    p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    let placed = s.execute("timeline.place", p).unwrap();
+    let clips = placed["clips"].as_array().unwrap();
+    assert_eq!(clips.len(), 1, "only the sound is placed");
+    let clip = filmcraft_project::ClipId(clips[0].as_u64().unwrap());
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    assert!(it.source_out() <= media, "the clip ends at {:?}, past its media's end {media:?}", it.source_out());
+    assert_eq!(rate.snap(it.end()), it.end(), "a placed clip still ends on a frame");
+}
+
+/// With the default targeting (V1 and A1) and no track named, a sound alone ends inside its media.
+#[test]
+fn placed_sound_with_default_targeting_ends_inside_its_media() {
+    assert_placed_sound_ends_inside_its_media(json!({}));
+}
+
+/// With `track` V1 and `audioTrack` A1 (what a Project-panel drag sends), a sound alone ends
+/// inside its media.
+#[test]
+fn placed_sound_on_v1_and_a1_ends_inside_its_media() {
+    assert_placed_sound_ends_inside_its_media(json!({"track": "V1", "audioTrack": "A1"}));
+}
