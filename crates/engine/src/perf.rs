@@ -109,31 +109,41 @@ pub fn export_json() -> Value {
 /// Optional counter stream for synchronous exports where another command cannot
 /// run until completion. Only the sampler writes to stderr. No media or paths.
 #[cfg(not(target_arch = "wasm32"))]
-pub struct Trace(std::sync::mpsc::Sender<()>, Option<std::thread::JoinHandle<()>>);
+pub struct Trace {
+    stop: std::sync::mpsc::Sender<()>,
+    finished: std::sync::mpsc::Receiver<()>,
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Drop for Trace {
     fn drop(&mut self) {
-        let _ = self.0.send(());
-        if let Some(worker) = self.1.take() {
-            let _ = worker.join();
-        }
+        let _ = self.stop.send(());
+        // A pipe reader can stop draining stderr at any time. Give the sampler
+        // a chance to write the last sample, but never join a blocked writer.
+        let _ = self.finished.recv_timeout(std::time::Duration::from_millis(100));
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn trace_from_env() -> Option<Trace> {
+    let period = std::env::var("CRAFT_GPU_TRACE_MS").ok()?.parse::<u64>().ok()?.clamp(50, 60_000);
+    start_trace(period, std::io::stderr())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn start_trace(period: u64, mut output: impl std::io::Write + Send + 'static) -> Option<Trace> {
     use std::{
-        io::Write,
         sync::mpsc,
         time::{Duration, Instant},
     };
-    let period = std::env::var("CRAFT_GPU_TRACE_MS").ok()?.parse::<u64>().ok()?.clamp(50, 60_000);
     let (tx, rx) = mpsc::channel();
+    let (done, finished) = mpsc::channel();
     let start = Instant::now();
-    let worker = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name("gpu-counters".into())
         .spawn(move || {
+            // Disconnect on every return path, including a failed write.
+            let _done = done;
             let mut last = false;
             loop {
                 let hw = filmcraft_codecs::hw::hw_stats();
@@ -142,7 +152,7 @@ pub fn trace_from_env() -> Option<Trace> {
                     "export": export_json(), "videoTransfers": video_json(),
                     "decodeHardware": {"frames": hw.frames, "fallbacks": hw.fallbacks, "declined": hw.declined},
                 });
-                if writeln!(std::io::stderr(), "CRAFT_GPU {sample}").is_err() || last {
+                if writeln!(output, "CRAFT_GPU {sample}").is_err() || last {
                     return;
                 }
                 last = !matches!(rx.recv_timeout(Duration::from_millis(period)), Err(mpsc::RecvTimeoutError::Timeout));
@@ -150,7 +160,7 @@ pub fn trace_from_env() -> Option<Trace> {
         })
         .map_err(|e| log::warn!("GPU diagnostics unavailable: {e}"))
         .ok()?;
-    Some(Trace(tx, Some(worker)))
+    Some(Trace { stop: tx, finished })
 }
 
 /// The engine's `perf.stats`.
@@ -170,6 +180,37 @@ mod tests {
     use serde_json::json;
 
     use crate::Session;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn trace_can_shut_down_while_the_sink_is_blocked() {
+        use std::{io, sync::mpsc, time::Duration};
+
+        struct Blocked(mpsc::Sender<()>, mpsc::Receiver<()>);
+        impl io::Write for Blocked {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                self.0.send(()).unwrap();
+                let _ = self.1.recv();
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (entered, writing) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let trace = super::start_trace(1000, Blocked(entered, blocked)).unwrap();
+        writing.recv_timeout(Duration::from_secs(10)).unwrap();
+        let (done, stopped) = mpsc::channel();
+        std::thread::spawn(move || {
+            drop(trace);
+            let _ = done.send(());
+        });
+        // The owner must return before we let the sink make progress.
+        stopped.recv_timeout(Duration::from_secs(10)).unwrap();
+        release.send(()).unwrap();
+    }
 
     #[test]
     fn perf_stats_query_reports_decode_counters() {
