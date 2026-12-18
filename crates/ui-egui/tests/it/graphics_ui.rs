@@ -110,33 +110,30 @@ fn layers_list_selects_ranges_and_select_all_only_when_focused() {
     d.frames(3);
     assert_eq!(d.harness.state().session.state.graphic_layers, [2], "Properties selection updates the Program Monitor group");
 
-    let other_clip = d.exec("graphics.newShape", json!({"shape": "rectangle", "position": [900, 1200]}))["clip"].as_u64().unwrap();
+    let other_clip = d.exec("graphics.newShape", json!({"shape": "rectangle", "position": [900, 1200], "frame": 300}))["clip"].as_u64().unwrap();
     d.exec("graphics.newShape", json!({"clip": other_clip, "shape": "ellipse"}));
     d.exec("graphics.newShape", json!({"clip": other_clip, "shape": "rectangle"}));
-    d.exec("project.select", json!({"items": [clip, other_clip]}));
+    d.exec("timeline.select", json!({"clips": [clip, other_clip], "linked": false}));
     d.frames(3);
+    let selected_timeline_clips: Vec<_> = d.harness.state().session.state.selection.iter().map(|clip| clip.0).collect();
+    assert_eq!(selected_timeline_clips, [clip, other_clip], "the Timeline really holds both graphics");
     d.ok("ui.click", json!({"id": "graphics.layers.1"}));
     d.frames(3);
-    assert_eq!(d.harness.state().session.state.selection, [clip, other_clip], "editing the selected graphic layers preserves a multi-clip Timeline selection");
+    let selected_timeline_clips: Vec<_> = d.harness.state().session.state.selection.iter().map(|clip| clip.0).collect();
+    assert_eq!(selected_timeline_clips, [clip, other_clip], "editing the selected graphic layers preserves a multi-clip Timeline selection");
 
-    d.exec("project.select", json!({"items": [other_clip]}));
+    d.exec("timeline.select", json!({"clips": [other_clip], "linked": false}));
     d.frames(3);
-    d.ok("ui.click", json!({"id": "graphics.layers.1"}));
+    d.exec("timeline.select", json!({"clips": [clip], "linked": false}));
     d.frames(3);
-    d.exec("project.select", json!({"items": [clip]}));
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0, 2]}));
     d.frames(3);
-    d.ok("ui.click", json!({"id": "graphics.layers.0"}));
-    d.frames(3);
-    d.exec("project.select", json!({"items": [other_clip]}));
-    d.frames(3);
-    let row2 = d.rect("graphics.layers.2");
-    d.ok("ui.click", json!({"x": row2[0] + row2[2] / 2.0, "y": row2[1] + row2[3] / 2.0, "modifiers": {"shift": true}}));
+    let row4 = d.rect("graphics.layers.4");
+    d.ok("ui.click", json!({"x": row4[0] + row4[2] / 2.0, "y": row4[1] + row4[3] / 2.0, "modifiers": {"shift": true}}));
     d.frames(3);
     let mut returned_range = d.harness.state().session.state.graphic_layers.clone();
     returned_range.sort_unstable();
-    assert_eq!(returned_range, [0, 1, 2], "A-to-B-to-A clip changes reset the range anchor to the live selection");
-    d.exec("project.select", json!({"items": [clip]}));
-    d.frames(3);
+    assert_eq!(returned_range, [0, 1, 2, 3, 4], "after A-to-B-to-A, restoring [0, 2] seeds a fresh range anchor at its first selected row");
 
     let timeline_selection = d.harness.state().session.state.selection.clone();
     d.ok("ui.key", json!({"key": "Cmd+A"}));
@@ -190,7 +187,9 @@ fn layers_list_selects_ranges_and_select_all_only_when_focused() {
     d.frames(3);
     assert_eq!(d.harness.state().session.state.graphic_layers, [6], "the longer list still selects its final row");
     let list = d.rect("graphics.layers.list");
-    d.ok("ui.click", json!({"x": list[0] + list[2] / 2.0, "y": list[1] + list[3] + 4.0}));
+    let item_spacing = f64::from(d.harness.ctx.global_style().spacing.item_spacing.y);
+    let clear_strip_y = list[1] + list[3] + item_spacing + item_spacing / 2.0;
+    d.ok("ui.click", json!({"x": list[0] + list[2] / 2.0, "y": clear_strip_y}));
     d.frames(3);
     assert!(d.harness.state().session.state.graphic_layers.is_empty(), "the blank strip clears when six or more rows fill the viewport");
 }

@@ -550,9 +550,10 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
             if rows.order.len() >= 6 {
                 // A full six-row viewport has no empty point for the List's allow-empty policy.
                 // Reserve a small blank strip in the Layers section so a plain click can still clear.
-                let (_, response) = ui.allocate_exact_size(egui::vec2(out.response.rect.width(), 8.0), egui::Sense::click());
+                let clear_strip_height = ui.spacing().item_spacing.y;
+                let (_, response) = ui.allocate_exact_size(egui::vec2(out.response.rect.width(), clear_strip_height), egui::Sense::click());
                 saturated_clear_clicked = response.clicked();
-                response.on_hover_cursor(egui::CursorIcon::Pointer).on_hover_text("Click to clear layer selection");
+                response.on_hover_cursor(egui::CursorIcon::Pointer).on_hover_text(tl!("Click to clear layer selection"));
             }
             for event in out.events {
                 if let CollectionEvent::Toggle(edit) = event {
