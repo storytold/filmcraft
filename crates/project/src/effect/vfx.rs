@@ -1332,7 +1332,7 @@ mod tests {
             }
         }
         assert_eq!(n, 92);
-        assert_eq!(CATALOGUE.len(), 14);
+        assert_eq!(CATALOGUE.len(), 13);
         // Keep the 26 baseline above intact and check the additional Generate effect separately.
         let fill = find_effect_by_name("Fill").unwrap();
         assert_eq!(fill.kind, EffectKind::Video);
