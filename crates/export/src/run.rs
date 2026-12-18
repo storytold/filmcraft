@@ -248,7 +248,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                     rgba
                 };
                 if let Some(enc) = gif.as_mut() {
-                    let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|fi| render(fi)).collect();
+                    let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(render).collect();
                     if deferred.load(Ordering::Relaxed) {
                         return Err(ExportError::Io("media data is still loading; retry the export once it has loaded".into()));
                     }
@@ -269,7 +269,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                         enc.encode_frame(image::Frame::from_parts(img, 0, 0, delay)).map_err(|e| ExportError::Encode(e.to_string()))?;
                     }
                 } else {
-                    let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|fi| render(fi)).collect();
+                    let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(render).collect();
                     if deferred.load(Ordering::Relaxed) {
                         return Err(ExportError::Io("media data is still loading; retry the export once it has loaded".into()));
                     }
