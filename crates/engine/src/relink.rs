@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use filmcraft_geom::Vec2;
 use filmcraft_media::MediaInfo;
-use filmcraft_project::{ClipId, FileRecord, ItemId, ItemKind, Mask, MediaIdentity, MediaRef, Param, ParamKind, ParamValue, Project};
+use filmcraft_project::{ClipId, FileRecord, ItemId, ItemKind, Mask, MediaIdentity, MediaRef, Param, ParamValue, Project};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -394,11 +394,12 @@ fn rescale_mask(mask: &mut Mask, sx: f64, sy: f64) {
 }
 
 /// Keep source-space effect geometry in the same relative place and size when media item `item`
-/// changes dimensions. Motion Anchor and registered standard-effect Point parameters are source
-/// pixels; Motion Position is sequence-space and Scale is relative, so neither changes. Mask path
-/// geometry scales per axis. Scalar mask feather/expansion follow the renderer's width-derived
-/// clip-pixel scale. Static values and all keyframes are transformed in every clip showing the
-/// media, including subclips. Auto (NaN) points remain auto.
+/// changes dimensions. Motion Anchor and Transform's Position and Anchor scale per axis; other
+/// standard-effect point values keep their existing stored behavior. Motion Position is sequence-space and Scale is relative, so neither changes. Mask
+/// path geometry scales per axis.
+/// Scalar mask feather/expansion follow the renderer's width-derived clip-pixel scale. Static
+/// values and all keyframes are transformed in every clip showing the media, including subclips.
+/// Auto (NaN) points remain auto.
 fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32, u32)) {
     if from == to || from.0 == 0 || from.1 == 0 || to.0 == 0 || to.1 == 0 {
         return;
@@ -414,15 +415,11 @@ fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32,
                 rescale_point_param(anchor, tw / fw, th / fh);
             }
             for effect in &mut clip.effects {
-                // Registered standard-effect points use source-pixel coordinates. Motion is
-                // handled above for Anchor only; its Position is sequence-space and its Scale is
-                // relative, so neither belongs in this generic pass.
-                if effect.effect != "motion"
-                    && !filmcraft_project::graphic::is_layer(effect)
-                    && let Some(def) = effect.def().filter(|def| !def.intrinsic)
-                {
-                    for param_def in def.params.iter().filter(|p| matches!(p.kind, ParamKind::Point)) {
-                        if let Some(param) = effect.param_mut(param_def.id) {
+                // The standard Transform effect's Position and Anchor follow the source-sized
+                // layer interaction. Other standard-effect point values remain stored as-is.
+                if effect.effect == "transform" {
+                    for id in ["position", "anchor"] {
+                        if let Some(param) = effect.param_mut(id) {
                             rescale_point_param(param, tw / fw, th / fh);
                         }
                     }
