@@ -35,6 +35,10 @@ impl Driver {
         self.app().session.project.items.len()
     }
 
+    fn media_items(&mut self) -> usize {
+        self.app().session.project.items.values().filter(|item| item.as_media().is_some()).count()
+    }
+
     fn answer(&mut self, picked: Picked) {
         assert!(self.files.answer(picked).is_some());
         self.frames(3);
@@ -641,20 +645,30 @@ fn a_pick_through_the_native_file_service_is_answered() {
 fn file_import_announces_only_media_inserted_from_the_native_picker() {
     let mut d = Driver::new();
     let before = d.items();
+    let before_media = d.media_items();
     let media_dir = tempfile::tempdir().unwrap();
     let media = media_dir.path().join("picked.wav");
     write_wav(&media);
+    let source = demo_session();
+    let source_media = source.project.items.values().filter(|item| item.as_media().is_some()).count();
+    let source_sequences = source.project.items.values().filter(|item| item.as_sequence().is_some()).count();
+    assert!(source_media > 0 && source_sequences > 0, "the imported project covers media and timeline sequences");
+    let project = media_dir.path().join("source.fcproj");
+    std::fs::write(&project, filmcraft_format::encode(&source.project, false)).unwrap();
     let missing_dir = tempfile::tempdir().unwrap();
     let missing = missing_dir.path().join("not-present.wav");
+    let imported_media = source_media + 1;
+    let announcement = if imported_media == 1 { "Imported 1 media item".to_string() } else { format!("Imported {imported_media} media items") };
 
     assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.import"})), json!({"dialog": "open"}));
     d.wait_until("the native import picker", |d| !d.files.requests().is_empty());
     let focus_before = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
     assert!(
-        d.answer_and_hear_import(Picked::Paths(vec![media, missing]), "Imported 1 media item"),
+        d.answer_and_hear_import(Picked::Paths(vec![media, project, missing]), &announcement),
         "the exact successful insertion count is announced politely"
     );
-    assert_eq!(d.items(), before + 1, "the successful file was added despite the other path failing");
+    assert_eq!(d.media_items(), before_media + imported_media, "ordinary and project-imported media are counted");
+    assert!(d.items() - before > imported_media, "project timeline sequences are present but excluded from the media count");
     assert!(d.app().ui.status.contains("not-present.wav"), "the partial-import error remains available in the status line");
     let focus_after = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
     assert_eq!(focus_after, focus_before, "the announcement leaves keyboard focus where it was");

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use craft::host::{FileHandle, PickRequest, Picked};
 
 use super::{EXPORT_SAVE_DIALOGS, FilmcraftApp, Value, json, panels};
@@ -16,6 +18,22 @@ fn report(app: &mut FilmcraftApp, result: Result<Value, String>) {
     if let Err(e) = result {
         app.ui.status = e;
     }
+}
+
+/// Counts media items created by `file.import`, including media returned by imported documents.
+fn imported_media_count(app: &FilmcraftApp, result: &Value, existing: &HashSet<filmcraft_project::ItemId>) -> usize {
+    let mut ids = HashSet::new();
+    if let Some(items) = result.get("items").and_then(Value::as_array) {
+        ids.extend(items.iter().filter_map(Value::as_u64).map(filmcraft_project::ItemId));
+    }
+    if let Some(documents) = result.get("documents").and_then(Value::as_array) {
+        for document in documents {
+            if let Some(items) = document.get("items").and_then(Value::as_array) {
+                ids.extend(items.iter().filter_map(Value::as_u64).map(filmcraft_project::ItemId));
+            }
+        }
+    }
+    ids.into_iter().filter(|id| !existing.contains(id)).filter(|id| app.session.project.item(*id).and_then(|item| item.as_media()).is_some()).count()
 }
 
 /// Forwards browser-held files through the window intake, so they reach import as dropped files do.
@@ -49,8 +67,9 @@ fn import_picked(app: &mut FilmcraftApp, ctx: &egui::Context, picked: Picked, bi
         return;
     }
     let bin = bin.unwrap_or_else(|| json!(app.import_bin().0));
+    let existing = app.session.project.items.keys().copied().collect();
     let r = app.session.execute("file.import", json!({"paths": paths, "bin": bin})).map_err(|e| e.to_string());
-    let imported = r.as_ref().ok().and_then(|v| v.get("items").and_then(Value::as_array)).map_or(0, Vec::len);
+    let imported = r.as_ref().map_or(0, |v| imported_media_count(app, v, &existing));
     if let Ok(v) = &r {
         if let Some(errs) = v.get("errors").and_then(Value::as_array)
             && !errs.is_empty()
