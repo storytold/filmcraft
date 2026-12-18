@@ -659,7 +659,7 @@ fn nothing_to_link(result: &Value) -> String {
 /// run the action it filed.
 pub(crate) fn poll_link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let host = super::dialogs::host(ctx);
-    if host.with(|h| h.take::<LinkMedia>()).is_some() {
+    if host.with(|h| h.take_by_id::<LinkMedia>(dialog_id(LINK_KEY))).is_some() {
         app.session.offline.prompt = false;
         return;
     }

@@ -128,18 +128,10 @@ impl Input {
                 Bytes::Reader(r) => crate::relink::identity_of_reader(&**r).map_err(io_error)?,
                 Bytes::Whole(b) => crate::relink::identity_of_bytes(b),
             }),
-            Identify::IfReadable => {
-                // An unreadable fingerprint does not make the read fail or leave the caller
-                // waiting: it only fills in the record when the bytes are already there.
-                let saved = filmcraft_media::pending::save();
-                let identity = match &self.bytes {
-                    Bytes::Reader(r) => crate::relink::identity_of_reader(&**r).ok(),
-                    Bytes::Whole(b) => Some(crate::relink::identity_of_bytes(b)),
-                };
-                let _ = filmcraft_media::pending::take();
-                filmcraft_media::pending::restore(saved);
-                identity
-            }
+            Identify::IfReadable => match &self.bytes {
+                Bytes::Reader(r) => crate::relink::identity_of_reader(&**r).ok(),
+                Bytes::Whole(b) => Some(crate::relink::identity_of_bytes(b)),
+            },
         };
         Ok(FileRecord { file: self.file.clone(), stamp, identity })
     }
