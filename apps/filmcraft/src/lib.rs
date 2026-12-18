@@ -212,6 +212,23 @@ pub fn run_with_link(connect: link::Connect) -> eframe::Result {
 #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
 static CONNECT: OnceLock<link::Connect> = OnceLock::new();
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
+fn prepare_linked_composition(composition: &mut Option<std::path::PathBuf>) -> eframe::Result {
+    if let Some(path) = composition {
+        if CONNECT.get().is_none() {
+            let reason = "linked composition requires a registered renderer";
+            tell(&format!("FilmCraft: {reason}\n"), true);
+            return Err(eframe::Error::AppCreation(reason.into()));
+        }
+        *path = std::path::absolute(&*path).map_err(|e| {
+            tell(&format!("FilmCraft: {e}\n"), true);
+            eframe::Error::AppCreation(e.into())
+        })?;
+        filmcraft_export::require_linked_composition();
+    }
+    Ok(())
+}
+
 /// Run the desktop inside an embedding executable with the same startup checks.
 pub fn run() -> eframe::Result {
     let Some(arguments) = prepare_launch() else { return Ok(()) };
@@ -267,18 +284,7 @@ pub fn run() -> eframe::Result {
     };
     reject_nightly_cli_overrides(nightly, &launch);
     #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
-    if let Some(path) = launch.linked_composition.as_mut() {
-        if CONNECT.get().is_none() {
-            let reason = "linked composition requires a registered renderer";
-            tell(&format!("FilmCraft: {reason}\n"), true);
-            return Err(eframe::Error::AppCreation(reason.into()));
-        }
-        *path = std::path::absolute(&*path).map_err(|e| {
-            tell(&format!("FilmCraft: {e}\n"), true);
-            eframe::Error::AppCreation(e.into())
-        })?;
-        filmcraft_export::require_linked_composition();
-    }
+    prepare_linked_composition(&mut launch.linked_composition)?;
     if !nightly && let Err(e) = args::resolve_control(&mut launch) {
         tell(&format!("filmcraft: {e}\n\n{}", args::USAGE), true);
         std::process::exit(2);
