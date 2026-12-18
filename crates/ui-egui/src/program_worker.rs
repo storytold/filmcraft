@@ -55,6 +55,12 @@ pub(crate) struct Picture {
     pub size: (u32, u32),
 }
 
+impl Picture {
+    fn bytes(&self) -> usize {
+        (self.size.0 as usize).saturating_mul(self.size.1 as usize).saturating_mul(4)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct Window {
     due: FrameKey,
@@ -192,6 +198,22 @@ impl<T> State<T> {
         result
     }
 
+    // Called between submissions, including a wake with no new plan. Give up
+    // reusable targets before discarding pictures, keeping the nearest first.
+    fn retained_bytes(&mut self, limit: usize, working: &mut usize, bytes: impl Fn(&T) -> usize) -> usize {
+        let mut queued = self.ready.iter().map(|entry| bytes(&entry.value)).fold(0usize, usize::saturating_add);
+        if self.ready.is_empty() || queued.saturating_add(*working) > limit {
+            *working = 0;
+        }
+        while queued > limit {
+            // Plans can arrive out of order, and advance removes by swap.
+            let Some((index, _)) = self.ready.iter().enumerate().max_by_key(|(_, entry)| entry.key.frame) else { break };
+            queued = queued.saturating_sub(bytes(&self.ready.swap_remove(index).value));
+            self.counts.discarded += 1;
+        }
+        queued.saturating_add(*working)
+    }
+
     fn next(&self, after: Option<i64>) -> Option<(u64, FrameKey)> {
         let w = self.horizon()?;
         for offset in 1..=i64::from(w.depth) {
@@ -290,23 +312,28 @@ impl Worker {
             .spawn(move || {
                 let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut wait = None;
+                    // Current targets and display allowance, excluding ready views.
+                    let mut working = 0;
                     while wake_or_elapsed(&rx, wait) {
                         if broken.load(Ordering::Acquire) {
                             break;
                         }
-                        while active.load(Ordering::Acquire) && render_one(&shared, &source, &mut compositor, max) {}
-                        let (stop, idle) = {
+                        while active.load(Ordering::Acquire) && render_one(&shared, &source, &mut compositor, max, &mut working) {}
+                        let limit = if active.load(Ordering::Acquire) { source.upgrade().map_or(0, |f| f.playback_budget() / 2) } else { 0 };
+                        let had_targets = working > 0;
+                        let retained = {
                             let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                            wait = if active.load(Ordering::Acquire) { state.next_wake(Instant::now()) } else { None };
-                            (state.stop, state.window.is_none())
+                            if state.stop {
+                                break;
+                            }
+                            let retained = state.retained_bytes(limit, &mut working, Picture::bytes);
+                            wait = state.next_wake(Instant::now());
+                            retained
                         };
-                        if stop {
-                            break;
-                        }
-                        if idle || !active.load(Ordering::Acquire) {
+                        if had_targets && working == 0 {
                             compositor.release_playback_frames();
-                            charge.store(0, Ordering::Release);
                         }
+                        charge.store(retained, Ordering::Release);
                     }
                 }));
                 charge.store(0, Ordering::Release);
@@ -367,7 +394,7 @@ impl Drop for Worker {
     }
 }
 
-fn render_one(shared: &Shared, source: &Weak<FrameServer>, compositor: &mut GpuCompositor, max: u32) -> bool {
+fn render_one(shared: &Shared, source: &Weak<FrameServer>, compositor: &mut GpuCompositor, max: u32, working: &mut usize) -> bool {
     let Some(frames) = source.upgrade() else { return false };
     // An out-of-order decode must not leave the GPU idle. A plan insertion
     // wakes us again to fill any holes. Never start a second decode.
@@ -387,32 +414,30 @@ fn render_one(shared: &Shared, source: &Weak<FrameServer>, compositor: &mut GpuC
         if !state.wants(generation, key) {
             return true;
         }
-        let Some(mut bytes) = scratch else {
+        let Some(scratch) = scratch else {
             state.counts.rejected += 1;
             state.skipped.push(key);
             return true;
         };
-        for entry in &state.ready {
-            let (w, h) = entry.value.size;
-            bytes = bytes.saturating_add((w as usize).saturating_mul(h as usize).saturating_mul(4));
-        }
+        // An alias keeps the previous draw's targets, even across a shot
+        // change. Count each view in case its original leaves the window.
+        let reuse = held.as_ref().and_then(|input| state.ready.iter().find(|e| e.value.held.as_ref().is_some_and(|prev| prev.same_picture(input))));
+        let next = reuse.map_or(scratch, |entry| working.saturating_add(entry.value.bytes()));
+        let bytes = state.ready.iter().fold(next, |total, entry| total.saturating_add(entry.value.bytes()));
         // Keep at least half the allowance for decoding and the current frame.
         // Re-evaluate on the next clock step as ready pictures leave the queue.
         if bytes > budget / 2 || !frames.admit_prediction(bytes) {
             state.counts.rejected += 1;
             return false;
         }
+        let reuse = reuse.map(|entry| entry.value.clone());
         state.counts.peak_bytes = state.counts.peak_bytes.max(bytes);
-        // Keep the conservative charge per queued frame even when views alias.
-        // The source entry may leave the window before the new entry does.
-        if let Some(input) = &held
-            && let Some(entry) = state.ready.iter().find(|e| e.value.held.as_ref().is_some_and(|prev| prev.same_picture(input)))
-        {
-            let picture = entry.value.clone();
+        if let Some(picture) = reuse {
             state.counts.reused += 1;
             state.publish(generation, key, picture);
             return true;
         }
+        *working = scratch;
     }
     drop(frames);
     let before = compositor.resident_layers;
@@ -430,7 +455,9 @@ fn render_one(shared: &Shared, source: &Weak<FrameServer>, compositor: &mut GpuC
     (c.reads, c.read_bytes) = compositor.readback_stats();
     // Never cache a fallback as proof of a successful resident draw.
     let held = held.filter(|_| compositor.resident_layers > before);
-    state.publish(generation, key, Picture { view, size, held });
+    let picture = Picture { view, size, held };
+    *working = working.saturating_sub(picture.bytes());
+    state.publish(generation, key, picture);
     true
 }
 
@@ -438,7 +465,7 @@ impl crate::FilmcraftApp {
     pub(crate) fn predicted_picture(&mut self, key: FrameKey, last: i64, fps: f64, active: bool) -> Option<Picture> {
         let gpu = self.gpu.as_mut()?;
         let enabled = matches!(key.target, Target::SequencePlan(_, caps) if caps.resident_nv12) && !key.draft && !gpu.broken.load(Ordering::Acquire);
-        if !active || !enabled {
+        if !active || !enabled || self.frames.export_active() {
             gpu.worker.as_ref()?.reset();
             return None;
         }
@@ -631,6 +658,41 @@ mod tests {
             state.publish(generation, late, late.frame);
             assert!(state.ready.is_empty());
         }
+    }
+
+    #[test]
+    fn prediction_charge_follows_the_playhead_even_without_another_decode() {
+        let mut state = State::default();
+        state.advance(Some(at(10)));
+        let mut working = 16;
+        for frame in [11, 12] {
+            state.publish(state.generation, at(frame).due, 4usize);
+        }
+        let full = state.retained_bytes(usize::MAX, &mut working, |b| *b);
+        let shown = state.advance(Some(at(11))).unwrap();
+        assert_eq!(state.retained_bytes(usize::MAX, &mut working, |b| *b), full - shown);
+        assert!(working > 0);
+        state.advance(Some(at(12)));
+        assert_eq!(state.retained_bytes(usize::MAX, &mut working, |b| *b), 0);
+        assert_eq!(working, 0);
+    }
+
+    #[test]
+    fn prediction_pressure_releases_targets_then_the_farthest_picture_before_export() {
+        let mut state = State::default();
+        state.advance(Some(at(10)));
+        let mut working = 16;
+        // A later frame finished first.
+        for frame in [12, 11] {
+            state.publish(state.generation, at(frame).due, 4usize);
+        }
+        assert_eq!(state.retained_bytes(8, &mut working, |b| *b), 8);
+        assert_eq!(working, 0);
+        assert_eq!(state.retained_bytes(4, &mut working, |b| *b), 4);
+        assert_eq!(state.ready[0].key, at(11).due);
+        assert_eq!(state.retained_bytes(0, &mut working, |b| *b), 0);
+        assert!(state.ready.is_empty());
+        assert_eq!(state.counts.discarded, 2);
     }
 
     #[test]

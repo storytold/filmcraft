@@ -956,8 +956,12 @@ impl FrameServer {
         true
     }
 
+    pub(crate) fn export_active(&self) -> bool {
+        *self.exporting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn playback_budget(&self) -> usize {
-        if *self.exporting.lock().unwrap_or_else(PoisonError::into_inner) {
+        if self.export_active() {
             return 0;
         }
         let (held, limit) = self.cache_usage();
