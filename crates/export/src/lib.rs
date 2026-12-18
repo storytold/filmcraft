@@ -64,7 +64,7 @@ use encoders::{aac_factory, h264_factory};
 pub use encoders::{apv_profile, dnx_profile, prores_profile};
 pub use format::{ColorSignal, DEFAULT_CRF, ExportSettings, Format, H264Pass};
 use output::Out;
-pub use output::{OutputSink, path_is_file};
+pub use output::{OutputSink, SinkStaging, path_is_file};
 #[cfg(test)]
 pub(crate) use registry::reset_frame_renderers_for_tests;
 pub use registry::{

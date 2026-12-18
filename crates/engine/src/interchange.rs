@@ -49,6 +49,12 @@ impl Preflight {
         self.entries.retain(|(attempt, _), _| attempt != owner);
         self.entries.is_empty()
     }
+
+    /// Drop one prepared document's retained preflight; true when nothing is left.
+    pub(crate) fn remove(&mut self, key: &(String, String)) -> bool {
+        self.entries.remove(key);
+        self.entries.is_empty()
+    }
 }
 
 fn is_file_media(item: &filmcraft_project::ProjectItem) -> bool {
@@ -150,6 +156,12 @@ pub(crate) fn prepare_import(s: &mut Session, path: &str, bytes: &[u8], format: 
     let mut opened: HashMap<String, Opened> = HashMap::new();
     let stale = match s.interchange_preflight.as_mut() {
         Some(p) if p.epoch == s.document_epoch => {
+            if owner.is_none() {
+                // Ownerless attempts keep one retained version per document path: drop an older
+                // content hash's opens before reusing the current one.
+                let prefix = format!("{path}\0");
+                p.entries.retain(|(attempt, doc), _| doc != &document_key || attempt == &owner_key || !attempt.starts_with(&prefix));
+            }
             if let Some(saved) = p.entries.remove(&preflight_key) {
                 opened = saved.into_iter().filter(|(_, opened)| matches!(opened, Opened::File(..))).collect();
             }

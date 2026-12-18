@@ -1581,10 +1581,19 @@ fn import_paths(
             *n += 1;
             o
         };
-        if failed.remove(&path) {
+        if failed.contains(&path) {
             continue;
         }
         if let Some(part) = completed.get(&(path.clone(), occurrence)) {
+            // A resumed batch replays its completed documents in request order, so the last one
+            // that opened a sequence stays active as it would have in an uninterrupted import.
+            if let Some(seq) = part.get("sequences").and_then(Value::as_array).and_then(|a| a.first()).and_then(Value::as_u64) {
+                let id = ItemId(seq);
+                s.state.active_sequence = Some(id);
+                if !s.state.open_sequences.contains(&id) {
+                    s.state.open_sequences.push(id);
+                }
+            }
             acc.absorb(PathImport::from_completed(part));
             continue;
         }
@@ -2406,9 +2415,24 @@ fn build() -> Vec<CommandSpec> {
                     s.replace_imports.insert(owner.unwrap_or_default().to_owned(), crate::ReplaceImportAttempt { epoch: s.document_epoch, installed: false });
                 }
                 if attempt.is_none_or(|a| !a.installed) {
-                    replace = Some(preflight_replace_import(s, &paths, owner)?);
+                    let preflight = preflight_replace_import(s, &paths, owner)?;
                     let name = s.project.name.clone();
-                    let replaced = s.execute("file.newProject", json!({ "name": name, "force": bool_p(p, "force").unwrap_or(false) }))?;
+                    let replaced = match s.execute("file.newProject", json!({ "name": name, "force": bool_p(p, "force").unwrap_or(false) })) {
+                        Ok(replaced) => replaced,
+                        Err(e) => {
+                            let mut empty = false;
+                            for prepared in preflight.prepared.values() {
+                                if let Some(p) = s.interchange_preflight.as_mut() {
+                                    empty = p.remove(&prepared.preflight_key);
+                                }
+                            }
+                            if empty {
+                                s.interchange_preflight = None;
+                            }
+                            return Err(e);
+                        }
+                    };
+                    replace = Some(preflight);
                     snapshot = replaced["snapshot"].clone();
                     if let Some(id) = owner {
                         s.replace_imports.insert(id.to_owned(), crate::ReplaceImportAttempt { epoch: s.document_epoch, installed: true });

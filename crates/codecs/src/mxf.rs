@@ -669,6 +669,19 @@ impl MediaSource for MxfSource {
         Ok(frame)
     }
 
+    fn frame_read_without_restart(&self, req: FrameRequest) -> bool {
+        let Some(ti) = self.vtrack else { return false };
+        if self.dng.is_some() {
+            return true;
+        }
+        if self.unsupported.is_some() || self.vcount == 0 {
+            return false;
+        }
+        let rate = self.info.frame_rate();
+        let f = rate.frame_at(req.time.max(Tick::ZERO)).clamp(0, self.vcount - 1);
+        self.video.has_cached(&MxfVideo { src: self, track: ti }, self.vfirst + f)
+    }
+
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer, MediaError> {
         let ainfo = self.info.audio().ok_or(MediaError::NoStream("audio"))?;
         let src_rate = ainfo.sample_rate;

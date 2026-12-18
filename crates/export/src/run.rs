@@ -1,5 +1,5 @@
 use super::format::{ExportSettings, Format};
-use super::output::{AudioWriter, Out, SharedBuf, write_output};
+use super::output::{AudioWriter, Out, SharedBuf, SinkStaging, write_output};
 use super::still_encode::encode_still_with;
 use super::{
     Arc, ExportError, Exporter, FrameRate, IndexedParallelIterator, IntoParallelIterator, ItemId, Ordering, ParallelIterator, PoisonError, Progress, Project,
@@ -126,16 +126,54 @@ pub fn export(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, so
     }
 }
 
-/// One still waiting for publication: its encoded bytes in a job-owned temporary file, or in
-/// memory for an in-memory sink under a bounded staging budget.
+/// One still waiting for publication: its encoded bytes in a host staging entry or a job-owned
+/// temporary file, or in memory for an in-memory sink under a bounded staging budget.
 struct StagedStill {
     path: String,
-    temp: Option<std::path::PathBuf>,
+    temp: Option<StagedTemp>,
     data: Vec<u8>,
 }
 
-/// Stages encoded stills until the whole sequence is ready, then publishes them. Temporary
-/// files are removed on drop; an in-memory sink keeps at most [`MAX_MEMORY_STAGED_STILLS`].
+/// A staged still held outside memory.
+enum StagedTemp {
+    /// A job-owned file opened with owner-only permissions and retained by this handle, so
+    /// publishing never reopens a pathname another account could replace with a symlink.
+    File { path: std::path::PathBuf, file: std::fs::File },
+    /// A host-private staging entry for a filesystem-free sink (the browser).
+    Host { staging: SinkStaging, path: String },
+}
+
+impl StagedTemp {
+    /// Read the staged bytes back through the retained handle or the host callback.
+    fn read(&self) -> Result<Vec<u8>> {
+        match self {
+            Self::File { path, file } => {
+                let io = |e: std::io::Error| ExportError::Io(format!("{}: {e}", path.display()));
+                let mut f = file.try_clone().map_err(io)?;
+                std::io::Seek::seek(&mut f, std::io::SeekFrom::Start(0)).map_err(io)?;
+                let mut data = Vec::new();
+                std::io::Read::read_to_end(&mut f, &mut data).map_err(io)?;
+                Ok(data)
+            }
+            Self::Host { staging, path } => (staging.read)(path).map_err(|e| ExportError::Io(format!("{path}: {e}"))),
+        }
+    }
+
+    /// Remove the staged entry, closing a file handle before unlinking where required.
+    fn remove(self) -> bool {
+        match self {
+            Self::File { path, file } => {
+                drop(file);
+                std::fs::remove_file(&path).is_ok()
+            }
+            Self::Host { staging, path } => (staging.remove)(&path).is_ok(),
+        }
+    }
+}
+
+/// Stages encoded stills until the whole sequence is ready, then publishes them. Staging files are
+/// removed on drop; an in-memory sink keeps at most [`MAX_MEMORY_STAGED_STILLS`] and spills the rest
+/// to host-backed staging (or job-owned temporary files without one).
 struct StillStager {
     items: Vec<StagedStill>,
     memory_bytes: usize,
@@ -163,7 +201,14 @@ impl StillStager {
         loop {
             let temp = dir.join(format!(".fcstage-{}-{}-{}.tmp", std::process::id(), self.token, self.next));
             self.next += 1;
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&temp) {
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true).write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&temp) {
                 Ok(file) => return Ok((temp, file)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(ExportError::Io(format!("{}: {e}", temp.display()))),
@@ -171,13 +216,27 @@ impl StillStager {
         }
     }
 
-    fn stage_to_temp(&mut self, settings: &ExportSettings, path: String, data: &[u8]) -> Result<()> {
-        let (temp, mut file) = self.create_temp(settings, &path)?;
+    fn place_temp(&mut self, settings: &ExportSettings, path: &str, data: &[u8]) -> Result<StagedTemp> {
+        if settings.sink.is_some()
+            && let Some(staging) = settings.sink_staging.clone()
+        {
+            let temp = format!("/.fcstage-{}-{}.tmp", self.token, self.next);
+            self.next += 1;
+            (staging.write)(&temp, data).map_err(|e| ExportError::Io(format!("{temp}: {e}")))?;
+            return Ok(StagedTemp::Host { staging, path: temp });
+        }
+        let (temp, mut file) = self.create_temp(settings, path)?;
         let io = |e: std::io::Error| ExportError::Io(format!("{}: {e}", temp.display()));
-        // Register the file before writing so a failed write still removes the partial staging file.
-        self.items.push(StagedStill { path, temp: Some(temp.clone()), data: Vec::new() });
-        std::io::Write::write_all(&mut file, data).map_err(io)?;
-        std::io::Write::flush(&mut file).map_err(io)?;
+        if let Err(e) = std::io::Write::write_all(&mut file, data).and_then(|_| std::io::Write::flush(&mut file)) {
+            let _ = std::fs::remove_file(&temp);
+            return Err(io(e));
+        }
+        Ok(StagedTemp::File { path: temp, file })
+    }
+
+    fn stage_to_temp(&mut self, settings: &ExportSettings, path: String, data: &[u8]) -> Result<()> {
+        let temp = self.place_temp(settings, &path, data)?;
+        self.items.push(StagedStill { path, temp: Some(temp), data: Vec::new() });
         Ok(())
     }
 
@@ -188,17 +247,22 @@ impl StillStager {
             return Ok(());
         }
         if settings.sink.is_some() {
-            // Larger sink sequences spill staged frames to host-backed temporary files.
+            // Larger sink sequences spill staged frames to host-backed staging when the host offers
+            // it, or to job-owned temporary files otherwise.
             for idx in 0..self.items.len() {
                 if self.items[idx].temp.is_none() {
                     let data = std::mem::take(&mut self.items[idx].data);
                     let path = self.items[idx].path.clone();
-                    let (temp, mut file) = self.create_temp(settings, &path)?;
-                    let io = |e: std::io::Error| ExportError::Io(format!("{}: {e}", temp.display()));
-                    self.items[idx].temp = Some(temp.clone());
-                    self.memory_bytes = self.memory_bytes.saturating_sub(data.len());
-                    std::io::Write::write_all(&mut file, &data).map_err(io)?;
-                    std::io::Write::flush(&mut file).map_err(io)?;
+                    match self.place_temp(settings, &path, &data) {
+                        Ok(temp) => {
+                            self.items[idx].temp = Some(temp);
+                            self.memory_bytes = self.memory_bytes.saturating_sub(data.len());
+                        }
+                        Err(e) => {
+                            self.items[idx].data = data;
+                            return Err(e);
+                        }
+                    }
                 }
             }
         }
@@ -215,17 +279,30 @@ impl StillStager {
                 return Err(ExportError::Cancelled);
             }
             let path = self.items[i].path.clone();
-            let data = match &self.items[i].temp {
-                Some(temp) => std::fs::read(temp).map_err(|e| ExportError::Io(format!("{}: {e}", temp.display())))?,
-                None => std::mem::take(&mut self.items[i].data),
+            let temp = self.items[i].temp.take();
+            let read = match &temp {
+                Some(t) => t.read(),
+                None => Ok(std::mem::take(&mut self.items[i].data)),
             };
-            let n = write_output(settings, &path, data)?;
+            let data = match read {
+                Ok(data) => data,
+                Err(e) => {
+                    self.items[i].temp = temp;
+                    return Err(e);
+                }
+            };
+            let res = write_output(settings, &path, data);
+            let n = match res {
+                Ok(n) => n,
+                Err(e) => {
+                    self.items[i].temp = temp;
+                    return Err(e);
+                }
+            };
             total += n;
             written.push(path);
-            if let Some(temp) = self.items[i].temp.clone()
-                && std::fs::remove_file(&temp).is_ok()
-            {
-                self.items[i].temp = None;
+            if let Some(t) = temp {
+                let _ = t.remove();
             }
         }
         Ok(total)
@@ -234,9 +311,9 @@ impl StillStager {
 
 impl Drop for StillStager {
     fn drop(&mut self) {
-        for item in &self.items {
-            if let Some(temp) = &item.temp {
-                let _ = std::fs::remove_file(temp);
+        for item in &mut self.items {
+            if let Some(temp) = item.temp.take() {
+                let _ = temp.remove();
             }
         }
     }
@@ -447,7 +524,12 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                     if settings.sink.is_none() && settings.exclusive_output {
                         let left = rollback_owned(&written_paths);
                         if !left.is_empty() {
-                            return Err(ExportError::Io(format!("{e}; left published files in place: {}", left.join(", "))));
+                            let note = format!("left published files in place: {}", left.join(", "));
+                            if matches!(e, ExportError::Cancelled) {
+                                progress.warnings.lock().unwrap_or_else(PoisonError::into_inner).push(note);
+                                return Err(e);
+                            }
+                            return Err(ExportError::Io(format!("{e}; {note}")));
                         }
                     }
                     return Err(e);

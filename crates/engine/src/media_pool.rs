@@ -128,10 +128,18 @@ impl Input {
                 Bytes::Reader(r) => crate::relink::identity_of_reader(&**r).map_err(io_error)?,
                 Bytes::Whole(b) => crate::relink::identity_of_bytes(b),
             }),
-            Identify::IfReadable => match &self.bytes {
-                Bytes::Reader(r) => crate::relink::identity_of_reader(&**r).ok(),
-                Bytes::Whole(b) => Some(crate::relink::identity_of_bytes(b)),
-            },
+            Identify::IfReadable => {
+                // An unreadable fingerprint does not make the read fail or leave the caller
+                // waiting: it only fills in the record when the bytes are already there.
+                let saved = filmcraft_media::pending::save();
+                let identity = match &self.bytes {
+                    Bytes::Reader(r) => crate::relink::identity_of_reader(&**r).ok(),
+                    Bytes::Whole(b) => Some(crate::relink::identity_of_bytes(b)),
+                };
+                let _ = filmcraft_media::pending::take();
+                filmcraft_media::pending::restore(saved);
+                identity
+            }
         };
         Ok(FileRecord { file: self.file.clone(), stamp, identity })
     }
@@ -775,7 +783,7 @@ impl MediaPool {
         let (root, m, _) = p.resolve_media(item)?;
         let path = proxy_in_use(m, self.use_proxies())?;
         if open {
-            return self.proxy_source(root, path, m, services);
+            return self.proxy_source(root, path, m, services).map(|(src, _)| src);
         }
         let key = proxy_cache_key(path, m);
         let generation = self.generation(root);
@@ -1002,11 +1010,10 @@ impl MediaPool {
     fn resolve(&self, p: &Project, item: ItemId, services: &dyn Services, proxies: bool) -> Option<(SharedSource, ItemId, u64)> {
         let (item, m, _) = p.resolve_media(item)?;
         let it = p.item(item)?;
-        if let Some(path) = proxy_in_use(m, proxies) {
-            let seen = self.generation(item);
-            if let Some(s) = self.proxy_source(item, path, m, services) {
-                return Some((s, item, seen));
-            }
+        if let Some(path) = proxy_in_use(m, proxies)
+            && let Some((s, generation)) = self.proxy_source(item, path, m, services)
+        {
+            return Some((s, item, generation));
         }
         let key = media_key(m);
         // An open that lost to a change of the item is dropped, and the item resolved again from
@@ -1185,14 +1192,14 @@ impl MediaPool {
         Some(OwnCopy { source, state })
     }
 
-    fn proxy_source(&self, item: ItemId, path: &str, m: &MediaClip, services: &dyn Services) -> Option<SharedSource> {
+    fn proxy_source(&self, item: ItemId, path: &str, m: &MediaClip, services: &dyn Services) -> Option<(SharedSource, u64)> {
         let key = proxy_cache_key(path, m);
         let seen = self.generation(item);
         if let Some((k, generation, s, _)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
             && *k == key
             && *generation == seen
         {
-            return Some(s.clone());
+            return Some((s.clone(), *generation));
         }
         match self.follow_media(path).and_then(|file| self.open_file(&file, services)).and_then(crate::dolby_vision::showable) {
             Ok(s) => {
@@ -1221,7 +1228,7 @@ impl MediaPool {
                     return None;
                 }
                 self.proxies.write().unwrap_or_else(PoisonError::into_inner).insert(item, (key, seen, src.clone(), audio_path));
-                Some(src)
+                Some((src, seen))
             }
             Err(e) => {
                 // a missing proxy, or one whose picture FilmCraft can't show, falls back to the
@@ -1585,6 +1592,9 @@ impl MediaSource for UnsupportedAsSlate {
             r => r,
         }
     }
+    fn frame_read_without_restart(&self, req: FrameRequest) -> bool {
+        self.inner.frame_read_without_restart(req)
+    }
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.inner.audio(start, frames, sample_rate)
     }
@@ -1725,6 +1735,9 @@ impl MediaSource for DamagedAsSlate {
             Err(_) => self.video_frame(req).map(|f| (f, 0)),
         }
     }
+    fn frame_read_without_restart(&self, req: FrameRequest) -> bool {
+        self.inner.frame_read_without_restart(req)
+    }
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.inner.audio(start, frames, sample_rate)
     }
@@ -1772,6 +1785,9 @@ impl MediaSource for ProxySource {
             out[y * w * 4..(y + 1) * w * 4].copy_from_slice(row);
         }
         Ok(Arc::new(VideoFrame::rgba8(w as u32, h as u32, out).with_pts(f.pts)))
+    }
+    fn frame_read_without_restart(&self, req: FrameRequest) -> bool {
+        self.proxy.frame_read_without_restart(req)
     }
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         self.audio_from.as_ref().unwrap_or(&self.proxy).audio(start, frames, sample_rate)

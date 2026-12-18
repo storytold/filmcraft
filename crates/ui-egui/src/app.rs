@@ -207,15 +207,15 @@ impl FilmcraftApp {
     }
 
     /// The relink command and params of the relink pick that is open, waiting for its answer.
-    pub fn pending_relink(&self) -> Option<&(String, serde_json::Value)> {
+    pub fn pending_relink(&self) -> Option<&RelinkPickHint> {
         self.pending_relink.as_ref()
     }
 
     /// The relink command and params of the web Locate pick that the browser file with handle `key` answered (taken
     /// once); `None` for any other file, such as one dropped while the pick was open.
-    pub fn take_relink_pick(&mut self, key: u64) -> Option<(String, serde_json::Value)> {
-        let (_, command, params) = self.relink_pick.take_if(|(picked, _, _)| *picked == key)?;
-        Some((command, params))
+    pub fn take_relink_pick(&mut self, key: u64) -> Option<RelinkPickHint> {
+        let (_, hint) = self.relink_pick.take_if(|(picked, _)| *picked == key)?;
+        Some(hint)
     }
 
     /// The bin File ▸ Import's picker asked for when the browser file with handle `key` came from it (taken once);

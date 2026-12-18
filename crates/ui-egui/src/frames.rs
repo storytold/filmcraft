@@ -424,6 +424,8 @@ pub struct PlanRead {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Provisional {
     data_generation: u64,
+    /// An optional read deferred: the result is replaced when media data arrives.
+    deferred: bool,
     /// The result used the playback catch-up shortcut and is not a full-quality paused result.
     catch_up: bool,
 }
@@ -505,8 +507,8 @@ impl PlanCache {
     /// Publish a plan built with an optional neighbour still loading. A new render after a
     /// media-data notification publishes its result even when the last deferred read reports the
     /// same progress: another layer may have improved.
-    fn insert_provisional(&mut self, k: FrameKey, p: GpuPlan, data_generation: u64, catch_up: bool) {
-        self.insert_entry(k, p, Some(Provisional { data_generation, catch_up }));
+    fn insert_provisional(&mut self, k: FrameKey, p: GpuPlan, data_generation: u64, deferred: bool, catch_up: bool) {
+        self.insert_entry(k, p, Some(Provisional { data_generation, deferred, catch_up }));
     }
 }
 
@@ -635,8 +637,8 @@ impl Cache {
     /// Publish an image drawn with an optional neighbour still loading. A new render after a
     /// media-data notification publishes its result even when the last deferred read reports the
     /// same progress: another layer may have improved.
-    fn insert_provisional(&mut self, k: FrameKey, v: Arc<Rgba>, data_generation: u64, catch_up: bool) {
-        self.insert_entry(k, v, Some(Provisional { data_generation, catch_up }));
+    fn insert_provisional(&mut self, k: FrameKey, v: Arc<Rgba>, data_generation: u64, deferred: bool, catch_up: bool) {
+        self.insert_entry(k, v, Some(Provisional { data_generation, deferred, catch_up }));
     }
 
     /// Back down to 80% of the budget, oldest first, once past it; the frames on screen are kept
@@ -1164,7 +1166,9 @@ impl FrameServer {
         let playback = !scrub && catch_up.is_some();
         let accepts = |p: Option<Provisional>| match p {
             None => true,
-            Some(p) => p.data_generation == data_generation && (!p.catch_up || playback),
+            // Only a result whose optional read deferred depends on the media-data generation;
+            // a catch-up result is still rejected for a paused request.
+            Some(p) => (!p.deferred || p.data_generation == data_generation) && (!p.catch_up || playback),
         };
         let cached = {
             let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1473,7 +1477,7 @@ impl FrameServer {
                 .unwrap_or_else(PoisonError::into_inner)
                 .map
                 .get(key)
-                .is_some_and(|e| e.provisional.is_some_and(|p| p.data_generation == data_generation && !p.catch_up)),
+                .is_some_and(|e| e.provisional.is_some_and(|p| p.deferred && p.data_generation == data_generation)),
             _ => self
                 .shared
                 .done
@@ -1481,7 +1485,7 @@ impl FrameServer {
                 .unwrap_or_else(PoisonError::into_inner)
                 .map
                 .get(key)
-                .is_some_and(|e| e.provisional.is_some_and(|p| p.data_generation == data_generation && !p.catch_up)),
+                .is_some_and(|e| e.provisional.is_some_and(|p| p.deferred && p.data_generation == data_generation)),
         }
     }
 
@@ -1746,9 +1750,10 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                                 if !job.cancel.load(Ordering::Relaxed) {
                                     let data_generation = data_generation();
                                     let catch_up = job.playback && job.catch_up.is_some();
+                                    let deferred = optional.is_active();
                                     let mut plans = sh.plans.lock().unwrap_or_else(PoisonError::into_inner);
-                                    if optional.is_active() || catch_up {
-                                        plans.insert_provisional(job.key, GpuPlan { plan, prepared }, data_generation, catch_up);
+                                    if deferred || catch_up {
+                                        plans.insert_provisional(job.key, GpuPlan { plan, prepared }, data_generation, deferred, catch_up);
                                     } else {
                                         plans.insert(job.key, GpuPlan { plan, prepared });
                                     }
@@ -1764,9 +1769,10 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                             if !loading && !job.cancel.load(Ordering::Relaxed) {
                                 let data_generation = data_generation();
                                 let catch_up = job.playback && job.catch_up.is_some();
+                                let deferred = optional.is_active();
                                 let mut done = sh.done.lock().unwrap_or_else(PoisonError::into_inner);
-                                if optional.is_active() || catch_up {
-                                    done.insert_provisional(job.key, Arc::new(img), data_generation, catch_up);
+                                if deferred || catch_up {
+                                    done.insert_provisional(job.key, Arc::new(img), data_generation, deferred, catch_up);
                                 } else {
                                     done.insert(job.key, Arc::new(img));
                                 }

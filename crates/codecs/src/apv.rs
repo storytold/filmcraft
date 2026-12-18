@@ -151,6 +151,11 @@ impl MediaSource for ApvSource {
         Ok(self.video.frame(&ApvVideo(self), frame_idx)?)
     }
 
+    fn frame_read_without_restart(&self, req: FrameRequest) -> bool {
+        let frame_idx = self.rate.frame_at(req.time.max(Tick::ZERO));
+        self.video.has_cached(&ApvVideo(self), frame_idx)
+    }
+
     fn audio(&self, _start: i64, _frames: usize, _sample_rate: u32) -> Result<AudioBuffer, MediaError> {
         Err(MediaError::NoStream("audio"))
     }

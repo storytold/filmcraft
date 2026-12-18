@@ -617,6 +617,14 @@ pub fn spawn_export(
                     if exclusive { services.write_file_new(path, &data) } else { services.write_file(path, &data) }
                 },
             )));
+        let write_services = s.services.clone();
+        let read_services = s.services.clone();
+        let remove_services = s.services.clone();
+        settings.sink_staging = Some(filmcraft_export::SinkStaging {
+            write: Arc::new(move |path, data| write_services.write_export_stage(path, data)),
+            read: Arc::new(move |path| read_services.read_export_stage(path)),
+            remove: Arc::new(move |path| remove_services.remove_export_stage(path)),
+        });
     }
     if let Some(dir) = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
         let _ = std::fs::create_dir_all(dir);

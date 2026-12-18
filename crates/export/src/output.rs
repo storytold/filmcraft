@@ -11,6 +11,21 @@ impl std::fmt::Debug for OutputSink {
     }
 }
 
+/// Host-backed temporary staging for a filesystem-free sink (still sequences over the memory
+/// budget on the browser). Each closure addresses a host-private staging key, never a public path.
+#[derive(Clone)]
+pub struct SinkStaging {
+    pub write: Arc<dyn Fn(&str, &[u8]) -> std::io::Result<()> + Send + Sync>,
+    pub read: Arc<dyn Fn(&str) -> std::io::Result<Vec<u8>> + Send + Sync>,
+    pub remove: Arc<dyn Fn(&str) -> std::io::Result<()> + Send + Sync>,
+}
+
+impl std::fmt::Debug for SinkStaging {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SinkStaging")
+    }
+}
+
 /// How an audio-only export codes its samples.
 pub(crate) enum AudioWriter {
     Pcm(pcm::PcmContainer),

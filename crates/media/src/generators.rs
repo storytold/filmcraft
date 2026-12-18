@@ -167,6 +167,10 @@ impl MediaSource for GeneratorSource {
         })
     }
 
+    fn frame_read_without_restart(&self, _req: FrameRequest) -> bool {
+        true
+    }
+
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer> {
         if !self.generator.has_audio() {
             return Err(MediaError::NoStream("audio"));

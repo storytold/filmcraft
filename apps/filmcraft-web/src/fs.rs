@@ -96,6 +96,18 @@ pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
     })
 }
 
+/// Drop a Blob registration that no import has taken yet (prewarm cancelled the import).
+pub fn release_blob(path: &str) {
+    FS.with(|fs| {
+        let mut fs = fs.borrow_mut();
+        let Some(Entry::Blob { id, .. }) = fs.entries.remove(path) else { return };
+        fs.blobs.remove(&id);
+        fs.chunks.retain(|(blob, _), _| *blob != id);
+        fs.failed.retain(|(blob, _), _| *blob != id);
+        fs.recount();
+    });
+}
+
 /// Put bytes at a path (no download).
 pub fn put(path: &str, data: Vec<u8>) {
     FS.with(|fs| fs.borrow_mut().entries.insert(path.to_string(), Entry::Mem(data.into())));
@@ -389,6 +401,30 @@ impl Services for WebServices {
 
     fn exclusive_writes(&self, dir: &str) -> bool {
         dir != "/opfs" && !dir.starts_with("/opfs/")
+    }
+
+    fn write_export_stage(&self, path: &str, data: &[u8]) -> io::Result<()> {
+        FS.with(|fs| {
+            fs.borrow_mut().entries.insert(path.to_string(), Entry::Mem(Arc::from(data)));
+        });
+        Ok(())
+    }
+
+    fn read_export_stage(&self, path: &str) -> io::Result<Vec<u8>> {
+        FS.with(|fs| match fs.borrow().entries.get(path) {
+            Some(Entry::Mem(bytes)) => Ok(bytes.to_vec()),
+            _ => Err(not_found(path)),
+        })
+    }
+
+    fn remove_export_stage(&self, path: &str) -> io::Result<()> {
+        FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            match fs.entries.remove(path) {
+                Some(Entry::Mem(_)) => Ok(()),
+                _ => Err(not_found(path)),
+            }
+        })
     }
 
     fn write_file_new(&self, path: &str, data: &[u8]) -> io::Result<()> {

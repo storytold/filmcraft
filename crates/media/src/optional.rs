@@ -131,13 +131,13 @@ mod tests {
         assert!(take_deferred(), "but the frame it helped draw is not final");
         assert!(!take_deferred());
 
-        // a caller's own deferral was already known: the read adds nothing
+        // a caller's own deferral stays pending; the optional read still records its own
         let _ = pending::would_block();
         read(|| {
             let _ = pending::would_block();
         });
-        assert!(!is_deferred());
-        assert!(pending::take());
+        assert!(take_deferred(), "the optional read records its own deferral");
+        assert!(pending::take(), "the caller's required deferral survives");
     }
 
     #[test]

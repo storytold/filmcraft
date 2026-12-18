@@ -311,6 +311,11 @@ pub trait MediaSource: Send + Sync {
     fn video_frame_unturned(&self, req: FrameRequest) -> Result<(Arc<VideoFrame>, u8)> {
         self.video_frame(req).map(|f| (f, 0))
     }
+    /// Whether reading the frame at `req` now is a direct read or a decoded-frame cache hit, so it
+    /// cannot restart a compressed decoder's catch-up walk. False when unknown.
+    fn frame_read_without_restart(&self, _req: FrameRequest) -> bool {
+        false
+    }
     /// `frames` audio frames starting at sample index `start` (at `sample_rate`, media time).
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer>;
     /// Dimensions of the primary stream returned by [`audio`](Self::audio). Wrappers that route

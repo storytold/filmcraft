@@ -569,6 +569,15 @@ impl MediaSource for AviSource {
         Ok(self.video.frame_late(&AviVideo { src: self, stream: s }, slot(t), late)?)
     }
 
+    fn frame_read_without_restart(&self, req: FrameRequest) -> bool {
+        let Some(s) = self.vstream else { return false };
+        if self.vframes.is_empty() {
+            return false;
+        }
+        let t = req.time.max(Tick::ZERO);
+        self.video.has_cached(&AviVideo { src: self, stream: s }, self.rate.frame_at(t))
+    }
+
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer, MediaError> {
         self.audio_stream(0, start, frames, sample_rate)
     }

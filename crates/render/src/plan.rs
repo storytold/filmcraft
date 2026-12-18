@@ -301,7 +301,12 @@ fn gpu_chain_usable(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick
         working: seq.settings.color.working,
     };
     let (w, h) = (size.0.max(1) as usize, size.1.max(1) as usize);
-    chain.iter().all(|e| FxOp::eval(e, &cx, w, h).is_some_and(|op| op.gpu_ok()))
+    chain.iter().all(|e| match FxOp::eval(e, &cx, w, h) {
+        Some(op) if op.gpu_ok() => true,
+        // Resample/Crop failures depend on the working size and stay for the evaluation at lw/lh.
+        Some(FxOp::Resample(_) | FxOp::Crop { .. }) => true,
+        _ => false,
+    })
 }
 
 /// Plan the frame at timeline `t` for a device that runs `caps`.

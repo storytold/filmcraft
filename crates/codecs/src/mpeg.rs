@@ -842,6 +842,19 @@ impl MediaSource for MpegSource {
         Ok(self.gop.frame_late(&MpegVideo { src: self, v }, f, late)?)
     }
 
+    fn frame_read_without_restart(&self, req: FrameRequest) -> bool {
+        if self.unsupported_video.is_some() {
+            return false;
+        }
+        let Some(v) = self.video.as_ref() else { return false };
+        if v.order.is_empty() {
+            return false;
+        }
+        let rate = self.info.frame_rate();
+        let f = rate.frame_at(req.time.max(Tick::ZERO)).clamp(0, v.order.len() as i64 - 1);
+        self.gop.has_cached(&MpegVideo { src: self, v }, f)
+    }
+
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer, MediaError> {
         self.audio_stream(0, start, frames, sample_rate)
     }

@@ -127,6 +127,9 @@ async fn import_path(path: String, bin: u64, epoch: u64) -> Result<Value, String
             if w.app.session.document_epoch != epoch {
                 return (Err("Nothing imported: another project opened meanwhile".to_string()), false);
             }
+            if w.app.session.project.root.find_bin(filmcraft_engine::project::BinId(bin)).is_none() {
+                return (Err("Import canceled: the destination bin no longer exists".to_string()), false);
+            }
             let _ = filmcraft_media::pending::take();
             let r = w.app.session.execute("file.import", json!({"paths": [p], "bin": bin, "importId": id})).map_err(|e| e.to_string());
             (r, filmcraft_media::pending::take())
@@ -177,6 +180,7 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value
         let size = f.size() as u64;
         let path = fs::register_blob(&name, f.clone().into());
         if !prewarm(&path, size, epoch).await {
+            fs::release_blob(&path);
             errors.push(json!(format!("{name}: another project opened meanwhile")));
             break;
         }
@@ -238,6 +242,7 @@ pub async fn import_blob(name: String, blob: web_sys::Blob) {
     let size = blob.size() as u64;
     let path = fs::register_blob(&name, blob);
     if !prewarm(&path, size, epoch).await {
+        fs::release_blob(&path);
         crate::post(move |w, _| w.app.status("Nothing imported: another project opened meanwhile".into()));
         return;
     }
@@ -263,7 +268,7 @@ pub fn take_dropped(app: &mut FilmcraftApp, dropped: Vec<craft::platform::open::
         let relink = app.take_relink_pick(handle.key);
         let picked = app.take_pending_import(handle.key);
         match (craft::platform::browser_files::take_file(&handle), relink) {
-            (Some(file), Some((command, params))) => relink_file(file, command, params),
+            (Some(file), Some(hint)) => relink_file(file, hint.command, hint.params, hint.dialog, hint.epoch),
             (Some(file), None) => files.push((file, picked)),
             (None, Some(_)) => app.status(format!("{} could not be read; Locate it again", handle.name)),
             (None, None) => {}
@@ -291,7 +296,7 @@ pub fn take_dropped(app: &mut FilmcraftApp, dropped: Vec<craft::platform::open::
     });
 }
 
-fn relink_file(f: web_sys::File, command: String, mut params: Value) {
+fn relink_file(f: web_sys::File, command: String, mut params: Value, dialog: Option<craft::ui::dialog::DialogId>, epoch: u64) {
     wasm_bindgen_futures::spawn_local(async move {
         let path = fs::register_blob(&f.name(), f.clone().into());
         crate::recovery::keep_media(&path, &f);
@@ -300,11 +305,15 @@ fn relink_file(f: web_sys::File, command: String, mut params: Value) {
         }
         params["path"] = json!(path);
         crate::post(move |w, ctx| {
+            if w.app.session.document_epoch != epoch {
+                return;
+            }
             // Link Media's Locate…: the dialog relinks it, asking the Script-marks question when the engine wants one.
+            // An answer for a closed or replaced dialog is discarded, never falling back to an unguarded relink.
             if command == "media.relink" {
-                match filmcraft_ui_egui::panels::media_dialogs::locate_answered(ctx, params, path) {
-                    Ok(()) => return,
-                    Err(back) => params = back,
+                if let Some(instance) = dialog {
+                    let _ = filmcraft_ui_egui::panels::media_dialogs::locate_answered(ctx, params, path, instance);
+                    return;
                 }
             }
             // A header still being fetched is retried on a later frame, once its bytes have arrived.

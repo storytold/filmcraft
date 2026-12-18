@@ -165,7 +165,7 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
             let request = PickRequest::open("relink").filter(tl!("Media"), filmcraft_media::VIDEO_EXTENSIONS).by_reference();
             // The hint is set before `pick`: an answer that comes before it returns clears it, and a refusal (a pick is
             // already open) puts back the hint of the pick that is open.
-            let previous = app.pending_relink.replace((command.clone(), json!({"item": item.0})));
+            let previous = app.pending_relink.replace(crate::RelinkPickHint { command: command.clone(), params: json!({"item": item.0}), dialog: None, epoch });
             let result = app.pick_by_reference(
                 request,
                 {
@@ -745,7 +745,7 @@ fn run_link_request(app: &mut FilmcraftApp, ctx: &egui::Context, request: Relink
         }
         RelinkRequest::Locate { key, .. } => {
             params["item"] = json!(key);
-            locate(app, params, slot);
+            locate(app, params, slot, instance);
             Update::default()
         }
         RelinkRequest::Link { key, path, .. } => {
@@ -793,14 +793,15 @@ fn search(app: &mut FilmcraftApp, params: Value) -> Update {
 }
 
 /// Asks for the file of `params["item"]`: the answer reaches the dialog's `located` slot and `poll_link_media` relinks it.
-fn locate(app: &mut FilmcraftApp, params: Value, located: Located) {
+fn locate(app: &mut FilmcraftApp, params: Value, located: Located, instance: DialogId) {
     let exts: Vec<&str> =
         filmcraft_media::VIDEO_EXTENSIONS.iter().chain(filmcraft_media::AUDIO_EXTENSIONS).chain(filmcraft_media::STILL_EXTENSIONS).copied().collect();
     let request = PickRequest::open("relink").filter(tl!("Media"), &exts).by_reference();
     let hint = params.clone();
+    let epoch = app.session.document_epoch;
     // The hint is set before `pick`: an answer that comes before it returns clears it, and a refusal (a pick is already
     // open) puts back the hint of the pick that is open.
-    let previous = app.pending_relink.replace(("media.relink".into(), hint));
+    let previous = app.pending_relink.replace(crate::RelinkPickHint { command: "media.relink".into(), params: hint, dialog: Some(instance), epoch });
     let result = app.pick_by_reference(
         request,
         move |app, picked| match picked {
@@ -823,12 +824,20 @@ fn locate(app: &mut FilmcraftApp, params: Value, located: Located) {
 
 /// A Locate… the browser answered by reference (the window's file intake took the pending hint), once the web host has
 /// made the file readable at `path`: the relink goes to the open Link Media dialog as a native pick's does, so one the
-/// engine wants reviewed asks the Script-marks question. Gives `params` back when no Link Media dialog is open.
-pub fn locate_answered(ctx: &egui::Context, params: Value, path: String) -> Result<(), Value> {
-    let Some(slot) = super::dialogs::host(ctx).with(|h| h.get::<LinkMedia>().map(|link| Arc::clone(&link.located))) else { return Err(params) };
+/// engine wants reviewed asks the Script-marks question. An answer for a closed or replaced dialog is discarded.
+pub fn locate_answered(ctx: &egui::Context, params: Value, path: String, instance: DialogId) -> bool {
+    let Some(slot) = super::dialogs::host(ctx).with(|h| h.get::<LinkMedia>().filter(|link| link.instance == instance).map(|link| Arc::clone(&link.located)))
+    else {
+        return false;
+    };
     *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((params, path));
     ctx.request_repaint();
-    Ok(())
+    true
+}
+
+/// The open Link Media dialog instance, if any.
+pub fn current_link_dialog(ctx: &egui::Context) -> Option<DialogId> {
+    super::dialogs::host(ctx).with(|h| h.get::<LinkMedia>().map(|link| link.instance))
 }
 
 /// Whether the Link Media dialog instance that queued `instance` is still open.

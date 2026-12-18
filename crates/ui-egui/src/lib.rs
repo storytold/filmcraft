@@ -209,6 +209,17 @@ pub enum ControlNotice {
     Bind { port: u16, error: String },
 }
 
+/// A relink pick's command, params and the document/dialog that opened it.
+#[derive(Clone)]
+pub struct RelinkPickHint {
+    pub command: String,
+    pub params: serde_json::Value,
+    /// The Link Media dialog instance that opened the pick, if any.
+    pub dialog: Option<craft::ui::dialog::DialogId>,
+    /// The document epoch the pick was opened in.
+    pub epoch: u64,
+}
+
 pub struct FilmcraftApp {
     pub session: Session,
     /// Help's practice script and its private example monitor while Lined Script shows Help (#5364).
@@ -234,10 +245,10 @@ pub struct FilmcraftApp {
     /// What a capture holds in place of the live values.
     pub holds: control_holds::CaptureHolds,
     /// The relink command and its params of a web Locate pick while it is open; never saved.
-    pub(crate) pending_relink: Option<(String, serde_json::Value)>,
+    pub(crate) pending_relink: Option<RelinkPickHint>,
     /// The relink of a web Locate pick that was answered, with the handle key of the file that answered it: only that
     /// file relinks on its way through the intake, so a drop meanwhile still imports; never saved.
-    pub(crate) relink_pick: Option<(u64, String, serde_json::Value)>,
+    pub(crate) relink_pick: Option<(u64, RelinkPickHint)>,
     /// The browser files File ▸ Import picked on their way through the intake (by handle key), with
     /// the bin each goes into: they are imported, a project into the current one, where a dropped
     /// file in the same or another batch opens; never saved.

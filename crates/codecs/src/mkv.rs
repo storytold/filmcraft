@@ -862,6 +862,14 @@ impl MediaSource for MkvSource {
         Ok(self.video.frame_late_unturned(&MkvVideo { src: self, track: ti }, target, late)?)
     }
 
+    fn frame_read_without_restart(&self, req: FrameRequest) -> bool {
+        let Some(ti) = self.vtrack else { return false };
+        let t = req.time.max(Tick::ZERO);
+        let rate = self.info.video.as_ref().map(|v| v.frame_rate).unwrap_or_default();
+        let target = from_tick(&self.file.tracks[ti], rate, t, self.snap);
+        self.video.has_cached(&MkvVideo { src: self, track: ti }, target)
+    }
+
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer, MediaError> {
         self.audio_stream(0, start, frames, sample_rate)
     }

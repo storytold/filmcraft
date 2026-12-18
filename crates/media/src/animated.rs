@@ -370,6 +370,10 @@ impl MediaSource for AnimatedSource {
     }
 
     /// Animated image files do not provide audio.
+    fn frame_read_without_restart(&self, _req: FrameRequest) -> bool {
+        true
+    }
+
     fn audio(&self, _start: i64, _frames: usize, _sample_rate: u32) -> Result<AudioBuffer> {
         Err(MediaError::NoStream("audio"))
     }

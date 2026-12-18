@@ -682,6 +682,15 @@ impl MediaSource for Mp4Source {
         Ok(self.video.frame_late_unturned(&Mp4Video { src: self, track: ti }, at(t), late)?)
     }
 
+    fn frame_read_without_restart(&self, req: FrameRequest) -> bool {
+        let Some(ti) = self.vtrack else { return false };
+        let t = req.time.max(Tick::ZERO);
+        let ts = self.file.tracks[ti].timescale as i64;
+        let rate = self.info.video.as_ref().map(|v| v.frame_rate).unwrap_or_default();
+        let target = crate::gop::lookup_time(t, 1, ts, rate, self.snap);
+        self.video.has_cached(&Mp4Video { src: self, track: ti }, target)
+    }
+
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer, MediaError> {
         self.audio_stream(0, start, frames, sample_rate)
     }

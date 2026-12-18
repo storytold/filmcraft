@@ -958,6 +958,20 @@ impl GopCache {
         nearest
     }
 
+    /// Whether the frame at `target` is already cached for this request (a cache hit).
+    pub fn has_cached(&self, s: &dyn VideoSamples, target: i64) -> bool {
+        let n = s.count();
+        let Some(i) = s.sample_at(target.max(0)).or_else(|| (n > 0).then(|| n - 1)) else { return false };
+        let want_pts = s.pts(i);
+        let draft = filmcraft_media::cancel::draft();
+        let exact = filmcraft_media::cancel::exact();
+        let st = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if exact && st.inexact {
+            return false;
+        }
+        st.cached(want_pts, draft).is_some()
+    }
+
     /// The frame presented at `target` (track units, clamped to the stream).
     ///
     /// Decoders may run slices on rayon, and a rayon thread waiting inside a decode can pick up

@@ -294,19 +294,8 @@ pub(super) fn field_options(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     // what the setting does, per clip (Flicker Removal is stored but nothing applies it yet)
     let earlier = filmcraft_media::pending::save();
-    let mut deferred: Option<ProbeDeferral> = None;
-    let status: Vec<Value> = clips
-        .iter()
-        .filter_map(|c| {
-            let (status, own) = deinterlace_status_inner(s, *c);
-            if own.is_some() {
-                deferred = own;
-            }
-            status
-        })
-        .collect();
+    let status: Vec<Value> = clips.iter().filter_map(|c| deinterlace_status_inner(s, *c).0).collect();
     filmcraft_media::pending::restore(earlier);
-    signal_probe_deferral(deferred);
     Ok(json!({"clips": clips.len(), "status": status}))
 }
 

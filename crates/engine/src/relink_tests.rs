@@ -818,7 +818,8 @@ impl filmcraft_media::ByteReader for HeadLoading {
 
 /// An EDL's media file whose identity is still loading when the EDL is imported (the browser) is
 /// linked as one whose identity reads: online, with its own info, and the EDL's timecode on the
-/// file's own time. Its identity is unknown until the file is next read.
+/// file's own time. Its identity is unknown until the file is next read. The optional identity
+/// read's deferral is cleared by the successful import, so no required read stays pending.
 #[test]
 fn edl_media_whose_identity_is_still_loading_is_linked() {
     let root = tempfile::tempdir().unwrap();
@@ -828,7 +829,7 @@ fn edl_media_whose_identity_is_still_loading_is_linked() {
     assert!(size > 2 * crate::relink::FINGERPRINT_SPAN as u64, "the identity reads a whole first MiB: {size} bytes");
     let _ = filmcraft_media::pending::take();
     let (s, r) = import_edl(&media, std::sync::Arc::new(IdentityLoading));
-    assert!(filmcraft_media::pending::take(), "the identity's read was still loading");
+    assert!(!filmcraft_media::pending::take(), "no required read is pending after the linked import");
     let document = &r["documents"][0];
     assert_eq!((&document["linkedMedia"], &document["offlineMedia"]), (&json!(1), &json!([])), "{r}");
     let (item, source_in) = first_clip(&s);

@@ -146,6 +146,10 @@ impl MediaSource for Y4mSource {
         &self.info
     }
 
+    fn frame_read_without_restart(&self, _req: FrameRequest) -> bool {
+        true
+    }
+
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>, MediaError> {
         let last = self.stream.frames.len().saturating_sub(1);
         let idx = usize::try_from(self.rate.frame_at(req.time.max(Tick::ZERO))).unwrap_or(last).min(last);

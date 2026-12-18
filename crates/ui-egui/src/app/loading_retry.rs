@@ -160,35 +160,37 @@ impl FilmcraftApp {
         );
     }
 
-    fn run_loading_attempt(&mut self, mut retry: LoadingRetry, ctx: Option<&egui::Context>) {
+    /// Why a queued retry can no longer run, without running it.
+    fn settled_loading_error(&self, retry: &LoadingRetry, ctx: Option<&egui::Context>) -> Option<String> {
         if retry.document.is_some_and(|epoch| epoch != self.session.document_epoch) {
-            self.answer_loading(retry, Err(tl!("Nothing attached: another project opened meanwhile").to_string()));
-            return;
+            return Some(tl!("Nothing attached: another project opened meanwhile").to_string());
         }
         if let (Some(ctx), Some(dialog)) = (ctx, retry.dialog)
             && !crate::panels::media_dialogs::link_dialog_open(ctx, dialog)
         {
-            self.answer_loading(retry, Err(tl!("Not done: the dialog closed").to_string()));
-            return;
+            return Some(tl!("Not done: the dialog closed").to_string());
         }
         if let (Some(ctx), Some(dialog)) = (ctx, retry.dialog)
             && let Some(item) = retry.params.get("item").and_then(Value::as_u64)
             && !crate::panels::media_dialogs::link_dialog_allows_item(ctx, dialog, item)
         {
-            self.answer_loading(retry, Err(tl!("Not done: the clip was left offline").to_string()));
-            return;
+            return Some(tl!("Not done: the clip was left offline").to_string());
         }
         if retry.media.iter().any(|(id, state)| self.item_media_state(*id).as_ref() != state.as_ref())
             || retry.media_edits.iter().any(|(id, edit)| self.session.media_edit_generation(ItemId(*id)) != *edit)
             || retry.item_lifetimes.iter().any(|(id, lifetime)| self.session.item_lifetime(ItemId(*id)) != *lifetime)
         {
-            self.answer_loading(retry, Err(tl!("Not done: the clip's media changed while waiting").to_string()));
-            return;
+            return Some(tl!("Not done: the clip's media changed while waiting").to_string());
         }
         // A retry whose time is up is answered with its last loading error before it runs: it changes nothing.
-        if Instant::now() >= retry.deadline
-            && let Some(error) = retry.last_error.take()
-        {
+        if Instant::now() >= retry.deadline {
+            return retry.last_error.clone();
+        }
+        None
+    }
+
+    fn run_loading_attempt(&mut self, mut retry: LoadingRetry, ctx: Option<&egui::Context>) {
+        if let Some(error) = self.settled_loading_error(&retry, ctx) {
             self.answer_loading(retry, Err(error));
             return;
         }
@@ -250,8 +252,22 @@ impl FilmcraftApp {
         self.poll_loading_retries_matching(ctx, None);
     }
 
-    /// Runs the queued retries not bound to a dialog, in the logic pass.
+    /// Runs the queued retries not bound to a dialog, in the logic pass. Dialog-bound retries are
+    /// settled there when they expired or became invalid, without executing a relink; live ones
+    /// still wait for the dialog show pass.
     pub(crate) fn poll_loading_retries_without_dialogs(&mut self, ctx: &egui::Context) {
+        let retries = std::mem::take(&mut self.loading_retries);
+        let mut kept = Vec::with_capacity(retries.len());
+        for retry in retries {
+            if retry.dialog.is_some()
+                && let Some(error) = self.settled_loading_error(&retry, Some(ctx))
+            {
+                self.answer_loading(retry, Err(error));
+            } else {
+                kept.push(retry);
+            }
+        }
+        self.loading_retries = kept;
         self.poll_loading_retries_matching(ctx, Some(false));
     }
 

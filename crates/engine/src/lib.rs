@@ -226,6 +226,18 @@ pub trait Services: Send + Sync {
     }
     /// Offer a staged sidecar for download after the media succeeds.
     fn publish_export_sidecar(&self, _path: &str) {}
+    /// Write a temporary export staging file without publishing it (a host-backed staging area).
+    fn write_export_stage(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.write_file(path, data)
+    }
+    /// Read back a temporary export staging file.
+    fn read_export_stage(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.read_file(path)
+    }
+    /// Remove a temporary export staging file.
+    fn remove_export_stage(&self, path: &str) -> std::io::Result<()> {
+        self.remove_file(path)
+    }
     /// Whether [`Services::write_file_new`] can create files in the folder `dir`.
     fn exclusive_writes(&self, _dir: &str) -> bool {
         false
