@@ -1,9 +1,11 @@
 //! An editor's open project folder: the revision it last read or saved, and saving what changed
 //! since as the next one.
+mod direct;
+
 use super::moves::{self, BinCopy, MoveBackup, Side};
 use super::{
-    FORMAT, MANIFEST_LIMIT, Manifest, ROOT, assemble, check_hash, check_manifest, check_record_count, decode_at, digest, invalid, load_payload, materialize,
-    overlay, read_member, read_records, recovery, revisions,
+    FORMAT, MANIFEST_LIMIT, Manifest, ROOT, assemble, check_hash, check_manifest, check_record_count, digest, invalid, load_payload, materialize, overlay,
+    read_member, read_records, recovery, retention, revisions,
 };
 use crate::{FORMAT_ID, Loaded, MAX_PROJECT_BYTES, SCHEMA_VERSION};
 use craft_fcproj_format::{EnvelopeOut, records::ProjectRecords};
@@ -46,6 +48,21 @@ struct FileStamp {
 }
 
 impl FileStamp {
+    // SMB can deliver the final write timestamps just after a file is copied.
+    // Accept a new stamp only after checking the content again under a stable stamp.
+    fn confirm_open(&mut self, folder: &Path, hash: &str, remaining: &mut u64) -> io::Result<()> {
+        let path = folder.join(hash);
+        let current = Self::read(&path)?;
+        if *self != current {
+            super::read_payload(folder, hash, remaining)?;
+            if Self::read(&path)? != current {
+                return Err(invalid("project records changed during open"));
+            }
+            *self = current;
+        }
+        Ok(())
+    }
+
     fn read(path: &Path) -> io::Result<Self> {
         let metadata = fs::symlink_metadata(path)?;
         if !metadata.is_file() {
@@ -100,31 +117,77 @@ pub struct TransferSave<'a> {
     pub copies: Vec<BinCopy>,
     /// For a source bin saved: the sequences that left it.
     pub departures: Vec<Departure<'a>>,
+    /// For each sequence moved out of a bin that isn't saved yet, the revision that last saved it
+    /// there ([`Departure::saved_source`]), for [`super::clean_up`] to keep. `None` leaves those
+    /// of the last save.
+    pub pending_sources: Option<BTreeSet<String>>,
+}
+
+/// Only a complete, validated project can acquire a writable snapshot. An incomplete
+/// inventory is for inspecting and rescuing individual cuts, never for saving as a project.
+pub enum FolderRead {
+    Complete(Box<(FolderSnapshot, Loaded)>),
+    Incomplete { revision: String, root: Bin, available: BTreeMap<ItemId, ProjectItem>, unavailable: BTreeMap<ItemId, String> },
 }
 
 impl FolderSnapshot {
     /// Open the folder whose manifest, named [`ROOT`], is at `path`, checking every record. Media
     /// paths in the project are as stored, relative to `path`.
     pub fn open(path: &Path) -> io::Result<(Self, Loaded)> {
-        if path.file_name().is_none_or(|name| name != ROOT) {
-            return Err(invalid(format!("expected {ROOT}")));
+        match Self::read(path)? {
+            FolderRead::Complete(pair) => Ok(*pair),
+            FolderRead::Incomplete { unavailable, .. } => {
+                let examples = unavailable.iter().take(3).map(|(id, why)| format!("item {}: {why}", id.0)).collect::<Vec<_>>().join(", ");
+                Err(invalid(format!("Unavailable project items ({} total) — {examples}. Use project_folder inspect for recovery.", unavailable.len())))
+            }
         }
-        let path = std::path::absolute(path)?;
+    }
+
+    /// Read the same revision as [Self::open], also exposing intact records if individual
+    /// current-schema items are unavailable. Older schemas need whole-document migration.
+    pub fn read(path: &Path) -> io::Result<FolderRead> {
+        let mut path = std::path::absolute(path)?;
+        if path.file_name().is_none_or(|name| name != ROOT) {
+            // Saving always publishes ROOT. A case variant must name that very
+            // directory entry, never a distinct file or a link to the manifest.
+            if path.file_name().is_none_or(|name| !name.eq_ignore_ascii_case(ROOT))
+                || !path.symlink_metadata()?.is_file()
+                || path.canonicalize()? != path.with_file_name(ROOT).canonicalize()?
+            {
+                return Err(invalid(format!("expected {ROOT}")));
+            }
+            path.set_file_name(ROOT);
+        }
         let folder = folder_of(&path)?;
         let bytes = read_member(&path, MANIFEST_LIMIT)?;
         let manifest: Manifest = serde_json::from_slice(&bytes)?;
         check_manifest(&manifest)?;
         let mut files = BTreeMap::new();
-        for hash in manifest.hashes() {
+        for hash in std::iter::once(&manifest.envelope).chain(manifest.bins.iter().map(|(_, h)| h)) {
             check_hash(hash)?;
             files.insert(hash.clone(), FileStamp::read(&folder.join(hash))?);
         }
-        let (_, loaded) = decode_at(folder, read_records(folder, &manifest)?, &path)?;
-        if files.iter().any(|(hash, stamp)| FileStamp::read(&folder.join(hash)).ok() != Some(*stamp)) {
-            return Err(invalid("project records changed during open"));
+        let mut unavailable = BTreeMap::new();
+        let loaded = direct::read(folder, &manifest, &mut files, &mut unavailable)?;
+        let mut remaining = MAX_PROJECT_BYTES;
+        for (hash, stamp) in &mut files {
+            stamp.confirm_open(folder, hash, &mut remaining)?;
+        }
+        if read_member(&path, MANIFEST_LIMIT)? != bytes {
+            return Err(invalid("project revision changed during open"));
+        }
+        let revision = digest(&bytes);
+        if !unavailable.is_empty() {
+            return Ok(FolderRead::Incomplete { revision, root: loaded.project.root, available: loaded.project.items, unavailable });
         }
         let saved_media_paths = loaded.project.saved_media_paths.clone();
-        Ok((Self { revision: digest(&bytes), files, schema: loaded.schema_version, saved_media_paths, manifest: path }, loaded))
+        let snapshot = Self { revision, files, schema: loaded.schema_version, saved_media_paths, manifest: path };
+        Ok(FolderRead::Complete(Box::new((snapshot, loaded))))
+    }
+
+    /// Directory of the verified manifest, independent of the caller's current directory.
+    pub fn directory(&self) -> io::Result<&Path> {
+        folder_of(&self.manifest)
     }
 
     /// The digest of the revision last opened or saved.
@@ -178,10 +241,15 @@ impl FolderSnapshot {
         let Locked { _guard, bytes: prior_bytes, manifest: prior, mut writer } = self.lock()?;
         let stored = self.saved_media_paths.keys().chain(after.saved_media_paths.keys());
         let saved_media_paths = self.media_paths_after(before, after, stored.copied());
+        let stored_sources = prior.revision.as_ref().map(|r| &r.pending_sources).cloned().unwrap_or_default();
+        let pending_sources = transfers.pending_sources.clone().unwrap_or_else(|| stored_sources.clone());
+        // A version that a cleanup could retire before the next save has to be named now.
+        let no_new_sources = pending_sources.is_subset(&stored_sources);
         // Upgrading writes records, so look for nothing to save first.
         if self.schema < SCHEMA_VERSION
             && transfers.copies.is_empty()
             && transfers.departures.is_empty()
+            && no_new_sources
             && saved_media_paths == self.saved_media_paths
             && before_view == after_view
             && before == after
@@ -201,12 +269,13 @@ impl FolderSnapshot {
         let new = (metadata(after, saved_media_paths.clone()), after_view, after);
         next.envelope = writer.save_metadata(&base.envelope, old, new)?;
 
-        if next.same_records(&base) && backups.is_empty() {
+        if next.same_records(&base) && backups.is_empty() && no_new_sources {
             return Ok(SaveResult { revision: self.revision.clone(), bytes: writer.bytes, move_backups: backups });
         }
         writer.check_size(&next)?;
         let mut bytes = writer.bytes;
-        let (revision, saved) = revisions::commit(&writer.folder, (&prior_bytes, &prior), next, backups.clone(), |path, data| {
+        let changes = revisions::Changes { moves: backups.clone(), bins: retention::changed_bins(before, &base, &next), pending_sources };
+        let (revision, saved) = revisions::commit(&writer.folder, (&prior_bytes, &prior), next, changes, |path, data| {
             revisions::publish(path, data)?;
             bytes += data.len() as u64;
             Ok(())
@@ -231,17 +300,17 @@ impl FolderSnapshot {
     /// a file that is the same one in `before` and `after`. For another, the stored path can be the
     /// file it was relinked from.
     fn media_path_after(&self, before: &Project, after: &Project, id: ItemId) -> Option<SavedMediaPaths> {
-        if let Some(paths) = after.saved_media_paths.get(&id) {
-            return Some(paths.clone());
-        }
-        let mut saved = self.saved_media_paths.get(&id)?.clone();
-        let [old, new] = [before, after].map(|project| project.item(id).and_then(ProjectItem::as_media));
-        let (old, new) = (old?, new?);
-        if old.media != new.media {
-            saved.media = None;
-        }
-        if old.proxy != new.proxy {
-            saved.proxy = None;
+        let mut saved = after.saved_media_paths.get(&id).cloned().unwrap_or_default();
+        // A relink can replace just one side. Retain the other side's fallback.
+        if let Some(previous) = self.saved_media_paths.get(&id)
+            && let [Some(old), Some(new)] = [before, after].map(|project| project.item(id).and_then(ProjectItem::as_media))
+        {
+            if saved.media.is_none() && old.media == new.media {
+                saved.media.clone_from(&previous.media);
+            }
+            if saved.proxy.is_none() && old.proxy == new.proxy {
+                saved.proxy.clone_from(&previous.proxy);
+            }
         }
         (saved != SavedMediaPaths::default()).then_some(saved)
     }
@@ -735,5 +804,32 @@ mod tests {
         let added = [copy(1, 10, 11), copy(2, 5, 10), copy(1, 20, 21), copy(1, 11, 12), copy(2, 10, 22), copy(1, 21, 22)];
         let expected = [copy(1, 5, 12), copy(1, 6, 22), copy(2, 5, 22)];
         assert_eq!(surviving_copies(&stored, &added, &bins.into()), expected);
+    }
+}
+
+#[cfg(test)]
+mod open_tests {
+    use super::*;
+
+    #[test]
+    fn recheck_changed_stamp_accepts_identical_bytes_and_refuses_damage() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = b"record";
+        let hash = digest(data);
+        let path = dir.path().join(&hash);
+        fs::write(&path, data).unwrap();
+        let mut stamp = FileStamp::read(&path).unwrap();
+        let mut remaining = 2 * data.len() as u64;
+        stamp.confirm_open(dir.path(), &hash, &mut remaining).unwrap();
+        assert_eq!(remaining, 2 * data.len() as u64);
+        stamp.modified = SystemTime::UNIX_EPOCH;
+        stamp.confirm_open(dir.path(), &hash, &mut remaining).unwrap();
+        assert_eq!(remaining, data.len() as u64);
+        assert!(stamp == FileStamp::read(&path).unwrap());
+        fs::write(&path, b"broken").unwrap();
+        stamp.modified = SystemTime::UNIX_EPOCH;
+        assert!(stamp.confirm_open(dir.path(), &hash, &mut remaining).is_err());
+        fs::remove_file(&path).unwrap();
+        assert!(stamp.confirm_open(dir.path(), &hash, &mut remaining).is_err());
     }
 }

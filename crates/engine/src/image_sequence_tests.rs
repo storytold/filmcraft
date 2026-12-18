@@ -147,6 +147,28 @@ fn image_sequence_import_rate_is_per_clip_and_survives_reopen() {
     }
 }
 
+/// A changed first frame of an imported sequence is read again as a frame of the sequence: the
+/// watcher reopens the item as the media pool opens it, through the sequence opener at its rate, so
+/// it stays a sequence of its length, and its source shows the new frame.
+#[test]
+fn a_sequence_whose_first_frame_changes_on_disk_is_read_again_as_a_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "shot_", &[1, 2, 3], "png");
+    let mut s = Session::default();
+    let item = item_of(&s.execute("file.import", json!({"paths": [paths[0]], "imageSequence": true, "fps": 30})).unwrap());
+    let info = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().info.clone();
+    let (before, red) = (info(&s), red_at(&s, item, 0));
+    assert_eq!(before.kind, MediaKind::ImageSequence, "the premise");
+    s.execute("media.refreshChanged", json!({})).unwrap();
+    image::RgbaImage::from_pixel(32, 18, image::Rgba([200, 99, 7, 255])).save(&paths[0]).unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    std::fs::File::options().write(true).open(&paths[0]).unwrap().set_modified(later).unwrap();
+    assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]));
+    let after = info(&s);
+    assert_eq!((after.kind, after.duration, after.frame_rate()), (before.kind, before.duration, before.frame_rate()), "a sequence of its length still");
+    assert_ne!(red_at(&s, item, 0), red, "the source reads the changed frame");
+}
+
 #[test]
 fn invalid_image_sequence_rate_fails_before_replace() {
     let mut s = demo();
@@ -154,6 +176,69 @@ fn invalid_image_sequence_rate_fails_before_replace() {
     let fail = s.execute("file.import", json!({"paths": ["frame0001.png"], "imageSequence": true, "fps": 0, "replace": true}));
     assert!(fail.unwrap_err().to_string().contains("positive frame rate"));
     assert_eq!(s.project.items.len(), before, "invalid import cannot discard the current project");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn large_avif_geometry_does_not_need_the_whole_media_payload() {
+    use filmcraft_media::{ByteReader, reader::MemReader, still};
+    struct HeaderOnly(MemReader);
+    impl ByteReader for HeaderOnly {
+        fn len(&self) -> u64 {
+            self.0.len()
+        }
+        fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+            assert!(offset + buf.len() as u64 <= 1 << 20, "read beyond the header budget");
+            self.0.read_at(offset, buf)
+        }
+    }
+    // Leave every item offset intact and add padding to the last, explicitly sized mdat.
+    let mut bytes = include_bytes!("../tests/fixtures/avif/render_0001.avif").to_vec();
+    let start = bytes.windows(4).position(|tag| tag == b"mdat").unwrap() - 4;
+    assert_eq!(&bytes[start..start + 4], &((bytes.len() - start) as u32).to_be_bytes());
+    bytes.resize(2 << 20, 0);
+    let size = u32::try_from(bytes.len() - start).unwrap();
+    bytes[start..start + 4].copy_from_slice(&size.to_be_bytes());
+    let expected = still::probe_geometry("large.avif", &bytes).unwrap();
+    assert_eq!((expected.0, expected.1), (16, 16));
+    assert_eq!(still::probe_geometry_reader("large.avif", &HeaderOnly(MemReader(bytes.into()))), Some(expected));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn numbered_avif_stills_and_sequences_keep_colour_and_alpha_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("render_0001.AVIF");
+    std::fs::write(&first, include_bytes!("../tests/fixtures/avif/render_0001.avif")).unwrap();
+    std::fs::write(dir.path().join("render_0002.AVIF"), include_bytes!("../tests/fixtures/avif/render_0002.avif")).unwrap();
+    for (explicit, automatic) in [(false, false), (true, false), (false, true)] {
+        let mut s = demo();
+        s.execute("prefs.set", json!({"key": "media.importImageSequences", "value": automatic})).unwrap();
+        let result =
+            if explicit { s.execute("file.importImageSequence", json!({"path": first})) } else { s.execute("file.import", json!({"paths": [first]})) }.unwrap();
+        let id = item_of(&result);
+        let path = dir.path().join(format!("avif-{explicit}-{automatic}.fcproj"));
+        s.execute("file.saveAs", json!({"path": path})).unwrap();
+        let mut reopened = Session::default();
+        reopened.execute("file.open", json!({"path": path})).unwrap();
+        let src = reopened.media.source_for(&reopened.project, id, &*reopened.services).unwrap();
+        let sequence = explicit || automatic;
+        assert_eq!(src.info().kind, if sequence { MediaKind::ImageSequence } else { MediaKind::Still });
+        if sequence {
+            assert_eq!(src.info().duration, src.info().frame_rate().tick_of(2));
+        }
+        for frame in 0..=i64::from(sequence) {
+            let image = src.video_frame(FrameRequest::full(src.info().frame_rate().tick_of(frame))).unwrap();
+            let filmcraft_frame::PixelData::Rgba8(pixels) = &image.data else { panic!("expected RGBA frames") };
+            let (dominant, alpha) = if frame == 0 { (0, 64) } else { (2, 192) };
+            assert_eq!(pixels.len(), 16 * 16 * 4);
+            assert!(
+                pixels.as_chunks::<4>().0.iter().all(|p| p[dominant] > 240 && p[2 - dominant] < 15 && p[1] < 15 && p[3].abs_diff(alpha) <= 1),
+                "{:?}",
+                &pixels[..4]
+            );
+        }
+    }
 }
 
 #[test]
@@ -396,4 +481,84 @@ fn a_folder_imported_as_an_image_sequence_gives_its_frames() {
     let errors = r["errors"].as_array().unwrap();
     assert!(errors.len() == 1 && errors[0].as_str().unwrap().contains("2 Premiere projects"), "{r}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_frame_replaced_as_the_sequence_opens_matches_the_recorded_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_frames(dir.path(), "shot_", &[1, 2], "png");
+    let mut s = demo();
+    let id = item_of(&s.execute("file.importImageSequence", json!({"path": paths[0]})).unwrap());
+    let m = s.project.item(id).unwrap().as_media().unwrap().clone();
+    let read = crate::relink::identity_of_bytes(&std::fs::read(&paths[0]).unwrap());
+    let (from, to) = (paths[1].clone(), paths[0].clone());
+    let renamed_red = match image::open(&paths[1]).unwrap().to_rgba8().get_pixel(0, 0) {
+        image::Rgba([red, ..]) => *red,
+    };
+    let read_red = match image::load_from_memory(&std::fs::read(&paths[0]).unwrap()).unwrap().to_rgba8().get_pixel(0, 0) {
+        image::Rgba([red, ..]) => *red,
+    };
+    crate::media_pool::AFTER_SEQUENCE_READ.with(|hook| *hook.borrow_mut() = Some(Box::new(move || std::fs::rename(from, to).unwrap())));
+    let (src, record) = s.media.open_recorded(&m, &paths[0], "shot", &*s.services, crate::media_pool::Identify::Required).unwrap();
+    assert_eq!(record.identity, Some(read));
+    let frame = src.video_frame(FrameRequest::full(src.info().frame_rate().tick_of(0))).unwrap();
+    match &frame.data {
+        filmcraft_frame::PixelData::Rgba8(p) => {
+            assert_ne!(read_red, renamed_red, "the two frames differ");
+            assert_eq!(p[0], read_red, "the frame that was read, not the one renamed over it");
+        }
+        _ => panic!("rgba frames"),
+    }
+}
+
+/// Two files can carry the first frame's number where names differ by case (`shot_0001.png` and
+/// `shot_0001.PNG`). The sequence starts with the one its item names, at import and when the watcher
+/// reads it again, so the identity Make Offline deletes by is always of the file whose picture is
+/// shown: the other file is never deleted, nor is a file saved over the named one since.
+#[test]
+fn a_first_frame_with_a_twin_of_another_case_is_the_file_the_item_names() {
+    let [imported, next, saved, twin_red] = [10, 60, 120, 200];
+    let png = |red: u8| {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(32, 18, image::Rgba([red, 99, 7, 255])).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    for (named, twin, replaced) in [("png", "PNG", false), ("png", "PNG", true), ("PNG", "png", false), ("PNG", "png", true)] {
+        let case = format!("item on .{named}, saved over before Make Offline: {replaced}");
+        let dir = tempfile::tempdir().unwrap();
+        let (first, other) = (dir.path().join(format!("shot_0001.{named}")), dir.path().join(format!("shot_0001.{twin}")));
+        std::fs::write(&other, png(twin_red)).unwrap();
+        std::fs::write(&first, png(imported)).unwrap();
+        std::fs::write(dir.path().join(format!("shot_0002.{named}")), png(next)).unwrap();
+        // a file system that ignores case holds one file for both names
+        let twins = std::fs::read_dir(dir.path()).unwrap().count() == 3;
+        assert!(twins || !cfg!(target_os = "linux"), "the premise: two files with the first frame's number");
+
+        let mut s = Session::default();
+        let item = item_of(&s.execute("file.importImageSequence", json!({"path": first})).unwrap());
+        let identity = |s: &Session| s.project.item(item).unwrap().as_media().unwrap().identity;
+        let of = |red: u8| Some(crate::relink::identity_of_bytes(&png(red)));
+        assert_eq!((red_at(&s, item, 0), identity(&s)), (imported, of(imported)), "{case}: imported");
+
+        s.execute("media.refreshChanged", json!({})).unwrap();
+        std::fs::write(&first, png(saved)).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+        std::fs::File::options().write(true).open(&first).unwrap().set_modified(later).unwrap();
+        assert_eq!(s.execute("media.refreshChanged", json!({})).unwrap()["refreshed"], json!([item.0]), "{case}");
+        assert_eq!((red_at(&s, item, 0), identity(&s)), (saved, of(saved)), "{case}: read again by the watcher");
+        assert_eq!(red_at(&s, item, 1), next, "{case}: the frame after it");
+
+        if replaced {
+            std::fs::write(&first, png(twin_red)).unwrap();
+        }
+        let r = s.execute("media.makeOffline", json!({"items": [item.0], "deleteFiles": true})).unwrap();
+        let deleted = if replaced { json!([]) } else { json!([first]) };
+        assert_eq!(r["deleted"], deleted, "{case}: only the file the first frame was decoded from");
+        if replaced {
+            assert_eq!(std::fs::read(&first).unwrap(), png(twin_red), "{case}: the file saved over it is kept");
+        }
+        if twins {
+            assert_eq!(std::fs::read(&other).unwrap(), png(twin_red), "{case}: the twin is kept");
+        }
+    }
 }

@@ -1,5 +1,6 @@
 //! Support for hardware (OS) video decoders registered by `filmcraft-platform`: the
-//! Settings ▸ Playback ▸ Hardware decoding switch, the hardware counters `perf.stats` reports, and
+//! Settings ▸ Playback ▸ Hardware decoding switch, the hardware counters and the reasons for
+//! decoding in software that `perf.stats` reports, and
 //! what such a decoder needs from an `avcC` / `hvcC` sample entry to behave exactly like our
 //! software decoder for the same stream (parameter sets, cropping, colour, pixel aspect, reorder
 //! depth, random-access and disposable samples).
@@ -52,8 +53,9 @@ pub struct HwStats {
     pub frames: u64,
     /// Hardware decoders created (one per decoder instance; a seek reuses it).
     pub sessions: u64,
-    /// Streams a hardware factory handed to the software decoder (unsupported profile, size,
-    /// chroma format or bit depth, no hardware, or the switch is Off).
+    /// Streams handed to the software decoder without hardware decoding (a factory declined
+    /// them: unsupported profile, size, chroma format or bit depth, no hardware, or the
+    /// switch is Off; or a lazily started session declined at its first key frame).
     pub declined: u64,
     /// Hardware decoders that failed mid-stream and continued in software.
     pub fallbacks: u64,
@@ -94,6 +96,81 @@ pub fn note_hw_fallback() {
     FALLBACKS.fetch_add(1, Ordering::Relaxed);
 }
 
+/// Why streams were decoded in software although a hardware decoder is registered for their
+/// codec: one entry per distinct cause, with how often it happened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HwDecline {
+    /// The decoder that gave the stream up ("VideoToolbox", "Media Foundation", "VA-API", "NVDEC",
+    /// or a decoder's own name for a mid-stream failure).
+    pub backend: String,
+    /// The stream's codec, as [`CodecConfig::name`] gives it.
+    pub codec: String,
+    /// The stream's picture size in its sample description (0×0 where it has none).
+    pub width: u32,
+    pub height: u32,
+    /// What the decoder said, cut to [`HW_REASON_CHARS`] characters.
+    pub reason: String,
+    /// The decoder had started and failed part-way: the stream continued in software. False: the
+    /// stream was turned down before any picture, and a software decoder made instead.
+    pub mid_stream: bool,
+    /// Decoders this cause sent to software.
+    pub count: u64,
+}
+
+/// Distinct causes [`hw_declines`] keeps. A project can hold thousands of clips, each turned down
+/// for a reason of its own (a picture size, an error code): the causes past this many are counted
+/// in [`HwDeclines::omitted`], not kept.
+pub const HW_DECLINES_KEPT: usize = 64;
+
+/// Characters of a reason [`HwDecline::reason`] keeps.
+pub const HW_REASON_CHARS: usize = 240;
+
+/// The causes kept so far, in the order they were first seen, and what did not fit.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HwDeclines {
+    pub causes: Vec<HwDecline>,
+    /// Events whose cause was not kept: [`HW_DECLINES_KEPT`] others were seen first.
+    pub omitted: u64,
+}
+
+impl HwDeclines {
+    /// Count one more decoder sent to software by `backend` for the stream `entry` describes.
+    pub fn note(&mut self, backend: &str, entry: &SampleEntry, reason: &str, mid_stream: bool) {
+        let (width, height) = entry.video.as_ref().map_or((0, 0), |v| (u32::from(v.width), u32::from(v.height)));
+        let codec = entry.codec.name();
+        let reason: String = reason.chars().take(HW_REASON_CHARS).collect();
+        let same = |c: &&mut HwDecline| {
+            c.mid_stream == mid_stream && (c.width, c.height) == (width, height) && c.backend == backend && c.codec == codec && c.reason == reason
+        };
+        if let Some(c) = self.causes.iter_mut().find(same) {
+            c.count = c.count.saturating_add(1);
+        } else if self.causes.len() < HW_DECLINES_KEPT {
+            self.causes.push(HwDecline { backend: backend.to_owned(), codec: codec.to_owned(), width, height, reason, mid_stream, count: 1 });
+        } else {
+            self.omitted = self.omitted.saturating_add(1);
+        }
+    }
+}
+
+static DECLINES: std::sync::Mutex<HwDeclines> = std::sync::Mutex::new(HwDeclines { causes: Vec::new(), omitted: 0 });
+
+/// Why streams were decoded in software so far in this process (`perf.stats` reports it).
+pub fn hw_declines() -> HwDeclines {
+    DECLINES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
+/// [`note_hw_declined`], with the reason `backend` gave for turning the stream of `entry` down.
+pub fn note_hw_declined_because(backend: &str, entry: &SampleEntry, reason: &str) {
+    note_hw_declined();
+    DECLINES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).note(backend, entry, reason, false);
+}
+
+/// [`note_hw_fallback`], with the error that made `decoder` give the stream of `entry` up.
+pub fn note_hw_fallback_because(decoder: &str, entry: &SampleEntry, reason: &str) {
+    note_hw_fallback();
+    DECLINES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).note(decoder, entry, reason, true);
+}
+
 /// The two codecs whose `avcC` / `hvcC` streams hardware decoders take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NalCodec {
@@ -126,8 +203,14 @@ pub struct NalStreamInfo {
     pub interlaced: bool,
     /// H.264 `profile_idc` / HEVC `general_profile_idc`.
     pub profile_idc: u8,
-    /// Colour of every output picture, as the software decoder reports it.
+    /// Colour of every output picture, as the software decoder reports it (the bitstream's VUI).
     pub color: filmcraft_color::ColorInfo,
+    /// Which of `color`'s values the bitstream gives no tag for (they are the defaults).
+    pub color_assumed: filmcraft_color::ColorAssumed,
+    /// The colour the whole sample entry describes (its `colr` box over the bitstream's) and
+    /// which values no tag gives, for decoders that take container colour hints. `color` stays
+    /// the bitstream's: VideoToolbox picks its output pixel format (full or video range) from it.
+    pub hint_color: Option<(filmcraft_color::ColorInfo, filmcraft_color::ColorAssumed)>,
     /// Pixel aspect ratio, as the software decoder reports it.
     pub par: (u32, u32),
     /// Pictures that may precede a picture in decoding order and follow it in output order
@@ -172,6 +255,16 @@ impl StreamInfo {
         }
     }
 
+    /// Fill a frame-coded stream's missing format metadata from a key frame (a WebM without
+    /// `CodecPrivate`). Returns whether `sample` was such a key frame; NAL streams always return
+    /// `false`.
+    pub fn absorb_keyframe(&mut self, sample: &[u8]) -> bool {
+        match self {
+            Self::Nal(_) => false,
+            Self::Frame(i) => i.absorb_keyframe(sample),
+        }
+    }
+
     /// Whether `sample` carries parameters different from the ones the hardware decoder was set up
     /// with (parameter sets, a sequence header, a key frame of another format).
     pub fn parameters_changed(&self, sample: &[u8]) -> bool {
@@ -200,6 +293,9 @@ impl StreamInfo {
     pub fn is_disposable(&self, sample: &[u8]) -> bool {
         match self {
             Self::Nal(i) => i.is_disposable(sample),
+            // A VP8 frame's disposability depends on the decoder's reference and entropy state
+            // (`craft_video::vp8::Decoder::is_disposable`): never claim it from the sample alone.
+            // Following up with a stateful check is a separate change; VP9 / AV1 have none.
             Self::Frame(_) => false,
         }
     }
@@ -231,13 +327,22 @@ fn read_sets(rec: &[u8], pos: &mut usize, count: usize, out: &mut Vec<Vec<u8>>) 
 }
 
 impl NalStreamInfo {
-    /// The stream info of an `avcC` / `hvcC` sample entry (`None` for other codecs).
+    /// The stream info of an `avcC` / `hvcC` sample entry (`None` for other codecs), with
+    /// `hint_color` the colour the whole entry describes (its `colr` box wins over the
+    /// bitstream's VUI, except a full-range VUI over a limited-range box, #4476).
     pub fn from_entry(e: &SampleEntry) -> Option<Result<Self>> {
         match &e.codec {
-            CodecConfig::Avc(a) => Some(Self::from_avcc(&a.to_bytes())),
-            CodecConfig::Hevc(c) => Some(Self::from_hvcc(&c.to_bytes())),
+            CodecConfig::Avc(a) => Some(Self::from_avcc(&a.to_bytes()).map(|i| i.with_hint_color(e))),
+            CodecConfig::Hevc(c) => Some(Self::from_hvcc(&c.to_bytes()).map(|i| i.with_hint_color(e))),
             _ => None,
         }
+    }
+
+    /// The colour `e` describes for decoders that take container hints: its `colr` box over the
+    /// bitstream's, with the values neither gives marked assumed.
+    fn with_hint_color(mut self, e: &SampleEntry) -> Self {
+        self.hint_color = Some(crate::stream_color::from_entry(e, self.crop.2, self.crop.3));
+        self
     }
 
     /// From an `avcC` (AVCDecoderConfigurationRecord) payload.
@@ -260,6 +365,12 @@ impl NalStreamInfo {
             .map_err(|e| CodecError::Decode(e.to_string()))?;
         let crop = sps.crop_rect();
         let vui = sps.vui.clone().unwrap_or_default();
+        let color_assumed = crate::stream_color::assumed(&[crate::stream_color::ColorCodes {
+            primaries: vui.colour_primaries,
+            transfer: vui.transfer_characteristics,
+            matrix: vui.matrix_coefficients,
+            full_range: Some(vui.full_range),
+        }]);
         Ok(Self {
             codec: NalCodec::H264,
             length_size: avcc_length_size(avcc),
@@ -273,6 +384,8 @@ impl NalStreamInfo {
             interlaced: !sps.frame_mbs_only,
             profile_idc: sps.profile_idc,
             color: vui_color(crop.2, crop.3, vui.colour_primaries, vui.matrix_coefficients, vui.transfer_characteristics, vui.full_range),
+            color_assumed,
+            hint_color: None,
             par: sar_par(vui.sar),
             // as the software decoder's DPB (`max_reorder`)
             reorder: sps.max_num_reorder_frames().min(sps.max_dpb_frames()),
@@ -306,6 +419,12 @@ impl NalStreamInfo {
             .map_err(|e| CodecError::Decode(e.to_string()))?;
         let crop = sps.crop_rect();
         let vui = sps.vui.clone().unwrap_or_default();
+        let color_assumed = crate::stream_color::assumed(&[crate::stream_color::ColorCodes {
+            primaries: vui.colour_primaries,
+            transfer: vui.transfer_characteristics,
+            matrix: vui.matrix_coefficients,
+            full_range: Some(vui.full_range),
+        }]);
         Ok(Self {
             codec: NalCodec::Hevc,
             length_size,
@@ -319,6 +438,8 @@ impl NalStreamInfo {
             interlaced: false,
             profile_idc: sps.ptl.profile_idc,
             color: vui_color(crop.2, crop.3, vui.colour_primaries, vui.matrix_coefficients, vui.transfer_characteristics, vui.full_range),
+            color_assumed,
+            hint_color: None,
             par: sar_par(vui.sar),
             reorder: sps.max_num_reorder as usize,
         })
@@ -397,6 +518,57 @@ impl NalStreamInfo {
 mod tests {
     use super::*;
 
+    /// An H.264 sample entry of `w`×`h` (its parameter sets are never read here).
+    fn entry(w: u16, h: u16) -> SampleEntry {
+        SampleEntry::video(filmcraft_isobmff::FourCc(*b"avc1"), CodecConfig::Avc(Default::default()), w, h)
+    }
+
+    #[test]
+    fn declines_are_tallied_by_cause_and_bounded() {
+        let small = entry(64, 36);
+        let large = entry(8192, 4320);
+        let mut d = HwDeclines::default();
+        d.note("A", &small, "no hardware decoder", false);
+        d.note("A", &small, "no hardware decoder", false);
+        // another picture size, another decoder, and a failure part-way are causes of their own
+        d.note("A", &large, "no hardware decoder", false);
+        d.note("B", &small, "no hardware decoder", false);
+        d.note("A", &small, "no hardware decoder", true);
+        let counts: Vec<(&str, u32, bool, u64)> = d.causes.iter().map(|c| (c.backend.as_str(), c.width, c.mid_stream, c.count)).collect();
+        assert_eq!(counts, [("A", 64, false, 2), ("A", 8192, false, 1), ("B", 64, false, 1), ("A", 64, true, 1)]);
+        assert_eq!(d.causes[0].codec, small.codec.name());
+        // A reason of its own for every clip of a large project: the list stops growing, nothing
+        // is lost from the count, and a cause already listed still counts.
+        let seen = d.causes.len() as u64;
+        for i in 0..10_000u32 {
+            d.note("A", &small, &format!("error {i}"), false);
+        }
+        d.note("A", &small, "no hardware decoder", false);
+        assert_eq!(d.causes.len(), HW_DECLINES_KEPT);
+        assert_eq!(d.causes.iter().map(|c| c.count).sum::<u64>() + d.omitted, seen + 1 + 10_000 + 1);
+        assert_eq!(d.causes[0].count, 3);
+        // a reason is kept short, whole characters only
+        let mut d = HwDeclines::default();
+        d.note("A", &small, &"é".repeat(10 * HW_REASON_CHARS), false);
+        assert_eq!(d.causes[0].reason.chars().count(), HW_REASON_CHARS);
+    }
+
+    #[test]
+    fn a_reason_given_with_a_decline_or_a_fallback_is_reported_and_counted() {
+        // the tally is the process's: this picture size is this test's alone
+        let entry = entry(74, 38);
+        let mine = || hw_declines().causes.into_iter().filter(|c| (c.width, c.height) == (74, 38)).collect::<Vec<_>>();
+        let before = hw_stats();
+        note_hw_declined_because("Test", &entry, "profile not supported");
+        note_hw_fallback_because("Test decoder", &entry, "the session failed");
+        let after = hw_stats();
+        assert!(after.declined > before.declined && after.fallbacks > before.fallbacks);
+        let causes = mine();
+        assert_eq!(causes.len(), 2);
+        assert!(causes.iter().any(|c| !c.mid_stream && c.backend == "Test" && c.reason == "profile not supported" && c.count == 1));
+        assert!(causes.iter().any(|c| c.mid_stream && c.backend == "Test decoder" && c.reason == "the session failed" && c.count == 1));
+    }
+
     #[test]
     fn switch_defaults_to_auto() {
         // other tests in this process may flip it; only check the round trip
@@ -430,6 +602,8 @@ mod tests {
             interlaced: false,
             profile_idc: 1,
             color: filmcraft_color::ColorInfo::REC709,
+            color_assumed: filmcraft_color::ColorAssumed::default(),
+            hint_color: None,
             par: (1, 1),
             reorder: 0,
         }

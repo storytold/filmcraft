@@ -54,6 +54,7 @@ impl WavSource {
             }],
             container: if wav.time_reference.is_some() { "Broadcast WAV".into() } else { "WAV".into() },
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: Some(len),
         };
         if let Some(tr) = wav.time_reference {

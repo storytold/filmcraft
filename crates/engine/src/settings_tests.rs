@@ -44,6 +44,11 @@ fn interface_language_persists_and_rejects_hostile_values() {
     let dir = tmp_dir("interface-language");
     let path = dir.join("preferences.json");
     let mut s = Session { prefs_path: Some(path.clone()), ..Session::default() };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        set(&mut s, "general.interfaceLanguage", json!("zh-tw"));
+        assert_eq!(Preferences::load(&path).general.interface_language, "zh-tw");
+    }
     set(&mut s, "general.interfaceLanguage", json!("es"));
     assert_eq!(Preferences::load(&path).general.interface_language, "es");
     for value in [json!("xx"), json!("es-MX"), json!("de-DE"), json!("fr-FR"), json!(null), json!(-1), json!({}), json!("x".repeat(4096))] {
@@ -226,6 +231,23 @@ fn prefs_persist_through_the_data_directory() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Audio during scrubbing goes off once for a file from before it was off by default; turned on after that, it stays on.
+#[test]
+fn an_older_files_scrub_audio_goes_off_once() {
+    let dir = tmp_dir("prefs-scrub-audio");
+    let path = dir.join("preferences.json");
+    let older = json!({"version": 2, "audio": {"scrubAudio": true, "minimumTimeMs": 40}});
+    std::fs::write(&path, older.to_string()).unwrap();
+    let mut s = Session::default();
+    s.start_autosave(crate::autosave::AutosaveConfig::new(&dir)).unwrap();
+    assert!(!s.prefs.audio.scrub_audio);
+    assert_eq!(s.prefs.audio.minimum_time_ms, 40, "the other settings are kept");
+    s.execute("audio.toggleScrubbing", json!({})).unwrap();
+    s.shutdown();
+    assert!(Preferences::load(&path).audio.scrub_audio, "the user's own choice is kept");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn v1_preferences_migrate_and_bad_values_are_repaired() {
     let dir = tmp_dir("prefs-migrate");
@@ -247,7 +269,7 @@ fn v1_preferences_migrate_and_bad_values_are_repaired() {
     assert_eq!(p.playback.step_many_frames, 5, "new key gets its default");
     assert_eq!((p.trim.large_trim_offset, p.trim.playhead_determines_loop), (12, true));
     assert!(p.media.enable_proxies);
-    assert_eq!(p.media.default_media_scaling, "none");
+    assert_eq!(p.media.default_media_scaling, "fitOversized");
     assert_eq!(p.guides.templates[0].name, "T");
     assert_eq!(p.timeline, settings::TimelinePrefs::default());
     assert_eq!(p.labels.colors.len(), 16);
@@ -279,6 +301,31 @@ fn v1_preferences_migrate_and_bad_values_are_repaired() {
 }
 
 #[test]
+fn hiding_the_demo_card_takes_only_once_it_is_saved() {
+    let file = std::env::temp_dir().join(format!("fc-hide-demo-{}", std::process::id()));
+    std::fs::write(&file, "").unwrap();
+    // no folder to save in: a file stands in its place
+    let mut s = Session { prefs_path: Some(file.join("preferences.json")), ..Session::default() };
+    assert!(s.execute("home.hideDemoProject", json!({})).is_err());
+    assert!(!s.prefs.general.hide_demo_project, "the card stays, to try again");
+    s.prefs_path = Some(file.with_extension("json"));
+    let reply = s.execute("home.hideDemoProject", json!({})).unwrap();
+    assert!(s.prefs.general.hide_demo_project);
+    assert_eq!(reply["saved"], true, "it reached the preferences file");
+    let _ = std::fs::remove_file(&file);
+    let _ = std::fs::remove_file(file.with_extension("json"));
+}
+
+#[test]
+fn hiding_the_demo_card_says_when_there_is_no_preferences_file_to_keep_it_in() {
+    let mut s = Session::default();
+    assert!(s.prefs_path.is_none());
+    let reply = s.execute("home.hideDemoProject", json!({})).unwrap();
+    assert!(s.prefs.general.hide_demo_project, "hidden for this session");
+    assert_eq!(reply["saved"], false, "but not kept for the next one");
+}
+
+#[test]
 fn prefs_set_validates_and_reset_works_per_category() {
     let mut s = Session::default();
     let e = s.execute("prefs.set", json!({"key": "timeline.autoScroll", "value": "sideways"})).unwrap_err().to_string();
@@ -301,6 +348,8 @@ fn prefs_set_validates_and_reset_works_per_category() {
     set(&mut s, "timeline.autoScroll", json!("smoothScroll"));
     set(&mut s, "general.showToolTips", json!(false));
     s.prefs.general.recent_projects = vec!["/a.fcproj".into()];
+    s.execute("home.hideDemoProject", json!({})).unwrap();
+    s.prefs.general.new_project_folder = "/projects".into();
     // reset one category
     s.execute("prefs.reset", json!({"category": "timeline"})).unwrap();
     assert_eq!(s.prefs.timeline.auto_scroll, "pageScroll");
@@ -308,6 +357,8 @@ fn prefs_set_validates_and_reset_works_per_category() {
     s.execute("prefs.reset", json!({"category": "general"})).unwrap();
     assert!(s.prefs.general.show_tool_tips);
     assert_eq!(s.prefs.general.recent_projects, ["/a.fcproj"], "recent projects survive a reset");
+    assert!(s.prefs.general.hide_demo_project, "so does Home's hidden demo card");
+    assert_eq!(s.prefs.general.new_project_folder, "/projects", "so does New Project's folder");
     assert!(s.execute("prefs.reset", json!({"category": "nope"})).is_err());
     s.execute("prefs.reset", json!({})).unwrap();
     assert_eq!(s.prefs, Preferences::default());
@@ -449,28 +500,35 @@ fn default_media_scaling() {
     let dir = tmp_dir("prefs-scaling");
     let mut s = demo();
     let (w, h) = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap();
-    let big = import_png(&mut s, &dir, "big.png", w * 2, h * 2);
-    let place = |s: &mut Session| {
+    let big = import_png(&mut s, &dir, "big.png", w * 2, w);
+    let place = |s: &mut Session, item: ItemId| {
         let end = s.active_sequence().unwrap().duration();
-        let r = s.execute("timeline.place", json!({"item": big.0, "track": "V1", "time": end.0})).unwrap();
+        let r = s.execute("timeline.place", json!({"item": item.0, "track": "V1", "time": end.0})).unwrap();
         let c = filmcraft_project::ClipId(r["clips"][0].as_u64().unwrap());
         s.active_sequence().unwrap().find_item(c).unwrap().1.clone()
     };
-    let none = place(&mut s);
+    let fitted = place(&mut s, big);
+    assert!(!fitted.scale_to_frame);
+    assert_eq!(fitted.effect("motion").unwrap().params["scale"].value, ParamValue::Float(50.0));
+    let small = import_png(&mut s, &dir, "small.png", w / 2, h / 2);
+    let tall = import_png(&mut s, &dir, "tall.png", w / 2, h * 2);
+    for (item, percent) in [(small, 100.0), (tall, 50.0)] {
+        let clip = place(&mut s, item);
+        assert_eq!(clip.effect("motion").unwrap().params["scale"].value, ParamValue::Float(percent));
+    }
+    set(&mut s, "media.defaultMediaScaling", json!("none"));
+    let none = place(&mut s, big);
     assert!(!none.scale_to_frame);
     assert_eq!(none.effect("motion").unwrap().params["scale"].value, ParamValue::Float(100.0));
     set(&mut s, "media.defaultMediaScaling", json!("scaleToFrameSize"));
-    assert!(place(&mut s).scale_to_frame);
+    assert!(place(&mut s, big).scale_to_frame);
     set(&mut s, "media.defaultMediaScaling", json!("setToFrameSize"));
-    let set_to = place(&mut s);
+    let set_to = place(&mut s, big);
     assert!(!set_to.scale_to_frame);
     assert_eq!(set_to.effect("motion").unwrap().params["scale"].value, ParamValue::Float(50.0));
     // media already at frame size is left alone
     let fit = import_png(&mut s, &dir, "fit.png", w, h);
-    let end = s.active_sequence().unwrap().duration();
-    let r = s.execute("timeline.place", json!({"item": fit.0, "track": "V1", "time": end.0})).unwrap();
-    let c = filmcraft_project::ClipId(r["clips"][0].as_u64().unwrap());
-    let it = s.active_sequence().unwrap().find_item(c).unwrap().1.clone();
+    let it = place(&mut s, fit);
     assert_eq!(it.effect("motion").unwrap().params["scale"].value, ParamValue::Float(100.0));
     let _ = std::fs::remove_dir_all(&dir);
 }

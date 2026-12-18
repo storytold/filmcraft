@@ -137,6 +137,20 @@ pub struct ProjectPanelUi {
     /// selection and `selected_bin`.
     selection: Selection<ProjectKey>,
     menu: Option<HeldMenu>,
+    /// The project all this is of.
+    project: Option<std::sync::Arc<()>>,
+}
+
+impl ProjectPanelUi {
+    /// The panels start afresh when another project opens: it may number its bins and items as the one before did, so
+    /// a bin shown or selected in that one would pass for one of its own.
+    pub(crate) fn sync_project(&mut self, project: &std::sync::Arc<()>) {
+        if self.project.as_ref().is_some_and(|previous| !std::sync::Arc::ptr_eq(previous, project)) {
+            // a bin panel still docked keeps its number until the dock closes it
+            *self = Self { next_bin: self.next_bin, ..Self::default() };
+        }
+        self.project = Some(project.clone());
+    }
 }
 
 pub type Actions = Vec<(String, Value)>;
@@ -950,7 +964,7 @@ fn show_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel, response: 
     let shown = shown_bin_of(app, panel);
     let bin = (shown != app.session.project.root.id).then_some(shown.0);
     let freeform = view_state(app, panel).is_some_and(|(view, ..)| view == BinView::Freeform);
-    let nodes: Vec<Node> = match &held.target {
+    let mut nodes: Vec<Node> = match &held.target {
         MenuTarget::Entry(ProjectKey::Bin(b)) if app.session.project.search_bins.iter().any(|sb| sb.id.0 == *b) => {
             crate::panels::project_views::search_bin_nodes(&prefix, *b)
         }
@@ -968,6 +982,16 @@ fn show_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, panel: Panel, response: 
         MenuTarget::Background => crate::panels::project_views::background_nodes(&prefix, bin),
         MenuTarget::NewItem => crate::panels::project_views::new_item_nodes(&prefix, bin),
     };
+    if app.session.is_enabled("project.recoveryVersions") && !matches!(held.target, MenuTarget::NewItem) {
+        nodes.push(Node::Separator);
+        for (command, label, key) in [
+            ("project.recoveryVersions", "Sequence Recovery…", "recovery"),
+            ("project.recoveryRetention", "Bin Backup Limits…", "limits"),
+            ("project.previewCleanup", "Preview Backup Cleanup…", "cleanup"),
+        ] {
+            nodes.push(super::project_views::row(command, json!({}), label, format!("{prefix}.backups.{key}")));
+        }
+    }
     let mut open = true;
     let shown_menu =
         Menu::context(tl!("Project"), response).anchor(held.anchor).open(Bind::bound(&mut open)).show(ui, |ui, _| craft::menu::context::rows(ui, &nodes));
@@ -1244,6 +1268,58 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, op: &str, params: &Val
         }
         "markIn" | "markOut" => hover_mark(app, ctx, op == "markIn"),
         "rename" => start_rename(app, params),
+        "queueBin" => {
+            let target = match params.get("bin").filter(|value| !value.is_null()) {
+                Some(value) => match value.as_u64() {
+                    Some(bin) => Some(bin),
+                    None => return Some(Err(tlf!("bin must be a Project bin id, not {value}", value))),
+                },
+                None => app.ui.project_panel.selected_bin,
+            };
+            let Some(bin) = target else {
+                return Some(Err(tl!("Select a bin in the Project panel").into()));
+            };
+            if app.session.project.root.find_bin(filmcraft_engine::project::BinId(bin)).is_none() {
+                return Some(Err(tlf!("No Project bin {bin}", bin)));
+            }
+            let ex = &app.ui.export;
+            let mut queue_params = json!({"bin": bin, "settings": ex.settings});
+            if !ex.location.is_empty() {
+                queue_params["path"] = json!(ex.location);
+            }
+            if ex.preset != crate::panels::export_mode::CUSTOM {
+                queue_params["preset"] = json!(ex.preset);
+            }
+            app.session.execute("export.queue.addBin", queue_params).map_err(|e| e.to_string()).inspect(|result| {
+                let added = result["added"].as_array().map_or(0, Vec::len);
+                let skipped = result["skipped"].as_array().map(Vec::as_slice).unwrap_or_default();
+                app.ui.status = if skipped.is_empty() {
+                    tlf!("{added} added to the export queue", added)
+                } else {
+                    // name each skipped item and why, as the command reports them
+                    let details = skipped
+                        .iter()
+                        .map(|entry| {
+                            let reason = entry["reason"].as_str().unwrap_or_default();
+                            let reason = if let Some(format) = reason.strip_suffix(" export requires picture") {
+                                tlf!("{format} export requires picture", format)
+                            } else if let Some(format) = reason.strip_suffix(" export requires sound") {
+                                tlf!("{format} export requires sound", format)
+                            } else {
+                                crate::i18n::t(reason).to_owned()
+                            };
+                            match entry["name"].as_str() {
+                                Some(name) => tlf!("{name} ({reason})", name, reason),
+                                None => reason,
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    let skipped = skipped.len();
+                    tlf!("{added} added to the export queue, {skipped} skipped: {details}", added, skipped, details)
+                };
+            })
+        }
         "openBin" => {
             let Some(bin) = params.get("bin").and_then(Value::as_u64).or(app.ui.project_panel.selected_bin) else {
                 return Some(Err("need `bin` (or select a bin)".into()));
@@ -1549,6 +1625,7 @@ mod tests {
                     audio_streams: Vec::new(),
                     container: "mov".into(),
                     start_timecode: None,
+                    drop_frame_timecode: false,
                     file_size: Some(*bytes),
                 };
                 let clip = filmcraft_project::MediaClip {
@@ -1560,7 +1637,9 @@ mod tests {
                     markers: vec![],
                     offline: false,
                     proxy: None,
+                    proxy_made_from: None,
                     identity: None,
+                    last_read: None,
                 };
                 project.add_item(name, filmcraft_project::Label::Iris, filmcraft_project::ItemKind::Media(Box::new(clip)), None)
             })
