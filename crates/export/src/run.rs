@@ -2,8 +2,8 @@ use super::format::{ExportSettings, Format};
 use super::output::{AudioWriter, Out, SharedBuf, write_output};
 use super::still_encode::encode_still_with;
 use super::{
-    Arc, ExportError, Exporter, FrameRate, IntoParallelIterator, ItemId, Ordering, ParallelIterator, PoisonError, Progress, Project, Report, Result,
-    SourceProvider, Step, Tick, TimeRange, Write, aac_out, audio_out, mp3_out, pcm, pipeline, stepped,
+    Arc, ExportError, Exporter, FrameRate, IndexedParallelIterator, IntoParallelIterator, ItemId, Ordering, ParallelIterator, PoisonError, Progress, Project,
+    Report, Result, SourceProvider, Step, Tick, TimeRange, Write, aac_out, audio_out, mp3_out, pcm, pipeline, stepped,
 };
 use filmcraft_project::marked_end;
 
