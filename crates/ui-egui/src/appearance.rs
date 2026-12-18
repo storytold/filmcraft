@@ -326,7 +326,19 @@ pub struct FontSource {
     served: &'static [ServedFace],
     system: Option<Arc<dyn egui::FontProvider>>,
     fetcher: Option<Arc<dyn FontFetcher>>,
+    /// The Simplified Chinese face the web build fetched on demand (see [`Self::set_web_chinese`]).
+    /// It is kept here, not in the craft faces, so every language change installs it again.
+    web_chinese: Option<Arc<Vec<u8>>>,
 }
+
+/// The sample a Simplified Chinese face must draw before it is installed.
+const CHINESE_SAMPLE: &str = "简体中文界面文件编辑";
+
+/// The name the fetched Chinese face is installed under.
+const WEB_CHINESE_FACE: &str = "web-chinese";
+
+/// The largest fetched language font accepted, in bytes.
+pub const MAX_WEB_FONT_BYTES: usize = 20 * 1024 * 1024;
 
 impl Default for FontSource {
     /// The faces this build embedded, the web build's served fallback faces, and the system's own
@@ -340,6 +352,7 @@ impl Default for FontSource {
             served: &[],
             system: None,
             fetcher: None,
+            web_chinese: None,
         }
     }
 }
@@ -348,7 +361,22 @@ impl FontSource {
     /// A source of the craft faces `craft` whose system fallback faces come from `system`: a
     /// machine with other fonts installed.
     pub fn with(craft: &'static [EmbeddedFace], system: Arc<dyn egui::FontProvider>) -> Self {
-        Self { craft, served: &[], system: Some(system), fetcher: None }
+        Self { craft, served: &[], system: Some(system), fetcher: None, web_chinese: None }
+    }
+
+    /// Whether a fetched Simplified Chinese face is installed.
+    pub fn has_web_chinese(&self) -> bool {
+        self.web_chinese.is_some()
+    }
+
+    /// Keep a Simplified Chinese face the web build fetched, once it parses and draws the Chinese
+    /// sample. A face that fails the check is refused and nothing changes.
+    pub fn set_web_chinese(&mut self, bytes: Vec<u8>) -> Result<(), String> {
+        if bytes.len() > MAX_WEB_FONT_BYTES || !filmcraft_text::fonts::font_bytes_cover(&bytes, CHINESE_SAMPLE) {
+            return Err("the Chinese font is invalid or does not draw Chinese".into());
+        }
+        self.web_chinese = Some(Arc::new(bytes));
+        Ok(())
     }
 
     /// Attach a fetcher for served fallback faces (`served_faces`).
@@ -367,6 +395,11 @@ impl FontSource {
         let mut fonts = fonts_with(scripts, ui_language, self.craft);
         if !self.served.is_empty() {
             fonts = fonts.served_faces(self.served);
+        }
+        if let Some(bytes) = &self.web_chinese {
+            // Added after the app's own faces: Han draws in the text families, Inter has no Han.
+            let face = egui::FontData::from_owned(bytes.to_vec());
+            fonts = fonts.app_face(WEB_CHINESE_FACE, face, &[FontRef::proportional(), FontRef::named(MEDIUM), FontRef::named(SEMIBOLD)]);
         }
         if let Some(fetcher) = &self.fetcher {
             fonts = fonts.fetcher(Arc::clone(fetcher));
@@ -677,7 +710,7 @@ mod tests {
         fonts_with(&I18nScripts, "en", &[]).install(&without);
         assert!(!undrawn(&without, HINDI).is_empty(), "Hindi draws without an installed face");
         let ctx = egui::Context::default();
-        FontSource { craft: &[], served: &[], system: None, fetcher: None }.fonts(&I18nScripts, "en").install(&ctx);
+        FontSource { craft: &[], served: &[], system: None, fetcher: None, web_chinese: None }.fonts(&I18nScripts, "en").install(&ctx);
         let undrawn = undrawn(&ctx, HINDI);
         assert!(undrawn.is_empty(), "undrawn: {undrawn:?}");
     }
@@ -779,7 +812,8 @@ mod tests {
                 pending: Mutex::new(Vec::new()),
                 wakes: Mutex::new(Vec::new()),
             });
-            let source = FontSource { craft: &[], served, system: Some(no_system), fetcher: Some(Arc::clone(&fetcher) as Arc<dyn FontFetcher>) };
+            let source =
+                FontSource { craft: &[], served, system: Some(no_system), fetcher: Some(Arc::clone(&fetcher) as Arc<dyn FontFetcher>), web_chinese: None };
 
             let stack = source.fonts(&I18nScripts, "en").stack();
             let downloads = stack.downloads_for(&FontRef::proportional(), probe);

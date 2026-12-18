@@ -37,6 +37,8 @@ pub(crate) enum ParamTarget {
         id: TransitionId,
         /// What its automation keys begin with.
         key: &'static str,
+        /// Bound only newly edited axes of an iris centre to the picture.
+        bound_center: bool,
     },
 }
 
@@ -108,10 +110,14 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             // A transition's unset center follows the frame. Editing one axis must send
             // the other axis as a coordinate too, since JSON cannot carry the NaN default.
             let mut p = *p;
+            let mut limits = None;
             if matches!(target, ParamTarget::Transition { .. })
                 && pd.id == "center"
                 && let Some(seq) = app.session.active_sequence()
             {
+                if matches!(target, ParamTarget::Transition { bound_center: true, .. }) {
+                    limits = Some([f64::from(seq.settings.width), f64::from(seq.settings.height)]);
+                }
                 if !p.x.is_finite() {
                     p.x = f64::from(seq.settings.width) / 2.0;
                 }
@@ -121,8 +127,9 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             }
             Row::new().show(ui, |ui, _| {
                 for (axis, current, other) in [("x", p.x, p.y), ("y", p.y, p.x)] {
+                    let range = limits.map_or(-100_000.0..=100_000.0, |[w, h]| 0.0..=if axis == "x" { w } else { h });
                     let events = NumberField::new(format!("{label} {axis}"), Bind::given(Some(current)))
-                        .range(-100_000.0..=100_000.0)
+                        .range(range)
                         .step(0.1)
                         .scrub_step(1.0)
                         .look(FieldLook::Inline)
