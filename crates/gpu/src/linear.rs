@@ -110,6 +110,9 @@ pub struct LinkedFrame<'a> {
     video: wgpu::TextureView,
     size: (u32, u32),
     bytes: u64,
+    // Keep recording and any nested CPU work outside the lane. The exclusive
+    // borrow prevents reuse of scratch textures and uniforms until submit.
+    video_commands: Option<wgpu::CommandEncoder>,
 }
 
 impl LinkedFrame<'_> {
@@ -127,7 +130,13 @@ impl LinkedFrame<'_> {
             return None;
         }
         super::export_renderer::timing::video_roundtrip(self.bytes);
-        self.compositor.pack_linear(&self.video, self.size.0, self.size.1, output);
+        let c = &mut *self.compositor;
+        if let Some(mut encoder) = self.video_commands.take() {
+            GpuCompositor::record_pack(&c.device, &mut c.linear, &mut encoder, &self.video, self.size.0, self.size.1, output);
+            c.queue.submit([encoder.finish()]);
+        } else {
+            c.pack_linear(&self.video, self.size.0, self.size.1, output);
+        }
         Some(self.size)
     }
 
@@ -167,9 +176,13 @@ impl LinkedFrame<'_> {
             pass.draw(0..3, 0..1);
         }
         times.record(&mut encoder);
-        c.queue.submit([encoder.finish()]);
+        // Resolve video timestamps before reusing the query set for the blend.
+        // Submit both command buffers in order before returning the EC lane.
+        let batched = self.video_commands.is_some();
+        let video = self.video_commands.map(wgpu::CommandEncoder::finish);
+        c.queue.submit(video.into_iter().chain([encoder.finish()]));
         std::mem::swap(&mut c.accum, &mut c.backdrop);
-        super::export_renderer::timing::foreground(self.bytes);
+        super::export_renderer::timing::foreground(self.bytes, batched);
         true
     }
 }
@@ -201,15 +214,23 @@ impl GpuCompositor {
         Some((w, h))
     }
 
-    /// Submit video composition before taking a link lane. The returned guard
-    /// keeps this compositor's private accumulator reserved until consumption.
+    /// Prepare video before taking a link lane. A plain shot can share the
+    /// consumer's submission. Submit complex plans early so their GPU work
+    /// can overlap the foreground render and lane acquisition.
     pub fn prepare_linked_frame(&mut self, plan: &FramePlan) -> Option<LinkedFrame<'_>> {
         if plan.max_side() > self.device.limits().max_texture_dimension_2d as usize {
             return None;
         }
-        let (video, (w, h)) = self.render_plan(plan, None, true, false);
+        let mut video_commands = None;
+        let output = match plan {
+            FramePlan::Layers { layers, .. } if layers.len() <= 1 && layers.iter().all(|l| l.fx.is_none() && !l.blend.reads_destination()) => {
+                super::DrawOutput::Export(&mut video_commands)
+            }
+            _ => super::DrawOutput::Internal { resolve: false },
+        };
+        let (video, (w, h)) = self.draw_plan(plan, None, true, output);
         let bytes = image_bytes(&self.device, w, h)?;
-        Some(LinkedFrame { compositor: self, video, size: (w, h), bytes })
+        Some(LinkedFrame { compositor: self, video, size: (w, h), bytes, video_commands })
     }
 
     /// Compatibility path for callers expecting a separate video input.

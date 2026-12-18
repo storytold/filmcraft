@@ -105,7 +105,11 @@ pub mod timing {
     }
     static FOREGROUND_FRAMES: AtomicU64 = AtomicU64::new(0);
     static FOREGROUND_BYTES: AtomicU64 = AtomicU64::new(0);
-    pub(crate) fn foreground(bytes: u64) {
+    static FOREGROUND_BATCHES: AtomicU64 = AtomicU64::new(0);
+    pub(crate) fn foreground(bytes: u64, batched: bool) {
+        if batched {
+            FOREGROUND_BATCHES.fetch_add(1, Ordering::Relaxed);
+        }
         FOREGROUND_FRAMES.fetch_add(1, Ordering::Relaxed);
         FOREGROUND_BYTES.fetch_add(bytes, Ordering::Relaxed);
     }
@@ -232,6 +236,7 @@ pub mod timing {
         ("linkedWorkerStartNs", &LINK_START_NS),
         ("linkedFrames", &LINKED),
         ("linkedForegroundFrames", &FOREGROUND_FRAMES),
+        ("linkedForegroundBatches", &FOREGROUND_BATCHES),
         ("linkedForegroundBytes", &FOREGROUND_BYTES),
         ("linkedBytesPerDirection", &LINKED_BYTES),
         ("linkedNs", &LINKED_NS),

@@ -209,7 +209,7 @@ impl<'a> Batch<'a> {
         Self { clock, slot, used: 0, preview_frame, totals: clock.map(|c| &c.totals) }
     }
 
-    /// The preceding video pass has submitted its query resolve. Reuse the
+    /// The preceding video pass has recorded its query resolve. Reuse the
     /// same bounded ring, reporting the blend separately from video layers.
     pub(crate) fn foreground(clock: Option<&'a Clock>) -> Self {
         let mut batch = Self::new(clock, false);

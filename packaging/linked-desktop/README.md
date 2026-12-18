@@ -82,6 +82,8 @@ With `FILMCRAFT_LINK_EXPORT_TIMING` set to an absolute file path such as `C:\Tem
 
 In `export.gpu`, `linkedForegroundFrames` and `linkedForegroundBytes` describe direct foreground draws. `linkedBytesPerDirection` counts the logical video span in each direction on the round-trip path. All three are logical payloads on one GPU. Use the separate upload, readback and IPC counters for transfers involving the CPU. Input assets can still require uploads.
 
+`linkedForegroundBatches` counts foreground frames where FilmCraft submitted its video draw and the blend together. The draw still precedes the blend. The producer fence and the encoder handoff remain separate. Transitions, layer effects and multi-layer plans continue to submit video early.
+
 With GPU tracing enabled on a timestamp-capable device, `gpuForegroundNs` sums measured FilmCraft blend passes. Compare `gpuForegroundPasses` with `linkedForegroundFrames` and check `gpuForegroundSkipped`, `gpuForegroundPending` and `gpuForegroundFailed` before using totals. The direct path has no link-owned blend pass. Its worker trace therefore reports no GPU timestamp for that stage. Neither timestamp measures the entire composition or encoder.
 
 ## Diagnostics
