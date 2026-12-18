@@ -251,8 +251,12 @@ impl MxfMux {
         }
         let mut total = 0;
         let mut extra = Vec::new();
+        let mut group = crate::output::VideoGroup::default();
         for (path, out) in files {
-            total += out.finish_video_path(settings, &path, progress)?;
+            match out.finish_video_path(settings, &path, progress, Some(&mut group)) {
+                Ok(bytes) => total += bytes,
+                Err(error) => return Err(group.rollback(error)),
+            }
             if path != settings.path {
                 extra.push(path);
             }

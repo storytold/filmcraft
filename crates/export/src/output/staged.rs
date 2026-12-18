@@ -22,7 +22,10 @@ struct Original {
 
 impl Original {
     fn open(path: &Path) -> io::Result<Self> {
-        let file = fs::OpenOptions::new().read(true).write(true).open(path)?;
+        Self::capture(path, fs::OpenOptions::new().read(true).write(!cfg!(windows)).open(path)?)
+    }
+
+    fn capture(path: &Path, file: File) -> io::Result<Self> {
         let metadata = file.metadata()?;
         let original = Self { file, len: metadata.len(), modified: metadata.modified()? };
         original.validate(path)?;
@@ -49,7 +52,9 @@ impl Destination {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
-        let temp = NamedTempFile::new_in(parent)?;
+        // Existing files can have stricter access rules than their parent.
+        // On Windows use the user's temp directory for the uncommitted bytes.
+        let temp = if cfg!(windows) && original.is_some() { NamedTempFile::new()? } else { NamedTempFile::new_in(parent)? };
         Ok(Out::Staged(io::BufWriter::new(temp), Box::new(Self { path, original })))
     }
 
@@ -61,68 +66,122 @@ impl Destination {
         }
     }
 
-    pub(super) fn publish(self, mut writer: io::BufWriter<NamedTempFile>, progress: &crate::Progress) -> Result<u64> {
+    pub(super) fn publish(self, mut writer: io::BufWriter<NamedTempFile>, progress: &crate::Progress, group: Option<&mut super::VideoGroup>) -> Result<u64> {
         let io = |e: io::Error| ExportError::Io(format!("{}: {e}", self.path.display()));
         writer.flush().map_err(io)?;
         let temp = writer.into_inner().map_err(|e| io(e.into_error()))?;
         let bytes = temp.as_file().metadata().map_err(io)?.len();
-        if let Some(original) = &self.original {
-            original.validate(&self.path).map_err(io)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = original.file.metadata().map_err(io)?.permissions().mode();
-                temp.as_file().set_permissions(fs::Permissions::from_mode(mode & 0o777)).map_err(io)?;
-            }
-        }
         if progress.cancel.load(Ordering::Relaxed) {
             return Err(ExportError::Cancelled);
         }
         match self.original {
-            Some(original) => replace(&self.path, original, temp).map_err(io)?,
-            None => drop(temp.persist_noclobber(&self.path).map_err(|e| io(e.error))?),
+            Some(original) => replace(&self.path, original, temp, progress)?,
+            None => {
+                let entry = if group.is_some() { Some(Original::capture(temp.path(), temp.as_file().try_clone().map_err(io)?).map_err(io)?) } else { None };
+                temp.persist_noclobber(&self.path).map_err(|e| io(e.error))?;
+                if let (Some(group), Some(entry)) = (group, entry) {
+                    group.files.push(Published { path: self.path, entry });
+                }
+            }
         }
         Ok(bytes)
     }
 }
 
-// A check followed by an overwriting rename can delete a successor.
-// Move the entry aside first, validate the entry actually moved and
-// publish with no-clobber semantics. Never auto-delete a displaced file
-// on error. If another writer wins the name, report the recovery path.
-fn replace(path: &Path, original: Original, temp: NamedTempFile) -> io::Result<()> {
-    let parent = path.parent().ok_or_else(|| io::Error::other("missing output directory"))?;
-    let dir = tempfile::Builder::new().prefix(".filmcraft-recovery-").tempdir_in(parent)?;
-    let saved = dir.path().join("previous");
-    let mut backup = tempfile::TempPath::try_from_path(saved)?;
-    backup.disable_cleanup(true);
-    let recovery = dir.keep();
-    let result = move_and_publish(path, original, temp, backup);
-    // Only remove an empty directory. Failed recovery keeps the previous file.
-    let _ = fs::remove_dir(recovery);
-    result
-}
-
-fn move_and_publish(path: &Path, original: Original, temp: NamedTempFile, backup: tempfile::TempPath) -> io::Result<()> {
-    fs::rename(path, &backup)?;
-    let check = original.validate(&backup);
-    drop(original);
-    let result = check.and_then(|()| temp.persist_noclobber(path).map(drop).map_err(|e| e.error));
-    if let Err(error) = result {
-        let saved = backup.to_path_buf();
-        if let Err(restore) = backup.persist_noclobber(path) {
-            return Err(io::Error::other(format!("{error}. Cannot restore the previous file ({restore}). Recover it from {}", saved.display())));
-        }
-        return Err(error);
+// Write through the checked file rather than replacing its directory entry.
+// This keeps ownership, ACLs and already open readers attached to the movie.
+// A writer that already holds the original cannot lose a displaced backup.
+fn replace(path: &Path, original: Original, mut temp: NamedTempFile, progress: &crate::Progress) -> Result<()> {
+    let output_error = |e: io::Error| ExportError::Io(format!("{}: {e}", path.display()));
+    #[cfg(not(windows))]
+    let mut target = original.file.try_clone().map_err(output_error)?;
+    #[cfg(windows)]
+    let mut target = {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Allow readers, but no other writers or renames during commitment.
+        fs::OpenOptions::new().read(true).write(true).share_mode(1).custom_flags(0x0020_0000).open(path).map_err(output_error)?
+    };
+    target.try_lock().map_err(|e| output_error(e.into()))?;
+    original.validate(path).map_err(output_error)?;
+    if !same_file(path, &target) {
+        return Err(output_error(io::Error::other("output changed during linked export")));
     }
-    if let Err(error) = fs::remove_file(&backup) {
-        log::warn!("Linked export completed but the previous output remains at {}: {error}", backup.display());
+    // A crash cannot make the final pathname disappear. Flush a recovery
+    // copy before touching the destination, including when the volume is full.
+    let mut recovery = tempfile::Builder::new().prefix("filmcraft-recovery-").suffix(".previous").tempfile().map_err(output_error)?;
+    let saved = io::copy(&mut target, &mut recovery).map_err(output_error)?;
+    recovery.as_file().sync_all().map_err(output_error)?;
+    if saved != original.len {
+        return Err(output_error(io::Error::other("output length changed during linked export")));
+    }
+    original.validate(path).map_err(output_error)?;
+    if progress.cancel.load(Ordering::Relaxed) {
+        return Err(ExportError::Cancelled);
+    }
+    if let Err(error) = write_contents(&mut target, temp.as_file_mut()) {
+        if let Err(restore) = write_contents(&mut target, recovery.as_file_mut()) {
+            recovery.disable_cleanup(true);
+            return Err(output_error(io::Error::other(format!(
+                "{error}. Cannot restore ({restore}). Recover the previous movie from {}",
+                recovery.path().display()
+            ))));
+        }
+        return Err(output_error(error));
+    }
+    if !same_file(path, &target) {
+        recovery.disable_cleanup(true);
+        return Err(output_error(io::Error::other(format!("output moved during publication. Previous movie saved at {}", recovery.path().display()))));
     }
     Ok(())
 }
 
+fn write_contents(target: &mut File, source: &mut File) -> io::Result<()> {
+    use std::io::Seek;
+    source.rewind()?;
+    target.rewind()?;
+    let len = io::copy(source, target)?;
+    target.set_len(len)?;
+    target.sync_all()
+}
+
+// An OP-Atom set is published picture last. Only roll back a sound file
+// owned by this attempt. Move it aside and check again to avoid unlinking
+// a successor installed between inspection and cleanup.
+pub(super) struct Published {
+    path: PathBuf,
+    entry: Original,
+}
+
+impl Published {
+    pub(super) fn rollback(self) -> io::Result<()> {
+        let path = &self.path;
+        self.entry.validate(path)?;
+        let parent = path.parent().ok_or_else(|| io::Error::other("missing output directory"))?;
+        let dir = tempfile::Builder::new().prefix(".filmcraft-recovery-").tempdir_in(parent)?;
+        let mut saved = tempfile::TempPath::try_from_path(dir.path().join("audio"))?;
+        saved.disable_cleanup(true);
+        let recovery = dir.keep();
+        let result = self.withdraw(saved);
+        let _ = fs::remove_dir(recovery);
+        result
+    }
+
+    fn withdraw(self, saved: tempfile::TempPath) -> io::Result<()> {
+        fs::rename(&self.path, &saved)?;
+        let result = self.entry.validate(&saved).and_then(|()| fs::remove_file(&saved));
+        if let Err(error) = result {
+            let location = saved.to_path_buf();
+            if let Err(restore) = saved.persist_noclobber(&self.path) {
+                return Err(io::Error::other(format!("{error}. Cannot restore ({restore}). Recover the file from {}", location.display())));
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
 #[test]
-fn linked_publish_rechecks_the_entry_actually_moved() {
+fn linked_publish_rechecks_the_destination_before_commit() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("export.mov");
     fs::write(&path, b"old movie").unwrap();
@@ -131,7 +190,7 @@ fn linked_publish_rechecks_the_entry_actually_moved() {
     fs::rename(&path, dir.path().join("old")).unwrap();
     fs::write(&path, b"successor").unwrap();
     let temp = NamedTempFile::new_in(dir.path()).unwrap();
-    assert!(replace(&path, original, temp).is_err());
+    assert!(replace(&path, original, temp, &crate::Progress::default()).is_err());
     assert_eq!(fs::read(&path).unwrap(), b"successor");
     assert_eq!(dir.path().read_dir().unwrap().count(), 2);
 }

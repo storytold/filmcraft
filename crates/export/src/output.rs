@@ -30,11 +30,37 @@ mod staged;
 #[cfg(not(target_arch = "wasm32"))]
 use staged::Destination;
 
+/// Track only newly staged paths. Caller-owned handles and sinks retain
+/// their original ownership rules.
+#[derive(Default)]
+pub(crate) struct VideoGroup {
+    #[cfg(not(target_arch = "wasm32"))]
+    files: Vec<staged::Published>,
+}
+
+impl VideoGroup {
+    pub(crate) fn rollback(self, error: ExportError) -> ExportError {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut failed = Vec::new();
+            for entry in self.files.into_iter().rev() {
+                if let Err(e) = entry.rollback() {
+                    failed.push(e.to_string());
+                }
+            }
+            if !failed.is_empty() {
+                return ExportError::Io(format!("{error}. Incomplete MXF cleanup: {}", failed.join(", ")));
+            }
+        }
+        error
+    }
+}
+
 impl Out {
     pub(crate) fn create_video(settings: &ExportSettings, linked: bool) -> Result<Out> {
         #[cfg(not(target_arch = "wasm32"))]
         if linked && !settings.exclusive_output && settings.output_file.is_none() && settings.sink.is_none() {
-            return Destination::stage(&settings.path, false).map_err(|e| ExportError::Io(format!("{}: {e}", settings.path)));
+            return Destination::stage(&settings.path, settings.caption_sidecar.is_some()).map_err(|e| ExportError::Io(format!("{}: {e}", settings.path)));
         }
         #[cfg(target_arch = "wasm32")]
         let _ = linked;
@@ -65,16 +91,16 @@ impl Out {
     }
 
     pub(crate) fn finish_video(self, settings: &ExportSettings, progress: &crate::Progress) -> Result<u64> {
-        self.finish_video_path(settings, &settings.path, progress)
+        self.finish_video_path(settings, &settings.path, progress, None)
     }
 
-    pub(crate) fn finish_video_path(self, settings: &ExportSettings, path: &str, progress: &crate::Progress) -> Result<u64> {
+    pub(crate) fn finish_video_path(self, settings: &ExportSettings, path: &str, progress: &crate::Progress, group: Option<&mut VideoGroup>) -> Result<u64> {
         #[cfg(not(target_arch = "wasm32"))]
         if let Self::Staged(writer, destination) = self {
-            return destination.publish(writer, progress);
+            return destination.publish(writer, progress, group);
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = progress;
+        let _ = (progress, group);
         self.finish_path(settings, path)
     }
 
@@ -298,6 +324,54 @@ mod linked_tests {
 
     fn settings(dir: &tempfile::TempDir) -> ExportSettings {
         ExportSettings { path: dir.path().join("previous.mp4").to_string_lossy().into_owned(), ..Default::default() }
+    }
+
+    #[test]
+    fn linked_commit_keeps_the_file_identity_and_refuses_a_locked_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = settings(&dir);
+        fs::write(&settings.path, b"prior delivery").unwrap();
+        let original = fs::File::open(&settings.path).unwrap();
+        let publish = || {
+            let mut out = Out::create_video(&settings, true).unwrap();
+            out.write_all(b"new").unwrap();
+            out.finish_video(&settings, &crate::Progress::default())
+        };
+        let writer = fs::OpenOptions::new().read(true).write(true).open(&settings.path).unwrap();
+        writer.try_lock().unwrap();
+        assert!(publish().is_err());
+        drop(writer);
+        assert_eq!(fs::read(&settings.path).unwrap(), b"prior delivery");
+        publish().unwrap();
+        assert!(path_is_file(&settings.path, &original));
+        assert_eq!(fs::read(&settings.path).unwrap(), b"new");
+    }
+
+    #[test]
+    fn failed_linked_audio_group_releases_owned_names_and_preserves_a_successor() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = settings(&dir);
+        let mut group = VideoGroup::default();
+        let progress = crate::Progress::default();
+        let publish = |name: &str, group: &mut VideoGroup| {
+            let path = dir.path().join(name);
+            let name = path.to_str().unwrap();
+            let mut out = Out::create_new_video_path(&settings, name, true).unwrap();
+            out.write_all(b"audio").unwrap();
+            out.finish_video_path(&settings, name, &progress, Some(group)).unwrap();
+            path
+        };
+        let first = publish("first.mxf", &mut group);
+        let second = publish("second.mxf", &mut group);
+        fs::rename(&second, dir.path().join("moved")).unwrap();
+        fs::write(&second, b"other").unwrap();
+        assert!(matches!(group.rollback(ExportError::Cancelled), ExportError::Io(_)));
+        assert!(!first.exists());
+        assert_eq!(fs::read(&second).unwrap(), b"other");
+        let mut retry = VideoGroup::default();
+        publish("first.mxf", &mut retry);
+        assert!(matches!(retry.rollback(ExportError::Cancelled), ExportError::Cancelled));
+        assert!(!first.exists());
     }
 
     #[test]
