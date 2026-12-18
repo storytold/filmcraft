@@ -352,12 +352,68 @@ fn show_section(ui: &mut egui::Ui, app: &mut FilmcraftApp, name: &str, mut body:
 
 const LAYER_NAME: ColumnKey = ColumnKey::new("name");
 const LAYER_VISIBLE: ColumnKey = ColumnKey::new("visible");
+fn layer_lists_id() -> egui::Id {
+    egui::Id::new("graphics.layer-list.focus-targets")
+}
+
+fn register_layer_list(app: &FilmcraftApp, ctx: &egui::Context, id: egui::Id, clip: u64) {
+    let project = std::sync::Arc::downgrade(&app.session.project_instance);
+    let epoch = app.session.document_epoch;
+    let sequence = app.session.state.active_sequence.map(|sequence| sequence.0);
+    ctx.data_mut(|data| {
+        let key = layer_lists_id();
+        let mut targets = data.get_temp::<Vec<(egui::Id, u64, u64, Option<u64>, std::sync::Weak<()>)>>(key).unwrap_or_default();
+        targets.retain(|(_, _, _, _, owner)| owner.strong_count() > 0);
+        targets.retain(|(known, _, _, _, _)| *known != id);
+        targets.push((id, clip, epoch, sequence, project));
+        if targets.len() > 2 {
+            targets.remove(0);
+        }
+        data.insert_temp(key, targets);
+    });
+}
+
+/// Handle the native/menu Select All route only when a live graphics layer list owns focus.
+pub(crate) fn select_all_focused_layer_list(app: &mut FilmcraftApp, ctx: &egui::Context) -> Result<bool, String> {
+    if app.engine_call
+        || app.ui.mode != crate::state::Mode::Edit
+        || !matches!(app.ui.focused, crate::dock::PanelKind::Properties | crate::dock::PanelKind::EssentialGraphics)
+    {
+        return Ok(false);
+    }
+    let project = std::sync::Arc::downgrade(&app.session.project_instance);
+    let epoch = app.session.document_epoch;
+    let sequence = app.session.state.active_sequence.map(|sequence| sequence.0);
+    let targets = ctx.data(|data| data.get_temp::<Vec<(egui::Id, u64, u64, Option<u64>, std::sync::Weak<()>)>>(layer_lists_id())).unwrap_or_default();
+    let Some((_, clip, _, _, _)) = targets.into_iter().find(|(id, _, target_epoch, target_sequence, owner)| {
+        std::sync::Weak::ptr_eq(owner, &project) && *target_epoch == epoch && *target_sequence == sequence && craft::ui::runtime::focus::is_focused(ctx, *id)
+    }) else {
+        return Ok(false);
+    };
+    let Some((active_clip, item)) = selected_graphic(app) else { return Ok(false) };
+    if active_clip.0 != clip {
+        return Ok(false);
+    }
+    let layers: Vec<usize> = layer_indices(&item.effects).into_iter().enumerate().map(|(layer, _)| layer).collect();
+    app.session.execute("graphics.selectLayer", json!({"clip": clip, "layers": layers})).map_err(|error| error.to_string())?;
+    Ok(true)
+}
 
 struct LayerRows {
     order: Vec<usize>,
     names: Vec<String>,
     visible: Vec<bool>,
     text: Vec<bool>,
+}
+
+#[derive(Clone)]
+struct LayerListSelection {
+    clip: u64,
+    structure: Vec<u64>,
+    epoch: u64,
+    sequence: Option<u64>,
+    project: std::sync::Weak<()>,
+    selection: Selection<usize>,
 }
 
 impl DisplayOrder<usize> for LayerRows {
@@ -392,7 +448,31 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
     let key = "gfx:Layers".to_owned();
     let mut open = !app.ui.collapsed_fx.contains(&key);
     let mut commands: Vec<(&str, Value)> = Vec::new();
-    let mut selection = sel.map_or_else(Selection::default, Selection::single);
+    // The engine owns selected layers. The list keeps its lead and range anchor locally so a
+    // second Shift gesture extends the original range while both inspectors mirror the same set.
+    let selected: Vec<usize> = app.session.state.graphic_layers.iter().copied().filter(|layer| *layer < indices.len()).collect();
+    let structure: Vec<u64> = indices.iter().map(|index| it.effects[*index].layer.as_ref().map_or(0, |layer| layer.uid)).collect();
+    let epoch = app.session.document_epoch;
+    let sequence = app.session.state.active_sequence.map(|sequence| sequence.0);
+    let selection_id = ui.make_persistent_id(("graphics-layer-list-selection", clip.0));
+    let project = std::sync::Arc::downgrade(&app.session.project_instance);
+    let saved = ui.ctx().data(|data| data.get_temp::<LayerListSelection>(selection_id));
+    let mut selection = match saved {
+        Some(saved)
+            if std::sync::Weak::ptr_eq(&saved.project, &project)
+                && saved.clip == clip.0
+                && saved.structure == structure
+                && saved.epoch == epoch
+                && saved.sequence == sequence
+                && saved.selection.items == selected =>
+        {
+            saved.selection
+        }
+        _ => {
+            let lead = selected.first().copied();
+            Selection::new(selected.clone(), lead, lead)
+        }
+    };
     let previous = selection.clone();
     let mut toggles = Vec::new();
     property_section(tl!("Layers").to_string()).automation_key("graphics.section.Layers").open(Bind::bound(&mut open)).show(ui, |ui, _| {
@@ -443,9 +523,13 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
                 ColumnSpec::toggle(LAYER_VISIBLE, "", ToggleColumn::default().automation_part("visible")).icon(IconId::new("eye")),
             ];
             let out = List::new(tl!("Layers"))
+                .automation_key("graphics.layers.list")
                 .header(false)
-                .natural_height(true)
-                .select(SelectMode::Single)
+                .natural_height(false)
+                .min_rows((rows.order.len().min(5) + 1) as u16)
+                .max_rows(6)
+                .allow_empty(true)
+                .select(SelectMode::Multi)
                 .columns(columns)
                 .selection(Bind::bound(&mut selection))
                 .show_items(ui, &rows, &mut |layer, icx| {
@@ -461,6 +545,7 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
                         .toggle(ToggleCell::eye(LAYER_VISIBLE, on).always_visible())
                         .automation_key(format!("graphics.layers.{layer}"))
                 });
+            register_layer_list(app, ui.ctx(), out.response.id, clip.0);
             for event in out.events {
                 if let CollectionEvent::Toggle(edit) = event {
                     toggles.push(edit);
@@ -473,11 +558,12 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
     } else if !app.ui.collapsed_fx.contains(&key) {
         app.ui.collapsed_fx.push(key);
     }
-    if selection != previous
-        && let Some(layer) = selection.lead
-    {
-        commands.push(("graphics.selectLayer", json!({"clip": clip.0, "layers": [layer]})));
+    if selection != previous {
+        commands.push(("graphics.selectLayer", json!({"clip": clip.0, "layers": selection.items})));
     }
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(selection_id, LayerListSelection { clip: clip.0, structure, epoch, sequence, project, selection: selection.clone() })
+    });
     for (command, params) in commands {
         if let Err(error) = app.session.execute(command, params) {
             app.ui.status = error.to_string();

@@ -5,7 +5,7 @@
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the test also renders the UI with wgpu (works without a
 //! window or an unlocked screen) and writes PNGs there for review.
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, reveal_in_panel, save_shot, shots_dir, with_shots};
+use crate::support::{Drive, Launch, builder, demo_session, driver, rect_of, reveal_in_panel, save_shot, shots_dir, with_shots};
 use egui::accesskit::{Live, Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::{Value, json};
@@ -52,6 +52,94 @@ fn the_layers_heading_is_the_size_of_the_other_property_headings() {
     };
     let (layers, text) = (height(&d, "Layers"), height(&d, "Text"));
     assert!((layers - text).abs() < 0.5, "the Layers heading is {layers} tall, the Text heading {text}");
+}
+
+#[test]
+fn layers_list_selects_ranges_and_select_all_only_when_focused() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Captions and Graphics"}));
+    let clip = d.exec("graphics.newShape", json!({"shape": "rectangle", "position": [500, 400], "size": [240, 160]}))["clip"].as_u64().unwrap();
+    d.exec("graphics.newShape", json!({"clip": clip, "shape": "ellipse", "position": [1000, 400], "size": [200, 200]}));
+    d.exec("graphics.newShape", json!({"clip": clip, "shape": "rectangle", "position": [1400, 800], "size": [200, 120]}));
+    d.exec("graphics.newShape", json!({"clip": clip, "shape": "ellipse", "position": [1800, 700], "size": [180, 180]}));
+    d.exec("graphics.newText", json!({"clip": clip, "text": "Mixed layer", "position": [500, 400], "size": 100}));
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0]}));
+    d.ok("ui.click", json!({"id": "essentialGraphics.tab.edit"}));
+    d.frames(5);
+
+    let row1: Vec<_> = d.elements("graphics.layers.1").into_iter().filter(|element| element["id"] == "graphics.layers.1").collect();
+    let first = rect_of(&row1[0]);
+    d.ok("ui.click", json!({"x": first[0] + first[2] / 2.0, "y": first[1] + first[3] / 2.0}));
+    d.frames(3);
+    assert_eq!(d.harness.state().session.state.graphic_layers, [1]);
+    let row3: Vec<_> = d.elements("graphics.layers.3").into_iter().filter(|element| element["id"] == "graphics.layers.3").collect();
+    let third = row3
+        .iter()
+        .map(rect_of)
+        .min_by(|a, b| {
+            let distance = |rect: &[f64; 4]| (rect[0] - first[0]).abs() + (rect[1] - first[1] - 2.0 * first[3]).abs();
+            distance(a).total_cmp(&distance(b))
+        })
+        .expect("the same panel's third layer row");
+    d.ok("ui.click", json!({"x": third[0] + third[2] / 2.0, "y": third[1] + third[3] / 2.0, "modifiers": {"shift": true}}));
+    d.frames(3);
+    let mut selected = d.harness.state().session.state.graphic_layers.clone();
+    selected.sort_unstable();
+    assert_eq!(selected, [1, 2, 3], "Shift selects the visual-order range from the anchor");
+
+    let toggle = third;
+    d.ok("ui.click", json!({"x": toggle[0] + toggle[2] / 2.0, "y": toggle[1] + toggle[3] / 2.0, "modifiers": {"command": true}}));
+    d.frames(3);
+    assert_eq!(d.harness.state().session.state.graphic_layers, [1, 2], "Command toggles a selected layer out");
+
+    let program_layer = d.rect(&format!("program.layer.{clip}.0"));
+    d.ok("ui.click", json!({"x": program_layer[0] + program_layer[2] / 4.0, "y": program_layer[1] + program_layer[3] / 2.0}));
+    d.frames(3);
+    assert_eq!(d.harness.state().session.state.graphic_layers, [0], "Program Monitor selection updates the shared layer set");
+    d.ok("ui.panel.show", json!({"panel": "Properties"}));
+    d.frames(5);
+    assert_eq!(d.harness.state().session.state.graphic_layers, [0], "Properties mirrors Program Monitor selection");
+    d.ok("ui.click", json!({"id": "graphics.layers.2"}));
+    d.frames(3);
+    assert_eq!(d.harness.state().session.state.graphic_layers, [2], "Properties selection updates the Program Monitor group");
+
+    let timeline_selection = d.harness.state().session.state.selection.clone();
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.frames(3);
+    assert_eq!(d.harness.state().session.state.graphic_layers.len(), 5, "focused layer list selects every layer");
+    assert_eq!(d.harness.state().session.state.selection, timeline_selection, "Select All leaves the timeline selection alone");
+
+    let layer_positions = |d: &mut Driver| {
+        d.exec("graphics.list", json!({"clip": clip}))["layers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|layer| {
+                let p = &layer["position"];
+                (p[0].as_f64().unwrap(), p[1].as_f64().unwrap())
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = layer_positions(&mut d);
+    let undo = d.harness.state().session.history.undo.len();
+    let layer = d.rect(&format!("program.layer.{clip}.0"));
+    let (x, y) = (layer[0] + layer[2] / 4.0, layer[1] + layer[3] / 2.0);
+    d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + 45.0, "y": y + 25.0}, "steps": 5}));
+    d.frames(4);
+    let after = layer_positions(&mut d);
+    let delta = |at: usize| (after[at].0 - before[at].0, after[at].1 - before[at].1);
+    for at in 0..5 {
+        assert!(delta(at).0 > 10.0 && delta(at).1 > 5.0, "mixed layer {at} moved: {:?} -> {:?}", before[at], after[at]);
+        assert!((delta(at).0 - delta(0).0).abs() < 0.01 && (delta(at).1 - delta(0).1).abs() < 0.01, "layer {at} kept its relative position");
+    }
+    assert_eq!(d.harness.state().session.history.undo.len(), undo + 1, "the grouped drag is one undo step");
+    d.exec("edit.undo", json!({}));
+    assert_eq!(layer_positions(&mut d), before, "one Undo restores every mixed layer");
+
+    let list = d.rect("graphics.layers.list");
+    d.ok("ui.click", json!({"x": list[0] + list[2] - 6.0, "y": list[1] + list[3] - 3.0}));
+    d.frames(3);
+    assert!(d.harness.state().session.state.graphic_layers.is_empty(), "blank list space clears the layer selection");
 }
 
 #[test]
