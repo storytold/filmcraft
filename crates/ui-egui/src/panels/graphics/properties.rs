@@ -353,7 +353,7 @@ fn show_section(ui: &mut egui::Ui, app: &mut FilmcraftApp, name: &str, mut body:
 const LAYER_NAME: ColumnKey = ColumnKey::new("name");
 const LAYER_VISIBLE: ColumnKey = ColumnKey::new("visible");
 fn layer_lists_id() -> egui::Id {
-    egui::Id::new("graphics.layer-list.focus-targets")
+    egui::Id::unique("graphics.layer-list.focus-targets")
 }
 
 fn register_layer_list(app: &FilmcraftApp, ctx: &egui::Context, id: egui::Id, clip: u64) {

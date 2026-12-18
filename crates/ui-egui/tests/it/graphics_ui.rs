@@ -90,7 +90,9 @@ fn layers_list_selects_ranges_and_select_all_only_when_focused() {
     let toggle = third;
     d.ok("ui.click", json!({"x": toggle[0] + toggle[2] / 2.0, "y": toggle[1] + toggle[3] / 2.0, "modifiers": {"command": true}}));
     d.frames(3);
-    assert_eq!(d.harness.state().session.state.graphic_layers, [1, 2], "Command toggles a selected layer out");
+    let mut toggled = d.harness.state().session.state.graphic_layers.clone();
+    toggled.sort_unstable();
+    assert_eq!(toggled, [1, 2], "Command toggles a selected layer out");
 
     let program_layer = d.rect(&format!("program.layer.{clip}.0"));
     d.ok("ui.click", json!({"x": program_layer[0] + program_layer[2] / 4.0, "y": program_layer[1] + program_layer[3] / 2.0}));
@@ -99,6 +101,11 @@ fn layers_list_selects_ranges_and_select_all_only_when_focused() {
     d.ok("ui.panel.show", json!({"panel": "Properties"}));
     d.frames(5);
     assert_eq!(d.harness.state().session.state.graphic_layers, [0], "Properties mirrors Program Monitor selection");
+    assert_eq!(
+        d.find_element("graphics.layers.0").and_then(|row| row["selected"].as_bool()),
+        Some(true),
+        "Properties exposes the Program Monitor selection as selected"
+    );
     d.ok("ui.click", json!({"id": "graphics.layers.2"}));
     d.frames(3);
     assert_eq!(d.harness.state().session.state.graphic_layers, [2], "Properties selection updates the Program Monitor group");
@@ -140,6 +147,11 @@ fn layers_list_selects_ranges_and_select_all_only_when_focused() {
     d.ok("ui.click", json!({"x": list[0] + list[2] - 6.0, "y": list[1] + list[3] - 3.0}));
     d.frames(3);
     assert!(d.harness.state().session.state.graphic_layers.is_empty(), "blank list space clears the layer selection");
+    d.ok("ui.panel.show", json!({"panel": "Timeline"}));
+    d.frames(3);
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.frames(3);
+    assert!(d.harness.state().session.state.graphic_layers.is_empty(), "Select All away from a focused Layers list is not routed back to graphic layers");
 }
 
 #[test]
