@@ -141,6 +141,16 @@ fn credits_roll_controls_remain_available_with_either_layer_selected() {
         assert_eq!(edited["layers"][layer]["text"], text, "{edited}");
         assert_eq!(edited["layers"][1 - layer]["text"], before["layers"][1 - layer]["text"], "{edited}");
     }
+
+    d.ok("graphics.setRoll", json!({"clip": clip, "mode": "off"}));
+    d.frames(3);
+    let off_controls = d.ids("graphics.");
+    assert!(off_controls.contains(&"graphics.roll.mode".to_string()), "{off_controls:?}");
+    assert!(off_controls.contains(&"graphics.time.intro".to_string()), "{off_controls:?}");
+    assert!(off_controls.contains(&"graphics.time.outro".to_string()), "{off_controls:?}");
+    d.ok("graphics.setRoll", json!({"clip": clip, "mode": "roll"}));
+    d.frames(3);
+    assert!(d.ids("graphics.roll.").contains(&"graphics.roll.mode".to_string()));
 }
 
 #[test]

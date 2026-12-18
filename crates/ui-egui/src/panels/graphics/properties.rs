@@ -542,10 +542,10 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                     // ---- template properties (a graphic made from a graphics template)
                     crate::panels::graphics_templates::template_controls(app, ui, clip, &it, mt);
                     // Keep roll controls close to the layer list for rolling and crawling graphics.
-                    let rolling = it.graphic.as_deref().is_some_and(|meta| meta.roll.mode != filmcraft_project::graphic_design::RollMode::Off);
-                    if sel.is_some() && rolling {
+                    if sel.is_some() {
                         crate::panels::graphics_templates::responsive_time(app, ui, clip, &it);
                     }
+
                     let Some(l) = sel else {
                         crate::panels::graphics_templates::responsive_time(app, ui, clip, &it);
                         craft::ui::display::Text::new(tl!("Select a layer to edit its properties.")).shade(craft::ui::display::Shade::Faint).show(ui);
