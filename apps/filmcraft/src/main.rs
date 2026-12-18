@@ -138,7 +138,7 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
         std::process::exit(2)
     });
     // Plain `--version`/`-V`, or the Launcher's `--launch-profile nightly-v1 --profile-root <dir>
-    // -- --version`: answered before process identity, logging or any window.
+    // --version`: answered before process identity, logging or any window.
     if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && !internal && early.is_version_query() {
         use std::io::Write as _;
         let _ = writeln!(std::io::stdout(), "FilmCraft {}", build_flavor::version(build_flavor::COMPILED, version_text()));
@@ -175,7 +175,7 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
 /// test child keeps its `--test-graphics-start <mode>` re-entry line, and ignores the tokens after
 /// it ([`probe::child_main`]).
 fn runnable_argv(internal: bool, argv: Vec<std::ffi::OsString>, launch: &launch_profile::Launch) -> Vec<std::ffi::OsString> {
-    if internal { argv } else { launch.leading_flags.iter().cloned().chain(launch.passthrough_args.iter().cloned()).collect() }
+    if internal { argv } else { launch.leading_flags.iter().cloned().chain(launch.passthrough_args_with_launcher_separator()).collect() }
 }
 
 fn nightly_cli_override_error(nightly: bool, launch: &Launch) -> Option<&'static str> {
@@ -851,15 +851,21 @@ mod tests {
         let argv = os(&["--launch-profile", "nightly-v1", "--profile-root", root, "--", "cut.fcproj", "clip with spaces.mp4"]);
         let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, argv.clone()).unwrap();
         let tail = super::runnable_argv(false, argv.clone(), &launch);
-        assert_eq!(tail, launch.passthrough_args);
+        assert_eq!(tail, os(&["--", "cut.fcproj", "clip with spaces.mp4"]));
         match crate::args::parse(tail) {
             Ok(crate::args::Cli::Run(l)) => assert_eq!(l.files, ["cut.fcproj", "clip with spaces.mp4"]),
             other => panic!("a nightly launch should start the app, got {other:?}"),
         }
         // Launcher version queries are handled before startup; a direct `-- --version` stays a file name.
-        let query = os(&["--launch-profile", "nightly-v1", "--profile-root", root, "--", "--version"]);
+        let query = craft::nightly::version_query_arguments(std::path::Path::new(root));
         let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, query).unwrap();
         assert!(launch.is_version_query());
+        for name in ["--version", "-V", "--demo"] {
+            let file = crate::launch_profile::launch_arguments(std::path::Path::new(root), &os(&[name]));
+            let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, file.clone()).unwrap();
+            assert!(!launch.is_version_query());
+            assert!(matches!(crate::args::parse(super::runnable_argv(false, file, &launch)), Ok(crate::args::Cli::Run(l)) if l.files == [name]));
+        }
         let direct_file = os(&["--", "--version"]);
         let launch = crate::launch_profile::parse_startup(crate::build_flavor::BuildFlavor::NightlyV1, direct_file.clone()).unwrap();
         assert!(!launch.is_version_query());
