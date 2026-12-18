@@ -964,6 +964,7 @@ mod selected_caption_focus_tests {
 
     use super::text_panel;
     use crate::FilmcraftApp;
+    use crate::dock::PanelKind;
 
     fn app_with_caption() -> (FilmcraftApp, filmcraft_project::ClipId, filmcraft_project::TrackId) {
         let mut session = filmcraft_engine::Session::default();
@@ -1028,7 +1029,9 @@ mod selected_caption_focus_tests {
     #[test]
     fn floating_text_is_revealed_by_clearing_the_maximized_timeline() {
         let (mut app, caption, _) = app_with_caption();
-        app.apply_dock(craft::behavior::dock::Action::float(crate::dock::PanelKind::Text, crate::dock::rect_of([10.0, 20.0, 400.0, 300.0]))).unwrap();
+        app.show_panel(PanelKind::Text);
+        app.apply_dock(craft::behavior::dock::Action::float(PanelKind::Text, crate::dock::rect_of([10.0, 20.0, 400.0, 300.0]))).unwrap();
+        assert!(app.ui.dock.floating.iter().any(|window| window.contains(&PanelKind::Text)));
         app.ui.keys.maximized = Some(PanelKind::Timeline);
 
         text_panel(&mut app, "focusSelectedCaption").unwrap();
