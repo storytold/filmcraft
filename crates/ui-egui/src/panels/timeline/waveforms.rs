@@ -180,10 +180,12 @@ impl PeakCache {
             let seq = project.sequence(item)?;
             let sr = seq.settings.sample_rate.max(1);
             let samples = seq.duration().to_units_floor(i64::from(sr)).max(0);
-            let list = grid_peaks(sr, samples, |start, n| {
+            let mut mix = |start, n| {
+                let refused = filmcraft_render::refused_renders();
                 let buf = filmcraft_render::audio::mix_sequence(&project, seq, start, n, &provider);
-                buf.channels.into_iter().next()
-            })?;
+                (buf.channels.into_iter().next(), filmcraft_render::refused_renders() != refused)
+            };
+            let list = grid_peaks(sr, samples, |start, n| read_in_parts(start, n, MIN_PART, &mut mix))?;
             Some(Made { list, from: Some(content) })
         });
         have
@@ -322,6 +324,26 @@ fn grid_peaks(sr: u32, samples: i64, mut read: impl FnMut(i64, usize) -> Option<
     Some(out)
 }
 
+/// The shortest window [`read_in_parts`] splits a sequence's mix down to (0.1 s at 48 kHz).
+const MIN_PART: usize = 4800;
+
+/// `n` samples from `start` through `read`, which also says whether its mix was refused for the
+/// nested-sequence budget (it then has silence where nests were). A refused window is read again in
+/// halves, down to `min` samples, since fewer nests fall in a shorter one; a window that is refused
+/// even at `min` samples is refused whatever its length, and a remix would give the same.
+fn read_in_parts(start: i64, n: usize, min: usize, read: &mut dyn FnMut(i64, usize) -> (Option<Vec<f32>>, bool)) -> Option<Vec<f32>> {
+    let (block, refused) = read(start, n);
+    if !refused || n <= min {
+        return block;
+    }
+    let half = n / 2;
+    let mut out = read_in_parts(start, half, min, read)?;
+    // a short read is silence where it falls short
+    out.resize(half, 0.0);
+    out.extend(read_in_parts(start + half as i64, n - half, min, read)?);
+    Some(out)
+}
+
 /// Min/max peaks (one per 256 samples at 48 kHz) of audio stream `stream` of `src`, `dur` long.
 pub(super) fn source_peaks(src: &dyn filmcraft_media::MediaSource, stream: usize, dur: Tick) -> Vec<(f32, f32)> {
     let sr = 48_000u32;
@@ -452,6 +474,20 @@ mod tests {
             assert_eq!(at, 60 * 48_000 / 256, "at {sr} Hz the click is a minute in");
             assert_eq!(peaks.len(), (61 * 48_000_usize).div_ceil(256), "61 s of peaks at {sr} Hz");
         }
+    }
+
+    /// A mix refused for the nested-sequence budget (here: any window over 1000 samples) used to be
+    /// kept as the sequence's peaks, with silence where its nests were.
+    #[test]
+    fn a_refused_mix_is_read_again_in_shorter_windows() {
+        let mut read = |start: i64, n: usize| {
+            if n > 1000 { (Some(vec![0.0; n]), true) } else { (Some((start..start + n as i64).map(|i| i as f32).collect()), false) }
+        };
+        let got = read_in_parts(100, 4096, 64, &mut read).unwrap();
+        assert!(got.iter().enumerate().all(|(i, &v)| v == (100 + i) as f32), "every sample read whole");
+        // a window refused at any length is given back as read once it is short
+        let mut refuse = |_: i64, n: usize| (Some(vec![0.5; n]), true);
+        assert_eq!(read_in_parts(0, 4096, 1024, &mut refuse).map(|v| v.len()), Some(4096));
     }
 
     #[test]

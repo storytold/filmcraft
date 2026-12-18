@@ -1008,7 +1008,9 @@ pub(crate) fn mix_graph_at(
         }
     }
     st.next_out = start + frames as i64;
-    {
+    // a nested mix refused for the spent budget fed silence to these states: keeping them would
+    // carry that silence into the next block, which has a fresh budget and would not know
+    if !visit.overran() {
         let mut c = lock(cache());
         let v = c.entry(key).or_default();
         v.push(st);
