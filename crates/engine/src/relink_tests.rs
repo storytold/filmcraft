@@ -93,8 +93,16 @@ fn relink_rescales_source_points_and_masks_and_undo_restores_them() {
     assert_eq!(transform.param("anchor").unwrap().value, ParamValue::Vec2(Vec2::new(120.0, 60.0)));
     assert_eq!(transform.masks[0].path.value, ParamValue::Path(MaskPath::rect(20.0, 20.0, 60.0, 60.0)));
     let spherize = clip.effect("spherize").unwrap();
-    assert_eq!(spherize.param("center").unwrap().value, ParamValue::Vec2(Vec2::new(50.0, 25.0)), "other effect point values are preserved");
-    assert_eq!(spherize.param("center").unwrap().keyframes[0].value, ParamValue::Vec2(Vec2::new(25.0, 15.0)), "other effect point keyframes are preserved");
+    assert_eq!(
+        spherize.param("center").unwrap().value,
+        ParamValue::Vec2(Vec2::new(100.0, 50.0)),
+        "a previously read source's standard effect points follow its new size"
+    );
+    assert_eq!(
+        spherize.param("center").unwrap().keyframes[0].value,
+        ParamValue::Vec2(Vec2::new(50.0, 30.0)),
+        "standard effect point keyframes follow a known source resize"
+    );
     assert_eq!(spherize.masks[0].path.value, ParamValue::Path(MaskPath::rect(20.0, 40.0, 80.0, 120.0)));
     assert_eq!(spherize.masks[0].path.keyframes[0].value, ParamValue::Path(MaskPath::rect(40.0, 60.0, 100.0, 140.0)));
     assert_eq!(spherize.masks[0].feather.value, ParamValue::Float(16.0));
@@ -110,7 +118,9 @@ fn relink_rescales_source_points_and_masks_and_undo_restores_them() {
     assert_eq!(transform.param("position").unwrap().keyframes[0].value, ParamValue::Vec2(Vec2::new(25.0, 15.0)));
     assert_eq!(transform.param("anchor").unwrap().value, ParamValue::Vec2(Vec2::new(60.0, 30.0)));
     assert_eq!(transform.masks[0].path.value, ParamValue::Path(MaskPath::rect(10.0, 10.0, 30.0, 30.0)));
-    assert_eq!(clip.effect("spherize").unwrap().param("center").unwrap().value, ParamValue::Vec2(Vec2::new(50.0, 25.0)));
+    let spherize = clip.effect("spherize").unwrap();
+    assert_eq!(spherize.param("center").unwrap().value, ParamValue::Vec2(Vec2::new(50.0, 25.0)));
+    assert_eq!(spherize.param("center").unwrap().keyframes[0].value, ParamValue::Vec2(Vec2::new(25.0, 15.0)));
     let _ = std::fs::remove_dir_all(&root);
 }
 

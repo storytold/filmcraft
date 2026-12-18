@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use filmcraft_geom::Vec2;
 use filmcraft_media::MediaInfo;
-use filmcraft_project::{ClipId, FileRecord, ItemId, ItemKind, Mask, MediaIdentity, MediaRef, Param, ParamValue, Project};
+use filmcraft_project::{ClipId, FileRecord, ItemId, ItemKind, Mask, MediaIdentity, MediaRef, Param, ParamKind, ParamValue, Project};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -394,13 +394,15 @@ fn rescale_mask(mask: &mut Mask, sx: f64, sy: f64) {
 }
 
 /// Keep source-space effect geometry in the same relative place and size when media item `item`
-/// changes dimensions. Motion Anchor and Transform's Position and Anchor scale per axis; other
-/// standard-effect point values keep their existing stored behavior. Motion Position is sequence-space and Scale is relative, so neither changes. Mask
+/// changes dimensions. Motion Anchor and Transform's Position and Anchor scale per axis. Other
+/// standard-effect point values scale only when the old source has positive read history, avoiding
+/// reinterpretation of interchange placeholders and legacy sources with unknown provenance. Motion
+/// Position is sequence-space and Scale is relative, so neither changes. Mask
 /// path geometry scales per axis.
 /// Scalar mask feather/expansion follow the renderer's width-derived clip-pixel scale. Static
 /// values and all keyframes are transformed in every clip showing the media, including subclips.
 /// Auto (NaN) points remain auto.
-fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32, u32)) {
+fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32, u32), scale_read_effect_points: bool) {
     if from == to || from.0 == 0 || from.1 == 0 || to.0 == 0 || to.1 == 0 {
         return;
     }
@@ -416,10 +418,23 @@ fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32,
             }
             for effect in &mut clip.effects {
                 // The standard Transform effect's Position and Anchor follow the source-sized
-                // layer interaction. Other standard-effect point values remain stored as-is.
+                // layer interaction. Other standard-effect points scale only with positive prior
+                // read history for the old source.
                 if effect.effect == "transform" {
                     for id in ["position", "anchor"] {
                         if let Some(param) = effect.param_mut(id) {
+                            rescale_point_param(param, tw / fw, th / fh);
+                        }
+                    }
+                } else if scale_read_effect_points && effect.effect != "motion" && !filmcraft_project::graphic::is_layer(effect) {
+                    let point_ids: Vec<String> = effect
+                        .def()
+                        .filter(|def| !def.intrinsic)
+                        .into_iter()
+                        .flat_map(|def| def.params.iter().filter(|p| matches!(p.kind, ParamKind::Point)).map(|p| p.id.to_string()))
+                        .collect();
+                    for id in point_ids {
+                        if let Some(param) = effect.param_mut(&id) {
                             rescale_point_param(param, tw / fw, th / fh);
                         }
                     }
@@ -500,6 +515,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
         for (p, (users, identity)) in plans.iter().zip(&script_sources) {
             let old_size = proj.source_size(p.item);
             let Some(m) = proj.item_mut(p.item).and_then(|i| i.as_media_mut()) else { continue };
+            let prior_media_read = m.last_read.is_some();
             let old_tc = m.info.start_timecode;
             let rate = m.info.frame_rate();
             m.media = MediaRef::File { path: p.cand.path.clone() };
@@ -545,7 +561,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
                 // frame are not touched: one still "auto" in a saved project renders where it
                 // always did, which resolving it with today's default would move.
                 if let (Some(from), Some(to)) = (old_size, proj.source_size(p.item)) {
-                    rescale_anchors(proj, p.item, from, to);
+                    rescale_anchors(proj, p.item, from, to, prior_media_read);
                 }
                 proj.resolve_placed_anchors(|source| source.id == p.item);
             }

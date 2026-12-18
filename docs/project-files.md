@@ -651,10 +651,11 @@ and every other check that fails off too (`clipId` when the proxy has a recorded
 original's fingerprint differs; `fileName` when the names differ). Motion's Anchor Point, Transform
 Position and Anchor, and mask path points and tangents keep their relative place in the picture,
 including keyframes. Mask feather and expansion follow the renderer's width-derived source-pixel
-scale. Motion Position (sequence pixels), Motion Scale (relative to the source), and other standard
-effect point values keep their existing stored behavior. The first-resolution provenance of
-interchange placeholders is not recorded, so other effect-point coordinate policies remain
-unchanged here. Relinking remains one undo step.
+scale. Motion Position (sequence pixels) and Motion Scale (relative to the source) keep their
+existing stored behavior. Other standard effect point values scale per axis when the old source has
+positive read history, which provides its prior dimensions. Sources without that history keep their
+point values unchanged because the project does not record whether their saved dimensions are a
+genuine prior read or an interchange placeholder. Relinking remains one undo step.
 
 `force: true` bypasses the media matching checks, but not the Script mark review described below.
 **Relink others automatically** works out the folder remap from the
