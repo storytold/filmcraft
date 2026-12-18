@@ -35,6 +35,11 @@ pub fn amf_hevc_hdr_available() -> bool {
     false
 }
 
+/// Whether an encoder other than NVENC makes H.265 available: AMD AMF or Intel Quick Sync.
+pub fn other_hevc_available() -> bool {
+    amf_hevc_available() || filmcraft_platform::qsv::hevc_available()
+}
+
 /// The parity fixtures: (file, ffmpeg arguments). The NAL fixtures have B-frames (reordering), a
 /// 360-line picture (coded 368: cropping), two GOPs or more (seeks) and an open-GOP HEVC stream
 /// (CRA with RASL pictures); the VP9 / AV1 fixtures exercise the frame-codec path.
