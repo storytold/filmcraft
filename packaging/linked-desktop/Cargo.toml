@@ -12,6 +12,7 @@ publish = false
 unsafe_code = "forbid"
 
 [dependencies]
+sha2 = "0.10"
 filmcraft = { path = "../../apps/filmcraft", features = ["linked-preview"] }
 craft-gpu-link = { path = "../../../craft-libs/crates/gpu-link", features = ["host"] }
 wgpu = "30.0.1"

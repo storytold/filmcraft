@@ -28,3 +28,14 @@ pub(super) fn open(
     let owner = PROVIDER.get().and_then(Weak::upgrade).ok_or("composition provider unavailable")?;
     Ok(Box::new(owner.cache.open_source(path, owner.selected, adapter, device, queue)?))
 }
+
+pub(super) fn open_snapshot(
+    path: &std::path::Path,
+    adapter: &wgpu::Adapter,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    expected: &[u8],
+) -> Result<Box<dyn craft_gpu_link::Renderer>, String> {
+    let owner = PROVIDER.get().and_then(Weak::upgrade).ok_or("composition provider unavailable")?;
+    Ok(Box::new(owner.cache.open_verified_source(path, owner.selected, adapter, device, queue, expected)?))
+}

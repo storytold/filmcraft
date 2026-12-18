@@ -3,13 +3,17 @@
 mod lane;
 mod provider;
 use filmcraft::link::OpenError;
+use sha2::{Digest, Sha256};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if let [flag, path] = args.as_slice()
-        && flag == "--linked-preview-worker"
-    {
-        return template_worker(path.as_ref());
+    if let [flag, path] = args.as_slice() {
+        if flag == "--linked-preview-worker" {
+            return template_worker(path.as_ref(), false);
+        }
+        if flag == "--linked-export-worker" {
+            return template_worker(path.as_ref(), true);
+        }
     }
     // Retain the renderer cache only while this desktop owns the event loop.
     let _owner = provider::install()?;
@@ -22,9 +26,13 @@ fn connect(request: filmcraft::link::Request<'_>) -> Result<Vec<filmcraft::link:
     use craft_gpu_link::{Client, Host, Source};
     use filmcraft::link::{Operation, Source as Input};
 
-    let source = match request.source {
-        Input::Composition { adapter, project } => Source::Resident { adapter: adapter.clone(), project: project.into(), open: provider::open },
-        Input::Parameters(command) => command.into(),
+    let source = match (request.source, request.expected) {
+        (Input::Composition { adapter, project }, None) => Source::Resident { adapter: adapter.clone(), project: project.into(), open: provider::open },
+        (Input::Composition { adapter, project }, Some(expected)) => {
+            Source::Snapshot { adapter: adapter.clone(), project: project.into(), open: provider::open_snapshot, expected }
+        }
+        (Input::Parameters(command), None) => command.into(),
+        (Input::Parameters(command), Some(expected)) => Source::VerifiedParameters(command, Sha256::digest(&expected).into()),
     };
     let timing =
         if matches!(request.operation, Operation::Preview | Operation::ResumePreview) { "FILMCRAFT_LINK_TIMING" } else { "FILMCRAFT_LINK_EXPORT_TIMING" };
@@ -32,7 +40,9 @@ fn connect(request: filmcraft::link::Request<'_>) -> Result<Vec<filmcraft::link:
     let budget = request.budget;
     let cancelled = request.cancelled;
     static RENDERERS: std::sync::LazyLock<RendererMemory> = std::sync::LazyLock::new(RendererMemory::default);
-    let resident = matches!(source, Source::Resident { .. });
+    let resident = matches!(source, Source::Resident { .. } | Source::Snapshot { .. });
+    let startup = RENDERERS.startup();
+    let host = host.with_startup(&startup);
     // The scene is already open. Recheck only admission, before the client
     // allocates any shared images. Startup must never wait for a handoff.
     let background = !matches!(request.operation, Operation::Preview);
@@ -45,10 +55,10 @@ fn connect(request: filmcraft::link::Request<'_>) -> Result<Vec<filmcraft::link:
             |blocked| {
                 let mut claim = |buffers, double| reserve_buffers(budget, buffers, export, double, blocked, &allocated);
                 if matches!(buffers, Buffers::ParallelForeground { .. }) {
-                    RENDERERS
+                    startup
                         .reserve(frame, (request.available_ram)(), |parallel| claim(if parallel { buffers } else { Buffers::Foreground { frame } }, parallel))
                 } else if resident {
-                    RENDERERS.reserve(frame, None, |_| claim(buffers, double))
+                    startup.reserve(frame, None, |_| claim(buffers, double))
                 } else {
                     claim(buffers, double)
                 }
@@ -89,17 +99,22 @@ fn connect(request: filmcraft::link::Request<'_>) -> Result<Vec<filmcraft::link:
 
 // The old external template worker handles point settings only.
 // It is independent of the finished-image renderer.
-fn template_worker(path: &std::path::Path) -> craft_gpu_link::Result<()> {
+fn template_worker(path: &std::path::Path, export: bool) -> craft_gpu_link::Result<()> {
     use craft_gpu_link::BufferEffect as Setting;
     use effectcraft_linked_render::{
         Tick,
         template::{BufferEffect, Scene},
     };
-    let mut scene = Scene::open(path)?;
+    let (mut scene, bytes) = Scene::open_with_bytes(path)?;
+    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+    drop(bytes);
     let mut revision = 1;
     let extent = scene.extent();
-    craft_gpu_link::serve(extent, |tick, requested| {
+    let evaluate = |tick, requested| -> craft_gpu_link::Result<Vec<Setting>> {
         if requested != revision {
+            if export {
+                return Err("a verified export cannot change project revision".into());
+            }
             scene = Scene::open(path)?;
             if scene.extent() != extent {
                 return Err("reconnect after resizing the linked composition".into());
@@ -114,7 +129,8 @@ fn template_worker(path: &std::path::Path) -> craft_gpu_link::Result<()> {
                 BufferEffect::BrightnessContrast { brightness, contrast, legacy } => Setting::BrightnessContrast { brightness, contrast, legacy },
             })
             .collect())
-    })
+    };
+    if export { craft_gpu_link::serve_verified(extent, digest, evaluate) } else { craft_gpu_link::serve(extent, evaluate) }
 }
 
 // Old links can remain charged until both their queue callbacks and renderer

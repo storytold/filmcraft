@@ -2,6 +2,7 @@
 //! implementation. Only a host registration can supply GPU lanes.
 use eframe::wgpu;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub use crate::graphics::LinkAdapter;
 pub use filmcraft_platform::transfers::record_link_wait;
@@ -31,6 +32,8 @@ pub struct Request<'a> {
     pub queue: &'a wgpu::Queue,
     pub source: Source<'a>,
     pub operation: Operation,
+    /// Exact saved project selected for this export. Preview may follow edits.
+    pub expected: Option<Arc<[u8]>>,
     pub budget: LinkAdapter,
     /// Free physical RAM for a second renderer, sampled at admission time.
     pub available_ram: fn() -> Option<u64>,
@@ -49,13 +52,24 @@ pub(crate) struct Host {
 }
 
 impl Host {
-    pub fn open(&self, project: &Path, operation: Operation, cancelled: &dyn Fn() -> bool) -> std::result::Result<Vec<Client>, OpenError> {
-        let source = source(&self.adapter, project, self.worker.as_deref())?;
+    pub fn open(
+        &self,
+        project: &Path,
+        operation: Operation,
+        expected: Option<Arc<[u8]>>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> std::result::Result<Vec<Client>, OpenError> {
+        let export = !matches!(operation, Operation::Preview | Operation::ResumePreview);
+        if export != expected.is_some() {
+            return Err(OpenError::Failed("invalid linked project revision".into()));
+        }
+        let source = source(&self.adapter, project, self.worker.as_deref(), export)?;
         let clients = (self.connect)(Request {
             device: &self.device,
             queue: &self.queue,
             source,
             operation,
+            expected,
             budget: self.budget,
             available_ram: || craft::platform::usage::sample().map(|s| s.available.saturating_sub(s.used)),
             cancelled,
@@ -81,7 +95,7 @@ fn preview_refuses_empty_or_unusable_lane_sets_before_installation() {
     }
 }
 
-fn source<'a>(adapter: &'a wgpu::Adapter, project: &'a Path, worker: Option<&Path>) -> std::result::Result<Source<'a>, String> {
+fn source<'a>(adapter: &'a wgpu::Adapter, project: &'a Path, worker: Option<&Path>, export: bool) -> std::result::Result<Source<'a>, String> {
     if !project.is_absolute() || !project.is_file() {
         return Err("invalid absolute composition path".into());
     }
@@ -91,7 +105,7 @@ fn source<'a>(adapter: &'a wgpu::Adapter, project: &'a Path, worker: Option<&Pat
     }
     let mut command = std::process::Command::new(worker);
     command
-        .arg("--linked-preview-worker")
+        .arg(if export { "--linked-export-worker" } else { "--linked-preview-worker" })
         .arg(project)
         .env_remove("FILMCRAFT_CONTROL_TOKEN")
         .env_remove("EFFECTCRAFT_CONTROL_TOKEN")

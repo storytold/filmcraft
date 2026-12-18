@@ -27,7 +27,7 @@ struct Session {
     clients: OnceLock<Result<Vec<Mutex<Client>>, String>>,
     lanes: Lanes,
     modified: std::time::SystemTime,
-    contents: Vec<u8>,
+    contents: Arc<[u8]>,
     diagnostics: bool,
     timings: Mutex<Vec<Sample>>,
 }
@@ -152,7 +152,7 @@ pub(super) fn resume() -> Option<OpenJob> {
         if cancelled.load(Ordering::Acquire) {
             return Err(OpenError::Failed("preview superseded by export".into()));
         }
-        let clients = cfg.host.open(&cfg.project, Operation::ResumePreview, &|| cancelled.load(Ordering::Acquire))?;
+        let clients = cfg.host.open(&cfg.project, Operation::ResumePreview, None, &|| cancelled.load(Ordering::Acquire))?;
         Ok((clients, cfg.project.clone()))
     }))
 }
@@ -187,7 +187,7 @@ impl Session {
             clients: OnceLock::new(),
             lanes: Lanes::default(),
             modified,
-            contents,
+            contents: contents.into(),
             diagnostics: std::env::var_os("FILMCRAFT_LINK_EXPORT_TIMING").is_some(),
             timings: Mutex::new(Vec::new()),
         }
@@ -269,8 +269,8 @@ fn attach(mut renderer: filmcraft_gpu::ExportRenderer, cfg: &'static Config, ses
                 } else {
                     Operation::Export { double }
                 };
-                let clients = cfg.host.open(&cfg.project, operation, &cancelled).map_err(OpenError::message)?;
-                if clients.is_empty() || snapshot(cfg).as_ref() != Some(&session.contents) {
+                let clients = cfg.host.open(&cfg.project, operation, Some(session.contents.clone()), &cancelled).map_err(OpenError::message)?;
+                if clients.is_empty() || snapshot(cfg).as_deref() != Some(session.contents.as_ref()) {
                     return Err("linked project changed at startup".into());
                 }
                 filmcraft_gpu::export_renderer::timing::linked_start(started.elapsed());
