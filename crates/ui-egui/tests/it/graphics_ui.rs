@@ -122,10 +122,27 @@ fn layers_list_selects_ranges_and_select_all_only_when_focused() {
     let selected_timeline_clips: Vec<_> = d.harness.state().session.state.selection.iter().map(|clip| clip.0).collect();
     assert_eq!(selected_timeline_clips, [clip, other_clip], "editing the selected graphic layers preserves a multi-clip Timeline selection");
 
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.frames(3);
+    assert_eq!(d.harness.state().session.state.graphic_layers.len(), 5, "Select All follows the focused Layers list");
+    let selected_timeline_clips: Vec<_> = d.harness.state().session.state.selection.iter().map(|clip| clip.0).collect();
+    assert_eq!(selected_timeline_clips, [clip, other_clip], "list-focused Select All leaves both Timeline clips selected");
+
+    d.ok("ui.click", json!({"id": "graphics.layers.0"}));
+    d.frames(3);
+    assert_eq!(d.harness.state().session.state.graphic_layers, [0]);
+    let row2 = d.rect("graphics.layers.2");
+    d.ok("ui.click", json!({"x": row2[0] + row2[2] / 2.0, "y": row2[1] + row2[3] / 2.0, "modifiers": {"command": true}}));
+    d.frames(3);
+    let mut saved_selection = d.harness.state().session.state.graphic_layers.clone();
+    saved_selection.sort_unstable();
+    assert_eq!(saved_selection, [0, 2], "the UI saves two layers with row 2 as its lead and anchor");
+
     d.exec("timeline.select", json!({"clips": [other_clip], "linked": false}));
     d.frames(3);
     d.exec("timeline.select", json!({"clips": [clip], "linked": false}));
-    d.frames(3);
+    // Restore the exact old set before rendering the returned panel. A clip-keyed cache would now
+    // reuse its old anchor on A, while a per-panel live cache starts at the first selected row.
     d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0, 2]}));
     d.frames(3);
     let row4 = d.rect("graphics.layers.4");
