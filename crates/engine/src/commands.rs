@@ -2412,7 +2412,16 @@ fn build() -> Vec<CommandSpec> {
                     return Err(EngineError::Other("import canceled: the project changed since this replacement started".into()));
                 }
                 if owner.is_some() && attempt.is_none() {
-                    s.replace_imports.insert(owner.unwrap_or_default().to_owned(), crate::ReplaceImportAttempt { epoch: s.document_epoch, installed: false });
+                    s.replace_imports.insert(
+                        owner.unwrap_or_default().to_owned(),
+                        crate::ReplaceImportAttempt { epoch: s.document_epoch, installed: false, completed: false },
+                    );
+                }
+                if let Some(attempt) = attempt
+                    && attempt.installed
+                    && attempt.completed
+                {
+                    return Err(EngineError::Other("import canceled: this replacement already completed".into()));
                 }
                 if attempt.is_none_or(|a| !a.installed) {
                     let preflight = preflight_replace_import(s, &paths, owner)?;
@@ -2420,14 +2429,16 @@ fn build() -> Vec<CommandSpec> {
                     let replaced = match s.execute("file.newProject", json!({ "name": name, "force": bool_p(p, "force").unwrap_or(false) })) {
                         Ok(replaced) => replaced,
                         Err(e) => {
-                            let mut empty = false;
-                            for prepared in preflight.prepared.values() {
-                                if let Some(p) = s.interchange_preflight.as_mut() {
-                                    empty = p.remove(&prepared.preflight_key);
+                            if !filmcraft_media::pending::is_set() {
+                                let mut empty = false;
+                                for prepared in preflight.prepared.values() {
+                                    if let Some(p) = s.interchange_preflight.as_mut() {
+                                        empty = p.remove(&prepared.preflight_key);
+                                    }
                                 }
-                            }
-                            if empty {
-                                s.interchange_preflight = None;
+                                if empty {
+                                    s.interchange_preflight = None;
+                                }
                             }
                             return Err(e);
                         }
@@ -2435,12 +2446,18 @@ fn build() -> Vec<CommandSpec> {
                     replace = Some(preflight);
                     snapshot = replaced["snapshot"].clone();
                     if let Some(id) = owner {
-                        s.replace_imports.insert(id.to_owned(), crate::ReplaceImportAttempt { epoch: s.document_epoch, installed: true });
+                        s.replace_imports.insert(id.to_owned(), crate::ReplaceImportAttempt { epoch: s.document_epoch, installed: true, completed: false });
                     }
                 }
             }
             let label = import_label(&paths);
             let mut out = s.one_undo_step(&label, |s| import_paths(s, p, paths, bin, image_sequence_rate, replace))?;
+            if let Some(id) = owner
+                && !filmcraft_media::pending::is_set()
+                && let Some(attempt) = s.replace_imports.get_mut(id)
+            {
+                attempt.completed = true;
+            }
             if !snapshot.is_null() {
                 out["snapshot"] = snapshot;
             }

@@ -783,7 +783,7 @@ impl MediaPool {
         let (root, m, _) = p.resolve_media(item)?;
         let path = proxy_in_use(m, self.use_proxies())?;
         if open {
-            return self.proxy_source(root, path, m, services).map(|(src, _)| src);
+            return self.proxy_source(root, path, m, services).map(|(src, _, _)| src);
         }
         let key = proxy_cache_key(path, m);
         let generation = self.generation(root);
@@ -908,13 +908,13 @@ impl MediaPool {
 
     /// Resolve (and cache) the source for a project item, using proxies when they are enabled.
     pub fn source_for(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<SharedSource> {
-        self.source_with_generation(p, item, services, self.use_proxies()).map(|(src, _, _)| src)
+        self.source_with_generation(p, item, services, self.use_proxies()).map(|(src, _, _, _)| src)
     }
 
     /// Resolve the source together with the media root and generation it binds to, from one
     /// lookup, so a later change of the root cannot be attributed to the source just returned.
     pub fn source_with_generation(&self, p: &Project, item: ItemId, services: &dyn Services, proxies: bool) -> Option<(SharedSource, ItemId, u64)> {
-        self.resolve(p, item, services, proxies)
+        self.resolve(p, item, services, proxies).map(|(src, item, generation, _)| (src, item, generation))
     }
 
     /// The path whose bytes supply audio for the resolved source, including proxy audio or the
@@ -943,19 +943,11 @@ impl MediaPool {
     /// audio is read instead, or the proxy could not be opened and the source fell back to the
     /// original), never a second open that could succeed where the first fell back.
     pub fn source_and_audio_path(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<(SharedSource, String)> {
-        let src = self.source_for(p, item, services)?;
-        let (root, media, _) = p.resolve_media(item)?;
-        if let Some(path) = proxy_in_use(media, self.use_proxies()) {
-            let key = proxy_cache_key(path, media);
-            let generation = self.generation(root);
-            if let Some((cached, cached_gen, _, audio_path)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&root)
-                && *cached == key
-                && *cached_gen == generation
-            {
-                return Some((src, self.follow(audio_path).unwrap_or_else(|_| audio_path.clone())));
-            }
-            // No cached proxy for the path just asked for: the open fell back to the original.
+        let (src, _, _, proxy_audio) = self.resolve(p, item, services, self.use_proxies())?;
+        if let Some(audio_path) = proxy_audio {
+            return Some((src, self.follow(&audio_path).unwrap_or(audio_path)));
         }
+        let (_, media, _) = p.resolve_media(item)?;
         let audio = match &media.media {
             MediaRef::File { path } if !media.offline => self.follow(path).unwrap_or_else(|_| path.clone()),
             MediaRef::Generator(generator) => format!("generator:{generator:?}"),
@@ -971,7 +963,7 @@ impl MediaPool {
 
     /// [`Self::full_res_source`] with the media root and generation it binds to.
     pub fn full_res_source_with_generation(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<(SharedSource, ItemId, u64)> {
-        self.resolve(p, item, services, false)
+        self.resolve(p, item, services, false).map(|(src, item, generation, _)| (src, item, generation))
     }
 
     /// The size the file behind a still item decodes to, and the orientation its
@@ -1007,13 +999,13 @@ impl MediaPool {
         }
     }
 
-    fn resolve(&self, p: &Project, item: ItemId, services: &dyn Services, proxies: bool) -> Option<(SharedSource, ItemId, u64)> {
+    fn resolve(&self, p: &Project, item: ItemId, services: &dyn Services, proxies: bool) -> Option<(SharedSource, ItemId, u64, Option<String>)> {
         let (item, m, _) = p.resolve_media(item)?;
         let it = p.item(item)?;
         if let Some(path) = proxy_in_use(m, proxies)
-            && let Some((s, generation)) = self.proxy_source(item, path, m, services)
+            && let Some((s, generation, audio_path)) = self.proxy_source(item, path, m, services)
         {
-            return Some((s, item, generation));
+            return Some((s, item, generation, Some(audio_path)));
         }
         let key = media_key(m);
         // An open that lost to a change of the item is dropped, and the item resolved again from
@@ -1023,7 +1015,7 @@ impl MediaPool {
             let (seen, reopened_file) = {
                 let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
                 let reopened_file = match sources.cached.get(&item) {
-                    Some(cached) if cached.key.is_empty() || cached.key == key => return Some((cached.source.clone(), item, sources.generation(item))),
+                    Some(cached) if cached.key.is_empty() || cached.key == key => return Some((cached.source.clone(), item, sources.generation(item), None)),
                     Some(cached)
                         if cached.reopened_for.is_some()
                             && cached.reopened_for == m.interpret.raw
@@ -1055,7 +1047,7 @@ impl MediaPool {
                     // back media opens is cached next) caches nothing over that newer source and
                     // simply serves its slate.
                     self.commit_slate(item, seen, CachedSource { key, source: slate.clone(), reopened_for: None }, OfflineChange::Set(made_offline));
-                    return Some((slate, item, seen));
+                    return Some((slate, item, seen, None));
                 }
                 // Develop the refreshed or relinked file on first use. A numbered sequence still
                 // needs its own opener.
@@ -1078,7 +1070,7 @@ impl MediaPool {
                     }
                     Err(_) if filmcraft_media::pending::is_set() => {
                         // the host is still fetching the file's bytes: show the slate for now, retry later
-                        return Some((Arc::new(SlateSource::new(m.info.clone(), &file_name(path), OfflineReason::Missing)), item, seen));
+                        return Some((Arc::new(SlateSource::new(m.info.clone(), &file_name(path), OfflineReason::Missing)), item, seen, None));
                     }
                     Err(e) => {
                         log::warn!("media offline: {path}: {e}");
@@ -1091,7 +1083,7 @@ impl MediaPool {
                 },
             };
             if self.commit(item, seen, CachedSource { key: key.clone(), source: src.clone(), reopened_for: None }, offline) {
-                return Some((src, item, seen));
+                return Some((src, item, seen, None));
             }
         }
     }
@@ -1192,14 +1184,14 @@ impl MediaPool {
         Some(OwnCopy { source, state })
     }
 
-    fn proxy_source(&self, item: ItemId, path: &str, m: &MediaClip, services: &dyn Services) -> Option<(SharedSource, u64)> {
+    fn proxy_source(&self, item: ItemId, path: &str, m: &MediaClip, services: &dyn Services) -> Option<(SharedSource, u64, String)> {
         let key = proxy_cache_key(path, m);
         let seen = self.generation(item);
         if let Some((k, generation, s, _)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
             && *k == key
             && *generation == seen
         {
-            return Some((s.clone(), *generation));
+            return Some((s.clone(), *generation, audio_path.clone()));
         }
         match self.follow_media(path).and_then(|file| self.open_file(&file, services)).and_then(crate::dolby_vision::showable) {
             Ok(s) => {
@@ -1227,8 +1219,8 @@ impl MediaPool {
                 if self.generation(item) != seen {
                     return None;
                 }
-                self.proxies.write().unwrap_or_else(PoisonError::into_inner).insert(item, (key, seen, src.clone(), audio_path));
-                Some((src, seen))
+                self.proxies.write().unwrap_or_else(PoisonError::into_inner).insert(item, (key, seen, src.clone(), audio_path.clone()));
+                Some((src, seen, audio_path))
             }
             Err(e) => {
                 // a missing proxy, or one whose picture FilmCraft can't show, falls back to the

@@ -682,6 +682,7 @@ pub(crate) struct ImportProgress {
 pub(crate) struct ReplaceImportAttempt {
     pub(crate) epoch: u64,
     pub(crate) installed: bool,
+    pub(crate) completed: bool,
 }
 
 pub struct Session {
