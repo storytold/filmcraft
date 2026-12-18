@@ -68,6 +68,7 @@ impl FilmcraftApp {
         }
         let ctx = ui.ctx().clone();
         self.settle_project_open();
+        self.cancel_hidden_caption_text_focus();
         // Text to Speech panel selection and its repaint cadence are presentation state; they do
         // not poll a background queue.
         panels::tts::follow_selection(self);
@@ -176,6 +177,20 @@ impl FilmcraftApp {
         }
     }
 
+    /// Consume a one-shot caption-focus request if the UI route that owns its field is no longer drawn.
+    /// `show_panel(Text)` has already activated the panel when a command creates a request, so this check keeps
+    /// that first frame and only cancels after a real mode, screen, dock-tab or maximized-frame change.
+    fn cancel_hidden_caption_text_focus(&mut self) {
+        use crate::dock::LayoutExt as _;
+        let text_is_drawn = self.ui.mode == state::Mode::Edit
+            && !self.ui.fullscreen_program
+            && self.ui.dock.is_visible(crate::dock::PanelKind::Text)
+            && self.ui.keys.maximized.is_none_or(|panel| panel == crate::dock::PanelKind::Text);
+        if !text_is_drawn {
+            self.ui.caption_text_focus = None;
+        }
+    }
+
     /// The text of the status bar's message: the status the app set, which clears after eight
     /// seconds, else the control server's startup notice, else the hint of the current tool.
     fn status_text(&mut self, ui: &egui::Ui) -> String {
@@ -269,6 +284,42 @@ impl FilmcraftApp {
             _ => "",
         }
         .to_string()
+    }
+}
+
+#[cfg(test)]
+mod caption_focus_lifecycle_tests {
+    use super::FilmcraftApp;
+    use crate::{dock::PanelKind, state::Mode};
+
+    fn pending(app: &mut FilmcraftApp) {
+        app.ui.caption_text_focus = Some((0, filmcraft_project::ItemId(1), filmcraft_project::TrackId(2), filmcraft_project::ClipId(3)));
+    }
+
+    #[test]
+    fn hidden_edit_dock_cancels_pending_caption_focus_without_replaying_it_on_reopen() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        app.ui.mode = Mode::Edit;
+        app.show_panel(PanelKind::Text);
+        pending(&mut app);
+        app.cancel_hidden_caption_text_focus();
+        assert!(app.ui.caption_text_focus.is_some(), "a newly opened, visible Text panel keeps its request");
+
+        app.ui.mode = Mode::Home;
+        app.cancel_hidden_caption_text_focus();
+        assert!(app.ui.caption_text_focus.is_none(), "leaving Edit cancels the pending request");
+        app.ui.mode = Mode::Edit;
+        app.show_panel(PanelKind::Text);
+        app.cancel_hidden_caption_text_focus();
+        assert!(app.ui.caption_text_focus.is_none(), "reopening Text does not replay the old request");
+
+        pending(&mut app);
+        app.apply_dock(craft::behavior::dock::Action::close(PanelKind::Text)).unwrap();
+        app.cancel_hidden_caption_text_focus();
+        assert!(app.ui.caption_text_focus.is_none(), "closing Text cancels its request");
+        app.show_panel(PanelKind::Text);
+        app.cancel_hidden_caption_text_focus();
+        assert!(app.ui.caption_text_focus.is_none(), "restoring Text does not replay the closed request");
     }
 }
 
