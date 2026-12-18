@@ -173,6 +173,7 @@ impl FilmcraftApp {
         }
         if surface_clicked {
             self.ui.status.clear();
+            self.loading_status_owner = None;
         }
     }
 
@@ -185,6 +186,7 @@ impl FilmcraftApp {
         } else if !self.ui.status.is_empty() {
             if now - self.status_seen.1 > 8.0 {
                 self.ui.status.clear();
+                self.loading_status_owner = None;
             } else {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
             }

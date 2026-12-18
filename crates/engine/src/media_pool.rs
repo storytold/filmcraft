@@ -829,9 +829,13 @@ impl MediaPool {
         None
     }
 
-    /// Note a staged monitor frame of `item` (root) that used its proxy after a read error.
+    /// Note a staged monitor frame of `item` (root) that used its proxy after a read error. The
+    /// generation is checked under the sources read lock, in the same order `replace` takes it.
     fn note_stage_bypass(&self, root: ItemId, generation: u64) {
-        self.stage_bypass.lock().unwrap_or_else(PoisonError::into_inner).insert(root, generation);
+        let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
+        if sources.generation(root) == generation {
+            self.stage_bypass.lock().unwrap_or_else(PoisonError::into_inner).insert(root, generation);
+        }
     }
 
     /// Note a staged monitor frame of `item` (root) that used the original again.
@@ -1418,9 +1422,7 @@ impl filmcraft_render::SourceProvider for PoolProvider {
         self.stage_source_with_binding(item).map(|(src, root, generation)| (src, Some(filmcraft_render::StageBinding { root, generation })))
     }
     fn stage_fallback(&self, _item: ItemId, binding: filmcraft_render::StageBinding) {
-        if self.pool.generation(binding.root) == binding.generation {
-            self.pool.note_stage_bypass(binding.root, binding.generation);
-        }
+        self.pool.note_stage_bypass(binding.root, binding.generation);
     }
     fn stage_original(&self, _item: ItemId, binding: filmcraft_render::StageBinding) {
         if self.pool.generation(binding.root) == binding.generation {

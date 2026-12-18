@@ -1277,7 +1277,7 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
     let alpha_full: Option<Vec<f32>> = input.alpha.as_ref().filter(|_| use_alpha).map(|a| a.iter().map(|v| v.get()).collect());
     let luma_alpha = alpha_full.as_deref();
     // One edge footprint per missing luma sample, shared by colour and alpha on that grid.
-    let luma_shifts: Option<Vec<isize>> = matches!(mode, Mode::Edge | Mode::Adaptive).then(|| {
+    let luma_shifts: Option<Vec<isize>> = (input.alpha.is_some() && matches!(mode, Mode::Edge | Mode::Adaptive)).then(|| {
         let p = plane(0);
         let mut out = vec![0isize; w * h];
         out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
@@ -1296,16 +1296,17 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
         });
         out
     });
-    let alpha_motion = if mode == Mode::Adaptive {
-        input.alpha.as_ref().map(|a| {
-            let implicit = (input.alpha.is_some()
-                && ((input.prev.is_some() && input.prev_alpha.is_none()) || (input.next.is_some() && input.next_alpha.is_none())))
+    let neighbor_matte = input.prev_alpha.is_some() || input.next_alpha.is_some();
+    let alpha_motion = if mode == Mode::Adaptive && (input.alpha.is_some() || neighbor_matte) {
+        let implicit = (input.alpha.is_none() || (input.prev.is_some() && input.prev_alpha.is_none()) || (input.next.is_some() && input.next_alpha.is_none()))
             .then(|| Arc::new(vec![T::put(max, max); luma.len()]));
+        let current = input.alpha.as_ref().map(|a| a.as_slice()).or_else(|| if neighbor_matte { implicit.as_ref().map(|v| v.as_slice()) } else { None });
+        current.map(|cur| {
             let prev_alpha =
                 if input.prev.is_some() && input.prev_alpha.is_none() { implicit.as_ref().map(|v| v.as_slice()) } else { sized(&input.prev_alpha, luma) };
             let next_alpha =
                 if input.next.is_some() && input.next_alpha.is_none() { implicit.as_ref().map(|v| v.as_slice()) } else { sized(&input.next_alpha, luma) };
-            let p = Planes { cur: a.as_slice(), prev: prev_alpha, next: next_alpha };
+            let p = Planes { cur, prev: prev_alpha, next: next_alpha };
             motion_map(&p, luma, s.keep)
         })
     } else {

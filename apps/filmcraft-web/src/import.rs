@@ -93,8 +93,7 @@ async fn prewarm(path: &str, size: u64) {
 static NEXT_IMPORT_ID: AtomicU64 = AtomicU64::new(1);
 
 /// `file.import` one path, retried while its bytes are loading.
-async fn import_path(path: String, bin: u64) -> Result<Value, String> {
-    let epoch = on_ui(|w, _| w.app.session.document_epoch).await;
+async fn import_path(path: String, bin: u64, epoch: u64) -> Result<Value, String> {
     let import_id = format!("web-{}", NEXT_IMPORT_ID.fetch_add(1, Ordering::Relaxed));
     for _ in 0..2000 {
         let p = path.clone();
@@ -150,10 +149,7 @@ pub async fn import_files(files: Vec<web_sys::File>) -> Value {
 /// [`import_files`] into `bin`, else the shown Project bin.
 async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value {
     // Capture once per batch: navigation while prewarming must not redirect pending imports.
-    let bin = match bin {
-        Some(bin) => bin,
-        None => on_ui(|w, _| w.app.import_bin().0).await,
-    };
+    let (bin, epoch) = on_ui(move |w, _| (bin.unwrap_or_else(|| w.app.import_bin().0), w.app.session.document_epoch)).await;
     let mut items = Vec::new();
     let mut errors = Vec::new();
     let mut paths = Vec::new();
@@ -164,7 +160,7 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value
         let size = f.size() as u64;
         let path = fs::register_blob(&name, f.clone().into());
         prewarm(&path, size).await;
-        match import_path(path.clone(), bin).await {
+        match import_path(path.clone(), bin, epoch).await {
             Ok(v) => {
                 items.extend(v.get("items").and_then(Value::as_array).cloned().unwrap_or_default());
                 errors.extend(v.get("errors").and_then(Value::as_array).cloned().unwrap_or_default());
@@ -213,11 +209,11 @@ pub async fn open_project_bytes(path: String, bytes: Vec<u8>) -> Result<Value, S
 /// `file.import`. Media from the host is not kept for crash recovery: host sessions don't
 /// recover.
 pub async fn import_blob(name: String, blob: web_sys::Blob) {
-    let bin = on_ui(|w, _| w.app.import_bin().0).await;
+    let (bin, epoch) = on_ui(|w, _| (w.app.import_bin().0, w.app.session.document_epoch)).await;
     let size = blob.size() as u64;
     let path = fs::register_blob(&name, blob);
     prewarm(&path, size).await;
-    match import_path(path, bin).await {
+    match import_path(path, bin, epoch).await {
         Ok(v) => {
             if let Some(errors) = v.get("errors").and_then(Value::as_array).filter(|e| !e.is_empty()) {
                 let msg = errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
