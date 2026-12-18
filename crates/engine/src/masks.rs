@@ -4,7 +4,7 @@
 //! out the clip itself). Commands address it with `clip` (default: the selected mask's clip, else
 //! the first selected video clip), `effect` (default: the selected mask's effect, else `opacity`)
 //! and `mask` (index, default: the selected mask). Path geometry is in clip pixels. Edits at the
-//! playhead add/replace a keyframe when the parameter is animated, like every effect parameter;
+//! playhead add/replace a keyframe when animated, except segment splits which subdivide all keys;
 //! keyframe commands (`effects.addKeyframe`, `effects.toggleAnimation`, …) take `"mask": n` to
 //! address `path` / `feather` / `opacity` / `expansion`. Every edit is one undo step (`merge`: a
 //! key folds a continuous drag into one step).
@@ -55,7 +55,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             move_vertex,
         ),
         spec("masks.translate", "Move Mask", r#"{"clip":id?,"effect":index|id?,"mask":n?,"delta":[dx,dy],"merge":key?}"#, translate),
-        spec("masks.addVertex", "Add Mask Vertex", r#"{"clip":id?,"effect":index|id?,"mask":n?,"after":n,"at":[x,y]}"#, add_vertex),
+        spec("masks.addVertex", "Add Mask Vertex", r#"{"clip":id?,"effect":index|id?,"mask":n?,"after":n,"at":[x,y] | "split":t}"#, add_vertex),
         spec("masks.removeVertex", "Delete Mask Vertex", r#"{"clip":id?,"effect":index|id?,"mask":n?,"vertex":n}"#, remove_vertex),
         spec(
             "masks.track",
@@ -251,6 +251,16 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn remove(s: &mut Session, p: &Value) -> Result<Value> {
+    // a mask that is named must be readable: an unreadable name never deletes the selected mask
+    if p.get("clip").is_some_and(|v| !v.is_u64()) {
+        return Err(bad("masks.remove", "`clip` must be an integer clip id"));
+    }
+    if p.get("effect").is_some_and(|v| !v.is_u64() && !v.is_string()) {
+        return Err(bad("masks.remove", "`effect` must be an effect index or id"));
+    }
+    if p.get("mask").is_some_and(|v| !v.is_u64()) {
+        return Err(bad("masks.remove", "`mask` must be a mask index"));
+    }
     let clip = target_clip(s, p)?;
     let sel = s.state.selected_mask;
     let eff = p.get("effect").cloned();
@@ -399,13 +409,59 @@ fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// Split in clip space at the overlay's curve parameter. Applying the same linear
+/// construction to every key preserves interpolated curves without adding a key.
+fn split_segment(value: &mut ParamValue, after: usize, t: f64, animated: bool) -> Result<()> {
+    let ParamValue::Path(path) = value else {
+        return Err(bad("masks.addVertex", "expected a mask path"));
+    };
+    let n = path.vertices.len();
+    if n < 2 || after >= n || (!path.closed && after == n - 1) {
+        return Err(bad("masks.addVertex", "no such mask segment"));
+    }
+    let next = (after + 1) % n;
+    let (a, b) = (path.vertices[after], path.vertices[next]);
+    let (p, q) = (a.p + a.t_out, b.p + b.t_in);
+    // Keep unanimated polygon edges handle-free. Animated edges may be curved at
+    // another key, so their controls must interpolate with the same subdivision.
+    let vertex = if !animated && a.t_out == Vec2::ZERO && b.t_in == Vec2::ZERO {
+        MaskVertex::corner(filmcraft_project::mask::cubic(a.p, p, q, b.p, t))
+    } else {
+        let (ab, bc, cd) = (a.p.lerp(p, t), p.lerp(q, t), q.lerp(b.p, t));
+        let (left, right) = (ab.lerp(bc, t), bc.lerp(cd, t));
+        let point = left.lerp(right, t);
+        path.vertices[after].t_out = ab - a.p;
+        path.vertices[next].t_in = cd - b.p;
+        MaskVertex { p: point, t_in: left - point, t_out: right - point }
+    };
+    path.vertices.insert(after + 1, vertex);
+    Ok(())
+}
+
 fn add_vertex(s: &mut Session, p: &Value) -> Result<Value> {
-    let after = u64_p(p, "after").ok_or_else(|| bad("masks.addVertex", "need `after`"))? as usize;
+    let after = u64_p(p, "after").and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad("masks.addVertex", "need `after`"))?;
+    if let Some(split) = p.get("split") {
+        let t = split.as_f64().filter(|t| *t > 0.0 && *t < 1.0).ok_or_else(|| bad("masks.addVertex", "need 0 < split < 1"))?;
+        if p.get("at").is_some() {
+            return Err(bad("masks.addVertex", "specify either at or split"));
+        }
+        edit_mask(s, p, "Add Mask Vertex", move |m, _| {
+            if m.path.is_animated() {
+                for key in &mut m.path.keyframes {
+                    split_segment(&mut key.value, after, t, true)?;
+                }
+            } else {
+                split_segment(&mut m.path.value, after, t, false)?;
+            }
+            Ok(())
+        })?;
+        return Ok(Value::Null);
+    }
     let at = p.get("at").and_then(pt).ok_or_else(|| bad("masks.addVertex", "need `at`"))?;
     edit_mask(s, p, "Add Mask Vertex", move |m, t| {
         let n = m.path_at(t).vertices.len();
         // clamp against the length before any insertion, so the index stays valid in the grown path
-        let i = (after + 1).min(n);
+        let i = after.saturating_add(1).min(n);
         if m.path.is_animated() && m.path.keyframes.len() > 1 {
             if n == 0 {
                 return Err(bad("masks.addVertex", "the animated mask path has no vertices to insert after"));
@@ -581,9 +637,12 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The parameter a keyframe / setParam command addresses: a mask parameter when `mask` is given.
+/// An effect's own parameter must be declared on its definition, so a hidden flag such as
+/// `reference_sign` can't be set or keyframed.
 pub(crate) fn target_param<'a>(e: &'a mut EffectInstance, p: &Value, pid: &str) -> Option<&'a mut filmcraft_project::Param> {
     match u64_p(p, "mask") {
         Some(mi) => e.masks.get_mut(mi as usize)?.param_mut(pid),
+        None if e.def().is_some_and(|d| d.param(pid).is_none()) => None,
         None => e.params.get_mut(pid),
     }
 }
@@ -728,7 +787,7 @@ fn track(s: &mut Session, p: &Value) -> Result<Value> {
         run();
         poll(s);
     } else {
-        std::thread::Builder::new().name("filmcraft-mask-track".into()).spawn(run).map_err(|e| EngineError::Other(e.to_string()))?;
+        crate::export_tools::spawn_job(s, id, "filmcraft-mask-track", run)?;
     }
     let st = s.jobs.iter().find(|j| j.id == id).map(crate::Job::to_json).unwrap_or(Value::Null);
     Ok(json!({"job": id, "frames": steps, "status": st}))
