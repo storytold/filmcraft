@@ -1421,6 +1421,7 @@ fn validate_completed_imports(
 
 /// Import one path: project, prepared interchange, image sequence, or a media/caption/interchange/
 /// preset file read through the host's reader or handed over whole.
+#[allow(clippy::too_many_arguments)]
 fn import_one_path(
     s: &mut Session,
     path: &str,
