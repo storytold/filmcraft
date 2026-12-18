@@ -52,7 +52,7 @@ pub const LANGUAGES: &[(&str, &str)] = &[
 ];
 
 // Shared and app catalogs plus unchanged local app fallback rows, generated from the optional
-/// CRAFT_I18N_DIR provider input at build time.
+// CRAFT_I18N_DIR provider input at build time.
 include!(concat!(env!("OUT_DIR"), "/i18n_catalogs.rs"));
 
 /// The app's translations, built on first use; a locale craft-i18n cannot use is logged and its
