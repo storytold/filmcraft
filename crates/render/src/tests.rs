@@ -526,6 +526,74 @@ impl MediaSource for ResidentThenLost {
 }
 
 #[test]
+fn resident_inputs_overlap_the_previous_view_wait_and_join_before_drawing() {
+    use filmcraft_frame::{Nv12Surface, PixelData};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Mutex, mpsc};
+
+    #[derive(Debug)]
+    struct View(mpsc::Sender<usize>, usize);
+    impl Nv12Surface for View {
+        fn textures(&self) -> &dyn std::any::Any {
+            assert!(filmcraft_frame::wants_resident_nv12());
+            self.0.send(self.1).unwrap();
+            &()
+        }
+        fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
+            panic!("planning must not download resident inputs")
+        }
+    }
+
+    struct Camera {
+        source: SharedSource,
+        requested: AtomicUsize,
+        ready: mpsc::Sender<usize>,
+        views: Mutex<mpsc::Receiver<usize>>,
+    }
+    impl MediaSource for Camera {
+        fn info(&self) -> &filmcraft_media::MediaInfo {
+            self.source.info()
+        }
+        fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+            assert!(filmcraft_frame::deferring_nv12_views());
+            let i = self.requested.fetch_add(1, Ordering::Relaxed);
+            if i == 1 {
+                // A serial planner could never resolve the first view during
+                // this decode. A timeout only guards against a deadlock.
+                assert_eq!(self.views.lock().unwrap().recv_timeout(std::time::Duration::from_secs(10)).unwrap(), 0);
+            }
+            let data = PixelData::Nv12(Arc::new(View(self.ready.clone(), i)));
+            Ok(Arc::new(VideoFrame { data, ..(*self.source.video_frame(req)?).clone() }))
+        }
+        fn audio(&self, _: i64, _: usize, _: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            unreachable!()
+        }
+    }
+
+    let (mut p, red, _, seq, mut map) = setup();
+    let (ready, views) = mpsc::channel();
+    let camera = Arc::new(Camera { source: map.0[&red].clone(), requested: AtomicUsize::new(0), ready, views: Mutex::new(views) });
+    map.0.insert(red, camera.clone());
+    place(&mut p, seq, 0, red, 0, 48);
+    let id = place(&mut p, seq, 1, red, 0, 48);
+    let (_, top) = p.sequence_mut(seq).unwrap().find_item_mut(id).unwrap();
+    top.effect_mut("opacity").unwrap().params.get_mut("opacity").unwrap().value = ParamValue::Float(50.0);
+    rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap().install(|| {
+        let caps = plan::DeviceCaps { resident_nv12: true, ..plan::DeviceCaps::ALL };
+        let draw = || plan::plan_frame(&p, seq, Tick::ZERO, RenderOptions::default(), caps, &map);
+        let plan::FramePlan::Layers { layers, .. } = draw() else { panic!("GPU layers expected") };
+        assert_eq!(layers.len(), 2);
+        assert_eq!(camera.views.lock().unwrap().try_recv().unwrap(), 1, "the last view is ready at return");
+
+        filmcraft_frame::with_deferred_nv12_views(draw);
+        assert!(camera.views.lock().unwrap().try_recv().is_err(), "the caller owns deferred imports");
+        let before = camera.requested.load(Ordering::Relaxed);
+        filmcraft_media::cancel::with_cancel(&Arc::new(AtomicBool::new(true)), draw);
+        assert_eq!(camera.requested.load(Ordering::Relaxed), before);
+    });
+}
+
+#[test]
 fn a_resident_picture_that_cannot_be_downloaded_is_decoded_again_on_the_cpu() {
     let (mut p, red, _ocean, seq, mut map) = setup();
     let matte = GeneratorSource::new(Generator::ColorMatte { color: [0.0, 0.0, 0.0, 1.0] }, 320, 180, FrameRate::FPS_24, Tick(10 * TICKS_PER_SECOND));

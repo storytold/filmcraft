@@ -285,7 +285,10 @@ pub fn plan_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOption
         return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
     }
     let mut layers = PlanStack::default();
-    push_tracks(Scene { project, seq, t, opts, caps, sources, nest: 0 }, &mut layers);
+    // A caller already batching views (interactive playback) owns those waits.
+    let pending = (caps.resident_nv12 && !filmcraft_media::cancel::draft() && !filmcraft_frame::deferring_nv12_views() && rayon::current_num_threads() > 1)
+        .then(PendingView::default);
+    push_tracks(Scene { project, seq, t, opts, caps, sources, nest: 0, pending: pending.as_ref() }, &mut layers);
     if layers.exhausted || layers.cpu_only {
         return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
     }
@@ -301,6 +304,9 @@ pub fn plan_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOption
     }
     if layers.exhausted {
         return FramePlan::Image(crate::render_sequence(project, seq_id, t, opts, sources));
+    }
+    if let Some(view) = pending.and_then(|pending| pending.0.take()) {
+        PendingView::resolve(view);
     }
     layers.finish(w, h)
 }
@@ -440,7 +446,8 @@ fn push_tracks(sc: Scene, layers: &mut PlanStack) {
     let mut first = 0;
     for (index, item) in crate::cover_candidates(project, seq, t, opts).take(MAX_PLAN_LAYERS.saturating_sub(layers.layer_count())) {
         let mt = item.effect_time_at(t);
-        let layer = plan_leaf(sc, item, mt, 1.0, Blend::Normal, 1.0);
+        // The coverage decision needs confirmed views before it can skip any tracks.
+        let layer = plan_leaf(Scene { pending: None, ..sc }, item, mt, 1.0, Blend::Normal, 1.0);
         let covers = layer.as_ref().is_some_and(|layer| hides_background(layer, w, h, sc.caps));
         resolved.push((index, layer));
         if covers {
@@ -552,6 +559,32 @@ fn nest_is_plain(project: &Project, seq: &Sequence, nested: &Sequence, ft: Tick,
         })
 }
 
+/// One visible input can wait for its producer while the next is decoded.
+/// The helper only sees the previous surface, after the source released its
+/// decoder lock. It never requests a frame or takes another renderer.
+#[derive(Default)]
+struct PendingView(std::cell::Cell<Option<Arc<dyn filmcraft_frame::Nv12Surface>>>);
+
+impl PendingView {
+    fn resolve(view: Arc<dyn filmcraft_frame::Nv12Surface>) {
+        if !filmcraft_media::cancel::cancelled() {
+            filmcraft_frame::with_resident_nv12(true, || {
+                let _ = view.textures();
+            });
+        }
+    }
+
+    fn decode<T>(&self, read: impl FnOnce() -> T) -> T {
+        let decode = || filmcraft_frame::with_deferred_nv12_views(read);
+        let Some(previous) = self.0.take() else { return decode() };
+        let context = filmcraft_media::cancel::Context::current();
+        rayon::in_place_scope(|scope| {
+            scope.spawn(move |_| context.run(|| Self::resolve(previous)));
+            decode()
+        })
+    }
+}
+
 /// What a layer is pushed against: the sequence at time `t`, how it is rendered, what the
 /// compositing device runs and how many nests were followed to reach it.
 #[derive(Clone, Copy)]
@@ -563,6 +596,7 @@ struct Scene<'a> {
     caps: DeviceCaps,
     sources: &'a dyn SourceProvider,
     nest: u32,
+    pending: Option<&'a PendingView>,
 }
 
 /// Push the layer(s) of `item` and report whether it has a clip image. A wholly transparent
@@ -640,6 +674,11 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         return true;
     }
     let Some(layer) = plan_leaf(sc, item, mt, op, bl, extra_opacity) else { return false };
+    if let Some(pending) = sc.pending
+        && let filmcraft_frame::PixelData::Nv12(surface) = &layer.frame.data
+    {
+        pending.0.set(Some(surface.clone()));
+    }
     out.push(layer);
     true
 }
@@ -766,7 +805,13 @@ fn plan_leaf(sc: Scene, item: &TrackItem, mt: Tick, op: f32, bl: Blend, extra_op
         // layer's matrix or its effect stage: turning a 4K frame on the CPU is too slow to play (#3467).
         let resident = caps.resident_nv12 && !filmcraft_media::cancel::draft();
         let request = FrameRequest { time, scale: want };
-        let (frame, turns) = filmcraft_frame::with_resident_nv12(resident, || src.video_frame_unturned(request)).ok()?;
+        let read = || filmcraft_frame::with_resident_nv12(resident, || src.video_frame_unturned(request));
+        let (frame, turns) = match sc.pending {
+            Some(_) if filmcraft_media::cancel::cancelled() => return None,
+            Some(pending) => pending.decode(read),
+            None => read(),
+        }
+        .ok()?;
         let frame = recoverable(frame, &src, request, turns);
         let upright = |f: &VideoFrame| if turns % 2 == 1 { (f.height, f.width) } else { (f.width, f.height) };
         let cs = crate::colorman::source_space(project, item.item, &frame);
