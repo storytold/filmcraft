@@ -1,4 +1,5 @@
 //! One pending setup at a time. The UI only polls and cancels.
+use crate::link::OpenError;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -8,16 +9,19 @@ use std::sync::{
 pub(super) enum Progress<T> {
     Pending,
     Superseded,
-    Complete(Result<T, String>),
+    Complete(Result<T, OpenError>),
 }
 
 pub(super) struct Opening<T> {
-    reply: mpsc::Receiver<Result<T, String>>,
+    reply: mpsc::Receiver<Result<T, OpenError>>,
     cancelled: Arc<AtomicBool>,
 }
 
 impl<T: Send + 'static> Opening<T> {
-    pub(super) fn start(work: impl FnOnce(&AtomicBool) -> Result<T, String> + Send + 'static, wake: impl FnOnce() + Send + 'static) -> std::io::Result<Self> {
+    pub(super) fn start(
+        work: impl FnOnce(&AtomicBool) -> Result<T, OpenError> + Send + 'static,
+        wake: impl FnOnce() + Send + 'static,
+    ) -> std::io::Result<Self> {
         let (send, reply) = mpsc::sync_channel(1);
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = cancelled.clone();
@@ -38,7 +42,7 @@ impl<T: Send + 'static> Opening<T> {
         }
         let reply = match self.reply.try_recv() {
             Ok(reply) => reply,
-            Err(mpsc::TryRecvError::Disconnected) => Err("preview setup interrupted".into()),
+            Err(mpsc::TryRecvError::Disconnected) => Err(OpenError::Failed("preview setup interrupted".into())),
             Err(mpsc::TryRecvError::Empty) => return Progress::Pending,
         };
         // A restart can race the response, including after the worker sent

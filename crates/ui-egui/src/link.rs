@@ -3,6 +3,28 @@
 use eframe::wgpu;
 use std::time::{Duration, Instant};
 
+/// Only a temporary handoff refusal can be retried after export. Invalid
+/// projects, device failures and cancellation must not start a retry loop.
+#[derive(Debug)]
+pub enum OpenError {
+    Busy(String),
+    Failed(String),
+}
+
+impl From<String> for OpenError {
+    fn from(reason: String) -> Self {
+        Self::Failed(reason)
+    }
+}
+
+impl OpenError {
+    pub fn message(self) -> String {
+        match self {
+            Self::Busy(s) | Self::Failed(s) => s,
+        }
+    }
+}
+
 pub type Client = Box<dyn Lane>;
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 /// Request sent, renderer replied, GPU work submitted.

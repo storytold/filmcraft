@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod lane;
 mod provider;
+use filmcraft::link::OpenError;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -16,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn connect(request: filmcraft::link::Request<'_>) -> Result<Vec<filmcraft::link::Client>, String> {
+fn connect(request: filmcraft::link::Request<'_>) -> Result<Vec<filmcraft::link::Client>, OpenError> {
     use craft_gpu_link::budget::{Buffers, RendererMemory};
     use craft_gpu_link::{Client, Host, Source};
     use filmcraft::link::{Operation, Source as Input};
@@ -35,6 +36,7 @@ fn connect(request: filmcraft::link::Request<'_>) -> Result<Vec<filmcraft::link:
     // The scene is already open. Recheck only admission, before the client
     // allocates any shared images. Startup must never wait for a handoff.
     let background = !matches!(request.operation, Operation::Preview);
+    let busy = std::cell::Cell::new(false);
     let reserve = |frame, buffers: Buffers, export: bool, double: bool| {
         admit_link(
             background,
@@ -57,6 +59,10 @@ fn connect(request: filmcraft::link::Request<'_>) -> Result<Vec<filmcraft::link:
                 request.device.poll(wgpu::PollType::Poll).map(|_| ()).map_err(|e| e.to_string())
             },
         )
+        .map_err(|error| {
+            busy.set(matches!(error, OpenError::Busy(_)));
+            error.message()
+        })
     };
     let pair = |(frame, allocation), export: bool, double: bool| {
         let double = double && (export || std::env::var("FILMCRAFT_LINK_PREVIEW_SLOTS").as_deref() != Ok("1"));
@@ -73,7 +79,7 @@ fn connect(request: filmcraft::link::Request<'_>) -> Result<Vec<filmcraft::link:
             reserve(frame, Buffers::ParallelForeground { frame }, true, true)
         }),
     }
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| if busy.get() { OpenError::Busy(error.to_string()) } else { OpenError::Failed(error.to_string()) })?;
     Ok(lanes.into_iter().map(lane::wrap).collect())
 }
 
@@ -114,22 +120,25 @@ fn admit_link<T>(
     cancelled: &dyn Fn() -> bool,
     mut attempt: impl FnMut(&mut bool) -> Result<T, String>,
     mut progress: impl FnMut(bool) -> Result<(), String>,
-) -> Result<T, String> {
+) -> Result<T, OpenError> {
     let started = std::time::Instant::now();
     let mut retries = 0;
     let mut waiting = None;
     let outcome = loop {
         if cancelled() {
-            break Err("linked setup cancelled".into());
+            break Err(OpenError::Failed("linked setup cancelled".into()));
         }
         let mut blocked = false;
         let result = attempt(&mut blocked);
-        if result.is_ok() || !blocked || !background || retries >= 100 || started.elapsed() >= std::time::Duration::from_secs(1) {
-            break result;
+        if result.is_ok() || !blocked || !background {
+            break result.map_err(OpenError::Failed);
+        }
+        if retries >= 100 || started.elapsed() >= std::time::Duration::from_secs(1) {
+            break result.map_err(OpenError::Busy);
         }
         waiting.get_or_insert_with(std::time::Instant::now);
         if let Err(error) = progress(retries > 0) {
-            break Err(error);
+            break Err(OpenError::Failed(error));
         }
         retries += 1;
     };
@@ -183,6 +192,17 @@ fn export_can_reclaim_unmeasured_preview_memory_only_after_the_last_reader() {
     assert_eq!(lanes, 1);
     drop(output);
     assert!(oversized(&mut false).is_err());
+}
+
+#[test]
+fn only_temporary_budget_pressure_can_schedule_a_preview_retry() {
+    let refusal = |blocked: &mut bool| -> Result<(), String> {
+        *blocked = true;
+        Err("insufficient memory".into())
+    };
+    assert!(matches!(admit_link(true, &|| false, refusal, |_| Ok(())), Err(OpenError::Busy(_))));
+    assert!(matches!(admit_link(false, &|| false, refusal, |_| Ok(())), Err(OpenError::Failed(_))));
+    assert!(matches!(admit_link(true, &|| false, refusal, |_| Err("device lost".into())), Err(OpenError::Failed(_))));
 }
 
 #[test]

@@ -234,13 +234,14 @@ impl Session {
         self.lanes.iter().filter_map(|l| l.pending.as_ref()).chain(&self.ready.pictures)
     }
 }
-type OpenJob = Box<dyn FnOnce(&AtomicBool) -> Connection + Send>;
+type OpenJob = Box<dyn FnOnce(&AtomicBool) -> Result<(Vec<Client>, PathBuf), link::OpenError> + Send>;
 type Reopen = fn() -> Option<OpenJob>;
 #[derive(Default)]
 pub(crate) struct Preview {
     reopen: Option<Reopen>,
     opening: Option<resume::Opening<Session>>,
     suspended: bool,
+    retry_after: Option<Instant>,
     pauses: u64,
     resumes: u64,
     session: Option<Session>,
@@ -402,6 +403,9 @@ impl FilmcraftApp {
     pub(crate) fn prioritize_export(&mut self, exporting: bool, ctx: &egui::Context) {
         let Some(g) = self.gpu.as_mut() else { return };
         let Some(reopen) = g.link.reopen else { return };
+        if exporting {
+            g.link.retry_after = None;
+        }
         if exporting && !g.link.suspended {
             g.link.suspended = true;
             self.frames.stop_prefetch();
@@ -441,21 +445,40 @@ impl FilmcraftApp {
             if exporting {
                 return;
             }
+            if let Some(deadline) = g.link.retry_after.take()
+                && let Some(delay) = deadline.checked_duration_since(Instant::now())
+            {
+                g.link.retry_after = Some(deadline);
+                ctx.request_repaint_after(delay);
+                return;
+            }
             let Some(work) = reopen() else {
                 // A background export still holds the session lock.
                 ctx.request_repaint_after(Duration::from_millis(50));
                 return;
             };
             let wake = ctx.clone();
-            match resume::Opening::start(move |cancelled| work(cancelled).and_then(Session::open), move || wake.request_repaint()) {
+            match resume::Opening::start(
+                move |cancelled| work(cancelled).and_then(|connection| Session::open(connection).map_err(Into::into)),
+                move || wake.request_repaint(),
+            ) {
                 Ok(opening) => {
                     g.link.opening = Some(opening);
                     ctx.request_repaint_after(Duration::from_millis(200));
                     return;
                 }
-                Err(error) => Err(error.to_string()),
+                Err(error) => Err(link::OpenError::Failed(error.to_string())),
             }
         };
+        if matches!(result, Err(link::OpenError::Busy(_))) {
+            // Keep the last complete texture. At most one background opener
+            // exists, with a pause between bounded admission attempts.
+            let delay = Duration::from_millis(500);
+            g.link.retry_after = Instant::now().checked_add(delay);
+            ctx.request_repaint_after(delay);
+            return;
+        }
+        let result = result.map_err(link::OpenError::message);
         g.link.suspended = false;
         g.last_key = None;
         g.link.shown_revision = 0;

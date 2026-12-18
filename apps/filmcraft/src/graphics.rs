@@ -171,7 +171,7 @@ pub fn linked_preview(options: &mut eframe::NativeOptions, mode: Mode, requested
         let worker = if requested.is_none() { std::env::var_os("FILMCRAFT_LINK_WORKER").map(Into::into) } else { None };
         let (device, queue) = open_link_device(&adapter, &desc)?;
         let host = Host { device: device.clone(), queue: queue.clone(), adapter: adapter.clone(), budget: selected, worker, connect };
-        let clients = host.open(&project, Operation::Preview, &|| false)?;
+        let clients = host.open(&project, Operation::Preview, &|| false).map_err(crate::link::OpenError::message)?;
         #[cfg(windows)]
         if let Some(luid) = luid {
             filmcraft_platform::media_foundation::select_video_adapter(luid)?;
