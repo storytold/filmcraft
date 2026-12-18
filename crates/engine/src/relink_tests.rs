@@ -2,8 +2,9 @@
 //! relinking one file finds the others by folder remap, fingerprint mismatches are refused,
 //! Make Offline, folder search and undo.
 
+use filmcraft_geom::Vec2;
 use filmcraft_media::DemoScene;
-use filmcraft_project::ItemId;
+use filmcraft_project::{ItemId, Mask, MaskPath, ParamValue, find_effect};
 use filmcraft_render::offline::{OfflineReason, slate_rgba8};
 use filmcraft_time::FrameRate;
 use serde_json::json;
@@ -48,6 +49,69 @@ fn identity_and_remap_helpers() {
     assert_eq!(derive_remap(r"D:\proj\media\a.mov", "/Volumes/D/proj/media/a.mov"), Some(("D:".into(), "/Volumes/D".into())));
     assert_eq!(apply_remap(r"D:\proj\media\b.mov", "D:", "/Volumes/D").as_deref(), Some("/Volumes/D/proj/media/b.mov"));
     assert_eq!(apply_remap("/Volumes/AB/x.mov", "/Volumes/A", "/x"), None, "prefix must end at a separator");
+}
+
+#[test]
+fn relink_rescales_source_points_and_masks_and_undo_restores_them() {
+    let root = tmp_dir("relink-source-space-geometry");
+    std::fs::create_dir_all(&root).unwrap();
+    let old = root.join("old.mov");
+    let new = root.join("new.mov");
+    make_movie(&old, DemoScene::Aurora, W, H, 12);
+    make_movie(&new, DemoScene::Aurora, W * 2, H * 2, 12);
+    let (mut s, items, seq) = session_with(&[&old]);
+    let clip = &mut std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().video_tracks[0].items[0];
+    let motion = clip.effect_mut("motion").unwrap();
+    motion.param_mut("anchor").unwrap().value = ParamValue::Vec2(Vec2::new(40.0, 20.0));
+    motion.param_mut("position").unwrap().value = ParamValue::Vec2(Vec2::new(77.0, 55.0));
+    motion.param_mut("scale").unwrap().value = ParamValue::Float(1.25);
+    let mut transform = find_effect("transform").unwrap().instance();
+    transform.param_mut("position").unwrap().value = ParamValue::Vec2(Vec2::new(45.0, 35.0));
+    transform.param_mut("position").unwrap().put_keyframe(filmcraft_time::Tick(1), ParamValue::Vec2(Vec2::new(25.0, 15.0)));
+    transform.param_mut("anchor").unwrap().value = ParamValue::Vec2(Vec2::new(60.0, 30.0));
+    transform.masks.push(Mask::new("transform mask", MaskPath::rect(10.0, 10.0, 30.0, 30.0)));
+    clip.effects.push(transform);
+    let mut spherize = find_effect("spherize").unwrap().instance();
+    spherize.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(50.0, 25.0));
+    spherize.param_mut("center").unwrap().put_keyframe(filmcraft_time::Tick(1), ParamValue::Vec2(Vec2::new(25.0, 15.0)));
+    let mut mask = Mask::new("animated mask", MaskPath::rect(10.0, 20.0, 40.0, 60.0));
+    mask.path.put_keyframe(filmcraft_time::Tick(1), ParamValue::Path(MaskPath::rect(20.0, 30.0, 50.0, 70.0)));
+    mask.feather.value = ParamValue::Float(8.0);
+    mask.expansion.value = ParamValue::Float(-4.0);
+    spherize.masks.push(mask);
+    clip.effects.push(spherize);
+
+    s.execute("media.relink", json!({"item": items[0].0, "path": new.to_string_lossy(), "force": true, "relinkOthers": false})).unwrap();
+    let clip = &s.project.sequence(seq).unwrap().video_tracks[0].items[0];
+    let motion = clip.effect("motion").unwrap();
+    assert_eq!(motion.param("anchor").unwrap().value, ParamValue::Vec2(Vec2::new(80.0, 40.0)));
+    assert_eq!(motion.param("position").unwrap().value, ParamValue::Vec2(Vec2::new(77.0, 55.0)));
+    assert_eq!(motion.param("scale").unwrap().value, ParamValue::Float(1.25));
+    let transform = clip.effect("transform").unwrap();
+    assert_eq!(transform.param("position").unwrap().value, ParamValue::Vec2(Vec2::new(90.0, 70.0)));
+    assert_eq!(transform.param("position").unwrap().keyframes[0].value, ParamValue::Vec2(Vec2::new(50.0, 30.0)));
+    assert_eq!(transform.param("anchor").unwrap().value, ParamValue::Vec2(Vec2::new(120.0, 60.0)));
+    assert_eq!(transform.masks[0].path.value, ParamValue::Path(MaskPath::rect(20.0, 20.0, 60.0, 60.0)));
+    let spherize = clip.effect("spherize").unwrap();
+    assert_eq!(spherize.param("center").unwrap().value, ParamValue::Vec2(Vec2::new(100.0, 50.0)));
+    assert_eq!(spherize.param("center").unwrap().keyframes[0].value, ParamValue::Vec2(Vec2::new(50.0, 30.0)));
+    assert_eq!(spherize.masks[0].path.value, ParamValue::Path(MaskPath::rect(20.0, 40.0, 80.0, 120.0)));
+    assert_eq!(spherize.masks[0].path.keyframes[0].value, ParamValue::Path(MaskPath::rect(40.0, 60.0, 100.0, 140.0)));
+    assert_eq!(spherize.masks[0].feather.value, ParamValue::Float(16.0));
+    assert_eq!(spherize.masks[0].expansion.value, ParamValue::Float(-8.0));
+    s.execute("edit.undo", json!({})).unwrap();
+    let clip = &s.project.sequence(seq).unwrap().video_tracks[0].items[0];
+    let motion = clip.effect("motion").unwrap();
+    assert_eq!(motion.param("anchor").unwrap().value, ParamValue::Vec2(Vec2::new(40.0, 20.0)));
+    assert_eq!(motion.param("position").unwrap().value, ParamValue::Vec2(Vec2::new(77.0, 55.0)));
+    assert_eq!(motion.param("scale").unwrap().value, ParamValue::Float(1.25));
+    let transform = clip.effect("transform").unwrap();
+    assert_eq!(transform.param("position").unwrap().value, ParamValue::Vec2(Vec2::new(45.0, 35.0)));
+    assert_eq!(transform.param("position").unwrap().keyframes[0].value, ParamValue::Vec2(Vec2::new(25.0, 15.0)));
+    assert_eq!(transform.param("anchor").unwrap().value, ParamValue::Vec2(Vec2::new(60.0, 30.0)));
+    assert_eq!(transform.masks[0].path.value, ParamValue::Path(MaskPath::rect(10.0, 10.0, 30.0, 30.0)));
+    assert_eq!(clip.effect("spherize").unwrap().param("center").unwrap().value, ParamValue::Vec2(Vec2::new(50.0, 25.0)));
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

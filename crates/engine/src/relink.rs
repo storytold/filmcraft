@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use filmcraft_geom::Vec2;
 use filmcraft_media::MediaInfo;
-use filmcraft_project::{ClipId, FileRecord, ItemId, ItemKind, MediaIdentity, MediaRef, ParamValue, Project};
+use filmcraft_project::{ClipId, FileRecord, ItemId, ItemKind, Mask, MediaIdentity, MediaRef, Param, ParamKind, ParamValue, Project};
 use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -364,13 +364,41 @@ struct Plan {
     cand: Candidate,
 }
 
-/// Keep Motion's Anchor Point on the same spot of the picture when media item `item` changes size
-/// from `from` to `to`. The anchor is measured in source pixels, so a number left as it was would
-/// pin another spot of the new picture to Position: the centre of a 960×540 proxy, (480, 270), is
-/// the top-left quarter of its 1920×1080 original. Scales the static value and every keyframe, in
-/// every clip that shows `item` (through subclips too). An "auto" (NaN) anchor stays auto.
-/// Position (sequence pixels) and Scale (relative to the source) do not depend on the source size
-/// and are left as they are.
+fn rescale_point_param(param: &mut Param, sx: f64, sy: f64) {
+    param.map_values(|value| match value {
+        ParamValue::Vec2(point) => ParamValue::Vec2(Vec2::new(point.x * sx, point.y * sy)),
+        other => other,
+    });
+}
+
+fn rescale_mask(mask: &mut Mask, sx: f64, sy: f64) {
+    mask.path.map_values(|value| match value {
+        ParamValue::Path(mut path) => {
+            for vertex in &mut path.vertices {
+                vertex.p = Vec2::new(vertex.p.x * sx, vertex.p.y * sy);
+                vertex.t_in = Vec2::new(vertex.t_in.x * sx, vertex.t_in.y * sy);
+                vertex.t_out = Vec2::new(vertex.t_out.x * sx, vertex.t_out.y * sy);
+            }
+            ParamValue::Path(path)
+        }
+        other => other,
+    });
+    // The renderer expresses feather and expansion as scalar clip pixels and applies its
+    // width-derived mask scale. Preserve that established scalar convention on nonuniform relinks.
+    for param in [&mut mask.feather, &mut mask.expansion] {
+        param.map_values(|value| match value {
+            ParamValue::Float(value) => ParamValue::Float(value * sx),
+            other => other,
+        });
+    }
+}
+
+/// Keep source-space effect geometry in the same relative place and size when media item `item`
+/// changes dimensions. Motion Anchor and registered standard-effect Point parameters are source
+/// pixels; Motion Position is sequence-space and Scale is relative, so neither changes. Mask path
+/// geometry scales per axis. Scalar mask feather/expansion follow the renderer's width-derived
+/// clip-pixel scale. Static values and all keyframes are transformed in every clip showing the
+/// media, including subclips. Auto (NaN) points remain auto.
 fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32, u32)) {
     if from == to || from.0 == 0 || from.1 == 0 || to.0 == 0 || to.1 == 0 {
         return;
@@ -383,10 +411,25 @@ fn rescale_anchors(proj: &mut Project, item: ItemId, from: (u32, u32), to: (u32,
         let Some(q) = proj.sequence_mut(seq) else { continue };
         for clip in q.video_tracks.iter_mut().flat_map(|t| t.items.iter_mut()).filter(|c| shows.contains(&c.item)) {
             if let Some(anchor) = clip.effect_mut("motion").and_then(|m| m.param_mut("anchor")) {
-                anchor.map_values(|v| match v {
-                    ParamValue::Vec2(v) => ParamValue::Vec2(Vec2::new(v.x * tw / fw, v.y * th / fh)),
-                    other => other,
-                });
+                rescale_point_param(anchor, tw / fw, th / fh);
+            }
+            for effect in &mut clip.effects {
+                // Registered standard-effect points use source-pixel coordinates. Motion is
+                // handled above for Anchor only; its Position is sequence-space and its Scale is
+                // relative, so neither belongs in this generic pass.
+                if effect.effect != "motion"
+                    && !filmcraft_project::graphic::is_layer(effect)
+                    && let Some(def) = effect.def().filter(|def| !def.intrinsic)
+                {
+                    for param_def in def.params.iter().filter(|p| matches!(p.kind, ParamKind::Point)) {
+                        if let Some(param) = effect.param_mut(param_def.id) {
+                            rescale_point_param(param, tw / fw, th / fh);
+                        }
+                    }
+                }
+                for mask in &mut effect.masks {
+                    rescale_mask(mask, tw / fw, th / fh);
+                }
             }
         }
     }
@@ -1015,4 +1058,35 @@ pub fn on_open(s: &mut Session) -> usize {
         s.toast(format!("{missing} media file(s) are missing; File > Link Media… reconnects them"));
     }
     list.iter().filter(|m| m.status != "proxyStale").count()
+}
+
+#[cfg(test)]
+mod source_space_rescale_tests {
+    use super::{rescale_mask, rescale_point_param};
+    use filmcraft_geom::Vec2;
+    use filmcraft_project::{Mask, MaskPath, MaskVertex, Param, ParamValue};
+    use filmcraft_time::Tick;
+
+    #[test]
+    fn source_points_and_animated_mask_geometry_follow_nonuniform_source_resize() {
+        let mut point = Param::new(ParamValue::Vec2(Vec2::new(480.0, 270.0)));
+        point.put_keyframe(Tick(1), ParamValue::Vec2(Vec2::new(240.0, 135.0)));
+        rescale_point_param(&mut point, 2.0, 1.5);
+        assert_eq!(point.value, ParamValue::Vec2(Vec2::new(960.0, 405.0)));
+        assert_eq!(point.keyframes[0].value, ParamValue::Vec2(Vec2::new(480.0, 202.5)));
+
+        let path = MaskPath { vertices: vec![MaskVertex { p: Vec2::new(10.0, 20.0), t_in: Vec2::new(2.0, 3.0), t_out: Vec2::new(4.0, 5.0) }], closed: false };
+        let mut mask = Mask::new("test", path.clone());
+        mask.path.put_keyframe(Tick(1), ParamValue::Path(path));
+        mask.feather.value = ParamValue::Float(8.0);
+        mask.expansion.value = ParamValue::Float(-4.0);
+        rescale_mask(&mut mask, 2.0, 1.5);
+        let ParamValue::Path(static_path) = &mask.path.value else { panic!("path value retained") };
+        assert_eq!(static_path.vertices[0].p, Vec2::new(20.0, 30.0));
+        assert_eq!(static_path.vertices[0].t_in, Vec2::new(4.0, 4.5));
+        let ParamValue::Path(animated_path) = &mask.path.keyframes[0].value else { panic!("keyframed path retained") };
+        assert_eq!(animated_path.vertices[0].t_out, Vec2::new(8.0, 7.5));
+        assert_eq!(mask.feather.value, ParamValue::Float(16.0));
+        assert_eq!(mask.expansion.value, ParamValue::Float(-8.0));
+    }
 }
