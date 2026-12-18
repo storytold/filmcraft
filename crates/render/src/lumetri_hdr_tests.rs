@@ -404,3 +404,17 @@ fn hsl_key_eyedroppers_read_hdr_colours_like_the_key() {
     let k = key_of(&e, w, &[red, grey]);
     assert!(k[0] > 0.99 && k[1] < 0.01, "{k:?}");
 }
+
+/// Remove leaves out a colour whose limit sits on the end of its range: after Set on grey, black or
+/// white, Saturation Min or a Luma limit is on its end ("no limit"), so Remove has to move it off.
+#[test]
+fn hsl_key_remove_leaves_out_greys_black_and_white() {
+    let w = WorkingSpace::Rec709;
+    for c in [[0.2, 0.2, 0.2], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]] {
+        let mut e = lumetri(&[]);
+        pick(&mut e, w, c, HslKeyPick::Set);
+        assert!(key_of(&e, w, &[c])[0] > 0.99, "{c:?} keyed after Set");
+        pick(&mut e, w, c, HslKeyPick::Remove);
+        assert!(key_of(&e, w, &[c])[0] < 0.01, "{c:?} out after Remove");
+    }
+}

@@ -648,6 +648,9 @@ fn hsl_key_color_pickers_set_add_and_remove_the_picked_point() {
         json!({"clip": clip.0, "mode": "set", "color": "red"}),
         json!({"clip": clip.0, "mode": "set", "color": [0.2, 1e300, 0.2]}),
         json!({"clip": clip.0, "mode": "set", "x": "left"}),
+        // a `clip` that is not a clip id is refused, not read as the selected clip
+        json!({"clip": "invalid", "mode": "set", "color": [0.2, 0.2, 0.2]}),
+        json!({"clip": {"id": clip.0}, "mode": "set", "color": [0.2, 0.2, 0.2]}),
     ] {
         assert!(s.execute("lumetri.hslKey", p.clone()).is_err(), "{p}");
     }
@@ -778,4 +781,25 @@ fn hsl_key_color_picker_refused_leaves_no_lumetri_behind() {
     assert_eq!(s.history.undo.len(), undo + 1, "one undo step for the first pick");
     assert_eq!(s.undo().as_deref(), Some("HSL Key Color"));
     assert_eq!(effects(&s), before, "Undo removes the key and the Lumetri it applied");
+}
+
+/// A mask on the Color Grading effect mixes the graded picture back towards the original after the
+/// key, so the pick samples the clip without it: a point outside the mask keys the graded colour.
+#[test]
+fn hsl_key_color_picker_samples_without_the_grades_own_mask() {
+    let mut s = demo();
+    let (clip, idx) = matte_clip_with_lumetri(&mut s, "#d06020");
+    s.execute("effects.setParam", json!({"clip": clip.0, "effect": idx, "param": "exposure", "value": 2.0})).unwrap();
+    let pick = |s: &mut Session| {
+        let r = s.execute("lumetri.hslKey", json!({"clip": clip.0, "mode": "set", "x": 0.8, "y": 0.8})).unwrap();
+        r["color"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect::<Vec<f64>>()
+    };
+    let unmasked = pick(&mut s);
+    s.execute("edit.undo", json!({})).unwrap();
+    // a small mask in the top left corner, away from the picked point
+    s.execute("masks.add", json!({"clip": clip.0, "effect": idx, "shape": "ellipse", "center": [100, 100], "size": [80, 80]})).unwrap();
+    let masked = pick(&mut s);
+    for (a, b) in masked.iter().zip(&unmasked) {
+        assert!((a - b).abs() < 1e-3, "the mask does not change the sample: {masked:?} vs {unmasked:?}");
+    }
 }

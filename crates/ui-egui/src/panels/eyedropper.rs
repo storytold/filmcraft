@@ -106,7 +106,9 @@ pub fn arm(app: &mut FilmcraftApp, target: Eyedropper) {
 fn sampling_key(seq: filmcraft_project::ItemId, frame: i64, revision: u64, armed: &Eyedropper) -> FrameKey {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    ("eyedropper", revision, armed.clip, armed.effect).hash(&mut hasher);
+    // a key pick's frame is graded up to HSL Secondary, a parameter pick's has the effect off
+    let key_pick = matches!(armed.fills, EyedropperFills::HslKey(_));
+    ("eyedropper", revision, armed.clip, armed.effect, key_pick).hash(&mut hasher);
     FrameKey { target: Target::Sequence(seq), frame, size: (EYEDROPPER_SCALE * 1000.0) as u32, revision: hasher.finish(), draft: false }
 }
 
@@ -143,18 +145,11 @@ pub fn prepare(app: &mut FilmcraftApp) {
             Some((asked, project)) if *asked == key => Arc::clone(project),
             _ => {
                 let mut project = (*app.session.project).clone();
-                if let Some(effect) = project
-                    .sequence_mut(seq)
-                    .and_then(|q| q.find_item_mut(filmcraft_project::ClipId(armed.clip)))
-                    .and_then(|(_, item)| item.effects.get_mut(armed.effect))
-                {
+                if let Some((_, item)) = project.sequence_mut(seq).and_then(|q| q.find_item_mut(filmcraft_project::ClipId(armed.clip))) {
                     if matches!(armed.fills, EyedropperFills::HslKey(_)) {
-                        // the key reads the clip with this Color Grading's grade up to HSL Secondary
-                        if let Some(on) = effect.params.get_mut("hsl_on") {
-                            on.value = filmcraft_project::ParamValue::Bool(false);
-                            on.keyframes.clear();
-                        }
-                    } else {
+                        // the ring shows what the key reads, as `lumetri.hslKey` samples it
+                        filmcraft_render::lumetri_hsl::key_probe(&mut item.effects, armed.effect);
+                    } else if let Some(effect) = item.effects.get_mut(armed.effect) {
                         effect.enabled = false;
                     }
                 }
@@ -296,6 +291,9 @@ mod tests {
         assert_ne!(sampling_key(seq, 10, 40, &armed(0)), sampling_key(seq, 10, 41, &armed(1)));
         assert_ne!(sampling_key(seq, 10, 40, &armed(0)), sampling_key(seq, 10, 40, &armed(1)));
         assert_eq!(sampling_key(seq, 10, 40, &armed(1)), sampling_key(seq, 10, 40, &armed(1)), "a repeated sample finds its frame");
+        // a key pick's frame (graded up to HSL Secondary) is not a parameter pick's (effect off)
+        let key = crate::state::Eyedropper { clip: 7, effect: 1, fills: crate::state::EyedropperFills::HslKey(filmcraft_render::lumetri_hsl::HslKeyPick::Set) };
+        assert_ne!(sampling_key(seq, 10, 40, &armed(1)), sampling_key(seq, 10, 40, &key));
     }
 
     #[test]

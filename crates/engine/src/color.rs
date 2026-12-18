@@ -224,6 +224,8 @@ pub(crate) fn lumetri_target(s: &Session, p: &Value, cmd: &str) -> Result<(ClipI
     let clip = match clip_p(p, "clip") {
         Some(c) if video(&c) => c,
         Some(_) => return Err(bad(cmd, "not a video clip")),
+        // a `clip` that is there but not a clip id is refused, not read as "the selection"
+        None if p.get("clip").is_some_and(|c| !c.is_null()) => return Err(bad(cmd, "`clip` must be a clip id")),
         None => {
             let sel: Vec<ClipId> = s.state.selection.iter().copied().filter(video).collect();
             sel.iter().copied().find(has).or(sel.first().copied()).ok_or_else(|| bad(cmd, "select a video clip"))?
@@ -659,27 +661,14 @@ fn hsl_key(s: &mut Session, p: &Value) -> Result<Value> {
     let c = match given {
         Some(c) => c,
         None => {
-            // the clip as the key sees it: this Color Grading without HSL Secondary and the
-            // sharpening after it, the standard effects after it switched off. The intrinsic ones
-            // stay: Motion places the picture where the Program monitor shows it, and Opacity never
-            // reaches the colour (masks only scale premultiplied alpha, which sample_linear divides
-            // out).
+            // the clip as the key sees it (`key_probe`); Opacity never reaches the colour (its
+            // masks only scale premultiplied alpha, which sample_linear divides out)
             let mut probe = (*s.project).clone();
             if let Some((_, pi)) = probe.sequence_mut(seq_id).and_then(|q| q.find_item_mut(clip)) {
                 if found.is_none() {
                     pi.effects.insert(at.min(pi.effects.len()), e.clone());
                 }
-                if let Some(pe) = pi.effects.get_mut(at) {
-                    pe.enabled = true;
-                    for (k, v) in [("hsl_on", ParamValue::Bool(false)), ("sharpen", ParamValue::Float(0.0))] {
-                        if let Some(pp) = pe.params.get_mut(k) {
-                            *pp = filmcraft_project::Param::new(v);
-                        }
-                    }
-                }
-                for pe in pi.effects.iter_mut().skip(at + 1).filter(|pe| !pe.def().is_some_and(|d| d.intrinsic)) {
-                    pe.enabled = false;
-                }
+                filmcraft_render::lumetri_hsl::key_probe(&mut pi.effects, at);
             }
             let provider = s.media.provider(s.project.clone(), s.services.clone());
             let opts = filmcraft_render::RenderOptions { scale: 0.5, working_output: true, ..Default::default() };

@@ -3,7 +3,7 @@
 //! Key's Set / Add / Remove color eyedroppers ([`lumetri_hsl_key_pick`]).
 
 use filmcraft_color::{GradeSpace, rgb_to_hsl};
-use filmcraft_project::EffectInstance;
+use filmcraft_project::{EffectInstance, ParamValue};
 use filmcraft_time::Tick;
 
 /// HSL Secondary's key in 0…1 units (hue in turns), read from its sliders the one way both the
@@ -97,6 +97,9 @@ impl HslKeyPick {
 /// The widest hue arc the Hue Range slider allows, in turns.
 const HSL_MAX_HUE_RANGE: f32 = 0.5;
 
+/// How far Remove moves a limit off the end of its range, so it starts to limit (0.1 on the slider).
+const RANGE_END_STEP: f32 = 1e-3;
+
 /// Lumetri ▸ HSL Secondary ▸ Set / Add / Remove color: the key sliders (`hsl_hue`, `hsl_hue_range`,
 /// `hsl_sat_min`, `hsl_luma_min`, `hsl_luma_max`, in slider units) after a pick of the linear
 /// working-space colour `c`, read the way the key at media time `t` reads it. `working` is the
@@ -175,33 +178,45 @@ pub fn lumetri_hsl_key_pick(
             }
             // the hue arc from its far edge to `soft` short of the colour
             let len = d.abs() + k.hr / 2.0 - soft;
-            // how far each edge has to move (the key softens every axis by the same `soft`, so
-            // hue turns and saturation / lightness units compare)
-            enum Edge {
-                Hue,
-                SatMin,
-                LumaMin,
-                LumaMax,
-            }
-            let hue = (len >= 1.0 / 360.0).then_some((k.hr - len, Edge::Hue));
-            let best = hue
-                .into_iter()
-                .chain([(s - k.smin, Edge::SatMin), (l - k.lmin, Edge::LumaMin), (k.lmax - l, Edge::LumaMax)])
-                .filter(|o| o.0.is_finite())
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map(|o| o.1);
-            match best {
-                Some(Edge::Hue) => {
-                    // the far edge stays where it is
-                    k.hc += dir * (len - k.hr) / 2.0;
-                    k.hr = len;
-                }
-                Some(Edge::SatMin) => k.smin = s,
-                Some(Edge::LumaMin) => k.lmin = l,
-                Some(Edge::LumaMax) => k.lmax = l,
-                None => {}
+            // each edge that could leave the colour out, as the key it gives and how far that edge
+            // moves (the key softens every axis by the same `soft`, so hue turns and saturation /
+            // lightness units compare). A limit on the end of its range means "no limit" (#5204), so
+            // one that has to pass a colour there moves just off the end.
+            let mut hue = k;
+            hue.hc += dir * (len - k.hr) / 2.0; // the far edge stays where it is
+            hue.hr = len;
+            let (mut sat, mut lo, mut hi) = (k, k, k);
+            sat.smin = s.max(RANGE_END_STEP);
+            lo.lmin = l.max(RANGE_END_STEP);
+            hi.lmax = l.min(1.0 - RANGE_END_STEP);
+            let candidates =
+                [(len >= 1.0 / 360.0).then_some((k.hr - len, hue)), Some((sat.smin - k.smin, sat)), Some((lo.lmin - k.lmin, lo)), Some((k.lmax - hi.lmax, hi))];
+            if let Some((_, best)) =
+                candidates.into_iter().flatten().filter(|(cost, key)| cost.is_finite() && key.of_hsl(hsl) <= 0.0).min_by(|a, b| a.0.total_cmp(&b.0))
+            {
+                k = best;
             }
         }
     }
     Some(k.sliders())
+}
+
+/// Prepare a clip's effects so its picture is what Color Grading's HSL Secondary key at `at` sees:
+/// that effect on, without HSL Secondary, its sharpening or its own masks (which mix the graded
+/// picture back towards the original after the key), and the standard effects after it off. The
+/// intrinsic ones stay: Motion places the picture where the Program monitor shows it. The key
+/// eyedroppers' sample (`lumetri.hslKey`) and their ring preview both use it.
+pub fn key_probe(effects: &mut [EffectInstance], at: usize) {
+    if let Some(e) = effects.get_mut(at) {
+        e.enabled = true;
+        e.masks.clear();
+        for (k, v) in [("hsl_on", ParamValue::Bool(false)), ("sharpen", ParamValue::Float(0.0))] {
+            if let Some(p) = e.params.get_mut(k) {
+                *p = filmcraft_project::Param::new(v);
+            }
+        }
+    }
+    for e in effects.iter_mut().skip(at + 1).filter(|e| !e.def().is_some_and(|d| d.intrinsic)) {
+        e.enabled = false;
+    }
 }
