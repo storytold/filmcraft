@@ -123,6 +123,31 @@ fn export_offers_to_burn_captions_that_would_be_omitted() {
 }
 
 #[test]
+fn caption_notices_follow_the_text_that_export_keeps() {
+    let mut d = Driver::new("caption-notices");
+    let warning = "export.captions.warning";
+    let burning = "Caption burning is enabled.";
+    d.ok("ui.set", json!({"mode": "export", "export": {"range":"custom","customStart":2.5,"customEnd":3.5,"settings":{"burnCaptions":true}}}));
+    d.frames(3);
+    assert!(d.harness.query_by_label(burning).is_none(), "no captions, so burning has nothing to report");
+
+    // New tracks are inserted on top, so the track created last is the sidecar's.
+    let second = d.exec("captions.newTrack", json!({"format": "Subtitle"}))["track"].as_u64().unwrap();
+    let first = d.exec("captions.newTrack", json!({"format": "Subtitle"}))["track"].as_u64().unwrap();
+    d.exec("captions.add", json!({"track": second, "seconds": 3, "durationSeconds": 1, "text": "Second track"}));
+    d.frames(3);
+    assert!(d.harness.query_by_label(burning).is_some(), "burning draws the second track");
+
+    d.ok("ui.set", json!({"export": {"settings":{"burnCaptions":false,"captionSidecar":"srt"}}}));
+    d.frames(3);
+    assert!(d.has(warning), "the sidecar holds only the first track");
+    d.exec("captions.add", json!({"track": first, "seconds": 3, "durationSeconds": 1, "text": "First track"}));
+    d.exec("captions.setTrack", json!({"track": second, "enabled": false}));
+    d.frames(3);
+    assert!(!d.has(warning), "the only visible text is in the sidecar");
+}
+
+#[test]
 fn export_mode_settings_and_summary() {
     let mut d = Driver::new("settings");
     d.ok("ui.set", json!({"mode": "export"}));

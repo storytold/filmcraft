@@ -167,7 +167,7 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
     let captions_omitted = omits_captions(&app.ui.export, &q, r.rate);
     let caption_notice = if captions_omitted {
         Some(tl!("Captions in this range will be omitted."))
-    } else if app.ui.export.settings.has_video() && app.ui.export.settings.burn_captions {
+    } else if burns_captions(&app.ui.export, &q, r.rate) {
         Some(tl!("Caption burning is enabled."))
     } else {
         None
@@ -292,7 +292,9 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
         reg.add("export.estimate", est.rect, sum.estimated_size.clone());
     });
     let focus_queue = caption_notice.is_some_and(|label| {
-        let notice_rect = Rect::from_min_max(pos2(rect.min.x + 14.0, details_bottom + 4.0), pos2(rect.max.x - 14.0, rect.max.y - 48.0));
+        // Keep the notice below the preview even when the column is too short for the details area.
+        let notice_top = details_bottom.max(details_top) + 4.0;
+        let notice_rect = Rect::from_min_max(pos2(rect.min.x + 14.0, notice_top), pos2(rect.max.x - 14.0, (rect.max.y - 48.0).max(notice_top)));
         show_caption_notice(app, ui, notice_rect, label, captions_omitted, busy)
     });
     // buttons
@@ -387,9 +389,24 @@ fn show_caption_notice(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, la
     enabled
 }
 
-/// Do any enabled caption tracks have text on an actual frame in this video export?
+/// Would this video export lose visible caption text? Burn-in keeps every enabled track; a sidecar
+/// keeps only the first track, so text on any other enabled track is still lost.
 fn omits_captions(ex: &ExportUi, seq: &filmcraft_engine::project::Sequence, rate: filmcraft_time::FrameRate) -> bool {
-    if !ex.settings.has_video() || ex.settings.burn_captions || ex.settings.caption_sidecar.is_some() || seq.caption_tracks.is_empty() {
+    if !ex.settings.has_video() || ex.settings.burn_captions {
+        return false;
+    }
+    let skipped = usize::from(ex.settings.caption_sidecar.is_some());
+    has_caption_text(ex, seq, rate, skipped)
+}
+
+/// Does burn-in have visible caption text to draw in this video export?
+fn burns_captions(ex: &ExportUi, seq: &filmcraft_engine::project::Sequence, rate: filmcraft_time::FrameRate) -> bool {
+    ex.settings.has_video() && ex.settings.burn_captions && has_caption_text(ex, seq, rate, 0)
+}
+
+/// Do enabled caption tracks, after the first `skipped` tracks, have text on an actual frame in the export range?
+fn has_caption_text(ex: &ExportUi, seq: &filmcraft_engine::project::Sequence, rate: filmcraft_time::FrameRate, skipped: usize) -> bool {
+    if seq.caption_tracks.len() <= skipped {
         return false;
     }
     let (start, end) = match ex.range.as_str() {
@@ -406,7 +423,7 @@ fn omits_captions(ex: &ExportUi, seq: &filmcraft_engine::project::Sequence, rate
     let (first, end) = filmcraft_engine::export::frame_span(rate, range);
     let first_time = rate.tick_of(first);
     let last_time = rate.tick_of(end - 1);
-    seq.caption_tracks.iter().filter(|track| track.enabled).any(|track| {
+    seq.caption_tracks.iter().skip(skipped).filter(|track| track.enabled).any(|track| {
         let first_cue = track.captions.partition_point(|cue| cue.end() <= first_time);
         track.captions[first_cue..].iter().take_while(|cue| cue.start <= last_time).any(|cue| {
             let frame = rate.frame_at(cue.start);
