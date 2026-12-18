@@ -548,7 +548,8 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
                 });
             register_layer_list(app, ui.ctx(), out.response.id, clip.0);
             let clear_label = tl!("Clear layer selection");
-            let clear_response = ui.add_sized(egui::vec2(out.response.rect.width(), ui.spacing().interact_size.y), egui::Button::new(""));
+            let clear_response =
+                ui.add_sized(egui::vec2(out.response.rect.width(), ui.spacing().interact_size.y), egui::Button::new("").frame_when_inactive(false));
             clear_response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, clear_response.enabled(), clear_label));
             clear_response.ctx.accesskit_node_builder(clear_response.id, |node| {
                 node.set_author_id("graphics.layers.clearSelection".to_owned());
