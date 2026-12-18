@@ -93,7 +93,7 @@ impl Driver {
         session.execute("file.newSequence", json!({"name": "Scrub", "video": 3, "audio": 3})).expect("sequence");
         session.prefs.audio.scrub_audio = true;
         let (tx, rx) = channel();
-        let mut app = FilmcraftApp::new(session).with_control(rx);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default()).with_control(rx);
         let scrub = Arc::new(ScrubCounts::default());
         let playback = Arc::new(PlaybackCounts::default());
         app.scrub_out = Some(Box::new(ScrubDevice { counts: scrub.clone(), fill: Arc::new(Mutex::new(None)) }));

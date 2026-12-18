@@ -68,7 +68,7 @@ signing jobs are refused, and the draft-release job, which needs them, is skippe
 | Linux riscv64 | `filmcraft-<v>-linux-riscv64.tar.gz` | `ubuntu-24.04`, cross-compiled (glibc 2.39+; CLI smoke-tested under QEMU) |
 | AppImage updates | `filmcraft-<v>-linux-{x86_64,aarch64}.AppImage.zsync` | with the AppImage |
 | Flatpak | `filmcraft-<v>-linux-x86_64.flatpak`, `filmcraft-<v>-linux-aarch64.flatpak` | `ubuntu-24.04`, `ubuntu-24.04-arm` (repackaged Linux tarball) |
-| FreeBSD 14 x86_64 | `filmcraft-<v>-freebsd-x86_64.tar.gz` | FreeBSD 14.3 VM on `ubuntu-latest` |
+| FreeBSD 15.1+ x86_64 | `filmcraft-<v>-freebsd-x86_64.tar.gz` | FreeBSD 15.1-STABLE VM on `ubuntu-latest` |
 | Web | `filmcraft-web-<v>.zip`, a static site (see [`packaging/web/README.md`](../packaging/web/README.md)) | `ubuntu-latest` |
 
 `filmcraft --version` and `filmcraft-cli --version` print the version from `Cargo.toml`.
@@ -92,7 +92,9 @@ deliberately, in every job at once.
   `packaging/macos/import-cert.sh`.
 - **Notarization:** the app is sent with `xcrun notarytool submit`, then the ticket is stapled
   and checked with `stapler validate`. The app goes on a DMG (`hdiutil makehybrid`), which is
-  signed and notarized too. The universal `filmcraft-cli` is signed the same way, zipped, and the zip is notarized.
+  signed and notarized too. The universal `filmcraft-cli` is signed the same way (without the app's
+  entitlements) twice: inside the app at `Contents/MacOS/filmcraft-cli`, before the bundle is signed,
+  and on its own, zipped, with the zip notarized.
   Its Finder window (background, icon size and positions) comes from
   [`packaging/macos/dmg/`](../packaging/macos/dmg/README.md), and its volume is named `FilmCraft`
   without the version, which the window's background needs; the DMG file name keeps the version.
@@ -162,13 +164,13 @@ headless commands and the MCP server in the sandbox
 
 ### FreeBSD
 
-GitHub has no FreeBSD runners, so the `freebsd` job builds in a FreeBSD 14.3 VM
+GitHub has no FreeBSD runners, so the `freebsd` job builds in a FreeBSD 15.1-STABLE VM
 ([vmactions/freebsd-vm](https://github.com/vmactions/freebsd-vm), pinned by commit) on
 `ubuntu-latest`. `packaging/freebsd/package.sh` builds both programs and packs a
 `/usr/local`-style tree as `filmcraft-<v>-freebsd-x86_64.tar.gz`; install it with
 `tar -xzf filmcraft-<v>-freebsd-x86_64.tar.gz --strip-components 1 -C /usr/local`. The build needs
-the packages listed in the job (winit/wgpu, GTK 3 for the file dialogs, fontconfig, and
-`alsa-lib` for audio through cpal). `.github/workflows/freebsd.yml` builds and packages the same
+the packages listed in the job, including GTK 3 for the file dialogs and fontconfig. Playback and
+recording use CPAL and require a running PulseAudio-compatible server. `.github/workflows/freebsd.yml` builds and packages the same
 way nightly, so a FreeBSD break shows up before a release. `package.sh --dry-run` checks the
 tree's layout with stub binaries on any OS (packaging-lint runs it).
 
@@ -216,3 +218,15 @@ the shared signer, which calls this app's `packaging/macos/nightly-sign.sh` and
 
 Activation (the policy, the `release` promotion, any signing or environment setup) is a separate
 reviewed change and needs the project owner's ok.
+
+## Flatpak OCI images
+
+The release run builds and signs the Flatpak OCI images but pushes no registry tag
+(`stage-flatpak-oci: true`, storytold/craft-common-actions#536). Publishing the draft starts the
+Release workflow's `flatpak-oci` job, which pushes the staged images to
+`ghcr.io/storytold/filmcraft` (`<version>-<arch>` and, for a stable version, `stable-<arch>`), so
+nothing reaches Flatpak users while the release is a draft. Publish in the GitHub UI or with `gh`
+as yourself: a release published with the workflow's `GITHUB_TOKEN` fires no `release` event. If
+the job fails, rerun it, or run the Release workflow by hand on `release` with `flatpak-oci-tag`
+set to the tag (`v1.2.3`). The staged images expire with the run's artifacts (90 days by default),
+so publish before then, or push to `release` again to rebuild the draft.
