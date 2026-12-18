@@ -199,7 +199,7 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
                     // A header still being fetched (the browser) is retried once it is there, but an
                     // older request must not replace a newer file's Properties dialog.
                     let request = NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let key = egui::Id::new("file.mediaPropertiesFile.latest");
+                    let key = egui::Id::unique("file.mediaPropertiesFile.latest");
                     ctx.data_mut(|d| d.insert_temp(key, request));
                     let ctx = ctx.clone();
                     app.execute_when_loaded("file.mediaPropertiesFile", json!({"path": path.to_string_lossy()}), move |app, r| {

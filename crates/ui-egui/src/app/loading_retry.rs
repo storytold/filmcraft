@@ -109,6 +109,7 @@ impl FilmcraftApp {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn queue_loading(
         &mut self,
         ctx: Option<&egui::Context>,
