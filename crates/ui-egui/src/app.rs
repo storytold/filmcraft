@@ -381,7 +381,14 @@ impl FilmcraftApp {
         }
         self.last_time = now;
         if self.playback.playing && ctx.input(|i| i.viewport().visible()) == Some(false) {
-            // Nothing is shown while the window is hidden: not a dropped frame.
+            // A hidden window still runs logic without painting the monitor.
+            // Retire its predictions before a worker deadline can extend them.
+            #[cfg(not(target_arch = "wasm32"))]
+            if !self.playback.hidden
+                && let Some(worker) = self.gpu.as_ref().and_then(|gpu| gpu.worker.as_ref())
+            {
+                worker.reset();
+            }
             self.playback.hidden = true;
         }
         (now, dt)

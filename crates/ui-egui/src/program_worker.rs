@@ -5,7 +5,7 @@ use filmcraft_gpu::GpuCompositor;
 use filmcraft_render::plan::FramePlan;
 use filmcraft_time::{FrameRate, Tick};
 use std::sync::{Arc, Mutex, PoisonError, Weak, atomic::Ordering, mpsc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub(crate) struct Picture {
     pub view: eframe::wgpu::TextureView,
@@ -17,6 +17,8 @@ struct Window {
     due: FrameKey,
     last: i64,
     depth: u8,
+    // No autonomous extension before playback starts or when hidden.
+    interval: Option<Duration>,
     epoch: u64,
 }
 
@@ -32,6 +34,8 @@ impl Window {
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Counts {
     pub peak_ready: usize,
+    pub extended_ready: u64,
+    pub extended_used: u64,
     pub audio_jumps: u64,
     pub retained: u64,
     pub max_overrun: Tick,
@@ -49,10 +53,18 @@ pub(crate) struct Counts {
     pub layers: u64,
 }
 
+struct Ready<T> {
+    key: FrameKey,
+    value: T,
+    extended: bool,
+}
+
 struct State<T> {
     window: Option<Window>,
     generation: u64,
-    ready: Vec<(FrameKey, T)>,
+    ready: Vec<Ready<T>>,
+    extra: u8,
+    deadline: Option<Instant>,
     skipped: Vec<FrameKey>,
     stop: bool,
     counts: Counts,
@@ -60,7 +72,7 @@ struct State<T> {
 
 impl<T> Default for State<T> {
     fn default() -> Self {
-        Self { window: None, generation: 0, ready: Vec::new(), skipped: Vec::new(), stop: false, counts: Counts::default() }
+        Self { window: None, extra: 0, deadline: None, generation: 0, ready: Vec::new(), skipped: Vec::new(), stop: false, counts: Counts::default() }
     }
 }
 
@@ -79,7 +91,7 @@ impl<T> State<T> {
         self.counts.audio_jumps += 1;
         let overrun = audio - rate.snap(audio);
         let next = FrameKey { frame: shown.frame.saturating_add(1), ..shown };
-        if overrun > boundary_grace(rate) || !w.contains(next) || !self.ready.iter().any(|(key, _)| *key == next) {
+        if overrun > boundary_grace(rate) || !w.contains(next) || !self.ready.iter().any(|entry| entry.key == next) {
             return audio;
         }
         self.counts.retained += 1;
@@ -87,31 +99,60 @@ impl<T> State<T> {
         rate.tick_of(next.frame)
     }
 
+    fn horizon(&self) -> Option<Window> {
+        self.window.map(|w| Window { depth: w.depth.saturating_add(self.extra), ..w })
+    }
+
+    // Only the monitor advances the due frame. After a missed refresh, extend
+    // the tail by one cached plan per frame interval, at most one more window.
+    // Wait for a plan notification on a hole. No decode or periodic idle poll.
+    fn next_wake(&mut self, now: Instant) -> Option<Duration> {
+        let w = self.window?;
+        let interval = w.interval?;
+        let deadline = self.deadline?;
+        let tail = w.due.frame.saturating_add(i64::from(w.depth) + i64::from(self.extra));
+        if self.extra >= w.depth || tail >= w.last || !self.ready.iter().any(|entry| entry.key.frame == tail) {
+            return None;
+        }
+        if now < deadline {
+            return Some(deadline.duration_since(now));
+        }
+        self.extra += 1;
+        self.deadline = deadline.checked_add(interval);
+        Some(Duration::ZERO)
+    }
+
     fn advance(&mut self, next: Option<Window>) -> Option<T> {
         if self.window == next {
             return None;
         }
-        let continuous = self.window.zip(next).is_some_and(|(a, b)| a.epoch == b.epoch && (a.due == b.due || a.contains(b.due)));
+        let continuous = self.horizon().zip(next).is_some_and(|(a, b)| a.epoch == b.epoch && (a.due == b.due || a.contains(b.due)));
         if !continuous {
             self.generation = self.generation.wrapping_add(1);
         }
         self.window = next;
-        let found = next.filter(|_| continuous).and_then(|w| self.ready.iter().position(|(k, _)| *k == w.due));
-        let result = found.map(|i| self.ready.swap_remove(i).1);
+        self.extra = 0;
+        self.deadline = next.and_then(|w| w.interval).and_then(|period| Instant::now().checked_add(period.saturating_mul(2)));
+        let found = next.filter(|_| continuous).and_then(|w| self.ready.iter().position(|entry| entry.key == w.due));
+        let result = found.map(|i| {
+            let ready = self.ready.swap_remove(i);
+            self.counts.extended_used += u64::from(ready.extended);
+            ready.value
+        });
         self.counts.used += u64::from(result.is_some());
         let keep = |k| continuous && next.is_some_and(|w| w.contains(k));
         self.skipped.retain(|&k| keep(k));
         let before = self.ready.len();
-        self.ready.retain(|(k, _)| keep(*k));
+        self.ready.retain(|entry| keep(entry.key));
         self.counts.discarded += (before - self.ready.len()) as u64;
         result
     }
 
     fn next(&self, after: Option<i64>) -> Option<(u64, FrameKey)> {
-        let w = self.window?;
+        let w = self.horizon()?;
         for offset in 1..=i64::from(w.depth) {
             let key = FrameKey { frame: w.due.frame.checked_add(offset)?, ..w.due };
-            if after.is_none_or(|f| key.frame > f) && w.contains(key) && !self.skipped.contains(&key) && !self.ready.iter().any(|(k, _)| *k == key) {
+            if after.is_none_or(|f| key.frame > f) && w.contains(key) && !self.skipped.contains(&key) && !self.ready.iter().any(|entry| entry.key == key) {
                 return Some((self.generation, key));
             }
         }
@@ -119,13 +160,15 @@ impl<T> State<T> {
     }
 
     fn wants(&self, generation: u64, key: FrameKey) -> bool {
-        generation == self.generation && self.window.is_some_and(|w| w.contains(key))
+        generation == self.generation && self.horizon().is_some_and(|w| w.contains(key))
     }
 
     fn publish(&mut self, generation: u64, key: FrameKey, value: T) {
         self.counts.rendered += 1;
         if self.wants(generation, key) {
-            self.ready.push((key, value));
+            let extended = self.window.is_some_and(|w| !w.contains(key));
+            self.counts.extended_ready += u64::from(extended);
+            self.ready.push(Ready { key, value, extended });
             self.counts.peak_ready = self.counts.peak_ready.max(self.ready.len());
         } else {
             self.counts.discarded += 1;
@@ -170,6 +213,16 @@ fn working_bytes(plan: &FramePlan, max: u32, effect_limit: u32) -> Option<usize>
     Some(bytes)
 }
 
+// A new plan or transport change interrupts the wait. When the horizon
+// has just grown, return to rendering immediately without polling the channel.
+fn wake_or_elapsed(rx: &mpsc::Receiver<()>, wait: Option<Duration>) -> bool {
+    match wait {
+        None => rx.recv().is_ok(),
+        Some(Duration::ZERO) => true,
+        Some(delay) => !matches!(rx.recv_timeout(delay), Err(mpsc::RecvTimeoutError::Disconnected)),
+    }
+}
+
 type Shared = Arc<Mutex<State<Picture>>>;
 pub(crate) struct Worker {
     state: Shared,
@@ -191,13 +244,15 @@ impl Worker {
             .name("program-compositor".into())
             .spawn(move || {
                 let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    while rx.recv().is_ok() {
+                    let mut wait = None;
+                    while wake_or_elapsed(&rx, wait) {
                         if broken.load(Ordering::Acquire) {
                             break;
                         }
                         while active.load(Ordering::Acquire) && render_one(&shared, &source, &mut compositor, max) {}
                         let (stop, idle) = {
-                            let state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                            let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                            wait = if active.load(Ordering::Acquire) { state.next_wake(Instant::now()) } else { None };
                             (state.stop, state.window.is_none())
                         };
                         if stop {
@@ -277,8 +332,8 @@ fn render_one(shared: &Shared, source: &Weak<FrameServer>, compositor: &mut GpuC
             state.skipped.push(key);
             return true;
         };
-        for (_, picture) in &state.ready {
-            let (w, h) = picture.size;
+        for entry in &state.ready {
+            let (w, h) = entry.value.size;
             bytes = bytes.saturating_add((w as usize).saturating_mul(h as usize).saturating_mul(4));
         }
         // Keep at least half the allowance for decoding and the current frame.
@@ -317,7 +372,12 @@ impl crate::FilmcraftApp {
         if gpu.worker.is_none() {
             gpu.worker = Worker::start(gpu, &self.frames);
         }
-        gpu.worker.as_ref()?.update(Some(Window { due: key, last, depth: depth(fps), epoch: self.session.document_epoch }))
+        let interval = if self.playback.preroll.is_none() && !self.playback.hidden {
+            Duration::try_from_secs_f64(fps.recip()).ok().filter(|d| !d.is_zero())
+        } else {
+            None
+        };
+        gpu.worker.as_ref()?.update(Some(Window { due: key, last, depth: depth(fps), interval, epoch: self.session.document_epoch }))
     }
 }
 
@@ -328,7 +388,13 @@ mod tests {
 
     fn at(frame: i64) -> Window {
         let caps = filmcraft_render::plan::DeviceCaps { resident_nv12: true, ..filmcraft_render::plan::DeviceCaps::NONE };
-        Window { due: FrameKey { target: Target::SequencePlan(ItemId(1), caps), frame, size: 1000, revision: 7, draft: false }, epoch: 3, last: 59, depth: 2 }
+        Window {
+            due: FrameKey { target: Target::SequencePlan(ItemId(1), caps), frame, size: 1000, revision: 7, draft: false },
+            epoch: 3,
+            last: 59,
+            depth: 2,
+            interval: None,
+        }
     }
 
     #[test]
@@ -367,7 +433,57 @@ mod tests {
         assert_eq!(k, missing);
         state.publish(generation, k, k.frame);
         assert_eq!(state.advance(Some(at(13))), Some(13));
-        assert!(state.ready.iter().all(|(k, _)| k.frame > 13));
+        assert!(state.ready.iter().all(|entry| entry.key.frame > 13));
+    }
+
+    #[test]
+    fn stalled_monitor_can_take_a_later_cached_picture_without_an_intermediate_refresh() {
+        let mut state = State::default();
+        let start = Window { interval: Some(Duration::from_millis(33)), ..at(10) };
+        state.advance(Some(start));
+        let deadline = state.deadline.unwrap();
+        // A missing plan must still wake by notification, never by polling.
+        assert_eq!(state.next_wake(deadline), None);
+        while let Some((generation, key)) = state.next(None) {
+            state.publish(generation, key, key.frame);
+        }
+        assert!(state.next_wake(deadline - start.interval.unwrap()).is_some_and(|d| !d.is_zero()));
+        assert!(state.next(None).is_none());
+        assert_eq!(state.next_wake(deadline), Some(Duration::ZERO));
+        let (generation, key) = state.next(None).unwrap();
+        assert!(!start.contains(key));
+        state.publish(generation, key, key.frame);
+        assert_eq!(state.advance(Some(at(key.frame))), Some(key.frame));
+        assert_eq!(state.counts.extended_used, state.counts.used);
+        assert!(state.ready.is_empty());
+    }
+
+    #[test]
+    fn extension_stops_at_the_range_or_second_window_and_rejects_late_work() {
+        for last in [13, 59] {
+            let mut state = State::default();
+            let start = Window { interval: Some(Duration::from_millis(33)), last, ..at(10) };
+            state.advance(Some(start));
+            let now = state.deadline.unwrap() + Duration::from_secs(5);
+            for _ in 0..=start.depth {
+                while let Some((generation, key)) = state.next(None) {
+                    assert!(key.frame <= last && key.frame <= start.due.frame + i64::from(start.depth) * 2);
+                    state.publish(generation, key, key.frame);
+                }
+                if state.next_wake(now).is_none() {
+                    break;
+                }
+            }
+            assert!(state.next_wake(now).is_none());
+            assert!(state.counts.extended_ready > 0);
+            let late = state.ready.last().unwrap().key;
+            let generation = state.generation;
+            state.advance(None);
+            assert!(state.next_wake(now).is_none());
+            state.advance(Some(start));
+            state.publish(generation, late, late.frame);
+            assert!(state.ready.is_empty());
+        }
     }
 
     #[test]
