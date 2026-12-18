@@ -753,6 +753,11 @@ fn plan_leaf(sc: Scene, item: &TrackItem, mt: Tick, op: f32, bl: Blend, extra_op
         && let Some(chain) = gpu_chain(item, opts)
     {
         let src = sources.source(item.item)?;
+        // Blending and optical flow need both CPU pictures. Avoid importing
+        // a resident first picture only to discard it and request it again.
+        if crate::media_interpolation(item, t, &src, seq.settings.frame_rate).is_some() {
+            return cpu_leaf(sc, item, bl, extra_opacity);
+        }
         let size = crate::source_size(project, item.item)?;
         let motion = motion_matrix(seq, item, size, crate::source_par(project, item.item), mt);
         let want = crate::source_scale(&motion, opts.scale);
@@ -766,12 +771,11 @@ fn plan_leaf(sc: Scene, item: &TrackItem, mt: Tick, op: f32, bl: Blend, extra_op
         let upright = |f: &VideoFrame| if turns % 2 == 1 { (f.height, f.width) } else { (f.width, f.height) };
         let cs = crate::colorman::source_space(project, item.item, &frame);
         // HDR and wide-gamut media on a Rec. 709 sequence is converted on the GPU too (#965); log
-        // media and other pipelines are converted on the CPU (below), and so are blended
-        // in-between frames (Frame Blending / Optical Flow on speed-changed or rate-conformed clips)
+        // media and other pipelines are converted on the CPU (below).
         let pipe = &seq.settings.color;
-        let input = if crate::colorman::needs_management(pipe, cs, &frame) { crate::colorman::gpu_input(project, item.item, pipe, cs, &frame) } else { None };
-        let plain = (input.is_some() || !crate::colorman::needs_management(pipe, cs, &frame))
-            && crate::media_interpolation(item, t, &src, seq.settings.frame_rate).is_none();
+        let managed = crate::colorman::needs_management(pipe, cs, &frame);
+        let input = if managed { crate::colorman::gpu_input(project, item.item, pipe, cs, &frame) } else { None };
+        let plain = input.is_some() || !managed;
         if plain && !chain.is_empty() {
             // GPU effect stage: the working image the CPU would decode (`base_layer`), the
             // effects evaluated for it, placed as `item_layer` places it
@@ -804,7 +808,12 @@ fn plan_leaf(sc: Scene, item: &TrackItem, mt: Tick, op: f32, bl: Blend, extra_op
             return Some(PlanLayer { input, ..PlanLayer::new(frame, m, op * extra_opacity, bl) });
         }
     }
-    // CPU-rendered layer (standard effects): drawn by the GPU as a pre-rendered canvas image.
+    cpu_leaf(sc, item, bl, extra_opacity)
+}
+
+/// Draw the CPU-rendered canvas as a single layer on the GPU.
+fn cpu_leaf(sc: Scene, item: &TrackItem, bl: Blend, extra_opacity: f32) -> Option<PlanLayer> {
+    let Scene { project, seq, t, opts, sources, .. } = sc;
     let tc = filmcraft_time::format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
     let (img, opacity, _) = crate::item_layer(project, seq, item, t, opts, sources, &tc)?;
     Some(PlanLayer::new(cpu_frame(img), Affine::IDENTITY, opacity * extra_opacity, bl))

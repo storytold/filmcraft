@@ -621,6 +621,27 @@ impl MediaSource for NearestUnitSource {
     }
 }
 
+#[test]
+fn interpolated_plan_requests_each_source_picture_once() {
+    let (mut p, red, _, seq, mut map) = setup();
+    let rate = FrameRate::FPS_24;
+    let inner = GeneratorSource::new(Generator::ColorMatte { color: [1.0; 4] }, 320, 180, rate, Tick(10 * TICKS_PER_SECOND));
+    let src = Arc::new(NearestUnitSource { inner, asked: Default::default() });
+    map.0.insert(red, src.clone() as SharedSource);
+    let id = place(&mut p, seq, 0, red, 0, 48);
+    let (_, item) = p.sequence_mut(seq).unwrap().find_item_mut(id).unwrap();
+    item.speed = 0.5;
+    item.time_interpolation = filmcraft_project::TimeInterpolation::FrameBlending;
+    let caps = plan::DeviceCaps { resident_nv12: true, ..plan::DeviceCaps::ALL };
+    let draw = |f| {
+        src.asked.lock().unwrap().clear();
+        let _ = plan::plan_frame(&p, seq, rate.tick_of(f), RenderOptions::default(), caps, &map);
+        src.asked.lock().unwrap().clone()
+    };
+    assert_eq!(draw(1), [0, 1], "the in-between picture needs just the two blend inputs");
+    assert_eq!(draw(2), [1], "an exact source time still takes the single-picture path");
+}
+
 /// #318: a trimmed clip (source frames 10–29) played in reverse shows 29 down to 10. Its source
 /// time is the instant just before the mirrored position; a reader that rounds to the nearest
 /// timescale unit used to land on the next frame, showing frame 30 (outside the clip) and never 10.
