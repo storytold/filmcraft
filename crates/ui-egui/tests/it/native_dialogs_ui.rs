@@ -692,14 +692,17 @@ fn file_import_announces_media_from_imported_native_project_reports() {
     assert!(source_media >= 2 && source_sequences > 0 && source_other_items > 0, "the fixture includes media, a timeline sequence and a non-media item");
 
     let dir = tempfile::tempdir().unwrap();
+    let media = dir.path().join("picked.wav");
+    write_wav(&media);
     let project = dir.path().join("source.fcproj");
     std::fs::write(&project, filmcraft_format::encode(&source.project, false)).unwrap();
-    let announcement = format!("Imported {source_media} media items");
+    let imported_media = source_media + 1;
+    let announcement = format!("Imported {imported_media} media items");
     assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.import"})), json!({"dialog": "open"}));
     d.wait_until("the native project import picker", |d| !d.files.requests().is_empty());
-    assert!(d.answer_and_hear_import(Picked::Paths(vec![project]), &announcement), "only imported media IDs are counted from the native-project report");
-    assert_eq!(d.media_items(), before_media + source_media);
-    assert!(d.items() - before > source_media, "the native project sequence and subclip do not inflate the media count");
+    assert!(d.answer_and_hear_import(Picked::Paths(vec![media, project]), &announcement), "direct and native-project media IDs are counted together");
+    assert_eq!(d.media_items(), before_media + imported_media);
+    assert!(d.items() - before > imported_media, "the native project sequence and subclip do not inflate the media count");
 }
 
 #[test]
