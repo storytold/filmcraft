@@ -938,7 +938,9 @@ mod tests {
     #[test]
     fn mpeg2_mxf_waits_for_its_first_picture() {
         use filmcraft_media::FieldOrder;
-        let Some(bytes) = crate::tests::fixture(
+        let ff = filmcraft_testkit::require_ffmpeg!();
+        let Some(bytes) = crate::tests::fixture_with_ffmpeg(
+            &ff,
             "mxf_mpeg2_fetch.mxf",
             &["-f", "lavfi", "-i", "testsrc2=size=352x288:rate=25", "-t", "1", "-c:v", "mpeg2video", "-bf", "2", "-an"],
         ) else {

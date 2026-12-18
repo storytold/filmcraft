@@ -395,20 +395,24 @@ impl filmcraft_render::SourceProvider for JobProvider {
     /// The original, or its proxy as it is when the original is missing (a deinterlaced clip), shown and
     /// timed like [`Self::source`].
     fn stage_source(&self, item: ItemId) -> Option<filmcraft_render::StageSource> {
+        self.stage_source_bound(item).map(|(source, _)| source)
+    }
+    fn stage_source_bound(&self, item: ItemId) -> Option<(filmcraft_render::StageSource, Option<filmcraft_render::StageBinding>)> {
         let (staged, root, generation) = self.inner.stage_source_with_binding(item)?;
         let show = |s: filmcraft_media::SharedSource| -> filmcraft_media::SharedSource {
             Arc::new(TimedSource(self.inner.pool.monitor_source_bound(item, root, generation, s), item))
         };
-        Some(match staged {
+        let source = match staged {
             filmcraft_render::StageSource::Original(s) => filmcraft_render::StageSource::Original(show(s)),
             filmcraft_render::StageSource::Bypassed(s) => filmcraft_render::StageSource::Bypassed(show(s)),
-        })
+        };
+        Some((source, Some(filmcraft_render::StageBinding { root, generation })))
     }
-    fn stage_fallback(&self, item: ItemId) {
-        filmcraft_render::SourceProvider::stage_fallback(&self.inner, item);
+    fn stage_fallback(&self, item: ItemId, binding: filmcraft_render::StageBinding) {
+        filmcraft_render::SourceProvider::stage_fallback(&self.inner, item, binding);
     }
-    fn stage_original(&self, item: ItemId) {
-        filmcraft_render::SourceProvider::stage_original(&self.inner, item);
+    fn stage_original(&self, item: ItemId, binding: filmcraft_render::StageBinding) {
+        filmcraft_render::SourceProvider::stage_original(&self.inner, item, binding);
     }
 }
 

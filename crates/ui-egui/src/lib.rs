@@ -405,6 +405,10 @@ pub struct FilmcraftApp {
     pub(crate) loudness: Option<(filmcraft_audio_dsp::LoudnessMeter, i64)>,
     /// Status message last shown and when it first appeared (messages expire after a few seconds).
     status_seen: (String, f64),
+    /// The loading retry that currently owns the status message, when one does.
+    loading_status_owner: Option<u64>,
+    /// Next identifier for a loading retry's status message.
+    next_loading_status_owner: u64,
     /// A paused monitor drew a stand-in (nearest cached) picture last frame: its exact frame is
     /// still decoding.
     pub(crate) monitor_inexact: bool,

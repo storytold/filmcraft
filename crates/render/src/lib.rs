@@ -69,10 +69,21 @@ pub trait SourceProvider: Sync {
     fn stage_source(&self, item: ItemId) -> Option<StageSource> {
         self.full_res_source(item).map(StageSource::Original)
     }
+    /// The staged source together with the media binding it was read under.
+    fn stage_source_bound(&self, item: ItemId) -> Option<(StageSource, Option<StageBinding>)> {
+        self.stage_source(item).map(|source| (source, None))
+    }
     /// Note that `item`'s staged frame used its proxy without the stage after a read error.
-    fn stage_fallback(&self, _item: ItemId) {}
+    fn stage_fallback(&self, _item: ItemId, _binding: StageBinding) {}
     /// Note that `item`'s staged frame is the original again.
-    fn stage_original(&self, _item: ItemId) {}
+    fn stage_original(&self, _item: ItemId, _binding: StageBinding) {}
+}
+
+/// The media file and generation a staged source was read from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StageBinding {
+    pub root: ItemId,
+    pub generation: u64,
 }
 
 /// What a clip whose frames a deinterlacing stage works on is read from.
@@ -765,12 +776,12 @@ pub(crate) fn clip_source(
     item: &TrackItem,
     t: Tick,
     sources: &dyn SourceProvider,
-) -> Option<(SharedSource, Option<deinterlace::Stage>)> {
+) -> Option<(SharedSource, Option<deinterlace::Stage>, Option<StageBinding>)> {
     let src = sources.source(item.item)?;
-    let Some(stage) = source_stage(project, seq, item, t, &src) else { return Some((src, None)) };
-    match sources.stage_source(item.item)? {
-        StageSource::Original(original) => Some((original, Some(stage))),
-        StageSource::Bypassed(proxy) => Some((proxy, None)),
+    let Some(stage) = source_stage(project, seq, item, t, &src) else { return Some((src, None, None)) };
+    match sources.stage_source_bound(item.item)? {
+        (StageSource::Original(original), binding) => Some((original, Some(stage), binding)),
+        (StageSource::Bypassed(proxy), binding) => Some((proxy, None, binding)),
     }
 }
 
@@ -807,7 +818,7 @@ fn media_frame(
     want: f32,
     src_size: (u32, u32),
 ) -> Option<SourceFrame> {
-    let (src, stage) = clip_source(project, seq, item, t, sources)?;
+    let (src, stage, binding) = clip_source(project, seq, item, t, sources)?;
     let seq_rate = seq.settings.frame_rate;
     let wants_pair = media_interpolation(item, t, &src, seq_rate).is_some();
     let mut chosen_src = src;
@@ -868,10 +879,14 @@ fn media_frame(
     if filmcraft_media::cancel::cancelled() {
         return None;
     }
-    if fallback {
-        sources.stage_fallback(item.item);
-    } else if chosen_stage.is_some() {
-        sources.stage_original(item.item);
+    if !filmcraft_media::pending::is_set()
+        && let Some(binding) = binding
+    {
+        if fallback {
+            sources.stage_fallback(item.item, binding);
+        } else if chosen_stage.is_some() {
+            sources.stage_original(item.item, binding);
+        }
     }
     let n = decimation(frame.width as f32, src_size.0 as f32 * want);
     Some((chosen_src, frame, n, chosen_stage, partner))

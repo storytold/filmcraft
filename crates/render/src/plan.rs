@@ -604,7 +604,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
     {
         // A deinterlaced clip is read at full resolution: a proxy has half the rows, and its fields are
         // gone. With the original missing the monitors show the proxy as it is, without the stage.
-        let Some((src, stage)) = crate::clip_source(project, seq, item, t, sources) else { return false };
+        let Some((src, stage, binding)) = crate::clip_source(project, seq, item, t, sources) else { return false };
         let Some(size) = crate::source_size(project, item.item) else { return false };
         let motion = motion_matrix(seq, item, size, crate::source_par(project, item.item), mt);
         let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
@@ -657,11 +657,14 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         };
         // Report the accepted staged read only after any proxy substitution, and never for a frame
         // discarded by cancellation.
-        if !filmcraft_media::cancel::cancelled() {
+        if !filmcraft_media::cancel::cancelled()
+            && !filmcraft_media::pending::is_set()
+            && let Some(binding) = binding
+        {
             if proxy_fallback {
-                sources.stage_fallback(item.item);
+                sources.stage_fallback(item.item, binding);
             } else if stage.is_some() {
-                sources.stage_original(item.item);
+                sources.stage_original(item.item, binding);
             }
         }
         request.time = time;

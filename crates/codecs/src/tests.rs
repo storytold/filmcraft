@@ -25,6 +25,11 @@ pub(crate) fn fixture(name: &str, args: &[&str]) -> Option<Arc<[u8]>> {
     Some(std::fs::read(fixture_path(name, args)?).ok()?.into())
 }
 
+/// [`fixture`] generated with an explicit ffmpeg executable.
+pub(crate) fn fixture_with_ffmpeg(ffmpeg: &Path, name: &str, args: &[&str]) -> Option<Arc<[u8]>> {
+    Some(std::fs::read(fixture_path_with_ffmpeg(ffmpeg, name, args)?).ok()?.into())
+}
+
 /// Arguments ffmpeg opens its output for and then fails on: H.263 has no 100x100 picture size.
 const FAILING_FIXTURE: [&str; 6] = ["-f", "lavfi", "-i", "testsrc=s=100x100:d=1", "-c:v", "h263"];
 
@@ -374,9 +379,13 @@ pub(crate) fn fixture_path(name: &str, args: &[&str]) -> Option<PathBuf> {
         eprintln!("ffmpeg not found; skipping");
         return None;
     };
+    fixture_path_with_ffmpeg(Path::new(ff), name, args)
+}
+
+fn fixture_path_with_ffmpeg(ffmpeg: &Path, name: &str, args: &[&str]) -> Option<PathBuf> {
     // Tests in other processes may want the same fixture at once, so ffmpeg writes a file of its
     // own that is published whole.
-    filmcraft_testkit::fixtures::generate_with_ffmpeg(Path::new(ff), &dir()?.join(name), args)
+    filmcraft_testkit::fixtures::generate_with_ffmpeg(ffmpeg, &filmcraft_testkit::fixtures_dir("codecs").join(name), args)
 }
 
 /// A reader that fails the first read starting at `at` with `WouldBlock`, marking it pending, and

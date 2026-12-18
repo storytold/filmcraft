@@ -1414,14 +1414,17 @@ impl filmcraft_render::SourceProvider for PoolProvider {
     fn stage_source(&self, item: ItemId) -> Option<filmcraft_render::StageSource> {
         self.stage_source_with_binding(item).map(|(src, _, _)| src)
     }
-    fn stage_fallback(&self, item: ItemId) {
-        if let Some((root, _, _)) = self.project.resolve_media(item) {
-            self.pool.note_stage_bypass(root, self.pool.generation(root));
+    fn stage_source_bound(&self, item: ItemId) -> Option<(filmcraft_render::StageSource, Option<filmcraft_render::StageBinding>)> {
+        self.stage_source_with_binding(item).map(|(src, root, generation)| (src, Some(filmcraft_render::StageBinding { root, generation })))
+    }
+    fn stage_fallback(&self, _item: ItemId, binding: filmcraft_render::StageBinding) {
+        if self.pool.generation(binding.root) == binding.generation {
+            self.pool.note_stage_bypass(binding.root, binding.generation);
         }
     }
-    fn stage_original(&self, item: ItemId) {
-        if let Some((root, _, _)) = self.project.resolve_media(item) {
-            self.pool.clear_stage_bypass(root, self.pool.generation(root));
+    fn stage_original(&self, _item: ItemId, binding: filmcraft_render::StageBinding) {
+        if self.pool.generation(binding.root) == binding.generation {
+            self.pool.clear_stage_bypass(binding.root, binding.generation);
         }
     }
 }

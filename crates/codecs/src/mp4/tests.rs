@@ -627,7 +627,9 @@ fn an_interlaced_crop_keeps_the_fields_in_step() {
 #[test]
 fn a_frame_header_being_fetched_fails_the_open() {
     use filmcraft_media::FieldOrder;
-    let Some(movie) = crate::tests::fixture(
+    let ff = filmcraft_testkit::require_ffmpeg!();
+    let Some(movie) = crate::tests::fixture_with_ffmpeg(
+        &ff,
         "interlaced_bff_prores.mov",
         &["-f", "lavfi", "-i", "testsrc2=size=64x48:rate=25:duration=0.2", "-c:v", "prores_ks", "-profile:v", "2", "-flags", "+ildct+ilme", "-top", "0"],
     ) else {

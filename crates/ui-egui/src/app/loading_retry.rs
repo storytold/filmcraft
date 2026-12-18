@@ -24,6 +24,8 @@ pub(crate) struct LoadingRetry {
     document: Option<u64>,
     /// The status this command's wait put up, taken down when it is answered.
     status: Option<String>,
+    /// The identifier of the status message this wait owns.
+    status_owner: Option<u64>,
     /// The loading error of the last attempt, the answer once the time is up.
     last_error: Option<String>,
     /// The target clip's media binding for a queued reconnect; a newer relink changes it.
@@ -78,13 +80,16 @@ impl FilmcraftApp {
                     .partition(|r| r.document.is_some() && r.command == command && named_items(&r.params).iter().any(|i| items.contains(i)));
                 self.loading_retries = kept;
                 let before = self.ui.status.clone();
-                let prior_wait = replaced.iter().any(|r| r.status.as_deref() == Some(before.as_str()));
+                let prior_wait = replaced.iter().any(|r| self.loading_status_owned_by(r));
                 for r in replaced {
                     self.answer_loading(r, Err(tl!("Not done: a newer request for the same clip replaced it").to_string()));
                 }
                 if command == "media.attachProxies" {
                     if prior_wait {
-                        self.ui.status.clear();
+                        if !self.loading_retries.iter().any(|r| r.status.as_deref() == Some(before.as_str())) {
+                            self.ui.status.clear();
+                            self.loading_status_owner = None;
+                        }
                     } else {
                         self.ui.status = before;
                     }
@@ -97,6 +102,7 @@ impl FilmcraftApp {
             deadline: Instant::now() + timeout,
             document,
             status: None,
+            status_owner: None,
             last_error: None,
             reconnect_binding,
             attach_bindings,
@@ -183,7 +189,8 @@ impl FilmcraftApp {
         filmcraft_media::pending::restore(earlier);
         match result {
             Err(e) if deferred && e.contains(filmcraft_engine::media_pool::STILL_LOADING) && Instant::now() < retry.deadline => {
-                // The first deferral puts up the status. A later one never writes over a newer message.
+                // The first deferral puts up the status. A later one never writes over a newer message,
+                // but puts its own message back if it was taken down meanwhile.
                 if retry.status.is_none() {
                     let name = retry
                         .params
@@ -195,12 +202,22 @@ impl FilmcraftApp {
                         Some(name) => tlf!("Loading {name}…", name),
                         None => tl!("Loading…").to_string(),
                     };
+                    let owner = self.next_loading_status_owner;
+                    self.next_loading_status_owner = self.next_loading_status_owner.wrapping_add(1);
                     self.ui.status = status.clone();
+                    self.loading_status_owner = Some(owner);
                     retry.status = Some(status);
+                    retry.status_owner = Some(owner);
+                } else if self.ui.status.is_empty()
+                    && self.loading_status_owner.is_none()
+                    && let Some(status) = retry.status.clone()
+                {
+                    self.ui.status = status;
+                    self.loading_status_owner = retry.status_owner;
                 }
                 // While the wait still owns the status, the status bar's eight-second expiry starts again:
                 // `status_text` stamps a message it has not seen.
-                if retry.status.as_deref() == Some(self.ui.status.as_str()) {
+                if self.loading_status_owned_by(&retry) {
                     self.status_seen.0.clear();
                 }
                 retry.last_error = Some(e);
@@ -215,10 +232,25 @@ impl FilmcraftApp {
         }
     }
 
+    /// Whether `retry` currently owns the status message on screen.
+    fn loading_status_owned_by(&self, retry: &LoadingRetry) -> bool {
+        retry.status_owner.is_some() && retry.status_owner == self.loading_status_owner && retry.status.as_deref() == Some(self.ui.status.as_str())
+    }
+
+    /// Takes down the current loading status, or hands it to another wait that shows the same message.
+    fn drop_loading_status(&mut self) {
+        if let Some(owner) = self.loading_retries.iter().find(|r| r.status.as_deref() == Some(self.ui.status.as_str())).and_then(|r| r.status_owner) {
+            self.loading_status_owner = Some(owner);
+        } else {
+            self.ui.status.clear();
+            self.loading_status_owner = None;
+        }
+    }
+
     /// Gives a command its final result, after taking down the status its wait put up.
     fn answer_loading(&mut self, retry: LoadingRetry, result: Result<Value, String>) {
-        if retry.status.as_ref().is_some_and(|status| *status == self.ui.status) {
-            self.ui.status.clear();
+        if self.loading_status_owned_by(&retry) {
+            self.drop_loading_status();
         }
         (retry.then)(self, result);
     }
@@ -250,10 +282,13 @@ impl FilmcraftApp {
             result.get("attached").and_then(Value::as_array).into_iter().flatten().filter_map(|entry| entry.get("item").and_then(Value::as_u64)).collect();
         if !items.is_empty() {
             let before = self.ui.status.clone();
-            let prior_wait = self.loading_retries.iter().any(|r| r.command == "media.attachProxies" && r.status.as_deref() == Some(before.as_str()));
+            let prior_wait = self.loading_retries.iter().any(|r| r.command == "media.attachProxies" && self.loading_status_owned_by(r));
             if self.cancel_attach_retries(Some(&items)) {
                 if prior_wait {
-                    self.ui.status.clear();
+                    if !self.loading_retries.iter().any(|r| r.status.as_deref() == Some(before.as_str())) {
+                        self.ui.status.clear();
+                        self.loading_status_owner = None;
+                    }
                 } else {
                     self.ui.status = before;
                 }
