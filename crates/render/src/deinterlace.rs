@@ -1301,8 +1301,10 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
             let implicit = (input.alpha.is_some()
                 && ((input.prev.is_some() && input.prev_alpha.is_none()) || (input.next.is_some() && input.next_alpha.is_none())))
             .then(|| Arc::new(vec![T::put(max, max); luma.len()]));
-            let prev_alpha = if input.prev.is_some() && input.prev_alpha.is_none() { implicit.as_deref() } else { sized(&input.prev_alpha, luma) };
-            let next_alpha = if input.next.is_some() && input.next_alpha.is_none() { implicit.as_deref() } else { sized(&input.next_alpha, luma) };
+            let prev_alpha =
+                if input.prev.is_some() && input.prev_alpha.is_none() { implicit.as_ref().map(|v| v.as_slice()) } else { sized(&input.prev_alpha, luma) };
+            let next_alpha =
+                if input.next.is_some() && input.next_alpha.is_none() { implicit.as_ref().map(|v| v.as_slice()) } else { sized(&input.next_alpha, luma) };
             let p = Planes { cur: a.as_slice(), prev: prev_alpha, next: next_alpha };
             motion_map(&p, luma, s.keep)
         })
