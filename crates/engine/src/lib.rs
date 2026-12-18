@@ -1612,11 +1612,21 @@ impl Session {
     }
 
     /// Stable identity for the selected layers of the first selected graphic clip across history restore.
-    fn graphic_layer_selection_uids(&self) -> Option<(ClipId, Vec<u64>)> {
+    fn graphic_layer_selection_uids(&self) -> Option<(ItemId, ClipId, Vec<u64>)> {
+        if self.state.graphic_layers.is_empty() {
+            return None;
+        }
+        let sequence = self.state.active_sequence?;
         let seq = self.active_sequence()?;
         let clip = self.state.selection.iter().copied().find(|clip| crate::graphics::is_graphic(self, seq, *clip))?;
         let (_, item) = seq.find_item(clip)?;
         let order = filmcraft_project::graphic::layer_indices(&item.effects);
+        let mut uid_counts = std::collections::HashMap::new();
+        for effect in &order {
+            if let Some(uid) = item.effects.get(*effect).and_then(|effect| effect.layer.as_ref()).map(|layer| layer.uid).filter(|uid| *uid != 0) {
+                *uid_counts.entry(uid).or_insert(0) += 1;
+            }
+        }
         let mut seen = std::collections::HashSet::new();
         let uids = self
             .state
@@ -1625,21 +1635,20 @@ impl Session {
             .filter_map(|layer| {
                 let effect = *order.get(*layer)?;
                 let uid = item.effects.get(effect)?.layer.as_ref()?.uid;
-                let unique = order
-                    .iter()
-                    .filter(|effect| item.effects.get(**effect).and_then(|effect| effect.layer.as_ref()).is_some_and(|layer| layer.uid == uid))
-                    .count()
-                    == 1;
+                let unique = uid_counts.get(&uid) == Some(&1);
                 (uid != 0 && unique && seen.insert(uid)).then_some(uid)
             })
             .collect();
-        Some((clip, uids))
+        Some((sequence, clip, uids))
     }
 
     /// Rebind selected layer indices only when the same selected graphic clip remains their owner.
-    fn restore_graphic_layer_selection_uids(&mut self, selected: Option<(ClipId, Vec<u64>)>) {
+    fn restore_graphic_layer_selection_uids(&mut self, selected: Option<(ItemId, ClipId, Vec<u64>)>) {
         let layers = selected
-            .and_then(|(clip, uids)| {
+            .and_then(|(sequence, clip, uids)| {
+                if self.state.active_sequence != Some(sequence) {
+                    return None;
+                }
                 let seq = self.active_sequence()?;
                 let owner = self.state.selection.iter().copied().find(|owner| crate::graphics::is_graphic(self, seq, *owner));
                 if owner != Some(clip) {
@@ -1647,20 +1656,17 @@ impl Session {
                 }
                 let (_, item) = seq.find_item(clip)?;
                 let order = filmcraft_project::graphic::layer_indices(&item.effects);
-                Some(
-                    uids.into_iter()
-                        .filter_map(|uid| {
-                            if uid == 0 {
-                                return None;
-                            }
-                            let mut matches = order.iter().enumerate().filter_map(|(layer, effect)| {
-                                item.effects.get(*effect).and_then(|effect| effect.layer.as_ref()).is_some_and(|entry| entry.uid == uid).then_some(layer)
-                            });
-                            let layer = matches.next()?;
-                            matches.next().is_none().then_some(layer)
-                        })
-                        .collect(),
-                )
+                let mut uid_to_layer = std::collections::HashMap::new();
+                let mut ambiguous_uids = std::collections::HashSet::new();
+                for (layer, effect) in order.iter().enumerate() {
+                    let Some(uid) = item.effects.get(*effect).and_then(|effect| effect.layer.as_ref()).map(|entry| entry.uid).filter(|uid| *uid != 0) else {
+                        continue;
+                    };
+                    if uid_to_layer.insert(uid, layer).is_some() {
+                        ambiguous_uids.insert(uid);
+                    }
+                }
+                Some(uids.into_iter().filter_map(|uid| if ambiguous_uids.contains(&uid) { None } else { uid_to_layer.get(&uid).copied() }).collect())
             })
             .unwrap_or_default();
         self.state.graphic_layers = layers;
