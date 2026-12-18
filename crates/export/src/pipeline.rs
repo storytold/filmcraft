@@ -341,17 +341,19 @@ impl Pipeline {
     }
 
     /// Avoid changing encoder input format for an ineligible export. A
-    /// sequence starting on a CPU-only frame conservatively stays on RGBA.
+    /// CPU-only base stays on RGBA unless an explicitly required foreground
+    /// still has to be composited. The job checks each resulting linked frame.
     pub(crate) fn supports_yuv420(&self, f: i64) -> bool {
         self.rgba8_direct == Some((self.w as usize, self.h as usize))
             && self.geom.offset == (0, 0)
             && self.w.is_multiple_of(2)
             && self.h.is_multiple_of(2)
             && !self.effects.video_limiter.enabled
-            && self
-                .renderer
-                .as_ref()
-                .is_some_and(|pool| pool.yuv420 && !filmcraft_render::plan::is_cpu_frame(&self.project, self.seq, self.rate.tick_of(f), self.opts, pool.caps))
+            && self.renderer.as_ref().is_some_and(|pool| {
+                pool.yuv420
+                    && (!filmcraft_render::plan::is_cpu_frame(&self.project, self.seq, self.rate.tick_of(f), self.opts, pool.caps)
+                        || crate::linked_composition_required())
+            })
     }
 
     pub(crate) fn try_yuv420(&self, layout: crate::Yuv420Layout, f: i64, sources: &dyn SourceProvider) -> Option<crate::Yuv420Frame> {

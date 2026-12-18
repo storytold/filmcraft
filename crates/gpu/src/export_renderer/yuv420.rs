@@ -268,6 +268,21 @@ impl<'a> Nv12Pass<'a> {
     }
 }
 
+// A CPU-planned base (for example a dissolve) is only the finished frame
+// without a link. With a link it still needs the foreground and GPU resolve.
+enum PlaneSource<'a> {
+    Cpu(&'a filmcraft_render::Image),
+    Composite(usize, usize),
+}
+
+fn plane_source(plan: &FramePlan, linked: bool) -> PlaneSource<'_> {
+    match plan {
+        FramePlan::Image(image) if !linked => PlaneSource::Cpu(image),
+        FramePlan::Image(image) => PlaneSource::Composite(image.w, image.h),
+        FramePlan::Layers { width, height, .. } | FramePlan::Composite { width, height, .. } => PlaneSource::Composite(*width, *height),
+    }
+}
+
 impl ExportRenderer {
     /// A non-YUV draw can replace or hand off the output texture. Release its
     /// references while keeping the converter and plane allocations reusable.
@@ -358,7 +373,7 @@ impl ExportRenderer {
         // Layer exhaustion can still produce an already rendered CPU image
         // after the inexpensive CPU-frame check. Preserve it without another
         // pass through the planner or an upload just to convert pixel format.
-        if let FramePlan::Image(img) = &plan {
+        if let PlaneSource::Cpu(img) = plane_source(&plan, self.filter.is_some()) {
             return Some((img.w, img.h, self.cpu_planes(img, format)?));
         }
         let result = self.draw_yuv420(&plan, format, mapped, t);
@@ -370,9 +385,6 @@ impl ExportRenderer {
 
     fn cpu_planes(&self, img: &filmcraft_render::Image, format: Format) -> Option<Readback> {
         timing::yuv420_miss(format);
-        if self.filter.is_some() {
-            return None;
-        }
         timing::cpu_plan();
         let (w, h) = (u32::try_from(img.w).ok()?, u32::try_from(img.h).ok()?);
         let conversion = Conversion::new(format, Matrix::Bt709, Range::Limited);
@@ -382,11 +394,9 @@ impl ExportRenderer {
         Some(Readback::Packed(planes))
     }
 
-    fn convert_planes(&mut self, plan: &FramePlan, format: Format, tick: Option<Tick>) -> Option<(Target, wgpu::CommandEncoder)> {
-        let (w, h) = match plan {
-            FramePlan::Layers { width, height, .. } | FramePlan::Composite { width, height, .. } => (u32::try_from(*width).ok()?, u32::try_from(*height).ok()?),
-            FramePlan::Image(_) => return None,
-        };
+    fn convert_planes(&mut self, plan: &FramePlan, format: Format, tick: Tick) -> Option<(Target, wgpu::CommandEncoder)> {
+        let PlaneSource::Composite(w, h) = plane_source(plan, self.filter.is_some()) else { return None };
+        let (w, h) = (u32::try_from(w).ok()?, u32::try_from(h).ok()?);
         let c = &mut self.compositor;
         // Check the conversion target before recording any compositing work.
         let mut target = match self.yuv420.take() {
@@ -396,10 +406,13 @@ impl ExportRenderer {
                 Target::new(&c.device, w, h, format)?
             }
         };
-        let mut enc = if let (Some(t), Some(filter)) = (tick, self.filter.as_mut()) {
+        let mut enc = if let Some(filter) = self.filter.as_mut() {
+            if matches!(plan, FramePlan::Image(_)) {
+                timing::cpu_plan();
+            }
             let start = Instant::now();
             let mut result = Err("missing composition".to_string());
-            timing::render(c, |c| result = filter(c, plan, t));
+            timing::render(c, |c| result = filter(c, plan, tick));
             result.map_err(|e| log::error!("Linked export failed: {e}")).ok()?;
             timing::linked(start.elapsed());
             c.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("filmcraft-yuv420-export") })
@@ -467,7 +480,7 @@ impl ExportRenderer {
             return None;
         }
         let plan = plan_frame(project, seq, t, opts, self.caps(), sources);
-        if let FramePlan::Image(img) = &plan {
+        if let PlaneSource::Cpu(img) = plane_source(&plan, self.filter.is_some()) {
             let bytes = self.cpu_planes(img, Format::Nv12)?;
             return Some((img.w, img.h, (handoff.mapped)(false, img.w, Box::new(bytes))));
         }
@@ -482,7 +495,7 @@ impl ExportRenderer {
         mapped: Option<MapNv12<T>>,
     ) -> Option<(usize, usize, T)> {
         let started = Instant::now();
-        let (target, enc) = self.convert_planes(plan, Format::Nv12, Some(t))?;
+        let (target, enc) = self.convert_planes(plan, Format::Nv12, t)?;
         let (w, h, _) = target.key();
         let c = &self.compositor;
         let linked = self.filter.is_some();
@@ -514,7 +527,7 @@ impl ExportRenderer {
 
     fn draw_yuv420(&mut self, plan: &FramePlan, format: Format, mapped: bool, t: Tick) -> Option<(usize, usize, Readback)> {
         let started = Instant::now();
-        let (target, enc) = self.convert_planes(plan, format, Some(t))?;
+        let (target, enc) = self.convert_planes(plan, format, t)?;
         self.read_planes(target, enc, mapped, started)
     }
 
@@ -546,6 +559,13 @@ fn completed_plane_maps_do_not_poll_another_frame() {
     assert!(wait_for_planes(&rx, || tx.send(Ok(())).ok()).is_some());
     drop(tx);
     assert!(wait_for_planes(&rx, || panic!("disconnected")).is_none());
+}
+
+#[test]
+fn cpu_planned_images_still_require_the_linked_foreground() {
+    let image = FramePlan::Image(filmcraft_render::Image::new(16, 8));
+    assert!(matches!(plane_source(&image, false), PlaneSource::Cpu(_)));
+    assert!(matches!(plane_source(&image, true), PlaneSource::Composite(16, 8)));
 }
 
 #[test]
@@ -601,6 +621,26 @@ fn yuv_bindings_follow_same_size_view_replacements() {
     assert_eq!(luma, dark);
     assert_eq!(draw(&mut renderer, &black), (next, dark));
     assert_eq!(draw(&mut renderer, &white), (other, bright));
+
+    // The CPU planner can supply a black base. The opaque linked foreground
+    // must reach both packed and mapped planes, never just the base.
+    let foreground = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("linked opaque foreground"),
+        size: 16 * 16 * 16,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    renderer.compositor.queue.write_buffer(&foreground, 0, bytemuck::cast_slice(&[1.0f32; 16 * 16 * 4]));
+    renderer.set_linear_filter(move |c, plan, _| {
+        assert!(c.prepare_linked_frame(plan).unwrap().overlay(&foreground));
+        Ok(())
+    });
+    let base = FramePlan::Image(filmcraft_render::Image::new(16, 16));
+    assert_eq!(draw(&mut renderer, &base).1, bright);
+    let (_, _, planes) = renderer.draw_yuv420(&base, Format::I420, false, Tick::ZERO).unwrap();
+    assert_eq!(planes.as_ref()[0], bright);
+    let (_, _, mapped) = renderer.draw_yuv420(&base, Format::Nv12, true, Tick::ZERO).unwrap();
+    assert_eq!(mapped.as_ref()[0], bright);
 }
 
 #[test]

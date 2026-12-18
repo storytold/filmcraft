@@ -143,9 +143,7 @@ pub(crate) fn export_adapter(power: PowerPreference) -> Option<(wgpu::Instance, 
         if !requested.is_empty() && requested != enabled {
             let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: requested, ..native_descriptor() });
             let adapters = pollster::block_on(instance.enumerate_adapters(requested));
-            if let Ok(adapter) = pick(&adapters, None, power)
-                && !legacy_intel_vulkan(&Candidate::of(&adapter, None))
-            {
+            if let Ok(adapter) = pick_for(&adapters, None, power, true) {
                 return Some((instance, adapter));
             }
             log::warn!("No safe export adapter on {requested:?}, retrying the native backends");
@@ -163,13 +161,7 @@ pub(crate) fn export_adapter(power: PowerPreference) -> Option<(wgpu::Instance, 
             adapters.retain(eligible);
         }
     }
-    let adapter = pick(&adapters, None, power).ok()?;
-    // The usual selector keeps its power preference and the matching DX12
-    // entry. If that entry was missing, never open the crashing Vulkan driver.
-    if cfg!(windows) && legacy_intel_vulkan(&Candidate::of(&adapter, None)) {
-        log::warn!("GPU export unavailable: legacy Intel Vulkan adapter without DX12");
-        return None;
-    }
+    let adapter = pick_for(&adapters, None, power, cfg!(windows)).ok()?;
     Some((instance, adapter))
 }
 
@@ -234,12 +226,30 @@ fn dx12_instead(candidates: &[Candidate], preferred: &Candidate) -> Option<usize
 /// (`surface`), and for the off-screen export device (no surface). The adapters and the choice go
 /// to the log.
 pub fn pick(adapters: &[Adapter], surface: Option<&Surface<'_>>, power: PowerPreference) -> Result<Adapter, String> {
-    let candidates: Vec<Candidate> = adapters.iter().map(|a| Candidate::of(a, surface)).collect();
+    pick_for(adapters, surface, power, false)
+}
+
+// First preserve the same-device DX12 substitution. If that entry is absent,
+// retry within the already selected backends and keep the original indices.
+fn windows_export_choice(candidates: &mut [Candidate], power: PowerPreference) -> Option<usize> {
+    let first = choose(candidates, power)?;
+    if !legacy_intel_vulkan(candidates.get(first)?) {
+        return Some(first);
+    }
+    for candidate in candidates.iter_mut().filter(|c| legacy_intel_vulkan(c)) {
+        candidate.usable = false;
+    }
+    choose(candidates, power)
+}
+
+fn pick_for(adapters: &[Adapter], surface: Option<&Surface<'_>>, power: PowerPreference, windows_export: bool) -> Result<Adapter, String> {
+    let mut candidates: Vec<Candidate> = adapters.iter().map(|a| Candidate::of(a, surface)).collect();
     for candidate in &candidates {
         log::info!("graphics adapter available: {candidate}");
     }
+    let index = if windows_export { windows_export_choice(&mut candidates, power) } else { choose(&candidates, power) };
     let listed = || candidates.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
-    let index = choose(&candidates, power).ok_or_else(|| format!("no usable graphics adapter among {}: {}", candidates.len(), listed()))?;
+    let index = index.ok_or_else(|| format!("no usable graphics adapter among {}: {}", candidates.len(), listed()))?;
     let (Some(chosen), Some(adapter)) = (candidates.get(index), adapters.get(index)) else {
         return Err(format!("graphics adapter {index} of {} is missing", adapters.len()));
     };
@@ -436,6 +446,19 @@ mod tests {
         laptop.insert(1, gpu("NVIDIA GeForce MX250", Vulkan, DiscreteGpu, 0x10de, 0x1d13, "0000:01:00.0", "NVIDIA", "", 70));
         assert_eq!(choose(&laptop, HighPerformance), Some(1));
         assert_eq!(choose(&laptop, LowPower), Some(2));
+    }
+
+    #[test]
+    fn export_retries_other_eligible_devices_if_legacy_vulkan_has_no_matching_dx12() {
+        let mut laptop = uhd_630();
+        laptop.truncate(2);
+        laptop.insert(1, gpu("Discrete", Dx12, DiscreteGpu, AMD, RX_6800M, "", "", "", 36));
+        assert_eq!(windows_export_choice(&mut laptop, LowPower), Some(2));
+        laptop.pop();
+        assert_eq!(windows_export_choice(&mut laptop, LowPower), Some(1));
+        let mut restricted = uhd_630();
+        restricted.truncate(1);
+        assert_eq!(windows_export_choice(&mut restricted, LowPower), None);
     }
 
     #[test]
