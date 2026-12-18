@@ -63,6 +63,7 @@ fn choice_selected(options: &[&str], value: u32, default: &ParamValue, effect: O
         (Some("video_limiter"), "axis") => Some(2),
         (Some("bokeh_blur"), "shape") => Some(5),
         (Some("turbulent_displace"), "pinning") | (Some("warp_stabilizer"), "framing") => Some(0),
+        (Some("metadata_burnin"), "time_format") => Some(3),
         _ => None,
     } {
         effective.min(options.len().saturating_sub(1) as u32)

@@ -777,6 +777,15 @@ pub(crate) fn clip_source(
     t: Tick,
     sources: &dyn SourceProvider,
 ) -> Option<(SharedSource, Option<deinterlace::Stage>, Option<StageBinding>)> {
+    if let Some(rate) = project.resolve_media(item.item).map(|(_, m, _)| m.info.frame_rate()) {
+        if let Some(stage) = deinterlace::stage_for(project, item, t, rate, seq.settings.frame_rate) {
+            return match sources.stage_source_bound(item.item)? {
+                (StageSource::Original(original), binding) => Some((original, Some(stage), binding)),
+                (StageSource::Bypassed(proxy), binding) => Some((proxy, None, binding)),
+            };
+        }
+        return sources.source(item.item).map(|src| (src, None, None));
+    }
     let src = sources.source(item.item)?;
     let Some(stage) = source_stage(project, seq, item, t, &src) else { return Some((src, None, None)) };
     match sources.stage_source_bound(item.item)? {
@@ -846,7 +855,9 @@ fn media_frame(
                 } else {
                     None
                 };
-                let mut selected = (frame, partner);
+                // The partner read can cross the damage threshold and return a slate: recheck the bypass.
+                let damaged_now = chosen_stage.is_some() && matches!(sources.stage_source(item.item), Some(StageSource::Bypassed(_)));
+                let mut selected = if damaged_now { (frame, None) } else { (frame, partner) };
                 if chosen_stage.is_some()
                     && wants_pair
                     && selected.1.is_none()

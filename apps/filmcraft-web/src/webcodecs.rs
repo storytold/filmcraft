@@ -645,7 +645,8 @@ impl MediaSource for WcSource {
         // The browser decoder does not apply the container's clean aperture yet; coded reads
         // (deinterlacing) of a clip with one need the rectangle the fallback Mp4Source honours.
         // A clip without one stays on WebCodecs, including formats only it can decode.
-        if filmcraft_media::coded::is_active() && self.file.tracks[self.track].clean_aperture.is_some() {
+        let has_aperture = self.file.tracks[self.track].decoded_entry().and_then(|e| e.video.as_ref().and_then(|v| v.clean_aperture.as_ref())).is_some();
+        if filmcraft_media::coded::is_active() && has_aperture {
             return self.inner.video_frame_unturned(req);
         }
         let mut c = self.state.lock().unwrap_or_else(|e| e.into_inner());
