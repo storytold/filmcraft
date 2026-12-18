@@ -8,7 +8,7 @@ use craft::font_catalog::Catalog;
 use craft::font_manager::picker::FontPicker;
 use craft::theme::{ControlSize, Srgba};
 use craft::timeline::ui::keyframes::AnimationToggle;
-use craft::ui::buttons::{IconButton, ToggleButton};
+use craft::ui::buttons::{Button, IconButton, ToggleButton};
 use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{
     Bind, CollectionEvent, ColumnSpec, Entry, LabelKind, LabelScheme, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, SideLabel,
@@ -547,15 +547,7 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
                         .automation_key(format!("graphics.layers.{layer}"))
                 });
             register_layer_list(app, ui.ctx(), out.response.id, clip.0);
-            // A named blank hit target clears short and saturated lists without depending on the
-            // List's row, scrollbar, or reserved-height hit geometry.
-            let clear_label = tl!("Click to clear layer selection");
-            let clear_strip_height = ui.spacing().item_spacing.y;
-            let (_, response) = ui.allocate_exact_size(egui::vec2(out.response.rect.width(), clear_strip_height), egui::Sense::click());
-            let clear_strip_rect = response.rect;
-            clear_strip_clicked = response.clicked();
-            response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(clear_label);
-            crate::automation::access_region(ui, "graphics.layers.clearSelection", clear_strip_rect, clear_label);
+            clear_strip_clicked = Button::new(tl!("Clear layer selection")).automation_key("graphics.layers.clearSelection").show(ui).clicked();
             for event in out.events {
                 if let CollectionEvent::Toggle(edit) = event {
                     toggles.push(edit);

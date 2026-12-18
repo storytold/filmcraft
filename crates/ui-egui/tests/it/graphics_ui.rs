@@ -187,7 +187,7 @@ fn layers_list_selects_ranges_and_select_all_only_when_focused() {
 
     d.ok("ui.click", json!({"id": "graphics.layers.clearSelection"}));
     d.frames(3);
-    assert!(d.harness.state().session.state.graphic_layers.is_empty(), "the named blank strip clears a short list selection");
+    assert!(d.harness.state().session.state.graphic_layers.is_empty(), "the accessible clear button clears a short list selection");
     d.ok("ui.panel.show", json!({"panel": "Timeline"}));
     d.frames(3);
     d.ok("ui.key", json!({"key": "Cmd+A"}));
@@ -204,7 +204,7 @@ fn layers_list_selects_ranges_and_select_all_only_when_focused() {
     assert_eq!(d.harness.state().session.state.graphic_layers, [6], "the longer list still selects its final row");
     d.ok("ui.click", json!({"id": "graphics.layers.clearSelection"}));
     d.frames(3);
-    assert!(d.harness.state().session.state.graphic_layers.is_empty(), "the named blank strip clears a list with seven rows");
+    assert!(d.harness.state().session.state.graphic_layers.is_empty(), "the accessible clear button clears a list with seven rows");
 }
 
 #[test]
