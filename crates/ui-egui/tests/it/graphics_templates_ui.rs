@@ -97,7 +97,7 @@ fn browse_search_apply_and_edit_template_properties() {
     d.frames(2);
     let c = d.exec("graphics.template.controls", json!({"clip": clips[0]}));
     assert_eq!(c["controls"][0]["value"], "THANKS", "{c}");
-    // the roll options are in Responsive Design - Time (no layer selected)
+    // Roll options remain available in Responsive Design - Time, including Off mode (no layer selected).
     d.exec("graphics.selectLayer", json!({"clip": clips[0], "layers": []}));
     d.frames(3);
     assert!(d.ids("graphics.roll.").contains(&"graphics.roll.startOffScreen".to_string()));
@@ -148,9 +148,15 @@ fn credits_roll_controls_remain_available_with_either_layer_selected() {
     assert!(off_controls.contains(&"graphics.roll.mode".to_string()), "{off_controls:?}");
     assert!(off_controls.contains(&"graphics.time.intro".to_string()), "{off_controls:?}");
     assert!(off_controls.contains(&"graphics.time.outro".to_string()), "{off_controls:?}");
-    d.ok("graphics.setRoll", json!({"clip": clip, "mode": "roll"}));
+    d.click("graphics.roll.mode");
+    d.click("graphics.roll.mode.option.roll");
     d.frames(3);
-    assert!(d.ids("graphics.roll.").contains(&"graphics.roll.mode".to_string()));
+    let restored = d.exec("graphics.list", json!({"clip": clip}));
+    assert_eq!(restored["graphic"]["roll"]["mode"], "roll", "{restored}");
+    let restored_controls = d.ids("graphics.");
+    assert!(restored_controls.contains(&"graphics.roll.mode".to_string()), "{restored_controls:?}");
+    assert!(restored_controls.contains(&"graphics.time.intro".to_string()), "{restored_controls:?}");
+    assert!(restored_controls.contains(&"graphics.time.outro".to_string()), "{restored_controls:?}");
 }
 
 #[test]
