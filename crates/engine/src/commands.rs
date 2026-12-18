@@ -4183,9 +4183,22 @@ fn build() -> Vec<CommandSpec> {
                     }
                     // Fill Alpha has no stopwatch. Other effects keep their existing command behavior.
                     let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
-                    let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?;
+                    let prm = crate::masks::target_param(e, p, &pid)
+                        .ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?;
                     if fill_alpha && !prm.is_animated() {
                         return Err(bad("effects.toggleAnimation", format!("`{pid}` cannot be animated")));
+                    }
+                    if prm.is_animated() {
+                        let sampled = prm.value_at(mt); // match your existing sample/value_at call
+                        let non_finite = match &sampled {
+                            ParamValue::Float(x) => !x.is_finite(),
+                            ParamValue::Color(c) => c.iter().any(|x| !x.is_finite()),
+                            ParamValue::Vec2(v) => !v.x.is_finite() || !v.y.is_finite(),
+                            _ => false,
+                        };
+                        if non_finite {
+                            return Err(bad("effects.toggleAnimation", format!("`{pid}` sampled a non-finite value")));
+                        }
                     }
                     prm.toggle_animation(mt);
                     if let Some(interp) = interp
