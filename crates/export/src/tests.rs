@@ -23,7 +23,9 @@ pub(crate) fn project() -> (Arc<Project>, ItemId, SourceMap) {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         )
@@ -73,6 +75,97 @@ fn mjpeg_mov_roundtrip() {
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "24");
     }
+}
+
+/// A red picture and a -6 dB tone that both start at 0.5 s on the timeline (black and silence
+/// before), for checking where an export puts the picture relative to the sound.
+fn project_starting_at_half_a_second() -> (Arc<Project>, ItemId, SourceMap) {
+    let (base, _, m) = project();
+    let mut p = (*base).clone();
+    let r = FrameRate::FPS_24;
+    let half = Tick(TICKS_PER_SECOND / 2);
+    let mut ids = p.items.values().filter(|i| matches!(i.kind, ItemKind::Media(_))).map(|i| (i.id, i.name.clone())).collect::<Vec<_>>();
+    ids.sort();
+    let (red, tone) = (ids[0].0, ids[1].0);
+    let seq = p.new_sequence("late", SequenceSettings { width: 320, height: 180, frame_rate: r, ..Default::default() }, 1, 1, None);
+    let v = p.make_track_item(red, TrackKind::Video, half, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+    let a = p.make_track_item(tone, TrackKind::Audio, half, TimeRange::new(Tick::ZERO, r.tick_of(24)), r).unwrap();
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(v);
+    p.sequence_mut(seq).unwrap().audio_tracks[0].items.push(a);
+    (Arc::new(p), seq, m)
+}
+
+/// Exported picture and sound stay in step when the range does not start on an output frame
+/// (EXP-2): the first frame shows the picture of the frame the range starts in, so the sound has
+/// to start at that frame's time too, not at the range start, or it leads by up to a frame. Also
+/// at an output rate other than the sequence's.
+#[test]
+fn sound_starts_with_the_first_frame_of_an_unaligned_range() {
+    let (p, seq, m) = project_starting_at_half_a_second();
+    for (rate, start) in [(None, 0.04), (Some(FrameRate::FPS_29_97), 0.06), (None, 0.0)] {
+        let path = tmp(&format!("sync-{start}.mov"));
+        let mut s = ExportSettings { format: Format::Mjpeg, path: path.clone(), scale: 0.25, frame_rate: rate, ..Default::default() };
+        s.range = Some(TimeRange::new(Tick::from_seconds_f64(start), Tick::from_seconds_f64(1.0)));
+        export(&p, seq, &s, &m, &Progress::default()).unwrap();
+        let bytes: Arc<[u8]> = std::fs::read(&path).unwrap().into();
+        let src = filmcraft_codecs::open_bytes("sync.mov", bytes).unwrap();
+        let out_rate = rate.unwrap_or(FrameRate::FPS_24);
+        // the first frame that shows the red picture, in seconds of the exported file
+        let picture = (0..40)
+            .map(|k| out_rate.tick_of(k))
+            .find(|&t| src.video_frame(FrameRequest::full(t)).unwrap().to_rgba8()[0] > 128)
+            .expect("the picture never starts")
+            .seconds();
+        let a = src.audio(0, 48_000, 48_000).unwrap();
+        let first = a.channels.first().unwrap().iter().position(|x| x.abs() > 0.1).expect("the sound never starts");
+        let sound = first as f64 / 48_000.0;
+        let frame = out_rate.frame_duration().seconds();
+        // the picture can only start on a frame: the sound starts within that frame, never before it
+        assert!(sound >= picture - 0.002 && sound < picture + frame, "range start {start}: sound at {sound:.4} s, picture at {picture:.4} s");
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// The export result says which encoder wrote the file, so a file the hardware encoder
+/// declined - and the software encoder took instead - is visible (#3952).
+#[test]
+fn the_report_names_the_encoder_that_wrote_the_file() {
+    let (p, seq, m) = project();
+    let path = tmp("named.mov");
+    let prog = Progress::default();
+    let r = export(&p, seq, &ExportSettings { format: Format::Mjpeg, path, ..Default::default() }, &m, &prog).unwrap();
+    // no hardware encoder is registered in this crate's tests, so the software one wrote it
+    assert_eq!(r.encoder.as_deref(), Some("software"), "the software encoder wrote it");
+    assert_eq!(r.encoder_id, "software", "the stable identifier");
+    assert!(r.warnings.is_empty(), "nothing declined it");
+    // the status says it too, so the app shows which encoder ran without reading the result
+    let status = prog.status.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(status.contains("software QuickTime (Motion JPEG)"), "{status}");
+}
+
+/// A GIF is a stream written by the image crate's encoder, even though it shares the still-writing
+/// path; an image sequence writes stills, so no encoder wrote it (#4339).
+#[test]
+fn gif_names_its_encoder_and_image_sequences_do_not() {
+    let (p, seq, m) = project();
+    let range = TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(6));
+    let gif =
+        export(&p, seq, &ExportSettings { format: Format::Gif, path: tmp("named.gif"), range: Some(range), ..Default::default() }, &m, &Progress::default())
+            .unwrap();
+    // A GIF is written by the image crate's encoder through the still-writing path, not by a
+    // VideoEncoder, so there is no encoder to name - the same as an image sequence.
+    assert_eq!(gif.encoder, None, "a GIF is not written by a VideoEncoder");
+    assert_eq!(gif.encoder_id, "", "and names no identifier");
+    let stills = export(
+        &p,
+        seq,
+        &ExportSettings { format: Format::PngSequence, path: tmp("named-seq.png"), range: Some(range), ..Default::default() },
+        &m,
+        &Progress::default(),
+    )
+    .unwrap();
+    assert_eq!(stills.encoder, None, "an image sequence has no encoder");
+    assert_eq!(stills.encoder_id, "", "nor a stable identifier");
 }
 
 #[test]
@@ -148,6 +241,42 @@ fn sdr_exports_carry_a_colr_box() {
         let v = file.tracks[t].entries[0].video.as_ref().unwrap();
         assert_eq!(v.color.as_ref(), Some(&want), "{name}");
         assert!(v.mastering_display.is_none() && v.content_light.is_none(), "{name}: no HDR metadata on SDR");
+    }
+}
+
+/// With `timecode_track`, QuickTime and MP4 movies carry a `tmcd` track that starts at the
+/// sequence's Start Time (drop-frame as the sequence counts it) and names the reel; without it,
+/// none, as before.
+#[test]
+fn timecode_track_starts_at_the_sequence_start_time_and_names_the_reel() {
+    use filmcraft_isobmff::CodecConfig;
+    let timecode = |path: &str| {
+        let file = filmcraft_isobmff::open(std::fs::read(path).unwrap()).unwrap();
+        file.tracks.iter().find_map(|t| match t.codec() {
+            Some(CodecConfig::Timecode(tc)) => Some(tc.clone()),
+            _ => None,
+        })
+    };
+    let (p, seq, m) = project();
+    let mut p = (*p).clone();
+    let q = p.sequence_mut(seq).unwrap();
+    q.settings.frame_rate = FrameRate::FPS_29_97;
+    q.settings.drop_frame = true;
+    // 01:00:00;00 drop-frame
+    q.start_timecode = 107_892;
+    let p = Arc::new(p);
+    for (format, name) in [(Format::ProRes, "tc.mov"), (Format::H264, "tc.mp4")] {
+        let path = tmp(name);
+        let settings = ExportSettings { format, path: path.clone(), timecode_track: true, reel_name: "A001".into(), ..Default::default() };
+        export(&p, seq, &settings, &m, &Progress::default()).unwrap();
+        let tc = timecode(&path).unwrap_or_else(|| panic!("{name}: no timecode track"));
+        assert_eq!((tc.start_frame, tc.drop_frame(), tc.name.as_deref()), (Some(107_892), true, Some("A001")), "{name}");
+        assert_eq!((tc.timescale, tc.frame_duration, tc.frames_per_second), (30_000, 1001, 30), "{name}");
+        assert_eq!(tc.format_frame(107_892), "01:00:00;00");
+        let bytes: Arc<[u8]> = std::fs::read(&path).unwrap().into();
+        assert_eq!(filmcraft_codecs::open_bytes(name, bytes).unwrap().info().start_timecode, Some(107_892), "{name}");
+        export(&p, seq, &ExportSettings { format, path: path.clone(), ..Default::default() }, &m, &Progress::default()).unwrap();
+        assert_eq!(timecode(&path), None, "{name}: no timecode track unless asked for");
     }
 }
 
@@ -236,7 +365,9 @@ fn caption_burn_in_h264_ffmpeg_oracle() {
             markers: vec![],
             offline: false,
             proxy: None,
+            proxy_made_from: None,
             identity: None,
+            last_read: None,
         })),
         None,
     );
@@ -381,6 +512,8 @@ fn gpu_hook_scenarios() {
     reuse_scenario();
     gpu_hook_rgba8_direct_bypasses();
     gpu_hook_rgba8_direct_hdr_limiter_and_fallbacks();
+    crate::job::a_resident_picture_reads_back_only_when_the_encoder_declines_it();
+    crate::job::a_frame_the_renderer_already_drew_on_the_cpu_is_not_rendered_again();
     crate::reset_frame_renderers_for_tests();
 }
 
@@ -436,7 +569,9 @@ fn gpu_hook_hostile_frame_sizes() {
                 markers: vec![],
                 offline: false,
                 proxy: None,
+                proxy_made_from: None,
                 identity: None,
+                last_read: None,
             })),
             None,
         );
@@ -915,6 +1050,97 @@ fn the_report_names_the_encoder_and_says_when_hardware_was_not_used() {
     let r = export(&p, seq, &ExportSettings { format: Format::Wav, path: tmp("hw.wav"), ..Default::default() }, &m, &Progress::default()).unwrap();
     assert_eq!(r.encoder, None);
     assert!(serde_json::to_value(&r).unwrap().get("encoder").is_none());
+}
+
+/// A video encoder whose sample entry is only complete once it is flushed, as QSV's can be when
+/// it holds its first packet.
+struct DelayedEntryEncoder {
+    ready: bool,
+}
+
+impl VideoEncoder for DelayedEntryEncoder {
+    fn sample_entry(&self) -> SampleEntry {
+        if self.ready {
+            SampleEntry::avc(filmcraft_isobmff::AvcConfig::new(vec![vec![0x67, 0x64, 0x00, 0x28]], vec![vec![0x68, 0xee, 0x3c, 0x80]], 4), 320, 180)
+        } else {
+            SampleEntry::avc(filmcraft_isobmff::AvcConfig::default(), 320, 180)
+        }
+    }
+
+    fn sample_entry_ready(&self) -> bool {
+        self.ready
+    }
+
+    fn timescale(&self) -> u32 {
+        24
+    }
+
+    fn encode(&mut self, _frame: &EncoderFrame<'_>) -> Result<Vec<EncodedPacket>> {
+        Ok(Vec::new())
+    }
+
+    fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
+        self.ready = true;
+        Ok(vec![EncodedPacket { data: vec![0, 0, 0, 1, 0x65, 0x88], key: true, duration: 1, composition_offset: 0 }])
+    }
+
+    fn hardware(&self) -> Option<&'static str> {
+        Some("delayed entry test")
+    }
+}
+
+/// Takes only the export the test marks, so the process-global registry stays harmless to the
+/// other tests running beside it.
+fn delayed_entry_factory(format: Format, _w: u32, _h: u32, _rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
+    (format == Format::H264 && s.path.contains("delayed-entry")).then(|| Ok(Box::new(DelayedEntryEncoder { ready: false }) as Box<dyn VideoEncoder>))
+}
+
+/// The muxer opens before the encoder is flushed, and a hardware encoder may only produce its
+/// first packet (and so its parameter sets) at flush: the track's sample entry is replaced once
+/// they exist instead of being written empty.
+#[test]
+fn a_sample_entry_that_is_only_complete_at_flush_still_opens_a_readable_track() {
+    crate::register_encoder(delayed_entry_factory);
+    let (p, seq, m) = project();
+    let path = tmp("delayed-entry.mp4");
+    let s = ExportSettings { format: Format::H264, path: path.clone(), include_audio: false, ..Default::default() };
+    export(&p, seq, &s, &m, &Progress::default()).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let file = filmcraft_isobmff::open(bytes.as_slice()).unwrap();
+    let vt = file.track_of_kind(filmcraft_isobmff::TrackKind::Video).unwrap();
+    let filmcraft_isobmff::CodecConfig::Avc(avcc) = &file.tracks[vt].entries[0].codec else { panic!("not AVC: {:?}", file.tracks[vt].entries[0].codec) };
+    assert!(!avcc.sps.is_empty() && !avcc.pps.is_empty(), "the track carries the parameter sets the encoder produced only at flush");
+}
+
+/// A Matroska header carries the codec configuration and cannot be rewritten: an export shorter
+/// than one interleave group flushes before it opens the file, and a longer one whose encoder
+/// still has no headers is refused without creating the file.
+#[test]
+fn a_matroska_export_never_writes_a_header_without_codec_headers() {
+    crate::register_encoder(delayed_entry_factory);
+    let (p, seq, m) = project();
+    let settings = |path: &str, fps: i64| ExportSettings {
+        format: Format::H264,
+        multiplexer: crate::Multiplexer::Mkv,
+        path: path.to_string(),
+        include_audio: false,
+        frame_rate: Some(FrameRate::new(fps, 1)),
+        ..Default::default()
+    };
+
+    let short = tmp("delayed-entry-short.mkv");
+    export(&p, seq, &settings(&short, 12), &m, &Progress::default()).unwrap();
+    let private = DelayedEntryEncoder { ready: true }.sample_entry();
+    let filmcraft_isobmff::CodecConfig::Avc(avcc) = &private.codec else { panic!("not AVC: {:?}", private.codec) };
+    let private = avcc.to_bytes();
+    let bytes = std::fs::read(&short).unwrap();
+    assert!(bytes.windows(private.len()).any(|w| w == private), "the header carries the parameter sets the encoder produced at flush");
+
+    let long = tmp("delayed-entry-long.mkv");
+    let _ = std::fs::remove_file(&long);
+    let err = export(&p, seq, &settings(&long, 24), &m, &Progress::default()).unwrap_err();
+    assert!(err.to_string().contains("codec headers"), "{err}");
+    assert!(!std::path::Path::new(&long).exists(), "a refused export leaves no file behind");
 }
 
 /// #4656: the APV encoder for 4:4:4 profiles, driven directly.

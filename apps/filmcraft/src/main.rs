@@ -8,6 +8,9 @@
 //! (the Home page with no project open: New Project, Demo project and the recent projects),
 //! Open Most Recent (Home when none is there), or an empty project. `--demo` opens the demo project.
 //!
+//! On macOS, files opened from Finder, with Open With or on the Dock icon arrive as Apple events and
+//! open like the files on the command line.
+//!
 //! `--control <port>` (or `FILMCRAFT_CONTROL_PORT`) starts a localhost JSON-lines control server;
 //! `FILMCRAFT_CONTROL_TOKEN` is required (see `docs/control-protocol.md`).
 //! see `filmcraft_ui_egui::control` for the methods. A port that is not a number is an error from
@@ -43,12 +46,14 @@ mod profile_root;
 use args::{Cli, Launch};
 use chrono::TimeZone;
 use craft::gpu::startup::{self, Mode, Start, probe};
+use craft::platform::open::{FileIntake, Intake};
 use filmcraft_engine::Session;
 use filmcraft_engine::autosave::{AutosaveConfig, default_data_dir};
 use filmcraft_ui_egui::FilmcraftApp;
 use serde_json::json;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// Print `text` (stdout, or stderr for an error). A Windows release build has no console
 /// (`windows_subsystem = "windows"`), so there it is also shown in a message box: otherwise `--help`
@@ -327,16 +332,25 @@ fn main() -> eframe::Result {
         warning: session_health_warning,
         shown: unclean_notice_shown.clone(),
     });
+    // Before the event loop starts, so it hears of the files that launched the app too.
+    let os_requests = OsRequests::new();
+    #[cfg(target_os = "macos")]
+    let _apple_events = craft::platform::open::apple_events::install(os_requests.intake.sender());
     // A panic in a FilmCraft started again for it saved the next mode for the next launch.
     let mut next_saved = false;
     let started = loop {
         let mut options = native_options(launch.control.port.is_some());
         // Before eframe creates the wgpu instance (e.g. no OpenGL on Windows, see graphics.rs).
+        let mode = lock_graphics(&graphics).mode();
         if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
-            apply_graphics(setup, lock_graphics(&graphics).mode());
+            apply_graphics(setup, mode);
+        }
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        if mode == Mode::Default {
+            graphics::enable_nvdec_vulkan(&mut options);
         }
         let app_created = Arc::new(AtomicBool::new(false));
-        let creator = app_creator(launch.clone(), graphics.clone(), Arc::clone(&app_created), session_notice.clone());
+        let creator = app_creator(launch.clone(), graphics.clone(), Arc::clone(&app_created), session_notice.clone(), os_requests.clone());
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eframe::run_native(filmcraft_ui_egui::os_window::name(), options, creator)));
         let app_created = app_created.load(Ordering::Relaxed);
         let result = match run {
@@ -405,6 +419,25 @@ fn main() -> eframe::Result {
     started
 }
 
+/// The message for the status bar (and the log) when a start-up step failed; the launch goes on
+/// with what it has, but never silently. A step that partly worked (an import where some files
+/// came in and others did not) reports the ones that failed from its `errors` list.
+fn startup_error(result: filmcraft_engine::Result<serde_json::Value>) -> Option<String> {
+    let message = match result {
+        Err(e) => e.to_string(),
+        Ok(value) => {
+            let errors: Vec<&str> =
+                value.get("errors").and_then(serde_json::Value::as_array).map(|a| a.iter().filter_map(serde_json::Value::as_str).collect()).unwrap_or_default();
+            if errors.is_empty() {
+                return None;
+            }
+            errors.join("; ")
+        }
+    };
+    log::error!("{message}");
+    Some(message)
+}
+
 fn lock_graphics(graphics: &Mutex<Start>) -> MutexGuard<'_, Start> {
     graphics.lock().unwrap_or_else(|error| error.into_inner())
 }
@@ -470,10 +503,54 @@ struct SessionNotice {
     shown: Arc<AtomicBool>,
 }
 
+/// What the OS asks of the app from outside: files to open and Quit. Only macOS asks (as Apple
+/// events); elsewhere the files to open are arguments.
+#[derive(Clone)]
+struct OsRequests {
+    intake: Rc<FileIntake>,
+    /// The window's context, once it exists: a request wakes it.
+    window: Arc<OnceLock<egui::Context>>,
+}
+
+impl OsRequests {
+    fn new() -> Self {
+        let window = Arc::new(OnceLock::<egui::Context>::new());
+        let wake = window.clone();
+        let (intake, _) = FileIntake::new(craft::host::Wake::new(move || {
+            if let Some(ctx) = wake.get() {
+                ctx.request_repaint();
+            }
+        }));
+        Self { intake: Rc::new(intake), window }
+    }
+
+    /// The files the OS asked to open before the window existed (the double-click that launched the
+    /// app). A Quit that came by then stays for the app's first pass.
+    fn launch_files(&self, ctx: &egui::Context) -> Vec<String> {
+        let _ = self.window.set(ctx.clone());
+        let mut files = Vec::new();
+        for request in self.intake.take() {
+            match request {
+                Intake::Open(paths) => files.extend(paths.into_iter().map(|path| path.to_string_lossy().into_owned())),
+                Intake::Quit => self.intake.sender().quit(),
+                Intake::Dropped { .. } | Intake::OpenFor { .. } | Intake::Bytes { .. } => {}
+            }
+        }
+        files
+    }
+}
+
 /// Creates the app once eframe has its window and graphics device; sets `created` when it runs,
-/// and confirms the graphics mode once two frames have painted.
-fn app_creator(launch: Launch, graphics: Arc<Mutex<Start>>, created: Arc<AtomicBool>, session_notice: Option<SessionNotice>) -> eframe::AppCreator<'static> {
-    let Launch { control, control_input_only, files, demo, startup_flag, recover, data_dir, graphics: _ } = launch;
+/// and confirms the graphics mode once two frames have painted. The files the OS asked to open by
+/// then open like the ones on the command line.
+fn app_creator(
+    launch: Launch,
+    graphics: Arc<Mutex<Start>>,
+    created: Arc<AtomicBool>,
+    session_notice: Option<SessionNotice>,
+    os_requests: OsRequests,
+) -> eframe::AppCreator<'static> {
+    let Launch { control, control_input_only, mut files, demo, project_folders, startup_flag, recover, data_dir, graphics: _ } = launch;
     Box::new(move |cc| {
         let wake = cc.egui_ctx.clone();
         let (files_service, panels): (craft::dialogs::service::FileService, craft::dialogs::service::FilePanels) =
@@ -515,7 +592,7 @@ fn app_creator(launch: Launch, graphics: Arc<Mutex<Start>>, created: Arc<AtomicB
                 filmcraft_platform::display_color::tag_windows_srgb();
             }),
         );
-        let mut session = Session::default();
+        let mut session = if project_folders { Session::local_folder_editor() } else { Session::default() };
         if let Some(dir) = data_dir.clone().or_else(default_data_dir) {
             let mut cfg = AutosaveConfig::new(dir);
             cfg.local_offset = local_offset;
@@ -525,29 +602,37 @@ fn app_creator(launch: Launch, graphics: Arc<Mutex<Start>>, created: Arc<AtomicB
         }
         // voice-over recording reads the microphone through cpal
         session.voiceover.input = Some(Box::new(audio_in::CpalIn::new(&session.prefs.audio_hardware.device_class)));
+        let launch_files = os_requests.launch_files(&cc.egui_ctx);
+        // a window that takes control input only takes no files from outside
+        if !control_input_only {
+            files.extend(launch_files);
+        }
         let (project, media) = args::project_and_media(&files);
         // only Open Most Recent looks for a recent project: checking one on an unreachable network
         // share can take a while, and other launches never use the answer
         let at_startup = session.prefs.general.at_startup.clone();
         let recent = (project.is_none() && media.is_empty() && !startup_flag && at_startup == "openMostRecent")
-            .then(|| session.prefs.general.recent_projects.iter().find(|p| std::path::Path::new(p).exists()).cloned())
+            .then(|| args::recent_project(&session.prefs.general.recent_projects, project_folders))
             .flatten();
         let start = args::startup(project.as_deref(), !media.is_empty(), demo, startup_flag, &at_startup, recent.as_deref());
+        let mut open_error = None;
         match &start {
             args::Startup::Open(p) => {
                 if let Err(e) = session.execute("file.open", json!({"path": p})) {
                     log::error!("{e}");
+                    open_error = Some(e.to_string());
                 }
             }
             args::Startup::Demo => {
-                let _ = session.execute("file.openDemoProject", json!({}));
+                open_error = startup_error(session.execute("file.openDemoProject", json!({})));
             }
             args::Startup::Empty | args::Startup::Home => {}
         }
         // Home with no project open, when nothing else was asked for (a recovered project below shows instead).
         let mut show_home = start == args::Startup::Home;
-        if !media.is_empty() {
-            let _ = session.execute("file.import", json!({"paths": media}));
+        // what came with a project that can't be opened isn't for another one
+        if !media.is_empty() && open_error.is_none() {
+            open_error = startup_error(session.import_startup_media(&media));
         }
         if recover == Some(true) && !session.recovery_candidates().is_empty() {
             let id = session.recovery_candidates()[0].id.clone();
@@ -562,7 +647,11 @@ fn app_creator(launch: Launch, graphics: Arc<Mutex<Start>>, created: Arc<AtomicB
             }
         }
         session.memory_probe = Some(filmcraft_platform::memory::available_physical_memory);
-        let mut app = FilmcraftApp::new(session, &cc.egui_ctx).with_file_panels(panels);
+        let mut app = FilmcraftApp::new(session, &cc.egui_ctx).with_file_panels(panels).with_os_requests(os_requests.intake);
+        // a launch from Finder has no terminal to read it in
+        if let Some(e) = open_error {
+            app.status(e);
+        }
         if show_home {
             app.show_home_without_project();
         } else if app.ui.mode == filmcraft_ui_egui::state::Mode::Home {
@@ -593,7 +682,13 @@ fn app_creator(launch: Launch, graphics: Arc<Mutex<Start>>, created: Arc<AtomicB
         if let Some(rs) = cc.wgpu_render_state.clone()
             && std::env::var_os("FILMCRAFT_CPU_COMPOSITE").is_none()
         {
+            #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+            let resident_nv12 = filmcraft_platform::nvdec::vulkan::install(&rs.device, &rs.queue);
             app.set_wgpu(rs);
+            #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+            if let Some(enabled) = resident_nv12 {
+                app.set_resident_nv12(enabled);
+            }
         }
         // Keep device selection available even when the default device is unavailable.
         // Settings ▸ Audio Hardware is applied on the first frame (`apply_prefs`).
@@ -684,11 +779,50 @@ impl filmcraft_export::FrameRenderer for GpuFrameRenderer {
     ) -> Option<(usize, usize, Vec<u8>)> {
         self.0.render_rgba8(project, seq, t, opts, sources)
     }
+
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    fn render_gpu_rgba8(
+        &mut self,
+        project: &filmcraft_project::Project,
+        seq: filmcraft_project::ItemId,
+        t: filmcraft_time::Tick,
+        opts: filmcraft_render::RenderOptions,
+        sources: &dyn filmcraft_render::SourceProvider,
+    ) -> Option<filmcraft_export::GpuRgba8Render> {
+        Some(match self.0.render_gpu_rgba8(project, seq, t, opts, sources)? {
+            filmcraft_gpu::ExportPicture::Resident { device, queue, texture } => {
+                filmcraft_export::GpuRgba8Render::Resident(Box::new(NvencFrame(filmcraft_platform::nvenc::gpu::Frame { device, queue, texture })))
+            }
+            filmcraft_gpu::ExportPicture::Host(w, h, rgba) => filmcraft_export::GpuRgba8Render::Host(w, h, rgba),
+        })
+    }
+}
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+struct NvencFrame(filmcraft_platform::nvenc::gpu::Frame);
+
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+impl filmcraft_export::GpuRgba8Frame for NvencFrame {
+    fn dimensions(&self) -> (u32, u32) {
+        (self.0.texture.width(), self.0.texture.height())
+    }
+
+    fn encoder_input(&self) -> &dyn std::any::Any {
+        &self.0
+    }
+
+    fn read_rgba8(&self) -> Option<Vec<u8>> {
+        filmcraft_gpu::ExportRenderer::read_rgba8_texture(&self.0.device, &self.0.queue, &self.0.texture)
+    }
 }
 
 fn register_gpu_frame_renderer() {
     filmcraft_export::register_frame_renderer(|| {
-        filmcraft_gpu::ExportRenderer::new().map(|r| Box::new(GpuFrameRenderer(r)) as Box<dyn filmcraft_export::FrameRenderer>)
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        let renderer = filmcraft_gpu::ExportRenderer::new_with_shared_device(filmcraft_platform::nvenc::gpu::open_device)?;
+        #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+        let renderer = filmcraft_gpu::ExportRenderer::new()?;
+        Some(Box::new(GpuFrameRenderer(renderer)))
     });
 }
 
@@ -738,6 +872,24 @@ mod tests {
         assert!(crate::args::parse(argv).is_err(), "the raw Launcher line is not a FilmCraft command line");
     }
 
+    /// The double-click that launches the app comes before its window: its files are the launch's, and a Quit that came
+    /// by then still quits once the app runs.
+    #[test]
+    fn the_os_requests_that_come_before_the_window_open_files_and_still_quit() {
+        use craft::platform::open::Intake;
+        let requests = super::OsRequests::new();
+        let sender = requests.intake.sender();
+        let cut = std::env::current_dir().unwrap().join("Cut.fcproj");
+        sender.open(vec![cut.clone()]);
+        sender.quit();
+        let ctx = egui::Context::default();
+        assert_eq!(requests.launch_files(&ctx), [cut.to_string_lossy()]);
+        assert_eq!(requests.intake.take(), [Intake::Quit]);
+        // later requests wake the window
+        sender.open(vec![cut]);
+        assert!(ctx.has_requested_repaint());
+    }
+
     #[test]
     fn nightly_cli_overrides_are_refused_only_for_nightly_launches() {
         let parse_run = |argv: &[&str]| match crate::args::parse(argv.iter().map(std::ffi::OsString::from)) {
@@ -773,6 +925,62 @@ mod tests {
         let expected = cfg!(any(target_os = "macos", target_os = "windows"))
             || (cfg!(target_os = "linux") && matches!(hardware, filmcraft_platform::Availability::Available(_)));
         assert_eq!(filmcraft_platform::registered(), expected, "{hardware:?}");
+    }
+}
+
+#[cfg(test)]
+mod startup_error_tests {
+    use serde_json::json;
+
+    /// `filmcraft --empty bad.mp4 missing.mov` used to open an empty project with no message at all.
+    #[test]
+    fn media_that_cannot_be_imported_at_launch_is_reported() {
+        let mut session = filmcraft_engine::Session::default();
+        let bad = std::env::temp_dir().join(format!("filmcraft-startup-missing-{}.mov", std::process::id()));
+        let paths = vec![bad.to_string_lossy().to_string()];
+        let message = super::startup_error(session.import_startup_media(&paths));
+        assert!(message.is_some_and(|m| !m.is_empty()));
+        assert!(super::startup_error(Ok(json!({}))).is_none());
+    }
+
+    /// A 16-bit mono PCM WAV file of `samples` silent samples.
+    fn wav(samples: u32) -> Vec<u8> {
+        let data = samples * 2;
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&48_000u32.to_le_bytes());
+        b.extend_from_slice(&96_000u32.to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data.to_le_bytes());
+        b.resize(b.len() + data as usize, 0);
+        b
+    }
+
+    /// `filmcraft --empty good.wav missing.mov`: the good file came in, `file.import` succeeded
+    /// with an `errors` list, and the missing file was never mentioned (UI-4 follow-up).
+    #[test]
+    fn a_launch_import_that_partly_fails_reports_the_files_that_failed() {
+        let dir = std::env::temp_dir().join(format!("filmcraft-startup-partial-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.wav");
+        std::fs::write(&good, wav(4800)).unwrap();
+        let missing = dir.join("missing.mov");
+        let paths = vec![good.to_string_lossy().to_string(), missing.to_string_lossy().to_string()];
+        let mut session = filmcraft_engine::Session::default();
+        let result = session.import_startup_media(&paths);
+        let _ = std::fs::remove_dir_all(&dir);
+        let imported = result.as_ref().map(|r| r["items"].as_array().map_or(0, Vec::len)).unwrap_or(0);
+        assert_eq!(imported, 1, "the good file imports: {result:?}");
+        let message = super::startup_error(result).expect("the failed file is reported");
+        assert!(message.contains("missing.mov"), "{message}");
+        assert!(!message.contains("good.wav"), "{message}");
     }
 }
 

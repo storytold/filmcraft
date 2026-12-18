@@ -19,6 +19,12 @@ pub fn tmp_dir(name: &str) -> PathBuf {
     d
 }
 
+/// Write `seconds` of silent mono sound at 48 kHz to `path`, a WAV file. Returns the path.
+pub fn write_wav(path: &Path, seconds: f32) -> String {
+    std::fs::write(path, crate::voiceover::write_wav_f32(&vec![0.0; (48_000.0 * seconds) as usize], 48_000)).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
 /// Write a `frames`-frame `w`×`h` 24 fps movie of a demo scene (with its audio) to `path`.
 /// `.mov` = ProRes 422 HQ + PCM, `.mp4` = H.264 + AAC.
 pub fn make_movie(path: &Path, scene: DemoScene, w: u32, h: u32, frames: i64) {
@@ -41,7 +47,9 @@ pub fn make_movie_at(path: &Path, scene: DemoScene, w: u32, h: u32, rate: FrameR
         markers: vec![],
         offline: false,
         proxy: None,
+        proxy_made_from: None,
         identity: None,
+        last_read: None,
     };
     let item = p.add_item("scene", Label::Iris, ItemKind::Media(Box::new(clip)), None);
     let seq = p.new_sequence("s", SequenceSettings { width: w, height: h, frame_rate: rate, ..Default::default() }, 1, 1, None);
