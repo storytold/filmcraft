@@ -836,6 +836,9 @@ fn begin_text_editing(app: &mut FilmcraftApp) -> Result<Value, String> {
 
 fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
     if op == "focusSelectedCaption" {
+        if app.ui.mode != crate::state::Mode::Edit || app.ui.fullscreen_program {
+            return Err("caption text focus is unavailable while the editing dock is hidden".into());
+        }
         let [caption] = app.session.state.caption_selection.as_slice() else {
             return Err("select exactly one caption to edit its text".into());
         };
@@ -856,10 +859,9 @@ fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
             app.ui.caption_text_focus = None;
             return Err("unlock the caption track before editing its text".into());
         }
-        let text_floats = app.ui.dock.floating.iter().any(|window| window.contains(&PanelKind::Text));
-        if app.ui.keys.maximized == Some(PanelKind::Timeline) && !text_floats {
+        if app.ui.keys.maximized == Some(PanelKind::Timeline) {
             app.ui.keys.maximized = None;
-        } else if app.ui.keys.maximized.is_some_and(|panel| panel != PanelKind::Text) && !text_floats {
+        } else if app.ui.keys.maximized.is_some_and(|panel| panel != PanelKind::Text) {
             return Err("restore the maximized panel before focusing caption text".into());
         }
         app.ui.text_tab = "Captions".into();
@@ -998,5 +1000,40 @@ mod selected_caption_focus_tests {
         assert!(text_panel(&mut app, "focusSelectedCaption").is_err());
         assert_eq!(app.session.state.caption_selection, vec![caption]);
         assert!(app.ui.caption_text_focus.is_none());
+    }
+
+    #[test]
+    fn selected_caption_focus_rejects_modes_without_a_dock_before_changing_ui_state() {
+        let (mut app, caption, _) = app_with_caption();
+        app.ui.text_tab = "Transcript".into();
+        app.ui.caption_search = "keep this".into();
+        app.ui.keys.maximized = Some(PanelKind::Timeline);
+        app.ui.mode = crate::state::Mode::Home;
+        assert!(text_panel(&mut app, "focusSelectedCaption").is_err());
+        assert_eq!(app.ui.text_tab, "Transcript");
+        assert_eq!(app.ui.caption_search, "keep this");
+        assert_eq!(app.ui.keys.maximized, Some(PanelKind::Timeline));
+        assert!(app.ui.caption_text_focus.is_none());
+
+        app.ui.mode = crate::state::Mode::Edit;
+        app.ui.fullscreen_program = true;
+        assert!(text_panel(&mut app, "focusSelectedCaption").is_err());
+        assert_eq!(app.ui.text_tab, "Transcript");
+        assert_eq!(app.ui.caption_search, "keep this");
+        assert_eq!(app.ui.keys.maximized, Some(PanelKind::Timeline));
+        assert_eq!(app.session.state.caption_selection, vec![caption]);
+        assert!(app.ui.caption_text_focus.is_none());
+    }
+
+    #[test]
+    fn floating_text_is_revealed_by_clearing_the_maximized_timeline() {
+        let (mut app, caption, _) = app_with_caption();
+        app.apply_dock(craft::behavior::dock::Action::float(crate::dock::PanelKind::Text, crate::dock::rect_of([10.0, 20.0, 400.0, 300.0]))).unwrap();
+        app.ui.keys.maximized = Some(PanelKind::Timeline);
+
+        text_panel(&mut app, "focusSelectedCaption").unwrap();
+
+        assert_eq!(app.ui.keys.maximized, None);
+        assert_eq!(app.ui.caption_text_focus.unwrap().3, caption);
     }
 }
