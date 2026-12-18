@@ -40,6 +40,22 @@ impl Driver {
         self.frames(3);
     }
 
+    fn announced_import(&self, text: &str) -> bool {
+        self.harness
+            .query_all_by_label_contains(text)
+            .any(|node| node.accesskit_node().role() == egui::accesskit::Role::Status && node.accesskit_node().live() == egui::accesskit::Live::Polite)
+    }
+
+    fn answer_and_hear_import(&mut self, picked: Picked, text: &str) -> bool {
+        assert!(self.files.answer(picked).is_some());
+        let mut heard = false;
+        for _ in 0..5 {
+            self.frames(1);
+            heard |= self.announced_import(text);
+        }
+        heard
+    }
+
     fn close(&mut self) {
         self.harness.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
         self.frames(3);
@@ -619,6 +635,42 @@ fn a_pick_through_the_native_file_service_is_answered() {
     assert!(!d.app().pending_pick(), "the pick was answered");
     assert_eq!(d.app().session.project.items.len(), before + 1, "and the picked file imported");
     assert!(d.app().session.project.items.values().any(|item| item.name == "tone.wav"));
+}
+
+#[test]
+fn file_import_announces_only_media_inserted_from_the_native_picker() {
+    let mut d = Driver::new();
+    let before = d.items();
+    let media_dir = tempfile::tempdir().unwrap();
+    let media = media_dir.path().join("picked.wav");
+    write_wav(&media);
+    let missing_dir = tempfile::tempdir().unwrap();
+    let missing = missing_dir.path().join("not-present.wav");
+
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.import"})), json!({"dialog": "open"}));
+    d.wait_until("the native import picker", |d| !d.files.requests().is_empty());
+    let focus_before = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
+    assert!(
+        d.answer_and_hear_import(Picked::Paths(vec![media, missing]), "Imported 1 media item"),
+        "the exact successful insertion count is announced politely"
+    );
+    assert_eq!(d.items(), before + 1, "the successful file was added despite the other path failing");
+    assert!(d.app().ui.status.contains("not-present.wav"), "the partial-import error remains available in the status line");
+    let focus_after = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
+    assert_eq!(focus_after, focus_before, "the announcement leaves keyboard focus where it was");
+
+    d.frames(30);
+    assert!(!d.announced_import("Imported "), "the one-frame announcement has cleared");
+    let before_cancel = d.items();
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.import"})), json!({"dialog": "open"}));
+    d.wait_until("the next native import picker", |d| d.files.requests().len() >= 2);
+    assert!(!d.answer_and_hear_import(Picked::Cancelled, "Imported "), "cancel does not announce an import");
+    assert_eq!(d.items(), before_cancel, "cancel leaves the project unchanged");
+
+    assert_eq!(d.ok("ui.menu.invoke", json!({"id": "file.import"})), json!({"dialog": "open"}));
+    d.wait_until("the final native import picker", |d| d.files.requests().len() >= 3);
+    assert!(!d.answer_and_hear_import(Picked::Paths(vec![missing_dir.path().join("also-missing.wav")]), "Imported "), "failure does not announce an import");
+    assert_eq!(d.items(), before_cancel, "a failed import adds no item");
 }
 
 #[test]
