@@ -1,5 +1,16 @@
-use super::settings::{check, combo, row};
-use super::{FileDialog, FilmcraftApp, Rect, Reg, Value, apply_preset, json, vec2};
+use super::settings::{settings_form, unlabelled};
+use super::{FilmcraftApp, Value, apply_preset, json};
+use craft::host::PickRequest;
+use craft::theme::variant::Tone;
+use craft::ui::buttons::{Button, Link};
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
+use craft::ui::display::Text;
+use craft::ui::form::{Field, FieldGroup};
+use craft::ui::layout_components::Stack;
+use craft::ui::pickers::Select;
+use craft::ui::style::TypeRole;
+use craft::ui::text::TextField;
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------------------------
@@ -163,7 +174,7 @@ pub(super) fn not_ready(app: &mut FilmcraftApp) -> Option<String> {
         return None;
     }
     if status(app)["signedIn"] != true {
-        return Some(tl!("Sign in to YouTube first (Destinations ▸ YouTube)").to_string());
+        return Some(tl!("Sign in to YouTube first (Destinations: YouTube)").to_string());
     }
     if title(app).is_empty() {
         return Some(tl!("Give the YouTube video a title").to_string());
@@ -191,12 +202,6 @@ pub(super) fn upload_after(app: &mut FilmcraftApp, export: u64, path: &str) {
     }
 }
 
-/// A one-line field named `name` for screen readers, showing `hint` while empty.
-fn field(ui: &mut egui::Ui, reg: &mut Reg, id: &str, v: &mut String, name: &str, hint: &str) {
-    let r = crate::widgets::accessible_name(ui.add(egui::TextEdit::singleline(v).hint_text(hint).desired_width(f32::INFINITY)), name);
-    reg.add(id, r.rect, name);
-}
-
 enum Action {
     ChooseClient,
     Kind(&'static str),
@@ -206,118 +211,110 @@ enum Action {
     Open(String),
 }
 
-pub(super) fn youtube_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
-    let t = app.tokens;
-    let mut reg = Reg::default();
+/// The account: the client file, then signing in, then signing out.
+fn account(ui: &mut egui::Ui, st: &Value, signing_in: bool, uploading: bool, action: &mut Option<Action>) {
+    let mut button = |ui: &mut egui::Ui, key: &'static str, label: &str, enabled: bool, then: Action| {
+        if clicked(&Button::new(label.to_owned()).enabled(enabled).automation_key(key).show(ui)) {
+            *action = Some(then);
+        }
+    };
+    if st["client"].is_null() {
+        Text::new(tl!("Choose the OAuth client file (a Desktop app client) you downloaded from Google Cloud.")).role(TypeRole::Caption).show(ui);
+        button(ui, "export.youtube.client", tl!("Choose Client File…"), true, Action::ChooseClient);
+    } else if signing_in {
+        Text::new(tl!("Finish signing in in your browser…")).show(ui);
+        button(ui, "export.youtube.cancelSignIn", tl!("Cancel"), true, Action::CancelSignIn);
+    } else if st["signedIn"] == true {
+        Text::new(tl!("Signed in")).tone(Tone::Good).show(ui);
+        button(ui, "export.youtube.signOut", tl!("Sign Out"), !uploading, Action::SignOut);
+    } else {
+        Text::new(tl!("Not signed in")).show(ui);
+        button(ui, "export.youtube.signIn", tl!("Sign In…"), true, Action::SignIn);
+        button(ui, "export.youtube.client", tl!("Change Client File…"), true, Action::ChooseClient);
+    }
+}
+
+/// What YouTube will make of the file: a Short that isn't one, or a video that is one.
+fn kind_note(kind: &str, shape: Option<(u32, u32, f64)>) -> Option<(String, Tone)> {
+    match (kind == SHORT, not_a_short(shape)) {
+        (true, Some(why)) => Some((why, Tone::Bad)),
+        (true, None) => Some((tl!("YouTube shows a vertical or square video of up to 3 minutes as a Short.").to_string(), Tone::Neutral)),
+        (false, None) if shape.is_some() => {
+            Some((tl!("This export is vertical or square and at most 3 minutes long, so YouTube will show it as a Short.").to_string(), Tone::Neutral))
+        }
+        (false, _) => None,
+    }
+}
+
+/// A list of `choices` (key, label) showing the one whose key is `current`; returns the key picked.
+fn choose(ui: &mut egui::Ui, name: &str, key: &'static str, current: &str, choices: &[(&'static str, &'static str)]) -> Option<&'static str> {
+    let entries: Vec<_> =
+        choices.iter().enumerate().map(|(i, (_, label))| Entry::new(i, crate::i18n::t(label).to_string()).key(format!("option.{i}"))).collect();
+    let at = choices.iter().position(|(k, _)| *k == current).unwrap_or(0);
+    let picked = Select::new(name.to_owned(), Bind::given(at), &entries).sizing(Sizing::Content).automation_key(key).show(ui).value().copied();
+    picked.and_then(|i| choices.get(i)).map(|(k, _)| *k)
+}
+
+pub(super) fn youtube_column(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let st = status(app);
     let signing_in = running(app, app.ui.export.youtube.sign_in_job);
     let uploading = running(app, app.ui.export.youtube.upload_job);
     let file_name = app.ui.export.file_name.clone();
     let shape = shape(app);
     let mut action = None;
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(14.0, 10.0))).id_salt("export-youtube"));
     let yt = &mut app.ui.export.youtube;
-    egui::ScrollArea::vertical().id_salt("export-youtube-scroll").auto_shrink([false, false]).show(&mut child, |ui| {
-        ui.label(egui::RichText::new(tl!("YouTube")).strong().size(14.0));
-        ui.add_space(6.0);
-        check(ui, &mut reg, "export.youtube.enabled", &mut yt.enabled, tl!("Upload to YouTube after the export"));
-        ui.add_space(8.0);
-
-        // the account
-        ui.label(egui::RichText::new(tl!("Account")).color(t.text_dim).size(12.0));
-        let mut button = |ui: &mut egui::Ui, id: &str, label: &str, then: Action| {
-            let r = ui.button(label);
-            reg.add(id, r.rect, label);
-            if r.clicked() {
-                action = Some(then);
-            }
-        };
-        if st["client"].is_null() {
-            ui.label(
-                egui::RichText::new(tl!("Choose the OAuth client file (a Desktop app client) you downloaded from Google Cloud.")).color(t.text_dim).size(11.5),
-            );
-            button(ui, "export.youtube.client", tl!("Choose Client File…"), Action::ChooseClient);
-        } else if signing_in {
-            ui.label(egui::RichText::new(tl!("Finish signing in in your browser…")).size(12.0));
-            button(ui, "export.youtube.cancelSignIn", tl!("Cancel"), Action::CancelSignIn);
-        } else if st["signedIn"] == true {
-            ui.label(egui::RichText::new(tl!("Signed in")).color(t.render_green).size(12.0));
-            ui.add_enabled_ui(!uploading, |ui| button(ui, "export.youtube.signOut", tl!("Sign Out"), Action::SignOut));
-        } else {
-            ui.label(egui::RichText::new(tl!("Not signed in")).color(t.text_dim).size(12.0));
-            ui.horizontal(|ui| {
-                button(ui, "export.youtube.signIn", tl!("Sign In…"), Action::SignIn);
-                button(ui, "export.youtube.client", tl!("Change Client File…"), Action::ChooseClient);
+    Text::new(tl!("YouTube")).role(TypeRole::Title).show(ui);
+    settings_form(ui, |ui| {
+        FieldGroup::new(tl!("YouTube")).show(ui, |ui, _| {
+            unlabelled(tl!("Upload")).show(ui, |ui, _| {
+                Checkbox::new(Bind::bound(&mut yt.enabled)).label(tl!("Upload to YouTube after the export")).automation_key("export.youtube.enabled").show(ui);
             });
-        }
-        ui.add_space(10.0);
-
-        // the video
-        ui.label(egui::RichText::new(tl!("Video")).color(t.text_dim).size(12.0));
-        row(ui, &t, tl!("Type"), |ui| {
-            let selected = KINDS.iter().find(|(k, _)| *k == yt.kind).map_or(KINDS[0].1, |(_, l)| *l);
-            let options: Vec<(String, bool)> = KINDS.iter().map(|(_, l)| (l.to_string(), true)).collect();
-            if let Some(i) = combo(ui, &mut reg, "export.youtube.kind", selected, &options, 160.0)
-                && let Some((k, _)) = KINDS.get(i)
-            {
-                action = Some(Action::Kind(k));
-            }
-        });
-        // what YouTube will make of the file: a Short that isn't one, or a video that is one
-        let short = shape.is_some() && not_a_short(shape).is_none();
-        let note = match (yt.kind == SHORT, not_a_short(shape)) {
-            (true, Some(why)) => Some((why, t.danger)),
-            (true, None) => Some((tl!("YouTube shows a vertical or square video of up to 3 minutes as a Short.").to_string(), t.text_dim)),
-            (false, _) if short => {
-                Some((tl!("This export is vertical or square and at most 3 minutes long, so YouTube will show it as a Short.").to_string(), t.text_dim))
-            }
-            (false, _) => None,
-        };
-        if let Some((text, color)) = note {
-            let r = ui.label(egui::RichText::new(&text).color(color).size(11.5));
-            reg.add("export.youtube.kindNote", r.rect, text);
-        }
-        row(ui, &t, tl!("Title"), |ui| field(ui, &mut reg, "export.youtube.title", &mut yt.title, tl!("Title"), &file_name));
-        row(ui, &t, tl!("Description"), |ui| {
-            let r = crate::widgets::accessible_name(
-                ui.add(egui::TextEdit::multiline(&mut yt.description).desired_rows(4).desired_width(f32::INFINITY)),
-                tl!("Description"),
-            );
-            reg.add("export.youtube.description", r.rect, "Description");
-        });
-        row(ui, &t, tl!("Tags"), |ui| field(ui, &mut reg, "export.youtube.tags", &mut yt.tags, tl!("Tags"), tl!("Comma-separated")));
-        row(ui, &t, tl!("Visibility"), |ui| {
-            let selected = PRIVACY.iter().find(|(k, _)| *k == yt.privacy).map_or("Private", |(_, l)| *l);
-            let options: Vec<(String, bool)> = PRIVACY.iter().map(|(_, l)| (l.to_string(), true)).collect();
-            if let Some(i) = combo(ui, &mut reg, "export.youtube.privacy", selected, &options, 160.0)
-                && let Some((k, _)) = PRIVACY.get(i)
-            {
-                yt.privacy = (*k).into();
-            }
-        });
-        row(ui, &t, tl!("Audience"), |ui| check(ui, &mut reg, "export.youtube.madeForKids", &mut yt.made_for_kids, tl!("Made for kids")));
-        ui.add_space(8.0);
-        ui.label(
-            egui::RichText::new(tl!("Export writes the file, then uploads it. A private video is visible only to you until you change it in YouTube Studio."))
-                .color(t.text_dim)
-                .size(11.5),
-        );
-        if !yt.last_upload.is_empty() {
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new(tl!("Last upload")).color(t.text_dim).size(12.0));
-            if yt.last_upload.starts_with("https://") {
-                let r = ui.link(&yt.last_upload);
-                reg.add("export.youtube.lastUpload", r.rect, &yt.last_upload);
-                if r.clicked() {
-                    action = Some(Action::Open(yt.last_upload.clone()));
+            Field::new(tl!("Account")).show(ui, |ui, _| {
+                Stack::new().show(ui, |ui, _| account(ui, &st, signing_in, uploading, &mut action));
+            });
+            Field::new(tl!("Type")).show(ui, |ui, _| {
+                if let Some(kind) = choose(ui, tl!("Type"), "export.youtube.kind", &yt.kind, &KINDS) {
+                    action = Some(Action::Kind(kind));
                 }
-            } else {
-                let r = ui.label(egui::RichText::new(&yt.last_upload).color(t.danger).size(11.5));
-                reg.add("export.youtube.lastUpload", r.rect, &yt.last_upload);
+            });
+            if let Some((note, tone)) = kind_note(&yt.kind, shape) {
+                unlabelled(tl!("Type")).show(ui, |ui, _| {
+                    Text::new(note.clone()).role(TypeRole::Caption).tone(tone).automation_key("export.youtube.kindNote").show(ui);
+                });
             }
-        }
+            Field::new(tl!("Title")).show(ui, |ui, _| {
+                TextField::new(tl!("Title"), Bind::bound(&mut yt.title)).placeholder(file_name.clone()).automation_key("export.youtube.title").show(ui);
+            });
+            Field::new(tl!("Description")).show(ui, |ui, _| {
+                TextField::new(tl!("Description"), Bind::bound(&mut yt.description)).lines(4).automation_key("export.youtube.description").show(ui);
+            });
+            Field::new(tl!("Tags")).show(ui, |ui, _| {
+                TextField::new(tl!("Tags"), Bind::bound(&mut yt.tags)).placeholder(tl!("Comma-separated")).automation_key("export.youtube.tags").show(ui);
+            });
+            Field::new(tl!("Visibility")).show(ui, |ui, _| {
+                if let Some(privacy) = choose(ui, tl!("Visibility"), "export.youtube.privacy", &yt.privacy, &PRIVACY) {
+                    yt.privacy = privacy.into();
+                }
+            });
+            Field::new(tl!("Audience")).show(ui, |ui, _| {
+                Checkbox::new(Bind::bound(&mut yt.made_for_kids)).label(tl!("Made for kids")).automation_key("export.youtube.madeForKids").show(ui);
+            });
+            unlabelled(tl!("YouTube")).show(ui, |ui, _| {
+                Text::new(tl!("Export writes the file, then uploads it. A private video is visible only to you until you change it in YouTube Studio."))
+                    .role(TypeRole::Caption)
+                    .show(ui);
+            });
+            if !yt.last_upload.is_empty() {
+                Field::new(tl!("Last upload")).show(ui, |ui, _| {
+                    if !yt.last_upload.starts_with("https://") {
+                        Text::new(yt.last_upload.clone()).role(TypeRole::Caption).tone(Tone::Bad).automation_key("export.youtube.lastUpload").show(ui);
+                    } else if clicked(&Link::new(yt.last_upload.clone()).automation_key("export.youtube.lastUpload").show(ui)) {
+                        action = Some(Action::Open(yt.last_upload.clone()));
+                    }
+                });
+            }
+        });
     });
-    reg.flush(app);
     let result = match action {
         None => return,
         Some(Action::Kind(kind)) => {
@@ -331,13 +328,13 @@ pub(super) fn youtube_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Re
             return;
         }
         Some(Action::ChooseClient) => {
-            app.pick_ui(FileDialog::open_file(tl!("OAuth client file"), &["json"]), |app, paths| {
-                if let Some(path) = paths.into_iter().next() {
-                    if let Err(e) = app.session.execute("publish.youtube.setClient", json!({"path": path})) {
-                        app.ui.status = e.to_string();
-                    }
-                    app.ui.export.youtube.status = None;
+            let request = PickRequest::open("youtubeClient").filter(tl!("OAuth client file"), &["json"]);
+            app.pick_ui(request, |app, picked| {
+                let Some(path) = picked.first_path().map(|p| p.to_string_lossy().into_owned()) else { return };
+                if let Err(e) = app.session.execute("publish.youtube.setClient", json!({"path": path})) {
+                    app.ui.status = e.to_string();
                 }
+                app.ui.export.youtube.status = None;
             });
             return;
         }
