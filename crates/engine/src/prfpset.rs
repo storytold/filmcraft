@@ -531,7 +531,7 @@ impl RawParam {
 fn resolve_effect(match_name: &str, display: &str) -> Option<&'static str> {
     // Premiere's Spacer is a distinct reference effect. Never alias its normalized match or
     // display name to FilmCraft's inset effect, even if the other name would otherwise match.
-    if [match_name, display].iter().any(|name| normalize_effect_name(name) == "spacer") {
+    if [match_name, display].iter().any(|name| loose_effect_eq(&normalize_effect_name(name), "spacer")) {
         return None;
     }
     if let Some(id) = explicit_effect(match_name)
@@ -553,9 +553,7 @@ fn resolve_effect(match_name: &str, display: &str) -> Option<&'static str> {
         if key.is_empty() {
             continue;
         }
-        if let Some(def) = filmcraft_project::effect_defs().iter().find(|def| {
-            !is_layer_id(def.id) && (loose_effect_eq(&key, &normalize_effect_name(def.name)) || (def.id == "spacer" && loose_effect_eq(&key, "spacer")))
-        }) {
+        if let Some(def) = filmcraft_project::effect_defs().iter().find(|def| !is_layer_id(def.id) && loose_effect_eq(&key, &normalize_effect_name(def.name))) {
             return Some(def.id);
         }
     }

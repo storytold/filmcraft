@@ -458,8 +458,18 @@ fn parse_prfpset_skips_reference_spacer_but_resolves_clip_inset() {
         let skipped = crate::presets::parse_file_detailed(xml_for(match_name, None).as_bytes()).expect("parse reference Spacer preset");
         assert!(skipped.presets.is_empty());
         assert_eq!(skipped.skipped.len(), 1);
-        assert_eq!(skipped.skipped[0].effects, [format!("Spacer ({match_name})")]);
+        assert_eq!(skipped.skipped[0].effects, [match_name]);
     }
+
+    for match_name in ["AE.ADBE Spacer (Legacy)", "AE.ADBE Spacers"] {
+        let skipped = crate::presets::parse_file_detailed(xml_for(match_name, None).as_bytes()).expect("loose reference Spacer name must be skipped");
+        assert!(skipped.presets.is_empty());
+        assert_eq!(skipped.skipped[0].effects, [match_name]);
+    }
+
+    let combined = crate::presets::parse_file_detailed(xml_for("AE.ADBE Spacer", Some("Spacer")).as_bytes()).expect("parse Spacer names with display name");
+    assert!(combined.presets.is_empty());
+    assert_eq!(combined.skipped[0].effects, ["Spacer (AE.ADBE Spacer)"]);
 
     for display_name in ["Spacer", "AE.ADBE Spacer2"] {
         let skipped =
