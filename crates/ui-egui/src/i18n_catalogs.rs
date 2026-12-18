@@ -198,7 +198,7 @@ mod tests {
         assert!(merged.contains("@plural\t{n} file|{n} files\t{n} fichier|{n} fichiers\n"));
         assert!(merged.contains("\tOpen\\nrecent\tProvider\\tlabel\n"));
         assert!(!merged.contains("\tOpen\\nrecent\tLocal label\n"));
-        assert!(merged.find("\tOpen\tProvider open").unwrap_or(usize::MAX) < merged.find("\tOpen\tLocal open").unwrap_or(0));
+        assert!(merged.find("\tOpen\tProvider open").unwrap_or(usize::MAX) < merged.find("\tClose\tLocal close").unwrap_or(0));
     }
 
     #[test]
