@@ -1349,7 +1349,7 @@ impl Shortcuts {
         let Lookup::Run(cmd) = km.lookup(chord, false, &active) else { return None };
         let eff = chord.effective(p);
         let found: Vec<Option<String>> =
-            km.bindings(&cmd).iter().filter(|b| b.trigger.chord().is_some_and(|chord| chord.effective(p) == eff)).map(panel_of).collect();
+            km.bindings(&cmd).iter().filter(|b| b.trigger.single_chord().is_some_and(|chord| chord.effective(p) == eff)).map(panel_of).collect();
         let at = found.iter().find(|s| panel.is_some() && s.as_deref() == panel).or(found.first()).cloned().flatten();
         Some((cmd.id, at))
     }
