@@ -4193,7 +4193,7 @@ fn build() -> Vec<CommandSpec> {
                         let non_finite = match &sampled {
                             ParamValue::Float(x) => !x.is_finite(),
                             ParamValue::Color(c) => c.iter().any(|x| !x.is_finite()),
-                            ParamValue::Vec2(v) => !v.x.is_finite() || !v.y.is_finite(),
+                            ParamValue::Vec2(v) => v.x.is_finite() || v.y.is_finite(),
                             _ => false,
                         };
                         if non_finite {
