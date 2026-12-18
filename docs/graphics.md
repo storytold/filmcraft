@@ -163,6 +163,12 @@ shadow). Automation ids: `graphics.layers.<n>`, `graphics.prop.<parameter id>`,
 `graphics.textProperties` (the wrench) and form keys `graphics.textProperties.type`,
 `.type.point`, `.type.paragraph`, `.ligatures`, `.ok`, `.cancel`.
 
+The Layers list in both Properties and Essential Graphics Edit supports a primary click to select one
+layer, Command/Ctrl-click to toggle a layer, and Shift-click to select the contiguous visual-order
+range from the list anchor. Select All applies to every layer only while a Layers list has focus,
+and clicking its blank area clears that list's selection. The Program monitor shares the selected
+layer set, so dragging any selected layer moves the group together as one undoable edit.
+
 ## Per-character styles
 
 Select characters with the Type tool and change font, style, size, colour, faux bold / italic,
