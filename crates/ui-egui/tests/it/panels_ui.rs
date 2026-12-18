@@ -1308,7 +1308,7 @@ fn effects_browser_announces_only_applied_effects() {
         seq.video_tracks[0].items.iter().find(|item| item.id.0 == clip).expect("clip").effects.len()
     };
     let status = |d: &Driver| d.harness.query_all_by_label_contains("Applied Gaussian Blur").any(|n| n.accesskit_node().role() == Role::Status);
-    d.exec("timeline.select", json!({"clips": [clip]}));
+    d.exec("timeline.select", json!({"clips": [clip], "linked": false}));
     d.frames(3);
     let before = count(&mut d);
     d.click_settle("effects.item.gaussian_blur", 0);
@@ -1353,4 +1353,5 @@ fn effects_browser_announces_only_applied_effects() {
     assert_eq!(d.app().session.project, project, "rejection leaves the project unchanged");
     assert_eq!(count(&mut d), before + 2, "rejection leaves the clip unchanged");
     assert!(!status(&d));
+    assert!(d.app().ui.status.contains("select clips first"), "Enter reached the rejected command");
 }
