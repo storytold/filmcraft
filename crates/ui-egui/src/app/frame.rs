@@ -1,11 +1,16 @@
+use craft::behavior::IconId;
 use craft::ui::bars::{Bar, BarBackgroundPress, BarKind, StatusMessage, StatusProgress};
-use craft::ui::contract::{Bind, BodyCx, ShowContainer as _};
+use craft::ui::buttons::IconButton;
+use craft::ui::contract::{Bind, BodyCx, Props as _, Show as _, ShowContainer as _, clicked};
 use craft::ui::dialog::Prompt;
+use craft::ui::display::{Progress, Shade, Text};
+use craft::ui::layout_components::Row;
 use craft::ui::notices::NoticeCenter;
 use craft::ui::popover::DropVeil;
 use craft::ui::runtime::env::WindowKey;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::shell::{AppShell, ScreenMode};
+use craft::ui::style::TypeRole;
 
 use super::{FilmcraftApp, Tick, header, panels, state, updates_ui};
 use crate::i18n::{I18N, lang};
@@ -85,6 +90,9 @@ impl FilmcraftApp {
         // asked every frame though shown once a second: each call is also a reading of the job's speed
         let eta = job.as_ref().and_then(|job| job.progress.eta());
         let mut cancel_job = false;
+        // the button is for the newest job that has a window, whatever the preference says (#1192)
+        let windowed = self.windowed_jobs().next().map(|j| j.id);
+        let mut ask_window = false;
         let mut surface_clicked = false;
         let screen = if self.ui.fullscreen_program { ScreenMode::FullScreen } else { ScreenMode::Standard };
         let title = self.document_title();
@@ -104,6 +112,15 @@ impl FilmcraftApp {
                         .background_press(BarBackgroundPress::Click)
                         .trailing(|ui, _| {
                             let Some(job) = &job else { return };
+                            if windowed.is_some() {
+                                let tip = tl!("Show a progress window while exporting or rendering").to_string();
+                                let shown = IconButton::new(IconId::new("app_window"))
+                                    .label(tl!("Show progress window").to_string())
+                                    .tooltip(tip)
+                                    .automation_key("status.job.window")
+                                    .show(ui);
+                                ask_window |= clicked(&shown);
+                            }
                             let fraction = job.progress.fraction().clamp(0.0, 1.0);
                             let verb = if matches!(job.kind, filmcraft_engine::JobKind::Preview | filmcraft_engine::JobKind::AudioPreview) {
                                 I18N.t(lang(), &job.label).to_string()
@@ -161,6 +178,12 @@ impl FilmcraftApp {
         crate::notices::ends(self, &ctx, &notices.ends);
         panels::shortcuts::ends(self, &notices.ends);
         panels::dialogs::show(self, &ctx);
+        if ask_window && let Some(id) = windowed {
+            self.ui.progress_window_asked = Some(id);
+            self.ui.progress_window_hidden.retain(|hidden| *hidden != id);
+        }
+        // drawn whether or not the status bar shows
+        self.job_window(ui);
         // after the panels, so a Cancel pressed in this pass wins over a download finishing in it
         panels::speech_model::poll(self, &ctx);
         updates_ui::show(self, ui);
@@ -169,7 +192,10 @@ impl FilmcraftApp {
             // Go through the command so a Warp Stabilizer analysis also sees its stop flag; a bare
             // `progress.cancel` only stops the job once the analysis has already returned.
             let _ = self.session.execute("jobs.cancel", serde_json::json!({"job": job.id}));
-            self.watched_render = None;
+            // a render still running under a cancelled export plays when it is done
+            if self.watched_render.is_some_and(|w| w.0 == job.id) {
+                self.watched_render = None;
+            }
         }
         if surface_clicked {
             self.ui.status.clear();
@@ -240,6 +266,71 @@ impl FilmcraftApp {
     fn running_job(&self) -> Option<filmcraft_engine::Job> {
         use std::sync::atomic::Ordering;
         self.session.jobs.iter().rev().find(|j| !j.progress.finished.load(Ordering::Relaxed)).cloned()
+    }
+
+    /// The unfinished jobs the progress window can show: exports and preview renders, not narration,
+    /// tracking or proxy jobs.
+    fn windowed_jobs(&self) -> impl Iterator<Item = &filmcraft_engine::Job> {
+        use filmcraft_engine::JobKind;
+        use std::sync::atomic::Ordering;
+        self.session.jobs.iter().rev().filter(|j| {
+            !j.progress.finished.load(Ordering::Relaxed)
+                && matches!(j.kind, JobKind::Export | JobKind::QuickExport | JobKind::Queue | JobKind::Preview | JobKind::AudioPreview)
+        })
+    }
+
+    /// The running job's progress window while Preferences ▸ General ▸ "Show a progress window while exporting or
+    /// rendering" is on, or once the status bar's button asked for it (#1192): what it is doing, the bar with the
+    /// counts and percentage, Cancel, and Hide, which closes it for that job only.
+    fn job_window(&mut self, ui: &mut egui::Ui) {
+        use std::sync::atomic::Ordering;
+        let live: Vec<u64> = self.windowed_jobs().map(|j| j.id).collect();
+        self.ui.progress_window_hidden.retain(|id| live.contains(id));
+        if self.ui.progress_window_asked.is_some_and(|id| !live.contains(&id)) {
+            self.ui.progress_window_asked = None;
+        }
+        // the newest job whose window is wanted: one hidden window leaves an older job's open
+        let (always, asked) = (self.session.prefs.general.show_progress_window, self.ui.progress_window_asked);
+        let Some(job) = self.windowed_jobs().find(|j| !self.ui.progress_window_hidden.contains(&j.id) && (always || asked == Some(j.id))).cloned() else {
+            return;
+        };
+        let (done, total) = (job.progress.done.load(Ordering::Relaxed), job.progress.total.load(Ordering::Relaxed));
+        let fraction = job.progress.fraction().clamp(0.0, 1.0);
+        // the framework's job progress window, drawn from its `Prompt` so it carries automation ids
+        let mut open = true;
+        let shown = Prompt::new(tl!("Progress").to_string(), format!("{}…", I18N.t(lang(), &job.label)))
+            .extras(|ui| {
+                Progress::new(fraction).automation_key("progress.window.bar").show(ui);
+                Row::new().show(ui, |ui, _| {
+                    if total > 0 {
+                        Text::new(format!("{done} / {total}")).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                    }
+                    Text::new(format!("{:.0}%", fraction * 100.0)).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                });
+            })
+            .answers([
+                FooterButton::new(tl!("Cancel").to_string(), DialogRole::Cancel).key("cancel"),
+                FooterButton::new(tl!("Continue in Background").to_string(), DialogRole::Other).key("hide"),
+            ])
+            .opened(Bind::bound(&mut open))
+            .automation_key("progress.window")
+            .show(ui);
+        let Some(picked) = shown.picked else { return };
+        // Cancel is the first answer, and Escape or the close action give it too
+        if picked == 0 {
+            if let Err(e) = self.session.execute("jobs.cancel", serde_json::json!({"job": job.id})) {
+                self.ui.status = e.to_string();
+            }
+            // a render still running under the cancelled export plays when it is done
+            if self.watched_render.is_some_and(|w| w.0 == job.id) {
+                self.watched_render = None;
+            }
+        }
+        self.ui.progress_window_hidden.push(job.id);
+        // another running job's request stands: closing this window is about this job only
+        if self.ui.progress_window_asked == Some(job.id) {
+            self.ui.progress_window_asked = None;
+        }
     }
 
     /// Contextual hint for the status bar (Premiere shows tool/gesture hints here).

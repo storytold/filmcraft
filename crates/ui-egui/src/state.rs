@@ -693,6 +693,12 @@ pub struct UiState {
     pub cinema_prev_focus: Option<PanelKind>,
     /// Transient status line shown in the footer.
     pub status: String,
+    /// The jobs whose progress window was closed: each stays closed until it finishes.
+    #[serde(default)]
+    pub progress_window_hidden: Vec<u64>,
+    /// A job whose progress window was asked for from the status bar, whatever the preference.
+    #[serde(default)]
+    pub progress_window_asked: Option<u64>,
     /// A link the web browser couldn't open, shown with its address until closed
     /// ([`crate::links::show_failed`]).
     #[serde(default)]
@@ -926,6 +932,8 @@ impl Default for UiState {
             show_status_bar: true,
             dark: true,
             status: String::new(),
+            progress_window_hidden: Vec::new(),
+            progress_window_asked: None,
             failed_link: None,
             caption_import_warnings: None,
             caption_export_warnings: None,
