@@ -678,7 +678,7 @@ impl Exporter {
             // opened with what is known now, and its sample entry is replaced after the flush.
             self.mux_entry_pending = true;
         }
-        let file = Out::create(&self.settings)?;
+        let file = Out::create_video(&self.settings, self.brand == Brand::Mp4 && crate::linked_composition_required())?;
         let mut opts = WriterOptions::new(self.brand);
         opts.metadata = self.settings.metadata.udta();
         let mut mux = Mp4Writer::new(file, opts).map_err(|e| ExportError::Io(e.to_string()))?;
@@ -811,7 +811,7 @@ impl Exporter {
                     // Upload services and progressive players need the MP4 metadata before media.
                     // The muxer relocates data in bounded chunks and adjusts every sample offset.
                     let w = if self.brand == Brand::Mp4 { mux.finish_faststart() } else { mux.finish() }.map_err(|e| ExportError::Io(e.to_string()))?;
-                    (w.finish(&self.settings)?, Vec::new())
+                    (w.finish_video(&self.settings, progress)?, Vec::new())
                 }
             },
         };

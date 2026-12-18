@@ -20,10 +20,98 @@ pub(crate) enum AudioWriter {
 /// An export's output file: on disk, or in memory for an [`OutputSink`].
 pub(crate) enum Out {
     File(std::io::BufWriter<std::fs::File>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Staged(std::io::BufWriter<tempfile::NamedTempFile>, Box<Destination>),
     Mem(std::io::Cursor<Vec<u8>>),
 }
 
+/// Linked rendering can invalidate an export after the muxer has written its
+/// first packet. Keep the old file untouched until fast-start relocation ends.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct Destination {
+    path: std::path::PathBuf,
+    original: Option<std::fs::File>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Destination {
+    fn stage(path: &str) -> std::io::Result<Out> {
+        use std::{fs, io};
+        // Resolve relative paths once. Do not silently replace a symlink,
+        // device or pipe with a regular file.
+        let path = std::path::absolute(path)?;
+        let parent = path.parent().ok_or_else(|| io::Error::other("missing output directory"))?;
+        let original = match fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.is_file() || meta.permissions().readonly() => return Err(io::Error::other("expected a writable regular output file")),
+            Ok(_) => Some(fs::OpenOptions::new().read(true).write(true).open(&path)?),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let temp = tempfile::NamedTempFile::new_in(parent)?;
+        Ok(Out::Staged(io::BufWriter::new(temp), Box::new(Self { path, original })))
+    }
+
+    fn publish(self, mut writer: std::io::BufWriter<tempfile::NamedTempFile>, progress: &crate::Progress) -> Result<u64> {
+        use std::fs;
+        let io = |e: std::io::Error| ExportError::Io(format!("{}: {e}", self.path.display()));
+        writer.flush().map_err(io)?;
+        let temp = writer.into_inner().map_err(|e| io(e.into_error()))?;
+        let bytes = temp.as_file().metadata().map_err(io)?.len();
+        if let Some(original) = &self.original {
+            let current = fs::symlink_metadata(&self.path).map_err(io)?;
+            let previous = original.metadata().map_err(io)?;
+            if !current.is_file()
+                || current.permissions().readonly()
+                || current.len() != previous.len()
+                || current.modified().ok() != previous.modified().ok()
+                || !same_file(&self.path, original)
+            {
+                return Err(ExportError::Io(format!("{} was replaced or made read-only during export", self.path.display())));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                temp.as_file().set_permissions(fs::Permissions::from_mode(current.permissions().mode() & 0o777)).map_err(io)?;
+            }
+        }
+        // Cancellation can arrive while the muxer moves the media payload.
+        if progress.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(ExportError::Cancelled);
+        }
+        if let Some(original) = self.original {
+            // Windows can refuse an atomic replacement while our validation
+            // handle on the destination is still open.
+            drop(original);
+            temp.persist(&self.path).map_err(|e| io(e.error))?;
+        } else {
+            // A file another writer created after staging is not ours to overwrite.
+            temp.persist_noclobber(&self.path).map_err(|e| io(e.error))?;
+        }
+        Ok(bytes)
+    }
+}
+
 impl Out {
+    pub(crate) fn create_video(settings: &ExportSettings, linked_mp4: bool) -> Result<Out> {
+        #[cfg(target_arch = "wasm32")]
+        let _ = linked_mp4;
+        #[cfg(not(target_arch = "wasm32"))]
+        if linked_mp4 && !settings.exclusive_output && settings.output_file.is_none() && settings.sink.is_none() {
+            return Destination::stage(&settings.path).map_err(|e| ExportError::Io(format!("{}: {e}", settings.path)));
+        }
+        Self::create(settings)
+    }
+
+    pub(crate) fn finish_video(self, settings: &ExportSettings, progress: &crate::Progress) -> Result<u64> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Self::Staged(writer, destination) = self {
+            return destination.publish(writer, progress);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = progress;
+        self.finish(settings)
+    }
+
     pub(crate) fn create(settings: &ExportSettings) -> Result<Out> {
         if let Some(file) = &settings.output_file {
             let file = file.try_clone().map_err(|e| ExportError::Io(e.to_string()))?;
@@ -65,6 +153,8 @@ impl Out {
                 Ok(std::fs::metadata(path).map(|m| m.len()).unwrap_or(0))
             }
             Out::Mem(c) => write_output(settings, path, c.into_inner()),
+            #[cfg(not(target_arch = "wasm32"))]
+            Out::Staged(..) => Err(ExportError::Io("linked output requires video finalization".into())),
         }
     }
 }
@@ -85,6 +175,10 @@ fn open_output_file(settings: &ExportSettings, path: &str) -> std::io::Result<st
 /// handle then lands in a file nobody can reach. Where the identity cannot be read (non-Unix
 /// targets) this says yes, as an unchecked write did before.
 pub fn path_is_file(path: &str, file: &std::fs::File) -> bool {
+    same_file(std::path::Path::new(path), file)
+}
+
+fn same_file(path: &std::path::Path, file: &std::fs::File) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -133,12 +227,16 @@ impl Write for Out {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match self {
             Out::File(w) => w.write(buf),
+            #[cfg(not(target_arch = "wasm32"))]
+            Out::Staged(w, _) => w.write(buf),
             Out::Mem(w) => w.write(buf),
         }
     }
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
             Out::File(w) => w.flush(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Out::Staged(w, _) => w.flush(),
             Out::Mem(w) => w.flush(),
         }
     }
@@ -148,6 +246,8 @@ impl std::io::Seek for Out {
     fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
         match self {
             Out::File(w) => w.seek(pos),
+            #[cfg(not(target_arch = "wasm32"))]
+            Out::Staged(w, _) => w.seek(pos),
             Out::Mem(w) => w.seek(pos),
         }
     }
@@ -159,6 +259,11 @@ impl std::io::Read for Out {
             Out::File(w) => {
                 // Fast-start muxing reads media back to shift it in place. Commit buffered
                 // writes before reading through the same file handle and cursor.
+                w.flush()?;
+                std::io::Read::read(w.get_mut(), buf)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Out::Staged(w, _) => {
                 w.flush()?;
                 std::io::Read::read(w.get_mut(), buf)
             }
@@ -203,5 +308,85 @@ mod tests {
         assert!(write_output(&settings, &path_str, b"gif".to_vec()).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"theirs");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod linked_tests {
+    use super::*;
+    use std::{
+        fs,
+        io::{Read, Seek},
+        sync::atomic::Ordering,
+    };
+
+    fn settings(dir: &tempfile::TempDir) -> ExportSettings {
+        ExportSettings { path: dir.path().join("previous.mp4").to_string_lossy().into_owned(), ..Default::default() }
+    }
+
+    #[test]
+    fn linked_failure_or_late_cancellation_keeps_the_old_movie() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = settings(&dir);
+        fs::write(&settings.path, b"existing").unwrap();
+        let progress = crate::Progress::default();
+        for cancelled in [false, true] {
+            let mut out = Out::create_video(&settings, true).unwrap();
+            out.write_all(b"first packets").unwrap();
+            out.flush().unwrap();
+            assert_eq!(fs::read(&settings.path).unwrap(), b"existing");
+            if cancelled {
+                progress.cancel.store(true, Ordering::Relaxed);
+                assert!(matches!(out.finish_video(&settings, &progress), Err(ExportError::Cancelled)));
+            } else {
+                // A failed linked frame drops the container without finalizing it.
+                drop(out);
+            }
+            assert_eq!(fs::read(&settings.path).unwrap(), b"existing");
+            assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn linked_fast_start_rewrites_only_the_staged_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = settings(&dir);
+        fs::write(&settings.path, b"previous deliverable").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&settings.path, fs::Permissions::from_mode(0o640)).unwrap();
+        }
+        let mut out = Out::create_video(&settings, true).unwrap();
+        out.write_all(b"mdat").unwrap();
+        out.rewind().unwrap();
+        let mut media = Vec::new();
+        out.read_to_end(&mut media).unwrap();
+        out.rewind().unwrap();
+        out.write_all(b"moov").unwrap();
+        out.write_all(&media).unwrap();
+        let bytes = out.finish_video(&settings, &crate::Progress::default()).unwrap();
+        let finished = fs::read(&settings.path).unwrap();
+        assert_eq!(bytes, finished.len() as u64);
+        assert_eq!(finished, b"moovmdat");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&settings.path).unwrap().permissions().mode() & 0o777, 0o640);
+        }
+    }
+
+    #[test]
+    fn linked_export_preserves_a_file_created_after_the_job_started_and_respects_exclusive_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = settings(&dir);
+        let mut out = Out::create_video(&settings, true).unwrap();
+        out.write_all(b"export").unwrap();
+        fs::write(&settings.path, b"other job").unwrap();
+        assert!(out.finish_video(&settings, &crate::Progress::default()).is_err());
+        settings.exclusive_output = true;
+        assert!(Out::create_video(&settings, true).is_err());
+        assert_eq!(fs::read(&settings.path).unwrap(), b"other job");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
     }
 }
