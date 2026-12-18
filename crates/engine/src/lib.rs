@@ -1596,6 +1596,7 @@ impl Session {
 
     fn restore_history_step(&mut self, (label, snapshot, origin, display_peer): HistoryStep) -> HistoryStep {
         self.history.merge_key = None;
+        let graphic_layer_selection = self.graphic_layer_selection_uids();
         let cur = std::mem::replace(&mut self.project, snapshot);
         self.note_transcript_changes(&cur);
         // A display-only step can reuse frames while both snapshots still match. A newer media
@@ -1605,8 +1606,64 @@ impl Session {
         self.fix_media_after_history_change(origin.as_deref(), &cur);
         let restored = restored.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&self.project));
         self.fix_state();
+        self.restore_graphic_layer_selection_uids(graphic_layer_selection);
         self.bump_edit(restored.is_some());
         (label, cur, origin, restored)
+    }
+
+    /// Stable identity for the selected layers of the first selected graphic clip across history restore.
+    fn graphic_layer_selection_uids(&self) -> Option<(ClipId, Vec<u64>)> {
+        let seq = self.active_sequence()?;
+        let clip = self.state.selection.iter().copied().find(|clip| crate::graphics::is_graphic(self, seq, *clip))?;
+        let (_, item) = seq.find_item(clip)?;
+        let order = filmcraft_project::graphic::layer_indices(&item.effects);
+        let mut seen = std::collections::HashSet::new();
+        let uids = self
+            .state
+            .graphic_layers
+            .iter()
+            .filter_map(|layer| {
+                let effect = *order.get(*layer)?;
+                let uid = item.effects.get(effect)?.layer.as_ref()?.uid;
+                let unique = order
+                    .iter()
+                    .filter(|effect| item.effects.get(**effect).and_then(|effect| effect.layer.as_ref()).is_some_and(|layer| layer.uid == uid))
+                    .count()
+                    == 1;
+                (uid != 0 && unique && seen.insert(uid)).then_some(uid)
+            })
+            .collect();
+        Some((clip, uids))
+    }
+
+    /// Rebind selected layer indices only when the same selected graphic clip remains their owner.
+    fn restore_graphic_layer_selection_uids(&mut self, selected: Option<(ClipId, Vec<u64>)>) {
+        let layers = selected
+            .and_then(|(clip, uids)| {
+                let seq = self.active_sequence()?;
+                let owner = self.state.selection.iter().copied().find(|owner| crate::graphics::is_graphic(self, seq, *owner));
+                if owner != Some(clip) {
+                    return None;
+                }
+                let (_, item) = seq.find_item(clip)?;
+                let order = filmcraft_project::graphic::layer_indices(&item.effects);
+                Some(
+                    uids.into_iter()
+                        .filter_map(|uid| {
+                            if uid == 0 {
+                                return None;
+                            }
+                            let mut matches = order.iter().enumerate().filter_map(|(layer, effect)| {
+                                item.effects.get(*effect).and_then(|effect| effect.layer.as_ref()).is_some_and(|entry| entry.uid == uid).then_some(layer)
+                            });
+                            let layer = matches.next()?;
+                            matches.next().is_none().then_some(layer)
+                        })
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
+        self.state.graphic_layers = layers;
     }
 
     /// Count a change for every item whose transcript differs between `before` and the current

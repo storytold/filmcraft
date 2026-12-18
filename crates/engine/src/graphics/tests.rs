@@ -111,13 +111,47 @@ fn new_graphic_layers_get_unique_stable_uids() {
     assert!(first.iter().all(|uid| *uid != 0), "every created layer is assigned a uid: {first:?}");
     assert_eq!(first.iter().copied().collect::<std::collections::BTreeSet<_>>().len(), 3, "uids are unique: {first:?}");
     // A real reorder keeps the same per-layer identity, and undo/redo restores it unchanged.
+    s.execute("graphics.selectLayer", json!({"clip": clip.0, "layers": [0]})).unwrap();
     s.execute("graphics.arrangeLayer", json!({"clip": clip.0, "layer": 0, "to": "front"})).unwrap();
     let reordered = uids(&mut s);
     assert_eq!(reordered, vec![first[1], first[2], first[0]]);
+    assert_eq!(s.state.graphic_layers, [2], "the moved layer stays selected in its new position");
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(uids(&mut s), first, "undo restores the same identities, not fresh ones");
+    assert_eq!(s.state.graphic_layers, [0], "undo rebinds the selection to the same layer's restored index");
     s.execute("edit.redo", json!({})).unwrap();
     assert_eq!(uids(&mut s), reordered);
+    assert_eq!(s.state.graphic_layers, [2], "redo rebinds the selection to the reordered index");
+}
+
+#[test]
+fn history_restore_clears_layer_selection_when_its_graphic_owner_disappears() {
+    let mut s = demo();
+    let clip = ClipId(s.execute("graphics.newText", json!({"text": "temporary graphic"})).unwrap()["clip"].as_u64().unwrap());
+    s.execute("graphics.selectLayer", json!({"clip": clip.0, "layers": [0]})).unwrap();
+    assert_eq!(s.state.graphic_layers, [0]);
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.active_sequence().unwrap().find_item(clip).is_none(), "Undo removes the graphic that owned the layer selection");
+    assert!(s.state.selection.is_empty(), "the removed clip is dropped from Timeline selection");
+    assert!(s.state.graphic_layers.is_empty(), "the ownerless layer index is cleared");
+}
+
+#[test]
+fn history_restore_drops_ambiguous_and_legacy_zero_layer_identities() {
+    let mut s = demo();
+    let clip = three_shapes(&mut s);
+    let sequence = s.state.active_sequence.unwrap();
+    let order = filmcraft_project::graphic::layer_indices(&s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects);
+    let item = std::sync::Arc::make_mut(&mut s.project).sequence_mut(sequence).unwrap().find_item_mut(ClipId(clip)).unwrap().1;
+    for (layer, uid) in order.into_iter().zip([41, 41, 0]) {
+        item.effects[layer].layer.as_mut().unwrap().uid = uid;
+    }
+    s.execute("graphics.selectLayer", json!({"clip": clip, "layers": [0, 1, 2]})).unwrap();
+    s.execute("graphics.set", json!({"clip": clip, "layer": 1, "props": {"rotation": 15}})).unwrap();
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.state.graphic_layers.is_empty(), "ambiguous duplicate and legacy zero UIDs do not bind to a layer index");
 }
 
 #[test]
@@ -932,6 +966,7 @@ fn selected_layers_move_together_in_one_undo_step() {
     let clip = three_shapes(&mut s);
     let before = layers(&s, ClipId(clip));
     s.execute("graphics.selectLayer", json!({"clip": clip, "layers": [0, 2]})).unwrap();
+    let selected_owner = s.state.selection[0];
     let undo = s.history.undo.len();
     let r = s.execute("graphics.moveLayers", json!({"clip": clip, "delta": [40, -25]})).unwrap();
     assert_eq!(r["layers"], json!([0, 2]), "the selected layers by default");
@@ -947,6 +982,8 @@ fn selected_layers_move_together_in_one_undo_step() {
         layers(&s, ClipId(clip)).iter().map(|l| l.transform.position).collect::<Vec<_>>(),
         before.iter().map(|l| l.transform.position).collect::<Vec<_>>()
     );
+    assert_eq!(s.state.selection.first(), Some(&selected_owner), "ordinary group-move Undo preserves the layer owner");
+    assert_eq!(s.state.graphic_layers, [0, 2], "ordinary group-move Undo preserves the same selected layers");
     // explicit layers, duplicates ignored; bad deltas and layers are refused
     s.execute("graphics.moveLayers", json!({"clip": clip, "layers": [1, 1], "delta": [10, 0]})).unwrap();
     assert!((layers(&s, ClipId(clip))[1].transform.position.x - before[1].transform.position.x - 10.0).abs() < 1e-9);
