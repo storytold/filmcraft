@@ -316,7 +316,6 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                     progress.total.store(count, Ordering::Relaxed);
                     progress.set_status(format!("Exporting {count} frames ({})", settings.format.label()));
                 }
-                let mut total = 0u64;
                 let gif_buf = SharedBuf::default();
                 let mut gif = if settings.format == Format::Gif {
                     let mut enc = image::codecs::gif::GifEncoder::new_with_speed(gif_buf.clone(), 10);
@@ -400,16 +399,16 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                     progress.done.fetch_add((end - f) as u64, Ordering::Relaxed);
                     f = end;
                 }
-                if let Some(enc) = gif {
+                let total = if let Some(enc) = gif {
                     let buf = gif_buf.clone();
                     drop(enc);
                     let data = std::mem::take(&mut *buf.0.lock().unwrap_or_else(PoisonError::into_inner));
-                    total = write_output(settings, &settings.path, data)?;
+                    write_output(settings, &settings.path, data)?
                 } else {
                     // Publish the stills only once every frame is ready, so a deferred retry
                     // starts with no files written (including through an output sink).
-                    total = stager.publish(settings, &cancelled, &mut written_paths)?;
-                }
+                    stager.publish(settings, &cancelled, &mut written_paths)?
+                };
                 Ok((total, count))
             })();
             match result {
