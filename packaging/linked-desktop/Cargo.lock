@@ -4086,6 +4086,7 @@ dependencies = [
 name = "effectcraft-linked-render"
 version = "0.26.0"
 dependencies = [
+ "cap-primitives",
  "effectcraft-automation",
  "effectcraft-color",
  "effectcraft-effects",
