@@ -11,7 +11,9 @@
 //! `export.format`, `export.section.<video|audio|multiplexer|captions|effects|metadata>`,
 //! `export.video.*`, `export.audio.*`, `export.effects.*`, `export.metadata.*`, `export.range`,
 //! `export.preview.seek` (integer `frame`), `export.preview.toggle|first|last|stepBack|stepForward`,
-//! `export.preview.scrub`, `export.preview.timecode`, `export.scaling`, `export.summary`, `export.estimate`, `export.sendToQueue`, `export.button`.
+//! `export.preview.scrub`, `export.preview.timecode`, `export.scaling`, `export.summary`, `export.estimate`, `export.sendToQueue`, `export.button`,
+//! `export.versionNumber` (the check box), `export.versionNumber.number`, `export.versionNumber.reason`,
+//! `export.versionNumber.warning`; Quick Export: `quickExport.versionNumber`.
 use filmcraft_engine::export::presets::{DEFAULT_PRESET, preset_key};
 use filmcraft_engine::export::{
     AudioCodec, BitrateMode, ExportSettings, ExrCompression, FieldOrder, Format, GpuRendering, H264Profile, HardwareEncoding, Multiplexer, MxfVideoCodec,
@@ -66,6 +68,13 @@ pub struct ExportUi {
     /// Range follows them again (Source In/Out with marks set, else Entire Source; #2749). Part of
     /// the state, so a `ui.set` of other export fields keeps it (and a chosen Range stays).
     pub range_for: Option<(u64, Option<i64>, Option<i64>)>,
+    /// Version Number: the file name gets a version ending (`G08_r2.mov`). `None` follows Settings ▸
+    /// Media ▸ "Add version number to export file names". Window state: never saved in a project.
+    pub version_number: Option<bool>,
+    /// A typed version number, used for the next export only; `None` is the next free number.
+    pub version_typed: Option<u32>,
+    /// Quick Export's Version Number, for the next Quick Export only; `None` follows the setting.
+    pub quick_version_number: Option<bool>,
     /// The Export page's render queue selection.
     #[serde(skip)]
     pub queue_selection: craft::behavior::Selection<craft::timeline::ui::RenderItemId>,
@@ -123,6 +132,9 @@ impl Default for ExportUi {
             quick_path: String::new(),
             quick_preset: String::new(),
             range_for: None,
+            version_number: None,
+            version_typed: None,
+            quick_version_number: None,
             queue_selection: Default::default(),
             manager_dialog: None,
             picker: Default::default(),
@@ -165,7 +177,9 @@ pub fn output_path(ex: &ExportUi) -> String {
     if dir.is_empty() { file } else { std::path::Path::new(&dir).join(file).to_string_lossy().to_string() }
 }
 
-/// Engine params for the current settings (`file.exportMedia` / `export.queue.add`).
+/// Engine params for the current settings (`file.exportMedia` / `export.queue.add`). With Version
+/// Number on they ask for the typed number or, with `true`, for the next free one: the engine picks
+/// it when the export starts, never the page.
 pub fn export_params(app: &FilmcraftApp) -> Value {
     let ex = &app.ui.export;
     let mut p = json!({"path": output_path(ex), "settings": settings_json(&ex.settings), "range": ex.range});
@@ -173,7 +187,76 @@ pub fn export_params(app: &FilmcraftApp) -> Value {
         p["startSeconds"] = json!(ex.custom_start);
         p["endSeconds"] = json!(ex.custom_end);
     }
+    if has_version_number(app) {
+        p["versionNumber"] = ex.version_typed.map_or(json!(true), |number| json!(number));
+    }
     p
+}
+
+/// Why an image sequence gets no version number, as the engine says it.
+pub(super) fn version_sequence_reason() -> &'static str {
+    tl!("Version Number is for single files. An image sequence numbers its own files.")
+}
+
+/// Whether the Export page's Version Number box is ticked: the page's own switch, else Settings ▸
+/// Media ▸ "Add version number to export file names".
+pub(super) fn is_version_ticked(app: &FilmcraftApp) -> bool {
+    app.ui.export.version_number.unwrap_or(app.session.prefs.media.export_version_number)
+}
+
+/// Whether the page's export gets a version ending: the box is ticked and the format is a single
+/// file (an image sequence numbers its own files).
+pub(super) fn has_version_number(app: &FilmcraftApp) -> bool {
+    is_version_ticked(app) && !app.ui.export.settings.is_image_sequence()
+}
+
+/// The file an export of the page's settings would write now, with Version Number on.
+#[derive(Clone)]
+pub(super) struct VersionPreview {
+    /// The whole path.
+    pub path: String,
+    pub number: Option<u32>,
+    /// The name of the file a typed number would replace.
+    pub replaces: Option<String>,
+}
+
+/// Whether the page's range is one the engine exports: a custom range ends after it starts, and Work Area has a work
+/// area. The same tests as the engine's, which answers the others with an error.
+fn range_can_be_exported(app: &FilmcraftApp) -> bool {
+    let ex = &app.ui.export;
+    match ex.range.as_str() {
+        "custom" => ex.custom_end > ex.custom_start,
+        "workArea" => app.session.active_sequence().is_some_and(|sequence| sequence.work_area.is_some()),
+        _ => true,
+    }
+}
+
+/// What Version Number makes of the page's file name, or `None` with it off. The engine is asked
+/// (`export.resolve` with the parameters an export sends), for one name at most about once a
+/// second, so the output folder is not listed on every frame; the parameters are built only for
+/// that ask. While the page's range cannot be exported the engine is not asked: its answer would
+/// be an error, written to the session's log each time.
+pub(super) fn version_preview(app: &mut FilmcraftApp) -> Option<VersionPreview> {
+    if !has_version_number(app) || !range_can_be_exported(app) {
+        return None;
+    }
+    let key = format!("export.version|{}|{:?}", output_path(&app.ui.export), app.ui.export.version_typed);
+    let now = app.now();
+    if let Some(shown) = app.steady_texts.fresh::<Option<VersionPreview>>(&key, now) {
+        return shown;
+    }
+    let params = export_params(app);
+    let session = &mut app.session;
+    app.steady_texts.sample::<Option<VersionPreview>>(&key, now, || {
+        let resolved = session.execute("export.resolve", params).ok()?;
+        let path = resolved["path"].as_str()?.to_owned();
+        let number = resolved["versionNumber"].as_u64().and_then(|number| u32::try_from(number).ok());
+        let replaced = resolved["warnings"]
+            .as_array()
+            .is_some_and(|all| all.iter().filter_map(Value::as_str).any(|warning| warning.starts_with("replaces the existing file")));
+        let replaces = replaced.then(|| std::path::Path::new(&path).file_name().map(|name| name.to_string_lossy().into_owned())).flatten();
+        Some(VersionPreview { path, number, replaces })
+    })
 }
 
 fn sync_sequence(app: &mut FilmcraftApp) {

@@ -203,7 +203,11 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             }
         } else {
             match app.session.execute("file.exportMedia", export_params(app)) {
-                Ok(v) => app.ui.status = tlf!("Exporting {path}", path = v["path"].as_str().unwrap_or("")),
+                Ok(v) => {
+                    app.ui.status = tlf!("Exporting {path}", path = v["path"].as_str().unwrap_or(""));
+                    // a typed version number is used once: the next export takes the next free one
+                    app.ui.export.version_typed = None;
+                }
                 Err(e) => app.ui.status = e.to_string(),
             }
         }
@@ -214,7 +218,10 @@ pub(super) fn preview_column(app: &mut FilmcraftApp, ui: &mut egui::Ui, seq_id: 
             p["preset"] = json!(app.ui.export.preset);
         }
         match app.session.execute("export.queue.add", p) {
-            Ok(_) => app.ui.status = tl!("Added to the export queue").into(),
+            Ok(_) => {
+                app.ui.status = tl!("Added to the export queue").into();
+                app.ui.export.version_typed = None;
+            }
             Err(e) => app.ui.status = e.to_string(),
         }
     }
@@ -233,7 +240,7 @@ fn preview_details(
     use craft::theme::variant::Tone;
     use craft::ui::contract::Pad;
     use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
-    use craft::ui::display::{Picture, PictureSize, Shade, Text};
+    use craft::ui::display::{Elide, Picture, PictureSize, Shade, Text};
     use craft::ui::layout_components::Stack;
     use craft::ui::layout_components::{Grid, Row};
     use craft::ui::list::ThumbAspect;
@@ -268,6 +275,8 @@ fn preview_details(
     picture.show(ui);
     preview_transport(app, ui);
 
+    // with Version Number on, the Summary names the file the export would write now
+    let versioned = super::version_preview(app);
     let ex = &mut app.ui.export;
     let entries: Vec<_> = RANGES
         .iter()
@@ -346,7 +355,7 @@ fn preview_details(
         // apart, the label an item's gap from its value.
         Grid::new(COLUMNS).cells(craft::ui::layout::CellAlign::Top).gap(craft::ui::contract::Gap::Item).fill_width().show(ui, |ui, _| {
             for (label, value, key) in [
-                (tl!("Output"), output_path(ex), "output"),
+                (tl!("Output"), versioned.as_ref().map_or_else(|| output_path(ex), |version| version.path.clone()), "output"),
                 ("", sum.format.clone(), "format"),
                 ("", sum.video.clone(), "video"),
                 ("", sum.audio.clone(), "audio"),
@@ -354,7 +363,10 @@ fn preview_details(
                 (tl!("Range"), range.clone(), "range"),
             ] {
                 Text::new(label).shade(Shade::Muted).show(ui);
-                Text::new(value).automation_key(format!("export.summary.{key}")).show(ui);
+                // A long output path drops its first folders, so the file name (and its version
+                // number) stays in sight; the whole path shows in the tooltip.
+                let elide = if key == "output" { Elide::Path } else { Elide::Off };
+                Text::new(value).elide(elide).automation_key(format!("export.summary.{key}")).show(ui);
             }
         });
     });
