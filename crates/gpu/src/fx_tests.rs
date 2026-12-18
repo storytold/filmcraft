@@ -518,6 +518,8 @@ fn gpu_masked_effects_match_cpu() {
                 op.apply(&mut cpu);
             }
             let (_, _, gpu) = c.effect_image(&frame, &LayerFx { size: (w, h), decimation: 1, turns: 0, ops }).expect("effect image");
+            assert_eq!(cpu.px.len(), gpu.len(), "{name} @{scale}: output size");
+            assert!(gpu.iter().all(|v| v.is_finite()), "{name} @{scale}: non-finite GPU value");
             let worst = cpu.px.iter().zip(&gpu).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
             let changed = cpu.px.iter().zip(&px).filter(|(a, b)| (*a - *b).abs() > 1e-3).count();
             eprintln!("{name} @{scale}: max |cpu - gpu| = {worst:.2e}, {changed} values changed");
