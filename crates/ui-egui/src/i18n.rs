@@ -331,7 +331,9 @@ mod feature_name_tests {
                 assert!(I18N.get(lang, "", key).is_some_and(|text| !text.is_empty()), "{code}: missing {key}");
             }
         }
-        for (code, _, catalog) in &EMBEDDED {
+        for (code, _, _) in &EMBEDDED {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/i18n").join(format!("{code}.tsv"));
+            let catalog = std::fs::read_to_string(path).expect("local catalog is readable");
             let rows = catalog.lines().filter(|line| !line.starts_with('#'));
             assert!(!rows.into_iter().any(|row| row.contains("Lumetri")), "{code}: old display mark");
         }
