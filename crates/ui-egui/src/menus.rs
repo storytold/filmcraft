@@ -1427,6 +1427,16 @@ fn route_command(
     if filled_clipboard {
         put_clip_names_on_system_clipboard(app, ctx);
     }
+    if !app.engine_call && app.ui.mode == Mode::Edit && app.ui.focused == PanelKind::Timeline {
+        let announcement = match id {
+            "edit.undo" if r.as_ref().is_ok_and(|value| value["undone"].as_str().is_some()) => Some(tl!("Edit undone")),
+            "edit.redo" if r.as_ref().is_ok_and(|value| value["redone"].as_str().is_some()) => Some(tl!("Edit redone")),
+            _ => None,
+        };
+        if let Some(announcement) = announcement {
+            craft::ui::contract::announce(ctx, announcement, craft::ui::contract::Politeness::Polite);
+        }
+    }
     r
 }
 

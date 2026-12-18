@@ -110,6 +110,62 @@ fn native_menu_gate_follows_text_focus() {
 }
 
 #[test]
+fn timeline_undo_and_redo_announce_only_successful_edits() {
+    use egui::accesskit::Live;
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let announced = |d: &Driver, text: &str| {
+        d.harness.query_all_by_label_contains(text).any(|node| node.accesskit_node().role() == Role::Status && node.accesskit_node().live() == Live::Polite)
+    };
+    let mut d = Driver::new();
+    let [x, y, width, height] = d.element("timeline.tracks").expect("Timeline tracks");
+    d.ok("ui.click", json!({"x": x + width * 0.95, "y": y + height * 0.95}));
+    d.frames(2);
+    assert_eq!(d.app().ui.mode, filmcraft_ui_egui::state::Mode::Edit);
+    assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::Timeline);
+    let focus = d.harness.ctx.memory(|memory| memory.focused());
+
+    let before_mark = d.app().session.active_sequence().unwrap().mark_in;
+    d.exec("markers.markIn", json!({"seconds": 1.0}));
+    let after_mark = d.app().session.active_sequence().unwrap().mark_in;
+    assert_ne!(after_mark, before_mark, "the fixture creates a real Timeline edit");
+    d.menu("edit.undo");
+    d.frames(2);
+    assert!(announced(&d, "Edit undone"), "Undo announces through a polite Status node");
+    assert_eq!(d.harness.ctx.memory(|memory| memory.focused()), focus, "Undo leaves Timeline focus unchanged");
+    assert_eq!(d.app().session.active_sequence().unwrap().mark_in, before_mark, "Undo restores the original marker");
+
+    d.menu("edit.redo");
+    d.frames(2);
+    assert!(announced(&d, "Edit redone"), "Redo announces through a polite Status node");
+    assert_eq!(d.harness.ctx.memory(|memory| memory.focused()), focus, "Redo leaves Timeline focus unchanged");
+    assert_eq!(d.app().session.active_sequence().unwrap().mark_in, after_mark, "Redo restores the marker edit");
+    d.frames(30);
+    assert!(!announced(&d, "Edit undone"), "previous announcements clear before the direct engine controls");
+    assert!(!announced(&d, "Edit redone"), "previous announcements clear before the direct engine controls");
+    d.exec("edit.undo", json!({}));
+    d.frames(2);
+    assert_eq!(d.app().session.active_sequence().unwrap().mark_in, before_mark, "engine Undo remains functional");
+    assert!(!announced(&d, "Edit undone"), "an explicit engine command does not announce in the UI");
+    d.exec("edit.redo", json!({}));
+    d.frames(2);
+    assert_eq!(d.app().session.active_sequence().unwrap().mark_in, after_mark, "engine Redo remains functional");
+    d.frames(30);
+    assert!(!announced(&d, "Edit undone"), "direct engine Undo remains silent");
+    assert!(!announced(&d, "Edit redone"), "direct engine Redo remains silent");
+    assert!(
+        !d.harness.query_all_by_label("Edit redone").any(|node| node.accesskit_node().role() == Role::Status),
+        "the previous polite announcement has expired before the no-op control"
+    );
+    let no_op = d.call("ui.menu.invoke", json!({"id": "edit.redo"}));
+    assert!(no_op.get("error").is_some(), "no-op Redo returns its existing error");
+    d.frames(2);
+    assert_eq!(d.app().ui.status, "nothing to redo", "the existing failure status remains truthful");
+    assert!(!announced(&d, "Edit redone"), "a no-op is not announced as a redo");
+}
+
+#[test]
 fn menu_items_toggles_and_help() {
     let mut d = Driver::new();
     let menus = d.ok("ui.menu.list", json!({}));
