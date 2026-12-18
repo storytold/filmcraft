@@ -33,14 +33,20 @@ pub(super) fn generate_catalogs(local: &Path, provider: Option<&Path>, mut rerun
         validate_provider_root(provider, &mut rerun_if_changed)?;
     }
 
-    let mut output = format!("pub static EMBEDDED: [(&str, &str, &str); {}] = [\n", APP_LOCALES.len());
-    for &(locale, provider_locale) in APP_LOCALES {
+    let mut locales = APP_LOCALES.to_vec();
+    if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32") {
+        locales.push(("zh-tw", "zh-tw"));
+    }
+    let mut output = format!("pub static EMBEDDED: [(&str, &str, &str); {}] = [\n", locales.len());
+    for &(locale, provider_locale) in &locales {
         let local_path = local.join(format!("{locale}.tsv"));
         rerun_if_changed(&local_path);
         if let Some(provider) = provider {
             let local_catalog = fs::read_to_string(&local_path).map_err(|error| format!("{}: {error}", local_path.display()))?;
             let locale_dir = provider.join("locales").join(provider_locale);
-            let common = read_optional_catalog(&locale_dir.join("common.tsv"), &mut rerun_if_changed)?;
+            let common_path = locale_dir.join("common.tsv");
+            let common = read_optional_catalog(&common_path, &mut rerun_if_changed)?;
+            rows(&common).map_err(|error| format!("{}: {error}", common_path.display()))?;
             let provider_app = read_optional_catalog(&locale_dir.join("filmcraft.tsv"), &mut rerun_if_changed)?;
             let app = merge_app_catalogs(&provider_app, &local_catalog)?;
             let _ = writeln!(output, "    ({locale:?}, {common:?}, {app:?}),");
