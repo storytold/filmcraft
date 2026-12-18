@@ -166,6 +166,57 @@ fn timeline_undo_and_redo_announce_only_successful_edits() {
 }
 
 #[test]
+fn timeline_batches_successful_undo_actions_from_one_ui_command_frame() {
+    use egui::accesskit::{Live, Role};
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    let mut d = Driver::new();
+    let [x, y, width, height] = d.element("timeline.tracks").expect("Timeline tracks");
+    d.ok("ui.click", json!({"x": x + width * 0.95, "y": y + height * 0.95}));
+    d.frames(2);
+    assert_eq!(d.app().ui.mode, filmcraft_ui_egui::state::Mode::Edit);
+    assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::Timeline);
+
+    let before = (d.app().session.active_sequence().unwrap().mark_in, d.app().session.active_sequence().unwrap().mark_out);
+    d.exec("markers.markIn", json!({"seconds": 1.0}));
+    d.exec("markers.markOut", json!({"seconds": 2.0}));
+    let (first, first_reply) = craft::automation::ControlRequest::new("ui.menu.invoke", json!({"id": "edit.undo"}));
+    let (second, second_reply) = craft::automation::ControlRequest::new("ui.menu.invoke", json!({"id": "edit.undo"}));
+    let (_, sender) = d.parts();
+    sender.send(first).unwrap();
+    sender.send(second).unwrap();
+    d.frames(1);
+    assert_eq!(first_reply.try_recv().unwrap()["ok"], true);
+    assert_eq!(second_reply.try_recv().unwrap()["ok"], true);
+    assert_eq!((d.app().session.active_sequence().unwrap().mark_in, d.app().session.active_sequence().unwrap().mark_out), before);
+    d.frames(2);
+    let announcements = d
+        .harness
+        .query_all_by_label_contains("Undo 2 times")
+        .filter(|node| node.accesskit_node().role() == Role::Status && node.accesskit_node().live() == Live::Polite)
+        .count();
+    assert_eq!(announcements, 1, "two successful same-frame Undo commands produce one count announcement");
+
+    d.exec("markers.markIn", json!({"seconds": 3.0}));
+    let marker = d.app().session.active_sequence().unwrap().mark_in;
+    let (undo, undo_reply) = craft::automation::ControlRequest::new("ui.menu.invoke", json!({"id": "edit.undo"}));
+    let (redo, redo_reply) = craft::automation::ControlRequest::new("ui.menu.invoke", json!({"id": "edit.redo"}));
+    let (_, sender) = d.parts();
+    sender.send(undo).unwrap();
+    sender.send(redo).unwrap();
+    d.frames(1);
+    assert_eq!(undo_reply.try_recv().unwrap()["ok"], true);
+    assert_eq!(redo_reply.try_recv().unwrap()["ok"], true);
+    assert_eq!(d.app().session.active_sequence().unwrap().mark_in, marker);
+    d.frames(2);
+    let mixed = d
+        .harness
+        .query_all_by_label_contains("Undo and redo completed. Undo: 1. Redo: 1.")
+        .find(|node| node.accesskit_node().role() == Role::Status && node.accesskit_node().live() == Live::Polite);
+    assert!(mixed.is_some(), "a same-frame Undo and Redo report both action counts in order");
+}
+
+#[test]
 fn menu_items_toggles_and_help() {
     let mut d = Driver::new();
     let menus = d.ok("ui.menu.list", json!({}));

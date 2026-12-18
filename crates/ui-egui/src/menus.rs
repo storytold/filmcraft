@@ -1471,14 +1471,36 @@ fn announce_timeline_history_result(app: &FilmcraftApp, ctx: &egui::Context, id:
     if app.engine_call || app.ui.mode != Mode::Edit || app.ui.focused != PanelKind::Timeline {
         return;
     }
-    let announcement = match id {
-        "edit.undo" if result.as_ref().is_ok_and(|value| value["undone"].as_str().is_some()) => Some(tl!("Edit undone")),
-        "edit.redo" if result.as_ref().is_ok_and(|value| value["redone"].as_str().is_some()) => Some(tl!("Edit redone")),
+    let action = match id {
+        "edit.undo" if result.as_ref().is_ok_and(|value| value["undone"].as_str().is_some()) => Some(true),
+        "edit.redo" if result.as_ref().is_ok_and(|value| value["redone"].as_str().is_some()) => Some(false),
         _ => None,
     };
-    if let Some(announcement) = announcement {
-        craft::ui::contract::announce(ctx, announcement, craft::ui::contract::Politeness::Polite);
+    if let Some(undo) = action {
+        if app.collecting_history_feedback {
+            if undo {
+                app.history_undo_feedback_count = app.history_undo_feedback_count.saturating_add(1);
+            } else {
+                app.history_redo_feedback_count = app.history_redo_feedback_count.saturating_add(1);
+            }
+        } else {
+            let text = if undo { tl!("Edit undone") } else { tl!("Edit redone") };
+            craft::ui::contract::announce(ctx, text, craft::ui::contract::Politeness::Polite);
+        }
     }
+}
+
+pub(crate) fn flush_timeline_history_feedback(app: &mut FilmcraftApp, ctx: &egui::Context) {
+    let (undos, redos) = (std::mem::take(&mut app.history_undo_feedback_count), std::mem::take(&mut app.history_redo_feedback_count));
+    let text = match (undos, redos) {
+        (0, 0) => return,
+        (1, 0) => tl!("Edit undone"),
+        (0, 1) => tl!("Edit redone"),
+        (undos, 0) => tlf!("Undo {n} times", n = undos),
+        (0, redos) => tlf!("Redo {n} times", n = redos),
+        (undos, redos) => tlf!("Undo and redo completed. Undo: {undos}. Redo: {redos}.", undos = undos, redos = redos),
+    };
+    craft::ui::contract::announce(ctx, text, craft::ui::contract::Politeness::Polite);
 }
 
 /// Tell the status bar where a project save went (File ▸ Save, Save As, Save a Copy).

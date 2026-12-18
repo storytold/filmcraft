@@ -48,6 +48,9 @@ impl FilmcraftApp {
             session,
             script_practice: None,
             fired: Vec::new(),
+            collecting_history_feedback: false,
+            history_undo_feedback_count: 0,
+            history_redo_feedback_count: 0,
             cut_chords: [false; 2],
             edit_marks: Default::default(),
             key_moves: Default::default(),
@@ -455,8 +458,11 @@ impl FilmcraftApp {
         panels::voiceover::step(self);
         self.theme.sync();
         appearance::save_accepted(self);
+        self.collecting_history_feedback = true;
         self.drain_control(ctx);
         self.handle_shortcuts(ctx);
+        self.collecting_history_feedback = false;
+        menus::flush_timeline_history_feedback(self, ctx);
         self.logic_background(ctx, now);
         self.logic_session_events();
         self.logic_os_requests(ctx);
