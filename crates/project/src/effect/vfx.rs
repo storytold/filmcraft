@@ -1197,12 +1197,13 @@ pub(super) fn apply_badges(v: &mut [EffectDef]) {
                 | "spin"
                 | "wiggle"
                 | "proc_amp"
+                | "compression_artifacts"
         ) || folder == "Lights & Glows";
         let yuv = matches!(id, "proc_amp" | "lumetri" | "video_limiter" | "black_white" | "alpha_adjust" | "luma_key" | "track_matte");
         let accel = match e.category.first().copied() {
             Some("Legacy") => !matches!(id, "camera_blur"),
             _ if folder == "Obsolete" => false,
-            _ => !matches!(id, "clone" | "stroke" | "fill"),
+            _ => !matches!(id, "clone" | "stroke" | "fill" | "compression_artifacts"),
         };
         e.accelerated = accel;
         e.float32 = a32;
@@ -1323,7 +1324,7 @@ mod tests {
             if f == "Obsolete" {
                 continue;
             }
-            let listed = d.id == fill.id || CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
+            let listed = d.id == fill.id || d.id == "compression_artifacts" || CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
             assert!(listed, "{} in {f} is not in Premiere's list", d.name);
         }
         for name in LEGACY_NAMES {
@@ -1337,6 +1338,9 @@ mod tests {
         assert_eq!(b("Black & White"), (true, false, true));
         assert_eq!(b("Glint"), (true, true, false));
         assert_eq!(b("Sharpen"), (true, false, false));
+        let compression = find_effect("compression_artifacts").unwrap();
+        assert_eq!(compression.category, &["Video Effects", "Stylize"]);
+        assert_eq!((compression.accelerated, compression.float32, compression.yuv), (false, true, false));
     }
 
     #[test]
