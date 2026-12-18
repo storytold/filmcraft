@@ -157,6 +157,27 @@ pub(super) fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
                 .collect::<Result<Vec<_>>>()
         })
         .transpose()?;
+    let format = match p.get("format") {
+        None => None,
+        Some(Value::String(f)) => Some(parse_format(f).ok_or_else(|| bad(command, "format is mono, stereo, 5.1 or adaptive"))?),
+        Some(_) => return Err(bad(command, "format must be a string")),
+    };
+    let explicit_items: Option<Vec<ItemId>> = p
+        .get("items")
+        .map(|values| {
+            values
+                .as_array()
+                .ok_or_else(|| bad(command, "items must be an array"))?
+                .iter()
+                .map(|v| v.as_u64().map(ItemId).ok_or_else(|| bad(command, "items must contain item ids")))
+                .collect::<Result<Vec<_>>>()
+        })
+        .transpose()?;
+    let explicit_item = if explicit_items.is_none() {
+        p.get("item").map(|value| value.as_u64().map(ItemId).ok_or_else(|| bad(command, "item must be an item id"))).transpose()?
+    } else {
+        None
+    };
     // `channels` is the only thing the timeline-clip branch below reads, so it alone decides
     // which branch runs: no project item selected used to fall into it too (on the theory that
     // there was nothing else to do), but a `channels`-less call with no item selected (e.g. a
@@ -187,16 +208,10 @@ pub(super) fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
         return Ok(json!({"clips": clips.iter().map(|c| c.0).collect::<Vec<_>>(), "channels": chans}));
     }
-    let format = match p.get("format") {
-        None => None,
-        Some(Value::String(f)) => Some(parse_format(f).ok_or_else(|| bad(command, "format is mono, stereo, 5.1 or adaptive"))?),
-        Some(_) => return Err(bad(command, "format must be a string")),
-    };
-    let items: Vec<ItemId> = if let Some(values) = p.get("items") {
-        let values = values.as_array().ok_or_else(|| bad(command, "items must be an array"))?;
-        values.iter().map(|v| v.as_u64().map(ItemId).ok_or_else(|| bad(command, "items must contain item ids"))).collect::<Result<_>>()?
-    } else if let Some(value) = p.get("item") {
-        vec![ItemId(value.as_u64().ok_or_else(|| bad(command, "item must be an item id"))?)]
+    let items: Vec<ItemId> = if let Some(items) = explicit_items {
+        items
+    } else if let Some(item) = explicit_item {
+        vec![item]
     } else {
         s.state.project_selection.iter().copied().filter(|i| s.project.item(*i).and_then(|it| it.as_media()).is_some_and(|m| m.info.has_audio())).collect()
     };

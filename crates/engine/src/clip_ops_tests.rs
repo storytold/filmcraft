@@ -857,13 +857,16 @@ fn audio_channels_validates_supplied_targets_before_editing() {
     s.state.selection = vec![a1];
     s.execute("clip.audioChannels", json!({"channels": [1]})).unwrap();
     let before = s.project.item(ocean).unwrap().as_media().unwrap().interpret.audio_channels.clone();
+    let a1_mapping = clip(&s, a1.0).source_channels.clone();
     let history = s.history.undo.len();
     for request in [
         json!({"format": "mono", "clips": "bad"}),
         json!({"format": "mono", "clips": [[0, "bad"]]}),
         json!({"format": "mono", "channels": ["bad"]}),
         json!({"format": 7}),
+        json!({"clips": [a1.0], "channels": [0], "format": 7}),
         json!({"items": "bad", "format": "mono"}),
+        json!({"clips": [a1.0], "channels": [0], "items": "bad"}),
         json!({"items": [ocean.0, "bad"], "format": "mono"}),
         json!({"item": "bad", "format": "mono"}),
         json!({"item": 999999, "format": "mono"}),
@@ -871,6 +874,7 @@ fn audio_channels_validates_supplied_targets_before_editing() {
         assert!(s.execute("clip.audioChannels", request).is_err());
         assert_eq!(s.history.undo.len(), history, "rejected input does not create history");
         assert_eq!(s.project.item(ocean).unwrap().as_media().unwrap().interpret.audio_channels, before);
+        assert_eq!(clip(&s, a1.0).source_channels, a1_mapping, "rejected timeline request leaves its prior mapping intact");
     }
     let original = clip(&s, a1.0).source_channels.clone();
     assert!(s.execute("clip.audioChannels", json!({"clips": [999999], "channels": [1]})).is_err());
