@@ -120,11 +120,12 @@ pub(super) struct Target {
     converter: Converter,
     planes: Planes,
     bindings: Option<Bindings>,
+    backdrop_bindings: Option<Bindings>,
     // Device handoff never needs a host-readable copy of the planes.
     staging: Option<wgpu::Buffer>,
 }
 
-/// One pair per target. These views are renderer-owned scratch textures.
+/// One pair per live accumulator or backdrop. Only renderer-owned scratch views.
 /// A same-size replacement must rebind even when the plane layout still fits.
 struct Bindings {
     accum: wgpu::TextureView,
@@ -138,7 +139,7 @@ impl Target {
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let converter = Converter::new(device, Conversion::new(format, Matrix::Bt709, Range::Limited));
-        let target = converter.planes(device, w, h).map(|planes| Self { converter, planes, bindings: None, staging: None });
+        let target = converter.planes(device, w, h).map(|planes| Self { converter, planes, bindings: None, backdrop_bindings: None, staging: None });
         let errors = [crate::poll_now(validation.pop()), crate::poll_now(internal.pop())];
         if errors.iter().any(|e| !matches!(e, Some(None))) {
             log::warn!("{format:?} conversion unavailable on this device: {errors:?}");
@@ -273,6 +274,7 @@ impl ExportRenderer {
     pub(super) fn release_yuv_bindings(&mut self) {
         if let Some(target) = &mut self.yuv420 {
             target.bindings = None;
+            target.backdrop_bindings = None;
         }
     }
 
@@ -409,16 +411,25 @@ impl ExportRenderer {
             return None;
         }
         let (_, accum, _) = c.accum.as_ref()?;
-        let reused = target.bindings.as_ref().is_some_and(|b| b.accum == *accum && b.output == *view);
-        if !reused {
-            target.bindings = Some(Bindings {
-                accum: accum.clone(),
-                output: view.clone(),
-                resolve: c.export_resolve_binding(accum),
-                source: target.converter.bind(&c.device, view),
-            });
+        // LinkedFrame::overlay swaps accumulator and backdrop after each draw.
+        // Keep only pairs still owned by this compositor and this output view.
+        for pair in [target.bindings.take(), target.backdrop_bindings.take()].into_iter().flatten() {
+            if pair.output != *view {
+                continue;
+            }
+            if pair.accum == *accum {
+                target.bindings = Some(pair);
+            } else if c.backdrop.as_ref().is_some_and(|(_, backdrop, _)| pair.accum == *backdrop) {
+                target.backdrop_bindings = Some(pair);
+            }
         }
-        let bindings = target.bindings.as_ref()?;
+        let reused = target.bindings.is_some();
+        let bindings = target.bindings.get_or_insert_with(|| Bindings {
+            accum: accum.clone(),
+            output: view.clone(),
+            resolve: c.export_resolve_binding(accum),
+            source: target.converter.bind(&c.device, view),
+        });
         c.draw_export_resolve(&mut enc, view, &bindings.resolve);
         target.converter.draw(&mut enc, &bindings.source, &target.planes).ok()?;
         timing::yuv420_bindings(reused);
@@ -572,6 +583,24 @@ fn yuv_bindings_follow_same_size_view_replacements() {
     let (next, luma) = draw(&mut renderer, &white);
     assert_ne!(next, rebound);
     assert_eq!(luma, bright);
+
+    // A transparent linked foreground keeps the video pixels but swaps
+    // accumulator and backdrop every frame. Reuse both bindings with fresh video.
+    let transparent = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("linked transparent foreground"),
+        size: 16 * 16 * 16,
+        usage: wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
+    renderer.set_linear_filter(move |c, plan, _| {
+        assert!(c.prepare_linked_frame(plan).unwrap().overlay(&transparent));
+        Ok(())
+    });
+    let (other, luma) = draw(&mut renderer, &black);
+    assert_ne!(other, next);
+    assert_eq!(luma, dark);
+    assert_eq!(draw(&mut renderer, &black), (next, dark));
+    assert_eq!(draw(&mut renderer, &white), (other, bright));
 }
 
 #[test]
