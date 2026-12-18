@@ -158,6 +158,23 @@ pub fn choose(candidates: &[Candidate], power: PowerPreference) -> Option<usize>
     versions.max_by_key(|(index, c)| (c.features, Reverse(*index))).map(|(index, _)| index).or(Some(first))
 }
 
+/// [`choose`] restricted to the usable adapters whose name contains `name` (any case, as
+/// `WGPU_ADAPTER_NAME` asks): the named GPU wins over the power preference, and within it
+/// [`choose`] orders its entries as usual. No name, an empty one, or no usable match leaves
+/// the choice to `power`.
+pub fn choose_named(candidates: &[Candidate], power: PowerPreference, name: Option<&str>) -> Option<usize> {
+    let Some(want) = name.map(str::to_lowercase).filter(|n| !n.is_empty()) else {
+        return choose(candidates, power);
+    };
+    let matched: Vec<usize> =
+        candidates.iter().enumerate().filter(|(_, c)| c.usable && c.name.to_lowercase().contains(&want)).map(|(index, _)| index).collect();
+    if matched.is_empty() {
+        return choose(candidates, power);
+    }
+    let subset: Vec<Candidate> = matched.iter().filter_map(|&index| candidates.get(index).cloned()).collect();
+    choose(&subset, power).and_then(|index| matched.get(index).copied())
+}
+
 /// PCI vendor id of Intel.
 const INTEL: u32 = 0x8086;
 
@@ -187,16 +204,23 @@ fn dx12_instead(candidates: &[Candidate], preferred: &Candidate) -> Option<usize
     candidates.iter().position(|c| c.usable && c.backend == Backend::Dx12 && c.vendor == INTEL && c.device == preferred.device)
 }
 
-/// [`choose`] over enumerated adapters, as egui-wgpu's `native_adapter_selector` for the window
-/// (`surface`), and for the off-screen export device (no surface). The adapters and the choice go
-/// to the log.
-pub fn pick(adapters: &[Adapter], surface: Option<&Surface<'_>>, power: PowerPreference) -> Result<Adapter, String> {
+/// Shared body of [`pick`] and [`pick_named`].
+fn pick_from(adapters: &[Adapter], surface: Option<&Surface<'_>>, power: PowerPreference, name: Option<&str>) -> Result<Adapter, String> {
     let candidates: Vec<Candidate> = adapters.iter().map(|a| Candidate::of(a, surface)).collect();
     for candidate in &candidates {
         log::info!("graphics adapter available: {candidate}");
     }
+    if let Some(asked) = name.filter(|n| !n.is_empty()) {
+        let want = asked.to_lowercase();
+        let named: Vec<&Candidate> = candidates.iter().filter(|c| c.name.to_lowercase().contains(&want)).collect();
+        if named.is_empty() {
+            log::warn!("WGPU_ADAPTER_NAME={asked}: no graphics adapter has that in its name");
+        } else if !named.iter().any(|c| c.usable) {
+            log::warn!("WGPU_ADAPTER_NAME={asked}: the matching adapters cannot draw to the window; choosing by power preference");
+        }
+    }
     let listed = || candidates.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
-    let index = choose(&candidates, power).ok_or_else(|| format!("no usable graphics adapter among {}: {}", candidates.len(), listed()))?;
+    let index = choose_named(&candidates, power, name).ok_or_else(|| format!("no usable graphics adapter among {}: {}", candidates.len(), listed()))?;
     let (Some(chosen), Some(adapter)) = (candidates.get(index), adapters.get(index)) else {
         return Err(format!("graphics adapter {index} of {} is missing", adapters.len()));
     };
@@ -217,6 +241,19 @@ pub fn pick(adapters: &[Adapter], surface: Option<&Surface<'_>>, power: PowerPre
     }
     log::info!("graphics adapter chosen: {chosen}");
     Ok(adapter.clone())
+}
+
+/// [`choose`] over enumerated adapters, as egui-wgpu's `native_adapter_selector` for the window
+/// (`surface`), and for the off-screen export device (no surface). The adapters and the choice go
+/// to the log.
+pub fn pick(adapters: &[Adapter], surface: Option<&Surface<'_>>, power: PowerPreference) -> Result<Adapter, String> {
+    pick_from(adapters, surface, power, None)
+}
+
+/// [`pick`] with [`choose_named`]'s name: the window's selector, for a person who asked for one
+/// adapter by part of its name.
+pub fn pick_named(adapters: &[Adapter], surface: Option<&Surface<'_>>, power: PowerPreference, name: Option<&str>) -> Result<Adapter, String> {
+    pick_from(adapters, surface, power, name)
 }
 
 #[cfg(test)]
@@ -396,6 +433,44 @@ mod tests {
     }
 
     #[test]
+    fn a_named_adapter_wins_over_the_power_preference() {
+        let intel = |backend, bus, driver| gpu("Intel(R) UHD Graphics 770", backend, IntegratedGpu, INTEL, 0x4680, bus, driver, "", 60);
+        let nvidia = |backend, bus, driver| gpu("NVIDIA GeForce RTX 4070", backend, DiscreteGpu, 0x10de, 0x2786, bus, driver, "", 70);
+        let laptop = vec![
+            intel(Vulkan, "0000:00:02.0", "Intel Corporation"),
+            nvidia(Vulkan, "0000:01:00.0", "NVIDIA"),
+            nvidia(Dx12, "0000:01:00.0", "32.0.15.6094"),
+            intel(Dx12, "0000:00:02.0", "31.0.101.5186"),
+        ];
+        // a name beats low power, which would take the Intel GPU
+        let named = choose_named(&laptop, LowPower, Some("nvidia")).expect("named adapter");
+        assert_eq!(laptop[named].device_type, DiscreteGpu);
+        assert!(laptop[named].name.contains("NVIDIA"));
+        // part of the name, any case
+        let named = choose_named(&laptop, LowPower, Some("GEFORCE RTX")).expect("named adapter");
+        assert_eq!(laptop[named].device_type, DiscreteGpu);
+        // the named Intel GPU under high power: its first entry, as wgpu orders its own entries
+        let named = choose_named(&laptop, HighPerformance, Some("intel")).expect("named adapter");
+        assert_eq!(laptop[named].device_type, IntegratedGpu);
+        // no match, no name, an empty name: the power preference decides, as without a name
+        for power in POWERS {
+            assert_eq!(choose_named(&laptop, power, Some("radeon")), choose(&laptop, power), "{power:?}");
+            assert_eq!(choose_named(&laptop, power, None), choose(&laptop, power), "{power:?}");
+            assert_eq!(choose_named(&laptop, power, Some("")), choose(&laptop, power), "{power:?}");
+        }
+        // a named adapter that cannot draw to the window is not taken
+        let mut unusable_named = laptop.clone();
+        for c in &mut unusable_named {
+            if c.vendor == 0x10de {
+                c.usable = false;
+            }
+        }
+        let fallback = choose_named(&unusable_named, HighPerformance, Some("nvidia")).expect("fallback adapter");
+        assert!(unusable_named[fallback].usable);
+        assert_eq!(unusable_named[fallback].device_type, IntegratedGpu);
+    }
+
+    #[test]
     fn later_intel_gpus_keep_wgpus_choice() {
         for (name, device) in [("Intel(R) Iris(R) Xe Graphics", 0x9a49), ("Intel(R) UHD Graphics 770", 0x4680), ("Intel(R) Arc(TM) Graphics", 0x7d55)] {
             let adapters = uhd_630_as(name, device);
@@ -525,6 +600,15 @@ mod tests {
                 }
                 _ => assert_eq!(picked, wgpu_own, "{power:?}"),
             }
+        }
+        // naming the adapter pick chose returns an adapter with that name (the subset keeps the
+        // original adapters), and an unmatched name falls back to the same choice
+        if let Ok(chosen) = pick(&adapters, None, HighPerformance) {
+            let name = chosen.get_info().name;
+            let named = pick_named(&adapters, None, LowPower, Some(&name)).expect("named adapter on this host");
+            assert!(named.get_info().name.contains(&name), "{name}");
+            let fallback = pick_named(&adapters, None, HighPerformance, Some("no such graphics adapter anywhere")).expect("fallback adapter on this host");
+            assert_eq!(Candidate::of(&fallback, None), Candidate::of(&chosen, None));
         }
     }
 }

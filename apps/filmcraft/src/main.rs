@@ -449,6 +449,17 @@ fn lock_graphics(graphics: &Mutex<Start>) -> MutexGuard<'_, Start> {
 /// test creates the device the window will.
 fn apply_graphics(setup: &mut eframe::egui_wgpu::WgpuSetupCreateNew, mode: Mode) {
     startup::apply(setup, mode);
+    if mode == Mode::Default {
+        // FilmCraft composites and runs effects on the window device, so the window follows the
+        // export renderer's choice (high performance unless WGPU_POWER_PREF says otherwise)
+        // instead of the shared start-up policy's panel GPU, which on a hybrid laptop is the
+        // integrated GPU. A named adapter (WGPU_ADAPTER_NAME) still wins; when the discrete
+        // adapter cannot present, the ladder's saved low-power mode remains the fallback (#2553).
+        let power = eframe::egui_wgpu::wgpu::PowerPreference::from_env().unwrap_or(eframe::egui_wgpu::wgpu::PowerPreference::HighPerformance);
+        setup.power_preference = power;
+        let name = std::env::var("WGPU_ADAPTER_NAME").ok();
+        setup.native_adapter_selector = Some(Arc::new(move |adapters, surface| filmcraft_gpu::adapter::pick_named(adapters, surface, power, name.as_deref())));
+    }
     let device_descriptor = setup.device_descriptor.clone();
     setup.device_descriptor = Arc::new(move |adapter| {
         let mut descriptor = device_descriptor(adapter);
@@ -925,6 +936,25 @@ mod tests {
         let expected = cfg!(any(target_os = "macos", target_os = "windows"))
             || (cfg!(target_os = "linux") && matches!(hardware, filmcraft_platform::Availability::Available(_)));
         assert_eq!(filmcraft_platform::registered(), expected, "{hardware:?}");
+    }
+
+    /// Default mode installs the discrete-first window selector; the fallback modes keep the
+    /// start-up policy's own setup (low power asks wgpu for the integrated adapter itself).
+    #[test]
+    fn only_default_graphics_mode_installs_the_discrete_first_window_selector() {
+        use eframe::egui_wgpu::wgpu::PowerPreference;
+        let apply = |mode: super::Mode| {
+            let mut options = super::native_options(false);
+            let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup else {
+                panic!("native options create a fresh wgpu setup");
+            };
+            super::apply_graphics(setup, mode);
+            (setup.native_adapter_selector.is_some(), setup.power_preference)
+        };
+        assert!(apply(super::Mode::Default).0);
+        let (low_selector, low_power) = apply(super::Mode::LowPower);
+        assert!(!low_selector);
+        assert_eq!(low_power, PowerPreference::LowPower);
     }
 }
 
