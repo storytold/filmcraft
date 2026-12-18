@@ -760,9 +760,9 @@ fn plain_layer(frame: &Arc<VideoFrame>, n: usize, opacity: f32, blend: Blend) ->
 /// The deinterlacing stage of a media clip at timeline `t` (its Deinterlace effect or Field Options),
 /// whatever `RenderOptions::effects` says: it belongs to the source frame, as the analyses see it.
 fn source_stage(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, src: &SharedSource) -> Option<deinterlace::Stage> {
-    // Use the project's recorded media rate, the same one the status uses, including when the
-    // source is already open.
-    let rate = project.resolve_media(item.item).map(|(_, m, _)| m.info.frame_rate()).unwrap_or_else(|| src.info().frame_rate());
+    // Use the opened source's rate: a replaced file at the same path can have another rate than
+    // the project's saved media info.
+    let rate = src.info().frame_rate();
     deinterlace::stage_for(project, item, t, rate, seq.settings.frame_rate)
 }
 
@@ -780,7 +780,10 @@ pub(crate) fn clip_source(
     if let Some(rate) = project.resolve_media(item.item).map(|(_, m, _)| m.info.frame_rate()) {
         if let Some(stage) = deinterlace::stage_for(project, item, t, rate, seq.settings.frame_rate) {
             return match sources.stage_source_bound(item.item)? {
-                (StageSource::Original(original), binding) => Some((original, Some(stage), binding)),
+                (StageSource::Original(original), binding) => {
+                    let rate = original.info().frame_rate();
+                    Some((original, deinterlace::stage_for(project, item, t, rate, seq.settings.frame_rate), binding))
+                }
                 (StageSource::Bypassed(proxy), binding) => Some((proxy, None, binding)),
             };
         }
@@ -841,11 +844,15 @@ fn media_frame(
             if chosen_stage.is_some()
                 && let Some(StageSource::Bypassed(proxy)) = sources.stage_source(item.item)
             {
-                let (frame, partner) = fetch_frames(item, t, &proxy, None, want, seq_rate)?;
-                chosen_src = proxy;
-                chosen_stage = None;
-                fallback = true;
-                (frame, partner)
+                if let Some((proxy_frame, proxy_partner)) = fetch_frames(item, t, &proxy, None, want, seq_rate) {
+                    chosen_src = proxy;
+                    chosen_stage = None;
+                    fallback = true;
+                    (proxy_frame, proxy_partner)
+                } else {
+                    // The proxy cannot be read: keep the successful slate instead of dropping the layer.
+                    (frame, None)
+                }
             } else {
                 let partner = if wants_pair {
                     media_interpolation(item, t, &chosen_src, seq_rate).and_then(|(next_time, wgt)| {

@@ -600,6 +600,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         return true;
     }
     if seq.settings.color.is_plain()
+        && crate::colorman::gpu_input_possible(project, item.item, &seq.settings.color)
         && let Some(chain) = gpu_chain(project, item, opts)
     {
         // A deinterlaced clip is read at full resolution: a proxy has half the rows, and its fields are
@@ -632,15 +633,21 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         let fetched = filmcraft_frame::with_resident_nv12(resident, || crate::deinterlace::fetch_unturned(&src, time, want, stage.as_ref()));
         let mut proxy_fallback = false;
         let (frame, turns) = match fetched {
-            Ok(_) if stage.is_some() && !matches!(sources.stage_source(item.item), Some(crate::StageSource::Original(_))) => {
+            Ok(pair) if stage.is_some() && !matches!(sources.stage_source(item.item), Some(crate::StageSource::Original(_))) => {
                 // The original became damaged or missing during the read: show its proxy without the stage.
-                let Some(proxy) = sources.proxy_source(item.item) else { return false };
-                let proxy_time = crate::video_source_time(item, t, proxy.info().frame_rate());
-                let Ok((frame, turns)) = crate::deinterlace::fetch_unturned(&proxy, proxy_time, want, None) else { return false };
-                proxy_fallback = true;
-                src = proxy;
-                time = proxy_time;
-                (frame, turns)
+                // If the proxy cannot be read, keep the successful slate instead of dropping the layer.
+                let proxy_frame = sources.proxy_source(item.item).and_then(|proxy| {
+                    let proxy_time = crate::video_source_time(item, t, proxy.info().frame_rate());
+                    crate::deinterlace::fetch_unturned(&proxy, proxy_time, want, None).ok().map(|(frame, turns)| (proxy, proxy_time, frame, turns))
+                });
+                if let Some((proxy, proxy_time, frame, turns)) = proxy_frame {
+                    proxy_fallback = true;
+                    src = proxy;
+                    time = proxy_time;
+                    (frame, turns)
+                } else {
+                    pair
+                }
             }
             Ok(pair) => pair,
             Err(_) if stage.is_some() => {

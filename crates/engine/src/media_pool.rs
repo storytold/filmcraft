@@ -719,6 +719,19 @@ impl MediaPool {
         }
     }
 
+    /// [`Self::follow`] for a path of the document being imported, before its paths are registered:
+    /// an earlier registration keeps its document, otherwise `document` is used.
+    pub fn follow_unregistered(&self, path: &str, document: Option<&str>) -> Result<String, crate::doc_path::NotFollowed> {
+        if cfg!(target_arch = "wasm32") {
+            return Ok(path.to_string());
+        }
+        let document = document.filter(|d| !d.is_empty()).map(PathBuf::from);
+        match self.stored.read().unwrap_or_else(PoisonError::into_inner).get(path) {
+            Some(registered) => crate::doc_path::resolve(path, registered.as_deref()),
+            None => crate::doc_path::resolve(path, document.as_deref()),
+        }
+    }
+
     /// [`Self::follow`] as a media error (a refused path is a missing file).
     fn follow_media(&self, path: &str) -> Result<String, MediaError> {
         self.follow(path).map_err(|why| MediaError::Offline(format!("{path} is not opened: {why}")))

@@ -1124,8 +1124,6 @@ impl Session {
         }
     }
 
-    /// The open project is the demo project, saved nowhere yet: no other document was installed since
-    /// `file.openDemoProject`, and Save As has not given it a file (from then on it is that file's project).
     /// Drop the media an interchange import opened, when that import is abandoned: its sources
     /// would otherwise stay allocated until another interchange import or the session's end.
     pub fn abandon_interchange_preflight(&mut self) {
@@ -1147,6 +1145,8 @@ impl Session {
         }
     }
 
+    /// The open project is the demo project, saved nowhere yet: no other document was installed since
+    /// `file.openDemoProject`, and Save As has not given it a file (from then on it is that file's project).
     pub fn demo_open(&self) -> bool {
         self.demo_epoch == Some(self.document_epoch) && self.path.is_none()
     }

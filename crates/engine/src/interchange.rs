@@ -1,6 +1,6 @@
 //! Interchange documents (CMX 3600 EDL, FCP7 XML, FCPXML, OTIO, AAF, OMF) ↔ the session's project.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{Value, json};
 
@@ -140,22 +140,23 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
     if stale {
         s.interchange_preflight = None;
     }
+    let extracted_items: HashSet<ItemId> = extracted.iter().map(|e| e.item).collect();
+    let mut seen_paths = HashSet::new();
     let mut paths = Vec::new();
     for (id, item) in &fragment.project.items {
         if let ItemKind::Media(m) = &item.kind
             && let MediaRef::File { path: mpath } = &m.media
-            && !extracted.iter().any(|e| e.item == *id)
-            && !paths.contains(mpath)
+            && !extracted_items.contains(id)
+            && seen_paths.insert(mpath.clone())
         {
             paths.push(mpath.clone());
         }
     }
-    s.media.add_stored_paths(paths.iter().cloned(), Some(path));
-    for mpath in paths {
-        if opened.contains_key(&mpath) {
+    for mpath in &paths {
+        if opened.contains_key(mpath) {
             continue;
         }
-        let outcome = match s.media.follow(&mpath) {
+        let outcome = match s.media.follow_unregistered(mpath, Some(path)) {
             Ok(file) => {
                 // Only a file that won't open is offline: one whose identity is still loading (the
                 // browser) is linked all the same, its identity unknown until the file is next read.
@@ -172,8 +173,9 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
             }
             Err(why) => Opened::NotFollowed(why.to_string()),
         };
-        opened.insert(mpath, outcome);
+        opened.insert(mpath.clone(), outcome);
     }
+    let mut written_paths = Vec::new();
     for m in extracted {
         let media = fragment
             .project
@@ -185,7 +187,10 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
             opened.remove(&written_path);
         }
         if written_path != m.path {
-            media.media = MediaRef::File { path: written_path };
+            written_paths.push(written_path.clone());
+            media.media = MediaRef::File { path: written_path.clone() };
+        } else {
+            written_paths.push(written_path);
         }
     }
     let before: std::collections::HashSet<ItemId> = s.project.items.keys().copied().collect();
@@ -208,7 +213,6 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
             })
             .collect();
         // The document's media was opened above; the embedded audio only now exists, so it opens here.
-        media.add_stored_paths(new_media.iter().map(|(_, p)| p.clone()).filter(|p| !opened.contains_key(p)), Some(path));
         let mut linked = BTreeMap::new();
         let mut offline = Vec::new();
         // Link media: each new file-backed item that opened, through the host's reader as a direct
@@ -226,7 +230,7 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
                     continue;
                 }
                 None => {
-                    let file = match media.follow(&mpath) {
+                    let file = match media.follow_unregistered(&mpath, Some(path)) {
                         Ok(file) => file,
                         Err(why) => {
                             log::warn!("{mpath} is not opened: {why}");
@@ -262,6 +266,7 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
         proj.resolve_placed_auto_points(|seq| !before.contains(&seq), |source| !is_file_media(source) || linked.contains_key(&source.id));
         Ok((seqs, linked, offline))
     })?;
+    s.media.add_stored_paths(paths.into_iter().chain(written_paths), Some(path));
     s.note_reads(&linked.keys().copied().collect::<Vec<_>>());
     let mut linked_count = 0;
     for (id, (mpath, src)) in linked {
