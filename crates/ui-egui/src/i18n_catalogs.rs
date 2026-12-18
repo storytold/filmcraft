@@ -48,7 +48,8 @@ pub(super) fn generate_catalogs(local: &Path, provider: Option<&Path>, mut rerun
             validate_catalog(&common, locale).map_err(|error| format!("{}: {error}", common_path.display()))?;
             let provider_app_path = locale_dir.join("filmcraft.tsv");
             let provider_app = read_optional_catalog(&provider_app_path, &mut rerun_if_changed)?;
-            let app = merge_app_catalogs(&provider_app, &local_catalog, locale).map_err(|error| format!("{}: {error}", provider_app_path.display()))?;
+            let app = merge_app_catalogs(&provider_app, &local_catalog, locale)
+                .map_err(|error| format!("{} with {}: {error}", provider_app_path.display(), local_path.display()))?;
             let _ = writeln!(output, "    ({locale:?}, {common:?}, {app:?}),");
         } else {
             let _ = writeln!(output, "    ({locale:?}, \"\", include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/i18n/{locale}.tsv\"))),");
@@ -110,13 +111,17 @@ pub(super) fn merge_app_catalogs(provider: &str, local: &str, locale: &str) -> R
     for row in provider_rows {
         if let Ok(entry) = craft_i18n::catalog::parse_row(row, craft_i18n::plural_forms(locale)) {
             let key = (entry.context, entry.source);
-            if let Some(previous) = provider_keys.get(&key) {
-                if previous != &entry.translation {
-                    return Err(format!("provider catalog has conflicting translations for {:?} / {:?}", key.0, key.1));
+            match provider_keys.entry(key) {
+                std::collections::hash_map::Entry::Occupied(previous) => {
+                    if previous.get() != &entry.translation {
+                        return Err(format!("provider catalog has conflicting translations for {:?} / {:?}", previous.key().0, previous.key().1));
+                    }
+                    continue;
                 }
-                continue;
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(entry.translation);
+                }
             }
-            provider_keys.insert(key, entry.translation);
         }
         output.push_str(row);
         output.push('\n');
