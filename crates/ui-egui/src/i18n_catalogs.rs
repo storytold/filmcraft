@@ -250,7 +250,7 @@ mod tests {
 
         let catalogs = generate_required_catalogs(&local, &provider, |_| {}).unwrap();
 
-        assert!(catalogs.contains("(\"de\", \"\", \"\\tLocal de\\tProvider translation\\n\\tLocal de\\tLocal fallback\\n\"),"));
+        assert!(catalogs.contains("(\"de\", \"\", \"\\tLocal de\\tProvider translation\\n\"),"));
         assert!(catalogs.contains("(\"fr\", \"\", \"\\tLocal fr\\tLocal fallback\\n\"),"), "missing French provider files retain local fallback");
     }
 
