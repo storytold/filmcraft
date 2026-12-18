@@ -625,16 +625,16 @@ fn compression_artifacts(img: &mut Image, block: usize, strength: f32) {
             let y1 = by + tile_h;
             for py in by..y1 {
                 for px in bx..x1 {
-                    let sx0 = (px - bx) as f32 * 8.0 / tile_w as f32;
-                    let sx1 = (px - bx + 1) as f32 * 8.0 / tile_w as f32;
-                    let sy0 = (py - by) as f32 * 8.0 / tile_h as f32;
-                    let sy1 = (py - by + 1) as f32 * 8.0 / tile_h as f32;
-                    let reconstructed_y = dct_area_average(&reconstructed, sx0, sy0, sx1, sy1);
                     let i = (py * img.w + px) * 4;
                     let a = img.px[i + 3];
                     if a <= 0.0 {
                         continue;
                     }
+                    let sx0 = (px - bx) as f32 * 8.0 / tile_w as f32;
+                    let sx1 = (px - bx + 1) as f32 * 8.0 / tile_w as f32;
+                    let sy0 = (py - by) as f32 * 8.0 / tile_h as f32;
+                    let sy1 = (py - by + 1) as f32 * 8.0 / tile_h as f32;
+                    let reconstructed_y = dct_area_average(&reconstructed, sx0, sy0, sx1, sy1);
                     let (r, g, b) = (img.px[i] / a, img.px[i + 1] / a, img.px[i + 2] / a);
                     let source_y = 0.299 * r + 0.587 * g + 0.114 * b;
                     let source_cb = -0.168736 * r - 0.331264 * g + 0.5 * b;
@@ -686,6 +686,9 @@ fn image_area_average(img: &Image, x0: f32, y0: f32, x1: f32, y1: f32) -> [f32; 
 
 fn dct_area_average(values: &[[f32; 8]; 8], x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
     let area = (x1 - x0) * (y1 - y0);
+    if x1 - x0 == 1.0 && y1 - y0 == 1.0 && x0.fract() == 0.0 && y0.fract() == 0.0 {
+        return values[y0 as usize][x0 as usize];
+    }
     let mut sum = 0.0;
     for y in y0.floor() as usize..y1.ceil() as usize {
         let wy = (y1.min(y as f32 + 1.0) - y0.max(y as f32)).max(0.0);
@@ -1309,21 +1312,23 @@ mod tests {
 
     #[test]
     fn compression_artifacts_preserves_mean_for_fractional_block_footprints() {
-        for transpose in [false, true] {
-            let mut image = Image::new(12, 12);
-            for y in 0..image.h {
-                for x in 0..image.w {
-                    let position = if transpose { y } else { x };
-                    let value = if position % 3 == 2 { 0.9 } else { 0.1 };
-                    let i = (y * image.w + x) * 4;
-                    image.px[i..i + 4].copy_from_slice(&[value, value, value, 1.0]);
+        for phase in [0, 2] {
+            for transpose in [false, true] {
+                let mut image = Image::new(12, 12);
+                for y in 0..image.h {
+                    for x in 0..image.w {
+                        let position = if transpose { y } else { x };
+                        let value = if (position + phase) % 3 == 2 { 0.9 } else { 0.1 };
+                        let i = (y * image.w + x) * 4;
+                        image.px[i..i + 4].copy_from_slice(&[value, value, value, 1.0]);
+                    }
                 }
+                let original = image.clone();
+                compression_artifacts(&mut image, 12, 100.0);
+                let mean = |img: &Image| img.px.as_chunks::<4>().0.iter().map(|p| p[0]).sum::<f32>() / (img.w * img.h) as f32;
+                assert!((mean(&image) - mean(&original)).abs() < 0.02, "phase {phase}, transpose {transpose} preserves source mean");
+                assert_ne!(image.px, original.px, "phase {phase}, transpose {transpose} still shows high-frequency damage");
             }
-            let original = image.clone();
-            compression_artifacts(&mut image, 12, 100.0);
-            let mean = |img: &Image| img.px.as_chunks::<4>().0.iter().map(|p| p[0]).sum::<f32>() / (img.w * img.h) as f32;
-            assert!((mean(&image) - mean(&original)).abs() < 0.02, "transpose {transpose} preserves the source mean");
-            assert_ne!(image.px, original.px, "transpose {transpose} still shows high-frequency damage");
         }
     }
 
