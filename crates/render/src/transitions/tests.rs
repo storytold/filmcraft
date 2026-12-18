@@ -349,6 +349,136 @@ fn midpoint_is_a_real_transition_and_sane() {
 }
 
 #[test]
+fn roll_3d_revisits_both_shots_and_keeps_the_old_cube() {
+    let mut e = filmcraft_project::find_effect("roll_3d").unwrap().instance();
+    let (a, b) = (frame_a(), frame_b());
+    let mut saved = e.clone();
+    saved.params.retain(|id, _| matches!(id.as_str(), "direction" | "perspective"));
+    // Original cube fingerprints. Blessing new transitions must not change these.
+    for (p, hash) in [
+        (0.25, "311215641c188a1b18a519173322117f3521b03521d4321f382f157d4a1faf4a1fd4461e2d3111664c1a8c4a19a64518"),
+        (0.50, "0820400b294e4a171967131223527b34637c562d189a2c1b114d9b18539a593e1c9a3f1b07367a094191463f15673512"),
+        (0.75, "092a560a2d5d13375e071e3d0c418c235c9471aa94082c5e0c4fad1057b72f75b708357509479f0a4dab0a4eae073271"),
+    ] {
+        assert!(fingerprint_delta(&fingerprint(&apply(&saved, &a, &b, p)), hash) <= 4);
+    }
+    let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
+    let b = paint(W, H, |_, _| [0., 0., 1., 1.]);
+    let incoming = |e: &EffectInstance, f| {
+        let c = apply(e, &a, &b, f as f32 / 30.).get(W / 2, H / 2);
+        c[2] > c[0]
+    };
+    assert_eq!([7, 12, 15, 22].map(|f| incoming(&e, f)), [true, false, true, false]);
+    e.param_mut("blur_enabled").unwrap().value = ParamValue::Bool(false);
+    let mut prior_join = W / 2;
+    for rolls in [1, 2, 3] {
+        e.param_mut("rolls").unwrap().value = ParamValue::Float(rolls as f64);
+        let forward = apply(&e, &a, &b, 0.5);
+        let left = if rolls == 2 { a.get(0, 0) } else { b.get(0, 0) };
+        let right = if rolls == 2 { b.get(0, 0) } else { a.get(0, 0) };
+        assert_eq!(forward.get(8, 36), left);
+        assert_eq!(forward.get(119, 36), right);
+        let join = (0..W).find(|&x| forward.get(x, H / 2) == right).unwrap();
+        assert!(join > prior_join, "{rolls} rolls: join {join} after {prior_join}");
+        prior_join = join;
+        if rolls == 2 {
+            // The next incoming pass has started shortly after the cut.
+            assert_eq!(apply(&e, &a, &b, 18.0 / 30.0).get(2, H / 2), b.get(0, 0));
+        }
+        e.param_mut("reverse_direction").unwrap().value = ParamValue::Bool(true);
+        let reverse = apply(&e, &a, &b, 0.5);
+        assert_eq!(reverse.get(8, 36), right);
+        assert_eq!(reverse.get(119, 36), left);
+        e.param_mut("reverse_direction").unwrap().value = ParamValue::Bool(false);
+    }
+}
+
+#[test]
+fn roll_3d_curvature_moves_the_join_without_changing_source_order() {
+    let mut e = filmcraft_project::find_effect("roll_3d").unwrap().instance();
+    e.param_mut("blur_enabled").unwrap().value = ParamValue::Bool(false);
+    let a = paint(W, H, |_, _| [1., 0., 0., 1.]);
+    let b = paint(W, H, |_, _| [0., 0., 1., 1.]);
+    // Check both sides of centre, including a return pass.
+    for p in [0.5, 0.57] {
+        let positions = [-100., 0., 100.].map(|amplitude| {
+            e.param_mut("amplitude").unwrap().value = ParamValue::Float(amplitude);
+            let image = apply(&e, &a, &b, p);
+            let incoming = |x| image.get(x, H / 2)[2] > 0.5;
+            assert_eq!(incoming(0), p == 0.5);
+            let mut joins = (1..W).filter(|&x| incoming(x - 1) != incoming(x));
+            let split = joins.next().expect("one seam");
+            assert_eq!(joins.next(), None);
+            split.abs_diff(W / 2)
+        });
+        assert!(positions[0] > positions[1] && positions[1] > positions[2], "p={p}, distances={positions:?}");
+    }
+    // The incoming shot covers both inset rails before the outgoing one returns.
+    let full = apply(&e, &a, &b, 16. / 30.);
+    for x in [2, W - 3] {
+        assert_eq!(full.get(x, H / 2), b.get(x, H / 2));
+    }
+}
+
+#[test]
+fn roll_3d_blurs_a_moving_rail_without_separate_copies() {
+    let mut e = filmcraft_project::find_effect("roll_3d").unwrap().instance();
+    let rail = |pos| paint(640, 16, |x, _| [if (pos..pos + 1.).contains(&x) { 1.0 } else { 0.0 }, 0., 0., 1.]);
+    let interior = rail(320.);
+    let edge = rail(160.);
+    let dark = paint(640, 16, |_, _| [0., 0., 0., 1.]);
+    // The quarter-width marks of the two shots meet opposite screen edges
+    // at this instant. Check each separately so we only measure one streak.
+    for (a, b) in [(&interior, &interior), (&edge, &dark), (&dark, &edge)] {
+        let frame = apply(&e, a, b, 0.5);
+        let lit: Vec<usize> = (0..640).filter(|&x| frame.get(x, 8)[0] > 1e-4).collect();
+        assert!(lit.len() > 2 && lit.windows(2).all(|pair| pair[1] == pair[0] + 1), "{lit:?}");
+    }
+    e.param_mut("angle").unwrap().value = ParamValue::Float(0.);
+    e.param_mut("rolls").unwrap().value = ParamValue::Float(1.);
+    e.param_mut("amplitude").unwrap().value = ParamValue::Float(0.);
+    for h in [640, 600] {
+        e.param_mut("motion_blur").unwrap().value = ParamValue::Float(50000.0 / h as f64);
+        let rail = paint(16, h, |_, y| [if (160.0..161.0).contains(&y) { 1.0 } else { 0.0 }, 0., 0., 1.]);
+        let frame = apply(&e, &rail, &rail, 0.5);
+        let lit: Vec<usize> = (0..h).filter(|&y| frame.get(8, y)[0] > 1e-4).collect();
+        assert!(lit.len() >= 20 && lit.windows(2).all(|pair| pair[1] == pair[0] + 1), "{lit:?}");
+    }
+}
+
+#[test]
+fn roll_3d_bends_across_the_join_and_can_expose_a_lower_track() {
+    let mut e = filmcraft_project::find_effect("roll_3d").unwrap().instance();
+    let a = paint(W, H, |x, _| [1., x / W as f32, 0., 1.]);
+    let b = paint(W, H, |x, _| [0., x / W as f32, 1., 1.]);
+    e.param_mut("angle").unwrap().value = ParamValue::Float(0.);
+    e.param_mut("rolls").unwrap().value = ParamValue::Float(1.);
+    e.param_mut("blur_enabled").unwrap().value = ParamValue::Bool(false);
+    let frame = |e: &EffectInstance| apply(e, &a, &b, 0.5);
+    let reflected = frame(&e);
+    e.param_mut("edge_behavior").unwrap().value = ParamValue::Choice(0);
+    let tiled = frame(&e);
+    assert!(reflected.get(1, 36)[1] < 0.5 && tiled.get(1, 36)[1] > 0.5);
+    e.param_mut("edge_behavior").unwrap().value = ParamValue::Choice(2);
+    let pinched = frame(&e);
+    assert_eq!(pinched.get(1, 44), [0.; 4]);
+    assert_eq!(pinched.get(1, 28), [0.; 4]);
+    assert_eq!(pinched.get(64, 8)[0], 1.);
+    assert_eq!(pinched.get(64, 64)[2], 1.);
+    e.param_mut("amplitude").unwrap().value = ParamValue::Float(0.);
+    let straight = frame(&e);
+    assert_eq!(straight.get(12, 44), b.get(12, 44));
+    assert_eq!(straight.get(12, 28), a.get(12, 28));
+    e.param_mut("amplitude").unwrap().value = ParamValue::Float(-100.);
+    let enlarged = frame(&e);
+    assert!(enlarged.get(12, 36)[1] > straight.get(12, 36)[1]);
+    e.param_mut("motion_blur").unwrap().value = ParamValue::Float(100.);
+    assert_eq!(frame(&e).px, enlarged.px);
+    e.param_mut("blur_enabled").unwrap().value = ParamValue::Bool(true);
+    assert!(frame(&e).px != enlarged.px);
+}
+
+#[test]
 fn plateau_lift_preserves_old_steps_and_turns_from_below_to_the_left() {
     let mut e = filmcraft_project::find_effect("plateau_wipe").unwrap().instance();
     let (a, b) = (frame_a(), frame_b());
@@ -511,6 +641,25 @@ fn changed(def: &filmcraft_project::ParamDef) -> Option<ParamValue> {
 }
 
 #[test]
+fn saved_burn_alpha_without_its_colour_keeps_the_old_orange() {
+    // #6369: new Burn Alphas start black; one stored without `burn_color` burns as it did before
+    let (a, b) = (frame_a(), frame_b());
+    let fresh = filmcraft_project::find_effect("burn_alpha").unwrap().instance();
+    let mut saved = fresh.clone();
+    saved.params.remove("burn_color");
+    let mut orange = fresh.clone();
+    orange.params.get_mut("burn_color").unwrap().value = ParamValue::Color([1.0, 0.45, 0.1, 1.0]);
+    for p in [0.35, 0.5, 0.65] {
+        let s = apply(&saved, &a, &b, p);
+        assert!(mean_abs(&s, &apply(&orange, &a, &b, p)) < 1e-6, "saved Burn Alpha at {p} doesn't burn orange");
+    }
+    assert!(
+        [0.35, 0.5, 0.65].iter().any(|&p| mean_abs(&apply(&fresh, &a, &b, p), &apply(&orange, &a, &b, p)) > 1e-4),
+        "a new Burn Alpha should not burn orange"
+    );
+}
+
+#[test]
 fn every_parameter_changes_the_picture() {
     let (a, b) = (frame_a(), frame_b());
     let mut failures = Vec::new();
@@ -529,6 +678,24 @@ fn every_parameter_changes_the_picture() {
         for pd in &d.params {
             let Some(v) = changed(pd) else { continue };
             let mut base = base.clone();
+            if d.id == "radial_wipe" {
+                if pd.id == "corner" {
+                    base.param_mut("style").unwrap().value = ParamValue::Choice(0);
+                } else if pd.id == "angle" {
+                    base.param_mut("roundness").unwrap().value = ParamValue::Float(0.);
+                }
+            }
+            if d.id == "mosaic_transition" && !matches!(pd.id, "grid" | "block_size" | "dissolve") {
+                base.param_mut("grid").unwrap().value = ParamValue::Choice(1);
+                match pd.id {
+                    "direction" | "variation" | "overlap" => base.param_mut("wipe").unwrap().value = ParamValue::Choice(1),
+                    "center" => base.param_mut("wipe").unwrap().value = ParamValue::Choice(2),
+                    "tint_color" | "tint_variation" => base.param_mut("tint_amount").unwrap().value = ParamValue::Float(65.0),
+                    "outline_opacity" | "outline_color" => base.param_mut("outline_width").unwrap().value = ParamValue::Float(20.0),
+                    "light_angle" | "light_strength" => base.param_mut("relief").unwrap().value = ParamValue::Float(80.0),
+                    _ => {}
+                }
+            }
             if pd.id == "border_color"
                 && let Some(bw) = base.params.get_mut("border_width")
             {
@@ -536,6 +703,9 @@ fn every_parameter_changes_the_picture() {
             }
             if d.id == "stretch_wipe" && pd.id == "angle" {
                 base.param_mut("direction").unwrap().value = ParamValue::Choice(4);
+            }
+            if d.id == "roll_3d" && filmcraft_project::vtransition::cube_field(pd.id) {
+                base.param_mut("style").unwrap().value = ParamValue::Choice(0);
             }
             if d.id == "plateau_wipe" {
                 if filmcraft_project::vtransition::plateau_step_field(pd.id) {
@@ -580,7 +750,14 @@ fn directions_differ() {
         let mut renders = Vec::new();
         for dir in 0..4 {
             let mut e = d.instance();
+            if d.id == "roll_3d" {
+                e.params.remove("style"); // Cardinal directions belong to the saved cube.
+            }
             e.params.get_mut("direction").unwrap().value = ParamValue::Choice(dir);
+            if d.id == "mosaic_transition" {
+                e.param_mut("grid").unwrap().value = ParamValue::Choice(1);
+                e.param_mut("wipe").unwrap().value = ParamValue::Choice(1);
+            }
             renders.push(apply(&e, &a, &b, 0.4));
         }
         assert!(mean_abs(&renders[1], &renders[3]) > 1e-3, "{}: East vs West identical", d.id);
@@ -606,6 +783,168 @@ fn wipe_border_and_centre() {
     // half-resolution parameters scale with the image
     let half = apply_scaled(&def.instance(), &a, &b, 0.5, 0.5);
     assert!(half.px.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn mosaic_tile_grid_scales_and_keeps_the_pixel_grid_compatible() {
+    let mut e = filmcraft_project::find_effect("mosaic_transition").unwrap().instance();
+    let (a, b) = (frame_a(), frame_b());
+    let pixels = apply(&e, &a, &b, 0.5);
+    let mut old = e.clone();
+    old.params.retain(|k, _| matches!(k.as_str(), "block_size" | "dissolve"));
+    assert_eq!(apply(&old, &a, &b, 0.5), pixels);
+    e.param_mut("grid").unwrap().value = ParamValue::Choice(1);
+    e.param_mut("dissolve").unwrap().value = ParamValue::Bool(false);
+    for count in [1, 8, 100] {
+        e.param_mut("tile_count").unwrap().value = ParamValue::Float(count as f64);
+        for w in [400, 200] {
+            let ramp = paint(w, 20, |x, _| [x / w as f32, 0.0, 0.0, 1.0]);
+            let m = apply_scaled(&e, &ramp, &ramp, 0.5, w as f32 / 400.0);
+            let changes = (1..w).filter(|&x| m.get(x, 4) != m.get(x - 1, 4)).count();
+            assert_eq!(changes + 1, count, "width {w}");
+        }
+    }
+}
+
+#[test]
+fn mosaic_relief_wraps_angles_before_subtracting() {
+    let mut e = filmcraft_project::find_effect("mosaic_transition").unwrap().instance();
+    e.param_mut("grid").unwrap().value = ParamValue::Choice(1);
+    e.param_mut("relief").unwrap().value = ParamValue::Float(100.0);
+    e.param_mut("light_strength").unwrap().value = ParamValue::Float(100.0);
+    let (a, b) = (frame_a(), frame_b());
+    let mut render = |light, rotation| {
+        e.param_mut("light_angle").unwrap().value = ParamValue::Float(light);
+        e.param_mut("tile_rotation").unwrap().value = ParamValue::Float(rotation);
+        apply(&e, &a, &b, 0.5)
+    };
+    for light in [3e38, -3e38] {
+        assert!(render(light, -light).px.iter().all(|v| v.is_finite()));
+    }
+    assert_eq!(render(405.0, -405.0), render(45.0, -45.0));
+    assert_ne!(render(45.0, -45.0), render(-45.0, -45.0));
+}
+
+#[test]
+fn mosaic_radial_origin_falls_back_per_axis_after_scaling() {
+    let mut e = filmcraft_project::find_effect("mosaic_transition").unwrap().instance();
+    e.param_mut("grid").unwrap().value = ParamValue::Choice(1);
+    e.param_mut("wipe").unwrap().value = ParamValue::Choice(2);
+    let (a, b) = (frame_a(), frame_b());
+    let mut render = |x, y, scale| {
+        e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(x, y));
+        apply_scaled(&e, &a, &b, 0.4, scale)
+    };
+    let bad_x = render(1e300, 10.0, 1.0);
+    assert!(bad_x.px.iter().all(|v| v.is_finite()));
+    assert_eq!(bad_x, render(W as f64 / 2.0, 10.0, 1.0));
+    assert_eq!(render(8.0, -3e38, 2.0), render(8.0, H as f64 / 4.0, 2.0));
+    // Both coordinates fit individually, but their distance may overflow.
+    assert!(render(3e38, -3e38, 1.0).px.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn mosaic_wipes_follow_the_selected_side_or_origin() {
+    let mut e = filmcraft_project::find_effect("mosaic_transition").unwrap().instance();
+    let a = Image::filled(160, 90, [1.0, 0.0, 0.0, 1.0]);
+    let b = Image::filled(160, 90, [0.0, 0.0, 1.0, 1.0]);
+    e.param_mut("grid").unwrap().value = ParamValue::Choice(1);
+    e.param_mut("wipe").unwrap().value = ParamValue::Choice(1);
+    let west = apply(&e, &a, &b, 0.5);
+    assert_eq!(west.get(10, 45), b.get(10, 45));
+    assert_eq!(west.get(150, 45), a.get(150, 45));
+    e.param_mut("direction").unwrap().value = ParamValue::Choice(1);
+    let east = apply(&e, &a, &b, 0.5);
+    assert_eq!(east.get(10, 45), a.get(10, 45));
+    e.param_mut("wipe").unwrap().value = ParamValue::Choice(2);
+    e.param_mut("tile_shape").unwrap().value = ParamValue::Choice(1);
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(10.0, 10.0));
+    let radial = apply(&e, &a, &b, 0.4);
+    assert_eq!(radial.get(10, 10), b.get(10, 10));
+    assert_eq!(radial.get(145, 80), a.get(145, 80));
+    assert_eq!(apply(&e, &a, &b, 0.0), a);
+    assert_eq!(apply(&e, &a, &b, 1.0), b);
+}
+
+#[test]
+fn modern_radial_iris_reveals_the_centre_and_keeps_the_pictures_registered() {
+    let e = filmcraft_project::find_effect("radial_wipe").unwrap().instance();
+    let a = paint(W, H, |x, y| [x / W as f32, y / H as f32, 0., 1.]);
+    let b = paint(W, H, |x, y| [x / W as f32, y / H as f32, 1., 1.]);
+    for f in [7, 15, 22] {
+        let frame = apply(&e, &a, &b, f as f32 / 30.);
+        assert_eq!(frame.get(64, 36), b.get(64, 36), "centre at {f}");
+        for (x, y) in [(0, 0), (127, 0), (0, 71), (127, 71), (0, 36), (127, 36)] {
+            assert_eq!(frame.get(x, y), a.get(x, y), "outer edge at {f}");
+        }
+        let vertical = if f == 22 { &b } else { &a };
+        for y in [0, 71] {
+            assert_eq!(frame.get(64, y), vertical.get(64, y), "vertical edge at {f}");
+        }
+        for (px, source) in frame.px.as_chunks::<4>().0.iter().zip(a.px.as_chunks::<4>().0) {
+            // Feather coverage combines the same coordinates in floating point.
+            assert!((px[0] - source[0]).abs() <= f32::EPSILON && (px[1] - source[1]).abs() <= f32::EPSILON);
+        }
+    }
+    let mut tr = timed_flicker(e);
+    tr.reverse = true;
+    let closed = apply_timed(&tr, &a, &b, tr.start + Tick(300), Tick(20), 1.);
+    assert_eq!(closed.get(64, 36), a.get(64, 36));
+    assert_eq!(closed.get(0, 0), b.get(0, 0));
+}
+
+#[test]
+fn modern_radial_iris_starts_clean_just_outside_the_frame() {
+    let a = paint(1920, 480, |_, _| [1., 0., 0., 1.]);
+    let b = paint(1920, 480, |_, _| [0., 0., 1., 1.]);
+    let mut e = filmcraft_project::find_effect("radial_wipe").unwrap().instance();
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(980., -1.));
+    for roundness in [100., 40., 0.] {
+        e.param_mut("roundness").unwrap().value = ParamValue::Float(roundness);
+        let first = apply(&e, &a, &b, 0.001);
+        assert!(first == a, "roundness {roundness} started at {:?}", first.get(980, 0));
+        assert_eq!(apply(&e, &a, &b, 0.25).get(980, 0), b.get(980, 0));
+    }
+}
+
+#[test]
+fn modern_radial_iris_starts_clean_between_range_samples() {
+    // The centre is between adjacent samples in both dimensions on the 48-interval grid.
+    let a = paint(1152, 648, |_, _| [1., 0., 0., 1.]);
+    let b = paint(1152, 648, |_, _| [0., 0., 1., 1.]);
+    let mut e = filmcraft_project::find_effect("radial_wipe").unwrap().instance();
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(588., 331.));
+    for roundness in [100., 40., 0.] {
+        e.param_mut("roundness").unwrap().value = ParamValue::Float(roundness);
+        let first = apply(&e, &a, &b, 0.001);
+        assert!(first == a, "roundness {roundness} started at {:?}", first.get(588, 331));
+        assert_eq!(apply(&e, &a, &b, 0.25).get(588, 331), b.get(588, 331));
+    }
+}
+
+#[test]
+fn modern_radial_roundness_keeps_angle_and_older_corner_wipes() {
+    let mut e = filmcraft_project::find_effect("radial_wipe").unwrap().instance();
+    let (a, b) = (frame_a(), frame_b());
+    let at = |e: &EffectInstance| apply(e, &a, &b, 0.5);
+    let circle = at(&e);
+    e.param_mut("roundness").unwrap().value = ParamValue::Float(0.);
+    let square = at(&e);
+    e.param_mut("angle").unwrap().value = ParamValue::Float(47.);
+    assert!(mean_abs(&at(&e), &square) > 0.01);
+    e.param_mut("roundness").unwrap().value = ParamValue::Float(100.);
+    assert!(at(&e) == circle);
+    e.param_mut("center").unwrap().value = ParamValue::Vec2(Vec2::new(20., 10.));
+    assert_eq!(at(&e).get(20, 10), b.get(20, 10));
+    e.param_mut("style").unwrap().value = ParamValue::Choice(0);
+    for corner in 0..4 {
+        e.param_mut("corner").unwrap().value = ParamValue::Choice(corner);
+        let mut old = e.clone();
+        old.params.retain(|id, _| matches!(id.as_str(), "corner" | "feather" | "border_width" | "border_color" | "antialias"));
+        for p in [0.25, 0.5, 0.75] {
+            assert!(apply(&e, &a, &b, p) == apply(&old, &a, &b, p));
+        }
+    }
 }
 
 #[test]
@@ -654,6 +993,29 @@ fn push_moves_frames_by_the_eased_distance() {
         let got = m.get(x, 12);
         assert!(want.iter().zip(got).all(|(p, q)| (p - q).abs() < 1e-3), "x={x}: {got:?} vs {want:?}");
     }
+}
+
+#[test]
+fn liquid_distortion_can_retime_the_blend_without_retiming_the_warp() {
+    let (a, b) = (frame_a(), frame_b());
+    let mut e = filmcraft_project::find_effect("liquid_distortion").unwrap().instance();
+    let mut old = e.clone();
+    old.params.remove("dissolve_duration");
+    for i in 0..=30 {
+        let p = i as f32 / 30.0;
+        assert_eq!(apply(&old, &a, &b, p), apply(&e, &a, &b, p));
+    }
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(100.0);
+    for p in [5.0 / 30.0, 25.0 / 30.0] {
+        let full = apply(&e, &a, &b, p);
+        assert!(mean_abs(&full, &apply(&old, &a, &b, p)) > 0.01);
+        // When both inputs are the same, the warp alone determines the result.
+        assert!(mean_abs(&apply(&old, &a, &a, p), &apply(&e, &a, &a, p)) < 1e-6);
+    }
+    e.param_mut("amount").unwrap().value = ParamValue::Float(0.0);
+    e.param_mut("dissolve_duration").unwrap().value = ParamValue::Float(0.0);
+    assert!(mean_abs(&apply(&e, &a, &b, 0.49), &a) < 1e-6);
+    assert!(mean_abs(&apply(&e, &a, &b, 0.5), &b) < 1e-6);
 }
 
 #[test]
@@ -809,6 +1171,14 @@ fn golden_path() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/transitions/goldens.txt")
 }
 
+fn fingerprint_delta(got: &str, expected: &str) -> i32 {
+    if got.len() != expected.len() {
+        return 255;
+    }
+    let bytes = |s: &str| (0..s.len() / 2).map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap_or(0) as i32).collect::<Vec<_>>();
+    bytes(got).iter().zip(bytes(expected)).map(|(x, y)| (x - y).abs()).max().unwrap_or(255)
+}
+
 #[test]
 fn golden_fingerprints() {
     let (a, b) = (frame_a(), frame_b());
@@ -840,10 +1210,8 @@ fn golden_fingerprints() {
             bad.push(format!("{id} {p}: no golden"));
             continue;
         };
-        let bytes = |s: &str| (0..s.len() / 2).map(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap_or(0) as i32).collect::<Vec<_>>();
-        let (g, e) = (bytes(got), bytes(exp));
-        let worst = g.iter().zip(&e).map(|(x, y)| (x - y).abs()).max().unwrap_or(255);
-        if g.len() != e.len() || worst > 4 {
+        let worst = fingerprint_delta(got, exp);
+        if worst > 4 {
             bad.push(format!("{id} {p}: max Δ {worst}"));
         }
     }

@@ -1457,6 +1457,23 @@ fn speed_duration_moves_fade_out_to_the_new_clip_end() {
     assert_eq!(fade.to, None);
 }
 
+/// A `speed` that is present but not a number is refused and leaves the clip as it was, instead of
+/// counting as "no speed given" (100 %). A number still applies.
+#[test]
+fn speed_duration_refuses_a_speed_that_is_not_a_number() {
+    let mut s = demo();
+    let c = v1(&s)[0].id.0;
+    select(&mut s, &[c]);
+    let before = clip(&s, c);
+    for bad in [json!("abc"), json!("200"), json!(true), json!([200])] {
+        let r = s.execute("clip.speedDuration", json!({"speed": bad, "reverse": true}));
+        assert!(r.is_err(), "{bad} was accepted");
+        assert_eq!(clip(&s, c), before, "{bad} changed the clip");
+    }
+    s.execute("clip.speedDuration", json!({"speed": 200})).unwrap();
+    assert_ne!(clip(&s, c), before, "a number speed no longer applies");
+}
+
 /// An edit that moves a crossfade's clips apart drops the crossfade, whatever the command: a
 /// regular trim opening a gap, a razor through the outgoing clip, an insert on the cut. Ripple
 /// trims keep the cut, so the crossfade stays on it. `Session::edit` does this for every command.

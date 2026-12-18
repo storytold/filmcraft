@@ -216,6 +216,9 @@ pub struct FilmcraftApp {
     /// Commands the framework fired in the last frame, moved in by `framework::before_input` and
     /// drained once per frame by `handle_shortcuts`.
     pub(crate) fired: Vec<craft::ui::runtime::commands::Fired>,
+    /// Whether the input of the last two frames (the older first) held a Cut clipboard event with no Delete key press:
+    /// Windows' Shift+Delete, which the framework reads as the chord's press (`keys::is_cut_chord`).
+    pub(crate) cut_chords: [bool; 2],
     /// The undo mark of each running value gesture, forgotten when it ends.
     pub(crate) edit_marks: HashMap<craft::behavior::GestureId, filmcraft_engine::UndoMark>,
     /// Selection follows ordinary keyframe moves through the session's undo history.
@@ -428,6 +431,10 @@ pub struct FilmcraftApp {
     fonts_ready: bool,
     /// Where every language change installs the interface fonts from.
     font_source: appearance::FontSource,
+    /// The web font the host is fetching for a language choice, if any (see `apply_language`).
+    pending_web_font: Option<i18n::WebFontRequest>,
+    /// The id of the latest web font request; a late answer to an older request is ignored.
+    web_font_request_id: u64,
     /// The sequence whose view `ui.timeline` holds, and that view as it was last exchanged with
     /// `session.state.timeline_views` (see `sync_timeline_view`).
     timeline_view_of: Option<filmcraft_engine::project::ItemId>,

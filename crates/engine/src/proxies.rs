@@ -22,7 +22,7 @@ use filmcraft_time::{Tick, TimeRange};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, str_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, str_p, target_items_p, u64_p};
 use crate::{EngineError, Result, Session};
 
 /// A proxy / transcode preset.
@@ -157,12 +157,22 @@ fn transcode_with_file(
     let by_hand = source.metadata.contains_key(crate::clip_ops::FILE_TC) && info.start_timecode != src.info().start_timecode;
     let (timed, timed_rate) = if by_hand { (info, rate) } else { (src.info(), src.info().frame_rate()) };
     let (file_start, drop_frame) = (timed.start_timecode, timed.drop_frame_timecode);
+    // The transcode's clip is described by the opened file's info, as its pictures and its
+    // timecode are: the stored info may be of a file that another has replaced since. It keeps the
+    // clip's interpretation and the start chosen above. From here on `info` is its info, so no
+    // setting below can read the stored one.
+    let mut c = clip.clone();
+    c.info = src.info().clone();
+    (c.info.start_timecode, c.info.drop_frame_timecode) = (file_start, drop_frame);
+    c.offline = false;
+    c.detach_proxy();
+    let info = &c.info;
     let mut st = SequenceSettings::default();
     if let Some(v) = &info.video {
         st.width = v.width;
         st.height = v.height;
         // pixels in = pixels out: the sequence has the clip's pixel aspect, so nothing is stretched
-        st.par = clip.pixel_aspect();
+        st.par = c.pixel_aspect();
     }
     st.frame_rate = rate;
     // counted as the source counts its timecode (the export keeps drop-frame only where the rate has it)
@@ -177,13 +187,13 @@ fn transcode_with_file(
     if channels == 6 {
         st.audio_master = AudioChannels::Surround51;
     }
-    let mut p = Project::new("transcode");
-    let mut c = clip.clone();
-    c.offline = false;
-    c.detach_proxy();
-    let item = p.add_item(name, filmcraft_project::Label::Iris, ItemKind::Media(Box::new(c)), None);
     let has_v = info.video.is_some();
     let has_a = info.has_audio();
+    let (format, _) = output_format(info, preset);
+    let bitrate_kbps =
+        ((info.video.as_ref().map_or(1920 * 1080, |v| v.width * v.height) as f64 * (preset.scale * preset.scale) as f64) / 200.0).max(800.0) as u32;
+    let mut p = Project::new("transcode");
+    let item = p.add_item(name, filmcraft_project::Label::Iris, ItemKind::Media(Box::new(c)), None);
     let seq = p.new_sequence("transcode", st, usize::from(has_v), usize::from(has_a), None);
     // the opened source's length, not the project's stored one: a project can claim any duration
     let range = range.unwrap_or(TimeRange { start: Tick::ZERO, duration: src.info().duration });
@@ -225,15 +235,13 @@ fn transcode_with_file(
         (Some(_), Some(_)) if !filmcraft_export::timecode_track_supported(rate) => Some(format!("a timecode track can't count {} fps", rate.as_f64())),
         (Some(_), Some(_)) => None,
     };
-    let format = if has_v { preset.format } else { Format::Wav };
     let settings = ExportSettings {
         format,
         path: out.to_string(),
         scale: preset.scale,
         include_audio: has_a,
         quality: 85,
-        bitrate_kbps: ((info.video.as_ref().map_or(1920 * 1080, |v| v.width * v.height) as f64 * (preset.scale * preset.scale) as f64) / 200.0).max(800.0)
-            as u32,
+        bitrate_kbps,
         part_of_batch: true,
         prores_profile: preset.prores.to_string(),
         audio: AudioSettings { channels, ..Default::default() },
@@ -506,7 +514,28 @@ fn items_param(s: &Session, p: &Value) -> Vec<ItemId> {
     }
 }
 
+/// What a transcode of a file described by `info` writes under `preset`, and the extension its
+/// file takes: the preset's format with video, else WAV. One rule for both, so a file is named for
+/// what it holds.
+pub(crate) fn output_format(info: &filmcraft_media::MediaInfo, preset: &Preset) -> (Format, &'static str) {
+    if info.video.is_some() { (preset.format, preset.extension) } else { (Format::Wav, "wav") }
+}
+
+/// Whether the file `item` opens has no video, whatever the project stores of it: a read anew of a
+/// replaced file keeps the description of the one before. False when it can't be opened, which
+/// the job then reports.
+fn opens_without_video(s: &Session, item: ItemId) -> bool {
+    s.media.full_res_source(&s.project, item, &*s.services).is_some_and(|src| src.info().video.is_none())
+}
+
+/// Why an item gets no proxy or transcode when the file it opens has no video.
+fn no_video_in_file(name: &str) -> String {
+    format!("{name}: its file has no video")
+}
+
 /// Start a background transcode job over `work` (item, output path, preset). Returns the job id.
+/// Every output is reserved under the preset's extension, a video file's, so a copy without video
+/// gets none: its reason goes in the job's warnings, and the job goes on to the others.
 fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, &'static Preset)>, on_done: OnDone, wait: bool) -> Result<u64> {
     let mut tasks = Vec::new();
     let mut total = 0;
@@ -569,6 +598,13 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
                     break;
                 }
             };
+            // a copy without video gets no output, though its item was taken: the file can have
+            // been written over since the monitors opened it. The output dropped here takes its
+            // reserved file with it
+            if src.info().video.is_none() {
+                warnings.push(no_video_in_file(&name));
+                continue;
+            }
             // the length of the file actually transcoded: the stored one may be an older read of it
             let duration = src.info().duration;
             match transcode_with_file(&source, src, None, Dest { path: &out, file: output.file() }, pr, &prog) {
@@ -825,6 +861,11 @@ pub fn create(s: &mut Session, p: &Value) -> Result<Value> {
                 continue;
             }
         };
+        // a proxy is made of the file the item opens
+        if opens_without_video(s, i) {
+            skipped.push(json!({"item": i.0, "reason": no_video_in_file(&name)}));
+            continue;
+        }
         let stem = Path::new(&path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or(name);
         let output = reserve_unique_path(&proxy_dir(&path, dest.as_deref()), &stem, "_Proxy", pr.extension, &taken)?;
         let out = output.path().to_string_lossy().into_owned();
@@ -943,7 +984,8 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
             let mut taken = Vec::new();
             for &i in items {
                 let Some((clip, path, name)) = media_path(&s.project, i) else { continue };
-                if clip.info.video.is_none() {
+                // a transcode is made of the file the item opens
+                if clip.info.video.is_none() || opens_without_video(s, i) {
                     continue;
                 }
                 let dir = match &destination {
@@ -1047,7 +1089,7 @@ pub fn commands() -> Vec<CommandSpec> {
             params: r#"{"items":[id]?|"item":id?}"#,
             enabled: has_file_media,
             run: |s, p| {
-                let items = items_param(s, p);
+                let items = target_items_p(p, "media.detachProxies")?.unwrap_or_else(|| s.state.project_selection.clone());
                 let n = s.edit("Detach Proxies", |proj, _| {
                     let mut n = 0;
                     for i in &items {
