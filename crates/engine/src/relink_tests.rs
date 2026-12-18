@@ -472,7 +472,6 @@ fn make_offline_refuses_an_unreadable_item_instead_of_using_the_selection() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-#[cfg(unix)]
 /// `item` names its target like `items`: nothing has to be selected.
 #[test]
 fn make_offline_takes_one_item_with_nothing_selected() {
@@ -486,6 +485,7 @@ fn make_offline_takes_one_item_with_nothing_selected() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[cfg(unix)]
 #[test]
 fn relink_search_does_not_follow_directory_symlinks() {
     use std::os::unix::fs::symlink;
