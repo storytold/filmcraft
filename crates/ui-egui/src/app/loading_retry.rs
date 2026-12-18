@@ -239,7 +239,8 @@ impl FilmcraftApp {
 
     /// Takes down the current loading status, or hands it to another wait that shows the same message.
     fn drop_loading_status(&mut self) {
-        if let Some(owner) = self.loading_retries.iter().find(|r| r.status.as_deref() == Some(self.ui.status.as_str())).and_then(|r| r.status_owner) {
+        let next_owner = self.loading_retries.iter().find(|r| r.status.as_deref() == Some(self.ui.status.as_str())).and_then(|r| r.status_owner);
+        if let Some(owner) = next_owner {
             self.loading_status_owner = Some(owner);
         } else {
             self.ui.status.clear();
