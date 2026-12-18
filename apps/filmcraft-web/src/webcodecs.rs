@@ -685,6 +685,24 @@ impl MediaSource for WcSource {
         }
     }
 
+    fn frame_read_without_restart(&self, req: FrameRequest) -> bool {
+        let mut c = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if c.failed {
+            drop(c);
+            return self.inner.frame_read_without_restart(req);
+        }
+        let t = &self.file.tracks[self.track];
+        let n = t.samples.len();
+        if n == 0 {
+            return false;
+        }
+        let target = req.time.max(Tick::ZERO).to_rational_round(1, t.timescale.max(1) as i64);
+        let i = t.sample_at_presentation_time(target).unwrap_or(n - 1).min(n - 1);
+        let want = t.samples[i].pts;
+        self.collect(&mut c, want);
+        c.frames.contains_key(&want)
+    }
+
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer, MediaError> {
         self.inner.audio(start, frames, sample_rate)
     }

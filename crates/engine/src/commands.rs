@@ -2554,34 +2554,53 @@ fn build() -> Vec<CommandSpec> {
             let mut replace = None;
             let replace_requested = bool_p(p, "replace").unwrap_or(false);
             let owner = replace_requested.then(|| p.get("importId").and_then(Value::as_str)).flatten();
+            let as_sequence = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
+            let detect = !as_sequence && s.prefs.media.import_image_sequences && paths.len() == 1;
+            let request =
+                ImportRequest { paths: paths.clone(), image_sequence: as_sequence, image_sequence_rate: image_sequence_rate.map(|r| (r.num, r.den)), detect };
             if replace_requested {
-                let attempt = owner.and_then(|id| s.replace_imports.get(id).copied());
-                if let Some(attempt) = attempt
+                let attempt = owner.and_then(|id| s.replace_imports.get(id).cloned());
+                if let Some(attempt) = attempt.as_ref()
                     && attempt.epoch != s.document_epoch
                 {
                     return Err(EngineError::Other("import canceled: the project changed since this replacement started".into()));
                 }
-                if let Some(attempt) = attempt
+                if let Some(attempt) = attempt.as_ref()
                     && attempt.bin != bin.map(|b| b.0)
                 {
                     return Err(EngineError::Other("import canceled: the destination bin changed since this replacement started".into()));
                 }
+                if let Some(attempt) = attempt.as_ref()
+                    && attempt.request != request
+                {
+                    return Err(EngineError::Other("import canceled: the import parameters changed since this replacement started; use a new importId".into()));
+                }
                 if owner.is_some() && attempt.is_none() {
                     s.replace_imports.insert(
                         owner.unwrap_or_default().to_owned(),
-                        crate::ReplaceImportAttempt { epoch: s.document_epoch, bin: bin.map(|b| b.0), installed: false, completed: false },
+                        crate::ReplaceImportAttempt {
+                            epoch: s.document_epoch,
+                            bin: bin.map(|b| b.0),
+                            request: request.clone(),
+                            failed: std::collections::HashSet::new(),
+                            errors: Vec::new(),
+                            installed: false,
+                            completed: false,
+                        },
                     );
                 }
-                if let Some(attempt) = attempt
+                if let Some(attempt) = attempt.as_ref()
                     && attempt.installed
                     && attempt.completed
                 {
                     return Err(EngineError::Other("import canceled: this replacement already completed".into()));
                 }
-                if attempt.is_none_or(|a| !a.installed) {
+                if attempt.as_ref().is_none_or(|a| !a.installed) {
                     let preflight = preflight_replace_import(s, &paths, owner)?;
+                    let failed = preflight.failed.clone();
+                    let errors = preflight.errors.clone();
                     let name = s.project.name.clone();
-                    let replaced = match s.execute("file.newProject", json!({ "name": name, "force": bool_p(p, "force").unwrap_or(false) })) {
+                    let replaced = match s.execute("file.newProject", json!({"name": name, "force": bool_p(p, "force").unwrap_or(false)})) {
                         Ok(replaced) => replaced,
                         Err(e) => {
                             if !filmcraft_media::pending::is_set() {
@@ -2603,20 +2622,30 @@ fn build() -> Vec<CommandSpec> {
                     if let Some(id) = owner {
                         s.replace_imports.insert(
                             id.to_owned(),
-                            crate::ReplaceImportAttempt { epoch: s.document_epoch, bin: bin.map(|b| b.0), installed: true, completed: false },
+                            crate::ReplaceImportAttempt {
+                                epoch: s.document_epoch,
+                                bin: bin.map(|b| b.0),
+                                request: request.clone(),
+                                failed,
+                                errors,
+                                installed: true,
+                                completed: false,
+                            },
                         );
                     }
+                } else if let Some(attempt) = attempt.as_ref() {
+                    replace =
+                        Some(ReplaceImport { prepared: std::collections::HashMap::new(), failed: attempt.failed.clone(), errors: attempt.errors.clone() });
                 }
             }
             let label = import_label(&paths);
-            let result = s.one_undo_step(&label, |s| import_paths(s, p, paths, bin, image_sequence_rate, replace));
+            let mut out = s.one_undo_step(&label, |s| import_paths(s, p, paths, bin, image_sequence_rate, replace))?;
             if let Some(id) = owner
                 && !filmcraft_media::pending::is_set()
                 && let Some(attempt) = s.replace_imports.get_mut(id)
             {
                 attempt.completed = true;
             }
-            let mut out = result?;
             if !snapshot.is_null() {
                 out["snapshot"] = snapshot;
             }

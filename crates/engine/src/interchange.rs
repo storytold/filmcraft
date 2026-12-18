@@ -61,6 +61,25 @@ fn is_file_media(item: &filmcraft_project::ProjectItem) -> bool {
     matches!(&item.kind, ItemKind::Media(m) if matches!(m.media, MediaRef::File { .. }))
 }
 
+/// Whether the retained `Opened::File` of `mpath` still describes the file the document now
+/// points to. A host that gives the file's stamp can prove it unchanged without reading any
+/// content again, so a cache holding one header at a time still lets the import finish. Without
+/// a stamp, compare the file's identity; a read still loading leaves the source to be reopened.
+fn retained_file_unchanged(s: &Session, mpath: &str, document: &str, record: &filmcraft_project::FileRecord) -> bool {
+    let Ok(current) = s.media.follow_in_document(mpath, document) else { return false };
+    if current != record.file {
+        return false;
+    }
+    if let (Ok(Some(stamp)), Some(then)) = (s.services.file_stamp(&current), record.stamp) {
+        return stamp == then;
+    }
+    let earlier = filmcraft_media::pending::save();
+    let now = crate::relink::identity_of(&*s.services, &current);
+    let _ = filmcraft_media::pending::take();
+    filmcraft_media::pending::restore(earlier);
+    matches!((record.identity, now), (Some(then), Ok(now)) if then == now)
+}
+
 /// Write embedded audio without replacing an occupied path; return the path used. A numbered
 /// name changes only the file name: the folder keeps its separators as written (`/` or `\`).
 fn write_embedded_audio(s: &Session, path: &str, wav: &[u8]) -> Result<String> {
@@ -191,9 +210,15 @@ pub(crate) fn prepare_import(s: &mut Session, path: &str, bytes: &[u8], format: 
         }
     }
     for mpath in paths {
-        if opened.contains_key(&mpath) {
+        let keep = match opened.get(&mpath) {
+            Some(Opened::File(_, record)) => retained_file_unchanged(s, &mpath, path, record),
+            Some(_) => true,
+            None => false,
+        };
+        if keep {
             continue;
         }
+        opened.remove(&mpath);
         let outcome = match s.media.follow_in_document(&mpath, path) {
             Ok(file) => {
                 // Only a file that won't open is offline: one whose identity is still loading (the

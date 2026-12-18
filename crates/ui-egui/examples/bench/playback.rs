@@ -163,14 +163,15 @@ impl Display {
                 presented = true;
             }
         } else {
-            let img = server.get(&key).map(|i| (key, i));
-            exact = img.is_some();
+            let read = server.read(&key);
+            exact = read.as_ref().is_some_and(|r| !r.provisional);
+            let img = read.map(|r| (key, r.image));
             // Preserve the actual frame identity. Fabricating frame-1 here
             // could suppress the first exact upload or re-upload a held picture.
             let near = img.or_else(|| {
                 (1..=6).find_map(|delta| {
                     let k = FrameKey { frame: key.frame - delta, ..key };
-                    server.get(&k).map(|image| (k, image))
+                    server.read(&k).map(|r| (k, r.image))
                 })
             });
             if let Some((k, img)) = near

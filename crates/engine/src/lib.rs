@@ -686,10 +686,13 @@ pub(crate) struct ImportProgress {
 }
 
 /// A `file.import` replacement attempt, bound to the document epoch it started in.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct ReplaceImportAttempt {
     pub(crate) epoch: u64,
     pub(crate) bin: Option<u64>,
+    pub(crate) request: crate::commands::ImportRequest,
+    pub(crate) failed: std::collections::HashSet<String>,
+    pub(crate) errors: Vec<String>,
     pub(crate) installed: bool,
     pub(crate) completed: bool,
 }
@@ -1280,14 +1283,16 @@ impl Session {
     }
 
     /// Refresh the saved lifetime of a completed import item after a media job replaces it, so a
-    /// retry with the same `importId` still accepts it.
-    pub(crate) fn refresh_import_lifetimes(&mut self, item: filmcraft_project::ItemId) {
+    /// retry with the same `importId` still accepts it. Only records whose saved lifetime still
+    /// matches `expected` (the lifetime just before the relink) are refreshed; an intervening
+    /// history change that invalidated the completion must stay invalidated.
+    pub(crate) fn refresh_import_lifetimes(&mut self, item: filmcraft_project::ItemId, expected: u64) {
         let lifetime = self.item_lifetime(item);
         let key = item.0.to_string();
         for progress in self.import_progress.values_mut() {
             for part in progress.completed.values_mut() {
                 if let Some(lifetimes) = part.get_mut("lifetimes").and_then(Value::as_object_mut)
-                    && lifetimes.contains_key(&key)
+                    && lifetimes.get(&key).and_then(Value::as_u64) == Some(expected)
                 {
                     lifetimes.insert(key.clone(), serde_json::json!(lifetime));
                 }
