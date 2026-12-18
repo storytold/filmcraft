@@ -12,6 +12,8 @@ mod input;
 mod keys;
 mod playback;
 mod prefs;
+#[cfg(windows)]
+pub(crate) mod presentation;
 mod textures;
 mod window;
 
@@ -155,6 +157,8 @@ impl FilmcraftApp {
             timeline_setup: None,
             timeline_setup_unsaved: false,
             fps: 60.0,
+            #[cfg(windows)]
+            presentation: Default::default(),
             last_time: 0.0,
             tl: Default::default(),
             meters: Default::default(),
@@ -579,6 +583,8 @@ impl eframe::App for FilmcraftApp {
     /// Under `--control-input-only` the runtime drops the window system's input
     /// (`WindowInput::Dropped`).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        #[cfg(windows)]
+        self.presentation.pace(raw_input);
         crate::framework::before_input(ctx, self);
         self.cut_chords = [self.cut_chords[1], keys::is_cut_chord(&raw_input.events)];
         self.native_window_focused = Some(raw_input.focused);
@@ -615,6 +621,21 @@ impl eframe::App for FilmcraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         crate::framework::before_ui(&ui.ctx().clone(), frame);
         self.ui_inner(ui, frame);
+        #[cfg(windows)]
+        {
+            // eframe shares one presentation mode across all native windows.
+            let eligible = self.playback.playing
+                && self.playback.preroll.is_none()
+                && self.ui.mode != state::Mode::Export
+                && ui.ctx().input(|i| i.raw.viewports.len() == 1);
+            // Isolated refresh gaps on an otherwise smooth timeline do not justify
+            // running the whole UI faster. Keep the decision through this play,
+            // since a successful switch itself increases the measured UI rate.
+            let needs_more = eligible
+                && (self.presentation.limit().is_some()
+                    || f64::from(self.fps) * self.session.sequence_rate().frame_duration().seconds() < self.playback.speed.abs());
+            self.presentation.update(frame, needs_more, self.playback.meter.no_refresh);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.pump_file_panels(ui.ctx(), frame);
     }

@@ -220,6 +220,10 @@ pub fn stats(app: &FilmcraftApp) -> Value {
         "playheadFrame": app.session.active_sequence().map(|q| q.settings.frame_rate.frame_at(app.session.playhead())),
     });
     v["ui"] = json!({"fps": app.fps, "frameMs": if app.fps > 0.0 { 1000.0 / app.fps as f64 } else { 0.0 }});
+    #[cfg(windows)]
+    {
+        v["ui"]["mailboxTargetFps"] = json!(app.presentation.limit());
+    }
     v["process"] = json!({"cpuS": crate::frames::process_cpu_time().map(|d| d.as_secs_f64())});
     v
 }

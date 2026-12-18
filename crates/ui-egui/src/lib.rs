@@ -449,6 +449,8 @@ pub struct FilmcraftApp {
     /// That write failed. It is tried again at the next change and when the app closes, not in every frame.
     timeline_setup_unsaved: bool,
     pub fps: f32,
+    #[cfg(windows)]
+    presentation: app::presentation::Presentation,
     last_time: f64,
     pub tl: panels::timeline::TlState,
     /// The audio meters' levels per strip.
