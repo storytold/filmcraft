@@ -1084,6 +1084,7 @@ pub fn on_open(s: &mut Session) -> usize {
 pub(crate) fn cancel_relinked_size_changes(s: &mut Session, before: &Project) {
     use std::sync::atomic::Ordering;
     let mut i = 0;
+    let mut cancelled = 0;
     while i < s.mask_jobs.len() {
         let pending = &s.mask_jobs[i];
         let old_size = before.sequence(pending.seq).and_then(|seq| seq.find_item(pending.target.clip)).and_then(|(_, it)| before.source_size(it.item));
@@ -1093,9 +1094,13 @@ pub(crate) fn cancel_relinked_size_changes(s: &mut Session, before: &Project) {
                 job.progress.cancel.store(true, Ordering::Relaxed);
             }
             s.mask_jobs.remove(i);
+            cancelled += 1;
         } else {
             i += 1;
         }
+    }
+    if cancelled > 0 {
+        s.toast(format!("Stopped mask tracking for {cancelled} job(s) because relinking changed source dimensions. Undo does not resume tracking."));
     }
 }
 
