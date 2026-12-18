@@ -299,6 +299,18 @@ pub fn detect(path: &str, bytes: &[u8]) -> Option<Format> {
 /// when none is open), snapped to the sequence's frames. The track's language is `language`, else
 /// the file's (TTML `xml:lang`), else `en`. One undo step.
 pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, name: Option<&str>, language: Option<&str>) -> Result<Value> {
+    import_with_font(s, path, bytes, format, name, language, None)
+}
+
+fn import_with_font(
+    s: &mut Session,
+    path: &str,
+    bytes: &[u8],
+    format: Format,
+    name: Option<&str>,
+    language: Option<&str>,
+    font: Option<&str>,
+) -> Result<Value> {
     let mut doc = filmcraft_captions::parse(bytes, format).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let stem = std::path::Path::new(path).file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Captions".into());
     let track_name = name.map(str::to_string).unwrap_or_else(|| stem.clone());
@@ -325,7 +337,8 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, name: O
     }
     doc.snap_to_frames(filmcraft_captions::FrameRate { num: rate.num, den: rate.den });
     let n = doc.cues.len();
-    let warnings = doc.warnings.clone();
+    let mut warnings = doc.warnings.clone();
+    let font = font.map(str::trim).filter(|font| !font.is_empty());
     let (tid, language) = s.edit(&format!("Import Captions {stem}"), |p, st| {
         let tid = TrackId(p.alloc_id());
         let mut next = p.next_id;
@@ -335,6 +348,9 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, name: O
             v
         };
         let mut track = filmcraft_captions::track_from_document(&doc, tid, &track_name, filmcraft_captions::track_format(format), &mut alloc);
+        if let Some(font) = font {
+            track.style.font = font.to_string();
+        }
         if let Some(language) = language {
             track.language = language.to_string();
         }
@@ -349,7 +365,18 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, name: O
         st.caption_selection.clear();
         Ok((tid, language))
     })?;
+    if font.is_some() {
+        let style = s.project.sequence(seq_id).and_then(|sequence| sequence.caption_track(tid)).map(|track| &track.style);
+        if let Some(warning) = style.and_then(|style| missing_font_warning(&style.font, &style.font_style)) {
+            warnings.push(warning);
+        }
+    }
     Ok(json!({"format": format.name(), "sequence": seq_id.0, "track": tid.0, "language": language, "captions": n, "warnings": warnings}))
+}
+
+fn missing_font_warning(font: &str, font_style: &str) -> Option<String> {
+    filmcraft_captions::burn::missing_font_substitution(font, font_style)
+        .map(|fallback| format!("caption font family `{}` is unavailable; using `{fallback}`", font.trim()))
 }
 
 /// Delete captions (Clear / Ripple Delete with captions selected).
@@ -636,6 +663,7 @@ pub fn commands() -> Vec<CommandSpec> {
                     )
                 })?;
                 let p = p.clone();
+                let font_was_supplied = str_p(&p, "font").is_some();
                 s.edit("Caption Style", |pr, st| {
                     let seq = st.active_sequence.ok_or(EngineError::NoSequence)?;
                     let t = pr.sequence_mut(seq).and_then(|q| q.caption_track_mut(tid)).ok_or(EngineError::NoSequence)?;
@@ -689,7 +717,15 @@ pub fn commands() -> Vec<CommandSpec> {
                     }
                     Ok(())
                 })?;
-                Ok(Value::Null)
+                if !font_was_supplied {
+                    return Ok(Value::Null);
+                }
+                let style = s.active_sequence().and_then(|q| q.caption_track(tid)).map(|track| &track.style);
+                if let Some(warning) = style.and_then(|style| missing_font_warning(&style.font, &style.font_style)) {
+                    Ok(json!({"warnings": [warning]}))
+                } else {
+                    Ok(Value::Null)
+                }
             },
         ),
         spec("captions.copyStyle", "Copy Caption Track Style", &[], None, r#"{"track":id|"C1"?}"#, has_caption_track, |s, p| {
@@ -935,12 +971,12 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("captions.previous", "Go to Previous Caption Segment", &["Sequence", "Captions"], Some("Cmd+Alt+Up"), "{}", has_captions, |s, _| step(s, false)),
         spec("captions.showAll", "Show All Caption Tracks", &["Sequence", "Captions"], None, "{}", has_caption_track, |s, _| show_all(s, true)),
         spec("captions.hideAll", "Hide All Caption Tracks", &["Sequence", "Captions"], None, "{}", has_caption_track, |s, _| show_all(s, false)),
-        spec("captions.import", "Import Captions…", &[], None, r#"{"path":str,"name":str?,"language":str?}"#, always, |s, p| {
+        spec("captions.import", "Import Captions…", &[], None, r#"{"path":str,"name":str?,"language":str?,"font":str?}"#, always, |s, p| {
             let path = str_p(p, "path").ok_or_else(|| bad("captions.import", "need `path`"))?.to_string();
             let bytes = s.services.read_file(&path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
             let ext = std::path::Path::new(&path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
             let format = filmcraft_captions::detect(&bytes, ext.as_deref()).ok_or_else(|| EngineError::Other(format!("{path}: not a caption file")))?;
-            import(s, &path, &bytes, format, str_p(p, "name"), str_p(p, "language"))
+            import_with_font(s, &path, &bytes, format, str_p(p, "name"), str_p(p, "language"), str_p(p, "font"))
         }),
         spec(
             "captions.export",
