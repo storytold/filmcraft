@@ -1740,6 +1740,48 @@ fn ranges_resolve_and_sidecar_captions_are_written() {
     assert!(s.execute("file.exportMedia", json!({"preset": "Nope", "path": out})).is_err());
 }
 
+#[test]
+fn default_output_folder_persists_and_explicit_export_paths_take_precedence() {
+    let mut s = demo();
+    let dir = Scratch::new("default-output-folder");
+    let preferred = dir.path("Shared Renders");
+    let project = dir.path("Project");
+    let explicit = dir.path("Explicit");
+    std::fs::create_dir(&preferred).unwrap();
+    s.path = Some(Path::new(&project).join("edit.fcproj").to_string_lossy().into_owned());
+    let prefs_path = dir.0.join("preferences.json");
+    s.prefs_path = Some(prefs_path.clone());
+    let key = "general.defaultOutputFolder";
+    s.execute("prefs.set", json!({"key": key, "value": format!(" {preferred} ")})).unwrap();
+    s.prefs = crate::autosave::Preferences::load(&prefs_path);
+
+    let resolve = |s: &mut Session, params: Value| {
+        let output = s.execute("export.resolve", params).unwrap();
+        PathBuf::from(output["settings"]["path"].as_str().unwrap())
+    };
+    assert_eq!(resolve(&mut s, json!({})).parent(), Some(Path::new(&preferred)));
+    let explicit_path = Path::new(&explicit).join("cut.wav");
+    assert_eq!(resolve(&mut s, json!({"path": explicit_path, "format": "wav"})), explicit_path);
+
+    let quick = s.execute("export.quick", json!({"preset": "Waveform Audio 48 kHz 16-bit", "startSeconds": 0, "endSeconds": 0.1, "wait": true})).unwrap();
+    let quick_path = Path::new(quick["path"].as_str().unwrap());
+    assert_eq!(quick_path.parent(), Some(Path::new(&preferred)));
+    assert!(quick_path.is_file());
+
+    s.execute("prefs.set", json!({"key": key, "value": ""})).unwrap();
+    assert_eq!(resolve(&mut s, json!({})).parent(), Some(Path::new(&project)));
+}
+
+#[test]
+fn relative_default_output_folder_is_ignored() {
+    let mut s = Session { path: Some("/projects/show/edit.fcproj".into()), ..Default::default() };
+    for value in ["renders", "./renders", "~renders"] {
+        s.execute("prefs.set", json!({"key": "general.defaultOutputFolder", "value": value})).unwrap();
+        assert_eq!(crate::export_tools::configured_export_dir(&s), None, "{value}");
+        assert_eq!(crate::export_tools::default_export_dir(&s), PathBuf::from("/projects/show"), "{value}");
+    }
+}
+
 /// #1543: a caption that runs past the last clip used to stretch the export range, so the export
 /// ended on black frames showing only that caption.
 #[test]
