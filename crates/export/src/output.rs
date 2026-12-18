@@ -100,6 +100,47 @@ pub fn path_is_file(path: &str, file: &std::fs::File) -> bool {
     }
 }
 
+/// Identity of a published output file, for rolling back only artifacts the job still owns.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct OutputIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+pub(crate) fn output_identity(path: &str) -> Option<OutputIdentity> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(path).ok()?;
+        Some(OutputIdentity { dev: m.dev(), ino: m.ino() })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Remove `path` only when it still names the artifact the job published.
+pub(crate) fn remove_if_owned(path: &str, id: OutputIdentity) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(m) = std::fs::metadata(path) else { return false };
+        if m.dev() != id.dev || m.ino() != id.ino {
+            return false;
+        }
+        std::fs::remove_file(path).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, id);
+        false
+    }
+}
+
 /// Write one finished output file (to the sink when there is one); returns its size.
 pub(crate) fn write_output(settings: &ExportSettings, path: &str, data: Vec<u8>) -> Result<u64> {
     let n = data.len() as u64;

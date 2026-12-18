@@ -244,6 +244,7 @@ impl FilmcraftApp {
     }
 
     /// Runs the queued retries once each (called every frame next to `poll_native_dialog`).
+    #[cfg(test)]
     pub(crate) fn poll_loading_retries(&mut self, ctx: &egui::Context) {
         self.poll_loading_retries_matching(ctx, None);
     }

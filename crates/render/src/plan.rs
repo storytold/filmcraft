@@ -280,6 +280,30 @@ fn gpu_chain<'a>(project: &Project, item: &'a TrackItem, opts: RenderOptions) ->
     Some(chain)
 }
 
+/// Whether every effect in `chain` evaluates to a GPU-capable operation without reading the
+/// picture: parameters the GPU does not implement (for example HDR Lumetri or sharpening above
+/// its cutoff) let the caller fall back to the CPU before a full-size frame is reconstructed.
+fn gpu_chain_usable(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, chain: &[&filmcraft_project::EffectInstance], size: (u32, u32)) -> bool {
+    if chain.is_empty() {
+        return true;
+    }
+    let mt = item.effect_time_at(t);
+    let cx = crate::effects::FxCtx {
+        t: mt,
+        px_scale: 1.0,
+        mask_scale: 1.0,
+        seconds: (t - item.start).seconds(),
+        timecode: "",
+        clip_name: &item.name,
+        project: Some(project),
+        env: None,
+        frame_rate: seq.settings.frame_rate.as_f64(),
+        working: seq.settings.color.working,
+    };
+    let (w, h) = (size.0.max(1) as usize, size.1.max(1) as usize);
+    chain.iter().all(|e| FxOp::eval(e, &cx, w, h).is_some_and(|op| op.gpu_ok()))
+}
+
 /// Plan the frame at timeline `t` for a device that runs `caps`.
 pub fn plan_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOptions, caps: DeviceCaps, sources: &dyn SourceProvider) -> FramePlan {
     let Some(seq) = project.sequence(seq_id) else { return FramePlan::Image(crate::Image::new(1, 1)) };
@@ -600,6 +624,14 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         // gone. With the original missing the monitors show the proxy as it is, without the stage.
         let Some((src, stage)) = crate::clip_source(project, item, sources) else { return false };
         let Some(size) = crate::source_size(project, item.item) else { return false };
+        if !gpu_chain_usable(project, seq, item, t, &chain, size) {
+            let tc = filmcraft_time::format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
+            if let Some((img, op2, _)) = crate::item_layer(project, seq, item, t, opts, sources, &tc) {
+                out.push(PlanLayer::new(cpu_frame(img), Affine::IDENTITY, op2 * extra_opacity, bl));
+                return true;
+            }
+            return false;
+        }
         let motion = motion_matrix(seq, item, size, crate::source_par(project, item.item), mt);
         let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
         let want = (lin * opts.scale as f64).clamp(1.0 / 64.0, 1.0) as f32;

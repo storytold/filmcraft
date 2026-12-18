@@ -255,7 +255,11 @@ fn neighbours(src: &SharedSource, time: Tick) -> (Option<Arc<VideoFrame>>, Optio
         let read = || filmcraft_media::optional::read(|| src.video_frame_unturned(FrameRequest { time: at, scale: 1.0 }));
         (frame >= 0 && at < info.duration).then(|| read().ok()).flatten().map(|(f, _)| f)
     };
-    (get(f - 1), get(f + 1))
+    // During catch-up a skipped previous picture is not cached; reading it would fail the
+    // decoder's continuation test and re-walk the GOP for a motion reference. Omit it while the
+    // current and next pictures still decode forward.
+    let prev = if filmcraft_media::cancel::catch_up().is_some() { None } else { get(f - 1) };
+    (prev, get(f + 1))
 }
 
 // ---------------------------------------------------------------------------------------------

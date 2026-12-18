@@ -418,6 +418,7 @@ impl Session {
                     errors.set(true);
                 }
                 lo.set(now_ms());
+                crate::fs::notify_data();
                 crate::repaint();
             });
         });
@@ -425,6 +426,7 @@ impl Session {
         let on_error = Closure::<dyn FnMut(JsValue)>::new(move |err: JsValue| {
             log::warn!("WebCodecs decoder error: {err:?}");
             e.set(true);
+            crate::fs::notify_data();
             crate::repaint();
         });
         let init = obj(&[("output", on_output.as_ref().clone()), ("error", on_error.as_ref().clone())]);
@@ -589,6 +591,7 @@ impl WcSource {
                     wasm_bindgen_futures::spawn_local(async move {
                         let _ = JsFuture::from(p).await;
                         f.set(false);
+                        crate::fs::notify_data();
                         crate::repaint();
                     });
                 } else {

@@ -1,5 +1,5 @@
 use super::format::{ExportSettings, Format};
-use super::output::{AudioWriter, Out, SharedBuf, write_output};
+use super::output::{AudioWriter, Out, OutputIdentity, SharedBuf, output_identity, remove_if_owned, write_output};
 use super::still_encode::encode_still_with;
 use super::{
     Arc, ExportError, Exporter, FrameRate, IndexedParallelIterator, IntoParallelIterator, ItemId, Ordering, ParallelIterator, PoisonError, Progress, Project,
@@ -126,6 +126,98 @@ pub fn export(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, so
     }
 }
 
+/// One still waiting for publication: its encoded bytes in a job-owned temporary file, or in
+/// memory for an in-memory sink under a bounded staging budget.
+struct StagedStill {
+    path: String,
+    temp: Option<std::path::PathBuf>,
+    data: Vec<u8>,
+}
+
+/// Stages encoded stills until the whole sequence is ready, then publishes them. Temporary
+/// files are removed on drop; an in-memory sink keeps at most [`MAX_MEMORY_STAGED_STILLS`].
+struct StillStager {
+    items: Vec<StagedStill>,
+    memory_bytes: usize,
+    token: u64,
+    next: u64,
+}
+
+const MAX_MEMORY_STAGED_STILLS: usize = 256 << 20;
+
+impl StillStager {
+    fn new() -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let token = NEXT.fetch_add(1, Ordering::Relaxed);
+        Self { items: Vec::new(), memory_bytes: 0, token, next: 0 }
+    }
+
+    fn stage(&mut self, settings: &ExportSettings, path: String, data: Vec<u8>) -> Result<()> {
+        if settings.sink.is_some() {
+            self.memory_bytes = self.memory_bytes.saturating_add(data.len());
+            if self.memory_bytes > MAX_MEMORY_STAGED_STILLS {
+                return Err(ExportError::Unsupported("the image sequence is too large to stage in memory for this output".into()));
+            }
+            self.items.push(StagedStill { path, temp: None, data });
+            return Ok(());
+        }
+        let temp = std::path::PathBuf::from(format!("{path}.fcstage-{}-{}.tmp", self.token, self.next));
+        self.next += 1;
+        let io = |e: std::io::Error| ExportError::Io(format!("{}: {e}", temp.display()));
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp).map_err(io)?;
+        std::io::Write::write_all(&mut file, &data).map_err(io)?;
+        std::io::Write::flush(&mut file).map_err(io)?;
+        self.items.push(StagedStill { path, temp: Some(temp), data: Vec::new() });
+        Ok(())
+    }
+
+    fn publish(&mut self, settings: &ExportSettings, cancelled: &impl Fn() -> bool, written: &mut Vec<(String, Option<OutputIdentity>)>) -> Result<u64> {
+        if cancelled() {
+            return Err(ExportError::Cancelled);
+        }
+        let mut total = 0u64;
+        for i in 0..self.items.len() {
+            if i > 0 && cancelled() {
+                return Err(ExportError::Cancelled);
+            }
+            let path = self.items[i].path.clone();
+            let data = match &self.items[i].temp {
+                Some(temp) => std::fs::read(temp).map_err(|e| ExportError::Io(format!("{}: {e}", temp.display())))?,
+                None => std::mem::take(&mut self.items[i].data),
+            };
+            let n = write_output(settings, &path, data)?;
+            total += n;
+            let identity = if settings.sink.is_none() && settings.exclusive_output { output_identity(&path) } else { None };
+            written.push((path, identity));
+            if let Some(temp) = self.items[i].temp.take() {
+                let _ = std::fs::remove_file(temp);
+            }
+        }
+        Ok(total)
+    }
+}
+
+impl Drop for StillStager {
+    fn drop(&mut self) {
+        for item in &self.items {
+            if let Some(temp) = &item.temp {
+                let _ = std::fs::remove_file(temp);
+            }
+        }
+    }
+}
+
+fn rollback_owned(written: &[(String, Option<OutputIdentity>)]) -> Vec<String> {
+    let mut left = Vec::new();
+    for (path, identity) in written {
+        if !identity.is_some_and(|id| remove_if_owned(path, id)) {
+            left.push(path.clone());
+        }
+    }
+    left
+}
+
 /// [`export`] on the threads it is called from.
 fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, sources: &dyn SourceProvider, progress: &Progress) -> Result<Report> {
     settings.validate()?;
@@ -213,8 +305,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
             (n, frames)
         }
         f if f.is_image_sequence() || f == Format::Gif => {
-            let mut written_paths: Vec<String> = Vec::new();
-            let mut staged: Vec<(String, Vec<u8>)> = Vec::new();
+            let mut written_paths: Vec<(String, Option<OutputIdentity>)> = Vec::new();
             let result = (|| -> Result<(u64, u64)> {
                 let pipe = pipeline::Pipeline::new(project.clone(), seq, settings, false)?;
                 let batch = pipe.render_batch_limit(batch);
@@ -234,6 +325,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 } else {
                     None
                 };
+                let mut stager = StillStager::new();
                 let mut f = f0;
                 while f < f1 {
                     if cancelled() {
@@ -293,7 +385,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                         let mut first_error = None;
                         for r in encoded {
                             match r {
-                                Ok(entry) => staged.push(entry),
+                                Ok((path, data)) => stager.stage(settings, path, data)?,
                                 Err(e) => {
                                     if first_error.is_none() {
                                         first_error = Some(e);
@@ -316,20 +408,22 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 } else {
                     // Publish the stills only once every frame is ready, so a deferred retry
                     // starts with no files written (including through an output sink).
-                    for (path, data) in staged {
-                        let n = write_output(settings, &path, data)?;
-                        total += n;
-                        written_paths.push(path);
-                    }
+                    total = stager.publish(settings, &cancelled, &mut written_paths)?;
                 }
                 Ok((total, count))
             })();
-            if result.is_err() && settings.sink.is_none() && settings.exclusive_output {
-                for path in &written_paths {
-                    let _ = std::fs::remove_file(path);
+            match result {
+                Ok(v) => v,
+                Err(e) => {
+                    if settings.sink.is_none() && settings.exclusive_output {
+                        let left = rollback_owned(&written_paths);
+                        if !left.is_empty() {
+                            return Err(ExportError::Io(format!("{e}; left published files in place: {}", left.join(", "))));
+                        }
+                    }
+                    return Err(e);
                 }
             }
-            result?
         }
         _ => {
             // Handled by the stepped exporter above; reaching here would be a dispatch bug.

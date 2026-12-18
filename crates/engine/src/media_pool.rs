@@ -119,17 +119,23 @@ impl Input {
     /// its path, which may name another file by now; bytes handed over whole have none), and the
     /// identity of these bytes, read through this input and nothing else.
     pub(crate) fn record(&self, identify: Identify) -> Result<FileRecord, MediaError> {
-        let (stamp, identity) = match &self.bytes {
-            Bytes::Reader(r) => (r.modified().map(|t| FileStamp::new(r.len(), t)), crate::relink::identity_of_reader(&**r)),
-            Bytes::Whole(b) => (None, Ok(crate::relink::identity_of_bytes(b))),
+        let stamp = match &self.bytes {
+            Bytes::Reader(r) => r.modified().map(|t| FileStamp::new(r.len(), t)),
+            Bytes::Whole(_) => None,
         };
         let identity = match identify {
-            Identify::Required => Some(identity.map_err(io_error)?),
+            Identify::Required => Some(match &self.bytes {
+                Bytes::Reader(r) => crate::relink::identity_of_reader(&**r).map_err(io_error)?,
+                Bytes::Whole(b) => crate::relink::identity_of_bytes(b),
+            }),
             Identify::IfReadable => {
                 // An unreadable fingerprint does not make the read fail or leave the caller
                 // waiting: it only fills in the record when the bytes are already there.
                 let saved = filmcraft_media::pending::save();
-                let identity = identity.ok();
+                let identity = match &self.bytes {
+                    Bytes::Reader(r) => crate::relink::identity_of_reader(&**r).ok(),
+                    Bytes::Whole(b) => Some(crate::relink::identity_of_bytes(b)),
+                };
                 let _ = filmcraft_media::pending::take();
                 filmcraft_media::pending::restore(saved);
                 identity
@@ -788,22 +794,20 @@ impl MediaPool {
     /// its monitor wrapper. The failure binds to the media root's generation, so a change of the
     /// root invalidates damage recorded through any subclip of that media.
     pub fn damaged(&self, item: ItemId) -> bool {
-        self.failures
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .any(|((i, _), f)| *i == item && f.generation == self.generation(f.root) && f.count >= DAMAGED_AFTER)
+        let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
+        let failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+        failures.iter().any(|((i, _), f)| *i == item && f.generation == sources.generation(f.root) && f.count >= DAMAGED_AFTER)
     }
 
     /// Whether the currently resolved original of `item` reached [`DAMAGED_AFTER`] failures.
     fn original_damaged(&self, p: &Project, item: ItemId, services: &dyn Services) -> bool {
         let Some((original, root, generation)) = self.full_res_source_with_generation(p, item, services) else { return false };
         let source = Arc::as_ptr(&original) as *const () as usize;
-        self.failures
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
+        let failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+        failures
             .get(&(item, source))
-            .is_some_and(|f| f.root == root && f.generation == generation && f.generation == self.generation(root) && f.count >= DAMAGED_AFTER)
+            .is_some_and(|f| f.root == root && f.generation == generation && f.generation == sources.generation(root) && f.count >= DAMAGED_AFTER)
     }
 
     /// Whether the cached original of `item` reached [`DAMAGED_AFTER`] failures, without opening
@@ -812,12 +816,10 @@ impl MediaPool {
         let Some(root) = p.resolve_media(item).map(|(root, _, _)| root) else { return false };
         let Some(original) = self.cached(root) else { return false };
         let source = Arc::as_ptr(&original) as *const () as usize;
-        let generation = self.generation(root);
-        self.failures
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&(item, source))
-            .is_some_and(|f| f.root == root && f.generation == generation && f.count >= DAMAGED_AFTER)
+        let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
+        let generation = sources.generation(root);
+        let failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+        failures.get(&(item, source)).is_some_and(|f| f.root == root && f.generation == generation && f.count >= DAMAGED_AFTER)
     }
 
     /// The proxy the monitors show for `item` in place of its original: the original is recorded
@@ -1645,9 +1647,17 @@ impl DamagedAsSlate {
     fn source_key(&self) -> usize {
         Arc::as_ptr(&self.inner) as *const () as usize
     }
-    /// Whether the pool still serves this wrapper's binding at its generation.
-    fn current(&self) -> bool {
-        self.sources.upgrade().is_some_and(|s| s.read().unwrap_or_else(PoisonError::into_inner).generation(self.root) == self.generation)
+    /// Run `f` while holding the sources read lock and the failure map: the same lock order as
+    /// replacement (`sources` then `failures`), so a refresh cannot prune after a stale frame
+    /// passes its generation check and before it records a failure.
+    fn with_current<R>(&self, f: impl FnOnce(&mut HashMap<(ItemId, usize), FailingSource>) -> R) -> Option<R> {
+        let sources = self.sources.upgrade()?;
+        let sources = sources.read().unwrap_or_else(PoisonError::into_inner);
+        if sources.generation(self.root) != self.generation {
+            return None;
+        }
+        let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+        Some(f(&mut failures))
     }
 }
 
@@ -1657,35 +1667,37 @@ impl MediaSource for DamagedAsSlate {
     }
     fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
         let r = self.inner.video_frame(req);
-        if filmcraft_media::optional::is_active() || !self.current() {
+        if filmcraft_media::optional::is_active() {
             return r;
         }
-        let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
         let key = (self.item, self.source_key());
         match r {
             Ok(f) => {
                 // Only a frame of the source that was failing, at its current generation, clears
                 // the count: an older generation's success cannot clear a newer damage record, and
                 // a proxy that decodes says nothing about the original's damaged frames.
-                if failures.get(&key).is_some_and(|failing| failing.generation <= self.generation) {
-                    failures.remove(&key);
-                }
+                let _ = self.with_current(|failures| {
+                    if failures.get(&key).is_some_and(|failing| failing.generation <= self.generation) {
+                        failures.remove(&key);
+                    }
+                });
                 Ok(f)
             }
             Err(MediaError::Decode(_) | MediaError::Io(_)) if !filmcraft_media::pending::is_set() => {
-                if failures.get(&key).is_some_and(|f| f.generation > self.generation) {
-                    return r;
-                }
-                let failing = failures.entry(key).or_insert(FailingSource { root: self.root, generation: self.generation, count: 0 });
-                if failing.root != self.root || failing.generation != self.generation {
-                    *failing = FailingSource { root: self.root, generation: self.generation, count: 0 };
-                }
-                failing.count = failing.count.saturating_add(1);
-                if failing.count >= DAMAGED_AFTER {
-                    drop(failures);
-                    return self.slate.video_frame(req);
-                }
-                r
+                let damaged = self
+                    .with_current(|failures| {
+                        if failures.get(&key).is_some_and(|f| f.generation > self.generation) {
+                            return false;
+                        }
+                        let failing = failures.entry(key).or_insert(FailingSource { root: self.root, generation: self.generation, count: 0 });
+                        if failing.root != self.root || failing.generation != self.generation {
+                            *failing = FailingSource { root: self.root, generation: self.generation, count: 0 };
+                        }
+                        failing.count = failing.count.saturating_add(1);
+                        failing.count >= DAMAGED_AFTER
+                    })
+                    .unwrap_or(false);
+                if damaged { self.slate.video_frame(req) } else { r }
             }
             r => r,
         }
@@ -1694,16 +1706,17 @@ impl MediaSource for DamagedAsSlate {
     /// through [`Self::video_frame`], which counts it and draws the slate once the file is damaged.
     fn video_frame_unturned(&self, req: FrameRequest) -> filmcraft_media::Result<(Arc<VideoFrame>, u8)> {
         let r = self.inner.video_frame_unturned(req);
-        if filmcraft_media::optional::is_active() || !self.current() {
+        if filmcraft_media::optional::is_active() {
             return r;
         }
         match r {
             Ok(f) => {
                 let key = (self.item, self.source_key());
-                let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-                if failures.get(&key).is_some_and(|failing| failing.generation <= self.generation) {
-                    failures.remove(&key);
-                }
+                let _ = self.with_current(|failures| {
+                    if failures.get(&key).is_some_and(|failing| failing.generation <= self.generation) {
+                        failures.remove(&key);
+                    }
+                });
                 Ok(f)
             }
             // failures are counted (and the slate drawn) as for any frame

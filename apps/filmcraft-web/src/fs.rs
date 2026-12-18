@@ -60,6 +60,14 @@ pub fn set_on_data(f: impl Fn() + 'static) {
     FS.with(|fs| fs.borrow_mut().on_data = Some(Rc::new(f)));
 }
 
+/// Tell the app that media data became available (Blob bytes or decoded pictures).
+pub fn notify_data() {
+    let wake = FS.with(|fs| fs.borrow().on_data.clone());
+    if let Some(w) = wake {
+        w();
+    }
+}
+
 /// Hook for written files (downloads).
 pub fn set_on_write(f: impl Fn(&str, &[u8]) + 'static) {
     FS.with(|fs| fs.borrow_mut().on_write = Some(Rc::new(f)));

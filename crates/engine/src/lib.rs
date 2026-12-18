@@ -685,6 +685,9 @@ pub struct Session {
     pub(crate) interchange_preflight: Option<crate::interchange::Preflight>,
     /// Completed paths of a `file.import` batch retried with the same `importId` in this document.
     pub(crate) import_progress: std::collections::HashMap<String, ImportProgress>,
+    /// `importId` → document epoch a `file.import` with `replace` installed. A retry in that
+    /// epoch reuses the installed project; another epoch rejects the stale retry.
+    pub(crate) replace_imports: std::collections::HashMap<String, u64>,
     /// Per media item: how many attach/detach edits changed its media source, so queued UI work
     /// can tell a media edit from fields that changed and changed back.
     media_edits: std::collections::HashMap<filmcraft_project::ItemId, u64>,
@@ -907,6 +910,7 @@ impl Session {
             demo_epoch: None,
             interchange_preflight: None,
             import_progress: std::collections::HashMap::new(),
+            replace_imports: std::collections::HashMap::new(),
             media_edits: std::collections::HashMap::new(),
             media_edit_seq: 0,
             item_lifetimes: std::collections::HashMap::new(),

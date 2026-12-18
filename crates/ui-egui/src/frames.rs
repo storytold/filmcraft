@@ -157,9 +157,6 @@ struct Shared {
     cv: Condvar,
     done: Mutex<Cache>,
     plans: Mutex<PlanCache>,
-    /// Bumped whenever fetched media bytes arrive, so provisional fallbacks are retried only
-    /// when a deferred read makes progress or settles.
-    data_generation: AtomicU64,
     /// Running jobs: key, cancel flag, prefetch, view.
     in_flight: Mutex<Vec<(FrameKey, Arc<std::sync::atomic::AtomicBool>, bool, u32)>>,
     /// Per-job timings, collected while profiling is on (benchmarks, `ui.inspect`).
@@ -420,11 +417,10 @@ pub struct PlanRead {
     pub provisional: bool,
 }
 
-/// Why a cached frame is provisional: the optional neighbour read deferred at `progress`, seen
-/// at `data_generation` of the frame server's media-data counter.
+/// Why a cached frame is provisional: the optional neighbour read deferred, seen at this
+/// media-data generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Provisional {
-    progress: (Option<u64>, Option<u64>),
     data_generation: u64,
 }
 
@@ -502,17 +498,11 @@ impl PlanCache {
         }
     }
 
-    /// Publish a plan built with an optional neighbour still loading. While the read makes no
-    /// progress, keep the first fallback and its token in place.
-    fn insert_provisional(&mut self, k: FrameKey, p: GpuPlan, progress: (Option<u64>, Option<u64>), data_generation: u64) {
-        if let Some(entry) = self.map.get_mut(&k)
-            && let Some(old) = entry.provisional
-            && old.progress == progress
-        {
-            entry.provisional = Some(Provisional { data_generation, ..old });
-            return;
-        }
-        self.insert_entry(k, p, Some(Provisional { progress, data_generation }));
+    /// Publish a plan built with an optional neighbour still loading. A new render after a
+    /// media-data notification publishes its result even when the last deferred read reports the
+    /// same progress: another layer may have improved.
+    fn insert_provisional(&mut self, k: FrameKey, p: GpuPlan, data_generation: u64) {
+        self.insert_entry(k, p, Some(Provisional { data_generation }));
     }
 }
 
@@ -638,17 +628,11 @@ impl Cache {
         self.evict();
     }
 
-    /// Publish an image drawn with an optional neighbour still loading. While the read makes no
-    /// progress, keep the first fallback and its token in place.
-    fn insert_provisional(&mut self, k: FrameKey, v: Arc<Rgba>, progress: (Option<u64>, Option<u64>), data_generation: u64) {
-        if let Some(entry) = self.map.get_mut(&k)
-            && let Some(old) = entry.provisional
-            && old.progress == progress
-        {
-            entry.provisional = Some(Provisional { data_generation, ..old });
-            return;
-        }
-        self.insert_entry(k, v, Some(Provisional { progress, data_generation }));
+    /// Publish an image drawn with an optional neighbour still loading. A new render after a
+    /// media-data notification publishes its result even when the last deferred read reports the
+    /// same progress: another layer may have improved.
+    fn insert_provisional(&mut self, k: FrameKey, v: Arc<Rgba>, data_generation: u64) {
+        self.insert_entry(k, v, Some(Provisional { data_generation }));
     }
 
     /// Back down to 80% of the budget, oldest first, once past it; the frames on screen are kept
@@ -725,6 +709,14 @@ impl Cache {
             self.evict();
         }
     }
+}
+
+/// Bumped whenever fetched media bytes or decoded pictures arrive, shared across frame server
+/// replacements so a callback captured by an old server still wakes the current one.
+static DATA_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+fn data_generation() -> u64 {
+    DATA_GENERATION.load(Ordering::Acquire)
 }
 
 pub struct FrameServer {
@@ -908,12 +900,7 @@ impl FrameServer {
     pub fn set_cache_budget(&self, bytes: usize) {
         let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
         c.budget = bytes.max(16 << 20);
-        if c.bytes > c.budget
-            && let Some((k, v)) = c.map.iter().next().map(|(k, e)| (*k, e.image.clone()))
-        {
-            // re-inserting an entry runs the eviction pass
-            c.insert(k, v);
-        }
+        c.evict();
     }
 
     /// (bytes cached, budget).
@@ -939,7 +926,6 @@ impl FrameServer {
                 playing: VecDeque::new(),
             }),
             plans: Mutex::new(PlanCache::default()),
-            data_generation: AtomicU64::new(0),
             in_flight: Mutex::new(Vec::new()),
             profiling: AtomicBool::new(false),
             records: Mutex::new(Vec::new()),
@@ -1092,7 +1078,7 @@ impl FrameServer {
 
     /// A media fetch made progress or settled: provisional fallbacks become eligible to retry.
     pub fn media_data_arrived(&self) {
-        self.shared.data_generation.fetch_add(1, Ordering::Release);
+        DATA_GENERATION.fetch_add(1, Ordering::Release);
     }
 
     /// While playing: the cached frame closest to `key.frame` on the side already played (within
@@ -1168,7 +1154,7 @@ impl FrameServer {
     fn request_job(&self, request: FrameRequest<'_>) {
         let FrameRequest { key, time, scale, project, priority: prio, prefetch, scrub, mut catch_up, view, shown } = request;
         let hit = || self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_hits += 1;
-        let data_generation = self.shared.data_generation.load(Ordering::Acquire);
+        let data_generation = data_generation();
         let cached = {
             let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
             c.drop_stopped(Instant::now());
@@ -1462,7 +1448,7 @@ impl FrameServer {
     /// Whether `key` already has a provisional result waiting for the same pending media data:
     /// the job is retried when fetched data arrives, not on every polling pass.
     fn awaiting_media_data(&self, key: &FrameKey) -> bool {
-        let data_generation = self.shared.data_generation.load(Ordering::Acquire);
+        let data_generation = data_generation();
         match key.target {
             Target::SequencePlan(..) => self
                 .shared
@@ -1741,10 +1727,10 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                             // Convert texels for upload here, not on the UI thread when the frame is shown.
                             let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
                             if !job.cancel.load(Ordering::Relaxed) {
-                                let data_generation = sh.data_generation.load(Ordering::Acquire);
+                                let data_generation = data_generation();
                                 let mut plans = sh.plans.lock().unwrap_or_else(PoisonError::into_inner);
                                 if optional.is_active() {
-                                    plans.insert_provisional(job.key, GpuPlan { plan, prepared }, optional.progress(), data_generation);
+                                    plans.insert_provisional(job.key, GpuPlan { plan, prepared }, data_generation);
                                 } else {
                                     plans.insert(job.key, GpuPlan { plan, prepared });
                                 }
@@ -1758,10 +1744,10 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         let optional = filmcraft_media::optional::take_deferred_state();
                         let Some((img, pv)) = result else { return false };
                         if !loading && !job.cancel.load(Ordering::Relaxed) {
-                            let data_generation = sh.data_generation.load(Ordering::Acquire);
+                            let data_generation = data_generation();
                             let mut done = sh.done.lock().unwrap_or_else(PoisonError::into_inner);
                             if optional.is_active() {
-                                done.insert_provisional(job.key, Arc::new(img), optional.progress(), data_generation);
+                                done.insert_provisional(job.key, Arc::new(img), data_generation);
                             } else {
                                 done.insert(job.key, Arc::new(img));
                             }

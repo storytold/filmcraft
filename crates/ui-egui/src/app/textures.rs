@@ -150,14 +150,11 @@ impl FilmcraftApp {
         let name = format!("thumb-{}-{}-{}", item.0, frame, width);
         // The texture may outlive the decoded image. Reusing the exact upload
         // avoids scheduling another decode after eviction from the frame cache.
-        let uploaded_provisional = self.textures.get(&name).is_some_and(|(_, _, provisional, _)| *provisional);
-        if self.texture_key(&name) == Some(key) {
-            // A provisional upload must be re-requested until the final frame for this key is ready;
-            // a final upload keeps the shortcut even after its decoded frame was evicted.
-            if !uploaded_provisional {
-                self.thumb_touched(ctx, &name);
-                return self.texture_existing(&name);
-            }
+        let uploaded = self.textures.get(&name).map(|(k, t, provisional, _)| (*k, *t, *provisional));
+        if uploaded.is_some_and(|(k, _, provisional)| k == key && !provisional) {
+            // A final upload keeps the shortcut even after its decoded frame was evicted.
+            self.thumb_touched(ctx, &name);
+            return self.texture_existing(&name);
         }
         // Keep decode and upload work out of a live scrub. The release
         // event repaints and requests only the final visible set of tiles.
@@ -167,12 +164,15 @@ impl FilmcraftApp {
         {
             return self.thumbnail_stale(ctx, &name);
         }
-        if (!uploaded_provisional || self.frames.is_ready(&key))
-            && let Some(read) = self.frames.read(&key)
-        {
-            let id = self.texture_for_read(ctx, &name, key, &read, false);
-            self.thumb_touched(ctx, &name);
-            return Some((id, egui::vec2(read.image.w as f32, read.image.h as f32)));
+        if let Some(read) = self.frames.read(&key) {
+            let changed = uploaded.is_none_or(|(k, t, _)| k != key || t != Some(read.token));
+            if changed {
+                let id = self.texture_for_read(ctx, &name, key, &read, false);
+                self.thumb_touched(ctx, &name);
+                if !read.provisional {
+                    return Some((id, egui::vec2(read.image.w as f32, read.image.h as f32)));
+                }
+            }
         }
         let scale = width as f32 / src_w.max(1) as f32;
         if let Some(wait) = self.frames.thumbnail_wait() {
