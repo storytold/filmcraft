@@ -717,6 +717,11 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                 out.push(PlanLayer { frame, matrix: m, opacity: op * extra_opacity, blend: bl, fx: Some(Arc::new(fx)), input });
                 return true;
             }
+            let tc = filmcraft_time::format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
+            if let Some((img, op2, _)) = crate::item_layer_prefetched(project, seq, item, t, opts, sources, &tc, &src, &frame, stage.as_ref()) {
+                out.push(PlanLayer::new(cpu_frame(img), Affine::IDENTITY, op2 * extra_opacity, bl));
+                return true;
+            }
         } else if plain {
             // Draft playback at reduced resolution: hand over planes box-filtered to the size
             // drawn instead of the full picture (a quarter at 1/2, a sixteenth at 1/4 of the
@@ -738,7 +743,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
     }
     // CPU-rendered layer (standard effects): drawn by the GPU as a pre-rendered canvas image.
     let tc = filmcraft_time::format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
-    if let Some((img, op2, _)) = crate::item_layer_prefetched(project, seq, item, t, opts, sources, &tc, &src, &frame, stage.as_ref()) {
+    if let Some((img, op2, _)) = crate::item_layer(project, seq, item, t, opts, sources, &tc) {
         out.push(PlanLayer::new(cpu_frame(img), Affine::IDENTITY, op2 * extra_opacity, bl));
         true
     } else {

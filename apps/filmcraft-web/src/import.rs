@@ -143,13 +143,17 @@ async fn import_path(path: String, bin: u64, epoch: u64) -> Result<Value, String
 
 /// Import browser files (no copies). Project imports also report their sequences and missing media.
 pub async fn import_files(files: Vec<web_sys::File>) -> Value {
-    import_files_into(files, None).await
+    // Capture once per batch: navigation while prewarming must not redirect pending imports.
+    let (bin, epoch) = on_ui(move |w, _| (w.app.import_bin().0, w.app.session.document_epoch)).await;
+    import_files_into(files, Some(bin), epoch).await
 }
 
-/// [`import_files`] into `bin`, else the shown Project bin.
-async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value {
-    // Capture once per batch: navigation while prewarming must not redirect pending imports.
-    let (bin, epoch) = on_ui(move |w, _| (bin.unwrap_or_else(|| w.app.import_bin().0), w.app.session.document_epoch)).await;
+/// [`import_files`] into `bin`, else the shown Project bin, with the batch's captured document epoch.
+async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>, epoch: u64) -> Value {
+    let bin = match bin {
+        Some(bin) => bin,
+        None => on_ui(move |w, _| w.app.import_bin().0).await,
+    };
     let mut items = Vec::new();
     let mut errors = Vec::new();
     let mut paths = Vec::new();
@@ -257,8 +261,9 @@ pub fn take_dropped(app: &mut FilmcraftApp, dropped: Vec<craft::platform::open::
                 None => bins.push((bin, vec![file])),
             }
         }
+        let epoch = on_ui(move |w, _| w.app.session.document_epoch).await;
         for (bin, media) in bins {
-            import_files_into(media, bin).await;
+            import_files_into(media, bin, epoch).await;
         }
     });
 }

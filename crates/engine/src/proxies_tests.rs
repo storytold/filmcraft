@@ -3514,9 +3514,14 @@ fn deinterlace_effect_notes_say_the_proxy_is_shown_when_the_original_is_missing(
         let at = track_item.effects.iter().position(|e| e.effect == "deinterlace").expect("the effect");
         (crate::clip_ops::deinterlace_instance_notes(s, &track_item, at), crate::clip_ops::deinterlace_instance_notes_cached(s, &track_item, at))
     };
-    // nothing has read the original yet: the pool doesn't know that it is missing
-    let (asked, cached) = notes(&s);
-    assert!(!asked.contains(&note) && !cached.contains(&note), "{asked:?} {cached:?}");
+    let cached_notes = |s: &Session| {
+        let track_item = s.active_sequence().unwrap().video_tracks[0].items[0].clone();
+        let at = track_item.effects.iter().position(|e| e.effect == "deinterlace").expect("the effect");
+        crate::clip_ops::deinterlace_instance_notes_cached(s, &track_item, at)
+    };
+    // nothing has read the original yet: the cached lookup doesn't know that it is missing
+    let cached = cached_notes(&s);
+    assert!(!cached.contains(&note), "{cached:?}");
 
     let monitor = s.media.provider(s.project.clone(), s.services.clone());
     assert!(matches!(monitor.stage_source(item), Some(StageSource::Bypassed(_))), "the monitors show the proxy");

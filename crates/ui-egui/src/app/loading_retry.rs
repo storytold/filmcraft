@@ -189,14 +189,34 @@ impl FilmcraftApp {
     fn carry_dropped_pairs(&self, retry: &mut LoadingRetry, remaining: &[(u64, String)], reason: &str) {
         let kept_ids: std::collections::BTreeSet<u64> = remaining.iter().map(|(id, _)| *id).collect();
         let kept_paths: std::collections::BTreeSet<&str> = remaining.iter().map(|(_, path)| path.as_str()).collect();
+        let unmatched: std::collections::BTreeMap<u64, &'static str> =
+            if retry.params.get("byName").and_then(Value::as_bool).unwrap_or(false) && retry.params.get("partial").and_then(Value::as_bool).unwrap_or(false) {
+                let ids = named_items(&retry.params);
+                let originals: Vec<(filmcraft_project::ItemId, String)> =
+                    ids.iter().filter_map(|id| self.media_file_path(*id).map(|path| (filmcraft_project::ItemId(*id), path))).collect();
+                let paths: Vec<String> =
+                    retry.params.get("paths").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+                if originals.len() == ids.len() {
+                    filmcraft_engine::proxies::partial_unmatched_by_name(&originals, &paths).into_iter().map(|(item, reason)| (item.0, reason)).collect()
+                } else {
+                    std::collections::BTreeMap::new()
+                }
+            } else {
+                std::collections::BTreeMap::new()
+            };
         for id in named_items(&retry.params) {
             if kept_ids.contains(&id) {
                 continue;
             }
-            let path = retry.attach_pairs.iter().find(|(item, _)| *item == id).map(|(_, path)| path.clone());
+            let pair = retry.attach_pairs.iter().find(|(item, _)| *item == id).map(|(_, path)| path.clone());
+            let removed = pair.is_some();
+            if !removed && retry.carried_skipped.iter().any(|row| row.get("item").and_then(Value::as_u64) == Some(id)) {
+                continue;
+            }
+            let reason = if removed { reason.to_owned() } else { unmatched.get(&id).map_or_else(|| reason.to_owned(), |r| (*r).to_owned()) };
             let source = self.media_file_path(id).unwrap_or_default();
-            retry.carried_skipped.push(serde_json::json!({"item": id, "source": source, "path": path, "reason": reason}));
-            if let Some(path) = path
+            retry.carried_skipped.push(serde_json::json!({"item": id, "source": source, "path": pair, "reason": reason}));
+            if let Some(path) = pair
                 && !kept_paths.contains(path.as_str())
                 && !retry.carried_unused.contains(&path)
             {

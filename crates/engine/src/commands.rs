@@ -1223,15 +1223,28 @@ fn import_completion_ids(part: &Value) -> Vec<u64> {
     ids
 }
 
-/// The identity of each project item a completed import result refers to. It distinguishes an id
-/// reused by another item after undo, so a retry imports the path again instead of replaying it.
+/// The stable identity of each project item a completed import result refers to. It distinguishes
+/// an id reused by another item after undo, so a retry imports the path again instead of replaying
+/// it, but ignores ordinary edits such as renaming, labelling or metadata changes.
 fn import_completion_identities(s: &Session, part: &Value) -> serde_json::Map<String, Value> {
     use std::hash::{Hash, Hasher};
     let mut identities = serde_json::Map::new();
     for id in import_completion_ids(part) {
         let Some(item) = s.project.item(ItemId(id)) else { continue };
+        let stable = match &item.kind {
+            filmcraft_project::ItemKind::Media(m) => json!({"media": m.media, "identity": m.identity}),
+            filmcraft_project::ItemKind::Subclip { parent, range, .. } => json!({"subclip": [parent.0, range]}),
+            filmcraft_project::ItemKind::Sequence(_) => json!("sequence"),
+            filmcraft_project::ItemKind::Script(_) => json!("script"),
+            filmcraft_project::ItemKind::AdjustmentLayer { width, height, rate, duration } => {
+                json!({"adjustment": [width, height, rate, duration]})
+            }
+            filmcraft_project::ItemKind::Graphic { width, height, rate } => json!({"graphic": [width, height, rate]}),
+        };
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        serde_json::to_vec(item).unwrap_or_default().hash(&mut hasher);
+        item.id.0.hash(&mut hasher);
+        item.created.hash(&mut hasher);
+        serde_json::to_vec(&stable).unwrap_or_default().hash(&mut hasher);
         identities.insert(id.to_string(), json!(format!("{:016x}", hasher.finish())));
     }
     identities

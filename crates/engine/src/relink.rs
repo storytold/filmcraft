@@ -236,8 +236,9 @@ impl Candidate {
     }
 }
 
-/// Check `path` as the new file of media item `item`. Opening the file (needed for duration,
-/// timecode and metadata) is skipped when a cheap check already failed.
+/// Check `path` as the new file of media item `item`. The file's identity is still read for search
+/// diagnostics, but opening its media (needed for duration, timecode and metadata) is skipped when a
+/// cheap check already failed.
 pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) -> Result<Candidate> {
     let it = s.project.item(item).ok_or_else(|| bad("media.relink", format!("no item {}", item.0)))?;
     let m = it.as_media().ok_or_else(|| bad("media.relink", format!("item {} is not media", item.0)))?;
@@ -256,25 +257,27 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
     if o.extension && !ext_ok {
         c.problems.push(format!("extension differs (.{ne} vs .{oe})"));
     }
-    if !c.problems.is_empty() {
+    let cheap_failed = !c.problems.is_empty();
+    if cheap_failed {
         c.score = u32::from(name_ok) * 4 + u32::from(ext_ok) * 2;
-        return Ok(c);
     }
     // one open of the file gives its identity for the check, its record and, past the checks, the
     // source the item reads. A read still being fetched (the web build) is no mismatch: it is
     // reported as loading, whatever words the reader's error uses, with the pending flag left set,
-    // and the command runs again once the bytes are there.
+    // and the command runs again once the bytes are there. A cheap check that already failed only
+    // wants the identity, so a deferred read does not block a search.
     let (read, deferred) = crate::media_pool::deferring(|| {
         crate::media_pool::Input::open(path, &*s.services).and_then(|input| Ok((input.record(crate::media_pool::Identify::Required)?, input)))
     });
     let still_loading = || EngineError::Other(format!("{path}: {}", crate::media_pool::STILL_LOADING));
     let input = match read {
+        Err(_) if deferred && cheap_failed => return Ok(c),
         Err(_) if deferred => return Err(still_loading()),
         Ok((record, input)) => {
             if let (Some(want), Some(id)) = (m.identity, record.identity) {
                 let same = want == id;
                 c.identity_match = Some(same);
-                if o.clip_id && !same {
+                if !cheap_failed && o.clip_id && !same {
                     c.problems.push(if want.size != id.size {
                         format!("not the same file: {} bytes, the original had {}", id.size, want.size)
                     } else {
@@ -283,9 +286,16 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
                 }
             }
             c.record = Some(record);
+            if cheap_failed {
+                c.score = u32::from(c.identity_match == Some(true)) * 8 + u32::from(name_ok) * 4 + u32::from(ext_ok) * 2;
+                return Ok(c);
+            }
             input
         }
         Err(e) => {
+            if cheap_failed {
+                return Ok(c);
+            }
             c.problems.push(format!("can't read {path}: {e}"));
             return Ok(c);
         }
@@ -569,12 +579,17 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
         // Forced past a failed check: the file was never opened for its properties, so do it now
         // and let the item take the new file's own info instead of keeping the old file's, and
         // what that open read as its record. A file FilmCraft can't show is refused as the check
-        // refuses it, saying why.
-        let (src, record) = s
-            .media
-            .open_file_recorded(&path, &*s.services, crate::media_pool::Identify::IfReadable)
-            .and_then(|(src, record)| Ok((crate::dolby_vision::showable(src)?, record)))
-            .map_err(|e| EngineError::Other(format!("{path} can't be opened: {e}")))?;
+        // refuses it, saying why. A read still being fetched is loading, not a terminal failure.
+        let (opened, deferred) = crate::media_pool::deferring(|| {
+            s.media
+                .open_file_recorded(&path, &*s.services, crate::media_pool::Identify::IfReadable)
+                .and_then(|(src, record)| Ok((crate::dolby_vision::showable(src)?, record)))
+        });
+        let (src, record) = match opened {
+            Err(_) if deferred => return Err(EngineError::Other(format!("{path}: {}", crate::media_pool::STILL_LOADING))),
+            Err(e) => return Err(EngineError::Other(format!("{path} can't be opened: {e}"))),
+            Ok(pair) => pair,
+        };
         c.info = Some(src.info().clone());
         c.source = Some(src);
         c.record = Some(record);

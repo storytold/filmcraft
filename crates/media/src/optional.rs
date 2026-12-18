@@ -22,7 +22,6 @@ pub fn read<R>(f: impl FnOnce() -> R) -> R {
     struct Restore {
         active: bool,
         deferral: Option<crate::pending::Saved>,
-        was_pending: bool,
     }
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -32,15 +31,14 @@ pub fn read<R>(f: impl FnOnce() -> R) -> R {
             if let Some(s) = self.deferral.take() {
                 // The scope deferred: what it drew is not the final picture, even though the wait is
                 // not the caller's to retry.
-                if crate::pending::is_set() && !self.was_pending {
+                if crate::pending::is_set() {
                     DEFERRED.with(|d| d.set(true));
                 }
                 crate::pending::restore(s);
             }
         }
     }
-    // `was_pending` is evaluated before `save` clears the caller's deferral.
-    let _restore = Restore { active: ACTIVE.with(|a| a.replace(true)), was_pending: crate::pending::is_set(), deferral: Some(crate::pending::save()) };
+    let _restore = Restore { active: ACTIVE.with(|a| a.replace(true)), deferral: Some(crate::pending::save()) };
     f()
 }
 
@@ -89,12 +87,12 @@ mod tests {
         assert!(take_deferred(), "but the frame it helped draw is not final");
         assert!(!take_deferred());
 
-        // a caller's own deferral was already known: the read adds nothing
+        // a caller's own deferral was already known: the read's deferral is still recorded
         let _ = pending::would_block();
         read(|| {
             let _ = pending::would_block();
         });
-        assert!(!is_deferred());
+        assert!(is_deferred());
         assert!(pending::take());
     }
 

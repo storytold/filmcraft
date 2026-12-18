@@ -1362,7 +1362,7 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
         })
     };
     let chroma_plane = |i: usize| {
-        if s.chroma_interlaced {
+        if s.chroma_interlaced || shifts.1 == 0 {
             rebuild_plane(i, chroma, chroma_weights.as_deref(), alpha_chroma, max / 2.0, None)
         } else {
             Arc::new(input.planes[i].as_ref().clone())

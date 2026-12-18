@@ -478,6 +478,11 @@ pub fn partial_pairs_by_name(originals: &[(ItemId, String)], paths: &[String]) -
     originals.iter().zip(partial_matching(originals, paths)).filter_map(|((item, _), chosen)| chosen.ok().map(|f| (*item, f))).collect()
 }
 
+/// The clips a partial by-name pick found no unique proxy for, with the matching reason.
+pub fn partial_unmatched_by_name(originals: &[(ItemId, String)], paths: &[String]) -> Vec<(ItemId, &'static str)> {
+    originals.iter().zip(partial_matching(originals, paths)).filter_map(|((item, _), chosen)| chosen.err().map(|reason| (*item, reason))).collect()
+}
+
 fn attach_partial(s: &mut Session, originals: &[(ItemId, String)], paths: &[String]) -> Result<Value> {
     let mut pairs = Vec::new();
     let mut skipped = Vec::new();

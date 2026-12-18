@@ -157,6 +157,8 @@ struct Shared {
     cv: Condvar,
     done: Mutex<Cache>,
     plans: Mutex<PlanCache>,
+    /// Frames shown from a transient stage fallback: kept for display, but a later request retries them.
+    transient: Mutex<HashSet<FrameKey>>,
     /// Running jobs: key, cancel flag, prefetch, view.
     in_flight: Mutex<Vec<(FrameKey, Arc<std::sync::atomic::AtomicBool>, bool, u32)>>,
     /// Per-job timings, collected while profiling is on (benchmarks, `ui.inspect`).
@@ -372,6 +374,13 @@ impl filmcraft_media::MediaSource for TimedSource {
 /// Stage notifications collected during a render job, applied only when its picture is published.
 #[derive(Default)]
 struct StageNotes(Mutex<Vec<(ItemId, filmcraft_render::StageBinding, bool)>>);
+
+impl StageNotes {
+    /// Whether the job used a transient stage fallback.
+    fn has_fallback(&self) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|(_, _, original)| !*original)
+    }
+}
 
 /// The job's source provider: the pool, with source fetches timed (the time feeds
 /// [`FrameServer::render_cost`] and, while profiling, [`JobRecord`]).
@@ -865,6 +874,7 @@ impl FrameServer {
             cv: Condvar::new(),
             done: Mutex::new(Cache { map: HashMap::new(), bytes: 0, budget: 768 << 20, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() }),
             plans: Mutex::new(PlanCache::default()),
+            transient: Mutex::new(HashSet::new()),
             in_flight: Mutex::new(Vec::new()),
             profiling: AtomicBool::new(false),
             records: Mutex::new(Vec::new()),
@@ -963,6 +973,9 @@ impl FrameServer {
 
     /// Whether the exact frame (image or plan) is ready.
     pub fn is_ready(&self, k: &FrameKey) -> bool {
+        if self.shared.transient.lock().unwrap_or_else(PoisonError::into_inner).contains(k) {
+            return false;
+        }
         match k.target {
             Target::SequencePlan(..) => self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(k),
             _ => self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(k),
@@ -1064,6 +1077,7 @@ impl FrameServer {
             c.map.contains_key(&key)
         };
         let cached = cached || self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key);
+        let cached = cached && !self.shared.transient.lock().unwrap_or_else(PoisonError::into_inner).contains(&key);
         if cached && !scrub {
             hit();
             return;
@@ -1588,12 +1602,20 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         // it is drawn again once the bytes arrive.
                         let required = filmcraft_media::pending::take();
                         let optional = filmcraft_media::optional::take_deferred();
+                        let fallback = stage_notes.has_fallback();
                         loading = required || optional;
                         if !job.cancel.load(Ordering::Relaxed) && !loading {
                             // Convert texels for upload here, not on the UI thread when the frame is shown.
                             let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
                             if !job.cancel.load(Ordering::Relaxed) {
                                 sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
+                                let mut transient = sh.transient.lock().unwrap_or_else(PoisonError::into_inner);
+                                if fallback {
+                                    transient.insert(job.key);
+                                } else {
+                                    transient.remove(&job.key);
+                                }
+                                drop(transient);
                                 apply_stage_notes(job, pool, services, &stage_notes);
                             }
                         }
@@ -1605,10 +1627,18 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         // cached, so it is drawn again once the bytes arrive.
                         let required = filmcraft_media::pending::take();
                         let optional = filmcraft_media::optional::take_deferred();
+                        let fallback = stage_notes.has_fallback();
                         loading = required || optional;
                         let Some((img, pv)) = result else { return false };
                         if !job.cancel.load(Ordering::Relaxed) && !loading {
                             sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, Arc::new(img));
+                            let mut transient = sh.transient.lock().unwrap_or_else(PoisonError::into_inner);
+                            if fallback {
+                                transient.insert(job.key);
+                            } else {
+                                transient.remove(&job.key);
+                            }
+                            drop(transient);
                             apply_stage_notes(job, pool, services, &stage_notes);
                         }
                         pv
