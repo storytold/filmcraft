@@ -826,7 +826,8 @@ fn param_value_widget(
             }
         }
         // Color Grading's Shadows / Midtones / Highlights wheels: the puck's offset as X and Y in
-        // −1..1, the range the Color Grading panel's wheel writes (they showed `Vec2(..)`, #4623)
+        // −1..1, kept inside the unit disc the Color Grading panel's wheel writes (they showed
+        // `Vec2(..)`, #4623)
         (ParamKind::Wheel, ParamValue::Vec2(p)) => {
             let label = crate::i18n::t(pd.label);
             let (rx, nx) = crate::widgets::hot_number(vui, &format!("{label} X"), id.with("x"), p.x, HotNumberOptions::new(0.005, (-1.0, 1.0), 2, "", &t));
@@ -834,7 +835,7 @@ fn param_value_widget(
             let (ry, ny) = crate::widgets::hot_number(vui, &format!("{label} Y"), id.with("y"), p.y, HotNumberOptions::new(0.005, (-1.0, 1.0), 2, "", &t));
             app.auto.add(&format!("effectControls.{}.{}.y", e.effect, pkey), ry.rect, &format!("{label} Y"));
             if nx.is_some() || ny.is_some() {
-                set = Some(json!([nx.unwrap_or(p.x), ny.unwrap_or(p.y)]));
+                set = Some(json!(wheel_offset(nx.unwrap_or(p.x), ny.unwrap_or(p.y))));
             }
         }
         (ParamKind::Bool, ParamValue::Bool(b)) => {
@@ -1617,6 +1618,29 @@ fn param_text(project: &filmcraft_project::Project, id: &str, value: &ParamValue
         ParamValue::Curve(pts) => tlf!("Custom ({n} points)", n = pts.len()),
         ParamValue::Vec2(v) => format!("{:.2}, {:.2}", v.x, v.y),
         other => format!("{other:?}"),
+    }
+}
+
+/// A colour wheel offset scaled back onto the unit disc when it is longer than 1, as the Color
+/// Grading panel's wheel limits it (and the renderer ignores anything past it).
+fn wheel_offset(x: f64, y: f64) -> [f64; 2] {
+    let len = x.hypot(y);
+    if len > 1.0 { [x / len, y / len] } else { [x, y] }
+}
+
+#[cfg(test)]
+mod wheel_offset_tests {
+    use super::wheel_offset;
+
+    #[test]
+    fn wheel_offsets_stay_inside_the_unit_disc() {
+        assert_eq!(wheel_offset(0.4, -0.25), [0.4, -0.25]);
+        assert_eq!(wheel_offset(1.0, 0.0), [1.0, 0.0]);
+        // a corner: each axis at its limit is a vector of length √2
+        let [x, y] = wheel_offset(1.0, 1.0);
+        assert!((x - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12 && (y - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12, "{x}, {y}");
+        let [x, y] = wheel_offset(-0.9, 0.9);
+        assert!((x.hypot(y) - 1.0).abs() < 1e-12 && x < 0.0 && (x + y).abs() < 1e-12, "{x}, {y}");
     }
 }
 

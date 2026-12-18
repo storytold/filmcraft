@@ -228,17 +228,38 @@ fn effect_controls_wheel_rows_edit_x_and_y() {
         }
     };
     assert_eq!(shadows(&mut d), (0.0, 0.0));
+    let type_into = |d: &mut Driver, axis: &str, text: &str| {
+        d.click(&format!("effectControls.lumetri.wheel_shadows.{axis}"));
+        d.ok("ui.type", json!({"text": text}));
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(2);
+    };
+    let near = |(x, y): (f64, f64), (ex, ey): (f64, f64)| (x - ex).abs() < 1e-9 && (y - ey).abs() < 1e-9;
     // a typed value is set, and kept inside the wheel's −1..1
-    d.click("effectControls.lumetri.wheel_shadows.x");
-    d.ok("ui.type", json!({"text": "0.4"}));
-    d.ok("ui.key", json!({"key": "Enter"}));
-    d.frames(2);
+    type_into(&mut d, "x", "0.4");
     assert_eq!(shadows(&mut d), (0.4, 0.0));
-    d.click("effectControls.lumetri.wheel_shadows.y");
-    d.ok("ui.type", json!({"text": "-3"}));
-    d.ok("ui.key", json!({"key": "Enter"}));
+    type_into(&mut d, "y", "-3");
+    // (0.4, −1) is past the wheel's unit disc: scaled back onto its edge
+    let len = 0.4f64.hypot(1.0);
+    let v = shadows(&mut d);
+    assert!(near(v, (0.4 / len, -1.0 / len)), "{v:?}");
+    // a diagonal edit: X to 1, then Y to 1, ends on the edge of the disc, not at length √2
+    d.exec("edit.undo", json!({}));
     d.frames(2);
-    assert_eq!(shadows(&mut d), (0.4, -1.0));
+    type_into(&mut d, "x", "1");
+    assert_eq!(shadows(&mut d), (1.0, 0.0));
+    type_into(&mut d, "y", "1");
+    let diag = shadows(&mut d);
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    assert!(near(diag, (h, h)), "{diag:?}");
+    // the Color Grading panel's wheel shows that offset and leaves it as it is
+    d.ok("ui.set", json!({"workspace": "Color"}));
+    d.frames(3);
+    let sections = d.ids("lumetri.section.");
+    assert!(sections.iter().any(|i| i == "lumetri.section.Color Wheels & Match"), "{sections:?}");
+    d.click("lumetri.section.Color Wheels & Match");
+    d.frames(3);
+    assert_eq!(shadows(&mut d), diag);
 }
 
 #[test]
