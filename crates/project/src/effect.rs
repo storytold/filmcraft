@@ -480,7 +480,6 @@ fn audio(id: &'static str, name: &'static str, cat: &'static [&'static str], par
     EffectDef { id, name, kind: EffectKind::Audio, category: cat, params, intrinsic: false, accelerated: false, float32: true, yuv: false }
 }
 
-const ADJUST: &[&str] = &["Video Effects", "Adjust"];
 const BLUR: &[&str] = &["Video Effects", "Blur & Sharpen"];
 /// Former picker paths retained for clients filtering the effect list.
 pub fn previous_picker_path(id: &str) -> Option<&'static str> {
@@ -502,7 +501,6 @@ const NOISE: &[&str] = &["Video Effects", "Noise & Grain"];
 const PERSPECTIVE: &[&str] = &["Video Effects", "Perspective"];
 const STYLIZE: &[&str] = &["Video Effects", "Stylize"];
 const TRANSFORM: &[&str] = &["Video Effects", "Transform"];
-const VIDEO: &[&str] = &["Video Effects", "Video"];
 const A_AMP: &[&str] = &["Audio Effects", "Amplitude and Compression"];
 const A_DELAY: &[&str] = &["Audio Effects", "Delay and Echo"];
 const A_FILTER: &[&str] = &["Audio Effects", "Filter and EQ"];

@@ -7,8 +7,8 @@
 //! `filmcraft_render::vfx`.
 
 use super::{
-    ADJUST, BLUR, COLOR_CORR, DISTORT, EffectDef, EffectKind, GENERATE, KEYING, PERSPECTIVE, ParamDef, ParamKind, ParamValue, STYLIZE, TRANSFORM, VIDEO, ang,
-    b, ch, col, f, fs, grp, pt, txt, video,
+    BLUR, COLOR_CORR, DISTORT, EffectDef, EffectKind, GENERATE, KEYING, PERSPECTIVE, ParamDef, ParamKind, ParamValue, STYLIZE, TRANSFORM, ang, b, ch, col, f,
+    fs, grp, pt, txt, video,
 };
 
 const IMMERSIVE: &[&str] = &["Video Effects", "Immersive Video"];
