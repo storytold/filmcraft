@@ -357,6 +357,48 @@ mod tests {
         assert_eq!(undo.enabled, app.session.is_enabled("edit.undo"));
     }
 
+    /// #6225: the native bar used to update only items present at launch. The Mac backend
+    /// needs a new structure key for each save, even with the same document open.
+    #[test]
+    fn native_workspaces_menu_tracks_two_saves_and_a_switch_without_restarting() {
+        let _english = crate::i18n::English::hold();
+        let ctx = egui::Context::default();
+        let mut app = default_app();
+        let seen = Rc::new(RefCell::new(None));
+        app.native_menu = Some(NativeMenu::new(Box::new(Recorder(seen.clone()))));
+        let snapshot = |app: &mut FilmcraftApp| {
+            sync(app, &ctx);
+            seen.borrow().clone().expect("native menu")
+        };
+        let check = |bar: &MenuBar, name: &str, current: bool| {
+            let items = rows(bar, &["Window", "Workspaces"]);
+            let item = items
+                .iter()
+                .find_map(|n| match n {
+                    Node::Item(it) if it.label == name => Some(it),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{name} missing from Window > Workspaces"));
+            assert!(item.enabled);
+            assert_eq!(item.kind, craft::menu::ItemKind::Check(current));
+        };
+        let mut bar = snapshot(&mut app);
+        for name in ["YouTube", "Reels"] {
+            let before = craft::menu::structure_key(&bar);
+            menus::invoke(&mut app, &ctx, "window.workspace.saveAs", serde_json::json!({"name": name})).unwrap();
+            bar = snapshot(&mut app);
+            assert_ne!(craft::menu::structure_key(&bar), before, "saving {name} must rebuild the native menu");
+            check(&bar, name, true);
+        }
+        check(&bar, "YouTube", false);
+        let youtube = bar.find(&CommandRef::new("window.workspace.youtube")).unwrap();
+        menus::invoke(&mut app, &ctx, &youtube.command.id, youtube.command.params.clone()).unwrap();
+        assert_eq!(app.ui.workspace, "YouTube");
+        bar = snapshot(&mut app);
+        check(&bar, "YouTube", true);
+        check(&bar, "Reels", false);
+    }
+
     /// The shipped menu is English after the interface switched language on the same thread, which keeps its own.
     #[test]
     fn the_shipped_menu_is_english_whatever_the_interface_shows() {
