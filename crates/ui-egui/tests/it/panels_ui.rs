@@ -1084,6 +1084,48 @@ fn a_short_panel_menu_does_not_shrink_the_next_panels_menu() {
     assert!(menu.contains_rect(save), "the Project menu {menu:?} scrolls its own items out of sight: Save Project at {save:?}");
 }
 
+/// #4689 review: a panel's ≡ menu measures itself again each time it opens, so the Source menu
+/// grows with the recent clips opened since it last opened instead of keeping its first size and
+/// scrolling Close and Close All out of sight.
+#[test]
+fn the_source_panel_menu_grows_with_the_clips_opened_since_it_last_opened() {
+    fn rect(d: &mut Driver, id: &str) -> egui::Rect {
+        d.rects(id).into_iter().find(|(i, _)| i == id).map(|(_, r)| r).unwrap()
+    }
+    let mut d = Driver::demo();
+    let mut items = Vec::new();
+    let seq = d.app().session.active_sequence().unwrap();
+    for track in seq.video_tracks.iter().chain(seq.audio_tracks.iter()) {
+        for clip in &track.items {
+            if !items.contains(&clip.item) {
+                items.push(clip.item);
+            }
+        }
+    }
+    assert!(items.len() >= 2, "the demo has clips of {} items", items.len());
+    d.click("panel.menu.Source");
+    let empty = rect(&mut d, "panel.menu.scroll");
+    d.harness.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    });
+    d.frames(2);
+    assert!(!d.has("panel.menu.scroll"), "Escape closes the Source menu");
+    for item in &items {
+        d.exec("source.open", json!({"item": item.0}));
+        d.frames(1);
+    }
+    d.frames(2);
+    d.click("panel.menu.Source");
+    let menu = rect(&mut d, "panel.menu.scroll");
+    let close_all = rect(&mut d, "panel.menu.Source.closeAll");
+    assert!(menu.height() > empty.height(), "the Source menu {menu:?} kept its size {empty:?} from before the clips");
+    assert!(menu.contains_rect(close_all), "the Source menu {menu:?} scrolls Close All out of sight at {close_all:?}");
+}
+
 /// #4689: the Project panel's ≡ menu is as wide as its items, not the window, so a click on the
 /// Timeline beside it is a click elsewhere and closes it, as Escape does.
 #[test]

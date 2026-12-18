@@ -375,7 +375,10 @@ pub fn panel_menu_area(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let mut close = false;
     // the area and the scroll keep a size and an offset of their own per panel: one menu's measured
     // width must not cap the next panel's menu, or a short menu shrinks it (#4689)
-    let area = egui::Area::new(id.with(("area", p))).order(egui::Order::Foreground).fixed_pos(pos).show(ui.ctx(), |ui| {
+    // The frame that opens the menu: the menu measures itself again then, so a menu whose items
+    // changed since it last opened (the Source menu's recent clips) takes its new size.
+    let fresh = ui.ctx().data(|d| d.get_temp::<u64>(egui::Id::unique("panel-menu-opened"))) == Some(ui.ctx().cumulative_frame_nr());
+    let area = egui::Area::new(id.with(("area", p))).order(egui::Order::Foreground).fixed_pos(pos).sizing_pass(fresh).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
             let scroll =
                 egui::ScrollArea::vertical().id_salt(("panel-menu-scroll", p)).max_height((ui.ctx().content_rect().height() - 16.0).max(0.0)).show(ui, |ui| {
@@ -429,7 +432,6 @@ pub fn panel_menu_area(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     });
     // A click elsewhere or Escape closes the menu. The click that opened it is over the tab, not
     // the menu, and must not close it again in the same frame.
-    let fresh = ui.ctx().data(|d| d.get_temp::<u64>(egui::Id::unique("panel-menu-opened"))) == Some(ui.ctx().cumulative_frame_nr());
     if close || (!fresh && area.response.clicked_elsewhere()) || crate::widgets::escape_closes(ui.ctx()) {
         ui.ctx().data_mut(|d| d.remove::<(PanelKind, egui::Pos2, egui::ViewportId)>(id));
     }
