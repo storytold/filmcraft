@@ -14,8 +14,14 @@ pub enum Source<'a> {
 #[derive(Clone, Copy)]
 pub enum Operation {
     Preview,
-    Export { double: bool },
-    Foreground { double: bool },
+    /// A background reopen after exporting. Startup stays on the immediate path.
+    ResumePreview,
+    Export {
+        double: bool,
+    },
+    Foreground {
+        double: bool,
+    },
     ParallelForeground,
 }
 

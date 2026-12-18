@@ -160,7 +160,7 @@ pub(super) fn resume() -> Option<OpenJob> {
         if cancelled.load(Ordering::Acquire) {
             return Err("preview superseded by export".into());
         }
-        let clients = cfg.host.open(&cfg.project, Operation::Preview, &|| cancelled.load(Ordering::Acquire))?;
+        let clients = cfg.host.open(&cfg.project, Operation::ResumePreview, &|| cancelled.load(Ordering::Acquire))?;
         Ok((clients, cfg.project.clone()))
     }))
 }

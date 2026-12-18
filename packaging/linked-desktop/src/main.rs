@@ -25,31 +25,52 @@ fn connect(request: filmcraft::link::Request<'_>) -> Result<Vec<filmcraft::link:
         Input::Composition { adapter, project } => Source::Resident { adapter: adapter.clone(), project: project.into(), open: provider::open },
         Input::Parameters(command) => command.into(),
     };
-    let timing = if matches!(request.operation, Operation::Preview) { "FILMCRAFT_LINK_TIMING" } else { "FILMCRAFT_LINK_EXPORT_TIMING" };
+    let timing =
+        if matches!(request.operation, Operation::Preview | Operation::ResumePreview) { "FILMCRAFT_LINK_TIMING" } else { "FILMCRAFT_LINK_EXPORT_TIMING" };
     let host = Host::new(request.device.clone(), request.queue.clone()).with_timing(std::env::var_os(timing).map(Into::into));
     let budget = request.budget;
     let cancelled = request.cancelled;
     static RENDERERS: std::sync::LazyLock<RendererMemory> = std::sync::LazyLock::new(RendererMemory::default);
     let resident = matches!(source, Source::Resident { .. });
-    // Sample and commit under one adapter lock. The shared policy sees
-    // only byte counts. OS handles stay on the host side of the callback.
-    let reserve = |buffers: Buffers, export: bool, double: bool| reserve_buffers(budget, buffers, export, double);
+    // The scene is already open. Recheck only admission, before the client
+    // allocates any shared images. Startup must never wait for a handoff.
+    let background = !matches!(request.operation, Operation::Preview);
+    let reserve = |frame, buffers: Buffers, export: bool, double: bool| {
+        admit_link(
+            background,
+            cancelled,
+            |blocked| {
+                let mut claim = |buffers, double| reserve_buffers(budget, buffers, export, double, blocked);
+                if matches!(buffers, Buffers::ParallelForeground { .. }) {
+                    RENDERERS
+                        .reserve(frame, (request.available_ram)(), |parallel| claim(if parallel { buffers } else { Buffers::Foreground { frame } }, parallel))
+                } else if resident {
+                    RENDERERS.reserve(frame, None, |_| claim(buffers, double))
+                } else {
+                    claim(buffers, double)
+                }
+            },
+            |again| {
+                if again {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                request.device.poll(wgpu::PollType::Poll).map(|_| ()).map_err(|e| e.to_string())
+            },
+        )
+    };
     let pair = |(frame, allocation), export: bool, double: bool| {
         let double = double && (export || std::env::var("FILMCRAFT_LINK_PREVIEW_SLOTS").as_deref() != Ok("1"));
         let buffers = if !export && double { Buffers::BufferedPreview { frame, allocation } } else { Buffers::Pair { frame, allocation } };
-        if resident { RENDERERS.reserve(frame, None, |_| reserve(buffers, export, double)) } else { reserve(buffers, export, double) }
+        reserve(frame, buffers, export, double)
     };
     let lanes = match request.operation {
-        Operation::Preview => Client::connect_preview_cancellable(host, source, cancelled, pair),
+        Operation::Preview | Operation::ResumePreview => Client::connect_preview_cancellable(host, source, cancelled, pair),
         Operation::Export { double } => Client::connect_export_cancellable(host, source, double, cancelled, pair),
         Operation::Foreground { double } => Client::connect_foreground_export_cancellable(host, source, double, cancelled, |frame, double| {
-            RENDERERS.reserve(frame, None, |_| reserve(Buffers::Foreground { frame }, true, double))
+            reserve(frame, Buffers::Foreground { frame }, true, double)
         }),
         Operation::ParallelForeground => Client::connect_parallel_foreground_export_cancellable(host, source, cancelled, |frame| {
-            RENDERERS.reserve(frame, (request.available_ram)(), |parallel| {
-                let buffers = if parallel { Buffers::ParallelForeground { frame } } else { Buffers::Foreground { frame } };
-                reserve(buffers, true, parallel)
-            })
+            reserve(frame, Buffers::ParallelForeground { frame }, true, true)
         }),
     }
     .map_err(|error| error.to_string())?;
@@ -86,13 +107,38 @@ fn template_worker(path: &std::path::Path) -> craft_gpu_link::Result<()> {
     })
 }
 
+// Old links can remain charged until both their queue callbacks and renderer
+// destructors finish. Poll outside both budget locks and keep cancellation live.
+fn admit_link<T>(
+    background: bool,
+    cancelled: &dyn Fn() -> bool,
+    mut attempt: impl FnMut(&mut bool) -> Result<T, String>,
+    mut progress: impl FnMut(bool) -> Result<(), String>,
+) -> Result<T, String> {
+    let started = std::time::Instant::now();
+    let mut retries = 0;
+    loop {
+        if cancelled() {
+            return Err("linked setup cancelled".into());
+        }
+        let mut blocked = false;
+        let result = attempt(&mut blocked);
+        if result.is_ok() || !blocked || !background || retries >= 100 || started.elapsed() >= std::time::Duration::from_secs(1) {
+            return result;
+        }
+        progress(retries > 0)?;
+        retries += 1;
+    }
+}
+
 fn reserve_buffers(
     budget: filmcraft::link::LinkAdapter,
     buffers: craft_gpu_link::budget::Buffers,
     export: bool,
     double: bool,
+    blocked: &mut bool,
 ) -> Result<(usize, std::sync::Arc<dyn Send + Sync>), String> {
-    budget.reserve(double, |room, storage, active| craft_gpu_link::budget::choose(room, storage, active, buffers, export, double))
+    budget.reserve_for_handoff(double, blocked, |room, storage, active| craft_gpu_link::budget::choose(room, storage, active, buffers, export, double))
 }
 
 #[test]
@@ -101,22 +147,51 @@ fn export_can_reclaim_unmeasured_preview_memory_only_after_the_last_reader() {
     let adapter = filmcraft::link::LinkAdapter::unmeasured();
     let frame = 1920 * 1080 * 16;
     let ram = RendererMemory::default();
-    let (slots, preview) = ram.reserve(frame, None, |_| reserve_buffers(adapter, Buffers::BufferedPreview { frame, allocation: frame }, false, true)).unwrap();
+    let (slots, preview) =
+        ram.reserve(frame, None, |_| reserve_buffers(adapter, Buffers::BufferedPreview { frame, allocation: frame }, false, true, &mut false)).unwrap();
     assert_eq!(slots, 1);
     let viewer = preview.clone();
     drop(preview);
-    assert!(reserve_buffers(adapter, Buffers::ParallelForeground { frame }, true, true).is_err());
-    let export = |expected_pair| {
+    assert!(reserve_buffers(adapter, Buffers::ParallelForeground { frame }, true, true, &mut false).is_err());
+    let oversized = |blocked: &mut bool| reserve_buffers(adapter, Buffers::Foreground { frame: frame * 4 }, true, false, blocked);
+    assert!(admit_link(true, &|| false, oversized, |_| panic!("permanent refusal retried")).is_err());
+    let released = std::cell::Cell::new(false);
+    let export = |blocked: &mut bool| {
         ram.reserve(frame, Some(5 << 30), |pair| {
-            assert_eq!(pair, expected_pair);
+            assert_eq!(pair, released.get());
             let buffers = if pair { Buffers::ParallelForeground { frame } } else { Buffers::Foreground { frame } };
-            reserve_buffers(adapter, buffers, true, pair)
+            reserve_buffers(adapter, buffers, true, pair, blocked)
         })
     };
-    assert!(export(false).is_err());
-    drop(viewer);
-    let (lanes, output) = export(true).unwrap();
+    assert!(admit_link(false, &|| false, export, |_| panic!("startup must not wait")).is_err());
+    let mut last_reader = Some(viewer);
+    let (lanes, output) = admit_link(true, &|| false, export, |_| {
+        assert!(!released.replace(true));
+        drop(last_reader.take());
+        Ok(())
+    })
+    .unwrap();
+    assert!(released.get());
     assert_eq!(lanes, 1);
     drop(output);
-    assert!(reserve_buffers(adapter, Buffers::Foreground { frame: frame * 4 }, true, false).is_err());
+    assert!(oversized(&mut false).is_err());
+}
+
+#[test]
+fn cancelled_handoff_stops_before_another_reservation() {
+    let cancelled = std::cell::Cell::new(false);
+    let result = admit_link(
+        true,
+        &|| cancelled.get(),
+        |blocked| {
+            assert!(!cancelled.get(), "tried to reserve after cancellation");
+            *blocked = true;
+            Err::<(), _>("busy".into())
+        },
+        |_| {
+            cancelled.set(true);
+            Ok(())
+        },
+    );
+    assert!(cancelled.get() && result.is_err());
 }

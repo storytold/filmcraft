@@ -199,9 +199,29 @@ impl Adapter {
         double: bool,
         choose: impl FnOnce(Option<u64>, Option<u64>, u64) -> Option<(usize, u64, u64)>,
     ) -> Result<(usize, Arc<dyn Send + Sync>), String> {
+        self.reserve_planned(double, |sample, live, pending| admit(sample, live, pending, double, choose))
+    }
+
+    /// Like [`Self::reserve`], but also check if retiring other links could
+    /// make a refused request fit. The hint never authorizes an allocation.
+    /// Each retry must take a fresh sample and use the real charges.
+    pub fn reserve_for_handoff(
+        self,
+        double: bool,
+        blocked: &mut bool,
+        choose: impl Fn(Option<u64>, Option<u64>, u64) -> Option<(usize, u64, u64)>,
+    ) -> Result<(usize, Arc<dyn Send + Sync>), String> {
+        self.reserve_planned(double, |sample, live, pending| {
+            let plan = admit(sample, live, pending, double, &choose);
+            *blocked = plan.is_none() && could_fit_after_retirement(sample, live, pending, double, choose);
+            plan
+        })
+    }
+
+    fn reserve_planned(self, double: bool, plan: impl FnOnce(Option<Sample>, Charges, u64) -> Option<Plan>) -> Result<(usize, Arc<dyn Send + Sync>), String> {
         let _guard = ADMISSION.lock().unwrap_or_else(PoisonError::into_inner);
         let sample = self.sample();
-        let (lanes, shared, work, headroom) = admit(sample, Charges::read(), LINK_WORK.load(Relaxed), double, choose)
+        let (lanes, shared, work, headroom) = plan(sample, Charges::read(), LINK_WORK.load(Relaxed))
             .ok_or_else(|| format!("GPU budget too small for linked composition (room={:?})", sample.map(Sample::room)))?;
         if double && lanes == 1 {
             LINK_SINGLE.fetch_add(1, Relaxed);
@@ -216,13 +236,31 @@ impl Adapter {
     }
 }
 
+type Plan = (usize, u64, u64, Option<u64>);
+
+fn could_fit_after_retirement(
+    sample: Option<Sample>,
+    live: Charges,
+    pending: u64,
+    double: bool,
+    choose: impl FnOnce(Option<u64>, Option<u64>, u64) -> Option<(usize, u64, u64)>,
+) -> bool {
+    if live.shared == 0 && pending == 0 {
+        return false;
+    }
+    // The sample may already include linked buffers. Only these allocations
+    // could restore physical room. Pending work is an estimate, not residency.
+    let after = sample.map(|s| Sample { usage: s.usage.saturating_sub(live.shared), ..s });
+    admit(after, Charges { shared: 0, ..live }, 0, double, choose).is_some()
+}
+
 fn admit(
     local: Option<Sample>,
     live: Charges,
     pending: u64,
     double: bool,
     choose: impl FnOnce(Option<u64>, Option<u64>, u64) -> Option<(usize, u64, u64)>,
-) -> Option<(usize, u64, u64, Option<u64>)> {
+) -> Option<Plan> {
     // Measured usage includes decoder allocations. Without it all live
     // charges, including decoder planes and copies, share one allowance.
     let active = if local.is_some() { pending.saturating_add(live.shared) } else { live.total(pending) };
@@ -353,6 +391,21 @@ mod tests {
         })
         .unwrap();
         assert_eq!(headroom, Some(card.room() - pending - live.shared - shared - work));
+    }
+
+    #[test]
+    fn handoff_rechecks_physical_room_without_releasing_decoders_or_speculative_work() {
+        let card = Sample { budget: 1024 * MIB, usage: 512 * MIB, dedicated: 1024 * MIB };
+        let live = Charges { shared: 128 * MIB, planes: 128 * MIB, deferred: 64 * MIB };
+        let work = 256 * MIB;
+        // Even removing the accounting charge cannot make this fit until
+        // the driver sees the old shared allocation disappear.
+        let request = |_: Option<u64>, _: Option<u64>, _| Some((1, 128 * MIB, 320 * MIB));
+        assert!(super::admit(Some(card), Charges::default(), 0, false, request).is_none());
+        assert!(super::could_fit_after_retirement(Some(card), live, work, false, request));
+        assert!(!super::could_fit_after_retirement(Some(card), Charges::default(), work, false, request));
+        assert!(!super::could_fit_after_retirement(None, live, work, false, request));
+        assert!(!super::could_fit_after_retirement(None, Charges::default(), 0, false, request));
     }
 
     #[test]
