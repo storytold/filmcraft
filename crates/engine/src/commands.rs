@@ -599,7 +599,7 @@ fn pictures_and_partners(q: &filmcraft_project::Sequence, plan: &[(ClipId, Track
         let own = pictures.iter().find(|p| p.item == it.item).or(pictures.first());
         let in_move = |k: &usize| video[*k] && q.find_item(plan[*k].0).is_some_and(|(_, p)| p.link == Some(link));
         match own {
-            Some(p) => (0..plan.len()).filter(in_move).find(|&k| plan[k].0 == p.id),
+            Some(p) => (0..plan.len()).filter(|&k| plan[k].0 == p.id).find(in_move),
             None => (0..plan.len()).find(in_move),
         }
     };
