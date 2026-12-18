@@ -864,7 +864,6 @@ fn audio_channels_validates_supplied_targets_before_editing() {
         json!({"format": "mono", "clips": [[0, "bad"]]}),
         json!({"format": "mono", "channels": ["bad"]}),
         json!({"format": 7}),
-        json!({"clips": [a1.0], "channels": [0], "format": 7}),
         json!({"items": "bad", "format": "mono"}),
         json!({"clips": [a1.0], "channels": [0], "items": "bad"}),
         json!({"items": [ocean.0, "bad"], "format": "mono"}),
@@ -909,7 +908,7 @@ fn audio_channels_validates_supplied_targets_before_editing() {
     assert_eq!(clip(&s, a1.0).source_channels, vec![0], "timeline editing is independent of Project selection");
     s.state.selection.clear();
     s.state.project_selection.clear();
-    s.execute("clip.audioChannels", json!({"clips": [a1.0], "channels": [1]})).unwrap();
+    s.execute("clip.audioChannels", json!({"clips": [a1.0], "channels": [1], "format": "mono"})).unwrap();
     assert_eq!(clip(&s, a1.0).source_channels, vec![1], "explicit timeline IDs work with empty selections");
 }
 

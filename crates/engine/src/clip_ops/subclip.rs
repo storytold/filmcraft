@@ -157,11 +157,6 @@ pub(super) fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
                 .collect::<Result<Vec<_>>>()
         })
         .transpose()?;
-    let format = match p.get("format") {
-        None => None,
-        Some(Value::String(f)) => Some(parse_format(f).ok_or_else(|| bad(command, "format is mono, stereo, 5.1 or adaptive"))?),
-        Some(_) => return Err(bad(command, "format must be a string")),
-    };
     let explicit_items: Option<Vec<ItemId>> = p
         .get("items")
         .map(|values| {
@@ -208,6 +203,11 @@ pub(super) fn audio_channels(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
         return Ok(json!({"clips": clips.iter().map(|c| c.0).collect::<Vec<_>>(), "channels": chans}));
     }
+    let format = match p.get("format") {
+        None => None,
+        Some(Value::String(f)) => Some(parse_format(f).ok_or_else(|| bad(command, "format is mono, stereo, 5.1 or adaptive"))?),
+        Some(_) => return Err(bad(command, "format must be a string")),
+    };
     let items: Vec<ItemId> = if let Some(items) = explicit_items {
         items
     } else if let Some(item) = explicit_item {
