@@ -4,6 +4,14 @@ FilmCraft PR #6643. All dates in UTC.
 
 ## Linked playback and export · 18 December 2026
 
+### Reading handoff delays
+
+A preview may still own its buffers when an export starts. The reverse can happen when playback resumes. A background request can retry admission if retiring those resources could make it fit. Startup and permanently oversized requests do not wait. Each retry samples the actual budget again. The worker checks cancellation and limits retries to 100 within a one-second retry window.
+
+Read deltas in `perf.stats.videoTransfers` after the transition. `gpuLinkWaits` counts completed waits, including cancellations. `gpuLinkRecoveries` counts waits that ended with a reservation. `gpuLinkWaitNs` sums elapsed host time from first refusal. These counters were added after the following runs.
+
+### Binding reuse
+
 FilmCraft now reuses the GPU bindings for both scratch textures that alternate during composition. Each 60-frame export created eight binding pairs and reused 52. All six MP4 files had the same SHA-256 digest. The checks below establish reuse and output consistency. Build load varied too much to attribute a speed change to this fix.
 
 ### Method

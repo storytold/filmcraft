@@ -4,6 +4,7 @@ use eframe::wgpu;
 use std::path::{Path, PathBuf};
 
 pub use crate::graphics::LinkAdapter;
+pub use filmcraft_platform::transfers::record_link_wait;
 pub use filmcraft_ui_egui::link::*;
 
 pub enum Source<'a> {

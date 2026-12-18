@@ -88,6 +88,20 @@ pub(crate) static LINK_WORK: AtomicU64 = AtomicU64::new(0);
 pub(crate) static LINK_SINGLE: AtomicU64 = AtomicU64::new(0);
 pub(crate) static LINK_UNMEASURED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static LINK_ADMISSION_FREE: AtomicU64 = AtomicU64::new(0);
+static LINK_DELAYED: AtomicU64 = AtomicU64::new(0);
+static LINK_RECOVERED: AtomicU64 = AtomicU64::new(0);
+static LINK_DELAY_NS: AtomicU64 = AtomicU64::new(0);
+
+/// Record one completed admission that waited for retiring linked resources.
+/// Include failed and cancelled waits in the total, but only grants in recoveries.
+pub fn record_link_wait(delay: std::time::Duration, granted: bool) {
+    LINK_DELAYED.fetch_add(1, Relaxed);
+    LINK_DELAY_NS.fetch_add(delay.as_nanos() as u64, Relaxed);
+    if granted {
+        LINK_RECOVERED.fetch_add(1, Relaxed);
+    }
+}
+
 #[cfg(windows)]
 pub(crate) static MF_BYTE_LIMIT: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
@@ -197,6 +211,8 @@ pub(crate) fn encoded(row: u64, pitch: u32, rows: u64, lock: std::time::Duration
 /// successful reservation, not live VRAM. It is zero without a measurement.
 /// Rejection and release leave that snapshot unchanged.
 /// gpuUnmeasuredReservations counts successful fallback claims cumulatively.
+/// gpuLinkWaits counts completed waits, gpuLinkRecoveries the subset that
+/// obtained a reservation. gpuLinkWaitNs sums host time after first refusal.
 pub fn counters() -> Vec<(&'static str, u64)> {
     vec![
         #[cfg(windows)]
@@ -247,6 +263,9 @@ pub fn counters() -> Vec<(&'static str, u64)> {
         ("gpuUnmeasuredReservations", LINK_UNMEASURED.load(Relaxed)),
         ("gpuWorkerHeadroomBytes", 0),
         ("gpuLinkAdmissionHeadroomBytes", LINK_ADMISSION_FREE.load(Relaxed)),
+        ("gpuLinkWaits", LINK_DELAYED.load(Relaxed)),
+        ("gpuLinkRecoveries", LINK_RECOVERED.load(Relaxed)),
+        ("gpuLinkWaitNs", LINK_DELAY_NS.load(Relaxed)),
         #[cfg(windows)]
         ("mfDeferredByteLimitHits", MF_BYTE_LIMIT.load(Relaxed)),
         #[cfg(windows)]

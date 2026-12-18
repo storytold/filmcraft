@@ -117,18 +117,26 @@ fn admit_link<T>(
 ) -> Result<T, String> {
     let started = std::time::Instant::now();
     let mut retries = 0;
-    loop {
+    let mut waiting = None;
+    let outcome = loop {
         if cancelled() {
-            return Err("linked setup cancelled".into());
+            break Err("linked setup cancelled".into());
         }
         let mut blocked = false;
         let result = attempt(&mut blocked);
         if result.is_ok() || !blocked || !background || retries >= 100 || started.elapsed() >= std::time::Duration::from_secs(1) {
-            return result;
+            break result;
         }
-        progress(retries > 0)?;
+        waiting.get_or_insert_with(std::time::Instant::now);
+        if let Err(error) = progress(retries > 0) {
+            break Err(error);
+        }
         retries += 1;
+    };
+    if let Some(since) = waiting {
+        filmcraft::link::record_link_wait(since.elapsed(), outcome.is_ok());
     }
+    outcome
 }
 
 fn reserve_buffers(
