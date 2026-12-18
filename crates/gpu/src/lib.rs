@@ -312,14 +312,28 @@ impl PreparedPlan {
 /// Values per parallel chunk when converting.
 const CHUNK: usize = 1 << 15;
 
-fn f32_to_f16_bytes(v: &[f32]) -> Vec<u8> {
-    let mut out = vec![0u8; v.len() * 2];
-    out.par_chunks_mut(CHUNK * 2).zip(v.par_chunks(CHUNK)).for_each(|(o, s)| {
-        for (o, x) in o.as_chunks_mut::<2>().0.iter_mut().zip(s) {
-            o.copy_from_slice(&f32_to_f16(*x).to_le_bytes());
+fn uninterrupted() -> Result<(), std::convert::Infallible> {
+    Ok(())
+}
+
+// The frame worker owns the cancellation flag. Rayon helpers cannot rely
+// on thread-local decoder state. Check once per chunk, never per sample.
+fn half_bytes<T: Sync, E: Send>(values: &[T], convert: impl Fn(&T) -> [u8; 2] + Sync, check: &(impl Fn() -> Result<(), E> + Sync)) -> Result<Vec<u8>, E> {
+    check()?;
+    let mut out = vec![0u8; values.len() * 2];
+    out.par_chunks_mut(CHUNK * 2).zip(values.par_chunks(CHUNK)).try_for_each(|(o, s)| {
+        check()?;
+        for (dst, x) in o.as_chunks_mut::<2>().0.iter_mut().zip(s) {
+            dst.copy_from_slice(&convert(x));
         }
-    });
-    out
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+fn f32_to_f16_bytes(v: &[f32]) -> Vec<u8> {
+    let Ok(bytes) = half_bytes(v, |x| f32_to_f16(*x).to_le_bytes(), &uninterrupted);
+    bytes
 }
 
 /// Half floats of `code / 2^bits` for every 16-bit code (built once per bit depth).
@@ -335,13 +349,8 @@ fn code_table(bits: u32) -> &'static [[u8; 2]] {
 /// `code / 2^bits` as half floats, through a per-code table (same values as converting each sample).
 fn codes_to_f16_bytes(v: &[u16], bits: u32) -> Vec<u8> {
     let table = code_table(bits);
-    let mut out = vec![0u8; v.len() * 2];
-    out.par_chunks_mut(CHUNK * 2).zip(v.par_chunks(CHUNK)).for_each(|(o, s)| {
-        for (o, c) in o.as_chunks_mut::<2>().0.iter_mut().zip(s) {
-            o.copy_from_slice(&table[*c as usize]);
-        }
-    });
-    out
+    let Ok(bytes) = half_bytes(v, |c| table[*c as usize], &uninterrupted);
+    bytes
 }
 
 /// Sampleable planes of a native NV12 picture on one wgpu device.
@@ -354,13 +363,20 @@ pub struct Nv12Textures {
 
 /// Convert a frame's texels for upload (None when it uploads as it is).
 pub fn prepare_frame(f: &VideoFrame) -> Option<Prepared> {
-    match &f.data {
-        PixelData::RgbaF32(d) => Some(Prepared { planes: vec![f32_to_f16_bytes(d)] }),
+    let Ok(frame) = checked_frame(f, &uninterrupted);
+    frame
+}
+
+fn checked_frame<E: Send>(f: &VideoFrame, check: &(impl Fn() -> Result<(), E> + Sync)) -> Result<Option<Prepared>, E> {
+    let planes = match &f.data {
+        PixelData::RgbaF32(d) => vec![half_bytes(d, |x| f32_to_f16(*x).to_le_bytes(), check)?],
         PixelData::Yuv16 { planes, bits, alpha, .. } => {
-            Some(Prepared { planes: planes.iter().chain(alpha.as_ref()).map(|p| codes_to_f16_bytes(p, *bits)).collect() })
+            let table = code_table(*bits);
+            planes.iter().chain(alpha.as_ref()).map(|p| half_bytes(p, |c| table[*c as usize], check)).collect::<Result<_, _>>()?
         }
-        PixelData::Rgba8(_) | PixelData::Yuv8 { .. } | PixelData::Nv12(_) => None,
-    }
+        PixelData::Rgba8(_) | PixelData::Yuv8 { .. } | PixelData::Nv12(_) => return Ok(None),
+    };
+    Ok(Some(Prepared { planes }))
 }
 
 /// Convert every layer of a plan for upload. Thread-safe and GPU-free: run it on a worker.
@@ -373,47 +389,69 @@ pub fn prepare(plan: &FramePlan) -> PreparedPlan {
 /// a converted plane uploads as half floats on any device, an unconverted one is converted at
 /// upload where the device has no 16-bit normalized textures.
 pub fn prepare_with(plan: &FramePlan, raw16: bool) -> PreparedPlan {
+    let Ok(prepared) = checked_plan(plan, raw16, uninterrupted);
+    prepared
+}
+
+/// Like [`prepare_with`], but stop converting a superseded preview. A
+/// cancelled conversion never returns partial planes or unaligned layers.
+pub fn prepare_cancellable(plan: &FramePlan, raw16: bool, cancel: &std::sync::atomic::AtomicBool) -> Option<PreparedPlan> {
+    checked_plan(plan, raw16, || if cancel.load(std::sync::atomic::Ordering::Relaxed) { Err(()) } else { Ok(()) }).ok()
+}
+
+fn checked_plan<E: Send>(plan: &FramePlan, raw16: bool, check: impl Fn() -> Result<(), E> + Sync) -> Result<PreparedPlan, E> {
+    use std::collections::hash_map::Entry;
+
+    check()?;
     // A clip may occur on both sides of a transition, or in several layer runs.
     // Share converted planes for the lifetime of this plan, never across edits.
     let mut converted = HashMap::new();
-    let mut prepare_layers = |layers: &[PlanLayer]| prepare_layers(layers, raw16, &mut converted);
-    match plan {
-        FramePlan::Layers { layers, .. } => prepare_layers(layers),
-        FramePlan::Image(img) => PreparedPlan { image: Some(Prepared { planes: vec![f32_to_f16_bytes(&img.px)] }), ..Default::default() },
-        FramePlan::Composite { steps, .. } => PreparedPlan {
-            children: steps
-                .iter()
-                .flat_map(|s| match s {
-                    PlanStep::Layers(layers) => vec![prepare_layers(layers)],
-                    PlanStep::Transition { inputs, .. } => inputs.iter().map(|ls| prepare_layers(ls)).collect(),
-                    PlanStep::Adjust { .. } => Vec::new(),
-                })
-                .collect(),
-            ..Default::default()
-        },
-    }
-}
-
-fn prepare_layers(layers: &[PlanLayer], raw16: bool, converted: &mut HashMap<UploadKey, Arc<Prepared>>) -> PreparedPlan {
-    let mut converted_bytes = 0;
-    let layers = layers
-        .iter()
-        .map(|layer| {
+    let mut prepare_layers = |layers: &[PlanLayer]| -> Result<PreparedPlan, E> {
+        let mut prepared = PreparedPlan { layers: Vec::with_capacity(layers.len()), ..Default::default() };
+        for layer in layers {
+            check()?;
             let f = &layer.frame;
             if !matches!(f.data, PixelData::RgbaF32(_)) && (raw16 || !matches!(f.data, PixelData::Yuv16 { .. })) {
-                return None;
+                prepared.layers.push(None);
+                continue;
             }
-            let key = UploadKey::new(f);
-            if let Some(data) = converted.get(&key) {
-                return Some(data.clone());
+            let data = match converted.entry(UploadKey::new(f)) {
+                Entry::Occupied(entry) => Some(Arc::clone(entry.get())),
+                Entry::Vacant(entry) => {
+                    let data = checked_frame(f, &check)?.map(Arc::new);
+                    if let Some(data) = &data {
+                        prepared.converted_bytes += data.bytes();
+                        entry.insert(data.clone());
+                    }
+                    data
+                }
+            };
+            prepared.layers.push(data);
+        }
+        Ok(prepared)
+    };
+    match plan {
+        FramePlan::Layers { layers, .. } => prepare_layers(layers),
+        FramePlan::Image(img) => {
+            let pixels = half_bytes(&img.px, |x| f32_to_f16(*x).to_le_bytes(), &check)?;
+            Ok(PreparedPlan { image: Some(Prepared { planes: vec![pixels] }), ..Default::default() })
+        }
+        FramePlan::Composite { steps, .. } => {
+            let mut children = Vec::with_capacity(steps.len());
+            for step in steps {
+                match step {
+                    PlanStep::Layers(layers) => children.push(prepare_layers(layers)?),
+                    PlanStep::Transition { inputs, .. } => {
+                        for layers in inputs {
+                            children.push(prepare_layers(layers)?);
+                        }
+                    }
+                    PlanStep::Adjust { .. } => {}
+                }
             }
-            let data = Arc::new(prepare_frame(f)?);
-            converted_bytes += data.bytes();
-            converted.insert(key, data.clone());
-            Some(data)
-        })
-        .collect();
-    PreparedPlan { layers, converted_bytes, ..Default::default() }
+            Ok(PreparedPlan { children, ..Default::default() })
+        }
+    }
 }
 
 /// Export resolve pass: converts the `Rgba16Float` accumulator to `Rgba8Unorm` over black through

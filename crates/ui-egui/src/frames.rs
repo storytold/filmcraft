@@ -193,6 +193,27 @@ struct Shared {
     thumbnail_resume: Mutex<Option<Instant>>,
 }
 
+impl Shared {
+    fn publish_plan(&self, key: FrameKey, cancel: &AtomicBool, plan: GpuPlan) -> bool {
+        // Export cancels prefetch before trimming this cache. Recheck under
+        // the same lock so a late worker cannot refill the released window.
+        let mut plans = self.plans.lock().unwrap_or_else(PoisonError::into_inner);
+        if cancel.load(Ordering::Relaxed) {
+            return false;
+        }
+        let retired = plans.insert(key, plan);
+        drop(plans);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(wake) = self.playback_wake.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
+            let _ = wake.try_send(());
+        }
+        // The last reference may own decoded surfaces or large staging buffers.
+        // Let the monitor read the next frame before releasing those resources.
+        drop(retired);
+        true
+    }
+}
+
 /// Cumulative frame-job statistics (`perf.stats`): cheap enough to keep on all the time.
 #[derive(Clone, Debug, Default)]
 pub struct FrameStats {
@@ -229,6 +250,10 @@ pub struct FrameStats {
     /// from bytes actually uploaded by the compositor when shown.
     pub prepared_plans: u64,
     pub prepared_bytes: u64,
+    /// Conversions stopped before a complete plan was available. Their
+    /// elapsed time contributes to prepare_ns, but no bytes are estimated.
+    pub interrupted_preparations: u64,
+    pub interrupted_prepare_ns: u64,
     pub prepare_ns: u64,
     pub discarded_prepared_bytes: u64,
     /// Totals over all jobs (ms): getting source frames (decode), the rest (render), whole job.
@@ -264,6 +289,21 @@ pub fn current_source_samples(recent: &[(f32, f32)], origins: &[SampleOrigin], t
 impl FrameStats {
     const RECENT: usize = 256;
 
+    fn record_preparation(&mut self, elapsed: Duration, bytes: Option<u64>, kept: bool) {
+        let ns = elapsed.as_nanos() as u64;
+        self.prepare_ns += ns;
+        if let Some(bytes) = bytes {
+            self.prepared_plans += 1;
+            self.prepared_bytes += bytes;
+            if !kept {
+                self.discarded_prepared_bytes += bytes;
+            }
+        } else {
+            self.interrupted_preparations += 1;
+            self.interrupted_prepare_ns += ns;
+        }
+    }
+
     /// JSON for `perf.stats`.
     pub fn to_json(&self) -> serde_json::Value {
         let pct = |f: &dyn Fn(&(f32, f32)) -> f32, p: f64| -> f64 {
@@ -287,6 +327,7 @@ impl FrameStats {
             "requestHitRate": if req == 0 { 0.0 } else { self.request_hits as f64 / req as f64 },
             "preparedPlans": self.prepared_plans, "preparedBytes": self.prepared_bytes, "prepareNs": self.prepare_ns,
             "discardedPreparedBytes": self.discarded_prepared_bytes,
+            "interruptedPreparations": self.interrupted_preparations, "interruptedPrepareNs": self.interrupted_prepare_ns,
             "decodeMs": {"mean": self.source_ms / n, "p50": pct(&|r| r.0, 0.5), "p95": pct(&|r| r.0, 0.95)},
             "renderMs": {"mean": self.render_ms / n, "p50": pct(&|r| r.1, 0.5), "p95": pct(&|r| r.1, 0.95)},
             "jobMsMean": self.job_ms / n,
@@ -485,26 +526,47 @@ impl PlanCache {
         })
     }
 
-    fn insert(&mut self, k: FrameKey, p: GpuPlan) {
+    fn over_budget(&self) -> bool {
+        self.map.len() > Self::MAX || self.bytes > Self::BUDGET
+    }
+
+    fn evict(&mut self, key: FrameKey) -> Option<Arc<GpuPlan>> {
+        let (plan, _, bytes) = self.map.remove(&key)?;
+        self.bytes -= bytes;
+        self.evicted += 1;
+        self.evicted_bytes += bytes as u64;
+        Some(plan)
+    }
+
+    /// Return displaced plans so their resources can be dropped outside the lock.
+    fn insert(&mut self, k: FrameKey, p: GpuPlan) -> (Option<Arc<GpuPlan>>, Vec<Arc<GpuPlan>>) {
         self.clock += 1;
         let b = p.bytes();
         self.bytes += b;
-        if let Some((_, _, old)) = self.map.insert(k, (Arc::new(p), self.clock, b)) {
+        let mut retired = self.map.insert(k, (Arc::new(p), self.clock, b)).map(|(plan, _, old)| {
             self.bytes -= old;
+            plan
+        });
+        // Steady playback typically replaces one frame. Avoid building and
+        // sorting a full list of candidates for that case.
+        if retired.is_none()
+            && self.over_budget()
+            && let Some((&oldest, _)) = self.map.iter().min_by_key(|(_, entry)| entry.1)
+        {
+            retired = self.evict(oldest);
         }
-        if self.map.len() > Self::MAX || self.bytes > Self::BUDGET {
-            let mut v: Vec<(u64, FrameKey, usize)> = self.map.iter().map(|(k, v)| (v.1, *k, v.2)).collect();
+        let mut more = Vec::new();
+        if self.over_budget() {
+            let mut v: Vec<_> = self.map.iter().map(|(k, v)| (v.1, *k)).collect();
             v.sort_unstable_by_key(|x| x.0);
-            for (_, k, b) in v {
-                if self.map.len() <= Self::MAX && self.bytes <= Self::BUDGET {
+            for (_, k) in v {
+                if !self.over_budget() {
                     break;
                 }
-                self.map.remove(&k);
-                self.bytes -= b;
-                self.evicted += 1;
-                self.evicted_bytes += b as u64;
+                more.extend(self.evict(k));
             }
         }
+        (retired, more)
     }
 }
 
@@ -1820,16 +1882,11 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         if !job.cancel.load(Ordering::Relaxed) && !loading {
                             // Convert texels for upload here, not on the UI thread when the frame is shown.
                             let start = Instant::now();
-                            let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
-                            let keep = !job.cancel.load(Ordering::Relaxed);
-                            preparation = Some((start.elapsed(), prepared.bytes() as u64, keep));
-                            if keep {
-                                sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
-                                #[cfg(not(target_arch = "wasm32"))]
-                                if let Some(wake) = sh.playback_wake.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
-                                    let _ = wake.try_send(());
-                                }
-                            }
+                            let prepared = filmcraft_gpu::prepare_cancellable(&plan, sh.raw16.load(Ordering::Relaxed), &job.cancel);
+                            let elapsed = start.elapsed();
+                            let bytes = prepared.as_ref().map(|p| p.bytes() as u64);
+                            let keep = prepared.is_some_and(|prepared| sh.publish_plan(job.key, &job.cancel, GpuPlan { plan, prepared }));
+                            preparation = Some((elapsed, bytes, keep));
                         }
                         pv
                     } else {
@@ -1870,12 +1927,7 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
         let mut st = sh.stats.lock().unwrap_or_else(PoisonError::into_inner);
         st.jobs += 1;
         if let Some((elapsed, bytes, keep)) = preparation {
-            st.prepared_plans += 1;
-            st.prepared_bytes += bytes;
-            st.prepare_ns += elapsed.as_nanos() as u64;
-            if !keep {
-                st.discarded_prepared_bytes += bytes;
-            }
+            st.record_preparation(elapsed, bytes, keep);
         }
         st.cancelled += cancelled as u64;
         st.preview += preview as u64;
@@ -2369,19 +2421,109 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_preparation_is_distinct_from_a_completed_plan_discarded_at_publication() {
+        use std::time::Duration;
+
+        let mut stats = super::FrameStats::default();
+        stats.record_preparation(Duration::from_nanos(5), Some(80), true);
+        stats.record_preparation(Duration::from_nanos(7), Some(20), false);
+        stats.record_preparation(Duration::from_nanos(3), None, false);
+        let report = stats.to_json();
+        assert_eq!(report["preparedPlans"], 2);
+        assert_eq!(report["preparedBytes"], 100);
+        assert_eq!(report["discardedPreparedBytes"], 20);
+        assert_eq!(report["interruptedPreparations"], 1);
+        assert_eq!(report["interruptedPrepareNs"], 3);
+        assert_eq!(report["prepareNs"], 15);
+    }
+
+    #[test]
+    fn plan_cache_retires_the_least_recently_used_frame_without_dropping_its_surfaces() {
+        use super::{GpuPlan, PlanCache};
+        use filmcraft_render::plan::{DeviceCaps, FramePlan};
+        use std::sync::Arc;
+
+        let mut cache = PlanCache::default();
+        let key = |frame| FrameKey { target: Target::SequencePlan(ItemId(1), DeviceCaps::ALL), frame, size: 1000, revision: 1, draft: false };
+        let picture = || GpuPlan { plan: FramePlan::Image(filmcraft_render::Image::new(4, 4)), prepared: Default::default() };
+        cache.insert(key(0), picture());
+        cache.insert(key(1), picture());
+        let oldest = Arc::downgrade(&cache.get(&key(1)).unwrap());
+        cache.get(&key(0)).unwrap();
+        for frame in 2..PlanCache::MAX {
+            cache.insert(key(frame as i64), picture());
+        }
+        let previous_bytes = cache.bytes;
+        let retired = cache.insert(key(PlanCache::MAX as i64), picture());
+        assert!(cache.get(&key(1)).is_none());
+        assert!(cache.get(&key(0)).is_some());
+        assert_eq!(cache.bytes, previous_bytes);
+        assert_eq!(cache.evicted_bytes, picture().bytes() as u64);
+        assert!(oldest.upgrade().is_some());
+        drop(retired);
+        assert!(oldest.upgrade().is_none());
+    }
+
+    #[test]
+    fn plan_cache_retires_multiple_inputs_when_a_larger_plan_arrives() {
+        use super::{GpuPlan, PlanCache};
+        use filmcraft_frame::VideoFrame;
+        use filmcraft_render::plan::{DeviceCaps, FramePlan, PlanLayer};
+        use std::sync::Arc;
+
+        let mut cache = PlanCache::default();
+        let key = |frame| FrameKey { target: Target::SequencePlan(ItemId(1), DeviceCaps::ALL), frame, size: 1000, revision: 1, draft: false };
+        // The plan accounts for each layer. Share a small source to exercise
+        // the actual byte limit without allocating a cache full of pixels.
+        let source = Arc::new(VideoFrame::rgba8(512, 512, vec![0; 512 * 512 * 4]));
+        let quarter = PlanCache::BUDGET / 4 / source.byte_size();
+        let picture = |count| {
+            let layers = (0..count).map(|_| PlanLayer::new(source.clone(), filmcraft_geom::Affine::IDENTITY, 1.0, filmcraft_render::Blend::Normal)).collect();
+            GpuPlan { plan: FramePlan::Layers { width: 512, height: 512, layers }, prepared: Default::default() }
+        };
+        for frame in 0..3 {
+            cache.insert(key(frame), picture(quarter));
+        }
+        let before = cache.bytes;
+        cache.insert(key(3), picture(quarter * 3));
+        assert!(cache.get(&key(0)).is_none() && cache.get(&key(1)).is_none());
+        assert!(cache.get(&key(2)).is_some() && cache.get(&key(3)).is_some());
+        assert_eq!(cache.bytes + cache.evicted_bytes as usize, before * 2);
+    }
+
+    #[test]
     fn export_yields_the_plan_window_without_evicting_the_visible_frame() {
         use super::{FrameServer, GpuPlan};
         use filmcraft_render::plan::{DeviceCaps, FramePlan};
+        use std::sync::{Arc, atomic::AtomicBool};
         let s = filmcraft_engine::Session::default();
         let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
         let key = |frame| FrameKey { target: Target::SequencePlan(ItemId(1), DeviceCaps::ALL), frame, size: 1000, revision: 1, draft: false };
-        for frame in 0..4 {
+        #[cfg(not(target_arch = "wasm32"))]
+        let notifications = {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            fs.set_playback_wake(tx);
+            rx
+        };
+        let picture = || {
             let plan = FramePlan::Image(filmcraft_render::Image::new(4, 4));
-            fs.shared.plans.lock().unwrap().insert(key(frame), GpuPlan { prepared: filmcraft_gpu::prepare(&plan), plan });
+            GpuPlan { prepared: filmcraft_gpu::prepare(&plan), plan }
+        };
+        for frame in 0..4 {
+            assert!(fs.shared.publish_plan(key(frame), &AtomicBool::new(false), picture()));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        notifications.try_recv().unwrap();
         fs.prediction_bytes.store(fs.playback_budget(), std::sync::atomic::Ordering::Release);
         assert_eq!(fs.plan_prefetch_depth(key(1), 1, 1, 4, 3).0, 0);
+        let cancel = Arc::new(AtomicBool::new(false));
+        fs.shared.in_flight.lock().unwrap().push((key(4), cancel.clone(), true, 0));
+        let late = picture();
         assert!(fs.export_priority(true, Some(key(1))));
+        assert!(!fs.shared.publish_plan(key(4), &cancel, late));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(matches!(notifications.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
+        assert!(fs.get_plan(&key(4)).is_none());
         fs.prediction_bytes.store(0, std::sync::atomic::Ordering::Release);
         assert_eq!(fs.playback_budget(), 0);
         assert!(fs.get_plan(&key(1)).is_some());

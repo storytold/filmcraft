@@ -5,6 +5,67 @@ use filmcraft_render::Blend;
 use filmcraft_render::plan::execute_cpu;
 
 #[test]
+fn cancelled_preparation_stops_inside_a_large_plane() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // Cancel during the first chunk. One worker prevents all chunks from
+    // starting at once, regardless of the machine's core count.
+    let converted = AtomicUsize::new(0);
+    let values = vec![1u16; CHUNK * 3];
+    let result = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap().install(|| {
+        half_bytes(
+            &values,
+            |v| {
+                converted.fetch_add(1, Ordering::Relaxed);
+                v.to_le_bytes()
+            },
+            &|| if converted.load(Ordering::Relaxed) == 0 { Ok(()) } else { Err(()) },
+        )
+    });
+    assert!(result.is_err());
+    assert!((1..values.len()).contains(&converted.load(Ordering::Relaxed)));
+}
+
+#[test]
+fn cancelled_preparation_does_not_affect_a_later_request_for_the_same_frame() {
+    use std::sync::atomic::AtomicBool;
+
+    let frame = Arc::new(VideoFrame::rgba_f32(4, 4, vec![0.5; 64]));
+    let run = || PlanStep::Layers(vec![PlanLayer::new(frame.clone(), Affine::IDENTITY, 1.0, Blend::Normal)]);
+    let plan = FramePlan::Composite { width: 4, height: 4, steps: vec![run(), run()] };
+    assert!(prepare_cancellable(&plan, false, &AtomicBool::new(true)).is_none());
+    let ready = prepare_cancellable(&plan, false, &AtomicBool::new(false)).unwrap();
+    let first = ready.children[0].layers[0].as_ref().unwrap();
+    let second = ready.children[1].layers[0].as_ref().unwrap();
+    assert!(Arc::ptr_eq(first, second));
+    assert_eq!(first.planes[0], f32_to_f16(0.5).to_le_bytes().repeat(64));
+    assert_eq!(ready.bytes(), first.bytes());
+}
+
+#[test]
+fn cancellable_preparation_respects_raw_planes_and_preserves_alpha() {
+    use std::sync::atomic::AtomicBool;
+
+    let codes = |code| Arc::new(vec![code; 4]);
+    let frame = VideoFrame {
+        width: 2,
+        height: 2,
+        data: PixelData::Yuv16 { planes: [codes(64), codes(512), codes(768)], chroma: Chroma::C444, bits: 10, alpha: Some(codes(256)) },
+        color: filmcraft_color::ColorInfo::REC709,
+        par: (1, 1),
+        pts: Default::default(),
+    };
+    let layer = PlanLayer::new(Arc::new(frame), Affine::IDENTITY, 1.0, Blend::Normal);
+    let plan = FramePlan::Layers { width: 2, height: 2, layers: vec![layer] };
+    let live = AtomicBool::new(false);
+    let raw = prepare_cancellable(&plan, true, &live).unwrap();
+    assert!(raw.layers[0].is_none());
+    let converted = prepare_cancellable(&plan, false, &live).unwrap();
+    let expected = [64, 512, 768, 256].map(|code| f32_to_f16(code as f32 / 1024.0).to_le_bytes().repeat(4));
+    assert_eq!(converted.layers[0].as_ref().unwrap().planes, expected);
+}
+
+#[test]
 fn repeated_pixels_share_preparation_across_layer_runs() {
     let frame = VideoFrame::rgba_f32(4, 4, vec![0.5; 64]);
     let bytes = prepare_frame(&frame).unwrap().bytes();
