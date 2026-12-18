@@ -577,7 +577,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
         Ok(())
     })?;
     if let Some(before) = project_before_relink {
-        cancel_relinked_size_changes(s, &before);
+        cancel_mask_tracking_after_source_size_change(s, &before);
     }
     // Stop analyses still running for those clips (their result can no longer be stored) and drop
     // the render caches; a failed relink returns before this, leaving them untouched.
@@ -1079,9 +1079,9 @@ pub fn on_open(s: &mut Session) -> usize {
     list.iter().filter(|m| m.status != "proxyStale").count()
 }
 
-/// After a committed relink, cancel only mask trackers whose resolved source dimensions changed.
+/// After a relink or history restore, cancel only mask trackers whose resolved source dimensions changed.
 /// Queued paths use clip pixels; already-applied keyframes remain valid history.
-pub(crate) fn cancel_relinked_size_changes(s: &mut Session, before: &Project) {
+pub(crate) fn cancel_mask_tracking_after_source_size_change(s: &mut Session, before: &Project) {
     use std::sync::atomic::Ordering;
     let mut i = 0;
     let mut cancelled = 0;
@@ -1100,7 +1100,7 @@ pub(crate) fn cancel_relinked_size_changes(s: &mut Session, before: &Project) {
         }
     }
     if cancelled > 0 {
-        s.toast("Relinking changed source dimensions and stopped mask tracking. Undo does not resume tracking.");
+        s.toast("Source dimensions changed and stopped mask tracking. Start tracking again if needed.");
     }
 }
 

@@ -908,7 +908,7 @@ mod stale_tracking_result_tests {
         let before = s.project.clone();
         Arc::make_mut(&mut s.project).item_mut(media[0]).unwrap().as_media_mut().unwrap().info.video.as_mut().unwrap().width += 32;
         let _ = s.drain_events();
-        crate::relink::cancel_relinked_size_changes(&mut s, &before);
+        crate::relink::cancel_mask_tracking_after_source_size_change(&mut s, &before);
         let toasts: Vec<_> = s
             .drain_events()
             .into_iter()
@@ -917,7 +917,7 @@ mod stale_tracking_result_tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(toasts, vec![(String::from("Relinking changed source dimensions and stopped mask tracking. Undo does not resume tracking."), false)]);
+        assert_eq!(toasts, vec![(String::from("Source dimensions changed and stopped mask tracking. Start tracking again if needed."), false)]);
         assert!(changed_job.progress.cancel.load(std::sync::atomic::Ordering::Relaxed));
         assert!(!stable_job.progress.cancel.load(std::sync::atomic::Ordering::Relaxed));
         assert_eq!(s.mask_jobs.len(), 1);
