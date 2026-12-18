@@ -142,12 +142,12 @@ impl FilmcraftApp {
                 let originals: Vec<(filmcraft_project::ItemId, String)> =
                     retained.iter().filter_map(|id| self.media_file_path(*id).map(|path| (filmcraft_project::ItemId(*id), path))).collect();
                 let pairs = filmcraft_engine::proxies::partial_pairs_by_name(&originals, &paths);
-                retry.params["paths"] = json!(pairs.iter().filter_map(|(_, index)| paths.get(*index)).cloned().collect::<Vec<_>>());
+                retry.params["paths"] = serde_json::json!(pairs.iter().filter_map(|(_, index)| paths.get(*index)).cloned().collect::<Vec<_>>());
             } else {
                 let pairs: Vec<(u64, String)> = items.iter().copied().zip(paths).filter(|(id, _)| !changed.contains(id)).collect();
-                retry.params["paths"] = json!(pairs.iter().map(|(_, path)| path.clone()).collect::<Vec<_>>());
+                retry.params["paths"] = serde_json::json!(pairs.iter().map(|(_, path)| path.clone()).collect::<Vec<_>>());
             }
-            retry.params["items"] = json!(retained);
+            retry.params["items"] = serde_json::json!(retained);
             return true;
         }
         retry.params.get("item").and_then(Value::as_u64).is_some_and(|id| !changed.contains(&id))
@@ -330,10 +330,11 @@ impl FilmcraftApp {
             kept.push(retry);
         }
         self.loading_retries = kept;
+        let had_dropped = !dropped.is_empty();
         for r in dropped {
             self.answer_loading(r, Err(tl!("Not attached: the proxy was detached meanwhile").to_string()));
         }
-        !dropped.is_empty()
+        had_dropped
     }
 }
 
