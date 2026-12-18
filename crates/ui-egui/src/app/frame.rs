@@ -352,8 +352,7 @@ mod caption_focus_lifecycle_tests {
 
         pending(&mut app);
         app.apply_dock(craft::behavior::dock::Action::close(PanelKind::Text)).unwrap();
-        app.cancel_hidden_caption_text_focus();
-        assert!(app.ui.caption_text_focus.is_none(), "closing Text cancels its request");
+        assert!(app.ui.caption_text_focus.is_none(), "the close mutation cancels its request immediately");
         app.show_panel(PanelKind::Text);
         app.cancel_hidden_caption_text_focus();
         assert!(app.ui.caption_text_focus.is_none(), "restoring Text does not replay the closed request");
