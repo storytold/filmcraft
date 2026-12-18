@@ -404,7 +404,7 @@ mod tests {
     /// offset would land the first copy at the wrong playhead position (#6443 review).
     #[test]
     fn keyframe_paste_delta_is_measured_in_timeline_time() {
-        let mut app = demo_app();
+        let app = demo_app();
         let mut it = app.session.active_sequence().unwrap().video_tracks[0].items[0].clone();
         it.start = filmcraft_time::Tick::from_seconds_f64(10.0);
         it.source_in = filmcraft_time::Tick::from_seconds_f64(1.0);

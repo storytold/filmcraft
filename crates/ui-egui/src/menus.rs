@@ -864,18 +864,8 @@ fn route_command(
     if !app.engine_call && app.ui.focused == PanelKind::Script && crate::panels::script::history_enabled(app, id).is_some() {
         return crate::panels::script::execute(app, id, params);
     }
-    // Copy/Paste in Effect Controls act on the selected keyframes, from every entry point
-    // (menu, palette, automation invoke, shortcut): the lane's clipboard, not the clip under
-    // it (#6443). A text field holding the keyboard keeps its own Copy/Paste (the chord
-    // block above for Copy; the framework's field paste for Paste).
-    if app.ui.focused == PanelKind::EffectControls && !ctx.text_edit_focused() {
-        if id == "edit.copy" && !app.ui.keyframe_selection.is_empty() {
-            copy_selected_keyframes(app);
-            return Ok(json!({"copied": app.ui.keyframe_clipboard.len()}));
-        }
-        if matches!(id, "edit.paste" | "edit.pasteInsert") && !app.ui.keyframe_clipboard.is_empty() {
-            return paste_copied_keyframes(app);
-        }
+    if let Some(result) = route_effect_controls_clipboard(app, ctx, id) {
+        return result;
     }
     if app.ui.focused == PanelKind::Script && params.as_object().is_none_or(|map| map.is_empty()) && matches!(id, "edit.copy" | "edit.paste") {
         // An open row or label editor pastes its own text (its Copy is the text field's, above): the menu's click and
@@ -1509,6 +1499,24 @@ fn route_command(
         put_clip_names_on_system_clipboard(app, ctx);
     }
     r
+}
+
+// Copy/Paste in Effect Controls act on the selected keyframes, from every entry point
+// (menu, palette, automation invoke, shortcut): the lane's clipboard, not the clip under
+// it (#6443). A text field holding the keyboard keeps its own Copy/Paste (the chord
+// block above for Copy; the framework's field paste for Paste).
+fn route_effect_controls_clipboard(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str) -> Option<Result<Value, String>> {
+    if app.ui.focused != PanelKind::EffectControls || ctx.text_edit_focused() {
+        return None;
+    }
+    if id == "edit.copy" && !app.ui.keyframe_selection.is_empty() {
+        copy_selected_keyframes(app);
+        return Some(Ok(json!({"copied": app.ui.keyframe_clipboard.len()})));
+    }
+    if matches!(id, "edit.paste" | "edit.pasteInsert") && !app.ui.keyframe_clipboard.is_empty() {
+        return Some(paste_copied_keyframes(app));
+    }
+    None
 }
 
 // Keep the write outcome for apply_language, which runs when the in-memory preference takes
