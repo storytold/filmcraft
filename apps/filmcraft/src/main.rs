@@ -175,7 +175,18 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
 /// test child keeps its `--test-graphics-start <mode>` re-entry line, and ignores the tokens after
 /// it ([`probe::child_main`]).
 fn runnable_argv(internal: bool, argv: Vec<std::ffi::OsString>, launch: &launch_profile::Launch) -> Vec<std::ffi::OsString> {
-    if internal { argv } else { launch.leading_flags.iter().cloned().chain(launch.passthrough_args_with_launcher_separator()).collect() }
+    if internal {
+        return argv;
+    }
+    // The plain Linux tar launcher adds a separator even when the caller supplied one.
+    // Keep exactly the caller's separator in that case. Other packaged wrappers strip it
+    // before forwarding, and a direct launch already has its own argument list.
+    let tar_delimiter = cfg!(target_os = "linux")
+        && launch.has_launcher_separator()
+        && launch.passthrough_args.first().is_some_and(|arg| arg == "--")
+        && craft::nightly::canonical_profile_root(profile_root::APP_ID).is_ok_and(|root| launch.profile.root() == Some(root.as_path()));
+    let tail = if tar_delimiter { launch.passthrough_args.clone() } else { launch.passthrough_args_with_launcher_separator() };
+    launch.leading_flags.iter().cloned().chain(tail).collect()
 }
 
 fn nightly_cli_override_error(nightly: bool, launch: &Launch) -> Option<&'static str> {
@@ -842,6 +853,35 @@ fn local_offset(unix: i64) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn plain_tar_keeps_one_file_delimiter_and_all_literal_operands() {
+        use crate::build_flavor::BuildFlavor::NightlyV1;
+        use std::ffi::OsString;
+
+        let root = craft::nightly::canonical_profile_root(crate::profile_root::APP_ID).unwrap();
+        for (args, expected) in [
+            (vec!["--", "--version"], vec!["--version"]),
+            (vec!["--", "-V", "clip with spaces.mp4"], vec!["-V", "clip with spaces.mp4"]),
+            (vec!["--", "--", "--demo"], vec!["--", "--demo"]),
+            (vec!["cut.fcproj", "--", "other.mp4"], vec!["cut.fcproj", "--", "other.mp4"]),
+            (vec!["--"], vec![]),
+        ] {
+            let files = args.into_iter().map(OsString::from).collect::<Vec<_>>();
+            let argv = crate::launch_profile::launch_arguments(&root, &files);
+            let launch = crate::launch_profile::parse_startup(NightlyV1, argv.clone()).unwrap();
+            assert!(!launch.is_version_query());
+            let tail = super::runnable_argv(false, argv, &launch);
+            assert!(matches!(crate::args::parse(tail), Ok(crate::args::Cli::Run(l)) if l.files == expected));
+        }
+        // A packaged launcher already consumed the caller's delimiter. A file named
+        // "--" after its own separator must survive, even as the first operand.
+        let packaged = std::path::Path::new("/nightly-data/filmcraft-nightly/profile");
+        let argv = crate::launch_profile::launch_arguments(packaged, &[OsString::from("--")]);
+        let launch = crate::launch_profile::parse_startup(NightlyV1, argv.clone()).unwrap();
+        assert!(matches!(crate::args::parse(super::runnable_argv(false, argv, &launch)), Ok(crate::args::Cli::Run(l)) if l.files == ["--"]));
+    }
+
     /// A Launcher start hands `main` the profile's own tail: the raw argv (still holding
     /// `--launch-profile`/`--profile-root`) made `args::parse` exit 2 on every Nightly window.
     #[test]
