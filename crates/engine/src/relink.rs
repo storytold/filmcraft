@@ -21,7 +21,7 @@ use filmcraft_time::Tick;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::commands::{CommandSpec, always, bad, bool_p, str_p, u64_p};
+use crate::commands::{CommandSpec, always, bad, bool_p, str_p, target_items_p, u64_p};
 use crate::media_pool::OfflineChange;
 use crate::{EngineError, MediaPool, Result, Services, Session};
 
@@ -467,8 +467,10 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
             if p.cand.info.is_some() {
                 // The item's size is now the file's own. Clips that came from an interchange import
                 // while the file was missing still have an "auto" (NaN) anchor waiting for it:
-                // centre it in the real picture. Points that are numbers are not touched.
-                proj.resolve_placed_auto_points(|_| true, |source| source.id == p.item);
+                // centre it in the real picture. Points that are numbers are not touched, and
+                // neither are points measured in the frame: one still "auto" in a saved project
+                // renders where it always did, which resolving it with today's default would move.
+                proj.resolve_placed_anchors(|source| source.id == p.item);
             }
         }
         for (seq, clip, effect) in &stabilizers {
@@ -720,10 +722,7 @@ fn deletable_media(s: &Session, id: ItemId, path: &str) -> bool {
 
 /// `media.makeOffline {items?, deleteFiles?}`.
 pub fn make_offline(s: &mut Session, p: &Value) -> Result<Value> {
-    let items: Vec<ItemId> = match p.get("items").and_then(Value::as_array) {
-        Some(a) => a.iter().filter_map(Value::as_u64).map(ItemId).collect(),
-        None => u64_p(p, "item").map(|i| vec![ItemId(i)]).unwrap_or_else(|| s.state.project_selection.clone()),
-    };
+    let items = target_items_p(p, "media.makeOffline")?.unwrap_or_else(|| s.state.project_selection.clone());
     let files: Vec<(ItemId, String)> = items
         .iter()
         .filter_map(|i| match s.project.item(*i).and_then(|it| it.as_media()).map(|m| &m.media) {
