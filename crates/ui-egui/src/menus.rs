@@ -1427,17 +1427,22 @@ fn route_command(
     if filled_clipboard {
         put_clip_names_on_system_clipboard(app, ctx);
     }
-    if !app.engine_call && app.ui.mode == Mode::Edit && app.ui.focused == PanelKind::Timeline {
-        let announcement = match id {
-            "edit.undo" if r.as_ref().is_ok_and(|value| value["undone"].as_str().is_some()) => Some(tl!("Edit undone")),
-            "edit.redo" if r.as_ref().is_ok_and(|value| value["redone"].as_str().is_some()) => Some(tl!("Edit redone")),
-            _ => None,
-        };
-        if let Some(announcement) = announcement {
-            craft::ui::contract::announce(ctx, announcement, craft::ui::contract::Politeness::Polite);
-        }
-    }
+    announce_timeline_history_result(app, ctx, id, &r);
     r
+}
+
+fn announce_timeline_history_result(app: &FilmcraftApp, ctx: &egui::Context, id: &str, result: &Result<Value, String>) {
+    if app.engine_call || app.ui.mode != Mode::Edit || app.ui.focused != PanelKind::Timeline {
+        return;
+    }
+    let announcement = match id {
+        "edit.undo" if result.as_ref().is_ok_and(|value| value["undone"].as_str().is_some()) => Some(tl!("Edit undone")),
+        "edit.redo" if result.as_ref().is_ok_and(|value| value["redone"].as_str().is_some()) => Some(tl!("Edit redone")),
+        _ => None,
+    };
+    if let Some(announcement) = announcement {
+        craft::ui::contract::announce(ctx, announcement, craft::ui::contract::Politeness::Polite);
+    }
 }
 
 // Keep the write outcome for apply_language, which runs when the in-memory preference takes
