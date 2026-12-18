@@ -566,7 +566,6 @@ mod tests {
         crate::i18n::set_lang(&ctx, fr);
         assert_eq!(crate::i18n::t("Channel Mix"), "Mixage des canaux", "sanity check: Channel Mix is a French catalog key");
         assert_eq!(crate::i18n::t("Clone"), "Cloner", "sanity check: Clone is a French catalog key");
-        assert_eq!(crate::i18n::t("Clip Inset"), "Clip Inset", "Clip Inset falls back to its English key until translated");
 
         let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
         let rect = Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(400.0, 600.0));
@@ -587,6 +586,8 @@ mod tests {
         ] {
             assert_eq!(count(&mut app, query, key), 1, "in French, query `{query}` must find `{key}` exactly once");
         }
+        let localized = crate::i18n::t("Clip Inset");
+        assert_eq!(count(&mut app, localized, "effects.item.spacer"), 1, "the localized Clip Inset label must find the effect");
         assert_eq!(count(&mut app, "Color Mixer", "effects.item.channel_mixer_a"), 0, "in French, `Color Mixer` must not show the audio Channel Mixer");
     }
 
