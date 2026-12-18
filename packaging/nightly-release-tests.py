@@ -364,14 +364,15 @@ class TrustedSourcePreparation(unittest.TestCase):
     def test_sonar_classifies_only_the_exact_packaging_fixture_runners(self):
         source = (ROOT / "sonar-project.properties").read_text()
         self.assertEqual(re.findall(r"(?m)^sonar.sources=(.*)$", source), ["."])
-        self.assertEqual(re.findall(r"(?m)^sonar.tests=(.*)$", source), ["packaging"])
+        self.assertEqual(re.findall(r"(?m)^sonar.tests=(.*)$", source), ["packaging,apps/filmcraft-web/tests"])
         inclusions = re.findall(r"(?m)^sonar.test.inclusions=(.*)$", source)
         self.assertEqual(len(inclusions), 1)
         entries = inclusions[0].split(",")
         expected = {"packaging/nightly-tests.py", "packaging/nightly-archive-tests.py",
                     "packaging/macos/nightly_plist_tests.py", "packaging/macos/nightly_sign_tests.py",
                     "packaging/windows/nightly-package-tests.ps1",
-                    "packaging/windows/nightly-signing-tests.ps1", "packaging/nightly-release-tests.py"}
+                    "packaging/windows/nightly-signing-tests.ps1", "packaging/nightly-release-tests.py",
+                    "apps/filmcraft-web/tests/smoke.mjs"}
         self.assertEqual(set(entries), expected, "classify exact fixtures, never production helpers or wildcard scope")
         self.assertEqual(len(entries), len(expected), "duplicate fixture classification")
 

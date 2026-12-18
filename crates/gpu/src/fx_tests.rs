@@ -440,7 +440,7 @@ fn gpu_effect_stage_compiler_failure_falls_back_to_cpu() {
         width: 64,
         height: 32,
         layers: vec![PlanLayer {
-            fx: Some(Arc::new(LayerFx { size: (64, 32), decimation: 1, ops })),
+            fx: Some(Arc::new(LayerFx { size: (64, 32), decimation: 1, turns: 0, ops })),
             ..PlanLayer::new(ramp_layer(64, 32, 2), Affine::IDENTITY, 1.0, Blend::Normal)
         }],
     };

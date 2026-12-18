@@ -75,7 +75,8 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     let channel = display.is_channel();
     // the GPU compositor's output is opaque, so the Transparency Grid takes the CPU frames
     let grid = mv.transparency_grid && !channel;
-    let use_gpu = which == Which::Program && app.gpu.is_some() && !channel && !grid && !crate::panels::menu_commands::software_renderer(app);
+    let use_gpu = monitor_view::uses_gpu_compositor(app, which, mv);
+    let res = monitor_view::compositor_resolution(res, use_gpu);
     // A timeline scrub stops the clock. Track only drags that change the
     // requested picture, leaving unrelated pointer gestures at paused quality.
     let dragging = !playing && ctx.input(|i| i.pointer.primary_down() && i.pointer.is_decidedly_dragging());
@@ -83,7 +84,7 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     let previous = rt.last_picture.replace((frame, rev));
     rt.editing_picture = dragging && (rt.editing_picture || previous.is_some_and(|last| last != (frame, rev)));
     let editing = rt.editing_picture;
-    let auto = res == crate::state::PlaybackRes::Auto && !use_gpu && !mv.high_quality;
+    let auto = res == crate::state::PlaybackRes::Auto && !mv.high_quality;
     let meter = if which == Which::Program { &mut app.playback.meter } else { &mut app.source_playback.clock.meter };
     let pressure = editing || (auto && playing && mv.cpu_preview == craft_preview_policy::Mode::Adaptive && meter.adaptive_pressure());
     let limit = mv.cpu_preview.scale_limit(auto, playing || editing, pressure);
@@ -211,7 +212,6 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
         geometry::{SnapOptions, SnapTargets},
         kurbo::{Point, Rect as DocRect},
     };
-    use craft::theme::variant::{Emphasis, Tone};
     use craft::ui::canvas::{
         AppPaint, Canvas, HandTool, NavigationOptions, RasterDisplay, Rulers, Snap, ToolHost, ViewCommands, ViewFit, WheelScheme, canvas_space, tool_pass,
     };
@@ -303,11 +303,6 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
         runtime_mut(app, which).drag_tool.payload = payload;
     }
     let path = if which == Which::Program && !reference && !cinema && !armed { crate::panels::motion_path::path(app) } else { None };
-    let dot = (which == Which::Program && !reference && !cinema && app.program_playing()).then_some(if app.playback.meter.counts().1 > 0 {
-        Tone::Warn
-    } else {
-        Tone::Good
-    });
     let mut hosted = None;
     let mut background = false;
     let mut source_double_click = false;
@@ -387,19 +382,6 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             raster.show_at(ui, body.rect);
             for (rect, id) in path_keys {
                 crate::automation::access_region(ui, &id, rect, "motion path keyframe");
-            }
-            if let Some(tone) = dot {
-                use craft::ui::contract::Gap;
-                use craft::ui::display::Badge;
-                use craft::ui::style::Variant;
-                let label = if tone == Tone::Warn { tl!("Dropping frames") } else { tl!("Playing in time") };
-                // In the picture area's top start corner, where production's drop dot stood; the badge keeps its words,
-                // so its colour is not the only signal.
-                Stack::new().fill().pad(Pad::Control).show_at(ui, body.rect, |ui, _| {
-                    Row::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| {
-                        Badge::new(label).variant(Variant::look(Emphasis::Soft, tone)).show(ui);
-                    });
-                });
             }
             if mv.safe_margins && !reference && !cinema {
                 SafeMargins::new(tl!("Safe Margins")).cross().show_at(ui, body.rect);

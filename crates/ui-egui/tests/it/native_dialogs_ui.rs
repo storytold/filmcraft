@@ -6,7 +6,7 @@ use std::sync::{Arc, mpsc::channel};
 use crate::support::{Drive, builder, demo_session, driver, start};
 use craft::host::{PickKind, Picked, ScriptedFiles};
 use craft::window::system::NoWindows;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use filmcraft_ui_egui::{
     FilmcraftApp,
     framework::{HostServices, install_headless_with},
@@ -354,6 +354,40 @@ fn attach_proxies_for_several_clips_pairs_the_picked_files_by_name() {
         let attached = d.app().session.project.item(filmcraft_engine::project::ItemId(*id)).and_then(|i| i.as_media()).and_then(|m| m.proxy.clone());
         assert_eq!(attached, Some(filmcraft_engine::project::MediaRef::File { path: proxy.to_string_lossy().into_owned() }), "clip {id}");
     }
+}
+
+#[test]
+fn attach_proxies_reports_the_unused_numbered_copy_and_undo_restores_all_three() {
+    let mut d = Driver::new();
+    let dir = fresh_dir("attach-proxies-extra");
+    let extra = dir.path().join("P1031575_Proxy 2.wav");
+    write_wav(&extra);
+    let mut picked = vec![extra];
+    let mut ids = Vec::new();
+    for name in ["P1031574", "P1031575", "P1031576"] {
+        let source = dir.path().join(format!("{name}.wav"));
+        let proxy = dir.path().join(format!("{name}_Proxy.wav"));
+        write_wav(&source);
+        write_wav(&proxy);
+        ids.push(d.exec("file.import", json!({"paths":[source]}))["items"][0].as_u64().unwrap());
+        picked.push(proxy);
+    }
+    d.exec("project.select", json!({"items":ids}));
+    d.ok("ui.menu.invoke", json!({"id":"media.attachProxies"}));
+    d.frames(2);
+    d.answer(Picked::Paths(picked.clone()));
+    let proxy = |d: &mut Driver, id| d.app().session.project.item(filmcraft_engine::project::ItemId(id)).unwrap().as_media().unwrap().proxy.clone();
+    for (&id, path) in ids.iter().zip(&picked[1..]) {
+        assert_eq!(proxy(&mut d, id), Some(filmcraft_engine::project::MediaRef::File { path: path.to_string_lossy().into_owned() }));
+    }
+    assert!(d.harness.query_all_by_label("Attached proxies to 3 of 3 clips").any(|node| !node.accesskit_node().is_hidden()));
+    let warning = format!("Unused proxy: {}", picked[0].display());
+    assert!(!d.harness.get_by_label(&warning).accesskit_node().is_hidden());
+    d.harness.get_by_role_and_label(egui::accesskit::Role::Button, "Close").click();
+    d.frames(3);
+    assert!(d.harness.query_by_label(&warning).is_none());
+    d.exec("edit.undo", json!({}));
+    assert!(ids.iter().all(|&id| proxy(&mut d, id).is_none()));
 }
 
 /// Attach Proxies' pick answered after another project replaced the one it was opened for runs

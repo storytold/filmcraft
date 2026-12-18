@@ -56,7 +56,7 @@ pub struct DeEsser {
 
 impl DeEsser {
     pub const PARAMS: &'static [ParamSpec] = &[
-        ParamSpec::log("frequency", "Frequency", 2000.0, 12000.0, 6000.0, Unit::Hertz),
+        ParamSpec::log("frequency", "Frequency", 2000.0, 12000.0, 5000.0, Unit::Hertz),
         ParamSpec::new("threshold", "Threshold", -40.0, 0.0, -12.0, Unit::Decibels),
         ParamSpec::new("reduction", "Max Reduction", 0.0, 24.0, 8.0, Unit::Decibels),
     ];
