@@ -728,6 +728,20 @@ impl MediaPool {
         }
     }
 
+    /// Like [`Self::follow`], but a path the project has not stored yet resolves against
+    /// `document` without registering it in the stored-path table. Existing bindings stay
+    /// unchanged until the import commits.
+    pub fn follow_in_document(&self, path: &str, document: &str) -> Result<String, crate::doc_path::NotFollowed> {
+        if cfg!(target_arch = "wasm32") {
+            return Ok(path.to_string());
+        }
+        let stored = self.stored.read().unwrap_or_else(PoisonError::into_inner);
+        match stored.get(path) {
+            Some(saved) => crate::doc_path::resolve(path, saved.as_deref()),
+            None => crate::doc_path::resolve(path, Some(std::path::Path::new(document))),
+        }
+    }
+
     /// [`Self::follow`] as a media error (a refused path is a missing file).
     fn follow_media(&self, path: &str) -> Result<String, MediaError> {
         self.follow(path).map_err(|why| MediaError::Offline(format!("{path} is not opened: {why}")))

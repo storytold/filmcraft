@@ -671,10 +671,13 @@ pub enum Event {
 }
 
 /// The paths of a deferred `file.import` batch that already completed, so a retry with the same
-/// `importId` returns their result without importing them again.
+/// `importId` returns their result without importing them again. Bound to the original ordered
+/// paths and effective import options: a changed request needs a new `importId`.
 pub(crate) struct ImportProgress {
     pub(crate) epoch: u64,
     pub(crate) bin: Option<u64>,
+    pub(crate) request: crate::commands::ImportRequest,
+    pub(crate) timeline_changed: bool,
     pub(crate) completed: std::collections::HashMap<(String, usize), Value>,
     pub(crate) post_errors: Vec<String>,
     pub(crate) ingest: Value,
@@ -1274,6 +1277,22 @@ impl Session {
             self.item_lifetimes.insert(id, self.item_lifetime_seq);
         }
         self.note_caption_track_lifetimes(before);
+    }
+
+    /// Refresh the saved lifetime of a completed import item after a media job replaces it, so a
+    /// retry with the same `importId` still accepts it.
+    pub(crate) fn refresh_import_lifetimes(&mut self, item: filmcraft_project::ItemId) {
+        let lifetime = self.item_lifetime(item);
+        let key = item.0.to_string();
+        for progress in self.import_progress.values_mut() {
+            for part in progress.completed.values_mut() {
+                if let Some(lifetimes) = part.get_mut("lifetimes").and_then(Value::as_object_mut)
+                    && lifetimes.contains_key(&key)
+                {
+                    lifetimes.insert(key.clone(), serde_json::json!(lifetime));
+                }
+            }
+        }
     }
 
     pub fn abandon_interchange_preflight_for(&mut self, owner: &str) {

@@ -210,15 +210,17 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>, epoch: u
                 } else {
                     crate::recovery::keep_media(&path, &f);
                 }
+                paths.push(json!(path));
             }
             Err(e) => {
                 if !dispatched {
                     fs::release_blob(&path, blob_id);
+                } else {
+                    paths.push(json!(path));
                 }
                 errors.push(json!(e));
             }
         }
-        paths.push(json!(path));
         if stale {
             if index + 1 < total {
                 errors.push(json!("Nothing imported: another project opened meanwhile (remaining files skipped)"));

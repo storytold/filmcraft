@@ -830,6 +830,7 @@ fn replace_media(s: &mut Session, outs: &[JobOutput]) -> Result<()> {
     for o in outs {
         let q = json!({"item": o.item.0, "path": o.path, "force": true, "relinkOthers": false});
         crate::relink::relink(s, &q)?;
+        s.refresh_import_lifetimes(o.item);
     }
     Ok(())
 }

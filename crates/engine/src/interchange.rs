@@ -190,12 +190,11 @@ pub(crate) fn prepare_import(s: &mut Session, path: &str, bytes: &[u8], format: 
             paths.push(mpath.clone());
         }
     }
-    s.media.add_stored_paths(paths.iter().cloned(), Some(path));
     for mpath in paths {
         if opened.contains_key(&mpath) {
             continue;
         }
-        let outcome = match s.media.follow(&mpath) {
+        let outcome = match s.media.follow_in_document(&mpath, path) {
             Ok(file) => {
                 // Only a file that won't open is offline: one whose identity is still loading (the
                 // browser) is linked all the same, its identity unknown until the file is next read.
@@ -285,7 +284,9 @@ fn import_prepared_into(s: &mut Session, path: &str, prepared: PreparedImport, b
             })
             .collect();
         // The document's media was opened above; the embedded audio only now exists, so it opens here.
-        media.add_stored_paths(new_media.iter().map(|(_, p)| p.clone()).filter(|p| !opened.contains_key(p)), Some(path));
+        // Register every new media path now that the import commits; preflight did not touch the
+        // live stored-path table.
+        media.add_stored_paths(new_media.iter().map(|(_, p)| p.clone()), Some(path));
         let mut linked = BTreeMap::new();
         let mut offline = Vec::new();
         // Link media: each new file-backed item that opened, through the host's reader as a direct
