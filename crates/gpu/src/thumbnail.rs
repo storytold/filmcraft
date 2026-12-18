@@ -325,9 +325,9 @@ mod tests {
             let expected = filmcraft_render::plan::execute_cpu(&reference).over_black_with_alpha_rgba8();
             let actual = posters.render(&partial).expect("translated poster").2;
             assert_eq!(actual.len(), expected.len());
-            assert!(actual.chunks_exact(4).zip(expected.chunks_exact(4)).all(|(a, b)| a[3].abs_diff(b[3]) <= 1));
+            assert!(actual.as_chunks::<4>().0.iter().zip(expected.as_chunks::<4>().0).all(|(a, b)| a[3].abs_diff(b[3]) <= 1));
             gpu.composite(&partial);
-            assert!(gpu.read_output().unwrap().2.chunks_exact(4).all(|p| p[3] == 255));
+            assert!(gpu.read_output().unwrap().2.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
 
             assert!(thumbnails.render(&frame, 2).is_none());
             for (matrix, range, transfer) in [
