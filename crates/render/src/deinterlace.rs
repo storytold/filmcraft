@@ -636,7 +636,7 @@ fn edge_value<T: Sample>(a: &[T], b: &[T], g: Geo, x: usize, c: usize, shift: is
 /// The shift of the edge through pixel `x` between rows `a` and `b`: the one with the least summed
 /// difference over three columns; a tie keeps the vertical, then the smaller shift. `cost` scores
 /// one pair of source columns `(upper, lower)`.
-fn edge_shift_with<T: Sample>(a: &[T], b: &[T], g: Geo, x: usize, cost: impl Fn(usize, usize) -> f32) -> isize {
+fn edge_shift_with(g: Geo, x: usize, cost: impl Fn(usize, usize) -> f32) -> isize {
     let col = |i: isize| i.clamp(0, g.w as isize - 1) as usize;
     let score = |d: isize| -> f32 {
         (-1..=1isize)
@@ -660,7 +660,7 @@ fn edge_shift_with<T: Sample>(a: &[T], b: &[T], g: Geo, x: usize, cost: impl Fn(
 
 /// The edge shift of an opaque (or non-straight) plane: raw colour differences only.
 fn edge_shift<T: Sample>(a: &[T], b: &[T], g: Geo, x: usize) -> isize {
-    edge_shift_with(a, b, g, x, |xa, xb| {
+    edge_shift_with(g, x, |xa, xb| {
         let (ia, ib) = (xa * g.ch, xb * g.ch);
         (0..g.cost_ch).map(|c| (a[ia + c].get() - b[ib + c].get()).abs()).sum::<f32>()
     })
@@ -669,7 +669,7 @@ fn edge_shift<T: Sample>(a: &[T], b: &[T], g: Geo, x: usize) -> isize {
 /// The edge shift of straight-alpha RGBA: hidden colour (alpha 0) contributes nothing, colour is
 /// compared premultiplied by alpha, and the alpha matte itself counts as a difference.
 fn edge_shift_straight<T: Sample>(a: &[T], b: &[T], g: Geo, x: usize) -> isize {
-    edge_shift_with(a, b, g, x, |xa, xb| {
+    edge_shift_with(g, x, |xa, xb| {
         let (ia, ib) = (xa * g.ch, xb * g.ch);
         let (aa, ab) = (a[ia + 3].get() / g.max, b[ib + 3].get() / g.max);
         let alpha = (a[ia + 3].get() - b[ib + 3].get()).abs();
@@ -679,7 +679,7 @@ fn edge_shift_straight<T: Sample>(a: &[T], b: &[T], g: Geo, x: usize) -> isize {
 
 /// The edge shift of a straight-alpha planar colour plane, with the alpha matte on the same grid.
 fn edge_shift_alpha<T: Sample>(a: &[T], b: &[T], g: Geo, ar: &[f32], br: &[f32], x: usize) -> isize {
-    edge_shift_with(a, b, g, x, |xa, xb| {
+    edge_shift_with(g, x, |xa, xb| {
         let (ia, ib) = (xa * g.ch, xb * g.ch);
         let (aa, ab) = (ar[xa] / g.max, br[xb] / g.max);
         let alpha = (ar[xa] - br[xb]).abs();
@@ -1136,18 +1136,18 @@ fn resampled_alpha(alpha: &[f32], luma: (usize, usize), plane: (usize, usize), s
     out
 }
 
+/// The alpha-aware inputs of [`rebuild_alpha_aware`].
+struct AlphaAware<'a> {
+    weights: Option<&'a [f32]>,
+    alpha: &'a [f32],
+    neutral: f32,
+    shifts: Option<&'a [isize]>,
+}
+
 /// [`rebuild`] for a straight-alpha planar YUV colour plane: interpolation weights colour by the
 /// alpha matte on the matching grid, and kept rows stay byte-for-byte as they were.
-fn rebuild_alpha_aware<T: Sample>(
-    planes: &Planes<'_, T>,
-    g: Geo,
-    mode: Mode,
-    keep: Field,
-    weights: Option<&[f32]>,
-    alpha: &[f32],
-    neutral: f32,
-    shifts: Option<&[isize]>,
-) -> Vec<T> {
+fn rebuild_alpha_aware<T: Sample>(planes: &Planes<'_, T>, g: Geo, mode: Mode, keep: Field, aware: AlphaAware<'_>) -> Vec<T> {
+    let AlphaAware { weights, alpha, neutral, shifts } = aware;
     let rl = g.row_len();
     let mut out = vec![T::put(0.0, g.max); g.len()];
     if rl == 0 {
@@ -1315,7 +1315,7 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
     let rebuild_plane = |i: usize, geo: Geo, wgt: Option<&[f32]>, alpha: Option<&[f32]>, neutral: f32, shifts: Option<&[isize]>| -> Arc<Vec<T>> {
         let p = plane(i);
         Arc::new(match alpha {
-            Some(alpha) => rebuild_alpha_aware(&p, geo, mode, s.keep, wgt, alpha, neutral, shifts),
+            Some(alpha) => rebuild_alpha_aware(&p, geo, mode, s.keep, AlphaAware { weights: wgt, alpha, neutral, shifts }),
             None => rebuild(&p, geo, mode, s.keep, wgt, shifts),
         })
     };
