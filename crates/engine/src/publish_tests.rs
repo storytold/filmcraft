@@ -52,12 +52,13 @@ impl Fake {
     }
 
     fn client(&self) -> ClientConfig {
-        ClientConfig {
-            client_id: CLIENT_ID.into(),
-            client_secret: "test-secret".into(),
-            auth_uri: "https://accounts.google.com/o/oauth2/auth".into(),
-            token_uri: format!("{}/token", self.base),
-        }
+        let file = json!({"installed": {
+            "client_id": CLIENT_ID, "client_secret": "test-secret",
+            "auth_uri": "https://accounts.google.com/o/oauth2/auth", "token_uri": "https://oauth2.googleapis.com/token",
+        }});
+        let mut client = ClientConfig::from_google_json(file.to_string().as_bytes()).unwrap();
+        client.token_uri = format!("{}/token", self.base);
+        client
     }
 }
 

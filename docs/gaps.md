@@ -411,7 +411,7 @@ platforms** G4, G9, G17; **performance** G16; **ecosystem** G11; **measurement**
 ## G21. Publishing: YouTube only, off by default
 
 - **There:** with the `publish` feature, Export uploads to YouTube (video or Short, private by
-  default), resuming after a dropped connection (`crates/publish`, `publish.youtube.*`, #2626).
+  default), resuming after a dropped connection (`craft-publish`, `publish.youtube.*`, #2626).
 - **Missing:** the feature is off by default and each user needs their own Google Cloud OAuth
   client; no other platform (TikTok, Vimeo, Instagram…); no upload from the export queue; an
   upload interrupted by quitting starts again; signing out doesn't revoke the token at Google;

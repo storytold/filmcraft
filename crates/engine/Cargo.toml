@@ -18,7 +18,7 @@ speech-download = ["craft-asr/download"]
 # Natural voices for Text to Speech: Kokoro-82M on candle (CPU) and their download.
 neural-voices = ["filmcraft-tts/kokoro", "filmcraft-tts/download", "speech-download"]
 # Publishing to YouTube over HTTPS (Google sign-in and uploads, #2626).
-publish = ["filmcraft-publish/net"]
+publish = ["craft-publish/net"]
 
 [dependencies]
 # `control`: the agent settings saved in the preferences (`integrations`); no UI and no network, every target.
@@ -42,7 +42,7 @@ filmcraft-interchange = { workspace = true }
 filmcraft-captions = { workspace = true }
 craft-asr = { workspace = true }
 filmcraft-tts = { workspace = true }
-filmcraft-publish = { workspace = true }
+craft-publish = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -70,7 +70,7 @@ tempfile = "3"
 filmcraft-audio-dsp = { workspace = true, features = ["test-util"] }
 rayon = { workspace = true }
 # The publishing tests talk HTTP to a local fake Google, which checks PKCE.
-filmcraft-publish = { workspace = true, features = ["net"] }
+craft-publish = { workspace = true, features = ["net"] }
 base64 = "0.23"
 sha2 = "0.10"
 filmcraft-dng = { workspace = true, features = ["writer"] }

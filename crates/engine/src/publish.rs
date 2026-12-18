@@ -1,5 +1,5 @@
 //! Publishing to YouTube (storytold/filmcraft#2626): the OAuth client, the signed-in account, and
-//! uploads as background jobs. The protocol work is in `filmcraft-publish`.
+//! uploads as background jobs. The protocol work is in `craft-publish`.
 //!
 //! | Command | What it does |
 //! |---|---|
@@ -20,11 +20,11 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use craft_publish::http::{AVAILABLE, Transport, default_transport};
+use craft_publish::oauth::{self, ClientConfig};
+use craft_publish::youtube::{Privacy, UPLOAD_SCOPE, UploadSession, Uploader, VideoMetadata};
+use craft_publish::{Control, PublishError};
 use filmcraft_export::Progress;
-use filmcraft_publish::http::{AVAILABLE, Transport, default_transport};
-use filmcraft_publish::oauth::{self, ClientConfig};
-use filmcraft_publish::youtube::{Privacy, UPLOAD_SCOPE, UploadSession, Uploader, VideoMetadata};
-use filmcraft_publish::{Control, PublishError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -34,6 +34,8 @@ use crate::{EngineError, Result, Session};
 
 const CLIENT_FILE: &str = "youtube-client.json";
 const ACCOUNT_FILE: &str = "youtube-account.json";
+/// Names the app to Google.
+const USER_AGENT: &str = concat!("FilmCraft/", env!("CARGO_PKG_VERSION"));
 const MAX_CLIENT_FILE: u64 = 64 * 1024;
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 /// The access token is refreshed this long before Google says it expires.
@@ -235,7 +237,7 @@ fn start_sign_in(_: &mut Session, cmd: &str, _: ClientConfig, _: PathBuf, _: Dur
 
 #[cfg(not(target_family = "wasm"))]
 fn start_sign_in(s: &mut Session, cmd: &str, client: ClientConfig, dir: PathBuf, timeout: Duration, wait: bool) -> Result<Value> {
-    let (sign_in, loopback) = oauth::SignIn::start(&client, UPLOAD_SCOPE).map_err(|e| bad(cmd, e.to_string()))?;
+    let (sign_in, loopback) = oauth::SignIn::start(&client, UPLOAD_SCOPE, "FilmCraft").map_err(|e| bad(cmd, e.to_string()))?;
     let url = sign_in.url.clone();
     s.events.push(crate::Event::OpenUrl(url.clone()));
     let job = new_job(s, "Signing in to YouTube".into());
@@ -247,7 +249,7 @@ fn start_sign_in(s: &mut Session, cmd: &str, client: ClientConfig, dir: PathBuf,
         let r = (|| -> std::result::Result<(), PublishError> {
             let code = loopback.wait(&sign_in, &prog.cancel, timeout)?;
             set_status(&prog, "Signing in");
-            let transport = default_transport().ok_or_else(|| PublishError::Config("this build can't publish".into()))?;
+            let transport = default_transport(USER_AGENT).ok_or_else(|| PublishError::Config("this build can't publish".into()))?;
             let tokens = sign_in.exchange(&*transport, &client, &code)?;
             if !tokens.grants(UPLOAD_SCOPE) {
                 return Err(PublishError::SignIn("YouTube uploads weren't allowed: sign in again and keep that box ticked".into()));
@@ -383,7 +385,7 @@ impl Upload {
         let size = video_size(&path)?;
         prog.total.store(size, Ordering::Relaxed);
         set_status(prog, "Starting the upload");
-        let transport = default_transport().ok_or_else(|| PublishError::Config("this build can't publish".into()))?;
+        let transport = default_transport(USER_AGENT).ok_or_else(|| PublishError::Config("this build can't publish".into()))?;
         let transport = &*transport;
         let mut control = JobControl { prog };
         let mut token = self.access_token(transport, false)?;
