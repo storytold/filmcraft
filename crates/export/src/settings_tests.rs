@@ -65,6 +65,20 @@ fn required_link_rejects_unverified_pictures_but_preserves_audio() {
         assert!(dir.0.read_dir().unwrap().next().is_none(), "{format:?} published an unverified picture");
         assert!(matches!(result, Err(ExportError::Unsupported(reason)) if reason.contains("linked composition")));
     }
+    // A source transcode may request ordinary GPU rendering. Its internal
+    // exemption must never follow a saved preset into a Program export.
+    register_linked_renderer_pool(|_| panic!("source transcode acquired Program renderers"));
+    let source =
+        ExportSettings { format: Format::Gif, path: dir.path("source.gif"), source_only: true, gpu_rendering: GpuRendering::Auto, ..Default::default() };
+    export(&project, seq, &source, &sources, &Progress::default()).unwrap();
+    let mut preset = serde_json::to_value(&source).unwrap();
+    preset["sourceOnly"] = true.into();
+    preset["path"] = dir.path("program.gif").into();
+    let program = serde_json::from_value(preset).unwrap();
+    let result = export(&project, seq, &program, &sources, &Progress::default());
+    assert!(matches!(result, Err(ExportError::Unsupported(reason)) if reason.contains("linked composition")));
+    assert!(!Path::new(&dir.path("program.gif")).exists());
+
     let report = run(Format::Wav, "audio.wav").unwrap();
     let audio = std::fs::read(dir.path("audio.wav")).unwrap();
     assert_eq!(report.bytes, audio.len() as u64);

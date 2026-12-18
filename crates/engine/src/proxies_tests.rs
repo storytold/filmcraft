@@ -887,6 +887,36 @@ fn proxy_made(s: &mut Session, item: ItemId) -> ((u32, u32), Option<(u32, u32)>,
     ((v.width, v.height), info.audio().map(|a| (a.channels, a.sample_rate)), frame.to_rgba8())
 }
 
+#[test]
+fn required_link_keeps_proxy_source_only() {
+    // The host's Program requirement lasts until process exit.
+    const CHILD: &str = "FILMCRAFT_TEST_LINKED_PROXY";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "proxies_tests::required_link_keeps_proxy_source_only", "--nocapture"])
+            .env_remove("FILMCRAFT_LINK_EXPORT")
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+
+    let root = temp_root("linked-proxy");
+    let a = root.join("a.mov");
+    make_movie(&a, DemoScene::Aurora, W, H, 12);
+    let make_proxy = || {
+        let (mut s, items, _) = session_with(&[&a]);
+        proxy_made(&mut s, items[0])
+    };
+    let reference = make_proxy();
+    filmcraft_export::require_linked_composition();
+    let linked = make_proxy();
+    assert_eq!(linked.0, reference.0);
+    assert_eq!(linked.1, reference.1);
+    assert!(linked.2 == reference.2, "the Program foreground changed source pixels");
+}
+
 /// A project can store another description of a file than the file it reads: a file replaced
 /// while its project was closed is read anew when the project opens, and that read records the
 /// file but keeps what the project stored of it. A proxy is made from the file it encodes, as the

@@ -321,11 +321,9 @@ pub fn register_linked_renderer_pool(factory: LinkedPoolFactory) {
     let _ = LINKED_POOL.set(factory);
 }
 
-pub(crate) fn linked_renderers(count: usize) -> Option<Vec<Box<dyn FrameRenderer>>> {
-    if !crate::linked_composition_required() {
-        return None;
-    }
-    LINKED_POOL.get().map(|create| create(count))
+/// A required Program foreground cannot use the ordinary source renderer as a fallback.
+pub(crate) fn linked_renderers(count: usize) -> Vec<Box<dyn FrameRenderer>> {
+    LINKED_POOL.get().map_or_else(Vec::new, |create| create(count))
 }
 
 /// Builds the frame renderer for one export, or `None` when this host cannot (no adapter).

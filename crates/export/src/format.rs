@@ -434,6 +434,10 @@ pub struct ExportSettings {
     /// Generated names must claim each file at creation, including numbered stills and MXF audio.
     #[serde(skip)]
     pub exclusive_output: bool,
+    /// Internal transcodes of a single source bypass the Program foreground.
+    /// Presets and automation cannot opt Program exports out of a required composition.
+    #[serde(skip)]
+    pub source_only: bool,
 }
 
 /// Colour description of the encoded stream (ITU-T H.273 code points).
@@ -542,6 +546,7 @@ impl Default for ExportSettings {
             sink: None,
             output_file: None,
             exclusive_output: false,
+            source_only: false,
         }
     }
 }
@@ -558,6 +563,10 @@ fn default_qp() -> Option<u32> {
 }
 
 impl ExportSettings {
+    pub(crate) fn requires_linked_composition(&self) -> bool {
+        !self.source_only && crate::linked_composition_required()
+    }
+
     fn validate_audio_settings(&self) -> Result<()> {
         if self.audio.sample_rate.is_some_and(|rate| rate == 0 || rate > 384_000) {
             return Err(ExportError::Unsupported("output sample rate must be between 1 and 384000 Hz".into()));
@@ -636,7 +645,7 @@ impl ExportSettings {
     pub fn validate(&self) -> Result<()> {
         // Only the stepped exporter verifies the composition on every picture.
         // Reject unverified writers before the command reserves any output files.
-        if self.has_video() && !crate::stepped(self.format) && crate::linked_composition_required() {
+        if self.has_video() && !crate::stepped(self.format) && self.requires_linked_composition() {
             return Err(ExportError::Unsupported(format!("{} cannot include the required linked composition", self.format.label())));
         }
         if let Some(range) = self.range {

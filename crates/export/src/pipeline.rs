@@ -197,6 +197,7 @@ pub(crate) struct Pipeline {
     /// The registered frame renderers (GPU compositors) when the setting allows and factories
     /// provide them; pooled because `frame` runs on several export threads at once.
     renderer: Option<RendererPool>,
+    linked: bool,
     pub seq: ItemId,
     /// Output frame rate (frame `f` is at `rate.tick_of(f)`).
     pub rate: FrameRate,
@@ -238,7 +239,7 @@ impl Drop for Pipeline {
         // most of a short part's setup); a standalone export frees them with the rest.
         if let Some(pool) = self.renderer.take()
             && !self.trim_pool
-            && !crate::linked_composition_required()
+            && !self.linked
             && !pool.failed.load(std::sync::atomic::Ordering::SeqCst)
         {
             keep_idle_renderers(std::mem::take(&mut *pool.renderers.lock().unwrap_or_else(std::sync::PoisonError::into_inner)));
@@ -294,13 +295,14 @@ impl Pipeline {
         } else {
             None
         };
+        let linked = settings.requires_linked_composition();
         let renderer = if settings.gpu_rendering == GpuRendering::Off {
             None
         } else {
             // Four renderers: as fast as one per worker (measured on 16 threads, where more only
             // contend for memory bandwidth in the read-back), with a quarter of the GPU memory.
             let count = rayon::current_num_threads().clamp(2, 4);
-            let list = crate::registry::linked_renderers(count).unwrap_or_else(|| std::iter::from_fn(take_frame_renderer).take(count).collect());
+            let list = if linked { crate::registry::linked_renderers(count) } else { std::iter::from_fn(take_frame_renderer).take(count).collect() };
             RendererPool::new(list)
         };
         // Placement in integer pixels needs no linear-light interpolation.
@@ -319,6 +321,7 @@ impl Pipeline {
         .then_some(render_size);
         Ok(Pipeline {
             renderer,
+            linked,
             seq_rate: q.settings.frame_rate,
             start_tc: q.start_timecode,
             drop_frame: q.settings.drop_frame,
@@ -350,9 +353,7 @@ impl Pipeline {
             && self.h.is_multiple_of(2)
             && !self.effects.video_limiter.enabled
             && self.renderer.as_ref().is_some_and(|pool| {
-                pool.yuv420
-                    && (!filmcraft_render::plan::is_cpu_frame(&self.project, self.seq, self.rate.tick_of(f), self.opts, pool.caps)
-                        || crate::linked_composition_required())
+                pool.yuv420 && (!filmcraft_render::plan::is_cpu_frame(&self.project, self.seq, self.rate.tick_of(f), self.opts, pool.caps) || self.linked)
             })
     }
 

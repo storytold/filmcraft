@@ -243,6 +243,7 @@ fn transcode_with_file(
         quality: 85,
         bitrate_kbps,
         part_of_batch: true,
+        source_only: true,
         prores_profile: preset.prores.to_string(),
         audio: AudioSettings { channels, ..Default::default() },
         timecode_track: start_tc.is_some() && tc_dropped.is_none(),

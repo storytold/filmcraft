@@ -1011,22 +1011,17 @@ fn register_gpu_frame_renderer() {
     filmcraft_engine::perf::register_export_gpu_counters(filmcraft_gpu::export_renderer::timing::counters);
     #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
     filmcraft_export::register_linked_renderer_pool(linked_export::renderers);
+    // Source transcodes use this pool even in a linked session. Program exports
+    // requiring the foreground use only the separate linked pool above.
     filmcraft_export::register_frame_renderer(|| {
         #[cfg(any(windows, all(not(target_arch = "wasm32"), feature = "linked-preview")))]
         if let Some(window) = WINDOW_EXPORT.get() {
             let renderer = window.renderer()?;
-            if filmcraft_export::linked_composition_required() {
-                return None;
-            }
             return Some(Box::new(GpuFrameRenderer(
                 renderer,
                 #[cfg(windows)]
                 ExportPool::window(),
             )) as Box<dyn filmcraft_export::FrameRenderer>);
-        }
-        // A second device cannot safely consume the linked renderer's buffers.
-        if filmcraft_export::linked_composition_required() {
-            return None;
         }
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         let renderer = GpuFrameRenderer(filmcraft_gpu::ExportRenderer::new_with_shared_device(filmcraft_platform::nvenc::gpu::open_device)?);

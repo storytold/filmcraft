@@ -109,7 +109,7 @@ pub type Result<T> = std::result::Result<T, ExportError>;
 // silently turn the next export into a video without its foreground.
 static REQUIRED_COMPOSITION: OnceLock<()> = OnceLock::new();
 
-/// Require a completed linked frame for each frame of encoded video.
+/// Require a completed linked frame for each frame of encoded Program video.
 pub fn require_linked_composition() {
     let _ = REQUIRED_COMPOSITION.set(());
 }
