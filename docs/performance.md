@@ -20,6 +20,28 @@ Keep the original `playback` totals for diagnostics. Older captures without this
 cannot establish which position was missed from totals alone. The counters track Program
 monitor updates. Physical display timing and exported frame counts are separate measurements.
 
+## Windows Program presentation benchmarks
+
+Set `FILMCRAFT_PLAYBACK_BENCH=240` or `FILMCRAFT_PLAYBACK_BENCH=unlimited`
+before launching the desktop application. The first targets 240 UI updates per second.
+The second removes the application's presentation rate cap. Neither changes the
+project frame rate, the audio clock or the physical monitor refresh rate. Use a
+high-frame-rate sequence to avoid counting the same due image more than once.
+Unset the variable for normal playback. Other values preserve the normal policy.
+
+The override requests Mailbox only on supported single-window Vulkan playback.
+Check `perf.stats.ui.presentationBenchmark.mailboxActive` **during** the run.
+If false, do not report the run as uncapped. The previous mode is restored on stop.
+The request and measurements remain readable while the benchmark is enabled.
+
+Read `ui.presentationBenchmark.stages` before and after the same playback window.
+Each entry accumulates elapsed milliseconds and call count. Divide the change in
+`ms` by the change in `count` for the mean per call. Stage times overlap. The UI
+pass includes setup and the workspace. Setup includes menu synchronization.
+Workspace includes the named panels. The eframe estimate samples the preceding
+frame excluding measured presentation waits. These are host observations, not GPU
+execution time. Use the same binary and timeline for comparisons.
+
 ## Interactive builds and redraw work
 
 For interactive editing, build with `cargo build --release -p filmcraft` (speech-to-text included) and

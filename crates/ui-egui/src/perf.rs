@@ -223,6 +223,9 @@ pub fn stats(app: &FilmcraftApp) -> Value {
     #[cfg(windows)]
     {
         v["ui"]["mailboxTargetFps"] = json!(app.presentation.limit());
+        if app.presentation.benchmark.enabled() {
+            v["ui"]["presentationBenchmark"] = app.presentation.benchmark.stats(app.presentation.active());
+        }
     }
     v["process"] = json!({"cpuS": crate::frames::process_cpu_time().map(|d| d.as_secs_f64())});
     v

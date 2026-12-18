@@ -158,7 +158,7 @@ impl FilmcraftApp {
             timeline_setup_unsaved: false,
             fps: 60.0,
             #[cfg(windows)]
-            presentation: Default::default(),
+            presentation: presentation::Presentation::from_env(),
             last_time: 0.0,
             tl: Default::default(),
             meters: Default::default(),
@@ -517,6 +517,8 @@ impl FilmcraftApp {
             self.synthetic_pass = self.control_input_only || craft::ui::runtime::windows::WindowHost::of(&ctx).injected_pass();
             // Setup and fresh-input handling happen where `RawInput::events` are available. Pass 1+
             // has no new events and must not re-run a click, shortcut or drop.
+            #[cfg(windows)]
+            let setup = self.presentation.benchmark.start(self.playback.playing);
             self.apply_prefs(&ctx);
             self.keep_timeline_setup(ctx.input(|i| i.pointer.any_down()), false);
             self.sync_timeline_view();
@@ -524,13 +526,23 @@ impl FilmcraftApp {
             self.ui.project_panel.sync_project(&self.session.project_instance);
             panels::metadata::follow_selection(self, &ctx);
             self.handle_drops(&ctx);
+            #[cfg(windows)]
+            let menu = self.presentation.benchmark.start(self.playback.playing);
             menu_model::sync(self, &ctx);
+            #[cfg(windows)]
+            self.presentation.benchmark.end("menu", menu);
+            #[cfg(windows)]
+            self.presentation.benchmark.end("setup", setup);
             self.scrub_audio(&ctx);
         }
         // A panic in one panel must not close the app (losing unsaved work) or leave a blank
         // window: catch it, keep the session, and say what happened.
+        #[cfg(windows)]
+        let workspace = self.presentation.benchmark.start(self.playback.playing);
         let draw = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ui)));
         self.monitor_stats.program.finish_pass(draw.is_err(), ctx.will_discard());
+        #[cfg(windows)]
+        self.presentation.benchmark.end("workspace", workspace);
         self.monitor_stats.source.finish_pass(draw.is_err(), ctx.will_discard());
         // Docked, detached and fullscreen monitors all request their pictures
         // inside frame(). A closed tab has no monitor call to cancel its work.
@@ -584,6 +596,8 @@ impl eframe::App for FilmcraftApp {
     /// (`WindowInput::Dropped`).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         #[cfg(windows)]
+        let input = self.presentation.benchmark.start(self.playback.playing);
+        #[cfg(windows)]
         self.presentation.pace(raw_input);
         crate::framework::before_input(ctx, self);
         self.cut_chords = [self.cut_chords[1], keys::is_cut_chord(&raw_input.events)];
@@ -591,12 +605,18 @@ impl eframe::App for FilmcraftApp {
         crate::framework::restore_dropped_paste_press(ctx, raw_input);
         crate::framework::note_press_suffix(ctx, &raw_input.events);
         crate::framework::note_escape(ctx, &raw_input.events);
+        #[cfg(windows)]
+        self.presentation.benchmark.end("input", input);
     }
 
     /// Eframe's hidden logic callback: run the logic pass. The root window's close path runs last.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        let logic = self.presentation.benchmark.start(self.playback.playing);
         self.logic_inner(ctx);
         crate::framework::close_path(ctx, self);
+        #[cfg(windows)]
+        self.presentation.benchmark.end("logic", logic);
     }
 
     /// Shut the session down so its recovery journal is flushed or removed, and start an
@@ -620,6 +640,8 @@ impl eframe::App for FilmcraftApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         #[cfg(not(target_arch = "wasm32"))]
         crate::framework::before_ui(&ui.ctx().clone(), frame);
+        #[cfg(windows)]
+        let ui_pass = self.presentation.benchmark.start(self.playback.playing);
         self.ui_inner(ui, frame);
         #[cfg(windows)]
         {
@@ -632,11 +654,19 @@ impl eframe::App for FilmcraftApp {
             // running the whole UI faster. Keep the decision through this play,
             // since a successful switch itself increases the measured UI rate.
             let needs_more = eligible
-                && (self.presentation.limit().is_some()
+                && (self.presentation.active()
+                    || self.presentation.benchmark.enabled()
                     || f64::from(self.fps) * self.session.sequence_rate().frame_duration().seconds() < self.playback.speed.abs());
             self.presentation.update(frame, needs_more, self.playback.meter.no_refresh);
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.pump_file_panels(ui.ctx(), frame);
+        #[cfg(windows)]
+        if ui_pass.is_some() {
+            self.presentation.benchmark.end("ui", ui_pass);
+            if ui.ctx().current_pass_index() == 0 {
+                self.presentation.benchmark.previous_frame(frame.info().cpu_usage);
+            }
+        }
     }
 }

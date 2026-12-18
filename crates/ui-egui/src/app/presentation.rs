@@ -1,4 +1,6 @@
 //! Windows Vulkan presentation for the Program monitor.
+mod benchmark;
+use benchmark::{Benchmark, Mode};
 use craft::platform::pacing::FrameCap;
 use eframe::{SurfaceConfig, wgpu};
 
@@ -8,6 +10,8 @@ const MAILBOX: SurfaceConfig = SurfaceConfig { present_mode: wgpu::PresentMode::
 pub(crate) struct Presentation {
     supported: Option<bool>,
     pacing: Option<(u32, FrameCap)>,
+    active: bool,
+    pub(crate) benchmark: Benchmark,
 }
 
 fn supports_mailbox(frame: &eframe::Frame) -> bool {
@@ -26,6 +30,16 @@ fn supports_mailbox(frame: &eframe::Frame) -> bool {
 }
 
 impl Presentation {
+    pub(crate) fn from_env() -> Self {
+        let mut state = Self::default();
+        state.benchmark.mode = Mode::parse(std::env::var("FILMCRAFT_PLAYBACK_BENCH").ok().as_deref());
+        state
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        self.active
+    }
+
     pub(crate) fn update(&mut self, frame: &mut eframe::Frame, eligible: bool, missed_refreshes: u64) {
         let Some(current) = frame.wgpu_surface_config() else { return };
         let next = self.transition(
@@ -50,22 +64,33 @@ impl Presentation {
     ) -> Option<SurfaceConfig> {
         // Leave smooth playback alone. A missing decoded picture cannot be fixed
         // by presenting more frequently. The meter resets for each new play.
-        if self.pacing.is_some() {
+        if self.active {
             if current != MAILBOX {
+                self.active = false;
                 self.pacing = None;
                 return None;
             }
-            if !eligible || missed_refreshes == 0 {
+            if !eligible || (!self.benchmark.enabled() && missed_refreshes == 0) {
+                self.active = false;
                 self.pacing = None;
                 return Some(SurfaceConfig::LOW_LATENCY);
             }
             return None;
         }
-        if !eligible || missed_refreshes < 2 || current != SurfaceConfig::LOW_LATENCY || !*self.supported.get_or_insert_with(supported) {
+        if !eligible
+            || (!self.benchmark.enabled() && missed_refreshes < 2)
+            || current != SurfaceConfig::LOW_LATENCY
+            || !*self.supported.get_or_insert_with(supported)
+        {
             return None;
         }
-        let fps = ((refresh().unwrap_or(60_000).saturating_add(500)) / 1000).clamp(60, 240);
-        self.pacing = Some((fps, FrameCap::new(fps)));
+        let target = match self.benchmark.mode {
+            Mode::Normal => Some(((refresh().unwrap_or(60_000).saturating_add(500)) / 1000).clamp(60, 240)),
+            Mode::Hz240 => Some(240),
+            Mode::Unlimited => None,
+        };
+        self.active = true;
+        self.pacing = target.map(|fps| (fps, FrameCap::new(fps)));
         Some(MAILBOX)
     }
 
@@ -73,10 +98,11 @@ impl Presentation {
         self.pacing.as_ref().map(|(fps, _)| *fps)
     }
 
-    /// Pace once per native frame before sampling the playback clock. Never
-    /// delay input, wait inside a layout pass or hold a decoder or GPU lock.
+    /// Pace once per native frame before sampling the playback clock.
+    /// Normal playback skips the wait for input. A fixed benchmark rate
+    /// also paces input frames. No layout pass or GPU lock spans the wait.
     pub(crate) fn pace(&mut self, raw: &egui::RawInput) {
-        if raw.events.is_empty()
+        if (raw.events.is_empty() || self.benchmark.enabled())
             && let Some((_, cap)) = self.pacing.as_mut()
         {
             cap.wait();
@@ -86,7 +112,30 @@ impl Presentation {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAILBOX, Presentation, SurfaceConfig};
+    use super::{MAILBOX, Mode, Presentation, SurfaceConfig};
+
+    #[test]
+    fn benchmark_bypasses_the_monitor_rate_only_during_eligible_playback() {
+        for (setting, expected) in [("240", Some(240)), ("unlimited", None)] {
+            let mut p = Presentation::default();
+            p.benchmark.mode = Mode::parse(Some(setting));
+            let original = SurfaceConfig::LOW_LATENCY;
+            assert_eq!(p.transition(original, false, 0, || unreachable!(), || unreachable!()), None);
+            assert_eq!(p.transition(original, true, 0, || true, || unreachable!()), Some(MAILBOX));
+            assert!(p.active());
+            assert_eq!(p.limit(), expected);
+            assert_eq!(p.transition(MAILBOX, true, 0, || unreachable!(), || unreachable!()), None);
+            assert_eq!(p.transition(MAILBOX, false, 0, || unreachable!(), || unreachable!()), Some(original));
+            assert!(!p.active());
+            assert!(p.limit().is_none());
+        }
+        let mut p = Presentation::default();
+        p.benchmark.mode = Mode::parse(Some("unlimited"));
+        assert!(p.transition(SurfaceConfig::LOW_LATENCY, true, 0, || false, || unreachable!()).is_none());
+        assert!(!p.active());
+        p.benchmark.mode = Mode::parse(Some("invalid"));
+        assert!(!p.benchmark.enabled());
+    }
 
     #[test]
     fn only_a_starved_play_changes_the_surface_and_stopping_restores_it() {

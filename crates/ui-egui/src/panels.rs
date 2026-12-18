@@ -176,6 +176,8 @@ pub fn left_text(d: std::time::Duration) -> String {
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: egui::Rect) {
+    #[cfg(windows)]
+    let panel = app.presentation.benchmark.start(app.playback.playing);
     match p {
         PanelKind::Program if slip_monitor::active(app) => slip_monitor::show(app, ui, rect),
         PanelKind::Program if !app.session.state.edit_points.is_empty() => trim_monitor::show(app, ui, rect),
@@ -220,6 +222,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, p: PanelKind, rect: egui:
             use craft::ui::contract::Show as _;
             empty_state(text).show(ui);
         }
+    }
+    #[cfg(windows)]
+    if panel.is_some() {
+        app.presentation.benchmark.end(p.title(), panel);
     }
 }
 
