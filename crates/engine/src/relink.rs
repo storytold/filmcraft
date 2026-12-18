@@ -1100,7 +1100,7 @@ pub(crate) fn cancel_relinked_size_changes(s: &mut Session, before: &Project) {
         }
     }
     if cancelled > 0 {
-        s.toast(format!("Stopped mask tracking for {cancelled} job(s) because relinking changed source dimensions. Undo does not resume tracking."));
+        s.toast("Relinking changed source dimensions and stopped mask tracking. Undo does not resume tracking.");
     }
 }
 
