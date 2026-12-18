@@ -213,7 +213,9 @@ mod tests {
         )
         .expect("synthetic rows have valid TSV framing");
         let (i18n, problems) = craft::i18n::I18n::from_owned([("fr".into(), "\tOpen\tCommon open\n\tCommon only\tCommun seulement\n".into(), app)], &["fr"]);
-        assert_eq!(problems.len(), 1, "the invalid provider row is reported while its local fallback remains available: {problems:#?}");
+        assert!(problems.is_empty(), "all fixture locales are offered: {problems:#?}");
+        let catalog_problems = i18n.check_all();
+        assert_eq!(catalog_problems.len(), 1, "the runtime parser reports the invalid provider row: {catalog_problems:#?}");
         let lang = i18n.from_code("fr").expect("French is embedded");
         assert_eq!(i18n.t(lang, "Open"), "Provider open");
         assert_eq!(i18n.t(lang, "Open\nrecent"), "Provider\tlabel");
