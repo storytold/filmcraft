@@ -129,6 +129,12 @@ impl VideoEncoder for NvencEncoder {
     }
 
     fn accepts_yuv420(&self, _layout: filmcraft_export::Yuv420Layout) -> bool {
+        // A renderer producing AMF device images can still supply host I420
+        // when this encoder runs on a different adapter.
+        #[cfg(windows)]
+        if _layout == filmcraft_export::Yuv420Layout::Nv12 && crate::amf::device_input_enabled() {
+            return false;
+        }
         !self.enc.is_ten_bit() && !self.enc.takes_rgba() && self.signal == ColorSignal::default()
     }
 
@@ -313,10 +319,8 @@ fn config(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -
 
 /// The Export encoder factory (see the module documentation).
 pub fn factory(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -> Option<Result<Box<dyn VideoEncoder>>> {
-    #[cfg(windows)]
-    if !matches!(crate::media_foundation::selected_vendor(), 0 | 0x10de) {
-        return None;
-    }
+    // The host encoder opens its own adapter. Only sharing a render
+    // allocation requires a matching device (checked by the bridge).
     if format == Format::Hevc {
         // Choosing the format is the opt-in: H.265 has no software encoder, and NVENC is
         // FilmCraft's HEVC encoder on every platform it runs on.
@@ -487,6 +491,17 @@ mod tests {
         // 10-bit and all-intra H.264 are the built-in encoder's (#1221)
         declined(Format::H264, 640, 360, &ExportSettings { h264_profile: H264Profile::High10, ..s.clone() });
         declined(Format::H264, 640, 360, &ExportSettings { h264_intra_only: true, ..s.clone() });
+    }
+
+    #[test]
+    fn host_encoder_keeps_the_requested_constant_quantizer() {
+        let s = ExportSettings { hardware_encoding: HardwareEncoding::Auto, bitrate_mode: BitrateMode::Cqp, qp: Some(19), ..Default::default() };
+        let mut requested = None;
+        let _ = factory_with(Format::H264, 640, 360, FrameRate::FPS_24, &s, |cfg| {
+            requested = cfg.cqp.then_some(cfg.qp);
+            Err("stub".into())
+        });
+        assert_eq!(requested, s.qp);
     }
 
     #[test]

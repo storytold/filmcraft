@@ -115,6 +115,17 @@ impl std::fmt::Debug for Picture {
         f.write_str("Deferred NV12")
     }
 }
+/// Called with the picture storage locked. Refused admission leaves the
+/// private, budgeted decoder copy eligible for another request.
+fn prepare_views<T>(views: &std::sync::OnceLock<Option<T>>, prepare: impl FnOnce() -> super::resident::Import<T>) -> bool {
+    if views.get().is_none()
+        && let super::resident::Import::Complete(result) = prepare()
+    {
+        let _ = views.set(result);
+    }
+    views.get().is_some()
+}
+
 impl Nv12Surface for Picture {
     fn has_gpu_views(&self) -> bool {
         self.textures().downcast_ref::<filmcraft_gpu::Nv12Textures>().is_some_and(super::resident::active_views)
@@ -125,12 +136,14 @@ impl Nv12Surface for Picture {
         // plan to the UI. A CPU request must never initiate an interop import.
         if filmcraft_frame::wants_resident_nv12() && self.views.get().is_none() {
             let mut storage = self.storage.lock().unwrap_or_else(PoisonError::into_inner);
-            self.views.get_or_init(|| {
-                let held = storage.device.as_ref()?;
-                ensure_com().ok()?;
+            let complete = prepare_views(&self.views, || {
+                let Some(held) = storage.device.as_ref() else { return super::resident::Import::Complete(None) };
+                if ensure_com().is_err() {
+                    return super::resident::Import::Retry;
+                }
                 super::resident::cached_planes(&held.gpu, &held.tex, held.geometry, held.desc.BindFlags != 0)
             });
-            if storage.cpu.is_some() {
+            if complete && storage.cpu.is_some() {
                 storage.device = None;
             }
         }
@@ -160,4 +173,17 @@ impl Nv12Surface for Picture {
         }
         Ok(planes)
     }
+}
+
+#[test]
+fn transient_import_retries_without_replacing_completed_views() {
+    use super::resident::Import;
+    let views = std::sync::OnceLock::new();
+    assert!(!prepare_views(&views, || Import::Retry));
+    assert!(prepare_views(&views, || Import::Complete(Some(7))));
+    assert!(prepare_views(&views, || panic!("duplicate import")));
+    assert_eq!(views.get(), Some(&Some(7)));
+    let failed = std::sync::OnceLock::<Option<u8>>::new();
+    assert!(prepare_views(&failed, || Import::Complete(None)));
+    assert!(prepare_views(&failed, || panic!("permanent failure retried")));
 }

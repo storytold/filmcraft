@@ -980,12 +980,9 @@ impl Exporter {
         let index = (f - self.f0) as u64;
         let (rgba, hdr) = match frame {
             Frame::Yuv420(frame) => {
-                let packets = self.venc.encode_yuv420(index, &frame)?;
-                // A mapped NV12 or I420 image still crossed host memory.
-                if matches!(frame, crate::Yuv420Frame::DeviceNv12 { .. }) {
-                    note_hw_resident_frame();
-                }
-                return Ok(packets);
+                // Only the encoder knows whether a device image actually
+                // reached hardware or needed a late host fallback.
+                return self.venc.encode_yuv420(index, &frame);
             }
             Frame::Pixels(rgba, hdr) => (rgba, hdr),
             Frame::Resident(frame) => {

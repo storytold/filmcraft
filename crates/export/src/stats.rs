@@ -31,7 +31,8 @@ pub fn hw_encode_stats() -> HwEncodeStats {
     }
 }
 
-pub(crate) fn note_hw_resident_frame() {
+/// Count a confirmed device submission. A host retry is never resident.
+pub fn note_hw_resident_frame() {
     HW_RESIDENT_FRAMES.fetch_add(1, Ordering::Relaxed);
 }
 

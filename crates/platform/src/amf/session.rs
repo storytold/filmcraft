@@ -85,8 +85,28 @@ pub struct Session {
 // threads use them at once; AMF objects are not tied to the thread that created them.
 unsafe impl Send for Session {}
 
+// A renderer device is optional. Only try it for requested direct input, and
+// give the host encoder a fresh context if adapter setup fails.
+fn open_input<D, S>(direct: bool, device: impl FnOnce() -> Result<D, String>, open: impl Fn(Option<D>) -> Result<S, String>) -> Result<S, String> {
+    if direct {
+        match device().and_then(|d| open(Some(d))) {
+            Ok(session) => return Ok(session),
+            Err(error) => log::info!("AMF device input unavailable, trying host input: {error}"),
+        }
+    }
+    open(None)
+}
+
 impl Session {
     pub fn open(cfg: &Config) -> Result<Self, String> {
+        open_input(super::device_input_enabled() && !cfg.profile.is_ten_bit(), crate::media_foundation::encoder_device, |device| Self::open_on(cfg, device))
+    }
+
+    pub(super) fn has_device_input(&self) -> bool {
+        self.dx11.is_some() && super::device_input_enabled()
+    }
+
+    fn open_on(cfg: &Config, selected: Option<windows::Win32::Graphics::Direct3D11::ID3D11Device>) -> Result<Self, String> {
         // the plane copies below rely on a nonzero even size; AMF takes it as `amf_int32`
         if cfg.width == 0 || cfg.height == 0 || !cfg.width.is_multiple_of(2) || !cfg.height.is_multiple_of(2) {
             return Err(format!("AMF needs a nonzero even picture size, not {}x{}", cfg.width, cfg.height));
@@ -100,7 +120,6 @@ impl Session {
         let rt = runtime()?;
         let factory = rt.factory();
 
-        let selected = if crate::media_foundation::selected_vendor() == 0x1002 { Some(crate::media_foundation::encoder_device()?) } else { None };
         let mut context: *mut AmfContext = std::ptr::null_mut();
         // SAFETY: `factory` is the non-null factory AMFInit returned, alive for the process (the DLL is
         // never unloaded); the out-pointer is a local, checked for null below.
@@ -744,6 +763,15 @@ fn av1_is_keyframe(data: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_encoder_does_not_depend_on_the_renderer_device() {
+        let host = |d: Option<()>| if d.is_some() { Err("device context refused".to_owned()) } else { Ok("host") };
+        assert_eq!(open_input(false, || panic!("device input disabled"), host).unwrap(), "host");
+        assert_eq!(open_input(true, || Err("no device".into()), host).unwrap(), "host");
+        assert_eq!(open_input(true, || Ok(()), host).unwrap(), "host");
+        assert_eq!(open_input(true, || Ok(7), |d| d.ok_or("unexpected host retry".into())).unwrap(), 7);
+    }
 
     #[test]
     fn drain_loop_fails_on_timeout_without_eof() {

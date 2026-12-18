@@ -56,6 +56,8 @@ pub(super) fn limits(gpu: &Gpu) -> (u64, u64) {
     let (limit, planes) = monitor.limits(cap, || decoder_sample(gpu));
     MF_IMPORT_LIMIT.store(planes, Relaxed);
     MF_BUDGET.store(limit, Relaxed);
+    crate::transfers::MF_SAMPLE_VALID.store(monitor.has_sample(), Relaxed);
+    crate::transfers::MF_PREFETCH_LIMIT.store(limit.min(planes), Relaxed);
     crate::transfers::MF_FRAME_CAP.store(frame_limit(limit) as u64, Relaxed);
     (limit, planes)
 }

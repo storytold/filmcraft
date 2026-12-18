@@ -72,8 +72,14 @@ impl Frame {
     }
 }
 
+fn direct_requested() -> bool {
+    matches!(crate::media_foundation::selected_vendor(), 0 | 0x10de)
+        && std::env::var("FILMCRAFT_NVENC_VULKAN").as_deref() == Ok("1")
+        && std::env::var("FILMCRAFT_GPU_NV12").as_deref() == Ok("1")
+}
+
 pub(super) fn requested() -> Option<usize> {
-    if std::env::var("FILMCRAFT_NVENC_VULKAN").as_deref() != Ok("1") || std::env::var("FILMCRAFT_GPU_NV12").as_deref() != Ok("1") {
+    if !direct_requested() {
         return None;
     }
     cuda::driver().ok().map(|d| d.context)
@@ -82,7 +88,7 @@ pub(super) fn requested() -> Option<usize> {
 /// If device export is unavailable, the caller retains the mapped NV12 path.
 impl DevicePool {
     pub fn enabled(&self) -> bool {
-        !self.disabled && std::env::var("FILMCRAFT_NVENC_VULKAN").as_deref() == Ok("1") && std::env::var("FILMCRAFT_GPU_NV12").as_deref() == Ok("1")
+        !self.disabled && direct_requested()
     }
     pub fn frame(&mut self, pass: Nv12Pass<'_>) -> Option<filmcraft_export::Yuv420Frame> {
         let linked = pass.linked();

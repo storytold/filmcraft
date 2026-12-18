@@ -79,23 +79,32 @@ pub(super) fn vulkan_enabled() -> bool {
     TARGET.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(|t| matches!(t.backend, Backend::Vulkan(_)) && t.enabled.load(Ordering::Acquire))
 }
 
+pub(super) enum Import<T> {
+    Retry,
+    Complete(Option<T>),
+}
+
 /// Prepare an existing private decoder copy on a frame worker. The original
 /// NV12 surface remains available for a CPU consumer or device-loss fallback.
-pub(super) fn cached_planes(gpu: &Gpu, src: &ID3D11Texture2D, g: Geometry, sample_cached: bool) -> Option<Nv12Textures> {
-    let target = TARGET.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
-    let Backend::Vulkan(queue) = &target.backend else { return None };
+pub(super) fn cached_planes(gpu: &Gpu, src: &ID3D11Texture2D, g: Geometry, sample_cached: bool) -> Import<Nv12Textures> {
+    let Some(target) = TARGET.lock().unwrap_or_else(PoisonError::into_inner).clone() else { return Import::Retry };
+    let Backend::Vulkan(queue) = &target.backend else { return Import::Complete(None) };
     if !target.enabled.load(Ordering::Acquire) {
-        return None;
+        return Import::Complete(None);
     }
     let (x, y, w, h) = g.crop;
     if g.bits != 8 || w == 0 || h == 0 || (x | y | w | h) & 1 != 0 || w.max(h) > target.device.limits().max_texture_dimension_2d {
-        return None;
+        return Import::Complete(None);
     }
     // The private cache validates the crop against the full allocation on insertion.
     let area = D3D11_BOX { left: x, top: y, right: x + w, bottom: y + h, front: 0, back: 1 };
     let started = Instant::now();
     let result = vulkan::import(&target.device, queue, gpu, src, 0, &area, sample_cached);
-    target.record(w, h, started, result)
+    if matches!(result, Ok(None)) {
+        super::budget::import_declined();
+        return Import::Retry;
+    }
+    Import::Complete(target.record(w, h, started, result))
 }
 
 pub(in crate::media_foundation) fn try_resident(gpu: &Gpu, sample: &IMFSample, format: SurfaceFormat, g: Geometry) -> Option<VideoFrame> {

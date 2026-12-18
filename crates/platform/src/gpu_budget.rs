@@ -95,6 +95,12 @@ impl Sample {
 }
 
 impl Monitor {
+    /// Validity belongs to the most recent reading, independently of the
+    /// resulting cache capacities (a measured zero is significant).
+    pub fn has_sample(&self) -> bool {
+        matches!(self.last, Some((_, Some(_))))
+    }
+
     /// Per-decoder high-water marks for deferred copies and imported planes.
     /// The caller holds its decoder's monitor lock while taking the sample.
     pub fn limits(&mut self, cap: u64, sample: impl FnOnce() -> Option<Sample>) -> (u64, u64) {
@@ -376,6 +382,16 @@ mod tests {
         assert!(capacity(budget * 2) >= working_set);
         assert_eq!(capacity(0), 0);
         assert!(super::frame_limit(budget) < (budget / (160 * 90)) as usize);
+    }
+
+    #[test]
+    fn decoder_sample_validity_is_independent_of_capacity() {
+        let mut monitor = super::Monitor::default();
+        let _ = monitor.limits(64 * MIB, || None);
+        assert!(!monitor.has_sample());
+        let mut exhausted = super::Monitor::default();
+        assert_eq!(exhausted.limits(64 * MIB, || Some(Sample { budget: MIB, usage: MIB, dedicated: MIB })), (0, 0));
+        assert!(exhausted.has_sample());
     }
 
     #[test]

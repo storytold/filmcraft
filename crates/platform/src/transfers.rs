@@ -17,6 +17,7 @@ pub(crate) static AMF_DECLINED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static AMF_LATE_MAP: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
 pub(crate) fn amf_device(w: u32, h: u32, wait: std::time::Duration, copy: std::time::Duration) {
+    filmcraft_export::note_hw_resident_frame();
     AMF_DEVICE.add(u64::from(w), w, u64::from(h) * 3 / 2, wait, copy);
 }
 #[cfg(windows)]
@@ -33,6 +34,7 @@ pub(crate) static NV_REUSED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static NV_DECLINED: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
 pub(crate) fn device_encoded(width: u32, height: u32, stride: u32, wait: std::time::Duration, copy: std::time::Duration) {
+    filmcraft_export::note_hw_resident_frame();
     DEVICE.add(u64::from(width), stride, u64::from(height) * 3 / 2, wait, copy);
 }
 #[cfg(windows)]
@@ -68,15 +70,18 @@ pub(crate) static MF_IMPORT_LIMIT: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
 pub(crate) static MF_IMPORT_DENIED: AtomicU64 = AtomicU64::new(0);
 
-/// Advisory upper bound for speculative plans. The UI can read it without
-/// acquiring the decoder or GPU locks. No adapter sample means RAM policy only.
+#[cfg(windows)]
+pub(crate) static MF_SAMPLE_VALID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(windows)]
+pub(crate) static MF_PREFETCH_LIMIT: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Before the decoder starts, only RAM constrains speculation. After startup
+/// use its byte ceiling even without a driver sample: the conservative fallback
+/// also shares memory with live links. A zero ceiling stops speculation.
 pub fn plan_prefetch_budget() -> usize {
     let ram = filmcraft_codecs::active_frame_budget();
     #[cfg(windows)]
-    if MF_FRAME_CAP.load(Relaxed) != 0 {
-        let ceiling = MF_BUDGET.load(Relaxed).min(MF_IMPORT_LIMIT.load(Relaxed));
-        return ram.min(usize::try_from(ceiling).unwrap_or(usize::MAX));
-    }
+    let ram = ram.min(usize::try_from(MF_PREFETCH_LIMIT.load(Relaxed)).unwrap_or(usize::MAX));
     ram
 }
 #[cfg(windows)]
@@ -243,6 +248,8 @@ pub fn counters() -> Vec<(&'static str, u64)> {
         ("mfMaterializedFrames", MF_MATERIALIZED.load(Relaxed)),
         #[cfg(windows)]
         ("videoAdapterVendor", VIDEO_VENDOR.load(Relaxed)),
+        #[cfg(windows)]
+        ("mfDecoderSampleValid", u64::from(MF_SAMPLE_VALID.load(Relaxed))),
         #[cfg(windows)]
         ("mfDeferredBudgetBytes", MF_BUDGET.load(Relaxed)),
         #[cfg(windows)]

@@ -161,6 +161,7 @@ fn dx12_nv12_matches_planar_h264() {
     eprintln!("DX12 / NV12 on {}", adapter.get_info().name);
     let required_features = filmcraft_gpu::optional_features(&adapter) | wgpu::Features::TEXTURE_FORMAT_NV12;
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features, ..Default::default() })).expect("DX12 NV12");
+    let _guard = NV12_TARGET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let _registration = install_dx12(&device).expect("register DX12 device");
     verify_nv12(&stream, device, queue, false);
 }
@@ -182,10 +183,14 @@ fn vulkan_nv12_matches_planar_h264() {
     eprintln!("Vulkan / NV12 on {}", adapter.get_info().name);
     let required_features = filmcraft_gpu::optional_features(&adapter);
     let (device, queue) = open_vulkan(&adapter, &wgpu::DeviceDescriptor { required_features, ..Default::default() }).expect("Vulkan external memory");
+    let _guard = NV12_TARGET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let _registration = install_vulkan(&device, &queue).expect("register Vulkan device");
     verify_nv12(&stream, device.clone(), queue.clone(), false);
     verify_nv12(&stream, device, queue, true);
 }
+
+// Both opt-in tests replace the same process-wide decoder target.
+static NV12_TARGET: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn verify_nv12(stream: &Stream, device: wgpu::Device, queue: wgpu::Queue, cached: bool) {
     use filmcraft_frame::{PixelData, with_resident_nv12};

@@ -95,6 +95,9 @@ fn config(format: Format, w: u32, h: u32, rate: FrameRate, s: &ExportSettings) -
     if s.bitrate_mode == BitrateMode::Crf {
         return Err("CRF (constant quality)".into());
     }
+    if s.bitrate_mode == BitrateMode::Cqp {
+        return Err("CQP (constant quantizer)".into());
+    }
     if codec == Codec::H264 && s.h264_intra_only {
         return Err("all-intra H.264".into());
     }
@@ -211,7 +214,7 @@ impl AmfEncoder {
 
 impl VideoEncoder for AmfEncoder {
     fn accepts_yuv420(&self, layout: filmcraft_export::Yuv420Layout) -> bool {
-        (matches!(layout, filmcraft_export::Yuv420Layout::I420) || super::device_input_enabled())
+        (matches!(layout, filmcraft_export::Yuv420Layout::I420) || self.session.has_device_input())
             && !self.session.is_ten_bit()
             && self.signal == ColorSignal::default()
     }
@@ -502,6 +505,8 @@ mod factory_tests {
         for (what, format, s) in [
             ("H.264 CRF", Format::H264, ExportSettings { bitrate_mode: BitrateMode::Crf, ..auto() }),
             ("H.265 CRF", Format::Hevc, ExportSettings { bitrate_mode: BitrateMode::Crf, ..auto() }),
+            ("H.264 CQP", Format::H264, ExportSettings { bitrate_mode: BitrateMode::Cqp, qp: Some(19), ..auto() }),
+            ("H.265 CQP", Format::Hevc, ExportSettings { bitrate_mode: BitrateMode::Cqp, qp: Some(17), ..auto() }),
             ("all-intra H.264", Format::H264, ExportSettings { h264_intra_only: true, ..auto() }),
             ("two-pass VBR", Format::Hevc, ExportSettings { bitrate_mode: BitrateMode::Vbr2Pass, ..auto() }),
             ("non-square pixels, H.265", Format::Hevc, ExportSettings { pixel_aspect: Some((4, 3)), ..auto() }),
