@@ -107,10 +107,10 @@ pub(super) fn merge_app_catalogs(provider: &str, local: &str, locale: &str) -> R
     let mut seen = HashSet::new();
     let mut output = String::new();
     for row in provider_rows.into_iter().chain(local_rows) {
-        if let Ok(entry) = craft_i18n::catalog::parse_row(row, craft_i18n::plural_forms(locale)) {
-            if !seen.insert((entry.context, entry.source)) {
-                continue;
-            }
+        if let Ok(entry) = craft_i18n::catalog::parse_row(row, craft_i18n::plural_forms(locale))
+            && !seen.insert((entry.context, entry.source))
+        {
+            continue;
         }
         output.push_str(row);
         output.push('\n');
