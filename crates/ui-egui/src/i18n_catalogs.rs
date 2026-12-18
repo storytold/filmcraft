@@ -1,9 +1,8 @@
 //! Build-time composition for optional craft-i18n catalogs and FilmCraft's local fallback.
 //!
-//! Keep this small framing reader aligned with the pinned catalog format: it checks three TSV
-//! fields and the format's three escapes, but leaves key deduplication and catalog semantics to
-//! craft-i18n at runtime. That lets its parser skip an invalid provider row and still reach a valid
-//! local fallback row with the same decoded context and source. Output retains original rows.
+//! Check TSV framing and use the pinned craft-i18n parser to deduplicate valid decoded keys.
+//! Invalid provider rows remain in the output for runtime diagnostics and local fallback.
+//! Output retains the original text of each selected row.
 
 use std::{collections::HashSet, fmt::Write as _, fs, path::Path};
 
