@@ -101,6 +101,7 @@ tempfile = "3"
 [build-dependencies]
 serde_json = { workspace = true }
 toml = "1"
+craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264" }
 
 # The updater downloads and installs through `getrandom`, which has no wasm support. The file panels the frame
 # pumps (`craft::dialogs`) are native only.

@@ -5,7 +5,7 @@
 //! craft-i18n at runtime. That lets its parser skip an invalid provider row and still reach a valid
 //! local fallback row with the same decoded context and source. Output retains original rows.
 
-use std::{fmt::Write as _, fs, path::Path};
+use std::{collections::HashSet, fmt::Write as _, fs, path::Path};
 
 pub(super) const APP_LOCALES: &[(&str, &str)] = &[
     ("bs", "bs"),
@@ -46,9 +46,9 @@ pub(super) fn generate_catalogs(local: &Path, provider: Option<&Path>, mut rerun
             let locale_dir = provider.join("locales").join(provider_locale);
             let common_path = locale_dir.join("common.tsv");
             let common = read_optional_catalog(&common_path, &mut rerun_if_changed)?;
-            rows(&common).map_err(|error| format!("{}: {error}", common_path.display()))?;
+            validate_catalog(&common, locale).map_err(|error| format!("{}: {error}", common_path.display()))?;
             let provider_app = read_optional_catalog(&locale_dir.join("filmcraft.tsv"), &mut rerun_if_changed)?;
-            let app = merge_app_catalogs(&provider_app, &local_catalog)?;
+            let app = merge_app_catalogs(&provider_app, &local_catalog, locale)?;
             let _ = writeln!(output, "    ({locale:?}, {common:?}, {app:?}),");
         } else {
             let _ = writeln!(output, "    ({locale:?}, \"\", include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/i18n/{locale}.tsv\"))),");
@@ -101,15 +101,27 @@ fn read_optional_catalog(path: &Path, rerun_if_changed: &mut impl FnMut(&Path)) 
 }
 
 /// Provider rows precede unchanged local rows; runtime lookup selects the first valid matching row.
-pub(super) fn merge_app_catalogs(provider: &str, local: &str) -> Result<String, String> {
+pub(super) fn merge_app_catalogs(provider: &str, local: &str, locale: &str) -> Result<String, String> {
+    validate_catalog(local, locale)?;
     let provider_rows = rows(provider)?;
     let local_rows = rows(local)?;
+    let mut seen = HashSet::new();
     let mut output = String::new();
     for row in provider_rows.into_iter().chain(local_rows) {
+        if let Ok(entry) = craft_i18n::catalog::parse_row(row, craft_i18n::plural_forms(locale)) {
+            if !seen.insert((entry.context, entry.source)) {
+                continue;
+            }
+        }
         output.push_str(row);
         output.push('\n');
     }
     Ok(output)
+}
+
+fn validate_catalog(text: &str, locale: &str) -> Result<(), String> {
+    let (_, problems) = craft_i18n::catalog::parse(text, craft_i18n::plural_forms(locale));
+    if problems.is_empty() { Ok(()) } else { Err(problems.join("; ")) }
 }
 
 fn rows(text: &str) -> Result<Vec<&str>, String> {
@@ -167,6 +179,9 @@ mod tests {
         for &(locale, _) in APP_LOCALES {
             fs::write(root.join(format!("{locale}.tsv")), format!("\tLocal {locale}\tLocal fallback\n")).unwrap();
         }
+        if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32") {
+            fs::write(root.join("zh-tw.tsv"), "\tLocal zh-tw\tLocal fallback\n").unwrap();
+        }
     }
 
     #[test]
@@ -174,30 +189,32 @@ mod tests {
         let provider = "# provider header\n\tOpen\tProvider open\nmenu\tSave {name}\tProvider save {name}\n@plural\t{n} file|{n} files\t{n} fichier|{n} fichiers\n\tOpen\\nrecent\tProvider\\tlabel\n";
         let local = "# local header\n\tOpen\tLocal open\n\tClose\tLocal close\nmenu\tSave {name}\tLocal save {name}\n\tOpen\\nrecent\tLocal label\n";
 
-        let merged = merge_app_catalogs(provider, local).expect("both catalogs have valid TSV framing");
+        let merged = merge_app_catalogs(provider, local, "fr").expect("both catalogs have valid TSV framing");
 
         assert!(merged.contains("\tOpen\tProvider open\n"));
         assert!(merged.contains("\tClose\tLocal close\n"));
         assert!(merged.contains("menu\tSave {name}\tProvider save {name}\n"));
-        assert!(merged.contains("menu\tSave {name}\tLocal save {name}\n"));
+        assert!(!merged.contains("menu\tSave {name}\tLocal save {name}\n"));
         assert!(merged.contains("@plural\t{n} file|{n} files\t{n} fichier|{n} fichiers\n"));
         assert!(merged.contains("\tOpen\\nrecent\tProvider\\tlabel\n"));
+        assert!(!merged.contains("\tOpen\\nrecent\tLocal label\n"));
         assert!(merged.find("\tOpen\tProvider open").unwrap_or(usize::MAX) < merged.find("\tOpen\tLocal open").unwrap_or(0));
     }
 
     #[test]
     fn runtime_keeps_common_and_english_fallbacks_and_skips_invalid_rows() {
-        assert!(merge_app_catalogs("\tBad\trow\\q\n", "\tClose\tLocal close\n").is_err());
-        assert!(merge_app_catalogs("\u{feff}\tOpen\tProvider open\n", "").is_ok(), "a leading BOM is accepted");
-        assert!(merge_app_catalogs("\tOpen\tProvider\u{feff} open\n", "").is_err(), "an interior BOM is rejected");
+        assert!(merge_app_catalogs("\tBad\trow\\q\n", "\tClose\tLocal close\n", "fr").is_err());
+        assert!(merge_app_catalogs("\u{feff}\tOpen\tProvider open\n", "", "fr").is_ok(), "a leading BOM is accepted");
+        assert!(merge_app_catalogs("\tOpen\tProvider\u{feff} open\n", "", "fr").is_err(), "an interior BOM is rejected");
 
         let app = merge_app_catalogs(
             "\tOpen\tProvider open\n\tOpen\\nrecent\tProvider\\tlabel\n\tSave {name}\tEnregistrer\n",
             "\tOpen\tLocal open\n\tOpen\\nrecent\tLocal label\n\tSave {name}\tEnregistrer {name}\n\tClose\tLocal close\n",
+            "fr",
         )
         .expect("synthetic rows have valid TSV framing");
         let (i18n, problems) = craft::i18n::I18n::from_owned([("fr".into(), "\tOpen\tCommon open\n\tCommon only\tCommun seulement\n".into(), app)], &["fr"]);
-        assert!(problems.is_empty(), "{problems:#?}");
+        assert_eq!(problems.len(), 1, "the invalid provider row is reported while its local fallback remains available: {problems:#?}");
         let lang = i18n.from_code("fr").expect("French is embedded");
         assert_eq!(i18n.t(lang, "Open"), "Provider open");
         assert_eq!(i18n.t(lang, "Open\nrecent"), "Provider\tlabel");
