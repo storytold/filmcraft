@@ -227,6 +227,8 @@ type Shared = Arc<Mutex<State<Picture>>>;
 pub(crate) struct Worker {
     state: Shared,
     wake: mpsc::SyncSender<()>,
+    // UI thread only. A second paint of the same key still needs this worker.
+    requested: bool,
 }
 
 impl Worker {
@@ -272,7 +274,21 @@ impl Worker {
             })
             .ok()?;
         frames.set_playback_wake(wake.clone());
-        Some(Self { state, wake })
+        Some(Self { state, wake, requested: false })
+    }
+
+    fn request(&mut self, window: Window) -> Option<Picture> {
+        self.requested = true;
+        self.update(Some(window))
+    }
+
+    pub fn finish_pass(&mut self, failed: bool, discarded: bool) {
+        let requested = std::mem::take(&mut self.requested);
+        // A sizing pass may omit the monitor. Only a completed pass without
+        // a request retires it, unless a panic interrupted the whole frame.
+        if failed || (!discarded && !requested) {
+            self.reset();
+        }
     }
 
     fn update(&self, new: Option<Window>) -> Option<Picture> {
@@ -377,7 +393,7 @@ impl crate::FilmcraftApp {
         } else {
             None
         };
-        gpu.worker.as_ref()?.update(Some(Window { due: key, last, depth: depth(fps), interval, epoch: self.session.document_epoch }))
+        gpu.worker.as_mut()?.request(Window { due: key, last, depth: depth(fps), interval, epoch: self.session.document_epoch })
     }
 }
 
@@ -395,6 +411,36 @@ mod tests {
             depth: 2,
             interval: None,
         }
+    }
+
+    #[test]
+    fn absent_or_failed_monitor_retires_in_flight_work_without_waiting_for_a_new_picture() {
+        let (wake, rx) = mpsc::sync_channel(1);
+        let mut worker = Worker { state: Shared::default(), wake, requested: false };
+        let window = at(10);
+        assert!(worker.request(window).is_none());
+        rx.try_recv().unwrap();
+        let (generation, key) = worker.state.lock().unwrap().next(None).unwrap();
+        worker.finish_pass(false, false);
+        // A discarded sizing pass and a repaint at the same position must
+        // both preserve the frame the compositor is already preparing.
+        worker.finish_pass(false, true);
+        assert!(worker.request(window).is_none());
+        worker.finish_pass(false, false);
+        assert!(worker.state.lock().unwrap().wants(generation, key));
+        assert!(rx.try_recv().is_err());
+
+        // The Program tab disappears. Wake the sleeping compositor to free
+        // scratch storage, and reject old work even if the tab reopens.
+        worker.finish_pass(false, false);
+        rx.try_recv().unwrap();
+        assert!(worker.request(window).is_none());
+        rx.try_recv().unwrap();
+        assert!(!worker.state.lock().unwrap().wants(generation, key));
+        // A panic after the request also cancels a discarded pass.
+        worker.finish_pass(true, true);
+        rx.try_recv().unwrap();
+        assert!(worker.state.lock().unwrap().next(None).is_none());
     }
 
     #[test]

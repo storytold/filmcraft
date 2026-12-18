@@ -525,7 +525,14 @@ impl FilmcraftApp {
         }
         // A panic in one panel must not close the app (losing unsaved work) or leave a blank
         // window: catch it, keep the session, and say what happened.
-        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ui))) {
+        let draw = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ui)));
+        // Docked, detached and fullscreen monitors all request their pictures
+        // inside frame(). A closed tab has no monitor call to cancel its work.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(worker) = self.gpu.as_mut().and_then(|gpu| gpu.worker.as_mut()) {
+            worker.finish_pass(draw.is_err(), ctx.will_discard());
+        }
+        if let Err(payload) = draw {
             // the hook's record of a panic, else the payload of an unwind that did not panic (`injected_fault`)
             let raised = payload.downcast_ref::<String>().cloned();
             self.ui_error = Some(craft::platform::logs::crash::take_last().or(raised).unwrap_or_else(|| "unknown error".into()));
