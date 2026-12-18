@@ -1308,6 +1308,26 @@ fn a_ducker_keeps_listening_while_its_strip_is_muted() {
     assert_eq!(back[0][..], never_muted[at(2.5)..at(3.5)], "and from there on as if it was never muted");
 }
 
+/// With the voice muted too, the Ducking listens to nothing, which is silence, so it still lets go while its strip is
+/// muted: the music comes back at full level, not with the dip it had when it was muted.
+#[test]
+fn a_ducker_lets_go_while_its_strip_and_its_voice_are_both_muted() {
+    let full = full_level();
+    let mut r = duck_rig(1_680_000);
+    assert!(r.mix(0, at(2.5))[0][at(2.4)] < 0.6 * full, "the premise: ducked under the voice");
+    // both muted in the middle of the phrase, for 7 s of requests that follow on from each other
+    r.track(0).muted = true;
+    r.track(1).muted = true;
+    assert!(r.mix(at(2.5) as i64, at(3.5))[0].iter().all(|&s| s == 0.0), "the premise: the muted music is not heard");
+    r.mix(at(6.0) as i64, at(3.5));
+    // only the music back on, 6.5 s after the voice was last heard: long past hold and release. Up to the end of the
+    // rig's 10 s clip, which is as long as a stale dip would take to let go (Release, 500 ms).
+    r.track(1).muted = false;
+    let back = r.mix(at(9.5) as i64, at(0.5));
+    assert_eq!(back[0][0], full, "full level right when it is back on");
+    assert!(back[0].iter().all(|&s| s == full), "and no dip lets go after it");
+}
+
 /// The voice track's Mute automation, when the track reads it, decides when the voice is heard and so when it ducks:
 /// Mute keyed on over the phrase keeps the music up (as the static Mute does), Mute keyed off ducks it even with the
 /// track's Mute switch on.

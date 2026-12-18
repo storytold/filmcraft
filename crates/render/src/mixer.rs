@@ -1086,8 +1086,9 @@ pub(crate) fn mix_graph_at(
     };
     // A strip that is not heard (Mute, or another strip's Solo) still runs its Duckings, over silence: a ducker's
     // level follows what it listens to, so it has to go on listening to be at the right level when the strip is
-    // heard again. Nothing of that run is delivered.
-    let ducks = |si: usize| plan.strips[si].pre.iter().chain(plan.strips[si].post.iter()).any(|i| i.key.as_ref().is_some_and(|tap| !tap.tracks.is_empty()));
+    // heard again. Nothing of that run is delivered. One with nothing to listen to now (its tracks muted too) runs as
+    // well: it hears silence and lets go, so it does not come back with the dip it had when the strip was muted.
+    let ducks = |si: usize| plan.strips[si].pre.iter().chain(plan.strips[si].post.iter()).any(|i| i.key.is_some());
     // tracks: independent, in parallel
     let ntr = plan.strips.iter().take_while(|s| s.kind == Kind::Track).count();
     let (track_states, rest) = st.strips.split_at_mut(ntr);
