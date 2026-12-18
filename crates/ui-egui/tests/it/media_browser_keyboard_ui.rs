@@ -1,6 +1,6 @@
 //! Keyboard selection and Open In Source for the Media Browser's selected entry.
 
-use crate::support::{Drive, Launch, builder, in_browser_dir, with_snapshots};
+use crate::support::{Drive, Launch, builder, driver, in_browser_dir, with_snapshots};
 use egui_kittest::kittest::{NodeT, Queryable};
 use filmcraft_engine::Session;
 use serde_json::json;
