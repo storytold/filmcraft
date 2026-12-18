@@ -453,6 +453,12 @@ pub const PREROLL_TIMEOUT_S: f64 = 0.5;
 /// mouse rested; frames of the last few changes are what the monitor shows meanwhile.
 pub const PLAYING_REVISION_LAG: u64 = 64;
 
+/// Whether a new request for `key` at `prio` replaces the queued job `j`: the same frame of the
+/// same target at the same size and priority, for an older revision, not prefetched.
+fn superseded(key: FrameKey, prio: u32, j: &Job) -> bool {
+    !j.prefetch && j.prio == prio && j.key.revision < key.revision && j.key == FrameKey { revision: j.key.revision, ..key }
+}
+
 /// The frames [`FrameServer::recent`] looks for, in order: nearest frame first (`key.frame`, then
 /// the ones already played: lower frames, or higher ones when `dir` < 0), newest revision first.
 fn recent_keys(key: FrameKey, dir: i64, max_back: i64, lag: u64) -> impl Iterator<Item = FrameKey> {
@@ -673,6 +679,11 @@ impl FrameServer {
                     c.store(true, Ordering::Relaxed);
                 }
             }
+        } else if !prefetch {
+            // A value being dragged asks for each frame again at a new revision every pass: a
+            // queued job for an older revision of it is not wanted any more, and left queued the
+            // backlog renders before the newest one (#4567). Running jobs finish as stand-ins.
+            q.retain(|j| !superseded(key, prio, j));
         }
         q.push_back(Job { key, queued: Instant::now(), cancel: Default::default(), prefetch, catch_up, time, scale, project: project.clone(), prio });
         drop(q);
@@ -1312,6 +1323,36 @@ mod tests {
         assert!(job.cancel.load(Ordering::Relaxed), "the job ran without its cancel flag");
         assert!(!server.is_ready(&job.key), "a cancelled job's frame is not cached");
     }
+    /// #4567: a frame asked for again at a newer revision (a dragged value) drops the queued job
+    /// for the older one, but no other frame, size, priority or prefetch.
+    #[test]
+    fn a_newer_revision_supersedes_only_the_same_queued_request() {
+        use super::{Job, superseded};
+        use std::sync::Arc;
+
+        let project = Arc::new(filmcraft_project::Project::new("Frames"));
+        let key = FrameKey { target: Target::Sequence(ItemId(1)), frame: 3, size: 250, revision: 9, draft: false };
+        let job = |k: FrameKey, prio: u32, prefetch: bool| Job {
+            key: k,
+            queued: web_time::Instant::now(),
+            cancel: Default::default(),
+            prefetch,
+            catch_up: None,
+            time: filmcraft_time::Tick::ZERO,
+            scale: 0.25,
+            project: project.clone(),
+            prio,
+        };
+        let older = FrameKey { revision: 4, ..key };
+        assert!(superseded(key, 2, &job(older, 2, false)));
+        assert!(!superseded(key, 2, &job(FrameKey { revision: 10, ..key }, 2, false)), "a newer revision stays");
+        assert!(!superseded(key, 2, &job(FrameKey { frame: 4, ..older }, 2, false)), "another frame stays");
+        assert!(!superseded(key, 2, &job(FrameKey { size: 500, ..older }, 2, false)), "another size stays");
+        assert!(!superseded(key, 2, &job(FrameKey { target: Target::Sequence(ItemId(2)), ..older }, 2, false)), "another target stays");
+        assert!(!superseded(key, 2, &job(older, 1, false)), "another priority stays");
+        assert!(!superseded(key, 2, &job(older, 2, true)), "a prefetch stays");
+    }
+
     /// A sequence plan is made for the caps in its key: the same frame asked for a device without
     /// an effect stage and for one with it gives two cached plans, the CPU image and the plan with
     /// the adjustment step, so a plan made for one device is never shown on the other.

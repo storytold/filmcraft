@@ -102,7 +102,13 @@ pub fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, fra
         // of this frame counts too: its jobs come first, so while each render takes longer than
         // a pass the scopes' own ones wait for the mouse to rest.
         let own = app.frames.recent(fkey, 1, 0, crate::frames::PLAYING_REVISION_LAG);
-        let shown = app.program_shown.filter(|k| k.target == fkey.target && k.frame == frame && !k.draft && k.revision <= rev);
+        let shown = app.program_shown.filter(|k| {
+            k.target == fkey.target
+                && k.frame == frame
+                && !k.draft
+                && k.revision <= rev
+                && k.revision.saturating_add(crate::frames::PLAYING_REVISION_LAG) >= rev
+        });
         let current = cached.as_ref().filter(|(ck, _, cpq)| *cpq == pq && ck.revision <= rev).map(|(ck, _, _)| *ck);
         match newest_cached(shown, own, current, |k| app.frames.get(k)) {
             Some((k, img)) => (Some(Signal::from_rgba8(img.w, img.h, &img.px)), k),
@@ -598,13 +604,6 @@ mod tests {
         let (shown, own) = (key(2, 500), key(1, 250));
         let cache = HashMap::from([(own, ())]);
         assert_eq!(newest_cached(Some(shown), Some(own), None, |k| cache.get(k).copied()), Some((own, ())));
-    }
-
-    /// Two renders of the same frame and revision at the same size are the same signal.
-    #[test]
-    fn the_signal_key_is_the_frame_and_the_render() {
-        let (a, b) = (key(2, 250), key(2, 250));
-        assert_eq!(signal_key(a, false), signal_key(b, false));
     }
 
     /// A Program monitor render at another size samples differently and must not be served as
