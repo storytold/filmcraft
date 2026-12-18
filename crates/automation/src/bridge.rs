@@ -1,5 +1,6 @@
 //! Client for the desktop app's JSON-lines control protocol. A connection per request in flight,
-//! reused once its reply is in; reconnect on failure.
+//! reused once its reply is in. A dead idle connection is dropped for a fresh one before use, and a
+//! request that was never written is resent once; any later failure is returned, not retried.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
