@@ -903,6 +903,10 @@ fn audio_channels_validates_supplied_targets_before_editing() {
     s.state.selection = vec![a1];
     s.execute("clip.audioChannels", json!({"channels": [0]})).unwrap();
     assert_eq!(clip(&s, a1.0).source_channels, vec![0], "timeline editing is independent of Project selection");
+    s.state.selection.clear();
+    s.state.project_selection.clear();
+    s.execute("clip.audioChannels", json!({"clips": [a1.0], "channels": [1]})).unwrap();
+    assert_eq!(clip(&s, a1.0).source_channels, vec![1], "explicit timeline IDs work with empty selections");
 }
 
 #[test]
