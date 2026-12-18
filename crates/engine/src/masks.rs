@@ -862,3 +862,67 @@ pub fn poll(s: &mut Session) {
         i += 1;
     }
 }
+
+#[cfg(test)]
+mod stale_tracking_result_tests {
+    use super::{MaskPath, lock, poll, track};
+    use crate::Session;
+    use filmcraft_media::DemoScene;
+    use filmcraft_project::{Mask, ParamValue};
+    use filmcraft_time::Tick;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    #[test]
+    fn relink_cancels_only_changed_source_trackers_before_poll_can_write_keys() {
+        let root = crate::media_test_util::tmp_dir("mask-track-source-size");
+        std::fs::create_dir_all(&root).unwrap();
+        let changed_path = root.join("changed.mov");
+        let stable_path = root.join("stable.mov");
+        crate::media_test_util::make_movie(&changed_path, DemoScene::Aurora, 160, 90, 12);
+        crate::media_test_util::make_movie(&stable_path, DemoScene::CityNight, 160, 90, 12);
+        let (mut s, media, seq_id) = crate::media_test_util::session_with(&[&changed_path, &stable_path]);
+        let clips: Vec<_> = s.active_sequence().unwrap().video_tracks[0].items.iter().map(|clip| clip.id).collect();
+        for clip in &clips {
+            let q = Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap();
+            let (_, item) = q.find_item_mut(*clip).unwrap();
+            item.effects.iter_mut().find(|e| e.effect == "opacity").unwrap().masks.push(Mask::new("test", MaskPath::rect(60.0, 30.0, 100.0, 60.0)));
+        }
+        let effect_idx = s.active_sequence().unwrap().find_item(clips[0]).unwrap().1.effects.iter().position(|e| e.effect == "opacity").unwrap();
+        let old_path = MaskPath::rect(1.0, 2.0, 3.0, 4.0);
+        {
+            let q = Arc::make_mut(&mut s.project).sequence_mut(seq_id).unwrap();
+            q.find_item_mut(clips[0]).unwrap().1.effects[effect_idx].masks[0].path.put_keyframe(Tick(0), ParamValue::Path(old_path.clone()));
+        }
+
+        for clip in &clips {
+            crate::export_tools::REFUSE_NEXT_SPAWN.set(true);
+            assert!(track(&mut s, &json!({"clip": clip.0, "effect": "opacity", "mask": 0, "frames": 1})).is_err());
+        }
+        assert_eq!(s.mask_jobs.len(), 2);
+        let ids: Vec<_> = s.mask_jobs.iter().map(|job| job.job).collect();
+        lock(&s.mask_jobs[0].keys).push((Tick(1), MaskPath::rect(30.0, 20.0, 50.0, 40.0)));
+        lock(&s.mask_jobs[1].keys).push((Tick(1), MaskPath::rect(5.0, 6.0, 7.0, 8.0)));
+        let changed_job = s.jobs.iter().find(|job| job.id == ids[0]).unwrap().clone();
+        let stable_job = s.jobs.iter().find(|job| job.id == ids[1]).unwrap().clone();
+
+        let before = s.project.clone();
+        Arc::make_mut(&mut s.project).item_mut(media[0]).unwrap().as_media_mut().unwrap().info.video.as_mut().unwrap().width += 32;
+        crate::relink::cancel_relinked_size_changes(&mut s, &before);
+        assert!(changed_job.progress.cancel.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!stable_job.progress.cancel.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(s.mask_jobs.len(), 1);
+        assert_eq!(s.mask_jobs[0].job, stable_job.id);
+
+        poll(&mut s);
+        let q = s.active_sequence().unwrap();
+        let first = &q.find_item(clips[0]).unwrap().1.effects[effect_idx].masks[0].path;
+        assert_eq!(first.keyframes.len(), 1, "preserve preexisting key, reject stale queued key");
+        assert_eq!(first.keyframes[0].value, ParamValue::Path(old_path));
+        let second = &q.find_item(clips[1]).unwrap().1.effects[effect_idx].masks[0].path;
+        assert_eq!(second.keyframes.len(), 1, "unaffected queued key applies normally");
+        assert_eq!(second.keyframes[0].value, ParamValue::Path(MaskPath::rect(5.0, 6.0, 7.0, 8.0)));
+        assert!(s.mask_jobs.is_empty(), "the same-size failed-spawn fixture applies its key and retires normally");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

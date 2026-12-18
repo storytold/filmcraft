@@ -489,6 +489,9 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
             ),
         ));
     }
+    // Tracking jobs hold paths in the source dimensions they captured. Retain the old project
+    // only when jobs exist so a successful relink can invalidate just those whose clip changed.
+    let project_before_relink = (!s.mask_jobs.is_empty()).then(|| s.project.clone());
     let rows: Vec<Value> = plans.iter().map(|p| json!({"item": p.item.0, "path": p.cand.path})).collect();
     let sources: Vec<(ItemId, String, filmcraft_media::SharedSource)> =
         plans.iter().filter_map(|p| p.cand.source.clone().map(|src| (p.item, p.cand.path.clone(), src))).collect();
@@ -560,6 +563,9 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
         }
         Ok(())
     })?;
+    if let Some(before) = project_before_relink {
+        cancel_relinked_size_changes(s, &before);
+    }
     // Stop analyses still running for those clips (their result can no longer be stored) and drop
     // the render caches; a failed relink returns before this, leaving them untouched.
     for (_, clip, effect) in &stabilizers {
@@ -1088,5 +1094,25 @@ mod source_space_rescale_tests {
         assert_eq!(animated_path.vertices[0].t_out, Vec2::new(8.0, 7.5));
         assert_eq!(mask.feather.value, ParamValue::Float(16.0));
         assert_eq!(mask.expansion.value, ParamValue::Float(-8.0));
+    }
+}
+
+/// After a committed relink, cancel only mask trackers whose resolved source dimensions changed.
+/// Queued paths use clip pixels; already-applied keyframes remain valid history.
+pub(crate) fn cancel_relinked_size_changes(s: &mut Session, before: &Project) {
+    use std::sync::atomic::Ordering;
+    let mut i = 0;
+    while i < s.mask_jobs.len() {
+        let pending = &s.mask_jobs[i];
+        let old_size = before.sequence(pending.seq).and_then(|seq| seq.find_item(pending.target.clip)).and_then(|(_, it)| before.source_size(it.item));
+        let new_size = s.project.sequence(pending.seq).and_then(|seq| seq.find_item(pending.target.clip)).and_then(|(_, it)| s.project.source_size(it.item));
+        if old_size != new_size {
+            if let Some(job) = s.jobs.iter().find(|job| job.id == pending.job) {
+                job.progress.cancel.store(true, Ordering::Relaxed);
+            }
+            s.mask_jobs.remove(i);
+        } else {
+            i += 1;
+        }
     }
 }
