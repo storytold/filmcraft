@@ -658,15 +658,20 @@ fn lumetri_index(d: &mut Driver, clip: u64) -> usize {
     it["effects"].as_array().unwrap().iter().position(|e| e["effect"] == "lumetri").unwrap()
 }
 
-/// The Program frame the Video Scopes panel last measured, and its mean RGB.
+/// The mean RGB of the Program frame the Video Scopes panel last measured.
 fn scope_mean(d: &mut Driver) -> Option<[f32; 3]> {
+    scope_measure(d).map(|(_, m)| m)
+}
+
+/// The revision of the Program frame the Video Scopes panel last measured, and its mean RGB.
+fn scope_measure(d: &mut Driver) -> Option<(u64, [f32; 3])> {
     let ctx = d.harness.ctx.clone();
     let id = egui::Id::unique(("scope-signal", "program"));
     let cached: Option<(filmcraft_ui_egui::frames::FrameKey, std::sync::Arc<filmcraft_scopes::Signal>, bool)> = ctx.data(|m| m.get_temp(id));
-    let (_, s, _) = cached?;
+    let (k, s, _) = cached?;
     let n = s.rgb.len().max(1) as f32;
     let sum = s.rgb.iter().fold([0.0f32; 3], |a, p| [a[0] + p[0], a[1] + p[1], a[2] + p[2]]);
-    Some([sum[0] / n, sum[1] / n, sum[2] / n])
+    Some((k.revision, [sum[0] / n, sum[1] / n, sum[2] / n]))
 }
 
 /// How long to wait for the frame workers (their own threads; slow when the suite runs in parallel).
@@ -707,7 +712,7 @@ fn scopes_follow_a_dragged_color_wheel() {
     d.frames(3);
     // the scopes measure the ungraded frame at this revision
     let rev = d.app().session.revision;
-    assert!(settle(&mut d, |d| d.app().session.revision == rev && scope_mean(d).is_some()), "no scope signal");
+    assert!(settle(&mut d, |d| d.app().session.revision == rev && scope_measure(d).is_some_and(|(r, _)| r == rev)), "no scope signal at revision {rev}");
     let before = scope_mean(&mut d).unwrap();
     let r = d.element("lumetri.wheel.wheel_midtones").expect("midtones wheel");
     let c = egui::pos2(r[0] + r[2] / 2.0 + 6.0, r[1] + r[3] / 2.0);
