@@ -286,6 +286,8 @@ pub struct MediaPool {
     use_proxies: AtomicBool,
     /// Per item: video frames that failed in a row in the monitors (see [`Self::monitor_source`]).
     failures: Arc<Mutex<HashMap<ItemId, FailingSource>>>,
+    /// Per item root: the generation at which a staged monitor frame used its proxy after a read error.
+    stage_bypass: Mutex<HashMap<ItemId, u64>>,
     /// Openers tried before the built-in ones (MP4/MOV + codecs register here).
     pub openers: RwLock<Vec<Opener>>,
     /// Media and proxy paths that came from a document, with that document's path (see
@@ -303,6 +305,7 @@ impl Default for MediaPool {
             offline: Arc::new(RwLock::new(HashMap::new())),
             use_proxies: AtomicBool::new(false),
             failures: Arc::default(),
+            stage_bypass: Mutex::default(),
             openers: RwLock::new(filmcraft_codecs::openers()),
             stored: RwLock::default(),
             picture_content: Mutex::default(),
@@ -537,6 +540,7 @@ impl MediaPool {
     fn replace(&self, item: ItemId, entry: Option<CachedSource>, offline: OfflineChange, bind: Option<&AtomicU64>) {
         let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
         sources.advance(item);
+        self.stage_bypass.lock().unwrap_or_else(PoisonError::into_inner).remove(&item);
         if let Some(bound) = bind {
             bound.store(sources.generation(item), Ordering::Relaxed);
         }
@@ -727,6 +731,7 @@ impl MediaPool {
         sources.clear();
         self.offline.write().unwrap_or_else(PoisonError::into_inner).clear();
         drop(sources);
+        self.stage_bypass.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.proxies.write().unwrap_or_else(PoisonError::into_inner).clear();
     }
 
@@ -802,10 +807,26 @@ impl MediaPool {
         if let Some(proxy) = self.proxy_standing_in(p, item, services, open) {
             return Some(proxy);
         }
-        if self.damaged(item) {
+        let root = p.resolve_media(item).map(|(root, _, _)| root).unwrap_or(item);
+        let fallback =
+            self.stage_bypass.lock().unwrap_or_else(PoisonError::into_inner).get(&root).is_some_and(|generation| *generation == self.generation(root));
+        if self.damaged(item) || fallback {
             return self.proxy_in_use(p, item, services, open);
         }
         None
+    }
+
+    /// Note a staged monitor frame of `item` (root) that used its proxy after a read error.
+    fn note_stage_bypass(&self, root: ItemId, generation: u64) {
+        self.stage_bypass.lock().unwrap_or_else(PoisonError::into_inner).insert(root, generation);
+    }
+
+    /// Note a staged monitor frame of `item` (root) that used the original again.
+    fn clear_stage_bypass(&self, root: ItemId, generation: u64) {
+        let mut bypass = self.stage_bypass.lock().unwrap_or_else(PoisonError::into_inner);
+        if bypass.get(&root) == Some(&generation) {
+            bypass.remove(&root);
+        }
     }
 
     /// `src` (item `item`) as the monitors show it: once [`DAMAGED_AFTER`] of its video frames in a
@@ -1379,6 +1400,16 @@ impl filmcraft_render::SourceProvider for PoolProvider {
     /// the sign. Exports, previews and jobs read the original only.
     fn stage_source(&self, item: ItemId) -> Option<filmcraft_render::StageSource> {
         self.stage_source_with_binding(item).map(|(src, _, _)| src)
+    }
+    fn stage_fallback(&self, item: ItemId) {
+        if let Some((root, _, _)) = self.project.resolve_media(item) {
+            self.pool.note_stage_bypass(root, self.pool.generation(root));
+        }
+    }
+    fn stage_original(&self, item: ItemId) {
+        if let Some((root, _, _)) = self.project.resolve_media(item) {
+            self.pool.clear_stage_bypass(root, self.pool.generation(root));
+        }
     }
 }
 

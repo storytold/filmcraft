@@ -134,6 +134,8 @@ fn render_batch(
     let frames: Vec<Frame> = (f..end)
         .into_par_iter()
         .map(|fi| {
+            // A deferral left by an earlier command on this thread is not this batch's.
+            let _ = filmcraft_media::optional::take_deferred();
             let frame = pipe.frame_for_encoder(fi, sources, accepts_gpu);
             let required = filmcraft_media::pending::take();
             let optional = filmcraft_media::optional::take_deferred();

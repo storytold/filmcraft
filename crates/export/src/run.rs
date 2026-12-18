@@ -239,6 +239,8 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 let end = (f + batch).min(f1);
                 let deferred = std::sync::atomic::AtomicBool::new(false);
                 let render = |fi: i64| {
+                    // A deferral left by an earlier command on this thread is not this export's.
+                    let _ = filmcraft_media::optional::take_deferred();
                     let rgba = pipe.frame(fi, sources).0;
                     let required = filmcraft_media::pending::take();
                     let optional = filmcraft_media::optional::take_deferred();

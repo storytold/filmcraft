@@ -61,7 +61,7 @@ impl FilmcraftApp {
 
     fn queue_loading(&mut self, command: &str, params: Value, in_document: bool, timeout: Duration, then: Then) {
         let document = in_document.then_some(self.session.document_epoch);
-        let reconnect_binding = (in_document && command == "media.reconnectFullRes")
+        let reconnect_binding = (in_document && matches!(command, "media.reconnectFullRes" | "media.relink"))
             .then(|| params.get("item").and_then(Value::as_u64).and_then(|id| self.media_binding(id)))
             .flatten();
         let attach_bindings = if in_document && command == "media.attachProxies" {

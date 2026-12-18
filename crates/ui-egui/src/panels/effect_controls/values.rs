@@ -60,6 +60,7 @@ fn choice_selected(options: &[&str], value: u32, default: &ParamValue, effect: O
         // Renderer clamp/fallback rules for out-of-range saved choices.
         (Some("auto_reframe"), "preset") => Some(2),
         (Some("video_limiter"), "compression") => Some(4),
+        (Some("video_limiter"), "axis") => Some(2),
         (Some("bokeh_blur"), "shape") => Some(5),
         (Some("displacement"), "pinning") | (Some("warp_stabilizer"), "framing") => Some(0),
         _ => None,
@@ -70,6 +71,16 @@ fn choice_selected(options: &[&str], value: u32, default: &ParamValue, effect: O
             ParamValue::Choice(d) if (*d as usize) < options.len() => *d,
             _ => 0,
         }
+    }
+}
+
+/// The label of an out-of-range saved choice that rendering does not map to a valid option, if
+/// this parameter shows one; `None` when the renderer's effective option is shown instead.
+fn invalid_choice_label(effect: Option<&str>, id: &str, value: u32) -> Option<String> {
+    match (effect, id) {
+        (Some("video_limiter"), "clip_level") => Some(format!("{} IRE (invalid)", 100u64 + u64::from(value))),
+        (Some("invert"), "channel") | (Some("lightning"), "mode") => Some(format!("{value} (invalid)")),
+        _ => None,
     }
 }
 
@@ -194,13 +205,16 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             }
         }
         (ParamKind::Choice(options), ParamValue::Choice(v)) => {
-            let invalid_clip_level = effect_name.as_deref() == Some("video_limiter") && pd.id == "clip_level" && (*v as usize) >= options.len();
-            let selected = if invalid_clip_level { *v } else { choice_selected(options, *v, &pd.default, effect_name.as_deref(), &pd.id) };
+            let invalid = (*v as usize) >= options.len() && invalid_choice_label(effect_name.as_deref(), &pd.id, *v).is_some();
+            let selected = if invalid { *v } else { choice_selected(options, *v, &pd.default, effect_name.as_deref(), &pd.id) };
             let entries: Vec<_> = options
                 .iter()
                 .enumerate()
                 .map(|(i, name)| Entry::new(i as u32, crate::i18n::t(name).to_owned()).key(format!("option.{i}")))
-                .chain(invalid_clip_level.then(|| Entry::new(*v, format!("{} IRE (invalid)", 100u64 + u64::from(*v))).key(format!("option.{}", *v))))
+                .chain(invalid.then(|| {
+                    Entry::new(*v, invalid_choice_label(effect_name.as_deref(), &pd.id, *v).unwrap_or_else(|| format!("{v} (invalid)")))
+                        .key(format!("option.{}", *v))
+                }))
                 .collect();
             let events = Select::new(label, Bind::given(selected), &entries)
                 .look(craft::ui::pickers::SelectLook::Fitted)

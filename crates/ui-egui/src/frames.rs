@@ -1570,8 +1570,9 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         // An optional read (a deinterlacer's neighbour) that wanted bytes still on
                         // their way drew a spatial fallback: the frame is shown but not cached, so
                         // it is drawn again once the bytes arrive.
-                        loading = filmcraft_media::pending::take();
-                        let _ = filmcraft_media::optional::take_deferred();
+                        let required = filmcraft_media::pending::take();
+                        let optional = filmcraft_media::optional::take_deferred();
+                        loading = required || optional;
                         if !job.cancel.load(Ordering::Relaxed) && !loading {
                             // Convert texels for upload here, not on the UI thread when the frame is shown.
                             let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
@@ -1585,7 +1586,9 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         // An optional read (a deinterlacer's neighbour) that wanted bytes still
                         // on their way drew a spatial fallback: the frame is shown but not
                         // cached, so it is drawn again once the bytes arrive.
-                        loading = filmcraft_media::pending::take() || filmcraft_media::optional::take_deferred();
+                        let required = filmcraft_media::pending::take();
+                        let optional = filmcraft_media::optional::take_deferred();
+                        loading = required || optional;
                         let Some((img, pv)) = result else { return false };
                         if !job.cancel.load(Ordering::Relaxed) && !loading {
                             sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, Arc::new(img));

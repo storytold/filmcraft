@@ -69,6 +69,10 @@ pub trait SourceProvider: Sync {
     fn stage_source(&self, item: ItemId) -> Option<StageSource> {
         self.full_res_source(item).map(StageSource::Original)
     }
+    /// Note that `item`'s staged frame used its proxy without the stage after a read error.
+    fn stage_fallback(&self, _item: ItemId) {}
+    /// Note that `item`'s staged frame is the original again.
+    fn stage_original(&self, _item: ItemId) {}
 }
 
 /// What a clip whose frames a deinterlacing stage works on is read from.
@@ -763,7 +767,10 @@ pub(crate) fn clip_source(
     let src = sources.source(item.item)?;
     let Some(stage) = source_stage(project, seq, item, t, &src) else { return Some((src, None)) };
     match sources.stage_source(item.item)? {
-        StageSource::Original(original) => Some((original, Some(stage))),
+        StageSource::Original(original) => {
+            sources.stage_original(item.item);
+            Some((original, Some(stage)))
+        }
         StageSource::Bypassed(proxy) => Some((proxy, None)),
     }
 }
@@ -800,6 +807,7 @@ fn media_frame(
         Err(_) if stage.is_some() => {
             let proxy = sources.proxy_source(item.item)?;
             let frame = deinterlace::fetch(&proxy, video_source_time(item, t, proxy.info().frame_rate()), want, None).ok()?;
+            sources.stage_fallback(item.item);
             (proxy, frame, None)
         }
         Err(_) => return None,

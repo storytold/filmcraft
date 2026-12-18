@@ -636,6 +636,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                 let Some(proxy) = sources.proxy_source(item.item) else { return false };
                 let proxy_time = crate::video_source_time(item, t, proxy.info().frame_rate());
                 let Ok((frame, turns)) = crate::deinterlace::fetch_unturned(&proxy, proxy_time, want, None) else { return false };
+                sources.stage_fallback(item.item);
                 src = proxy;
                 time = proxy_time;
                 (frame, turns)
@@ -646,6 +647,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                 let Some(proxy) = sources.proxy_source(item.item) else { return false };
                 let proxy_time = crate::video_source_time(item, t, proxy.info().frame_rate());
                 let Ok((frame, turns)) = crate::deinterlace::fetch_unturned(&proxy, proxy_time, want, None) else { return false };
+                sources.stage_fallback(item.item);
                 src = proxy;
                 time = proxy_time;
                 (frame, turns)

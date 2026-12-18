@@ -643,8 +643,9 @@ impl MediaSource for WcSource {
     /// FilmCraft's decoder goes through `Mp4Source`, which also honours [`filmcraft_media::coded`].
     fn video_frame_unturned(&self, req: FrameRequest) -> Result<(Arc<VideoFrame>, u8), MediaError> {
         // The browser decoder does not apply the container's clean aperture yet; coded reads
-        // (deinterlacing) need the rectangle the fallback Mp4Source honours.
-        if filmcraft_media::coded::is_active() {
+        // (deinterlacing) of a clip with one need the rectangle the fallback Mp4Source honours.
+        // A clip without one stays on WebCodecs, including formats only it can decode.
+        if filmcraft_media::coded::is_active() && self.file.tracks[self.track].clean_aperture.is_some() {
             return self.inner.video_frame_unturned(req);
         }
         let mut c = self.state.lock().unwrap_or_else(|e| e.into_inner());

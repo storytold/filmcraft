@@ -30,7 +30,7 @@
 use std::sync::Arc;
 
 use filmcraft_frame::{Chroma, PixelData, VideoFrame};
-use filmcraft_media::{FieldOrder, FrameRequest, MediaInfo, Result as MediaResult, SharedSource};
+use filmcraft_media::{FieldOrder, FrameRequest, MediaInfo, MediaKind, Result as MediaResult, SharedSource};
 use filmcraft_project::{EffectInstance, FieldProcessing, ItemKind, Project, Sequence, TimeInterpolation, TrackItem};
 use filmcraft_time::{FrameRate, Tick};
 use rayon::prelude::*;
@@ -266,7 +266,8 @@ pub fn stage_for(project: &Project, item: &TrackItem, t: Tick, src_rate: FrameRa
     if !shows_media(project, item) {
         return None;
     }
-    let phase = (p.field_rate && field_rate_blocked(item, p.method, src_rate, seq_rate).is_none()).then(|| media_phase(item, t, src_rate));
+    let kind = project.resolve_media(item.item).map(|(_, m, _)| m.info.kind);
+    let phase = (p.field_rate && field_rate_blocked_kind(item, p.method, src_rate, seq_rate, kind).is_none()).then(|| media_phase(item, t, src_rate));
     Some(Stage {
         method: p.method,
         threshold: p.threshold,
@@ -283,7 +284,14 @@ pub fn stage_for(project: &Project, item: &TrackItem, t: Tick, src_rate: FrameRa
 /// not run faster than the clip puts every frame in the same half of a media frame. This decides
 /// both what the stage does and what the notes say.
 pub fn field_rate_blocked(item: &TrackItem, method: Method, media_rate: FrameRate, seq_rate: FrameRate) -> Option<Note> {
-    let blends = item.time_interpolation != TimeInterpolation::FrameSampling
+    field_rate_blocked_kind(item, method, media_rate, seq_rate, None)
+}
+
+/// [`field_rate_blocked`] with the source's media kind: a still never blends, matching
+/// `media_interpolation`, so its interpolation setting must not block Field Rate.
+fn field_rate_blocked_kind(item: &TrackItem, method: Method, media_rate: FrameRate, seq_rate: FrameRate, kind: Option<MediaKind>) -> Option<Note> {
+    let blends = kind != Some(MediaKind::Still)
+        && item.time_interpolation != TimeInterpolation::FrameSampling
         && ((item.speed.abs() - 1.0).abs() >= 1e-9 || media_rate.frame_duration() != seq_rate.frame_duration());
     if item.frame_hold.is_some() {
         Some(Note::FieldRateFrameHold)
@@ -494,7 +502,7 @@ pub fn status(project: &Project, seq: &Sequence, item: &TrackItem, opened: Optio
     }
     if p.field_rate
         && let Some(media_rate) = media_info.map(|i| i.frame_rate())
-        && let Some(note) = field_rate_blocked(item, p.method, media_rate, seq.settings.frame_rate)
+        && let Some(note) = field_rate_blocked_kind(item, p.method, media_rate, seq.settings.frame_rate, media_info.map(|i| i.kind))
     {
         notes.push(note);
     }
