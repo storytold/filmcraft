@@ -335,3 +335,34 @@ fn placed_sound_with_default_targeting_ends_inside_its_media() {
 fn placed_sound_on_v1_and_a1_ends_inside_its_media() {
     assert_placed_sound_ends_inside_its_media(json!({"track": "V1", "audioTrack": "A1"}));
 }
+
+/// A nested subclip's parent is itself a subclip, whose duration is its own length, not where its
+/// media ends: the room is counted to the root media's end, so a sound subclip of a subclip that
+/// runs to the end of the score also ends inside its media when placed.
+#[test]
+fn placed_sound_nested_subclip_ends_inside_its_media() {
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Score", "fps": 23.976, "video": 1, "audio": 1})).unwrap();
+    let rate = s.sequence_rate();
+    let music = s.project.items.values().find(|i| i.name == "Ambient_Score.wav").map(|i| i.id).unwrap();
+    let media = s.project.item(music).unwrap().duration();
+    let second = filmcraft_time::TICKS_PER_SECOND;
+    let r = s.execute("clip.makeSubclip", json!({"item": music.0, "start": 20 * second, "end": media.0})).unwrap();
+    let parent = ItemId(r["item"].as_u64().unwrap());
+    let it = s.project.item(parent).unwrap();
+    let (label, filmcraft_project::ItemKind::Subclip { restrict_trims, .. }) = (it.label, it.kind.clone()) else { panic!("Make Subclip makes a subclip") };
+    // a child In whose remaining length rounds up to the next frame, past the media
+    let start = (0..100)
+        .map(|n| Tick(25 * second + n * second / 100))
+        .find(|&t| rate.snap_nearest(media - t) > media - t)
+        .expect("fixture: some child In leaves a length that rounds up past the media");
+    let range = TimeRange::from_bounds(start, media);
+    let kind = filmcraft_project::ItemKind::Subclip { parent, range, restrict_trims };
+    let nested = std::sync::Arc::make_mut(&mut s.project).add_item("Nested", label, kind, None);
+    let placed = s.execute("timeline.place", json!({"item": nested.0, "track": "A1", "time": 0})).unwrap();
+    let clip = filmcraft_project::ClipId(placed["clips"][0].as_u64().unwrap());
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    assert_eq!(it.source_in, start, "the clip starts at the nested subclip's In");
+    assert!(it.source_out() <= media, "the clip ends at {:?}, past its media's end {media:?}", it.source_out());
+    assert_eq!(rate.snap(it.end()), it.end(), "a placed clip still ends on a frame");
+}

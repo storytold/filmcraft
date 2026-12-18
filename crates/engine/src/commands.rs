@@ -1562,9 +1562,12 @@ fn place_one(s: &mut Session, p: &Value) -> Result<Value> {
     let end = rate.snap_nearest(Tick(at.0.saturating_add(dur.0)));
     let at = rate.snap_nearest(at);
     // `sin` is in the media's time; a subclip's length is its own, so its media ends at the
-    // subclip's end (or the media's, when the subclip was cut past it)
+    // subclip's end (or the media's, when the subclip was cut past it). The media is the root of
+    // the chain: a nested subclip's parent is a subclip too, whose duration is only its own length
     let media_end = match &pi.kind {
-        ItemKind::Subclip { parent, range, .. } => s.project.item(*parent).map_or(range.end(), |m| range.end().min(full_duration(s, m))),
+        ItemKind::Subclip { range, .. } => {
+            s.project.resolve_media(item).and_then(|(root, _, _)| s.project.item(root)).map_or(range.end(), |m| range.end().min(full_duration(s, m)))
+        }
         _ => full,
     };
     // a sound alone: no picture is placed, because none was asked for or the item has none (a
