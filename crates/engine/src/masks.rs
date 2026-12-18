@@ -866,7 +866,6 @@ pub fn poll(s: &mut Session) {
 #[cfg(test)]
 mod stale_tracking_result_tests {
     use super::{MaskPath, lock, poll, track};
-    use crate::Session;
     use filmcraft_media::DemoScene;
     use filmcraft_project::{Mask, ParamValue};
     use filmcraft_time::Tick;
