@@ -393,7 +393,7 @@ fn stabilize(s: &mut Session, p: &Value) -> Result<Value> {
             // `poll` has already cleared the flag the press set
             return Err(EngineError::Other(e));
         }
-    } else if let Err(e) = std::thread::Builder::new().name("filmcraft-stabilizer".into()).spawn(run) {
+    } else if let Err(e) = crate::export_tools::spawn_job(s, id, "filmcraft-stabilizer", run) {
         // the job never started: forget it, clear the flag so the button can try again, and put
         // back the analysis a previous press had stored instead of losing it
         s.jobs.retain(|j| j.id != id);
@@ -407,7 +407,7 @@ fn stabilize(s: &mut Session, p: &Value) -> Result<Value> {
                 true
             });
         }
-        return Err(EngineError::Other(e.to_string()));
+        return Err(e);
     }
     let mut out = json!({"job": id, "clip": clip.0, "effect": idx, "frames": frames});
     if !wait {

@@ -12,6 +12,7 @@
 use std::sync::mpsc::channel;
 
 use crate::support::{Drive, Launch, builder, current_crumb, demo_footage, demo_session, disclosure_click, driver, f32x4, snapshot_dir, with_snapshots};
+use egui_kittest::kittest::{NodeT, Queryable};
 use filmcraft_engine::Session;
 use filmcraft_engine::project_panel::{FREEFORM_POS, FREEFORM_STACK, ViewMode};
 use filmcraft_project::{BinEntry, ItemId};
@@ -175,6 +176,53 @@ fn list_view_columns_sort_resize_and_rename() {
     assert!(d.app().ui.project_panel.rename.is_none());
     d.exec("edit.undo", json!({}));
     assert_ne!(d.app().session.project.item(ItemId(items[0])).unwrap().name, "Hero shot");
+}
+
+#[test]
+fn keyboard_bin_menu_queues_the_bin_and_returns_focus() {
+    let mut d = project_driver();
+    d.exec("project.view.set", json!({"view": "list"}));
+    let folder = "Clips for review";
+    let bin = d.exec("file.newBin", json!({"name": folder}))["bin"].as_u64().unwrap();
+    let clip = d.exec("file.newBarsAndTone", json!({"bin": bin, "width": 64, "height": 36, "seconds": 0.25}))["item"].clone();
+    // a picture-only item cannot go to an audio preset: the status names it
+    let matte = d.exec("file.newColorMatte", json!({"bin": bin, "name": "Silent matte", "width": 64, "height": 36, "seconds": 0.25}))["item"].clone();
+    d.ok("ui.set", json!({"export": {"location": "batch-review", "preset": "Waveform Audio 48 kHz 16-bit"}}));
+    d.frames(3);
+
+    let row = d.harness.get_by_role_and_label(egui::Role::TreeItem, folder);
+    assert_eq!(row.accesskit_node().role(), egui::Role::TreeItem);
+    row.focus();
+    d.frames(2);
+    assert!(d.harness.get_by_role_and_label(egui::Role::TreeItem, folder).is_focused());
+
+    d.harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    d.frames(3);
+    assert!(d.harness.get_by_label("Send to Export Queue").is_focused());
+    d.harness.key_press(egui::Key::Escape);
+    d.frames(2);
+    assert!(d.harness.get_by_role_and_label(egui::Role::TreeItem, folder).is_focused());
+    assert_eq!(d.exec("export.queue.list", json!({}))["items"], json!([]));
+
+    d.harness.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::F10);
+    d.frames(3);
+    d.harness.key_press(egui::Key::Enter);
+    d.frames(2);
+    assert!(d.harness.get_by_role_and_label(egui::Role::TreeItem, folder).is_focused());
+    let queue = d.exec("export.queue.list", json!({}));
+    let items = queue["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["sourceItem"], clip);
+    assert_eq!(items[0]["preset"], "Waveform Audio 48 kHz 16-bit");
+    let path = std::path::Path::new(items[0]["path"].as_str().unwrap());
+    assert!(path.parent().unwrap().ends_with("batch-review"));
+    let status = d.label("status.text");
+    let matte_name = d.app().session.project.item(ItemId(matte.as_u64().unwrap())).unwrap().name.clone();
+    assert!(status.starts_with('1') && status.contains(&format!("{matte_name} (")), "{status}");
+
+    let reply = d.call("ui.menu.invoke", json!({"id": "projectPanel.queueBin", "params": {"bin": "renders"}}));
+    assert_eq!(reply["ok"], json!(false), "{reply}");
+    assert!(reply["error"].as_str().unwrap_or_default().contains("bin must be a Project bin id"), "{reply}");
 }
 
 #[test]
@@ -1922,4 +1970,63 @@ fn a_project_opened_over_another_shows_from_its_top() {
         assert_eq!(d.app().import_bin(), root, "{how}");
         assert_eq!(d.app().ui.project_panel.selected_bin, None, "{how}: Delete has no bin to delete");
     }
+}
+
+#[test]
+fn batch_log_fields_from_project_and_clip_menu() {
+    let mut d = project_driver();
+    d.exec("project.view.set", json!({"view":"list"}));
+    let (bin, items) = d.footage();
+    d.frames(2);
+    twirl(&mut d, bin);
+    let (a, b) = (items[0], items[1]);
+    d.wait_for(&format!("project.item.{a}"));
+    for (id, take) in [(a, "1"), (b, "2")] {
+        d.exec("metadata.set", json!({"item":id,"fields":{"Take":take,"Scene":"old"}}));
+    }
+    d.exec("project.select", json!({"items":[a,b]}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id":format!("project.item.{b}"),"button":"right"}));
+    d.frames(3);
+    d.click("project.itemMenu.editMetadata");
+    d.frames(3);
+    assert!(d.label("editMetadata.Take").contains("mixed"), "{}", d.label("editMetadata.Take"));
+    d.click("editMetadata.Scene");
+    d.ok("ui.type", json!({"text":"42A"}));
+    d.frames(3);
+    d.click("editMetadata.ok");
+    let value = |d: &mut Driver, id, key: &str| d.app().session.project.item(ItemId(id)).unwrap().metadata.get(key).cloned();
+    for (id, take) in [(a, "1"), (b, "2")] {
+        assert_eq!(value(&mut d, id, "Scene").as_deref(), Some("42A"));
+        assert_eq!(value(&mut d, id, "Take").as_deref(), Some(take));
+    }
+    d.exec("edit.undo", json!({}));
+    for id in [a, b] {
+        assert_eq!(value(&mut d, id, "Scene").as_deref(), Some("old"));
+    }
+    for cancel in [true, false] {
+        d.exec("project.select", json!({"items":[a,b]}));
+        d.menu("clip.editMetadata");
+        d.click("editMetadata.clearTake");
+        if cancel {
+            d.key("Escape");
+        } else {
+            d.click("editMetadata.ok");
+        }
+        for id in [a, b] {
+            assert_eq!(value(&mut d, id, "Take").is_some(), cancel);
+        }
+    }
+
+    // A stale dialog cannot overwrite a newer edit, even when the target still exists.
+    d.exec("project.select", json!({"items":[a,b]}));
+    d.menu("clip.editMetadata");
+    d.click("editMetadata.Scene");
+    d.ok("ui.type", json!({"text":"stale"}));
+    d.frames(3);
+    d.exec("metadata.set", json!({"item":a,"field":"Scene","value":"new"}));
+    d.click("editMetadata.ok");
+    assert_eq!(value(&mut d, a, "Scene").as_deref(), Some("new"));
+    assert_eq!(value(&mut d, b, "Scene").as_deref(), Some("old"));
+    d.key("Escape");
 }
