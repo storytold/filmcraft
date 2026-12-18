@@ -856,7 +856,7 @@ fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
             app.ui.caption_text_focus = None;
             return Err("unlock the caption track before editing its text".into());
         }
-        let text_floats = app.ui.dock.floating.iter().any(|window| window.contains(PanelKind::Text));
+        let text_floats = app.ui.dock.floating.iter().any(|window| window.contains(&PanelKind::Text));
         if app.ui.keys.maximized == Some(PanelKind::Timeline) && !text_floats {
             app.ui.keys.maximized = None;
         } else if app.ui.keys.maximized.is_some_and(|panel| panel != PanelKind::Text) && !text_floats {
