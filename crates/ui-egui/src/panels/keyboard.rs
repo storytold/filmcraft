@@ -132,6 +132,7 @@ pub const COMMANDS: &[UiCommand] = &[
     uic!("textPanel.delete", "Delete", [], None),
     uic!("textPanel.rippleDelete", "Ripple Delete", [], None),
     uic!("textPanel.showProgramTranscript", "Show Program Transcript", [], None),
+    uic!("textPanel.focusSelectedCaption", "Focus Selected Caption Text", [], None),
     uic!("mixer.showHideTracks", "Show/Hide Tracks…", [], None),
     uic!("mixer.meterInputOnly", "Meter Input(s) Only", [], None),
     uic!("graphics.beginTextEditing", "Begin Text Editing for a Graphic Layer", [], Some("Cmd+Alt+'")),
@@ -834,6 +835,34 @@ fn begin_text_editing(app: &mut FilmcraftApp) -> Result<Value, String> {
 // ------------------------------------------------------------------ Text panel (transcript)
 
 fn text_panel(app: &mut FilmcraftApp, op: &str) -> Result<Value, String> {
+    if op == "focusSelectedCaption" {
+        let [caption] = app.session.state.caption_selection.as_slice() else {
+            return Err("select exactly one caption to edit its text".into());
+        };
+        let caption = *caption;
+        let Some(seq_id) = app.session.state.active_sequence else {
+            return Err("open a sequence and select one caption to edit its text".into());
+        };
+        let Some(seq) = app.session.active_sequence() else {
+            return Err("open a sequence and select one caption to edit its text".into());
+        };
+        let Some((track_id, _)) = seq.find_caption(caption) else {
+            return Err("the selected caption is no longer available".into());
+        };
+        let Some(track) = seq.caption_tracks.iter().find(|track| track.id == track_id) else {
+            return Err("the selected caption track is no longer available".into());
+        };
+        if track.locked {
+            app.ui.caption_text_focus = None;
+            return Err("unlock the caption track before editing its text".into());
+        }
+        app.ui.text_tab = "Captions".into();
+        app.ui.caption_track = Some(track_id);
+        app.ui.caption_search.clear();
+        app.ui.caption_text_focus = Some((app.session.document_epoch, seq_id, track_id, caption));
+        app.show_panel(PanelKind::Text);
+        return Ok(json!({"caption": caption.0, "track": track_id.0}));
+    }
     if op == "showProgramTranscript" {
         app.show_panel(PanelKind::Text);
         app.ui.text_tab = "Transcript".into();
@@ -918,5 +947,49 @@ mod transcript_selection_tests {
         let (sa, sb) = app.ui.transcript_sel.unwrap();
         assert!(sa < 2 && sb < 2, "selection {sa}..{sb} outside the 2-word transcript");
         assert_eq!(r["word"], json!(sb));
+    }
+}
+
+#[cfg(test)]
+mod selected_caption_focus_tests {
+    use serde_json::json;
+
+    use super::text_panel;
+    use crate::FilmcraftApp;
+
+    fn app_with_caption() -> (FilmcraftApp, filmcraft_project::ClipId, filmcraft_project::TrackId) {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let caption = session.execute("captions.add", json!({"text": "First caption", "time": 48000})).unwrap()["caption"].as_u64().unwrap();
+        let id = filmcraft_project::ClipId(caption);
+        let track = session.active_sequence().unwrap().caption_tracks[0].id;
+        (FilmcraftApp::new(session, &egui::Context::default()), id, track)
+    }
+
+    #[test]
+    fn selected_caption_focus_routes_only_one_unlocked_caption_to_its_text_field() {
+        let (mut app, caption, track) = app_with_caption();
+        app.session.state.caption_selection = vec![caption];
+
+        let result = text_panel(&mut app, "focusSelectedCaption").unwrap();
+
+        assert_eq!(result["caption"], json!(caption.0));
+        assert_eq!(app.ui.text_tab, "Captions");
+        assert_eq!(app.ui.caption_track, Some(track));
+        assert_eq!(app.ui.caption_search, "");
+        assert_eq!(app.ui.caption_text_focus, Some((app.session.document_epoch, app.session.state.active_sequence.unwrap(), track, caption)));
+    }
+
+    #[test]
+    fn selected_caption_focus_rejects_no_selection_and_locked_tracks_without_changing_selection() {
+        let (mut app, caption, track) = app_with_caption();
+        assert!(text_panel(&mut app, "focusSelectedCaption").is_err());
+        assert!(app.ui.caption_text_focus.is_none());
+
+        app.session.state.caption_selection = vec![caption];
+        app.session.execute("captions.setTrack", json!({"track": track.0, "locked": true})).unwrap();
+        assert!(text_panel(&mut app, "focusSelectedCaption").is_err());
+        assert_eq!(app.session.state.caption_selection, vec![caption]);
+        assert!(app.ui.caption_text_focus.is_none());
     }
 }

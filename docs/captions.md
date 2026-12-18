@@ -76,6 +76,7 @@ Details of each format and the SCC encoder are in craft-libs' [`crates/captions/
 | `captions.split` | Text panel ✂; Razor tool on a caption (⇧: every caption track) | `caption`, `time` (default: every caption under the playhead) |
 | `captions.merge` | Text panel | `captions` (consecutive, one track) |
 | `captions.setText` | Text panel text field | `caption`, `text`, `speaker` |
+| `textPanel.focusSelectedCaption` | UI command (no default shortcut) | focuses the editable text field for the single selected caption; use after selecting a cue |
 | `captions.setTimes` | Text panel in/out fields | `caption`, `start…`/`end…` (`Time` ticks, `Frame`, `Seconds`, `Timecode`) |
 | `captions.trim` | drag a caption edge in the timeline | `caption`, `edge` (`in`/`out`), `delta` or `deltaFrames` |
 | `captions.move` | drag a caption in the timeline | `captions`, `delta` or `deltaFrames` |
@@ -93,6 +94,8 @@ Tracks are addressed by id or `"C1"`, `"C2"`… (top first). Edits are limited b
 captions and a one-frame minimum. Sync-locked caption tracks follow insert, extract, ripple delete and ripple trim
 edits on the media tracks (a caption across an insert point is split). `Add Edit to All Tracks` (⇧⌘K)
 also splits captions.
+
+The Text panel commits caption text when its field loses focus. `Focus Selected Caption Text` targets the single selected caption and reveals its field in the Captions tab; it does not select a cue at the playhead. A caption on a locked track cannot be edited this way. This is the selected-caption focus portion of #5147. Selecting a caption at the playhead (#5245) and committing with Return (#3043) remain separate work.
 
 ## Timeline and Text panel
 
