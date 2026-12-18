@@ -690,11 +690,11 @@ fn dct_area_average(values: &[[f32; 8]; 8], x0: f32, y0: f32, x1: f32, y1: f32) 
         return values[y0 as usize][x0 as usize];
     }
     let mut sum = 0.0;
-    for y in y0.floor() as usize..y1.ceil() as usize {
+    for (y, row) in values.iter().enumerate().take(y1.ceil() as usize).skip(y0.floor() as usize) {
         let wy = (y1.min(y as f32 + 1.0) - y0.max(y as f32)).max(0.0);
-        for x in x0.floor() as usize..x1.ceil() as usize {
+        for (x, value) in row.iter().enumerate().take(x1.ceil() as usize).skip(x0.floor() as usize) {
             let wx = (x1.min(x as f32 + 1.0) - x0.max(x as f32)).max(0.0);
-            sum += values[y][x] * wx * wy;
+            sum += *value * wx * wy;
         }
     }
     sum / area
