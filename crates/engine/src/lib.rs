@@ -184,6 +184,10 @@ pub enum EngineError {
     /// could not be written, or there is nowhere to write one): the caller may pass `force: true` to discard them (#3621).
     #[error("{0}")]
     UnsavedChanges(String),
+    /// The caller expected another project state than the current one ([`Session::execute_expecting`]): the
+    /// command did not run.
+    #[error("the project changed since state `{expected}`: it is now `{current}`. The command did not run; inspect the project again")]
+    Stale { expected: String, current: String },
     #[error("{0}")]
     Other(String),
 }
@@ -769,6 +773,14 @@ pub struct Session {
     /// Id of the outermost command [`Session::execute`] is running, stored with each undo step
     /// it makes.
     pub(crate) command_origin: Option<String>,
+    /// Tells this session's [`Session::state`] tokens from another process's, whose revisions also start at 1.
+    /// std seeds it randomly on native targets; on wasm32 it is the same in every tab.
+    state_session: u64,
+    /// How many revisions were [`Session::bump_view`]: the picture changed, the project did not.
+    view_only_revisions: u64,
+    /// A caller's expected state, already compared: the next outermost [`Session::execute`] also refuses to
+    /// run if the results it stores first change the project ([`Session::expect_next`]).
+    expect: Option<String>,
     /// What was last seen of each media file, by the path its items name: its size and
     /// modification time when the watcher last looked (Settings ▸ Media ▸ Automatically refresh
     /// growing files, [`media_watch`]), and the latest read of it ([`media_watch::Seen`]).
@@ -931,6 +943,9 @@ impl Session {
             browser: Default::default(),
             exec_depth: 0,
             command_origin: None,
+            state_session: std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0u8),
+            view_only_revisions: 0,
+            expect: None,
             media_stamps: Default::default(),
             media_scan: None,
         }
@@ -1100,6 +1115,7 @@ impl Session {
     /// revision so frame caches refresh, without marking a clean project as modified.
     pub fn bump_view(&mut self) {
         let clean = !self.is_dirty();
+        self.view_only_revisions += 1;
         self.bump();
         if clean {
             self.saved_revision = self.revision;
@@ -1131,9 +1147,46 @@ impl Session {
         self.revision != self.saved_revision
     }
 
+    /// A token for the project's content, to compare for equality only. It moves with every edit, undo, redo,
+    /// result a background job stores and replaced document, and stays through [`Session::bump_view`],
+    /// selection, playhead and Save. Two sessions give different tokens (in a browser tab the session part is
+    /// not random, and there is one session).
+    pub fn state(&self) -> String {
+        format!("live:{:016x}:{}:{}", self.state_session, self.document_epoch, self.revision.saturating_sub(self.view_only_revisions))
+    }
+
+    /// Fails with [`EngineError::Stale`] unless the project is in state `expect`.
+    pub fn check_state(&self, expect: &str) -> Result<()> {
+        let current = self.state();
+        if current == expect { Ok(()) } else { Err(EngineError::Stale { expected: expect.to_string(), current }) }
+    }
+
+    /// For a caller that has just passed [`Session::check_state`] and reaches `execute` through other code (the
+    /// window's command routes): the next outermost [`Session::execute`] fails with [`EngineError::Stale`] if
+    /// the results of finished background jobs, which it stores before the command, change the project. The
+    /// caller passes `None` after its call, since a route may run no engine command at all.
+    pub fn expect_next(&mut self, expect: Option<String>) {
+        self.expect = expect;
+    }
+
+    /// [`Session::execute`], but only if the project is in state `expect` when the command starts, counting what
+    /// `execute` stores of finished background jobs first: the command never runs on a project its caller has
+    /// not seen. Otherwise nothing runs and the error is [`EngineError::Stale`].
+    pub fn execute_expecting(&mut self, id: &str, params: Value, expect: Option<&str>) -> Result<Value> {
+        if let Some(expect) = expect {
+            self.check_state(expect)?;
+        }
+        self.expect = expect.map(str::to_string);
+        let r = self.execute(id, params);
+        self.expect = None;
+        r
+    }
+
     /// Run a command by id.
     pub fn execute(&mut self, id: &str, params: Value) -> Result<Value> {
         let spec = commands::find(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
+        // A guarded caller ([`Session::expect_next`]) saw the project as it is now, before the polls below.
+        let guarded = if self.exec_depth == 0 { self.expect.take().map(|expect| (expect, self.state())) } else { None };
         // headless sessions (CLI, MCP, control channel) have no UI frame loop calling
         // `poll_persistence`: apply background mask tracking before each command (#3302)
         if self.exec_depth == 0 && !self.mask_jobs.is_empty() {
@@ -1158,6 +1211,12 @@ impl Session {
         // the session before a transcription's result is stored wins, so the next poll stores nothing
         if self.exec_depth == 0 && !self.transcribe_jobs.is_empty() && id != "jobs.cancel" {
             transcript::poll(self);
+        }
+        // and does not run its command on a result they stored, which it has not seen
+        if let Some((expected, seen)) = guarded
+            && self.state() != seen
+        {
+            return Err(EngineError::Stale { expected, current: self.state() });
         }
         let journal = spec.journal && !commands::reports_only(id, &params);
         if self.exec_depth == 0 && journal && self.trim_play.active() {
@@ -2013,6 +2072,8 @@ mod shortcuts_tests;
 mod slip_tests;
 #[cfg(test)]
 mod split_edit_ripple_trim_tests;
+#[cfg(test)]
+mod state_tests;
 #[cfg(test)]
 mod still_migration_tests;
 #[cfg(test)]

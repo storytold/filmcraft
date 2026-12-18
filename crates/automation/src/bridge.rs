@@ -7,7 +7,7 @@
 //! ([`BridgeClient::signed_in`]): the app first proves it holds the token, and the token itself never
 //! crosses the wire.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -42,6 +42,8 @@ pub struct BridgeClient {
     /// never holds up the others or leaves its late reply for the next one to read (#1538).
     idle: Mutex<Vec<Conn>>,
     next_id: AtomicU64,
+    /// The app answered `project.state`, so it checks `expect` ([`Self::execute_expecting`]).
+    guards: AtomicBool,
 }
 
 impl BridgeClient {
@@ -62,7 +64,7 @@ impl BridgeClient {
         if !matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1") {
             return Err(AutomationError::BadRequest(format!("bridge address must be loopback, got `{addr}`")));
         }
-        Ok(Self { addr, auth, idle: Mutex::new(Vec::new()), next_id: AtomicU64::new(1) })
+        Ok(Self { addr, auth, idle: Mutex::new(Vec::new()), next_id: AtomicU64::new(1), guards: AtomicBool::new(false) })
     }
 
     /// Run engine command `id` in the app. A blocking export (`file.exportMedia` with
@@ -71,15 +73,47 @@ impl BridgeClient {
     /// answering other requests, and no request waits on the control server's 60 s reply limit
     /// (#91, #92). The reply is the same as a blocking export's: `{job, path, result}`, or the
     /// export's error.
-    pub async fn execute(&self, id: &str, mut params: Value) -> Result<Value, AutomationError> {
+    pub async fn execute(&self, id: &str, params: Value) -> Result<Value, AutomationError> {
+        Ok(self.execute_guarded(id, params, None).await?.0)
+    }
+
+    /// [`Self::execute`], but the app runs the command only if its project is in state `expect`
+    /// (`project.state`), checked where the command runs. Returns the result and the state after it.
+    /// An app from before `expect` would run the command unguarded, so it is asked for
+    /// `project.state` first and the call is refused if it has none.
+    pub async fn execute_expecting(&self, id: &str, params: Value, expect: &str) -> Result<(Value, String), AutomationError> {
+        if !self.guards.load(Ordering::Relaxed) {
+            match self.call("engine.execute", json!({"command": "project.state", "params": {}})).await {
+                Ok(_) => self.guards.store(true, Ordering::Relaxed),
+                Err(AutomationError::App(_)) => {
+                    return Err(AutomationError::App("this FilmCraft build does not support expect_state: update the app, or leave expect_state out".into()));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let (result, state) = self.execute_guarded(id, params, Some(expect)).await?;
+        state.map(|state| (result, state)).ok_or_else(|| AutomationError::App("the app did not report the state after the command".into()))
+    }
+
+    /// One `engine.execute`: with `expect` the reply is `{result, state}`, taken apart here.
+    async fn execute_once(&self, id: &str, params: &Value, expect: Option<&str>) -> Result<(Value, Option<String>), AutomationError> {
+        let Some(expect) = expect else {
+            return Ok((self.call("engine.execute", json!({"command": id, "params": params})).await?, None));
+        };
+        let mut reply = self.call("engine.execute", json!({"command": id, "params": params, "expect": expect})).await?;
+        let state = reply.get("state").and_then(Value::as_str).map(str::to_string);
+        Ok((reply.get_mut("result").map(Value::take).unwrap_or(Value::Null), state))
+    }
+
+    async fn execute_guarded(&self, id: &str, mut params: Value, expect: Option<&str>) -> Result<(Value, Option<String>), AutomationError> {
         if !crate::long_job::is_long(id, &params) {
-            return self.call("engine.execute", json!({"command": id, "params": params})).await;
+            return self.execute_once(id, &params, expect).await;
         }
         if let Some(p) = params.as_object_mut() {
             p.insert("wait".into(), json!(false));
         }
-        let mut start = self.call("engine.execute", json!({"command": id, "params": params})).await?;
-        let Some(job) = start.get("job").and_then(Value::as_u64) else { return Ok(start) };
+        let (mut start, state) = self.execute_once(id, &params, expect).await?;
+        let Some(job) = start.get("job").and_then(Value::as_u64) else { return Ok((start, state)) };
         let (result, offline) = loop {
             tokio::time::sleep(JOB_POLL).await;
             let jobs = self.call("engine.execute", json!({"command": "jobs.list", "params": {}})).await?;
@@ -99,7 +133,7 @@ impl BridgeClient {
                 o.insert("offlineMedia".into(), off);
             }
         }
-        Ok(start)
+        Ok((start, state))
     }
 
     /// Call a control method; returns `result` or the app's error.

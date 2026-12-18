@@ -592,3 +592,104 @@ async fn agent_folders_names_the_saved_folders_and_that_they_are_not_enforced() 
     assert_eq!(v["write_folder"], json!(dir.path().join("Agents").to_string_lossy()), "an empty setting is the default agent folder");
     assert_eq!(v["confined"], json!(false));
 }
+
+/// The text of a tool result as JSON, and whether it is an error.
+fn tool_json(r: &Value) -> (Value, bool) {
+    let text = r["result"]["content"][0]["text"].as_str().unwrap_or_default();
+    (serde_json::from_str(text).unwrap_or_else(|_| json!(text)), r["result"]["isError"] == json!(true))
+}
+
+/// #6800: `expect_state` runs a command only on the project its caller saw. A guarded call answers
+/// `{result, state}`; one made on an earlier state runs nothing; a guarded batch stops as soon as
+/// anyone else changes the project; and a call without `expect_state` answers as it always did.
+#[tokio::test(flavor = "multi_thread")]
+async fn expect_state_runs_only_on_the_state_the_caller_saw() {
+    let mut c = Client::start(demo());
+    c.init().await;
+    let bins = |doc: &Value| doc["project"]["root"]["children"].as_array().map(Vec::len).unwrap();
+    let (doc, _) = tool_json(&c.call(1, "doc_inspect", json!({})).await);
+    let seen = doc["project"]["state"].as_str().unwrap().to_string();
+
+    let (v, failed) = tool_json(&c.call(2, "command_run", json!({"id": "file.newBin", "params": {"name": "Agent"}, "expect_state": seen})).await);
+    assert!(!failed && v["result"]["bin"].is_u64(), "{v}");
+    let after = v["state"].as_str().unwrap().to_string();
+    assert_ne!(after, seen);
+
+    // without expect_state the reply is the command's own value, and the project moves on
+    let (v, _) = tool_json(&c.call(3, "command_run", json!({"id": "file.newBin", "params": {"name": "Person"}})).await);
+    assert!(v["bin"].is_u64() && v.get("state").is_none(), "{v}");
+
+    // the caller still holds `after`: neither a command nor a batch runs on it
+    let (before, _) = tool_json(&c.call(4, "doc_inspect", json!({})).await);
+    let (v, failed) = tool_json(&c.call(5, "command_run", json!({"id": "file.newBin", "params": {"name": "Late"}, "expect_state": after})).await);
+    let current = before["project"]["state"].as_str().unwrap();
+    assert!(failed && v.as_str().is_some_and(|m| m.contains(current)), "the refusal names the current state: {v}");
+    let steps = json!([{"id": "file.newBin", "params": {"name": "One"}}, {"id": "file.newBin", "params": {"name": "Two"}}]);
+    let (v, failed) = tool_json(&c.call(6, "command_batch", json!({"steps": steps, "expect_state": after})).await);
+    assert!(failed && v["completed"] == json!(0), "{v}");
+    let (now, _) = tool_json(&c.call(7, "doc_inspect", json!({})).await);
+    assert_eq!((bins(&now), &now["project"]["state"]), (bins(&before), &before["project"]["state"]), "refused calls change nothing");
+
+    // on the current state every step runs: each expects what the step before it left
+    let (v, failed) = tool_json(&c.call(8, "command_batch", json!({"steps": steps, "expect_state": current})).await);
+    assert!(!failed && v["completed"] == json!(2), "{v}");
+    let (now, _) = tool_json(&c.call(9, "doc_inspect", json!({})).await);
+    assert_eq!((bins(&now), &now["project"]["state"]), (bins(&before) + 2, &v["state"]));
+}
+
+/// A control server that records the `engine.execute` requests it gets. With `guards` it answers
+/// `project.state` and wraps a guarded reply as the app does; without, it is an app from before
+/// `expect` (#6800), which would run a guarded command as if it were not.
+async fn recording_app(guards: bool) -> (String, Arc<Mutex<Vec<Value>>>) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let log = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = listener.accept().await {
+            let log = log.clone();
+            tokio::spawn(async move {
+                let (r, mut w) = s.into_split();
+                let mut lines = tokio::io::BufReader::new(r).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    let p = req["params"].clone();
+                    log.lock().unwrap().push(p.clone());
+                    let reply = match (p["command"].as_str().unwrap_or_default(), guards) {
+                        ("project.state", false) => json!({"id": req["id"], "ok": false, "error": "unknown command `project.state`"}),
+                        ("project.state", true) => json!({"id": req["id"], "ok": true, "result": {"state": "live:1"}}),
+                        (_, true) if p.get("expect").is_some() => json!({"id": req["id"], "ok": true, "result": {"result": {"bin": 7}, "state": "live:2"}}),
+                        _ => json!({"id": req["id"], "ok": true, "result": {"bin": 7}}),
+                    };
+                    w.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+                }
+            });
+        }
+    });
+    (addr, seen)
+}
+
+/// #6800: through the bridge the app compares the state where the command runs, so `expect` goes
+/// with the command in one request. An app from before `expect` would ignore it and run the
+/// command unguarded: there the call is refused and the command is never sent.
+#[tokio::test]
+async fn bridge_sends_expect_with_the_command_and_refuses_an_app_without_it() {
+    let run = |m: FilmcraftMcp| async move {
+        let p = RunParams { id: "file.newBin".into(), params: Some(json!({"name": "A"})), expect_state: Some("live:1".into()) };
+        let r = serde_json::to_value(m.command_run(Parameters(p)).await.unwrap()).unwrap();
+        tool_json(&json!({"result": r}))
+    };
+    let sent = |log: &Arc<Mutex<Vec<Value>>>| log.lock().unwrap().iter().filter(|p| p["command"] == json!("file.newBin")).cloned().collect::<Vec<_>>();
+
+    let (addr, log) = recording_app(true).await;
+    let (v, failed) = run(FilmcraftMcp::bridge(&addr).unwrap()).await;
+    assert!(!failed, "{v}");
+    assert_eq!(v, json!({"result": {"bin": 7}, "state": "live:2"}));
+    assert_eq!(sent(&log).iter().map(|p| &p["expect"]).collect::<Vec<_>>(), [&json!("live:1")]);
+
+    let (addr, log) = recording_app(false).await;
+    let (v, failed) = run(FilmcraftMcp::bridge(&addr).unwrap()).await;
+    assert!(failed && v.as_str().is_some_and(|m| m.contains("expect_state")), "{v}");
+    assert!(sent(&log).is_empty(), "the command must not reach an app that would run it unguarded");
+}

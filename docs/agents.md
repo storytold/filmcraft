@@ -171,11 +171,11 @@ claude mcp add filmcraft -- /Applications/FilmCraft.app/Contents/MacOS/filmcraft
 | Tool | Modes | Purpose |
 |---|---|---|
 | `command_list` | both | every command: id, label, menu, shortcut, params, enabled now (`filter`, `enabled_only`) |
-| `command_run` | both | run a command `{id, params}`; edits are undoable |
-| `command_batch` | both | run several commands in order `{steps: [{id, params}], stop_on_error}` → `{completed, failed, results}` |
+| `command_run` | both | run a command `{id, params}`; edits are undoable. With `expect_state` it runs only on the project you saw (see [Editing beside a person](#editing-beside-a-person)) |
+| `command_batch` | both | run several commands in order `{steps: [{id, params}], stop_on_error}` → `{completed, failed, results}`; `expect_state` guards every step |
 | `doc_inspect` | both | the project tree and the active sequence in one call (`project_inspect` + `sequence_inspect`) |
 | `render_preview` | both | same as `render_frame` |
-| `project_inspect` | both | bins and items with ids, types, durations; active sequence |
+| `project_inspect` | both | bins and items with ids, types, durations; active sequence; `state`, the token `expect_state` takes |
 | `sequence_inspect` | both | the active sequence: tracks, clips (`start` / `end` and `sourceIn` / `sourceOut` in ticks, frames, `speed`, `reverse`: the clip plays its `sourceIn` to `sourceOut` stretch backward, `gainDb`), effects, transitions, markers (name and `comment`), playhead, selection |
 | `media_import` | both | import files by absolute path (`paths`, an array; optional `bin`, `image_sequence`) |
 | `render_frame` | both | PNG of the program frame at `seconds` (headless renders; bridge screenshots the Program monitor). Read-only: the playhead and selection are left as they were. Parallel bridge calls take turns, so each returns its own frame |
@@ -194,6 +194,33 @@ Typical loop: `project_inspect` / `sequence_inspect` → get ids → `command_ru
 On a long sequence, read one stretch at a time: `command_run` `sequence.inspect` with `from` / `to`
 (ticks, or `{"seconds": n}`, `{"frame": n}`, `{"timecode": "…"}`) lists only the clips, transitions
 and markers that touch that window; every track is still listed.
+
+### Editing beside a person
+
+A person can edit in the window, and another agent can send commands, between your inspect and
+your command. To run a command only on the project you saw, pass the `state` you last read:
+
+```json
+{"id": "file.newBin", "params": {"name": "Selects"}, "expect_state": "live:9c1e…:4:128"}
+```
+
+- `state` comes from `project_inspect` / `doc_inspect` (`project.state`), from the command
+  `project.state` (`{"state": …}`, no project tree), and from every guarded reply. Compare it for
+  equality only. It moves with every edit, undo, redo, result a background job stores and newly
+  opened project. Selection, the playhead, proxies toggled and Save leave it alone.
+- A guarded `command_run` answers `{"result": <the command's value>, "state": <the state it left>}`.
+  Without `expect_state` the reply is the command's value alone, as before.
+- If the project is in another state, nothing runs and the result is an error that names the
+  current state: `the project changed since state … : it is now …`. Inspect again before you retry.
+- `command_batch` with `expect_state` guards the first step with it and each later step with the
+  state the step before left, so someone else's edit in the middle stops the rest. The steps
+  already run stay, and the reply gains `state`.
+- `edit.undo` is a command like the others: guarded, it cannot take back a step someone else added.
+- The comparison and the command are one step where the project lives (the session, or the open
+  app), so no edit comes between them. An open app from before `expect_state` would run the
+  command unguarded; the bridge asks it for `project.state` first and refuses the call if it has none.
+- Not covered: commands that act on the selection, the playhead or the active sequence follow the
+  window as it is now. Pass explicit ids.
 
 ### Conventions
 
