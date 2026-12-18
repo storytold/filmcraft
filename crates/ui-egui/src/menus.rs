@@ -1431,20 +1431,6 @@ fn route_command(
     r
 }
 
-fn announce_timeline_history_result(app: &FilmcraftApp, ctx: &egui::Context, id: &str, result: &Result<Value, String>) {
-    if app.engine_call || app.ui.mode != Mode::Edit || app.ui.focused != PanelKind::Timeline {
-        return;
-    }
-    let announcement = match id {
-        "edit.undo" if result.as_ref().is_ok_and(|value| value["undone"].as_str().is_some()) => Some(tl!("Edit undone")),
-        "edit.redo" if result.as_ref().is_ok_and(|value| value["redone"].as_str().is_some()) => Some(tl!("Edit redone")),
-        _ => None,
-    };
-    if let Some(announcement) = announcement {
-        craft::ui::contract::announce(ctx, announcement, craft::ui::contract::Politeness::Polite);
-    }
-}
-
 // Keep the write outcome for apply_language, which runs when the in-memory preference takes
 // effect in the UI. An unrelated status message is not necessarily about this write.
 fn execute_engine(app: &mut FilmcraftApp, id: &str, params: Value) -> Result<Value, filmcraft_engine::EngineError> {
@@ -1479,6 +1465,20 @@ fn parks_playhead(id: &str) -> bool {
             | "playhead.prevEditAnyTrack"
             | "playhead.nextEditAnyTrack"
     )
+}
+
+fn announce_timeline_history_result(app: &FilmcraftApp, ctx: &egui::Context, id: &str, result: &Result<Value, String>) {
+    if app.engine_call || app.ui.mode != Mode::Edit || app.ui.focused != PanelKind::Timeline {
+        return;
+    }
+    let announcement = match id {
+        "edit.undo" if result.as_ref().is_ok_and(|value| value["undone"].as_str().is_some()) => Some(tl!("Edit undone")),
+        "edit.redo" if result.as_ref().is_ok_and(|value| value["redone"].as_str().is_some()) => Some(tl!("Edit redone")),
+        _ => None,
+    };
+    if let Some(announcement) = announcement {
+        craft::ui::contract::announce(ctx, announcement, craft::ui::contract::Politeness::Polite);
+    }
 }
 
 /// Tell the status bar where a project save went (File ▸ Save, Save As, Save a Copy).
