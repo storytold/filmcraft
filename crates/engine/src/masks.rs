@@ -907,7 +907,20 @@ mod stale_tracking_result_tests {
 
         let before = s.project.clone();
         Arc::make_mut(&mut s.project).item_mut(media[0]).unwrap().as_media_mut().unwrap().info.video.as_mut().unwrap().width += 32;
+        s.drain_events();
         crate::relink::cancel_relinked_size_changes(&mut s, &before);
+        let toasts: Vec<_> = s
+            .drain_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                crate::Event::Toast { message, error } => Some((message, error)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            toasts,
+            vec![("Stopped mask tracking for 1 job(s) because relinking changed source dimensions. Undo does not resume tracking.".into(), false)]
+        );
         assert!(changed_job.progress.cancel.load(std::sync::atomic::Ordering::Relaxed));
         assert!(!stable_job.progress.cancel.load(std::sync::atomic::Ordering::Relaxed));
         assert_eq!(s.mask_jobs.len(), 1);
