@@ -36,7 +36,7 @@ pub(super) fn generate_catalogs(local: &Path, provider: Option<&Path>, mut rerun
     if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32") {
         locales.push(("zh-tw", "zh-tw"));
     }
-    let mut output = format!("pub static EMBEDDED: [(&str, &str, &str); {}] = [\n", locales.len());
+    let mut output = String::from("pub static EMBEDDED: &Embedded = &[\n");
     for &(locale, provider_locale) in &locales {
         let local_path = local.join(format!("{locale}.tsv"));
         rerun_if_changed(&local_path);

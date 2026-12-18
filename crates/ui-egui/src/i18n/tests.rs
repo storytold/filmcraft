@@ -53,7 +53,7 @@ fn catalogs_are_well_formed() {
     let problems = I18N.check_all();
     assert!(problems.is_empty(), "{problems:#?}");
     let offered: Vec<&str> = LANGUAGES.iter().map(|(code, _)| *code).filter(|code| *code != "en").collect();
-    let (_, unusable) = craft::i18n::I18n::new(&EMBEDDED, &offered);
+    let (_, unusable) = craft::i18n::I18n::new(EMBEDDED, &offered);
     assert!(unusable.is_empty(), "{unusable:#?}");
     assert_eq!(I18N.languages().len(), EMBEDDED.len() + 1, "every embedded catalog and English are usable");
 }

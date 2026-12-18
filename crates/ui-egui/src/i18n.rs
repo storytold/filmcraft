@@ -21,7 +21,7 @@
 
 use std::sync::{Arc, LazyLock};
 
-use craft::i18n::{I18n, Lang};
+use craft::i18n::{Embedded, I18n, Lang};
 use craft::ui::fonts::I18nScripts;
 
 /// The languages the interface offers, in menu order: English, then by each language's own name
@@ -59,7 +59,7 @@ include!(concat!(env!("OUT_DIR"), "/i18n_catalogs.rs"));
 /// strings show in English.
 pub static I18N: LazyLock<Arc<I18n>> = LazyLock::new(|| {
     let offered: Vec<&str> = LANGUAGES.iter().map(|(code, _)| *code).filter(|code| *code != "en").collect();
-    let (i18n, problems) = I18n::new(&EMBEDDED, &offered);
+    let (i18n, problems) = I18n::new(EMBEDDED, &offered);
     for problem in problems {
         log::warn!("translation catalogs: {problem}");
     }
@@ -404,7 +404,7 @@ mod feature_name_tests {
                 assert!(I18N.get(lang, "", key).is_some_and(|text| !text.is_empty()), "{code}: missing {key}");
             }
         }
-        for (code, _, _) in &EMBEDDED {
+        for (code, _, _) in EMBEDDED {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/i18n").join(format!("{code}.tsv"));
             let catalog = std::fs::read_to_string(path).expect("local catalog is readable");
             let rows = catalog.lines().filter(|line| !line.starts_with('#'));
