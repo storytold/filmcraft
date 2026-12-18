@@ -16,7 +16,7 @@ The shared library plans GPU work from byte counts. FilmCraft owns the live rese
 
 The linked image stays on the shared queue independently of how input footage arrives. The final video encoder has a separate capability check. A compatible device input can keep the output resident. Other encoders may need mapped NV12 or host I420. A requested composition must produce a marked composited frame on every platform. The ordinary standalone export can still use its existing RGBA8 route.
 
-When a linked composition is required, FilmCraft rejects animated GIF and numbered image sequences before opening the output. These writers cannot verify the composition on each frame. Audio-only exports remain available.
+When a linked composition is required, FilmCraft rejects animated GIF, numbered image sequences and Program monitor stills before opening the output. These writers cannot verify the composition on each frame. Audio-only exports remain available. Source monitor stills capture the original media.
 
 ## Build and run on Windows
 
