@@ -1,4 +1,5 @@
-//! Dedicated, one-way Vulkan transfer buffer. No raw image format sharing.
+//! Dedicated Vulkan transfer buffer. A declined input can reacquire its
+//! own bytes for host recovery without rerendering or copying on success.
 use super::{Frame, Idle, Instant, Nv12Pass, OwnedHandle, Surface};
 use ash::{khr, vk};
 use std::{os::windows::io::FromRawHandle, sync::Arc};
@@ -33,7 +34,7 @@ pub(super) fn export(pass: Nv12Pass<'_>, uuid: [u8; 16], idle: &Arc<Idle>) -> Re
     }
     let device = pass.device();
     let queue = pass.queue();
-    let cached = idle.lock().map_err(|e| e.to_string())?.pop().filter(|s| s.device == *device && s.bytes == size);
+    let cached = idle.surfaces.lock().map_err(|e| e.to_string())?.pop().filter(|s| s.device == *device && s.bytes == size);
     let reuse = cached.is_some();
     let surface = if let Some(s) = cached {
         crate::transfers::NV_REUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -54,7 +55,7 @@ pub(super) fn export(pass: Nv12Pass<'_>, uuid: [u8; 16], idle: &Arc<Idle>) -> Re
             if id.device_uuid != uuid {
                 return Err("CUDA/Vulkan adapter mismatch".into());
             }
-            let usage = vk::BufferUsageFlags::TRANSFER_DST;
+            let usage = vk::BufferUsageFlags::TRANSFER_DST | vk::BufferUsageFlags::TRANSFER_SRC;
             let mut support = vk::ExternalBufferProperties::default();
             inst.get_physical_device_external_buffer_properties(
                 physical,
@@ -85,24 +86,50 @@ pub(super) fn export(pass: Nv12Pass<'_>, uuid: [u8; 16], idle: &Arc<Idle>) -> Re
         };
         Surface { storage: raw, allocation, handle, device: device.clone(), bytes: size, imported: None }
     };
-    let raw = &surface.storage;
     let mut init = device.create_command_encoder(&Default::default());
     let mut release = device.create_command_encoder(&Default::default());
+    let dst = prepare(&surface, &mut init, Some((&mut release, reuse)))?.ok_or("missing encoder buffer")?;
+    let copy = pass.copy(&dst)?;
+    let submission = queue.submit([init.finish(), copy, release.finish()]);
+    let guard = surface.storage.clone();
+    queue.on_submitted_work_done(move || drop(guard));
+    Ok(Frame {
+        surface: std::sync::Mutex::new(Some(surface)),
+        owner: Arc::downgrade(idle),
+        buffer: dst,
+        queue: queue.clone(),
+        width,
+        height,
+        pitch,
+        elapsed: started.elapsed(),
+        submission,
+    })
+}
+
+pub(super) fn reacquire(surface: &Surface) -> Result<wgpu::CommandBuffer, String> {
+    let mut acquire = surface.device.create_command_encoder(&Default::default());
+    prepare(surface, &mut acquire, None)?;
+    Ok(acquire.finish())
+}
+
+fn prepare(surface: &Surface, init: &mut wgpu::CommandEncoder, write: Option<(&mut wgpu::CommandEncoder, bool)>) -> Result<Option<wgpu::Buffer>, String> {
+    let raw = &surface.storage;
+    let size = surface.bytes;
     let keep = raw.clone();
     // SAFETY: same queue, exact usage and size. The first command initializes
-    // all padding and orders it before the plane writes. The wrapper never
-    // escapes this function or sees further use after the ownership release.
+    // all padding before the plane writes. After release the only allowed use
+    // is a recovery copy preceded by an acquire, after both the Vulkan fence
+    // and any CUDA read have finished. The frame keeps the storage live.
     let dst = unsafe {
         init.as_hal_mut::<Vulkan, _, _>(|e| {
             let e = e.ok_or("no Vulkan encoder")?;
-            if reuse {
-                // CUDA completed the previous read before returning this slot.
+            if write.as_ref().is_none_or(|(_, reuse)| *reuse) {
                 let acquire = vk::BufferMemoryBarrier::default()
                     .buffer(raw.buffer)
                     .size(size)
                     .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
                     .dst_queue_family_index(raw.family)
-                    .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
+                    .dst_access_mask(if write.is_some() { vk::AccessFlags::TRANSFER_WRITE } else { vk::AccessFlags::TRANSFER_READ });
                 raw.dev.cmd_pipeline_barrier(
                     e.raw_handle(),
                     vk::PipelineStageFlags::TOP_OF_PIPE,
@@ -112,6 +139,9 @@ pub(super) fn export(pass: Nv12Pass<'_>, uuid: [u8; 16], idle: &Arc<Idle>) -> Re
                     &[acquire],
                     &[],
                 );
+            }
+            if write.is_none() {
+                return Ok::<_, &str>(());
             }
             raw.dev.cmd_fill_buffer(e.raw_handle(), raw.buffer, 0, size, 0);
             let write = vk::AccessFlags::TRANSFER_WRITE;
@@ -126,6 +156,7 @@ pub(super) fn export(pass: Nv12Pass<'_>, uuid: [u8; 16], idle: &Arc<Idle>) -> Re
             );
             Ok::<_, &str>(())
         })?;
+        let Some((release, _)) = write else { return Ok(None) };
         release.as_hal_mut::<Vulkan, _, _>(|e| {
             let e = e.ok_or("no Vulkan encoder")?;
             let barrier = vk::BufferMemoryBarrier::default()
@@ -145,14 +176,15 @@ pub(super) fn export(pass: Nv12Pass<'_>, uuid: [u8; 16], idle: &Arc<Idle>) -> Re
             );
             Ok::<_, &str>(())
         })?;
-        device.create_buffer_from_hal::<Vulkan>(
+        surface.device.create_buffer_from_hal::<Vulkan>(
             wgpu::hal::vulkan::Buffer::from_raw_externally_owned(raw.buffer, Box::new(move || drop(keep))),
-            &wgpu::BufferDescriptor { label: Some("NV12 encoder handoff"), size, usage: wgpu::BufferUsages::COPY_DST, mapped_at_creation: false },
+            &wgpu::BufferDescriptor {
+                label: Some("NV12 encoder handoff"),
+                size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            },
         )
     };
-    let copy = pass.copy(&dst)?;
-    let submission = queue.submit([init.finish(), copy, release.finish()]);
-    let guard = raw.clone();
-    queue.on_submitted_work_done(move || drop(guard));
-    Ok(Frame { surface: std::sync::Mutex::new(Some(surface)), owner: Arc::downgrade(idle), width, height, pitch, elapsed: started.elapsed(), submission })
+    Ok(Some(dst))
 }

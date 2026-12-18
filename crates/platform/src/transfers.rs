@@ -24,8 +24,15 @@ pub(crate) fn amf_device(w: u32, h: u32, wait: std::time::Duration, copy: std::t
 pub(crate) fn amf_host_nv12(w: u32, h: u32, fill: std::time::Duration) {
     AMF_NV12.add(u64::from(w), w, u64::from(h) * 3 / 2, std::time::Duration::ZERO, fill);
 }
+
 #[cfg(windows)]
 pub(crate) static NV_COPY: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static NV_LATE_MAP: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static NV_IMPORT: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+pub(crate) static NV_IMPORTS: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
 pub(crate) static NV_WAIT: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
@@ -338,7 +345,15 @@ pub fn counters() -> Vec<(&'static str, u64)> {
         #[cfg(windows)]
         ("nvencDeviceExportNs", DEVICE.wait.load(Relaxed)),
         #[cfg(windows)]
-        ("nvencDeviceImportNs", DEVICE.fill.load(Relaxed)),
+        // Successful slot preparation includes registration, fence wait,
+        // import on cache miss, copy and map. Do not sum with those stages.
+        ("nvencDevicePrepareNs", DEVICE.fill.load(Relaxed)),
+        #[cfg(windows)]
+        ("nvencDeviceImportNs", NV_IMPORT.load(Relaxed)),
+        #[cfg(windows)]
+        ("nvencDeviceImports", NV_IMPORTS.load(Relaxed)),
+        #[cfg(windows)]
+        ("nvencLateMapBytes", NV_LATE_MAP.load(Relaxed)),
         #[cfg(windows)]
         ("nvencDeviceDeclined", NV_DECLINED.load(Relaxed)),
         #[cfg(windows)]
@@ -358,4 +373,22 @@ pub fn counters() -> Vec<(&'static str, u64)> {
         #[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
         ("nvencFillNs", ENCODE.fill.load(Relaxed)),
     ]
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    #[test]
+    fn host_recovery_is_a_transfer_not_a_resident_submission() {
+        use std::time::Duration;
+        let resident = || filmcraft_export::hw_encode_stats().resident_frames;
+        let before = resident();
+        let mapped = AMF_NV12.frames.load(Relaxed);
+        amf_host_nv12(4, 2, Duration::ZERO);
+        assert!(AMF_NV12.frames.load(Relaxed) > mapped);
+        assert_eq!(resident(), before);
+        amf_device(4, 2, Duration::ZERO, Duration::ZERO);
+        device_encoded(4, 2, 4, Duration::ZERO, Duration::ZERO);
+        assert_eq!(resident() - before, 2);
+    }
 }
