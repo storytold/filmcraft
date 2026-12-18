@@ -327,9 +327,18 @@ fn slot_space(ui: &mut egui::Ui) {
 }
 
 /// Reveal a keyboard-focused slot in its rack.
-fn reveal_slot(ui: &egui::Ui, response: &egui::Response) {
-    if response.gained_focus() && !ui.clip_rect().contains_rect(response.rect) {
-        response.scroll_to_me(None);
+fn reveal_slot(ui: &egui::Ui, response: &egui::Response, cx: &mut Ctx<'_>) {
+    if response.gained_focus() {
+        let viewport = ui.clip_rect();
+        let delta = if response.rect.bottom() > viewport.bottom() {
+            response.rect.bottom() - viewport.bottom() + ui.spacing().item_spacing.y
+        } else if response.rect.top() < viewport.top() {
+            response.rect.top() - viewport.top() - ui.spacing().item_spacing.y
+        } else {
+            0.0
+        };
+        // Share the new position on the next frame with every strip.
+        cx.slot_scroll = (cx.slot_scroll + delta).max(0.0);
     }
 }
 
@@ -377,7 +386,7 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
             slot_face = slot_face.ink(craft::ui::style::TextInk::Dimmed).description(tl!("Bypassed"));
         }
         let opener = slot_face.show(ui);
-        reveal_slot(ui, &opener.response);
+        reveal_slot(ui, &opener.response, cx);
         if opener.clicks >= 2 && effect.is_some_and(|effect| super::audio_fx_editor::can_edit_insert(&effect.effect)) {
             super::audio_fx_editor::open(app, ui.ctx(), super::audio_fx_editor::FxTarget::Insert { strip: id.0, slot });
         }
@@ -447,7 +456,7 @@ fn sends(ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: TrackId, tr: &Track, key: &str
             .map(|send| format!("{}{} {}", if send.pre_fader { tl!("pre ") } else { "" }, strip_label(seq, send.target), db_text(send.level_db)))
             .unwrap_or_else(|| tlf!("Send slot {n}", n = slot + 1));
         let opener = slot_button(name, send.is_none(), slot_key.clone()).show(ui);
-        reveal_slot(ui, &opener.response);
+        reveal_slot(ui, &opener.response, cx);
         Menu::new(tl!("Send slot")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
             if let Some(send) = send {
                 // The level's slider and its value in dB on one line, as production's menu wrote it.
