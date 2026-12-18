@@ -213,88 +213,118 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
             (n, frames)
         }
         f if f.is_image_sequence() || f == Format::Gif => {
-            let pipe = pipeline::Pipeline::new(project.clone(), seq, settings, false)?;
-            let batch = pipe.render_batch_limit(batch);
-            let (f0, f1) = frame_span(pipe.rate, range);
-            let count = (f1 - f0) as u64;
-            let (w, h) = (pipe.w, pipe.h);
-            if !settings.part_of_batch {
-                progress.total.store(count, Ordering::Relaxed);
-                progress.set_status(format!("Exporting {count} frames ({})", settings.format.label()));
-            }
-            let mut total = 0u64;
-            let gif_buf = SharedBuf::default();
-            let mut gif = if settings.format == Format::Gif {
-                let mut enc = image::codecs::gif::GifEncoder::new_with_speed(gif_buf.clone(), 10);
-                enc.set_repeat(image::codecs::gif::Repeat::Infinite).map_err(|e| ExportError::Encode(e.to_string()))?;
-                Some(enc)
-            } else {
-                None
-            };
-            let mut f = f0;
-            while f < f1 {
-                if cancelled() {
-                    return Err(ExportError::Cancelled);
+            let mut written_paths: Vec<String> = Vec::new();
+            let result = (|| -> Result<(u64, u64)> {
+                let pipe = pipeline::Pipeline::new(project.clone(), seq, settings, false)?;
+                let batch = pipe.render_batch_limit(batch);
+                let (f0, f1) = frame_span(pipe.rate, range);
+                let count = (f1 - f0) as u64;
+                let (w, h) = (pipe.w, pipe.h);
+                if !settings.part_of_batch {
+                    progress.total.store(count, Ordering::Relaxed);
+                    progress.set_status(format!("Exporting {count} frames ({})", settings.format.label()));
                 }
-                let end = (f + batch).min(f1);
-                let deferred = std::sync::atomic::AtomicBool::new(false);
-                let render = |fi: i64| {
-                    let rgba = pipe.frame(fi, sources).0;
-                    let required = filmcraft_media::pending::take();
-                    let optional = filmcraft_media::optional::take_deferred();
-                    if required || optional {
-                        deferred.store(true, Ordering::Relaxed);
-                    }
-                    rgba
+                let mut total = 0u64;
+                let gif_buf = SharedBuf::default();
+                let mut gif = if settings.format == Format::Gif {
+                    let mut enc = image::codecs::gif::GifEncoder::new_with_speed(gif_buf.clone(), 10);
+                    enc.set_repeat(image::codecs::gif::Repeat::Infinite).map_err(|e| ExportError::Encode(e.to_string()))?;
+                    Some(enc)
+                } else {
+                    None
                 };
-                if let Some(enc) = gif.as_mut() {
-                    let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|fi| render(fi)).collect();
-                    if deferred.load(Ordering::Relaxed) {
-                        return Err(ExportError::Io("media data is still loading; retry the export once it has loaded".into()));
+                let mut f = f0;
+                while f < f1 {
+                    if cancelled() {
+                        return Err(ExportError::Cancelled);
                     }
-                    for (fi, mut rgba) in (f..end).zip(frames) {
-                        // GIF89a has one transparent palette index, not partial alpha. Decide
-                        // coverage before quantization and keep the straight colour of visible pixels.
-                        if settings.keeps_alpha() {
-                            for px in rgba.as_chunks_mut::<4>().0 {
-                                if px[3] < 128 {
-                                    *px = [0; 4];
-                                } else {
-                                    px[3] = 255;
+                    let end = (f + batch).min(f1);
+                    let deferred = std::sync::atomic::AtomicBool::new(false);
+                    let render = |fi: i64| {
+                        let earlier_pending = filmcraft_media::pending::save();
+                        let earlier_optional = filmcraft_media::optional::save();
+                        let rgba = pipe.frame(fi, sources).0;
+                        let required = filmcraft_media::pending::take();
+                        let optional = filmcraft_media::optional::take_deferred();
+                        filmcraft_media::pending::restore(earlier_pending);
+                        filmcraft_media::optional::restore(earlier_optional);
+                        if required || optional {
+                            deferred.store(true, Ordering::Relaxed);
+                        }
+                        rgba
+                    };
+                    if let Some(enc) = gif.as_mut() {
+                        let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|fi| render(fi)).collect();
+                        if deferred.load(Ordering::Relaxed) {
+                            return Err(ExportError::Io("media data is still loading; retry the export once it has loaded".into()));
+                        }
+                        for (fi, mut rgba) in (f..end).zip(frames) {
+                            // GIF89a has one transparent palette index, not partial alpha. Decide
+                            // coverage before quantization and keep the straight colour of visible pixels.
+                            if settings.keeps_alpha() {
+                                for px in rgba.as_chunks_mut::<4>().0 {
+                                    if px[3] < 128 {
+                                        *px = [0; 4];
+                                    } else {
+                                        px[3] = 255;
+                                    }
+                                }
+                            }
+                            let img = image::RgbaImage::from_raw(w, h, rgba).ok_or_else(|| ExportError::Encode("frame".into()))?;
+                            let delay = image::Delay::from_numer_denom_ms(u32::from(gif_delay_cs(pipe.rate, fi - f0)) * 10, 1);
+                            enc.encode_frame(image::Frame::from_parts(img, 0, 0, delay)).map_err(|e| ExportError::Encode(e.to_string()))?;
+                        }
+                    } else {
+                        let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|fi| render(fi)).collect();
+                        if deferred.load(Ordering::Relaxed) {
+                            return Err(ExportError::Io("media data is still loading; retry the export once it has loaded".into()));
+                        }
+                        let written: Vec<Result<(u64, String)>> = frames
+                            .into_par_iter()
+                            .enumerate()
+                            .map(|(i, rgba)| {
+                                let fi = f + i as i64;
+                                let path = pcm::image_sequence_path(&settings.path, (fi - f0) as u64, count);
+                                let data = encode_still_with(settings.format, rgba, w, h, settings.alpha, settings.quality, settings.exr_compression)?;
+                                let n = write_output(settings, &path, data)?;
+                                Ok((n, path))
+                            })
+                            .collect();
+                        let mut first_error = None;
+                        for r in written {
+                            match r {
+                                Ok((n, path)) => {
+                                    total += n;
+                                    written_paths.push(path);
+                                }
+                                Err(e) => {
+                                    if first_error.is_none() {
+                                        first_error = Some(e);
+                                    }
                                 }
                             }
                         }
-                        let img = image::RgbaImage::from_raw(w, h, rgba).ok_or_else(|| ExportError::Encode("frame".into()))?;
-                        let delay = image::Delay::from_numer_denom_ms(u32::from(gif_delay_cs(pipe.rate, fi - f0)) * 10, 1);
-                        enc.encode_frame(image::Frame::from_parts(img, 0, 0, delay)).map_err(|e| ExportError::Encode(e.to_string()))?;
+                        if let Some(e) = first_error {
+                            return Err(e);
+                        }
                     }
-                } else {
-                    let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|fi| render(fi)).collect();
-                    if deferred.load(Ordering::Relaxed) {
-                        return Err(ExportError::Io("media data is still loading; retry the export once it has loaded".into()));
-                    }
-                    let written: Vec<Result<u64>> = (f..end)
-                        .into_par_iter()
-                        .zip(frames)
-                        .map(|(fi, rgba)| {
-                            let data = encode_still_with(settings.format, rgba, w, h, settings.alpha, settings.quality, settings.exr_compression)?;
-                            write_output(settings, &pcm::image_sequence_path(&settings.path, (fi - f0) as u64, count), data)
-                        })
-                        .collect();
-                    for r in written {
-                        total += r?;
-                    }
+                    progress.done.fetch_add((end - f) as u64, Ordering::Relaxed);
+                    f = end;
                 }
-                progress.done.fetch_add((end - f) as u64, Ordering::Relaxed);
-                f = end;
+                if let Some(enc) = gif {
+                    let buf = gif_buf.clone();
+                    drop(enc);
+                    let data = std::mem::take(&mut *buf.0.lock().unwrap_or_else(PoisonError::into_inner));
+                    total = write_output(settings, &settings.path, data)?;
+                }
+                Ok((total, count))
+            })();
+            if result.is_err() && settings.sink.is_none() && settings.exclusive_output {
+                for path in &written_paths {
+                    let _ = std::fs::remove_file(path);
+                }
             }
-            if let Some(enc) = gif {
-                let buf = gif_buf.clone();
-                drop(enc);
-                let data = std::mem::take(&mut *buf.0.lock().unwrap_or_else(PoisonError::into_inner));
-                total = write_output(settings, &settings.path, data)?;
-            }
-            (total, count)
+            result?
         }
         _ => {
             // Handled by the stepped exporter above; reaching here would be a dispatch bug.

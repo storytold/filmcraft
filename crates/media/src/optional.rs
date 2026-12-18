@@ -60,6 +60,20 @@ pub fn take_deferred() -> bool {
     DEFERRED.with(|d| d.replace(false))
 }
 
+/// This thread's optional-deferral flag, as [`save`] took it.
+pub struct Saved(bool);
+
+/// Takes the optional-deferral flag, leaving it clear, so the code that runs next tells its own
+/// deferrals from earlier ones; [`restore`] puts it back.
+pub fn save() -> Saved {
+    Saved(DEFERRED.with(|d| d.replace(false)))
+}
+
+/// Puts back the flag [`save`] took, replacing whatever is set now.
+pub fn restore(saved: Saved) {
+    DEFERRED.with(|d| d.set(saved.0));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

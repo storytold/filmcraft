@@ -136,7 +136,9 @@ fn render_batch(
         .map(|fi| {
             let _ = filmcraft_media::optional::take_deferred();
             let frame = pipe.frame_for_encoder(fi, sources, accepts_gpu);
-            let deferred = filmcraft_media::pending::take() || filmcraft_media::optional::take_deferred();
+            let required = filmcraft_media::pending::take();
+            let optional = filmcraft_media::optional::take_deferred();
+            let deferred = required || optional;
             if deferred {
                 pending.store(true, Ordering::Relaxed);
             }

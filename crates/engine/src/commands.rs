@@ -1283,6 +1283,14 @@ fn completed_current(s: &Session, part: &Value) -> bool {
         .filter_map(Value::as_u64)
         .collect();
     ids.extend(part.get("imageSequences").and_then(Value::as_array).into_iter().flatten().filter_map(|q| q.get("item").and_then(Value::as_u64)));
+    for d in part.get("documents").and_then(Value::as_array).into_iter().flatten() {
+        if let Some(track) = d.get("track").and_then(Value::as_u64) {
+            let Some(seq) = d.get("sequence").and_then(Value::as_u64).and_then(|id| s.project.sequence(ItemId(id))) else { return false };
+            if seq.caption_track(TrackId(track)).is_none() {
+                return false;
+            }
+        }
+    }
     let lifetimes = part.get("lifetimes").and_then(Value::as_object);
     for id in ids {
         if s.project.item(ItemId(id)).is_none() {
@@ -1331,6 +1339,19 @@ fn import_paths(
         .map(|progress| progress.completed)
         .unwrap_or_default();
     let mut fresh_ids: Vec<u64> = Vec::new();
+    // Validate every earlier completion before importing any path, so an undone item cancels the
+    // whole retry without leaving later paths imported.
+    for path in &paths {
+        if failed.contains(path) {
+            continue;
+        }
+        if completed.get(path).is_some_and(|part| !completed_current(s, part)) {
+            if let Some(owner_id) = owner.as_deref() {
+                s.abandon_interchange_preflight_for(owner_id);
+            }
+            return Err(EngineError::Other(format!("{path}: import canceled: an earlier completed item was undone")));
+        }
+    }
     let earlier_pending = filmcraft_media::pending::save();
     let mut any_deferred = false;
     let mut last_deferred: Option<filmcraft_media::pending::Saved> = None;

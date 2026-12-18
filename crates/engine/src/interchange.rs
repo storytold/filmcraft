@@ -40,7 +40,15 @@ enum Opened {
 /// same project keep separate entries, keyed by import attempt and document.
 pub(crate) struct Preflight {
     epoch: u64,
-    pub(crate) entries: HashMap<(String, String), HashMap<String, Opened>>,
+    entries: HashMap<(String, String), HashMap<String, Opened>>,
+}
+
+impl Preflight {
+    /// Drop one import attempt's retained preflight; true when nothing is left.
+    pub(crate) fn abandon_owner(&mut self, owner: &str) -> bool {
+        self.entries.retain(|(attempt, _), _| attempt != owner);
+        self.entries.is_empty()
+    }
 }
 
 fn is_file_media(item: &filmcraft_project::ProjectItem) -> bool {
@@ -194,7 +202,20 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
 
 /// Apply an interchange import prepared by [`prepare_import`], without reopening its media.
 pub(crate) fn import_prepared(s: &mut Session, path: &str, prepared: PreparedImport, bin: Option<BinId>) -> Result<Value> {
-    let PreparedImport { mut fragment, extracted, report, opts, format, mut opened, preflight_key } = prepared;
+    let preflight_key = prepared.preflight_key.clone();
+    let result = import_prepared_into(s, path, prepared, bin);
+    let empty = s.interchange_preflight.as_mut().is_some_and(|p| {
+        p.entries.remove(&preflight_key);
+        p.entries.is_empty()
+    });
+    if empty {
+        s.interchange_preflight = None;
+    }
+    result
+}
+
+fn import_prepared_into(s: &mut Session, path: &str, prepared: PreparedImport, bin: Option<BinId>) -> Result<Value> {
+    let PreparedImport { mut fragment, extracted, report, opts, format, mut opened, preflight_key: _ } = prepared;
     for m in extracted {
         let media = fragment
             .project
@@ -294,12 +315,6 @@ pub(crate) fn import_prepared(s: &mut Session, path: &str, prepared: PreparedImp
         proj.resolve_placed_auto_points(|seq| !before.contains(&seq), |source| !is_file_media(source) || linked.contains_key(&source.id));
         Ok((seqs, linked, offline))
     })?;
-    if let Some(p) = s.interchange_preflight.as_mut() {
-        p.entries.remove(&preflight_key);
-        if p.entries.is_empty() {
-            s.interchange_preflight = None;
-        }
-    }
     s.note_reads(&linked.keys().copied().collect::<Vec<_>>());
     let mut linked_count = 0;
     for (id, (mpath, src)) in linked {

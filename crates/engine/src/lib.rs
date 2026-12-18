@@ -1172,7 +1172,15 @@ impl Session {
             .filter(|id| match (before.item(*id), self.project.item(*id)) {
                 (None, None) => false,
                 (Some(old), Some(new)) => match (old.as_media(), new.as_media()) {
-                    (Some(old), Some(new)) => old != new,
+                    // Source identity only: marks, markers and other edits that leave the media
+                    // source unchanged do not start a new item lifetime.
+                    (Some(old), Some(new)) => {
+                        old.media != new.media
+                            || old.info != new.info
+                            || old.interpret != new.interpret
+                            || old.offline != new.offline
+                            || old.identity != new.identity
+                    }
                     (None, None) => false,
                     _ => true,
                 },
@@ -1187,13 +1195,7 @@ impl Session {
 
     pub fn abandon_interchange_preflight_for(&mut self, owner: &str) {
         self.import_progress.remove(owner);
-        let empty = match self.interchange_preflight.as_mut() {
-            Some(p) => {
-                p.entries.retain(|(attempt, _), _| attempt != owner);
-                p.entries.is_empty()
-            }
-            None => false,
-        };
+        let empty = self.interchange_preflight.as_mut().is_some_and(|p| p.abandon_owner(owner));
         if empty {
             self.interchange_preflight = None;
         }

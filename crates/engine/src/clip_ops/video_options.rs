@@ -202,7 +202,24 @@ fn deinterlace_status_inner(s: &Session, clip: ClipId) -> (Option<Value>, Option
         Some(item) => item,
         None => return (None, None),
     };
-    isolate_probe(|| deinterlace_status_of(s, clip, item))
+    let (status, deferral) = isolate_probe(|| deinterlace_status_of(s, clip, item));
+    let status = match status {
+        Some(mut value) if deferral.is_some() => {
+            if let Some(object) = value.as_object_mut() {
+                object.insert("fieldOrderPending".into(), json!(true));
+                if let Some(notes) = object.get_mut("notes").and_then(Value::as_array_mut) {
+                    notes.retain(|note| {
+                        note.as_str()
+                            .is_none_or(|text| !text.contains("(assumed: the media does not say)") && !text.contains("(the media says it is progressive)"))
+                    });
+                    notes.push(json!("Field order detection is pending: the media header is still loading."));
+                }
+            }
+            Some(value)
+        }
+        other => other,
+    };
+    (status, deferral)
 }
 
 fn deinterlace_status_of(s: &Session, clip: ClipId, item: &filmcraft_project::TrackItem) -> Option<Value> {
@@ -237,6 +254,7 @@ fn deinterlace_status_of(s: &Session, clip: ClipId, item: &filmcraft_project::Tr
         }),
         "fieldOrder": st.field_order.label(),
         "fieldOrderAssumed": st.assumed,
+        "fieldOrderPending": false,
         "notes": st.notes.iter().map(|n| n.text()).collect::<Vec<_>>(),
     }))
 }
