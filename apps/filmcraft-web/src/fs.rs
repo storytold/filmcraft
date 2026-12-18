@@ -496,6 +496,10 @@ impl Services for WebServices {
         true
     }
 
+    fn export_staging(&self) -> bool {
+        true
+    }
+
     /// The Media Browser lists the virtual file table: picked and dropped files under `/files`.
     fn list_entries(&self, dir: &str) -> Option<io::Result<Vec<filmcraft_engine::media_browser::DirEntry>>> {
         use filmcraft_engine::media_browser::DirEntry;

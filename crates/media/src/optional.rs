@@ -21,10 +21,12 @@ pub struct Deferred {
     active: bool,
     available: Option<u64>,
     requested: Option<u64>,
+    /// Deferral order, so an outer scope exiting later does not replace a newer nested progress.
+    seq: u64,
 }
 
 impl Deferred {
-    const INACTIVE: Deferred = Deferred { active: false, available: None, requested: None };
+    const INACTIVE: Deferred = Deferred { active: false, available: None, requested: None, seq: 0 };
 
     /// Whether the optional read deferred.
     pub fn is_active(self) -> bool {
@@ -57,7 +59,12 @@ pub fn read<R>(f: impl FnOnce() -> R) -> R {
                 if crate::pending::is_set() {
                     let available = crate::pending::available_bytes();
                     let requested = crate::pending::requested_chunk();
-                    DEFERRED.with(|d| d.set(Deferred { active: true, available, requested }));
+                    let seq = crate::pending::deferral_seq();
+                    DEFERRED.with(|d| {
+                        if seq >= d.get().seq {
+                            d.set(Deferred { active: true, available, requested, seq });
+                        }
+                    });
                 }
                 crate::pending::restore(s);
             }

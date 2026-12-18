@@ -116,6 +116,13 @@ pub struct Display {
     uploaded: u64,
 }
 
+/// Result of one display refresh: whether the requested key is on screen, and whether that frame
+/// is a final result rather than a provisional fallback.
+struct RefreshResult {
+    shown: bool,
+    final_frame: bool,
+}
+
 impl Display {
     pub fn new(gpu: bool) -> Self {
         let gpu = if gpu {
@@ -143,14 +150,17 @@ impl Display {
         }
     }
 
-    /// Show the exact frame, or the nearest earlier cached one; returns whether it was exact.
-    fn refresh(&mut self, server: &FrameServer, key: FrameKey) -> bool {
+    /// Show the exact frame, or the nearest earlier cached one; `shown` is whether the requested
+    /// key was displayed, and `final_frame` whether that display is not provisional.
+    fn refresh(&mut self, server: &FrameServer, key: FrameKey) -> RefreshResult {
         let (c0, t0) = (thread_cpu_time().unwrap_or_default(), Instant::now());
-        let exact;
+        let (shown, final_frame);
         let mut presented = false;
         if let Some((comp, dev)) = self.gpu.as_mut() {
-            let plan = server.get_plan(&key).map(|p| (key, p));
-            exact = plan.is_some();
+            let read = server.get_plan_read(&key);
+            shown = read.is_some();
+            final_frame = read.as_ref().is_some_and(|r| !r.provisional);
+            let plan = read.map(|r| (key, r.plan));
             if let Some((k, plan)) = plan.or_else(|| server.nearest_plan(key, Lookback::backward(6)))
                 && self.last != Some(k)
             {
@@ -164,7 +174,8 @@ impl Display {
             }
         } else {
             let read = server.read(&key);
-            exact = read.as_ref().is_some_and(|r| !r.provisional);
+            shown = read.is_some();
+            final_frame = read.as_ref().is_some_and(|r| !r.provisional);
             let img = read.map(|r| (key, r.image));
             // Preserve the actual frame identity. Fabricating frame-1 here
             // could suppress the first exact upload or re-upload a held picture.
@@ -188,7 +199,7 @@ impl Display {
             self.present.push(t0.elapsed());
         }
         self.ui_cpu += thread_cpu_time().unwrap_or_default().saturating_sub(c0);
-        exact
+        RefreshResult { shown, final_frame }
     }
 }
 
@@ -285,7 +296,7 @@ impl Bench {
         loop {
             let key = FrameKey { target, frame: first, size, revision: s.revision, draft: self.draft };
             self.server.schedule_playback(key, rate, scale, &project, 1.0, true);
-            let exact = display.refresh(&self.server, key);
+            let exact = display.refresh(&self.server, key).shown;
             meter.refresh(first, exact);
             if self.server.preroll_ready(key, 1.0, last_frame) || t_pre.elapsed().as_secs_f64() >= s.prefs.playback.start_wait() {
                 break;
@@ -307,7 +318,7 @@ impl Bench {
             due_at.entry(frame).or_insert(now);
             let key = FrameKey { target, frame, size, revision: s.revision, draft: self.draft };
             self.server.schedule_playback(key, rate, scale, &project, 1.0, false);
-            let exact = display.refresh(&self.server, key);
+            let exact = display.refresh(&self.server, key).shown;
             meter.refresh(frame, exact);
             next += period;
             let now = Instant::now();
@@ -409,7 +420,7 @@ impl Bench {
             loop {
                 // As the monitor does while not playing: request the frame under the playhead.
                 self.server.request(key, rate.tick_of(frame), scale, &project, 0);
-                if display.refresh(&self.server, key) {
+                if display.refresh(&self.server, key).final_frame {
                     rep.on_time += 1;
                     rep.latency.push(ms(start.elapsed()));
                     break;
@@ -469,7 +480,7 @@ impl Bench {
         let wait = |display: &mut Display, key: FrameKey, start: Instant| -> Option<f64> {
             loop {
                 self.server.request(key, rate.tick_of(key.frame), scale, &project, 0);
-                if display.refresh(&self.server, key) {
+                if display.refresh(&self.server, key).final_frame {
                     return Some(ms(start.elapsed()));
                 }
                 if start.elapsed() >= timeout {
@@ -498,7 +509,7 @@ impl Bench {
             for f in from..from + drag_frames {
                 let key = FrameKey { target, frame: f.min(frames - 1), size, revision: s.revision, draft: false };
                 self.server.request(key, rate.tick_of(key.frame), scale, &project, 0);
-                if display.refresh(&self.server, key) {
+                if display.refresh(&self.server, key).final_frame {
                     rep.drag_shown += 1;
                 }
                 rep.drag_steps += 1;

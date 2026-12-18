@@ -611,9 +611,9 @@ fn an_interlaced_crop_keeps_the_fields_in_step() {
         assert_eq!(field_aligned_crop(at(4), Some(order)).y, 4);
         assert_eq!(field_aligned_crop(at(8), Some(order)).y, 8);
     }
-    // no interlacing known: the crop is as given
+    // progressive media: the crop is as given; an unknown field order is still aligned
     assert_eq!(field_aligned_crop(at(3), Some(Progressive)), at(3));
-    assert_eq!(field_aligned_crop(at(3), None), at(3));
+    assert_eq!(field_aligned_crop(at(3), None).y, 0);
     // the size stays and the region stays inside the 486-row picture
     for order in [UpperFirst, LowerFirst] {
         let r = field_aligned_crop(at(3), Some(order));

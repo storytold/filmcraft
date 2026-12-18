@@ -238,11 +238,10 @@ pub fn track_clean_aperture_crops(file: &Mp4File, track: usize) -> bool {
 /// luma parity, and at 4:2:0 a chroma row is two luma rows and a chroma field is one chroma row, so
 /// it keeps the chroma parity too. At 4:2:2 and 4:4:4 it may move the picture two rows more than
 /// needed. The format isn't consulted because its label is empty for some codecs (MPEG-2 in MOV).
-/// Moving the corner up (never down) keeps it inside the picture; the size stays. Progressive and
-/// unknown media are cut as they are.
+/// Moving the corner up (never down) keeps it inside the picture; the size stays. Progressive media
+/// is cut as it is; media whose field order is unknown is still aligned, since it may be interlaced.
 fn field_aligned_crop(r: Region, order: Option<filmcraft_media::FieldOrder>) -> Region {
-    use filmcraft_media::FieldOrder::{LowerFirst, UpperFirst};
-    if !matches!(order, Some(UpperFirst | LowerFirst)) {
+    if matches!(order, Some(filmcraft_media::FieldOrder::Progressive)) {
         return r;
     }
     Region { y: r.y - r.y % 4, ..r }

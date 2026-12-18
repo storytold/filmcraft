@@ -298,6 +298,12 @@ pub trait Services: Send + Sync {
     fn export_in_memory(&self) -> bool {
         false
     }
+    /// Whether the host provides private, readable and removable temporary export staging through
+    /// [`Services::write_export_stage`], [`Services::read_export_stage`] and
+    /// [`Services::remove_export_stage`]. Hosts that do not opt in use job-owned temporary files.
+    fn export_staging(&self) -> bool {
+        false
+    }
     /// The kind, size and date of one file (the Home page's recent projects). `None`: the host
     /// cannot tell without reading the file, so the details stay unknown.
     fn file_entry(&self, _path: &str) -> Option<std::io::Result<media_browser::DirEntry>> {

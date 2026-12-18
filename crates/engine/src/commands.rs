@@ -1329,6 +1329,8 @@ pub(crate) struct ImportRequest {
     pub(crate) image_sequence: bool,
     pub(crate) image_sequence_rate: Option<(i64, i64)>,
     pub(crate) detect: bool,
+    /// Whether this attempt replaces the open project rather than appending to it.
+    pub(crate) replace: bool,
 }
 
 /// Everything one imported path (or a completed path replayed from a deferred import) contributed.
@@ -1654,6 +1656,7 @@ fn import_paths(
     replace: Option<ReplaceImport>,
 ) -> Result<Value> {
     let mut acc = PathImport::default();
+    let replace_mode = replace.is_some();
     let (mut prepared, failed) = match replace {
         Some(r) => {
             acc.errors.extend(r.errors);
@@ -1665,7 +1668,13 @@ fn import_paths(
     // Settings ▸ Media ▸ Import image sequences on, a single numbered still is detected.
     let as_sequence = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
     let detect = !as_sequence && s.prefs.media.import_image_sequences && paths.len() == 1;
-    let request = ImportRequest { paths: paths.clone(), image_sequence: as_sequence, image_sequence_rate: image_sequence_rate.map(|r| (r.num, r.den)), detect };
+    let request = ImportRequest {
+        paths: paths.clone(),
+        image_sequence: as_sequence,
+        image_sequence_rate: image_sequence_rate.map(|r| (r.num, r.den)),
+        detect,
+        replace: replace_mode,
+    };
     let owner = p.get("importId").and_then(Value::as_str).map(str::to_owned);
     let restored = owner.as_deref().and_then(|id| s.import_progress.remove(id)).filter(|progress| progress.epoch == s.document_epoch);
     let restored = match restored {
@@ -1674,6 +1683,12 @@ fn import_paths(
                 s.import_progress.insert(id.to_owned(), progress);
             }
             return Err(EngineError::Other("import canceled: the destination bin changed since this import started".into()));
+        }
+        Some(progress) if progress.bin.is_some_and(|b| s.project.root.find_bin(filmcraft_project::BinId(b)).is_none()) => {
+            if let Some(id) = owner.as_deref() {
+                s.import_progress.insert(id.to_owned(), progress);
+            }
+            return Err(EngineError::Other("import canceled: the destination bin was deleted since this import started".into()));
         }
         Some(progress) if progress.request != request => {
             if let Some(id) = owner.as_deref() {
@@ -1720,6 +1735,7 @@ fn import_paths(
                     if !s.state.open_sequences.contains(&id) {
                         s.state.open_sequences.push(id);
                     }
+                    s.state.active_sequence = Some(id);
                     batch_opened.push(id);
                 }
             }
@@ -2553,11 +2569,24 @@ fn build() -> Vec<CommandSpec> {
             let mut snapshot = Value::Null;
             let mut replace = None;
             let replace_requested = bool_p(p, "replace").unwrap_or(false);
-            let owner = replace_requested.then(|| p.get("importId").and_then(Value::as_str)).flatten();
+            let import_id = p.get("importId").and_then(Value::as_str);
+            let owner = replace_requested.then_some(import_id).flatten();
             let as_sequence = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
             let detect = !as_sequence && s.prefs.media.import_image_sequences && paths.len() == 1;
-            let request =
-                ImportRequest { paths: paths.clone(), image_sequence: as_sequence, image_sequence_rate: image_sequence_rate.map(|r| (r.num, r.den)), detect };
+            let request = ImportRequest {
+                paths: paths.clone(),
+                image_sequence: as_sequence,
+                image_sequence_rate: image_sequence_rate.map(|r| (r.num, r.den)),
+                detect,
+                replace: replace_requested,
+            };
+            if !replace_requested
+                && let Some(id) = import_id
+                && let Some(attempt) = s.replace_imports.get(id)
+                && attempt.epoch == s.document_epoch
+            {
+                return Err(EngineError::Other("import canceled: this importId belongs to a replacement import; use a new importId".into()));
+            }
             if replace_requested {
                 let attempt = owner.and_then(|id| s.replace_imports.get(id).cloned());
                 if let Some(attempt) = attempt.as_ref()
@@ -2576,6 +2605,13 @@ fn build() -> Vec<CommandSpec> {
                     return Err(EngineError::Other("import canceled: the import parameters changed since this replacement started; use a new importId".into()));
                 }
                 if owner.is_some() && attempt.is_none() {
+                    if let Some(id) = owner
+                        && let Some(progress) = s.import_progress.get(id)
+                        && progress.epoch == s.document_epoch
+                        && (progress.request != request || progress.bin != bin.map(|b| b.0))
+                    {
+                        return Err(EngineError::Other("import canceled: the import parameters changed since this import started; use a new importId".into()));
+                    }
                     s.replace_imports.insert(
                         owner.unwrap_or_default().to_owned(),
                         crate::ReplaceImportAttempt {

@@ -32,10 +32,6 @@ fn exe_names(name: &str) -> Vec<String> {
     if cfg!(windows) { vec![format!("{name}.exe"), name.to_string()] } else { vec![name.to_string(), format!("{name}.exe")] }
 }
 
-fn is_file(p: &Path) -> bool {
-    p.is_file()
-}
-
 /// Whether `p` is a file a process can execute. On Unix a non-executable file on `PATH` is not a
 /// usable oracle candidate, so the search continues to the next directory or known install.
 fn is_executable_file(p: &Path) -> bool {
@@ -58,7 +54,7 @@ fn is_executable_file(p: &Path) -> bool {
 pub fn find_tool_in(name: &str, explicit: Option<&std::ffi::OsStr>, path: Option<&std::ffi::OsStr>, extra: &[&str]) -> Result<Option<PathBuf>, String> {
     if let Some(e) = explicit.filter(|e| !e.is_empty()) {
         let p = PathBuf::from(e);
-        return if is_file(&p) { Ok(Some(p)) } else { Err(format!("{} is set but `{}` is not a file", env_var(name), p.display())) };
+        return if is_executable_file(&p) { Ok(Some(p)) } else { Err(format!("{} is set but `{}` is not an executable file", env_var(name), p.display())) };
     }
     let names = exe_names(name);
     if let Some(path) = path {
@@ -242,6 +238,7 @@ mod tests {
         let d = tmpdir("explicit");
         let f = d.join("my-ffmpeg");
         std::fs::write(&f, b"").unwrap();
+        executable(&f);
         let got = find_tool_in("ffmpeg", Some(f.as_os_str()), None, &[]).unwrap();
         assert_eq!(got, Some(f.clone()));
         let missing = d.join("nope");
