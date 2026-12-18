@@ -369,10 +369,15 @@ impl filmcraft_media::MediaSource for TimedSource {
     }
 }
 
+/// Stage notifications collected during a render job, applied only when its picture is published.
+#[derive(Default)]
+struct StageNotes(Mutex<Vec<(ItemId, filmcraft_render::StageBinding, bool)>>);
+
 /// The job's source provider: the pool, with source fetches timed (the time feeds
 /// [`FrameServer::render_cost`] and, while profiling, [`JobRecord`]).
 struct JobProvider {
     inner: filmcraft_engine::media_pool::PoolProvider,
+    notes: Arc<StageNotes>,
 }
 
 impl filmcraft_render::SourceProvider for JobProvider {
@@ -409,10 +414,10 @@ impl filmcraft_render::SourceProvider for JobProvider {
         Some((source, Some(filmcraft_render::StageBinding { root, generation })))
     }
     fn stage_fallback(&self, item: ItemId, binding: filmcraft_render::StageBinding) {
-        filmcraft_render::SourceProvider::stage_fallback(&self.inner, item, binding);
+        self.notes.0.lock().unwrap_or_else(PoisonError::into_inner).push((item, binding, false));
     }
     fn stage_original(&self, item: ItemId, binding: filmcraft_render::StageBinding) {
-        filmcraft_render::SourceProvider::stage_original(&self.inner, item, binding);
+        self.notes.0.lock().unwrap_or_else(PoisonError::into_inner).push((item, binding, true));
     }
 }
 
@@ -1568,6 +1573,7 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
     let _ = filmcraft_media::pending::take();
     let _ = filmcraft_media::optional::take_deferred();
     let mut loading = false;
+    let stage_notes = Arc::new(StageNotes::default());
     let preview = filmcraft_media::cancel::with_cancel(&job.cancel, || {
         filmcraft_media::cancel::with_catch_up(job.catch_up, || {
             filmcraft_media::cancel::with_draft(job.key.draft, || {
@@ -1576,7 +1582,7 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         return false;
                     }
                     if let Target::SequencePlan(seq, caps) = job.key.target {
-                        let (plan, pv) = plan_job(job, seq, caps, pool, services, previews);
+                        let (plan, pv) = plan_job(job, seq, caps, pool, services, previews, &stage_notes);
                         // An optional read (a deinterlacer's neighbour) that wanted bytes still on
                         // their way drew a spatial fallback: the frame is shown but not cached, so
                         // it is drawn again once the bytes arrive.
@@ -1588,11 +1594,12 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                             let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
                             if !job.cancel.load(Ordering::Relaxed) {
                                 sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
+                                apply_stage_notes(job, pool, services, &stage_notes);
                             }
                         }
                         pv
                     } else {
-                        let result = render_job(job, pool, services, previews);
+                        let result = render_job(job, pool, services, previews, &stage_notes);
                         // An optional read (a deinterlacer's neighbour) that wanted bytes still
                         // on their way drew a spatial fallback: the frame is shown but not
                         // cached, so it is drawn again once the bytes arrive.
@@ -1602,6 +1609,7 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         let Some((img, pv)) = result else { return false };
                         if !job.cancel.load(Ordering::Relaxed) && !loading {
                             sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, Arc::new(img));
+                            apply_stage_notes(job, pool, services, &stage_notes);
                         }
                         pv
                     }
@@ -1667,8 +1675,23 @@ fn preview_frame(job: &Job, seq: ItemId, pool: &MediaPool, previews: &PreviewSto
     timed_source(|| previews.frame(pool, &job.project, seq, rate.frame_at(job.time), job.scale))
 }
 
-fn provider(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>) -> JobProvider {
-    JobProvider { inner: pool.provider(job.project.clone(), services.clone()) }
+fn provider(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, notes: &Arc<StageNotes>) -> JobProvider {
+    JobProvider { inner: pool.provider(job.project.clone(), services.clone()), notes: Arc::clone(notes) }
+}
+
+fn apply_stage_notes(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, notes: &StageNotes) {
+    let notes = std::mem::take(&mut *notes.0.lock().unwrap_or_else(PoisonError::into_inner));
+    if notes.is_empty() {
+        return;
+    }
+    let inner = pool.provider(job.project.clone(), services.clone());
+    for (item, binding, original) in notes {
+        if original {
+            filmcraft_render::SourceProvider::stage_original(&inner, item, binding);
+        } else {
+            filmcraft_render::SourceProvider::stage_fallback(&inner, item, binding);
+        }
+    }
 }
 
 fn plan_job(
@@ -1678,6 +1701,7 @@ fn plan_job(
     pool: &Arc<MediaPool>,
     services: &Arc<dyn Services>,
     previews: &PreviewStore,
+    stage_notes: &Arc<StageNotes>,
 ) -> (filmcraft_render::plan::FramePlan, bool) {
     let opts = filmcraft_render::RenderOptions { scale: job.scale, captions: true, ..Default::default() };
     if let Some(frame) = preview_frame(job, seq, pool, previews)
@@ -1700,12 +1724,12 @@ fn plan_job(
         }
         return (filmcraft_render::plan::FramePlan::Layers { width: w, height: h, layers }, true);
     }
-    let provider = provider(job, pool, services);
+    let provider = provider(job, pool, services, stage_notes);
     (filmcraft_render::plan::plan_frame(&job.project, seq, job.time, opts, caps, &provider), false)
 }
 
 /// Render a job to RGBA8; the flag says whether it came from a render preview.
-fn render_job(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, previews: &PreviewStore) -> Option<(Rgba, bool)> {
+fn render_job(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, previews: &PreviewStore, stage_notes: &Arc<StageNotes>) -> Option<(Rgba, bool)> {
     if let Target::Sequence(seq) | Target::SequencePlan(seq, _) = job.key.target
         && let Some(f) = preview_frame(job, seq, pool, previews)
         && let Some(q) = job.project.sequence(seq)
@@ -1727,7 +1751,7 @@ fn render_job(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, pr
         }
         return (!job.cancel.load(Ordering::Relaxed)).then(|| (Rgba { w: img.w, h: img.h, px: img.over_black_with_alpha_rgba8() }, true));
     }
-    let provider = provider(job, pool, services);
+    let provider = provider(job, pool, services, stage_notes);
     let opts = filmcraft_render::RenderOptions { scale: job.scale, captions: true, ..Default::default() };
     let img = match job.key.target {
         Target::Sequence(seq) | Target::SequencePlan(seq, _) | Target::SequenceLive(seq) => {

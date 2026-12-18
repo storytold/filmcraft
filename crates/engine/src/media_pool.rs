@@ -1432,7 +1432,10 @@ impl filmcraft_render::SourceProvider for PoolProvider {
         self.stage_source_with_binding(item).map(|(src, _, _)| src)
     }
     fn stage_source_bound(&self, item: ItemId) -> Option<(filmcraft_render::StageSource, Option<filmcraft_render::StageBinding>)> {
-        self.stage_source_with_binding(item).map(|(src, root, generation)| (src, Some(filmcraft_render::StageBinding { root, generation })))
+        self.stage_source_with_binding(item).map(|(src, root, generation)| {
+            let binding = (!self.full_res).then_some(filmcraft_render::StageBinding { root, generation });
+            (src, binding)
+        })
     }
     fn stage_fallback(&self, _item: ItemId, binding: filmcraft_render::StageBinding) {
         self.pool.note_stage_bypass(binding.root, binding.generation);

@@ -690,7 +690,7 @@ pub(crate) fn poll_link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
         updates.push(answered_review(app, answer));
     }
     if let Some((params, path)) = located {
-        updates.push(relink_to(app, params, path));
+        updates.push(relink_to(app, params, path, ctx));
     }
     if let Some(request) = request {
         if request == RelinkRequest::OfflineAll {
@@ -701,7 +701,7 @@ pub(crate) fn poll_link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
             app.session.offline.prompt = false;
             return;
         }
-        updates.push(run_link_request(app, request, params, slot));
+        updates.push(run_link_request(app, request, params, slot, ctx));
     }
     for update in updates {
         finish(&host, update);
@@ -726,7 +726,7 @@ fn finish(host: &craft::ui::shell::WindowDialogs, mut update: Update) {
     });
 }
 
-fn run_link_request(app: &mut FilmcraftApp, request: RelinkRequest<u64>, mut params: Value, slot: Located) -> Update {
+fn run_link_request(app: &mut FilmcraftApp, request: RelinkRequest<u64>, mut params: Value, slot: Located, ctx: &egui::Context) -> Update {
     match request {
         RelinkRequest::Search { key, folder, exact_names, .. } => {
             params["folder"] = json!(folder);
@@ -741,7 +741,7 @@ fn run_link_request(app: &mut FilmcraftApp, request: RelinkRequest<u64>, mut par
         }
         RelinkRequest::Link { key, path, .. } => {
             params["item"] = json!(key);
-            relink_to(app, params, path.to_string_lossy().into_owned())
+            relink_to(app, params, path.to_string_lossy().into_owned(), ctx)
         }
         RelinkRequest::Offline { key, .. } => match app.session.execute("media.makeOffline", json!({"items": [key]})) {
             Ok(_) => Update { clear: true, skip: Some(key), ..Update::default() },
@@ -821,17 +821,23 @@ pub fn locate_answered(ctx: &egui::Context, params: Value, path: String) -> Resu
     Ok(())
 }
 
-/// Relinks `params["item"]` to `path`.
-fn relink_to(app: &mut FilmcraftApp, mut params: Value, path: String) -> Update {
+/// Relinks `params["item"]` to `path`, retrying once the file's bytes are available and handing
+/// the final result to the open dialog (so it can still ask the Script-marks question).
+fn relink_to(app: &mut FilmcraftApp, mut params: Value, path: String, ctx: &egui::Context) -> Update {
     params["path"] = json!(path);
-    match app.session.execute("media.relink", params.clone()) {
-        Ok(v) => relinked(app, &v),
-        Err(e) => {
-            let message = e.to_string();
-            let review = message.contains(filmcraft_engine::relink::SCRIPT_MARKS_RELINK_REVIEW).then_some(params);
-            Update { message: Some(message), review, ..Update::default() }
-        }
-    }
+    let retry_params = params.clone();
+    let ctx = ctx.clone();
+    app.execute_in_document_when_loaded("media.relink", params, move |app, result| {
+        let update = match result {
+            Ok(v) => relinked(app, &v),
+            Err(message) => {
+                let review = message.contains(filmcraft_engine::relink::SCRIPT_MARKS_RELINK_REVIEW).then_some(retry_params);
+                Update { message: Some(message), review, ..Update::default() }
+            }
+        };
+        finish(&super::dialogs::host(&ctx), update);
+    });
+    Update::default()
 }
 
 /// The status and the dialog's message after a relink.

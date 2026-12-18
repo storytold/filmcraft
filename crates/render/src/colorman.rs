@@ -54,6 +54,13 @@ pub fn input_transform(cs: ColorSpace, range: Range, pipe: &ColorPipeline, peak_
     t
 }
 
+/// Whether a known pixel format is RGB/grayscale (decoded as packed RGB), which [`gpu_input`]
+/// cannot colour manage on the GPU.
+fn known_rgb(pixel_format: &str) -> bool {
+    let p = pixel_format.trim();
+    p.starts_with("RGB") || p.starts_with("RGBA") || p.starts_with("Bayer") || p.starts_with("Y ")
+}
+
 /// Whether `item`'s known source colour can stay on the GPU input path for `pipe`: a plain
 /// pipeline whose display-referred HDR or wide-gamut media has GPU parameters. Unknown media
 /// returns true so the frame decides.
@@ -67,6 +74,9 @@ pub fn gpu_input_possible(project: &Project, item: ItemId, pipe: &ColorPipeline)
     let cs = override_of(project, item).unwrap_or(info_cs);
     if cs == info_cs && matches!(cs, ColorSpace::Rec709 | ColorSpace::Srgb | ColorSpace::Linear709) {
         return true;
+    }
+    if known_rgb(&video.pixel_format) {
+        return false;
     }
     input_transform(cs, video.color.range, pipe, source_peak_nits(project, item)).gpu_params().is_some()
 }

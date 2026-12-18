@@ -424,7 +424,15 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                     if mask.is_none() && e.effect == "warp_stabilizer" && pd.id == "stabilize" {
                                         stabilize_button(app, ui, *clip, *effect, e);
                                     } else {
-                                        let value = if pd.animatable { p.value_at(effect_time_now(item, playhead)) } else { p.value.clone() };
+                                        let at = effect_time_now(item, playhead);
+                                        let value = if filmcraft_project::graphic::is_layer(e) {
+                                            let graphic_at = filmcraft_render::graphic_clip::graphic_time(item, at).0;
+                                            p.value_at(graphic_at)
+                                        } else if pd.animatable {
+                                            p.value_at(at)
+                                        } else {
+                                            p.value.clone()
+                                        };
                                         values::show(app, ui, &values::ParamTarget::Effect { clip: *clip, idx: *effect, mask: *mask }, pd, &value);
                                     }
                                 } else if let rows::RowContent::Detail { speed, .. } = content {

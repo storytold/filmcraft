@@ -34,6 +34,9 @@ pub(crate) struct LoadingRetry {
     attach_bindings: Vec<(u64, String)>,
     /// The item/proxy path pairs selected when a proxy attach batch was queued.
     attach_pairs: Vec<(u64, String)>,
+    /// Skipped targets and unused proxy files from a reduced proxy batch, carried into the report.
+    carried_skipped: Vec<Value>,
+    carried_unused: Vec<String>,
     then: Then,
 }
 
@@ -81,15 +84,18 @@ impl FilmcraftApp {
                 // A proxy batch that only partly overlaps keeps its other pairs queued.
                 let mut replaced = Vec::new();
                 let mut kept = Vec::new();
+                let same_link = matches!(command, "media.relink" | "media.reconnectFullRes");
                 for mut r in std::mem::take(&mut self.loading_retries) {
                     let old_items = named_items(&r.params);
-                    if !(r.document.is_some() && r.command == command && old_items.iter().any(|i| items.contains(i))) {
+                    let same_link = same_link && matches!(r.command.as_str(), "media.relink" | "media.reconnectFullRes");
+                    if !(r.document.is_some() && (r.command == command || same_link) && old_items.iter().any(|i| items.contains(i))) {
                         kept.push(r);
                         continue;
                     }
                     if command == "media.attachProxies" && old_items.len() > 1 && !old_items.iter().all(|i| items.contains(i)) {
                         let remaining: Vec<(u64, String)> = r.attach_pairs.iter().filter(|(id, _)| !items.contains(id)).cloned().collect();
                         if !remaining.is_empty() {
+                            self.carry_dropped_pairs(&mut r, &remaining, "a newer request for the clip replaced it");
                             r.params["items"] = serde_json::json!(remaining.iter().map(|(id, _)| *id).collect::<Vec<_>>());
                             r.params["paths"] = serde_json::json!(remaining.iter().map(|(_, path)| path.clone()).collect::<Vec<_>>());
                             r.attach_pairs = remaining;
@@ -104,10 +110,11 @@ impl FilmcraftApp {
                 let before = self.ui.status.clone();
                 let before_owner = self.loading_status_owner;
                 let prior_wait = replaced.iter().any(|r| self.loading_status_owned_by(r));
+                let cancelled = !replaced.is_empty();
                 for r in replaced {
                     self.answer_loading(r, Err(tl!("Not done: a newer request for the same clip replaced it").to_string()));
                 }
-                if command == "media.attachProxies" {
+                if command == "media.attachProxies" && cancelled {
                     self.restore_loading_status_after(before, before_owner, prior_wait);
                 }
             }
@@ -123,6 +130,8 @@ impl FilmcraftApp {
             reconnect_binding,
             attach_bindings,
             attach_pairs,
+            carried_skipped: Vec::new(),
+            carried_unused: Vec::new(),
             then,
         });
     }
@@ -159,14 +168,47 @@ impl FilmcraftApp {
     }
 
     /// After cancellation callbacks, restore the surviving retry's status and owner together.
-    /// With no surviving retry, clear the obsolete loading status but keep an unrelated newer message.
+    /// Only a waiting request that owned the displayed status before the callbacks may restore its
+    /// message; an unrelated newer status is preserved. With no surviving retry, clear the obsolete
+    /// loading status.
     fn restore_loading_status_after(&mut self, before_status: String, before_owner: Option<u64>, prior_wait: bool) {
+        if !prior_wait {
+            return;
+        }
         if let Some((status, owner)) = self.loading_retries.iter().find_map(|r| r.status.clone().zip(r.status_owner)) {
             self.ui.status = status;
             self.loading_status_owner = Some(owner);
-        } else if prior_wait && (self.ui.status == before_status || self.loading_status_owner == before_owner) {
+        } else if self.ui.status == before_status || self.loading_status_owner == before_owner {
             self.ui.status.clear();
             self.loading_status_owner = None;
+        }
+    }
+
+    /// Keep the skipped targets and unused proxy files from a batch reduced before it ran, so the
+    /// final report still identifies them.
+    fn carry_dropped_pairs(&self, retry: &mut LoadingRetry, remaining: &[(u64, String)], reason: &str) {
+        let kept_ids: std::collections::BTreeSet<u64> = remaining.iter().map(|(id, _)| *id).collect();
+        let kept_paths: std::collections::BTreeSet<&str> = remaining.iter().map(|(_, path)| path.as_str()).collect();
+        for id in named_items(&retry.params) {
+            if kept_ids.contains(&id) {
+                continue;
+            }
+            let path = retry.attach_pairs.iter().find(|(item, _)| *item == id).map(|(_, path)| path.clone());
+            let source = self.media_file_path(id).unwrap_or_default();
+            retry.carried_skipped.push(serde_json::json!({"item": id, "source": source, "path": path, "reason": reason}));
+            if let Some(path) = path
+                && !kept_paths.contains(path.as_str())
+                && !retry.carried_unused.contains(&path)
+            {
+                retry.carried_unused.push(path);
+            }
+        }
+        let old_paths: Vec<String> =
+            retry.params.get("paths").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+        for path in old_paths {
+            if !kept_paths.contains(path.as_str()) && !retry.carried_unused.contains(&path) {
+                retry.carried_unused.push(path);
+            }
         }
     }
 
@@ -197,10 +239,12 @@ impl FilmcraftApp {
         }
         retry.attach_bindings.retain(|(id, _)| !changed.contains(id));
         if !retry.attach_pairs.is_empty() {
-            retry.attach_pairs.retain(|(id, _)| !changed.contains(id));
-            if retry.attach_pairs.is_empty() {
+            let remaining: Vec<(u64, String)> = retry.attach_pairs.iter().filter(|(id, _)| !changed.contains(id)).cloned().collect();
+            if remaining.is_empty() {
                 return false;
             }
+            self.carry_dropped_pairs(retry, &remaining, "the clip's media changed meanwhile");
+            retry.attach_pairs = remaining;
             retry.params["items"] = serde_json::json!(retry.attach_pairs.iter().map(|(id, _)| *id).collect::<Vec<_>>());
             retry.params["paths"] = serde_json::json!(retry.attach_pairs.iter().map(|(_, path)| path.clone()).collect::<Vec<_>>());
             return true;
@@ -322,6 +366,22 @@ impl FilmcraftApp {
         if self.loading_status_owned_by(&retry) {
             self.drop_loading_status();
         }
+        let result = match result {
+            Ok(mut report) => {
+                if !retry.carried_skipped.is_empty() {
+                    let mut skipped = report.get("skipped").and_then(Value::as_array).cloned().unwrap_or_default();
+                    skipped.extend(retry.carried_skipped.iter().cloned());
+                    report["skipped"] = Value::Array(skipped);
+                }
+                if !retry.carried_unused.is_empty() {
+                    let mut unused = report.get("unused").and_then(Value::as_array).cloned().unwrap_or_default();
+                    unused.extend(retry.carried_unused.iter().map(|path| serde_json::json!(path)));
+                    report["unused"] = Value::Array(unused);
+                }
+                Ok(report)
+            }
+            Err(error) => Err(error),
+        };
         (retry.then)(self, result);
     }
 
@@ -427,6 +487,7 @@ impl FilmcraftApp {
                 dropped.push(retry);
                 continue;
             }
+            self.carry_dropped_pairs(&mut retry, &remaining, "the proxy was detached meanwhile");
             retry.params["items"] = serde_json::json!(remaining.iter().map(|(id, _)| *id).collect::<Vec<_>>());
             retry.params["paths"] = serde_json::json!(remaining.iter().map(|(_, path)| path).collect::<Vec<_>>());
             retry.attach_pairs = remaining.clone();

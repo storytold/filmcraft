@@ -632,6 +632,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         let mut request = FrameRequest { time, scale: want };
         let fetched = filmcraft_frame::with_resident_nv12(resident, || crate::deinterlace::fetch_unturned(&src, time, want, stage.as_ref()));
         let mut proxy_fallback = false;
+        let mut retained_slate = false;
         let (frame, turns) = match fetched {
             Ok(pair) if stage.is_some() && !matches!(sources.stage_source(item.item), Some(crate::StageSource::Original(_))) => {
                 // The original became damaged or missing during the read: show its proxy without the stage.
@@ -646,6 +647,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                     time = proxy_time;
                     (frame, turns)
                 } else {
+                    retained_slate = true;
                     pair
                 }
             }
@@ -670,7 +672,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         {
             if proxy_fallback {
                 sources.stage_fallback(item.item, binding);
-            } else if stage.is_some() {
+            } else if stage.is_some() && !retained_slate {
                 sources.stage_original(item.item, binding);
             }
         }
@@ -736,7 +738,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
     }
     // CPU-rendered layer (standard effects): drawn by the GPU as a pre-rendered canvas image.
     let tc = filmcraft_time::format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
-    if let Some((img, op2, _)) = crate::item_layer(project, seq, item, t, opts, sources, &tc) {
+    if let Some((img, op2, _)) = crate::item_layer_prefetched(project, seq, item, t, opts, sources, &tc, &src, &frame, stage.as_ref()) {
         out.push(PlanLayer::new(cpu_frame(img), Affine::IDENTITY, op2 * extra_opacity, bl));
         true
     } else {

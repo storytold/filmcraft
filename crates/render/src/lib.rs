@@ -633,6 +633,32 @@ pub(crate) struct LayerWant<'a> {
     pub allow_region: bool,
 }
 
+/// A frame already fetched by the GPU planner, passed to the CPU fallback so it is not read and
+/// reconstructed again.
+pub(crate) struct Prefetched<'a> {
+    pub src: &'a SharedSource,
+    pub frame: &'a Arc<VideoFrame>,
+    pub stage: Option<&'a deinterlace::Stage>,
+}
+
+/// [`item_layer`] with a frame the caller already fetched.
+pub(crate) fn item_layer_prefetched(
+    project: &Project,
+    seq: &Sequence,
+    item: &TrackItem,
+    t: Tick,
+    opts: RenderOptions,
+    sources: &dyn SourceProvider,
+    tc: &str,
+    src: &SharedSource,
+    frame: &Arc<VideoFrame>,
+    stage: Option<&deinterlace::Stage>,
+) -> Option<(Image, f32, Blend)> {
+    let (w, h) = output_size(seq, opts.scale);
+    item_layer_inner(project, seq, item, t, opts, sources, LayerWant { tc, allow_region: false }, Some(Prefetched { src, frame, stage }))
+        .map(|l| l.into_full(w, h))
+}
+
 /// [`item_layer`], which may also hand back only the non-transparent rectangle of a layer
 /// (`allow_region`): for a clip of plain media (no effects, no masks, no speed blending, no colour
 /// management, placed as it is) whose frame carries an alpha plane, only the part where alpha is not
@@ -646,6 +672,19 @@ pub(crate) fn item_layer_ex(
     opts: RenderOptions,
     sources: &dyn SourceProvider,
     want: LayerWant<'_>,
+) -> Option<Layer> {
+    item_layer_inner(project, seq, item, t, opts, sources, want, None)
+}
+
+fn item_layer_inner(
+    project: &Project,
+    seq: &Sequence,
+    item: &TrackItem,
+    t: Tick,
+    opts: RenderOptions,
+    sources: &dyn SourceProvider,
+    want: LayerWant<'_>,
+    prefetched: Option<Prefetched<'_>>,
 ) -> Option<Layer> {
     let LayerWant { tc, allow_region } = want;
     let (w, h) = output_size(seq, opts.scale);
@@ -675,6 +714,10 @@ pub(crate) fn item_layer_ex(
         && !(opts.effects && image_effects)
         && !item.effect("opacity").is_some_and(|e| e.enabled && !e.masks.is_empty());
     let mut fetched = None;
+    if let Some(p) = prefetched {
+        let n = decimation(p.frame.width as f32, src_size.0 as f32 * want);
+        fetched = Some((p.src.clone(), p.frame.clone(), n, p.stage.copied(), None));
+    }
     if allow_region && plain_media {
         let (src, frame, n, stage, partner) = media_frame(project, seq, item, t, sources, want, src_size)?;
         let (lw, lh) = frame.decimated_size(n);
@@ -757,12 +800,20 @@ fn plain_layer(frame: &Arc<VideoFrame>, n: usize, opacity: f32, blend: Blend) ->
     }
 }
 
+/// The rate that decides Field Rate for a clip: stills keep the project timebase, movies prefer
+/// the opened source's rate (a replaced file at the same path can have another rate).
+fn source_rate(project: &Project, item: &TrackItem, src: Option<&SharedSource>) -> Option<filmcraft_time::FrameRate> {
+    let (_, media, _) = project.resolve_media(item.item)?;
+    if media.info.kind == filmcraft_media::MediaKind::Still {
+        return Some(media.info.frame_rate());
+    }
+    src.map(|s| s.info().frame_rate()).or_else(|| Some(media.info.frame_rate()))
+}
+
 /// The deinterlacing stage of a media clip at timeline `t` (its Deinterlace effect or Field Options),
 /// whatever `RenderOptions::effects` says: it belongs to the source frame, as the analyses see it.
 fn source_stage(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, src: &SharedSource) -> Option<deinterlace::Stage> {
-    // Use the opened source's rate: a replaced file at the same path can have another rate than
-    // the project's saved media info.
-    let rate = src.info().frame_rate();
+    let rate = source_rate(project, item, Some(src)).unwrap_or_else(|| src.info().frame_rate());
     deinterlace::stage_for(project, item, t, rate, seq.settings.frame_rate)
 }
 
@@ -777,11 +828,11 @@ pub(crate) fn clip_source(
     t: Tick,
     sources: &dyn SourceProvider,
 ) -> Option<(SharedSource, Option<deinterlace::Stage>, Option<StageBinding>)> {
-    if let Some(rate) = project.resolve_media(item.item).map(|(_, m, _)| m.info.frame_rate()) {
-        if let Some(stage) = deinterlace::stage_for(project, item, t, rate, seq.settings.frame_rate) {
+    if let Some(rate) = source_rate(project, item, None) {
+        if deinterlace::stage_for(project, item, t, rate, seq.settings.frame_rate).is_some() {
             return match sources.stage_source_bound(item.item)? {
                 (StageSource::Original(original), binding) => {
-                    let rate = original.info().frame_rate();
+                    let rate = source_rate(project, item, Some(&original)).unwrap_or(rate);
                     Some((original, deinterlace::stage_for(project, item, t, rate, seq.settings.frame_rate), binding))
                 }
                 (StageSource::Bypassed(proxy), binding) => Some((proxy, None, binding)),
@@ -836,6 +887,7 @@ fn media_frame(
     let mut chosen_src = src;
     let mut chosen_stage = stage;
     let mut fallback = false;
+    let mut retained_slate = false;
     let first = deinterlace::fetch(&chosen_src, video_source_time(item, t, chosen_src.info().frame_rate()), want, chosen_stage.as_ref());
     let (frame, partner) = match first {
         Ok(frame) => {
@@ -851,6 +903,7 @@ fn media_frame(
                     (proxy_frame, proxy_partner)
                 } else {
                     // The proxy cannot be read: keep the successful slate instead of dropping the layer.
+                    retained_slate = true;
                     (frame, None)
                 }
             } else {
@@ -864,6 +917,7 @@ fn media_frame(
                 };
                 // The partner read can cross the damage threshold and return a slate: recheck the bypass.
                 let damaged_now = chosen_stage.is_some() && matches!(sources.stage_source(item.item), Some(StageSource::Bypassed(_)));
+                let mut retained = damaged_now;
                 let mut selected = if damaged_now { (frame, None) } else { (frame, partner) };
                 if chosen_stage.is_some()
                     && wants_pair
@@ -876,8 +930,10 @@ fn media_frame(
                     chosen_src = proxy;
                     chosen_stage = None;
                     fallback = true;
+                    retained = false;
                     selected = (proxy_frame, Some(proxy_partner));
                 }
+                retained_slate |= retained;
                 selected
             }
         }
@@ -902,7 +958,7 @@ fn media_frame(
     {
         if fallback {
             sources.stage_fallback(item.item, binding);
-        } else if chosen_stage.is_some() {
+        } else if chosen_stage.is_some() && !retained_slate {
             sources.stage_original(item.item, binding);
         }
     }

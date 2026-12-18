@@ -256,6 +256,10 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
     if o.extension && !ext_ok {
         c.problems.push(format!("extension differs (.{ne} vs .{oe})"));
     }
+    if !c.problems.is_empty() {
+        c.score = u32::from(name_ok) * 4 + u32::from(ext_ok) * 2;
+        return Ok(c);
+    }
     // one open of the file gives its identity for the check, its record and, past the checks, the
     // source the item reads. A read still being fetched (the web build) is no mismatch: it is
     // reported as loading, whatever words the reader's error uses, with the pending flag left set,

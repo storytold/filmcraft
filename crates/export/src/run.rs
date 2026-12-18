@@ -214,10 +214,10 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
         }
         f if f.is_image_sequence() || f == Format::Gif => {
             let pipe = pipeline::Pipeline::new(project.clone(), seq, settings, false)?;
-            let batch = pipe.render_batch_limit(batch);
             let (f0, f1) = frame_span(pipe.rate, range);
             let count = (f1 - f0) as u64;
             let (w, h) = (pipe.w, pipe.h);
+            let batch = crate::job::overlap_batch(pipe.render_batch_limit(batch), crate::job::frame_bytes(w, h, false, false), crate::job::IN_FLIGHT_BUDGET);
             if !settings.part_of_batch {
                 progress.total.store(count, Ordering::Relaxed);
                 progress.set_status(format!("Exporting {count} frames ({})", settings.format.label()));

@@ -4,7 +4,7 @@ use filmcraft_frame::Chroma;
 const ALL: [Method; 4] = [Method::LineDoubling, Method::FieldBlend, Method::EdgeInterpolation, Method::MotionAdaptive];
 
 fn settings(method: Method, keep: Field) -> Settings {
-    Settings { method, keep, threshold: 10.0 }
+    Settings { method, keep, threshold: 10.0, chroma_interlaced: true }
 }
 
 fn yuv8(w: usize, h: usize, luma: Vec<u8>) -> VideoFrame {

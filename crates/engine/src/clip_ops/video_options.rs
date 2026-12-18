@@ -160,7 +160,8 @@ pub(super) fn insert_frame_hold_segment(s: &mut Session, p: &Value) -> Result<Va
 /// Auto and the project records none (a project saved before orders were recorded). Never asked for
 /// otherwise, and never when the project opens.
 fn deinterlace_opened(s: &Session, item: &TrackItem) -> Option<filmcraft_media::SharedSource> {
-    filmcraft_render::deinterlace::needs_opened_info(&s.project, item).then(|| s.media.full_res_source(&s.project, item.item, &*s.services)).flatten()
+    let needed = filmcraft_render::deinterlace::needs_opened_info(&s.project, item) || filmcraft_render::deinterlace::needs_opened_rate(&s.project, item);
+    needed.then(|| s.media.full_res_source(&s.project, item.item, &*s.services)).flatten()
 }
 
 /// The notes to show for the Deinterlace instance `effect_index` of `item` in the active sequence
@@ -174,7 +175,8 @@ pub fn deinterlace_instance_notes(s: &Session, item: &TrackItem, effect_index: u
 /// original, the notes are those without the media's field order.
 pub fn deinterlace_instance_notes_cached(s: &Session, item: &TrackItem, effect_index: usize) -> Vec<filmcraft_render::deinterlace::Note> {
     // the pool caches an original under the media an item resolves to (a subclip's parent)
-    let opened = filmcraft_render::deinterlace::needs_opened_info(&s.project, item).then(|| s.media.cached_original(&s.project, item.item)).flatten();
+    let needed = filmcraft_render::deinterlace::needs_opened_info(&s.project, item) || filmcraft_render::deinterlace::needs_opened_rate(&s.project, item);
+    let opened = needed.then(|| s.media.cached_original(&s.project, item.item)).flatten();
     // only a proxy that is already open can be said to stand in: the notes never open a file
     instance_notes_with(s, item, effect_index, opened, false)
 }

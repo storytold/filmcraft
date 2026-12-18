@@ -108,6 +108,9 @@ pub struct Settings {
     /// Motion Adaptive: the motion, in percent of the format's full scale, below which the frame is
     /// kept as it is and above twice which it is rebuilt (0: everything counts as moving).
     pub threshold: f32,
+    /// Whether chroma rows alternate between the fields (interlaced source); progressive 4:2:0
+    /// chroma rows describe adjacent luma row pairs and are not rebuilt by field parity.
+    pub chroma_interlaced: bool,
 }
 
 /// Where a clip's deinterlacing comes from.
@@ -226,6 +229,12 @@ pub fn needs_opened_info(project: &Project, item: &TrackItem) -> bool {
     params_of(item).is_some_and(|p| p.order.is_none()) && shows_media(project, item) && recorded_order(project, item).is_none()
 }
 
+/// Whether the status or the stage should use the opened original's rate: movies can be replaced
+/// at the same path with another frame rate, while stills keep the project timebase.
+pub fn needs_opened_rate(project: &Project, item: &TrackItem) -> bool {
+    params_of(item).is_some() && shows_media(project, item) && project.resolve_media(item.item).is_some_and(|(_, m, _)| m.info.kind != MediaKind::Still)
+}
+
 /// Which field Field Rate keeps at `phase`, the position (0..1) of the exact media time inside its
 /// media frame: the dominant one in the first half, the other in the second.
 pub fn field_at_phase(dominant: Field, phase: f64) -> Field {
@@ -253,9 +262,10 @@ impl Stage {
     }
     /// The settings for a source that reports `opened`.
     pub fn settings(&self, opened: Option<&MediaInfo>) -> Settings {
-        let (dominant, _) = dominant_field(self.order, media_order(self.recorded, opened), self.reverse_dominance);
+        let order = media_order(self.recorded, opened);
+        let (dominant, _) = dominant_field(self.order, order, self.reverse_dominance);
         let keep = self.phase.map_or(dominant, |phase| field_at_phase(dominant, phase));
-        Settings { method: self.method, keep, threshold: self.threshold }
+        Settings { method: self.method, keep, threshold: self.threshold, chroma_interlaced: order != Some(FieldOrder::Progressive) }
     }
 }
 
@@ -487,6 +497,7 @@ pub fn status(project: &Project, seq: &Sequence, item: &TrackItem, opened: Optio
     let media_info = project.resolve_media(item.item).map(|(_, m, _)| &m.info);
     let media = media_order(recorded_order(project, item), opened);
     let (field_order, assumed) = dominant_field(p.order, media, item.field_options.is_some_and(|f| f.reverse_field_dominance));
+    let rate_info = if media_info.is_some_and(|i| i.kind == MediaKind::Still) { media_info } else { opened.or(media_info) };
     if p.order.is_none() {
         notes.push(match (assumed, media) {
             (false, Some(m)) if Field::of_media(m).is_some_and(|f| f != field_order) => {
@@ -501,7 +512,7 @@ pub fn status(project: &Project, seq: &Sequence, item: &TrackItem, opened: Optio
         notes.push(Note::FieldOptionsToo);
     }
     if p.field_rate
-        && let Some(media_rate) = media_info.map(|i| i.frame_rate())
+        && let Some(media_rate) = rate_info.map(|i| i.frame_rate())
         && let Some(note) = field_rate_blocked_kind(item, p.method, media_rate, seq.settings.frame_rate, media_info.map(|i| i.kind))
     {
         notes.push(note);
@@ -1350,11 +1361,14 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
             None => rebuild(&p, geo, mode, s.keep, wgt, shifts, false),
         })
     };
-    let out = [
-        rebuild_plane(0, luma, luma_weights.as_deref(), alpha_luma, 0.0, luma_shifts.as_deref()),
-        rebuild_plane(1, chroma, chroma_weights.as_deref(), alpha_chroma, max / 2.0, None),
-        rebuild_plane(2, chroma, chroma_weights.as_deref(), alpha_chroma, max / 2.0, None),
-    ];
+    let chroma_plane = |i: usize| {
+        if s.chroma_interlaced {
+            rebuild_plane(i, chroma, chroma_weights.as_deref(), alpha_chroma, max / 2.0, None)
+        } else {
+            Arc::new(input.planes[i].as_ref().clone())
+        }
+    };
+    let out = [rebuild_plane(0, luma, luma_weights.as_deref(), alpha_luma, 0.0, luma_shifts.as_deref()), chroma_plane(1), chroma_plane(2)];
     let alpha = input.alpha.as_ref().map(|a| {
         let p = Planes { cur: a.as_slice(), prev: None, next: None };
         Arc::new(rebuild(&p, luma, mode, s.keep, alpha_weights.as_deref(), luma_shifts.as_deref(), true))
