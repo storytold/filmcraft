@@ -41,8 +41,9 @@ fn connect(request: filmcraft::link::Request<'_>) -> Result<Vec<filmcraft::link:
     let cancelled = request.cancelled;
     static RENDERERS: std::sync::LazyLock<RendererMemory> = std::sync::LazyLock::new(RendererMemory::default);
     let resident = matches!(source, Source::Resident { .. } | Source::Snapshot { .. });
-    let startup = RENDERERS.startup();
-    let host = host.with_startup(&startup);
+    // Parameter workers have no resident scene to account for.
+    let startup = resident.then(|| RENDERERS.startup());
+    let host = if let Some(account) = &startup { host.with_startup(account) } else { host };
     // The scene is already open. Recheck only admission, before the client
     // allocates any shared images. Startup must never wait for a handoff.
     let background = !matches!(request.operation, Operation::Preview);
@@ -54,13 +55,12 @@ fn connect(request: filmcraft::link::Request<'_>) -> Result<Vec<filmcraft::link:
             cancelled,
             |blocked| {
                 let mut claim = |buffers, double| reserve_buffers(budget, buffers, export, double, blocked, &allocated);
+                let Some(startup) = &startup else { return claim(buffers, double) };
                 if matches!(buffers, Buffers::ParallelForeground { .. }) {
                     startup
                         .reserve(frame, (request.available_ram)(), |parallel| claim(if parallel { buffers } else { Buffers::Foreground { frame } }, parallel))
-                } else if resident {
-                    startup.reserve(frame, None, |_| claim(buffers, double))
                 } else {
-                    claim(buffers, double)
+                    startup.reserve(frame, None, |_| claim(buffers, double))
                 }
             },
             |again| {
