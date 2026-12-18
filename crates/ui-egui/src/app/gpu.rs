@@ -30,6 +30,7 @@ impl FilmcraftApp {
                     compositor,
                     texture: None,
                     last_key: None,
+                    last_presentation: 0,
                     size: (0, 0),
                     last_ms: 0.0,
                     broken,
@@ -66,8 +67,10 @@ impl FilmcraftApp {
             self.disable_gpu("device error");
             return None;
         }
+        let presentation = self.frames.presentation_id(&key).unwrap_or(0);
         let g = self.gpu.as_mut()?;
         if g.last_key == Some(key)
+            && g.last_presentation == presentation
             && let Some(t) = g.texture
         {
             return Some((t, g.size));
@@ -97,6 +100,7 @@ impl FilmcraftApp {
         };
         g.texture = Some(id);
         g.last_key = Some(key);
+        g.last_presentation = presentation;
         g.size = size;
         Some((id, size))
     }

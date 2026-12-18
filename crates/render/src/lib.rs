@@ -641,22 +641,21 @@ pub(crate) struct Prefetched<'a> {
     pub stage: Option<&'a deinterlace::Stage>,
 }
 
+/// Shared inputs of the layer rendering entry points.
+#[derive(Clone, Copy)]
+pub(crate) struct LayerCtx<'a> {
+    pub project: &'a Project,
+    pub seq: &'a Sequence,
+    pub item: &'a TrackItem,
+    pub t: Tick,
+    pub opts: RenderOptions,
+    pub sources: &'a dyn SourceProvider,
+}
+
 /// [`item_layer`] with a frame the caller already fetched.
-pub(crate) fn item_layer_prefetched(
-    project: &Project,
-    seq: &Sequence,
-    item: &TrackItem,
-    t: Tick,
-    opts: RenderOptions,
-    sources: &dyn SourceProvider,
-    tc: &str,
-    src: &SharedSource,
-    frame: &Arc<VideoFrame>,
-    stage: Option<&deinterlace::Stage>,
-) -> Option<(Image, f32, Blend)> {
-    let (w, h) = output_size(seq, opts.scale);
-    item_layer_inner(project, seq, item, t, opts, sources, LayerWant { tc, allow_region: false }, Some(Prefetched { src, frame, stage }))
-        .map(|l| l.into_full(w, h))
+pub(crate) fn item_layer_prefetched(ctx: LayerCtx<'_>, tc: &str, prefetched: Prefetched<'_>) -> Option<(Image, f32, Blend)> {
+    let (w, h) = output_size(ctx.seq, ctx.opts.scale);
+    item_layer_inner(ctx, LayerWant { tc, allow_region: false }, Some(prefetched)).map(|l| l.into_full(w, h))
 }
 
 /// [`item_layer`], which may also hand back only the non-transparent rectangle of a layer
@@ -673,19 +672,11 @@ pub(crate) fn item_layer_ex(
     sources: &dyn SourceProvider,
     want: LayerWant<'_>,
 ) -> Option<Layer> {
-    item_layer_inner(project, seq, item, t, opts, sources, want, None)
+    item_layer_inner(LayerCtx { project, seq, item, t, opts, sources }, want, None)
 }
 
-fn item_layer_inner(
-    project: &Project,
-    seq: &Sequence,
-    item: &TrackItem,
-    t: Tick,
-    opts: RenderOptions,
-    sources: &dyn SourceProvider,
-    want: LayerWant<'_>,
-    prefetched: Option<Prefetched<'_>>,
-) -> Option<Layer> {
+fn item_layer_inner(ctx: LayerCtx<'_>, want: LayerWant<'_>, prefetched: Option<Prefetched<'_>>) -> Option<Layer> {
+    let LayerCtx { project, seq, item, t, opts, sources } = ctx;
     let LayerWant { tc, allow_region } = want;
     let (w, h) = output_size(seq, opts.scale);
     // `mt`: where effects and Motion/Opacity are evaluated (differs from the shown frame's media

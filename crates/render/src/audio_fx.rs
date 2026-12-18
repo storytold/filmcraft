@@ -279,15 +279,24 @@ fn set_if_changed(d: &mut dyn AudioEffect, id: &str, v: f32) {
     }
 }
 
+fn effective_param(e: &EffectInstance, p: &filmcraft_project::ParamDef, t: Tick) -> f64 {
+    let missing = || e.missing_value(p).as_f64().unwrap_or(0.0);
+    e.params.get(p.id).map_or_else(missing, |q| if p.animatable { q.scalar_at(t) } else { q.value.as_f64().unwrap_or_else(missing) })
+}
+
+/// The effective value of one project parameter at `t`: keyframes apply only to animatable
+/// parameters, and a non-animatable parameter uses its current static value.
+pub fn effective_value(e: &EffectInstance, id: &str, t: Tick) -> Option<f64> {
+    let p = e.def()?.param(id)?;
+    Some(effective_param(e, p, t))
+}
+
 /// Copy every scalar project parameter (Float / Choice / Bool) to the DSP parameter of the
 /// same id.
 fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
     let Some(def) = e.def() else { return };
     for p in &def.params {
-        let v = e.params.get(p.id).map_or_else(
-            || e.missing_value(p).as_f64().unwrap_or(0.0),
-            |q| if p.animatable { q.scalar_at(t) } else { q.value.as_f64().unwrap_or_else(|| e.missing_value(p).as_f64().unwrap_or(0.0)) },
-        );
+        let v = effective_param(e, p, t);
         // sanitise like the DSP would, so unchanged values compare equal
         let v = d.params().iter().find(|s| s.id == p.id).map_or(v as f32, |s| s.sanitize(v as f32));
         set_if_changed(d, p.id, v);

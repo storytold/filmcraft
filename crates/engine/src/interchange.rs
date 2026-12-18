@@ -93,6 +93,22 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
     // Its media paths then come out absolute, and following them as paths stored in the document
     // doesn't join its folder a second time (#4001).
     let document = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let document_key = document.to_string_lossy().into_owned();
+    let owner_key = owner.map(str::to_owned).unwrap_or_else(|| document_key.clone());
+    let key = (owner_key, document_key);
+    let mut opened: HashMap<String, Opened> = HashMap::new();
+    let stale = match s.interchange_preflight.as_mut() {
+        Some(p) if p.epoch == s.document_epoch => {
+            if let Some(e) = p.entries.remove(&key) {
+                opened = e.opened.into_iter().filter(|(_, opened)| matches!(opened, Opened::File(..))).collect();
+            }
+            p.entries.is_empty()
+        }
+        _ => true,
+    };
+    if stale {
+        s.interchange_preflight = None;
+    }
     let opts = ImportOptions {
         base_dir: document.parent().map(|d| d.to_string_lossy().to_string()),
         name: p.file_stem().map(|n| n.to_string_lossy().to_string()),
@@ -124,22 +140,6 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
     // source timecode is rebased on the file's header as for a file that was there at once.
     // Only a file that opened stays open across attempts: a file that was missing or still loading
     // is looked for again, so one supplied before the next attempt is linked then.
-    let document_key = document.to_string_lossy().into_owned();
-    let owner_key = owner.map(str::to_owned).unwrap_or_else(|| document_key.clone());
-    let key = (owner_key, document_key);
-    let mut opened: HashMap<String, Opened> = HashMap::new();
-    let stale = match s.interchange_preflight.as_mut() {
-        Some(p) if p.epoch == s.document_epoch => {
-            if let Some(e) = p.entries.remove(&key) {
-                opened = e.opened.into_iter().filter(|(_, opened)| matches!(opened, Opened::File(..))).collect();
-            }
-            p.entries.is_empty()
-        }
-        _ => true,
-    };
-    if stale {
-        s.interchange_preflight = None;
-    }
     let extracted_items: HashSet<ItemId> = extracted.iter().map(|e| e.item).collect();
     let mut seen_paths = HashSet::new();
     let mut paths = Vec::new();

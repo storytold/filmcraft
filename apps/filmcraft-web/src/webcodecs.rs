@@ -261,7 +261,7 @@ pub fn reader_opener(name: &str, head: &[u8], reader: &SharedReader) -> Option<R
     SOURCES.with(|c| c.set(c.get() + 1));
     log::info!("{name}: video decoded with WebCodecs ({codec})");
     let color = info.video.as_ref().map(|v| v.color).unwrap_or_default();
-    let par = info.video.as_ref().map(|v| v.par).unwrap_or((1, 1));
+    let par = info.video.as_ref().map(|v| if rotation % 2 == 1 { (v.par.1, v.par.0) } else { v.par }).unwrap_or((1, 1));
     Some(Ok(Arc::new(WcSource {
         inner,
         info,

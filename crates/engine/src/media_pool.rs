@@ -1376,7 +1376,12 @@ impl PoolProvider {
                 *seen = self.pool.offline_status(media);
             }
         }
-        bound
+        bound.map(|(src, root, generation)| {
+            // A job's snapshot must not bind a source opened for an old project to the live item's
+            // newer generation: qualify it against the change stamp taken with the snapshot.
+            let generation = if self.pool.generation_as_of(root, self.as_of) == generation { generation } else { u64::MAX };
+            (src, root, generation)
+        })
     }
 
     /// The proxy/original source for `item` with its root and generation, for monitor wrappers.
@@ -1701,6 +1706,9 @@ impl MediaSource for DamagedAsSlate {
         self.inner.info()
     }
     fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+        if self.generation == u64::MAX {
+            return self.inner.video_frame(req);
+        }
         let r = self.inner.video_frame(req);
         if filmcraft_media::optional::is_active() {
             return r;
@@ -1741,6 +1749,9 @@ impl MediaSource for DamagedAsSlate {
     /// The inner source's unturned frame. A success resets the failure count; a failure goes
     /// through [`Self::video_frame`], which counts it and draws the slate once the file is damaged.
     fn video_frame_unturned(&self, req: FrameRequest) -> filmcraft_media::Result<(Arc<VideoFrame>, u8)> {
+        if self.generation == u64::MAX {
+            return self.inner.video_frame_unturned(req);
+        }
         let r = self.inner.video_frame_unturned(req);
         if filmcraft_media::optional::is_active() {
             return r;

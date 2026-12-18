@@ -92,8 +92,13 @@ async fn prewarm(path: &str, size: u64) {
 
 static NEXT_IMPORT_ID: AtomicU64 = AtomicU64::new(1);
 
+enum ImportPathOutcome {
+    Done(Result<Value, String>),
+    Cancelled,
+}
+
 /// `file.import` one path, retried while its bytes are loading.
-async fn import_path(path: String, bin: u64, epoch: u64) -> Result<Value, String> {
+async fn import_path(path: String, bin: u64, epoch: u64) -> ImportPathOutcome {
     let import_id = format!("web-{}", NEXT_IMPORT_ID.fetch_add(1, Ordering::Relaxed));
     for _ in 0..2000 {
         let p = path.clone();
@@ -108,7 +113,7 @@ async fn import_path(path: String, bin: u64, epoch: u64) -> Result<Value, String
         })
         .await;
         if stale {
-            return r;
+            return ImportPathOutcome::Cancelled;
         }
         let failed = match &r {
             Ok(v) => v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()),
@@ -128,7 +133,7 @@ async fn import_path(path: String, bin: u64, epoch: u64) -> Result<Value, String
             })
             .await;
         }
-        return r;
+        return ImportPathOutcome::Done(r);
     }
     // The import is abandoned: drop only the media this attempt opened.
     let id = import_id.clone();
@@ -138,18 +143,19 @@ async fn import_path(path: String, bin: u64, epoch: u64) -> Result<Value, String
         }
     })
     .await;
-    Err(format!("{path}: timed out loading the file"))
+    ImportPathOutcome::Done(Err(format!("{path}: timed out loading the file")))
 }
 
 /// Import browser files (no copies). Project imports also report their sequences and missing media.
 pub async fn import_files(files: Vec<web_sys::File>) -> Value {
     // Capture once per batch: navigation while prewarming must not redirect pending imports.
     let (bin, epoch) = on_ui(move |w, _| (w.app.import_bin().0, w.app.session.document_epoch)).await;
-    import_files_into(files, Some(bin), epoch).await
+    import_files_into(files, Some(bin), epoch).await.unwrap_or_else(|| json!({"items": [], "errors": [], "paths": [], "cancelled": true}))
 }
 
 /// [`import_files`] into `bin`, else the shown Project bin, with the batch's captured document epoch.
-async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>, epoch: u64) -> Value {
+/// Returns `None` when a project switch cancels the rest of the batch.
+async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>, epoch: u64) -> Option<Value> {
     let bin = match bin {
         Some(bin) => bin,
         None => on_ui(move |w, _| w.app.import_bin().0).await,
@@ -160,12 +166,16 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>, epoch: u
     let mut sequences = Vec::new();
     let mut documents = Vec::new();
     for f in files {
+        if on_ui(move |w, _| w.app.session.document_epoch).await != epoch {
+            return None;
+        }
         let name = f.name();
         let size = f.size() as u64;
         let path = fs::register_blob(&name, f.clone().into());
         prewarm(&path, size).await;
         match import_path(path.clone(), bin, epoch).await {
-            Ok(v) => {
+            ImportPathOutcome::Cancelled => return None,
+            ImportPathOutcome::Done(Ok(v)) => {
                 items.extend(v.get("items").and_then(Value::as_array).cloned().unwrap_or_default());
                 errors.extend(v.get("errors").and_then(Value::as_array).cloned().unwrap_or_default());
                 if crate::host::is_project(&name) {
@@ -175,7 +185,7 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>, epoch: u
                     crate::recovery::keep_media(&path, &f);
                 }
             }
-            Err(e) => errors.push(json!(e)),
+            ImportPathOutcome::Done(Err(e)) => errors.push(json!(e)),
         }
         paths.push(json!(path));
     }
@@ -188,7 +198,7 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>, epoch: u
         result["sequences"] = json!(sequences);
         result["documents"] = json!(documents);
     }
-    result
+    Some(result)
 }
 
 /// Open a `.fcproj` file picked or dropped by the user.
@@ -218,13 +228,14 @@ pub async fn import_blob(name: String, blob: web_sys::Blob) {
     let path = fs::register_blob(&name, blob);
     prewarm(&path, size).await;
     match import_path(path, bin, epoch).await {
-        Ok(v) => {
+        ImportPathOutcome::Done(Ok(v)) => {
             if let Some(errors) = v.get("errors").and_then(Value::as_array).filter(|e| !e.is_empty()) {
                 let msg = errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
                 crate::post(move |w, _| w.app.status(msg));
             }
         }
-        Err(e) => crate::post(move |w, _| w.app.status(e)),
+        ImportPathOutcome::Done(Err(e)) => crate::post(move |w, _| w.app.status(e)),
+        ImportPathOutcome::Cancelled => {}
     }
 }
 
@@ -263,7 +274,9 @@ pub fn take_dropped(app: &mut FilmcraftApp, dropped: Vec<craft::platform::open::
         }
         let epoch = on_ui(move |w, _| w.app.session.document_epoch).await;
         for (bin, media) in bins {
-            import_files_into(media, bin, epoch).await;
+            if import_files_into(media, bin, epoch).await.is_none() {
+                break;
+            }
         }
     });
 }

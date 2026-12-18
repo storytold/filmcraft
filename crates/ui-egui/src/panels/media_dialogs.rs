@@ -370,6 +370,8 @@ pub(crate) struct LinkMedia {
     located: Located,
     /// The open Script-marks question.
     review: Option<DialogId>,
+    /// The latest relink request started from this dialog instance.
+    generation: u64,
     /// The row count the dialog's message was last written for.
     counted: usize,
 }
@@ -446,7 +448,7 @@ impl LinkMedia {
         let preview = FileThumbSource::new(Arc::new(FramePreview { media: Arc::clone(&app.session.media), services: Arc::clone(&app.session.services) }), None);
         let counted = rows.len();
         let dialog = RelinkDialog::new(rows, Arc::new(EngineReads), options).automation_key(LINK_KEY).words(link_words(counted)).preview(preview);
-        LinkMedia { dialog, skipped, located: Located::default(), review: None, counted }
+        LinkMedia { dialog, skipped, located: Located::default(), review: None, generation: 0, counted }
     }
 
     /// The match properties and options the search and the relink take.
@@ -704,22 +706,30 @@ pub(crate) fn poll_link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
         updates.push(run_link_request(app, request, params, slot, ctx));
     }
     for update in updates {
-        finish(&host, update);
+        finish(app, &host, update);
     }
 }
 
 /// Writes `update` into the dialog and opens the Script-marks question when it asks one.
-fn finish(host: &craft::ui::shell::WindowDialogs, update: Update) {
-    finish_for(host, update, None);
+fn finish(app: &mut FilmcraftApp, host: &craft::ui::shell::WindowDialogs, update: Update) {
+    finish_for(app, host, update, None);
 }
 
-/// [`finish`] for a result that belongs to the dialog instance identified by `token`, if it is
-/// still the open one.
-fn finish_for(host: &craft::ui::shell::WindowDialogs, mut update: Update, token: Option<&Located>) {
+/// [`finish`] for a result that belongs to the dialog instance identified by `token` and the
+/// request `generation`, if it is still the open one; when the dialog is gone, reports the result
+/// as a status instead of dropping it.
+fn finish_for(app: &mut FilmcraftApp, host: &craft::ui::shell::WindowDialogs, mut update: Update, token: Option<(&Located, u64)>) {
     let review = update.review.take();
+    let message = update.message.clone();
+    let mut gone = false;
     host.with(|h| {
-        let Some(link) = h.get_mut::<LinkMedia>() else { return };
-        if token.is_some_and(|token| !Arc::ptr_eq(&link.located, token)) {
+        let Some(link) = h.get_mut::<LinkMedia>() else {
+            gone = true;
+            return;
+        };
+        if let Some((token, generation)) = token
+            && (!Arc::ptr_eq(&link.located, token) || link.generation != generation)
+        {
             return;
         }
         if update.answered {
@@ -733,6 +743,9 @@ fn finish_for(host: &craft::ui::shell::WindowDialogs, mut update: Update, token:
             }
         }
     });
+    if gone && let Some(message) = message.filter(|message| !message.is_empty()) {
+        app.status(message);
+    }
 }
 
 fn run_link_request(app: &mut FilmcraftApp, request: RelinkRequest<u64>, mut params: Value, slot: Located, ctx: &egui::Context) -> Update {
@@ -835,6 +848,12 @@ pub fn locate_answered(ctx: &egui::Context, params: Value, path: String) -> Resu
 fn relink_to(app: &mut FilmcraftApp, mut params: Value, path: String, token: Located, ctx: &egui::Context) -> Update {
     params["path"] = json!(path);
     let retry_params = params.clone();
+    let generation = super::dialogs::host(ctx).with(|h| {
+        let link = h.get_mut::<LinkMedia>()?;
+        link.generation = link.generation.wrapping_add(1);
+        Some(link.generation)
+    });
+    let Some(generation) = generation else { return Update::default() };
     let ctx = ctx.clone();
     app.execute_in_document_when_loaded("media.relink", params, move |app, result| {
         let update = match result {
@@ -844,7 +863,7 @@ fn relink_to(app: &mut FilmcraftApp, mut params: Value, path: String, token: Loc
                 Update { message: Some(message), review, ..Update::default() }
             }
         };
-        finish_for(&super::dialogs::host(&ctx), update, Some(&token));
+        finish_for(app, &super::dialogs::host(&ctx), update, Some((&token, generation)));
     });
     Update::default()
 }

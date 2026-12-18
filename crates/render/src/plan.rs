@@ -718,7 +718,8 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                 return true;
             }
             let tc = filmcraft_time::format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
-            if let Some((img, op2, _)) = crate::item_layer_prefetched(project, seq, item, t, opts, sources, &tc, &src, &frame, stage.as_ref()) {
+            let ctx = crate::LayerCtx { project, seq, item, t, opts, sources };
+            if let Some((img, op2, _)) = crate::item_layer_prefetched(ctx, &tc, crate::Prefetched { src: &src, frame: &frame, stage: stage.as_ref() }) {
                 out.push(PlanLayer::new(cpu_frame(img), Affine::IDENTITY, op2 * extra_opacity, bl));
                 return true;
             }

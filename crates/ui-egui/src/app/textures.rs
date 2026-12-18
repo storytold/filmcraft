@@ -19,16 +19,18 @@ impl FilmcraftApp {
     /// transparent or opaque conversion. Returns the texture's stable id.
     fn upload_frame(&mut self, ctx: &egui::Context, name: &str, key: FrameKey, img: &frames::Rgba, alpha: bool) -> egui::TextureId {
         let image = || img.color_image(alpha);
-        if let Some((k, tex)) = self.textures.get_mut(name) {
-            if *k != key {
+        let presentation = self.frames.presentation_id(&key).unwrap_or(0);
+        if let Some((k, p, tex)) = self.textures.get_mut(name) {
+            if *k != key || *p != presentation {
                 tex.set(image(), TextureOptions::LINEAR);
                 *k = key;
+                *p = presentation;
             }
             return tex.id();
         }
         let tex = ctx.load_texture(name, image(), TextureOptions::LINEAR);
         let id = tex.id();
-        self.textures.insert(name.to_string(), (key, tex));
+        self.textures.insert(name.to_string(), (key, presentation, tex));
         id
     }
 
@@ -41,28 +43,35 @@ impl FilmcraftApp {
         img: &frames::Rgba,
         map: impl FnOnce(&frames::Rgba) -> frames::Rgba,
     ) -> egui::TextureId {
-        if let Some((k, tex)) = self.textures.get_mut(name) {
-            if *k != key {
+        let presentation = self.frames.presentation_id(&key).unwrap_or(0);
+        if let Some((k, p, tex)) = self.textures.get_mut(name) {
+            if *k != key || *p != presentation {
                 let m = map(img);
                 tex.set(egui::ColorImage::from_rgba_unmultiplied([m.w, m.h], &m.px), TextureOptions::LINEAR);
                 *k = key;
+                *p = presentation;
             }
             return tex.id();
         }
         let m = map(img);
         let tex = ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([m.w, m.h], &m.px), TextureOptions::LINEAR);
         let id = tex.id();
-        self.textures.insert(name.to_string(), (key, tex));
+        self.textures.insert(name.to_string(), (key, presentation, tex));
         id
     }
 
     pub fn texture_existing(&self, name: &str) -> Option<(egui::TextureId, egui::Vec2)> {
-        self.textures.get(name).map(|(_, t)| (t.id(), t.size_vec2()))
+        self.textures.get(name).map(|(_, _, t)| (t.id(), t.size_vec2()))
     }
 
     /// The frame a named texture shows.
     pub fn texture_key(&self, name: &str) -> Option<FrameKey> {
-        self.textures.get(name).map(|(k, _)| *k)
+        self.textures.get(name).map(|(k, _, _)| *k)
+    }
+
+    /// The presentation identity a named texture shows.
+    pub fn texture_presentation(&self, name: &str) -> Option<u64> {
+        self.textures.get(name).map(|(_, p, _)| *p)
     }
 
     /// The frame whose picture the Program monitor drew last: the frame due at the playhead, or
@@ -107,8 +116,14 @@ impl FilmcraftApp {
         // The texture may outlive the decoded image. Reusing the exact upload
         // avoids scheduling another decode after eviction from the frame cache.
         if self.texture_key(&name) == Some(key) {
-            self.thumb_touched(ctx, &name);
-            return self.texture_existing(&name);
+            let unchanged = match self.frames.presentation_id(&key) {
+                Some(presentation) => self.texture_presentation(&name) == Some(presentation),
+                None => true,
+            };
+            if unchanged {
+                self.thumb_touched(ctx, &name);
+                return self.texture_existing(&name);
+            }
         }
         // Keep decode and upload work out of a live scrub. The release
         // event repaints and requests only the final visible set of tiles.

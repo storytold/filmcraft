@@ -34,6 +34,8 @@ pub(crate) struct LoadingRetry {
     attach_bindings: Vec<(u64, String)>,
     /// The item/proxy path pairs selected when a proxy attach batch was queued.
     attach_pairs: Vec<(u64, String)>,
+    /// Targets with no matching proxy row, captured when the batch was queued.
+    attach_unmatched: Vec<Value>,
     /// Skipped targets and unused proxy files from a reduced proxy batch, carried into the report.
     carried_skipped: Vec<Value>,
     carried_unused: Vec<String>,
@@ -77,6 +79,7 @@ impl FilmcraftApp {
             Vec::new()
         };
         let attach_pairs = if in_document && command == "media.attachProxies" { self.attach_pairs_for(&params) } else { Vec::new() };
+        let attach_unmatched = if in_document && command == "media.attachProxies" { self.attach_unmatched_for(&params) } else { Vec::new() };
         if in_document {
             let items = named_items(&params);
             if !items.is_empty() {
@@ -130,10 +133,32 @@ impl FilmcraftApp {
             reconnect_binding,
             attach_bindings,
             attach_pairs,
+            attach_unmatched,
             carried_skipped: Vec::new(),
             carried_unused: Vec::new(),
             then,
         });
+    }
+
+    /// Targets of a partial by-name proxy batch that had no matching proxy when it was queued.
+    fn attach_unmatched_for(&self, params: &Value) -> Vec<Value> {
+        if !(params.get("byName").and_then(Value::as_bool).unwrap_or(false) && params.get("partial").and_then(Value::as_bool).unwrap_or(false)) {
+            return Vec::new();
+        }
+        let ids = named_items(params);
+        let originals: Vec<(filmcraft_project::ItemId, String)> =
+            ids.iter().filter_map(|id| self.media_file_path(*id).map(|path| (filmcraft_project::ItemId(*id), path))).collect();
+        if originals.len() != ids.len() {
+            return Vec::new();
+        }
+        let paths: Vec<String> = params.get("paths").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+        filmcraft_engine::proxies::partial_unmatched_by_name(&originals, &paths)
+            .into_iter()
+            .map(|(item, reason)| {
+                let source = self.media_file_path(item.0).unwrap_or_default();
+                serde_json::json!({"item": item.0, "source": source, "path": null, "reason": reason})
+            })
+            .collect()
     }
 
     /// The item/proxy path pairs a queued proxy attach batch selects from `params`.
@@ -189,38 +214,33 @@ impl FilmcraftApp {
     fn carry_dropped_pairs(&self, retry: &mut LoadingRetry, remaining: &[(u64, String)], reason: &str) {
         let kept_ids: std::collections::BTreeSet<u64> = remaining.iter().map(|(id, _)| *id).collect();
         let kept_paths: std::collections::BTreeSet<&str> = remaining.iter().map(|(_, path)| path.as_str()).collect();
-        let unmatched: std::collections::BTreeMap<u64, &'static str> =
-            if retry.params.get("byName").and_then(Value::as_bool).unwrap_or(false) && retry.params.get("partial").and_then(Value::as_bool).unwrap_or(false) {
-                let ids = named_items(&retry.params);
-                let originals: Vec<(filmcraft_project::ItemId, String)> =
-                    ids.iter().filter_map(|id| self.media_file_path(*id).map(|path| (filmcraft_project::ItemId(*id), path))).collect();
-                let paths: Vec<String> =
-                    retry.params.get("paths").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-                if originals.len() == ids.len() {
-                    filmcraft_engine::proxies::partial_unmatched_by_name(&originals, &paths).into_iter().map(|(item, reason)| (item.0, reason)).collect()
-                } else {
-                    std::collections::BTreeMap::new()
-                }
-            } else {
-                std::collections::BTreeMap::new()
-            };
+        let unmatched: std::collections::BTreeMap<u64, Value> =
+            retry.attach_unmatched.iter().filter_map(|row| row.get("item").and_then(Value::as_u64).map(|id| (id, row.clone()))).collect();
         for id in named_items(&retry.params) {
             if kept_ids.contains(&id) {
                 continue;
             }
             let pair = retry.attach_pairs.iter().find(|(item, _)| *item == id).map(|(_, path)| path.clone());
-            let removed = pair.is_some();
-            if !removed && retry.carried_skipped.iter().any(|row| row.get("item").and_then(Value::as_u64) == Some(id)) {
+            if pair.is_none() && retry.carried_skipped.iter().any(|row| row.get("item").and_then(Value::as_u64) == Some(id)) {
                 continue;
             }
-            let reason = if removed { reason.to_owned() } else { unmatched.get(&id).map_or_else(|| reason.to_owned(), |r| (*r).to_owned()) };
-            let source = self.media_file_path(id).unwrap_or_default();
-            retry.carried_skipped.push(serde_json::json!({"item": id, "source": source, "path": pair, "reason": reason}));
-            if let Some(path) = pair
-                && !kept_paths.contains(path.as_str())
-                && !retry.carried_unused.contains(&path)
-            {
-                retry.carried_unused.push(path);
+            if let Some(path) = pair {
+                let source = self.media_file_path(id).unwrap_or_default();
+                retry.carried_skipped.push(serde_json::json!({"item": id, "source": source, "path": path, "reason": reason}));
+                if !kept_paths.contains(path.as_str()) && !retry.carried_unused.contains(&path) {
+                    retry.carried_unused.push(path);
+                }
+            } else if let Some(row) = unmatched.get(&id) {
+                retry.carried_skipped.push(row.clone());
+                if let Some(path) = row.get("path").and_then(Value::as_str)
+                    && !kept_paths.contains(path)
+                    && !retry.carried_unused.iter().any(|p| p.as_str() == path)
+                {
+                    retry.carried_unused.push(path.to_owned());
+                }
+            } else {
+                let source = self.media_file_path(id).unwrap_or_default();
+                retry.carried_skipped.push(serde_json::json!({"item": id, "source": source, "path": null, "reason": "no matching proxy file"}));
             }
         }
         let old_paths: Vec<String> =

@@ -157,8 +157,6 @@ struct Shared {
     cv: Condvar,
     done: Mutex<Cache>,
     plans: Mutex<PlanCache>,
-    /// Frames shown from a transient stage fallback: kept for display, but a later request retries them.
-    transient: Mutex<HashSet<FrameKey>>,
     /// Running jobs: key, cancel flag, prefetch, view.
     in_flight: Mutex<Vec<(FrameKey, Arc<std::sync::atomic::AtomicBool>, bool, u32)>>,
     /// Per-job timings, collected while profiling is on (benchmarks, `ui.inspect`).
@@ -450,6 +448,9 @@ struct PlanCache {
     map: HashMap<FrameKey, (Arc<GpuPlan>, u64, usize)>,
     clock: u64,
     bytes: usize,
+    published: HashMap<FrameKey, u64>,
+    transient: HashSet<FrameKey>,
+    next_publish: u64,
 }
 
 impl PlanCache {
@@ -472,6 +473,8 @@ impl PlanCache {
         if let Some((_, _, old)) = self.map.insert(k, (Arc::new(p), self.clock, b)) {
             self.bytes -= old;
         }
+        self.next_publish += 1;
+        self.published.insert(k, self.next_publish);
         if self.map.len() > Self::MAX || self.bytes > Self::BUDGET {
             let mut v: Vec<(u64, FrameKey, usize)> = self.map.iter().map(|(k, v)| (v.1, *k, v.2)).collect();
             v.sort_unstable_by_key(|x| x.0);
@@ -480,9 +483,29 @@ impl PlanCache {
                     break;
                 }
                 self.map.remove(&k);
+                self.published.remove(&k);
+                self.transient.remove(&k);
                 self.bytes -= b;
             }
         }
+    }
+
+    fn set_transient(&mut self, k: FrameKey, on: bool) {
+        if self.map.contains_key(&k) {
+            if on {
+                self.transient.insert(k);
+            } else {
+                self.transient.remove(&k);
+            }
+        }
+    }
+
+    fn is_transient(&self, k: &FrameKey) -> bool {
+        self.map.contains_key(k) && self.transient.contains(k)
+    }
+
+    fn presentation(&self, k: &FrameKey) -> Option<u64> {
+        self.map.contains_key(k).then(|| self.published.get(k).copied()).flatten()
     }
 }
 
@@ -573,6 +596,9 @@ struct Cache {
     bytes: usize,
     budget: usize,
     clock: u64,
+    published: HashMap<FrameKey, u64>,
+    transient: HashSet<FrameKey>,
+    next_publish: u64,
     /// The frames last asked for on screen ([`FrameServer::request`] at `prio` 0, and
     /// [`FrameServer::request_shown`]), newest first.
     /// They are never evicted and don't count against the budget: a frame larger than the budget,
@@ -591,7 +617,27 @@ impl Cache {
         if let Some((old, _)) = self.map.insert(k, (v, self.clock)) {
             self.bytes -= old.px.len();
         }
+        self.next_publish += 1;
+        self.published.insert(k, self.next_publish);
         self.evict();
+    }
+
+    fn set_transient(&mut self, k: FrameKey, on: bool) {
+        if self.map.contains_key(&k) {
+            if on {
+                self.transient.insert(k);
+            } else {
+                self.transient.remove(&k);
+            }
+        }
+    }
+
+    fn is_transient(&self, k: &FrameKey) -> bool {
+        self.map.contains_key(k) && self.transient.contains(k)
+    }
+
+    fn presentation(&self, k: &FrameKey) -> Option<u64> {
+        self.map.contains_key(k).then(|| self.published.get(k).copied()).flatten()
     }
 
     /// Back down to 80% of the budget, oldest first, once past it; the frames on screen are kept
@@ -615,6 +661,8 @@ impl Cache {
                     break;
                 }
                 self.map.remove(&k);
+                self.published.remove(&k);
+                self.transient.remove(&k);
                 self.bytes -= b;
             }
         }
@@ -872,9 +920,18 @@ impl FrameServer {
         let shared = Arc::new(Shared {
             queue: Mutex::new(VecDeque::new()),
             cv: Condvar::new(),
-            done: Mutex::new(Cache { map: HashMap::new(), bytes: 0, budget: 768 << 20, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() }),
+            done: Mutex::new(Cache {
+                map: HashMap::new(),
+                bytes: 0,
+                budget: 768 << 20,
+                clock: 0,
+                published: HashMap::new(),
+                transient: HashSet::new(),
+                next_publish: 0,
+                on_screen: VecDeque::new(),
+                playing: VecDeque::new(),
+            }),
             plans: Mutex::new(PlanCache::default()),
-            transient: Mutex::new(HashSet::new()),
             in_flight: Mutex::new(Vec::new()),
             profiling: AtomicBool::new(false),
             records: Mutex::new(Vec::new()),
@@ -971,14 +1028,26 @@ impl FrameServer {
         self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).get(k)
     }
 
+    /// The published result's presentation identity for `k`, separate from the request key so a
+    /// replacement for a transient fallback is uploaded and presented even with the same key.
+    pub fn presentation_id(&self, k: &FrameKey) -> Option<u64> {
+        match k.target {
+            Target::SequencePlan(..) => self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).presentation(k),
+            _ => self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).presentation(k),
+        }
+    }
+
     /// Whether the exact frame (image or plan) is ready.
     pub fn is_ready(&self, k: &FrameKey) -> bool {
-        if self.shared.transient.lock().unwrap_or_else(PoisonError::into_inner).contains(k) {
-            return false;
-        }
         match k.target {
-            Target::SequencePlan(..) => self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(k),
-            _ => self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(k),
+            Target::SequencePlan(..) => {
+                let g = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
+                g.map.contains_key(k) && !g.is_transient(k)
+            }
+            _ => {
+                let c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+                c.map.contains_key(k) && !c.is_transient(k)
+            }
         }
     }
 
@@ -1074,10 +1143,12 @@ impl FrameServer {
             if shown && !prefetch {
                 c.show(key);
             }
-            c.map.contains_key(&key)
+            c.map.contains_key(&key) && !c.is_transient(&key)
         };
-        let cached = cached || self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key);
-        let cached = cached && !self.shared.transient.lock().unwrap_or_else(PoisonError::into_inner).contains(&key);
+        let cached = cached || {
+            let p = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
+            p.map.contains_key(&key) && !p.is_transient(&key)
+        };
         if cached && !scrub {
             hit();
             return;
@@ -1608,14 +1679,10 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                             // Convert texels for upload here, not on the UI thread when the frame is shown.
                             let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
                             if !job.cancel.load(Ordering::Relaxed) {
-                                sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
-                                let mut transient = sh.transient.lock().unwrap_or_else(PoisonError::into_inner);
-                                if fallback {
-                                    transient.insert(job.key);
-                                } else {
-                                    transient.remove(&job.key);
-                                }
-                                drop(transient);
+                                let mut plans = sh.plans.lock().unwrap_or_else(PoisonError::into_inner);
+                                plans.insert(job.key, GpuPlan { plan, prepared });
+                                plans.set_transient(job.key, fallback);
+                                drop(plans);
                                 apply_stage_notes(job, pool, services, &stage_notes);
                             }
                         }
@@ -1631,14 +1698,10 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         loading = required || optional;
                         let Some((img, pv)) = result else { return false };
                         if !job.cancel.load(Ordering::Relaxed) && !loading {
-                            sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, Arc::new(img));
-                            let mut transient = sh.transient.lock().unwrap_or_else(PoisonError::into_inner);
-                            if fallback {
-                                transient.insert(job.key);
-                            } else {
-                                transient.remove(&job.key);
-                            }
-                            drop(transient);
+                            let mut done = sh.done.lock().unwrap_or_else(PoisonError::into_inner);
+                            done.insert(job.key, Arc::new(img));
+                            done.set_transient(job.key, fallback);
+                            drop(done);
                             apply_stage_notes(job, pool, services, &stage_notes);
                         }
                         pv
@@ -2013,7 +2076,17 @@ mod tests {
         // one by the time it is cached. The monitor shows those meanwhile, so a frame larger than
         // the budget must stay cached until the playhead passes it.
         let budget = 100;
-        let mut cache = Cache { map: Default::default(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
+        let mut cache = Cache {
+            map: Default::default(),
+            bytes: 0,
+            budget,
+            clock: 0,
+            published: Default::default(),
+            transient: Default::default(),
+            next_publish: 0,
+            on_screen: VecDeque::new(),
+            playing: VecDeque::new(),
+        };
         let key = |frame, revision| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision, draft: false };
         let rgba = || Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] });
         let now = 500;
@@ -2056,7 +2129,17 @@ mod tests {
         // Each takes longer to render than the cache remembers passes, and is larger than the
         // budget: the monitor shows the last one ready, so it stays until a newer one is.
         let budget = 100;
-        let mut cache = Cache { map: Default::default(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
+        let mut cache = Cache {
+            map: Default::default(),
+            bytes: 0,
+            budget,
+            clock: 0,
+            published: Default::default(),
+            transient: Default::default(),
+            next_publish: 0,
+            on_screen: VecDeque::new(),
+            playing: VecDeque::new(),
+        };
         let key = |item, revision| FrameKey { target: Target::Item(ItemId(item)), frame: 10, size: 1000, revision, draft: false };
         let rgba = || Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] });
         let late = ON_SCREEN_KEPT as u64 + 4;

@@ -528,7 +528,7 @@ fn apply(s: &mut Session, plans: Vec<Plan>, align_timecode: bool, confirmed_item
 }
 
 /// Other missing items that the remap (or the new file's folder) finds, checked.
-fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> Vec<Plan> {
+fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> Result<Vec<Plan>> {
     let remap = derive_remap(old, new);
     let new_dir = Path::new(new).parent().map(Path::to_path_buf);
     let mut out = Vec::new();
@@ -550,15 +550,17 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> 
             if s.services.file_size(&p).is_err() {
                 continue;
             }
-            if let Ok(c) = check_candidate(s, id, &p, o)
-                && c.ok
-            {
-                out.push(Plan { item: id, cand: c });
-                break;
+            match check_candidate(s, id, &p, o) {
+                Ok(c) if c.ok => {
+                    out.push(Plan { item: id, cand: c });
+                    break;
+                }
+                Err(e) if e.to_string().contains(crate::media_pool::STILL_LOADING) => return Err(e),
+                _ => {}
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// `media.relink`: link `item` to `path` (checked unless `force`), then the others.
@@ -599,7 +601,7 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
     let mut plans = vec![Plan { item, cand: c }];
     let mut needs_review = Vec::new();
     if o.relink_others {
-        for plan in others(s, item, &old, &path, &o) {
+        for plan in others(s, item, &old, &path, &o)? {
             if needs_script_review(s, plan.item, plan.cand.identity()) {
                 needs_review.push(json!({"item": plan.item.0, "path": plan.cand.path, "reason": SCRIPT_MARKS_RELINK_REVIEW}));
             } else {

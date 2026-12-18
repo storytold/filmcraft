@@ -326,7 +326,7 @@ pub struct FilmcraftApp {
     /// Commands whose media was still loading, run again each frame ([`Self::execute_when_loaded`]).
     loading_retries: Vec<app::loading_retry::LoadingRetry>,
     /// Named textures (monitors, thumbnails) with the key they show.
-    textures: HashMap<String, (FrameKey, TextureHandle)>,
+    textures: HashMap<String, (FrameKey, u64, TextureHandle)>,
     /// The UI pass each thumbnail texture was last used in: thumbnails beyond
     /// [`MAX_THUMB_TEXTURES`] are freed, least recently used first (#1682).
     thumb_used: HashMap<String, u64>,
@@ -486,6 +486,8 @@ pub struct GpuState {
     pub compositor: filmcraft_gpu::GpuCompositor,
     pub texture: Option<egui::TextureId>,
     pub last_key: Option<FrameKey>,
+    /// Presentation identity of the result `last_key` was composited from.
+    pub last_presentation: u64,
     pub size: (u32, u32),
     /// Composite time of the last frame (ms).
     pub last_ms: f32,

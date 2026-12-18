@@ -458,7 +458,7 @@ fn params_for(command: &str, info: &Value, fields: &DialogFields) -> Vec<Param> 
                     "deinterlaceNote",
                     "",
                     tl!(
-                        "Always Deinterlace uses the Motion Adaptive method, with the media's field order (Upper First when the media doesn't say). Clips that show no media, such as nested sequences, are not deinterlaced. An enabled Deinterlace effect on the clip takes precedence."
+                        "Always Deinterlace uses the Motion Adaptive method, with the media's field order (or the assumed Upper First order when the media doesn't say). Reverse Field Dominance reverses that order. Clips that show no media, such as nested sequences, are not deinterlaced. An enabled Deinterlace effect on the clip takes precedence."
                     )
                     .to_owned(),
                 )
