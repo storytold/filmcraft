@@ -269,9 +269,14 @@ pub fn run() -> eframe::Result {
     #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
     if let Some(path) = launch.linked_composition.as_mut() {
         if CONNECT.get().is_none() {
-            return Err(eframe::Error::AppCreation("linked composition requires a registered renderer".into()));
+            let reason = "linked composition requires a registered renderer";
+            tell(&format!("FilmCraft: {reason}\n"), true);
+            return Err(eframe::Error::AppCreation(reason.into()));
         }
-        *path = std::path::absolute(&*path).map_err(|e| eframe::Error::AppCreation(e.into()))?;
+        *path = std::path::absolute(&*path).map_err(|e| {
+            tell(&format!("FilmCraft: {e}\n"), true);
+            eframe::Error::AppCreation(e.into())
+        })?;
         filmcraft_export::require_linked_composition();
     }
     if !nightly && let Err(e) = args::resolve_control(&mut launch) {
@@ -388,7 +393,7 @@ pub fn run() -> eframe::Result {
         if launch.linked_composition.is_some()
             && let Some(Err(message)) = &preview
         {
-            return Err(eframe::Error::AppCreation(message.clone().into()));
+            break Err(eframe::Error::AppCreation(message.clone().into()));
         }
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         if mode == Mode::Default {
@@ -998,12 +1003,15 @@ static WINDOW_EXPORT: std::sync::OnceLock<filmcraft_gpu::export_renderer::Window
 
 fn register_gpu_frame_renderer() {
     filmcraft_engine::perf::register_export_gpu_counters(filmcraft_gpu::export_renderer::timing::counters);
+    #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
+    filmcraft_export::register_linked_renderer_pool(linked_export::renderers);
     filmcraft_export::register_frame_renderer(|| {
         #[cfg(any(windows, all(not(target_arch = "wasm32"), feature = "linked-preview")))]
         if let Some(window) = WINDOW_EXPORT.get() {
             let renderer = window.renderer()?;
-            #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
-            let renderer = linked_export::attach(renderer)?;
+            if filmcraft_export::linked_composition_required() {
+                return None;
+            }
             return Some(Box::new(GpuFrameRenderer(
                 renderer,
                 #[cfg(windows)]

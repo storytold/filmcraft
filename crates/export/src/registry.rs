@@ -312,6 +312,22 @@ pub trait FrameRenderer: Send {
     }
 }
 
+/// Allocate a whole group at once so concurrent export pipelines never
+/// share a cancellation boundary. These renderers do not enter the idle pool.
+type LinkedPoolFactory = fn(usize) -> Vec<Box<dyn FrameRenderer>>;
+static LINKED_POOL: OnceLock<LinkedPoolFactory> = OnceLock::new();
+
+pub fn register_linked_renderer_pool(factory: LinkedPoolFactory) {
+    let _ = LINKED_POOL.set(factory);
+}
+
+pub(crate) fn linked_renderers(count: usize) -> Option<Vec<Box<dyn FrameRenderer>>> {
+    if !crate::linked_composition_required() {
+        return None;
+    }
+    LINKED_POOL.get().map(|create| create(count))
+}
+
 /// Builds the frame renderer for one export, or `None` when this host cannot (no adapter).
 pub type FrameRendererFactory = fn() -> Option<Box<dyn FrameRenderer>>;
 

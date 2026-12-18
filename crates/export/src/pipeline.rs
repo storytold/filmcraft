@@ -238,6 +238,7 @@ impl Drop for Pipeline {
         // most of a short part's setup); a standalone export frees them with the rest.
         if let Some(pool) = self.renderer.take()
             && !self.trim_pool
+            && !crate::linked_composition_required()
             && !pool.failed.load(std::sync::atomic::Ordering::SeqCst)
         {
             keep_idle_renderers(std::mem::take(&mut *pool.renderers.lock().unwrap_or_else(std::sync::PoisonError::into_inner)));
@@ -299,14 +300,7 @@ impl Pipeline {
             // Four renderers: as fast as one per worker (measured on 16 threads, where more only
             // contend for memory bandwidth in the read-back), with a quarter of the GPU memory.
             let count = rayon::current_num_threads().clamp(2, 4);
-            let mut list = Vec::with_capacity(count);
-            for _ in 0..count {
-                if let Some(r) = take_frame_renderer() {
-                    list.push(r);
-                } else {
-                    break;
-                }
-            }
+            let list = crate::registry::linked_renderers(count).unwrap_or_else(|| std::iter::from_fn(take_frame_renderer).take(count).collect());
             RendererPool::new(list)
         };
         // Placement in integer pixels needs no linear-light interpolation.

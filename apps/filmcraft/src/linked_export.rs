@@ -1,18 +1,18 @@
 //! Budgeted export workers for the current composition. Preview retains its own
 //! session and never waits on the export lock. Both use the window device.
-use super::graphics::LinkedPreview;
+use super::link::OpenError;
 use super::link::{Client, Host, Operation};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{
-    Arc, Condvar, Mutex, OnceLock, PoisonError, TryLockError,
+    Arc, Condvar, Mutex, OnceLock, PoisonError, Weak,
     atomic::{AtomicBool, Ordering},
 };
 
 struct Config {
     host: Host,
     project: PathBuf,
-    session: Mutex<Option<Arc<Session>>>,
+    sessions: Mutex<Vec<Weak<Session>>>,
 }
 struct Sample {
     lane: usize,
@@ -136,29 +136,21 @@ impl Drop for Session {
 static CONFIG: OnceLock<Config> = OnceLock::new();
 
 pub(super) fn install(host: Host, project: PathBuf) {
-    let _ = CONFIG.set(Config { host, project, session: Default::default() });
+    let _ = CONFIG.set(Config { host, project, sessions: Default::default() });
 }
 
 pub(super) fn installed() -> bool {
     CONFIG.get().is_some()
 }
-type OpenJob = Box<dyn FnOnce(&AtomicBool) -> LinkedPreview + Send>;
+type OpenJob = Box<dyn FnOnce(&AtomicBool) -> Result<(Vec<Client>, PathBuf), OpenError> + Send>;
 
-/// Detach the finished export before returning to the UI. A delayed worker
-/// must never call shutdown() on an export started after this frame.
+/// Each export releases its own workers with its renderer pool. An older
+/// preview resume must never detach a newer export's session.
 pub(super) fn resume() -> Option<OpenJob> {
     let cfg = CONFIG.get()?;
-    let retired = match cfg.session.try_lock() {
-        Ok(mut current) => current.take(),
-        Err(TryLockError::WouldBlock) => return None,
-        Err(TryLockError::Poisoned(err)) => err.into_inner().take(),
-    };
     Some(Box::new(move |cancelled| {
-        if let Some(session) = retired {
-            session.lanes.retire();
-        }
         if cancelled.load(Ordering::Acquire) {
-            return Err("preview superseded by export".into());
+            return Err(OpenError::Failed("preview superseded by export".into()));
         }
         let clients = cfg.host.open(&cfg.project, Operation::ResumePreview, &|| cancelled.load(Ordering::Acquire))?;
         Ok((clients, cfg.project.clone()))
@@ -166,12 +158,9 @@ pub(super) fn resume() -> Option<OpenJob> {
 }
 
 pub(super) fn shutdown() {
-    if let Some(cfg) = CONFIG.get()
-        && let Ok(mut current) = cfg.session.lock()
-    {
-        let retired = current.take();
-        drop(current);
-        if let Some(session) = retired {
+    if let Some(cfg) = CONFIG.get() {
+        let sessions = std::mem::take(&mut *cfg.sessions.lock().unwrap_or_else(PoisonError::into_inner));
+        for session in sessions.into_iter().filter_map(|s| s.upgrade()) {
             session.lanes.retire();
         }
     }
@@ -192,31 +181,49 @@ fn snapshot(cfg: &Config) -> Option<Vec<u8>> {
     (bytes.len() as u64 <= limit).then_some(bytes)
 }
 
-pub(super) fn attach(mut renderer: filmcraft_gpu::ExportRenderer) -> Option<filmcraft_gpu::ExportRenderer> {
-    if !filmcraft_export::linked_composition_required() {
-        return Some(renderer);
-    }
-    let cfg = CONFIG.get()?;
-    let session = {
-        let mut current = cfg.session.lock().ok()?;
-        let modified = cfg.project.metadata().ok()?.modified().ok()?;
-        let contents = snapshot(cfg)?;
-        let reusable = current.as_ref().is_some_and(|s| !s.lanes.retired() && s.modified == modified && s.contents == contents);
-        if !reusable {
-            if let Some(old) = current.as_ref() {
-                old.lanes.retire();
-            }
-            *current = Some(Arc::new(Session {
-                clients: OnceLock::new(),
-                lanes: Lanes::default(),
-                modified,
-                contents,
-                diagnostics: std::env::var_os("FILMCRAFT_LINK_EXPORT_TIMING").is_some(),
-                timings: Mutex::new(Vec::new()),
-            }));
+impl Session {
+    fn new(modified: std::time::SystemTime, contents: Vec<u8>) -> Self {
+        Self {
+            clients: OnceLock::new(),
+            lanes: Lanes::default(),
+            modified,
+            contents,
+            diagnostics: std::env::var_os("FILMCRAFT_LINK_EXPORT_TIMING").is_some(),
+            timings: Mutex::new(Vec::new()),
         }
-        current.clone()?
-    };
+    }
+}
+
+// One session per Pipeline. A shared path and file timestamp are not a job identity.
+fn begin_session(cfg: &Config) -> Option<Arc<Session>> {
+    let modified = cfg.project.metadata().ok()?.modified().ok()?;
+    Some(track_session(&cfg.sessions, modified, snapshot(cfg)?))
+}
+
+fn track_session(active: &Mutex<Vec<Weak<Session>>>, modified: std::time::SystemTime, contents: Vec<u8>) -> Arc<Session> {
+    let session = Arc::new(Session::new(modified, contents));
+    let mut sessions = active.lock().unwrap_or_else(PoisonError::into_inner);
+    sessions.retain(|s| s.strong_count() > 0);
+    sessions.push(Arc::downgrade(&session));
+    session
+}
+
+pub(super) fn renderers(count: usize) -> Vec<Box<dyn filmcraft_export::FrameRenderer>> {
+    let (Some(cfg), Some(window)) = (CONFIG.get(), super::WINDOW_EXPORT.get()) else { return Vec::new() };
+    let Some(session) = begin_session(cfg) else { return Vec::new() };
+    std::iter::from_fn(|| {
+        let renderer = attach(window.renderer()?, cfg, session.clone());
+        Some(Box::new(super::GpuFrameRenderer(
+            renderer,
+            #[cfg(windows)]
+            super::ExportPool::window(),
+        )) as Box<dyn filmcraft_export::FrameRenderer>)
+    })
+    .take(count)
+    .collect()
+}
+
+fn attach(mut renderer: filmcraft_gpu::ExportRenderer, cfg: &'static Config, session: Arc<Session>) -> filmcraft_gpu::ExportRenderer {
     // A resident renderer produces its own complete picture. The separate
     // parameter evaluator still operates on a copy of the host video.
     let resident = cfg.host.worker.is_none();
@@ -262,7 +269,7 @@ pub(super) fn attach(mut renderer: filmcraft_gpu::ExportRenderer) -> Option<film
                 } else {
                     Operation::Export { double }
                 };
-                let clients = cfg.host.open(&cfg.project, operation, &cancelled)?;
+                let clients = cfg.host.open(&cfg.project, operation, &cancelled).map_err(OpenError::message)?;
                 if clients.is_empty() || snapshot(cfg).as_ref() != Some(&session.contents) {
                     return Err("linked project changed at startup".into());
                 }
@@ -323,12 +330,29 @@ pub(super) fn attach(mut renderer: filmcraft_gpu::ExportRenderer) -> Option<film
         lease.completed = true;
         Ok(())
     });
-    Some(renderer)
+    renderer
 }
 
 #[cfg(test)]
 mod tests {
     use super::Lanes;
+
+    #[test]
+    fn cancelled_lease_retires_only_its_export_even_with_identical_snapshots() {
+        let active = Default::default();
+        let start = || super::track_session(&active, std::time::SystemTime::UNIX_EPOCH, vec![1, 2]);
+        let a = start();
+        let sibling = a.clone();
+        let b = start();
+        a.lanes.register(1);
+        b.lanes.register(1);
+        drop(a.lanes.acquire().unwrap());
+        assert!(sibling.lanes.acquire().is_err());
+        let mut next = b.lanes.acquire().unwrap();
+        next.completed = true;
+        drop(next);
+        assert!(!b.lanes.retired());
+    }
 
     #[test]
     fn faster_lane_can_take_the_next_frame_while_its_peer_is_busy() {
