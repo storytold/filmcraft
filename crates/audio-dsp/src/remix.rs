@@ -941,7 +941,9 @@ mod tests {
         let m = beats.len();
         let a = Analysis { sample_rate: 48_000, len: 240, beats, period: 10.0, bpm: 0.0, sim: vec![0.0; m * m] };
         // 2^50 samples would need ~2^43 joints: the plan gives up at its joint limit instead
-        let _ = plan(&a, 1 << 50, Params::default());
+        if let Ok(huge) = plan(&a, 1 << 50, Params::default()) {
+            assert!(huge.joints().len() <= MAX_PLAN_JOINTS);
+        }
         // degenerate analyses are refused, not indexed
         let empty = Analysis { beats: Vec::new(), sim: Vec::new(), ..a.clone() };
         assert_eq!(plan(&empty, 100_000, Params::default()), Err(RemixError::TooShort));

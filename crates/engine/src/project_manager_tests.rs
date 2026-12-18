@@ -73,6 +73,27 @@ fn collect_files_copies_used_media_and_opens() {
 }
 
 #[test]
+fn project_manager_keeps_media_used_only_by_script_takes() {
+    let root = tmp_dir("pm-script-only-media");
+    let (mut s, _, _) = project(&root);
+    let unused = s.project.items.values().find(|item| item.name == "unused.mov").unwrap().id;
+    let script = s.execute("script.importText", json!({"name":"Coverage","text":"Line"})).unwrap()["item"].as_u64().unwrap();
+    let line = s.project.item(ItemId(script)).unwrap().as_script().unwrap().lines[0].id.0;
+    s.execute("script.addTake", json!({"item":script,"source":unused.0,"startLine":line,"endLine":line})).unwrap();
+
+    let destination = root.join("Collected");
+    let result = s.execute("file.projectManager", json!({"destination":destination.to_string_lossy(),"wait":true})).unwrap();
+    assert!(result["files"].as_array().unwrap().iter().any(|file| file["item"] == unused.0));
+    let opened = opened(result["project"].as_str().unwrap());
+    let source = opened.project.item(ItemId(script)).unwrap().as_script().unwrap().slates[0].takes[0].source;
+    assert_eq!(source, Some(unused));
+    assert!(opened.project.item(unused).is_some());
+    drop(opened);
+    drop(s);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn consolidate_trims_to_used_ranges_with_handles() {
     let root = tmp_dir("pm-consolidate");
     let (mut s, items, _) = project(&root);
@@ -98,6 +119,51 @@ fn consolidate_trims_to_used_ranges_with_handles() {
     for (k, f) in frames.iter().enumerate() {
         let q = psnr(&frame_rgba(&mut t, *f, 1.0).2, &before[k]);
         assert!(q > 38.0, "frame {f}: {q:.1} dB");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A project can describe a file otherwise than it now is: a read anew of a replaced file keeps the
+/// description of the one before. A trimmed copy is made of the file as it opens, and is named for
+/// what it holds: a movie the project describes as sound gets the preset's movie file, and a sound
+/// file it describes as a movie gets a WAV file.
+#[test]
+fn a_consolidated_copy_is_named_for_what_it_holds() {
+    use filmcraft_project::TrackKind;
+    use filmcraft_time::{Tick, TimeRange};
+    let root = tmp_dir("pm-named-for-what-it-holds");
+    let media = root.join("Media");
+    std::fs::create_dir_all(&media).unwrap();
+    let (movie_file, sound_file) = (media.join("a.mov"), media.join("b.wav"));
+    make_movie(&movie_file, DemoScene::Aurora, 160, 90, 48);
+    crate::media_test_util::write_wav(&sound_file, 2.0);
+    let (mut s, items, _) = session_with(&[&movie_file]);
+    let movie = items[0];
+    let r = s.execute("file.import", json!({"paths": [sound_file.to_string_lossy()]})).unwrap();
+    let sound = ItemId(r["items"][0].as_u64().unwrap_or_else(|| panic!("{r}")));
+    let seq = s.state.active_sequence.unwrap();
+    let mut p = (*s.project).clone();
+    let (after, length) = (p.item(movie).unwrap().duration(), p.item(sound).unwrap().duration());
+    let placed = p.make_track_item(sound, TrackKind::Audio, after, TimeRange::new(Tick::ZERO, length), filmcraft_time::FrameRate::FPS_24).unwrap();
+    p.sequence_mut(seq).unwrap().audio_tracks[0].items.push(placed);
+    // each item describes the other's file
+    let described = |i: ItemId| p.item(i).unwrap().as_media().unwrap().info.clone();
+    let (as_movie, as_sound) = (described(movie), described(sound));
+    p.item_mut(movie).unwrap().as_media_mut().unwrap().info = as_sound;
+    p.item_mut(sound).unwrap().as_media_mut().unwrap().info = as_movie;
+    s.project = std::sync::Arc::new(p);
+    let dest = root.join("Consolidated");
+    let r =
+        s.execute("file.projectManager", json!({"destination": dest.to_string_lossy(), "mode": "consolidate", "preset": "prores_hq", "wait": true})).unwrap();
+    let jobs = s.execute("jobs.list", json!({})).unwrap();
+    assert!(jobs[0]["result"].get("error").is_none(), "{jobs}");
+    let copies = opened(r["project"].as_str().unwrap_or_else(|| panic!("{r}")));
+    for (item, holds_video) in [(movie, true), (sound, false)] {
+        let m = copies.project.item(item).unwrap().as_media().unwrap();
+        let MediaRef::File { path } = &m.media else { panic!("{item:?} has no file") };
+        assert_eq!(m.info.video.is_some(), holds_video, "{path}: the copy holds what the file does");
+        let wav = std::path::Path::new(path).extension().is_some_and(|e| e == "wav");
+        assert_eq!(wav, !holds_video, "{path} is named for what it holds: {r}");
     }
     let _ = std::fs::remove_dir_all(&root);
 }

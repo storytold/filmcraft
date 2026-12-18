@@ -7,7 +7,7 @@
 //! - `web [--dev] [--serve PORT]`: build the web app (`apps/filmcraft-web`) into
 //!   `<target>/web/dist` with `wasm-bindgen` (docs/web.md); `--serve` serves it on localhost.
 //! - `assets`: every asset file (image, icon, font, LUT, audio, video…) has a complete
-//!   `<file>.attribution` sidecar and an entry in `ATTRIBUTION.md` (AGENTS.md §1).
+//!   `<file>.attribution` sidecar and an entry in `ATTRIBUTION.md` (standards/clean-room.md).
 //! - `fixtures [crate…]`: pre-generate the ffmpeg fixture matrix of the oracle tests (runs each
 //!   crate's ignored `generate_fixtures` test, i.e. the same generators the tests use) and print
 //!   what was made, reused or skipped.
@@ -24,6 +24,7 @@
 mod ico;
 mod parity;
 mod version;
+mod web_fonts;
 
 use std::process::{Command, ExitCode};
 
@@ -168,7 +169,7 @@ fn layers() -> Result<(), String> {
     }
 }
 
-/// File extensions that count as assets (AGENTS.md §1).
+/// File extensions that count as assets (standards/clean-room.md).
 const ASSET_EXT: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "icns", "bmp", "tif", "tiff", "heic", "avif", "exr", "ttf", "otf", "ttc", "woff", "woff2", "cube",
     "3dl", "lut", "look", "wav", "mp3", "aac", "flac", "ogg", "opus", "m4a", "aif", "aiff", "mp4", "mov", "m4v", "mkv", "webm", "avi", "mxf", "psd", "ai",
@@ -327,13 +328,32 @@ fn web(args: &[String]) -> Result<(), String> {
             std::fs::copy(e.path(), dist.join(&name)).map_err(|e| format!("{name}: {e}"))?;
         }
     }
+    web_fonts::stage(&root(), &dist)?;
+    web_fonts::stage_chinese(&root(), &dist)?;
     let size = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-    let total: u64 = std::fs::read_dir(&dist).map_err(|e| e.to_string())?.flatten().map(|e| size(&e.path())).sum();
+    let total = dir_size(&dist);
     println!("web: {} ({:.1} MB wasm, {:.1} MB total)", dist.display(), size(&bg) as f64 / 1e6, total as f64 / 1e6);
     if let Some(port) = serve {
         serve_dir(&dist, port)?;
     }
     Ok(())
+}
+
+/// Recursively sum the sizes of all regular files under `dir` (including nested `fonts/ui/`).
+fn dir_size(dir: &std::path::Path) -> u64 {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| {
+            let path = entry.path();
+            match std::fs::metadata(&path) {
+                Ok(meta) if meta.is_dir() => dir_size(&path),
+                Ok(meta) if meta.is_file() => meta.len(),
+                _ => 0,
+            }
+        })
+        .sum()
 }
 
 /// A tiny static file server for the web build (localhost only). Sends the cross-origin
@@ -394,6 +414,9 @@ fn serve_dir(dir: &std::path::Path, port: u16) -> Result<(), String> {
                 "svg" => "image/svg+xml",
                 "png" => "image/png",
                 "json" => "application/json",
+                "ttf" => "font/ttf",
+                "otf" => "font/otf",
+                "txt" => "text/plain; charset=utf-8",
                 "mp4" => "video/mp4",
                 "webm" => "video/webm",
                 _ => "application/octet-stream",
@@ -552,7 +575,9 @@ fn bench() -> Result<(), String> {
 
 /// The workspace root (the parent of `xtask/`).
 fn root() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask lives in the workspace").to_path_buf()
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    // `xtask/` always has a parent; if it somehow did not, fall back to the manifest dir itself.
+    manifest_dir.parent().unwrap_or(manifest_dir).to_path_buf()
 }
 
 fn main() -> ExitCode {

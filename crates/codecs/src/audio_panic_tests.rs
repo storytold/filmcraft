@@ -84,7 +84,7 @@ fn assert_panic_error<T>(result: Result<T>) {
 #[test]
 fn packet_panic_is_an_error_and_decoder_is_not_reused() {
     let (inner, calls, resets) = injected(&pcm_params(), 2, 0, false);
-    let mut decoder = PacketDecoder { inner: Inner::Symphonia(inner), channels: 0 };
+    let mut decoder = PacketDecoder { inner: Inner::Symphonia(inner), channels: 0, fail_next: false };
     let pcm = [0x00, 0x20, 0x00, 0xc0]; // left +0.25, right -0.5
     assert_eq!(decoder.decode(&pcm, 0).unwrap(), vec![vec![0.25], vec![-0.5]]);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decoder.decode(&pcm, 1)));
@@ -94,14 +94,14 @@ fn packet_panic_is_an_error_and_decoder_is_not_reused() {
     assert_eq!(calls.load(Ordering::SeqCst), 2, "damaged decoder must never be called again");
     assert_eq!(resets.load(Ordering::SeqCst), 0, "reset must not touch damaged state");
     assert_eq!(decoder.channels, 2);
-    let mut fresh = PacketDecoder { inner: Inner::Symphonia(SymphoniaDecoder::new(&pcm_params()).unwrap()), channels: 0 };
+    let mut fresh = PacketDecoder { inner: Inner::Symphonia(SymphoniaDecoder::new(&pcm_params()).unwrap()), channels: 0, fail_next: false };
     assert_eq!(fresh.decode(&pcm, 0).unwrap(), vec![vec![0.25], vec![-0.5]]);
 }
 
 #[test]
 fn reset_panic_is_contained_and_reported_on_next_decode() {
     let (inner, calls, resets) = injected(&pcm_params(), 0, 0, true);
-    let mut decoder = PacketDecoder { inner: Inner::Symphonia(inner), channels: 0 };
+    let mut decoder = PacketDecoder { inner: Inner::Symphonia(inner), channels: 0, fail_next: false };
     decoder.reset();
     decoder.reset();
     assert_panic_error(decoder.decode(&[0; 4], 0));
@@ -112,7 +112,7 @@ fn reset_panic_is_contained_and_reported_on_next_decode() {
 #[test]
 fn ordinary_packet_error_does_not_quarantine_decoder() {
     let (inner, calls, resets) = injected(&pcm_params(), 0, 1, false);
-    let mut decoder = PacketDecoder { inner: Inner::Symphonia(inner), channels: 0 };
+    let mut decoder = PacketDecoder { inner: Inner::Symphonia(inner), channels: 0, fail_next: false };
     let expected = SymphoniaError::DecodeError("synthetic corrupt packet").to_string();
     assert!(matches!(decoder.decode(&[0; 4], 0), Err(CodecError::Decode(message)) if message == expected));
     decoder.reset();
@@ -172,6 +172,6 @@ fn a_latm_payload_length_beyond_the_frame_is_refused_before_it_is_reserved() {
     let mut frame = vec![0x56, 0xE0, 0x00];
     frame.extend([0xFF; 20]);
     frame.push(0x7F);
-    let mut last = Some(LatmConfig { asc: vec![0x11, 0x90], sample_rate: 48_000, channels: 2 });
+    let mut last = Some(LatmConfig::new(vec![0x11, 0x90], 48_000, 2));
     assert_eq!(latm_split(&frame, &mut last), None);
 }
