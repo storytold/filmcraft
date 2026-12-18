@@ -552,9 +552,10 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
             let clear_label = tl!("Click to clear layer selection");
             let clear_strip_height = ui.spacing().item_spacing.y;
             let (_, response) = ui.allocate_exact_size(egui::vec2(out.response.rect.width(), clear_strip_height), egui::Sense::click());
+            let clear_strip_rect = response.rect;
             clear_strip_clicked = response.clicked();
-            response.on_hover_cursor(egui::CursorIcon::Pointer).on_hover_text(clear_label.clone());
-            crate::automation::access_region(ui, "graphics.layers.clearSelection", response.rect, &clear_label);
+            response.on_hover_cursor(egui::CursorIcon::Pointer).on_hover_text(clear_label);
+            crate::automation::access_region(ui, "graphics.layers.clearSelection", clear_strip_rect, clear_label);
             for event in out.events {
                 if let CollectionEvent::Toggle(edit) = event {
                     toggles.push(edit);
