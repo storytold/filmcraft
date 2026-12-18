@@ -342,10 +342,9 @@ mod caption_focus_lifecycle_tests {
         app.cancel_hidden_caption_text_focus();
         assert!(app.ui.caption_text_focus.is_some(), "a newly opened, visible Text panel keeps its request");
 
-        app.ui.mode = Mode::Home;
-        app.cancel_hidden_caption_text_focus();
+        app.set_mode(Mode::Home);
         assert!(app.ui.caption_text_focus.is_none(), "leaving Edit cancels the pending request");
-        app.ui.mode = Mode::Edit;
+        app.set_mode(Mode::Edit);
         app.show_panel(PanelKind::Text);
         app.cancel_hidden_caption_text_focus();
         assert!(app.ui.caption_text_focus.is_none(), "reopening Text does not replay the old request");
@@ -356,5 +355,24 @@ mod caption_focus_lifecycle_tests {
         app.show_panel(PanelKind::Text);
         app.cancel_hidden_caption_text_focus();
         assert!(app.ui.caption_text_focus.is_none(), "restoring Text does not replay the closed request");
+    }
+
+    #[test]
+    fn switching_to_a_workspace_without_text_cancels_caption_focus_at_replacement() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        app.ui.mode = Mode::Edit;
+        app.show_panel(PanelKind::Text);
+        let mut layout = app.ui.dock.clone();
+        layout.apply(craft::behavior::dock::Action::close(PanelKind::Text)).unwrap();
+        app.workspaces = craft::behavior::dock::WorkspaceSet::new(vec![craft::behavior::dock::NamedWorkspace::new(
+            "textless",
+            "Textless",
+            craft::behavior::dock::Workspace::new(layout),
+        )]);
+        pending(&mut app);
+
+        app.show_current_workspace();
+
+        assert!(app.ui.caption_text_focus.is_none(), "workspace layout replacement cancels the hidden request");
     }
 }
