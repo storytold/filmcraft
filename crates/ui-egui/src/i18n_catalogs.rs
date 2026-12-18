@@ -4,7 +4,7 @@
 //! Invalid provider rows remain in the output for runtime diagnostics and local fallback.
 //! Output retains the original text of each selected row.
 
-use std::{collections::HashSet, fmt::Write as _, fs, path::Path};
+use std::{collections::HashMap, fmt::Write as _, fs, path::Path};
 
 pub(super) const APP_LOCALES: &[(&str, &str)] = &[
     ("bs", "bs"),
@@ -46,8 +46,9 @@ pub(super) fn generate_catalogs(local: &Path, provider: Option<&Path>, mut rerun
             let common_path = locale_dir.join("common.tsv");
             let common = read_optional_catalog(&common_path, &mut rerun_if_changed)?;
             validate_catalog(&common, locale).map_err(|error| format!("{}: {error}", common_path.display()))?;
-            let provider_app = read_optional_catalog(&locale_dir.join("filmcraft.tsv"), &mut rerun_if_changed)?;
-            let app = merge_app_catalogs(&provider_app, &local_catalog, locale)?;
+            let provider_app_path = locale_dir.join("filmcraft.tsv");
+            let provider_app = read_optional_catalog(&provider_app_path, &mut rerun_if_changed)?;
+            let app = merge_app_catalogs(&provider_app, &local_catalog, locale).map_err(|error| format!("{}: {error}", provider_app_path.display()))?;
             let _ = writeln!(output, "    ({locale:?}, {common:?}, {app:?}),");
         } else {
             let _ = writeln!(output, "    ({locale:?}, \"\", include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/src/i18n/{locale}.tsv\"))),");
@@ -104,11 +105,25 @@ pub(super) fn merge_app_catalogs(provider: &str, local: &str, locale: &str) -> R
     validate_catalog(local, locale)?;
     let provider_rows = rows(provider)?;
     let local_rows = rows(local)?;
-    let mut seen = HashSet::new();
+    let mut provider_keys = HashMap::new();
     let mut output = String::new();
-    for row in provider_rows.into_iter().chain(local_rows) {
+    for row in provider_rows {
+        if let Ok(entry) = craft_i18n::catalog::parse_row(row, craft_i18n::plural_forms(locale)) {
+            let key = (entry.context, entry.source);
+            if let Some(previous) = provider_keys.get(&key) {
+                if previous != &entry.translation {
+                    return Err(format!("provider catalog has conflicting translations for {:?} / {:?}", key.0, key.1));
+                }
+                continue;
+            }
+            provider_keys.insert(key, entry.translation);
+        }
+        output.push_str(row);
+        output.push('\n');
+    }
+    for row in local_rows {
         if let Ok(entry) = craft_i18n::catalog::parse_row(row, craft_i18n::plural_forms(locale))
-            && !seen.insert((entry.context, entry.source))
+            && provider_keys.contains_key(&(entry.context, entry.source))
         {
             continue;
         }
@@ -198,6 +213,17 @@ mod tests {
         assert!(merged.contains("\tOpen\\nrecent\tProvider\\tlabel\n"));
         assert!(!merged.contains("\tOpen\\nrecent\tLocal label\n"));
         assert!(merged.find("\tOpen\tProvider open").unwrap_or(usize::MAX) < merged.find("\tClose\tLocal close").unwrap_or(0));
+    }
+
+    #[test]
+    fn identical_provider_rows_are_stable_but_conflicting_provider_rows_fail() {
+        let repeated = merge_app_catalogs("\tOpen\tProvider open\n\tOpen\tProvider open\n", "\tOpen\tLocal open\n", "fr")
+            .expect("identical provider repeats keep first valid row");
+        assert_eq!(repeated.matches("\tOpen\tProvider open\n").count(), 1);
+        assert!(!repeated.contains("Local open"), "valid provider translation takes precedence over local fallback");
+
+        let error = merge_app_catalogs("\tOpen\tFirst\n\tOpen\tSecond\n", "\tOpen\tLocal open\n", "fr").unwrap_err();
+        assert!(error.contains("conflicting translations"), "{error}");
     }
 
     #[test]
