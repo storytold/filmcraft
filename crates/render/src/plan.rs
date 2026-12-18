@@ -630,13 +630,14 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         let resident = caps.resident_nv12 && !filmcraft_media::cancel::draft() && stage.is_none();
         let mut request = FrameRequest { time, scale: want };
         let fetched = filmcraft_frame::with_resident_nv12(resident, || crate::deinterlace::fetch_unturned(&src, time, want, stage.as_ref()));
+        let mut proxy_fallback = false;
         let (frame, turns) = match fetched {
             Ok(_) if stage.is_some() && !matches!(sources.stage_source(item.item), Some(crate::StageSource::Original(_))) => {
                 // The original became damaged or missing during the read: show its proxy without the stage.
                 let Some(proxy) = sources.proxy_source(item.item) else { return false };
                 let proxy_time = crate::video_source_time(item, t, proxy.info().frame_rate());
                 let Ok((frame, turns)) = crate::deinterlace::fetch_unturned(&proxy, proxy_time, want, None) else { return false };
-                sources.stage_fallback(item.item);
+                proxy_fallback = true;
                 src = proxy;
                 time = proxy_time;
                 (frame, turns)
@@ -647,13 +648,22 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                 let Some(proxy) = sources.proxy_source(item.item) else { return false };
                 let proxy_time = crate::video_source_time(item, t, proxy.info().frame_rate());
                 let Ok((frame, turns)) = crate::deinterlace::fetch_unturned(&proxy, proxy_time, want, None) else { return false };
-                sources.stage_fallback(item.item);
+                proxy_fallback = true;
                 src = proxy;
                 time = proxy_time;
                 (frame, turns)
             }
             Err(_) => return false,
         };
+        // Report the accepted staged read only after any proxy substitution, and never for a frame
+        // discarded by cancellation.
+        if !filmcraft_media::cancel::cancelled() {
+            if proxy_fallback {
+                sources.stage_fallback(item.item);
+            } else if stage.is_some() {
+                sources.stage_original(item.item);
+            }
+        }
         request.time = time;
         let frame = recoverable(frame, &src, request, turns);
         let upright = |f: &VideoFrame| if turns % 2 == 1 { (f.height, f.width) } else { (f.width, f.height) };

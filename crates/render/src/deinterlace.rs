@@ -696,8 +696,9 @@ fn edge_shift_alpha<T: Sample>(a: &[T], b: &[T], g: Geo, ar: &[f32], br: &[f32],
 }
 
 /// The plane with its missing rows (those not of the field `keep`) rebuilt. `alpha`: Motion Adaptive's
-/// weight of the rebuilt sample per pixel.
-fn rebuild<T: Sample>(planes: &Planes<'_, T>, g: Geo, mode: Mode, keep: Field, alpha: Option<&[f32]>, shifts: Option<&[isize]>) -> Vec<T> {
+/// weight of the rebuilt sample per pixel. `matte`: the plane is an alpha matte, so a shifted pair
+/// with zero coverage falls back to the visible vertical pair instead of being clamped up empty.
+fn rebuild<T: Sample>(planes: &Planes<'_, T>, g: Geo, mode: Mode, keep: Field, alpha: Option<&[f32]>, shifts: Option<&[isize]>, matte: bool) -> Vec<T> {
     let rl = g.row_len();
     let mut out = vec![T::put(0.0, g.max); g.len()];
     if rl == 0 {
@@ -744,8 +745,14 @@ fn rebuild<T: Sample>(planes: &Planes<'_, T>, g: Geo, mode: Mode, keep: Field, a
                         continue;
                     }
                     let d = shifts.and_then(|s| s.get(y * g.w + x)).copied().unwrap_or_else(|| edge_shift(a, b, g, x));
+                    let col = |i: isize| i.clamp(0, g.w as isize - 1) as usize * g.ch;
+                    let (xa, xb) = (col(x as isize + d), col(x as isize - d));
                     for c in 0..g.ch {
-                        let e = edge_value(a, b, g, x, c, d);
+                        let e = if matte && a[xa + c].get() <= 0.0 && b[xb + c].get() <= 0.0 && (a[at + c].get() > 0.0 || b[at + c].get() > 0.0) {
+                            (a[at + c].get() + b[at + c].get()) / 2.0
+                        } else {
+                            edge_value(a, b, g, x, c, d)
+                        };
                         row[at + c] = T::put(if w >= 1.0 { e } else { (1.0 - w) * src[at + c].get() + w * e }, g.max);
                     }
                 }
@@ -827,6 +834,9 @@ fn rebuild_straight<T: Sample>(planes: &Planes<'_, T>, g: Geo, mode: Mode, keep:
                     let mut e = mix(&[(load(a, xa), 0.5), (load(b, xb), 0.5)]);
                     let (mid_a, mid_b) = (load(a, x), load(b, x));
                     let visible = (mid_a[3] > 0.0, mid_b[3] > 0.0);
+                    if e[3] <= 0.0 && (visible.0 || visible.1) {
+                        e = mix(&[(mid_a, 0.5), (mid_b, 0.5)]);
+                    }
                     for c in 0..4 {
                         let (lo, hi) = if c < 3 && !(visible.0 && visible.1) {
                             match visible {
@@ -1101,7 +1111,7 @@ fn packed<T: Sample>(
     // direction still follows the colour alone
     let measured = Geo { cost_ch: 4, ..g };
     let alpha = (mode == Mode::Adaptive).then(|| weights(&motion_map(&planes, measured, s.keep), s.threshold));
-    Some(if straight { rebuild_straight(&planes, g, mode, s.keep, alpha.as_deref()) } else { rebuild(&planes, g, mode, s.keep, alpha.as_deref(), None) })
+    Some(if straight { rebuild_straight(&planes, g, mode, s.keep, alpha.as_deref()) } else { rebuild(&planes, g, mode, s.keep, alpha.as_deref(), None, false) })
 }
 
 /// Mix colour samples of a straight-alpha planar YUV plane: transparent samples contribute no
@@ -1208,7 +1218,13 @@ fn rebuild_alpha_aware<T: Sample>(planes: &Planes<'_, T>, g: Geo, mode: Mode, ke
                     }
                     let d = shifts.and_then(|s| s.get(y * g.w + x)).copied().unwrap_or_else(|| edge_shift_alpha(a, b, g, ar, br, x));
                     let (xa, xb) = (col(x as isize + d), col(x as isize - d));
-                    let raw = mix_yuv(&[(a[xa].get(), ar[xa], 0.5), (b[xb].get(), br[xb], 0.5)], neutral);
+                    let mut edge_alpha = 0.5 * ar[xa] + 0.5 * br[xb];
+                    let mut raw = mix_yuv(&[(a[xa].get(), ar[xa], 0.5), (b[xb].get(), br[xb], 0.5)], neutral);
+                    if edge_alpha <= 0.0 && (ar[x] > 0.0 || br[x] > 0.0) {
+                        edge_alpha = 0.5 * ar[x] + 0.5 * br[x];
+                        raw = mix_yuv(&[(a[x].get(), ar[x], 0.5), (b[x].get(), br[x], 0.5)], neutral);
+                    }
+                    edge_alpha = edge_alpha.clamp(ar[x].min(br[x]), ar[x].max(br[x]));
                     let e = if ar[x] > 0.0 && br[x] > 0.0 {
                         raw.clamp(a[x].get().min(b[x].get()), a[x].get().max(b[x].get()))
                     } else if ar[x] > 0.0 {
@@ -1221,7 +1237,6 @@ fn rebuild_alpha_aware<T: Sample>(planes: &Planes<'_, T>, g: Geo, mode: Mode, ke
                     if w >= 1.0 {
                         row[x] = T::put(e, g.max);
                     } else {
-                        let edge_alpha = (0.5 * ar[xa] + 0.5 * br[xb]).clamp(ar[x].min(br[x]), ar[x].max(br[x]));
                         row[x] = T::put(mix_yuv(&[(src_value, yr[x], 1.0 - w), (e, edge_alpha, w)], neutral), g.max);
                     }
                 }
@@ -1324,7 +1339,7 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
         let p = plane(i);
         Arc::new(match alpha {
             Some(alpha) => rebuild_alpha_aware(&p, geo, mode, s.keep, AlphaAware { weights: wgt, alpha, neutral, shifts }),
-            None => rebuild(&p, geo, mode, s.keep, wgt, shifts),
+            None => rebuild(&p, geo, mode, s.keep, wgt, shifts, false),
         })
     };
     let out = [
@@ -1334,7 +1349,7 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
     ];
     let alpha = input.alpha.as_ref().map(|a| {
         let p = Planes { cur: a.as_slice(), prev: None, next: None };
-        Arc::new(rebuild(&p, luma, mode, s.keep, alpha_weights.as_deref(), luma_shifts.as_deref()))
+        Arc::new(rebuild(&p, luma, mode, s.keep, alpha_weights.as_deref(), luma_shifts.as_deref(), true))
     });
     Some((out, alpha))
 }

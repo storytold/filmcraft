@@ -77,8 +77,17 @@ impl FilmcraftApp {
                     .into_iter()
                     .partition(|r| r.document.is_some() && r.command == command && named_items(&r.params).iter().any(|i| items.contains(i)));
                 self.loading_retries = kept;
+                let before = self.ui.status.clone();
+                let prior_wait = replaced.iter().any(|r| r.status.as_deref() == Some(before.as_str()));
                 for r in replaced {
                     self.answer_loading(r, Err(tl!("Not done: a newer request for the same clip replaced it").to_string()));
+                }
+                if command == "media.attachProxies" {
+                    if prior_wait {
+                        self.ui.status.clear();
+                    } else {
+                        self.ui.status = before;
+                    }
                 }
             }
         }
@@ -112,6 +121,38 @@ impl FilmcraftApp {
         }
     }
 
+    /// Remove the targets of a queued proxy attach whose media binding changed since it was queued.
+    /// Returns whether any target remains to attach; unchanged item/path pairs keep their bindings.
+    fn drop_changed_attach_targets(&mut self, retry: &mut LoadingRetry) -> bool {
+        let changed: Vec<u64> =
+            retry.attach_bindings.iter().filter(|(id, expected)| self.media_binding(*id).as_deref() != Some(expected.as_str())).map(|(id, _)| *id).collect();
+        if changed.is_empty() {
+            return true;
+        }
+        retry.attach_bindings.retain(|(id, _)| !changed.contains(id));
+        if let Some(items) = retry.params.get("items").and_then(Value::as_array) {
+            let items: Vec<u64> = items.iter().filter_map(Value::as_u64).collect();
+            let retained: Vec<u64> = items.iter().copied().filter(|id| !changed.contains(id)).collect();
+            if retained.is_empty() {
+                return false;
+            }
+            let paths: Vec<String> =
+                retry.params.get("paths").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+            if retry.params.get("byName").and_then(Value::as_bool).unwrap_or(false) {
+                let originals: Vec<(filmcraft_project::ItemId, String)> =
+                    retained.iter().filter_map(|id| self.media_file_path(*id).map(|path| (filmcraft_project::ItemId(*id), path))).collect();
+                let pairs = filmcraft_engine::proxies::partial_pairs_by_name(&originals, &paths);
+                retry.params["paths"] = json!(pairs.iter().filter_map(|(_, index)| paths.get(*index)).cloned().collect::<Vec<_>>());
+            } else {
+                let pairs: Vec<(u64, String)> = items.iter().copied().zip(paths).filter(|(id, _)| !changed.contains(id)).collect();
+                retry.params["paths"] = json!(pairs.iter().map(|(_, path)| path.clone()).collect::<Vec<_>>());
+            }
+            retry.params["items"] = json!(retained);
+            return true;
+        }
+        retry.params.get("item").and_then(Value::as_u64).is_some_and(|id| !changed.contains(&id))
+    }
+
     fn run_loading_attempt(&mut self, mut retry: LoadingRetry) {
         if retry.document.is_some_and(|epoch| epoch != self.session.document_epoch) {
             self.answer_loading(retry, Err(tl!("Nothing attached: another project opened meanwhile").to_string()));
@@ -123,7 +164,7 @@ impl FilmcraftApp {
             self.answer_loading(retry, Err(tl!("Not connected: the clip's media changed meanwhile").to_string()));
             return;
         }
-        if retry.attach_bindings.iter().any(|(id, expected)| self.media_binding(*id).as_deref() != Some(expected.as_str())) {
+        if !retry.attach_bindings.is_empty() && !self.drop_changed_attach_targets(&mut retry) {
             self.answer_loading(retry, Err(tl!("Not attached: the clip's media changed meanwhile").to_string()));
             return;
         }
@@ -208,13 +249,21 @@ impl FilmcraftApp {
         let items: Vec<u64> =
             result.get("attached").and_then(Value::as_array).into_iter().flatten().filter_map(|entry| entry.get("item").and_then(Value::as_u64)).collect();
         if !items.is_empty() {
-            self.cancel_attach_retries(Some(&items));
+            let before = self.ui.status.clone();
+            let prior_wait = self.loading_retries.iter().any(|r| r.command == "media.attachProxies" && r.status.as_deref() == Some(before.as_str()));
+            if self.cancel_attach_retries(Some(&items)) {
+                if prior_wait {
+                    self.ui.status.clear();
+                } else {
+                    self.ui.status = before;
+                }
+            }
         }
     }
 
     /// A detach ran on `items` (`None`: every item): a proxy attach still waiting for its file is
     /// answered and dropped, so it does not attach the proxy the user detached.
-    pub(crate) fn cancel_attach_retries(&mut self, items: Option<&[u64]>) {
+    pub(crate) fn cancel_attach_retries(&mut self, items: Option<&[u64]>) -> bool {
         let detached = |id: u64| items.is_none_or(|items| items.contains(&id));
         let mut kept = Vec::new();
         let mut dropped = Vec::new();
@@ -284,6 +333,7 @@ impl FilmcraftApp {
         for r in dropped {
             self.answer_loading(r, Err(tl!("Not attached: the proxy was detached meanwhile").to_string()));
         }
+        !dropped.is_empty()
     }
 }
 

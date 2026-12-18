@@ -800,17 +800,30 @@ impl MediaPool {
             .is_some_and(|f| f.generation == self.generation(f.root) && f.count >= DAMAGED_AFTER)
     }
 
+    /// Whether `item`'s staged source must be its proxy because the original is unavailable or its
+    /// monitor frames are damaged. A transient fallback recorded after a read error is not included:
+    /// a later lookup tries the original again.
+    fn source_bypass(&self, p: &Project, item: ItemId, services: &dyn Services, open: bool) -> Option<SharedSource> {
+        if let Some(proxy) = self.proxy_standing_in(p, item, services, open) {
+            return Some(proxy);
+        }
+        if self.damaged(item) {
+            return self.proxy_in_use(p, item, services, open);
+        }
+        None
+    }
+
     /// The proxy the monitors show for `item` in place of its original: the original is recorded
     /// offline, or the monitor confirmed its frames damaged, and a proxy stands in. The renderer and
     /// the status notes ask this one question, so they agree.
     pub fn monitor_bypass(&self, p: &Project, item: ItemId, services: &dyn Services, open: bool) -> Option<SharedSource> {
-        if let Some(proxy) = self.proxy_standing_in(p, item, services, open) {
+        if let Some(proxy) = self.source_bypass(p, item, services, open) {
             return Some(proxy);
         }
         let root = p.resolve_media(item).map(|(root, _, _)| root).unwrap_or(item);
-        let fallback =
-            self.stage_bypass.lock().unwrap_or_else(PoisonError::into_inner).get(&root).is_some_and(|generation| *generation == self.generation(root));
-        if self.damaged(item) || fallback {
+        let generation = self.generation(root);
+        let fallback = self.stage_bypass.lock().unwrap_or_else(PoisonError::into_inner).get(&root).is_some_and(|recorded| *recorded == generation);
+        if fallback {
             return self.proxy_in_use(p, item, services, open);
         }
         None
@@ -1376,7 +1389,7 @@ impl PoolProvider {
         if !self.full_res {
             // The original is missing or unreadable, or the monitor confirmed its frames damaged: its
             // proxy stands in rather than the stage running on frames that can't be read.
-            if let Some(proxy) = self.pool.monitor_bypass(&self.project, item, &*self.services, true) {
+            if let Some(proxy) = self.pool.source_bypass(&self.project, item, &*self.services, true) {
                 return Some((filmcraft_render::StageSource::Bypassed(proxy), root, generation));
             }
         }

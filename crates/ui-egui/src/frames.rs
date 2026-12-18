@@ -404,6 +404,12 @@ impl filmcraft_render::SourceProvider for JobProvider {
             filmcraft_render::StageSource::Bypassed(s) => filmcraft_render::StageSource::Bypassed(show(s)),
         })
     }
+    fn stage_fallback(&self, item: ItemId) {
+        filmcraft_render::SourceProvider::stage_fallback(&self.inner, item);
+    }
+    fn stage_original(&self, item: ItemId) {
+        filmcraft_render::SourceProvider::stage_original(&self.inner, item);
+    }
 }
 
 /// A GPU frame plan with its layers' texel conversions already done (off the UI thread).

@@ -665,7 +665,7 @@ pub(crate) fn item_layer_ex(
         && !item.effect("opacity").is_some_and(|e| e.enabled && !e.masks.is_empty());
     let mut fetched = None;
     if allow_region && plain_media {
-        let (src, frame, n, stage) = media_frame(project, seq, item, t, sources, want, src_size)?;
+        let (src, frame, n, stage, partner) = media_frame(project, seq, item, t, sources, want, src_size)?;
         let (lw, lh) = frame.decimated_size(n);
         let px_scale = lw as f32 / src_size.0.max(1) as f32;
         let m =
@@ -678,10 +678,12 @@ pub(crate) fn item_layer_ex(
             }
         }
         // anything else takes the general path below, with the frame already fetched
-        fetched = Some((src, frame, n, stage));
+        fetched = Some((src, frame, n, stage, partner));
     }
     let mut layer = match fetched {
-        Some((src, frame, n, stage)) => media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n, stage }, want),
+        Some((_, frame, n, _, partner)) => {
+            media_image(project, seq, item, MediaFrame { frame: &frame, n, partner: partner.as_ref().map(|(f, w)| (f.as_ref(), *w)) }, want)
+        }
         None => base_layer(project, seq, item, t, opts, sources, want)?,
     };
     let px_scale = layer.w as f32 / src_size.0.max(1) as f32;
@@ -767,17 +769,34 @@ pub(crate) fn clip_source(
     let src = sources.source(item.item)?;
     let Some(stage) = source_stage(project, seq, item, t, &src) else { return Some((src, None)) };
     match sources.stage_source(item.item)? {
-        StageSource::Original(original) => {
-            sources.stage_original(item.item);
-            Some((original, Some(stage)))
-        }
+        StageSource::Original(original) => Some((original, Some(stage))),
         StageSource::Bypassed(proxy) => Some((proxy, None)),
     }
 }
 
 /// A media clip's source frame at timeline `t` (at `want` of its size, or full size when the clip is
-/// deinterlaced), with the source and the stage that made it, and the decimation to convert it with.
-type SourceFrame = (SharedSource, Arc<VideoFrame>, usize, Option<deinterlace::Stage>);
+/// deinterlaced), with the source and the stage that made it, the decimation to convert it with,
+/// and the interpolation partner frame when one was read.
+type SourceFrame = (SharedSource, Arc<VideoFrame>, usize, Option<deinterlace::Stage>, Option<(Arc<VideoFrame>, f32)>);
+
+/// Read the frame at `t` and, when the clip interpolates, its partner from `src`: both with `stage`
+/// when it is given. A partner that cannot be read or has another size is left out.
+fn fetch_frames(
+    item: &TrackItem,
+    t: Tick,
+    src: &SharedSource,
+    stage: Option<&deinterlace::Stage>,
+    want: f32,
+    seq_rate: filmcraft_time::FrameRate,
+) -> Option<(Arc<VideoFrame>, Option<(Arc<VideoFrame>, f32)>)> {
+    let time = video_source_time(item, t, src.info().frame_rate());
+    let first = deinterlace::fetch(src, time, want, stage).ok()?;
+    let partner = media_interpolation(item, t, src, seq_rate).and_then(|(next_time, wgt)| {
+        let second = deinterlace::fetch(src, next_time, want, stage).ok()?;
+        (second.width == first.width && second.height == first.height).then_some((second, wgt))
+    });
+    Some((first, partner))
+}
 
 fn media_frame(
     project: &Project,
@@ -789,32 +808,73 @@ fn media_frame(
     src_size: (u32, u32),
 ) -> Option<SourceFrame> {
     let (src, stage) = clip_source(project, seq, item, t, sources)?;
-    let frame = match deinterlace::fetch(&src, video_source_time(item, t, src.info().frame_rate()), want, stage.as_ref()) {
+    let seq_rate = seq.settings.frame_rate;
+    let wants_pair = media_interpolation(item, t, &src, seq_rate).is_some();
+    let mut chosen_src = src;
+    let mut chosen_stage = stage;
+    let mut fallback = false;
+    let first = deinterlace::fetch(&chosen_src, video_source_time(item, t, chosen_src.info().frame_rate()), want, chosen_stage.as_ref());
+    let (frame, partner) = match first {
         Ok(frame) => {
             // A monitor source reports a damaged original's slate as a successful frame: recheck
             // the bypass after the read so the healthy proxy is shown instead.
-            if stage.is_some()
+            if chosen_stage.is_some()
                 && let Some(StageSource::Bypassed(proxy)) = sources.stage_source(item.item)
             {
-                let frame = deinterlace::fetch(&proxy, video_source_time(item, t, proxy.info().frame_rate()), want, None).ok()?;
-                (proxy, frame, None)
+                let (frame, partner) = fetch_frames(item, t, &proxy, None, want, seq_rate)?;
+                chosen_src = proxy;
+                chosen_stage = None;
+                fallback = true;
+                (frame, partner)
             } else {
-                (src, frame, stage)
+                let partner = if wants_pair {
+                    media_interpolation(item, t, &chosen_src, seq_rate).and_then(|(next_time, wgt)| {
+                        let second = deinterlace::fetch(&chosen_src, next_time, want, chosen_stage.as_ref()).ok()?;
+                        (second.width == frame.width && second.height == frame.height).then_some((second, wgt))
+                    })
+                } else {
+                    None
+                };
+                let mut selected = (frame, partner);
+                if chosen_stage.is_some()
+                    && wants_pair
+                    && selected.1.is_none()
+                    && let Some(proxy) = sources.proxy_source(item.item)
+                    && let Some((proxy_frame, Some(proxy_partner))) = fetch_frames(item, t, &proxy, None, want, seq_rate)
+                {
+                    // Either staged frame of the pair failed: use both frames from the proxy without
+                    // the stage. With no usable pair, keep the first original frame.
+                    chosen_src = proxy;
+                    chosen_stage = None;
+                    fallback = true;
+                    selected = (proxy_frame, Some(proxy_partner));
+                }
+                selected
             }
         }
         // The original opened but a frame could not be read or decoded: with proxies on, show the
         // proxy as it is (without the stage) instead of losing the picture altogether.
-        Err(_) if stage.is_some() => {
+        Err(_) if chosen_stage.is_some() => {
             let proxy = sources.proxy_source(item.item)?;
-            let frame = deinterlace::fetch(&proxy, video_source_time(item, t, proxy.info().frame_rate()), want, None).ok()?;
-            sources.stage_fallback(item.item);
-            (proxy, frame, None)
+            let (frame, partner) = fetch_frames(item, t, &proxy, None, want, seq_rate)?;
+            chosen_src = proxy;
+            chosen_stage = None;
+            fallback = true;
+            (frame, partner)
         }
         Err(_) => return None,
     };
-    let (src, frame, stage) = frame;
+    // A frame thrown away by cancellation must not report the staged output as recovered.
+    if filmcraft_media::cancel::cancelled() {
+        return None;
+    }
+    if fallback {
+        sources.stage_fallback(item.item);
+    } else if chosen_stage.is_some() {
+        sources.stage_original(item.item);
+    }
     let n = decimation(frame.width as f32, src_size.0 as f32 * want);
-    Some((src, frame, n, stage))
+    Some((chosen_src, frame, n, chosen_stage, partner))
 }
 
 /// The media time to ask a source for the video frame a clip shows at timeline `t`. A reversed
@@ -830,29 +890,24 @@ pub(crate) fn video_source_time(item: &TrackItem, t: Tick, media_rate: filmcraft
     media_rate.tick_of(media_rate.frame_at(ft)).clamp(item.source_in.min(ft), ft)
 }
 
-/// A decoded media frame with the source it came from and its decode index.
+/// A decoded media frame with its decode index and the partner of an interpolated pair.
 #[derive(Clone, Copy)]
 struct MediaFrame<'a> {
-    src: &'a SharedSource,
     frame: &'a VideoFrame,
     n: usize,
-    /// The stage the frame was made with: the next frame of an interpolated pair gets it too.
-    stage: Option<deinterlace::Stage>,
+    partner: Option<(&'a VideoFrame, f32)>,
 }
 
 /// The linear image of a media clip's `frame`, colour managed, and blended (or, with Optical Flow,
-/// motion interpolated) with the next frame when the clip's speed asks for it.
-fn media_image(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, mf: MediaFrame<'_>, want: f32) -> Image {
-    let MediaFrame { src, frame, n, stage } = mf;
+/// motion interpolated) with its partner frame when the clip asks for it.
+fn media_image(project: &Project, seq: &Sequence, item: &TrackItem, mf: MediaFrame<'_>) -> Image {
+    let MediaFrame { frame, n, partner } = mf;
     let img = colorman::decode(project, item.item, frame, n, &seq.settings.color);
-    match media_interpolation(item, t, src, seq.settings.frame_rate) {
-        Some((next_time, wgt)) => match deinterlace::fetch(src, next_time, want, stage.as_ref()) {
-            Ok(f2) if f2.width == frame.width && f2.height == frame.height => {
-                let b = colorman::decode(project, item.item, &f2, n, &seq.settings.color);
-                if item.time_interpolation == filmcraft_project::TimeInterpolation::OpticalFlow { flow::interpolate(&img, &b, wgt) } else { img.lerp(&b, wgt) }
-            }
-            _ => img,
-        },
+    match partner {
+        Some((f2, wgt)) => {
+            let b = colorman::decode(project, item.item, f2, n, &seq.settings.color);
+            if item.time_interpolation == filmcraft_project::TimeInterpolation::OpticalFlow { flow::interpolate(&img, &b, wgt) } else { img.lerp(&b, wgt) }
+        }
         None => img,
     }
 }
@@ -875,8 +930,8 @@ pub(crate) fn base_layer(
     let pi = project.item(item.item)?;
     Some(match &pi.kind {
         ItemKind::Media(_) | ItemKind::Subclip { .. } => {
-            let (src, frame, n, stage) = media_frame(project, seq, item, t, sources, want, src_size)?;
-            media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n, stage }, want)
+            let (_, frame, n, _, partner) = media_frame(project, seq, item, t, sources, want, src_size)?;
+            media_image(project, seq, item, MediaFrame { frame: &frame, n, partner: partner.as_ref().map(|(f, w)| (f.as_ref(), *w)) }, want)
         }
         ItemKind::Sequence(nested) => {
             let sub = RenderOptions { scale: want, effects: opts.effects, depth: opts.depth + 1, captions: false, working_output: true };
