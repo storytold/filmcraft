@@ -1,9 +1,11 @@
 //! An editor's open project folder: the revision it last read or saved, and saving what changed
 //! since as the next one.
+mod direct;
+
 use super::moves::{self, BinCopy, MoveBackup, Side};
 use super::{
-    FORMAT, MANIFEST_LIMIT, Manifest, ROOT, assemble, check_hash, check_manifest, check_record_count, decode_at, digest, invalid, load_payload, materialize,
-    overlay, read_member, read_records, recovery, retention, revisions,
+    FORMAT, MANIFEST_LIMIT, Manifest, ROOT, assemble, check_hash, check_manifest, check_record_count, digest, invalid, load_payload, materialize, overlay,
+    read_member, read_records, recovery, retention, revisions,
 };
 use crate::{FORMAT_ID, Loaded, MAX_PROJECT_BYTES, SCHEMA_VERSION};
 use craft_fcproj_format::{EnvelopeOut, records::ProjectRecords};
@@ -121,33 +123,71 @@ pub struct TransferSave<'a> {
     pub pending_sources: Option<BTreeSet<String>>,
 }
 
+/// Only a complete, validated project can acquire a writable snapshot. An incomplete
+/// inventory is for inspecting and rescuing individual cuts, never for saving as a project.
+pub enum FolderRead {
+    Complete(Box<(FolderSnapshot, Loaded)>),
+    Incomplete { revision: String, root: Bin, available: BTreeMap<ItemId, ProjectItem>, unavailable: BTreeMap<ItemId, String> },
+}
+
 impl FolderSnapshot {
     /// Open the folder whose manifest, named [`ROOT`], is at `path`, checking every record. Media
     /// paths in the project are as stored, relative to `path`.
     pub fn open(path: &Path) -> io::Result<(Self, Loaded)> {
-        if path.file_name().is_none_or(|name| name != ROOT) {
-            return Err(invalid(format!("expected {ROOT}")));
+        match Self::read(path)? {
+            FolderRead::Complete(pair) => Ok(*pair),
+            FolderRead::Incomplete { unavailable, .. } => {
+                let examples = unavailable.iter().take(3).map(|(id, why)| format!("item {}: {why}", id.0)).collect::<Vec<_>>().join(", ");
+                Err(invalid(format!("Unavailable project items ({} total) — {examples}. Use project_folder inspect for recovery.", unavailable.len())))
+            }
         }
-        let path = std::path::absolute(path)?;
+    }
+
+    /// Read the same revision as [Self::open], also exposing intact records if individual
+    /// current-schema items are unavailable. Older schemas need whole-document migration.
+    pub fn read(path: &Path) -> io::Result<FolderRead> {
+        let mut path = std::path::absolute(path)?;
+        if path.file_name().is_none_or(|name| name != ROOT) {
+            // Saving always publishes ROOT. A case variant must name that very
+            // directory entry, never a distinct file or a link to the manifest.
+            if path.file_name().is_none_or(|name| !name.eq_ignore_ascii_case(ROOT))
+                || !path.symlink_metadata()?.is_file()
+                || path.canonicalize()? != path.with_file_name(ROOT).canonicalize()?
+            {
+                return Err(invalid(format!("expected {ROOT}")));
+            }
+            path.set_file_name(ROOT);
+        }
         let folder = folder_of(&path)?;
         let bytes = read_member(&path, MANIFEST_LIMIT)?;
         let manifest: Manifest = serde_json::from_slice(&bytes)?;
         check_manifest(&manifest)?;
         let mut files = BTreeMap::new();
-        for hash in manifest.hashes() {
+        for hash in std::iter::once(&manifest.envelope).chain(manifest.bins.iter().map(|(_, h)| h)) {
             check_hash(hash)?;
             files.insert(hash.clone(), FileStamp::read(&folder.join(hash))?);
         }
-        let (_, loaded) = decode_at(folder, read_records(folder, &manifest)?, &path)?;
+        let mut unavailable = BTreeMap::new();
+        let loaded = direct::read(folder, &manifest, &mut files, &mut unavailable)?;
         let mut remaining = MAX_PROJECT_BYTES;
         for (hash, stamp) in &mut files {
             stamp.confirm_open(folder, hash, &mut remaining)?;
         }
-        if remaining != MAX_PROJECT_BYTES && read_member(&path, MANIFEST_LIMIT)? != bytes {
+        if read_member(&path, MANIFEST_LIMIT)? != bytes {
             return Err(invalid("project revision changed during open"));
         }
+        let revision = digest(&bytes);
+        if !unavailable.is_empty() {
+            return Ok(FolderRead::Incomplete { revision, root: loaded.project.root, available: loaded.project.items, unavailable });
+        }
         let saved_media_paths = loaded.project.saved_media_paths.clone();
-        Ok((Self { revision: digest(&bytes), files, schema: loaded.schema_version, saved_media_paths, manifest: path }, loaded))
+        let snapshot = Self { revision, files, schema: loaded.schema_version, saved_media_paths, manifest: path };
+        Ok(FolderRead::Complete(Box::new((snapshot, loaded))))
+    }
+
+    /// Directory of the verified manifest, independent of the caller's current directory.
+    pub fn directory(&self) -> io::Result<&Path> {
+        folder_of(&self.manifest)
     }
 
     /// The digest of the revision last opened or saved.
@@ -260,17 +300,17 @@ impl FolderSnapshot {
     /// a file that is the same one in `before` and `after`. For another, the stored path can be the
     /// file it was relinked from.
     fn media_path_after(&self, before: &Project, after: &Project, id: ItemId) -> Option<SavedMediaPaths> {
-        if let Some(paths) = after.saved_media_paths.get(&id) {
-            return Some(paths.clone());
-        }
-        let mut saved = self.saved_media_paths.get(&id)?.clone();
-        let [old, new] = [before, after].map(|project| project.item(id).and_then(ProjectItem::as_media));
-        let (old, new) = (old?, new?);
-        if old.media != new.media {
-            saved.media = None;
-        }
-        if old.proxy != new.proxy {
-            saved.proxy = None;
+        let mut saved = after.saved_media_paths.get(&id).cloned().unwrap_or_default();
+        // A relink can replace just one side. Retain the other side's fallback.
+        if let Some(previous) = self.saved_media_paths.get(&id)
+            && let [Some(old), Some(new)] = [before, after].map(|project| project.item(id).and_then(ProjectItem::as_media))
+        {
+            if saved.media.is_none() && old.media == new.media {
+                saved.media.clone_from(&previous.media);
+            }
+            if saved.proxy.is_none() && old.proxy == new.proxy {
+                saved.proxy.clone_from(&previous.proxy);
+            }
         }
         (saved != SavedMediaPaths::default()).then_some(saved)
     }

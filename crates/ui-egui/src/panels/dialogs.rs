@@ -31,9 +31,9 @@ pub(crate) fn small_window(overrides: &mut craft::ui::runtime::env::Overrides) {
 /// windows left it clear.
 pub(crate) const MODAL_SHADE: u8 = 100;
 
-/// The hosted dialogs production showed as egui modals, which dimmed the window behind them: the revert and recovery
-/// questions, Clip Mismatch, Marker Properties and the Project Colors manager.
-const SHADED: &[&str] = &["revert", "recovery", "clipMismatch", "markerProperties", "palette"];
+/// The hosted dialogs production showed as egui modals, which dimmed the window behind them: the window-close Save
+/// Project, revert and recovery questions, Clip Mismatch, Marker Properties and the Project Colors manager.
+const SHADED: &[&str] = &["quit", "revert", "recovery", "clipMismatch", "markerProperties", "palette"];
 
 /// Gives the main window's dialog host the looks of the dialogs that stand apart from the root's.
 fn dialog_looks(ctx: &egui::Context) {
