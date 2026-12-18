@@ -180,6 +180,19 @@ fn layers_list_selects_ranges_and_select_all_only_when_focused() {
     d.ok("ui.key", json!({"key": "Cmd+A"}));
     d.frames(3);
     assert!(d.harness.state().session.state.graphic_layers.is_empty(), "Select All away from a focused Layers list is not routed back to graphic layers");
+
+    d.exec("graphics.newShape", json!({"clip": clip, "shape": "ellipse", "position": [700, 1100], "size": [90, 90]}));
+    d.exec("graphics.newShape", json!({"clip": clip, "shape": "rectangle", "position": [1000, 1100], "size": [90, 90]}));
+    d.ok("ui.panel.show", json!({"panel": "Properties"}));
+    d.frames(4);
+    d.reveal("graphics.layers.list");
+    d.ok("ui.click", json!({"id": "graphics.layers.6"}));
+    d.frames(3);
+    assert_eq!(d.harness.state().session.state.graphic_layers, [6], "the longer list still selects its final row");
+    let list = d.rect("graphics.layers.list");
+    d.ok("ui.click", json!({"x": list[0] + list[2] / 2.0, "y": list[1] + list[3] + 4.0}));
+    d.frames(3);
+    assert!(d.harness.state().session.state.graphic_layers.is_empty(), "the blank strip clears when six or more rows fill the viewport");
 }
 
 #[test]

@@ -475,6 +475,7 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
     };
     let previous = selection.clone();
     let mut toggles = Vec::new();
+    let mut saturated_clear_clicked = false;
     property_section(tl!("Layers").to_string()).automation_key("graphics.section.Layers").open(Bind::bound(&mut open)).show(ui, |ui, _| {
         // The layer tools stand in a row under the title, over the list, as production's.
         section_rows(ui, |ui| {
@@ -546,6 +547,13 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
                         .automation_key(format!("graphics.layers.{layer}"))
                 });
             register_layer_list(app, ui.ctx(), out.response.id, clip.0);
+            if rows.order.len() >= 6 {
+                // A full six-row viewport has no empty point for the List's allow-empty policy.
+                // Reserve a small blank strip in the Layers section so a plain click can still clear.
+                let (_, response) = ui.allocate_exact_size(egui::vec2(out.response.rect.width(), 8.0), egui::Sense::click());
+                saturated_clear_clicked = response.clicked();
+                response.on_hover_cursor(egui::CursorIcon::Pointer).on_hover_text("Click to clear layer selection");
+            }
             for event in out.events {
                 if let CollectionEvent::Toggle(edit) = event {
                     toggles.push(edit);
@@ -553,6 +561,9 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
             }
         });
     });
+    if saturated_clear_clicked {
+        selection = Selection::default();
+    }
     if open {
         app.ui.collapsed_fx.retain(|item| item != &key);
     } else if !app.ui.collapsed_fx.contains(&key) {

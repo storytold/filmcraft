@@ -2437,6 +2437,7 @@ fn build() -> Vec<CommandSpec> {
             Ok(Value::Null)
         }),
         cmd!("edit.selectAll", "Select All", ["Edit"], Some("Cmd+A"), "{}", has_seq, |s, _| {
+            let prior_graphic_owner = selected_graphic_owner(s);
             let all: Vec<ClipId> = s.active_sequence().map(|q| q.all_tracks().flat_map(|t| t.items.iter().map(|i| i.id)).collect()).unwrap_or_default();
             // captions too, so they can all be converted to graphics at once (#1912)
             let caps: Vec<ClipId> =
@@ -2444,12 +2445,15 @@ fn build() -> Vec<CommandSpec> {
             s.state.selection = all;
             s.state.caption_selection = caps;
             s.state.gap_selection = None;
+            clear_graphic_layers_if_owner_changed(s, prior_graphic_owner);
             Ok(json!({"selected": s.state.selection.len()}))
         }),
         cmd!("edit.deselectAll", "Deselect All", ["Edit"], Some("Cmd+Shift+A"), "{}", always, |s, _| {
+            let prior_graphic_owner = selected_graphic_owner(s);
             s.state.selection.clear();
             s.state.caption_selection.clear();
             s.state.gap_selection = None;
+            clear_graphic_layers_if_owner_changed(s, prior_graphic_owner);
             Ok(Value::Null)
         }),
         cmd!("edit.duplicate", "Duplicate", ["Edit"], Some("Cmd+Shift+/"), "{}", has_project_selection, |s, _| {
@@ -2821,6 +2825,7 @@ fn build() -> Vec<CommandSpec> {
         }),
         // ================= Sequence =================
         cmd!("sequence.open", "Open in Timeline", [], None, r#"{"item":id}"#, always, |s, p| {
+            let prior_graphic_owner = selected_graphic_owner(s);
             let id = item_p(p, "item").ok_or_else(|| bad("sequence.open", "need `item`"))?;
             s.project.sequence(id).ok_or_else(|| bad("sequence.open", "not a sequence"))?;
             s.state.active_sequence = Some(id);
@@ -2828,18 +2833,22 @@ fn build() -> Vec<CommandSpec> {
                 s.state.open_sequences.push(id);
             }
             s.state.selection.clear();
+            clear_graphic_layers_if_owner_changed(s, prior_graphic_owner);
             s.events.push(crate::Event::OpenSequence(id));
             Ok(Value::Null)
         }),
         cmd!("sequence.close", "Close Sequence", [], None, r#"{"item":id?}"#, has_seq, |s, p| {
+            let prior_graphic_owner = selected_graphic_owner(s);
             let id = item_p(p, "item").or(s.state.active_sequence).ok_or(EngineError::NoSequence)?;
             s.state.open_sequences.retain(|x| *x != id);
             if s.state.active_sequence == Some(id) {
                 s.state.active_sequence = s.state.open_sequences.last().copied();
             }
+            clear_graphic_layers_if_owner_changed(s, prior_graphic_owner);
             Ok(Value::Null)
         }),
         cmd!("sequence.closeOthers", "Close Other Timeline Panels", [], None, r#"{"item":id?}"#, has_seq, |s, p| {
+            let prior_graphic_owner = selected_graphic_owner(s);
             let id = item_p(p, "item").or(s.state.active_sequence).ok_or(EngineError::NoSequence)?;
             if !s.state.open_sequences.contains(&id) {
                 return Err(bad("sequence.closeOthers", "that sequence is not open"));
@@ -2849,6 +2858,7 @@ fn build() -> Vec<CommandSpec> {
             if s.state.active_sequence != Some(id) {
                 s.state.active_sequence = Some(id);
                 s.state.selection.clear();
+                clear_graphic_layers_if_owner_changed(s, prior_graphic_owner);
                 s.events.push(crate::Event::OpenSequence(id));
             }
             Ok(json!({"closed": closed}))
@@ -3533,6 +3543,7 @@ fn build() -> Vec<CommandSpec> {
             if let Some(ids) = p.get("transitions") {
                 return select_transitions(s, ids, bool_p(p, "add").unwrap_or(false), bool_p(p, "toggle").unwrap_or(false));
             }
+            let prior_graphic_owner = selected_graphic_owner(s);
             let clips: Vec<ClipId> =
                 p.get("clips").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_u64().map(ClipId)).collect()).unwrap_or_default();
             // a toggle adds or removes the requested clips as a whole, decided once from their own
@@ -3565,6 +3576,7 @@ fn build() -> Vec<CommandSpec> {
                 s.state.selection = unique;
                 s.state.caption_selection.clear();
             }
+            clear_graphic_layers_if_owner_changed(s, prior_graphic_owner);
             Ok(json!({"selection": s.state.selection.iter().map(|c| c.0).collect::<Vec<_>>()}))
         }),
         cmd!("timeline.selectGap", "Select Gap", [], None, r#"{"track":"V1"|id,"time":ticks|"frame":n|"seconds":f}"#, has_seq, select_gap),
@@ -5416,6 +5428,7 @@ fn select_transitions(s: &mut Session, ids: &Value, add: bool, toggle: bool) -> 
     if let Some(missing) = ids.iter().find(|id| !q.all_tracks().any(|t| t.transitions.iter().any(|x| x.id == **id))) {
         return Err(bad(CMD, format!("no transition {}", missing.0)));
     }
+    let prior_graphic_owner = selected_graphic_owner(s);
     if toggle {
         for id in ids {
             match s.state.transition_selection.iter().position(|x| *x == id) {
@@ -5439,6 +5452,7 @@ fn select_transitions(s: &mut Session, ids: &Value, add: bool, toggle: bool) -> 
     s.state.gap_selection = None;
     s.state.edit_points.clear();
     s.state.trim_shift = Default::default();
+    clear_graphic_layers_if_owner_changed(s, prior_graphic_owner);
     Ok(json!({"selection": [], "transitionSelection": s.state.transition_selection.iter().map(|t| t.0).collect::<Vec<_>>()}))
 }
 
@@ -5466,13 +5480,29 @@ fn select_gap(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Edit(edit::EditError::Locked));
     }
     let range = edit::through::track_gaps(tr).into_iter().find(|g| g.contains(t)).ok_or_else(|| bad(CMD, "there is no gap there"))?;
+    let prior_graphic_owner = selected_graphic_owner(s);
     s.state.gap_selection = Some(crate::GapSelection { track, range });
     s.state.selection.clear();
     s.state.caption_selection.clear();
     s.state.transition_selection.clear();
     s.state.edit_points.clear();
     s.state.trim_shift = Default::default();
+    clear_graphic_layers_if_owner_changed(s, prior_graphic_owner);
     Ok(json!({"track": track.0, "start": range.start.0, "end": range.end().0}))
+}
+
+/// The first selected graphic clip owns the ownerless `graphic_layers` vector.
+fn selected_graphic_owner(s: &Session) -> Option<ClipId> {
+    let seq = s.active_sequence()?;
+    s.state.selection.iter().copied().find(|clip| crate::graphics::is_graphic(s, seq, *clip))
+}
+
+/// Timeline selection gestures retain graphic layers while their first selected graphic remains
+/// the same, and discard them when that owner changes or is cleared.
+fn clear_graphic_layers_if_owner_changed(s: &mut Session, prior: Option<ClipId>) {
+    if selected_graphic_owner(s) != prior {
+        s.state.graphic_layers.clear();
+    }
 }
 
 /// Close the selected gap (Delete, Backspace or Ripple Delete on a gap).

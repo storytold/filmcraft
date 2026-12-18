@@ -560,6 +560,38 @@ fn select_layer_can_preserve_only_an_already_selected_graphic_clip() {
 }
 
 #[test]
+fn timeline_selection_keeps_layers_only_while_the_first_graphic_owner_is_unchanged() {
+    let mut s = demo();
+    let first = three_shapes(&mut s);
+    let second = three_shapes(&mut s);
+
+    s.execute("timeline.select", json!({"clips": [first], "linked": false})).unwrap();
+    s.state.graphic_layers = vec![0, 2];
+    s.execute("timeline.select", json!({"clips": [second], "add": true, "linked": false})).unwrap();
+    assert_eq!(s.state.selection, [ClipId(first), ClipId(second)]);
+    assert_eq!(s.state.graphic_layers, [0, 2], "adding a later graphic retains the first owner's layers");
+
+    s.execute("timeline.select", json!({"clips": [second], "toggle": true, "linked": false})).unwrap();
+    assert_eq!(s.state.selection, [ClipId(first)]);
+    assert_eq!(s.state.graphic_layers, [0, 2], "removing a later graphic retains the unchanged owner");
+
+    s.execute("timeline.select", json!({"clips": [second], "linked": false})).unwrap();
+    assert_eq!(s.state.selection, [ClipId(second)]);
+    assert!(s.state.graphic_layers.is_empty(), "replacing the first graphic owner clears its layer indices");
+
+    let transition =
+        s.active_sequence().unwrap().all_tracks().find_map(|track| track.transitions.first().map(|transition| transition.id.0)).expect("demo transition");
+    s.state.graphic_layers = vec![1];
+    s.execute("timeline.select", json!({"transitions": [transition]})).unwrap();
+    assert!(s.state.graphic_layers.is_empty(), "selecting a transition clears its former graphic owner's layers");
+
+    s.execute("timeline.select", json!({"clips": [first], "linked": false})).unwrap();
+    s.state.graphic_layers = vec![1];
+    s.execute("edit.deselectAll", json!({})).unwrap();
+    assert!(s.state.graphic_layers.is_empty(), "Deselect All clears layers after removing their owner");
+}
+
+#[test]
 fn select_next_graphic_and_reset_duration() {
     let mut s = demo();
     s.execute("playhead.set", json!({"seconds": 1})).unwrap();
