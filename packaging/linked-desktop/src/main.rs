@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn connect(request: filmcraft::link::Request<'_>) -> Result<Vec<filmcraft::link::Client>, String> {
-    use craft_gpu_link::budget::{Buffers, parallel_foreground_fits_ram};
+    use craft_gpu_link::budget::{Buffers, RendererMemory};
     use craft_gpu_link::{Client, Host, Source};
     use filmcraft::link::{Operation, Source as Input};
 
@@ -29,26 +29,27 @@ fn connect(request: filmcraft::link::Request<'_>) -> Result<Vec<filmcraft::link:
     let host = Host::new(request.device.clone(), request.queue.clone()).with_timing(std::env::var_os(timing).map(Into::into));
     let budget = request.budget;
     let cancelled = request.cancelled;
+    static RENDERERS: std::sync::LazyLock<RendererMemory> = std::sync::LazyLock::new(RendererMemory::default);
+    let resident = matches!(source, Source::Resident { .. });
     // Sample and commit under one adapter lock. The shared policy sees
     // only byte counts. OS handles stay on the host side of the callback.
     let reserve = |buffers: Buffers, export: bool, double: bool| reserve_buffers(budget, buffers, export, double);
     let pair = |(frame, allocation), export: bool, double: bool| {
         let double = double && (export || std::env::var("FILMCRAFT_LINK_PREVIEW_SLOTS").as_deref() != Ok("1"));
         let buffers = if !export && double { Buffers::BufferedPreview { frame, allocation } } else { Buffers::Pair { frame, allocation } };
-        reserve(buffers, export, double)
+        if resident { RENDERERS.reserve(frame, None, |_| reserve(buffers, export, double)) } else { reserve(buffers, export, double) }
     };
     let lanes = match request.operation {
         Operation::Preview => Client::connect_preview_cancellable(host, source, cancelled, pair),
         Operation::Export { double } => Client::connect_export_cancellable(host, source, double, cancelled, pair),
-        Operation::Foreground { double } => {
-            Client::connect_foreground_export_cancellable(host, source, double, cancelled, |frame, double| reserve(Buffers::Foreground { frame }, true, double))
-        }
+        Operation::Foreground { double } => Client::connect_foreground_export_cancellable(host, source, double, cancelled, |frame, double| {
+            RENDERERS.reserve(frame, None, |_| reserve(Buffers::Foreground { frame }, true, double))
+        }),
         Operation::ParallelForeground => Client::connect_parallel_foreground_export_cancellable(host, source, cancelled, |frame| {
-            if parallel_foreground_fits_ram((request.available_ram)(), frame) {
-                reserve(Buffers::ParallelForeground { frame }, true, true)
-            } else {
-                reserve(Buffers::Foreground { frame }, true, false)
-            }
+            RENDERERS.reserve(frame, (request.available_ram)(), |parallel| {
+                let buffers = if parallel { Buffers::ParallelForeground { frame } } else { Buffers::Foreground { frame } };
+                reserve(buffers, true, parallel)
+            })
         }),
     }
     .map_err(|error| error.to_string())?;
@@ -96,17 +97,25 @@ fn reserve_buffers(
 
 #[test]
 fn export_can_reclaim_unmeasured_preview_memory_only_after_the_last_reader() {
-    use craft_gpu_link::budget::Buffers;
+    use craft_gpu_link::budget::{Buffers, RendererMemory};
     let adapter = filmcraft::link::LinkAdapter::unmeasured();
     let frame = 1920 * 1080 * 16;
-    let (slots, preview) = reserve_buffers(adapter, Buffers::BufferedPreview { frame, allocation: frame }, false, true).unwrap();
+    let ram = RendererMemory::default();
+    let (slots, preview) = ram.reserve(frame, None, |_| reserve_buffers(adapter, Buffers::BufferedPreview { frame, allocation: frame }, false, true)).unwrap();
     assert_eq!(slots, 1);
     let viewer = preview.clone();
     drop(preview);
-    let export = || reserve_buffers(adapter, Buffers::ParallelForeground { frame }, true, true);
-    assert!(export().is_err());
+    assert!(reserve_buffers(adapter, Buffers::ParallelForeground { frame }, true, true).is_err());
+    let export = |expected_pair| {
+        ram.reserve(frame, Some(5 << 30), |pair| {
+            assert_eq!(pair, expected_pair);
+            let buffers = if pair { Buffers::ParallelForeground { frame } } else { Buffers::Foreground { frame } };
+            reserve_buffers(adapter, buffers, true, pair)
+        })
+    };
+    assert!(export(false).is_err());
     drop(viewer);
-    let (lanes, output) = export().unwrap();
+    let (lanes, output) = export(true).unwrap();
     assert_eq!(lanes, 1);
     drop(output);
     assert!(reserve_buffers(adapter, Buffers::Foreground { frame: frame * 4 }, true, false).is_err());
