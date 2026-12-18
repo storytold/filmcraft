@@ -216,10 +216,10 @@ pub struct GuitarSuite {
 
 impl GuitarSuite {
     pub const PARAMS: &'static [ParamSpec] = &[
-        ParamSpec::new("compressor", "Compressor", 0.0, 100.0, 30.0, Unit::Percent),
-        ParamSpec::new("distortion", "Distortion", 0.0, 100.0, 40.0, Unit::Percent),
+        ParamSpec::new("compressor", "Compressor", 0.0, 100.0, 0.0, Unit::Percent),
+        ParamSpec::new("distortion", "Distortion", 0.0, 100.0, 0.0, Unit::Percent),
         ParamSpec::choice("dist_type", "Distortion Type", GS_DIST, 0),
-        ParamSpec::choice("amp", "Amplifier", GS_AMPS, 1),
+        ParamSpec::choice("amp", "Amplifier", GS_AMPS, 0),
         ParamSpec::choice("filter", "Filter", GS_FILTERS, 0),
         ParamSpec::log("filter_freq", "Filter Frequency", 100.0, 10000.0, 2000.0, Unit::Hertz),
         ParamSpec::new("filter_res", "Filter Resonance", 0.0, 100.0, 20.0, Unit::Percent),
@@ -297,6 +297,7 @@ impl AudioEffect for GuitarSuite {
             _ => 2,
         };
         let r = DcBlock::r(self.sr);
+        let dist_off = self.pv.v("distortion") <= 0.0;
         for i in 0..n {
             let (mix, out, drive) = (self.mix.tick(), self.out.tick(), self.drive.tick());
             let peak = channels[..nch].iter().fold(0.0f32, |a, c| a.max(c[i].abs()));
@@ -304,7 +305,7 @@ impl AudioEffect for GuitarSuite {
             let target = if comp > 0.0 && l > thr { (thr + (l - thr) / ratio) - l } else { 0.0 };
             let c = if target < self.env { att } else { rel };
             self.env = c * self.env + (1.0 - c) * target;
-            if self.env.abs() < 1e-7 {
+            if !(1e-7..=f32::MAX).contains(&self.env.abs()) {
                 self.env = 0.0;
             }
             let g = db_to_gain(self.env);
@@ -313,12 +314,20 @@ impl AudioEffect for GuitarSuite {
             for ch in 0..nch {
                 let x = channels[ch][i];
                 let v = x * g * drive;
-                let mut y = match kind {
-                    0 => v.tanh(),
-                    1 => v.clamp(-1.0, 1.0),
-                    _ => (v + 0.3).tanh() - 0.3f32.tanh() + 0.5 * (2.0 * v).tanh(),
-                } * comp_out;
-                y = self.dc[ch].tick(r, y);
+                // Distortion at 0 % is off: no waveshaper and no DC blocker, so the module
+                // passes the signal through exactly (#6467).
+                let y = if dist_off && drive == 1.0 {
+                    // no stale history for when the distortion comes back
+                    self.dc[ch].reset();
+                    v
+                } else {
+                    let y = match kind {
+                        0 => v.tanh(),
+                        1 => v.clamp(-1.0, 1.0),
+                        _ => (v + 0.3).tanh() - 0.3f32.tanh() + 0.5 * (2.0 * v).tanh(),
+                    } * comp_out;
+                    self.dc[ch].tick(r, y)
+                };
                 let st = &mut self.st[ch];
                 let mut yd = y as f64;
                 for (k, c) in self.cab.iter().enumerate() {
@@ -491,7 +500,8 @@ impl AudioEffect for Mastering {
                     let peak = y[..nch.min(2)].iter().fold(0.0f32, |a, v| a.max(v.abs()));
                     let target = (lin_db(ceiling) - lin_db(peak)).min(0.0);
                     if target < self.lim_env {
-                        self.lim_env = target;
+                        // An inf input sample gives -inf, which the release would never leave.
+                        self.lim_env = if target.is_finite() { target } else { 0.0 };
                     } else {
                         self.lim_env = rel * self.lim_env + (1.0 - rel) * target;
                     }
@@ -578,7 +588,7 @@ impl AudioEffect for VocalEnhancer {
                 let target = if l > -18.0 { (-18.0 + (l + 18.0) / 2.0) - l } else { 0.0 };
                 let c = if target < self.env { att } else { rel };
                 self.env = c * self.env + (1.0 - c) * target;
-                if self.env.abs() < 1e-7 {
+                if !(1e-7..=f32::MAX).contains(&self.env.abs()) {
                     self.env = 0.0;
                 }
                 let g = db_to_gain(self.env);
@@ -879,7 +889,7 @@ pub struct LoudnessMeterFx {
 }
 
 impl LoudnessMeterFx {
-    pub const PARAMS: &'static [ParamSpec] = &[ParamSpec::new("target", "Target Loudness", -36.0, -5.0, -23.0, Unit::None)];
+    pub const PARAMS: &'static [ParamSpec] = &[ParamSpec::new("target", "Target Loudness", -36.0, -5.0, -24.0, Unit::None)];
 
     pub fn new(sample_rate: f32, channels: usize) -> Self {
         LoudnessMeterFx { pv: ParamValues::new(Self::PARAMS), meter: LoudnessMeter::new(sample_rate as f64, channels.clamp(1, 2)) }

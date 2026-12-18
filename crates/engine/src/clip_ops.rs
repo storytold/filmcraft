@@ -6,7 +6,7 @@
 //! (Breakout to Mono, Extract Audio) and Replace With Clip.
 //!
 //! Every command mutates through `Session::edit` / `edit_sequence`, so it is one undo step.
-//! [`apply_layout`] places these commands (and a few existing ones) in Premiere's menu order.
+//! `apply_layout` places these commands (and a few existing ones) in Premiere's menu order.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -65,8 +65,8 @@ mod subclip;
 mod video_options;
 
 use audio_options::{breakout_to_mono, extract_audio};
+pub(crate) use common::collect_ids;
 pub use common::{SourceView, source_view};
-pub(crate) use common::{collapse_history, collect_ids};
 pub use edit_menu::is_attribute_effect;
 use edit_menu::{apply_label, consolidate_duplicates, paste_attributes, remove_attributes, remove_unused, select_all_matching, select_label_group};
 use enabled::{
@@ -76,6 +76,7 @@ use enabled::{
 pub(crate) use file::item_range;
 use file::{bin_from_selection, close_project, offline_file, sequence_from_clip};
 use replace::{Replace, replace_with};
+pub(crate) use subclip::FILE_TC;
 pub use subclip::subclip_defaults;
 use subclip::{audio_channels, edit_subclip, make_subclip, modify_timecode};
 pub(crate) use video_options::add_frame_hold;
@@ -112,7 +113,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Paste Attributes…",
             &["Edit"],
             Some("Cmd+Alt+V"),
-            r#"{"clips":[id]?,"motion":bool=true,"opacity":bool=true,"timeRemapping":bool=true,"volume":bool=true,"channelVolume":bool=true,"panner":bool=true,"effects":bool|[effectId]=true,"scaleTimes":bool=true}"#,
+            r#"{"clips":[id]?,"motion":bool|[paramId]=true,"opacity":bool|[paramId|"masks"]=true,"timeRemapping":bool=true,"volume":bool=true,"channelVolume":bool=true,"panner":bool=true,"effects":bool|[effectId]=true,"label":bool=false,"markers":bool=false,"scaleTimes":bool=true}"#,
             can_paste_attributes,
             paste_attributes,
         ),
@@ -121,7 +122,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Remove Attributes…",
             &["Edit"],
             None,
-            r#"{"clips":[id]?,"motion":bool=true,"opacity":bool=true,"timeRemapping":bool=true,"volume":bool=true,"channelVolume":bool=true,"panner":bool=true,"effects":bool|[effectId]=true}"#,
+            r#"{"clips":[id]?,"motion":bool|[paramId]=true,"opacity":bool|[paramId|"masks"]=true,"timeRemapping":bool=true,"volume":bool=true,"channelVolume":bool=true,"panner":bool=true,"effects":bool|[effectId]=true,"markers":bool=false}"#,
             has_selection,
             remove_attributes,
         ),
