@@ -932,6 +932,37 @@ mod stale_tracking_result_tests {
         assert_eq!(second.keyframes.len(), 1, "unaffected queued key applies normally");
         assert_eq!(second.keyframes[0].value, ParamValue::Path(MaskPath::rect(5.0, 6.0, 7.0, 8.0)));
         assert!(s.mask_jobs.is_empty(), "the same-size failed-spawn fixture applies its key and retires normally");
+
+        s.history.clear();
+        s.edit("Synthetic source-size history step", |project, _| {
+            project.item_mut(media[0]).unwrap().as_media_mut().unwrap().info.video.as_mut().unwrap().width += 32;
+            Ok(())
+        })
+        .unwrap();
+        for clip in &clips {
+            crate::export_tools::REFUSE_NEXT_SPAWN.set(true);
+            assert!(track(&mut s, &json!({"clip": clip.0, "effect": "opacity", "mask": 0, "frames": 1})).is_err());
+        }
+        let undo_ids: Vec<_> = s.mask_jobs.iter().map(|job| job.job).collect();
+        let undo_changed = s.jobs.iter().find(|job| job.id == undo_ids[0]).unwrap().clone();
+        let undo_stable = s.jobs.iter().find(|job| job.id == undo_ids[1]).unwrap().clone();
+        undo_changed.progress.finished.store(false, std::sync::atomic::Ordering::Relaxed);
+        undo_stable.progress.finished.store(false, std::sync::atomic::Ordering::Relaxed);
+        let _ = s.drain_events();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(undo_changed.progress.cancel.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!undo_stable.progress.cancel.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(s.mask_jobs.len(), 1, "undo drops only tracking captured at the changed dimensions");
+        assert_eq!(s.mask_jobs[0].job, undo_stable.id, "same-dimension tracking remains active across undo");
+        let toasts: Vec<_> = s
+            .drain_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                crate::Event::Toast { message, error } => Some((message, error)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(toasts, vec![(String::from("Source dimensions changed and stopped mask tracking. Start tracking again if needed."), false)]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }
