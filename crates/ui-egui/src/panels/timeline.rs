@@ -402,7 +402,10 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     // where V1's header ends, so a drag starting just above the line still moves it (#4571).
     let div = Rect::from_min_max(pos2(rect.min.x, split_y), pos2(content.max.x, split_y + DIVIDER_H));
     painter.rect_filled(div, 0.0, t.app_bg);
-    app.auto.add("timeline.divider", div, "Drag to divide the video and audio tracks");
+    // Registered over the header column only: the divider can be dragged there, while over the
+    // clip lanes the timeline's own drag area takes the pointer, so a drag by id must start here.
+    let div_auto = Rect::from_min_max(div.min, pos2((rect.min.x + header_w).min(div.max.x), div.max.y));
+    app.auto.add("timeline.divider", div_auto, "Drag to divide the video and audio tracks");
     let grab = Rect::from_min_max(pos2(rect.min.x, split_y - 3.0), pos2(rect.min.x + header_w, split_y)).intersect(video_area);
     for (name, area) in [("tl-divider", div), ("tl-divider-grab", grab)] {
         if area.height() <= 0.0 {

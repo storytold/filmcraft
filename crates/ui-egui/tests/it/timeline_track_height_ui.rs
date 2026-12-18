@@ -130,6 +130,11 @@ fn a_drag_just_above_the_divider_moves_the_divider_instead_of_resizing_the_video
         split = d.app().ui.timeline.split;
         assert!(split > before, "a drag {dy} pt above the divider moves it down: {before} -> {split}");
     }
+    // dragging the divider by its automation id moves it too
+    let before = split;
+    d.drag("timeline.divider", 0.5, 40.0);
+    assert!(d.app().ui.timeline.split > before, "a drag on timeline.divider by id moves it down: {before} -> {}", d.app().ui.timeline.split);
+    assert_eq!(d.heights(), (v0, a0), "a drag on timeline.divider leaves the track heights alone");
     // the line between V1 and V2 still resizes the video tracks
     d.drag("timeline.track.V2.resize", 0.5, -15.0);
     assert!(d.heights().0 > v0 + 5.0, "video tracks grow from the line between V1 and V2");
