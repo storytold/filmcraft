@@ -315,6 +315,9 @@ fn hash_item(h: &mut Fnv128, project: &Project, it: &TrackItem, origin: Tick, ki
     if !c.effects.iter().any(|e| e.effect == "clip_name") {
         c.name.clear();
     }
+    if kind == TrackKind::Video && crate::deinterlace::params_of(it).is_some() {
+        h.json(&"always-deinterlace-v1");
+    }
     h.json(&c);
     hash_source(h, project, it.item, kind, depth);
 }

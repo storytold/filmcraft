@@ -214,6 +214,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
         }
         f if f.is_image_sequence() || f == Format::Gif => {
             let mut written_paths: Vec<String> = Vec::new();
+            let mut staged: Vec<(String, Vec<u8>)> = Vec::new();
             let result = (|| -> Result<(u64, u64)> {
                 let pipe = pipeline::Pipeline::new(project.clone(), seq, settings, false)?;
                 let batch = pipe.render_batch_limit(batch);
@@ -254,7 +255,7 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                         rgba
                     };
                     if let Some(enc) = gif.as_mut() {
-                        let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|fi| render(fi)).collect();
+                        let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(&render).collect();
                         if deferred.load(Ordering::Relaxed) {
                             return Err(ExportError::Io("media data is still loading; retry the export once it has loaded".into()));
                         }
@@ -275,28 +276,24 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                             enc.encode_frame(image::Frame::from_parts(img, 0, 0, delay)).map_err(|e| ExportError::Encode(e.to_string()))?;
                         }
                     } else {
-                        let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|fi| render(fi)).collect();
+                        let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(render).collect();
                         if deferred.load(Ordering::Relaxed) {
                             return Err(ExportError::Io("media data is still loading; retry the export once it has loaded".into()));
                         }
-                        let written: Vec<Result<(u64, String)>> = frames
+                        let encoded: Vec<Result<(String, Vec<u8>)>> = frames
                             .into_par_iter()
                             .enumerate()
                             .map(|(i, rgba)| {
                                 let fi = f + i as i64;
                                 let path = pcm::image_sequence_path(&settings.path, (fi - f0) as u64, count);
                                 let data = encode_still_with(settings.format, rgba, w, h, settings.alpha, settings.quality, settings.exr_compression)?;
-                                let n = write_output(settings, &path, data)?;
-                                Ok((n, path))
+                                Ok((path, data))
                             })
                             .collect();
                         let mut first_error = None;
-                        for r in written {
+                        for r in encoded {
                             match r {
-                                Ok((n, path)) => {
-                                    total += n;
-                                    written_paths.push(path);
-                                }
+                                Ok(entry) => staged.push(entry),
                                 Err(e) => {
                                     if first_error.is_none() {
                                         first_error = Some(e);
@@ -316,6 +313,14 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                     drop(enc);
                     let data = std::mem::take(&mut *buf.0.lock().unwrap_or_else(PoisonError::into_inner));
                     total = write_output(settings, &settings.path, data)?;
+                } else {
+                    // Publish the stills only once every frame is ready, so a deferred retry
+                    // starts with no files written (including through an output sink).
+                    for (path, data) in staged {
+                        let n = write_output(settings, &path, data)?;
+                        total += n;
+                        written_paths.push(path);
+                    }
                 }
                 Ok((total, count))
             })();

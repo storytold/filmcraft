@@ -125,7 +125,15 @@ impl Input {
         };
         let identity = match identify {
             Identify::Required => Some(identity.map_err(io_error)?),
-            Identify::IfReadable => identity.ok(),
+            Identify::IfReadable => {
+                // An unreadable fingerprint does not make the read fail or leave the caller
+                // waiting: it only fills in the record when the bytes are already there.
+                let saved = filmcraft_media::pending::save();
+                let identity = identity.ok();
+                let _ = filmcraft_media::pending::take();
+                filmcraft_media::pending::restore(saved);
+                identity
+            }
         };
         Ok(FileRecord { file: self.file.clone(), stamp, identity })
     }
@@ -339,6 +347,13 @@ fn proxy_in_use(m: &MediaClip, on: bool) -> Option<&str> {
     }
 }
 
+/// Cache key of the proxy of a clip: the proxy path plus what the proxy source reports about
+/// the clip (its media reference, info and identity), so an entry opened before a relink or a
+/// file refresh cannot stand in for the clip after it.
+fn proxy_cache_key(path: &str, m: &MediaClip) -> String {
+    format!("proxy:{path}|{:?}|{:?}|{:?}", m.media, m.info, m.identity)
+}
+
 /// Open the image sequence that `first` (a numbered still) starts: its frames from that number to
 /// the highest present one, played at the embedded CinemaDNG rate or `rate`. Frames are listed
 /// with [`Services::list_dir`], or found by probing consecutive numbers (stopping after 100 missing
@@ -517,9 +532,20 @@ impl MediaPool {
     /// such change goes through here. `bind`, when given, is the source cached here binding to the
     /// new generation: while the pool holds it, its frames write the item's offline record
     /// ([`UnsupportedAsSlate::record_unreadable`]).
+    /// Drop the damage records of `item` (or every item when `None`): they describe bindings the
+    /// pool no longer serves after a replacement or clear.
+    fn prune_failures(&self, item: Option<ItemId>) {
+        let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+        match item {
+            Some(item) => failures.retain(|(key_item, _), _| *key_item != item),
+            None => failures.clear(),
+        }
+    }
+
     fn replace(&self, item: ItemId, entry: Option<CachedSource>, offline: OfflineChange, bind: Option<&AtomicU64>) {
         let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
         sources.advance(item);
+        self.prune_failures(Some(item));
         if let Some(bound) = bind {
             bound.store(sources.generation(item), Ordering::Relaxed);
         }
@@ -708,6 +734,7 @@ impl MediaPool {
         sources.clear();
         self.offline.write().unwrap_or_else(PoisonError::into_inner).clear();
         drop(sources);
+        self.prune_failures(None);
         self.proxies.write().unwrap_or_else(PoisonError::into_inner).clear();
     }
 
@@ -752,8 +779,9 @@ impl MediaPool {
         if open {
             return self.proxy_source(root, path, m, services);
         }
+        let key = proxy_cache_key(path, m);
         let proxies = self.proxies.read().unwrap_or_else(PoisonError::into_inner);
-        proxies.get(&root).filter(|(key, ..)| *key == format!("proxy:{path}")).map(|(_, src, _)| src.clone())
+        proxies.get(&root).filter(|(cached, ..)| *cached == key).map(|(_, src, _)| src.clone())
     }
 
     /// Whether [`DAMAGED_AFTER`] of `item`'s video frames failed in a row for the source shown by
@@ -823,6 +851,7 @@ impl MediaPool {
             root,
             generation,
             failures: self.failures.clone(),
+            sources: Arc::downgrade(&self.sources),
         })
     }
 
@@ -891,7 +920,9 @@ impl MediaPool {
         let (root, media, _) = p.resolve_media(item)?;
         if let Some(path) = proxy_in_use(media, self.use_proxies())
             && self.proxy_source(root, path, media, services).is_some()
-            && let Some((_, _, audio_path)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&root)
+            && let key = proxy_cache_key(path, media)
+            && let Some((cached, _, audio_path)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&root)
+            && *cached == key
         {
             return self.follow(audio_path).ok();
         }
@@ -910,7 +941,7 @@ impl MediaPool {
         let src = self.source_for(p, item, services)?;
         let (root, media, _) = p.resolve_media(item)?;
         if let Some(path) = proxy_in_use(media, self.use_proxies()) {
-            let key = format!("proxy:{path}");
+            let key = proxy_cache_key(path, media);
             if let Some((cached, _, audio_path)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&root)
                 && *cached == key
             {
@@ -1156,7 +1187,7 @@ impl MediaPool {
     }
 
     fn proxy_source(&self, item: ItemId, path: &str, m: &MediaClip, services: &dyn Services) -> Option<SharedSource> {
-        let key = format!("proxy:{path}");
+        let key = proxy_cache_key(path, m);
         if let Some((k, s, _)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&item)
             && *k == key
         {
@@ -1603,6 +1634,9 @@ struct DamagedAsSlate {
     /// against another generation belongs to a file the root no longer names.
     generation: u64,
     failures: Arc<Mutex<HashMap<(ItemId, usize), FailingSource>>>,
+    /// The pool's cached sources, weak: a late read whose binding the pool has since replaced
+    /// cannot recreate a retired damage record, and a dropped pool needs none.
+    sources: Weak<RwLock<Sources>>,
 }
 
 impl DamagedAsSlate {
@@ -1610,6 +1644,10 @@ impl DamagedAsSlate {
     /// same item keep separate runs of failures.
     fn source_key(&self) -> usize {
         Arc::as_ptr(&self.inner) as *const () as usize
+    }
+    /// Whether the pool still serves this wrapper's binding at its generation.
+    fn current(&self) -> bool {
+        self.sources.upgrade().is_some_and(|s| s.read().unwrap_or_else(PoisonError::into_inner).generation(self.root) == self.generation)
     }
 }
 
@@ -1619,7 +1657,7 @@ impl MediaSource for DamagedAsSlate {
     }
     fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
         let r = self.inner.video_frame(req);
-        if filmcraft_media::optional::is_active() {
+        if filmcraft_media::optional::is_active() || !self.current() {
             return r;
         }
         let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1656,7 +1694,7 @@ impl MediaSource for DamagedAsSlate {
     /// through [`Self::video_frame`], which counts it and draws the slate once the file is damaged.
     fn video_frame_unturned(&self, req: FrameRequest) -> filmcraft_media::Result<(Arc<VideoFrame>, u8)> {
         let r = self.inner.video_frame_unturned(req);
-        if filmcraft_media::optional::is_active() {
+        if filmcraft_media::optional::is_active() || !self.current() {
             return r;
         }
         match r {

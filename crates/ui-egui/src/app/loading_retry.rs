@@ -170,6 +170,13 @@ impl FilmcraftApp {
             self.answer_loading(retry, Err(tl!("Not done: the dialog closed").to_string()));
             return;
         }
+        if let (Some(ctx), Some(dialog)) = (ctx, retry.dialog)
+            && let Some(item) = retry.params.get("item").and_then(Value::as_u64)
+            && !crate::panels::media_dialogs::link_dialog_allows_item(ctx, dialog, item)
+        {
+            self.answer_loading(retry, Err(tl!("Not done: the clip was left offline").to_string()));
+            return;
+        }
         if retry.media.iter().any(|(id, state)| self.item_media_state(*id).as_ref() != state.as_ref())
             || retry.media_edits.iter().any(|(id, edit)| self.session.media_edit_generation(ItemId(*id)) != *edit)
             || retry.item_lifetimes.iter().any(|(id, lifetime)| self.session.item_lifetime(ItemId(*id)) != *lifetime)
@@ -238,10 +245,28 @@ impl FilmcraftApp {
 
     /// Runs the queued retries once each (called every frame next to `poll_native_dialog`).
     pub(crate) fn poll_loading_retries(&mut self, ctx: &egui::Context) {
+        self.poll_loading_retries_matching(ctx, None);
+    }
+
+    /// Runs the queued retries not bound to a dialog, in the logic pass.
+    pub(crate) fn poll_loading_retries_without_dialogs(&mut self, ctx: &egui::Context) {
+        self.poll_loading_retries_matching(ctx, Some(false));
+    }
+
+    /// Runs the retries bound to a Link Media dialog after the dialog show pass, so a Cancel clicked in
+    /// the same frame closes the dialog before its retry can commit.
+    pub(crate) fn poll_dialog_loading_retries(&mut self, ctx: &egui::Context) {
+        self.poll_loading_retries_matching(ctx, Some(true));
+    }
+
+    fn poll_loading_retries_matching(&mut self, ctx: &egui::Context, dialog: Option<bool>) {
         if self.loading_retries.is_empty() {
             return;
         }
-        for retry in std::mem::take(&mut self.loading_retries) {
+        let (run, kept): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.loading_retries).into_iter().partition(|retry| dialog.is_none_or(|wanted| retry.dialog.is_some() == wanted));
+        self.loading_retries = kept;
+        for retry in run {
             self.run_loading_attempt(retry, Some(ctx));
         }
         if !self.loading_retries.is_empty() {

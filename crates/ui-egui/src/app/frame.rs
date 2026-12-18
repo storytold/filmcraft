@@ -161,6 +161,8 @@ impl FilmcraftApp {
         crate::notices::ends(self, &ctx, &notices.ends);
         panels::shortcuts::ends(self, &notices.ends);
         panels::dialogs::show(self, &ctx);
+        // Link Media retries run after the dialog show pass, so a Cancel clicked in this pass wins.
+        self.poll_dialog_loading_retries(&ctx);
         // after the panels, so a Cancel pressed in this pass wins over a download finishing in it
         panels::speech_model::poll(self, &ctx);
         updates_ui::show(self, ui);

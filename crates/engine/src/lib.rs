@@ -693,6 +693,10 @@ pub struct Session {
     /// another item with the same id, so deferred work cannot act on a successor.
     item_lifetimes: std::collections::HashMap<filmcraft_project::ItemId, u64>,
     item_lifetime_seq: u64,
+    /// Per caption track: a generation that changes when the track disappears or a new track
+    /// takes its id, so deferred import retries cannot replay a report for another track.
+    caption_track_lifetimes: std::collections::HashMap<(filmcraft_project::ItemId, TrackId), u64>,
+    caption_track_lifetime_seq: u64,
     pub saved_revision: u64,
     pub path: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -885,6 +889,7 @@ impl Session {
         self.import_progress.clear();
         self.media_edits.clear();
         self.item_lifetimes.clear();
+        self.caption_track_lifetimes.clear();
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.folder = None;
@@ -906,6 +911,8 @@ impl Session {
             media_edit_seq: 0,
             item_lifetimes: std::collections::HashMap::new(),
             item_lifetime_seq: 0,
+            caption_track_lifetimes: std::collections::HashMap::new(),
+            caption_track_lifetime_seq: 0,
             saved_revision: 1,
             path: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1162,6 +1169,50 @@ impl Session {
         self.item_lifetimes.get(&item).copied().unwrap_or(0)
     }
 
+    /// The current lifetime of a caption track; changes when the track disappears or another
+    /// track reuses its id.
+    pub fn caption_track_lifetime(&self, sequence: filmcraft_project::ItemId, track: TrackId) -> u64 {
+        self.caption_track_lifetimes.get(&(sequence, track)).copied().unwrap_or(0)
+    }
+
+    /// Bump the lifetime of caption tracks that appeared after `before`, and forget the ones
+    /// that disappeared. A track that stays keeps its lifetime across caption edits.
+    fn note_caption_track_lifetimes(&mut self, before: &Project) {
+        let keys = |p: &Project| -> Vec<(ItemId, TrackId)> {
+            p.items
+                .iter()
+                .filter_map(|(id, it)| match &it.kind {
+                    filmcraft_project::ItemKind::Sequence(seq) => Some((*id, seq)),
+                    _ => None,
+                })
+                .flat_map(|(id, seq)| seq.caption_tracks.iter().map(move |t| (id, t.id)))
+                .collect()
+        };
+        let old = keys(before);
+        let new = keys(&self.project);
+        self.caption_track_lifetimes.retain(|key, _| new.contains(key));
+        for key in &new {
+            if !old.contains(key) && !self.caption_track_lifetimes.contains_key(key) {
+                self.caption_track_lifetime_seq = self.caption_track_lifetime_seq.wrapping_add(1);
+                self.caption_track_lifetimes.insert(*key, self.caption_track_lifetime_seq);
+            }
+        }
+    }
+
+    /// Bump the media-edit generation of every item whose proxy or proxy origin changed between
+    /// `before` and the current project, as a history restore does.
+    fn note_media_edit_history(&mut self, before: &Project) {
+        let mut ids: Vec<_> = before.items.keys().chain(self.project.items.keys()).copied().collect();
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            let proxy = |p: &Project| p.item(id).and_then(|it| it.as_media()).map(|m| (m.proxy.clone(), m.proxy_made_from.clone()));
+            if proxy(before) != proxy(&self.project) {
+                self.note_media_edit(id);
+            }
+        }
+    }
+
     /// Bump the lifetime of media items added, removed or changed between `before` and the project.
     fn note_item_lifetimes(&mut self, before: &Project) {
         let mut ids: Vec<_> = before.items.keys().chain(self.project.items.keys()).copied().collect();
@@ -1191,6 +1242,7 @@ impl Session {
             self.item_lifetime_seq = self.item_lifetime_seq.wrapping_add(1);
             self.item_lifetimes.insert(id, self.item_lifetime_seq);
         }
+        self.note_caption_track_lifetimes(before);
     }
 
     pub fn abandon_interchange_preflight_for(&mut self, owner: &str) {
@@ -1583,6 +1635,7 @@ impl Session {
         let previous = std::mem::replace(&mut self.project, to.project);
         self.note_transcript_changes(&previous);
         self.note_item_lifetimes(&previous);
+        self.note_media_edit_history(&previous);
         self.take_latest_reads();
         self.fix_media_after_history_change(None, &previous);
         self.state = to.state;
@@ -1614,6 +1667,7 @@ impl Session {
             let cur = std::mem::replace(&mut self.project, prev);
             self.note_transcript_changes(&cur);
             self.note_item_lifetimes(&cur);
+            self.note_media_edit_history(&cur);
             self.take_latest_reads();
             self.fix_media_after_history_change(None, &cur);
             self.history.merge_key = None;
@@ -1696,6 +1750,7 @@ impl Session {
         let cur = std::mem::replace(&mut self.project, snapshot);
         self.note_transcript_changes(&cur);
         self.note_item_lifetimes(&cur);
+        self.note_media_edit_history(&cur);
         // A display-only step can reuse frames while both snapshots still match. A newer media
         // read or an edit outside the history may have replaced either of them.
         let restored = display_peer.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&cur)).map(|_| DisplayPeer(Arc::downgrade(&self.project)));

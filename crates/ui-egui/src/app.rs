@@ -459,8 +459,9 @@ impl FilmcraftApp {
         panels::voiceover::step(self);
         self.theme.sync();
         appearance::save_accepted(self);
-        // commands whose media was still loading run again, before the control channel's turn
-        self.poll_loading_retries(ctx);
+        // commands whose media was still loading run again, before the control channel's turn.
+        // Retries bound to Link Media wait for the dialog show pass, after a Cancel click closes it.
+        self.poll_loading_retries_without_dialogs(ctx);
         self.drain_control(ctx);
         self.handle_shortcuts(ctx);
         self.logic_background(ctx, now);

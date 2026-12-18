@@ -1303,7 +1303,39 @@ fn completed_current(s: &Session, part: &Value) -> bool {
             }
         }
     }
+    if let Some(map) = part.get("trackLifetimes").and_then(Value::as_object) {
+        for (key, value) in map {
+            let Some((seq, track)) = key.split_once(':') else { return false };
+            let (Ok(seq), Ok(track), Some(expected)) = (seq.parse::<u64>(), track.parse::<u64>(), value.as_u64()) else { return false };
+            let Some(sequence) = s.project.sequence(ItemId(seq)) else { return false };
+            if sequence.caption_track(TrackId(track)).is_none() || s.caption_track_lifetime(ItemId(seq), TrackId(track)) != expected {
+                return false;
+            }
+        }
+    }
     true
+}
+
+/// A path this import attempt committed, with the item ids and caption tracks whose lifetimes
+/// must be recorded after the command's own synchronous edits (ingest, relinks).
+type PendingCompletion = (String, Value, Vec<u64>, Vec<(u64, u64)>);
+
+fn record_completed_imports(s: &Session, completed: &mut std::collections::HashMap<String, Value>, pending: Vec<PendingCompletion>) {
+    for (path, mut part, ids, tracks) in pending {
+        let mut lifetimes = serde_json::Map::new();
+        for id in ids {
+            lifetimes.insert(id.to_string(), json!(s.item_lifetime(ItemId(id))));
+        }
+        part["lifetimes"] = Value::Object(lifetimes);
+        if !tracks.is_empty() {
+            let mut map = serde_json::Map::new();
+            for (seq, track) in tracks {
+                map.insert(format!("{seq}:{track}"), json!(s.caption_track_lifetime(ItemId(seq), TrackId(track))));
+            }
+            part["trackLifetimes"] = Value::Object(map);
+        }
+        completed.insert(path, part);
+    }
 }
 
 /// `file.import`'s work on `paths`, with the ingest and transcription they start.
@@ -1355,6 +1387,7 @@ fn import_paths(
     let earlier_pending = filmcraft_media::pending::save();
     let mut any_deferred = false;
     let mut last_deferred: Option<filmcraft_media::pending::Saved> = None;
+    let mut pending_completions: Vec<PendingCompletion> = Vec::new();
     let detect = !as_sequence && s.prefs.media.import_image_sequences && paths.len() == 1;
     for path in paths {
         let tracked_path = path.clone();
@@ -1460,25 +1493,26 @@ fn import_paths(
         let committed =
             ids.len() > before.0 || sequences.len() > before.2 || reports.len() > before.3 || image_sequences.len() > before.4 || preset_names.len() > before.5;
         if committed && errors.len() == before.1 && owner.is_some() {
-            let mut lifetimes = serde_json::Map::new();
             let mut done_ids: Vec<u64> = ids[before.0..].to_vec();
             done_ids.extend(sequences[before.2..].iter().filter_map(Value::as_u64));
             done_ids.extend(image_sequences[before.4..].iter().filter_map(|q| q.get("item").and_then(Value::as_u64)));
-            for id in done_ids {
-                lifetimes.insert(id.to_string(), json!(s.item_lifetime(ItemId(id))));
+            let mut done_tracks: Vec<(u64, u64)> = Vec::new();
+            for d in &reports[before.3..] {
+                if let (Some(seq), Some(track)) = (d.get("sequence").and_then(Value::as_u64), d.get("track").and_then(Value::as_u64))
+                    && !done_tracks.contains(&(seq, track))
+                {
+                    done_tracks.push((seq, track));
+                }
             }
-            completed.insert(
-                tracked_path,
-                json!({
-                    "items": ids[before.0..].to_vec(),
-                    "errors": errors[before.1..].to_vec(),
-                    "sequences": sequences[before.2..].to_vec(),
-                    "documents": reports[before.3..].to_vec(),
-                    "imageSequences": image_sequences[before.4..].to_vec(),
-                    "presets": preset_names[before.5..].to_vec(),
-                    "lifetimes": lifetimes,
-                }),
-            );
+            let part = json!({
+                "items": ids[before.0..].to_vec(),
+                "errors": errors[before.1..].to_vec(),
+                "sequences": sequences[before.2..].to_vec(),
+                "documents": reports[before.3..].to_vec(),
+                "imageSequences": image_sequences[before.4..].to_vec(),
+                "presets": preset_names[before.5..].to_vec(),
+            });
+            pending_completions.push((tracked_path, part, done_ids, done_tracks));
         }
     }
     if let Some(saved) = last_deferred {
@@ -1486,16 +1520,17 @@ fn import_paths(
     } else {
         filmcraft_media::pending::restore(earlier_pending);
     }
-    if let Some(owner_id) = owner.as_deref() {
-        if any_deferred {
-            if !completed.is_empty() {
-                s.import_progress.insert(owner_id.to_owned(), crate::ImportProgress { epoch: s.document_epoch, completed });
-            }
-        } else {
-            s.import_progress.remove(owner_id);
-        }
-    }
     if ids.is_empty() && sequences.is_empty() && reports.is_empty() && !errors.is_empty() {
+        record_completed_imports(s, &mut completed, pending_completions);
+        if let Some(owner_id) = owner.as_deref() {
+            if any_deferred {
+                if !completed.is_empty() {
+                    s.import_progress.insert(owner_id.to_owned(), crate::ImportProgress { epoch: s.document_epoch, completed });
+                }
+            } else {
+                s.import_progress.remove(owner_id);
+            }
+        }
         return Err(EngineError::Other(errors.join("; ")));
     }
     // Project Settings ▸ Ingest: copy / transcode / create proxies
@@ -1521,6 +1556,18 @@ fn import_paths(
             Value::Null
         }
     };
+    // Record the lifetimes after the command's own synchronous edits (ingest, copy relink) so a
+    // retry accepts the items as this attempt leaves them.
+    record_completed_imports(s, &mut completed, pending_completions);
+    if let Some(owner_id) = owner.as_deref() {
+        if any_deferred {
+            if !completed.is_empty() {
+                s.import_progress.insert(owner_id.to_owned(), crate::ImportProgress { epoch: s.document_epoch, completed });
+            }
+        } else {
+            s.import_progress.remove(owner_id);
+        }
+    }
     let mut out = if !ingest.is_null() {
         json!({"items": ids, "sequences": sequences, "documents": reports, "errors": errors, "ingest": ingest})
     } else if reports.is_empty() {

@@ -12,7 +12,30 @@ use std::cell::Cell;
 
 thread_local! {
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
-    static DEFERRED: Cell<bool> = const { Cell::new(false) };
+    static DEFERRED: Cell<Deferred> = const { Cell::new(Deferred::INACTIVE) };
+}
+
+/// What an optional read deferred: whether it did, and the progress its reader reported.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Deferred {
+    active: bool,
+    available: Option<u64>,
+    requested: Option<u64>,
+}
+
+impl Deferred {
+    const INACTIVE: Deferred = Deferred { active: false, available: None, requested: None };
+
+    /// Whether the optional read deferred.
+    pub fn is_active(self) -> bool {
+        self.active
+    }
+
+    /// The reader's reported progress when it deferred: bytes available and the first missing
+    /// chunk, each when the reader counted them.
+    pub fn progress(self) -> (Option<u64>, Option<u64>) {
+        (self.available, self.requested)
+    }
 }
 
 /// Run `f` as an optional read on this thread: the previous state comes back afterwards, also when
@@ -33,7 +56,9 @@ pub fn read<R>(f: impl FnOnce() -> R) -> R {
                 // The scope deferred: what it drew is not the final picture, even though the wait is
                 // not the caller's to retry.
                 if crate::pending::is_set() && !self.was_pending {
-                    DEFERRED.with(|d| d.set(true));
+                    let available = crate::pending::available_bytes();
+                    let requested = crate::pending::requested_chunk();
+                    DEFERRED.with(|d| d.set(Deferred { active: true, available, requested }));
                 }
                 crate::pending::restore(s);
             }
@@ -52,24 +77,29 @@ pub fn is_active() -> bool {
 /// Whether an optional read since the last [`take_deferred`] wanted bytes that were still on their
 /// way, and so the picture drawn with its fallback is not final.
 pub fn is_deferred() -> bool {
-    DEFERRED.with(Cell::get)
+    DEFERRED.with(Cell::get).active
 }
 
 /// Return and clear [`is_deferred`].
 pub fn take_deferred() -> bool {
-    DEFERRED.with(|d| d.replace(false))
+    take_deferred_state().is_active()
 }
 
-/// This thread's optional-deferral flag, as [`save`] took it.
-pub struct Saved(bool);
+/// Return and clear the optional-deferral state, including the reader's last progress.
+pub fn take_deferred_state() -> Deferred {
+    DEFERRED.with(|d| d.replace(Deferred::INACTIVE))
+}
 
-/// Takes the optional-deferral flag, leaving it clear, so the code that runs next tells its own
+/// This thread's optional-deferral state, as [`save`] took it.
+pub struct Saved(Deferred);
+
+/// Takes the optional-deferral state, leaving it clear, so the code that runs next tells its own
 /// deferrals from earlier ones; [`restore`] puts it back.
 pub fn save() -> Saved {
-    Saved(DEFERRED.with(|d| d.replace(false)))
+    Saved(DEFERRED.with(|d| d.replace(Deferred::INACTIVE)))
 }
 
-/// Puts back the flag [`save`] took, replacing whatever is set now.
+/// Puts back the state [`save`] took, replacing whatever is set now.
 pub fn restore(saved: Saved) {
     DEFERRED.with(|d| d.set(saved.0));
 }

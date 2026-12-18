@@ -836,6 +836,12 @@ pub(crate) fn link_dialog_open(ctx: &egui::Context, instance: DialogId) -> bool 
     super::dialogs::host(ctx).with(|h| h.get::<LinkMedia>().is_some_and(|link| link.instance == instance))
 }
 
+/// Whether `item` is still listed in the open Link Media dialog instance `instance`: a retry for an
+/// item the user left offline in that dialog does not run.
+pub(crate) fn link_dialog_allows_item(ctx: &egui::Context, instance: DialogId, item: u64) -> bool {
+    super::dialogs::host(ctx).with(|h| h.get::<LinkMedia>().is_some_and(|link| link.instance == instance && !link.skipped.contains(&item)))
+}
+
 /// Relinks `params["item"]` to `path`, retrying through the guarded loading route without
 /// losing the open dialog: a deferred browser read is retried with the same file and dialog.
 fn relink_to(app: &mut FilmcraftApp, ctx: &egui::Context, mut params: Value, path: String, instance: DialogId) {

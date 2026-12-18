@@ -134,10 +134,13 @@ fn render_batch(
     let frames: Vec<Frame> = (f..end)
         .into_par_iter()
         .map(|fi| {
-            let _ = filmcraft_media::optional::take_deferred();
+            let earlier_pending = filmcraft_media::pending::save();
+            let earlier_optional = filmcraft_media::optional::save();
             let frame = pipe.frame_for_encoder(fi, sources, accepts_gpu);
             let required = filmcraft_media::pending::take();
             let optional = filmcraft_media::optional::take_deferred();
+            filmcraft_media::pending::restore(earlier_pending);
+            filmcraft_media::optional::restore(earlier_optional);
             let deferred = required || optional;
             if deferred {
                 pending.store(true, Ordering::Relaxed);

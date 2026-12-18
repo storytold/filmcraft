@@ -9,7 +9,7 @@
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -157,8 +157,9 @@ struct Shared {
     cv: Condvar,
     done: Mutex<Cache>,
     plans: Mutex<PlanCache>,
-    /// Frames cached from a provisional fallback while an optional neighbour is still loading.
-    provisional: Mutex<HashSet<FrameKey>>,
+    /// Bumped whenever fetched media bytes arrive, so provisional fallbacks are retried only
+    /// when a deferred read makes progress or settles.
+    data_generation: AtomicU64,
     /// Running jobs: key, cancel flag, prefetch, view.
     in_flight: Mutex<Vec<(FrameKey, Arc<std::sync::atomic::AtomicBool>, bool, u32)>>,
     /// Per-job timings, collected while profiling is on (benchmarks, `ui.inspect`).
@@ -403,6 +404,30 @@ impl filmcraft_render::SourceProvider for JobProvider {
     }
 }
 
+/// One cached frame image together with the publication token and whether it is provisional.
+#[derive(Clone)]
+pub struct FrameRead {
+    pub image: Arc<Rgba>,
+    pub token: u64,
+    pub provisional: bool,
+}
+
+/// One cached GPU plan together with the publication token and whether it is provisional.
+#[derive(Clone)]
+pub struct PlanRead {
+    pub plan: Arc<GpuPlan>,
+    pub token: u64,
+    pub provisional: bool,
+}
+
+/// Why a cached frame is provisional: the optional neighbour read deferred at `progress`, seen
+/// at `data_generation` of the frame server's media-data counter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Provisional {
+    progress: (Option<u64>, Option<u64>),
+    data_generation: u64,
+}
+
 /// A GPU frame plan with its layers' texel conversions already done (off the UI thread).
 pub struct GpuPlan {
     pub plan: filmcraft_render::plan::FramePlan,
@@ -417,10 +442,18 @@ impl GpuPlan {
     }
 }
 
+struct PlanEntry {
+    plan: Arc<GpuPlan>,
+    used: u64,
+    bytes: usize,
+    token: u64,
+    provisional: Option<Provisional>,
+}
+
 /// Finished plans, bounded by count and bytes (oldest use evicted first).
 #[derive(Default)]
 struct PlanCache {
-    map: HashMap<FrameKey, (Arc<GpuPlan>, u64, usize, u64)>,
+    map: HashMap<FrameKey, PlanEntry>,
     clock: u64,
     bytes: usize,
     generation: u64,
@@ -431,24 +464,33 @@ impl PlanCache {
     const BUDGET: usize = 1 << 30;
 
     fn get(&mut self, k: &FrameKey) -> Option<Arc<GpuPlan>> {
+        self.read(k).map(|r| r.plan)
+    }
+
+    fn read(&mut self, k: &FrameKey) -> Option<PlanRead> {
         self.clock += 1;
         let clock = self.clock;
-        self.map.get_mut(k).map(|(p, used, _, _)| {
-            *used = clock;
-            p.clone()
+        self.map.get_mut(k).map(|e| {
+            e.used = clock;
+            PlanRead { plan: e.plan.clone(), token: e.token, provisional: e.provisional.is_some() }
         })
     }
 
     fn insert(&mut self, k: FrameKey, p: GpuPlan) {
+        self.insert_entry(k, p, None);
+    }
+
+    fn insert_entry(&mut self, k: FrameKey, p: GpuPlan, provisional: Option<Provisional>) {
         self.clock += 1;
         self.generation += 1;
         let b = p.bytes();
         self.bytes += b;
-        if let Some((_, _, old, _)) = self.map.insert(k, (Arc::new(p), self.clock, b, self.generation)) {
-            self.bytes -= old;
+        let entry = PlanEntry { plan: Arc::new(p), used: self.clock, bytes: b, token: self.generation, provisional };
+        if let Some(old) = self.map.insert(k, entry) {
+            self.bytes -= old.bytes;
         }
         if self.map.len() > Self::MAX || self.bytes > Self::BUDGET {
-            let mut v: Vec<(u64, FrameKey, usize)> = self.map.iter().map(|(k, v)| (v.1, *k, v.2)).collect();
+            let mut v: Vec<(u64, FrameKey, usize)> = self.map.iter().map(|(k, v)| (v.used, *k, v.bytes)).collect();
             v.sort_unstable_by_key(|x| x.0);
             for (_, k, b) in v {
                 if self.map.len() <= Self::MAX && self.bytes <= Self::BUDGET {
@@ -458,6 +500,19 @@ impl PlanCache {
                 self.bytes -= b;
             }
         }
+    }
+
+    /// Publish a plan built with an optional neighbour still loading. While the read makes no
+    /// progress, keep the first fallback and its token in place.
+    fn insert_provisional(&mut self, k: FrameKey, p: GpuPlan, progress: (Option<u64>, Option<u64>), data_generation: u64) {
+        if let Some(entry) = self.map.get_mut(&k)
+            && let Some(old) = entry.provisional
+            && old.progress == progress
+        {
+            entry.provisional = Some(Provisional { data_generation, ..old });
+            return;
+        }
+        self.insert_entry(k, p, Some(Provisional { progress, data_generation }));
     }
 }
 
@@ -543,8 +598,15 @@ impl Playing {
     }
 }
 
+struct ImageEntry {
+    image: Arc<Rgba>,
+    used: u64,
+    token: u64,
+    provisional: Option<Provisional>,
+}
+
 struct Cache {
-    map: HashMap<FrameKey, (Arc<Rgba>, u64, u64)>,
+    map: HashMap<FrameKey, ImageEntry>,
     bytes: usize,
     budget: usize,
     clock: u64,
@@ -562,13 +624,31 @@ struct Cache {
 
 impl Cache {
     fn insert(&mut self, k: FrameKey, v: Arc<Rgba>) {
+        self.insert_entry(k, v, None);
+    }
+
+    fn insert_entry(&mut self, k: FrameKey, v: Arc<Rgba>, provisional: Option<Provisional>) {
         self.clock += 1;
         self.generation += 1;
         self.bytes += v.px.len();
-        if let Some((old, _, _)) = self.map.insert(k, (v, self.clock, self.generation)) {
-            self.bytes -= old.px.len();
+        let entry = ImageEntry { image: v, used: self.clock, token: self.generation, provisional };
+        if let Some(old) = self.map.insert(k, entry) {
+            self.bytes -= old.image.px.len();
         }
         self.evict();
+    }
+
+    /// Publish an image drawn with an optional neighbour still loading. While the read makes no
+    /// progress, keep the first fallback and its token in place.
+    fn insert_provisional(&mut self, k: FrameKey, v: Arc<Rgba>, progress: (Option<u64>, Option<u64>), data_generation: u64) {
+        if let Some(entry) = self.map.get_mut(&k)
+            && let Some(old) = entry.provisional
+            && old.progress == progress
+        {
+            entry.provisional = Some(Provisional { data_generation, ..old });
+            return;
+        }
+        self.insert_entry(k, v, Some(Provisional { progress, data_generation }));
     }
 
     /// Back down to 80% of the budget, oldest first, once past it; the frames on screen are kept
@@ -582,10 +662,10 @@ impl Cache {
             protected.extend(p.kept(self.map.keys()));
         }
         protected.extend(self.stand_ins());
-        let kept: usize = protected.iter().filter_map(|k| self.map.get(k)).map(|(v, _, _)| v.px.len()).sum();
+        let kept: usize = protected.iter().filter_map(|k| self.map.get(k)).map(|e| e.image.px.len()).sum();
         if self.bytes > self.budget + kept {
             let mut all: Vec<(u64, FrameKey, usize)> =
-                self.map.iter().filter(|(k, _)| !protected.contains(k)).map(|(k, (v, s, _))| (*s, *k, v.px.len())).collect();
+                self.map.iter().filter(|(k, _)| !protected.contains(k)).map(|(k, e)| (e.used, *k, e.image.px.len())).collect();
             all.sort_unstable_by_key(|x| x.0);
             for (_, k, b) in all {
                 if self.bytes <= self.budget * 8 / 10 + kept {
@@ -606,7 +686,7 @@ impl Cache {
         let picture = |k: &FrameKey| (k.target, k.size, k.draft);
         let ready: Vec<_> = self.on_screen.iter().filter(|k| self.map.contains_key(k)).map(picture).collect();
         let waiting: HashSet<_> = self.on_screen.iter().map(picture).filter(|p| !ready.contains(p)).collect();
-        let newest = |p: &_| self.map.iter().filter(|(k, _)| picture(k) == *p).max_by_key(|(k, (_, clock, _))| (k.revision, *clock)).map(|(k, _)| *k);
+        let newest = |p: &_| self.map.iter().filter(|(k, _)| picture(k) == *p).max_by_key(|(k, e)| (k.revision, e.used)).map(|(k, _)| *k);
         waiting.iter().filter_map(newest).collect()
     }
 
@@ -829,7 +909,7 @@ impl FrameServer {
         let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
         c.budget = bytes.max(16 << 20);
         if c.bytes > c.budget
-            && let Some((k, v)) = c.map.iter().next().map(|(k, (v, _, _))| (*k, v.clone()))
+            && let Some((k, v)) = c.map.iter().next().map(|(k, e)| (*k, e.image.clone()))
         {
             // re-inserting an entry runs the eviction pass
             c.insert(k, v);
@@ -859,7 +939,7 @@ impl FrameServer {
                 playing: VecDeque::new(),
             }),
             plans: Mutex::new(PlanCache::default()),
-            provisional: Mutex::new(HashSet::new()),
+            data_generation: AtomicU64::new(0),
             in_flight: Mutex::new(Vec::new()),
             profiling: AtomicBool::new(false),
             records: Mutex::new(Vec::new()),
@@ -942,23 +1022,32 @@ impl FrameServer {
         (n, b, p.map.len(), p.bytes)
     }
 
-    pub fn get(&self, k: &FrameKey) -> Option<Arc<Rgba>> {
+    /// The cached image for `k`, with its publication token and provisional flag from one read.
+    pub fn read(&self, k: &FrameKey) -> Option<FrameRead> {
         let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
         c.clock += 1;
         let clock = c.clock;
-        c.map.get_mut(k).map(|(v, s, _)| {
-            *s = clock;
-            v.clone()
+        c.map.get_mut(k).map(|e| {
+            e.used = clock;
+            FrameRead { image: e.image.clone(), token: e.token, provisional: e.provisional.is_some() }
         })
+    }
+
+    pub fn get(&self, k: &FrameKey) -> Option<Arc<Rgba>> {
+        self.read(k).map(|r| r.image)
     }
 
     /// Identity of the cached result for `k`: it changes when a final result replaces a
     /// provisional one with the same key.
     pub fn result_token(&self, k: &FrameKey) -> Option<u64> {
         match k.target {
-            Target::SequencePlan(..) => self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.get(k).map(|(_, _, _, token)| *token),
-            _ => self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).map.get(k).map(|(_, _, token)| *token),
+            Target::SequencePlan(..) => self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.get(k).map(|e| e.token),
+            _ => self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).map.get(k).map(|e| e.token),
         }
+    }
+
+    pub fn get_plan_read(&self, k: &FrameKey) -> Option<PlanRead> {
+        self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).read(k)
     }
 
     pub fn get_plan(&self, k: &FrameKey) -> Option<Arc<GpuPlan>> {
@@ -967,23 +1056,43 @@ impl FrameServer {
 
     /// Whether the exact frame (image or plan) is ready as a final result, not a provisional one.
     pub fn is_ready(&self, k: &FrameKey) -> bool {
-        if self.shared.provisional.lock().unwrap_or_else(PoisonError::into_inner).contains(k) {
-            return false;
-        }
         match k.target {
-            Target::SequencePlan(..) => self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(k),
-            _ => self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(k),
+            Target::SequencePlan(..) => self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.get(k).is_some_and(|e| e.provisional.is_none()),
+            _ => self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).map.get(k).is_some_and(|e| e.provisional.is_none()),
         }
     }
 
     /// Nearest cached plan at or before `frame`.
     /// The plan of `key`'s frame, else of the nearest frame within `back` (see [`Lookback`]).
     pub fn nearest_plan(&self, key: FrameKey, back: Lookback) -> Option<(FrameKey, Arc<GpuPlan>)> {
+        self.nearest_plan_read(key, back).map(|(k, read)| (k, read.plan))
+    }
+
+    /// [`Self::nearest_plan`], with each plan's publication token and provisional flag from the
+    /// same cache read.
+    pub fn nearest_plan_read(&self, key: FrameKey, back: Lookback) -> Option<(FrameKey, PlanRead)> {
         let mut g = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
         std::iter::once(key.frame).chain(back.frames_before(key.frame)).find_map(|frame| {
             let k = FrameKey { frame, ..key };
-            g.get(&k).map(|p| (k, p))
+            g.read(&k).map(|p| (k, p))
         })
+    }
+
+    /// The nearest cached image for `target` at or before `frame` within `max_back` frames, with
+    /// its publication token and provisional flag from one read.
+    pub fn nearest_read(&self, target: Target, frame: i64, size: u32, revision: u64, max_back: i64) -> Option<(FrameKey, FrameRead)> {
+        for d in 0..=max_back {
+            let k = FrameKey { target, frame: frame - d, size, revision, draft: false };
+            if let Some(read) = self.read(&k) {
+                return Some((k, read));
+            }
+        }
+        None
+    }
+
+    /// A media fetch made progress or settled: provisional fallbacks become eligible to retry.
+    pub fn media_data_arrived(&self) {
+        self.shared.data_generation.fetch_add(1, Ordering::Release);
     }
 
     /// While playing: the cached frame closest to `key.frame` on the side already played (within
@@ -1059,7 +1168,7 @@ impl FrameServer {
     fn request_job(&self, request: FrameRequest<'_>) {
         let FrameRequest { key, time, scale, project, priority: prio, prefetch, scrub, mut catch_up, view, shown } = request;
         let hit = || self.shared.stats.lock().unwrap_or_else(PoisonError::into_inner).request_hits += 1;
-        let provisional = self.shared.provisional.lock().unwrap_or_else(PoisonError::into_inner).contains(&key);
+        let data_generation = self.shared.data_generation.load(Ordering::Acquire);
         let cached = {
             let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
             c.drop_stopped(Instant::now());
@@ -1069,9 +1178,17 @@ impl FrameServer {
             if shown && !prefetch {
                 c.show(key);
             }
-            !provisional && c.map.contains_key(&key)
+            c.map.get(&key).is_some_and(|e| e.provisional.is_none_or(|p| p.data_generation == data_generation))
         };
-        let cached = cached || (!provisional && self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key));
+        let cached = cached
+            || self
+                .shared
+                .plans
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .map
+                .get(&key)
+                .is_some_and(|e| e.provisional.is_none_or(|p| p.data_generation == data_generation));
         if cached && !scrub {
             hit();
             return;
@@ -1342,6 +1459,30 @@ impl FrameServer {
         None
     }
 
+    /// Whether `key` already has a provisional result waiting for the same pending media data:
+    /// the job is retried when fetched data arrives, not on every polling pass.
+    fn awaiting_media_data(&self, key: &FrameKey) -> bool {
+        let data_generation = self.shared.data_generation.load(Ordering::Acquire);
+        match key.target {
+            Target::SequencePlan(..) => self
+                .shared
+                .plans
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .map
+                .get(key)
+                .is_some_and(|e| e.provisional.is_some_and(|p| p.data_generation == data_generation)),
+            _ => self
+                .shared
+                .done
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .map
+                .get(key)
+                .is_some_and(|e| e.provisional.is_some_and(|p| p.data_generation == data_generation)),
+        }
+    }
+
     /// On the web only the UI pass drains the queue. Sleep until the thumbnail
     /// deadline if every queued job is deferred, but keep polling loading media.
     pub(crate) fn pump_delay(&self) -> Option<Duration> {
@@ -1376,7 +1517,7 @@ impl FrameServer {
             claim_job(&self.shared, &job);
             if run_job(&self.shared, &job, &self.pool, &self.services, &self.previews) {
                 done += 1;
-            } else {
+            } else if !self.awaiting_media_data(&job.key) {
                 retry.push(job);
             }
             if t0.elapsed() >= budget {
@@ -1595,36 +1736,36 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         // it provisionally so the monitor can show it, and replace it when the
                         // neighbour arrives.
                         loading = filmcraft_media::pending::take();
-                        let optional = filmcraft_media::optional::take_deferred();
+                        let optional = filmcraft_media::optional::take_deferred_state();
                         if !loading && !job.cancel.load(Ordering::Relaxed) {
                             // Convert texels for upload here, not on the UI thread when the frame is shown.
                             let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
                             if !job.cancel.load(Ordering::Relaxed) {
-                                sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
-                                let mut provisional = sh.provisional.lock().unwrap_or_else(PoisonError::into_inner);
-                                if optional {
-                                    provisional.insert(job.key);
+                                let data_generation = sh.data_generation.load(Ordering::Acquire);
+                                let mut plans = sh.plans.lock().unwrap_or_else(PoisonError::into_inner);
+                                if optional.is_active() {
+                                    plans.insert_provisional(job.key, GpuPlan { plan, prepared }, optional.progress(), data_generation);
                                 } else {
-                                    provisional.remove(&job.key);
+                                    plans.insert(job.key, GpuPlan { plan, prepared });
                                 }
                             }
-                            loading = optional;
+                            loading = optional.is_active();
                         }
                         pv
                     } else {
                         let result = render_job(job, pool, services, previews);
                         loading = filmcraft_media::pending::take();
-                        let optional = filmcraft_media::optional::take_deferred();
+                        let optional = filmcraft_media::optional::take_deferred_state();
                         let Some((img, pv)) = result else { return false };
                         if !loading && !job.cancel.load(Ordering::Relaxed) {
-                            sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, Arc::new(img));
-                            let mut provisional = sh.provisional.lock().unwrap_or_else(PoisonError::into_inner);
-                            if optional {
-                                provisional.insert(job.key);
+                            let data_generation = sh.data_generation.load(Ordering::Acquire);
+                            let mut done = sh.done.lock().unwrap_or_else(PoisonError::into_inner);
+                            if optional.is_active() {
+                                done.insert_provisional(job.key, Arc::new(img), optional.progress(), data_generation);
                             } else {
-                                provisional.remove(&job.key);
+                                done.insert(job.key, Arc::new(img));
                             }
-                            loading = optional;
+                            loading = optional.is_active();
                         }
                         pv
                     }

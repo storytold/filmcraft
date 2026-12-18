@@ -6,20 +6,33 @@ impl FilmcraftApp {
     /// Upload a rendered frame into a named texture (only when the key changed), opaque: the
     /// picture over black.
     pub fn texture_for(&mut self, ctx: &egui::Context, name: &str, key: FrameKey, img: &frames::Rgba) -> egui::TextureId {
-        self.upload_frame(ctx, name, key, img, false)
+        self.upload_frame(ctx, name, key, img, false, None)
     }
 
     /// Like [`Self::texture_for`], keeping the frame's alpha, so what is painted under the
     /// texture (the monitors' Transparency Grid) shows through its transparent areas.
     pub fn texture_with_alpha(&mut self, ctx: &egui::Context, name: &str, key: FrameKey, img: &frames::Rgba) -> egui::TextureId {
-        self.upload_frame(ctx, name, key, img, true)
+        self.upload_frame(ctx, name, key, img, true, None)
+    }
+
+    /// Upload a frame from one cache read, using its own publication token and provisional flag
+    /// so the texture can never be stamped with a newer result's token.
+    pub fn texture_for_read(&mut self, ctx: &egui::Context, name: &str, key: FrameKey, read: &frames::FrameRead, alpha: bool) -> egui::TextureId {
+        self.upload_frame(ctx, name, key, &read.image, alpha, Some((Some(read.token), read.provisional)))
     }
 
     /// Fetch or create the named texture and upload only when `key` changed; `alpha` selects
     /// transparent or opaque conversion. Returns the texture's stable id.
-    fn upload_frame(&mut self, ctx: &egui::Context, name: &str, key: FrameKey, img: &frames::Rgba, alpha: bool) -> egui::TextureId {
-        let token = self.frames.result_token(&key);
-        let provisional = !self.frames.is_ready(&key);
+    fn upload_frame(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+        key: FrameKey,
+        img: &frames::Rgba,
+        alpha: bool,
+        meta: Option<(Option<u64>, bool)>,
+    ) -> egui::TextureId {
+        let (token, provisional) = meta.unwrap_or_else(|| (self.frames.result_token(&key), !self.frames.is_ready(&key)));
         let image = || img.color_image(alpha);
         if let Some((k, t, p, tex)) = self.textures.get_mut(name) {
             if *k != key || *t != token {
@@ -45,8 +58,31 @@ impl FilmcraftApp {
         img: &frames::Rgba,
         map: impl FnOnce(&frames::Rgba) -> frames::Rgba,
     ) -> egui::TextureId {
-        let token = self.frames.result_token(&key);
-        let provisional = !self.frames.is_ready(&key);
+        self.upload_mapped(ctx, name, key, img, map, None)
+    }
+
+    /// [`Self::texture_for_mapped`] from one cache read, with its own token and provisional flag.
+    pub fn texture_for_read_mapped(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+        key: FrameKey,
+        read: &frames::FrameRead,
+        map: impl FnOnce(&frames::Rgba) -> frames::Rgba,
+    ) -> egui::TextureId {
+        self.upload_mapped(ctx, name, key, &read.image, map, Some((Some(read.token), read.provisional)))
+    }
+
+    fn upload_mapped(
+        &mut self,
+        ctx: &egui::Context,
+        name: &str,
+        key: FrameKey,
+        img: &frames::Rgba,
+        map: impl FnOnce(&frames::Rgba) -> frames::Rgba,
+        meta: Option<(Option<u64>, bool)>,
+    ) -> egui::TextureId {
+        let (token, provisional) = meta.unwrap_or_else(|| (self.frames.result_token(&key), !self.frames.is_ready(&key)));
         if let Some((k, t, p, tex)) = self.textures.get_mut(name) {
             if *k != key || *t != token {
                 let m = map(img);
@@ -132,11 +168,11 @@ impl FilmcraftApp {
             return self.thumbnail_stale(ctx, &name);
         }
         if (!uploaded_provisional || self.frames.is_ready(&key))
-            && let Some(img) = self.frames.get(&key)
+            && let Some(read) = self.frames.read(&key)
         {
-            let id = self.texture_for(ctx, &name, key, &img);
+            let id = self.texture_for_read(ctx, &name, key, &read, false);
             self.thumb_touched(ctx, &name);
-            return Some((id, egui::vec2(img.w as f32, img.h as f32)));
+            return Some((id, egui::vec2(read.image.w as f32, read.image.h as f32)));
         }
         let scale = width as f32 / src_w.max(1) as f32;
         if let Some(wait) = self.frames.thumbnail_wait() {
