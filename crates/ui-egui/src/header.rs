@@ -104,7 +104,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) {
                 .automation_key("header.home")
                 .show(ui);
             if clicked(&house) {
-                app.ui.mode = Mode::Home;
+                app.set_mode(Mode::Home);
             }
             let current = MODES.iter().position(|mode| *mode == app.ui.mode);
             // The mode tabs are as wide as their titles, so the menus follow them and the title

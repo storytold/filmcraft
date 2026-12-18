@@ -375,4 +375,17 @@ mod caption_focus_lifecycle_tests {
 
         assert!(app.ui.caption_text_focus.is_none(), "workspace layout replacement cancels the hidden request");
     }
+
+    #[test]
+    fn closing_to_home_cancels_caption_focus_at_the_mode_transition() {
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default());
+        app.ui.mode = Mode::Edit;
+        app.show_panel(PanelKind::Text);
+        pending(&mut app);
+
+        app.show_home_without_project();
+
+        assert_eq!(app.ui.mode, Mode::Home);
+        assert!(app.ui.caption_text_focus.is_none(), "the close-to-Home route cancels before the next frame");
+    }
 }
