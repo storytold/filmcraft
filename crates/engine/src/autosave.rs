@@ -728,6 +728,16 @@ pub fn scan_candidates(data_dir: &Path, skip: Option<&Path>) -> Vec<RecoveryCand
             log_io("remove empty recovery dir", fs::remove_dir_all(&dir));
             continue;
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if e.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
+                log_io(
+                    "restrict stale recovery dir permissions",
+                    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)),
+                );
+            }
+        }
         // Keep the snapshot even when session.json is missing or unreadable: the project
         // is still recoverable. Meta fields fall back to defaults.
         let meta = read_meta(&dir.join(META)).unwrap_or_default();
@@ -745,6 +755,25 @@ fn publish_pointer(path: &Path, pointer: &[u8], confirm: impl FnOnce() -> io::Re
     filmcraft_format::atomic_write_no_follow(path, pointer)?;
     // A rename alone cannot authorize deleting the last recoverable generation.
     confirm()
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn scan_candidates_tightens_stale_session_dir_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let data_dir = temp.path();
+    let root = recovery_root(data_dir);
+    let session = root.join("legacy-session");
+    fs::create_dir_all(&session).unwrap();
+    fs::write(session.join(SNAPSHOT), b"{}").unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&session, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let candidates = scan_candidates(data_dir, None);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(fs::metadata(&session).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o755);
 }
 
 #[cfg(all(test, unix))]
