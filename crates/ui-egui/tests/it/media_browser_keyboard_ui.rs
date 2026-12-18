@@ -1,7 +1,7 @@
 //! Keyboard selection and Open In Source for the Media Browser's selected entry.
 
 use crate::support::{Drive, Launch, builder, driver, in_browser_dir, with_snapshots};
-use egui_kittest::kittest::{NodeT, Queryable};
+use egui_kittest::kittest::Queryable;
 use filmcraft_engine::Session;
 use serde_json::json;
 
@@ -45,7 +45,7 @@ fn media_browser_keyboard_selection_opens_and_imports_once() {
         }
         d.key("ArrowDown");
     }
-    assert_eq!(d.app().session.browser.selection, [media.clone()], "the keyboard selects the visible media entry");
+    assert_eq!(d.app().session.browser.selection.as_slice(), std::slice::from_ref(&media), "the keyboard selects the visible media entry");
     assert!(d.app().session.project.items.is_empty(), "selection alone does not import");
 
     d.key("Shift+O");
