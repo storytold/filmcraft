@@ -194,9 +194,14 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             }
         }
         (ParamKind::Choice(options), ParamValue::Choice(v)) => {
-            let selected = choice_selected(options, *v, &pd.default, effect_name.as_deref(), &pd.id);
-            let entries: Vec<_> =
-                options.iter().enumerate().map(|(i, name)| Entry::new(i as u32, crate::i18n::t(name).to_owned()).key(format!("option.{i}"))).collect();
+            let invalid_clip_level = effect_name.as_deref() == Some("video_limiter") && pd.id == "clip_level" && (*v as usize) >= options.len();
+            let selected = if invalid_clip_level { *v } else { choice_selected(options, *v, &pd.default, effect_name.as_deref(), &pd.id) };
+            let entries: Vec<_> = options
+                .iter()
+                .enumerate()
+                .map(|(i, name)| Entry::new(i as u32, crate::i18n::t(name).to_owned()).key(format!("option.{i}")))
+                .chain(invalid_clip_level.then(|| Entry::new(*v, format!("{} IRE (invalid)", 100u64 + u64::from(*v))).key(format!("option.{}", *v))))
+                .collect();
             let events = Select::new(label, Bind::given(selected), &entries)
                 .look(craft::ui::pickers::SelectLook::Fitted)
                 .sizing(Sizing::Content)

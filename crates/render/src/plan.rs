@@ -599,7 +599,9 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         }
         return true;
     }
-    if let Some(chain) = gpu_chain(project, item, opts) {
+    if seq.settings.color.is_plain()
+        && let Some(chain) = gpu_chain(project, item, opts)
+    {
         // A deinterlaced clip is read at full resolution: a proxy has half the rows, and its fields are
         // gone. With the original missing the monitors show the proxy as it is, without the stage.
         let Some((src, stage)) = crate::clip_source(project, seq, item, t, sources) else { return false };

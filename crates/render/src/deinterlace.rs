@@ -612,6 +612,17 @@ fn neighbours_of<T>(data: &[T], g: Geo, y: usize) -> (&[T], &[T]) {
     }
 }
 
+/// The row indices of the neighbours above and below row `y`, with a missing one standing for the
+/// other.
+fn neighbour_rows(y: usize, h: usize) -> (usize, usize) {
+    match (y.checked_sub(1), (y + 1 < h).then_some(y + 1)) {
+        (Some(a), Some(b)) => (a, b),
+        (Some(a), None) => (a, a),
+        (None, Some(b)) => (b, b),
+        (None, None) => (y, y),
+    }
+}
+
 /// The value Edge Interpolation gives channel `c` of pixel `x`, between the rows `a` (above) and `b`
 /// (below).
 fn edge_value<T: Sample>(a: &[T], b: &[T], g: Geo, x: usize, c: usize, shift: isize) -> f32 {
@@ -623,27 +634,57 @@ fn edge_value<T: Sample>(a: &[T], b: &[T], g: Geo, x: usize, c: usize, shift: is
 }
 
 /// The shift of the edge through pixel `x` between rows `a` and `b`: the one with the least summed
-/// difference over three columns; a tie keeps the vertical, then the smaller shift.
-fn edge_shift<T: Sample>(a: &[T], b: &[T], g: Geo, x: usize) -> isize {
-    let col = |i: isize| i.clamp(0, g.w as isize - 1) as usize * g.ch;
-    let cost = |d: isize| -> f32 {
+/// difference over three columns; a tie keeps the vertical, then the smaller shift. `cost` scores
+/// one pair of source columns `(upper, lower)`.
+fn edge_shift_with<T: Sample>(a: &[T], b: &[T], g: Geo, x: usize, cost: impl Fn(usize, usize) -> f32) -> isize {
+    let col = |i: isize| i.clamp(0, g.w as isize - 1) as usize;
+    let score = |d: isize| -> f32 {
         (-1..=1isize)
             .map(|k| {
                 let (xa, xb) = (col(x as isize + k + d), col(x as isize + k - d));
-                (0..g.cost_ch).map(|c| (a[xa + c].get() - b[xb + c].get()).abs()).sum::<f32>()
+                cost(xa, xb)
             })
             .sum()
     };
-    let mut best = (cost(0), 0isize);
+    let mut best = (score(0), 0isize);
     for m in 1..=g.reach as isize {
         for d in [-m, m] {
-            let c = cost(d);
+            let c = score(d);
             if c < best.0 {
                 best = (c, d);
             }
         }
     }
     best.1
+}
+
+/// The edge shift of an opaque (or non-straight) plane: raw colour differences only.
+fn edge_shift<T: Sample>(a: &[T], b: &[T], g: Geo, x: usize) -> isize {
+    edge_shift_with(a, b, g, x, |xa, xb| {
+        let (ia, ib) = (xa * g.ch, xb * g.ch);
+        (0..g.cost_ch).map(|c| (a[ia + c].get() - b[ib + c].get()).abs()).sum::<f32>()
+    })
+}
+
+/// The edge shift of straight-alpha RGBA: hidden colour (alpha 0) contributes nothing, colour is
+/// compared premultiplied by alpha, and the alpha matte itself counts as a difference.
+fn edge_shift_straight<T: Sample>(a: &[T], b: &[T], g: Geo, x: usize) -> isize {
+    edge_shift_with(a, b, g, x, |xa, xb| {
+        let (ia, ib) = (xa * g.ch, xb * g.ch);
+        let (aa, ab) = (a[ia + 3].get() / g.max, b[ib + 3].get() / g.max);
+        let alpha = (a[ia + 3].get() - b[ib + 3].get()).abs();
+        alpha + (0..g.cost_ch).map(|c| (a[ia + c].get() * aa - b[ib + c].get() * ab).abs()).sum::<f32>()
+    })
+}
+
+/// The edge shift of a straight-alpha planar colour plane, with the alpha matte on the same grid.
+fn edge_shift_alpha<T: Sample>(a: &[T], b: &[T], g: Geo, ar: &[f32], br: &[f32], x: usize) -> isize {
+    edge_shift_with(a, b, g, x, |xa, xb| {
+        let (ia, ib) = (xa * g.ch, xb * g.ch);
+        let (aa, ab) = (ar[xa] / g.max, br[xb] / g.max);
+        let alpha = (ar[xa] - br[xb]).abs();
+        alpha + (0..g.cost_ch).map(|c| (a[ia + c].get() * aa - b[ib + c].get() * ab).abs()).sum::<f32>()
+    })
 }
 
 /// The plane with its missing rows (those not of the field `keep`) rebuilt. `alpha`: Motion Adaptive's
@@ -773,7 +814,7 @@ fn rebuild_straight<T: Sample>(planes: &Planes<'_, T>, g: Geo, mode: Mode, keep:
                         }
                         continue;
                     }
-                    let d = edge_shift(a, b, g, x);
+                    let d = edge_shift_straight(a, b, g, x);
                     let (xa, xb) = (col(x as isize + d), col(x as isize - d));
                     let mut e = mix(&[(load(a, xa), 0.5), (load(b, xb), 0.5)]);
                     let (mid_a, mid_b) = (load(a, x), load(b, x));
@@ -1113,18 +1154,10 @@ fn rebuild_alpha_aware<T: Sample>(
         return out;
     }
     let cur = planes.cur;
-    let neighbour_rows = |y: usize| -> (usize, usize) {
-        match (y.checked_sub(1), (y + 1 < g.h).then_some(y + 1)) {
-            (Some(a), Some(b)) => (a, b),
-            (Some(a), None) => (a, a),
-            (None, Some(b)) => (b, b),
-            (None, None) => (y, y),
-        }
-    };
     out.par_chunks_mut(rl).enumerate().for_each(|(y, row)| {
         let src = &cur[y * rl..(y + 1) * rl];
         let yr = &alpha[y * g.w..(y + 1) * g.w];
-        let (ya, yb) = neighbour_rows(y);
+        let (ya, yb) = neighbour_rows(y, g.h);
         let mut ar = &alpha[ya * g.w..(ya + 1) * g.w];
         let mut br = &alpha[yb * g.w..(yb + 1) * g.w];
         if mode == Mode::Blend {
@@ -1165,7 +1198,7 @@ fn rebuild_alpha_aware<T: Sample>(
                         row[x] = T::put(src_value, g.max);
                         continue;
                     }
-                    let d = shifts.and_then(|s| s.get(y * g.w + x)).copied().unwrap_or_else(|| edge_shift(a, b, g, x));
+                    let d = shifts.and_then(|s| s.get(y * g.w + x)).copied().unwrap_or_else(|| edge_shift_alpha(a, b, g, ar, br, x));
                     let (xa, xb) = (col(x as isize + d), col(x as isize - d));
                     let raw = mix_yuv(&[(a[xa].get(), ar[xa], 0.5), (b[xb].get(), br[xb], 0.5)], neutral);
                     let e = if ar[x] > 0.0 && br[x] > 0.0 {
@@ -1216,6 +1249,10 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
     }
     let plane = |i: usize| Planes { cur: input.planes[i].as_slice(), prev: sized_plane(&input.prev, i, geos[i]), next: sized_plane(&input.next, i, geos[i]) };
     let mode = mode_of(s);
+    let opaque = input.alpha.as_ref().is_some_and(|a| a.iter().all(|v| v.get() >= max));
+    let use_alpha = input.alpha.is_some() && !opaque;
+    let alpha_full: Option<Vec<f32>> = input.alpha.as_ref().filter(|_| use_alpha).map(|a| a.iter().map(|v| v.get()).collect());
+    let luma_alpha = alpha_full.as_deref();
     // One edge footprint per missing luma sample, shared by colour and alpha on that grid.
     let luma_shifts: Option<Vec<isize>> = matches!(mode, Mode::Edge | Mode::Adaptive).then(|| {
         let p = plane(0);
@@ -1225,8 +1262,13 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
                 return;
             }
             let (a, b) = neighbours_of(p.cur, luma, y);
+            let (ya, yb) = neighbour_rows(y, luma.h);
+            let (ar, br) = match luma_alpha {
+                Some(alpha) => (&alpha[ya * w..(ya + 1) * w], &alpha[yb * w..(yb + 1) * w]),
+                None => (&[][..], &[][..]),
+            };
             for (x, o) in row.iter_mut().enumerate() {
-                *o = edge_shift(a, b, luma, x);
+                *o = if luma_alpha.is_some() { edge_shift_alpha(a, b, luma, ar, br, x) } else { edge_shift(a, b, luma, x) };
             }
         });
         out
@@ -1261,9 +1303,6 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
     } else {
         (None, None, None)
     };
-    let opaque = input.alpha.as_ref().is_some_and(|a| a.iter().all(|v| v.get() >= max));
-    let use_alpha = input.alpha.is_some() && !opaque;
-    let alpha_full: Option<Vec<f32>> = input.alpha.as_ref().filter(|_| use_alpha).map(|a| a.iter().map(|v| v.get()).collect());
     let chroma_alpha: Option<Vec<f32>> = alpha_full.as_ref().filter(|_| shifts != (0, 0)).map(|a| resampled_alpha(a, (w, h), (cw, ch), shifts));
     let alpha_luma = if use_alpha { alpha_full.as_deref() } else { None };
     let alpha_chroma = if !use_alpha {

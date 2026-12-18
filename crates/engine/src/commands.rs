@@ -1229,6 +1229,12 @@ fn import_completion_live(s: &Session, part: &Value) -> bool {
         if d.get("sequence").and_then(Value::as_u64).is_some_and(|id| !seq_exists(ItemId(id))) {
             return false;
         }
+        if let Some(track) = d.get("track").and_then(Value::as_u64) {
+            let Some(seq) = d.get("sequence").and_then(Value::as_u64).and_then(|id| s.project.sequence(ItemId(id))) else { return false };
+            if seq.caption_track(TrackId(track)).is_none() {
+                return false;
+            }
+        }
         if d.get("items").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64).any(|id| !exists(ItemId(id))) {
             return false;
         }

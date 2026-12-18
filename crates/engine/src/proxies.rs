@@ -486,17 +486,18 @@ fn attach_partial(s: &mut Session, originals: &[(ItemId, String)], paths: &[Stri
         match candidate {
             Ok(f) => {
                 let path = &paths[f];
-                if let Err(error) = check_proxy(s, *item, path, None) {
+                match check_proxy(s, *item, path, None) {
+                    ProxyCheck::Ready => {
+                        used[f] = true;
+                        pairs.push((*item, path.clone()));
+                    }
                     // A header still being fetched must fail the whole batch before anything is
                     // committed, so the loading-retry route runs this batch again once it is there.
                     // Ordinary unmatched or invalid picks stay skipped.
-                    if error.to_string().contains(crate::media_pool::STILL_LOADING) {
-                        return Err(error);
+                    ProxyCheck::Deferred(deferred) => return Err(EngineError::Other(format!("{deferred}: {}", crate::media_pool::STILL_LOADING))),
+                    ProxyCheck::Failed(error) => {
+                        skipped.push(json!({"item":item.0, "source":source, "path":path, "reason":error.to_string()}));
                     }
-                    skipped.push(json!({"item":item.0, "source":source, "path":path, "reason":error.to_string()}));
-                } else {
-                    used[f] = true;
-                    pairs.push((*item, path.clone()));
                 }
             }
             Err(reason) => skipped.push(json!({"item":item.0, "source":source, "reason":reason})),
@@ -765,19 +766,34 @@ pub(crate) fn unchanged_since_start(p: &Project, out: &JobOutput, started: &[(It
     now == *path && clip.info.duration == *dur && clip.original().is_some_and(|record| out.origin.describes(&record))
 }
 
+/// The outcome of checking a proxy file against its clip: valid, waiting for a header still being
+/// fetched (with its path), or a permanent error the batch may skip.
+enum ProxyCheck {
+    Ready,
+    Deferred(String),
+    Failed(EngineError),
+}
+
 /// Check a proxy file against its clip: duration within one frame, same frame rate.
 /// `source_duration`: the length a generated proxy has (the opened source's), when known; otherwise the clip's stored duration.
-fn check_proxy(s: &Session, item: ItemId, path: &str, source_duration: Option<Tick>) -> Result<()> {
-    let (clip, _, name) = media_path(&s.project, item).ok_or_else(|| bad("media.attachProxies", format!("item {} is not file media", item.0)))?;
+fn check_proxy(s: &Session, item: ItemId, path: &str, source_duration: Option<Tick>) -> ProxyCheck {
+    let Some((clip, _, name)) = media_path(&s.project, item) else {
+        return ProxyCheck::Failed(bad("media.attachProxies", format!("item {} is not file media", item.0)));
+    };
     let (src, deferred) = crate::media_pool::deferring(|| s.media.open_file(path, &*s.services).and_then(crate::dolby_vision::showable));
-    // A header still being fetched (the web build) is reported as such, with the pending flag left set:
-    // the caller runs the command again once the bytes are there.
-    let src = src.map_err(|e| EngineError::Other(if deferred { format!("{path}: {}", crate::media_pool::STILL_LOADING) } else { format!("{path}: {e}") }))?;
+    // A header still being fetched (the web build) is a typed deferral, with the pending flag left
+    // set: the caller runs the command again once the bytes are there. A permanent error whose
+    // message merely contains the loading text must stay skippable.
+    let src = match src {
+        Ok(src) => src,
+        Err(_) if deferred => return ProxyCheck::Deferred(path.to_owned()),
+        Err(e) => return ProxyCheck::Failed(EngineError::Other(format!("{path}: {e}"))),
+    };
     let pi = src.info();
     let fd = clip.info.frame_rate().frame_duration();
     let expected = source_duration.unwrap_or(clip.info.duration);
     if (pi.duration - expected).0.abs() > fd.0 {
-        return Err(EngineError::Other(format!(
+        return ProxyCheck::Failed(EngineError::Other(format!(
             "{}: the proxy is {:.3}s long but {name} is {:.3}s",
             Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             pi.duration.seconds(),
@@ -787,12 +803,12 @@ fn check_proxy(s: &Session, item: ItemId, path: &str, source_duration: Option<Ti
     if let (Some(a), Some(b)) = (&pi.video, &clip.info.video)
         && a.frame_rate != b.frame_rate
     {
-        return Err(EngineError::Other(format!("the proxy runs at {} fps but {name} at {} fps", a.frame_rate.label(), b.frame_rate.label())));
+        return ProxyCheck::Failed(EngineError::Other(format!("the proxy runs at {} fps but {name} at {} fps", a.frame_rate.label(), b.frame_rate.label())));
     }
     if pi.video.is_none() && clip.info.video.is_some() {
-        return Err(EngineError::Other("the proxy has no video".into()));
+        return ProxyCheck::Failed(EngineError::Other("the proxy has no video".into()));
     }
-    Ok(())
+    ProxyCheck::Ready
 }
 
 /// Attach proxies (checked unless `force`). One undo step. Each records its item's record of its
@@ -808,7 +824,11 @@ pub fn attach(s: &mut Session, pairs: &[(ItemId, String)], force: bool) -> Resul
 fn attach_checked(s: &mut Session, proxies: &[(ItemId, &str, Option<&JobOutput>)], force: bool) -> Result<Value> {
     if !force {
         for (i, p, made) in proxies {
-            check_proxy(s, *i, p, made.map(|o| o.duration))?;
+            match check_proxy(s, *i, p, made.map(|o| o.duration)) {
+                ProxyCheck::Ready => {}
+                ProxyCheck::Deferred(path) => return Err(EngineError::Other(format!("{path}: {}", crate::media_pool::STILL_LOADING))),
+                ProxyCheck::Failed(error) => return Err(error),
+            }
         }
     }
     // A proxy stands in for a file, so `force` does not attach one to an item that has none: the

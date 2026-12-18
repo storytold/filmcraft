@@ -100,7 +100,7 @@ impl FilmcraftApp {
     fn media_binding(&self, id: u64) -> Option<String> {
         let item = filmcraft_project::ItemId(id);
         self.session.project.item(item)?.as_media()?;
-        self.session.media.picture_key(&self.session.project, item).map(|key| key.to_string())
+        self.session.media.binding_key(&self.session.project, item).map(|key| key.to_string())
     }
 
     /// The original file path of project item `id`, for splitting a by-name proxy batch.

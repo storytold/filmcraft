@@ -494,6 +494,19 @@ impl MediaPool {
         Some(h.finish())
     }
 
+    /// A key of an item's media binding that does not depend on the global Toggle Proxies playback
+    /// mode: relinks, proxy replacements, and the item's removal change it, while switching playback
+    /// between original and proxy does not. Used by loading retries to reject a changed target.
+    pub fn binding_key(&self, p: &Arc<Project>, item: ItemId) -> Option<u64> {
+        let (owner, m, _) = p.resolve_media(item)?;
+        let mut h = DefaultHasher::new();
+        owner.hash(&mut h);
+        self.generation(owner).hash(&mut h);
+        self.content_hash(p, owner, m).hash(&mut h);
+        serde_json::to_vec(&(&m.proxy, &m.proxy_made_from)).unwrap_or_default().hash(&mut h);
+        Some(h.finish())
+    }
+
     /// The hash of `m`, `owner`'s clip in `p`, taken once per project snapshot: the views ask for
     /// the picture key of every item they show on every frame they draw, and it reads the whole
     /// clip.
