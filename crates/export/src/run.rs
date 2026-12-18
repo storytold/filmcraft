@@ -2,8 +2,8 @@ use super::format::{ExportSettings, Format};
 use super::output::{AudioWriter, Out, SharedBuf, write_output};
 use super::still_encode::encode_still_with;
 use super::{
-    Arc, ExportError, Exporter, FrameRate, IntoParallelIterator, ItemId, Ordering, ParallelIterator, PoisonError, Progress, Project, Report, Result,
-    SourceProvider, Step, Tick, TimeRange, Write, aac_out, audio_out, mp3_out, pcm, pipeline, stepped,
+    Arc, ExportError, Exporter, FrameRate, IndexedParallelIterator, IntoParallelIterator, ItemId, Ordering, ParallelIterator, PoisonError, Progress, Project,
+    Report, Result, SourceProvider, Step, Tick, TimeRange, Write, aac_out, audio_out, mp3_out, pcm, pipeline, stepped,
 };
 use filmcraft_project::marked_end;
 
@@ -273,10 +273,11 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                     if deferred.load(Ordering::Relaxed) {
                         return Err(ExportError::Io("media data is still loading; retry the export once it has loaded".into()));
                     }
-                    let written: Vec<Result<u64>> = (f..end)
+                    let written: Vec<Result<u64>> = frames
                         .into_par_iter()
-                        .zip(frames)
-                        .map(|(fi, rgba)| {
+                        .enumerate()
+                        .map(|(i, rgba)| {
+                            let fi = f + i as i64;
                             let data = encode_still_with(settings.format, rgba, w, h, settings.alpha, settings.quality, settings.exr_compression)?;
                             write_output(settings, &pcm::image_sequence_path(&settings.path, (fi - f0) as u64, count), data)
                         })
