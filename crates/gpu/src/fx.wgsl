@@ -55,6 +55,9 @@ const OP_BOKEH_BOOST: u32 = 33u;
 const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
+const OP_SPHERIZE: u32 = 37u;
+const OP_WAVE_WARP: u32 = 38u;
+const OP_CORNER_PIN: u32 = 39u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -755,6 +758,41 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
                 return sample_bilinear(pc.x - 2.0 * d * nrm.x, pc.y - 2.0 * d * nrm.y);
             }
             return ld(p);
+        }
+        case OP_SPHERIZE: {
+            let c = u.p0.xy; let r = u.p0.z;
+            let d = pc - c;
+            let n = length(d);
+            if r < 0.5 || n >= r || n < 1e-9 {
+                return ld(p);
+            }
+            let q = n / r;
+            let k = 1.0 - 0.5 * sqrt(1.0 - q * q);
+            return sample_bilinear(c.x + d.x * k, c.y + d.y * k);
+        }
+        case OP_WAVE_WARP: {
+            // aux: (sin, cos) of the argument's column part for each x, then of its row part
+            // (with the phase) for each y
+            let a = textureLoad(aux, vec2(p.x % 64, p.x / 64), 0);
+            let r = s.x + p.y;
+            let b = textureLoad(aux, vec2(r % 64, r / 64), 0);
+            let dir = u.p0.zw;
+            let off = u.p0.x * (a.x * b.y + a.y * b.x);
+            return sample_bilinear(pc.x - dir.y * off, pc.y + dir.x * off);
+        }
+        case OP_CORNER_PIN: {
+            // inverse map, row-major: p0 = m0..m3, p1 = m4..m7, p2.x = m8
+            let m0 = u.p0; let m1 = u.p1;
+            let q = m1.z * pc.x + m1.w * pc.y + u.p2.x;
+            if abs(q) < 1e-12 {
+                return vec4(0.0);
+            }
+            let uu = (m0.x * pc.x + m0.y * pc.y + m0.z) / q;
+            let vv = (m0.w * pc.x + m1.x * pc.y + m1.y) / q;
+            if uu < -1e-3 || vv < -1e-3 || uu > 1.0 + 1e-3 || vv > 1.0 + 1e-3 {
+                return vec4(0.0);
+            }
+            return sample_bilinear(uu * f32(s.x), vv * f32(s.y));
         }
         case OP_OFFSET: {
             let w = f32(s.x); let h = f32(s.y);
