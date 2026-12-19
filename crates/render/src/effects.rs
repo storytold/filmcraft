@@ -912,7 +912,8 @@ fn boxes_for_gauss(sigma: f32, n: usize) -> Vec<usize> {
         wl -= 1;
     }
     let wu = wl + 2;
-    let mideal = (12.0 * sigma * sigma - (n as i32 * wl * wl) as f32 - 4.0 * n as f32 * wl as f32 - 3.0 * n as f32) / (-4.0 * wl as f32 - 4.0);
+    let mideal =
+        (12.0 * sigma * sigma - (n as i64 * i64::from(wl) * i64::from(wl)) as f32 - 4.0 * n as f32 * wl as f32 - 3.0 * n as f32) / (-4.0 * wl as f32 - 4.0);
     let m = mideal.round() as i32;
     (0..n as i32).map(|i| (((if i < m { wl } else { wu }) - 1) / 2).max(0) as usize).collect()
 }
@@ -1141,6 +1142,16 @@ mod tests {
             apply(&mut img, &e, &cx());
             assert!(img.px.iter().all(|v| v.is_finite()), "{}", def.id);
         }
+    }
+
+    #[test]
+    fn large_color_key_feather_keeps_the_gaussian_variance() {
+        let sigma = (0.4 * 50.0 + 0.4) * 700.0;
+        let (radii, _) = gaussian_boxes(14_000, 32, sigma, 0.0);
+        // The variance of each box is r(r+1)/3. A wrapped width squared
+        // selects three wider boxes instead of the closest combination.
+        let variance = radii.iter().map(|&r| f64::from(r) * f64::from(r + 1) / 3.0).sum::<f64>();
+        assert!((variance.sqrt() - f64::from(sigma)).abs() < 0.25);
     }
 
     #[test]
