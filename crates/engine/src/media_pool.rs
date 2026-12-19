@@ -1166,7 +1166,7 @@ impl PoolProvider {
     /// The offline items among those asked for since [`PoolProvider::recording`], once each, in
     /// item order (subclips count as their media). Empty when not recording. What this provider
     /// read decides, not what the item became since: its own copy of a file says itself whether it
-    /// showed the slate ([`SourceState::shown`]). For shared sources, record per-frame slates
+    /// showed the slate ([`SourceState::shown`]). For shared sources, record substituted pictures
     /// on this provider and file-level failures when the pool hands out the source.
     pub fn offline_used(&self) -> Vec<OfflineMedia> {
         let Some(report) = &self.report else { return Vec::new() };
@@ -1219,10 +1219,10 @@ impl filmcraft_render::SourceProvider for PoolProvider {
             let MediaReport { used, frame_errors } = &mut *report;
             let seen = used.entry(media).or_default();
             // The pool remembers unsupported frames for the Project panel. A render must
-            // report only slates it actually read, even when it shares that decoder.
+            // report only substitutions it actually saw, even when it shares that decoder.
             if shared
                 && let Some(src) = &src
-                && let Some(local) = src.recording_slates(frame_errors.entry(media).or_default().clone())
+                && let Some(local) = src.recording_substitutions(frame_errors.entry(media).or_default().clone())
             {
                 return Some(local);
             }
@@ -1411,12 +1411,14 @@ impl UnsupportedAsSlate {
 }
 
 impl MediaSource for UnsupportedAsSlate {
-    fn recording_slates(&self, reason: Arc<OnceLock<String>>) -> Option<SharedSource> {
+    fn recording_substitutions(&self, reason: Arc<OnceLock<String>>) -> Option<SharedSource> {
         // A refusal known at open applies to the whole file.
         if self.refused.is_some() {
             return None;
         }
-        Some(Arc::new(Self { report: Some(reason), ..self.clone() }))
+        // A numbered sequence may hold a neighbouring picture before this wrapper sees an error.
+        let inner = self.inner.recording_substitutions(reason.clone()).unwrap_or_else(|| self.inner.clone());
+        Some(Arc::new(Self { inner, report: Some(reason), ..self.clone() }))
     }
     fn info(&self) -> &MediaInfo {
         self.inner.info()

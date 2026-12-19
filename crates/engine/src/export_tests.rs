@@ -193,6 +193,27 @@ fn a_shared_file_reports_only_the_slate_read_by_this_render() {
 }
 
 #[test]
+fn a_held_image_sequence_frame_keeps_its_picture_and_reports_the_failed_read() {
+    use filmcraft_media::sequence::ImageSequenceSource;
+    use std::sync::Arc;
+    let (mut s, item) = partial_video_session(0..0);
+    let path = "f0.png";
+    let frames = vec![Some(path.into()), Some("f1.png".into())];
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(64, 48, image::Rgba([255, 0, 0, 255])).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let loader = Arc::new(move |p: &str| if p == path { Ok(bytes.get_ref().clone()) } else { Err(std::io::Error::other("read failed")) });
+    let sequence = ImageSequenceSource::new(path, frames, s.sequence_rate(), loader).unwrap();
+    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().media = filmcraft_project::MediaRef::File { path: path.into() };
+    s.media.insert_file(item, path, Arc::new(sequence));
+
+    let (image, offline) = s.try_render_program_with_offline_at(1.0, s.sequence_rate().tick_of(1)).unwrap();
+    assert!(image.get(10, 10)[0] > 0.5, "the previous picture remains visible");
+    assert_eq!(offline[0].item, item.0);
+    assert!(offline[0].error.contains("f1.png: read failed"));
+    assert!(s.media.offline_status(item).is_none());
+}
+
+#[test]
 fn single_frame_render_reports_only_the_failed_request() {
     let (s, item) = partial_video_session(0..2);
     let (_, offline) = s.try_render_program_with_offline_at(1.0, filmcraft_time::Tick::ZERO).unwrap();

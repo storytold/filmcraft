@@ -37,6 +37,9 @@ impl MediaSource for Exact {
     fn is_offline_slate(&self) -> bool {
         self.0.is_offline_slate()
     }
+    fn recording_substitutions(&self, reason: Arc<std::sync::OnceLock<String>>) -> Option<SharedSource> {
+        self.0.recording_substitutions(reason).map(exact_source)
+    }
     fn still_orientation(&self) -> image::metadata::Orientation {
         self.0.still_orientation()
     }
