@@ -14,7 +14,7 @@ use filmcraft_geom::Affine;
 use filmcraft_project::EffectInstance;
 use rayon::prelude::*;
 
-use crate::effects::{FxCtx, b, choice, color, dec, enc, f, gaussian_boxes, grade_space, lift_scale, on, point, text};
+use crate::effects::{FxCtx, b, choice, color, dec, directional_steps, enc, f, gaussian_boxes, grade_space, lift_scale, on, point, text};
 use crate::image::Image;
 
 /// A bilinear resample of the working image through an affine map (`Image::transformed` at a
@@ -282,6 +282,44 @@ fn minifies(m: &Affine, w: usize, h: usize) -> bool {
     !minify.is_finite() || minify >= 2.0 && w >= 4 && h >= 4
 }
 
+/// The one or two passes that make up a directional blur of `steps` dense taps spanning
+/// `(dx, dy)`.
+pub struct DirectionalBlurPasses {
+    passes: [(f32, f32, u32); 2],
+    len: usize,
+}
+
+impl DirectionalBlurPasses {
+    /// The passes, each `(dx, dy, steps)` along the blur direction; a `steps` below 2 is a no-op.
+    pub fn iter(&self) -> impl Iterator<Item = (f32, f32, u32)> + '_ {
+        self.passes[..self.len].iter().copied()
+    }
+}
+
+/// Split a directional blur spanning `(dx, dy)` into a coarse pass over the full length and a
+/// narrow dense pass, about √`steps` taps each: the cost per pixel drops from O(steps) to
+/// O(√steps). The coarse pass runs first so it is the one that edge-clamps the source over the
+/// whole length; the dense pass then only re-clamps within about √steps px of the edge, keeping the
+/// boundary response close to a single dense pass. Each dense pass spans one coarse interval minus
+/// one dense interval, so adjacent dense passes interleave on one uniform grid instead of sharing
+/// an endpoint (which would double its weight), and the run reaches `len` rather than a rounded
+/// multiple. Blurs of 256 taps or fewer stay one pass, so short and medium blurs keep the dense,
+/// edge-clamped result exactly (issue #6257).
+pub fn directional_blur_passes(dx: f32, dy: f32, steps: u32) -> DirectionalBlurPasses {
+    const SINGLE_PASS_MAX: usize = 256;
+    let n = steps as usize;
+    if n <= SINGLE_PASS_MAX {
+        return DirectionalBlurPasses { passes: [(dx, dy, steps), (0.0, 0.0, 0)], len: 1 };
+    }
+    let k = (n as f64).sqrt().round().max(1.0) as usize; // coarse-pass taps
+    let s = n.div_ceil(k).max(1); // dense-pass taps per coarse tap
+    // Coarse span `(k - 1) / k` of the length (spacing `len / k`); dense span `(s - 1) / (s * k)`
+    // (spacing `len / (s * k)`), i.e. one coarse interval less one dense interval.
+    let coarse = (k - 1) as f32 / k as f32;
+    let dense = (s - 1) as f32 / (s * k) as f32;
+    DirectionalBlurPasses { passes: [(dx * coarse, dy * coarse, k as u32), (dx * dense, dy * dense, s as u32)], len: 2 }
+}
+
 impl FxOp {
     /// A Three-Way Color Corrector with neutral controls (and any other op: false): it leaves the
     /// image untouched, HDR values included.
@@ -405,7 +443,7 @@ impl FxOp {
                 if len < 0.5 {
                     FxOp::DirectionalBlur { dx: 0.0, dy: 0.0, steps: 0 }
                 } else {
-                    let steps = (len.ceil() as usize).clamp(2, 64) as u32;
+                    let steps = directional_steps(len) as u32;
                     FxOp::DirectionalBlur { dx: (dir.sin() as f32) * len, dy: (-dir.cos() as f32) * len, steps }
                 }
             }
@@ -892,7 +930,11 @@ impl FxOp {
                 img.map_rgb(|c, _, _| dec(enc(c).map(|v| (v * n).round() / n)));
             }
             FxOp::Gaussian { rx, ry, repeat } => crate::effects::box_blur(img, rx, ry, *repeat),
-            FxOp::DirectionalBlur { dx, dy, steps } => crate::effects::directional_taps(img, *dx, *dy, *steps as usize),
+            FxOp::DirectionalBlur { dx, dy, steps } => {
+                for (px, py, n) in directional_blur_passes(*dx, *dy, *steps).iter() {
+                    crate::effects::directional_taps(img, px, py, n as usize);
+                }
+            }
             FxOp::Bokeh { levels, boost, threshold, sides, rot, rr, rings } => {
                 if *rings > 0 {
                     crate::vfx::bokeh(img, *levels, *boost, *threshold, *sides, *rot, *rr, *rings);
