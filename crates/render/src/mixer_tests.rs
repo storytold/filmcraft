@@ -1087,3 +1087,25 @@ fn a_deep_dehummer_on_a_nest_of_a_fast_clip_keeps_the_pitch() {
     assert!((45..=55).contains(&plain), "the 500 Hz tone stays 500 Hz: {plain} crossings in 100 ms");
     assert!(got.abs_diff(plain) <= 3, "{got} positive zero crossings with the DeHummer vs {plain} without");
 }
+
+#[test]
+fn a_fresh_track_dehummer_keeps_the_continuous_cut() {
+    fn hum(i: i64, _: usize) -> f32 {
+        (0.5 * (std::f64::consts::TAU * 50.0 * i as f64 / SR as f64).sin()) as f32
+    }
+    let mut rig = Rig::new(&[hum]);
+    let mut effect = filmcraft_project::find_effect("dehummer").unwrap().instance();
+    effect.param_mut("freq").unwrap().value = ParamValue::Choice(0);
+    for (name, value) in [("q", 100.0), ("gain", -60.0), ("harmonics", 8.0)] {
+        effect.param_mut(name).unwrap().value = ParamValue::Float(value);
+    }
+    rig.track(0).effects.push(effect);
+    let at = 9 * SR;
+    let count = SR as usize / 10;
+    let full = rig.mix(0, at as usize + count);
+    let fresh = rig.mix(at, count);
+    let energy = |slice: &[f32]| slice.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>();
+    let baseline = energy(&full[0][at as usize..]);
+    let ratio = energy(&fresh[0]) / baseline;
+    assert!((0.5..2.0).contains(&ratio), "residual power ratio {ratio}");
+}
