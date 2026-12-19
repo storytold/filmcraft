@@ -13,6 +13,7 @@
 //!   `pm.handles`, `pm.includeProxies`, `pm.includePreviews`, `pm.destination`, `pm.destination.browse`,
 //!   `pm.calculate`, `pm.sizes`, `pm.ok`, `pm.cancel`.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -141,9 +142,13 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                     Picked::Paths(_) if app.session.document_epoch != epoch => app.ui.status = tl!("Nothing attached: another project opened meanwhile").into(),
                     Picked::Paths(paths) => {
                         let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                        // a proxy header still being fetched (the browser) is retried once it is there
+                        let total = items.len();
                         let params = json!({"items": items, "paths": paths, "byName": true, "partial": true});
-                        let result = app.session.execute("media.attachProxies", params).map_err(|e| e.to_string());
-                        super::info_dialogs::proxy_results(app, &ctx, items.len(), result);
+                        let results_ctx = ctx.clone();
+                        app.execute_in_document_when_loaded("media.attachProxies", params, move |app, r| {
+                            super::info_dialogs::proxy_results(app, &results_ctx, total, r);
+                        });
                     }
                     // a failure's own message is already in the status bar (`finish_pick`)
                     Picked::Cancelled | Picked::Failed(_) | Picked::Unavailable(_) => {}
@@ -172,10 +177,13 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                         }
                         Picked::Paths(paths) => {
                             app.pending_relink = None;
-                            if let Some(path) = paths.first()
-                                && let Err(e) = app.session.execute(&command, json!({"item": item.0, "path": path.to_string_lossy()}))
-                            {
-                                app.ui.status = e.to_string();
+                            if let Some(path) = paths.first() {
+                                // a proxy header still being fetched (the browser) is retried once it is there
+                                app.execute_in_document_when_loaded(&command, json!({"item": item.0, "path": path.to_string_lossy()}), |app, r| {
+                                    if let Err(e) = r {
+                                        app.ui.status = e;
+                                    }
+                                });
                             }
                         }
                         _ => app.pending_relink = None,
@@ -361,8 +369,11 @@ pub(crate) struct LinkMedia {
     /// Items the user left offline in this dialog; their rows are not listed.
     skipped: Vec<u64>,
     located: Located,
-    /// The open Script-marks question.
-    review: Option<DialogId>,
+    /// The open Script-marks questions, per item.
+    review: HashMap<u64, DialogId>,
+    /// The latest relink request started from this dialog instance, per item.
+    generations: HashMap<u64, u64>,
+    next_generation: u64,
     /// The row count the dialog's message was last written for.
     counted: usize,
 }
@@ -439,7 +450,7 @@ impl LinkMedia {
         let preview = FileThumbSource::new(Arc::new(FramePreview { media: Arc::clone(&app.session.media), services: Arc::clone(&app.session.services) }), None);
         let counted = rows.len();
         let dialog = RelinkDialog::new(rows, Arc::new(EngineReads), options).automation_key(LINK_KEY).words(link_words(counted)).preview(preview);
-        LinkMedia { dialog, skipped, located: Located::default(), review: None, counted }
+        LinkMedia { dialog, skipped, located: Located::default(), review: HashMap::new(), generations: HashMap::new(), next_generation: 0, counted }
     }
 
     /// The match properties and options the search and the relink take.
@@ -580,8 +591,6 @@ struct Update {
     skip: Option<u64>,
     /// A relink the engine wants reviewed: its params.
     review: Option<Value>,
-    /// The Script-marks question was answered.
-    answered: bool,
 }
 
 /// The missing items that are listed: all but the ones left offline in the dialog.
@@ -673,53 +682,83 @@ pub(crate) fn poll_link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
         }
         link.dialog.set_rows(rows);
         let located = link.located.lock().unwrap_or_else(PoisonError::into_inner).take();
-        Some((link.dialog.take_request(), located, link.params(), Arc::clone(&link.located), link.review))
+        let reviews: Vec<(u64, DialogId)> = link.review.iter().map(|(item, id)| (*item, *id)).collect();
+        Some((link.dialog.take_request(), located, link.params(), Arc::clone(&link.located), reviews))
     });
-    let Some((request, located, params, slot, review)) = work else { return };
+    let Some((request, located, params, slot, reviews)) = work else { return };
     let mut updates = Vec::new();
-    if let Some(id) = review
-        && let Some(answer) = host.with(|h| h.take_by_id::<StandardPrompt>(id))
-    {
-        updates.push(answered_review(app, answer));
+    for (item, id) in reviews {
+        if let Some(answer) = host.with(|h| h.take_by_id::<StandardPrompt>(id)) {
+            host.with(|h| {
+                if let Some(link) = h.get_mut::<LinkMedia>()
+                    && link.review.get(&item) == Some(&id)
+                {
+                    link.review.remove(&item);
+                }
+            });
+            updates.push(answered_review(app, answer));
+        }
     }
     if let Some((params, path)) = located {
-        updates.push(relink_to(app, params, path));
+        updates.push(relink_to(app, params, path, Arc::clone(&slot), ctx));
     }
     if let Some(request) = request {
         if request == RelinkRequest::OfflineAll {
-            if let Err(error) = app.session.execute("media.offlineAll", json!({})) {
-                app.ui.status = error.to_string();
+            match app.session.execute("media.offlineAll", json!({})) {
+                Ok(result) => {
+                    let affected: Vec<u64> = result["offline"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+                    app.cancel_relink_retries_for_items(&affected);
+                }
+                Err(error) => app.ui.status = error.to_string(),
             }
             host.with(|h| h.close_by_id(dialog_id(LINK_KEY)));
             app.session.offline.prompt = false;
             return;
         }
-        updates.push(run_link_request(app, request, params, slot));
+        updates.push(run_link_request(app, request, params, slot, ctx));
     }
     for update in updates {
-        finish(&host, update);
+        finish(app, &host, update);
     }
 }
 
 /// Writes `update` into the dialog and opens the Script-marks question when it asks one.
-fn finish(host: &craft::ui::shell::WindowDialogs, mut update: Update) {
+fn finish(app: &mut FilmcraftApp, host: &craft::ui::shell::WindowDialogs, update: Update) {
+    finish_for(app, host, update, None);
+}
+
+/// [`finish`] for a result that belongs to the dialog instance identified by `token` and the
+/// request `generation`, if it is still the open one; when the dialog is gone, reports the result
+/// as a status instead of dropping it.
+fn finish_for(app: &mut FilmcraftApp, host: &craft::ui::shell::WindowDialogs, mut update: Update, token: Option<(&Located, u64, u64)>) {
     let review = update.review.take();
+    let message = update.message.clone();
+    let mut gone = false;
     host.with(|h| {
-        let Some(link) = h.get_mut::<LinkMedia>() else { return };
-        if update.answered {
-            link.review = None;
+        let Some(link) = h.get_mut::<LinkMedia>() else {
+            gone = true;
+            return;
+        };
+        if let Some((token, item, generation)) = token
+            && (!Arc::ptr_eq(&link.located, token) || link.generations.get(&item) != Some(&generation))
+        {
+            return;
         }
         link.apply(update);
         if let Some(params) = review {
+            let item = params.get("item").and_then(Value::as_u64).unwrap_or_default();
             let id = h.open_child(script_marks_prompt(params), dialog_id(LINK_KEY));
             if let Some(link) = h.get_mut::<LinkMedia>() {
-                link.review = Some(id);
+                link.review.insert(item, id);
             }
         }
     });
+    if gone && let Some(message) = message.filter(|message| !message.is_empty()) {
+        app.status(message);
+    }
 }
 
-fn run_link_request(app: &mut FilmcraftApp, request: RelinkRequest<u64>, mut params: Value, slot: Located) -> Update {
+fn run_link_request(app: &mut FilmcraftApp, request: RelinkRequest<u64>, mut params: Value, slot: Located, ctx: &egui::Context) -> Update {
     match request {
         RelinkRequest::Search { key, folder, exact_names, .. } => {
             params["folder"] = json!(folder);
@@ -734,7 +773,7 @@ fn run_link_request(app: &mut FilmcraftApp, request: RelinkRequest<u64>, mut par
         }
         RelinkRequest::Link { key, path, .. } => {
             params["item"] = json!(key);
-            relink_to(app, params, path.to_string_lossy().into_owned())
+            relink_to(app, params, path.to_string_lossy().into_owned(), slot, ctx)
         }
         RelinkRequest::Offline { key, .. } => match app.session.execute("media.makeOffline", json!({"items": [key]})) {
             Ok(_) => Update { clear: true, skip: Some(key), ..Update::default() },
@@ -814,17 +853,32 @@ pub fn locate_answered(ctx: &egui::Context, params: Value, path: String) -> Resu
     Ok(())
 }
 
-/// Relinks `params["item"]` to `path`.
-fn relink_to(app: &mut FilmcraftApp, mut params: Value, path: String) -> Update {
+/// Relinks `params["item"]` to `path`, retrying once the file's bytes are available and handing
+/// the final result to the dialog instance `token` (so it can still ask the Script-marks question).
+fn relink_to(app: &mut FilmcraftApp, mut params: Value, path: String, token: Located, ctx: &egui::Context) -> Update {
     params["path"] = json!(path);
-    match app.session.execute("media.relink", params.clone()) {
-        Ok(v) => relinked(app, &v),
-        Err(e) => {
-            let message = e.to_string();
-            let review = message.contains(filmcraft_engine::relink::SCRIPT_MARKS_RELINK_REVIEW).then_some(params);
-            Update { message: Some(message), review, ..Update::default() }
-        }
-    }
+    let retry_params = params.clone();
+    let item = params.get("item").and_then(Value::as_u64).unwrap_or(u64::MAX);
+    let generation = super::dialogs::host(ctx).with(|h| {
+        let link = h.get_mut::<LinkMedia>()?;
+        link.next_generation = link.next_generation.wrapping_add(1);
+        let generation = link.next_generation;
+        link.generations.insert(item, generation);
+        Some(generation)
+    });
+    let Some(generation) = generation else { return Update::default() };
+    let ctx = ctx.clone();
+    app.execute_in_document_when_loaded("media.relink", params, move |app, result| {
+        let update = match result {
+            Ok(v) => relinked(app, &v),
+            Err(message) => {
+                let review = message.contains(filmcraft_engine::relink::SCRIPT_MARKS_RELINK_REVIEW).then_some(retry_params);
+                Update { message: Some(message), review, ..Update::default() }
+            }
+        };
+        finish_for(app, &super::dialogs::host(&ctx), update, Some((&token, item, generation)));
+    });
+    Update::default()
 }
 
 /// The status and the dialog's message after a relink.
@@ -842,6 +896,7 @@ fn relinked(app: &mut FilmcraftApp, result: &Value) -> Update {
 /// The Script-marks question: the relink of `params` waits for the answer.
 fn script_marks_prompt(params: Value) -> StandardPrompt {
     let path = params["path"].as_str().unwrap_or_default().to_owned();
+    let item = params.get("item").and_then(Value::as_u64).unwrap_or_default();
     StandardPrompt::custom(tl!("FilmCraft cannot confirm this is the same footage used by linked Lined Script takes."))
         .title(tl!("Review Script marks"))
         .paragraph(tl!("If it is the same footage, confirm the relink to preserve their marks. Otherwise cancel and replace the takes in Lined Script."))
@@ -849,6 +904,7 @@ fn script_marks_prompt(params: Value) -> StandardPrompt {
         .button(PromptChoice::Proceed, tl!("Confirm Same Footage and Relink"))
         .button(PromptChoice::Cancel, tl!("Cancel relink"))
         .automation_key(format!("{LINK_KEY}.scriptMarks"))
+        .instance(item)
         .tag(params)
 }
 
@@ -858,12 +914,12 @@ fn answered_review(app: &mut FilmcraftApp, answer: DialogResult<craft::ui::dialo
         _ => None,
     };
     let Some(mut params) = confirmed else {
-        return Update { message: Some(tl!("Relink canceled; Script marks were preserved.").into()), answered: true, ..Update::default() };
+        return Update { message: Some(tl!("Relink canceled; Script marks were preserved.").into()), ..Update::default() };
     };
     params["confirmScriptSameFootage"] = json!(true);
     let update = match app.session.execute("media.relink", params) {
         Ok(v) => relinked(app, &v),
         Err(e) => Update { message: Some(e.to_string()), ..Update::default() },
     };
-    Update { answered: true, ..update }
+    update
 }

@@ -261,7 +261,7 @@ pub fn reader_opener(name: &str, head: &[u8], reader: &SharedReader) -> Option<R
     SOURCES.with(|c| c.set(c.get() + 1));
     log::info!("{name}: video decoded with WebCodecs ({codec})");
     let color = info.video.as_ref().map(|v| v.color).unwrap_or_default();
-    let par = info.video.as_ref().map(|v| v.par).unwrap_or((1, 1));
+    let par = info.video.as_ref().map(|v| if rotation % 2 == 1 { (v.par.1, v.par.0) } else { v.par }).unwrap_or((1, 1));
     Some(Ok(Arc::new(WcSource {
         inner,
         info,
@@ -280,7 +280,8 @@ struct Config {
     description: Option<Vec<u8>>,
     width: u32,
     height: u32,
-    /// Clockwise quarter turns from the track matrix, applied to decoded frames.
+    /// Clockwise quarter turns from the track matrix, applied by `video_frame` or left to the caller
+    /// (`video_frame_unturned`); the cached pictures are as decoded.
     rotation: u8,
     color: filmcraft_color::ColorInfo,
     par: (u32, u32),
@@ -601,7 +602,6 @@ impl WcSource {
             std::mem::take(&mut *s.out.borrow_mut())
         });
         for (pts, f) in out {
-            let f = if self.config.rotation != 0 { f.rotated(self.config.rotation) } else { f };
             c.frames.insert(pts, Arc::new(f));
         }
         while c.frames.len() > CACHE_FRAMES {
@@ -635,10 +635,24 @@ impl MediaSource for WcSource {
     }
 
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>, MediaError> {
+        let (f, turns) = self.video_frame_unturned(req)?;
+        Ok(if turns % 4 == 0 { f } else { Arc::new(f.rotated(turns)) })
+    }
+
+    /// The picture as decoded, with the track's rotation as the turns still to apply. The fallback to
+    /// FilmCraft's decoder goes through `Mp4Source`, which also honours [`filmcraft_media::coded`].
+    fn video_frame_unturned(&self, req: FrameRequest) -> Result<(Arc<VideoFrame>, u8), MediaError> {
+        // The browser decoder does not apply the container's clean aperture yet; coded reads
+        // (deinterlacing) of a clip with one need the rectangle the fallback Mp4Source honours.
+        // A clip without one stays on WebCodecs, including formats only it can decode.
+        let has_aperture = self.file.tracks[self.track].decoded_entry().and_then(|e| e.video.as_ref().and_then(|v| v.clean_aperture.as_ref())).is_some();
+        if filmcraft_media::coded::is_active() && has_aperture {
+            return self.inner.video_frame_unturned(req);
+        }
         let mut c = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if c.failed {
             drop(c);
-            return self.inner.video_frame(req);
+            return self.inner.video_frame_unturned(req);
         }
         let t = &self.file.tracks[self.track];
         let n = t.samples.len();
@@ -648,14 +662,14 @@ impl MediaSource for WcSource {
         let want = t.samples[i].pts;
         self.collect(&mut c, want);
         if let Some(f) = c.frames.get(&want) {
-            return Ok(f.clone());
+            return Ok((f.clone(), self.config.rotation));
         }
         match self.drive(i, want) {
             Drive::ReadError(e) => Err(MediaError::Io(format!("{}: {e}", self.info.name))),
             Drive::Waiting => {
                 self.collect(&mut c, want);
                 if let Some(f) = c.frames.get(&want) {
-                    return Ok(f.clone());
+                    return Ok((f.clone(), self.config.rotation));
                 }
                 filmcraft_media::pending::mark();
                 Err(MediaError::Decode("WebCodecs: decoding".into()))
@@ -665,7 +679,7 @@ impl MediaSource for WcSource {
                 FALLBACKS.with(|f| f.set(f.get() + 1));
                 c.failed = true;
                 drop(c);
-                self.inner.video_frame(req)
+                self.inner.video_frame_unturned(req)
             }
         }
     }

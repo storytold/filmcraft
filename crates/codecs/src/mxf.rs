@@ -210,6 +210,23 @@ fn start_frames(tc: &Timecode, rate: FrameRate) -> i64 {
 
 /// [`avc_presentation_order`] over the first `cap` bytes of every picture, read lazily one at a
 /// time. A failed read is an error; `Ok(None)` means only that a slice header was unreadable.
+/// The picture order of an AVC track that has B pictures, read from its slice headers: `None`
+/// when the stream stores its pictures in display order.
+fn avc_picture_order(name: &str, r: &dyn filmcraft_media::ByteReader, t: &craft_media::mxf::EssenceTrack) -> crate::Result<Option<Vec<i64>>> {
+    // Only the slice headers are needed. The first picture of a stream has its parameter sets and
+    // SEI in front of the slice, so read a short head of every picture first and the long one only
+    // if some slice header does not fit.
+    let order = match avc_order_from_samples(r, &t.samples, AVC_ORDER_HEAD)? {
+        Some(o) => Some(o),
+        None if t.samples.iter().all(|s| s.size as usize <= AVC_ORDER_HEAD) => None,
+        None => avc_order_from_samples(r, &t.samples, AVC_ORDER_HEAD_MAX)?,
+    };
+    if order.is_none() {
+        log::warn!("{name}: B pictures without temporal offsets and unreadable picture order: using stored order");
+    }
+    Ok(order)
+}
+
 fn avc_order_from_samples(r: &dyn filmcraft_media::ByteReader, samples: &[craft_media::mxf::Sample], cap: usize) -> crate::Result<Option<Vec<i64>>> {
     let mut failed = None;
     let heads = samples.iter().map_while(|s| match filmcraft_media::reader::read_range(r, s.offset, (s.size as usize).min(cap)) {
@@ -371,34 +388,29 @@ impl MxfSource {
             let p = t.picture.clone().unwrap_or_default();
             vpts = t.samples.iter().map(|s| s.pts).collect();
             vorder = t.display_order.clone();
-            if t.needs_reorder && matches!(t.codec, Codec::Avc { .. }) {
-                // Only the slice headers are needed. The first picture of a stream has its
-                // parameter sets and SEI in front of the slice, so read a short head of every
-                // picture first and the long one only if some slice header does not fit.
-                let order = match avc_order_from_samples(&*bytes.0, &t.samples, AVC_ORDER_HEAD)? {
-                    Some(o) => Some(o),
-                    None if t.samples.iter().all(|s| s.size as usize <= AVC_ORDER_HEAD) => None,
-                    None => avc_order_from_samples(&*bytes.0, &t.samples, AVC_ORDER_HEAD_MAX)?,
-                };
-                match order {
-                    Some(pts) => {
-                        vorder = vec![0; pts.len()];
-                        for (s, &d) in pts.iter().enumerate() {
-                            vorder[d as usize] = s;
-                        }
-                        vpts = pts;
-                    }
-                    None => log::warn!("{name}: B pictures without temporal offsets and unreadable picture order: using stored order"),
+            if t.needs_reorder
+                && matches!(t.codec, Codec::Avc { .. })
+                && let Some(pts) = avc_picture_order(name, &*bytes.0, t)?
+            {
+                vorder = vec![0; pts.len()];
+                for (s, &d) in pts.iter().enumerate() {
+                    vorder[d as usize] = s;
                 }
+                vpts = pts;
             }
             vfirst = t.first_edit_unit().min(vorder.len() as i64);
             let avail = vorder.len() as i64 - vfirst;
             vcount = t.duration.map_or(avail, |d| d.min(avail)).max(0);
             let rate = if t.edit_rate.is_valid() { FrameRate::new(t.edit_rate.num as i64, t.edit_rate.den as i64) } else { FrameRate::FPS_25 };
-            // MPEG-2 (D-10 / IMX, XDCAM): the sequence header of the first picture
-            let mpeg = (t.codec == Codec::Mpeg2)
-                .then(|| file.read_sample(&bytes, vi, 0).ok())
-                .flatten()
+            // MPEG-2 (D-10 / IMX, XDCAM): the sequence header of the first picture. A picture still being fetched
+            // (`WouldBlock`) fails the open, so that it is opened again once the bytes are there, instead of
+            // opening without its codec, size and field order. One that can't be read says nothing.
+            let first_picture = match (t.codec == Codec::Mpeg2).then(|| file.read_sample(&bytes, vi, 0)) {
+                Some(Err(craft_media::mxf::Error::Io(e))) if e.kind() == std::io::ErrorKind::WouldBlock => return Err(CodecError::Container(e.to_string())),
+                Some(r) => r.ok(),
+                None => None,
+            };
+            let mpeg = first_picture
                 .and_then(|s| Some((craft_video::mpeg2::probe(&s)?, craft_video::mpeg2::scan_access_unit(&s), crate::video::mpeg2_sequence_header(&s)?)));
             let dng_probe = (t.codec == Codec::CinemaDng).then(|| probe_cinema_dng(&file, &bytes, vi, name));
             let (w, h) = match (&mpeg, &dng_probe) {
@@ -438,6 +450,7 @@ impl MxfSource {
                 _ => "",
             };
             let mut pixel_format = if p.component_depth > 0 && !chroma.is_empty() { format!("YUV {chroma} {}-bit", p.component_depth) } else { String::new() };
+            let mut field_order = None;
             if let Some((info, au, header)) = &mpeg {
                 let fo = au.pictures.first().and_then(|(ph, pce)| {
                     let pce = pce.as_ref()?;
@@ -449,6 +462,9 @@ impl MxfSource {
                     })
                 });
                 pixel_format = crate::video::mpeg2_pixel_format(info, fo);
+                // only a picture with a coding extension declares its scan
+                let declared = au.pictures.first().is_some_and(|(_, pce)| pce.is_some());
+                field_order = declared.then(|| crate::video::mpeg2_field_order(fo));
                 mpeg2_header = header.clone();
             }
             // CinemaDNG (developed: `dng` is set exactly when the probe succeeded)
@@ -480,6 +496,7 @@ impl MxfSource {
                 color_assumed: Some(assumed),
                 dolby_vision: None,
                 dolby_vision_switches: false,
+                field_order,
             });
         }
         // Audio: all PCM sound tracks of the first track's rate, channels in track order
@@ -914,6 +931,35 @@ mod tests {
         let samples = [craft_media::mxf::Sample { offset: 0, size: 100, pts: 0, key: true, b_picture: false }];
         let e = avc_order_from_samples(&Failing, &samples, AVC_ORDER_HEAD).unwrap_err();
         assert!(matches!(e, CodecError::Container(ref m) if m.contains("disk gone")), "{e}");
+    }
+
+    /// An MPEG-2 file whose first picture is still being fetched fails the open (the caller opens it again
+    /// once the bytes are there), instead of opening unsupported and without a field order.
+    #[test]
+    fn mpeg2_mxf_waits_for_its_first_picture() {
+        use filmcraft_media::FieldOrder;
+        let ff = filmcraft_testkit::require_ffmpeg!();
+        let Some(bytes) = crate::tests::fixture_with_ffmpeg(
+            &ff,
+            "mxf_mpeg2_fetch.mxf",
+            &["-f", "lavfi", "-i", "testsrc2=size=352x288:rate=25", "-t", "1", "-c:v", "mpeg2video", "-bf", "2", "-an"],
+        ) else {
+            return;
+        };
+        let whole = MxfSource::open("x.mxf", bytes.clone()).expect("open");
+        let info = whole.info().video.as_ref().expect("video");
+        assert!(info.codec.starts_with("MPEG-2"), "{}", info.codec);
+        let vi = whole.file().track_of_kind(TrackKind::Picture).expect("a picture track");
+        let at = whole.file().tracks[vi].samples[0].offset;
+
+        let reader = Arc::new(crate::tests::FetchingOnce::new(bytes, at));
+        let _ = filmcraft_media::pending::take();
+        assert!(MxfSource::open_reader("x.mxf", reader.clone()).is_err(), "opened while its first picture was being fetched");
+        assert!(filmcraft_media::pending::take(), "the deferred read is left for the caller to retry");
+        let source = MxfSource::open_reader("x.mxf", reader).expect("open");
+        let video = source.info().video.as_ref().expect("video");
+        assert!(video.codec.starts_with("MPEG-2") && !video.codec.contains("unsupported"), "{}", video.codec);
+        assert_eq!(video.field_order, Some(FieldOrder::Progressive));
     }
 }
 

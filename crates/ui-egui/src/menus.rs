@@ -718,7 +718,28 @@ fn route(
     if !app.engine_call && !app.project_open() && !runs_without_project(id) && !for_text_field {
         return Err(tl!("Open or start a project first.").into());
     }
+    // A detach takes back any proxy whose attach is still loading: the file arriving later must not
+    // attach it again. Capture the targets the engine will detach before routing (items, then item,
+    // then the project selection), so unrelated queued attaches stay.
+    let detached = (id == "media.detachProxies").then(|| {
+        if let Some(items) = params.get("items").and_then(Value::as_array) {
+            items.iter().filter_map(Value::as_u64).collect::<Vec<u64>>()
+        } else if let Some(item) = params.get("item").and_then(Value::as_u64) {
+            vec![item]
+        } else {
+            app.session.state.project_selection.iter().map(|id| id.0).collect()
+        }
+    });
+    let attaches = id == "media.attachProxies";
     let result = route_command(app, ctx, id, params, pasted);
+    if result.is_ok()
+        && let Some(items) = detached
+    {
+        let _ = app.cancel_attach_retries(Some(&items));
+    }
+    if attaches && let Ok(value) = &result {
+        app.cancel_attach_retries_for_command("media.attachProxies", value);
+    }
     // Closing the project shows Home with no project open; a save prompt does the same once it is answered.
     if matches!(id, "file.closeProject" | "file.closeAllProjects") && result.as_ref().is_ok_and(|reply| reply.get("dialog").is_none()) {
         app.show_home_without_project();
@@ -1434,7 +1455,11 @@ fn route_command(
 // effect in the UI. An unrelated status message is not necessarily about this write.
 fn execute_engine(app: &mut FilmcraftApp, id: &str, params: Value) -> Result<Value, filmcraft_engine::EngineError> {
     let writes_language = id == "prefs.set" && (params["key"] == "general.interfaceLanguage" || params["values"].get("general.interfaceLanguage").is_some());
+    let attaches = id == "media.attachProxies";
     let executed = app.session.execute(id, params);
+    if attaches && let Ok(value) = &executed {
+        app.cancel_attach_retries_for_command("media.attachProxies", value);
+    }
     if writes_language {
         match &executed {
             Ok(_) => app.hindi_pref_save_error = None,

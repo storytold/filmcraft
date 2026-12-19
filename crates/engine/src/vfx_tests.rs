@@ -52,6 +52,9 @@ fn video_effects() -> Vec<&'static filmcraft_project::EffectDef> {
     effect_defs().iter().filter(|d| d.kind == EffectKind::Video && !d.intrinsic && !filmcraft_project::graphic::is_layer_id(d.id)).collect()
 }
 
+/// FilmCraft's own effects in the current folders: not part of Premiere 26's 93.
+const FILMCRAFT_OWN: &[&str] = &["deinterlace"];
+
 #[test]
 fn effects_list_reports_folders_and_badges() {
     let mut s = demo();
@@ -65,10 +68,23 @@ fn effects_list_reports_folders_and_badges() {
     assert_eq!(find("crop")["category"], json!(["Legacy", "Video Effects"]));
     assert_eq!(find("luma_key")["badges"], json!({"accelerated": true, "float32": true, "yuv": true}));
     assert_eq!(find("lens_flare")["folder"], "Lights & Glows");
-    let n =
-        arr.iter().filter(|e| e["kind"] == "Video" && e["category"][0] == "Video Effects" && e["folder"] != "Obsolete" && e["folder"] != Value::Null).count();
+    let n = arr
+        .iter()
+        .filter(|e| {
+            e["kind"] == "Video"
+                && e["category"][0] == "Video Effects"
+                && e["folder"] != "Obsolete"
+                && e["folder"] != Value::Null
+                && !FILMCRAFT_OWN.iter().any(|own| e["id"] == *own)
+        })
+        .count();
+    assert_eq!(n, 94, "Premiere 26's 93 current Video Effects plus Fill");
     assert_eq!(find("fill")["folder"], "Generate");
-    assert_eq!(n, 94, "the 93 existing Video Effects plus Fill");
+    // FilmCraft's own effect sits in a current folder, counted apart from Premiere's
+    for id in FILMCRAFT_OWN {
+        assert_eq!(find(id)["category"], json!(["Video Effects", "Video"]), "{id}");
+        assert_eq!(find(id)["badges"]["accelerated"], false, "{id} runs on the CPU");
+    }
 }
 
 #[test]
@@ -363,6 +379,249 @@ fn warp_stabilizer_is_button_driven_and_parameter_changes_stop_it() {
     // not a Warp Stabilizer effect
     s.execute("effects.apply", json!({"clips": [clip], "effect": "gaussian_blur"})).unwrap();
     assert!(s.execute("effects.stabilize", json!({"clip": clip, "effect": "gaussian_blur", "wait": true})).is_err());
+}
+
+/// A parameter the renderer never reads keyframes of can't get keys from `effects.toggleAnimation` or
+/// `effects.addKeyframe` either, as `effects.setParam` refuses them; animatable parameters still can.
+#[test]
+fn keyframe_commands_refuse_a_parameter_that_cannot_be_animated() {
+    use filmcraft_project::ClipId;
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "Deinterlace"})).unwrap();
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "gaussian_blur"})).unwrap();
+    let keys = |s: &Session, effect: &str, param: &str| {
+        s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effect(effect).unwrap().params[param].keyframes.len()
+    };
+    for cmd in ["effects.toggleAnimation", "effects.addKeyframe"] {
+        let err = s.execute(cmd, json!({"clip": clip, "effect": "deinterlace", "param": "threshold"})).unwrap_err();
+        assert!(err.to_string().contains("cannot be animated"), "{cmd}: {err}");
+        assert_eq!(keys(&s, "deinterlace", "threshold"), 0, "{cmd}");
+    }
+    // a static edit still works
+    s.execute("effects.setParam", json!({"clip": clip, "effect": "deinterlace", "param": "threshold", "value": 7.0})).unwrap();
+    // an animatable parameter of another effect still gets its keys, and loses them again
+    s.execute("effects.toggleAnimation", json!({"clip": clip, "effect": "gaussian_blur", "param": "blurriness"})).unwrap();
+    assert_eq!(keys(&s, "gaussian_blur", "blurriness"), 1);
+    s.execute("effects.toggleAnimation", json!({"clip": clip, "effect": "gaussian_blur", "param": "blurriness"})).unwrap();
+    assert_eq!(keys(&s, "gaussian_blur", "blurriness"), 0);
+    s.execute("effects.addKeyframe", json!({"clip": clip, "effect": "gaussian_blur", "param": "blurriness"})).unwrap();
+    assert_eq!(keys(&s, "gaussian_blur", "blurriness"), 1);
+}
+
+/// Rule 15: Deinterlace says what it does and doesn't do, in the results of the commands that change it.
+#[test]
+fn deinterlace_commands_report_what_the_stage_does() {
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "Deinterlace"})).unwrap();
+    // the first instance is the one in use: it carries the status's notes, not "not used"
+    assert!(!r["applied"][0]["notes"].as_array().unwrap().iter().any(|n| *n == json!(filmcraft_render::deinterlace::Note::NotUsed.text())));
+    let status = &r["status"][0];
+    assert_eq!(status["active"], true);
+    assert_eq!(status["source"], "effect");
+    // the demo media is progressive or silent about its scan: the order is a guess, and says so
+    assert_eq!(status["fieldOrderAssumed"], true);
+    assert!(status["notes"].as_array().unwrap().iter().any(|n| n.as_str().is_some_and(|n| n.contains("assumed"))));
+
+    let notes = |r: &Value| r["notes"].as_array().unwrap().iter().filter_map(|n| n.as_str().map(str::to_owned)).collect::<Vec<_>>();
+    let no_effect = |r: &Value| notes(r).iter().any(|n| n.contains("Field Rate has no effect"));
+    let r = s.execute("effects.setParam", json!({"clip": clip, "effect": "deinterlace", "param": "output", "value": "Field Rate"})).unwrap();
+    assert!(no_effect(&r), "{:?}", notes(&r));
+    // a sequence running faster than the clip shows both fields
+    let seq = s.state.active_sequence.unwrap();
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().settings.frame_rate = filmcraft_time::FrameRate::new(240, 1);
+    let r = s.execute("effects.setParam", json!({"clip": clip, "effect": "deinterlace", "param": "mode", "value": "Edge Interpolation"})).unwrap();
+    assert!(!no_effect(&r), "{:?}", notes(&r));
+    // Motion Threshold only counts for Motion Adaptive, and setting it otherwise says so
+    let unused = |r: &Value| notes(r).iter().any(|n| n.contains("Motion Threshold applies to Motion Adaptive only"));
+    let r = s.execute("effects.setParam", json!({"clip": clip, "effect": "deinterlace", "param": "threshold", "value": 5.0})).unwrap();
+    assert!(unused(&r), "{:?}", notes(&r));
+    s.execute("effects.setParam", json!({"clip": clip, "effect": "deinterlace", "param": "mode", "value": "Motion Adaptive"})).unwrap();
+    let r = s.execute("effects.setParam", json!({"clip": clip, "effect": "deinterlace", "param": "threshold", "value": 5.0})).unwrap();
+    assert!(!unused(&r), "{:?}", notes(&r));
+    // other effects carry no such notes
+    let r = s.execute("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "rotation", "value": 5.0})).unwrap();
+    assert!(r.get("status").is_none());
+
+    // two instances: the first enabled one is used, and the second says it is not
+    s.execute("effects.setParam", json!({"clip": clip, "effect": "deinterlace", "param": "mode", "value": "Edge Interpolation"})).unwrap();
+    let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "Deinterlace"})).unwrap();
+    // the apply answer says it too: the new instance is not the one in use
+    assert_eq!(r["applied"][0]["notes"], json!([filmcraft_render::deinterlace::Note::NotUsed.text()]));
+    let at: Vec<usize> = s
+        .active_sequence()
+        .unwrap()
+        .find_item(filmcraft_project::ClipId(clip))
+        .unwrap()
+        .1
+        .effects
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.effect == "deinterlace")
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(at.len(), 2, "a second instance was added");
+    let second = at[1];
+    s.execute("effects.setParam", json!({"clip": clip, "effect": second, "param": "mode", "value": "Motion Adaptive"})).unwrap();
+    let r = s.execute("effects.setParam", json!({"clip": clip, "effect": second, "param": "threshold", "value": 5.0})).unwrap();
+    assert_eq!(notes(&r), vec![filmcraft_render::deinterlace::Note::NotUsed.text()], "{:?}", notes(&r));
+    assert!(!unused(&r), "the threshold note is about the instance in use");
+    // the first, in use at Edge Interpolation, still gets the threshold note
+    let r = s.execute("effects.setParam", json!({"clip": clip, "effect": at[0], "param": "threshold", "value": 5.0})).unwrap();
+    assert!(unused(&r), "{:?}", notes(&r));
+
+    // Field Options: the same status, and Flicker Removal's honest note
+    s.execute("timeline.select", json!({"clips": [clip]})).unwrap();
+    let r = s.execute("clip.fieldOptions", json!({"processing": "flickerRemoval"})).unwrap();
+    assert!(notes(&json!({"notes": r["status"][0]["notes"]})).iter().any(|n| n.contains("Flicker Removal is not applied")));
+}
+
+/// Rule 15: Field Options says what the deinterlacing source stage does for the clip, and that
+/// Flicker Removal is stored but not applied.
+#[test]
+fn field_options_report_what_the_stage_does() {
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    s.execute("timeline.select", json!({"clips": [clip]})).unwrap();
+    let notes = |r: &Value| r["status"][0]["notes"].as_array().unwrap().iter().filter_map(|n| n.as_str().map(str::to_owned)).collect::<Vec<_>>();
+
+    let r = s.execute("clip.fieldOptions", json!({"processing": "alwaysDeinterlace"})).unwrap();
+    let status = &r["status"][0];
+    assert_eq!(status["active"], true);
+    assert_eq!(status["source"], "fieldOptions");
+    // the demo media is progressive or silent about its scan: the order is a guess, and says so
+    assert_eq!(status["fieldOrderAssumed"], true);
+    assert!(notes(&r).iter().any(|n| n.contains("assumed")), "{:?}", notes(&r));
+
+    let r = s.execute("clip.fieldOptions", json!({"processing": "flickerRemoval"})).unwrap();
+    assert_eq!(r["status"][0]["active"], false);
+    assert!(notes(&r).iter().any(|n| n.contains("Flicker Removal is not applied")), "{:?}", notes(&r));
+
+    let r = s.execute("clip.fieldOptions", json!({"processing": "none"})).unwrap();
+    assert_eq!(r["status"][0]["active"], false);
+    assert!(notes(&r).is_empty(), "{:?}", notes(&r));
+}
+
+/// A source that reports `info` in place of its inner source's, which it plays.
+struct Reporting(filmcraft_media::MediaInfo, filmcraft_media::SharedSource);
+
+impl filmcraft_media::MediaSource for Reporting {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        &self.0
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<std::sync::Arc<filmcraft_frame::VideoFrame>> {
+        self.1.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.1.audio(start, frames, rate)
+    }
+}
+
+/// A project saved before field orders were recorded has none; the file still says it. The status
+/// asks the file (and only for Auto with nothing recorded), so the order isn't guessed.
+#[test]
+fn field_options_status_asks_the_file_when_the_project_records_no_order() {
+    use filmcraft_media::FieldOrder;
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    s.execute("timeline.select", json!({"clips": [clip]})).unwrap();
+    let item = s.active_sequence().unwrap().video_tracks[0].items[0].item;
+    let original = s.media.full_res_source(&s.project, item, &*s.services).unwrap();
+    let mut info = original.info().clone();
+    info.video.as_mut().unwrap().field_order = Some(FieldOrder::LowerFirst);
+    s.media.insert(item, std::sync::Arc::new(Reporting(info, original)));
+    let order = |r: &Value| (r["status"][0]["fieldOrder"].as_str().unwrap().to_owned(), r["status"][0]["fieldOrderAssumed"].as_bool().unwrap());
+
+    let r = s.execute("clip.fieldOptions", json!({"processing": "alwaysDeinterlace"})).unwrap();
+    assert_eq!(order(&r), ("Lower First".to_owned(), false), "the file's order, not a guess: {r}");
+    // what the project records wins over the file
+    let Some(filmcraft_project::ItemKind::Media(m)) = std::sync::Arc::make_mut(&mut s.project).item_mut(item).map(|i| &mut i.kind) else {
+        panic!("a media clip")
+    };
+    m.info.video.as_mut().unwrap().field_order = Some(FieldOrder::UpperFirst);
+    let r = s.execute("clip.fieldOptions", json!({"processing": "alwaysDeinterlace", "reverseFieldDominance": false})).unwrap();
+    assert_eq!(order(&r), ("Upper First".to_owned(), false));
+}
+
+#[test]
+fn a_mask_cannot_be_added_to_deinterlace() {
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "Deinterlace"})).unwrap();
+    let masks = |s: &Session| {
+        s.active_sequence()
+            .unwrap()
+            .find_item(filmcraft_project::ClipId(clip))
+            .unwrap()
+            .1
+            .effects
+            .iter()
+            .find(|e| e.effect == "deinterlace")
+            .unwrap()
+            .masks
+            .len()
+    };
+    let err = s.execute("masks.add", json!({"clip": clip, "effect": "deinterlace", "shape": "ellipse"})).unwrap_err();
+    assert!(err.to_string().contains("Deinterlace has no masks"), "{err}");
+    assert_eq!(masks(&s), 0, "no mask was added");
+}
+
+/// The Effect Controls are drawn on the UI thread: their notes use the original only when it is
+/// already open, and never open a file to ask it for its field order.
+#[test]
+fn deinterlace_notes_for_the_effect_controls_open_nothing() {
+    use filmcraft_media::FieldOrder;
+    use filmcraft_render::deinterlace::{Field, Note};
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "Deinterlace"})).unwrap();
+    let item = s.active_sequence().unwrap().video_tracks[0].items[0].clone();
+    // a project saved before field orders were recorded: Auto, and the project records none
+    assert!(filmcraft_render::deinterlace::needs_opened_info(&s.project, &item));
+    let at = item.effects.iter().position(|e| e.effect == "deinterlace").expect("the effect");
+    // applying the effect asked the file (the commands do); forget it, as on a project just loaded
+    s.media.clear();
+    let opened = |s: &Session| s.media.cached(item.item).is_some();
+    assert!(!opened(&s));
+
+    let without = crate::clip_ops::deinterlace_instance_notes_cached(&s, &item, at);
+    assert!(!without.iter().any(|n| matches!(n, Note::OrderFromMedia(_) | Note::OrderFromMediaReversed { .. })), "{without:?}");
+    assert!(!opened(&s), "the notes for the Effect Controls opened the file");
+
+    let original = s.media.full_res_source(&s.project, item.item, &*s.services).unwrap();
+    let mut info = original.info().clone();
+    info.video.as_mut().unwrap().field_order = Some(FieldOrder::LowerFirst);
+    s.media.insert(item.item, std::sync::Arc::new(Reporting(info, original)));
+    let cached = crate::clip_ops::deinterlace_instance_notes_cached(&s, &item, at);
+    assert_eq!(cached, crate::clip_ops::deinterlace_instance_notes(&s, &item, at));
+    assert!(cached.contains(&Note::OrderFromMedia(Field::Lower)), "{cached:?}");
+}
+
+/// After a relink and an undo, the original cached for the item can be the replacement file's: its
+/// field order is not the restored file's, so the notes must not use it.
+#[test]
+fn deinterlace_notes_ignore_a_source_cached_for_another_binding() {
+    use filmcraft_media::FieldOrder;
+    use filmcraft_render::deinterlace::Note;
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    s.execute("effects.apply", json!({"clips": [clip], "effect": "Deinterlace"})).unwrap();
+    let item = s.active_sequence().unwrap().video_tracks[0].items[0].clone();
+    let at = item.effects.iter().position(|e| e.effect == "deinterlace").expect("the effect");
+    let original = s.media.full_res_source(&s.project, item.item, &*s.services).unwrap();
+    let mut info = original.info().clone();
+    info.video.as_mut().unwrap().field_order = Some(FieldOrder::LowerFirst);
+    let lower: filmcraft_media::SharedSource = std::sync::Arc::new(Reporting(info, original));
+    let has_order = |s: &Session| crate::clip_ops::deinterlace_instance_notes_cached(s, &item, at).iter().any(|n| matches!(n, Note::OrderFromMedia(_)));
+    s.media.insert_keyed(item.item, "file:/another.mov".to_string(), lower.clone());
+    assert!(!has_order(&s), "the notes took the field order of a source bound to another file");
+    let key = match &s.project.item(item.item).map(|i| &i.kind) {
+        Some(filmcraft_project::ItemKind::Media(m)) => crate::media_pool::media_key(m),
+        _ => panic!("media item"),
+    };
+    s.media.insert_keyed(item.item, key, lower);
+    assert!(has_order(&s));
 }
 
 /// #6510: Fill Alpha and Fill Color belong to the reference model. An instance saved before it

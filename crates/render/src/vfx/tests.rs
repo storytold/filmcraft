@@ -62,6 +62,7 @@ fn max_diff(a: &Image, b: &Image) -> f32 {
 
 /// The ids this milestone added or rebuilt.
 const NEW_IDS: &[&str] = &[
+    "deinterlace",
     "lighting_effects",
     "bokeh_blur",
     "channel_blur",

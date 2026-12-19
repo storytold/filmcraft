@@ -42,6 +42,52 @@ pub(crate) enum ParamTarget {
     },
 }
 
+/// The choice index to show: `value` when in bounds, else the default when in bounds, else the
+/// first choice. `default` is the parameter's default value. The radial wipe legacy renderer
+/// treats an out-of-range direction as its Centre full-turn fallback, so show Centre there.
+fn choice_selected(options: &[&str], value: u32, default: &ParamValue, effect: Option<&str>, id: &str) -> u32 {
+    if (value as usize) < options.len() {
+        value
+    } else if effect == Some("radial_wipe_legacy") && id == "direction" && options.len() > 4 {
+        4
+    } else if effect == Some("radial_wipe") && id == "style" {
+        // The renderer only treats Choice(1) as Iris; every other out-of-range value draws Corner Sweep.
+        0
+    } else if effect == Some("vr_color_gradients") && id == "point_count" && !options.is_empty() {
+        // The renderer clamps the saved index to the last gradient point.
+        options.len() as u32 - 1
+    } else if id == "antialias" && options.len() == 4 {
+        // Wipe and iris transitions clamp the saved index to High.
+        3
+    } else if let Some(effective) = match (effect, id) {
+        // Renderer clamp/fallback rules for out-of-range saved choices.
+        (Some("auto_reframe"), "preset") => Some(2),
+        (Some("video_limiter"), "compression") => Some(4),
+        (Some("video_limiter"), "axis") => Some(2),
+        (Some("bokeh_blur"), "shape") => Some(5),
+        (Some("turbulent_displace"), "pinning") | (Some("warp_stabilizer"), "framing") => Some(0),
+        (Some("metadata_burnin"), "time_format") => Some(3),
+        _ => None,
+    } {
+        effective.min(options.len().saturating_sub(1) as u32)
+    } else {
+        match default {
+            ParamValue::Choice(d) if (*d as usize) < options.len() => *d,
+            _ => 0,
+        }
+    }
+}
+
+/// The label of an out-of-range saved choice that rendering does not map to a valid option, if
+/// this parameter shows one; `None` when the renderer's effective option is shown instead.
+fn invalid_choice_label(effect: Option<&str>, id: &str, value: u32) -> Option<String> {
+    match (effect, id) {
+        (Some("video_limiter"), "clip_level") => Some(format!("{} IRE (invalid)", 100u64 + u64::from(value))),
+        (Some("invert"), "channel") | (Some("lightning"), "mode") => Some(format!("{value} (invalid)")),
+        _ => None,
+    }
+}
+
 /// The value cell for `pd` showing `value`.
 pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarget, pd: &ParamDef, value: &ParamValue) {
     let effect = match target {
@@ -57,6 +103,15 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             })
         }
         ParamTarget::Transition { .. } => None,
+    };
+    let effect_name = match target {
+        ParamTarget::Effect { .. } => effect.as_ref().map(|(name, _)| name.clone()),
+        ParamTarget::Transition { id, .. } => app.session.active_sequence().and_then(|seq| {
+            seq.all_tracks()
+                .flat_map(|track| track.transitions.iter())
+                .find(|transition| transition.id == *id)
+                .map(|transition| transition.effect.effect.clone())
+        }),
     };
     let pkey = match target {
         ParamTarget::Effect { mask: Some(mask), .. } => format!("mask{mask}.{}", pd.id),
@@ -154,9 +209,18 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             }
         }
         (ParamKind::Choice(options), ParamValue::Choice(v)) => {
-            let entries: Vec<_> =
-                options.iter().enumerate().map(|(i, name)| Entry::new(i as u32, crate::i18n::t(name).to_owned()).key(format!("option.{i}"))).collect();
-            let events = Select::new(label, Bind::given(*v), &entries)
+            let invalid = (*v as usize) >= options.len() && invalid_choice_label(effect_name.as_deref(), pd.id, *v).is_some();
+            let selected = if invalid { *v } else { choice_selected(options, *v, &pd.default, effect_name.as_deref(), pd.id) };
+            let entries: Vec<_> = options
+                .iter()
+                .enumerate()
+                .map(|(i, name)| Entry::new(i as u32, crate::i18n::t(name).to_owned()).key(format!("option.{i}")))
+                .chain(invalid.then(|| {
+                    Entry::new(*v, invalid_choice_label(effect_name.as_deref(), pd.id, *v).unwrap_or_else(|| format!("{v} (invalid)")))
+                        .key(format!("option.{}", *v))
+                }))
+                .collect();
+            let events = Select::new(label, Bind::given(selected), &entries)
                 .look(craft::ui::pickers::SelectLook::Fitted)
                 .sizing(Sizing::Content)
                 // A small box, as production's, that stands inside the property row.

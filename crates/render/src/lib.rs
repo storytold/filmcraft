@@ -14,6 +14,7 @@ pub mod audio_fx;
 pub mod blend;
 pub mod color_match;
 pub mod colorman;
+pub mod deinterlace;
 pub mod effects;
 mod exact;
 pub mod flow;
@@ -42,7 +43,7 @@ use std::sync::Arc;
 use filmcraft_frame::{PixelData, VideoFrame, pool};
 use filmcraft_geom::{Affine, Vec2};
 use filmcraft_media::{FrameRequest, SharedSource};
-use filmcraft_project::{ItemId, ItemKind, ParamValue, Project, Sequence, TrackItem};
+use filmcraft_project::{ClipId, ItemId, ItemKind, ParamValue, Project, Sequence, TrackItem};
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 
 pub use blend::Blend;
@@ -52,6 +53,65 @@ pub use image::Image;
 /// Resolves project items to media sources (the engine owns the media pool).
 pub trait SourceProvider: Sync {
     fn source(&self, item: ItemId) -> Option<SharedSource>;
+    /// The item's source at full resolution, never a proxy: what a stage that works on the real
+    /// rows (deinterlacing) reads. Providers with no proxies need not override it.
+    fn full_res_source(&self, item: ItemId) -> Option<SharedSource> {
+        self.source(item)
+    }
+    /// The item's current proxy alone, when one is available: the fallback for a staged read that
+    /// failed. Providers with no proxies need not override it.
+    fn proxy_source(&self, item: ItemId) -> Option<SharedSource> {
+        let _ = item;
+        None
+    }
+    /// The full-resolution original behind an already-bypassed proxy, for a proxy read that cannot
+    /// supply the requested frame (it may itself be the unreadable slate).
+    fn bypassed_original(&self, item: ItemId) -> Option<SharedSource> {
+        self.full_res_source(item)
+    }
+    /// What a clip that a deinterlacing stage works on is read from (see [`StageSource`]). Providers
+    /// without proxies need not override it.
+    fn stage_source(&self, item: ItemId) -> Option<StageSource> {
+        self.full_res_source(item).map(StageSource::Original)
+    }
+    /// The staged source together with the media binding it was read under.
+    fn stage_source_bound(&self, item: ItemId) -> Option<(StageSource, Option<StageBinding>)> {
+        self.stage_source(item).map(|source| (source, None))
+    }
+    /// Note that `item`'s staged frame used its proxy without the stage.
+    fn stage_fallback(&self, _item: ItemId, _binding: StageBinding, _reason: StageFallback) {}
+    /// Note that `item`'s staged frame is the original again.
+    fn stage_original(&self, _item: ItemId, _binding: StageBinding) {}
+}
+
+/// The media file and generation a staged source was read from, and the timeline clip it was
+/// read for (so one clip's proxy fallback does not clear another clip's on the same media).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StageBinding {
+    pub root: ItemId,
+    pub generation: u64,
+    pub clip: Option<ClipId>,
+}
+
+/// What a clip whose frames a deinterlacing stage works on is read from.
+pub enum StageSource {
+    /// The original at full resolution: the stage runs.
+    Original(SharedSource),
+    /// The original can't be read and the monitors show its proxy instead, as it is: the stage is
+    /// bypassed (a proxy's fields are gone).
+    Bypassed(SharedSource),
+}
+
+/// Why a staged read showed a proxy instead of the stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StageFallback {
+    /// The proxy is the settled picture while the original is missing or damaged.
+    Bypass,
+    /// The staged read failed and the proxy is a recovery to retry once the original can be read.
+    Read,
+    /// The staged read failed and the original frame (or its slate) was kept: retry, but do not
+    /// report the proxy as supplying the picture.
+    Retry,
 }
 
 impl<F: Fn(ItemId) -> Option<SharedSource> + Sync> SourceProvider for F {
@@ -592,6 +652,31 @@ pub(crate) struct LayerWant<'a> {
     pub allow_region: bool,
 }
 
+/// A frame already fetched by the GPU planner, passed to the CPU fallback so it is not read and
+/// reconstructed again.
+pub(crate) struct Prefetched<'a> {
+    pub src: &'a SharedSource,
+    pub frame: &'a Arc<VideoFrame>,
+    pub stage: Option<&'a deinterlace::Stage>,
+}
+
+/// Shared inputs of the layer rendering entry points.
+#[derive(Clone, Copy)]
+pub(crate) struct LayerCtx<'a> {
+    pub project: &'a Project,
+    pub seq: &'a Sequence,
+    pub item: &'a TrackItem,
+    pub t: Tick,
+    pub opts: RenderOptions,
+    pub sources: &'a dyn SourceProvider,
+}
+
+/// [`item_layer`] with a frame the caller already fetched.
+pub(crate) fn item_layer_prefetched(ctx: LayerCtx<'_>, tc: &str, prefetched: Prefetched<'_>) -> Option<(Image, f32, Blend)> {
+    let (w, h) = output_size(ctx.seq, ctx.opts.scale);
+    item_layer_inner(ctx, LayerWant { tc, allow_region: false }, Some(prefetched)).map(|l| l.into_full(w, h))
+}
+
 /// [`item_layer`], which may also hand back only the non-transparent rectangle of a layer
 /// (`allow_region`): for a clip of plain media (no effects, no masks, no speed blending, no colour
 /// management, placed as it is) whose frame carries an alpha plane, only the part where alpha is not
@@ -606,6 +691,11 @@ pub(crate) fn item_layer_ex(
     sources: &dyn SourceProvider,
     want: LayerWant<'_>,
 ) -> Option<Layer> {
+    item_layer_inner(LayerCtx { project, seq, item, t, opts, sources }, want, None)
+}
+
+fn item_layer_inner(ctx: LayerCtx<'_>, want: LayerWant<'_>, prefetched: Option<Prefetched<'_>>) -> Option<Layer> {
+    let LayerCtx { project, seq, item, t, opts, sources } = ctx;
     let LayerWant { tc, allow_region } = want;
     let (w, h) = output_size(seq, opts.scale);
     // `mt`: where effects and Motion/Opacity are evaluated (differs from the shown frame's media
@@ -626,13 +716,20 @@ pub(crate) fn item_layer_ex(
         let (op, bl) = opacity_blend(item, mt);
         return Some(Layer::Full { image: canvas, opacity: op, blend: bl, opaque: false });
     }
-    // plain media: nothing but the frame itself reaches the output
+    // plain media: nothing but the frame itself reaches the output (Deinterlace runs in the source
+    // fetch, not as an image effect here, and must not disable the direct-frame path)
+    let image_effects =
+        item.effects.iter().any(|e| e.def().is_some_and(|d| !d.intrinsic) && !filmcraft_project::graphic::is_layer(e) && e.effect != deinterlace::EFFECT_ID);
     let plain_media = matches!(pi.kind, ItemKind::Media(_) | ItemKind::Subclip { .. })
-        && !(opts.effects && item.has_standard_effects())
+        && !(opts.effects && image_effects)
         && !item.effect("opacity").is_some_and(|e| e.enabled && !e.masks.is_empty());
     let mut fetched = None;
+    if let Some(p) = prefetched {
+        let n = decimation(p.frame.width as f32, src_size.0 as f32 * want);
+        fetched = Some((p.src.clone(), p.frame.clone(), n, p.stage.copied(), None));
+    }
     if allow_region && plain_media {
-        let (src, frame, n) = media_frame(item, t, sources, want, src_size)?;
+        let (src, frame, n, stage, partner) = media_frame(project, seq, item, t, sources, want, src_size)?;
         let (lw, lh) = frame.decimated_size(n);
         let px_scale = lw as f32 / src_size.0.max(1) as f32;
         let m =
@@ -645,10 +742,12 @@ pub(crate) fn item_layer_ex(
             }
         }
         // anything else takes the general path below, with the frame already fetched
-        fetched = Some((src, frame, n));
+        fetched = Some((src, frame, n, stage, partner));
     }
     let mut layer = match fetched {
-        Some((src, frame, n)) => media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want),
+        Some((_, frame, n, _, partner)) => {
+            media_image(project, seq, item, MediaFrame { frame: &frame, n, partner: partner.as_ref().map(|(f, w)| (f.as_ref(), *w)) })
+        }
         None => base_layer(project, seq, item, t, opts, sources, want)?,
     };
     let px_scale = layer.w as f32 / src_size.0.max(1) as f32;
@@ -711,13 +810,280 @@ fn plain_layer(frame: &Arc<VideoFrame>, n: usize, opacity: f32, blend: Blend) ->
     }
 }
 
-/// The source frame of a media clip at timeline `t` (at `want` of its size), and the decimation to
-/// convert it with.
-fn media_frame(item: &TrackItem, t: Tick, sources: &dyn SourceProvider, want: f32, src_size: (u32, u32)) -> Option<(SharedSource, Arc<VideoFrame>, usize)> {
+/// The rate that decides Field Rate for a clip: stills keep the project timebase, movies prefer
+/// the opened source's rate (a replaced file at the same path can have another rate).
+fn source_rate(project: &Project, item: &TrackItem, src: Option<&SharedSource>) -> Option<filmcraft_time::FrameRate> {
+    let (_, media, _) = project.resolve_media(item.item)?;
+    if media.info.kind == filmcraft_media::MediaKind::Still {
+        return Some(media.info.frame_rate());
+    }
+    src.map(|s| s.info().frame_rate()).or_else(|| Some(media.info.frame_rate()))
+}
+
+/// The deinterlacing stage of a media clip at timeline `t` (its Deinterlace effect or Field Options),
+/// whatever `RenderOptions::effects` says: it belongs to the source frame, as the analyses see it.
+fn source_stage(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, src: &SharedSource) -> Option<deinterlace::Stage> {
+    let rate = source_rate(project, item, Some(src)).unwrap_or_else(|| src.info().frame_rate());
+    deinterlace::stage_for(project, item, t, rate, seq.settings.frame_rate)
+}
+
+/// The source a clip's frames come from and the stage that runs on them (`None`: none, or bypassed).
+/// The stage is decided from the source the provider gives (a proxy's information is the original's);
+/// one that runs reads the original at full resolution, a proxy having half the rows and its fields
+/// gone. With the original missing the monitors show the proxy as it is, without the stage.
+pub(crate) fn clip_source(
+    project: &Project,
+    seq: &Sequence,
+    item: &TrackItem,
+    t: Tick,
+    sources: &dyn SourceProvider,
+) -> Option<(SharedSource, Option<deinterlace::Stage>, Option<StageBinding>, bool)> {
+    if let Some(rate) = source_rate(project, item, None) {
+        if deinterlace::stage_for(project, item, t, rate, seq.settings.frame_rate).is_some() {
+            let with_clip = |binding: Option<StageBinding>| binding.map(|b| StageBinding { clip: Some(item.id), ..b });
+            return match sources.stage_source_bound(item.item)? {
+                (StageSource::Original(original), binding) => {
+                    let rate = source_rate(project, item, Some(&original)).unwrap_or(rate);
+                    Some((original, deinterlace::stage_for(project, item, t, rate, seq.settings.frame_rate), with_clip(binding), false))
+                }
+                (StageSource::Bypassed(proxy), binding) => Some((proxy, None, with_clip(binding), true)),
+            };
+        }
+        return sources.source(item.item).map(|src| (src, None, None, false));
+    }
     let src = sources.source(item.item)?;
-    let frame = src.video_frame(FrameRequest { time: video_source_time(item, t, src.info().frame_rate()), scale: want }).ok()?;
+    let Some(stage) = source_stage(project, seq, item, t, &src) else { return Some((src, None, None, false)) };
+    let with_clip = |binding: Option<StageBinding>| binding.map(|b| StageBinding { clip: Some(item.id), ..b });
+    match sources.stage_source_bound(item.item)? {
+        (StageSource::Original(original), binding) => Some((original, Some(stage), with_clip(binding), false)),
+        (StageSource::Bypassed(proxy), binding) => Some((proxy, None, with_clip(binding), true)),
+    }
+}
+
+/// A media clip's source frame at timeline `t` (at `want` of its size, or full size when the clip is
+/// deinterlaced), with the source and the stage that made it, the decimation to convert it with,
+/// and the interpolation partner frame when one was read.
+type SourceFrame = (SharedSource, Arc<VideoFrame>, usize, Option<deinterlace::Stage>, Option<(Arc<VideoFrame>, f32)>);
+
+/// A frame read together with whether it is the unreadable slate rather than decoded pixels.
+fn fetch_with_slate(src: &SharedSource, time: Tick, want: f32, stage: Option<&deinterlace::Stage>) -> (filmcraft_media::Result<Arc<VideoFrame>>, bool) {
+    filmcraft_media::slate::clear();
+    let r = deinterlace::fetch(src, time, want, stage);
+    let slate = filmcraft_media::slate::take();
+    (r, slate)
+}
+
+/// Read the frame at `t` and, when the clip interpolates, its partner from `src`: both with `stage`
+/// when it is given. A partner that cannot be read or has another size is left out.
+fn fetch_frames(
+    item: &TrackItem,
+    t: Tick,
+    src: &SharedSource,
+    stage: Option<&deinterlace::Stage>,
+    want: f32,
+    seq_rate: filmcraft_time::FrameRate,
+) -> Option<(Arc<VideoFrame>, Option<(Arc<VideoFrame>, f32)>)> {
+    let time = video_source_time(item, t, src.info().frame_rate());
+    let first = deinterlace::fetch(src, time, want, stage).ok()?;
+    let partner = media_interpolation(item, t, src, seq_rate).and_then(|(next_time, wgt)| {
+        let second = deinterlace::fetch(src, next_time, want, stage).ok()?;
+        (second.width == first.width && second.height == first.height).then_some((second, wgt))
+    });
+    Some((first, partner))
+}
+
+fn media_frame(
+    project: &Project,
+    seq: &Sequence,
+    item: &TrackItem,
+    t: Tick,
+    sources: &dyn SourceProvider,
+    want: f32,
+    src_size: (u32, u32),
+) -> Option<SourceFrame> {
+    let (src, stage, binding, started_bypassed) = clip_source(project, seq, item, t, sources)?;
+    let seq_rate = seq.settings.frame_rate;
+    let wants_pair = media_interpolation(item, t, &src, seq_rate).is_some();
+    let mut chosen_src = src;
+    let mut chosen_stage = stage;
+    let mut fallback: Option<StageFallback> = None;
+    let mut retained_slate = false;
+    let first_time = video_source_time(item, t, chosen_src.info().frame_rate());
+    let (first, first_slate) = fetch_with_slate(&chosen_src, first_time, want, chosen_stage.as_ref());
+    // A proxy selected before the read (the original was damaged or unavailable) is settled bypass output.
+    if started_bypassed && first.is_ok() && !first_slate {
+        fallback = Some(StageFallback::Bypass);
+    }
+    // Read the original behind a bypassed proxy, running the stage on its recovered rate. A slate only
+    // means the original is unreadable too: keep that outcome without reporting original recovery.
+    let fetch_recovered =
+        |sources: &dyn SourceProvider| -> Option<(SharedSource, Option<deinterlace::Stage>, Arc<VideoFrame>, Option<(Arc<VideoFrame>, f32)>, bool)> {
+            let original = sources.bypassed_original(item.item)?;
+            let original_stage = source_stage(project, seq, item, t, &original);
+            let original_time = video_source_time(item, t, original.info().frame_rate());
+            let (first, slate) = fetch_with_slate(&original, original_time, want, original_stage.as_ref());
+            if slate {
+                return first.ok().map(|frame| (original, None, frame, None, true));
+            }
+            let frame = first.ok()?;
+            let partner = if wants_pair {
+                media_interpolation(item, t, &original, seq_rate).and_then(|(next_time, wgt)| {
+                    let (second, second_slate) = fetch_with_slate(&original, next_time, want, original_stage.as_ref());
+                    if second_slate {
+                        return None;
+                    }
+                    let second = second.ok()?;
+                    (second.width == frame.width && second.height == frame.height).then_some((second, wgt))
+                })
+            } else {
+                None
+            };
+            Some((original, original_stage, frame, partner, false))
+        };
+    let (frame, partner) = match first {
+        Ok(frame) if started_bypassed => {
+            if !first_slate {
+                let partner = if wants_pair {
+                    media_interpolation(item, t, &chosen_src, seq_rate).and_then(|(next_time, wgt)| {
+                        let second = deinterlace::fetch(&chosen_src, next_time, want, None).ok()?;
+                        (second.width == frame.width && second.height == frame.height).then_some((second, wgt))
+                    })
+                } else {
+                    None
+                };
+                (frame, partner)
+            } else if let Some((original, original_stage, original_frame, original_partner, slate)) = fetch_recovered(sources) {
+                if slate {
+                    // The original only supplied a slate too: keep the proxy slate without reporting
+                    // original recovery.
+                    fallback = Some(StageFallback::Bypass);
+                    retained_slate = true;
+                    (frame, None)
+                } else {
+                    chosen_src = original;
+                    chosen_stage = original_stage;
+                    fallback = None;
+                    (original_frame, original_partner)
+                }
+            } else {
+                // The proxy returned a slate and the original cannot be read: retain the slate.
+                fallback = Some(StageFallback::Bypass);
+                retained_slate = true;
+                (frame, None)
+            }
+        }
+        Ok(frame) => {
+            let bypass_proxy = if chosen_stage.is_some() {
+                match sources.stage_source(item.item) {
+                    Some(StageSource::Bypassed(proxy)) => Some(proxy),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            // A monitor source reports a damaged original's slate as a successful frame: distinguish
+            // it by the read's outcome, then try the proxy when available.
+            if chosen_stage.is_some() && (first_slate || bypass_proxy.is_some()) {
+                let proxy = bypass_proxy.or_else(|| if first_slate { sources.proxy_source(item.item) } else { None });
+                if let Some(proxy) = proxy
+                    && let Some((proxy_frame, proxy_partner)) = fetch_frames(item, t, &proxy, None, want, seq_rate)
+                {
+                    chosen_src = proxy;
+                    chosen_stage = None;
+                    fallback = Some(if first_slate { StageFallback::Read } else { StageFallback::Bypass });
+                    (proxy_frame, proxy_partner)
+                } else {
+                    // The proxy cannot be read: keep the slate (or the frame) instead of dropping
+                    // the layer, and never report the slate as original recovery.
+                    retained_slate = true;
+                    if first_slate {
+                        fallback = Some(StageFallback::Retry);
+                    }
+                    (frame, None)
+                }
+            } else {
+                let (partner, partner_slate, partner_failed) = if wants_pair {
+                    media_interpolation(item, t, &chosen_src, seq_rate)
+                        .map(|(next_time, wgt)| {
+                            let (second, slate) = fetch_with_slate(&chosen_src, next_time, want, chosen_stage.as_ref());
+                            match second {
+                                Ok(second) if second.width == frame.width && second.height == frame.height => (Some((second, wgt)), slate, false),
+                                Ok(_) => (None, slate, false),
+                                Err(_) => (None, false, !filmcraft_media::pending::is_set()),
+                            }
+                        })
+                        .unwrap_or((None, false, false))
+                } else {
+                    (None, false, false)
+                };
+                // The partner read can cross the damage threshold and return a slate, or fail to
+                // decode: recheck the bypass and try both proxy frames without the stage.
+                let damaged_now =
+                    partner_slate || partner_failed || (chosen_stage.is_some() && matches!(sources.stage_source(item.item), Some(StageSource::Bypassed(_))));
+                if damaged_now
+                    && chosen_stage.is_some()
+                    && wants_pair
+                    && let Some(proxy) = sources.proxy_source(item.item)
+                    && let Some((proxy_frame, Some(proxy_partner))) = fetch_frames(item, t, &proxy, None, want, seq_rate)
+                {
+                    // Either staged frame of the pair failed: use both frames from the proxy without
+                    // the stage.
+                    chosen_src = proxy;
+                    chosen_stage = None;
+                    fallback = Some(if partner_slate || partner_failed { StageFallback::Read } else { StageFallback::Bypass });
+                    (proxy_frame, Some(proxy_partner))
+                } else if damaged_now {
+                    // Keep the first original frame, but never report the damaged pair as final.
+                    retained_slate = true;
+                    if partner_slate || partner_failed {
+                        fallback = Some(StageFallback::Retry);
+                    }
+                    (frame, None)
+                } else {
+                    (frame, partner)
+                }
+            }
+        }
+        // The original opened but a frame could not be read or decoded: with proxies on, show the
+        // proxy as it is (without the stage) instead of losing the picture altogether.
+        Err(_) if started_bypassed => {
+            let (original, original_stage, frame, partner, slate) = fetch_recovered(sources)?;
+            chosen_src = original;
+            if slate {
+                chosen_stage = None;
+                fallback = Some(StageFallback::Retry);
+                retained_slate = true;
+            } else {
+                chosen_stage = original_stage;
+                fallback = None;
+            }
+            (frame, partner)
+        }
+        Err(_) if chosen_stage.is_some() => {
+            let proxy = sources.proxy_source(item.item)?;
+            let (frame, partner) = fetch_frames(item, t, &proxy, None, want, seq_rate)?;
+            chosen_src = proxy;
+            chosen_stage = None;
+            fallback = Some(StageFallback::Read);
+            (frame, partner)
+        }
+        Err(_) => return None,
+    };
+    // A frame thrown away by cancellation must not report the staged output as recovered.
+    if filmcraft_media::cancel::cancelled() {
+        return None;
+    }
+    if !filmcraft_media::pending::is_set()
+        && let Some(binding) = binding
+    {
+        if let Some(reason) = fallback {
+            sources.stage_fallback(item.item, binding, reason);
+        } else if chosen_stage.is_some() && !retained_slate {
+            sources.stage_original(item.item, binding);
+        }
+    }
     let n = decimation(frame.width as f32, src_size.0 as f32 * want);
-    Some((src, frame, n))
+    Some((chosen_src, frame, n, chosen_stage, partner))
 }
 
 /// The media time to ask a source for the video frame a clip shows at timeline `t`. A reversed
@@ -733,27 +1099,24 @@ pub(crate) fn video_source_time(item: &TrackItem, t: Tick, media_rate: filmcraft
     media_rate.tick_of(media_rate.frame_at(ft)).clamp(item.source_in.min(ft), ft)
 }
 
-/// A decoded media frame with the source it came from and its decode index.
+/// A decoded media frame with its decode index and the partner of an interpolated pair.
 #[derive(Clone, Copy)]
 struct MediaFrame<'a> {
-    src: &'a SharedSource,
     frame: &'a VideoFrame,
     n: usize,
+    partner: Option<(&'a VideoFrame, f32)>,
 }
 
 /// The linear image of a media clip's `frame`, colour managed, and blended (or, with Optical Flow,
-/// motion interpolated) with the next frame when the clip's speed asks for it.
-fn media_image(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, mf: MediaFrame<'_>, want: f32) -> Image {
-    let MediaFrame { src, frame, n } = mf;
+/// motion interpolated) with its partner frame when the clip asks for it.
+fn media_image(project: &Project, seq: &Sequence, item: &TrackItem, mf: MediaFrame<'_>) -> Image {
+    let MediaFrame { frame, n, partner } = mf;
     let img = colorman::decode(project, item.item, frame, n, &seq.settings.color);
-    match media_interpolation(item, t, src, seq.settings.frame_rate) {
-        Some((next_time, wgt)) => match src.video_frame(FrameRequest { time: next_time, scale: want }) {
-            Ok(f2) if f2.width == frame.width && f2.height == frame.height => {
-                let b = colorman::decode(project, item.item, &f2, n, &seq.settings.color);
-                if item.time_interpolation == filmcraft_project::TimeInterpolation::OpticalFlow { flow::interpolate(&img, &b, wgt) } else { img.lerp(&b, wgt) }
-            }
-            _ => img,
-        },
+    match partner {
+        Some((f2, wgt)) => {
+            let b = colorman::decode(project, item.item, f2, n, &seq.settings.color);
+            if item.time_interpolation == filmcraft_project::TimeInterpolation::OpticalFlow { flow::interpolate(&img, &b, wgt) } else { img.lerp(&b, wgt) }
+        }
         None => img,
     }
 }
@@ -776,8 +1139,8 @@ pub(crate) fn base_layer(
     let pi = project.item(item.item)?;
     Some(match &pi.kind {
         ItemKind::Media(_) | ItemKind::Subclip { .. } => {
-            let (src, frame, n) = media_frame(item, t, sources, want, src_size)?;
-            media_image(project, seq, item, t, MediaFrame { src: &src, frame: &frame, n }, want)
+            let (_, frame, n, _, partner) = media_frame(project, seq, item, t, sources, want, src_size)?;
+            media_image(project, seq, item, MediaFrame { frame: &frame, n, partner: partner.as_ref().map(|(f, w)| (f.as_ref(), *w)) })
         }
         ItemKind::Sequence(nested) => {
             let sub = RenderOptions { scale: want, effects: opts.effects, depth: opts.depth + 1, captions: false, working_output: true };
@@ -908,6 +1271,9 @@ pub fn arc_source(s: impl filmcraft_media::MediaSource + 'static) -> SharedSourc
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod deinterlace_tests;
 
 #[cfg(test)]
 mod lumetri_hdr_tests;

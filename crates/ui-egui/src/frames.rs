@@ -369,16 +369,77 @@ impl filmcraft_media::MediaSource for TimedSource {
     }
 }
 
+enum StageNotice {
+    Original,
+    Fallback(filmcraft_render::StageFallback),
+}
+
+/// Stage notifications collected during a render job, applied only when its picture is published.
+#[derive(Default)]
+struct StageNotes(Mutex<Vec<(ItemId, filmcraft_render::StageBinding, StageNotice)>>);
+
+impl StageNotes {
+    /// Whether the job used a transient stage fallback that must be retried rather than cached.
+    fn has_fallback(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|(_, _, notice)| matches!(notice, StageNotice::Fallback(filmcraft_render::StageFallback::Read | filmcraft_render::StageFallback::Retry)))
+    }
+}
+
 /// The job's source provider: the pool, with source fetches timed (the time feeds
 /// [`FrameServer::render_cost`] and, while profiling, [`JobRecord`]).
 struct JobProvider {
     inner: filmcraft_engine::media_pool::PoolProvider,
+    notes: Arc<StageNotes>,
 }
 
 impl filmcraft_render::SourceProvider for JobProvider {
     fn source(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
-        let s = self.inner.pool.monitor_source(item, self.inner.source(item)?);
+        let (s, root, generation, original) = self.inner.source_with_binding_role(item)?;
+        let s = self.inner.pool.monitor_source_bound_role(item, root, generation, s, original);
         Some(Arc::new(TimedSource(s, item)))
+    }
+    /// The original, never a proxy (a deinterlaced clip reads it), shown and timed like [`Self::source`].
+    fn full_res_source(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
+        let (s, root, generation) = self.inner.full_res_source_with_binding(item)?;
+        let s = self.inner.pool.monitor_source_bound_role(item, root, generation, s, true);
+        Some(Arc::new(TimedSource(s, item)))
+    }
+    /// The proxy alone, when one is available: the fallback for a failed staged read.
+    fn proxy_source(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
+        let (s, root, generation) = self.inner.proxy_source_with_binding(item)?;
+        Some(Arc::new(TimedSource(self.inner.pool.monitor_source_bound_role(item, root, generation, s, false), item)))
+    }
+    /// The original behind a bypassed proxy, for a proxy read that cannot supply a frame.
+    fn bypassed_original(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
+        let (s, root, generation) = self.inner.bypassed_original_with_binding(item)?;
+        let s = self.inner.pool.monitor_source_bound_role(item, root, generation, s, true);
+        Some(Arc::new(TimedSource(s, item)))
+    }
+    /// The original, or its proxy as it is when the original is missing (a deinterlaced clip), shown and
+    /// timed like [`Self::source`].
+    fn stage_source(&self, item: ItemId) -> Option<filmcraft_render::StageSource> {
+        self.stage_source_bound(item).map(|(source, _)| source)
+    }
+    fn stage_source_bound(&self, item: ItemId) -> Option<(filmcraft_render::StageSource, Option<filmcraft_render::StageBinding>)> {
+        let (staged, root, generation) = self.inner.stage_source_with_binding(item)?;
+        let show = |s: filmcraft_media::SharedSource, original: bool| -> filmcraft_media::SharedSource {
+            Arc::new(TimedSource(self.inner.pool.monitor_source_bound_role(item, root, generation, s, original), item))
+        };
+        let source = match staged {
+            filmcraft_render::StageSource::Original(s) => filmcraft_render::StageSource::Original(show(s, true)),
+            filmcraft_render::StageSource::Bypassed(s) => filmcraft_render::StageSource::Bypassed(show(s, false)),
+        };
+        Some((source, Some(filmcraft_render::StageBinding { root, generation, clip: None })))
+    }
+    fn stage_fallback(&self, item: ItemId, binding: filmcraft_render::StageBinding, reason: filmcraft_render::StageFallback) {
+        self.notes.0.lock().unwrap_or_else(PoisonError::into_inner).push((item, binding, StageNotice::Fallback(reason)));
+    }
+    fn stage_original(&self, item: ItemId, binding: filmcraft_render::StageBinding) {
+        self.notes.0.lock().unwrap_or_else(PoisonError::into_inner).push((item, binding, StageNotice::Original));
     }
 }
 
@@ -402,6 +463,9 @@ struct PlanCache {
     map: HashMap<FrameKey, (Arc<GpuPlan>, u64, usize)>,
     clock: u64,
     bytes: usize,
+    published: HashMap<FrameKey, u64>,
+    transient: HashSet<FrameKey>,
+    next_publish: u64,
 }
 
 impl PlanCache {
@@ -409,12 +473,17 @@ impl PlanCache {
     const BUDGET: usize = 1 << 30;
 
     fn get(&mut self, k: &FrameKey) -> Option<Arc<GpuPlan>> {
+        self.get_with_presentation(k).map(|(p, _)| p)
+    }
+
+    /// The cached plan with its presentation identity, read under one lock.
+    fn get_with_presentation(&mut self, k: &FrameKey) -> Option<(Arc<GpuPlan>, u64)> {
+        let id = self.presentation(k)?;
         self.clock += 1;
         let clock = self.clock;
-        self.map.get_mut(k).map(|(p, used, _)| {
-            *used = clock;
-            p.clone()
-        })
+        let (p, used, _) = self.map.get_mut(k)?;
+        *used = clock;
+        Some((p.clone(), id))
     }
 
     fn insert(&mut self, k: FrameKey, p: GpuPlan) {
@@ -424,6 +493,8 @@ impl PlanCache {
         if let Some((_, _, old)) = self.map.insert(k, (Arc::new(p), self.clock, b)) {
             self.bytes -= old;
         }
+        self.next_publish += 1;
+        self.published.insert(k, self.next_publish);
         if self.map.len() > Self::MAX || self.bytes > Self::BUDGET {
             let mut v: Vec<(u64, FrameKey, usize)> = self.map.iter().map(|(k, v)| (v.1, *k, v.2)).collect();
             v.sort_unstable_by_key(|x| x.0);
@@ -432,9 +503,29 @@ impl PlanCache {
                     break;
                 }
                 self.map.remove(&k);
+                self.published.remove(&k);
+                self.transient.remove(&k);
                 self.bytes -= b;
             }
         }
+    }
+
+    fn set_transient(&mut self, k: FrameKey, on: bool) {
+        if self.map.contains_key(&k) {
+            if on {
+                self.transient.insert(k);
+            } else {
+                self.transient.remove(&k);
+            }
+        }
+    }
+
+    fn is_transient(&self, k: &FrameKey) -> bool {
+        self.map.contains_key(k) && self.transient.contains(k)
+    }
+
+    fn presentation(&self, k: &FrameKey) -> Option<u64> {
+        self.map.contains_key(k).then(|| self.published.get(k).copied()).flatten()
     }
 }
 
@@ -525,6 +616,9 @@ struct Cache {
     bytes: usize,
     budget: usize,
     clock: u64,
+    published: HashMap<FrameKey, u64>,
+    transient: HashSet<FrameKey>,
+    next_publish: u64,
     /// The frames last asked for on screen ([`FrameServer::request`] at `prio` 0, and
     /// [`FrameServer::request_shown`]), newest first.
     /// They are never evicted and don't count against the budget: a frame larger than the budget,
@@ -543,7 +637,37 @@ impl Cache {
         if let Some((old, _)) = self.map.insert(k, (v, self.clock)) {
             self.bytes -= old.px.len();
         }
+        self.next_publish += 1;
+        self.published.insert(k, self.next_publish);
         self.evict();
+    }
+
+    fn set_transient(&mut self, k: FrameKey, on: bool) {
+        if self.map.contains_key(&k) {
+            if on {
+                self.transient.insert(k);
+            } else {
+                self.transient.remove(&k);
+            }
+        }
+    }
+
+    fn is_transient(&self, k: &FrameKey) -> bool {
+        self.map.contains_key(k) && self.transient.contains(k)
+    }
+
+    fn presentation(&self, k: &FrameKey) -> Option<u64> {
+        self.map.contains_key(k).then(|| self.published.get(k).copied()).flatten()
+    }
+
+    /// The cached image with its presentation identity, read under one lock.
+    fn get_with_presentation(&mut self, k: &FrameKey) -> Option<(Arc<Rgba>, u64)> {
+        let id = self.presentation(k)?;
+        self.clock += 1;
+        let clock = self.clock;
+        let (v, used) = self.map.get_mut(k)?;
+        *used = clock;
+        Some((v.clone(), id))
     }
 
     /// Back down to 80% of the budget, oldest first, once past it; the frames on screen are kept
@@ -567,6 +691,8 @@ impl Cache {
                     break;
                 }
                 self.map.remove(&k);
+                self.published.remove(&k);
+                self.transient.remove(&k);
                 self.bytes -= b;
             }
         }
@@ -824,7 +950,17 @@ impl FrameServer {
         let shared = Arc::new(Shared {
             queue: Mutex::new(VecDeque::new()),
             cv: Condvar::new(),
-            done: Mutex::new(Cache { map: HashMap::new(), bytes: 0, budget: 768 << 20, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() }),
+            done: Mutex::new(Cache {
+                map: HashMap::new(),
+                bytes: 0,
+                budget: 768 << 20,
+                clock: 0,
+                published: HashMap::new(),
+                transient: HashSet::new(),
+                next_publish: 0,
+                on_screen: VecDeque::new(),
+                playing: VecDeque::new(),
+            }),
             plans: Mutex::new(PlanCache::default()),
             in_flight: Mutex::new(Vec::new()),
             profiling: AtomicBool::new(false),
@@ -918,15 +1054,40 @@ impl FrameServer {
         })
     }
 
+    /// The cached image with its presentation identity, read under one lock.
+    pub fn get_with_presentation(&self, k: &FrameKey) -> Option<(Arc<Rgba>, u64)> {
+        self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).get_with_presentation(k)
+    }
+
     pub fn get_plan(&self, k: &FrameKey) -> Option<Arc<GpuPlan>> {
         self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).get(k)
+    }
+
+    /// The cached plan with its presentation identity, read under one lock.
+    pub fn get_plan_with_presentation(&self, k: &FrameKey) -> Option<(Arc<GpuPlan>, u64)> {
+        self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).get_with_presentation(k)
+    }
+
+    /// The published result's presentation identity for `k`, separate from the request key so a
+    /// replacement for a transient fallback is uploaded and presented even with the same key.
+    pub fn presentation_id(&self, k: &FrameKey) -> Option<u64> {
+        match k.target {
+            Target::SequencePlan(..) => self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).presentation(k),
+            _ => self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).presentation(k),
+        }
     }
 
     /// Whether the exact frame (image or plan) is ready.
     pub fn is_ready(&self, k: &FrameKey) -> bool {
         match k.target {
-            Target::SequencePlan(..) => self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(k),
-            _ => self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(k),
+            Target::SequencePlan(..) => {
+                let g = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
+                g.map.contains_key(k) && !g.is_transient(k)
+            }
+            _ => {
+                let c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
+                c.map.contains_key(k) && !c.is_transient(k)
+            }
         }
     }
 
@@ -937,6 +1098,16 @@ impl FrameServer {
         std::iter::once(key.frame).chain(back.frames_before(key.frame)).find_map(|frame| {
             let k = FrameKey { frame, ..key };
             g.get(&k).map(|p| (k, p))
+        })
+    }
+
+    /// [`Self::nearest_plan`] with the presentation identity read under the same lock.
+    pub fn nearest_plan_with_presentation(&self, key: FrameKey, back: Lookback) -> Option<(FrameKey, Arc<GpuPlan>, u64)> {
+        let mut g = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
+        std::iter::once(key.frame).chain(back.frames_before(key.frame)).find_map(|frame| {
+            let k = FrameKey { frame, ..key };
+            let id = g.presentation(&k)?;
+            g.get(&k).map(|p| (k, p, id))
         })
     }
 
@@ -1022,9 +1193,12 @@ impl FrameServer {
             if shown && !prefetch {
                 c.show(key);
             }
-            c.map.contains_key(&key)
+            c.map.contains_key(&key) && !c.is_transient(&key)
         };
-        let cached = cached || self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).map.contains_key(&key);
+        let cached = cached || {
+            let p = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
+            p.map.contains_key(&key) && !p.is_transient(&key)
+        };
         if cached && !scrub {
             hit();
             return;
@@ -1287,9 +1461,16 @@ impl FrameServer {
 
     /// The most recent cached frame for `target` at or before `frame` within `max_back` frames.
     pub fn nearest(&self, target: Target, frame: i64, size: u32, revision: u64, max_back: i64) -> Option<Arc<Rgba>> {
+        self.nearest_with_presentation(target, frame, size, revision, max_back).map(|(_, v, _)| v)
+    }
+
+    /// [`Self::nearest`] with the key and presentation identity read under the same lock.
+    pub fn nearest_with_presentation(&self, target: Target, frame: i64, size: u32, revision: u64, max_back: i64) -> Option<(FrameKey, Arc<Rgba>, u64)> {
+        let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
         for d in 0..=max_back {
-            if let Some(v) = self.get(&FrameKey { target, frame: frame - d, size, revision, draft: false }) {
-                return Some(v);
+            let key = FrameKey { target, frame: frame - d, size, revision, draft: false };
+            if let Some((v, id)) = c.get_with_presentation(&key) {
+                return Some((key, v, id));
             }
         }
         None
@@ -1532,7 +1713,9 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
     // A job whose media bytes were still loading (web) rendered with missing layers: like a
     // cancelled one, its result is not cached (the caller retries it).
     let _ = filmcraft_media::pending::take();
+    let _ = filmcraft_media::optional::take_deferred();
     let mut loading = false;
+    let stage_notes = Arc::new(StageNotes::default());
     let preview = filmcraft_media::cancel::with_cancel(&job.cancel, || {
         filmcraft_media::cancel::with_catch_up(job.catch_up, || {
             filmcraft_media::cancel::with_draft(job.key.draft, || {
@@ -1541,22 +1724,42 @@ fn run_job(sh: &Shared, job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Ser
                         return false;
                     }
                     if let Target::SequencePlan(seq, caps) = job.key.target {
-                        let (plan, pv) = plan_job(job, seq, caps, pool, services, previews);
-                        loading = filmcraft_media::pending::take();
+                        let (plan, pv) = plan_job(job, seq, caps, pool, services, previews, &stage_notes);
+                        // An optional read (a deinterlacer's neighbour) that wanted bytes still on
+                        // their way drew a spatial fallback: the frame is shown but not cached, so
+                        // it is drawn again once the bytes arrive.
+                        let required = filmcraft_media::pending::take();
+                        let optional = filmcraft_media::optional::take_deferred();
+                        let fallback = stage_notes.has_fallback();
+                        loading = required || optional;
                         if !job.cancel.load(Ordering::Relaxed) && !loading {
                             // Convert texels for upload here, not on the UI thread when the frame is shown.
                             let prepared = filmcraft_gpu::prepare_with(&plan, sh.raw16.load(Ordering::Relaxed));
                             if !job.cancel.load(Ordering::Relaxed) {
-                                sh.plans.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, GpuPlan { plan, prepared });
+                                let mut plans = sh.plans.lock().unwrap_or_else(PoisonError::into_inner);
+                                plans.insert(job.key, GpuPlan { plan, prepared });
+                                plans.set_transient(job.key, fallback);
+                                drop(plans);
+                                apply_stage_notes(job, pool, services, &stage_notes);
                             }
                         }
                         pv
                     } else {
-                        let result = render_job(job, pool, services, previews);
-                        loading = filmcraft_media::pending::take();
+                        let result = render_job(job, pool, services, previews, &stage_notes);
+                        // An optional read (a deinterlacer's neighbour) that wanted bytes still
+                        // on their way drew a spatial fallback: the frame is shown but not
+                        // cached, so it is drawn again once the bytes arrive.
+                        let required = filmcraft_media::pending::take();
+                        let optional = filmcraft_media::optional::take_deferred();
+                        let fallback = stage_notes.has_fallback();
+                        loading = required || optional;
                         let Some((img, pv)) = result else { return false };
                         if !job.cancel.load(Ordering::Relaxed) && !loading {
-                            sh.done.lock().unwrap_or_else(PoisonError::into_inner).insert(job.key, Arc::new(img));
+                            let mut done = sh.done.lock().unwrap_or_else(PoisonError::into_inner);
+                            done.insert(job.key, Arc::new(img));
+                            done.set_transient(job.key, fallback);
+                            drop(done);
+                            apply_stage_notes(job, pool, services, &stage_notes);
                         }
                         pv
                     }
@@ -1622,8 +1825,22 @@ fn preview_frame(job: &Job, seq: ItemId, pool: &MediaPool, previews: &PreviewSto
     timed_source(|| previews.frame(pool, &job.project, seq, rate.frame_at(job.time), job.scale))
 }
 
-fn provider(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>) -> JobProvider {
-    JobProvider { inner: pool.provider(job.project.clone(), services.clone()) }
+fn provider(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, notes: &Arc<StageNotes>) -> JobProvider {
+    JobProvider { inner: pool.provider(job.project.clone(), services.clone()), notes: Arc::clone(notes) }
+}
+
+fn apply_stage_notes(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, notes: &StageNotes) {
+    let notes = std::mem::take(&mut *notes.0.lock().unwrap_or_else(PoisonError::into_inner));
+    if notes.is_empty() {
+        return;
+    }
+    let inner = pool.provider(job.project.clone(), services.clone());
+    for (item, binding, notice) in notes {
+        match notice {
+            StageNotice::Original => filmcraft_render::SourceProvider::stage_original(&inner, item, binding),
+            StageNotice::Fallback(reason) => filmcraft_render::SourceProvider::stage_fallback(&inner, item, binding, reason),
+        }
+    }
 }
 
 fn plan_job(
@@ -1633,6 +1850,7 @@ fn plan_job(
     pool: &Arc<MediaPool>,
     services: &Arc<dyn Services>,
     previews: &PreviewStore,
+    stage_notes: &Arc<StageNotes>,
 ) -> (filmcraft_render::plan::FramePlan, bool) {
     let opts = filmcraft_render::RenderOptions { scale: job.scale, captions: true, ..Default::default() };
     if let Some(frame) = preview_frame(job, seq, pool, previews)
@@ -1655,12 +1873,12 @@ fn plan_job(
         }
         return (filmcraft_render::plan::FramePlan::Layers { width: w, height: h, layers }, true);
     }
-    let provider = provider(job, pool, services);
+    let provider = provider(job, pool, services, stage_notes);
     (filmcraft_render::plan::plan_frame(&job.project, seq, job.time, opts, caps, &provider), false)
 }
 
 /// Render a job to RGBA8; the flag says whether it came from a render preview.
-fn render_job(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, previews: &PreviewStore) -> Option<(Rgba, bool)> {
+fn render_job(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, previews: &PreviewStore, stage_notes: &Arc<StageNotes>) -> Option<(Rgba, bool)> {
     if let Target::Sequence(seq) | Target::SequencePlan(seq, _) = job.key.target
         && let Some(f) = preview_frame(job, seq, pool, previews)
         && let Some(q) = job.project.sequence(seq)
@@ -1682,7 +1900,7 @@ fn render_job(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Services>, pr
         }
         return (!job.cancel.load(Ordering::Relaxed)).then(|| (Rgba { w: img.w, h: img.h, px: img.over_black_with_alpha_rgba8() }, true));
     }
-    let provider = provider(job, pool, services);
+    let provider = provider(job, pool, services, stage_notes);
     let opts = filmcraft_render::RenderOptions { scale: job.scale, captions: true, ..Default::default() };
     let img = match job.key.target {
         Target::Sequence(seq) | Target::SequencePlan(seq, _) | Target::SequenceLive(seq) => {
@@ -1914,7 +2132,17 @@ mod tests {
         // one by the time it is cached. The monitor shows those meanwhile, so a frame larger than
         // the budget must stay cached until the playhead passes it.
         let budget = 100;
-        let mut cache = Cache { map: Default::default(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
+        let mut cache = Cache {
+            map: Default::default(),
+            bytes: 0,
+            budget,
+            clock: 0,
+            published: Default::default(),
+            transient: Default::default(),
+            next_publish: 0,
+            on_screen: VecDeque::new(),
+            playing: VecDeque::new(),
+        };
         let key = |frame, revision| FrameKey { target: Target::Item(ItemId(1)), frame, size: 1000, revision, draft: false };
         let rgba = || Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] });
         let now = 500;
@@ -1957,7 +2185,17 @@ mod tests {
         // Each takes longer to render than the cache remembers passes, and is larger than the
         // budget: the monitor shows the last one ready, so it stays until a newer one is.
         let budget = 100;
-        let mut cache = Cache { map: Default::default(), bytes: 0, budget, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() };
+        let mut cache = Cache {
+            map: Default::default(),
+            bytes: 0,
+            budget,
+            clock: 0,
+            published: Default::default(),
+            transient: Default::default(),
+            next_publish: 0,
+            on_screen: VecDeque::new(),
+            playing: VecDeque::new(),
+        };
         let key = |item, revision| FrameKey { target: Target::Item(ItemId(item)), frame: 10, size: 1000, revision, draft: false };
         let rgba = || Arc::new(Rgba { w: 1, h: 1, px: vec![0; budget * 2] });
         let late = ON_SCREEN_KEPT as u64 + 4;

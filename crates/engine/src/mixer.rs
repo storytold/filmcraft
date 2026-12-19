@@ -892,8 +892,9 @@ fn remove_insert(s: &mut Session, p: &Value) -> Result<Value> {
 fn set_insert(s: &mut Session, p: &Value) -> Result<Value> {
     let id = strip_p(s, p, "mixer.setInsert")?;
     let slot = slot_p(p, "mixer.setInsert")?;
+    let merge = merge_key(s, p);
     let p = p.clone();
-    s.edit_sequence("Track Effect Settings", move |q, _, _| {
+    s.edit_sequence_as("Track Effect Settings", merge.as_deref(), move |q, _, _| {
         q.with_strip_mut(id, |t| -> Result<()> {
             let e = t.effects.get_mut(slot).ok_or_else(|| bad("mixer.setInsert", "no effect in that slot"))?;
             if let Some(v) = bool_p(&p, "enabled") {

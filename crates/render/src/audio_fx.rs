@@ -32,6 +32,12 @@ fn f(e: &EffectInstance, id: &str, mt: Tick) -> f32 {
     e.f64_at(id, mt) as f32
 }
 
+/// Like [`f`], but a non-animatable parameter uses its static stored value, as [`effective_value`]
+/// does in the editors.
+fn effective_f(e: &EffectInstance, id: &str, t: Tick) -> f32 {
+    effective_value(e, id, t).map_or_else(|| f(e, id, t), |v| v as f32)
+}
+
 // Both gain inserts start at unity. Run the Amplify smoother's 20 ms ramp
 // (audio-dsp/effects/channel.rs) before returning samples from a fresh chain.
 const GAIN_PREROLL_S: f64 = 0.020;
@@ -57,7 +63,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 d.set_param("input_gain", f(e, "boost", t));
                 d.set_param("release", f(e, "release", t));
                 set_if_changed(d, "lookahead", f(e, "lookahead", t)); // #905
-                set_if_changed(d, "link", f(e, "link", t));
+                set_if_changed(d, "link", effective_f(e, "link", t));
             },
         },
         "delay" => Mapping {
@@ -86,9 +92,9 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
             dsp: "dehum",
             preroll: |_, _| 0.2,
             apply: |d, e, t| {
-                d.set_param("frequency", e.param("freq").and_then(|p| p.value_at(t).as_f64()).unwrap_or(1.0) as f32);
+                d.set_param("frequency", effective_f(e, "freq", t));
                 d.set_param("amount", (1.0 - 10f32.powf(f(e, "gain", t).min(0.0) / 20.0)) * 100.0);
-                set_if_changed(d, "harmonics", f(e, "harmonics", t));
+                set_if_changed(d, "harmonics", effective_f(e, "harmonics", t));
                 set_if_changed(d, "q", f(e, "q", t));
             },
         },
@@ -114,7 +120,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
             preroll: |_, _| 0.3,
             apply: |d, e, t| {
                 d.set_param("mix", f(e, "mix", t));
-                d.set_param("tone", e.param("tone").and_then(|p| p.value_at(t).as_f64()).unwrap_or(0.0) as f32);
+                d.set_param("tone", effective_f(e, "tone", t));
             },
         },
         "stereo_width" => Mapping { dsp: "stereo_width", preroll: |_, _| 0.0, apply: |d, e, t| ignore(d.set_param("width", f(e, "width", t))) },
@@ -161,8 +167,8 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
             dsp: "amplify",
             preroll: |_, _| GAIN_PREROLL_S,
             apply: |d, e, t| {
-                let bypass = e.f64_at("bypass", t) >= 0.5;
-                set_if_changed(d, "gain", if bypass { 0.0 } else { f(e, "level", t).clamp(-96.0, 24.0) });
+                let bypass = effective_f(e, "bypass", t) >= 0.5;
+                set_if_changed(d, "gain", if bypass { 0.0 } else { effective_f(e, "level", t).clamp(-96.0, 24.0) });
             },
         },
         "analog_delay" => Mapping {
@@ -279,12 +285,24 @@ fn set_if_changed(d: &mut dyn AudioEffect, id: &str, v: f32) {
     }
 }
 
+fn effective_param(e: &EffectInstance, p: &filmcraft_project::ParamDef, t: Tick) -> f64 {
+    let missing = || e.missing_value(p).as_f64().unwrap_or(0.0);
+    e.params.get(p.id).map_or_else(missing, |q| if p.animatable { q.scalar_at(t) } else { q.value.as_f64().unwrap_or_else(missing) })
+}
+
+/// The effective value of one project parameter at `t`: keyframes apply only to animatable
+/// parameters, and a non-animatable parameter uses its current static value.
+pub fn effective_value(e: &EffectInstance, id: &str, t: Tick) -> Option<f64> {
+    let p = e.def()?.param(id)?;
+    Some(effective_param(e, p, t))
+}
+
 /// Copy every scalar project parameter (Float / Choice / Bool) to the DSP parameter of the
 /// same id.
 fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
     let Some(def) = e.def() else { return };
     for p in &def.params {
-        let v = e.params.get(p.id).map_or_else(|| e.missing_value(p).as_f64().unwrap_or(0.0), |q| q.scalar_at(t));
+        let v = effective_param(e, p, t);
         // sanitise like the DSP would, so unchanged values compare equal
         let v = d.params().iter().find(|s| s.id == p.id).map_or(v as f32, |s| s.sanitize(v as f32));
         set_if_changed(d, p.id, v);
@@ -768,6 +786,19 @@ mod tests {
         }
         assert!(resp("hp_on", Bool(true), Some(("hp_freq", Float(10000.0)))) < -20.0);
         assert!(resp("lp_on", Bool(true), Some(("lp_freq", Float(100.0)))) < -20.0);
+    }
+
+    #[test]
+    fn non_animatable_audio_parameter_ignores_stray_keyframes() {
+        use filmcraft_project::{Keyframe, ParamValue::Bool, ParamValue::Float};
+        let def = filmcraft_project::find_effect("parametric_eq").unwrap();
+        let mut inst = def.instance();
+        inst.param_mut("hp_freq").unwrap().value = Float(10000.0);
+        let p = inst.param_mut("hp_on").unwrap();
+        p.value = Bool(false);
+        p.keyframes.push(Keyframe::new(Tick::ZERO, Bool(true)));
+        let resp = configured(&inst, Tick::ZERO, 48000).unwrap().response_db(1000.0).unwrap();
+        assert!(resp > -1.0, "the stored Off value wins over the stray keyframe: {resp}");
     }
 
     /// #6411: a Scientific Filter, Chorus/Flanger, Flanger or Phaser saved before the defaults moved,

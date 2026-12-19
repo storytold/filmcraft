@@ -213,6 +213,23 @@ fn clean_aperture(c: CleanAperture, (w, h): (u32, u32)) -> Option<Region> {
     (!r.is_full(w as usize, h as usize)).then_some(r)
 }
 
+/// The clean aperture of interlaced media moved up onto the field grid: a start on an odd row would
+/// put the other field on the even rows, and on a chroma-subsampled picture a start that isn't a
+/// whole chroma field row would shift the chroma against the luma, so the fields would disagree.
+/// The start goes down to a multiple of 4 whatever the chroma format: that is even, which keeps the
+/// luma parity, and at 4:2:0 a chroma row is two luma rows and a chroma field is one chroma row, so
+/// it keeps the chroma parity too. At 4:2:2 and 4:4:4 it may move the picture two rows more than
+/// needed. The format isn't consulted because its label is empty for some codecs (MPEG-2 in MOV).
+/// Moving the corner up (never down) keeps it inside the picture; the size stays. Progressive media
+/// is cut as it is; unknown media is aligned too, because a deinterlace setting can still be
+/// applied to it.
+fn field_aligned_crop(r: Region, order: Option<filmcraft_media::FieldOrder>) -> Region {
+    if order == Some(filmcraft_media::FieldOrder::Progressive) {
+        return r;
+    }
+    Region { y: r.y - r.y % 4, ..r }
+}
+
 /// Start timecode from a Sony `rtmd` track as a frame count at `rate` (issue #460), and whether it
 /// counts drop-frame, used when the file has no `tmcd` track. `None` if there is no `rtmd` track or
 /// it has no usable first sample.
@@ -266,6 +283,7 @@ impl Mp4Source {
         let rotation = vtrack.and_then(|i| file.tracks[i].display_rotation()).unwrap_or(0);
         // the clean aperture ('clap') cut from every frame, before the rotation
         let mut aperture = None;
+        let mut coded_aperture = None;
         let video = vtrack.map(|i| -> crate::Result<Option<VideoStreamInfo>> {
             let t = &file.tracks[i];
             // The description the track's samples name for their decoder, not the first in the
@@ -339,6 +357,14 @@ impl Mp4Source {
                 // file lists: a fragmented file can declare tracks whose samples never come
                 dolby_vision: entry.video.as_ref().and_then(|v| v.dolby_vision.as_ref()).map(filmcraft_isobmff::DolbyVisionConfig::summary),
                 dolby_vision_switches,
+                // the `fiel` box; ProRes and DNx say it themselves in their first frame header, below
+                field_order: vp.field_info.and_then(|f| {
+                    if matches!(&entry.codec, CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"2vuy" || fourcc.0 == *b"v210") {
+                        crate::video::quicktime_uncompressed_field_order(f.fields, f.detail)
+                    } else {
+                        crate::video::quicktime_field_order(f.fields, f.detail)
+                    }
+                }),
             };
             if rotation % 2 == 1 {
                 (info.width, info.height) = (info.height, info.width);
@@ -360,18 +386,44 @@ impl Mp4Source {
                     };
                     info.pixel_format = format!("{sub} {}-bit", h.bit_depth);
                     info.has_alpha = h.alpha;
+                    // a usable `fiel` box wins over the frame header
+                    if info.field_order.is_none() {
+                        info.field_order = match (h.interlaced, h.field) {
+                            (false, _) => Some(filmcraft_media::FieldOrder::Progressive),
+                            // a field-coded frame starts with the field it lists first
+                            (true, craft_video::dnx::FieldCode::Field1) => Some(filmcraft_media::FieldOrder::UpperFirst),
+                            (true, craft_video::dnx::FieldCode::Field2) => Some(filmcraft_media::FieldOrder::LowerFirst),
+                            // an interlaced frame coded as one unit: the header doesn't say which field is first
+                            (true, craft_video::dnx::FieldCode::Frame) => None,
+                        };
+                    }
                 }
             }
             if matches!(entry.codec, CodecConfig::ProRes { .. }) {
                 // a 4444 fourcc doesn't mean the frames carry alpha (alpha_channel_type does): read the first frame header
                 if let Some(h) = first_frame()?.and_then(|d| craft_video::prores::probe(&d).ok()) {
                     info.has_alpha = h.alpha != craft_video::prores::AlphaType::None;
+                    // a usable `fiel` box wins over the frame header
+                    if info.field_order.is_none() {
+                        info.field_order = Some(match h.interlace {
+                            craft_video::prores::Interlace::Progressive => filmcraft_media::FieldOrder::Progressive,
+                            craft_video::prores::Interlace::TopFieldFirst => filmcraft_media::FieldOrder::UpperFirst,
+                            craft_video::prores::Interlace::BottomFieldFirst => filmcraft_media::FieldOrder::LowerFirst,
+                        });
+                    }
                     let sub = match h.chroma {
                         craft_video::prores::ChromaFormat::Yuv422 => "4:2:2 10-bit",
                         craft_video::prores::ChromaFormat::Yuv444 => "4:4:4 12-bit",
                     };
                     info.pixel_format = format!("{} {sub}", if info.has_alpha { "YUVA" } else { "YUV" });
                 }
+            }
+            // Interlaced media is cut on the field grid, so luma and chroma keep their fields and the
+            // order read above stays true. Staged reads also align unknown order, because an explicit
+            // setting can still enable deinterlacing; ordinary reads keep the original aperture.
+            coded_aperture = aperture.map(|r| field_aligned_crop(r, info.field_order));
+            if info.field_order.is_some() {
+                aperture = coded_aperture;
             }
             Ok(Some(info))
         });
@@ -469,7 +521,7 @@ impl Mp4Source {
             bytes,
             file,
             vtrack,
-            video: GopCache::new(explicit_color).with_rotation(rotation).with_crop(aperture),
+            video: GopCache::new(explicit_color).with_rotation(rotation).with_crop(aperture).with_coded_crop(coded_aperture),
             snap,
             audios,
             video_held,

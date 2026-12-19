@@ -658,6 +658,17 @@ pub enum Event {
     RevealInProject(ItemId),
 }
 
+/// The paths of a deferred `file.import` batch that already completed, so a retry with the same
+/// `importId` returns their result without importing them again.
+pub(crate) struct ImportProgress {
+    pub(crate) epoch: u64,
+    pub(crate) completed: std::collections::HashMap<String, Value>,
+    /// Post-import errors already reported for completed paths (for example auto-transcription).
+    pub(crate) post_errors: Vec<String>,
+    /// Successful ingest result from an earlier attempt, kept for the resumed response.
+    pub(crate) ingest: Value,
+}
+
 pub struct Session {
     pub project: Arc<Project>,
     /// Runtime identity of the opened project, stable across edits/undo and renewed on replacement.
@@ -673,6 +684,11 @@ pub struct Session {
     pub document_epoch: u64,
     /// The `document_epoch` the demo project (`file.openDemoProject`) was installed at; see [`Session::demo_open`].
     pub demo_epoch: Option<u64>,
+    /// The media an interchange import opened while it waited for another file still loading (the web
+    /// build), kept for its next attempt at the same document.
+    pub(crate) interchange_preflight: Option<crate::interchange::Preflight>,
+    /// Completed paths of a `file.import` batch retried with the same `importId` in this document.
+    pub(crate) import_progress: std::collections::HashMap<String, ImportProgress>,
     pub saved_revision: u64,
     pub path: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -861,6 +877,8 @@ impl Session {
     fn begin_document(&mut self) {
         self.project_instance = Arc::new(());
         self.document_epoch = self.document_epoch.wrapping_add(1);
+        self.interchange_preflight = None;
+        self.import_progress.clear();
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.folder = None;
@@ -876,6 +894,8 @@ impl Session {
             display_only_revisions: 0,
             document_epoch: 0,
             demo_epoch: None,
+            interchange_preflight: None,
+            import_progress: std::collections::HashMap::new(),
             saved_revision: 1,
             path: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1103,6 +1123,27 @@ impl Session {
         self.bump();
         if clean {
             self.saved_revision = self.revision;
+        }
+    }
+
+    /// Drop the media an interchange import opened, when that import is abandoned: its sources
+    /// would otherwise stay allocated until another interchange import or the session's end.
+    pub fn abandon_interchange_preflight(&mut self) {
+        self.interchange_preflight = None;
+    }
+
+    /// Drop the retained preflight of one import attempt only.
+    pub fn abandon_interchange_preflight_for(&mut self, owner: &str) {
+        self.import_progress.remove(owner);
+        let empty = match self.interchange_preflight.as_mut() {
+            Some(p) => {
+                p.entries.retain(|(owner_key, _), _| owner_key != owner);
+                p.entries.is_empty()
+            }
+            None => false,
+        };
+        if empty {
+            self.interchange_preflight = None;
         }
     }
 
@@ -1709,9 +1750,11 @@ impl Session {
 
     /// The revision of what the project renders: it moves with [`Session::revision`] except for a
     /// change of only a sequence's time display format (Timecode, Feet + Frames, Frames), so frames
-    /// cached for a sequence stay valid when the format is changed, undone or redone.
+    /// cached for a sequence stay valid when the format is changed, undone or redone. It also moves
+    /// when a media source's damage state changes, so a cached proxy bypass is rendered again once
+    /// the original recovers.
     pub fn render_revision(&self) -> u64 {
-        self.revision.saturating_sub(self.display_only_revisions)
+        self.revision.saturating_sub(self.display_only_revisions).saturating_add(self.media.damage_revision())
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {
