@@ -11,6 +11,7 @@ use craft::update::stack_dialogs::{CheckChoice, UpdateCheckDialog, UpdateWords};
 #[cfg(not(target_arch = "wasm32"))]
 use craft::update::updater::{Action, Status, Updater};
 
+#[cfg_attr(target_arch = "wasm32", derive(Default))]
 pub(crate) struct Runtime {
     #[cfg(not(target_arch = "wasm32"))]
     updater: Updater,
@@ -87,25 +88,19 @@ pub(crate) fn check_status(v: &Value) -> Result<crate::control_holds::Apply, Str
     }
 }
 
+/// The web build derives `Default`: every field it keeps has one. The desktop updater and dialogs need building.
+#[cfg(not(target_arch = "wasm32"))]
 impl Default for Runtime {
     fn default() -> Self {
         Self {
-            #[cfg(not(target_arch = "wasm32"))]
             updater: Updater::new(&crate::UPDATE_APP, env!("CARGO_PKG_VERSION")).with_translator(translate),
-            #[cfg(not(target_arch = "wasm32"))]
             dialogs: DialogHost::new(),
-            #[cfg(not(target_arch = "wasm32"))]
             startup_check: false,
-            #[cfg(not(target_arch = "wasm32"))]
             disabled: false,
-            #[cfg(not(target_arch = "wasm32"))]
             check_requested: false,
-            #[cfg(not(target_arch = "wasm32"))]
             repaint: None,
             manual_window_open: false,
-            #[cfg(not(target_arch = "wasm32"))]
             status_override: None,
-            #[cfg(not(target_arch = "wasm32"))]
             words_generation: 0,
         }
     }

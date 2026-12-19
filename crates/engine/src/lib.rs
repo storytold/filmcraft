@@ -23,6 +23,8 @@ pub mod essential_sound;
 pub mod export_tools;
 #[cfg(not(target_arch = "wasm32"))]
 mod folder_edit;
+#[cfg(not(target_arch = "wasm32"))]
+mod folder_recovery;
 pub mod graphic_templates;
 pub mod graphics;
 pub mod interchange;
@@ -85,7 +87,7 @@ pub mod voiceover;
 use std::sync::Arc;
 
 use filmcraft_edit::EditCtx;
-use filmcraft_project::{ClipId, ItemId, Project, Sequence, TrackId, TrackKind};
+use filmcraft_project::{ClipId, ItemId, Project, Sequence, Track, TrackId, TrackItem, TrackKind};
 use filmcraft_time::{FrameRate, Tick, TimeRange};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -201,6 +203,14 @@ pub trait Services: Send + Sync {
         Ok(bytes)
     }
     fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()>;
+    /// [`Services::write_file`] with the contents written by `fill` as they are made, for files
+    /// too large to build in memory first. The default collects them and calls `write_file`
+    /// (hosts without a filesystem keep the file in memory anyway); `fill` failing writes nothing.
+    fn write_file_with(&self, path: &str, fill: &mut dyn FnMut(&mut dyn std::io::Write) -> std::io::Result<()>) -> std::io::Result<()> {
+        let mut data = Vec::new();
+        fill(&mut data)?;
+        self.write_file(path, &data)
+    }
     /// Publish a complete new file only when the final path is unoccupied. Publication must
     /// reject a concurrent collision; a prior existence check alone is insufficient.
     /// Return `ErrorKind::AlreadyExists` for an occupied final path so the importer can retry
@@ -208,6 +218,21 @@ pub trait Services: Send + Sync {
     /// Hosts without this operation fail closed.
     fn write_file_new(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
         Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "exclusive file creation is unavailable on this host"))
+    }
+    /// Reserve a new sidecar for a queued export. Download hosts can hold its bytes until the
+    /// media succeeds. Native filesystems create it exclusively now.
+    fn stage_export_sidecar(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.write_file_new(path, data)
+    }
+    /// Offer a staged sidecar for download after the media succeeds.
+    fn publish_export_sidecar(&self, _path: &str) {}
+    /// Whether [`Services::write_file_new`] can create files in the folder `dir`.
+    fn exclusive_writes(&self, _dir: &str) -> bool {
+        false
+    }
+    /// Delete a file this session created. Hosts without this operation leave it in place.
+    fn remove_file(&self, _path: &str) -> std::io::Result<()> {
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "file removal is unavailable on this host"))
     }
     /// [`Services::write_file_new`] into a folder that is there already: a missing one is an error, and is never made.
     /// The default is for hosts that have no folders.
@@ -298,6 +323,14 @@ impl Services for FsServices {
         // Atomic + durable: temp file in the same directory, fsync, rename, fsync the directory.
         filmcraft_format::atomic_write(std::path::Path::new(path), data)
     }
+    fn write_file_with(&self, path: &str, fill: &mut dyn FnMut(&mut dyn std::io::Write) -> std::io::Result<()>) -> std::io::Result<()> {
+        // Streamed into the same atomic temp file, so a failure leaves the old file in place.
+        filmcraft_format::atomic_write_with(std::path::Path::new(path), |file| {
+            let mut out = std::io::BufWriter::new(file);
+            fill(&mut out)?;
+            std::io::Write::flush(&mut out)
+        })
+    }
     fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         let path = std::path::Path::new(path);
         let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
@@ -312,6 +345,12 @@ impl Services for FsServices {
     }
     fn write_file_new_in_folder(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
         publish_new(std::path::Path::new(path), data)
+    }
+    fn exclusive_writes(&self, _dir: &str) -> bool {
+        true
+    }
+    fn remove_file(&self, path: &str) -> std::io::Result<()> {
+        std::fs::remove_file(path)
     }
     fn file_size(&self, path: &str) -> std::io::Result<u64> {
         let m = std::fs::metadata(path)?;
@@ -510,6 +549,13 @@ pub struct EditorState {
     /// Timeline clipboard (serialized track items with their relative track index).
     #[serde(skip)]
     pub clipboard: Vec<(TrackKind, usize, filmcraft_project::TrackItem)>,
+    /// Goes up with every copy or cut that replaces the clipboard, so a window can tell that one came while it was open.
+    #[serde(skip)]
+    pub clipboard_copies: u64,
+    /// The Paste Attributes parameters kept for the clips on the clipboard ("Don't show until next copy"): the next
+    /// pastes use them without asking. Copying or cutting forgets them.
+    #[serde(skip)]
+    pub attribute_choice: Option<serde_json::Value>,
     pub default_video_transition: String,
     pub default_audio_transition: String,
     /// Selected edit points (trim mode).
@@ -1732,6 +1778,14 @@ impl Session {
         }
     }
 
+    /// The clip under the playhead on a targeted track, from top video track down, then audio.
+    pub fn targeted_clip_at_playhead(&self) -> Option<(&Track, &TrackItem)> {
+        let seq = self.active_sequence()?;
+        let t = self.playhead();
+        let targeted = self.targeting().targeted;
+        seq.video_tracks.iter().rev().chain(&seq.audio_tracks).filter(|tr| targeted.contains(&tr.id)).find_map(|tr| tr.item_at(t).map(|clip| (tr, clip)))
+    }
+
     /// The media source for an item (creating it on first use).
     pub fn source(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
         self.media.source_for(&self.project, item, &*self.services)
@@ -1860,6 +1914,8 @@ mod essential_sound_tests;
 #[cfg(test)]
 mod explicit_targets_tests;
 #[cfg(test)]
+mod export_routing_tests;
+#[cfg(test)]
 mod export_tests;
 #[cfg(test)]
 mod file_tests;
@@ -1875,6 +1931,8 @@ mod individual_selection_tests;
 mod interchange_auto_points_tests;
 #[cfg(test)]
 mod interchange_bin_tests;
+#[cfg(test)]
+mod job_spawn_tests;
 #[cfg(test)]
 mod keyboard_tests;
 #[cfg(test)]
@@ -1971,6 +2029,8 @@ mod transcript_cache_tests;
 mod transcript_tests;
 #[cfg(test)]
 mod trim_tests;
+#[cfg(test)]
+mod unreadable_targets_tests;
 #[cfg(test)]
 mod vfx_tests;
 #[cfg(test)]
