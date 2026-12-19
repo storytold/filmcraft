@@ -25,4 +25,4 @@ filmcraft-project = { workspace = true }
 filmcraft-render = { workspace = true }
 filmcraft-gpu = { workspace = true }
 pollster = "1"
-wgpu = { version = "30", features = ["wgsl", "metal", "vulkan", "dx12", "gles"] }
+wgpu = { version = "31", features = ["wgsl", "metal", "vulkan", "dx12", "gles"] }
