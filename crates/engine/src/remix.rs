@@ -259,7 +259,7 @@ pub fn remixed_clips(s: &Session) -> HashMap<ClipId, Remix> {
 }
 
 pub fn commands() -> Vec<CommandSpec> {
-    const PARAMS: &str = r#"{"clip":id?,"duration":ticks?,"seconds":f64?,"frame":n?,"timecode":str?,"segments":0..100?,"variations":0..100?}"#;
+    const PARAMS: &str = r#"{"clip":id?,"duration":ticks?,"seconds":f64?,"frame|frames":n?,"timecode":str?,"segments":0..100?,"variations":0..100?}"#;
     vec![
         CommandSpec {
             id: "clip.remix.enable",

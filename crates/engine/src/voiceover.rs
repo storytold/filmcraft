@@ -578,8 +578,22 @@ pub fn commands() -> Vec<CommandSpec> {
             settings,
             true,
         ),
-        spec("audio.voiceover.start", "Start Voice-over Recording", r#"{"track":"A1"|id?,"time":ticks?,"preroll":seconds?}"#, can_start, start, true),
-        spec("audio.voiceover.sync", "Sync Voice-over Capture", r#"{"time":ticks?}"#, is_recording, sync, true),
-        spec("audio.voiceover.stop", "Stop Voice-over Recording", r#"{"time":ticks?,"dir":str?,"discard":bool?}"#, is_recording, stop, true),
+        spec(
+            "audio.voiceover.start",
+            "Start Voice-over Recording",
+            r#"{"track":"A1"|id?,"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?,"preroll":seconds?}"#,
+            can_start,
+            start,
+            true,
+        ),
+        spec("audio.voiceover.sync", "Sync Voice-over Capture", r#"{"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?}"#, is_recording, sync, true),
+        spec(
+            "audio.voiceover.stop",
+            "Stop Voice-over Recording",
+            r#"{"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?,"dir":str?,"discard":bool?}"#,
+            is_recording,
+            stop,
+            true,
+        ),
     ]
 }

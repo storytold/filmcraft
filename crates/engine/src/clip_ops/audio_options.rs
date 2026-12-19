@@ -49,7 +49,7 @@ pub(super) fn extract_audio(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn extract_each(s: &mut Session, p: &Value) -> Result<Value> {
-    let items: Vec<ItemId> = match p.get("items") {
+    let items: Vec<ItemId> = match p.get("items").or_else(|| p.get("item")) {
         Some(_) => items_p(s, p),
         None => extract_items(s),
     };

@@ -36,6 +36,9 @@ use crate::{EngineError, Result, Session};
 type Run = fn(&mut Session, &Value) -> Result<Value>;
 type Enabled = fn(&Session) -> std::result::Result<(), String>;
 
+/// `graphics.template.export` and `file.exportGraphicsTemplate` take the same params.
+const TEMPLATE_EXPORT_PARAMS: &str = r#"{"clip":id?,"name":str,"category":str="My Templates","description":str?,"controls":[{"layer":n|name,"param":"text|fill_color|size|font|position|enabled|…","name":str?,"kind":"text|color|slider|checkbox|font|position"?,"min":f64?,"max":f64?,"id":str?}]? (default: each text layer's text),"path":str? (default: the user templates folder),"embedFonts":bool=false,"fontLicense":str?,"author":str?,"license":str?,"tags":[str]?}"#;
+
 fn spec(id: &'static str, label: &'static str, menu: &'static [&'static str], params: &'static str, enabled: Enabled, run: Run) -> CommandSpec {
     CommandSpec { id, label, menu, shortcut: None, params, enabled, run, journal: true, named: crate::commands::NamedKeys::NONE }
 }
@@ -1257,19 +1260,12 @@ pub fn commands() -> Vec<CommandSpec> {
             "graphics.template.apply",
             "Apply Graphics Template",
             &[],
-            r#"{"template":id|name|path,"values":{control id or name: value}?,"time":ticks?,"track":index?}"#,
+            r#"{"template|id|name":id|name|path,"values":{control id or name: value}?,"time":ticks?|"frame":i64?|"seconds":f64?|"timecode":str?,"track":index?}"#,
             has_seq,
             apply_template,
         ),
-        spec(
-            "graphics.template.export",
-            "Export As Motion Graphics Template…",
-            G,
-            r#"{"clip":id?,"name":str,"category":str="My Templates","description":str?,"controls":[{"layer":n|name,"param":"text|fill_color|size|font|position|enabled|…","name":str?,"kind":"text|color|slider|checkbox|font|position"?,"min":f64?,"max":f64?,"id":str?}]? (default: each text layer's text),"path":str? (default: the user templates folder),"embedFonts":bool=false,"fontLicense":str?}"#,
-            has_graphic,
-            export_template,
-        ),
-        spec("file.exportGraphicsTemplate", "Motion Graphics Template…", &["File", "Export"], r#"as graphics.template.export"#, has_graphic, export_template),
+        spec("graphics.template.export", "Export As Motion Graphics Template…", G, TEMPLATE_EXPORT_PARAMS, has_graphic, export_template),
+        spec("file.exportGraphicsTemplate", "Motion Graphics Template…", &["File", "Export"], TEMPLATE_EXPORT_PARAMS, has_graphic, export_template),
         spec(
             "graphics.template.install",
             "Install Motion Graphics Template…",
@@ -1283,7 +1279,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "graphics.template.set",
             "Set Template Property",
             &[],
-            r#"{"clip":id?,"control":id|name,"value":any} or {"clip":id?,"values":{control: value}}; "merge":bool|key? (a drag's values fold into one undo step),"begin":bool? (starts a new one)"#,
+            r#"{"clip":id?,"control":id|name,"value":any,"merge":bool|key? (a drag's values fold into one undo step),"begin":bool? (starts a new one)}|{"clip":id?,"values":{control: value},"merge":bool|key?,"begin":bool?}"#,
             has_graphic,
             |s, p| {
                 let clip = target_clip(s, p).ok_or_else(|| bad("graphics.template.set", "no graphic clip"))?;
@@ -1311,7 +1307,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "graphics.setRoll",
             "Roll/Crawl Options",
             &[],
-            r#"{"clip":id?,"mode":"off|roll|crawlLeft|crawlRight"?,"startOffScreen":bool?,"endOffScreen":bool?,"prerollFrames":n?,"easeInFrames":n?,"easeOutFrames":n?,"postrollFrames":n? (or …Seconds, or ticks as preroll/easeIn/easeOut/postroll),"merge":bool|key?,"begin":bool?}"#,
+            r#"{"clip":id?,"mode":"off|roll|crawlLeft|crawlRight"?,"startOffScreen":bool?,"endOffScreen":bool?,"prerollFrames":n?|"prerollSeconds":f64?,"easeInFrames":n?|"easeInSeconds":f64?,"easeOutFrames":n?|"easeOutSeconds":f64?,"postrollFrames":n?|"postrollSeconds":f64?,"preroll":ticks?,"easeIn":ticks?,"easeOut":ticks?,"postroll":ticks?,"merge":bool|key?,"begin":bool?}"#,
             has_graphic,
             set_roll,
         ),
@@ -1319,7 +1315,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "graphics.setResponsiveTime",
             "Responsive Design - Time",
             &[],
-            r#"{"clip":id?,"introFrames":n?,"outroFrames":n? (or introSeconds / outroSeconds, or ticks as intro / outro),"merge":bool|key?,"begin":bool?}"#,
+            r#"{"clip":id?,"introFrames":n?|"introSeconds":f64?,"outroFrames":n?|"outroSeconds":f64?,"intro":ticks?,"outro":ticks?,"merge":bool|key?,"begin":bool?}"#,
             has_graphic,
             set_responsive_time,
         ),
