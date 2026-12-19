@@ -1727,11 +1727,7 @@ fn download_model(s: &mut Session, p: &Value) -> Result<Value> {
         crate::narration::finish(&prog, &res, r.map(|()| format!("{} installed", m.name)), t0);
     })?;
     if wait {
-        // the job ran here: report its outcome as the command's
-        let failed = s.jobs.iter().find(|j| j.id == job_id).and_then(|j| j.progress.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
-        if let Some(e) = failed {
-            return Err(EngineError::Other(e));
-        }
+        // the job ran here, and `spawn` has returned its error if it failed
         return Ok(json!({"model": m.id, "job": job_id, "installed": true, "dir": target}));
     }
     Ok(json!({"model": m.id, "job": job_id, "installed": false, "dir": target}))

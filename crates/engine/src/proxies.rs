@@ -663,6 +663,10 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
     } else {
         crate::export_tools::spawn_job(s, id, "filmcraft-proxies", run)?;
     }
+    // what it made before the failure is attached above, and listed in the job's result
+    if wait && let Some(e) = crate::export_tools::job_error(s, id) {
+        return Err(EngineError::Other(e));
+    }
     Ok(id)
 }
 

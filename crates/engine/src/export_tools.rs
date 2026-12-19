@@ -717,6 +717,13 @@ pub(crate) fn guard_job(
     }
 }
 
+/// The error job `id` ended in, for a command that ran it here (`wait`): that command fails with
+/// it, as the job did, instead of returning the receipt of a job that did not do its work.
+pub(crate) fn job_error(s: &Session, id: u64) -> Option<String> {
+    let job = s.jobs.iter().rev().find(|j| j.id == id)?;
+    job.result.lock().unwrap_or_else(|x| x.into_inner()).as_ref()?.as_ref().err().cloned()
+}
+
 /// End a job that will never finish on its own as failed, saying why: its error, finished, and
 /// an `Err` result, so `jobs.list`, the header and the polls that wait on it all see it over.
 pub(crate) fn fail_job(progress: &filmcraft_export::Progress, result: &crate::narration::JobResult, msg: String) {
@@ -1419,6 +1426,9 @@ fn quick(s: &mut Session, p: &Value) -> Result<Value> {
     let (id, _) = spawn_export(s, project, seq, settings, format!("Quick Export {}", file_name(&path)), crate::JobKind::QuickExport, wait)?;
     let used = preset.map(|x| x.name).unwrap_or(name);
     s.export_queue.quick_preset = Some(used.clone());
+    if wait && let Some(e) = job_error(s, id) {
+        return Err(EngineError::Other(format!("export failed: {e}")));
+    }
     let mut out = json!({"job": id, "preset": used, "warnings": warnings});
     output_json(&mut out, &path, files);
     Ok(out)
