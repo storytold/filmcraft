@@ -36,14 +36,9 @@ struct Session {
 /// generation, while the export batch collects rendered frames in tick order.
 #[derive(Default)]
 struct Lanes {
-    state: Mutex<LaneState>,
+    idle: Mutex<VecDeque<usize>>,
     ready: Condvar,
-}
-
-#[derive(Default)]
-struct LaneState {
-    idle: VecDeque<usize>,
-    retired: bool,
+    retired: AtomicBool,
 }
 
 struct Lease<'a> {
@@ -55,15 +50,19 @@ struct Lease<'a> {
 impl Lanes {
     /// Called once inside the client initialization, before any checkout.
     fn register(&self, count: usize) {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).idle.extend(0..count);
+        self.idle.lock().unwrap_or_else(PoisonError::into_inner).extend(0..count);
     }
 
     fn retired(&self) -> bool {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).retired
+        // The renderer polls for cancellation while another lane can be busy.
+        self.retired.load(Ordering::Acquire)
     }
 
     fn retire(&self) {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner).retired = true;
+        // Serialize the transition with checkout and the condition-variable
+        // wait, while keeping cancellation reads independent of this lock.
+        let _idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        self.retired.store(true, Ordering::Release);
         self.ready.notify_all();
     }
 
@@ -72,20 +71,20 @@ impl Lanes {
     }
 
     fn acquire_cancellable(&self, cancelled: impl Fn() -> bool) -> Result<Lease<'_>, String> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             if cancelled() {
                 return Err("linked export cancelled".into());
             }
-            if state.retired {
+            if self.retired() {
                 return Err("linked session retired".into());
             }
-            if let Some(index) = state.idle.pop_front() {
+            if let Some(index) = idle.pop_front() {
                 return Ok(Lease { lanes: self, index, completed: false });
             }
             // A lane release wakes us immediately. Cancellation only sets an
             // atomic flag, so check it even while every worker is still busy.
-            state = self.ready.wait_timeout(state, std::time::Duration::from_millis(50)).unwrap_or_else(PoisonError::into_inner).0;
+            idle = self.ready.wait_timeout(idle, std::time::Duration::from_millis(50)).unwrap_or_else(PoisonError::into_inner).0;
         }
     }
 }
@@ -98,9 +97,9 @@ impl Drop for Lease<'_> {
             self.lanes.retire();
             return;
         }
-        let mut state = self.lanes.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if !state.retired {
-            state.idle.push_back(self.index);
+        let mut idle = self.lanes.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        if !self.lanes.retired() {
+            idle.push_back(self.index);
             self.lanes.ready.notify_one();
         }
     }
@@ -229,6 +228,9 @@ fn attach(mut renderer: filmcraft_gpu::ExportRenderer, cfg: &'static Config, ses
         if filmcraft_export::render_cancelled() {
             return Err("linked export cancelled".into());
         }
+        if session.lanes.retired() {
+            return Err("linked session retired".into());
+        }
         let mut frame = compositor.prepare_linked_frame(plan).ok_or("cannot prepare the linked frame")?;
         let prepare = started.elapsed().as_nanos() as u64;
         let check = || {
@@ -238,16 +240,18 @@ fn attach(mut renderer: filmcraft_gpu::ExportRenderer, cfg: &'static Config, ses
             if session.lanes.retired() {
                 return Err("linked session retired".to_string());
             }
-            if cfg.project.metadata().and_then(|m| m.modified()).ok() != Some(session.modified) {
+            if !cfg.project.metadata().is_ok_and(|m| m.is_file() && m.len() == session.contents.len() as u64 && m.modified().ok() == Some(session.modified)) {
                 session.lanes.retire();
                 return Err("linked composition changed during export".to_string());
             }
             Ok(())
         };
-        check()?;
         let clients = session
             .clients
             .get_or_init(|| {
+                // Subsequent frames check at checkout and after composition.
+                // Only opening a client needs this additional filesystem read.
+                check()?;
                 let started = std::time::Instant::now();
                 let double = match std::env::var("FILMCRAFT_LINK_SLOTS").as_deref() {
                     Ok("1") => false,
@@ -303,6 +307,12 @@ fn attach(mut renderer: filmcraft_gpu::ExportRenderer, cfg: &'static Config, ses
             )
             .map_err(|e| e.to_string())?;
         let t = client.last_transfers();
+        drop(client);
+        let result = if composed { check() } else { Err("invalid linked output".into()) };
+        // Statistics and optional diagnostics do not own any GPU resources.
+        // Let the next frame begin immediately after the validated handoff.
+        lease.completed = result.is_ok();
+        drop(lease);
         filmcraft_gpu::export_renderer::timing::linked_image(
             t.ipc_image_bytes,
             t.host_upload_bytes,
@@ -318,13 +328,7 @@ fn attach(mut renderer: filmcraft_gpu::ExportRenderer, cfg: &'static Config, ses
         {
             timings.push(Sample { lane, tick: tick.0, reply: reply.as_nanos() as u64, submit: submit.as_nanos() as u64, prepare, wait, publish });
         }
-        if !composed {
-            return Err("invalid linked output".into());
-        }
-        check()?;
-        // The client guard drops before the lease can wake another renderer.
-        lease.completed = true;
-        Ok(())
+        result
     });
     renderer
 }

@@ -19,6 +19,11 @@ pub fn composition_budget(adapter: &wgpu::Adapter) -> LinkAdapter {
     LinkAdapter::unmeasured()
 }
 
+/// One RAM sample for a potential additional native composition renderer.
+pub fn available_ram() -> Option<u64> {
+    craft::platform::usage::sample().map(|s| s.available.saturating_sub(s.used))
+}
+
 pub enum Source<'a> {
     Composition { adapter: &'a wgpu::Adapter, project: &'a Path },
     Parameters(std::process::Command),
@@ -75,16 +80,8 @@ impl Host {
             return Err(OpenError::Failed("invalid linked project revision".into()));
         }
         let source = source(&self.adapter, project, self.worker.as_deref(), export)?;
-        let clients = (self.connect)(Request {
-            device: &self.device,
-            queue: &self.queue,
-            source,
-            operation,
-            expected,
-            budget: self.budget,
-            available_ram: || craft::platform::usage::sample().map(|s| s.available.saturating_sub(s.used)),
-            cancelled,
-        })?;
+        let clients =
+            (self.connect)(Request { device: &self.device, queue: &self.queue, source, operation, expected, budget: self.budget, available_ram, cancelled })?;
         validate_slots(operation, clients.len())?;
         Ok(clients)
     }

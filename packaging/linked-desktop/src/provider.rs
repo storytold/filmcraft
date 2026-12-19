@@ -1,6 +1,9 @@
 use effectcraft_linked_render::{DeviceCache, ItemId};
 use std::sync::{Arc, OnceLock, Weak};
 
+/// Session-wide foregrounds and independent clips draw on one RAM account.
+pub(super) static RENDERERS: std::sync::LazyLock<craft_gpu_link::budget::RendererMemory> = std::sync::LazyLock::new(Default::default);
+
 pub(super) struct Provider {
     pub(super) cache: Arc<DeviceCache>,
     selected: Option<ItemId>,

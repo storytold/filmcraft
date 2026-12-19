@@ -41,6 +41,8 @@ impl Sample {
 pub struct Monitor {
     last: Option<(Instant, Option<Sample>)>,
     sampled: Charges,
+    adapter: Option<[u8; 8]>,
+    covered: Vec<(Weak<Lease>, u64)>,
 }
 /// The byte reservation is always authoritative. Keep the existing small-device
 /// guard for tiny videos, but let larger budgets hold more full HD decoder copies.
@@ -98,6 +100,11 @@ impl Sample {
 }
 
 impl Monitor {
+    #[cfg(windows)]
+    pub(crate) fn for_adapter(adapter: Option<[u8; 8]>) -> Self {
+        Self { adapter, ..Default::default() }
+    }
+
     /// Validity belongs to the most recent reading, independently of the
     /// resulting cache capacities (a measured zero is significant).
     pub fn has_sample(&self) -> bool {
@@ -110,8 +117,15 @@ impl Monitor {
         let current = match self.last {
             Some((at, v)) if at.elapsed() < Duration::from_millis(150) => v,
             _ => {
+                // Pin completed allocations only across the reading. Retaining
+                // the leases until the next sample would block export handoff.
+                let ready = ready_on(&ADMISSION.lock().unwrap_or_else(PoisonError::into_inner), self.adapter);
                 self.sampled = Charges::read();
                 let value = sample();
+                self.covered.clear();
+                if let Some(s) = value {
+                    covered_links(s.usage, &ready, |l| self.covered.push((Arc::downgrade(l), l.shared)));
+                }
                 self.last = Some((Instant::now(), value));
                 LOCAL_BUDGET.store(value.map_or(0, |v| v.budget), Relaxed);
                 LOCAL_USAGE.store(value.map_or(0, |v| v.usage), Relaxed);
@@ -122,6 +136,9 @@ impl Monitor {
         // all live shared buffers already included in the OS usage reading.
         let work = LINK_WORK.load(Relaxed);
         let live = Charges::read();
+        // A different allocation made between two decoder requests must
+        // never inherit a retired buffer's credit, even at the same size.
+        self.sampled.shared = retained_credit(&self.covered);
         match current {
             Some(s) => s.limits(&mut self.sampled, live, work, cap),
             None => live.fallback_limits(work),
@@ -166,6 +183,13 @@ struct Lease {
     before: Option<u64>,
     allocated: Option<Arc<AtomicBool>>,
 }
+impl Lease {
+    fn new(adapter: Adapter, shared: u64, work: u64, before: Option<u64>, allocated: Option<Arc<AtomicBool>>) -> Arc<Self> {
+        LINK_SHARED.fetch_add(shared, Relaxed);
+        LINK_WORK.fetch_add(work, Relaxed);
+        Arc::new(Self { shared, work, adapter, before, allocated })
+    }
+}
 impl Drop for Lease {
     fn drop(&mut self) {
         LINK_SHARED.fetch_sub(self.shared, Relaxed);
@@ -177,7 +201,6 @@ impl Drop for Lease {
 /// A missing OS sample never permits speculative extra lanes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Adapter {
-    #[cfg(windows)]
     native: Option<([u8; 8], bool)>,
 }
 
@@ -188,10 +211,7 @@ impl Adapter {
     }
 
     pub fn unmeasured() -> Self {
-        Self {
-            #[cfg(windows)]
-            native: None,
-        }
+        Self { native: None }
     }
 
     fn sample(self) -> Option<Sample> {
@@ -242,10 +262,9 @@ impl Adapter {
         leases.retain(|l| l.strong_count() > 0);
         // Pin completed allocations across the fresh sample. A pending
         // allocation or a different adapter never earns a credit.
-        let ready: Vec<_> =
-            leases.iter().filter_map(Weak::upgrade).filter(|l| l.adapter == self && l.allocated.as_ref().is_some_and(|v| v.load(Acquire))).collect();
+        let ready = ready_on(&leases, self.native.map(|(id, _)| id));
         let sample = self.sample();
-        let covered = sample.map_or(0, |s| covered_by(s.usage, ready.iter().filter_map(|l| Some((l.before?, l.shared)))));
+        let covered = sample.map_or(0, |s| covered_links(s.usage, &ready, |_| {}));
         let (lanes, shared, work, headroom) = plan(sample, Charges::read(), LINK_WORK.load(Relaxed), covered)
             .ok_or_else(|| format!("GPU budget too small for linked composition (room={:?})", sample.map(Sample::room)))?;
         if double && lanes == 1 {
@@ -255,25 +274,45 @@ impl Adapter {
             LINK_UNMEASURED.fetch_add(1, Relaxed);
         }
         LINK_ADMISSION_FREE.store(headroom.unwrap_or(0), Relaxed);
-        LINK_SHARED.fetch_add(shared, Relaxed);
-        LINK_WORK.fetch_add(work, Relaxed);
-        let lease = Arc::new(Lease { shared, work, adapter: self, before: sample.map(|s| s.usage), allocated });
+        let lease = Lease::new(self, shared, work, sample.map(|s| s.usage), allocated);
         leases.push(Arc::downgrade(&lease));
         Ok((lanes, lease))
     }
 }
 
+fn ready_on(leases: &[Weak<Lease>], adapter: Option<[u8; 8]>) -> Vec<Arc<Lease>> {
+    let Some(adapter) = adapter else { return Vec::new() };
+    let mut ready: Vec<_> = leases
+        .iter()
+        .filter_map(Weak::upgrade)
+        .filter(|l| l.adapter.native.is_some_and(|(id, _)| id == adapter) && l.allocated.as_ref().is_some_and(|v| v.load(Acquire)))
+        .collect();
+    // Other resources can retire between claims. Fit against the low
+    // baselines first, so an earlier high baseline cannot hide lower ranges.
+    ready.sort_unstable_by_key(|l| l.before);
+    ready
+}
+
+fn retained_credit(covered: &[(Weak<Lease>, u64)]) -> u64 {
+    covered.iter().filter(|(l, _)| l.strong_count() != 0).map(|(_, bytes)| *bytes).sum()
+}
+
+fn covered_links<'a>(usage: u64, ready: &'a [Arc<Lease>], record: impl FnMut(&'a Arc<Lease>)) -> u64 {
+    covered_by(usage, ready.iter().filter_map(|l| Some((l.before?, l.shared, l))), record)
+}
+
 // DXGI reports aggregate usage rather than per-buffer residency. Credit
 // at most the observed growth since each reservation. Overlapping claims
 // cannot spend the same growth twice, even if they started together.
-fn covered_by(usage: u64, ready: impl Iterator<Item = (u64, u64)>) -> u64 {
+fn covered_by<T>(usage: u64, ready: impl Iterator<Item = (u64, u64, T)>, mut record: impl FnMut(T)) -> u64 {
     let mut end = 0;
     let mut covered = 0;
-    for (before, bytes) in ready {
+    for (before, bytes, lease) in ready {
         let start = before.max(end);
         if bytes <= usage.saturating_sub(start) {
             end = start + bytes;
             covered += bytes;
+            record(lease);
         }
     }
     covered
@@ -443,11 +482,37 @@ mod tests {
         let live = Charges { shared: 128 * MIB, ..Default::default() };
         let request = |_: Option<u64>, _: Option<u64>, _| Some((1, 64 * MIB, 128 * MIB));
         let fits = |covered| super::admit(Some(card), live.uncovered(covered), 32 * MIB, false, request).is_some();
-        let ready = [(512 * MIB, live.shared)];
-        assert!(!fits(super::covered_by(card.usage, std::iter::empty())));
-        assert!(!fits(super::covered_by(512 * MIB, ready.into_iter())));
-        assert!(fits(super::covered_by(card.usage, ready.into_iter())));
-        assert_eq!(super::covered_by(card.usage, ready.into_iter().chain(ready)), live.shared);
+        let ready = [(512 * MIB, live.shared, ())];
+        assert!(!fits(super::covered_by(card.usage, std::iter::empty(), |()| {})));
+        assert!(!fits(super::covered_by(512 * MIB, ready.into_iter(), |_| {})));
+        assert!(fits(super::covered_by(card.usage, ready.into_iter(), |_| {})));
+        assert_eq!(super::covered_by(card.usage, ready.into_iter().chain(ready), |_| {}), live.shared);
+    }
+
+    #[test]
+    fn decoder_credit_is_bound_to_completed_allocations_on_the_sampled_adapter() {
+        use super::{Arc, AtomicBool, Lease, covered_links, ready_on, retained_credit};
+        let id = [1; 8];
+        let claim = |adapter, before, allocated| {
+            Lease::new(Adapter { native: Some((adapter, false)) }, 32, 0, Some(before), Some(Arc::new(AtomicBool::new(allocated))))
+        };
+        let older = claim(id, 64, true);
+        let lower = claim(id, 32, true);
+        let pending = claim(id, 0, false);
+        let other = claim([2; 8], 0, true);
+        let leases = [&older, &lower, &pending, &other].map(Arc::downgrade);
+        let mut covered = Vec::new();
+        let ready = ready_on(&leases, Some(id));
+        assert_eq!(covered_links(96, &ready, |l| covered.push((Arc::downgrade(l), l.shared))), older.shared + lower.shared);
+        assert_eq!(covered.len(), 2);
+        assert!(ready_on(&leases, None).is_empty());
+        drop(ready);
+        drop(older);
+        // A reservation that materialized after the sample cannot take
+        // over the retired allocation's credit until the next sample.
+        pending.allocated.as_ref().unwrap().store(true, std::sync::atomic::Ordering::Release);
+        assert_eq!(retained_credit(&covered), lower.shared);
+        assert_eq!(covered_links(96, &ready_on(&leases, Some(id)), |_| {}), lower.shared + pending.shared);
     }
 
     #[test]

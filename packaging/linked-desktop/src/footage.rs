@@ -7,6 +7,7 @@ use filmcraft_gpu::CompositionTarget;
 use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, SharedSource};
 use filmcraft_time::{FrameRate, Tick};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 fn entry(e: &CompositionEntry) -> Entry {
@@ -34,10 +35,12 @@ pub(super) fn validate(path: &Path, ids: &[u64]) -> Result<(), String> {
 pub(super) fn open(path: &Path, id: u64) -> Result<SharedSource, String> {
     let footage = Footage::open(path, ItemId(id))?;
     let info = media_info(&entry(footage.entry()));
-    Ok(Arc::new(Source { info, scene: Arc::new(Scene { path: path.to_owned(), footage: Mutex::new(footage) }) }))
+    let frame = u64::from(footage.entry().width) * u64::from(footage.entry().height) * 16;
+    Ok(Arc::new(Source { info, scene: Arc::new(Scene { frame, path: path.to_owned(), footage: Mutex::new(footage) }) }))
 }
 
 struct Scene {
+    frame: u64,
     path: PathBuf,
     footage: Mutex<Footage>,
 }
@@ -91,32 +94,115 @@ impl std::fmt::Debug for Picture {
     }
 }
 
-/// Retain a single renderer and scratch image per compositor. The conversion
-/// to an immutable layer texture is submitted before this buffer can be reused.
+/// Keep two independent renderers for alternating layers or a transition.
+/// The key is the opened source, never its path, name or project-local ID.
+/// Cached frames do not pin their source through this weak key.
+struct Recent<S, W> {
+    entries: Vec<(Weak<S>, W)>,
+}
+
+impl<S, W> Default for Recent<S, W> {
+    fn default() -> Self {
+        Self { entries: Vec::new() }
+    }
+}
+
+impl<S, W> Recent<S, W> {
+    fn render<L, R>(
+        &mut self,
+        scene: &Arc<S>,
+        reserve: impl Fn(bool) -> Result<L, String>,
+        prepare: impl FnOnce(L) -> Result<W, String>,
+        render: impl FnOnce(&mut W) -> Result<R, String>,
+    ) -> Result<R, String> {
+        self.entries.retain(|(source, _)| source.strong_count() > 0);
+        let key = Arc::downgrade(scene);
+        let mut workspace = if let Some(index) = self.entries.iter().position(|(source, _)| source.ptr_eq(&key)) {
+            let (_, workspace) = self.entries.remove(index);
+            // Consecutive use of just the latest clip: release the previous
+            // shot even if it is still in the bin or a decoded frame cache.
+            if index == self.entries.len() {
+                self.entries.clear();
+            }
+            workspace
+        } else {
+            if self.entries.len() == 2 {
+                self.entries.remove(0);
+            }
+            let lease = if self.entries.is_empty() {
+                reserve(false)?
+            } else {
+                reserve(true).or_else(|_| {
+                    // A small device must be able to switch clips. Return the
+                    // old lease before re-sampling for the mandatory renderer.
+                    self.entries.clear();
+                    reserve(false)
+                })?
+            };
+            prepare(lease)?
+        };
+        // A failed renderer and its reservation must never re-enter the cache.
+        let result = render(&mut workspace)?;
+        self.entries.push((key, workspace));
+        Ok(result)
+    }
+}
+
+/// Each retained clip owns its scratch image for as long as it holds
+/// the shared reservation. Conversion to a layer is submitted before reuse.
 struct Workspace {
-    source: Weak<Scene>,
     renderer: Mutex<Composition>,
     buffer: wgpu::Buffer,
     _lease: Arc<dyn Send + Sync>,
 }
 
+struct Claim {
+    allocated: Arc<AtomicBool>,
+    lease: Arc<dyn Send + Sync>,
+}
+
+fn claim(target: &CompositionTarget, frame: u64, extra: bool) -> Result<Claim, String> {
+    use craft_gpu_link::budget::{Buffers, choose};
+    let budget = filmcraft::link::composition_budget(&target.adapter);
+    let free = if extra { filmcraft::link::available_ram() } else { None };
+    let allocated = Arc::new(AtomicBool::new(false));
+    // The pair probe protects the playing clip as well as a potential
+    // successor. We retain only the single new renderer charge and its GPU
+    // claim. The first clip is already accounted for until its own eviction.
+    let (_, lease) = super::provider::RENDERERS.reserve(frame, free, |pair| {
+        if extra && !pair {
+            return Err("no spare composition RAM".into());
+        }
+        budget.reserve_for_handoff(false, &mut false, &allocated, |room, storage, active| {
+            if extra && (room.is_none() || storage.is_none()) {
+                return None;
+            }
+            choose(room, storage, active, Buffers::Foreground { frame }, true, false)
+        })
+    })?;
+    Ok(Claim { allocated, lease })
+}
+
 impl Picture {
-    fn prepare(&self, target: &CompositionTarget) -> Result<Workspace, String> {
-        use craft_gpu_link::budget::{Buffers, choose};
+    fn prepare(&self, target: &CompositionTarget, frame: u64, claim: Claim) -> Result<Workspace, String> {
         let source = self.scene.footage.lock().map_err(|_| "composition unavailable")?;
-        let e = source.entry();
-        let frame = u64::from(e.width) * u64::from(e.height) * 16;
-        let budget = filmcraft::link::composition_budget(&target.adapter);
-        let (_, lease) = budget.reserve(false, |room, storage, active| choose(room, storage, active, Buffers::Foreground { frame }, true, false))?;
-        let renderer =
-            super::provider::current()?.cache.open_verified(&self.scene.path, Some(e.id), &target.adapter, &target.device, &target.queue, source.bytes())?;
+        let mut renderer = super::provider::current()?.cache.open_verified(
+            &self.scene.path,
+            Some(source.entry().id),
+            &target.adapter,
+            &target.device,
+            &target.queue,
+            source.bytes(),
+        )?;
+        renderer.limit_clip_caches();
         let buffer = target.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("filmcraft-composition-source"),
             size: frame,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Ok(Workspace { source: Arc::downgrade(&self.scene), renderer: Mutex::new(renderer), buffer, _lease: lease })
+        claim.allocated.store(true, Ordering::Release);
+        Ok(Workspace { renderer: Mutex::new(renderer), buffer, _lease: claim.lease })
     }
 }
 
@@ -127,15 +213,94 @@ impl CompositionPicture for Picture {
 
     fn render(&self, target: &mut dyn std::any::Any) -> Result<u64, String> {
         let target = target.downcast_mut::<CompositionTarget>().ok_or("incompatible composition target")?;
-        let same = target.workspace.as_ref().and_then(|w| w.downcast_ref::<Workspace>()).is_some_and(|w| w.source.ptr_eq(&Arc::downgrade(&self.scene)));
-        if !same {
-            target.workspace = None;
-            target.workspace = Some(Box::new(self.prepare(target)?));
+        target.output = None;
+        let mut cache = target.workspace.take().and_then(|w| w.downcast::<Recent<Scene, Workspace>>().ok()).unwrap_or_default();
+        let frame = self.scene.frame;
+        let result = cache.render(
+            &self.scene,
+            |extra| claim(target, frame, extra),
+            |claim| self.prepare(target, frame, claim),
+            |workspace| {
+                let renderer = workspace.renderer.get_mut().map_err(|_| "composition renderer unavailable")?;
+                let uploads = renderer.render_into(self.time, 1, &workspace.buffer)?;
+                Ok((workspace.buffer.clone(), uploads.rgba_bytes.saturating_add(uploads.matte_bytes)))
+            },
+        );
+        if !cache.entries.is_empty() {
+            target.workspace = Some(cache);
         }
-        let workspace = target.workspace.as_mut().and_then(|w| w.downcast_mut::<Workspace>()).ok_or("missing composition workspace")?;
-        let renderer = workspace.renderer.get_mut().map_err(|_| "composition renderer unavailable")?;
-        let uploads = renderer.render_into(self.time, 1, &workspace.buffer)?;
-        target.output = Some(workspace.buffer.clone());
-        Ok(uploads.rgba_bytes.saturating_add(uploads.matte_bytes))
+        let (buffer, uploaded) = result?;
+        target.output = Some(buffer);
+        Ok(uploaded)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, Recent};
+    use std::cell::Cell;
+
+    #[test]
+    fn alternating_sources_reuse_workspaces_but_replacements_and_failures_do_not() -> Result<(), String> {
+        let a = Arc::new("shot");
+        let b = Arc::new("other");
+        let replacement = Arc::new("shot");
+        let mut cache = Recent::default();
+        let opens = Cell::new(0);
+        let mut draw = |source: &Arc<_>, fail| {
+            cache.render(
+                source,
+                |_| Ok(()),
+                |()| {
+                    opens.set(opens.get() + 1);
+                    Ok(opens.get())
+                },
+                |index| if fail { Err("render failed".into()) } else { Ok(*index) },
+            )
+        };
+        let first = draw(&a, false)?;
+        let second = draw(&b, false)?;
+        assert_eq!(draw(&a, false)?, first);
+        assert_eq!(draw(&b, false)?, second);
+        let next = draw(&replacement, false)?;
+        assert_ne!(next, first);
+        assert_ne!(draw(&a, false)?, first);
+        assert!(draw(&replacement, true).is_err());
+        assert_ne!(draw(&replacement, false)?, next);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_pair_admission_returns_the_previous_charge_before_single_retry() -> Result<(), String> {
+        let a = Arc::new(1);
+        let b = Arc::new(2);
+        let held = Arc::new(());
+        let mut cache = Recent::default();
+        let mut draw = |source: &Arc<_>, allow: bool| {
+            cache.render(
+                source,
+                |extra| {
+                    if !extra {
+                        assert_eq!(Arc::strong_count(&held), 1);
+                    } else if !allow {
+                        return Err("unknown headroom".into());
+                    }
+                    Ok(held.clone())
+                },
+                Ok,
+                |_| Ok(()),
+            )
+        };
+        draw(&a, true)?;
+        draw(&b, false)?;
+        assert_eq!(Arc::strong_count(&held), 2);
+        draw(&a, true)?;
+        assert_eq!(Arc::strong_count(&held), 3);
+        draw(&a, true)?;
+        assert_eq!(Arc::strong_count(&held), 2);
+        drop(a);
+        draw(&b, true)?;
+        assert_eq!(Arc::strong_count(&held), 2);
+        Ok(())
     }
 }

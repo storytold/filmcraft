@@ -163,7 +163,7 @@ impl Gpu {
         let _ = unsafe { mt.SetMultithreadProtected(true) };
         let video: ID3D11VideoDevice = device.cast().map_err(|e| format!("the device has no video decoding: {e}"))?;
         let manager = api.create_device_manager(&device)?;
-        let name = adapter_name(&device).unwrap_or_else(|| "an unknown adapter".into());
+        let (name, luid) = adapter_description(&device).map_or_else(|| ("an unknown adapter".into(), None), |(name, luid)| (name, Some(luid)));
         Ok(Gpu {
             device,
             context,
@@ -172,7 +172,7 @@ impl Gpu {
             name,
             lost: AtomicBool::new(false),
             gate: Mutex::new(()),
-            memory: Default::default(),
+            memory: Mutex::new(budget::Monitor::for_adapter(luid)),
             split_shader: Default::default(),
         })
     }
@@ -229,12 +229,15 @@ impl Gpu {
     }
 }
 
-fn adapter_name(device: &ID3D11Device) -> Option<String> {
+fn adapter_description(device: &ID3D11Device) -> Option<(String, [u8; 8])> {
     let dxgi: IDXGIDevice = device.cast().ok()?;
     // SAFETY: plain COM calls on live interfaces; the description is a plain struct filled by DXGI.
     let desc = unsafe { dxgi.GetAdapter().ok()?.GetDesc().ok()? };
     let len = desc.Description.iter().position(|&c| c == 0).unwrap_or(desc.Description.len());
-    Some(String::from_utf16_lossy(desc.Description.get(..len)?))
+    let mut luid = [0; 8];
+    luid[..4].copy_from_slice(&desc.AdapterLuid.LowPart.to_le_bytes());
+    luid[4..].copy_from_slice(&desc.AdapterLuid.HighPart.to_le_bytes());
+    Some((String::from_utf16_lossy(desc.Description.get(..len)?), luid))
 }
 
 /// Reads decoded surfaces back into system memory through a staging texture it keeps between

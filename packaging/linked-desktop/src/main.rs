@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn connect(request: filmcraft::link::Request<'_>) -> Result<Vec<filmcraft::link::Client>, OpenError> {
-    use craft_gpu_link::budget::{Buffers, RendererMemory};
+    use craft_gpu_link::budget::Buffers;
     use craft_gpu_link::{Client, Host, Source};
     use filmcraft::link::{Operation, Source as Input};
 
@@ -41,10 +41,9 @@ fn connect(request: filmcraft::link::Request<'_>) -> Result<Vec<filmcraft::link:
     let host = Host::new(request.device.clone(), request.queue.clone()).with_timing(std::env::var_os(timing).map(Into::into));
     let budget = request.budget;
     let cancelled = request.cancelled;
-    static RENDERERS: std::sync::LazyLock<RendererMemory> = std::sync::LazyLock::new(RendererMemory::default);
     let resident = matches!(source, Source::Resident { .. } | Source::Snapshot { .. });
     // Parameter workers have no resident scene to account for.
-    let startup = resident.then(|| RENDERERS.startup());
+    let startup = resident.then(|| provider::RENDERERS.startup());
     let host = if let Some(account) = &startup { host.with_startup(account) } else { host };
     // The scene is already open. Recheck only admission, before the client
     // allocates any shared images. Startup must never wait for a handoff.
