@@ -52,15 +52,17 @@ pub(crate) fn flicker_progress(tr: &filmcraft_project::Transition, t: Tick, fram
     tr.progress(tr.start + Tick(elapsed - elapsed % block)) as f32
 }
 
-/// Only the seeded pattern holds. Endpoints and envelopes follow live time.
+/// Only the seeded pattern holds. Endpoints and envelopes follow live time. The transition's length in frames of
+/// `frame` is its motion blur's shutter (see [`apply_framed`]).
 pub(crate) fn apply_timed(tr: &filmcraft_project::Transition, a: &Image, b: &Image, t: Tick, frame: Tick, scale: f32) -> Image {
     let p = tr.progress(t) as f32;
     let pattern = (tr.effect.effect == "flicker").then(|| flicker_progress(tr, t, frame));
+    let frames = (frame.0 > 0 && tr.duration.0 > 0).then(|| (tr.duration.0 as f64 / frame.0 as f64) as f32);
     // Play both clocks backwards and swap inputs so the cut still goes from A to B.
     if tr.reverse {
-        apply_with_pattern(&tr.effect, b, a, 1.0 - p, pattern.map(|v| 1.0 - v), scale)
+        apply_with_pattern(&tr.effect, b, a, 1.0 - p, pattern.map(|v| 1.0 - v), scale, frames)
     } else {
-        apply_with_pattern(&tr.effect, a, b, p, pattern, scale)
+        apply_with_pattern(&tr.effect, a, b, p, pattern, scale, frames)
     }
 }
 
@@ -72,15 +74,88 @@ pub fn apply(e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Image {
 /// Render transition `e` at progress `p`; `scale` converts pixel parameters (border width, blur
 /// length, centre) from sequence pixels to working-image pixels (½ for half-resolution playback).
 pub fn apply_scaled(e: &EffectInstance, a: &Image, b: &Image, p: f32, scale: f32) -> Image {
-    apply_with_pattern(e, a, b, p, None, scale)
+    apply_with_pattern(e, a, b, p, None, scale, None)
 }
 
-fn apply_with_pattern(e: &EffectInstance, a: &Image, b: &Image, p: f32, pattern: Option<f32>, scale: f32) -> Image {
+/// Most motion-blur samples one frame takes.
+pub const MAX_BLUR_SAMPLES: usize = 192;
+
+/// Motion-blur samples for a move of `pixels` while the shutter is open: one a pixel, so the
+/// samples read as one smear and not as copies of the picture.
+pub(crate) fn samples_for(pixels: f32) -> usize {
+    if !pixels.is_finite() {
+        return MAX_BLUR_SAMPLES;
+    }
+    (pixels.max(0.0).ceil() as usize).saturating_add(1).clamp(2, MAX_BLUR_SAMPLES)
+}
+
+/// Spread each pixel of `img`, the mean of a move's samples, over the way the picture goes between two of them:
+/// `gap(x, y)`, in pixels at that pixel's centre. Where the samples are capped and land over a pixel apart, this fills
+/// the space between them, so a fine pattern averages out and a thin line leaves no gaps, at a cost of one tap a pixel
+/// of the gap. It is a box of that length (the trapezoid rule over taps at most a pixel apart). A gap of a pixel or
+/// less is left alone.
+pub fn smear(img: &Image, gap: impl Fn(f32, f32) -> (f32, f32) + Sync) -> Image {
+    let mut out = img.clone();
+    out.px.par_chunks_mut(img.w * 4).enumerate().for_each(|(y, row)| {
+        for (x, px) in row.chunks_mut(4).enumerate() {
+            let (cx, cy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (gx, gy) = gap(cx, cy);
+            let length = gx.hypot(gy);
+            if !length.is_finite() || length <= 1.0 {
+                continue;
+            }
+            let pieces = (length.ceil() as usize).min(MAX_BLUR_SAMPLES);
+            let mut sum = [0.0f32; 4];
+            for j in 0..=pieces {
+                let k = j as f32 / pieces as f32 - 0.5;
+                let weight = if j == 0 || j == pieces { 0.5 } else { 1.0 };
+                let v = img.sample_bilinear_clamped(cx + gx * k, cy + gy * k);
+                for c in 0..4 {
+                    sum[c] += v[c] * weight;
+                }
+            }
+            for c in 0..4 {
+                px[c] = sum[c] / pieces as f32;
+            }
+        }
+    });
+    out
+}
+
+/// The pieces a shutter is cut into to find how fast the picture moves in it.
+pub(crate) const SHUTTER_PIECES: usize = 8;
+
+/// The pixels a move covers over a whole shutter at the speed of its fastest piece. The samples are spread evenly
+/// over time, so it is this, not the path's length, that keeps them a pixel apart where the speed changes. `at`
+/// gives the positions of the same points at a share of the shutter, 0 (open) to 1 (close); `None` where they
+/// cannot be compared.
+pub(crate) fn peak_travel(at: impl Fn(f32) -> Option<Vec<(f32, f32)>>) -> Option<f32> {
+    let mut from = at(0.0)?;
+    let mut fastest = 0.0f32;
+    for i in 1..=SHUTTER_PIECES {
+        let to = at(i as f32 / SHUTTER_PIECES as f32)?;
+        if to.len() != from.len() {
+            return None;
+        }
+        fastest = from.iter().zip(&to).map(|(a, b)| (b.0 - a.0).hypot(b.1 - a.1)).fold(fastest, f32::max);
+        from = to;
+    }
+    Some(fastest * SHUTTER_PIECES as f32)
+}
+
+/// Render transition `e` at progress `p`, as [`apply_scaled`]. `frames` is the transition's length
+/// in sequence frames: with it, Motion Blur is a shutter angle (50 % = 180°, half a frame) and
+/// the samples follow the distance moved; without it, a share of the transition as before.
+pub fn apply_framed(e: &EffectInstance, a: &Image, b: &Image, p: f32, scale: f32, frames: Option<f32>) -> Image {
+    apply_with_pattern(e, a, b, p, None, scale, frames)
+}
+
+fn apply_with_pattern(e: &EffectInstance, a: &Image, b: &Image, p: f32, pattern: Option<f32>, scale: f32, frames: Option<f32>) -> Image {
     let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 };
     if a.w == 0 || a.h == 0 || (a.w, a.h) != (b.w, b.h) {
         return if p < 0.5 { a.clone() } else { b.clone() };
     }
-    let mut t = Tx { e, a, b, p, w: a.w, h: a.h, wf: a.w as f32, hf: a.h as f32, scale: if scale.is_finite() && scale > 0.0 { scale } else { 1.0 } };
+    let mut t = Tx::new(e, a, b, p, scale, frames);
     // A partial Clock sweep can start or end with both shots in view.
     if e.effect == "clock_wipe_legacy" {
         let start = t.frac("start").clamp(0.0, 1.0);
@@ -106,6 +181,45 @@ fn apply_with_pattern(e: &EffectInstance, a: &Image, b: &Image, p: f32, pattern:
         .unwrap_or_else(|| paint(t.w, t.h, |x, y| mix(t.sa(x, y), t.sb(x, y), p)))
 }
 
+/// Motion blur for a transition that moves the points `at` tracks (their positions in pixels at a
+/// progress): a real shutter with one sample a pixel of their fastest move where the length is
+/// known, the share `max` of the transition as before where it is not.
+pub(crate) fn shutter_along(t: &Tx, max: f32, at: impl Fn(f32) -> Vec<(f32, f32)>) -> (f32, usize) {
+    let mb = t.frac("motion_blur").clamp(0.0, 1.0);
+    if mb <= 0.0 {
+        return (0.0, 1);
+    }
+    let Some(frames) = t.frames else {
+        return untimed_shutter(mb, max);
+    };
+    let sh = shutter_time(mb, frames);
+    let travel = peak_travel(|k| Some(at((t.p + (k - 0.5) * sh).clamp(0.0, 1.0))));
+    (sh, samples_for(travel.unwrap_or(0.0)))
+}
+
+/// The motion blur a transition takes at `t`: (shutter in progress units, samples).
+pub(crate) fn blur_at(t: &Tx) -> (f32, usize) {
+    match t.e.effect.as_str() {
+        "push" => push_shutter(t.e, t.p, t.frames, t.wf, t.hf),
+        "film_roll" => motion::film_roll_blur(t),
+        "slice" => motion::slice_blur(t),
+        "earthquake" => grunge::earthquake_blur(t),
+        "block_motion" => motion::block_motion_blur(t),
+        // a zoom blur of each picture, not a shutter
+        "motion_camera" => (0.0, 1),
+        _ if t.e.def().is_some_and(|d| d.param("motion_blur").is_some()) => shutter(t, 0.1),
+        _ => (0.0, 1),
+    }
+}
+
+/// The most motion-blur samples a transition of `frames` takes in a `w` × `h` frame, for cost
+/// estimates.
+pub fn peak_blur_samples(e: &EffectInstance, frames: Option<f32>, w: usize, h: usize) -> usize {
+    let blank = Image::new(0, 0);
+    let at = |p: f32| blur_at(&Tx { w, h, wf: w as f32, hf: h as f32, ..Tx::new(e, &blank, &blank, p, 1.0, frames) }).1;
+    [0.1, 0.3, 0.5, 0.7, 0.9].into_iter().map(at).max().unwrap_or(1)
+}
+
 /// Audio crossfade gains (out, in) for progress p.
 pub fn audio_gains(kind: &str, p: f32) -> (f32, f32) {
     match kind {
@@ -129,6 +243,25 @@ pub(crate) struct Tx<'a> {
     pub wf: f32,
     pub hf: f32,
     pub scale: f32,
+    /// The transition's length in sequence frames, where the caller knows it.
+    pub frames: Option<f32>,
+}
+
+impl<'a> Tx<'a> {
+    pub(crate) fn new(e: &'a EffectInstance, a: &'a Image, b: &'a Image, p: f32, scale: f32, frames: Option<f32>) -> Self {
+        Tx {
+            e,
+            a,
+            b,
+            p,
+            w: a.w,
+            h: a.h,
+            wf: a.w as f32,
+            hf: a.h as f32,
+            scale: if scale.is_finite() && scale > 0.0 { scale } else { 1.0 },
+            frames: frames.filter(|f| f.is_finite() && *f > 0.0),
+        }
+    }
 }
 
 impl Tx<'_> {
@@ -690,7 +823,71 @@ pub(crate) fn temporal(x: f32, y: f32, p: f32, shutter: f32, n: usize, f: &(impl
     scale4(acc, 1.0 / n as f32)
 }
 /// Motion-blur settings from the `motion_blur` param: (shutter in progress units, samples).
+///
+/// With the transition's length known the shutter is real time: 100 % is one frame (360°). The
+/// sample count here is for the fastest move the eases make, a frame side at three times the
+/// mean speed; a card scene measures its own corners instead (`motion::scene`).
 pub(crate) fn shutter(t: &Tx, max: f32) -> (f32, usize) {
     let mb = t.frac("motion_blur").clamp(0.0, 1.0);
-    if mb <= 0.0 { (0.0, 1) } else { (max * mb, ((mb * 12.0).ceil() as usize).clamp(2, 12)) }
+    if mb <= 0.0 {
+        return (0.0, 1);
+    }
+    match t.frames {
+        Some(frames) => {
+            let sh = shutter_time(mb, frames);
+            (sh, samples_for(sh * PEAK_SPEED * t.wf.max(t.hf)))
+        }
+        None => untimed_shutter(mb, max),
+    }
+}
+/// Steepest slope of `ease_in_out`.
+const PEAK_SPEED: f32 = 3.0;
+/// The share of a transition of `frames` frames that a shutter of `mb` frames is open for.
+fn shutter_time(mb: f32, frames: f32) -> f32 {
+    (mb / frames).min(1.0)
+}
+/// Shutter and samples where the transition's length is not known: a share of the transition.
+fn untimed_shutter(mb: f32, max: f32) -> (f32, usize) {
+    (max * mb, ((mb * 12.0).ceil() as usize).clamp(2, 12))
+}
+/// Shutter (in progress units) and sample count of Push at progress `p` in a `w`×`h` frame. The
+/// GPU stage draws with these, so both renderers take the same samples.
+pub fn push_shutter(e: &EffectInstance, p: f32, frames: Option<f32>, w: f32, h: f32) -> (f32, usize) {
+    let mb = e.f64_at("motion_blur", Tick::ZERO) as f32;
+    let mb = if mb.is_finite() { (mb / 100.0).clamp(0.0, 1.0) } else { 0.0 };
+    if mb <= 0.0 {
+        return (0.0, 1);
+    }
+    let Some(frames) = frames.filter(|f| f.is_finite() && *f > 0.0) else {
+        return untimed_shutter(mb, 0.12);
+    };
+    let travel = push_travel(e, w, h);
+    let sh = shutter_time(mb, frames);
+    let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 };
+    let moved = peak_travel(|k| Some(vec![(travel * ease_in_out((p + (k - 0.5) * sh).clamp(0.0, 1.0)), 0.0)]));
+    (sh, samples_for(moved.unwrap_or(0.0)))
+}
+
+/// The frame side a Push moves along.
+fn push_travel(e: &EffectInstance, w: f32, h: f32) -> f32 {
+    let direction = e.param("direction").map(|v| v.value.clone()).or_else(|| e.def().and_then(|d| d.param("direction")).map(|v| v.default.clone()));
+    match direction {
+        Some(ParamValue::Choice(1 | 3)) => w,
+        _ => h,
+    }
+    .max(1.0)
+}
+
+/// The most pixels a Push moves between two of its samples ([`push_shutter`]) where they are capped and land over a
+/// pixel apart; `None` where they do not. Both renderers [`smear`] the picture over it along the move.
+pub fn push_gap(e: &EffectInstance, p: f32, frames: Option<f32>, w: f32, h: f32) -> Option<f32> {
+    // at either end the picture is the outgoing or incoming one as it is
+    let (sh, n) = push_shutter(e, p, frames, w, h);
+    if n < MAX_BLUR_SAMPLES || p.is_nan() || p <= 0.0 || p >= 1.0 {
+        return None;
+    }
+    let travel = push_travel(e, w, h);
+    let at = |i: usize| travel * ease_in_out((p + (i as f32 / (n - 1) as f32 - 0.5) * sh).clamp(0.0, 1.0));
+    let gap = (1..n).map(|i| (at(i) - at(i - 1)).abs()).fold(0.0, f32::max);
+    (gap > 1.0).then_some(gap)
 }
