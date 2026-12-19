@@ -18,6 +18,22 @@ fn components(value: &ParamValue) -> Vec<f64> {
     }
 }
 
+/// Picks the component (`0` for X, `1` for Y) that changes most around keyframe `i`.
+/// Falls back to `0` for scalar parameters or when X moves at least as much as Y.
+fn active_dim(keyframes: &[filmcraft_project::Keyframe], i: usize) -> usize {
+    let cur = components(&keyframes[i].value);
+    if cur.len() < 2 {
+        return 0;
+    }
+    let (mut dx, mut dy) = (0.0_f64, 0.0_f64);
+    for j in [i.checked_sub(1), (i + 1 < keyframes.len()).then_some(i + 1)].into_iter().flatten() {
+        let other = components(&keyframes[j].value);
+        dx += other.first().zip(cur.first()).map_or(0.0, |(a, b)| (a - b).abs());
+        dy += other.get(1).zip(cur.get(1)).map_or(0.0, |(a, b)| (a - b).abs());
+    }
+    usize::from(dy > dx)
+}
+
 fn setter(clip: ClipId, idx: usize, pd: &ParamDef, mask: Option<usize>, time: Tick) -> Value {
     let mut params = json!({"clip": clip.0, "effect": idx, "param": pd.id, "mediaTime": time.0});
     if let Some(mask) = mask {
@@ -152,13 +168,27 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
                         (_, 0) => format!("{}.x", key.time.0),
                         _ => format!("{}.y", key.time.0),
                     };
-                    let mut g = GraphKey::new(ids[i], at, value, keys::interpolation(key.interp)).key(tail);
-                    if dimension == 0 {
+                    let graph_interp = match key.interp {
+                        Interpolation::Linear | Interpolation::Hold => keys::interpolation(key.interp),
+                        _ => keys::interpolation(Interpolation::Bezier),
+                    };
+                    let mut g = GraphKey::new(ids[i], at, value, graph_interp).key(tail);
+                    let handle_dim = active_dim(&param.keyframes, i);
+                    if dimension == handle_dim {
                         if !matches!(key.interp, Interpolation::Linear | Interpolation::Hold | Interpolation::EaseOut) {
-                            g.in_handle = before.map(|before| (at - Tick(((at - before).0 as f64 * key.in_influence) as i64), value));
+                            g.in_handle = before.map(|before| {
+                                let prev_val =
+                                    i.checked_sub(1).and_then(|prev| components(&param.keyframes[prev].value).get(handle_dim).copied()).unwrap_or(value);
+                                let handle_y = value - (value - prev_val) * key.in_tangent_y;
+                                (at - Tick(((at - before).0 as f64 * key.in_influence) as i64), handle_y)
+                            });
                         }
                         if !matches!(key.interp, Interpolation::Linear | Interpolation::Hold | Interpolation::EaseIn) {
-                            g.out_handle = after.map(|after| (at + Tick(((after - at).0 as f64 * key.out_influence) as i64), value));
+                            g.out_handle = after.map(|after| {
+                                let next_val = param.keyframes.get(i + 1).and_then(|next| components(&next.value).get(handle_dim).copied()).unwrap_or(value);
+                                let handle_y = value + (next_val - value) * key.out_tangent_y;
+                                (at + Tick(((after - at).0 as f64 * key.out_influence) as i64), handle_y)
+                            });
                         }
                     }
                     Some(g)
@@ -219,13 +249,120 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, cell: Cell, at: Pa
     if let Some(DragEvent::Commit(moved)) = &output.handle_moved
         && let Some(i) = ids.iter().position(|id| *id == moved.key)
     {
+        let dim = active_dim(&param.keyframes, i);
         let mut params = setter(clip, idx, pd, mask, param.keyframes[i].time);
+        let cur_val = components(&param.keyframes[i].value).get(dim).copied().unwrap_or(0.0);
+
         match moved.side {
-            HandleSide::In => params["inInfluence"] = json!(moved.influence),
-            HandleSide::Out => params["outInfluence"] = json!(moved.influence),
+            HandleSide::In => {
+                params["inInfluence"] = json!(moved.influence);
+                let in_tangent_y = i
+                    .checked_sub(1)
+                    .and_then(|prev| components(&param.keyframes[prev].value).get(dim).copied())
+                    .map(|prev_val| {
+                        let delta = cur_val - prev_val;
+                        if delta.abs() > 1e-9 { (cur_val - moved.value) / delta } else { param.keyframes[i].in_tangent_y }
+                    })
+                    .unwrap_or(0.0);
+                params["inTangentY"] = json!(in_tangent_y);
+            }
+            HandleSide::Out => {
+                params["outInfluence"] = json!(moved.influence);
+                let out_tangent_y = param
+                    .keyframes
+                    .get(i + 1)
+                    .and_then(|next| components(&next.value).get(dim).copied())
+                    .map(|next_val| {
+                        let delta = next_val - cur_val;
+                        if delta.abs() > 1e-9 { (moved.value - cur_val) / delta } else { param.keyframes[i].out_tangent_y }
+                    })
+                    .unwrap_or(0.0);
+                params["outTangentY"] = json!(out_tangent_y);
+            }
             _ => return,
         }
-        if let Err(error) = app.session.execute("effects.setKeyframe", params) {
+
+        let cur_interp = param.keyframes[i].interp;
+        let will_promote = matches!(
+            cur_interp,
+            Interpolation::AutoBezier
+                | Interpolation::ContinuousBezier
+                | Interpolation::EaseIn
+                | Interpolation::EaseOut
+        );
+
+        let mut next_preserve = None;
+        let promote = will_promote.then(|| {
+            // Preserve the untouched side of the promoted keyframe if it was previously linear.
+            match moved.side {
+                HandleSide::In => {
+                    let out_was_eased = matches!(
+                        cur_interp,
+                        Interpolation::AutoBezier
+                            | Interpolation::ContinuousBezier
+                            | Interpolation::EaseOut
+                    );
+                    if !out_was_eased {
+                        params["outInfluence"] = json!(1.0 / 3.0);
+                        params["outTangentY"] = json!(1.0 / 3.0);
+                    }
+                }
+                HandleSide::Out => {
+                    let prev_forces_in = i.checked_sub(1).is_some_and(|prev| {
+                        matches!(
+                            param.keyframes[prev].interp,
+                            Interpolation::Bezier | Interpolation::ContinuousBezier
+                        )
+                    });
+                    let in_was_eased = prev_forces_in
+                        || matches!(
+                            cur_interp,
+                            Interpolation::AutoBezier
+                                | Interpolation::ContinuousBezier
+                                | Interpolation::EaseIn
+                        );
+                    if !in_was_eased {
+                        params["inInfluence"] = json!(1.0 / 3.0);
+                        params["inTangentY"] = json!(1.0 / 3.0);
+                    }
+                }
+                _ => {}
+            }
+
+            // Promoting `keyframes[i]` to Bezier forces `in_ease = true` on `keyframes[i + 1]`.
+            // If that neighbor's incoming side wasn't eased before, pin it to the linear default.
+            if let Some(next) = param.keyframes.get(i + 1) {
+                let next_in_was_eased = matches!(
+                    next.interp,
+                    Interpolation::Bezier
+                        | Interpolation::AutoBezier
+                        | Interpolation::ContinuousBezier
+                        | Interpolation::EaseIn
+                ) || matches!(cur_interp, Interpolation::ContinuousBezier);
+                if !next_in_was_eased {
+                    let mut np = setter(clip, idx, pd, mask, next.time);
+                    np["inInfluence"] = json!(1.0 / 3.0);
+                    np["inTangentY"] = json!(1.0 / 3.0);
+                    next_preserve = Some(np);
+                }
+            }
+
+            let mut ip = setter(clip, idx, pd, mask, param.keyframes[i].time);
+            ip["interpolation"] = json!("bezier");
+            ip
+        });
+
+        let result = app.session.edit_group("Keyframe", |session| {
+            session.execute("effects.setKeyframe", params)?;
+            if let Some(np) = next_preserve {
+                session.execute("effects.setKeyframe", np)?;
+            }
+            if let Some(ip) = promote {
+                session.execute("effects.setInterpolation", ip)?;
+            }
+            Ok(())
+        });
+        if let Err(error) = result {
             app.ui.status = error.to_string();
         }
     }
