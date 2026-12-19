@@ -133,8 +133,41 @@ struct Ctx<'a> {
     now: filmcraft_time::Tick,
     recording: bool,
     slot_height: f32,
+    slot_height_shrank: bool,
     slot_scroll: f32,
+    slot_scroll_limit: Option<f32>,
+    slot_reveal: Option<SlotReveal>,
+    previous_focused_slot: Option<egui::Id>,
+    focused_slot: Option<egui::Id>,
+    slot_scroll_request: Option<f32>,
     acts: Actions,
+}
+
+struct SlotReveal {
+    minimum: f32,
+    maximum: f32,
+    spacing: f32,
+}
+
+impl SlotReveal {
+    fn bounded(self, limit: f32) -> Self {
+        Self {
+            minimum: self.minimum.clamp(0.0, limit),
+            // Prefer the bottom edge when the viewport cannot fit the entire slot.
+            maximum: self.maximum.max(self.minimum).clamp(0.0, limit),
+            spacing: self.spacing,
+        }
+    }
+
+    fn scroll(self, offset: f32) -> f32 {
+        if offset < self.minimum {
+            (self.minimum + self.spacing).min(self.maximum)
+        } else if offset > self.maximum {
+            (self.maximum - self.spacing).max(self.minimum)
+        } else {
+            offset
+        }
+    }
 }
 
 impl Ctx<'_> {
@@ -195,8 +228,22 @@ pub(crate) fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     // Reserve room for routing, the fader and meter before giving the slot rack space.
     let slot_height = (ui.available_height() - 250.0).clamp(60.0, 160.0);
     let scroll_id = egui::Id::unique("mixer.sharedSlotScroll");
-    let slot_scroll = ui.ctx().data(|data| data.get_temp::<f32>(scroll_id).unwrap_or_default());
-    let mut cx = Ctx { seq, now: app.session.playhead(), recording: app.session.mixrec.active(), slot_height, slot_scroll, acts: Actions::default() };
+    let previous = ui.ctx().data(|data| data.get_temp::<(f32, f32, Option<egui::Id>)>(scroll_id).unwrap_or((0.0, slot_height, None)));
+    let (slot_scroll, previous_height, previous_focused_slot) = previous;
+    let mut cx = Ctx {
+        seq,
+        now: app.session.playhead(),
+        recording: app.session.mixrec.active(),
+        slot_height,
+        slot_height_shrank: slot_height < previous_height,
+        slot_scroll,
+        slot_scroll_limit: None,
+        slot_reveal: None,
+        previous_focused_slot,
+        focused_slot: None,
+        slot_scroll_request: None,
+        acts: Actions::default(),
+    };
     let ids: Vec<u64> = seq.strip_ids().into_iter().filter(|id| !app.ui.mixer_hidden.contains(&id.0)).map(|id| id.0).collect();
     let state = RefCell::new((app, &mut cx));
     Stack::new()
@@ -238,9 +285,19 @@ pub(crate) fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             });
         });
     let (app, cx) = state.into_inner();
-    if cx.slot_scroll != slot_scroll {
-        ui.ctx().data_mut(|data| data.insert_temp(scroll_id, cx.slot_scroll));
-        // Earlier strips were drawn before the strip that moved the shared position.
+    // A taller mixer can shrink every rack's scroll range. Bound the saved position
+    // after all strips have been measured, so a shorter rack cannot reset its peers.
+    let requested_scroll = cx.slot_scroll_request.unwrap_or(slot_scroll);
+    let next_scroll = cx.slot_scroll_limit.map_or(requested_scroll, |limit| requested_scroll.min(limit));
+    // Apply focus visibility once, after every rack has had a chance to accept its input.
+    let next_scroll = cx.slot_reveal.map_or(next_scroll, |reveal| reveal.scroll(next_scroll));
+    let next = (next_scroll, slot_height, cx.focused_slot);
+    if cx.slot_scroll_limit.is_some() && next != previous {
+        ui.ctx().data_mut(|data| data.insert_temp(scroll_id, next));
+    }
+    if next_scroll != slot_scroll || cx.slot_scroll_request.is_some() {
+        // Input may have moved a rack's local scrollbar even if the shared
+        // offset stays put to keep a newly focused row visible.
         ui.ctx().request_repaint();
     }
     run_actions(app, ui.ctx(), std::mem::take(&mut cx.acts));
@@ -279,6 +336,7 @@ fn mixer_slots(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: 
     // Scroll the rack itself so expanding it never pushes the fader out of the strip.
     let height = cx.slot_height;
     let offset = cx.slot_scroll;
+    let previous_reveal = cx.slot_reveal.take();
     let rack = egui::ScrollArea::vertical()
         .id_salt(("mixer.slotRack", id.0))
         .vertical_scroll_offset(offset)
@@ -308,12 +366,15 @@ fn mixer_slots(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: 
     if viewport.is_positive() {
         crate::automation::access_region(ui, &format!("{key}.slotRack"), viewport, tl!("Track Effects and Sends"));
     }
-    // A shorter viewport may clamp the supplied offset without user input.
-    // Only movement beyond that passive clamp can change the shared position.
     let max_offset = (rack.content_size.y - rack.inner_rect.height()).max(0.0);
+    cx.slot_reveal = cx.slot_reveal.take().map(|reveal| reveal.bounded(max_offset)).or(previous_reveal);
+    cx.slot_scroll_limit = Some(cx.slot_scroll_limit.unwrap_or_default().max(max_offset));
     let expected = offset.clamp(0.0, max_offset);
-    if (rack.state.clamped_offset().y - expected).abs() > 0.5 {
-        cx.slot_scroll = rack.state.clamped_offset().y.clamp(0.0, max_offset);
+    let actual = rack.state.clamped_offset().y;
+    if (actual - expected).abs() > f32::EPSILON {
+        // Every rack draws at the same offset in this pass. Apply this rack's
+        // input after drawing its peers. A passive clamp supplies no input.
+        cx.slot_scroll_request = Some(actual.clamp(0.0, max_offset));
     }
 }
 
@@ -326,19 +387,21 @@ fn slot_space(ui: &mut egui::Ui) {
     let _ = ui.allocate_space(egui::vec2(0.0, height));
 }
 
-/// Reveal a keyboard-focused slot in its rack.
+/// Reveal a newly focused slot, or keep it visible when a resize shortens the rack.
 fn reveal_slot(ui: &egui::Ui, response: &egui::Response, cx: &mut Ctx<'_>) {
-    if response.gained_focus() {
+    if !response.has_focus() {
+        return;
+    }
+    cx.focused_slot = Some(response.id);
+    // Focus assigned after the previous draw already looks settled to egui on
+    // entry to this pass. Compare with the slot the rack actually drew.
+    if cx.focused_slot != cx.previous_focused_slot || cx.slot_height_shrank {
         let viewport = ui.clip_rect();
-        let delta = if response.rect.bottom() > viewport.bottom() {
-            response.rect.bottom() - viewport.bottom() + ui.spacing().item_spacing.y
-        } else if response.rect.top() < viewport.top() {
-            response.rect.top() - viewport.top() - ui.spacing().item_spacing.y
-        } else {
-            0.0
-        };
-        // Share the new position on the next frame with every strip.
-        cx.slot_scroll = (cx.slot_scroll + delta).max(0.0);
+        cx.slot_reveal = Some(SlotReveal {
+            minimum: cx.slot_scroll + (response.rect.bottom() - viewport.bottom()),
+            maximum: cx.slot_scroll + (response.rect.top() - viewport.top()),
+            spacing: ui.spacing().item_spacing.y,
+        });
     }
 }
 
