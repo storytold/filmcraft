@@ -15,7 +15,7 @@ use crate::panels::panel_state::{TcMode, TcSource, TimecodeRow};
 pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> TimecodeShown {
     let s = &app.session;
     let source = match row.source {
-        TcSource::Active if matches!(app.ui.focused, PanelKind::Source) && s.state.source_item.is_some() => TcSource::Source,
+        TcSource::Active if matches!(app.ui.focused, PanelKind::Source) => TcSource::Source,
         TcSource::Active => TcSource::Program,
         x => x,
     };
