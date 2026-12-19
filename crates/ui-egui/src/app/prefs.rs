@@ -3,6 +3,9 @@ use craft::theme_store::SelectionChange;
 
 use super::{FilmcraftApp, dock, i18n, state};
 
+/// The least time (seconds) between two writes of the Timeline's setup file while the setup keeps changing.
+const SETUP_WRITE_REST_S: f64 = 0.5;
+
 impl FilmcraftApp {
     fn apply_tooltips(&self, ctx: &egui::Context) {
         // Settings ▸ General ▸ Show Tool Tips
@@ -141,26 +144,35 @@ impl FilmcraftApp {
     }
 
     /// Keeps the Timeline as the user set it up ([`state::TimelineSetup`]) across restarts: reads its file before the
-    /// first frame, and writes it after a change, once the pointer that drags the change is up.
-    pub(super) fn keep_timeline_setup(&mut self, pointer_down: bool, closing: bool) {
-        let Some(path) = self.session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| d.join(state::TimelineSetup::FILE)) else { return };
+    /// first frame, and writes it after a change, once the pointer that drags the change is up. A change that comes
+    /// in every frame with no button down (the wheel over the headers, a held key) is not a write in every frame:
+    /// the first is written at once, the next ones when [`SETUP_WRITE_REST_S`] have passed since the last write.
+    /// `time` is the frame's time in seconds. Returns the seconds until a change that was held back is due, for the
+    /// caller to ask for a frame then; closing writes at once.
+    pub(super) fn keep_timeline_setup(&mut self, pointer_down: bool, time: f64, closing: bool) -> Option<f64> {
+        let path = |app: &Self| app.session.prefs_path.as_ref().and_then(|p| p.parent()).map(|d| d.join(state::TimelineSetup::FILE));
         if self.timeline_setup.is_none() {
-            let saved = state::TimelineSetup::load(&path);
+            let saved = state::TimelineSetup::load(&path(self)?);
             saved.show(&mut self.ui.timeline, &mut self.ui.extras);
             self.timeline_setup = Some(saved);
-            return;
+            return None;
         }
         let now = state::TimelineSetup::of(&self.ui.timeline, &self.ui.extras);
         let retry = closing && self.timeline_setup_unsaved;
         if pointer_down || (self.timeline_setup.as_ref() == Some(&now) && !retry) {
-            return;
+            return None;
         }
-        let saved = now.save(&path);
+        if let Some(since) = self.timeline_setup_written.map(|written| time - written).filter(|since| !closing && (0.0..SETUP_WRITE_REST_S).contains(since)) {
+            return Some(SETUP_WRITE_REST_S - since);
+        }
+        let saved = now.save(&path(self)?);
         self.timeline_setup_unsaved = saved.is_err();
         if let Err(e) = saved {
             self.ui.status = format!("saving the Timeline's setup: {e}");
         }
         self.timeline_setup = Some(now);
+        self.timeline_setup_written = Some(time);
+        None
     }
 
     /// Every sequence has its own Timeline view (zoom, scroll, track heights), as Premiere's

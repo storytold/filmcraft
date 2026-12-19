@@ -453,6 +453,8 @@ pub struct FilmcraftApp {
     timeline_setup: Option<state::TimelineSetup>,
     /// That write failed. It is tried again at the next change and when the app closes, not in every frame.
     timeline_setup_unsaved: bool,
+    /// The frame time (seconds) of the last write of that file, `None` before the first.
+    timeline_setup_written: Option<f64>,
     pub fps: f32,
     last_time: f64,
     pub tl: panels::timeline::TlState,
