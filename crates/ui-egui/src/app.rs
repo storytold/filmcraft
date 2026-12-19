@@ -127,6 +127,7 @@ impl FilmcraftApp {
             control_input_only: false,
             engine_call: false,
             native_window_focused: None,
+            window_geometry: Default::default(),
             synthetic_pass: false,
             clock_start: web_time::Instant::now(),
             ui_clock: 0.0,
@@ -169,6 +170,13 @@ impl FilmcraftApp {
             unrestored_layout,
             workspaces,
         }
+    }
+
+    /// Whether this window's position and size are the ones remembered for the next launch
+    /// (#1994). Off by default, and left off for a window started for an agent, which opens where
+    /// the user's window was and must not change that record (see [`crate::window_geometry`]).
+    pub fn set_window_remembered(&mut self, on: bool) {
+        self.window_geometry.set_remembered(on);
     }
 
     /// Shows Home with no project open: the session's project is the empty one it holds in a project's place until New
@@ -554,6 +562,9 @@ impl eframe::App for FilmcraftApp {
         crate::framework::before_input(ctx, self);
         self.cut_chords = [self.cut_chords[1], keys::is_cut_chord(&raw_input.events)];
         self.native_window_focused = Some(raw_input.focused);
+        if let Some(info) = raw_input.viewports.get(&egui::ViewportId::ROOT) {
+            self.window_geometry.observe(info, ctx.zoom_factor());
+        }
         crate::framework::restore_dropped_paste_press(ctx, raw_input);
         crate::framework::note_press_suffix(ctx, &raw_input.events);
         crate::framework::note_escape(ctx, &raw_input.events);
@@ -563,6 +574,24 @@ impl eframe::App for FilmcraftApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.logic_inner(ctx);
         crate::framework::close_path(ctx, self);
+    }
+
+    /// The desktop app persists only the window geometry (#1994): the UI state has its own
+    /// storage, and egui's memory (open menus, scroll offsets, …) starts fresh.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
+    /// Soon after the window is moved or resized, so little is lost if the app ends without its
+    /// closing save (see [`crate::window_geometry`]); eframe's 30 s otherwise.
+    fn auto_save_interval(&self) -> std::time::Duration {
+        self.window_geometry.interval()
+    }
+
+    /// eframe has just written its window record; while maximized that holds an older normal
+    /// geometry, so the one seen last replaces it.
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.window_geometry.record(storage);
     }
 
     /// Shut the session down so its recovery journal is flushed or removed, and start an
