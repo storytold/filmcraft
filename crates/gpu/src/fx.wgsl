@@ -243,7 +243,7 @@ fn reference_sharpen(o: vec3<f32>, e: vec3<f32>, delta: vec3<f32>, a: f32, hdr: 
 // `effects::encode_premultiplied` of one pixel.
 fn encode_pm(o: vec4<f32>) -> vec3<f32> {
     if o.a > 1e-6 {
-        return enc(o.rgb / o.a) * o.a;
+        return enc(max(o.rgb / o.a, vec3(0.0))) * o.a;
     }
     return vec3(0.0);
 }

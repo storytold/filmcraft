@@ -558,6 +558,27 @@ fn gpu_extract_zero_softness_has_no_fractional_edge() {
     }
 }
 
+#[test]
+fn sharpen_and_unsharp_match_the_cpu_at_negative_neighbours() {
+    let Some((dev, q)) = device() else { return };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (16usize, 12usize);
+    let mut px = [0.1, 0.2, 0.3, 0.5].repeat(w * h);
+    px[4 * (6 * w + 8)] = -0.05;
+    let frame = VideoFrame::rgba_f32(w as u32, h as u32, px.clone());
+    for id in ["sharpen", "unsharp_mask"] {
+        let e = effect(id, &[("amount", fl(80.0))]);
+        let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h).unwrap();
+        assert!(op.gpu_ok());
+        let mut cpu = filmcraft_render::Image { w, h, px: px.clone() };
+        op.apply(&mut cpu);
+        let layer = LayerFx { size: (w as u32, h as u32), decimation: 1, turns: 0, ops: vec![op] };
+        let (_, _, gpu) = c.effect_image(&frame, &layer).unwrap();
+        let (worst, flips) = compare(&cpu.px, &gpu);
+        assert!(worst < EXACT * 2.0 && flips == 0.0, "{id}: {worst}, {flips}");
+    }
+}
+
 /// Chains run in order (and Unsharp keeps its original while blurring, between other blurs).
 #[test]
 fn gpu_effect_chains_match_cpu() {
