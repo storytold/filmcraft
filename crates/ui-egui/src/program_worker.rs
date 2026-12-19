@@ -73,7 +73,7 @@ pub(crate) struct Window {
 }
 
 impl Window {
-    // Trust a new cadence only after repeatedly outrunning even the extended
+    // Trust a new cadence only after repeatedly outrunning the ordinary
     // horizon. Duplicate paints contribute no sample. A discontinuity, seek,
     // preroll or a return to nearby frames restores dense scheduling at once.
     fn following(mut self, previous: Option<Self>) -> Self {
@@ -89,14 +89,12 @@ impl Window {
         let delta = self.due.frame.saturating_sub(old.due.frame);
         if delta == 0 {
             self.steps = old.steps;
-        } else if delta > 2 * i64::from(self.depth) && delta < i64::from(u64::BITS) - 1 {
-            // Keep the band inside the plan cache's offset mask. Do not mix
-            // an isolated jump with the preceding run.
-            let step = delta as u8;
+        } else if delta > i64::from(self.depth) && delta < i64::from(u64::BITS) - 1 {
+            // A late UI tick can observe two audio blocks at once. Alternating
+            // one- and two-block jumps still outrun every dense prediction.
+            // Keep three actual steps inside the plan cache's offset mask.
             let [_, prev, last] = old.steps;
-            if last == 0 || last.abs_diff(step) <= last / 3 {
-                self.steps = [prev, last, step];
-            }
+            self.steps = [prev, last, delta as u8];
         }
         self
     }
@@ -107,6 +105,11 @@ impl Window {
             return None;
         }
         steps.sort_unstable();
+        // Ignore an isolated discontinuity. A one-block / two-block cadence
+        // can differ by one extra frame due to sample-to-frame rounding.
+        if steps[2] > steps[0].saturating_mul(2).saturating_add(1) {
+            return None;
+        }
         Some(i64::from(steps[1]) - 1)
     }
 
@@ -125,6 +128,7 @@ impl Window {
 #[derive(Default, Clone, Copy)]
 pub(crate) struct Counts {
     pub peak_ready: usize,
+    pub sparse_windows: u64,
     pub extended_ready: u64,
     pub extended_used: u64,
     pub audio_jumps: u64,
@@ -247,6 +251,7 @@ impl<T> State<T> {
         if !continuous {
             self.generation = self.generation.wrapping_add(1);
         }
+        self.counts.sparse_windows += u64::from(next.is_some_and(|w| w.sparse_lead().is_some()));
         self.window = next;
         self.extra = 0;
         // Sparse predictions already cover the next monitor update. Extending
@@ -737,6 +742,21 @@ mod tests {
         assert_eq!(state.advance(Some(update(73).following(state.window))), None);
         assert!(!state.wants(generation, key));
         assert_eq!(state.next(None).unwrap().1.frame, 74);
+    }
+
+    #[test]
+    fn sparse_prediction_survives_alternating_audio_block_counts() {
+        let update = |frame| Window { interval: Some(Duration::from_secs_f64(1.0 / 960.0)), last: 1000, depth: depth(960.0), ..at(frame) };
+        let mut state = State::<i64>::default();
+        for frame in [0, 9, 28, 38, 57, 67, 86] {
+            state.advance(Some(update(frame).following(state.window)));
+        }
+        let window = state.window.unwrap();
+        assert!(window.contains(at(105).due));
+        assert!(!window.contains(at(87).due));
+        assert!(state.counts.sparse_windows > 1);
+        assert!(update(138).following(Some(window)).sparse_lead().is_none());
+        assert!(update(87).following(Some(window)).contains(at(88).due));
     }
 
     #[test]
