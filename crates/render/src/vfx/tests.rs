@@ -217,7 +217,7 @@ fn neutral_parameters_are_identity() {
     let cases: Vec<(&str, Vec<(&str, ParamValue)>)> = vec![
         ("asc_cdl", vec![]),
         ("channel_mix", vec![]),
-        ("vignette", vec![("amount", ParamValue::Float(0.0))]),
+        ("vignette", vec![("master", ParamValue::Float(0.0))]),
         ("corner_pin", vec![]),
         ("spherize", vec![]),
         ("turbulent_displace", vec![("amount", ParamValue::Float(0.0))]),
@@ -400,11 +400,232 @@ fn video_limiter_clips_super_whites() {
 }
 
 #[test]
+fn vignette_new_profile_keeps_vertical_edge_centres_clear() {
+    let img = solid(160, 90, [0.6; 3]);
+    let mut effect = inst("vignette");
+    let base = img.get(80, 45)[0];
+    let vignette = |e: &EffectInstance| run("vignette", e, &img, &cx());
+    let default = vignette(&effect);
+    assert!(close(default.get(80, 0)[0], base, 1e-6) && close(default.get(80, 89)[0], base, 1e-6));
+    let side = default.get(158, 45)[0];
+    assert!(side < base && default.get(158, 0)[0] < side, "the sides and then the corners darken");
+
+    setf(&mut effect, "width", 55.0);
+    let narrow = vignette(&effect);
+    assert!(narrow.get(158, 45)[0] < side, "narrower width darkens the same side pixel more");
+    assert!(close(narrow.get(80, 0)[0], base, 1e-6), "width leaves the vertical axis alone");
+
+    setf(&mut effect, "feather", 0.0);
+    setf(&mut effect, "width", 80.0);
+    let circle = vignette(&effect);
+    setf(&mut effect, "roundness", 0.0);
+    let box_mask = vignette(&effect);
+    assert!(close(box_mask.get(137, 8)[0], base, 1e-6) && circle.get(137, 8)[0] < 1e-6, "roundness reaches the diagonals");
+    setf(&mut effect, "width", 55.0);
+    setf(&mut effect, "roundness", 100.0);
+    let narrow = vignette(&effect);
+    setf(&mut effect, "angle", 45.0);
+    let rotated = vignette(&effect);
+    assert!(narrow.get(130, 45)[0] < 1e-6 && close(rotated.get(130, 45)[0], base, 1e-6), "the short axis rotates about the centre");
+
+    effect.params.remove(filmcraft_project::effect::REFERENCE_VIGNETTE);
+    effect.params.remove("amount");
+    effect.params.remove("roundness");
+    effect.params.remove("feather");
+    assert!(effect.def().is_some_and(|d| d.param("midpoint").is_some() && d.param("width").is_none()));
+    let saved = vignette(&effect);
+    let restored = effect.def().unwrap().instance();
+    assert!(max_diff(&saved, &vignette(&restored)) < 1e-6, "omitted fields in a saved Vignette keep the old falloff");
+    assert!(saved.get(80, 0)[0] < base, "the saved model still darkens the vertical edge centres");
+}
+
+#[test]
 fn vignette_darkens_corners_only() {
     let img = solid(64, 36, [0.6, 0.6, 0.6]);
     let o = run("vignette", &inst("vignette"), &img, &cx());
     assert!(enc_px(&o, 0, 0)[0] < 0.45, "corner {:?}", enc_px(&o, 0, 0));
     assert!(close(enc_px(&o, 32, 18)[0], 0.6, 2e-3), "centre {:?}", enc_px(&o, 32, 18));
+}
+
+#[test]
+fn vignette_softness_and_fringing_survive_zero_mask_amount() {
+    let mut img = Image::filled(192, 108, [0.05, 0.05, 0.05, 1.0]);
+    for row in img.px.as_chunks_mut::<{ 192 * 4 }>().0 {
+        for pixel in row[12 * 4..100 * 4].as_chunks_mut::<4>().0 {
+            *pixel = [0.8, 0.8, 0.8, 1.0];
+        }
+    }
+    let mut effect = inst("vignette");
+    setf(&mut effect, "amount", 0.0);
+    setf(&mut effect, "softness", 80.0);
+    setf(&mut effect, "chromatic_aberration", 0.0);
+    let soft = run("vignette", &effect, &img, &cx());
+    assert!(soft.get(11, 3)[0] > img.get(11, 3)[0] + 0.01, "softness spreads the outer edge even without tint");
+    assert_eq!(soft.get(99, 54), img.get(99, 54), "the inner edge stays sharp");
+
+    setf(&mut effect, "chromatic_aberration", 80.0);
+    let fringed = run("vignette", &effect, &img, &cx());
+    let [red, green, blue, _] = fringed.get(11, 3);
+    assert!(red > green && green > blue, "the channels move in opposite directions at the outside edge");
+    assert!(close(green, soft.get(11, 3)[1], 1e-6), "fringing leaves green in place");
+    setf(&mut effect, "opacity", 0.0);
+    assert_eq!(run("vignette", &effect, &img, &cx()).px, fringed.px, "zero opacity leaves softness and fringing");
+    setf(&mut effect, "opacity", 100.0);
+
+    setf(&mut effect, "master", 0.0);
+    let dry = run("vignette", &effect, &img, &cx());
+    assert_eq!(dry.px, img.px, "zero master bypasses the mask, softness and fringing");
+
+    setf(&mut effect, "master", 100.0);
+    setf(&mut effect, "softness", 0.0);
+    let dry = run("vignette", &effect, &img, &cx());
+    assert_eq!(dry.px, img.px, "zero softness bypasses fringing");
+
+    setf(&mut effect, "feather", 0.0);
+    setf(&mut effect, "softness", 80.0);
+    setf(&mut effect, "chromatic_aberration", 0.0);
+    let hard = run("vignette", &effect, &img, &cx());
+    assert!(hard.get(11, 3)[0] > soft.get(11, 3)[0], "zero feather applies full softness beyond the contour");
+    assert_eq!(hard.get(99, 54), img.get(99, 54));
+    setf(&mut effect, "softness", 0.0);
+    setf(&mut effect, "feather", 50.0);
+
+    let plate = solid(192, 108, [0.6; 3]);
+    let corner = |e: &EffectInstance| run("vignette", e, &plate, &cx()).get(0, 0)[0];
+    setf(&mut effect, "amount", 100.0);
+    let full = corner(&effect);
+    setf(&mut effect, "amount", 50.0);
+    let half = corner(&effect);
+    assert!(full < half && half < plate.get(0, 0)[0], "Amount reduces the mask coverage");
+    setf(&mut effect, "amount", 100.0);
+    setf(&mut effect, "master", 50.0);
+    assert!(close(corner(&effect), half, 1e-6), "Master and Amount mix a mask equally");
+    setf(&mut effect, "master", 100.0);
+    setf(&mut effect, "opacity", 50.0);
+    let opacity = run("vignette", &effect, &plate, &cx()).get(0, 0);
+    let straight = Image::unpremul(opacity)[0];
+    assert!(opacity[3] < 1.0 && full < straight && straight < half, "Opacity retains more tint and lowers the mask alpha");
+}
+
+#[test]
+fn vignette_extends_premultiplied_edges_and_scales_optical_controls() {
+    let mut img = Image::new(192, 108);
+    for row in img.px.as_chunks_mut::<{ 192 * 4 }>().0 {
+        for pixel in row[12 * 4..180 * 4].as_chunks_mut::<4>().0 {
+            *pixel = [0.4, 0.3, 0.1, 0.65];
+        }
+    }
+    let mut effect = inst("vignette");
+    setf(&mut effect, "amount", 0.0);
+    setf(&mut effect, "softness", 80.0);
+    setf(&mut effect, "chromatic_aberration", 0.0);
+    let blurred = run("vignette", &effect, &img, &cx());
+    let [red, _, _, alpha] = blurred.get(11, 3);
+    assert!(0.0 < alpha && alpha < 0.65, "blur spreads partial coverage across the transparent edge");
+    assert!(close(red / alpha, 0.4 / 0.65, 1e-6), "blur operates on premultiplied values");
+
+    setf(&mut effect, "chromatic_aberration", 80.0);
+    let fringed = run("vignette", &effect, &img, &cx());
+    assert!(fringed.get(11, 3)[3] > alpha, "the outward channel adds to the edge coverage");
+    setf(&mut effect, "master", 50.0);
+    let master_half = run("vignette", &effect, &img, &cx());
+    setf(&mut effect, "master", 100.0);
+    setf(&mut effect, "softness", 40.0);
+    setf(&mut effect, "chromatic_aberration", 40.0);
+    let controls_half = run("vignette", &effect, &img, &cx());
+    assert!(max_diff(&master_half, &controls_half) < 1e-6, "Master scales both optical controls");
+
+    setf(&mut effect, "amount", 100.0);
+    setf(&mut effect, "softness", 0.0);
+    setf(&mut effect, "feather", 0.0);
+    set(&mut effect, "color", ParamValue::Color([1.0; 4]));
+    let mask = run("vignette", &effect, &img, &cx());
+    assert_eq!(mask.get(0, 0), [1.0; 4], "a full hard mask covers a clear corner");
+    assert_eq!(mask.get(96, 54), img.get(96, 54), "the inner region retains its original coverage");
+}
+
+#[test]
+fn vignette_opacity_controls_the_alpha_of_a_hard_mask() {
+    let plate = solid(160, 90, [0.6; 3]);
+    let mut effect = inst("vignette");
+    setf(&mut effect, "softness", 0.0);
+    setf(&mut effect, "feather", 0.0);
+    setf(&mut effect, "opacity", 50.0);
+    set(&mut effect, "color", ParamValue::Color([1.0; 4]));
+    let mask = run("vignette", &effect, &plate, &cx());
+    assert_eq!(mask.get(0, 0), [0.5; 4], "a half-opacity white mask stays white with half alpha");
+    assert_eq!(mask.get(80, 45), plate.get(80, 45), "the plate stays opaque inside the mask");
+
+    setf(&mut effect, "opacity", 100.0);
+    setf(&mut effect, "amount", 50.0);
+    set(&mut effect, "color", ParamValue::Color([0.0, 0.0, 0.0, 1.0]));
+    let mask = run("vignette", &effect, &plate, &cx());
+    assert!(close(enc_px(&mask, 0, 0)[0], 0.6 * 0.5_f32.powf(1.0 / 2.4), 1e-6), "Amount blends the two covered colors");
+    assert_eq!(mask.get(0, 0)[3], 1.0);
+}
+
+#[test]
+fn vignette_uses_the_longer_frame_side_in_portrait() {
+    let mut effect = inst("vignette");
+    setf(&mut effect, "softness", 0.0);
+    let landscape = run("vignette", &effect, &solid(160, 90, [0.6; 3]), &cx());
+    let portrait = run("vignette", &effect, &solid(90, 160, [0.6; 3]), &cx());
+    for (x, y) in [(0, 0), (0, 45), (80, 0), (145, 30)] {
+        assert!(close(landscape.get(x, y)[0], portrait.get(y, x)[0], 1e-6), "swapped frame axes disagree at {x},{y}");
+    }
+
+    setf(&mut effect, "feather", 0.0);
+    let portrait = run("vignette", &effect, &solid(90, 160, [0.6; 3]), &cx());
+    assert_eq!(portrait.get(45, 0)[0], 0.0, "the long side falls outside the hard contour");
+    assert!(close(enc_px(&portrait, 0, 80)[0], 0.6, 1e-6), "the short side remains inside the contour");
+}
+
+#[test]
+fn vignette_fringing_keeps_its_scale_when_the_frame_turns() {
+    let mut effect = inst("vignette");
+    setf(&mut effect, "amount", 0.0);
+    setf(&mut effect, "feather", 0.0);
+    setf(&mut effect, "softness", 80.0);
+    setf(&mut effect, "chromatic_aberration", 80.0);
+    let profile = |w, h, portrait| {
+        let mut img = Image::filled(w, h, [0.0, 0.0, 0.0, 1.0]);
+        for (i, pixel) in img.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            if (if portrait { i / w } else { i % w }) >= 12 {
+                *pixel = [1.0; 4];
+            }
+        }
+        let out = run("vignette", &effect, &img, &cx());
+        (0..24).map(|p| if portrait { out.get(3, p) } else { out.get(p, 3) }).collect::<Vec<_>>()
+    };
+    let landscape = profile(192, 108, false);
+    let portrait = profile(108, 192, true);
+    let crossing = |profile: &[[f32; 4]], channel: usize| {
+        let (x, pair) = profile.windows(2).enumerate().find(|(_, p)| p[0][channel] < 0.5 && p[1][channel] >= 0.5).unwrap();
+        x as f32 + (0.5 - pair[0][channel]) / (pair[1][channel] - pair[0][channel])
+    };
+    let span = |profile: &[[f32; 4]]| crossing(profile, 2) - crossing(profile, 0);
+    assert!(close(span(&landscape), span(&portrait), 0.25), "rotating the frame retains the fringe displacement");
+    assert!(portrait[12][1] - portrait[11][1] > landscape[12][1] - landscape[11][1], "the transition in green is sharper in the narrower frame");
+}
+
+#[test]
+fn vignette_unequal_axes_keep_circular_corners() {
+    let plate = solid(108, 192, [0.6; 3]);
+    let mut effect = inst("vignette");
+    setf(&mut effect, "width", 45.0);
+    setf(&mut effect, "height", 80.0);
+    setf(&mut effect, "feather", 0.0);
+    setf(&mut effect, "softness", 0.0);
+
+    let capsule = run("vignette", &effect, &plate, &cx());
+    assert_eq!(capsule.get(95, 126), plate.get(95, 126), "full rounding keeps straight sides when the axes differ");
+    setf(&mut effect, "roundness", 50.0);
+    let rounded = run("vignette", &effect, &plate, &cx());
+    assert_eq!(rounded.get(94, 159), plate.get(94, 159), "the longer axis leaves room beside the circular corner");
+    assert_eq!(rounded.get(95, 169)[0], 0.0, "the circular corner still trims the extreme diagonal");
+    setf(&mut effect, "roundness", 0.0);
+    let rectangular = run("vignette", &effect, &plate, &cx());
+    assert_eq!(rectangular.get(95, 169), plate.get(95, 169), "zero rounding keeps the rectangular corner");
 }
 
 #[test]

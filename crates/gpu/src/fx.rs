@@ -41,6 +41,8 @@ const OP_CHANNEL_MIX: u32 = 16;
 const OP_COLOR_REPLACE: u32 = 17;
 const OP_ALPHA_ADJUST: u32 = 18;
 const OP_VIGNETTE: u32 = 19;
+const OP_VIGNETTE_MASK: u32 = 42;
+const OP_VIGNETTE_SOFTNESS: u32 = 43;
 const OP_BOX: u32 = 20;
 const OP_DIRECTIONAL: u32 = 22;
 const OP_UNSHARP: u32 = 23;
@@ -257,6 +259,35 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
         FxOp::Vignette { amount, midpoint, roundness, feather, target } => {
             if amount.abs() >= 1e-5 {
                 out.push(step(OP_VIGNETTE, [0; 4], &[*amount, *midpoint, *roundness, *feather, target[0], target[1], target[2]]));
+            }
+        }
+        FxOp::VignetteMask(mask) => {
+            if mask.master > 0.0 {
+                let p = [
+                    mask.center[0],
+                    mask.center[1],
+                    mask.axes[0],
+                    mask.axes[1],
+                    mask.rotation[0],
+                    mask.rotation[1],
+                    mask.corner_radius,
+                    mask.feather,
+                    mask.tint[0],
+                    mask.tint[1],
+                    mask.tint[2],
+                    mask.amount,
+                    mask.softness,
+                    mask.aberration,
+                    mask.opacity,
+                    mask.master,
+                ];
+                if mask.softness > 0.0 {
+                    out.push(step(OP_VIGNETTE_SOFTNESS, [0; 4], &p));
+                    out.push(step(OP_VIGNETTE_SOFTNESS, [1, 0, 0, 0], &p));
+                }
+                if mask.amount > 0.0 || (mask.softness > 0.0 && mask.aberration > 0.0) {
+                    out.push(step(OP_VIGNETTE_MASK, [0; 4], &p));
+                }
             }
         }
         FxOp::VideoLimiter { max, comp, axis, warn, warning_color } => {

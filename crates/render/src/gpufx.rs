@@ -9,7 +9,7 @@
 //! op to the GPU when [`FxOp::gpu_ok`] says the shader covers it (finite numbers, no minifying
 //! resample), otherwise the clip is rendered on the CPU as before.
 
-use filmcraft_color::{hsl_to_rgb, linear_to_srgb, luma709, rgb_to_hsl};
+use filmcraft_color::{hsl_to_rgb, linear_to_srgb, luma709, rgb_to_hsl, srgb_to_linear};
 use filmcraft_geom::Affine;
 use filmcraft_project::EffectInstance;
 use rayon::prelude::*;
@@ -27,6 +27,132 @@ pub struct Resample {
     pub rect: [u32; 4],
     /// Alpha scale applied afterwards (Transform's Opacity; 1 = none).
     pub opacity: f32,
+}
+
+/// The standalone Vignette mask in working-image pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VignetteMask {
+    pub center: [f32; 2],
+    pub axes: [f32; 2],
+    pub rotation: [f32; 2],
+    pub corner_radius: f32,
+    pub feather: f32,
+    pub amount: f32,
+    pub opacity: f32,
+    pub master: f32,
+    /// Mask color in the display's gamma-2.4 linear space.
+    pub tint: [f32; 3],
+    pub softness: f32,
+    pub aberration: f32,
+}
+
+impl VignetteMask {
+    fn outside(&self, x: f32, y: f32) -> f32 {
+        let [ax, ay] = self.axes;
+        let [cos, sin] = self.rotation;
+        let dx = x - self.center[0];
+        let dy = y - self.center[1];
+        // The corners share a pixel radius even when Width and Height differ.
+        let qx = ((cos * dx + sin * dy).abs() - (ax - self.corner_radius)).max(0.0);
+        let qy = ((cos * dy - sin * dx).abs() - (ay - self.corner_radius)).max(0.0);
+        (qx.hypot(qy) - self.corner_radius).max(0.0)
+    }
+
+    fn shade(&self, color: [f32; 4], distance: f32) -> [f32; 4] {
+        if self.amount == 0.0 {
+            return color;
+        }
+        let coverage = if self.feather > 0.0 { crate::vfx::smoothstep(0.0, self.feather, distance) } else { distance.min(1.0) };
+        let coverage = coverage * self.amount * self.master;
+        // The mask replaces the covered part of the plate. Opacity belongs to its paint,
+        // so even a fully covered pixel can be translucent without changing its tint.
+        let plate = color[3] * (1.0 - coverage);
+        let paint = coverage * self.opacity;
+        let alpha = plate + paint;
+        if alpha <= 1e-6 {
+            return [0.0, 0.0, 0.0, alpha];
+        }
+        let straight = Image::unpremul(color);
+        let rgb = [0, 1, 2].map(|i| {
+            let encoded = linear_to_srgb(straight[i]);
+            let display_linear = encoded.abs().powf(2.4).copysign(encoded);
+            let mixed = (display_linear * plate + self.tint[i] * paint) / alpha;
+            srgb_to_linear(mixed.abs().powf(1.0 / 2.4).copysign(mixed)) * alpha
+        });
+        [rgb[0], rgb[1], rgb[2], alpha]
+    }
+
+    fn sigma(&self, distance: f32, scale: f32) -> f32 {
+        // A feathered edge builds blur quadratically. A hard edge reaches full softness
+        // immediately beyond the subpixel boundary.
+        let ramp = if self.feather > 0.0 { (1.5 * (distance / self.feather).powi(2)).min(1.0) } else { distance.min(1.0) };
+        ramp * self.softness * self.master * scale / 75.0
+    }
+
+    fn blur_axis(&self, src: &Image, dst: &mut Image, vertical: bool) {
+        let w = src.w;
+        dst.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+            for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let mut sum = src.get(x, y);
+                *pixel = sum;
+                let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+                let sigma = self.sigma(self.outside(x, y), w as f32);
+                if sigma < 0.25 {
+                    continue;
+                }
+                // Take a three-sigma window. Widen the tap spacing for a broad kernel so its
+                // cost remains bounded as the shape shrinks or moves away from the image.
+                let stride = (sigma / 8.0).max(1.0);
+                let radius = (3.0 * sigma).ceil().min(24.0) as usize;
+                let first = (-0.5 * (stride / sigma).powi(2)).exp();
+                let mut weight = first;
+                let mut total = 1.0;
+                let ratio_step = first * first;
+                let mut ratio = first * ratio_step;
+                for tap in 1..=radius {
+                    let r = tap as f32 * stride;
+                    let (dx, dy) = if vertical { (0.0, r) } else { (r, 0.0) };
+                    let a = src.sample_bilinear_clamped(x - dx, y - dy);
+                    let b = src.sample_bilinear_clamped(x + dx, y + dy);
+                    for i in 0..4 {
+                        sum[i] += (a[i] + b[i]) * weight;
+                    }
+                    total += 2.0 * weight;
+                    weight *= ratio;
+                    ratio *= ratio_step;
+                }
+                *pixel = sum.map(|v| v / total);
+            }
+        });
+    }
+
+    fn finish(&self, img: &mut Image) {
+        let fringes = (self.aberration > 0.0 && self.softness > 0.0).then(|| img.clone());
+        if fringes.is_none() && self.amount <= 0.0 {
+            return;
+        }
+        img.px.par_chunks_mut(img.w * 4).enumerate().for_each(|(y, row)| {
+            for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+                let distance = self.outside(x, y);
+                if distance <= 0.0 {
+                    continue;
+                }
+                let mut color = *pixel;
+                if let Some(src) = &fringes {
+                    let dx = x - self.center[0];
+                    let dy = y - self.center[1];
+                    // Softness uses the frame width, while fringing follows the contour's longer side.
+                    let shift = 3.0 * (self.aberration * self.master) * self.sigma(distance, src.w.max(src.h) as f32) / dx.hypot(dy);
+                    let red = src.sample_bilinear_clamped(x - dx * shift, y - dy * shift);
+                    let blue = src.sample_bilinear_clamped(x + dx * shift, y + dy * shift);
+                    // The fringe extends coverage as either shifted channel passes a clip edge.
+                    color = [red[0], color[1], blue[2], color[3].max(red[3]).max(blue[3])];
+                }
+                *pixel = self.shade(color, distance);
+            }
+        });
+    }
 }
 
 /// One evaluated effect.
@@ -190,6 +316,7 @@ pub enum FxOp {
         feather: f32,
         target: [f32; 3],
     },
+    VignetteMask(VignetteMask),
     VideoLimiter {
         max: f32,
         comp: f32,
@@ -545,6 +672,29 @@ impl FxOp {
                 use crate::vfx::{bv, fv};
                 FxOp::AlphaAdjust { opacity: fv(e, "opacity", cx) / 100.0, ignore: bv(e, "ignore"), invert: bv(e, "invert"), mask_only: bv(e, "mask_only") }
             }
+            "vignette" if b(e, filmcraft_project::effect::REFERENCE_VIGNETTE) => {
+                let center = point(e, "center", cx, &Image { w, h, px: Vec::new() });
+                let pct = |id| f(e, id, cx).clamp(0.0, 100.0) / 100.0;
+                let scale = f(e, "scale", cx).clamp(0.0, 200.0) / 100.0;
+                let half_long_side = w.max(h) as f32 * 0.5;
+                let axis = |id| (pct(id) * scale * half_long_side).clamp(0.001, f32::MAX);
+                let axes = [axis("width"), axis("height")];
+                let (sin, cos) = f(e, "angle", cx).to_radians().sin_cos();
+                let tint = crate::vfx::cv(e, "color", cx);
+                FxOp::VignetteMask(VignetteMask {
+                    center: [center.x as f32, center.y as f32],
+                    axes,
+                    rotation: [cos, sin],
+                    corner_radius: axes[0].min(axes[1]) * pct("roundness"),
+                    feather: pct("feather") * half_long_side,
+                    amount: pct("amount"),
+                    opacity: pct("opacity"),
+                    master: pct("master"),
+                    tint: [0, 1, 2].map(|i| tint[i].clamp(0.0, 1.0).powf(2.4)),
+                    softness: pct("softness"),
+                    aberration: pct("chromatic_aberration"),
+                })
+            }
             "vignette" => {
                 use crate::vfx::{cv, fv};
                 let amt = fv(e, "amount", cx) / 100.0;
@@ -705,6 +855,13 @@ impl FxOp {
             FxOp::ColorReplace { sim, target, replace, replace_hsl, .. } => sim.is_finite() && fin(target) && fin(replace) && fin(replace_hsl),
             FxOp::AlphaAdjust { opacity, .. } => opacity.is_finite(),
             FxOp::Vignette { amount, midpoint, roundness, feather, target } => fin(&[*amount, *midpoint, *roundness, *feather]) && fin(target),
+            FxOp::VignetteMask(mask) => {
+                fin(&mask.center)
+                    && fin(&mask.axes)
+                    && fin(&mask.rotation)
+                    && fin(&[mask.corner_radius, mask.feather, mask.amount, mask.opacity, mask.master, mask.softness, mask.aberration])
+                    && fin(&mask.tint)
+            }
             FxOp::VideoLimiter { max, comp, axis, warning_color, .. } => *axis <= 3 && max.is_finite() && comp.is_finite() && fin(warning_color),
             FxOp::Lumetri { gains, exposure, contrast, hl, sh, wh, bl, sat, faded, vib, st, ht, va, vmid, vround, vfeather, aspect, gpu_capable, .. } => {
                 *gpu_capable
@@ -1027,6 +1184,17 @@ impl FxOp {
                     let edge = crate::vfx::smoothstep(mid - feather * 0.5, mid + feather * 0.5, d);
                     dec(crate::vfx::lerp3(enc(c), target, edge * amt.abs()))
                 });
+            }
+            FxOp::VignetteMask(mask) => {
+                if mask.master <= 0.0 || !self.gpu_ok() {
+                    return;
+                }
+                if mask.softness > 0.0 {
+                    let mut horizontal = Image::new(img.w, img.h);
+                    mask.blur_axis(img, &mut horizontal, false);
+                    mask.blur_axis(&horizontal, img, true);
+                }
+                mask.finish(img);
             }
             FxOp::VideoLimiter { max, comp, axis, warn, warning_color } => {
                 let (max, comp, axis, warn, wc) = (*max, *comp, *axis, *warn, *warning_color);
