@@ -79,7 +79,7 @@ pub use sequence::{
     validate_frame_size,
 };
 pub use settings::{IngestAction, IngestSettings, ProjectSettings, ScratchDisks};
-pub use source::resolve_auto_points;
+pub use source::{resolve_auto_points, resolve_frame_auto_points};
 pub use track::{
     AudioChannels, FieldOptions, FieldProcessing, Marker, MarkerKind, TimeInterpolation, Track, TrackItem, TrackKind, Transition, TransitionAlign,
 };
