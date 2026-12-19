@@ -420,8 +420,8 @@ fn push_tracks(sc: Scene, layers: &mut PlanStack) {
         if let Some(trn) = tr.transitions.iter().find(|x| x.range().contains(t)) {
             // These dissolves are symmetric: Reverse (play B→A backwards) renders the same frames.
             let p = trn.progress(t) as f32;
-            let a = trn.from.and_then(|id| tr.item(id)).filter(|i| i.enabled);
-            let b = trn.to.and_then(|id| tr.item(id)).filter(|i| i.enabled);
+            let inputs = crate::transitions::inputs(tr, trn, seq.frame_rate());
+            let [a, b] = inputs.each_ref().map(|item| item.as_deref());
             match trn.effect.effect.as_str() {
                 id if gpu_transition(id) => {
                     let mut inputs = [Vec::new(), Vec::new()];
@@ -480,6 +480,7 @@ fn push_tracks(sc: Scene, layers: &mut PlanStack) {
         if !item.enabled {
             continue;
         }
+        let item = &crate::transitions::with_motion_handles(tr, item, seq.frame_rate());
         if is_adjustment(project, item) {
             if opts.effects {
                 push_adjustment(sc, item, layers);
@@ -550,7 +551,8 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         // Inside the nested sequence the angle's clip is composited onto an empty canvas, where
         // every mode but Dissolve is Normal; the multicam clip's own mode then applies to it.
         if let Some(inner) = tr.item_at(ft).filter(|i| i.enabled) {
-            push_item(Scene { seq: nested, t: ft, nest: nest + 1, ..sc }, inner, extra_opacity * op, Some(bl), out);
+            let inner = crate::transitions::with_motion_handles(tr, inner, nested.frame_rate());
+            push_item(Scene { seq: nested, t: ft, nest: nest + 1, ..sc }, &inner, extra_opacity * op, Some(bl), out);
         }
         return true;
     }
