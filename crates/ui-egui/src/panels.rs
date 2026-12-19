@@ -72,6 +72,7 @@ pub mod time_display;
 pub mod timecode;
 pub mod timeline;
 pub mod timeline_automation;
+pub(crate) mod timeline_import;
 pub mod timeline_volume;
 pub mod tools;
 pub(crate) mod track_dialogs;

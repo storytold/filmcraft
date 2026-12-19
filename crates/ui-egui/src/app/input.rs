@@ -128,6 +128,7 @@ impl FilmcraftApp {
         // Import dialog does.
         match imported {
             Ok(v) => {
+                self.show_timeline_import_details(&v);
                 if let Some(errs) = v["errors"].as_array().filter(|e| !e.is_empty()) {
                     self.ui.status = errs.iter().filter_map(|e| e.as_str()).collect::<Vec<_>>().join("; ");
                 } else if let Some(presets) = v["presets"].as_array().filter(|p| !p.is_empty()) {
