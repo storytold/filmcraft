@@ -1118,8 +1118,9 @@ pub struct PoolProvider {
     own: Option<Mutex<HashMap<ItemId, Option<OwnCopy>>>>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct MediaReport {
+    wrappers: HashMap<ItemId, (SharedSource, SharedSource)>,
     used: BTreeMap<ItemId, Option<OfflineStatus>>,
     frame_errors: BTreeMap<ItemId, Arc<OnceLock<String>>>,
 }
@@ -1170,7 +1171,10 @@ impl PoolProvider {
     /// the first frame failure, whether it came from a substituted picture or a decoder error.
     pub fn offline_used(&self) -> Vec<OfflineMedia> {
         let Some(report) = &self.report else { return Vec::new() };
-        let MediaReport { used, frame_errors } = report.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let (used, frame_errors) = {
+            let report = report.lock().unwrap_or_else(PoisonError::into_inner);
+            (report.used.clone(), report.frame_errors.clone())
+        };
         let own = self.own.as_ref().map(|own| own.lock().unwrap_or_else(PoisonError::into_inner).clone()).unwrap_or_default();
         used.into_iter()
             .filter_map(|(id, seen)| {
@@ -1215,13 +1219,22 @@ impl filmcraft_render::SourceProvider for PoolProvider {
         };
         if let (Some(report), Some(media)) = (&self.report, media) {
             let mut report = report.lock().unwrap_or_else(PoisonError::into_inner);
-            let MediaReport { used, frame_errors } = &mut *report;
+            let MediaReport { used, frame_errors, wrappers } = &mut *report;
             let seen = used.entry(media).or_default();
+            // Audio effects track continuity by allocation identity. Reuse this render's
+            // wrapper across blocks until a relink or proxy switch changes the source.
+            if let Some((original, local)) = wrappers.get(&media)
+                && Arc::ptr_eq(original, &src)
+            {
+                return Some(local.clone());
+            }
             // Direct errors and substitutions compete for the same first failure, even
             // when the export owns its decoder.
             if let Some(local) = src.recording_substitutions(frame_errors.entry(media).or_default().clone()) {
+                wrappers.insert(media, (src, local.clone()));
                 return Some(local);
             }
+            wrappers.remove(&media);
             // Only a successful proxy lookup bypasses the original's file-level status.
             if shared && !proxy && seen.is_none() {
                 *seen = self.pool.offline_status(media);
@@ -1769,6 +1782,24 @@ mod tests {
         fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
             Ok(AudioBuffer::silence(sample_rate, 3, frames))
         }
+    }
+
+    #[test]
+    fn recording_keeps_the_audio_source_identity_until_replacement() {
+        use filmcraft_render::SourceProvider;
+        let mut s = crate::Session::default();
+        let wav: Arc<[u8]> = crate::previews::write_wav_f32(&[0.0; 128], 48_000).into();
+        let item = crate::commands::import_bytes(&mut s, "/sig.wav", wav.clone(), None).unwrap();
+        let recording = || s.media.full_res_provider(s.project.clone(), s.services.clone()).recording();
+        let job = recording();
+        let first = job.source(item).unwrap();
+        assert!(Arc::ptr_eq(&first, &job.source(item).unwrap()));
+        assert!(!Arc::ptr_eq(&first, &recording().source(item).unwrap()));
+
+        s.media.insert_file(item, "/sig.wav", s.media.open_bytes("sig.wav", wav).unwrap());
+        let replaced = job.source(item).unwrap();
+        assert!(!Arc::ptr_eq(&first, &replaced));
+        assert!(Arc::ptr_eq(&replaced, &job.source(item).unwrap()));
     }
 
     #[test]
