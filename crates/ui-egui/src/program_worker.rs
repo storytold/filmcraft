@@ -109,7 +109,21 @@ struct Ready<T> {
     extended: bool,
 }
 
+// Surface configuration waits for the shared device queue to empty. wgpu
+// rejects it if another submit arrives during that wait. Keep the reservation
+// under the existing state lock, but never hold that lock over GPU work.
+#[cfg(windows)]
+#[derive(Default, PartialEq, Eq)]
+enum QueueUse {
+    #[default]
+    Idle,
+    Drawing,
+    Surface,
+}
+
 struct State<T> {
+    #[cfg(windows)]
+    queue: QueueUse,
     window: Option<Window>,
     generation: u64,
     ready: Vec<Ready<T>>,
@@ -122,7 +136,18 @@ struct State<T> {
 
 impl<T> Default for State<T> {
     fn default() -> Self {
-        Self { window: None, extra: 0, deadline: None, generation: 0, ready: Vec::new(), skipped: Vec::new(), stop: false, counts: Counts::default() }
+        Self {
+            #[cfg(windows)]
+            queue: QueueUse::Idle,
+            window: None,
+            extra: 0,
+            deadline: None,
+            generation: 0,
+            ready: Vec::new(),
+            skipped: Vec::new(),
+            stop: false,
+            counts: Counts::default(),
+        }
     }
 }
 
@@ -347,6 +372,26 @@ impl Worker {
         Some(Self { state, wake, requested: false })
     }
 
+    #[cfg(windows)]
+    pub(crate) fn reserve_surface(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.queue == QueueUse::Drawing {
+            return false;
+        }
+        state.queue = QueueUse::Surface;
+        true
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn resume_after_surface(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.queue == QueueUse::Surface {
+            state.queue = QueueUse::Idle;
+            drop(state);
+            let _ = self.wake.try_send(());
+        }
+    }
+
     fn request(&mut self, window: Window) -> Option<Picture> {
         self.requested = true;
         self.update(Some(window))
@@ -437,6 +482,13 @@ fn render_one(shared: &Shared, source: &Weak<FrameServer>, compositor: &mut GpuC
             state.publish(generation, key, picture);
             return true;
         }
+        #[cfg(windows)]
+        {
+            if state.queue == QueueUse::Surface {
+                return false;
+            }
+            state.queue = QueueUse::Drawing;
+        }
         *working = scratch;
     }
     drop(frames);
@@ -445,6 +497,10 @@ fn render_one(shared: &Shared, source: &Weak<FrameServer>, compositor: &mut GpuC
     let (view, size) = compositor.composite_playback(&plan.plan, &plan.prepared);
     let elapsed = started.elapsed();
     let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+    #[cfg(windows)]
+    {
+        state.queue = QueueUse::Idle;
+    }
     let c = &mut state.counts;
     c.submitted += 1;
     c.submit_ns += elapsed.as_nanos() as u64;
@@ -532,6 +588,27 @@ mod tests {
             depth: 2,
             interval: None,
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn surface_change_defers_instead_of_waiting_for_a_draw_and_wakes_the_same_window() {
+        let (wake, rx) = mpsc::sync_channel(1);
+        let mut worker = Worker { state: Shared::default(), wake, requested: false };
+        let window = at(10);
+        assert!(worker.request(window).is_none());
+        rx.try_recv().unwrap();
+        worker.state.lock().unwrap().queue = QueueUse::Drawing;
+        assert!(!worker.reserve_surface());
+        worker.state.lock().unwrap().queue = QueueUse::Idle;
+        assert!(worker.reserve_surface());
+        assert!(worker.reserve_surface()); // second layout pass
+        assert!(rx.try_recv().is_err());
+        worker.resume_after_surface();
+        rx.try_recv().unwrap();
+        let state = worker.state.lock().unwrap();
+        assert!(state.queue == QueueUse::Idle);
+        assert!(state.window == Some(window));
     }
 
     #[test]

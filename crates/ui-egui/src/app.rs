@@ -598,7 +598,10 @@ impl eframe::App for FilmcraftApp {
         #[cfg(windows)]
         let input = self.presentation.benchmark.start(self.playback.playing);
         #[cfg(windows)]
-        self.presentation.pace(raw_input);
+        {
+            self.presentation.before_input(self.gpu.as_ref().and_then(|gpu| gpu.worker.as_ref()));
+            self.presentation.pace(raw_input);
+        }
         crate::framework::before_input(ctx, self);
         self.cut_chords = [self.cut_chords[1], keys::is_cut_chord(&raw_input.events)];
         self.native_window_focused = Some(raw_input.focused);
@@ -657,7 +660,7 @@ impl eframe::App for FilmcraftApp {
                 && (self.presentation.active()
                     || self.presentation.benchmark.enabled()
                     || f64::from(self.fps) * self.session.sequence_rate().frame_duration().seconds() < self.playback.speed.abs());
-            self.presentation.update(frame, needs_more, self.playback.meter.no_refresh);
+            self.presentation.update(frame, needs_more, self.playback.meter.no_refresh, self.gpu.as_ref().and_then(|gpu| gpu.worker.as_ref()), ui.ctx());
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.pump_file_panels(ui.ctx(), frame);
