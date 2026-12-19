@@ -401,5 +401,33 @@ fn normalized_dir(path: &Path) -> PathBuf {
 }
 
 fn same_directory(a: &Path, b: &Path) -> bool {
-    if cfg!(windows) { a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase() } else { a == b }
+    // Windows and macOS volumes are case-insensitive by default.
+    directories_match(a, b, cfg!(any(windows, target_os = "macos")))
+}
+
+fn directories_match(a: &Path, b: &Path, fold_case: bool) -> bool {
+    if fold_case { a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase() } else { a == b }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::directories_match;
+
+    #[test]
+    fn directories_differing_only_in_case_match_when_folding() {
+        assert!(directories_match(Path::new("/exports/renders"), Path::new("/exports/Renders"), true));
+    }
+
+    #[test]
+    fn directories_differing_only_in_case_differ_without_folding() {
+        assert!(!directories_match(Path::new("/exports/renders"), Path::new("/exports/Renders"), false));
+    }
+
+    #[test]
+    fn identical_directories_match_either_way() {
+        assert!(directories_match(Path::new("/exports/renders"), Path::new("/exports/renders"), false));
+        assert!(directories_match(Path::new("/exports/renders"), Path::new("/exports/renders"), true));
+    }
 }
