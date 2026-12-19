@@ -189,6 +189,74 @@ fn copies_of_a_group_do_not_join_the_original_group() {
     }
 }
 
+/// A copy of one half of a linked pair is not linked: it has no partner to follow. Option-drag
+/// copies came out that way; a pasted half carried a link of its own with no other member.
+#[test]
+fn a_copied_half_of_a_linked_pair_is_not_linked() {
+    for how in ["drag", "paste", "paste insert"] {
+        let (mut s, [(v0, a0), _]) = paired_sequence();
+        s.execute("sequence.linkedSelection", json!({"on": false})).unwrap();
+        s.execute("timeline.select", json!({"clips": [v0.0]})).unwrap();
+        assert_eq!(s.state.selection, vec![v0]);
+        let end = s.active_sequence().unwrap().duration();
+        match how {
+            "drag" => {
+                let t = s.active_sequence().unwrap().find_item(v0).unwrap().0;
+                s.execute("timeline.move", json!({"moves": [{"clip": v0.0, "track": t.0, "time": end.0}], "copy": true, "linked": false})).unwrap();
+            }
+            _ => {
+                s.execute("edit.copy", json!({})).unwrap();
+                s.set_playhead(end);
+                s.execute(if how == "paste" { "edit.paste" } else { "edit.pasteInsert" }, json!({})).unwrap();
+            }
+        }
+        let q = s.active_sequence().unwrap();
+        let copies: Vec<_> = q.video_tracks[0].items.iter().filter(|i| i.start >= end).collect();
+        assert_eq!(copies.len(), 1, "{how}: one clip was copied");
+        assert_eq!(copies[0].link, None, "{how}: the copy has no partner to follow");
+        assert!(q.audio_tracks[0].items.iter().all(|i| i.end() <= end), "{how}: no sound was copied");
+        let link = |c| q.find_item(c).unwrap().1.link;
+        assert!(link(v0).is_some() && link(v0) == link(a0), "{how}: the original pair stays linked");
+    }
+}
+
+/// A pair copied together pastes as a pair: the pasted picture and sound share one link, a new
+/// one, so they follow each other and not the originals.
+#[test]
+fn a_pair_copied_together_pastes_with_one_new_link() {
+    for how in ["paste", "paste insert"] {
+        let (mut s, [(v0, _), _]) = paired_sequence();
+        s.execute("timeline.select", json!({"clips": [v0.0]})).unwrap();
+        assert_eq!(s.state.selection.len(), 2, "{how}: Linked Selection selects the pair");
+        let end = s.active_sequence().unwrap().duration();
+        s.execute("edit.copy", json!({})).unwrap();
+        s.set_playhead(end);
+        s.execute(if how == "paste" { "edit.paste" } else { "edit.pasteInsert" }, json!({})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let pasted = |t: &filmcraft_project::Track| t.items.iter().filter(|i| i.start >= end).map(|i| i.link).collect::<Vec<_>>();
+        let (picture, sound) = (pasted(&q.video_tracks[0]), pasted(&q.audio_tracks[0]));
+        assert_eq!((picture.len(), sound.len()), (1, 1), "{how}: the picture and the sound were pasted");
+        assert!(picture[0].is_some() && picture[0] == sound[0], "{how}: the pasted pair shares one link");
+        assert_ne!(picture[0], q.find_item(v0).unwrap().1.link, "{how}: a new link, not the originals'");
+    }
+}
+
+/// A pasted clip whose linked partner finds no track of its kind is not linked: a pair pasted into
+/// a sequence without audio tracks places its picture alone.
+#[test]
+fn a_pasted_clip_whose_partner_finds_no_track_is_not_linked() {
+    let (mut s, [(v0, _), _]) = paired_sequence();
+    s.execute("timeline.select", json!({"clips": [v0.0]})).unwrap();
+    s.execute("edit.copy", json!({})).unwrap();
+    s.execute("file.newSequence", json!({"name": "No audio tracks", "video": 1, "audio": 0})).unwrap();
+    assert!(s.active_sequence().unwrap().audio_tracks.is_empty(), "the new sequence has no audio track");
+    s.set_playhead(Tick::ZERO);
+    s.execute("edit.paste", json!({})).unwrap();
+    let q = s.active_sequence().unwrap();
+    assert_eq!(q.video_tracks[0].items.len(), 1, "the picture was pasted");
+    assert_eq!(q.video_tracks[0].items[0].link, None, "its sound found no track, so it has no partner to follow");
+}
+
 /// Toggling a partly selected group flips the whole group one way: the requested clip decides
 /// add or remove once, instead of each member flipping its own state.
 #[test]
@@ -206,4 +274,87 @@ fn toggling_a_partly_selected_group_flips_it_as_a_whole() {
     s.execute("timeline.select", json!({"clips": [v0.0], "linked": false})).unwrap();
     s.execute("timeline.select", json!({"clips": [v0.0], "toggle": true})).unwrap();
     assert!(s.state.selection.is_empty(), "the whole group is deselected: {:?}", s.state.selection);
+}
+
+/// One sound linked across `n` audio tracks: the same 48-frame sound placed at frame 0 on A1 to
+/// An of a new sequence, then linked. Returns the sounds, A1's first.
+fn sound_linked_across(s: &mut Session, n: usize) -> Vec<ClipId> {
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("file.newSequence", json!({"name": "Linked sounds", "video": 1, "audio": n})).unwrap();
+    let item = s.project.items.values().find(|i| i.has_audio() && i.as_media().is_some()).unwrap().id;
+    let len = s.sequence_rate().tick_of(48);
+    for k in 1..=n {
+        s.execute("timeline.place", json!({"item": item.0, "frame": 0, "track": format!("A{k}"), "duration": len.0})).unwrap();
+    }
+    let q = s.active_sequence().unwrap();
+    assert!(q.audio_tracks.iter().all(|t| t.items.len() == 1), "one sound on each audio track");
+    let sounds: Vec<ClipId> = q.audio_tracks.iter().map(|t| t.items[0].id).collect();
+    s.execute("clip.link", json!({"clips": sounds.iter().map(|c| c.0).collect::<Vec<_>>()})).unwrap();
+    let q = s.active_sequence().unwrap();
+    let link = q.find_item(sounds[0]).unwrap().1.link;
+    assert!(link.is_some() && sounds.iter().all(|c| q.find_item(*c).unwrap().1.link == link), "the sounds share one link");
+    sounds
+}
+
+/// The clips of `q` whose link no other clip of `q` carries.
+fn lone_links(q: &filmcraft_project::Sequence) -> Vec<ClipId> {
+    let items: Vec<_> = q.all_tracks().flat_map(|t| t.items.iter()).collect();
+    items.iter().filter(|i| i.link.is_some_and(|l| items.iter().filter(|o| o.link == Some(l)).count() < 2)).map(|i| i.id).collect()
+}
+
+/// Linked sounds copied from A1 and A2 and pasted (or Option-dragged) onto A1 alone both land on
+/// A1. An overwrite puts the second over the first, so the survivor kept a link with no other
+/// member, and the selection named the clip the overwrite removed.
+fn two_linked_sounds_onto_one_track(how: &str) {
+    let mut s = Session::default();
+    let sounds = sound_linked_across(&mut s, 2);
+    s.execute("timeline.select", json!({"clips": [sounds[0].0]})).unwrap();
+    assert_eq!(s.state.selection.len(), 2, "{how}: Linked Selection selects both sounds");
+    let end = s.active_sequence().unwrap().duration();
+    if how == "drag" {
+        let a1 = s.active_sequence().unwrap().audio_tracks[0].id;
+        let moves: Vec<_> = sounds.iter().map(|c| json!({"clip": c.0, "track": a1.0, "time": end.0})).collect();
+        s.execute("timeline.move", json!({"moves": moves, "copy": true, "linked": false})).unwrap();
+    } else {
+        s.execute("edit.copy", json!({})).unwrap();
+        s.execute("file.newSequence", json!({"name": "One audio track", "video": 1, "audio": 1})).unwrap();
+        s.set_playhead(Tick::ZERO);
+        s.execute("edit.paste", json!({})).unwrap();
+    }
+    let q = s.active_sequence().unwrap();
+    assert_eq!(lone_links(q), Vec::<ClipId>::new(), "{how}: no clip keeps a link with no other member");
+    assert!(s.state.selection.iter().all(|c| q.find_item(*c).is_some()), "{how}: the selection names only clips in the sequence");
+    q.check().unwrap();
+}
+
+#[test]
+fn linked_sounds_pasted_onto_one_track_leave_no_lone_link() {
+    two_linked_sounds_onto_one_track("paste");
+}
+
+#[test]
+fn linked_sounds_option_dragged_onto_one_track_leave_no_lone_link() {
+    two_linked_sounds_onto_one_track("drag");
+}
+
+/// Three linked sounds pasted into a sequence with two audio tracks: A3's sound falls back to A2
+/// and replaces A2's. The two survivors still share the link, so they stay linked; pasted into one
+/// track, the lone survivor is not linked.
+#[test]
+fn linked_sounds_pasted_onto_fewer_tracks_keep_the_link_only_with_a_partner() {
+    for (tracks, linked) in [(2, true), (1, false)] {
+        let mut s = Session::default();
+        let sounds = sound_linked_across(&mut s, 3);
+        s.execute("timeline.select", json!({"clips": [sounds[0].0]})).unwrap();
+        assert_eq!(s.state.selection.len(), 3, "Linked Selection selects all three sounds");
+        s.execute("edit.copy", json!({})).unwrap();
+        s.execute("file.newSequence", json!({"name": "Fewer audio tracks", "video": 1, "audio": tracks})).unwrap();
+        s.set_playhead(Tick::ZERO);
+        s.execute("edit.paste", json!({})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let pasted: Vec<_> = q.audio_tracks.iter().flat_map(|t| t.items.iter()).collect();
+        assert_eq!(pasted.len(), tracks, "{tracks} tracks: one sound survives on each track");
+        assert_eq!(lone_links(q), Vec::<ClipId>::new(), "{tracks} tracks: no clip keeps a link with no other member");
+        assert_eq!(pasted.iter().all(|i| i.link.is_some()), linked, "{tracks} tracks: linked only with a partner");
+    }
 }

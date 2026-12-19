@@ -724,7 +724,8 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
         s.edit_sequence(label, |q, ctx, st| {
             let destinations = prepare(q, ctx)?;
             let ids = edit::copy_items(q, &destinations, ins, ctx)?;
-            st.selection = ids.clone();
+            // a copy that another copy overwrote is not in the sequence to select
+            st.selection = ids.iter().copied().filter(|c| q.find_item(*c).is_some()).collect();
             st.transition_selection.clear();
             Ok(ids)
         })?
@@ -5053,7 +5054,8 @@ fn cut_range(q: &filmcraft_project::Sequence, tracks: &[TrackId], range: TimeRan
 
 /// Paste the clipboard at the playhead (`insert` ripples later clips right instead of
 /// overwriting). Caption clipboards go to the caption track. Pasted clips get fresh ids, links
-/// and groups of their own, are selected, and the playhead moves to their end.
+/// and groups of their own, are selected, and the playhead moves to their end. A clip pasted
+/// without its linked partner is not linked, as an Option-drag copy is not.
 fn paste(s: &mut Session, insert: bool) -> Result<Value> {
     if !s.state.caption_clipboard.is_empty() {
         return crate::captions::paste(s, insert);
@@ -5084,8 +5086,13 @@ fn paste(s: &mut Session, insert: bool) -> Result<Value> {
             }
             placements.push((t.id, it));
         }
+        // a pasted clip whose linked partner was not copied (or found no track) has nothing to
+        // follow, so it is not linked, as an Option-drag copy is not
+        edit::unlink_lone_copies(&mut placements);
         let end = placements.iter().map(|p| p.1.end()).max().unwrap_or(at);
         let ids = if insert { edit::insert(q, placements, ctx)? } else { edit::overwrite(q, placements, ctx)? };
+        // clips pasted onto one track overwrite each other, so a survivor can lose its partner
+        let ids = edit::unlink_lone_placed(q, &ids);
         // the copied transitions go onto the pasted clips, on the track those clips landed on
         for (_, _, x) in &transitions {
             let from = x.from.and_then(|c| new_ids.get(&c).copied());
