@@ -95,15 +95,19 @@ pub(crate) fn go_to_key(app: &FilmcraftApp, it: &TrackItem, key: Tick) -> serde_
 }
 
 /// Whether the panel leaves effect `e` of clip `it` on a `kind` track out: a sound's copy of its picture's Time Remapping
-/// follows the picture's and is edited there. A sound unlinked from that picture keeps the curve as its own, and one
+/// follows the picture's and is edited there (moved by the media the sound plays ahead of the picture, see
+/// [`filmcraft_project::time_remap::shifted`]). A sound unlinked from that picture keeps the curve as its own, and one
 /// given another curve has its own too, linked again or not.
 pub(crate) fn follows_picture(app: &FilmcraftApp, it: &TrackItem, kind: TrackKind, e: &EffectInstance) -> bool {
     let Some(link) = it.link.filter(|_| kind == TrackKind::Audio && e.effect == "time_remap") else { return false };
     app.session.active_sequence().is_some_and(|q| {
-        q.video_tracks
-            .iter()
-            .flat_map(|t| &t.items)
-            .any(|p| p.link == Some(link) && p.item == it.item && p.is_remapped() && p.remaps_audio() && p.effect("time_remap") == Some(e))
+        q.video_tracks.iter().flat_map(|t| &t.items).any(|p| {
+            p.link == Some(link)
+                && p.item == it.item
+                && p.is_remapped()
+                && p.remaps_audio()
+                && p.effect("time_remap").is_some_and(|pe| filmcraft_project::time_remap::same_curve(e, pe))
+        })
     })
 }
 

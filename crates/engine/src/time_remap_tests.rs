@@ -1264,3 +1264,146 @@ fn a_keyframe_rounded_off_the_edge_is_still_on_the_first_frame() {
         }
     }
 }
+
+/// How far, in media, the sound plays from its picture at timeline times across the picture
+/// (where the sound plays too): one offset all along when they are in sync.
+fn sound_offsets(s: &Session, v: ClipId, a: ClipId) -> Vec<i64> {
+    let (p, q) = (clip(s, v), clip(s, a));
+    let (from, to) = (p.start.max(q.start), p.end().min(q.end()));
+    (0..=16).map(|i| from + Tick(i * (to - from - Tick(1)).0 / 16)).map(|t| (q.source_time_at(t) - p.source_time_at(t)).0).collect()
+}
+
+fn assert_in_sync(s: &Session, v: ClipId, a: ClipId, offset: i64, what: &str) {
+    let all = sound_offsets(s, v, a);
+    assert!(all.iter().all(|o| (o - offset).abs() <= 4), "{what}: the sound plays {all:?} ticks from the picture, not {offset}");
+}
+
+/// Trim the picture's (`v`) or the sound's (`a`) In later by `by`, the other clip left as it is.
+fn trim_in(s: &mut Session, c: ClipId, by: i64) {
+    s.edit_sequence("Trim In", |q, _, _| {
+        let it = q.find_item_mut(c).unwrap().1;
+        it.start += Tick(by);
+        it.source_in += Tick((by as f64 * it.speed.abs()).round() as i64);
+        it.duration -= Tick(by);
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// A sound whose In differs from its picture's (a split edit) stays in sync with it through a new
+/// speed, a ramp and changes to the ramp, whichever clip starts first.
+#[test]
+fn a_split_edit_stays_in_sync() {
+    for picture_first in [false, true] {
+        for ramped in [false, true] {
+            let mut s = Session::default();
+            let (v, a) = one_clip(&mut s);
+            let what = format!("{} starts first, {}", if picture_first { "picture" } else { "sound" }, if ramped { "ramp" } else { "static" });
+            // with 8 s of media before the clips, for a sound that starts first and plays fast
+            s.edit_sequence("Slip", |q, _, _| {
+                for c in [v, a] {
+                    q.find_item_mut(c).unwrap().1.source_in += Tick(7 * S);
+                }
+                Ok(())
+            })
+            .unwrap();
+            trim_in(&mut s, if picture_first { a } else { v }, 2 * S);
+            assert_in_sync(&s, v, a, 0, &format!("{what}, before"));
+            remap_audio(&mut s, v, true);
+            if ramped {
+                ramp(&mut s, v, &[(300.0, 0), (50.0, 2 * S), (150.0, 4 * S)], Interpolation::Linear);
+            } else {
+                set_speed(&mut s, v, 200.0, None);
+            }
+            assert_in_sync(&s, v, a, 0, &what);
+            // and again
+            if ramped {
+                ramp(&mut s, v, &[(80.0, S)], Interpolation::Linear);
+            } else {
+                set_speed(&mut s, v, 70.0, None);
+            }
+            assert_in_sync(&s, v, a, 0, &format!("{what}, changed again"));
+            save_and_reopen(&mut s, "split.fcproj");
+            assert_in_sync(&s, v, a, 0, &format!("{what}, reopened"));
+            s.undo();
+            assert_in_sync(&s, v, a, 0, &format!("{what}, undone"));
+        }
+    }
+}
+
+/// A sound slipped against its picture (a delay fixed in post) keeps that offset at any speed.
+#[test]
+fn a_slipped_sound_keeps_its_offset() {
+    for ramped in [false, true] {
+        let mut s = Session::default();
+        let (v, a) = one_clip(&mut s);
+        let slip = 3 * s.sequence_rate().frame_duration().0;
+        s.edit_sequence("Slip", |q, _, _| {
+            q.find_item_mut(a).unwrap().1.source_in += Tick(slip);
+            Ok(())
+        })
+        .unwrap();
+        let normal = clip(&s, a);
+        assert_in_sync(&s, v, a, slip, "before");
+        remap_audio(&mut s, v, true);
+        if ramped {
+            ramp(&mut s, v, &[(300.0, 0), (50.0, 2 * S)], Interpolation::Linear);
+        } else {
+            set_speed(&mut s, v, 200.0, None);
+        }
+        assert_in_sync(&s, v, a, slip, if ramped { "ramp" } else { "static" });
+        assert!(clip(&s, a).follows_remap);
+        // still a sound that followed: Remap Audio off returns it to normal speed
+        remap_audio(&mut s, v, false);
+        assert_eq!(clip(&s, a), normal);
+    }
+}
+
+/// A sound that would need media from before its file starts to stay in sync is not retimed: the
+/// edit is refused, and nothing changes.
+#[test]
+fn a_sound_that_cannot_stay_in_sync_refuses_the_edit() {
+    let mut s = Session::default();
+    let (v, a) = one_clip(&mut s);
+    trim_in(&mut s, v, 2 * S);
+    remap_audio(&mut s, v, true);
+    let (pic, snd) = (clip(&s, v), clip(&s, a));
+    // the sound starts 2 s before its picture, on 1 s of media: at 400 % it would need 8 s
+    let r = s.execute("effects.setParam", json!({"clip": v.0, "effect": "time_remap", "param": "speed", "value": 400}));
+    assert!(r.as_ref().is_err_and(|e| e.to_string().contains("sync")), "{r:?}");
+    assert_eq!((clip(&s, v), clip(&s, a)), (pic, snd));
+    // 150 % needs 3 s, which is there
+    set_speed(&mut s, v, 150.0, None);
+    assert_in_sync(&s, v, a, 0, "150 %");
+}
+
+/// A reversed split edit keeps its offset too.
+#[test]
+fn a_reversed_split_edit_stays_in_sync() {
+    for ramped in [false, true] {
+        let mut s = Session::default();
+        let (v, a) = one_clip(&mut s);
+        s.edit_sequence("Slip", |q, _, _| {
+            for c in [v, a] {
+                q.find_item_mut(c).unwrap().1.source_in += Tick(7 * S);
+            }
+            Ok(())
+        })
+        .unwrap();
+        trim_in(&mut s, v, S);
+        s.execute("timeline.select", json!({"clips": [v.0, a.0]})).unwrap();
+        s.execute("clip.speedDuration", json!({"speed": 100, "reverse": true})).unwrap();
+        assert!(clip(&s, v).reverse && clip(&s, a).reverse);
+        let offset = sound_offsets(&s, v, a)[0];
+        assert_in_sync(&s, v, a, offset, "reversed");
+        remap_audio(&mut s, v, true);
+        if ramped {
+            let at = clip(&s, v).source_in.0;
+            ramp(&mut s, v, &[(300.0, 0), (50.0, 2 * S)], Interpolation::Linear);
+            assert_eq!(keys_of(&clip(&s, v), "time_remap", "speed").1[0].0, at);
+        } else {
+            set_speed(&mut s, v, 200.0, None);
+        }
+        assert_in_sync(&s, v, a, offset, if ramped { "reversed ramp" } else { "reversed 200 %" });
+    }
+}
