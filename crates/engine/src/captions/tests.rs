@@ -2,7 +2,7 @@ use serde_json::json;
 
 use crate::Session;
 use filmcraft_project::ClipId;
-use filmcraft_time::{TICKS_PER_SECOND, Tick};
+use filmcraft_time::{FrameRate, TICKS_PER_SECOND, Tick};
 
 fn demo() -> Session {
     let mut s = Session::default();
@@ -460,6 +460,30 @@ fn captions_duplicate_copies_and_overwrites() {
     s.execute("captions.duplicate", json!({"captions": [one.0, one.0], "delta": 20 * TICKS_PER_SECOND})).unwrap();
     assert_eq!(s.active_sequence().unwrap().caption_tracks[0].captions.len(), before + 1, "a caption named twice is copied once");
     s.active_sequence().unwrap().check().unwrap();
+}
+
+/// The Razor tool splits a caption on the nearest frame. `captions.split` asked for a time between
+/// frames splits there too: at 23.976 fps 3.5 s is frame 83.916, so the halves meet on frame 84
+/// instead of partway through frame 83.
+#[test]
+fn a_caption_split_between_frames_meets_on_the_nearest_frame() {
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"name": "Split", "width": 640, "height": 360, "fps": 23.976})).unwrap();
+    s.execute("captions.newTrack", json!({"format": "Subtitle"})).unwrap();
+    s.execute("captions.add", json!({"text": "one two", "time": 0, "durationSeconds": 6.0})).unwrap();
+    let rate = s.sequence_rate();
+    assert_eq!(rate, FrameRate::new(24000, 1001), "3.5 s is frame 83.916");
+    let frame_84 = rate.tick_of(84);
+    let bounds = |s: &Session| s.active_sequence().unwrap().caption_tracks[0].captions.iter().map(|c| (c.start, c.end())).collect::<Vec<_>>();
+    let before = bounds(&s);
+    for params in [json!({"seconds": 3.5}), json!({"time": Tick::from_seconds_f64(3.5).0})] {
+        s.execute("captions.split", params.clone()).unwrap();
+        let caps = s.active_sequence().unwrap().caption_tracks[0].captions.clone();
+        assert_eq!(caps.len(), 2, "{params}");
+        assert_eq!((caps[0].end(), caps[1].start), (frame_84, frame_84), "{params}: the halves meet on a frame");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(bounds(&s), before, "{params}: Undo puts the caption back whole");
+    }
 }
 
 #[test]
