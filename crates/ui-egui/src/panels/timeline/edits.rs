@@ -12,7 +12,7 @@ use filmcraft_project::{ClipId, ItemKind, Sequence, TrackId, TrackKind, Transiti
 use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
-use super::preview::shift_track;
+use super::preview::carried_move;
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
 use crate::panels::mixer::{FADER_RANGE, FADER_SCALE};
@@ -181,10 +181,15 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
                 return;
             }
             let (copy, insert) = (*copy, *insert);
-            let (moves, captions) = {
+            let (moves, captions, delta, changes_track) = {
                 let Some(seq) = app.session.active_sequence() else { return };
                 let mut seen = std::collections::HashSet::new();
-                let ids: Vec<u64> = clips.iter().map(|c| c.0).filter(|c| seen.insert(*c)).collect();
+                let named: Vec<ClipId> = clips.iter().map(|c| ClipId(c.0)).collect();
+                let carried = carried_move(app, seq, &named, *delta, *track_delta, copy);
+                let delta = carried.delta;
+                let changes_track = carried.clips.iter().any(|&(c, to)| to.is_some() && seq.find_item(c).map(|(tid, _)| tid) != to);
+                let to: std::collections::HashMap<u64, Option<TrackId>> = carried.clips.iter().map(|&(c, to)| (c.0, to)).collect();
+                let ids: Vec<u64> = carried.clips.iter().map(|(c, _)| c.0).filter(|c| seen.insert(*c)).collect();
                 let (clip_ids, mut caption_ids) = split_captions(Some(seq), ids);
                 if matches!(app.ui.tool, Tool::TrackSelectForward | Tool::TrackSelectBackward) && !copy && !insert {
                     for c in &app.session.state.caption_selection {
@@ -197,12 +202,25 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
                     .iter()
                     .filter_map(|c| {
                         let (tid, it) = seq.find_item(ClipId(*c))?;
-                        let to = if *new_track { json!("new") } else { json!(shift_track(seq, tid, *track_delta).unwrap_or(tid).0) };
-                        Some(json!({"clip": c, "track": to, "time": (it.start + *delta).max(Tick::ZERO).0}))
+                        let landing = to.get(c).copied().flatten().unwrap_or(tid);
+                        // A clip that stays where it is: placing it again would drop the transitions at its edges.
+                        let stays = landing == tid && delta == Tick::ZERO;
+                        // An insert would open a gap on its track for it too, unless the track is sync-locked: there the
+                        // gap opens anyway, and the clip is placed to stay in sync.
+                        let pushed = insert && seq.track(tid).is_some_and(|t| t.sync_lock);
+                        if stays && !*new_track && !copy && !pushed {
+                            return None;
+                        }
+                        let to = if *new_track { json!("new") } else { json!(landing.0) };
+                        Some(json!({"clip": c, "track": to, "time": (it.start + delta).max(Tick::ZERO).0}))
                     })
                     .collect();
-                (moves, caption_ids)
+                (moves, caption_ids, delta, changes_track)
             };
+            // held by a partner at the start, or at the outer track: nothing moves
+            if delta == Tick::ZERO && !*new_track && !copy && !changes_track {
+                return;
+            }
             let copying = copy;
             if moves.is_empty() {
                 if !captions.is_empty() {
@@ -640,4 +658,231 @@ fn with(mut base: Value, more: Value) -> Value {
         base.extend(more);
     }
     base
+}
+
+#[cfg(test)]
+mod move_tests {
+    use craft::behavior::{EditEvent, GestureId, Mixed};
+    use craft::timeline::ClipId as WidgetClip;
+
+    use super::*;
+
+    /// The demo project with nothing selected, and a linked pair on V1 and A1.
+    fn demo() -> (FilmcraftApp, ClipId, ClipId) {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        session.state.selection.clear();
+        let seq = session.active_sequence().unwrap();
+        let video = seq.video_tracks[0].items.iter().find(|i| i.link.is_some()).unwrap();
+        let audio = seq.audio_tracks[0].items.iter().find(|i| i.link == video.link).unwrap();
+        let (video, audio) = (video.id, audio.id);
+        (FilmcraftApp::new(session, &egui::Context::default()), video, audio)
+    }
+
+    /// Where a clip is: its track's place among its kind, and its start.
+    fn place(app: &FilmcraftApp, id: ClipId) -> (usize, Tick) {
+        let seq = app.session.active_sequence().unwrap();
+        let (track, item) = seq.find_item(id).unwrap();
+        let index = |tracks: &[filmcraft_project::Track]| tracks.iter().position(|t| t.id == track);
+        (index(&seq.video_tracks).or_else(|| index(&seq.audio_tracks)).unwrap(), item.start)
+    }
+
+    /// The commit the widget sends for a Shift drag of `id`, one track up: no selection change went before it.
+    fn drag_up(app: &mut FilmcraftApp, id: ClipId, copy: bool) {
+        let edit = ClipEdit::Move { clips: vec![WidgetClip(id.0)], delta: Tick::ZERO, track_delta: 1, new_track: false, copy, insert: false };
+        clip(app, &EditEvent::commit(GestureId::new(1), Mixed::Same(edit.clone()), edit));
+    }
+
+    #[test]
+    fn a_dragged_clip_that_is_not_selected_still_carries_its_linked_audio() {
+        let (mut app, video, audio) = demo();
+        let (start_v, start_a) = (place(&app, video).1, place(&app, audio).1);
+        drag_up(&mut app, video, false);
+        assert_eq!(place(&app, video), (1, start_v), "video one track up, same time");
+        assert_eq!(place(&app, audio), (1, start_a), "its audio goes with it");
+        assert!(app.session.state.selection.is_empty(), "nothing was selected by the move");
+    }
+
+    /// The demo's linked pair with a second linked audio on A2 under the first, in a sequence whose last audio track
+    /// is that one.
+    fn with_two_audio_partners() -> (FilmcraftApp, ClipId, [ClipId; 2]) {
+        let (mut app, video, audio) = demo();
+        let second = app
+            .session
+            .edit_group("Set up", |session| {
+                session.edit_sequence("Set up", |seq, _, _| {
+                    let first = seq.audio_tracks[0].items.iter().find(|i| i.id == audio).unwrap().clone();
+                    let id = ClipId(seq.all_tracks().flat_map(|t| &t.items).map(|i| i.id.0).max().unwrap() + 1);
+                    seq.audio_tracks.truncate(2);
+                    seq.audio_tracks[1].items = vec![filmcraft_project::TrackItem { id, ..first }];
+                    Ok(id)
+                })
+            })
+            .unwrap();
+        (app, video, [audio, second])
+    }
+
+    #[test]
+    fn partners_with_no_track_to_go_to_stay_on_theirs_and_none_is_lost() {
+        let (mut app, video, audio) = with_two_audio_partners();
+        let starts = audio.map(|a| place(&app, a));
+        drag_up(&mut app, video, false);
+        assert_eq!(place(&app, video).0, 1, "the video goes up");
+        assert_eq!(audio.map(|a| place(&app, a)), starts, "A2 is the last track: both keep theirs, neither is overwritten");
+    }
+
+    /// Placing a clip again where it is would drop the transitions at its edges.
+    #[test]
+    fn a_partner_that_stays_where_it_is_keeps_its_crossfade() {
+        let (mut app, video, audio) = demo();
+        app.session.execute("sequence.applyAudioTransition", json!({"clip": audio.0})).unwrap();
+        app.session
+            .edit_sequence("Set up", |seq, _, _| {
+                seq.audio_tracks.truncate(1);
+                Ok(())
+            })
+            .unwrap();
+        let sound = |app: &FilmcraftApp| app.session.active_sequence().unwrap().audio_tracks[0].clone();
+        let before = sound(&app);
+        assert!(!before.transitions.is_empty(), "premise: the sound has a crossfade");
+        drag_up(&mut app, video, false);
+        assert_eq!(place(&app, video).0, 1, "the video goes up");
+        assert_eq!(sound(&app), before, "the sound has no track to go to and is left alone");
+    }
+
+    /// The clip under the pointer is no exception: a group clip on the top video track keeps it on its own track, and
+    /// only its sound has one to go to.
+    #[test]
+    fn a_dragged_clip_its_group_holds_in_place_keeps_its_transition() {
+        let (mut app, video, audio) = demo();
+        app.session
+            .edit_group("Set up", |session| {
+                session.edit_sequence("Set up", |seq, _, _| {
+                    let high = ClipId(seq.all_tracks().flat_map(|t| &t.items).map(|i| i.id.0).max().unwrap() + 1);
+                    seq.video_tracks.truncate(2);
+                    let low = seq.video_tracks[0].items.iter_mut().find(|i| i.id == video).unwrap();
+                    low.group = Some(7);
+                    let after = filmcraft_project::TrackItem { id: high, start: low.end(), link: None, ..low.clone() };
+                    seq.video_tracks[1].items = vec![after];
+                    seq.video_tracks[1].transitions.clear();
+                    Ok(())
+                })
+            })
+            .unwrap();
+        app.session.execute("sequence.applyVideoTransition", json!({"clip": video.0})).unwrap();
+        let pictures = |app: &FilmcraftApp| app.session.active_sequence().unwrap().video_tracks.clone();
+        let before = pictures(&app);
+        assert!(!before[0].transitions.is_empty(), "premise: the dragged clip has a transition");
+        drag_up(&mut app, video, false);
+        assert_eq!(place(&app, audio).0, 1, "the sound goes to the next track");
+        assert!(pictures(&app) == before, "the pictures have no track to go to and are left alone");
+    }
+
+    /// Nor is a clip of the selection: the sound of a selected pair with one audio track stays on it.
+    #[test]
+    fn a_selected_clip_that_stays_where_it_is_keeps_its_crossfade() {
+        let (mut app, video, audio) = demo();
+        app.session.execute("sequence.applyAudioTransition", json!({"clip": audio.0})).unwrap();
+        app.session
+            .edit_sequence("Set up", |seq, _, _| {
+                seq.audio_tracks.truncate(1);
+                Ok(())
+            })
+            .unwrap();
+        app.session.execute("timeline.select", json!({"clips": [video.0, audio.0]})).unwrap();
+        let sound = |app: &FilmcraftApp| app.session.active_sequence().unwrap().audio_tracks[0].clone();
+        let before = sound(&app);
+        assert!(!before.transitions.is_empty(), "premise: the sound has a crossfade");
+        let clips = vec![WidgetClip(video.0), WidgetClip(audio.0)];
+        let edit = ClipEdit::Move { clips, delta: Tick::ZERO, track_delta: 1, new_track: false, copy: false, insert: false };
+        clip(&mut app, &EditEvent::commit(GestureId::new(1), Mixed::Same(edit.clone()), edit));
+        assert_eq!(place(&app, video).0, 1, "the video goes up");
+        assert!(sound(&app) == before, "the sound has no track to go to and is left alone");
+    }
+
+    /// An insert opens a gap on the tracks it places clips on and on the sync-locked ones: a partner that stays is
+    /// left alone where no gap opens, and stays under its picture where one does.
+    #[test]
+    fn an_insert_leaves_a_partner_that_stays_under_its_picture() {
+        for sync_lock in [false, true] {
+            let (mut app, video, audio) = demo();
+            app.session.execute("sequence.applyAudioTransition", json!({"clip": audio.0})).unwrap();
+            app.session
+                .edit_sequence("Set up", |seq, _, _| {
+                    seq.audio_tracks.truncate(1);
+                    seq.audio_tracks[0].sync_lock = sync_lock;
+                    Ok(())
+                })
+                .unwrap();
+            let sound = |app: &FilmcraftApp| app.session.active_sequence().unwrap().audio_tracks[0].clone();
+            let before = sound(&app);
+            let edit = ClipEdit::Move { clips: vec![WidgetClip(video.0)], delta: Tick::ZERO, track_delta: 1, new_track: false, copy: false, insert: true };
+            clip(&mut app, &EditEvent::commit(GestureId::new(1), Mixed::Same(edit.clone()), edit));
+            assert_eq!(place(&app, video).0, 1, "the video goes up");
+            assert_eq!(place(&app, audio).1, place(&app, video).1, "the pair stays in sync (sync lock {sync_lock})");
+            if !sync_lock {
+                assert!(sound(&app) == before, "nothing is inserted on a track that no clip goes to");
+            }
+        }
+    }
+
+    /// Clips of a group go up together or not at all: the top one has no track to go to.
+    #[test]
+    fn a_group_at_the_top_track_keeps_its_rows() {
+        let (mut app, low, _) = demo();
+        let second = Tick(filmcraft_time::TICKS_PER_SECOND);
+        let high = app
+            .session
+            .edit_group("Set up", |session| {
+                session.edit_sequence("Set up", |seq, _, _| {
+                    let high = ClipId(seq.all_tracks().flat_map(|t| &t.items).map(|i| i.id.0).max().unwrap() + 1);
+                    let mut first = seq.video_tracks[0].items.iter().find(|i| i.id == low).unwrap().clone();
+                    (first.link, first.group) = (None, Some(7));
+                    let after = filmcraft_project::TrackItem { id: high, start: first.end() + second, ..first.clone() };
+                    seq.video_tracks.truncate(2);
+                    seq.video_tracks[0].items = vec![first];
+                    seq.video_tracks[1].items = vec![after];
+                    for track in &mut seq.video_tracks {
+                        track.transitions.clear();
+                    }
+                    Ok(high)
+                })
+            })
+            .unwrap();
+        let before = app.session.active_sequence().unwrap().clone();
+        drag_up(&mut app, low, false);
+        assert_eq!((place(&app, low).0, place(&app, high).0), (0, 1), "one below the other, as before");
+        assert!(*app.session.active_sequence().unwrap() == before);
+    }
+
+    #[test]
+    fn a_partner_that_starts_earlier_holds_the_move_at_the_start_so_the_pair_stays_in_sync() {
+        let (mut app, video, audio) = demo();
+        // a J-cut: the sound starts one second before the picture, and the picture's start is the only one the widget sees
+        let second = Tick(filmcraft_time::TICKS_PER_SECOND);
+        app.session
+            .edit_sequence("Set up", |seq, _, _| {
+                for track in seq.video_tracks.iter_mut().chain(&mut seq.audio_tracks) {
+                    track.items.retain(|i| i.id == video || i.id == audio);
+                    for item in &mut track.items {
+                        item.start = if item.id == video { second } else { Tick::ZERO };
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        let edit = ClipEdit::Move { clips: vec![WidgetClip(video.0)], delta: Tick(-second.0), track_delta: 1, new_track: false, copy: false, insert: false };
+        clip(&mut app, &EditEvent::commit(GestureId::new(1), Mixed::Same(edit.clone()), edit));
+        assert_eq!(place(&app, audio).1, Tick::ZERO);
+        assert_eq!(place(&app, video).1, second, "still one second after its sound");
+    }
+
+    #[test]
+    fn a_selected_clip_moves_exactly_what_the_widget_names() {
+        let (mut app, video, audio) = demo();
+        app.session.execute("timeline.select", json!({"clips": [video.0], "linked": false})).unwrap();
+        drag_up(&mut app, video, false);
+        assert_eq!(place(&app, video).0, 1);
+        assert_eq!(place(&app, audio).0, 0, "an Alt-selected clip moves alone");
+    }
 }

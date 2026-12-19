@@ -64,6 +64,71 @@ pub(super) fn shift_track(seq: &Sequence, tid: TrackId, delta: i32) -> Option<Tr
     Some(tid)
 }
 
+/// What a move does, read by its preview, its permission check and its commit.
+pub(super) struct CarriedMove {
+    /// Every clip the move takes (captions too), with its destination track; `None` for a caption.
+    pub clips: Vec<(ClipId, Option<TrackId>)>,
+    /// The time offset of all of them.
+    pub delta: Tick,
+    /// Partners of the named clips go too, which the widget did not limit the move by.
+    partners: bool,
+}
+
+impl CarriedMove {
+    /// Whether two of the clips would land on top of each other: the drop would delete one. The clips the widget
+    /// names keep clear of each other by its own limits, so only a move that takes partners is checked.
+    pub(super) fn collides(&self, seq: &Sequence) -> bool {
+        let span = |&(clip, to): &(ClipId, Option<TrackId>)| seq.find_item(clip).and_then(|(_, it)| Some((to?.0, it.start, it.end())));
+        self.partners && overlap(self.clips.iter().filter_map(span).collect())
+    }
+}
+
+/// Whether two of `spans` (track, start, end) overlap on one track. Where no span reaches past the start of the next
+/// one on its track, none reaches a later one, so each is compared with its neighbour alone.
+fn overlap(mut spans: Vec<(u64, Tick, Tick)>) -> bool {
+    spans.sort_unstable();
+    spans.array_windows().any(|[a, b]| a.0 == b.0 && b.1 < a.2)
+}
+
+/// The move of the clips a drag names, by `delta` and `track_delta` rows.
+///
+/// A drag selects the clip it starts on, so the widget names the whole selection; with Shift held it
+/// selects nothing, and the clip it names still takes its group and linked partners, as selecting it
+/// would have. A copy (Alt) takes only what is named. The widget limits the move by the clips it
+/// names, so the partners' own limits are applied here: none goes before zero, which would shift it
+/// against the others, and the clips of a kind go no further than the one nearest the outer track.
+pub(super) fn carried_move(app: &FilmcraftApp, seq: &Sequence, named: &[ClipId], delta: Tick, track_delta: i32, copy: bool) -> CarriedMove {
+    let land = |c: ClipId, rows: i32| seq.find_item(c).and_then(|(tid, _)| shift_track(seq, tid, rows));
+    let partners: Vec<ClipId> = if copy || named.iter().any(|c| app.session.state.selection.contains(c)) {
+        Vec::new()
+    } else {
+        filmcraft_engine::commands::with_groups_and_links(&app.session, named).into_iter().filter(|c| !named.contains(c)).collect()
+    };
+    if partners.is_empty() {
+        let clips = named.iter().map(|&c| (c, land(c, track_delta))).collect();
+        return CarriedMove { clips, delta, partners: false };
+    }
+    // (clip, whether it is on a video track, its row, the rows there are)
+    let place = |c: ClipId| {
+        let (tid, _) = seq.find_item(c)?;
+        let video = seq.video_tracks.iter().position(|t| t.id == tid).map(|row| (true, row, seq.video_tracks.len()));
+        video.or_else(|| seq.audio_tracks.iter().position(|t| t.id == tid).map(|row| (false, row, seq.audio_tracks.len())))
+    };
+    let places: Vec<(ClipId, Option<(bool, usize, usize)>)> = named.iter().chain(&partners).map(|&c| (c, place(c))).collect();
+    // the clips of a kind go as many rows as all of them can, so they keep their rows to each other
+    let rows = |video: bool| {
+        places.iter().filter_map(|(_, at)| *at).filter(|at| at.0 == video).fold(track_delta, |delta, (_, row, rows)| {
+            let last = rows.saturating_sub(1) as i32;
+            delta.clamp(-(row as i32), last - row as i32)
+        })
+    };
+    let (video_rows, audio_rows) = (rows(true), rows(false));
+    let clips: Vec<(ClipId, Option<TrackId>)> =
+        places.iter().map(|&(c, at)| (c, land(c, if at.is_some_and(|(video, ..)| video) { video_rows } else { audio_rows }))).collect();
+    let first = clips.iter().filter(|(_, to)| to.is_some()).filter_map(|(c, _)| seq.find_item(*c)).map(|(_, it)| it.start).min().unwrap_or(Tick::ZERO);
+    CarriedMove { clips, delta: delta.max(-first), partners: true }
+}
+
 /// The app's id of a framework clip id: both wrap the same number.
 fn app_clip(c: FwClip) -> ClipId {
     ClipId(c.0)
@@ -214,25 +279,27 @@ impl ClipGesture {
         let Some(seq) = app.session.active_sequence() else { return g };
         match edit {
             // a drop past the last track shows the track it adds, in the panel's gesture bands
-            ClipEdit::Move { clips, delta, new_track: true, .. } => {
-                for c in clips.iter().map(|c| app_clip(*c)) {
+            ClipEdit::Move { clips, delta, new_track: true, copy, .. } => {
+                let named: Vec<ClipId> = clips.iter().map(|c| app_clip(*c)).collect();
+                let CarriedMove { clips, delta, .. } = carried_move(app, seq, &named, *delta, 0, *copy);
+                for (c, _) in clips {
                     if let Some((tid, it)) = seq.find_item(c)
                         && let Some(track) = seq.track(tid)
                     {
-                        g.new_tracks.push((c, track.kind, (it.start + *delta).max(Tick::ZERO), it.duration));
+                        g.new_tracks.push((c, track.kind, (it.start + delta).max(Tick::ZERO), it.duration));
                     }
                 }
             }
             ClipEdit::Move { clips, delta, track_delta, copy, .. } => {
                 g.copy = *copy;
-                let clips: Vec<ClipId> = clips.iter().map(|c| app_clip(*c)).collect();
-                for c in &clips {
-                    if let Some((tid, it)) = seq.find_item(*c) {
-                        let dest = shift_track(seq, tid, *track_delta);
-                        g.spans.insert(*c, ((it.start + *delta).max(Tick::ZERO), it.duration, dest));
+                let named: Vec<ClipId> = clips.iter().map(|c| app_clip(*c)).collect();
+                let CarriedMove { clips, delta, .. } = carried_move(app, seq, &named, *delta, *track_delta, *copy);
+                for &(c, dest) in &clips {
+                    if let Some((_, it)) = seq.find_item(c) {
+                        g.spans.insert(c, ((it.start + delta).max(Tick::ZERO), it.duration, dest));
                     }
                 }
-                g.carry_transitions(seq, &clips, *delta, *track_delta);
+                g.carry_transitions(seq, &clips, delta);
             }
             ClipEdit::Trim { clip, edge, kind: TrimKind::Remix, delta, .. } => {
                 let _ = edge;
@@ -334,17 +401,14 @@ impl ClipGesture {
     /// The transitions a clip move carries, by the rule `edit::move_items` applies: a transition
     /// travels when every clip it sits on moves, to one track by one (zero-clamped) offset; with
     /// only some of its clips moving it stays where it is.
-    fn carry_transitions(&mut self, seq: &Sequence, clips: &[ClipId], offset: Tick, track_delta: i32) {
+    fn carry_transitions(&mut self, seq: &Sequence, clips: &[(ClipId, Option<TrackId>)], offset: Tick) {
         for trn in seq.all_tracks().flat_map(|t| &t.transitions) {
             let endpoints: Vec<ClipId> = [trn.from, trn.to].into_iter().flatten().collect();
             let lands: Vec<(TrackId, Tick)> = endpoints
                 .iter()
                 .filter_map(|c| {
-                    if !clips.contains(c) {
-                        return None;
-                    }
-                    let (tid, it) = seq.find_item(*c)?;
-                    let dest = shift_track(seq, tid, track_delta)?;
+                    let dest = clips.iter().find(|(moved, _)| moved == c)?.1?;
+                    let (_, it) = seq.find_item(*c)?;
                     Some((dest, (it.start + offset).max(Tick::ZERO) - it.start))
                 })
                 .collect();
@@ -384,6 +448,36 @@ mod tests {
 
     fn update(app: &FilmcraftApp, edit: ClipEdit) -> Preview {
         Preview::default().next(app, &[TimelineEdit::Clip(EditEvent::update(GestureId::new(1), edit))])
+    }
+
+    /// A group of two thousand clips, end to end on two tracks and in no order, lands clear of itself. One more clip is
+    /// found wherever it overlaps one of them, and not on another track or right after the last.
+    #[test]
+    fn a_large_group_lands_on_itself_only_where_two_clips_of_a_track_overlap() {
+        const CLIPS: i64 = 1000;
+        const LONG: i64 = 10;
+        let clip = |track: u64, at: i64, long: i64| (track, Tick(at), Tick(at + long));
+        // 7 and CLIPS share no factor, so each place comes once, out of order
+        let group: Vec<_> = (0..CLIPS).map(|i| i * 7 % CLIPS * LONG).flat_map(|at| [clip(1, at, LONG), clip(2, at, LONG)]).collect();
+        let overlaps_with = |one| overlap(group.iter().copied().chain([one]).collect());
+        assert!(!overlap(group.clone()), "clips that touch, and the same times on two tracks");
+        let middle = CLIPS / 2 * LONG;
+        for (at, long) in [(middle, LONG), (middle + 1, 1), (middle - 1, 2), (middle, 3 * LONG)] {
+            assert!(overlaps_with(clip(1, at, long)), "{long} ticks from {at}");
+            assert!(!overlaps_with(clip(3, at, long)), "{long} ticks from {at} on a track of its own");
+        }
+        assert!(!overlaps_with(clip(2, CLIPS * LONG, LONG)), "right after the last clip");
+    }
+
+    #[test]
+    fn the_preview_of_an_unselected_move_shows_the_linked_audio_going_too() {
+        let (mut app, seq) = demo();
+        app.session.state.selection.clear();
+        let video = seq.video_tracks[0].items.iter().find(|i| i.link.is_some()).unwrap();
+        let audio = seq.audio_tracks[0].items.iter().find(|i| i.link == video.link).unwrap();
+        let edit = ClipEdit::Move { clips: vec![fw_clip(video.id)], delta: Tick::ZERO, track_delta: 1, new_track: false, copy: false, insert: false };
+        let preview = update(&app, edit);
+        assert_eq!(preview.span(audio.id), Some((audio.start, audio.duration, Some(seq.audio_tracks[1].id))));
     }
 
     fn assert_same_media(before: &TrackItem, after: &TrackItem) {

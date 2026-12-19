@@ -13,7 +13,7 @@ use filmcraft_project::{ClipId, Sequence, Track, TrackId, TrackItem, Transition}
 use filmcraft_time::{TICKS_PER_SECOND, Tick};
 
 use super::lines::{LineData, item_line, track_line};
-use super::preview::shift_track;
+use super::preview::carried_move;
 use crate::FilmcraftApp;
 use crate::panels::labels;
 use crate::panels::voiceover::{self, TrackActionData};
@@ -605,11 +605,12 @@ impl ct::TimelineModel for SequenceModel<'_> {
         let locked = |t: TrackId| self.seq.track(t).is_some_and(|t| t.locked);
         let home_locked = |c: ClipId| self.seq.find_item(c).is_some_and(|(t, _)| locked(t));
         match edit {
-            ClipEdit::Move { clips, track_delta, .. } => {
-                let ids: Vec<ClipId> = clips.iter().map(|c| ClipId(c.0)).collect();
+            ClipEdit::Move { clips, delta, track_delta, copy, .. } => {
+                let named: Vec<ClipId> = clips.iter().map(|c| ClipId(c.0)).collect();
+                let carried = carried_move(self.app, self.seq, &named, *delta, *track_delta, *copy);
+                let ids: Vec<ClipId> = carried.clips.iter().map(|(c, _)| *c).collect();
                 let all = filmcraft_engine::commands::with_links(&self.app.session, &ids);
-                let dest_locked = |c: &ClipId| self.seq.find_item(*c).and_then(|(t, _)| shift_track(self.seq, t, *track_delta)).is_some_and(locked);
-                !all.iter().any(|c| home_locked(*c)) && !ids.iter().any(dest_locked)
+                !all.iter().any(|c| home_locked(*c)) && !carried.clips.iter().any(|(_, to)| to.is_some_and(locked)) && !carried.collides(self.seq)
             }
             ClipEdit::Trim { clip, linked, .. } => {
                 let ids = if *linked { filmcraft_engine::commands::with_links(&self.app.session, &[ClipId(clip.0)]) } else { vec![ClipId(clip.0)] };
@@ -668,6 +669,32 @@ mod tests {
             audio_stream: 0,
             graphic: None,
         }
+    }
+
+    /// A Shift drag names only the clip under the pointer; its linked audio goes too, so a locked track where that
+    /// audio would land refuses the move while it is dragged, as it does when both are selected.
+    #[test]
+    fn a_move_of_an_unselected_clip_is_refused_where_its_linked_audio_would_land_on_a_locked_track() {
+        use ct::TimelineModel as _;
+        use serde_json::json;
+        let mut s = filmcraft_engine::Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        s.state.selection.clear();
+        let seq = s.active_sequence().unwrap();
+        let video = seq.video_tracks[0].items.iter().find(|i| i.link.is_some()).unwrap();
+        assert!(seq.audio_tracks[0].items.iter().any(|i| i.link == video.link), "premise: linked audio on A1");
+        let (video, a2) = (video.id, seq.audio_tracks[1].id);
+        let edit = |copy| ClipEdit::Move { clips: vec![ct::ClipId(video.0)], delta: Tick::ZERO, track_delta: 1, new_track: false, copy, insert: false };
+        let allowed = |app: &FilmcraftApp, copy| {
+            let seq = app.session.active_sequence().unwrap();
+            let storage = Storage::new(app, seq);
+            SequenceModel::new(app, seq, &storage).allows(&edit(copy))
+        };
+        let mut app = FilmcraftApp::new(s, &egui::Context::default());
+        assert!(allowed(&app, false), "premise: nothing is locked");
+        app.session.execute("timeline.setTrack", json!({"track": a2.0, "locked": true})).unwrap();
+        assert!(!allowed(&app, false), "the audio would land on locked A2");
+        assert!(allowed(&app, true), "a copy takes only the clip it names");
     }
 
     #[test]
