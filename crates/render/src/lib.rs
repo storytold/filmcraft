@@ -23,6 +23,7 @@ pub mod graphics;
 pub mod image;
 pub mod lumetri_cube;
 pub mod lumetri_presets;
+pub mod lumetri_tone;
 pub mod luts;
 pub mod mask;
 pub mod mixer;

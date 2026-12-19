@@ -977,6 +977,7 @@ fn import_shared(
 fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report) -> crate::Result<crate::Imported> {
     let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
     read_reference_signs(&mut project);
+    read_reference_tones(&mut project);
     report_surround71(&imported.project, report);
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
 }
@@ -1012,6 +1013,7 @@ fn export_shared(
     warn_saved_fft_curves(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
+    warn_older_tone_curves(&project, report);
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
@@ -1082,6 +1084,56 @@ fn read_reference_signs(project: &mut film::Project) {
                 }
             }
         }
+    }
+}
+
+/// FCP7 XML, FCPXML and Premiere projects grade with the reference's tone curves, so every Color
+/// Grading instance read from them carries `film::effect::REFERENCE_TONE` (#6495).
+fn read_reference_tones(project: &mut film::Project) {
+    for item in project.items.values_mut() {
+        let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                if film::effect::has_reference_tone(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_TONE.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+            }
+        }
+    }
+}
+
+/// The values FCP7 XML and FCPXML carry are read with the reference's tone curves, by other
+/// applications and by FilmCraft (see [`read_reference_tones`]). A Color Grading instance without
+/// `REFERENCE_TONE` (saved before FilmCraft took those curves, or made from a built-in look, which
+/// keeps the curves it was designed with) that is on and has a tone control in use therefore looks
+/// different there; the values can't be converted, so say so. Disabled instances, switched-off
+/// Basic Correction and Creative sections and controls that are 0 throughout don't count.
+fn warn_older_tone_curves(project: &shared::Project, report: &mut crate::Report) {
+    let section_on = |e: &shared::EffectInstance, id: &str| !matches!(e.params.get(id).map(|p| &p.value), Some(shared::ParamValue::Bool(false)));
+    let in_use = |e: &shared::EffectInstance, id: &str| {
+        e.params.get(id).is_some_and(|p| {
+            if p.keyframes.is_empty() {
+                matches!(p.value, shared::ParamValue::Float(v) if v != 0.0)
+            } else {
+                p.keyframes.iter().any(|k| !matches!(k.value, shared::ParamValue::Float(v) if v == 0.0))
+            }
+        })
+    };
+    let older = project.items.values().filter_map(|item| if let shared::ItemKind::Sequence(seq) = &item.kind { Some(seq) } else { None }).any(|seq| {
+        seq.video_tracks.iter().filter(|t| t.enabled).flat_map(|t| &t.items).filter(|it| it.enabled).flat_map(|it| &it.effects).any(|e| {
+            e.enabled
+                && film::effect::has_reference_tone(&e.effect)
+                && !matches!(e.params.get(film::effect::REFERENCE_TONE).map(|p| &p.value), Some(shared::ParamValue::Bool(true)))
+                && film::effect::TONE_PARAMS.iter().any(|id| {
+                    let section = if *id == "faded_film" { "creative_on" } else { "basic_on" };
+                    section_on(e, section) && in_use(e, id)
+                })
+        })
+    });
+    if older {
+        report.warn(
+            "Color Grading with the older tone curves (from a project saved before FilmCraft changed them, or from a built-in look) renders Exposure, Contrast, Highlights, Shadows, Whites, Blacks and Faded Film with those curves. This format keeps only the values, so those clips look different when the file is opened, in FilmCraft or in other applications.",
+        );
     }
 }
 

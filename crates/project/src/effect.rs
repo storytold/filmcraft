@@ -93,6 +93,9 @@ impl EffectDef {
         if !reference_sign_params(self.id).is_empty() {
             params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if has_reference_tone(self.id) {
+            params.insert(REFERENCE_TONE.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         if self.id == "convolution_reverb" {
             params.insert(REFERENCE_STEREO.to_string(), Param::new(ParamValue::Bool(true)));
             params.insert(CONVOLUTION_ROOM_DECAY.to_string(), Param::new(ParamValue::Bool(true)));
@@ -153,6 +156,26 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
         "lens_distortion" => &["curvature"],
         _ => &[],
     }
+}
+
+/// Hidden per-instance flag, `true` on a Color Grading (`lumetri`) instance made after its tone
+/// controls (Exposure, Contrast, Highlights, Shadows, Whites, Blacks and Faded Film) took the
+/// reference's curves (#6495). Like [`REFERENCE_SIGN`], [`EffectDef::instance`] writes it on every
+/// new instance and documents from the reference (FCP7 XML, FCPXML, Premiere projects) are read
+/// with it; an instance saved without it keeps the curves it was graded with, so opening a saved
+/// project never changes its picture. It is not a declared parameter: Effect Controls and
+/// `effects.list` don't show it, `effects.setParam` and the keyframe commands refuse it, and Reset
+/// leaves it as it is.
+pub const REFERENCE_TONE: &str = "reference_tone";
+
+/// The Color Grading (`lumetri`) parameters whose curves [`REFERENCE_TONE`] changes: Basic
+/// Correction's Exposure, Contrast, Highlights, Shadows, Whites and Blacks, and Creative's Faded
+/// Film.
+pub const TONE_PARAMS: [&str; 7] = ["exposure", "contrast", "highlights", "shadows", "whites", "blacks", "faded_film"];
+
+/// Whether new instances of `effect` carry [`REFERENCE_TONE`].
+pub fn has_reference_tone(effect: &str) -> bool {
+    effect == "lumetri"
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1226,7 +1249,10 @@ mod tests {
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
             assert!(
-                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ].contains(&k.as_str())),
+                extra
+                    .iter()
+                    .all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ, REFERENCE_TONE]
+                        .contains(&k.as_str())),
                 "{}: {extra:?}",
                 e.id
             );
