@@ -799,6 +799,13 @@ mod tests {
                 explicit.params.insert(k.into(), Param::new(Float(v)));
             }
             let kept = render(&saved);
+            if id == "analog_delay" {
+                assert_eq!(kept[0], 0.5, "the first dry sample uses the saved 100% setting");
+                assert_eq!(render(&new)[0], 0.35);
+            }
+            if id == "multitap_delay" {
+                assert!(kept[12_000] > 0.35, "the first tap still echoes at 250 ms");
+            }
             assert_eq!(kept, render(&explicit), "{id}: a saved instance renders like main's old defaults");
             assert_ne!(kept, render(&new), "{id}: a new instance uses the new defaults");
         }

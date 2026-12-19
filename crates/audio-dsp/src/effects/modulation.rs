@@ -343,6 +343,7 @@ pub const ANALOG_MODES: &[&str] = &["Tape", "Tape/Tube", "Analog"];
 /// Delay with a coloured, saturating feedback path (tape / tape+tube / bucket-brigade style
 /// low-pass and soft clipping) and stereo spread.
 pub struct AnalogDelay {
+    started: bool,
     pv: ParamValues,
     sr: f32,
     lines: Vec<DelayLine>,
@@ -372,6 +373,7 @@ impl AnalogDelay {
         let max = (Self::MAX_MS * 1.5 * 0.001 * sample_rate) as usize + 4;
         let sm = |v| Smoothed::with_ms(v, sample_rate, SM);
         let mut s = AnalogDelay {
+            started: false,
             pv: ParamValues::new(Self::PARAMS),
             sr: sample_rate,
             lines: vec![DelayLine::new(max); ch],
@@ -405,6 +407,7 @@ impl AnalogDelay {
 impl AudioEffect for AnalogDelay {
     param_plumbing!("analog_delay");
     fn reset(&mut self) {
+        self.started = false;
         self.lines.iter_mut().for_each(DelayLine::reset);
         self.lp.iter_mut().for_each(OnePole::reset);
         for s in [&mut self.time, &mut self.dry, &mut self.wet, &mut self.fb, &mut self.drive, &mut self.spread] {
@@ -413,6 +416,11 @@ impl AudioEffect for AnalogDelay {
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let n = block_len(channels);
+        // Start at the first block's settings on a fresh seek. Later automation stays smoothed.
+        if !self.started && n > 0 {
+            self.apply_params(true);
+            self.started = true;
+        }
         let nch = channels.len().min(self.lines.len());
         let mode = self.pv.idx("mode");
         let cutoff = [6500.0, 5000.0, 3200.0][mode.min(2)];
@@ -450,6 +458,7 @@ const TAP_IDS: [[&str; 3]; TAPS] =
 
 /// Four independent feedback delay taps mixed into one wet signal.
 pub struct MultitapDelay {
+    started: bool,
     pv: ParamValues,
     sr: f32,
     /// `[channel * TAPS + tap]`.
@@ -484,6 +493,7 @@ impl MultitapDelay {
         let sm = |v| Smoothed::with_ms(v, sample_rate, SM);
         let tm = || Smoothed::with_ms(1.0, sample_rate, 100.0);
         let mut s = MultitapDelay {
+            started: false,
             pv: ParamValues::new(Self::PARAMS),
             sr: sample_rate,
             lines: vec![DelayLine::new(max); ch * TAPS],
@@ -522,11 +532,17 @@ impl MultitapDelay {
 impl AudioEffect for MultitapDelay {
     param_plumbing!("multitap_delay");
     fn reset(&mut self) {
+        self.started = false;
         self.lines.iter_mut().for_each(DelayLine::reset);
         self.snap();
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let n = block_len(channels);
+        // Start at the first block's settings on a fresh seek. Later automation stays smoothed.
+        if !self.started && n > 0 {
+            self.apply_params(true);
+            self.started = true;
+        }
         let nch = channels.len().min(self.lines.len() / TAPS);
         for i in 0..n {
             let mut t = [0.0f32; TAPS];
