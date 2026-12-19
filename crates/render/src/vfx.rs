@@ -538,6 +538,14 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
     let alias = |img: &mut Image, base: &str| {
         let mut a = e.clone();
         a.effect = base.to_string();
+        // Absent fields resolve through the legacy instance, not the base effect's defaults.
+        if let Some(def) = e.def() {
+            for pd in &def.params {
+                if !a.params.contains_key(pd.id) {
+                    a.params.insert(pd.id.to_string(), filmcraft_project::Param::new(e.missing_value(pd).clone()));
+                }
+            }
+        }
         crate::effects::apply(img, &a, cx);
     };
     match e.effect.as_str() {
