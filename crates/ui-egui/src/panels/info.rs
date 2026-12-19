@@ -9,7 +9,9 @@ use filmcraft_time::format_time;
 
 use crate::FilmcraftApp;
 
+/// One labelled value, under a rule that sets it off from the row above.
 fn line(ui: &mut egui::Ui, label: impl Into<craft::ui::runtime::env::Label>, value: String) {
+    Divider::horizontal().show(ui);
     Field::new(label).value(value.clone()).show(ui, |ui, _| {
         Text::new(value.clone()).show(ui);
     });
@@ -110,7 +112,6 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                         .shown_out_of_view()
                         .show(ui);
                     }
-                    Divider::horizontal().show(ui);
                     let (fps, queued) = app.holds.perf.unwrap_or((app.fps, app.frames.queue_len()));
                     line(ui, tl!("UI"), tlf!("{fps} fps · {n} frames queued", fps = format!("{fps:.0}"), n = queued));
                 });

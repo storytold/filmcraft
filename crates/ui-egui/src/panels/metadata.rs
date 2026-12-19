@@ -8,7 +8,7 @@
 
 use craft::behavior::{EditEvent, EditPolicy};
 use craft::ui::contract::{Bind, Entry, LabelScheme, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::Elide;
+use craft::ui::display::{Divider, Elide};
 use craft::ui::form::{Field, FieldGroup};
 use craft::ui::patterns::panels::Inspector;
 use craft::ui::pickers::Select;
@@ -85,6 +85,7 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                         if !f.editable || f.id == "Label" {
                             row = row.automation_key(field_id(&f.id)).value(f.value.clone());
                         }
+                        Divider::horizontal().show(ui);
                         row.show(ui, |ui, _| {
                             if f.id == "Label" {
                                 let current = Label::from_name(&f.value).unwrap_or(Label::Violet);
