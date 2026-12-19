@@ -177,6 +177,9 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
             })
         }
         "liquid_distortion" => {
+            // Keep the full warp envelope. Only the source blend narrows around the cut.
+            let half = t.frac("dissolve_duration").clamp(0.0, 1.0) * 0.5;
+            let k = smoothstep(0.5 - half, 0.5 + half, p);
             let amt = t.px("amount");
             let sc = t.px("scale").max(4.0);
             paint(t.w, t.h, |x, y| {
@@ -212,6 +215,7 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
         }
         "vhs_damage" => {
             let amt = t.frac("amount");
+            let desaturation = t.frac("desaturation") * amt * env;
             let frame = (p * 30.0).floor() as u32;
             let band_y = h * (1.2 - 1.4 * p);
             paint(t.w, t.h, |x, y| {
@@ -223,7 +227,7 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
                 let grain = (hash(x as i32, y as i32, s + frame) - 0.5) * 0.25 * amt * env;
                 let band_noise = in_band * env * amt * 0.5 * hash(x as i32 / 3, row, frame);
                 let l = super::luma(c);
-                let desat = mix(c, [l, l, l, c[3]], 0.4 * amt * env);
+                let desat = mix(c, [l, l, l, c[3]], desaturation);
                 [desat[0] + grain + band_noise, desat[1] + grain + band_noise, desat[2] + grain + band_noise, desat[3]]
             })
         }
