@@ -116,6 +116,10 @@ fn sparse_extract_and_luma_key_keep_their_old_levels_until_reset() {
         })
         .unwrap();
         assert_eq!(level(&s), old, "{effect}.{field}");
+        for _ in 0..2 {
+            s.execute("effects.toggleAnimation", json!({"clip": clip, "effect": idx, "param": field})).unwrap();
+            assert_eq!(level(&s), old, "{effect}.{field} when toggling animation");
+        }
         s.execute("effects.reset", json!({"clip": clip, "index": idx})).unwrap();
         assert_eq!(level(&s), new);
     }
