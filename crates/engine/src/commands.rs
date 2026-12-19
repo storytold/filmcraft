@@ -146,6 +146,25 @@ fn has_clips_or_captions(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
     if s.state.selection.is_empty() && s.state.caption_selection.is_empty() { Err("no clips or captions selected".into()) } else { Ok(()) }
 }
+/// The selected mask when it is the current Copy target, as opposed to retained state: the UI
+/// keeps `selected_mask` after the timeline selection moves to another clip (its controls come
+/// back with its clip), but then Effect Controls shows the new clip and Copy must copy that
+/// clip, not the hidden mask. A mask is active when it still resolves in the active sequence
+/// and either its clip is in the timeline selection or nothing else is selected (a genuine
+/// mask-only selection, e.g. from `masks.select`); a stale mask from another sequence never
+/// blocks copying a valid clip or caption selection here.
+fn active_selected_mask(s: &Session) -> Option<crate::masks::MaskSel> {
+    let sel = s.state.selected_mask?;
+    let seq = s.active_sequence()?;
+    let (_, it) = seq.find_item(sel.clip)?;
+    it.effects.get(sel.effect)?.masks.get(sel.mask)?;
+    if s.state.selection.contains(&sel.clip) || (s.state.selection.is_empty() && s.state.caption_selection.is_empty()) { Some(sel) } else { None }
+}
+/// Clips, captions or an active mask selected (Copy works on any of them; an active mask takes
+/// precedence over the clip selection, as in Effect Controls).
+fn has_copy_target(s: &Session) -> std::result::Result<(), String> {
+    if active_selected_mask(s).is_some() { has_seq(s) } else { has_clips_or_captions(s) }
+}
 /// Clips or captions selected (Clear / Ripple Delete work on either).
 fn has_any_selection(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
@@ -215,7 +234,11 @@ pub(crate) fn has_project_selection(s: &Session) -> std::result::Result<(), Stri
 }
 fn has_clipboard(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
-    if s.state.clipboard.is_empty() && s.state.caption_clipboard.is_empty() { Err("clipboard is empty".into()) } else { Ok(()) }
+    if s.state.clipboard.is_empty() && s.state.caption_clipboard.is_empty() && s.state.mask_clipboard.is_none() {
+        Err("clipboard is empty".into())
+    } else {
+        Ok(())
+    }
 }
 
 /// The ids a caller named under `many` (a list) or `one` (a single id), when the command documents
@@ -2291,7 +2314,13 @@ fn build() -> Vec<CommandSpec> {
             })?;
             Ok(Value::Null)
         }),
-        cmd!("edit.copy", "Copy", ["Edit"], Some("Cmd+C"), "{}", has_clips_or_captions, |s, _| {
+        cmd!("edit.copy", "Copy", ["Edit"], Some("Cmd+C"), "{}", has_copy_target, |s, _| {
+            // An active selected mask copies itself, not the clips under it (#6412): the
+            // selection was made in Effect Controls, so mask copy wins over clip and caption
+            // copy. A retained mask whose clip is no longer selected is not the target.
+            if active_selected_mask(s).is_some() {
+                return crate::masks::copy(s, &json!({}));
+            }
             if s.state.selection.is_empty() {
                 return Ok(json!({"copied": crate::captions::copy(s)}));
             }
@@ -4993,6 +5022,9 @@ fn set_clipboard(st: &mut crate::EditorState, (clips, markers): Clipboard) {
     st.clipboard_markers = markers;
     st.clipboard_transitions.clear();
     st.caption_clipboard.clear();
+    // One clipboard: copying clips (Copy, Cut, Lift, Extract) replaces a copied mask, so
+    // Paste places whichever was copied last instead of the older mask (#6412).
+    st.mask_clipboard = None;
     st.clipboard_copies += 1;
     st.attribute_choice = None;
 }
@@ -5055,6 +5087,11 @@ fn cut_range(q: &filmcraft_project::Sequence, tracks: &[TrackId], range: TimeRan
 /// overwriting). Caption clipboards go to the caption track. Pasted clips get fresh ids, links
 /// and groups of their own, are selected, and the playhead moves to their end.
 fn paste(s: &mut Session, insert: bool) -> Result<Value> {
+    // A copied mask pastes onto an effect, wherever the playhead is (#6412); `insert` ripples
+    // clips and means nothing for a mask, so Paste Insert lands it the same way.
+    if s.state.mask_clipboard.is_some() {
+        return crate::masks::paste(s, &json!({}));
+    }
     if !s.state.caption_clipboard.is_empty() {
         return crate::captions::paste(s, insert);
     }

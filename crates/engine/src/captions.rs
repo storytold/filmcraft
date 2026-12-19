@@ -378,6 +378,9 @@ pub fn copy(s: &mut Session) -> usize {
     s.state.clipboard.clear();
     s.state.clipboard_markers.clear();
     s.state.clipboard_transitions.clear();
+    // One clipboard: copying captions (Copy or Cut) replaces a copied mask, so Paste places
+    // whichever was copied last instead of the older mask (#6412).
+    s.state.mask_clipboard = None;
     s.state.caption_clipboard.len()
 }
 

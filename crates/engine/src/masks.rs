@@ -1,4 +1,4 @@
-//! Effect masks: `masks.*` commands (add / remove / edit / select / list).
+//! Effect masks: `masks.*` commands (add / remove / edit / select / list / copy / paste).
 //!
 //! A mask lives on an effect instance of a video clip (`effect`: index or id; Opacity masks cut
 //! out the clip itself). Commands address it with `clip` (default: the selected mask's clip, else
@@ -42,6 +42,28 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             add,
         ),
         spec("masks.remove", "Delete Mask", r#"{"clip":id?,"effect":index|id?,"mask":n?}"#, remove),
+        CommandSpec {
+            id: "masks.copy",
+            label: "Copy Mask",
+            menu: &[],
+            shortcut: None,
+            params: r#"{"clip":id?,"effect":index|id?,"mask":n?}"#,
+            enabled: has_seq,
+            run: copy,
+            journal: false,
+            named: crate::commands::NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "masks.paste",
+            label: "Paste Mask",
+            menu: &[],
+            shortcut: None,
+            params: r#"{"clip":id?,"effect":index|id?}"#,
+            enabled: has_mask_clipboard,
+            run: paste,
+            journal: true,
+            named: crate::commands::NamedKeys::NONE,
+        },
         spec(
             "masks.set",
             "Change Mask",
@@ -281,6 +303,105 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+fn has_mask_clipboard(s: &Session) -> std::result::Result<(), String> {
+    has_seq(s)?;
+    if s.state.mask_clipboard.is_none() { Err("mask clipboard is empty".into()) } else { Ok(()) }
+}
+
+/// The addressed mask, cloned. `clip`/`effect`/`mask` default to the selected mask, as in
+/// every `masks.*` command.
+fn resolve_mask(s: &Session, p: &Value) -> Result<(ClipId, usize, usize, Mask)> {
+    let clip = target_clip(s, p)?;
+    let sel = s.state.selected_mask;
+    let mi = u64_p(p, "mask").map(|m| m as usize).or(sel.filter(|x| x.clip == clip).map(|x| x.mask)).ok_or_else(|| bad("masks.copy", "need `mask`"))?;
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let (_, it) = seq.find_item(clip).ok_or_else(|| bad("masks.copy", format!("no clip {}", clip.0)))?;
+    let ei = effect_index(&it.effects, p.get("effect"), sel, clip).ok_or_else(|| bad("masks.copy", "no such effect on clip"))?;
+    let mask = it.effects[ei].masks.get(mi).ok_or_else(|| bad("masks.copy", format!("no mask {mi}")))?.clone();
+    Ok((clip, ei, mi, mask))
+}
+
+/// Copy one mask (all its settings and keyframes) to the mask clipboard (#6412). One clipboard:
+/// copying a mask empties the clip and caption clipboards, as copying captions empties the clip
+/// one, so Paste places whichever was copied last.
+pub(crate) fn copy(s: &mut Session, p: &Value) -> Result<Value> {
+    let (clip, ei, mi, mask) = resolve_mask(s, p)?;
+    s.state.mask_clipboard = Some(mask);
+    s.state.clipboard.clear();
+    s.state.clipboard_markers.clear();
+    s.state.clipboard_transitions.clear();
+    s.state.caption_clipboard.clear();
+    Ok(json!({"copied": 1, "clip": clip.0, "effect": ei, "mask": mi}))
+}
+
+/// Where a pasted mask lands: the addressed effect, else the selected mask's effect, else the
+/// selected effect, else Opacity (the same fallbacks `masks.add` uses).
+fn paste_dest_effect(
+    effects: &[EffectInstance],
+    v: Option<&Value>,
+    sel_mask: Option<MaskSel>,
+    sel_eff: Option<&crate::EffectSel>,
+    clip: ClipId,
+) -> Option<usize> {
+    match v {
+        Some(v) => effect_index(effects, Some(v), None, clip),
+        None => match sel_mask.filter(|x| x.clip == clip && x.effect < effects.len()) {
+            Some(x) => Some(x.effect),
+            None => sel_eff.filter(|e| e.clip == clip).and_then(|e| e.index(effects)).or_else(|| effects.iter().position(|e| e.effect == "opacity")),
+        },
+    }
+}
+
+/// Where `masks.paste` lands when `clip` is not addressed: the selected mask's clip, else the
+/// selected effect's clip, else the timeline selection (`target_clip`). Effect Controls can
+/// select an effect on a clip the timeline selection no longer shows: that selected effect is
+/// the paste destination the user is looking at, and with an empty timeline selection it is
+/// the only destination there is. An explicit `clip` always wins.
+fn paste_target_clip(s: &Session, p: &Value) -> Result<ClipId> {
+    if let Some(c) = clip_p(p, "clip") {
+        return Ok(c);
+    }
+    if let Some(sel) = s.state.selected_mask {
+        return Ok(sel.clip);
+    }
+    if let Some(eff) = &s.state.selected_effect
+        && let Some(seq) = s.active_sequence()
+        && seq.find_item(eff.clip).is_some_and(|(t, _)| seq.track(t).is_some_and(|tr| tr.kind == TrackKind::Video))
+    {
+        return Ok(eff.clip);
+    }
+    target_clip(s, p)
+}
+
+/// Paste the copied mask onto an effect as an independent clone (one undo step), and select it:
+/// editing the copy never touches the original.
+pub(crate) fn paste(s: &mut Session, p: &Value) -> Result<Value> {
+    let mask = s.state.mask_clipboard.clone().ok_or_else(|| bad("masks.paste", "mask clipboard is empty"))?;
+    let clip = paste_target_clip(s, p)?;
+    let eff = p.get("effect").cloned();
+    let sel_mask = s.state.selected_mask;
+    let sel_eff = s.state.selected_effect.clone();
+    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let (ei, mi) = s.edit("Paste Mask", move |pr, st| {
+        let q = pr.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+        let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+        let ei = paste_dest_effect(&it.effects, eff.as_ref(), sel_mask, sel_eff.as_ref(), clip).ok_or_else(|| bad("masks.paste", "no such effect on clip"))?;
+        let e = &mut it.effects[ei];
+        if e.def().is_none_or(|d| d.kind != filmcraft_project::EffectKind::Video) {
+            return Err(bad("masks.paste", "masks apply to video effects"));
+        }
+        if e.effect == "motion" {
+            return Err(bad("masks.paste", "Motion has no masks"));
+        }
+        e.masks.push(mask);
+        let mi = e.masks.len() - 1;
+        st.selected_mask = Some(MaskSel { clip, effect: ei, mask: mi });
+        st.selected_effect = None;
+        Ok((ei, mi))
+    })?;
+    Ok(json!({"clip": clip.0, "effect": ei, "mask": mi}))
 }
 
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
