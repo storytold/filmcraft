@@ -136,9 +136,9 @@ fn immersive() -> Vec<EffectDef> {
             "vr_chromatic_aberrations",
             "VR Chromatic Aberrations",
             vec![
-                fs("red", "Chromatic Aberration (Red)", 0.0, (-100.0, 100.0), (-50.0, 50.0), "", 1),
+                fs("red", "Chromatic Aberration (Red)", -10.0, (-100.0, 100.0), (-50.0, 50.0), "", 1),
                 fs("green", "Chromatic Aberration (Green)", 0.0, (-100.0, 100.0), (-50.0, 50.0), "", 1),
-                fs("blue", "Chromatic Aberration (Blue)", 0.0, (-100.0, 100.0), (-50.0, 50.0), "", 1),
+                fs("blue", "Chromatic Aberration (Blue)", 10.0, (-100.0, 100.0), (-50.0, 50.0), "", 1),
                 fs("center_x", "Center Point (Longitude)", 0.0, (-180.0, 180.0), (-180.0, 180.0), "°", 1),
                 fs("center_y", "Center Point (Latitude)", 0.0, (-90.0, 90.0), (-90.0, 90.0), "°", 1),
                 pct("falloff", "Falloff", 50.0),
@@ -182,7 +182,7 @@ fn immersive() -> Vec<EffectDef> {
         vr(
             "vr_denoise",
             "VR De-Noise",
-            vec![pct("amount", "Noise Level", 0.0), ch("noise_type", "Noise Type", &["Fast", "Slow"], 0), b("show_noise", "Show Only Noise", false)],
+            vec![pct("amount", "Noise Level", 20.0), ch("noise_type", "Noise Type", &["Fast", "Slow"], 0), b("show_noise", "Show Only Noise", false)],
         ),
         vr(
             "vr_digital_glitch",

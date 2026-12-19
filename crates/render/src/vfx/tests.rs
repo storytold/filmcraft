@@ -234,9 +234,9 @@ fn neutral_parameters_are_identity() {
         ("reduce_interlace_flicker", vec![]),
         ("vr_blur", vec![]),
         ("vr_sharpen", vec![]),
-        ("vr_denoise", vec![]),
+        ("vr_denoise", vec![("amount", ParamValue::Float(0.0))]),
         ("vr_digital_glitch", vec![]),
-        ("vr_chromatic_aberrations", vec![]),
+        ("vr_chromatic_aberrations", vec![("red", ParamValue::Float(0.0)), ("blue", ParamValue::Float(0.0))]),
         ("vr_rotate_sphere", vec![]),
         ("vr_projection", vec![]),
         ("rgb_split", vec![("amount", ParamValue::Float(0.0))]),
@@ -2415,6 +2415,27 @@ fn lengths_past_the_picture_keep_their_fade_and_weighting() {
     assert!(shadow_320 < shadow_far, "the fade still follows the requested length: {shadow_320} vs {shadow_far}");
     let (glint_32, glint_320) = (total(&render("glint", 32.0)), total(&render("glint", 320.0)));
     assert!((glint_32 - glint_320).abs() > 0.01 * glint_32.abs(), "glint weighting follows the requested length: {glint_32} vs {glint_320}");
+}
+
+/// Defaults that moved in #6335 apply to new instances only: a saved one (or a preset) that lacks
+/// the field renders like one that carries the value it had before.
+#[test]
+fn saved_vr_chromatic_aberrations_and_denoise_without_the_field_keep_their_old_look() {
+    let img = picture(64, 32);
+    let c = cx();
+    let old = [("vr_chromatic_aberrations", vec![("red", 0.0), ("blue", 0.0)]), ("vr_denoise", vec![("amount", 0.0)])];
+    for (id, fields) in old {
+        let mut absent = inst(id);
+        let mut explicit = inst(id);
+        let fresh = absent.clone();
+        for (field, value) in fields {
+            absent.params.remove(field);
+            setf(&mut explicit, field, value);
+        }
+        let a = run(id, &absent, &img, &c);
+        assert!(max_diff(&a, &run(id, &explicit, &img, &c)) < 1e-6, "{id}: absent fields render like the old defaults");
+        assert!(max_diff(&a, &run(id, &fresh, &img, &c)) > 1e-3, "{id}: new instances start somewhere else");
+    }
 }
 
 #[test]
