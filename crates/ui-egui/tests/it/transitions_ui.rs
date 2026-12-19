@@ -111,6 +111,117 @@ fn frame_ticks((num, den): (i64, i64)) -> i64 {
     254_016_000_000 * den / num
 }
 
+#[test]
+fn mosaic_radial_edit_uses_the_rendered_center_on_the_other_axis() {
+    let mut d = Driver::demo();
+    let cut = d.crossing();
+    let clip = d.transition(cut.id).unwrap()["from"].clone();
+    let applied = d.exec("sequence.applyVideoTransition", json!({"effect":"Mosaic", "clip":clip, "edge":"out"}));
+    let id = applied["transition"].as_u64().unwrap();
+    let tid = format!("timeline.transition.{id}");
+    let settings = &d.harness.state().session.active_sequence().unwrap().settings;
+    let (cx, cy) = (f64::from(settings.width) / 2.0, f64::from(settings.height) / 2.0);
+    let point = |d: &mut Driver| d.transition(id).unwrap()["params"]["center"]["Vec2"].clone();
+    let edit = |d: &mut Driver, key: &str| {
+        d.click(key);
+        d.ok("ui.key", json!({"key":"Ctrl+A"}));
+        d.ok("ui.type", json!({"text":"93"}));
+        d.ok("ui.key", json!({"key":"Enter"}));
+        d.frames(3);
+    };
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"grid":"Tile Count","wipe":"Radial","center":[1e300,50]}}));
+    d.frames(4);
+    d.click(&tid);
+    // Viewing an out-of-range point must not rewrite the project.
+    assert_eq!(point(&mut d), json!({"x":1e300,"y":50.0}));
+    assert_eq!(d.value("effectControls.transition.param.center.x").unwrap().trim().parse::<f64>().unwrap(), cx);
+    edit(&mut d, "effectControls.transition.param.center.y");
+    assert_eq!(point(&mut d), json!({"x":cx,"y":93.0}));
+    d.exec("edit.undo", json!({}));
+    assert_eq!(point(&mut d), json!({"x":1e300,"y":50.0}));
+
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"center":[-45,-1e300]}}));
+    d.ok("ui.click", json!({"id":tid,"button":"right"}));
+    d.frames(5);
+    assert_eq!(d.value("timeline.transitionSettings.param.center.x").unwrap().trim().parse::<f64>().unwrap(), -45.0);
+    assert_eq!(d.value("timeline.transitionSettings.param.center.y").unwrap().trim().parse::<f64>().unwrap(), cy);
+    edit(&mut d, "timeline.transitionSettings.param.center.x");
+    assert_eq!(point(&mut d), json!({"x":93.0,"y":cy}));
+}
+
+#[test]
+fn mosaic_transition_keeps_inactive_values_and_resets_density_alone() {
+    let mut d = Driver::demo();
+    let cut = d.crossing();
+    let clip = d.transition(cut.id).unwrap()["from"].clone();
+    let applied = d.exec("sequence.applyVideoTransition", json!({"effect":"Mosaic", "clip":clip, "edge":"out"}));
+    let id = applied["transition"].as_u64().unwrap();
+    let tid = format!("timeline.transition.{id}");
+    d.frames(4);
+    d.click(&tid);
+    let field = |name| format!("effectControls.transition.param.{name}");
+    assert!(d.find(&field("block_size")).is_some());
+    assert!(d.find(&field("tile_count")).is_none());
+    d.exec(
+        "sequence.setTransition",
+        json!({"transition":id,"params":{
+            "grid":"Tile Count","tile_count":25.8,"tile_shape":"Hexagon","wipe":"Linear",
+            "tint_variation":35,"outline_opacity":42
+        }}),
+    );
+    d.frames(4);
+    assert!(d.find(&field("block_size")).is_none());
+    assert!(d.find(&field("direction")).is_some());
+    assert!(d.find(&field("center.x")).is_none());
+    assert!(d.find("effectControls.transition.randomizeColors").is_none());
+    let params = |d: &mut Driver| d.transition(id).unwrap()["params"].clone();
+    let before = params(&mut d);
+    assert_eq!(before["tile_count"], json!({"Float":26.0}));
+    d.click("effectControls.transition.resetCount");
+    let mut expected = before.clone();
+    expected["tile_count"] = json!({"Float":8.0});
+    assert_eq!(params(&mut d), expected);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(params(&mut d), before);
+    // Start between 8-bit steps so a random 8-bit colour always differs.
+    d.exec(
+        "sequence.setTransition",
+        json!({"transition":id,"params":{
+            "wipe":"Radial","tint_amount":55,"outline_width":12,
+            "tint_color":[0.5,1,1],"outline_color":[0,0.5,0]
+        }}),
+    );
+    d.frames(4);
+    assert!(d.find(&field("direction")).is_none());
+    assert!(d.find(&field("center.x")).is_some());
+    let saved = params(&mut d);
+    assert_eq!(saved["tint_variation"], json!({"Float":35.0}));
+    assert_eq!(saved["outline_opacity"], json!({"Float":42.0}));
+    d.click("effectControls.transition.randomizeColors");
+    let recolored = params(&mut d);
+    assert_ne!(recolored["tint_color"], saved["tint_color"]);
+    assert_ne!(recolored["outline_color"], saved["outline_color"]);
+    d.exec("edit.undo", json!({}));
+    assert_eq!(params(&mut d), saved);
+    d.ok("ui.click", json!({"id":tid,"button":"right"}));
+    d.frames(5);
+    assert!(d.find("timeline.transitionSettings.param.tile_count").is_some());
+    assert!(d.find("timeline.transitionSettings.param.center.y").is_some());
+    assert!(d.find("timeline.transitionSettings.param.direction").is_none());
+    let x = "timeline.transitionSettings.param.center.x";
+    let y = "timeline.transitionSettings.param.center.y";
+    let height = d.harness.state().session.active_sequence().unwrap().settings.height;
+    d.click(x);
+    d.ok("ui.key", json!({"key":"A","ctrl":true}));
+    d.frames(2);
+    d.ok("ui.type", json!({"text":"72"}));
+    d.frames(2);
+    d.ok("ui.key", json!({"key":"Enter"}));
+    d.frames(3);
+    assert_eq!(d.value(x).unwrap().trim().parse::<f64>().unwrap(), 72.0);
+    assert_eq!(d.value(y).unwrap().trim().parse::<f64>().unwrap(), f64::from(height) / 2.0);
+}
+
 /// Clicking a transition selects it (and only it) and opens it in Effect Controls; Delete removes
 /// it, leaving its clips; undo brings it back.
 #[test]
@@ -270,6 +381,37 @@ fn flicker_resets_hold_and_blend_separately_in_both_editors() {
     assert_eq!(d.transition(id).unwrap()["params"]["blend"], json!({"Float":25.0}));
 }
 
+#[test]
+fn liquid_dissolve_resets_without_changing_the_warp() {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition("Liquid Distortion", EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.params.remove("dissolve_duration");
+    let mut d = Driver::with_session(session);
+    let tid = format!("timeline.transition.{id}");
+    d.click(&tid);
+    assert!(d.value("effectControls.transition.param.dissolve_duration").unwrap().starts_with("40"));
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"amount":0,"scale":150,"seed":42,"dissolve_duration":100}}));
+    d.frames(4);
+    for panel in ["effectControls.transition", "timeline.transitionSettings"] {
+        if panel == "timeline.transitionSettings" {
+            d.ok("ui.click", json!({"id":tid,"button":"right"}));
+            d.frames(4);
+        }
+        d.click(&format!("{panel}.param.dissolve_duration.reset"));
+        let tr = d.transition(id).unwrap();
+        assert_eq!(tr["params"]["dissolve_duration"], json!({"Float":40.0}));
+        assert_eq!(tr["params"]["amount"], json!({"Float":0.0}));
+        assert_eq!(tr["params"]["scale"], json!({"Float":150.0}));
+        assert_eq!(tr["params"]["seed"], json!({"Float":42.0}));
+        d.exec("edit.undo", json!({}));
+        assert_eq!(d.transition(id).unwrap()["params"]["dissolve_duration"], json!({"Float":100.0}));
+    }
+}
+
 /// Fractional seeds in old projects must still identify the same pattern until deliberately edited.
 #[test]
 fn both_transition_editors_show_the_rendered_seed_and_commit_whole_numbers() {
@@ -305,6 +447,78 @@ fn both_transition_editors_show_the_rendered_seed_and_commit_whole_numbers() {
     d.frames(4);
     assert_eq!(d.value(field).unwrap().trim(), "9");
     assert_eq!(d.transition(id).unwrap()["params"]["seed"], json!({"Float": 9.9}));
+}
+
+#[test]
+fn roll_style_keeps_cube_edits_and_whole_passes() {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition("roll_3d", EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.params.retain(|k, _| matches!(k.as_str(), "direction" | "perspective"));
+    let mut d = Driver::with_session(session);
+    d.click(&format!("timeline.transition.{id}"));
+    let style = "effectControls.transition.param.style";
+    let cube = "effectControls.transition.param.perspective";
+    let rolls = "effectControls.transition.param.rolls";
+    assert!(d.find(cube).is_some() && d.find(rolls).is_none());
+    assert!(d.transition(id).unwrap()["params"]["style"].is_null());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"perspective":73}}));
+    d.click(style);
+    d.click("effectControls.transition.param.style.option.1");
+    assert!(d.find(rolls).is_some() && d.find(cube).is_none());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"rolls":1.8,"motion_blur":37,"blur_enabled":false}}));
+    d.frames(3);
+    d.click(style);
+    d.click("effectControls.transition.param.style.option.0");
+    assert!(d.find(cube).is_some() && d.find(rolls).is_none());
+    let params = &d.transition(id).unwrap()["params"];
+    assert_eq!(params["perspective"], json!({"Float":73.0}));
+    assert_eq!(params["rolls"], json!({"Float":2.0}));
+    assert_eq!(params["motion_blur"], json!({"Float":37.0}));
+    assert_eq!(params["blur_enabled"], json!({"Bool":false}));
+    d.exec("edit.undo", json!({}));
+    d.frames(3);
+    assert!(d.find(rolls).is_some() && d.find(cube).is_none());
+}
+
+#[test]
+fn plateau_style_preserves_step_settings_and_resets_only_one_lift() {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition("plateau_wipe", EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.params.retain(|k, _| filmcraft_engine::project::vtransition::plateau_step_field(k));
+    let mut d = Driver::with_session(session);
+    d.click(&format!("timeline.transition.{id}"));
+    let style = "effectControls.transition.param.style";
+    let steps = "effectControls.transition.param.plateaus";
+    let lift = "effectControls.transition.param.lift_a";
+    assert!(d.find(steps).is_some() && d.find(lift).is_none());
+    assert!(d.transition(id).unwrap()["params"]["style"].is_null());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"plateaus":8}}));
+    d.click(style);
+    d.click("effectControls.transition.param.style.option.1");
+    assert!(d.find(lift).is_some() && d.find(steps).is_none());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"lift_a":17,"lift_b":71,"motion_blur":37,"blur_enabled":false}}));
+    d.frames(3);
+    d.click("effectControls.transition.param.lift_a.reset");
+    let params = &d.transition(id).unwrap()["params"];
+    assert_eq!(params["lift_a"], json!({"Float":100.0}));
+    assert_eq!(params["lift_b"], json!({"Float":71.0}));
+    d.exec("edit.undo", json!({}));
+    d.click(style);
+    d.click("effectControls.transition.param.style.option.0");
+    assert!(d.find(steps).is_some() && d.find(lift).is_none());
+    let params = &d.transition(id).unwrap()["params"];
+    assert_eq!(params["plateaus"], json!({"Float":8.0}));
+    assert_eq!(params["lift_a"], json!({"Float":17.0}));
+    assert_eq!(params["motion_blur"], json!({"Float":37.0}));
+    assert_eq!(params["blur_enabled"], json!({"Bool":false}));
 }
 
 #[test]
@@ -612,4 +826,63 @@ fn set_as_default_transition_from_the_effects_panel_feeds_cmd_d() {
     d.frames(2);
     let q = d.exec("sequence.inspect", json!({}));
     assert!(q["video"][0]["transitions"].as_array().unwrap().iter().any(|t| t["to"] == clip && t["effect"] == "iris_round"), "{q}");
+}
+
+#[test]
+fn radial_style_preserves_corner_and_resets_center_and_roundness_independently() {
+    use filmcraft_engine::project::{EffectKind, vtransition::find_transition};
+    let mut session = demo_session();
+    let seq = std::sync::Arc::make_mut(&mut session.project).sequence_mut(session.state.active_sequence.unwrap()).unwrap();
+    let mid = json!({"Vec2":{"x":f64::from(seq.settings.width)/2.0,"y":f64::from(seq.settings.height)/2.0}});
+    let (width, height) = (f64::from(seq.settings.width), f64::from(seq.settings.height));
+    let tr = seq.video_tracks.iter_mut().flat_map(|t| &mut t.transitions).find(|t| t.from.is_some() && t.to.is_some()).unwrap();
+    let id = tr.id.0;
+    tr.effect = find_transition("radial_wipe", EffectKind::VideoTransition).unwrap().instance();
+    tr.effect.params.retain(|k, _| matches!(k.as_str(), "corner" | "feather" | "border_width" | "border_color" | "antialias"));
+    let mut d = Driver::with_session(session);
+    d.click(&format!("timeline.transition.{id}"));
+    let style = "effectControls.transition.param.style";
+    let corners = "effectControls.transition.param.corner";
+    let shape = "effectControls.transition.param.roundness";
+    assert!(d.find(corners).is_some() && d.find(shape).is_none());
+    assert!(d.transition(id).unwrap()["params"]["style"].is_null());
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"corner":2}}));
+    d.click(style);
+    d.click("effectControls.transition.param.style.option.1");
+    assert!(d.find(shape).is_some() && d.find(corners).is_none());
+    // User edits stop at the image edges, even when the stored other axis is outside.
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"center":[12,-1]}}));
+    d.frames(3);
+    let edit_axis = |d: &mut Driver, axis: &str, text: &str| {
+        d.click(&format!("effectControls.transition.param.center.{axis}"));
+        d.ok("ui.key", json!({"key": "Ctrl+A"}));
+        d.ok("ui.type", json!({"text": text}));
+        d.ok("ui.key", json!({"key": "Enter"}));
+        d.frames(3);
+    };
+    let point = |d: &mut Driver| d.transition(id).unwrap()["params"]["center"]["Vec2"].clone();
+    edit_axis(&mut d, "x", "-20");
+    assert_eq!(point(&mut d), json!({"x":0.0,"y":-1.0}));
+    edit_axis(&mut d, "y", "99999");
+    edit_axis(&mut d, "x", "99999");
+    assert_eq!(point(&mut d), json!({"x":width,"y":height}));
+    edit_axis(&mut d, "y", "-1");
+    assert_eq!(point(&mut d), json!({"x":width,"y":0.0}));
+    d.exec("sequence.setTransition", json!({"transition":id,"params":{"roundness":17,"angle":47,"center":[14,18]}}));
+    d.frames(3);
+    d.click("effectControls.transition.param.center.reset");
+    assert_eq!(d.transition(id).unwrap()["params"]["center"], mid);
+    assert_eq!(d.transition(id).unwrap()["params"]["roundness"], json!({"Float":17.0}));
+    d.click("effectControls.transition.param.roundness.reset");
+    let params = &d.transition(id).unwrap()["params"];
+    assert_eq!(params["roundness"], json!({"Float":100.0}));
+    assert_eq!(params["angle"], json!({"Float":47.0}));
+    d.exec("edit.undo", json!({}));
+    d.click(style);
+    d.click("effectControls.transition.param.style.option.0");
+    assert!(d.find(corners).is_some() && d.find(shape).is_none());
+    let params = &d.transition(id).unwrap()["params"];
+    assert_eq!(params["corner"], json!({"Choice":2}));
+    assert_eq!(params["roundness"], json!({"Float":17.0}));
+    assert_eq!(params["angle"], json!({"Float":47.0}));
 }
