@@ -13,7 +13,7 @@ use filmcraft_audio_dsp::AudioEffect;
 use filmcraft_tts_text::{Chunk, Lang, Lexicon, Overrides};
 
 use crate::catalog;
-use crate::kokoro::{KOKORO_RATE, Kokoro, VoicePack};
+use crate::kokoro::{KOKORO_RATE, Kokoro, VoicePack, verify_catalogued};
 use crate::{Audio, MAX_SECONDS, Params, TtsError, Voice, VoiceInfo, check_text};
 
 /// Silence between sentences, ms.
@@ -48,7 +48,9 @@ pub fn load(id: &str, models_dir: &Path) -> Result<NeuralVoice, TtsError> {
     let dir = catalog::package_dir(models_dir);
     let mut guard = cache().lock().unwrap_or_else(PoisonError::into_inner);
     if guard.as_ref().is_none_or(|l| l.dir != dir) {
+        verify_catalogued(&dir.join("config.json"), "config.json")?;
         let model = Arc::new(Kokoro::load(&dir)?);
+        verify_catalogued(&dir.join("cmudict.dict"), "cmudict.dict")?;
         let bytes = std::fs::read(dir.join("cmudict.dict")).map_err(|e| TtsError::Model(format!("cmudict.dict: {e}")))?;
         let lexicon = Arc::new(Lexicon::parse_cmudict(&bytes).map_err(|e| TtsError::Model(format!("cmudict.dict: {e}")))?);
         *guard = Some(Loaded { dir: dir.clone(), model, lexicon, packs: HashMap::new() });
@@ -57,6 +59,7 @@ pub fn load(id: &str, models_dir: &Path) -> Result<NeuralVoice, TtsError> {
     let pack = match loaded.packs.get(v.file) {
         Some(p) => p.clone(),
         None => {
+            verify_catalogued(&dir.join(v.file), v.file)?;
             let p = Arc::new(VoicePack::load(&dir.join(v.file))?);
             loaded.packs.insert(v.file, p.clone());
             p

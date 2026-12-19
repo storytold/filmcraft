@@ -131,13 +131,16 @@ impl Weights {
 /// Candle's pickle reader is used only for the fixed, catalogued checkpoint.
 /// Verify its immutable size and digest before any pickle object is expanded.
 fn verify_checkpoint(path: &Path) -> Result<(), TtsError> {
-    let file = crate::catalog::FILES
-        .iter()
-        .find(|file| file.name == "kokoro-v1_0.pth")
-        .ok_or_else(|| err("Kokoro checkpoint is missing from the package catalogue"))?;
+    verify_catalogued(path, "kokoro-v1_0.pth")
+}
+
+/// Check that `path` has the pinned size and SHA-256 the catalogue lists for the package file `name`,
+/// so a file swapped on disk after the download is refused before it is parsed.
+pub(crate) fn verify_catalogued(path: &Path, name: &str) -> Result<(), TtsError> {
+    let file = crate::catalog::FILES.iter().find(|file| file.name == name).ok_or_else(|| err(format!("{name} is missing from the package catalogue")))?;
     let metadata = std::fs::metadata(path).map_err(|e| err(format!("{}: {e}", path.display())))?;
     if metadata.len() != file.size {
-        return Err(err(format!("{}: checkpoint size does not match the official package", path.display())));
+        return Err(err(format!("{}: size does not match the official package", path.display())));
     }
     let mut reader = std::fs::File::open(path).map_err(|e| err(format!("{}: {e}", path.display())))?;
     let mut hasher = Sha256::new();
@@ -151,7 +154,7 @@ fn verify_checkpoint(path: &Path) -> Result<(), TtsError> {
     }
     let actual = format!("{:x}", hasher.finalize());
     if actual != file.sha256 {
-        return Err(err(format!("{}: checkpoint digest does not match the official package", path.display())));
+        return Err(err(format!("{}: digest does not match the official package", path.display())));
     }
     Ok(())
 }
@@ -268,6 +271,20 @@ mod tests {
         assert!(read_voice(&d.join("missing.pt")).is_err());
         // a checkpoint that isn't one
         assert!(Weights::load(&junk).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn same_size_tampered_catalogue_files_are_refused() {
+        let d = tmp("pinned");
+        let p = d.join("af_heart.pt");
+        // af_heart.pt is 523_425 bytes in the catalogue; zeros of that size have the wrong digest
+        std::fs::write(&p, vec![0u8; 523_425]).unwrap();
+        let e = verify_catalogued(&p, "af_heart.pt").unwrap_err().to_string();
+        assert!(e.contains("digest"), "{e}");
+        std::fs::write(&p, vec![0u8; 10]).unwrap();
+        assert!(verify_catalogued(&p, "af_heart.pt").unwrap_err().to_string().contains("size"));
+        assert!(verify_catalogued(&p, "not-in-catalogue.pt").is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 
