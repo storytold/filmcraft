@@ -6174,6 +6174,10 @@ fn snapshot_dirty(s: &Session) -> Result<Option<String>> {
         let _ = per.flush();
     }
     let dir = auto_save_dir(s);
+    // a never-saved project's copies are private to the user, whichever of the worker or this snapshot writes first
+    if s.path.is_none() {
+        crate::autosave::ensure_private_dir(&dir).map_err(|e| EngineError::Other(format!("could not snapshot the unsaved project before replacing it: {e}")))?;
+    }
     let name = auto_save_name(s);
     let now = crate::autosave::unix_now();
     let offset = s.persistence.as_ref().map_or(0, |p| (p.local_offset)(now));
