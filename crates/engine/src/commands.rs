@@ -1854,7 +1854,8 @@ fn build() -> Vec<CommandSpec> {
             s.demo_epoch = Some(s.document_epoch);
             s.history = Default::default();
             s.history.limit = 200;
-            s.state = crate::Session::default().state;
+            s.media.clear_stored();
+            s.reset_state_for_new_document();
             s.state.active_sequence = Some(seq);
             s.state.open_sequences = vec![seq];
             s.state.playheads.insert(seq, FrameRate::FPS_23_976.tick_of(4 * 24 + 6));
@@ -4981,14 +4982,18 @@ fn copy_selection(s: &mut Session) {
             }
         }
     }
-    set_clipboard(&mut s.state, (clip, markers));
+    set_clipboard(s, (clip, markers));
     s.state.clipboard_transitions = transitions;
 }
 
 /// Timeline clips (track kind, track index, item) and the sequence markers that go with them.
 type Clipboard = (Vec<(TrackKind, usize, filmcraft_project::TrackItem)>, Vec<Marker>);
 
-fn set_clipboard(st: &mut crate::EditorState, (clips, markers): Clipboard) {
+fn set_clipboard(s: &mut Session, (clips, markers): Clipboard) {
+    s.state.clipboard_source =
+        Some(crate::paste_across::ClipboardSource { instance: s.project_instance.clone(), project: s.project.clone(), stored_paths: s.media.stored_paths() });
+    s.clipboard_brought = None;
+    let st = &mut s.state;
     st.clipboard = clips;
     st.clipboard_markers = markers;
     st.clipboard_transitions.clear();
@@ -5002,7 +5007,7 @@ fn set_clipboard(st: &mut crate::EditorState, (clips, markers): Clipboard) {
 fn store_cut(s: &mut Session, cut: Option<Clipboard>) -> usize {
     let Some(cut) = cut else { return 0 };
     let copied = cut.0.len();
-    set_clipboard(&mut s.state, cut);
+    set_clipboard(s, cut);
     copied
 }
 
@@ -5058,11 +5063,107 @@ fn paste(s: &mut Session, insert: bool) -> Result<Value> {
     if !s.state.caption_clipboard.is_empty() {
         return crate::captions::paste(s, insert);
     }
+    let label = if insert { "Paste Insert" } else { "Paste" };
+    // Clips copied in another project bring the items they use along, in the same undo step.
+    // The clipboard itself stays unmodified so undo followed by another paste still works cleanly.
+    let foreign = s.state.clipboard_source.clone().filter(|src| !std::sync::Arc::ptr_eq(&src.instance, &s.project_instance));
+    match foreign {
+        Some(src) if !s.state.clipboard.is_empty() => {
+            let mut added_media: Vec<ItemId> = Vec::new();
+            let mut refused_guards: Vec<(String, Option<std::path::PathBuf>)> = Vec::new();
+            let mut brought_map: std::collections::BTreeMap<ItemId, ItemId> = std::collections::BTreeMap::new();
+            let res = s.edit_group(label, |s| {
+                let (clips, brought, guards, new_media) = bring_in_clipboard(s, &src)?;
+                added_media = new_media;
+                refused_guards = guards;
+                brought_map = brought;
+                let out = paste_clips(s, insert, label, &clips)?;
+                if s.project.next_id > filmcraft_project::Project::MAX_NEXT_ID {
+                    return Err(EngineError::Other("project ID space exhausted".into()));
+                }
+                Ok(out)
+            })?;
+            // Commit pool cache cleanup, refused-path guards, and reuse map only after paste succeeds.
+            for id in added_media {
+                s.media.remove(id);
+            }
+            s.media.add_stored_entries(refused_guards);
+            s.clipboard_brought = Some(crate::paste_across::BroughtClipboard { dst_instance: s.project_instance.clone(), items: brought_map });
+            Ok(res)
+        }
+        _ => {
+            let clips = s.state.clipboard.clone();
+            paste_clips(s, insert, label, &clips)
+        }
+    }
+}
+
+/// Copy the items the clipboard's clips use from the project they were copied from (`src`) into this one,
+/// returning the remapped clips for this paste, the full `src -> dst` item map, any refused-path guards
+/// to commit on success, and the newly added destination media item ids.
+#[allow(clippy::type_complexity)]
+fn bring_in_clipboard(
+    s: &mut Session,
+    src: &crate::paste_across::ClipboardSource,
+) -> Result<(
+    Vec<(TrackKind, usize, filmcraft_project::TrackItem)>,
+    std::collections::BTreeMap<ItemId, ItemId>,
+    Vec<(String, Option<std::path::PathBuf>)>,
+    Vec<ItemId>,
+)> {
+    let mut clips = s.state.clipboard.clone();
+    let media = s.media.clone();
+    let resolve_src = |p: &str| src.follow(p).ok();
+    let resolve_dst = |p: &str| media.follow(p).ok();
+    let reuse = s.clipboard_brought.as_ref().filter(|b| std::sync::Arc::ptr_eq(&b.dst_instance, &s.project_instance)).map(|b| b.items.clone());
+    let project_before = s.project.clone();
+    let undo_projects: Vec<_> = s.history.undo.iter().map(|(_, before, _, _)| before.clone()).collect();
+    let dst_uses_path = |target: &str| {
+        let has_in = |proj: &filmcraft_project::Project| {
+            proj.items
+                .values()
+                .filter_map(|i| i.as_media())
+                .flat_map(|m| [Some(&m.media), m.proxy.as_ref()])
+                .any(|r| matches!(r, Some(MediaRef::File { path }) if path == target))
+        };
+        has_in(&project_before) || undo_projects.iter().any(|p| has_in(p))
+    };
+    let mut refused_guards: Vec<(String, Option<std::path::PathBuf>)> = Vec::new();
+    let mut added_media: Vec<ItemId> = Vec::new();
+    let brought = s.edit("Paste", |p, _| {
+        let res = crate::paste_across::bring_in(p, &src.project, &mut clips, &resolve_src, &resolve_dst, reuse.as_ref())?;
+        for &(old, new) in &res.added {
+            let Some(src_media) = src.project.item(old).and_then(|i| i.as_media()) else { continue };
+            added_media.push(new);
+            for r in std::iter::once(&src_media.media).chain(src_media.proxy.as_ref()) {
+                let MediaRef::File { path } = r else { continue };
+                match src.follow(path) {
+                    Err((doc, _)) => {
+                        if !cfg!(target_arch = "wasm32") && media.follow(path).is_ok() && (media.has_stored_path(path) || dst_uses_path(path)) {
+                            return Err(EngineError::Other(format!("media path {path} has a different access context in the current project")));
+                        }
+                        refused_guards.push((path.clone(), doc));
+                    }
+                    Ok(resolved) => {
+                        if !cfg!(target_arch = "wasm32") && media.follow(&resolved).ok().as_deref() != Some(resolved.as_str()) {
+                            return Err(EngineError::Other(format!("media path {resolved} has a different access context in the current project")));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(res)
+    })?;
+    Ok((clips, brought.map, refused_guards, added_media))
+}
+
+/// [`paste`] of clips whose items are in this project.
+fn paste_clips(s: &mut Session, insert: bool, label: &str, clip: &[(TrackKind, usize, filmcraft_project::TrackItem)]) -> Result<Value> {
     let at = s.playhead();
-    let clip = s.state.clipboard.clone();
+    let clip = clip.to_vec();
     let markers = if s.state.copy_paste_sequence_markers { s.state.clipboard_markers.clone() } else { Vec::new() };
     let transitions = s.state.clipboard_transitions.clone();
-    let end = s.edit_sequence(if insert { "Paste Insert" } else { "Paste" }, |q, ctx, st| {
+    let end = s.edit_sequence(label, |q, ctx, st| {
         let mut placements = Vec::new();
         let mut links = std::collections::HashMap::new();
         // pasted clips get groups of their own, as their links: sharing the originals' group
@@ -5968,7 +6069,8 @@ fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
         s.begin_document();
         s.history = Default::default();
         s.history.limit = 200;
-        s.state = crate::Session::default().state;
+        s.media.clear_stored();
+        s.reset_state_for_new_document();
         if s.path.take().is_some() {
             s.previews.reset_temp();
         }
@@ -6018,7 +6120,7 @@ fn install_with_migration(s: &mut Session, mut proj: Project, path: Option<Strin
     let items: Vec<ItemId> = s.project.items.keys().copied().collect();
     s.note_saved_reads(&items);
     s.read_anew(&items);
-    s.state = crate::Session::default().state;
+    s.reset_state_for_new_document();
     s.state.active_sequence = first;
     s.state.open_sequences = first.into_iter().collect();
     if let Some(p) = &path

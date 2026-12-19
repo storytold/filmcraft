@@ -733,7 +733,7 @@ fn new_from_template(s: &mut Session, p: &Value) -> Result<Value> {
     s.begin_document();
     s.history = Default::default();
     s.history.limit = 200;
-    s.state = Session::default().state;
+    s.reset_state_for_new_document();
     s.state.active_sequence = s.project.sequences().next().map(|i| i.id);
     s.state.open_sequences = s.state.active_sequence.into_iter().collect();
     if s.path.take().is_some() {

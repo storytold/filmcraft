@@ -47,6 +47,7 @@ pub mod multicam;
 pub mod narration;
 mod palette;
 pub mod panels;
+pub mod paste_across;
 pub mod paste_media;
 pub mod perf;
 pub mod presets;
@@ -549,6 +550,9 @@ pub struct EditorState {
     /// Timeline clipboard (serialized track items with their relative track index).
     #[serde(skip)]
     pub clipboard: Vec<(TrackKind, usize, filmcraft_project::TrackItem)>,
+    /// The project `clipboard` was copied from, so a paste into another project brings its items along.
+    #[serde(skip)]
+    pub clipboard_source: Option<paste_across::ClipboardSource>,
     /// Goes up with every copy or cut that replaces the clipboard, so a window can tell that one came while it was open.
     #[serde(skip)]
     pub clipboard_copies: u64,
@@ -680,6 +684,9 @@ pub struct Session {
     #[cfg(not(target_arch = "wasm32"))]
     folder: Option<Box<folder_edit::OpenFolder>>,
     pub state: EditorState,
+    /// Items already brought into the active project from the current clipboard (cleared on history
+    /// changes, document switches, or new copy).
+    pub(crate) clipboard_brought: Option<paste_across::BroughtClipboard>,
     pub media: Arc<MediaPool>,
     pub services: Arc<dyn Services>,
     pub events: Vec<Event>,
@@ -889,6 +896,7 @@ impl Session {
                 default_audio_transition: "constant_power".into(),
                 ..Default::default()
             },
+            clipboard_brought: None,
             media: Arc::new(MediaPool::default()),
             services,
             events: Vec::new(),
@@ -1351,6 +1359,18 @@ impl Session {
         }
     }
 
+    /// A fresh editor state for another project document. The clipboards belong to the app, not the document:
+    /// they stay, so clips copied in one project paste into the next one opened ([`paste_across`]).
+    pub(crate) fn reset_state_for_new_document(&mut self) {
+        let old = std::mem::replace(&mut self.state, Session::default().state);
+        self.state.clipboard = old.clipboard;
+        self.state.clipboard_source = old.clipboard_source;
+        self.state.clipboard_markers = old.clipboard_markers;
+        self.state.clipboard_transitions = old.clipboard_transitions;
+        self.state.caption_clipboard = old.caption_clipboard;
+        self.clipboard_brought = None;
+    }
+
     /// Apply an undoable project edit. The closure gets a mutable copy; on error nothing changes.
     pub fn edit<R>(&mut self, label: &str, f: impl FnOnce(&mut Project, &mut EditorState) -> Result<R>) -> Result<R> {
         self.edit_with_display_flag(label, |p, st| Ok((f(p, st)?, false)))
@@ -1625,6 +1645,8 @@ impl Session {
     }
 
     fn fix_media_after_history_change(&mut self, origin: Option<&str>, previous: &Project) {
+        // Undo/redo/rollback can remove brought-in items or rewind `next_id`; re-resolve on next paste.
+        self.clipboard_brought = None;
         if matches!(origin, Some("file.import" | "mediaBrowser.import" | "file.importFromMediaBrowser")) {
             for id in previous.items.keys().filter(|id| !self.project.items.contains_key(id)) {
                 self.media.remove(*id);
@@ -1969,6 +1991,8 @@ mod one_step_commands_tests;
 mod panels_tests;
 #[cfg(test)]
 mod par_tests;
+#[cfg(test)]
+mod paste_across_tests;
 #[cfg(test)]
 mod paste_media_tests;
 #[cfg(test)]
