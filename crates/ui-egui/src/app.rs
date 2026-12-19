@@ -10,6 +10,7 @@ mod frame;
 mod gpu;
 mod input;
 mod keys;
+pub(crate) mod loading_retry;
 mod playback;
 mod prefs;
 mod textures;
@@ -107,6 +108,9 @@ impl FilmcraftApp {
             system_info: None,
             updates_rt: Default::default(),
             native_dialog: None,
+            loading_retries: Vec::new(),
+            next_loading_id: 0,
+            status_owner: None,
             textures: HashMap::new(),
             thumb_used: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -205,22 +209,23 @@ impl FilmcraftApp {
     }
 
     /// The relink command and params of the relink pick that is open, waiting for its answer.
-    pub fn pending_relink(&self) -> Option<&(String, serde_json::Value)> {
+    pub fn pending_relink(&self) -> Option<&RelinkPickHint> {
         self.pending_relink.as_ref()
     }
 
     /// The relink command and params of the web Locate pick that the browser file with handle `key` answered (taken
     /// once); `None` for any other file, such as one dropped while the pick was open.
-    pub fn take_relink_pick(&mut self, key: u64) -> Option<(String, serde_json::Value)> {
-        let (_, command, params) = self.relink_pick.take_if(|(picked, _, _)| *picked == key)?;
-        Some((command, params))
+    pub fn take_relink_pick(&mut self, key: u64) -> Option<RelinkPickHint> {
+        let (_, hint) = self.relink_pick.take_if(|(picked, _)| *picked == key)?;
+        Some(hint)
     }
 
     /// The bin File ▸ Import's picker asked for when the browser file with handle `key` came from it (taken once);
     /// `None` for a dropped file.
     pub fn take_pending_import(&mut self, key: u64) -> Option<filmcraft_project::BinId> {
-        let at = self.pending_import.iter().position(|(picked, _)| *picked == key)?;
-        Some(self.pending_import.remove(at).1)
+        let at = self.pending_import.iter().position(|(picked, ..)| *picked == key)?;
+        let (_, bin, epoch) = self.pending_import.remove(at);
+        (epoch == self.session.document_epoch).then_some(bin)
     }
 
     /// Install the interface fonts from `source` instead of this build's and system's faces.
@@ -457,6 +462,9 @@ impl FilmcraftApp {
         panels::voiceover::step(self);
         self.theme.sync();
         appearance::save_accepted(self);
+        // commands whose media was still loading run again, before the control channel's turn.
+        // Retries bound to Link Media wait for the dialog show pass, after a Cancel click closes it.
+        self.poll_loading_retries_without_dialogs(ctx);
         self.drain_control(ctx);
         self.handle_shortcuts(ctx);
         self.logic_background(ctx, now);

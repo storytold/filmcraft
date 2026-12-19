@@ -226,6 +226,18 @@ pub trait Services: Send + Sync {
     }
     /// Offer a staged sidecar for download after the media succeeds.
     fn publish_export_sidecar(&self, _path: &str) {}
+    /// Write a temporary export staging file without publishing it (a host-backed staging area).
+    fn write_export_stage(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        self.write_file(path, data)
+    }
+    /// Read back a temporary export staging file.
+    fn read_export_stage(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        self.read_file(path)
+    }
+    /// Remove a temporary export staging file.
+    fn remove_export_stage(&self, path: &str) -> std::io::Result<()> {
+        self.remove_file(path)
+    }
     /// Whether [`Services::write_file_new`] can create files in the folder `dir`.
     fn exclusive_writes(&self, _dir: &str) -> bool {
         false
@@ -259,6 +271,14 @@ pub trait Services: Send + Sync {
             self.file_size(path).map(|_| None)
         }
     }
+    /// A stable token for the file registration at `path`, without reading its content (the
+    /// browser Blob id). `None` where the host has no such token.
+    fn file_token(&self, _path: &str) -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
+    /// Settle a provisional relink file registration after its action: keep it when `linked`,
+    /// release it otherwise. Hosts without provisional registrations need no action.
+    fn settle_relink_file(&self, _path: &str, _linked: bool) {}
     /// Up to `len` bytes of a file starting at `offset` (fewer at the end of the file).
     fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
         let b = self.read_file(path)?;
@@ -284,6 +304,12 @@ pub trait Services: Send + Sync {
     /// filesystem, e.g. the web: the file is then offered as a download). Otherwise they stream
     /// to the output path.
     fn export_in_memory(&self) -> bool {
+        false
+    }
+    /// Whether the host provides private, readable and removable temporary export staging through
+    /// [`Services::write_export_stage`], [`Services::read_export_stage`] and
+    /// [`Services::remove_export_stage`]. Hosts that do not opt in use job-owned temporary files.
+    fn export_staging(&self) -> bool {
         false
     }
     /// The kind, size and date of one file (the Home page's recent projects). `None`: the host
@@ -658,6 +684,35 @@ pub enum Event {
     RevealInProject(ItemId),
 }
 
+/// The paths of a deferred `file.import` batch that already completed, so a retry with the same
+/// `importId` returns their result without importing them again. Bound to the original ordered
+/// paths and effective import options: a changed request needs a new `importId`.
+pub(crate) struct ImportProgress {
+    pub(crate) epoch: u64,
+    pub(crate) bin: Option<u64>,
+    pub(crate) request: crate::commands::ImportRequest,
+    pub(crate) timeline_changed: bool,
+    pub(crate) completed: std::collections::HashMap<(String, usize), Value>,
+    pub(crate) post_errors: Vec<String>,
+    pub(crate) ingest: Value,
+    pub(crate) open_sequences: Vec<u64>,
+    pub(crate) active_sequence: Option<u64>,
+}
+
+/// A `file.import` replacement attempt, bound to the document epoch it started in.
+#[derive(Clone)]
+pub(crate) struct ReplaceImportAttempt {
+    pub(crate) epoch: u64,
+    pub(crate) bin: Option<u64>,
+    pub(crate) request: crate::commands::ImportRequest,
+    pub(crate) failed: std::collections::HashSet<String>,
+    pub(crate) errors: Vec<String>,
+    pub(crate) installed: bool,
+    pub(crate) completed: bool,
+    /// The replaced project's snapshot returned when the replacement was installed.
+    pub(crate) snapshot: Value,
+}
+
 pub struct Session {
     pub project: Arc<Project>,
     /// Runtime identity of the opened project, stable across edits/undo and renewed on replacement.
@@ -673,6 +728,28 @@ pub struct Session {
     pub document_epoch: u64,
     /// The `document_epoch` the demo project (`file.openDemoProject`) was installed at; see [`Session::demo_open`].
     pub demo_epoch: Option<u64>,
+    /// The media an interchange import opened while it waited for another file still loading (the web
+    /// build), kept for its next attempt at the same document.
+    pub(crate) interchange_preflight: Option<crate::interchange::Preflight>,
+    /// Completed paths of a `file.import` batch retried with the same `importId` in this document.
+    pub(crate) import_progress: std::collections::HashMap<String, ImportProgress>,
+    /// Import ids invalidated by Undo; retries with the same id stay rejected.
+    pub(crate) canceled_imports: std::collections::HashSet<String>,
+    /// `importId` → document epoch a `file.import` with `replace` installed. A retry in that
+    /// epoch reuses the installed project; another epoch rejects the stale retry.
+    pub(crate) replace_imports: std::collections::HashMap<String, ReplaceImportAttempt>,
+    /// Per media item: how many attach/detach edits changed its media source, so queued UI work
+    /// can tell a media edit from fields that changed and changed back.
+    media_edits: std::collections::HashMap<filmcraft_project::ItemId, u64>,
+    media_edit_seq: u64,
+    /// Per item: a generation that changes when its media identity changes or history restores
+    /// another item with the same id, so deferred work cannot act on a successor.
+    item_lifetimes: std::collections::HashMap<filmcraft_project::ItemId, u64>,
+    item_lifetime_seq: u64,
+    /// Per caption track: a generation that changes when the track disappears or a new track
+    /// takes its id, so deferred import retries cannot replay a report for another track.
+    caption_track_lifetimes: std::collections::HashMap<(filmcraft_project::ItemId, TrackId), u64>,
+    caption_track_lifetime_seq: u64,
     pub saved_revision: u64,
     pub path: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -780,10 +857,31 @@ pub struct Session {
 /// An export advanced a batch at a time on the host's thread ([`Session::pump_jobs`]).
 pub struct SteppedJob {
     pub job: u64,
-    pub exporter: filmcraft_export::Exporter,
+    pub exporter: SteppedExporter,
     pub provider: media_pool::PoolProvider,
     pub progress: Arc<filmcraft_export::Progress>,
     pub result: Arc<std::sync::Mutex<Option<std::result::Result<filmcraft_export::Report, String>>>>,
+}
+
+/// The stepped export jobs the browser host can advance between UI frames.
+pub enum SteppedExporter {
+    /// An encoded-video export.
+    Video(Box<filmcraft_export::Exporter>),
+    /// A still image sequence or GIF export.
+    Images(Box<filmcraft_export::ImageExporter>),
+}
+
+impl SteppedExporter {
+    fn step(
+        &mut self,
+        provider: &dyn filmcraft_render::SourceProvider,
+        progress: &filmcraft_export::Progress,
+    ) -> filmcraft_export::Result<filmcraft_export::Step> {
+        match self {
+            Self::Video(exporter) => exporter.step(provider, progress),
+            Self::Images(exporter) => exporter.step(provider, progress),
+        }
+    }
 }
 
 /// What a background job is, so readers need not parse its label.
@@ -861,6 +959,12 @@ impl Session {
     fn begin_document(&mut self) {
         self.project_instance = Arc::new(());
         self.document_epoch = self.document_epoch.wrapping_add(1);
+        self.interchange_preflight = None;
+        self.import_progress.clear();
+        self.canceled_imports.clear();
+        self.media_edits.clear();
+        self.item_lifetimes.clear();
+        self.caption_track_lifetimes.clear();
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.folder = None;
@@ -876,6 +980,16 @@ impl Session {
             display_only_revisions: 0,
             document_epoch: 0,
             demo_epoch: None,
+            interchange_preflight: None,
+            import_progress: std::collections::HashMap::new(),
+            canceled_imports: std::collections::HashSet::new(),
+            replace_imports: std::collections::HashMap::new(),
+            media_edits: std::collections::HashMap::new(),
+            media_edit_seq: 0,
+            item_lifetimes: std::collections::HashMap::new(),
+            item_lifetime_seq: 0,
+            caption_track_lifetimes: std::collections::HashMap::new(),
+            caption_track_lifetime_seq: 0,
             saved_revision: 1,
             path: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -946,15 +1060,25 @@ impl Session {
                 Ok(filmcraft_export::Step::Progress) => {}
                 Ok(filmcraft_export::Step::Pending) => return true,
                 Ok(filmcraft_export::Step::Done(r)) => {
+                    let job = j.job;
+                    let offline = j.provider.offline_used();
                     *j.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(r));
                     self.stepped.remove(0);
+                    if let Some(slot) = self.export_offline.get(&job) {
+                        *slot.lock().unwrap_or_else(|x| x.into_inner()) = offline;
+                    }
                 }
                 Err(e) => {
+                    let job = j.job;
+                    let offline = j.provider.offline_used();
                     let e = e.to_string();
                     *j.progress.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
                     j.progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
                     *j.result.lock().unwrap_or_else(|x| x.into_inner()) = Some(Err(e));
                     self.stepped.remove(0);
+                    if let Some(slot) = self.export_offline.get(&job) {
+                        *slot.lock().unwrap_or_else(|x| x.into_inner()) = offline;
+                    }
                 }
             }
             if t0.elapsed() >= budget {
@@ -1108,6 +1232,133 @@ impl Session {
 
     /// The open project is the demo project, saved nowhere yet: no other document was installed since
     /// `file.openDemoProject`, and Save As has not given it a file (from then on it is that file's project).
+    /// Drop the media an interchange import opened, when that import is abandoned: its sources
+    /// would otherwise stay allocated until another interchange import or the session's end.
+    pub fn abandon_interchange_preflight(&mut self) {
+        self.interchange_preflight = None;
+    }
+
+    /// Drop the retained preflight of one import attempt only.
+    /// How many committed attach/detach edits changed media item `item`.
+    pub fn media_edit_generation(&self, item: filmcraft_project::ItemId) -> u64 {
+        self.media_edits.get(&item).copied().unwrap_or(0)
+    }
+
+    /// Record a committed media edit (proxy attach/detach) for `item`.
+    pub(crate) fn note_media_edit(&mut self, item: filmcraft_project::ItemId) {
+        self.media_edit_seq = self.media_edit_seq.wrapping_add(1);
+        self.media_edits.insert(item, self.media_edit_seq);
+    }
+
+    /// The current lifetime of `item`; changes when its media changes or an undo/redo restores
+    /// another item under the same id.
+    pub fn item_lifetime(&self, item: filmcraft_project::ItemId) -> u64 {
+        self.item_lifetimes.get(&item).copied().unwrap_or(0)
+    }
+
+    /// The current lifetime of a caption track; changes when the track disappears or another
+    /// track reuses its id.
+    pub fn caption_track_lifetime(&self, sequence: filmcraft_project::ItemId, track: TrackId) -> u64 {
+        self.caption_track_lifetimes.get(&(sequence, track)).copied().unwrap_or(0)
+    }
+
+    /// Bump the lifetime of caption tracks that appeared after `before`, and forget the ones
+    /// that disappeared. A track that stays keeps its lifetime across caption edits.
+    fn note_caption_track_lifetimes(&mut self, before: &Project) {
+        let keys = |p: &Project| -> Vec<(ItemId, TrackId)> {
+            p.items
+                .iter()
+                .filter_map(|(id, it)| match &it.kind {
+                    filmcraft_project::ItemKind::Sequence(seq) => Some((*id, seq)),
+                    _ => None,
+                })
+                .flat_map(|(id, seq)| seq.caption_tracks.iter().map(move |t| (id, t.id)))
+                .collect()
+        };
+        let old: std::collections::HashSet<_> = keys(before).into_iter().collect();
+        let new_keys = keys(&self.project);
+        let new: std::collections::HashSet<_> = new_keys.iter().copied().collect();
+        self.caption_track_lifetimes.retain(|key, _| new.contains(key));
+        for key in &new_keys {
+            if !old.contains(key) && !self.caption_track_lifetimes.contains_key(key) {
+                self.caption_track_lifetime_seq = self.caption_track_lifetime_seq.wrapping_add(1);
+                self.caption_track_lifetimes.insert(*key, self.caption_track_lifetime_seq);
+            }
+        }
+    }
+
+    /// Bump the media-edit generation of every item whose proxy or proxy origin changed between
+    /// `before` and the current project, as a history restore does.
+    fn note_media_edit_history(&mut self, before: &Project) {
+        let mut ids: Vec<_> = before.items.keys().chain(self.project.items.keys()).copied().collect();
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            let proxy = |p: &Project| p.item(id).and_then(|it| it.as_media()).map(|m| (m.proxy.clone(), m.proxy_made_from.clone()));
+            if proxy(before) != proxy(&self.project) {
+                self.note_media_edit(id);
+            }
+        }
+    }
+
+    /// Bump the lifetime of media items added, removed or changed between `before` and the project.
+    pub(crate) fn note_item_lifetimes(&mut self, before: &Project) {
+        let mut ids: Vec<_> = before.items.keys().chain(self.project.items.keys()).copied().collect();
+        ids.sort_unstable();
+        ids.dedup();
+        let changed: Vec<_> = ids
+            .into_iter()
+            .filter(|id| match (before.item(*id), self.project.item(*id)) {
+                (None, None) => false,
+                (Some(old), Some(new)) => match (old.as_media(), new.as_media()) {
+                    // Source identity only: marks, markers and other edits that leave the media
+                    // source unchanged do not start a new item lifetime.
+                    (Some(old), Some(new)) => {
+                        old.media != new.media
+                            || old.info != new.info
+                            || old.interpret != new.interpret
+                            || old.offline != new.offline
+                            || old.identity != new.identity
+                    }
+                    (None, None) => false,
+                    _ => true,
+                },
+                _ => true,
+            })
+            .collect();
+        for id in changed {
+            self.item_lifetime_seq = self.item_lifetime_seq.wrapping_add(1);
+            self.item_lifetimes.insert(id, self.item_lifetime_seq);
+        }
+        self.note_caption_track_lifetimes(before);
+    }
+
+    /// Refresh the saved lifetime of a completed import item after a media job replaces it, so a
+    /// retry with the same `importId` still accepts it. Only records whose saved lifetime still
+    /// matches `expected` (the lifetime just before the relink) are refreshed; an intervening
+    /// history change that invalidated the completion must stay invalidated.
+    pub(crate) fn refresh_import_lifetimes(&mut self, item: filmcraft_project::ItemId, expected: u64) {
+        let lifetime = self.item_lifetime(item);
+        let key = item.0.to_string();
+        for progress in self.import_progress.values_mut() {
+            for part in progress.completed.values_mut() {
+                if let Some(lifetimes) = part.get_mut("lifetimes").and_then(Value::as_object_mut)
+                    && lifetimes.get(&key).and_then(Value::as_u64) == Some(expected)
+                {
+                    lifetimes.insert(key.clone(), serde_json::json!(lifetime));
+                }
+            }
+        }
+    }
+
+    pub fn abandon_interchange_preflight_for(&mut self, owner: &str) {
+        self.import_progress.remove(owner);
+        let empty = self.interchange_preflight.as_mut().is_some_and(|p| p.abandon_owner(owner));
+        if empty {
+            self.interchange_preflight = None;
+        }
+    }
+
     pub fn demo_open(&self) -> bool {
         self.demo_epoch == Some(self.document_epoch) && self.path.is_none()
     }
@@ -1367,6 +1618,7 @@ impl Session {
         }
         let old = std::mem::replace(&mut self.project, Arc::new(p));
         self.note_transcript_changes(&old);
+        self.note_item_lifetimes(&old);
         // in `one_undo_step`, only the project from before its first edit is kept
         if self.history.one_step_from.is_none_or(|n| self.history.undo.len() <= n) {
             self.history.undo.push((label.to_string(), old, self.command_origin.clone(), display_only.then(|| DisplayPeer(Arc::downgrade(&self.project)))));
@@ -1400,6 +1652,7 @@ impl Session {
         self.drop_orphan_transitions(&mut p);
         let before = std::mem::replace(&mut self.project, Arc::new(p));
         self.note_transcript_changes(&before);
+        self.note_item_lifetimes(&before);
         self.state = st;
         self.drop_stale_gap();
         self.bump();
@@ -1487,6 +1740,8 @@ impl Session {
         self.history.merge_key = None;
         let previous = std::mem::replace(&mut self.project, to.project);
         self.note_transcript_changes(&previous);
+        self.note_item_lifetimes(&previous);
+        self.note_media_edit_history(&previous);
         self.take_latest_reads();
         self.fix_media_after_history_change(None, &previous);
         self.state = to.state;
@@ -1517,6 +1772,8 @@ impl Session {
         if let Some(prev) = earliest {
             let cur = std::mem::replace(&mut self.project, prev);
             self.note_transcript_changes(&cur);
+            self.note_item_lifetimes(&cur);
+            self.note_media_edit_history(&cur);
             self.take_latest_reads();
             self.fix_media_after_history_change(None, &cur);
             self.history.merge_key = None;
@@ -1598,6 +1855,8 @@ impl Session {
         self.history.merge_key = None;
         let cur = std::mem::replace(&mut self.project, snapshot);
         self.note_transcript_changes(&cur);
+        self.note_item_lifetimes(&cur);
+        self.note_media_edit_history(&cur);
         // A display-only step can reuse frames while both snapshots still match. A newer media
         // read or an edit outside the history may have replaced either of them.
         let restored = display_peer.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&cur)).map(|_| DisplayPeer(Arc::downgrade(&self.project)));

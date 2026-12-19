@@ -365,6 +365,70 @@ fn warp_stabilizer_is_button_driven_and_parameter_changes_stop_it() {
     assert!(s.execute("effects.stabilize", json!({"clip": clip, "effect": "gaussian_blur", "wait": true})).is_err());
 }
 
+/// Rule 15: Field Options says what the deinterlacing source stage does for the clip, and that
+/// Flicker Removal is stored but not applied.
+#[test]
+fn field_options_report_what_the_stage_does() {
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    s.execute("timeline.select", json!({"clips": [clip]})).unwrap();
+    let notes = |r: &Value| r["status"][0]["notes"].as_array().unwrap().iter().filter_map(|n| n.as_str().map(str::to_owned)).collect::<Vec<_>>();
+
+    let r = s.execute("clip.fieldOptions", json!({"processing": "alwaysDeinterlace"})).unwrap();
+    let status = &r["status"][0];
+    assert_eq!(status["active"], true);
+    assert_eq!(status["source"], "fieldOptions");
+    // the demo media is progressive or silent about its scan: the order is a guess, and says so
+    assert_eq!(status["fieldOrderAssumed"], true);
+    assert!(notes(&r).iter().any(|n| n.contains("assumed")), "{:?}", notes(&r));
+
+    let r = s.execute("clip.fieldOptions", json!({"processing": "flickerRemoval"})).unwrap();
+    assert_eq!(r["status"][0]["active"], false);
+    assert!(notes(&r).iter().any(|n| n.contains("Flicker Removal is not applied")), "{:?}", notes(&r));
+
+    let r = s.execute("clip.fieldOptions", json!({"processing": "none"})).unwrap();
+    assert_eq!(r["status"][0]["active"], false);
+    assert!(notes(&r).is_empty(), "{:?}", notes(&r));
+}
+
+/// A project saved before field orders were recorded has none; the file still says it. The status
+/// asks the file (and only for Auto with nothing recorded), so the order isn't guessed.
+#[test]
+fn field_options_status_asks_the_file_when_the_project_records_no_order() {
+    use filmcraft_media::{FieldOrder, FrameRequest, MediaInfo, MediaSource, SharedSource};
+    struct Reporting(MediaInfo, SharedSource);
+    impl MediaSource for Reporting {
+        fn info(&self) -> &MediaInfo {
+            &self.0
+        }
+        fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<std::sync::Arc<filmcraft_frame::VideoFrame>> {
+            self.1.video_frame(req)
+        }
+        fn audio(&self, start: i64, frames: usize, rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+            self.1.audio(start, frames, rate)
+        }
+    }
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    s.execute("timeline.select", json!({"clips": [clip]})).unwrap();
+    let item = s.active_sequence().unwrap().video_tracks[0].items[0].item;
+    let original = s.media.full_res_source(&s.project, item, &*s.services).unwrap();
+    let mut info = original.info().clone();
+    info.video.as_mut().unwrap().field_order = Some(FieldOrder::LowerFirst);
+    s.media.insert(item, std::sync::Arc::new(Reporting(info, original)));
+    let order = |r: &Value| (r["status"][0]["fieldOrder"].as_str().unwrap().to_owned(), r["status"][0]["fieldOrderAssumed"].as_bool().unwrap());
+
+    let r = s.execute("clip.fieldOptions", json!({"processing": "alwaysDeinterlace"})).unwrap();
+    assert_eq!(order(&r), ("Lower First".to_owned(), false), "the file's order, not a guess: {r}");
+    // what the project records wins over the file
+    let Some(filmcraft_project::ItemKind::Media(m)) = std::sync::Arc::make_mut(&mut s.project).item_mut(item).map(|i| &mut i.kind) else {
+        panic!("a media clip")
+    };
+    m.info.video.as_mut().unwrap().field_order = Some(FieldOrder::UpperFirst);
+    let r = s.execute("clip.fieldOptions", json!({"processing": "alwaysDeinterlace", "reverseFieldDominance": false})).unwrap();
+    assert_eq!(order(&r), ("Upper First".to_owned(), false));
+}
+
 /// #6510: Fill Alpha and Fill Color belong to the reference model. An instance saved before it
 /// (no flag, no Fill fields) refuses them in `effects.setParam` with a message saying so, and Reset
 /// does not add them; a new instance takes both.

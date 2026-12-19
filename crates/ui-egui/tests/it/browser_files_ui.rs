@@ -187,5 +187,5 @@ fn picked_browser_files_reach_the_intake() {
     assert_eq!(d.app().pending_relink(), None, "the pick is answered");
     assert_eq!(d.app().take_relink_pick(7), None, "only the file that answered relinks");
     let hint = d.app().take_relink_pick(8);
-    assert_eq!(hint.map(|(command, params)| (command, params["item"].as_u64())), Some(("media.attachProxies".to_string(), Some(item.0))));
+    assert_eq!(hint.map(|hint| (hint.command, hint.params["item"].as_u64())), Some(("media.attachProxies".to_string(), Some(item.0))));
 }

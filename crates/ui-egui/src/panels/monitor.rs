@@ -141,14 +141,14 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     let (shown, on_screen) = if use_gpu {
         let found = app
             .frames
-            .get_plan(&key)
-            .map(|p| (key, p))
-            .or_else(|| app.frames.nearest_plan(key, back))
-            .or_else(|| asked.iter().find_map(|k| app.frames.get_plan(k).map(|p| (*k, p))))
-            .or_else(|| playing_recent(app, key, dir).and_then(|k| app.frames.get_plan(&k).map(|p| (k, p))));
+            .get_plan_read(&key)
+            .map(|read| (key, read))
+            .or_else(|| app.frames.nearest_plan_read(key, back))
+            .or_else(|| asked.iter().find_map(|k| app.frames.get_plan_read(k).map(|read| (*k, read))))
+            .or_else(|| playing_recent(app, key, dir).and_then(|k| app.frames.get_plan_read(&k).map(|read| (k, read))));
         match found {
             // a frame the GPU couldn't show (over its texture limit) is not on screen
-            Some((k, plan)) => app.gpu_present(k, &plan).map_or((None, None), |(id, _)| (Some(id), Some(k))),
+            Some((k, read)) => app.gpu_present(k, &read.plan, Some(read.token)).map_or((None, None), |(id, _)| (Some(id), Some(k))),
             None => (app.gpu.as_ref().and_then(|g| g.texture), app.gpu.as_ref().and_then(|g| g.last_key)),
         }
     } else if grid {
@@ -817,19 +817,17 @@ fn cpu_texture_as(
 ) -> (Option<egui::TextureId>, Option<FrameKey>) {
     let found = app
         .frames
-        .get(&key)
-        .map(|img| (key, img))
-        .or_else(|| back.frames_before(key.frame).map(|frame| FrameKey { frame, ..key }).find_map(|k| app.frames.get(&k).map(|img| (k, img))))
-        .or_else(|| asked.iter().find_map(|k| app.frames.get(k).map(|img| (*k, img))))
-        .or_else(|| recent.and_then(|k| app.frames.get(&k).map(|img| (k, img))));
+        .read(&key)
+        .map(|read| (key, read))
+        .or_else(|| back.frames_before(key.frame).map(|frame| FrameKey { frame, ..key }).find_map(|k| app.frames.read(&k).map(|read| (k, read))))
+        .or_else(|| asked.iter().find_map(|k| app.frames.read(k).map(|read| (*k, read))))
+        .or_else(|| recent.and_then(|k| app.frames.read(&k).map(|read| (k, read))));
     match found {
-        Some((k, img)) => {
+        Some((k, read)) => {
             let tex = if mode.is_channel() {
-                app.texture_for_mapped(ctx, name, k, &img, |i| monitor_view::channel_view(i, mode))
-            } else if alpha {
-                app.texture_with_alpha(ctx, name, k, &img)
+                app.texture_for_read_mapped(ctx, name, k, &read, |i| monitor_view::channel_view(i, mode))
             } else {
-                app.texture_for(ctx, name, k, &img)
+                app.texture_for_read(ctx, name, k, &read, alpha)
             };
             (Some(tex), Some(k))
         }

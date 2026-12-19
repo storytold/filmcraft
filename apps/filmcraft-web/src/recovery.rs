@@ -138,6 +138,29 @@ pub async fn load_snapshot() -> Option<(String, Vec<u8>)> {
     Some((format!("{name}.fcproj"), bytes))
 }
 
+thread_local! {
+    static PROVISIONAL: std::cell::RefCell<std::collections::HashMap<String, (u32, web_sys::File)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Hold a relink file's Blob registration until the pending action settles.
+pub fn provision(path: &str, blob_id: u32, file: web_sys::File) {
+    PROVISIONAL.with(|p| {
+        p.borrow_mut().insert(path.to_owned(), (blob_id, file));
+    });
+}
+
+/// Finish a provisional relink registration: keep and retain it in recovery when the action
+/// linked the file, else drop the Blob registration.
+pub fn settle_provisional(path: &str, linked: bool) {
+    let Some((blob_id, file)) = PROVISIONAL.with(|p| p.borrow_mut().remove(path)) else { return };
+    if linked {
+        keep_media(path, &file);
+    } else {
+        crate::fs::release_blob(path, blob_id);
+    }
+}
+
 /// Keep a copy of an imported file in OPFS (background).
 pub fn keep_media(path: &str, file: &web_sys::File) {
     if !opfs::available() || file.size() > KEEP_MAX {
@@ -157,7 +180,7 @@ pub async fn restore_media() -> usize {
     let files = opfs::files_in("media").await;
     let n = files.len();
     for (name, f) in files {
-        crate::fs::register_blob(&name, f.into());
+        let _ = crate::fs::register_blob(&name, f.into());
     }
     n
 }

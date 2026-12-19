@@ -339,6 +339,7 @@ pub(crate) fn media_info(name: &str, spec: &MediaSpec) -> MediaInfo {
             color_assumed: None,
             dolby_vision: None,
             dolby_vision_switches: false,
+            field_order: None,
         }),
         audio_streams: spec
             .audio

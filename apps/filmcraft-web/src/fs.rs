@@ -38,6 +38,7 @@ enum Entry {
 #[derive(Default)]
 struct Fs {
     entries: HashMap<String, Entry>,
+    export_stages: HashMap<String, Arc<[u8]>>,
     blobs: HashMap<u32, web_sys::Blob>,
     next_id: u32,
     chunks: HashMap<(u32, u64), (Arc<[u8]>, u64)>,
@@ -60,6 +61,14 @@ pub fn set_on_data(f: impl Fn() + 'static) {
     FS.with(|fs| fs.borrow_mut().on_data = Some(Rc::new(f)));
 }
 
+/// Tell the app that media data became available (Blob bytes or decoded pictures).
+pub fn notify_data() {
+    let wake = FS.with(|fs| fs.borrow().on_data.clone());
+    if let Some(w) = wake {
+        w();
+    }
+}
+
 /// Hook for written files (downloads).
 pub fn set_on_write(f: impl Fn(&str, &[u8]) + 'static) {
     FS.with(|fs| fs.borrow_mut().on_write = Some(Rc::new(f)));
@@ -74,7 +83,7 @@ pub fn js_failure(op: &str, e: &wasm_bindgen::JsValue) -> String {
 
 /// Register a browser `File` (or named `Blob`) at an unused virtual path; collisions get numbered names.
 /// Name + size do not identify content: replacing an occupied path changes every project item referencing it.
-pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
+pub fn register_blob(name: &str, blob: web_sys::Blob) -> (String, u32) {
     let size = blob.size() as u64;
     FS.with(|fs| {
         let mut fs = fs.borrow_mut();
@@ -84,7 +93,33 @@ pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
         fs.blobs.insert(id, blob);
         fs.entries.insert(path.clone(), Entry::Blob { id, size });
         fs.recount();
-        path
+        (path, id)
+    })
+}
+
+/// Drop a Blob registration that no import has taken yet (prewarm cancelled the import).
+pub fn release_blob(path: &str, id: u32) {
+    FS.with(|fs| {
+        let mut fs = fs.borrow_mut();
+        if matches!(fs.entries.get(path), Some(Entry::Blob { id: current, .. }) if *current == id) {
+            let _ = fs.entries.remove(path);
+        }
+        fs.blobs.remove(&id);
+        fs.chunks.retain(|(blob, _), _| *blob != id);
+        fs.failed.retain(|(blob, _), _| *blob != id);
+        fs.recount();
+    });
+}
+
+/// Whether `[a, b)` of `path` is already in the Blob chunk cache (no read needed).
+pub fn range_cached(path: &str, a: u64, b: u64) -> bool {
+    FS.with(|fs| match fs.borrow().entries.get(path) {
+        Some(Entry::Blob { id, size }) => {
+            let (c0, c1) = (a / CHUNK, b.min(*size).div_ceil(CHUNK));
+            let fs = fs.borrow();
+            (c0..c1).all(|c| fs.chunks.contains_key(&(*id, c)))
+        }
+        _ => false,
     })
 }
 
@@ -379,8 +414,30 @@ impl Services for WebServices {
         Ok(())
     }
 
+    fn settle_relink_file(&self, path: &str, linked: bool) {
+        crate::recovery::settle_provisional(path, linked);
+    }
+
     fn exclusive_writes(&self, dir: &str) -> bool {
         dir != "/opfs" && !dir.starts_with("/opfs/")
+    }
+
+    fn write_export_stage(&self, path: &str, data: &[u8]) -> io::Result<()> {
+        FS.with(|fs| {
+            fs.borrow_mut().export_stages.insert(path.to_string(), Arc::from(data));
+        });
+        Ok(())
+    }
+
+    fn read_export_stage(&self, path: &str) -> io::Result<Vec<u8>> {
+        FS.with(|fs| match fs.borrow().export_stages.get(path) {
+            Some(bytes) => Ok(bytes.to_vec()),
+            None => Err(not_found(path)),
+        })
+    }
+
+    fn remove_export_stage(&self, path: &str) -> io::Result<()> {
+        FS.with(|fs| fs.borrow_mut().export_stages.remove(path).map(|_| ()).ok_or_else(|| not_found(path)))
     }
 
     fn write_file_new(&self, path: &str, data: &[u8]) -> io::Result<()> {
@@ -438,6 +495,14 @@ impl Services for WebServices {
         Self::entry_reader(path).map(|r| r.len())
     }
 
+    fn file_token(&self, path: &str) -> io::Result<Option<String>> {
+        FS.with(|fs| match fs.borrow().entries.get(path) {
+            Some(Entry::Blob { id, .. }) => Ok(Some(id.to_string())),
+            Some(Entry::Mem(_)) => Ok(None),
+            None => Err(not_found(path)),
+        })
+    }
+
     fn read_range(&self, path: &str, offset: u64, len: usize) -> io::Result<Vec<u8>> {
         filmcraft_media::reader::read_range(&*Self::entry_reader(path)?, offset, len)
     }
@@ -447,6 +512,10 @@ impl Services for WebServices {
     }
 
     fn export_in_memory(&self) -> bool {
+        true
+    }
+
+    fn export_staging(&self) -> bool {
         true
     }
 

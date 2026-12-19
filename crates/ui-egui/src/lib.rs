@@ -209,6 +209,17 @@ pub enum ControlNotice {
     Bind { port: u16, error: String },
 }
 
+/// A relink pick's command, params and the document/dialog that opened it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RelinkPickHint {
+    pub command: String,
+    pub params: serde_json::Value,
+    /// The Link Media dialog instance that opened the pick, if any.
+    pub dialog: Option<craft::ui::dialog::DialogId>,
+    /// The document epoch the pick was opened in.
+    pub epoch: u64,
+}
+
 pub struct FilmcraftApp {
     pub session: Session,
     /// Help's practice script and its private example monitor while Lined Script shows Help (#5364).
@@ -234,14 +245,15 @@ pub struct FilmcraftApp {
     /// What a capture holds in place of the live values.
     pub holds: control_holds::CaptureHolds,
     /// The relink command and its params of a web Locate pick while it is open; never saved.
-    pub(crate) pending_relink: Option<(String, serde_json::Value)>,
+    pub(crate) pending_relink: Option<RelinkPickHint>,
     /// The relink of a web Locate pick that was answered, with the handle key of the file that answered it: only that
     /// file relinks on its way through the intake, so a drop meanwhile still imports; never saved.
-    pub(crate) relink_pick: Option<(u64, String, serde_json::Value)>,
+    pub(crate) relink_pick: Option<(u64, RelinkPickHint)>,
     /// The browser files File ▸ Import picked on their way through the intake (by handle key), with
-    /// the bin each goes into: they are imported, a project into the current one, where a dropped
-    /// file in the same or another batch opens; never saved.
-    pub(crate) pending_import: Vec<(u64, filmcraft_project::BinId)>,
+    /// the bin each goes into and the document epoch that asked for it: they are imported into that
+    /// document only, a project into the current one, where a dropped file in the same or another
+    /// batch opens; never saved.
+    pub(crate) pending_import: Vec<(u64, filmcraft_project::BinId, u64)>,
     /// While no project is open, the document epoch of the empty project the session holds in its place (at launch on
     /// Home, and after Close Project). New, Open, the demo or adding media to it opens a project. See
     /// [`FilmcraftApp::project_open`].
@@ -329,8 +341,13 @@ pub struct FilmcraftApp {
     pub(crate) updates_rt: updates_ui::Runtime,
     /// The native file dialog the host is showing ([`Self::pick`]).
     native_dialog: Option<native_dialogs::PendingDialog>,
+    /// Commands whose media was still loading, run again each frame ([`Self::execute_when_loaded`]).
+    loading_retries: Vec<app::loading_retry::LoadingRetry>,
+    /// The next identifier a queued loading request gets, and which request owns the current status.
+    next_loading_id: u64,
+    status_owner: Option<u64>,
     /// Named textures (monitors, thumbnails) with the key they show.
-    textures: HashMap<String, (FrameKey, TextureHandle)>,
+    textures: HashMap<String, (FrameKey, Option<u64>, bool, TextureHandle)>,
     /// The UI pass each thumbnail texture was last used in: thumbnails beyond
     /// [`MAX_THUMB_TEXTURES`] are freed, least recently used first (#1682).
     thumb_used: HashMap<String, u64>,
@@ -486,6 +503,7 @@ pub struct GpuState {
     pub compositor: filmcraft_gpu::GpuCompositor,
     pub texture: Option<egui::TextureId>,
     pub last_key: Option<FrameKey>,
+    pub last_generation: Option<u64>,
     pub size: (u32, u32),
     /// Composite time of the last frame (ms).
     pub last_ms: f32,

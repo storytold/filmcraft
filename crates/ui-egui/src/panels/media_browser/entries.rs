@@ -69,9 +69,9 @@ pub(super) fn draw_preview(app: &mut FilmcraftApp, painter: &egui::Painter, ctx:
     let rev = if proj.item(id).is_some() && id.0 < PREVIEW_BASE { app.item_revision(id) } else { 0 };
     let key = FrameKey { target: Target::Item(id), frame, size: width, revision: rev, draft: false };
     let name = format!("mbthumb-{}-{}-{}", id.0, frame, width);
-    let tex = if let Some(img) = app.frames.get(&key) {
-        let tid = app.texture_for(ctx, &name, key, &img);
-        Some((tid, vec2(img.w as f32, img.h as f32)))
+    let tex = if let Some(read) = app.frames.read(&key) {
+        let tid = app.texture_for_read(ctx, &name, key, &read, false);
+        Some((tid, vec2(read.image.w as f32, read.image.h as f32)))
     } else {
         app.frames.request(key, rate.tick_of(frame), width as f32 / src_w.max(1) as f32, &proj, 40);
         app.texture_existing(&name)

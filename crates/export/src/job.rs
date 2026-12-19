@@ -134,11 +134,18 @@ fn render_batch(
     let frames: Vec<Frame> = (f..end)
         .into_par_iter()
         .map(|fi| {
+            let earlier_pending = filmcraft_media::pending::save();
+            let earlier_optional = filmcraft_media::optional::save();
             let frame = pipe.frame_for_encoder(fi, sources, accepts_gpu);
-            if filmcraft_media::pending::take() {
+            let required = filmcraft_media::pending::take();
+            let optional = filmcraft_media::optional::take_deferred();
+            filmcraft_media::pending::restore(earlier_pending);
+            filmcraft_media::optional::restore(earlier_optional);
+            let deferred = required || optional;
+            if deferred {
                 pending.store(true, Ordering::Relaxed);
             }
-            if let (Some(prepare), Frame::Pixels(rgba, hdr)) = (prepare, &frame) {
+            if !deferred && let (Some(prepare), Frame::Pixels(rgba, hdr)) = (prepare, &frame) {
                 let index = u64::try_from(fi - f0).unwrap_or(u64::MAX);
                 prepare(&EncoderFrame { width: pipe.w, height: pipe.h, rgba, hdr: pipe.float_frames.then_some(hdr.as_slice()), index });
             }
@@ -624,6 +631,7 @@ impl Exporter {
             return Err(ExportError::Cancelled);
         }
         let _ = filmcraft_media::pending::take();
+        let _ = filmcraft_media::optional::take_deferred();
         if !self.measured {
             if !self.settings.part_of_batch {
                 progress.set_status("Measuring loudness");

@@ -1,4 +1,4 @@
-use super::output::OutputSink;
+use super::output::{OutputSink, SinkStaging};
 use super::run::validate_range;
 use super::{
     Arc, AudioCodec, AudioSettings, BitrateMode, Deserialize, ExportEffects, ExportError, ExportMetadata, ExrCompression, FieldOrder, FrameRate, GpuRendering,
@@ -413,6 +413,9 @@ pub struct ExportSettings {
     /// writing `path` (hosts without a filesystem: the web app offers the file as a download).
     #[serde(skip)]
     pub sink: Option<OutputSink>,
+    /// Host-backed temporary storage for a filesystem-free sink's stills.
+    #[serde(skip)]
+    pub sink_staging: Option<SinkStaging>,
     /// An already-created primary output file. Internal callers use this to retain an exclusive
     /// reservation made while choosing an output name, rather than reopening that path later.
     /// MP4 video outputs require read and write access for fast-start finalization.
@@ -526,6 +529,7 @@ impl Default for ExportSettings {
             h264_pass: H264Pass::Single,
             signal: ColorSignal::default(),
             sink: None,
+            sink_staging: None,
             output_file: None,
             exclusive_output: false,
         }

@@ -638,6 +638,16 @@ pub fn spawn_export(
                     if exclusive { services.write_file_new(path, &data) } else { services.write_file(path, &data) }
                 },
             )));
+        if s.services.export_staging() {
+            let write_services = s.services.clone();
+            let read_services = s.services.clone();
+            let remove_services = s.services.clone();
+            settings.sink_staging = Some(filmcraft_export::SinkStaging {
+                write: Arc::new(move |path, data| write_services.write_export_stage(path, data)),
+                read: Arc::new(move |path| read_services.read_export_stage(path)),
+                remove: Arc::new(move |path| remove_services.remove_export_stage(path)),
+            });
+        }
     }
     if let Some(dir) = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
         let _ = std::fs::create_dir_all(dir);
@@ -671,10 +681,17 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
     let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let offline = s.export_offline.entry(id).or_default().clone();
-    if cfg!(target_arch = "wasm32") && !wait && filmcraft_export::stepped(format) {
+    if cfg!(target_arch = "wasm32") && !wait && (filmcraft_export::stepped(format) || filmcraft_export::image_stepped(format)) {
         // No threads: the host advances the export between UI frames (`Session::pump_jobs`).
-        let mut exporter = filmcraft_export::Exporter::new(project, seq, &settings, &prog).map_err(|e| EngineError::Other(e.to_string()))?;
-        exporter.set_batch(1);
+        let exporter = if filmcraft_export::image_stepped(format) {
+            let mut exporter = filmcraft_export::ImageExporter::new(project, seq, &settings, &prog).map_err(|e| EngineError::Other(e.to_string()))?;
+            exporter.set_batch(1);
+            crate::SteppedExporter::Images(Box::new(exporter))
+        } else {
+            let mut exporter = filmcraft_export::Exporter::new(project, seq, &settings, &prog).map_err(|e| EngineError::Other(e.to_string()))?;
+            exporter.set_batch(1);
+            crate::SteppedExporter::Video(Box::new(exporter))
+        };
         s.jobs.push(job);
         s.stepped.push(crate::SteppedJob { job: id, exporter, provider, progress: prog, result: res });
         return Ok(id);

@@ -83,8 +83,27 @@ pub(crate) fn proxy_results(app: &mut FilmcraftApp, ctx: &egui::Context, total: 
     }
 }
 
+static NEXT_PROPERTIES_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn properties_request_key() -> egui::Id {
+    egui::Id::unique("file.mediaPropertiesFile.latest")
+}
+
+/// Mark a new Properties request in `ctx`; older pending file reads must not replace it.
+pub(crate) fn properties_request(ctx: &egui::Context) -> u64 {
+    let request = NEXT_PROPERTIES_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    ctx.data_mut(|d| d.insert_temp(properties_request_key(), request));
+    request
+}
+
+/// Whether `request` is still the newest Properties request.
+pub(crate) fn properties_request_is_current(ctx: &egui::Context, request: u64) -> bool {
+    ctx.data(|d| d.get_temp::<u64>(properties_request_key())) == Some(request)
+}
+
 /// Open the Properties dialog for `info`.
 pub(crate) fn open_properties(app: &mut FilmcraftApp, ctx: &egui::Context, info: &Value) {
+    properties_request(ctx);
     let mut rows = Vec::new();
     for (index, file) in info.as_array().into_iter().flatten().enumerate() {
         rows.push(Param::section(string(&file["name"])));
@@ -119,6 +138,13 @@ pub(crate) fn open_properties(app: &mut FilmcraftApp, ctx: &egui::Context, info:
                 .map(|dv| dv.label(|base| crate::i18n::t(base).to_owned()))
                 .unwrap_or_default();
             line("dolbyVision", dolby_vision, |value| tlf!("Dolby Vision: {value}", value));
+            let scan = match video["fieldOrder"].as_str() {
+                Some("progressive") => tl!("Progressive"),
+                Some("upperFirst") => tl!("Upper First"),
+                Some("lowerFirst") => tl!("Lower First"),
+                _ => tl!("Unknown"),
+            };
+            line("fieldOrder", scan.to_string(), |value| tlf!("Field Order: {value}", value));
         }
         if file["audio"].is_object() {
             let audio = &file["audio"];
