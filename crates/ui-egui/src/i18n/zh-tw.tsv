@@ -7,7 +7,7 @@
 
 	About FilmCraft	關於 FilmCraft
 	Add Audio Submix Track	新增音訊子混音軌道
-	Add Caption at Playhead	在播放頭新增字幕
+	Add Caption at Playhead	在播放頭處新增字幕
 	Add Chapter Marker…	新增章節標記…
 	Add Edit	新增剪輯點
 	Add Edit to All Tracks	在所有軌道新增剪輯點
@@ -31,9 +31,9 @@
 	Apply Default Transitions to Selection	對所選項目套用預設轉場
 	Apply Video Transition	套用視訊轉場
 	Arrange	排列
-	ArtCraft Website	ArtCraft 網站
-	Assembly	組接
-	Attach Proxies…	附加代理檔…
+	ArtCraft Website	ArtCraft 官網
+	Assembly	組裝
+	Attach Proxies…	附加代理檔案…
 	Audio Channels…	音訊聲道…
 	Audio Clip Mixer	音訊片段混音器
 	Audio Gain…	音訊增益…
@@ -60,6 +60,10 @@
 	Captions and Graphics	字幕與圖形
 	Captions…	字幕…
 	Caribbean	加勒比海藍
+	Center at Cut	於剪下點置中
+	Start at Cut	於剪下點開始
+	End at Cut	於剪下點結束
+	Custom Start	開始於自定義點
 	Center Horizontally	水平置中
 	Center Vertically	垂直置中
 	Cerulean	天藍色
@@ -159,6 +163,9 @@
 	Hide All Caption Tracks	隱藏所有字幕軌道
 	High Quality Playback	高品質播放
 	History	歷史記錄
+	Delete Redoable Actions	刪除可重複的操作
+	Clear History	清除歷史記錄
+	Delete the dimmed actions after the current state? They cannot be redone.	刪除目前狀態之後顯示為灰色的操作？刪除後將無法重複。
 	Import From	匯入來源
 	Import Image Sequence…	匯入影像序列…
 	Import from Media Browser	從媒體瀏覽器匯入
@@ -216,7 +223,7 @@
 	New Project Panel	新增專案面板
 	Next in Sequence	序列中的下一個
 	Next in Track	軌道中的下一個
-	Normalize Mix Track…	正規化混音軌道…
+	Normalize Mix Track…	標準化混音軌道…
 	Offline File…	離線檔案…
 	Open Project…	開啟專案…
 	Optical Flow	光流
@@ -304,6 +311,7 @@
 	Show Active Caption Tracks Only	只顯示作用中的字幕軌道
 	Show All Caption Tracks	顯示所有字幕軌道
 	Show All Marker Colors	顯示所有標記顏色
+	Show Duplicate Frame Markers	顯示重複影格標記
 	Show Guides	顯示參考線
 	Show Rulers	顯示尺規
 	Show Through Edits	顯示穿接剪輯點
@@ -329,6 +337,7 @@
 	Transcribe Sequence…	轉錄序列…
 	Transcribe…	轉錄…
 	Transcript	逐字稿
+	Transparency Grid	透明網格
 	Transparent Video…	透明視訊…
 	Trim Edit	修剪剪輯
 	Trim…	修剪…
@@ -373,10 +382,10 @@
 	Wide gamut color (composite in BT.2020)	廣色域色彩（以 BT.2020 合成）
 	Auto tone map media (HDR and log into SDR)	自動將媒體色調映射（HDR 與 Log 轉為 SDR）
 	Audio Gain	音訊增益
-	Set Gain to:	將增益設為：
+	Set Gain to:	將增益設定為：
 	Adjust Gain by:	調整增益：
-	Normalize Max Peak to:	將最大峰值正規化至：
-	Normalize All Peaks to:	將所有峰值正規化至：
+	Normalize Max Peak to:	將最大峰值標準化為：
+	Normalize All Peaks to:	將所有峰值標準化為：
 	Peak Amplitude: {peak}	峰值振幅：{peak}
 	Standard	標準
 	Adaptive	適應性
@@ -390,7 +399,7 @@
 	Add audio tracks	新增音訊軌道
 	Add audio submix tracks	新增音訊子混音軌道
 	After {name}	在 {name} 之後
-	Before First Track	第一個軌道之前
+	Before First Track	在第一個軌道之前
 	Delete Tracks	刪除軌道
 	Video Tracks	視訊軌道
 	Audio Tracks	音訊軌道
@@ -428,6 +437,9 @@
 	Recover	復原
 	Not Now	稍後再說
 	Are you sure you want to discard your changes to '{file}'?	確定要捨棄對「{file}」所做的變更嗎？
+	Replace File	替換檔案
+	“{file}” already exists in “{folder}”. Do you want to replace it?	“{file}”已存在於“{folder}”中。要替換它嗎？
+	Replace	替換
 	Yes	是
 	No	否
 	Add media to your project. Drop files or folders anywhere in the window, or choose a source below.	將媒體新增至專案。將檔案或資料夾拖放到視窗任意位置，或選擇下方的來源。
@@ -487,6 +499,10 @@
 	Reveal Sequence in Project	在專案中顯示序列
 	Video Thumbnails	視訊縮圖
 	Audio Waveforms	音訊波形
+	Work Area Bar	工作區域欄
+	Start: {tc}	開始：{tc}
+	End: {tc}	結束：{tc}
+	Duration: {tc}	持續時間：{tc}
 	Delete Preset	刪除預設集
 	Export Preset…	匯出預設集…
 	Import Presets…	匯入預設集…
@@ -550,6 +566,7 @@
 	Create a caption track or import a caption file.	建立字幕軌道或匯入字幕檔案。
 	Create new caption track	建立新的字幕軌道
 	Import captions file…	匯入字幕檔案…
+	Import Captions…	匯入字幕檔案…
 	New {format} track	新增 {format} 軌道
 	Add caption at playhead	在播放頭新增字幕
 	Split caption at playhead	在播放頭分割字幕
@@ -579,6 +596,11 @@
 	(gap)	（間隙）
 	Out: {name}	出點：{name}
 	In: {name}	入點：{name}
+	Previous: {name}	上一個：{name}
+	Next: {name}	下一個：{name}
+	Slip: {offset} frame	錯動：{offset} 影格
+	Slip: {offset} frames	錯動：{offset} 影格
+	at the media limit	已到媒體邊界
 	Play Around Edit (Space loops, Shift+K once)	播放剪輯點前後內容（空白鍵循環播放，Shift+K 播放一次）
 	Trim Backward Many	向後修剪多格
 	Trim Backward	向後修剪
@@ -693,6 +715,7 @@
 	Camera Angle Metadata	機位中繼資料
 	Move source clips to Processed Clips bin	將來源片段移至「已處理片段」素材箱
 	Synchronized {n} clip group(s)	已同步 {n} 個片段群組
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	已同步 {n} 個片段群組。{skipped} 個剪輯因音訊不相符而保持不動。
 	Merged clip created	已建立合併片段
 	Multi-camera source sequence with {n} camera(s)	多機位來源序列，包含 {n} 部攝影機
 	No multi-camera clip at the playhead	播放頭位置沒有多機位片段
@@ -1013,6 +1036,7 @@
 	All Caps	全部大寫
 	Small Caps	小型大寫
 	Underline	底線
+	Strikethrough	刪除線
 	OpenType	OpenType
 	Kerning	字偶距
 	Ligatures	連字
@@ -1153,6 +1177,7 @@
 	New Bin	新增素材箱
 	Find	尋找
 	Automate to Sequence	自動編排至序列
+	Select one clip (or a linked clip) in the Timeline, or one item in the Project panel, to rename	在時間軸中選擇一個剪輯（或一個連結的剪輯），或在專案面板中選擇一個專案，以進行重命名
 	Select items to clear	選取要清除的項目
 	User Order	使用者排序
 	Descending	遞減
@@ -1237,6 +1262,7 @@
 	59.94 fps Non Drop-Frame	59.94 fps 非丟格
 	ASC CDL	ASC CDL
 	Accessible color contrast	無障礙色彩對比
+	Animate zoom, scrolling and menus	縮放、滾動和菜單使用動畫
 	Action-Safe Margin	動作安全邊界
 	Active Monitor	作用中監視器
 	Add	新增
@@ -1798,6 +1824,7 @@
 	Hard Limiter	硬式限制器
 	Hard Mix	硬式混合
 	Hardware decoding	硬體解碼
+	Hardware decoding: Auto uses the system's video decoder (VideoToolbox on macOS, Media Foundation on Windows, VA-API for H.264 and HEVC on Linux) for the streams it supports, and FilmCraft's own decoder for everything else or if the hardware fails. Media that is already open keeps its decoder until it is reopened.	硬體解碼：自動模式對支援的流使用系統視訊解碼器（macOS 上為 VideoToolbox，Windows 上為 Media Foundation，Linux 上對 H.264 和 HEVC 使用 VA-API），其餘情況或硬體失敗時回退到 FilmCraft 自帶的解碼器。已開啟的媒體會保留其解碼器，直到重新開啟。
 	Head Size	頭部大小
 	Heart	心形
 	Height	高度
@@ -3381,6 +3408,7 @@
 	Clip Speed / Duration	片段速度／持續時間
 	Speed:	速度：
 	Reverse Speed	反向播放速度
+	Maintain Audio Pitch	保持音訊音調
 	Ripple Edit, Shifting Trailing Clips	波紋編輯，移動後續片段
 	About	關於
 	Contributors	貢獻者
@@ -3496,6 +3524,7 @@
 	Trim In	修剪入點
 	Trim Out	修剪出點
 	no Chinese font is installed on this system; the interface stays in English	此系統未安裝中文字型；介面維持英文
+	no Traditional Chinese font is installed on this system; the interface stays in English	此系統未安裝繁體中文字型；介面維持英文
 	{n} files	{n} 個檔案
 	AAC Audio	AAC 音訊
 	AAC Audio 48 kHz 320 kbps	AAC 音訊 48 kHz 320 kbps
@@ -3511,7 +3540,7 @@
 	DPX	DPX
 	DPX Sequence	DPX 序列
 	Delete Caption Track	刪除字幕軌道
-	Delete Caption Tracks	刪除字幕軌道
+	Delete Caption Tracks	刪除多個字幕軌道
 	Delete Empty Caption Tracks	刪除空白字幕軌道
 	Dock Panel	停駐面板
 	Docking Action	停駐操作
@@ -3524,12 +3553,12 @@
 	JPEG	JPEG
 	JPEG Sequence	JPEG 序列
 	MPEG-4 audio (.m4a), stereo 48 kHz AAC-LC at 320 kbps	MPEG-4 音訊（.m4a），立體聲 48 kHz AAC-LC，320 kbps
-	More transport controls	更多播放控制項
-	Notes for this project: to-dos, instructions, frame numbers… Saved with the project.	此專案的備註：待辦事項、操作說明、影格編號… 隨專案一起儲存。
-	Numbered DPX stills (10-bit RGB)	編號 DPX 靜態影像（10 位元 RGB）
-	Numbered JPEG stills (quality 90)	編號 JPEG 靜態影像（品質 90）
-	Numbered OpenEXR stills (half float, linear, uncompressed)	編號 OpenEXR 靜態影像（半精度浮點數、線性、未壓縮）
-	Numbered Targa stills (24-bit, uncompressed)	編號 Targa 靜態影像（24 位元、未壓縮）
+	More transport controls	更多播放控制選項
+	Notes for this project: to-dos, instructions, frame numbers… Saved with the project.	此專案的備註：待辦事項、操作說明、影格編號等… 隨專案一起儲存。
+	Numbered DPX stills (10-bit RGB)	帶編號的 DPX 靜態影像（10 位元 RGB）
+	Numbered JPEG stills (quality 90)	帶編號的 JPEG 靜態影像（品質 90）
+	Numbered OpenEXR stills (half float, linear, uncompressed)	帶編號的 OpenEXR 靜態影像（16 位元半精度浮點，線性，未壓縮）
+	Numbered Targa stills (24-bit, uncompressed)	帶編號的 Targa 靜態影像（24 位元，未壓縮）
 	OpenEXR	OpenEXR
 	OpenEXR Sequence	OpenEXR 序列
 	Project Notes	專案備註
@@ -3551,6 +3580,23 @@
 	0 fastest, 8 smallest	0 最快，8 最小
 	A file dialog is already open	檔案對話方塊已開啟
 	An earlier start failed with the default graphics. Updating the graphics driver usually fixes this.	先前使用預設圖形設定啟動失敗。更新圖形驅動程式通常可解決此問題。
+
+# Clip ▸ Source Settings… for camera raw footage (#1065)
+	White Balance	白平衡
+	White balance:	白平衡：
+	As Shot	原照設定
+	Temperature:	色溫：
+	Tint:	色調：
+	As shot: {temperature} K, tint {tint}	原照設定：{temperature} K，色調 {tint}
+	Exposure:	曝光：
+	 stops	檔
+	Highlights: clipped (highlight recovery is not available yet)	高光：削波（高光還原尚不可用）
+	Decode Quality	解碼品質
+	Demosaic:	去馬賽克：
+	High (gradient-corrected)	高（梯度校正）
+	Fast (bilinear)	快速（雙線性）
+	Output color space: scene-linear Rec. 709	輸出色彩空間：場景線性 Rec. 709
+	Reset to As Shot	重置為原照設定
 	Compression	壓縮
 	Compression Level	壓縮等級
 	Create a bin of subclips from each detected cut point	建立一個素材箱，收納每個偵測到的剪輯點所建立的子片段
@@ -3573,6 +3619,7 @@
 	ZIP (1 scan line)	ZIP（1 條掃描線）
 	ZIP (16 scan lines)	ZIP（16 條掃描線）
 	software rendering	軟體算繪
+	integrated GPU	集成 GPU
 	{name} (Modified)	{name} (已修改)
 	32 bit	32 位元
 	32 bit float	32 位元浮點數
@@ -3581,6 +3628,117 @@
 	Clear Recent Files	清除最近使用的檔案
 	Couldn't open your web browser	無法開啟網頁瀏覽器
 	FLAC stores whole-number samples only	FLAC 僅儲存整數樣本
+# View > Reset Interface Zoom (#2253).
+	Reset Interface Zoom	重置介面縮放
+	Track Color	軌道顏色
+	Open a sequence to search its graphics	開啟序列以搜尋其中的圖形
+	No text graphics in this sequence. Add text with the Type tool.	此序列中沒有文字圖形。請用文字工具新增文字。
+	No matching text.	沒有相符的文字。
+	Set Playhead	設定播放頭
+# Markers: the Edit Marker dialog (#2416).
+	Edit Marker…	編輯標記…
+	In:	入點：
+	Marker Color:	標記顏色：
+	Options:	選項：
+	Comment Marker	註釋標記
+	Chapter Marker	章節標記
+	Segmentation Marker	分段標記
+	Web Link	Web 連結
+	Flash Cue Point	閃存提示點
+	Invalid duration: {error}	持續時間無效：{error}
+	H.265 (HEVC) needs a hardware encoder (NVENC on NVIDIA GPUs, VideoToolbox on macOS); none was found on this machine, and FilmCraft has no software H.265 encoder yet. Choose H.264 or ProRes instead.	H.265 (HEVC) 需要硬體編碼器（NVIDIA GPU 上的 NVENC、macOS 上的 VideoToolbox）；本機未找到，且 FilmCraft 尚無軟件 H.265 編碼器。請改選 H.264 或 ProRes。
+	AV1 needs a hardware encoder; none was found on this machine, and FilmCraft has no software AV1 encoder yet.	AV1 需要硬體編碼器；本機未找到，且 FilmCraft 尚無軟件 AV1 編碼器。
+	Enter a positive duration within the supported speed range.	請輸入支援的速度範圍內的正時長。
+	Show Video Names	顯示視訊名稱
+	Show Audio Names	顯示音訊名稱
+	Video Names	視訊名稱
+	Audio Names	音訊名稱
+
+# Control server: the status-bar notice when --control cannot serve.
+	The control server is disabled: FILMCRAFT_CONTROL_TOKEN must contain 64 random hex characters (see docs/control-protocol.md)	控制伺服器已停用：FILMCRAFT_CONTROL_TOKEN 必須包含 64 個隨機十六進制字符（參見 docs/control-protocol.md）
+
+# Control server: the bind-failure notice (port collisions; #3318 may show it too).
+
+# Clip Mismatch Warning dialog.
+	Clip Mismatch Warning	剪輯不相符警告
+	This clip does not match the sequence settings.	此剪輯與序列設定不相符。
+	Clip: {settings}	剪輯：{settings}
+	Sequence: {settings}	序列：{settings}
+	Change the sequence to match the clip's settings?	是否更改序列以比對剪輯的設定？
+	Change Sequence Settings	更改序列設定
+	Keep Existing Settings	保留現有設定
+	A range marker needs a positive duration	範圍標記的持續時間必須大於零
+	Add Custom Color	新增自定義顏色
+	Add and apply	新增並套用
+	Add color	新增顏色
+	Add custom color	新增自定義顏色
+	Add custom color…	新增自定義顏色…
+	Author	作者
+	Chapter	章節
+	Choose Color…	選擇顏色…
+	Choose color with system picker	使用系統取色器選擇顏色
+	Color picker	取色器
+	Color selected markers	更改所選標記的顏色
+	Custom Color…	自定義顏色…
+	Delete Marker	刪除標記
+	Delete selected markers	刪除所選標記
+	Edit Custom Color	編輯自定義顏色
+	Edit Marker	編輯標記
+	Edit color	編輯顏色
+	Editing or removing a swatch leaves assigned colors unchanged.	編輯或移除色板不會更改已分配的顏色。
+	Enter six hex digits, for example FF80C0.	請輸入六位十六進制數，例如 FF80C0。
+	Hex	十六進制
+	Hex color	十六進制顏色
+	Manage Colors	管理顏色
+	Manage Colors…	管理顏色…
+	Marker owner is unavailable	標記所屬對象不可用
+	No markers	沒有標記
+	No matching markers	沒有相符的標記
+	No saved colors	沒有已儲存的顏色
+	No sequence open	未開啟序列
+	No source clip open	未開啟來源片段
+	Notes	備註
+	Project Colors	專案顏色
+	Range marker	範圍標記
+	Remove saved color	移除已儲存的顏色
+	Save color	儲存顏色
+	Search markers	搜尋標記
+	Search name, notes, author	搜尋名稱、備註、作者
+	Select all	全選
+	Select all visible markers	選擇所有可見標記
+	Sequence: {name}	序列：{name}
+	Source: {name}	來源：{name}
+	Source: {name} (shared source markers)	來源：{name}（共享來源標記）
+	System color picker unavailable: {error}	系統取色器不可用：{error}
+	Time is outside the supported range	時間超出支援的範圍
+	{count} selected	已選擇 {count} 個
+	Remove Custom Color	移除自定義顏色
+	Edit Markers	編輯標記
+	Delete Markers	刪除標記
+	Marker changed or was removed. Reopen it to continue.	標記已更改或刪除。請重新開啟以繼續。
+	URL	網址
+	Open Link	開啟連結
+	Opens this address in your web browser	在網頁瀏覽器中開啟此地址
+	Enter a valid HTTP or HTTPS URL without credentials	請輸入不含憑據的有效 HTTP 或 HTTPS 網址
+	Previous	上一個
+	Next	下一個
+	Enter a valid HH:MM:SS:FF timecode	請輸入有效的 HH:MM:SS:FF 時間碼
+
+# The strings the report listed as missing for zh-TW.
+	1 frame ({seconds} s)	1 影格（{seconds} 秒）
+	1/2	1/2
+	Add Track	新增軌道
+	Audio output failed: playing without sound (check Settings ▸ Audio Hardware)	音訊輸出失敗：以無聲音方式播放（檢查 設定 ▸ 音訊硬體）
+	Audio output is not responding: playing without sound (check Settings ▸ Audio Hardware)	音訊輸出未響應：以無聲音方式播放（檢查 設定 ▸ 音訊硬體）
+	Caption Export Settings	字幕匯出設定
+	Check for Updates…	檢查更新…
+	Checking for updates…	正在檢查更新…
+	Could not check for updates:\n{error}	無法檢查更新：\n{error}
+	Delete Track	刪除軌道
+	Duration (frames):	持續時間（影格）：
+	Exported {path} as {format}, from its file extension	已將 {path} 匯出為 {format}（依據檔案擴展名）
+	FilmCraft Updates	FilmCraft 更新
+	FilmCraft {version} is currently the newest version available.	FilmCraft {version} 目前已是最新版本。
 	Hide FilmCraft	隱藏 FilmCraft
 	Hide Others	隱藏其他
 	MXF export writes integer PCM only	MXF 匯出僅寫入整數 PCM
@@ -3591,10 +3749,51 @@
 	Remove from favorites	從我的最愛移除
 	Ripple Delete Head Frame	波紋刪除片段前段
 	Saves this session's log and shows it in your file manager.	儲存本次工作階段的記錄檔，並在檔案管理器中顯示。
+	Looks for a newer FilmCraft release and offers to update.	尋找較新的 FilmCraft 版本並提供更新。
+	Responsive Design – Time remaps the graphic's layer keyframes; clip effects like Opacity and Motion keep media time	自適應設計 – 時間會重新映射圖形的圖層關鍵影格；不透明度和運動等剪輯效果保持媒體時間
+	Set Work Area Bar In Point	設定工作區域條入點
+	Set Work Area Bar Out Point	設定工作區域條出點
+	Set as Default Transition	設為預設轉場
 	Settings	設定
 	Shows a report on this computer.	顯示此電腦的報告。
 	Shows the version, community links and credits in a FilmCraft window.	在 FilmCraft 視窗中顯示版本、社群連結與致謝資訊。
 	no Korean font is installed on this system; the interface stays in English	此系統未安裝韓文字型；介面維持英文
+	Source In/Out is only 1 frame. Choose Entire Source to export the whole sequence.	來源入點/出點僅有 1 影格。請選擇“整個來源”以匯出整個序列。
+	When enabled, GIF transparency is on/off: alpha below 128 is transparent; 128 and above is opaque.	啟用後，GIF 透明度為開/關模式：alpha 低於 128 為透明；128 及以上為不透明。
+	{frames} frames ({seconds} s)	{frames} 影格（{seconds} 秒）
+	{name} already exists, so nothing was exported. To replace it, choose it in the save dialog.	{name} 已存在，因此未匯出任何內容。要替換它，請在儲存對話框中選擇它。
+	Open Presets Folder	開啟預設資料夾
+	Scan Presets Folder	掃描預設資料夾
+	From preset file:	來自預設檔案：
+	No presets folder: the app has no data directory	無預設資料夾：應用程式沒有數據目錄
+	Imported {n} preset(s)	已匯入 {n} 個預設
+	Imported {n} preset(s); {skipped} skipped	已匯入 {n} 個預設；已跳過 {skipped} 個
+	Imported {n} preset(s); {warnings} with unsupported parameters	已匯入 {n} 個預設；{warnings} 個含不支援的參數
+	Imported {n} preset(s); {skipped} skipped, {warnings} with unsupported parameters	已匯入 {n} 個預設；已跳過 {skipped} 個，{warnings} 個含不支援的參數
+	Imported {n} preset(s); not imported: {error}	已匯入 {n} 個預設；未匯入：{error}
+	Preset library updated: {imported} loaded, {removed} removed	預設庫已更新：已加載 {imported} 個，已移除 {removed} 個
+	Preset library updated	預設庫已更新
+	Preset library is up to date	預設庫已是最新
+
+# Export: H.264 High 10 and all-intra (#1221).
+	High 10	High 10
+	10-bit color	10 位元色彩
+	All Intra	全影格內
+	Every frame a keyframe (edit-friendly, larger files)	每一影格都是關鍵影格（便於剪輯，檔案更大）
+	H.264 High 10 Master	H.264 High 10 母版
+	H.264 High 10 Intra	H.264 High 10 Intra
+	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master	H.264 High 10（10 位元 4:2:0，採用序列的尺寸），恆定品質 CRF 16，AAC 320 kbps；10 位元母版
+	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate	H.264 High 10 Intra（10 位元 4:2:0，每一影格都是關鍵影格），CRF 12，AAC 320 kbps；便於剪輯的中間檔案
+
+# Advanced Rate Control (CQP, multipass, AQ, lookahead)
+	CQP (constant quantizer)	CQP（恆定畫品質化）
+	Lookahead	預分析
+	Multipass	多遍處理
+	Quantizer (QP)	量化參數 (QP)
+	Spatial AQ	空間自適應量化 (AQ)
+	Enable hardware two-pass / multipass rate control	啟用硬體雙遍/多遍位元率控制
+	Enable spatial adaptive quantization	啟用空間自適應量化
+	Enable lookahead frame analysis	啟用前向預測影格分析
 	List Color Grading Presets	列出色彩分級預設集
 	Apply Color Grading Preset	套用色彩分級預設集
 	Color Grading Preset Thumbnails	色彩分級預設集縮圖
@@ -3602,3 +3801,9 @@
 	Color Grading Section	色彩分級區段
 	Read Video Scopes	讀取視訊示波器
 audio.volume	Level	音量
+
+# Export: AV1 presets
+	AV1 1080p Full HD	AV1 1080p 高畫質
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K 超高畫質
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080，VBR 1 次，目標 14 Mbps，AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160，VBR 1 次，目標 35 Mbps，AAC 320 kbps
