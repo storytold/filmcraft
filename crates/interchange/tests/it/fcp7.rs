@@ -429,6 +429,17 @@ fn color_grading_tone_curves_through_xml() {
         let q = imp.project.sequence(only_seq(&imp)).unwrap();
         let grade = q.video_tracks[0].items[0].effects.iter().find(|e| e.effect == "lumetri").expect("the grade comes back");
         assert_eq!(grade.param("reference_tone").and_then(|p| p.value.as_bool()), Some(true), "{format:?}: read without the reference's curves");
+        for track in [false, true] {
+            let mut muted = p.clone();
+            let video = &mut muted.sequence_mut(s).unwrap().video_tracks[0];
+            if track {
+                video.enabled = false;
+            } else {
+                video.items[0].enabled = false;
+            }
+            let (_, rep) = export(&muted, s, format, &ExportOptions::default()).unwrap();
+            assert!(!warns(&rep), "{format:?}: a disabled track or clip warns: {rep}");
+        }
         set_grade(&mut p, false);
         let (_, rep) = export(&p, s, format, &ExportOptions::default()).unwrap();
         assert!(!warns(&rep), "{format:?}: a new grade warns: {rep}");

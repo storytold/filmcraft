@@ -1120,7 +1120,7 @@ fn warn_older_tone_curves(project: &shared::Project, report: &mut crate::Report)
         })
     };
     let older = project.items.values().filter_map(|item| if let shared::ItemKind::Sequence(seq) = &item.kind { Some(seq) } else { None }).any(|seq| {
-        seq.video_tracks.iter().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| {
+        seq.video_tracks.iter().filter(|t| t.enabled).flat_map(|t| &t.items).filter(|it| it.enabled).flat_map(|it| &it.effects).any(|e| {
             e.enabled
                 && film::effect::has_reference_tone(&e.effect)
                 && !matches!(e.params.get(film::effect::REFERENCE_TONE).map(|p| &p.value), Some(shared::ParamValue::Bool(true)))

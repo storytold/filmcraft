@@ -641,10 +641,7 @@ fn lumetri_tone(c0: vec3<f32>) -> vec3<f32> {
     // whites and blacks: each channel
     let w = u.p2.w;
     let b = u.p3.x;
-    var q = v * w;
-    if w > 1.0 {
-        q = min(q, vec3(1.0));
-    }
+    let q = min(min(v, vec3(1.0)) * w, vec3(1.0));
     var l = vec3(tone_light_x(q.x), tone_light_x(q.y), tone_light_x(q.z));
     if b >= 0.0 {
         l = l + b * (vec3(1.0) - l);
@@ -652,6 +649,12 @@ fn lumetri_tone(c0: vec3<f32>) -> vec3<f32> {
         // crushing stops at black; a negative channel passes through
         let cr = max((l + vec3(b)) / (1.0 + b), vec3(0.0));
         l = vec3(select(cr.x, l.x, l.x < 0.0), select(cr.y, l.y, l.y < 0.0), select(cr.z, l.z, l.z < 0.0));
+    }
+    // Restore signal above white unless a positive Whites adjustment clipped it.
+    if w <= 1.0 && any(v > vec3(1.0)) {
+        let signal = vec3(tone_signal(l.x), tone_signal(l.y), tone_signal(l.z));
+        let restored = signal + max(v - vec3(1.0), vec3(0.0));
+        l = select(l, vec3(tone_light(restored.x), tone_light(restored.y), tone_light(restored.z)), v > vec3(1.0));
     }
     // faded film: on luminance
     let lift = u.p3.y;

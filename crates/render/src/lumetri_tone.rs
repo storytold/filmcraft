@@ -217,16 +217,18 @@ impl Tone {
         // whites and blacks: each channel
         let b = self.blacks;
         let l = v.map(|q| {
-            let q = q * self.whites;
-            let l = light_x(if self.whites > 1.0 { q.min(1.0) } else { q });
+            // Only a positive Whites adjustment clips the excess signal above white.
+            let excess = if self.whites > 1.0 { 0.0 } else { (q - 1.0).max(0.0) };
+            let l = light_x((q.min(1.0) * self.whites).min(1.0));
             // crushing stops at black; a negative channel passes through
-            if b >= 0.0 {
+            let graded = if b >= 0.0 {
                 l + b * (1.0 - l)
             } else if l < 0.0 {
                 l
             } else {
                 ((l + b) / (1.0 + b)).max(0.0)
-            }
+            };
+            if excess > 0.0 { light(signal(graded) + excess) } else { graded }
         });
         // faded film: on luminance, a lift added in display light, a fall as a scale
         let [lift, lift_p, fall, fall_p] = self.faded;
@@ -355,6 +357,17 @@ mod tests {
         let undershoot = tone.apply([-0.02, 0.0, 0.0]);
         assert!((undershoot[1] - black[1]).abs() < 1e-5);
         assert!(undershoot[0] < black[0]);
+    }
+
+    #[test]
+    fn whites_and_blacks_keep_excess_except_when_raising_whites() {
+        for (whites, blacks) in [(-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (-1.0, 1.0)] {
+            let tone = super::Tone::new(0.0, 0.0, 0.0, 0.0, whites, blacks, 0.0);
+            let white = tone.apply(grey(1.0))[0];
+            assert!((tone.apply(grey(1.2))[0] - white - 0.2).abs() < 1e-5);
+        }
+        let clip = super::Tone::new(0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+        assert_eq!(clip.apply(grey(1.2)), grey(1.0));
     }
 
     #[test]
