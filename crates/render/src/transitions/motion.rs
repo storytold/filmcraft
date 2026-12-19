@@ -3,7 +3,10 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use super::cards::{Card, V3, eye, focal_for};
-use super::{Tx, bell, ease_in, ease_in_out, ease_out, hash, line_frame, mix, mix_frames, over, paint, scale4, shutter, smoothstep, temporal, zoom_frame};
+use super::{
+    Tx, bell, ease_in, ease_in_out, ease_out, hash, line_frame, mix, mix_frames, over, paint, peak_travel, push_shutter, sample_times, samples_for, scale4,
+    shutter, shutter_along, smoothstep, temporal, zoom_frame,
+};
 use crate::image::Image;
 
 /// One textured card in a 3D scene.
@@ -85,7 +88,43 @@ fn cross(a: V3, b: V3) -> V3 {
 }
 
 /// Render a card scene built for each motion-blur time sample.
+///
+/// With a real shutter (`Tx::frames`) the sample count is the distance the fastest card corner
+/// moves on screen while the shutter is open.
 fn scene<'a>(t: &Tx<'a>, focal: f32, blur: (f32, usize), build: impl Fn(f32) -> Vec<Layer<'a>> + Sync) -> Image {
+    let (sh, n) = blur;
+    let n = if t.frames.is_some() && sh > 0.0 && n > 1 { corner_travel(t, focal, sh, &build).map_or(n, samples_for) } else { n };
+    scene_sampled(t, focal, (sh, n), build)
+}
+
+/// The pixels a card corner moves on screen over the shutter, at the speed of the fastest one ([`peak_travel`]).
+/// `None` where the scene changes its cards in between or a corner passes behind the eye.
+fn corner_travel<'a>(t: &Tx<'a>, focal: f32, sh: f32, build: &impl Fn(f32) -> Vec<Layer<'a>>) -> Option<f32> {
+    let e = eye(t.wf, t.hf, focal);
+    let on_screen = |l: &Layer, lx: f32, ly: f32| -> Option<(f32, f32)> {
+        let c = l.card;
+        let world = [c.origin[0] + lx * c.ex[0] + ly * c.ey[0], c.origin[1] + lx * c.ex[1] + ly * c.ey[1], c.origin[2] + lx * c.ex[2] + ly * c.ey[2]];
+        let depth = world[2] - e[2];
+        if depth <= 1e-3 {
+            return None;
+        }
+        let k = -e[2] / depth;
+        Some((e[0] + (world[0] - e[0]) * k, e[1] + (world[1] - e[1]) * k))
+    };
+    // the same corners all through: the ones the frame's own time has
+    let clips: Vec<[f32; 4]> = build(t.p).iter().map(|l| l.clip).collect();
+    peak_travel(|k| {
+        let layers = build((t.p + (k - 0.5) * sh).clamp(0.0, 1.0));
+        if layers.len() != clips.len() {
+            return None;
+        }
+        let corners = layers.iter().zip(&clips).flat_map(|(l, c)| [(c[0], c[1]), (c[2], c[1]), (c[0], c[3]), (c[2], c[3])].map(|(x, y)| on_screen(l, x, y)));
+        corners.collect()
+    })
+}
+
+/// Render a card scene as the mean of `n` samples spread over `sh` of the transition.
+fn scene_sampled<'a>(t: &Tx<'a>, focal: f32, blur: (f32, usize), build: impl Fn(f32) -> Vec<Layer<'a>> + Sync) -> Image {
     let (sh, n) = blur;
     let qs: Vec<f32> = if n <= 1 || sh <= 0.0 { vec![t.p] } else { (0..n).map(|i| (t.p + (i as f32 / (n - 1) as f32 - 0.5) * sh).clamp(0.0, 1.0)).collect() };
     let scenes: Vec<Vec<Layer>> = qs.iter().map(|&q| build(q)).collect();
@@ -101,6 +140,131 @@ fn scene<'a>(t: &Tx<'a>, focal: f32, blur: (f32, usize), build: impl Fn(f32) -> 
         }
         scale4(acc, inv)
     })
+}
+
+/// How Block Motion cuts the frame into lanes of blocks that leave along the direction, one after the other.
+struct Blocks {
+    /// Whether the blocks go along x.
+    horiz: bool,
+    /// The way they go along it, 1 or −1.
+    sgn: f32,
+    lanes: usize,
+    /// Blocks in a lane.
+    cells: usize,
+    /// The frame's extent along the direction, and across it.
+    len_al: f32,
+    len_ac: f32,
+}
+
+fn blocks(t: &Tx) -> Blocks {
+    let (dx, dy) = t.dir();
+    let horiz = dx != 0.0;
+    let cols = t.num("blocks").round().clamp(2.0, 32.0);
+    let rows = (cols * t.hf / t.wf).round().clamp(1.0, 32.0);
+    let (lanes, cells) = if horiz { (rows, cols) } else { (cols, rows) };
+    let (len_al, len_ac) = if horiz { (t.wf, t.hf) } else { (t.hf, t.wf) };
+    Blocks { horiz, sgn: if horiz { dx } else { dy }, lanes: lanes as usize, cells: cells as usize, len_al, len_ac }
+}
+
+impl Blocks {
+    /// How far block `ci` of `lane` is along its way across the frame at progress `q`, 0 to 1. The leading blocks
+    /// (towards the exit side) leave first.
+    fn eased(&self, ci: usize, lane: usize, q: f32) -> f32 {
+        let order = if self.sgn > 0.0 { (self.cells as i32 - 1 - ci as i32) as f32 } else { ci as f32 } / self.cells as f32;
+        let delay = 0.6 * (0.6 * order + 0.4 * hash(ci as i32, lane as i32, 17));
+        ease_in_out(((q - delay) / (1.0 - 0.6)).clamp(0.0, 1.0))
+    }
+}
+
+/// Block Motion's blur: with a real shutter the fastest block sets the samples. Without one a few, as before.
+pub(super) fn block_motion_blur(t: &Tx) -> (f32, usize) {
+    if t.frames.is_none() {
+        let (sh, n) = shutter(t, 0.08);
+        return (sh, n.min(4));
+    }
+    let g = blocks(t);
+    shutter_along(t, 0.08, |q| {
+        let mut at = Vec::with_capacity(g.lanes * g.cells);
+        for lane in 0..g.lanes {
+            at.extend((0..g.cells).map(|ci| (g.len_al * g.eased(ci, lane, q), 0.0)));
+        }
+        at
+    })
+}
+
+/// Where Motion Camera has its pictures at progress `q`: the zoom and the turn, in radians, of A and of B. A pushes
+/// in and turns; B arrives from the same push, settling to rest.
+fn motion_camera_at(zoom: f32, rot: f32, q: f32) -> [(f32, f32); 2] {
+    [(1.0 + zoom * ease_in(q.min(0.7) / 0.7), rot * ease_in(q)), (1.0 + zoom * (1.0 - ease_out(((q - 0.3) / 0.7).clamp(0.0, 1.0))), -rot * (1.0 - ease_out(q)))]
+}
+
+/// Motion Camera's blur with a real shutter: the samples of the way the corners of its two pictures go. Without one
+/// it is a zoom blur of each picture, not a shutter.
+pub(super) fn motion_camera_blur(t: &Tx) -> (f32, usize) {
+    if t.frames.is_none() {
+        return (0.0, 1);
+    }
+    let (zoom, rot) = (t.frac("zoom"), t.num("rotation").to_radians());
+    let (cx, cy) = (t.wf / 2.0, t.hf / 2.0);
+    shutter_along(t, 0.0, |q| {
+        let corners = |(z, r): (f32, f32)| {
+            let (s, c) = r.sin_cos();
+            [(-cx, -cy), (cx, -cy), (-cx, cy), (cx, cy)].map(|(x, y)| (z * (x * c - y * s), z * (x * s + y * c)))
+        };
+        motion_camera_at(zoom, rot, q).into_iter().flat_map(corners).collect()
+    })
+}
+
+/// Film Roll's blur: the strip moves one picture and one gap along the direction.
+pub(super) fn film_roll_blur(t: &Tx) -> (f32, usize) {
+    let step = t.travel() + t.px("gap");
+    shutter_along(t, 0.1, |q| vec![(step * ease_in_out(q), 0.0)])
+}
+
+/// How Slice cuts the frame: the band count, the direction the bands slide along (`ax`, `ay`),
+/// the axis across them (`px_`, `py_`) with the frame's extent on it (`lo`, `span`), and how far a
+/// band slides.
+struct Slices {
+    n: f32,
+    ax: f32,
+    ay: f32,
+    px_: f32,
+    py_: f32,
+    lo: f32,
+    span: f32,
+    dist: f32,
+}
+
+fn slices(t: &Tx) -> Slices {
+    let (w, h) = (t.wf, t.hf);
+    let n = t.num("slices").round().clamp(1.0, 64.0);
+    let ang = t.num("angle").to_radians();
+    let (ax, ay) = (ang.cos(), ang.sin()); // slice direction (they slide along this)
+    let (px_, py_) = (-ay, ax); // across
+    let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)];
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    for (cx, cy) in corners {
+        let v = cx * px_ + cy * py_;
+        lo = lo.min(v);
+        hi = hi.max(v);
+    }
+    let span = (hi - lo).max(1.0);
+    let dist = w.abs() * ax.abs() + h * ay.abs() + span * 0.2;
+    Slices { n, ax, ay, px_, py_, lo, span, dist }
+}
+
+/// How far band `i` of `n` has slid at progress `q`: neighbours leave to opposite sides, one after
+/// the other.
+fn slice_slide(n: f32, dist: f32, i: f32, q: f32) -> f32 {
+    let sign = if (i as i32) % 2 == 0 { 1.0 } else { -1.0 };
+    let qi = ((q - 0.3 * i / n.max(1.0)) / 0.7).clamp(0.0, 1.0);
+    sign * dist * ease_in(qi)
+}
+
+/// Slice's blur: the fastest band sets the samples.
+pub(super) fn slice_blur(t: &Tx) -> (f32, usize) {
+    let s = slices(t);
+    shutter_along(t, 0.08, |q| (0..s.n as usize).map(|i| (slice_slide(s.n, s.dist, i as f32, q), 0.0)).collect())
 }
 
 fn center3(t: &Tx) -> V3 {
@@ -187,7 +351,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
     let far = focal_for(w, h, 0.0);
     Some(match id {
         // ---------------- Slide ----------------
-        "push" => scene(t, far, shutter(t, 0.12), |q| {
+        "push" => scene_sampled(t, far, push_shutter(t.e, t.p, t.frames, w, h), |q| {
             let e = ease_in_out(q);
             vec![
                 Layer::new(Card::flat().translate([dx * travel * e, dy * travel * e, 0.0]), t.a),
@@ -265,7 +429,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let gap = t.px("gap");
             let gcol = t.color("gap_color");
             let step = travel + gap;
-            let (sh, n) = shutter(t, 0.1);
+            let (sh, n) = film_roll_blur(t);
             let inside = move |u: f32, v: f32| u >= 0.0 && v >= 0.0 && u < w && v < h;
             paint(t.w, t.h, |x, y| {
                 temporal(x, y, t.p, sh, n, &|x, y, q| {
@@ -312,46 +476,55 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         }
         // ---------------- Animation ----------------
         "block_motion" => {
-            let cols = t.num("blocks").round().clamp(2.0, 32.0);
-            let rows = (cols * h / w).round().clamp(1.0, 32.0);
-            let (lanes, cells) = if horiz { (rows, cols) } else { (cols, rows) };
-            let (sh, n) = shutter(t, 0.08);
-            let n = n.min(4);
-            let seed = 17;
+            let g = blocks(t);
+            let (sh, n) = block_motion_blur(t);
+            let times = sample_times(t.p, sh, n);
+            // where every block is at every sample, worked out once and not at each pixel
+            let mut eased = Vec::with_capacity(times.len() * g.lanes * g.cells);
+            for &q in &times {
+                for lane in 0..g.lanes {
+                    eased.extend((0..g.cells).map(|ci| g.eased(ci, lane, q)));
+                }
+            }
+            let cell_len = g.len_al / g.cells as f32;
             paint(t.w, t.h, |x, y| {
-                temporal(x, y, t.p, sh, n, &|x, y, q| {
-                    let (along, across, len_al, len_ac) = if horiz { (x, y, w, h) } else { (y, x, h, w) };
-                    let sgn = if horiz { dx } else { dy };
-                    let lane = (across / len_ac * lanes).floor().clamp(0.0, lanes - 1.0);
-                    let cell_len = len_al / cells;
+                let (along, across) = if g.horiz { (x, y) } else { (y, x) };
+                let lane = (across / g.len_ac * g.lanes as f32).floor().clamp(0.0, g.lanes as f32 - 1.0) as usize;
+                let at = |sample: usize| {
                     let mut col = [0.0f32; 4];
                     let mut got_a = false;
                     let mut got_b = [0.0f32; 4];
                     let mut has_b = false;
-                    for ci in 0..cells as i32 {
-                        // leading blocks (towards the exit side) leave first
-                        let order = if sgn > 0.0 { (cells as i32 - 1 - ci) as f32 } else { ci as f32 } / cells;
-                        let delay = 0.6 * (0.6 * order + 0.4 * hash(ci, lane as i32, seed));
-                        let qi = ((q - delay) / (1.0 - 0.6)).clamp(0.0, 1.0);
-                        let e = ease_in_out(qi);
-                        let off_a = sgn * len_al * e;
-                        let off_b = sgn * len_al * (e - 1.0);
+                    for (ci, &e) in eased[(sample * g.lanes + lane) * g.cells..][..g.cells].iter().enumerate() {
+                        let off_a = g.sgn * g.len_al * e;
+                        let off_b = g.sgn * g.len_al * (e - 1.0);
                         let (lo, hi) = (ci as f32 * cell_len, (ci + 1) as f32 * cell_len);
                         let pa = along - off_a;
                         if !got_a && pa >= lo && pa < hi {
-                            let (sx, sy) = if horiz { (pa, y) } else { (x, pa) };
+                            let (sx, sy) = if g.horiz { (pa, y) } else { (x, pa) };
                             col = t.sac(sx, sy);
                             got_a = true;
                         }
                         let pb = along - off_b;
                         if !has_b && pb >= lo && pb < hi {
-                            let (sx, sy) = if horiz { (pb, y) } else { (x, pb) };
+                            let (sx, sy) = if g.horiz { (pb, y) } else { (x, pb) };
                             got_b = t.sbc(sx, sy);
                             has_b = true;
                         }
                     }
                     if got_a { over(got_b, col) } else { got_b }
-                })
+                };
+                if times.len() == 1 {
+                    return at(0);
+                }
+                let mut acc = [0.0; 4];
+                for sample in 0..times.len() {
+                    let c = at(sample);
+                    for k in 0..4 {
+                        acc[k] += c[k];
+                    }
+                }
+                scale4(acc, 1.0 / times.len() as f32)
             })
         }
         "flip_motion" | "spin_3d" => {
@@ -568,26 +741,12 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
         }
         "page_peel" => page_peel(t),
         "slice" => {
-            let n = t.num("slices").round().clamp(1.0, 64.0);
-            let ang = t.num("angle").to_radians();
-            let (ax, ay) = (ang.cos(), ang.sin()); // slice direction (they slide along this)
-            let (px_, py_) = (-ay, ax); // across
-            let corners = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)];
-            let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
-            for (cx, cy) in corners {
-                let v = cx * px_ + cy * py_;
-                lo = lo.min(v);
-                hi = hi.max(v);
-            }
-            let span = (hi - lo).max(1.0);
-            let dist = w.abs() * ax.abs() + h * ay.abs() + span * 0.2;
-            let (sh, ns) = shutter(t, 0.08);
+            let Slices { n, ax, ay, px_, py_, lo, span, dist } = slices(t);
+            let (sh, ns) = slice_blur(t);
             paint(t.w, t.h, |x, y| {
                 temporal(x, y, t.p, sh, ns, &|x, y, q| {
                     let i = (((x * px_ + y * py_) - lo) / span * n).floor().clamp(0.0, n - 1.0);
-                    let sign = if (i as i32) % 2 == 0 { 1.0 } else { -1.0 };
-                    let qi = ((q - 0.3 * i / n.max(1.0)) / 0.7).clamp(0.0, 1.0);
-                    let off = sign * dist * ease_in(qi);
+                    let off = slice_slide(n, dist, i, q);
                     let (sx, sy) = (x - ax * off, y - ay * off);
                     let zb = 1.0 + 0.05 * (1.0 - q);
                     let b = t.sbc((x - w / 2.0) / zb + w / 2.0, (y - h / 2.0) / zb + h / 2.0);
@@ -639,22 +798,50 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let rest = 1.0 - duration;
             let start = rest * position;
             let end = if duration == 0.0 { start } else { 1.0 - rest * (1.0 - position) };
-            let k = smoothstep(start, end, p);
-            // A pushes in and turns; B arrives from the same push, settling to rest
-            let (za, ra) = (1.0 + zoom * ease_in(p.min(0.7) / 0.7), rot * ease_in(p));
-            let (zb, rb) = (1.0 + zoom * (1.0 - ease_out(((p - 0.3) / 0.7).clamp(0.0, 1.0))), -rot * (1.0 - ease_out(p)));
-            let blur = mb * bell(p) * 0.35;
-            let n = super::taps(blur * w * 0.3);
-            let sample = |img: &Image, z: f32, r: f32| {
-                let (s, co) = (-r).sin_cos();
-                zoom_frame(img, w / 2.0, h / 2.0, blur, n, |x, y| {
-                    let (ux, uy) = ((x - w / 2.0) / z, (y - h / 2.0) / z);
-                    (ux * co - uy * s + w / 2.0, ux * s + uy * co + h / 2.0)
-                })
+            // how far B has replaced A at time `q`
+            let dissolve = |q: f32| smoothstep(start, end, q);
+            // the picture `img` pushed in by `z` and turned by the angle of sine `s` and cosine `co`, at (x, y)
+            let pushed = |img: &Image, (z, s, co): (f32, f32, f32), x: f32, y: f32| {
+                let (ux, uy) = ((x - w / 2.0) / z, (y - h / 2.0) / z);
+                img.sample_bilinear_clamped(ux * co - uy * s + w / 2.0, ux * s + uy * co + h / 2.0)
             };
-            let a = (k < 1.0).then(|| sample(t.a, za, ra));
-            let b = (k > 0.0).then(|| sample(t.b, zb, rb));
-            mix_frames(t.w, t.h, a, b, k)
+            let turned = |(z, r): (f32, f32)| {
+                let (s, co) = (-r).sin_cos();
+                (z, s, co)
+            };
+            let (sh, n) = motion_camera_blur(t);
+            if n > 1 {
+                // a real shutter: the push and the turn as they are at each sample, and no blur of its own
+                let cameras: Vec<_> = sample_times(p, sh, n).into_iter().map(|q| (motion_camera_at(zoom, rot, q).map(turned), dissolve(q))).collect();
+                paint(t.w, t.h, |x, y| {
+                    let mut acc = [0.0; 4];
+                    for &([a, b], k) in &cameras {
+                        let a = if k < 1.0 { pushed(t.a, a, x, y) } else { [0.0; 4] };
+                        let b = if k > 0.0 { pushed(t.b, b, x, y) } else { [0.0; 4] };
+                        let c = mix(a, b, k);
+                        for i in 0..4 {
+                            acc[i] += c[i];
+                        }
+                    }
+                    scale4(acc, 1.0 / cameras.len() as f32)
+                })
+            } else {
+                let k = dissolve(p);
+                let [(za, ra), (zb, rb)] = motion_camera_at(zoom, rot, p);
+                // without the transition's length, a zoom blur of each picture that is a share of the transition
+                let blur = if t.frames.is_some() { 0.0 } else { mb * bell(p) * 0.35 };
+                let n = super::taps(blur * w * 0.3);
+                let sample = |img: &Image, z: f32, r: f32| {
+                    let (s, co) = (-r).sin_cos();
+                    zoom_frame(img, w / 2.0, h / 2.0, blur, n, |x, y| {
+                        let (ux, uy) = ((x - w / 2.0) / z, (y - h / 2.0) / z);
+                        (ux * co - uy * s + w / 2.0, ux * s + uy * co + h / 2.0)
+                    })
+                };
+                let a = (k < 1.0).then(|| sample(t.a, za, ra));
+                let b = (k > 0.0).then(|| sample(t.b, zb, rb));
+                mix_frames(t.w, t.h, a, b, k)
+            }
         }
         "motion_tween" => {
             let s = t.frac("scale");

@@ -50,7 +50,7 @@ impl TransitionStage {
         inputs: [&wgpu::TextureView; 2],
         size: (u32, u32),
         effect: &EffectInstance,
-        (progress, scale): (f32, f32),
+        (progress, scale, frames): (f32, f32, Option<f32>),
     ) {
         let progress = if progress.is_finite() { progress.clamp(0.0, 1.0) } else { 0.0 };
         let values = if effect.effect == "halftone_wipe" {
@@ -62,9 +62,8 @@ impl TransitionStage {
                 Some(ParamValue::Choice(v)) => *v,
                 _ => 0,
             };
-            let blur = effect.f64_at("motion_blur", Default::default()) as f32;
-            let blur = if blur.is_finite() { (blur / 100.0).clamp(0.0, 1.0) } else { 0.0 };
-            [size.0 as f32, size.1 as f32, progress, 0.0, direction as f32, blur, 0.0, 0.0]
+            let (shutter, samples) = filmcraft_render::transitions::push_shutter(effect, progress, frames, size.0 as f32, size.1 as f32);
+            [size.0 as f32, size.1 as f32, progress, 0.0, direction as f32, 0.0, shutter, samples as f32]
         };
         // Each draw submits before the next write, so queue order protects the shared buffer.
         queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&values.map(f32::to_le_bytes)));

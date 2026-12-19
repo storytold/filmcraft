@@ -2430,3 +2430,224 @@ fn saved_camera_blur_and_edge_feather_without_the_field_keep_their_old_zero() {
         assert!(max_diff(&run(id, &fresh, &img, &cx()), &img) > 1e-3, "{id}: a new instance changes the picture");
     }
 }
+
+/// A Transform that slides a 256×32 picture 64 px a frame at 24 fps, at the end of frame 1, and
+/// the picture: a white column one pixel wide on black.
+fn sliding_transform() -> (EffectInstance, Image, FxCtx<'static>) {
+    let mut e = inst("transform");
+    let at = |seconds: f64, x: f64| {
+        let mut k = Keyframe::new(Tick::from_seconds_f64(seconds), ParamValue::Vec2(filmcraft_geom::Vec2::new(x, 16.0)));
+        k.interp = Interpolation::Linear;
+        k
+    };
+    e.params.insert(
+        "position".into(),
+        Param { value: ParamValue::Vec2(filmcraft_geom::Vec2::new(128.0, 16.0)), keyframes: vec![at(0.0, 128.0), at(1.0, 128.0 + 64.0 * 24.0)] },
+    );
+    let mut img = Image::new(256, 32);
+    for y in 0..32 {
+        for x in 0..256 {
+            let v = if x == 64 { 1.0 } else { 0.0 };
+            img.px[(y * 256 + x) * 4..(y * 256 + x) * 4 + 4].copy_from_slice(&[v, v, v, 1.0]);
+        }
+    }
+    let cx = FxCtx { t: Tick::from_seconds_f64(1.0 / 24.0), seconds: 1.0 / 24.0, ..cx() };
+    (e, img, cx)
+}
+
+#[test]
+fn transform_shutter_draws_one_smear() {
+    // 64 px a frame and a 180° shutter: the column smears over 32 px, as one streak.
+    let (mut e, img, cx) = sliding_transform();
+    set(&mut e, "shutter_override", ParamValue::Bool(true));
+    setf(&mut e, "shutter_angle", 180.0);
+    let out = run("transform", &e, &img, &cx);
+    let lit: Vec<usize> = (0..out.w).filter(|&x| out.get(x, 16)[0] > 0.004).collect();
+    let (first, last) = (lit[0], lit[lit.len() - 1]);
+    assert!((31..=35).contains(&(last - first + 1)), "the smear spans {first}..={last}");
+    let inner: Vec<f32> = (first + 2..=last - 2).map(|x| out.get(x, 16)[0]).collect();
+    let mean = inner.iter().sum::<f32>() / inner.len() as f32;
+    let darkest = inner.iter().copied().fold(f32::INFINITY, f32::min);
+    assert!(darkest > mean * 0.5, "gaps inside the smear: darkest {darkest}, mean {mean}");
+}
+
+/// [`sliding_transform`] standing still, with a 360° shutter, at 1/24 s, and `param` at `values` at shutter open, the
+/// frame's time and shutter close.
+fn held_transform(param: &str, values: [f64; 3]) -> (EffectInstance, Image, FxCtx<'static>) {
+    let (mut e, img, cx) = sliding_transform();
+    e.params.get_mut("position").unwrap().keyframes.clear();
+    set(&mut e, "shutter_override", ParamValue::Bool(true));
+    setf(&mut e, "shutter_angle", 360.0);
+    let keyframes = [1.0, 2.0, 3.0].into_iter().zip(values).map(|(k, v)| {
+        let mut key = Keyframe::new(Tick::from_seconds_f64(k / 48.0), ParamValue::Float(v));
+        key.interp = Interpolation::Linear;
+        key
+    });
+    e.params.insert(param.into(), Param { value: ParamValue::Float(values[1]), keyframes: keyframes.collect() });
+    (e, img, cx)
+}
+
+#[test]
+fn transform_shutter_blurs_whole_turns() {
+    // Open, middle and close look the same: only what lies between them shows the turn.
+    let (e, img, cx) = held_transform("rotation", [0.0, 360.0, 720.0]);
+    let out = run("transform", &e, &img, &cx);
+    let (column, beside) = (out.get(64, 2)[0], out.get(128, 2)[0]);
+    assert!(column < 0.2, "the column is smeared around, not sharp: {column} (middle of the frame {beside})");
+}
+
+#[test]
+fn transform_shutter_sees_a_move_between_its_probes() {
+    // The picture jumps 32 px aside and back within an eighth of the shutter.
+    let (mut e, img, cx) = sliding_transform();
+    set(&mut e, "shutter_override", ParamValue::Bool(true));
+    setf(&mut e, "shutter_angle", 360.0);
+    let key = |seconds: f64, x: f64| {
+        let mut k = Keyframe::new(Tick::from_seconds_f64(seconds), ParamValue::Vec2(filmcraft_geom::Vec2::new(x, 16.0)));
+        k.interp = Interpolation::Linear;
+        k
+    };
+    e.params.get_mut("position").unwrap().keyframes = vec![key(5.0 / 192.0, 128.0), key(1.0 / 36.0, 160.0), key(1.0 / 32.0, 128.0)];
+    let out = run("transform", &e, &img, &cx);
+    let aside: f32 = (70..96).map(|x| out.get(x, 16)[0]).sum();
+    assert!(aside > 0.05, "the move aside leaves a trace: {aside}");
+}
+
+#[test]
+fn transform_shutter_averages_a_changing_opacity() {
+    let (e, img, cx) = held_transform("opacity", [0.0, 100.0, 0.0]);
+    let lit = run("transform", &e, &img, &cx).get(64, 16)[0];
+    assert!((0.35..0.6).contains(&lit), "the mean of 0 to 100 to 0 %, not the 100 % in the middle: {lit}");
+}
+
+#[test]
+fn transform_shutter_without_movement_stays_sharp() {
+    let (mut e, img, cx) = sliding_transform();
+    e.params.get_mut("position").unwrap().keyframes.clear();
+    let sharp = run("transform", &e, &img, &cx);
+    set(&mut e, "shutter_override", ParamValue::Bool(true));
+    setf(&mut e, "shutter_angle", 360.0);
+    assert_eq!(run("transform", &e, &img, &cx).px, sharp.px);
+}
+
+#[test]
+fn transform_shutter_takes_the_samples_of_its_speed_however_its_keyframes_cut_it() {
+    // 64 px a frame and a 360° shutter: 64 px of smear at an even speed.
+    let (mut e, img, cx) = sliding_transform();
+    set(&mut e, "shutter_override", ParamValue::Bool(true));
+    setf(&mut e, "shutter_angle", 360.0);
+    assert_eq!(distort::transform_samples(&img, &e, &cx), 65);
+    // keyframes of another value, 64 a shutter: the pieces between them are shorter, the speed is the same
+    let opacity = (0..=96).map(|i| Keyframe::new(Tick::from_seconds_f64(f64::from(i) / (64.0 * 24.0)), ParamValue::Float(100.0)));
+    e.params.insert("opacity".into(), Param { value: ParamValue::Float(100.0), keyframes: opacity.collect() });
+    assert_eq!(distort::transform_samples(&img, &e, &cx), 65);
+    // and none of them makes a picture that stands still take more than one
+    e.params.get_mut("position").unwrap().keyframes.clear();
+    assert_eq!(distort::transform_samples(&img, &e, &cx), 1);
+}
+
+#[test]
+fn transform_shutter_sees_a_flash_far_shorter_than_a_frame() {
+    // opaque only in the middle of the frame, for a thousandth of the shutter
+    let flash = |param: &str, values: [ParamValue; 3]| {
+        let (mut e, img, cx) = sliding_transform();
+        e.params.get_mut("position").unwrap().keyframes.clear();
+        set(&mut e, "shutter_override", ParamValue::Bool(true));
+        setf(&mut e, "shutter_angle", 360.0);
+        let keyframes = [-5_167_969, 0, 5_167_969].into_iter().zip(values.clone()).map(|(from_frame, v)| {
+            let mut key = Keyframe::new(cx.t + Tick(from_frame), v);
+            key.interp = Interpolation::Linear;
+            key
+        });
+        e.params.insert(param.into(), Param { value: values[0].clone(), keyframes: keyframes.collect() });
+        run("transform", &e, &img, &cx).get(64, 16)[0]
+    };
+    let lit = flash("opacity", [0.0, 100.0, 0.0].map(ParamValue::Float));
+    assert!(lit < 0.2, "the picture shows at full opacity: {lit}");
+    let aside = flash("position", [128.0, 160.0, 128.0].map(|x| ParamValue::Vec2(filmcraft_geom::Vec2::new(x, 16.0))));
+    assert!(aside > 0.8, "the picture is drawn where it is only for that moment: {aside}");
+    let nudged = flash("position", [128.0, 128.49, 128.0].map(|x| ParamValue::Vec2(filmcraft_geom::Vec2::new(x, 16.0))));
+    assert!(nudged > 0.8, "the same for less than half a pixel: {nudged}");
+}
+
+/// A white column one pixel wide at `x0` on opaque black.
+fn column(w: usize, h: usize, x0: usize) -> Image {
+    let mut img = Image::new(w, h);
+    for (i, px) in img.px.chunks_mut(4).enumerate() {
+        let v = if i % w == x0 { 1.0 } else { 0.0 };
+        px.copy_from_slice(&[v, v, v, 1.0]);
+    }
+    img
+}
+
+/// The lit pixels of row `y`, where the picture's sides do not cut them: (pixels from the first to the last, the
+/// darkest and the mean of those two in from each end). A smear has no dark pixel in it, a row of copies has.
+fn smear(out: &Image, y: usize) -> Option<(usize, f32, f32)> {
+    let lit: Vec<usize> = (0..out.w).filter(|&x| out.get(x, y)[0] > 1e-4).collect();
+    let (first, last) = (*lit.first()?, *lit.last()?);
+    if first == 0 || last + 1 == out.w || last - first < 5 {
+        return None;
+    }
+    let inner: Vec<f32> = (first + 2..=last - 2).map(|x| out.get(x, y)[0]).collect();
+    Some((last - first, inner.iter().copied().fold(f32::INFINITY, f32::min), inner.iter().sum::<f32>() / inner.len() as f32))
+}
+
+#[test]
+fn move_blur_draws_one_smear() {
+    // 768 px over a clip of 24 frames is 32 px a frame: Motion Blur 50, half a frame, smears the column over 16 px.
+    let mut e = inst("move");
+    set(&mut e, "from", ParamValue::Vec2(filmcraft_geom::Vec2::new(-384.0, 0.0)));
+    set(&mut e, "to", ParamValue::Vec2(filmcraft_geom::Vec2::new(384.0, 0.0)));
+    set(&mut e, "easing", ParamValue::Choice(0));
+    setf(&mut e, "motion_blur", 50.0);
+    let env = ClipEnv { w: 256, h: 32, fps: 24.0, secs: 1.0, now: 0.5, key: 1, seq: (256, 32), pic: |_, _, _| [0.0; 3] };
+    let cx = FxCtx { seconds: 0.5, env: Some(&env), ..cx() };
+    let out = run("move", &e, &column(256, 32, 128), &cx);
+    let (length, darkest, mean) = smear(&out, 16).expect("the column stays in the picture");
+    assert!((14..=18).contains(&length), "the smear is {length} px long");
+    assert!(darkest > mean * 0.5, "gaps inside the smear: darkest {darkest}, mean {mean}");
+}
+
+/// An adjustment layer has no env: the shutter follows the sequence's frame rate, so 100 % at 60 fps is the same
+/// stretch of the shake as 50 % at 30 fps.
+#[test]
+fn camera_shake_blur_uses_the_sequence_frame_rate_without_env() {
+    let mut e = inst("camera_shake");
+    setf(&mut e, "amount", 40.0);
+    setf(&mut e, "frequency", 8.0);
+    let img = picture(64, 64);
+    let at = |blur: f64, rate: f64| {
+        let mut e = e.clone();
+        setf(&mut e, "motion_blur", blur);
+        let cx = FxCtx { t: Tick::from_seconds_f64(0.4), seconds: 0.4, frame_rate: rate, ..cx() };
+        run("camera_shake", &e, &img, &cx)
+    };
+    let (sixty, thirty) = (at(100.0, 60.0), at(50.0, 30.0));
+    assert!(max_diff(&at(100.0, 30.0), &sixty) > 1e-3, "the blur does not change with the frame rate");
+    assert!(max_diff(&sixty, &thirty) < 1e-6, "100 % at 60 fps differs from 50 % at 30 fps by {}", max_diff(&sixty, &thirty));
+}
+
+#[test]
+fn camera_shake_blur_draws_one_smear() {
+    // A hard shake goes tens of pixels in one frame: what it covers while the shutter is open is one streak.
+    let mut e = inst("camera_shake");
+    setf(&mut e, "amount", 40.0);
+    setf(&mut e, "rotation", 0.0);
+    setf(&mut e, "zoom", 0.0);
+    setf(&mut e, "frequency", 8.0);
+    setf(&mut e, "motion_blur", 100.0);
+    let img = column(256, 256, 128);
+    let mut longest = 0;
+    for frame in 0..24 {
+        let seconds = f64::from(frame) / 24.0;
+        let cx = FxCtx { t: Tick::from_seconds_f64(seconds), seconds, ..cx() };
+        let Some((length, darkest, mean)) = smear(&run("camera_shake", &e, &img, &cx), 128) else { continue };
+        // a few copies under a pixel apart leave no dark pixel between them
+        if length < 12 {
+            continue;
+        }
+        longest = longest.max(length);
+        assert!(darkest > mean * 0.1, "frame {frame}: gaps inside a smear of {length} px: darkest {darkest}, mean {mean}");
+    }
+    assert!(longest >= 12, "the shake never went far in one shutter: {longest} px at most");
+}

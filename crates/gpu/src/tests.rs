@@ -227,7 +227,8 @@ fn gpu_push_matches_cpu_with_alpha_and_surrounding_blends() {
     let mut worst = (0, 0.0f64);
     for direction in 0..4 {
         for blur in [0.0, 50.0, 100.0] {
-            for progress in [0.0, 0.25, 0.37, 0.5, 0.75, 1.0] {
+            // without a length (a share of the transition), and as a real shutter: 18 and 4 frames
+            for (progress, frames) in [0.0, 0.25, 0.37, 0.5, 0.75, 1.0].into_iter().flat_map(|p| [None, Some(18.0), Some(4.0)].map(|f| (p, f))) {
                 let mut effect = filmcraft_project::find_effect("push").unwrap().instance();
                 effect.param_mut("direction").unwrap().value = ParamValue::Choice(direction);
                 effect.param_mut("motion_blur").unwrap().value = ParamValue::Float(blur);
@@ -238,7 +239,7 @@ fn gpu_push_matches_cpu_with_alpha_and_surrounding_blends() {
                     height: h,
                     steps: vec![
                         PlanStep::Layers(vec![layer(1)]),
-                        PlanStep::Transition { inputs: [vec![layer(0)], vec![layer(1)]], effect, progress, scale: 1.0, blend: Blend::Normal },
+                        PlanStep::Transition { inputs: [vec![layer(0)], vec![layer(1)]], effect, progress, scale: 1.0, blend: Blend::Normal, frames },
                         PlanStep::Layers(vec![above]),
                     ],
                 };
@@ -252,13 +253,13 @@ fn gpu_push_matches_cpu_with_alpha_and_surrounding_blends() {
                 let mean = diffs.iter().sum::<u32>() as f64 / diffs.len() as f64;
                 worst = (worst.0.max(p99), worst.1.max(mean));
                 // Existing compositor acceptance band; moving edges included.
-                assert!(p99 <= 6 && mean < 1.5, "direction {direction}, blur {blur}, progress {progress}: p99 {p99}, mean {mean}");
+                assert!(p99 <= 6 && mean < 1.5, "direction {direction}, blur {blur}, progress {progress}, frames {frames:?}: p99 {p99}, mean {mean}");
             }
         }
     }
-    assert_eq!(c.gpu_transitions, 4 * 3 * 6);
+    assert_eq!(c.gpu_transitions, 4 * 3 * 6 * 3);
     assert_eq!(c.cpu_transitions, 0);
-    eprintln!("Push 72 cases: worst p99 {}, mean {}", worst.0, worst.1);
+    eprintln!("Push 216 cases: worst p99 {}, mean {}", worst.0, worst.1);
     let fallback = FramePlan::Composite {
         width: w,
         height: h,
@@ -268,6 +269,7 @@ fn gpu_push_matches_cpu_with_alpha_and_surrounding_blends() {
             progress: 0.37,
             scale: 1.0,
             blend: Blend::Normal,
+            frames: None,
         }],
     };
     c.composite(&fallback);
@@ -275,7 +277,7 @@ fn gpu_push_matches_cpu_with_alpha_and_surrounding_blends() {
     let expected = execute_cpu(&fallback).over_black_rgba8();
     assert!(got.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 1));
     assert_eq!(c.cpu_transitions, 1);
-    assert_eq!(c.gpu_transitions, 4 * 3 * 6);
+    assert_eq!(c.gpu_transitions, 4 * 3 * 6 * 3);
 
     // Reuse both input targets across ordered transitions; preparation advances past intervening layers.
     let transition = |progress| PlanStep::Transition {
@@ -284,6 +286,7 @@ fn gpu_push_matches_cpu_with_alpha_and_surrounding_blends() {
         progress,
         scale: 1.0,
         blend: Blend::Normal,
+        frames: None,
     };
     let mut middle = layer(0);
     middle.blend = Blend::Screen;
@@ -297,7 +300,7 @@ fn gpu_push_matches_cpu_with_alpha_and_surrounding_blends() {
     let cpu = execute_cpu(&stacked).over_black_rgba8();
     // One byte level tolerates half-float resolve rounding.
     assert!(gpu.iter().zip(cpu).all(|(a, b)| a.abs_diff(b) <= 1), "stacked transitions exceed one byte level");
-    assert_eq!(c.gpu_transitions, 4 * 3 * 6 + 2);
+    assert_eq!(c.gpu_transitions, 4 * 3 * 6 * 3 + 2);
     assert_eq!(c.cpu_transitions, 1);
 }
 

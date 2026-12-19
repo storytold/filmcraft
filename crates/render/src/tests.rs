@@ -762,3 +762,60 @@ fn in_between_frames_stay_inside_the_source_range() {
         }
     }
 }
+
+/// A Push between a red and a blue matte, `frames` long and centred on frame 48 of a 24 fps
+/// sequence 320 px wide: the number of pixels on a row that mix both, in the middle frame.
+fn push_ramp(frames: i64, through_plan: bool) -> usize {
+    let (mut p, red, _o, seq, mut map) = setup();
+    let blue_src = GeneratorSource::new(Generator::ColorMatte { color: [0.0, 0.0, 1.0, 1.0] }, 320, 180, FrameRate::FPS_24, Tick(10 * TICKS_PER_SECOND));
+    let blue = p.add_item(
+        "blue",
+        Label::Iris,
+        ItemKind::Media(Box::new(MediaClip {
+            media: MediaRef::Generator(blue_src.generator.clone()),
+            info: blue_src.info().clone(),
+            interpret: Default::default(),
+            mark_in: None,
+            mark_out: None,
+            markers: vec![],
+            offline: false,
+            proxy: None,
+            proxy_made_from: None,
+            last_read: None,
+            identity: None,
+        })),
+        None,
+    );
+    map.0.insert(blue, Arc::new(blue_src));
+    let a = place(&mut p, seq, 0, red, 0, 48);
+    let b = place(&mut p, seq, 0, blue, 48, 48);
+    let r = FrameRate::FPS_24;
+    p.sequence_mut(seq).unwrap().video_tracks[0].transitions.push(filmcraft_project::Transition {
+        id: filmcraft_project::TransitionId(999),
+        effect: filmcraft_project::find_effect("push").unwrap().instance(),
+        start: r.tick_of(48 - frames / 2),
+        duration: r.tick_of(frames),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    });
+    let img = if through_plan {
+        crate::plan::execute_cpu(&crate::plan::plan_frame(&p, seq, r.tick_of(48), RenderOptions::default(), crate::plan::DeviceCaps::ALL, &map))
+    } else {
+        render_sequence(&p, seq, r.tick_of(48), RenderOptions::default(), &map)
+    };
+    (0..img.w).filter(|&x| (0.02..0.98).contains(&img.get(x, 90)[0])).count()
+}
+
+#[test]
+fn a_push_in_a_sequence_blurs_by_its_shutter() {
+    // Motion Blur 50 % is a 180° shutter: half a frame. In the middle of an 18 frame push the
+    // frame moves three widths per transition, so the edge smears over 320 × 3 × 0.5 / 18 ≈ 26 px,
+    // and over half of that when the push takes twice as long.
+    for through_plan in [false, true] {
+        let (short, long) = (push_ramp(18, through_plan), push_ramp(36, through_plan));
+        assert!((22..=30).contains(&short), "plan {through_plan}: an 18 frame push smears {short} px");
+        assert!((10..=16).contains(&long), "plan {through_plan}: a 36 frame push smears {long} px");
+    }
+}

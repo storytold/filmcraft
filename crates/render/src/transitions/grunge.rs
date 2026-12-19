@@ -4,7 +4,7 @@
 use std::f32::consts::{PI, TAU};
 
 use super::wipe::{WipeStyle, field_wipe};
-use super::{Tx, add_light, bell, fbm, hash, mid_mix, mix, paint, shutter, smoothstep, temporal, vnoise};
+use super::{Tx, add_light, bell, fbm, hash, mid_mix, mix, paint, sample_times, scale4, shutter_along, smoothstep, vnoise};
 use crate::image::Image;
 
 /// Per-pixel A/B mix at weight `k`, both sampled (clamped) at (sx, sy).
@@ -29,6 +29,43 @@ fn split(t: &Tx, x: f32, y: f32, d: f32, k: f32) -> [f32; 4] {
     let r = ab(t, x + d, y, k);
     let b = ab(t, x - d, y, k);
     [r[0], c[1], b[2], c[3].max(r[3]).max(b[3])]
+}
+
+/// Earthquake's shake at one time: the shift, turn and zoom of the whole frame, the same for every pixel.
+struct Quake {
+    ox: f32,
+    oy: f32,
+    sn: f32,
+    cs: f32,
+    zoom: f32,
+}
+
+impl Quake {
+    /// The shake at progress `q`, in a frame `w` wide, scaled by `strength`.
+    fn at(w: f32, s: u32, shake: f32, strength: f32, q: f32) -> Self {
+        let rot = 0.04 * shake / w.max(1.0) * 10.0;
+        let e = bell(q) * strength;
+        let ox = (vnoise(q * 45.0, 0.5, s) - 0.5) * 2.0 * shake * e;
+        let oy = (vnoise(q * 45.0, 7.5, s + 1) - 0.5) * 2.0 * shake * e;
+        let r = (vnoise(q * 30.0, 3.5, s + 2) - 0.5) * rot * e;
+        let (sn, cs) = r.sin_cos();
+        Quake { ox, oy, sn, cs, zoom: 1.0 + 0.08 * e }
+    }
+
+    /// Where the pixel at `(x, y)` is read from, in a frame of `(w, h)`.
+    fn reads(&self, (w, h): (f32, f32), (x, y): (f32, f32)) -> (f32, f32) {
+        let (ux, uy) = ((x - w / 2.0) / self.zoom, (y - h / 2.0) / self.zoom);
+        (ux * self.cs - uy * self.sn + w / 2.0 - self.ox, ux * self.sn + uy * self.cs + h / 2.0 - self.oy)
+    }
+}
+
+/// Earthquake's blur: the frame's corners shake, turn and zoom the furthest.
+pub(super) fn earthquake_blur(t: &Tx) -> (f32, usize) {
+    let (size, s, shake, strength) = ((t.wf, t.hf), t.seed(), t.px("shake"), t.frac("strength").clamp(0.0, 1.0));
+    shutter_along(t, 0.03, |q| {
+        let quake = Quake::at(size.0, s, shake, strength, q);
+        [(0.0, 0.0), (size.0, 0.0), (0.0, size.1), size].map(|at| quake.reads(size, at)).to_vec()
+    })
 }
 
 pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
@@ -66,20 +103,20 @@ pub(super) fn apply(id: &str, t: &Tx, pattern: f32) -> Option<Image> {
                 return Some(paint(t.w, t.h, |x, y| ab(t, x, y, weight)));
             }
             let shake = t.px("shake");
-            let (sh, n) = shutter(t, 0.03);
-            let rot = 0.04 * shake / w.max(1.0) * 10.0;
+            let (sh, n) = earthquake_blur(t);
+            // the shake and the mix of each blur sample's time, found once and not again for every pixel
+            let times: Vec<(Quake, f32)> = sample_times(p, sh, n).into_iter().map(|q| (Quake::at(w, s, shake, strength, q), dissolve(q))).collect();
+            let share = 1.0 / times.len().max(1) as f32;
             paint(t.w, t.h, |x, y| {
-                temporal(x, y, p, sh, n, &|x, y, q| {
-                    let e = bell(q) * strength;
-                    let ox = (vnoise(q * 45.0, 0.5, s) - 0.5) * 2.0 * shake * e;
-                    let oy = (vnoise(q * 45.0, 7.5, s + 1) - 0.5) * 2.0 * shake * e;
-                    let r = (vnoise(q * 30.0, 3.5, s + 2) - 0.5) * rot * e;
-                    let zoom = 1.0 + 0.08 * e;
-                    let (sn, cs) = r.sin_cos();
-                    let (ux, uy) = ((x - w / 2.0) / zoom, (y - h / 2.0) / zoom);
-                    let (sx, sy) = (ux * cs - uy * sn + w / 2.0 - ox, ux * sn + uy * cs + h / 2.0 - oy);
-                    ab(t, sx, sy, dissolve(q))
-                })
+                let mut sum = [0.0; 4];
+                for (quake, k) in &times {
+                    let (sx, sy) = quake.reads((w, h), (x, y));
+                    let c = ab(t, sx, sy, *k);
+                    for (sum, c) in sum.iter_mut().zip(c) {
+                        *sum += c;
+                    }
+                }
+                scale4(sum, share)
             })
         }
         "flicker" => {
