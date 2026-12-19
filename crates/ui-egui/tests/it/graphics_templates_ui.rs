@@ -128,13 +128,7 @@ fn credits_roll_controls_remain_available_with_either_layer_selected() {
         item.start.0 + item.duration.0 / 2
     };
     d.exec("playhead.set", json!({"time": sample_at}));
-    let authored = |d: &mut Driver| {
-        let session = &d.app().session;
-        let item = session.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1;
-        let metadata = item.graphic.as_deref().unwrap();
-        (metadata.roll.clone(), [metadata.intro, metadata.outro, metadata.design_in, metadata.design_duration], item.effects.clone())
-    };
-    let authored_time = authored(&mut d).1;
+    let authored_time = authored_roll(&mut d, clip).1;
     let rate = d.app().session.sequence_rate();
     assert_eq!([rate.frame_at(authored_time[0]), rate.frame_at(authored_time[1])], [7, 11]);
 
@@ -162,7 +156,7 @@ fn credits_roll_controls_remain_available_with_either_layer_selected() {
         assert_eq!(edited["layers"][layer]["text"], text, "{edited}");
         assert_eq!(edited["layers"][1 - layer]["text"], before["layers"][1 - layer]["text"], "{edited}");
 
-        let (saved_roll, saved_time, saved_layers) = authored(&mut d);
+        let (saved_roll, saved_time, saved_layers) = authored_roll(&mut d, clip);
         // Use the keyboard in Essential Graphics Edit; the Properties case selects the named options.
         for mode in [RollMode::Off, RollMode::Roll] {
             let before_picker = d.exec("graphics.list", json!({"clip": clip}));
@@ -177,7 +171,7 @@ fn credits_roll_controls_remain_available_with_either_layer_selected() {
             d.ok("ui.key", json!({"key": "Enter"}));
             d.frames(3);
             // The list reports evaluated positions, and default Off has no serialized Roll field.
-            let (roll, time, layers) = authored(&mut d);
+            let (roll, time, layers) = authored_roll(&mut d, clip);
             assert_eq!(roll.mode, mode, "the picker changes mode while layer {layer} stays selected");
             assert_eq!(time, saved_time, "changing mode preserves the clip's protected timing");
             assert_eq!(layers, saved_layers, "changing mode preserves the authored layers");
@@ -190,7 +184,7 @@ fn credits_roll_controls_remain_available_with_either_layer_selected() {
             assert!(d.ids("graphics.time.").contains(&"graphics.time.intro".to_string()));
             assert!(d.ids("graphics.time.").contains(&"graphics.time.outro".to_string()));
         }
-        assert_eq!(authored(&mut d).0, saved_roll, "Off and Roll preserve the saved roll settings");
+        assert_eq!(authored_roll(&mut d, clip).0, saved_roll, "Off and Roll preserve the saved roll settings");
         let restored = d.exec("graphics.list", json!({"clip": clip}));
         crate::support::reveal_in_graphics_panel(&mut d, panel, "graphics.roll.startOffScreen");
         assert_eq!(d.exec("graphics.list", json!({"clip": clip})), restored, "revealing Roll again leaves the saved values intact");
@@ -202,6 +196,20 @@ fn credits_roll_controls_remain_available_with_either_layer_selected() {
     assert_eq!(edited["layers"][1]["text"], "Still selected", "{edited}");
     assert_eq!(edited["layers"][0]["text"], "Heading edited", "{edited}");
 
+    assert_properties_roll_controls(&mut d, clip, authored_time);
+}
+
+fn authored_roll(
+    d: &mut Driver,
+    clip: u64,
+) -> (filmcraft_engine::project::graphic_design::Roll, [filmcraft_time::Tick; 4], Vec<filmcraft_engine::project::EffectInstance>) {
+    let session = &d.app().session;
+    let item = session.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1;
+    let metadata = item.graphic.as_deref().unwrap();
+    (metadata.roll.clone(), [metadata.intro, metadata.outro, metadata.design_in, metadata.design_duration], item.effects.clone())
+}
+
+fn assert_properties_roll_controls(d: &mut Driver, clip: u64, authored_time: [filmcraft_time::Tick; 4]) {
     // The adjacent dock tab renders the same inspector through its own panel entry point.
     d.ok("ui.panel.show", json!({"panel": "Properties"}));
     d.frames(3);
@@ -211,10 +219,10 @@ fn credits_roll_controls_remain_available_with_either_layer_selected() {
     {
         d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [layer]}));
         d.frames(3);
-        let (roll, time, layers) = authored(&mut d);
+        let (roll, time, layers) = authored_roll(d, clip);
         assert_eq!(roll.mode, RollMode::Roll);
-        crate::support::reveal_in_graphics_panel(&mut d, panel, "graphics.roll.mode");
-        crate::support::reveal_in_graphics_panel(&mut d, panel, control);
+        crate::support::reveal_in_graphics_panel(d, panel, "graphics.roll.mode");
+        crate::support::reveal_in_graphics_panel(d, panel, control);
         let before = d.exec("graphics.list", json!({"clip": clip}));
         d.ok("ui.click", json!({"id": control}));
         d.frames(3);
@@ -222,23 +230,23 @@ fn credits_roll_controls_remain_available_with_either_layer_selected() {
         assert_ne!(after["graphic"]["roll"][changed], before["graphic"]["roll"][changed]);
         assert_eq!(after["graphic"]["roll"][other], before["graphic"]["roll"][other]);
         assert_eq!(d.app().session.state.graphic_layers, [layer]);
-        assert_eq!(authored(&mut d).2, layers);
+        assert_eq!(authored_roll(d, clip).2, layers);
         d.ok("ui.click", json!({"id": control}));
         d.frames(3);
         for (key, mode) in [("graphics.roll.mode.option.off", RollMode::Off), ("graphics.roll.mode.option.roll", RollMode::Roll)] {
             let before_picker = d.exec("graphics.list", json!({"clip": clip}));
-            crate::support::reveal_in_graphics_panel(&mut d, panel, "graphics.roll.mode");
+            crate::support::reveal_in_graphics_panel(d, panel, "graphics.roll.mode");
             assert_eq!(d.exec("graphics.list", json!({"clip": clip})), before_picker, "revealing Roll leaves the graphic intact");
             d.ok("ui.click", json!({"id": "graphics.roll.mode"}));
             d.frames(2);
             d.ok("ui.click", json!({"id": key}));
             d.frames(3);
-            let (current, current_time, _) = authored(&mut d);
+            let (current, current_time, _) = authored_roll(d, clip);
             assert_eq!(current.mode, mode, "Properties changes Roll through {key}");
             assert_eq!(current_time, authored_time, "Properties preserves protected timing even while Roll is Off");
             assert_eq!(d.app().session.state.graphic_layers, [layer], "Properties keeps the selected layer");
         }
-        assert_eq!(authored(&mut d), (roll, time, layers), "Properties restores the same clip timing and layers");
+        assert_eq!(authored_roll(d, clip), (roll, time, layers), "Properties restores the same clip timing and layers");
     }
 }
 
