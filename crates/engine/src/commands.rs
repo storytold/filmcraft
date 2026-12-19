@@ -4849,8 +4849,23 @@ fn mark(s: &mut Session, p: &Value, is_in: bool) -> Result<Value> {
     if target_source {
         let item = s.state.source_item.ok_or_else(|| EngineError::Other("no source clip".into()))?;
         let t = source_mark_time(s, p, item);
-        let key = if is_in { "in" } else { "out" };
-        return s.execute("project.setMarks", json!({"item": item.0, key: t.0}));
+        // as on the Program side below: an In past the Out clears the Out (the range runs to the
+        // end of the clip), an Out before the In clears the In (it runs from the start); one
+        // `project.setMarks`, so one undo step
+        let (mark_in, mark_out) = crate::clip_ops::source_view(s, item).map(|v| (v.mark_in, v.mark_out)).unwrap_or_default();
+        let mut marks = json!({"item": item.0});
+        if is_in {
+            marks["in"] = json!(t.0);
+            if mark_out.is_some_and(|o| o < t) {
+                marks["out"] = Value::Null;
+            }
+        } else {
+            marks["out"] = json!(t.0);
+            if mark_in.is_some_and(|i| i > t) {
+                marks["in"] = Value::Null;
+            }
+        }
+        return s.execute("project.setMarks", marks);
     }
     let t = time_p(s, p, "").unwrap_or(s.playhead());
     s.edit_sequence(if is_in { "Mark In" } else { "Mark Out" }, |q, _, _| {
