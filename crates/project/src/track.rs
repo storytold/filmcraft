@@ -206,6 +206,12 @@ impl TrackItem {
             None => self.source_time_at(t),
         }
     }
+    /// Timeline time `t` held inside the clip: at latest the start of its last frame on the
+    /// sequence's frame grid (not a tick before its end, which is on no frame when the end is), and
+    /// never before its start. Where Effect Controls reads values and keys are made at the playhead.
+    pub fn held_time(&self, t: Tick, rate: filmcraft_time::FrameRate) -> Tick {
+        t.clamp(self.start, rate.snap(self.end() - Tick(1)).max(self.start))
+    }
     /// Media time at timeline time `t` ignoring any frame hold.
     pub fn moving_source_time_at(&self, t: Tick) -> Tick {
         let rel = t - self.start;
