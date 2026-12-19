@@ -520,6 +520,7 @@ impl FilmcraftApp {
             return;
         }
         self.dock_forwarded_keys_frame = Some(frame);
+        let pending_before = self.fired.len();
         let platform = craft::keymap::egui::platform(ctx);
         let layout = craft::keymap::Layout::new();
         for window in windows {
@@ -534,6 +535,10 @@ impl FilmcraftApp {
                 let phase = if *repeat { FirePhase::Repeat } else { FirePhase::Press };
                 self.fired.push(Fired::new(command, FireSource::Key, phase, ctx.input(|input| input.time)).mods(chord.mods));
             }
+        }
+        if self.fired.len() > pending_before {
+            // The root input hook already ran before drawing the dock.
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
     }
 }
