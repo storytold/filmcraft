@@ -472,6 +472,7 @@ fn apply_preset(s: &mut Session, p: &Value) -> Result<Value> {
     if clips.is_empty() {
         return Err(bad(cmd, "select clips first"));
     }
+    let clips = crate::commands::unlocked_effect_targets(s, &clips)?;
     let inst = preset.instance();
     let n = s.edit_sequence(&format!("Apply {}", preset.name), |q, _, _| {
         let mut n = 0;
@@ -481,11 +482,12 @@ fn apply_preset(s: &mut Session, p: &Value) -> Result<Value> {
                 n += 1;
             }
         }
+        // refused inside the edit, so a list with no video clip left records no undo step
+        if n == 0 {
+            return Err(bad(cmd, "no video clips among the clips"));
+        }
         Ok(n)
     })?;
-    if n == 0 {
-        return Err(bad(cmd, "no video clips among the clips"));
-    }
     Ok(json!({"preset": preset.name, "clips": n}))
 }
 

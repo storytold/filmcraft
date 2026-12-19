@@ -841,6 +841,19 @@ fn slip_delta_p(s: &Session, p: &Value) -> Tick {
         .unwrap_or_default()
 }
 
+/// The clips of `clips` an effect command may change: all but those on a locked track (a clip the
+/// sequence does not hold stays, so the command answers it with its own error). With only locked
+/// clips the command is refused, as `timeline.trim` refuses a locked clip, so a locked track keeps
+/// its effects as they are while a mixed selection still changes its unlocked clips.
+pub(crate) fn unlocked_effect_targets(s: &Session, clips: &[ClipId]) -> Result<Vec<ClipId>> {
+    let locked = |c: &ClipId| s.active_sequence().is_some_and(|q| q.find_item(*c).is_some_and(|(t, _)| q.track(t).is_some_and(|tr| tr.locked)));
+    let open: Vec<ClipId> = clips.iter().copied().filter(|c| !locked(c)).collect();
+    if open.is_empty() && !clips.is_empty() {
+        return Err(edit::EditError::Locked.into());
+    }
+    Ok(open)
+}
+
 /// Clips an audio effect should land on: audio ids as given, plus the linked audio of any video
 /// clip in the list (so applying Parametric EQ to an A/V pair hits the sound).
 pub fn audio_effect_targets(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
@@ -3895,6 +3908,7 @@ fn build() -> Vec<CommandSpec> {
             if clips.is_empty() {
                 return Err(bad("effects.apply", "audio effects need an audio clip (or a video clip with linked audio)"));
             }
+            let clips = unlocked_effect_targets(s, &clips)?;
             let (fw, fh) = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
             let label = format!("Apply {}", def.name);
             // standard effects run on the clip's source picture, so "auto" points (the centre) are
@@ -3937,6 +3951,7 @@ fn build() -> Vec<CommandSpec> {
         cmd!("effects.remove", "Remove Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {
             let c = clip_p(p, "clip").ok_or_else(|| bad("effects.remove", "need `clip`"))?;
             let idx = u64_p(p, "index").ok_or_else(|| bad("effects.remove", "need `index`"))? as usize;
+            unlocked_effect_targets(s, &[c])?;
             // the selected effect: where it is, and its selection once the effect at `idx` is gone
             let effects = s.active_sequence().and_then(|q| q.find_item(c)).map(|(_, it)| it.effects.clone()).unwrap_or_default();
             let sel = s.state.selected_effect.clone().filter(|e| e.clip == c).and_then(|e| e.index(&effects));
@@ -3982,6 +3997,7 @@ fn build() -> Vec<CommandSpec> {
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("effects.setParam", "need `clip`"))?;
+                unlocked_effect_targets(s, &[c])?;
                 let pid = str_p(p, "param").ok_or_else(|| bad("effects.setParam", "need `param`"))?.to_string();
                 let val = p.get("value").cloned().ok_or_else(|| bad("effects.setParam", "need `value`"))?;
                 let eff = p.get("effect").cloned().unwrap_or(json!("motion"));

@@ -259,6 +259,10 @@ fn effect_preview(app: &FilmcraftApp, seq: &Sequence, spot: &Spot, effect: &str)
         let plan = transition_plan(app, seq, effect, &l, spot.at)?;
         return Some(DropPreview::span(l.track, plan.range, plan.cut, plan.label));
     }
+    // a locked track takes no effect or preset, as it takes no transition: no outline, no drop
+    if l.locked {
+        return None;
+    }
     Some(DropPreview::outline(l.track, TimeRange::new(l.start, l.end - l.start)))
 }
 

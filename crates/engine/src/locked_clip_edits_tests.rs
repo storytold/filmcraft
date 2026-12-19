@@ -128,3 +128,76 @@ fn move_refuses_a_clip_listed_twice() {
     assert_ne!(copied[0], copied[1]);
     assert!(!copied.contains(&clip));
 }
+
+/// A locked track refuses effects, effect presets, Color Grading presets, effect removal and
+/// parameter changes, as it refuses a trim, and records no undo step; the same commands change
+/// the clip once the track is unlocked.
+#[test]
+fn locked_track_refuses_effect_and_preset_changes() {
+    let (mut s, clip) = fixture();
+    let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "gaussian_blur"})).unwrap();
+    let blur = r["applied"][0]["index"].as_u64().unwrap();
+    s.execute("timeline.setTrack", json!({"track": "V1", "locked": true})).unwrap();
+    let snap = s.project.clone();
+    let undo_len = s.history.undo.len();
+    let edits = [
+        ("effects.apply", json!({"clips": [clip], "effect": "gaussian_blur"})),
+        ("presets.apply", json!({"preset": "Fade In", "clips": [clip]})),
+        ("lumetri.applyPreset", json!({"name": "Neutral Mono", "clips": [clip]})),
+        ("effects.setParam", json!({"clip": clip, "effect": "gaussian_blur", "param": "blurriness", "value": 20.0})),
+        ("effects.remove", json!({"clip": clip, "index": blur})),
+    ];
+    for (id, p) in &edits {
+        let err = s.execute(id, p.clone()).unwrap_err();
+        assert!(err.to_string().contains("locked"), "{id}: {err}");
+        assert_eq!(*s.project, *snap, "{id} must leave the sequence unchanged");
+        assert_eq!(s.history.undo.len(), undo_len, "{id} must add no undo step");
+    }
+    // the selected clip is refused the same way
+    s.state.selection = vec![ClipId(clip)];
+    for id in ["effects.apply", "presets.apply"] {
+        let p = if id == "effects.apply" { json!({"effect": "gaussian_blur"}) } else { json!({"preset": "Fade In"}) };
+        let err = s.execute(id, p).unwrap_err();
+        assert!(err.to_string().contains("locked"), "{id} on the selection: {err}");
+        assert_eq!(*s.project, *snap, "{id} on the selection must leave the sequence unchanged");
+    }
+    // unlocked, every one of them goes through
+    s.execute("timeline.setTrack", json!({"track": "V1", "locked": false})).unwrap();
+    for (id, p) in &edits {
+        let before = v1_clip(&s, clip).effects;
+        s.execute(id, p.clone()).unwrap_or_else(|e| panic!("{id} unlocked: {e}"));
+        assert_ne!(v1_clip(&s, clip).effects, before, "{id} changes the unlocked clip");
+    }
+}
+
+/// A selection that spans a locked and an unlocked track: an effect or preset goes on the
+/// unlocked clip only, and the locked clip keeps its effects as they are.
+#[test]
+fn a_mixed_selection_changes_only_its_unlocked_clips() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let (locked, open) = {
+        let q = s.active_sequence().unwrap();
+        (q.video_tracks[0].items[0].id, q.video_tracks[1].items[0].id)
+    };
+    s.execute("timeline.setTrack", json!({"track": "V1", "locked": true})).unwrap();
+    let kept = s.active_sequence().unwrap().find_item(locked).unwrap().1.effects.clone();
+    for (id, p) in [
+        ("effects.apply", json!({"clips": [locked.0, open.0], "effect": "gaussian_blur"})),
+        ("lumetri.applyPreset", json!({"name": "Neutral Mono", "clips": [locked.0, open.0]})),
+        ("presets.apply", json!({"preset": "Fade In", "clips": [locked.0, open.0]})),
+    ] {
+        let before = s.active_sequence().unwrap().find_item(open).unwrap().1.effects.clone();
+        s.execute(id, p).unwrap_or_else(|e| panic!("{id}: {e}"));
+        let q = s.active_sequence().unwrap();
+        assert_ne!(q.find_item(open).unwrap().1.effects, before, "{id} changes the unlocked clip");
+        assert_eq!(q.find_item(locked).unwrap().1.effects, kept, "{id} leaves the locked clip alone");
+    }
+    // a Color Grading preset on a locked video clip and an unlocked sound clip has no clip left to
+    // change: it is refused without an undo step
+    let sound = s.active_sequence().unwrap().audio_tracks[0].items[0].id;
+    let (snap, undo_len) = (s.project.clone(), s.history.undo.len());
+    s.execute("lumetri.applyPreset", json!({"name": "Neutral Mono", "clips": [locked.0, sound.0]})).unwrap_err();
+    assert_eq!(*s.project, *snap, "the refused preset leaves the project unchanged");
+    assert_eq!(s.history.undo.len(), undo_len, "the refused preset adds no undo step");
+}
