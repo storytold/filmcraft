@@ -1079,6 +1079,52 @@ fn a_huge_link_group_does_not_write_quadratic_links() {
     assert!(rep.has_warnings(), "{rep}");
 }
 
+/// #6468: FCP7 XML and FCPXML hold the reference's voicings. A new Vocal Enhancer exports without a
+/// warning; one saved before FilmCraft took them (no `reference_voicing` flag) warns that it will
+/// sound different when read back, in both formats (it sits on the unlinked audio clip A2, which
+/// FCPXML writes too). Every one read back is flagged.
+#[test]
+fn vocal_enhancer_from_xml_gets_the_reference_voicings() {
+    let (mut p, s) = rich_project();
+    let a1 = p.sequence(s).unwrap().audio_tracks[0].items[0].id;
+    let a2 = p.sequence(s).unwrap().audio_tracks[1].items[0].id;
+    let mut old = filmcraft_project::find_effect("vocal_enhancer").unwrap().instance();
+    old.params.remove("reference_voicing");
+    old.params.insert("mode".into(), Param::new(ParamValue::Choice(2)));
+    let new = filmcraft_project::find_effect("vocal_enhancer").unwrap().instance();
+    let warned = |p: &Project, format: Format| {
+        let (_, rep) = export(p, s, format, &ExportOptions::default()).expect("export");
+        rep.warnings().any(|w| w.message.contains("Vocal Enhancer"))
+    };
+    p.sequence_mut(s).unwrap().find_item_mut(a1).unwrap().1.effects.push(new.clone());
+    p.sequence_mut(s).unwrap().find_item_mut(a2).unwrap().1.effects.push(new);
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        assert!(!warned(&p, format), "{format:?}: a new instance exports without the warning");
+    }
+    p.sequence_mut(s).unwrap().find_item_mut(a2).unwrap().1.effects.push(old);
+    for format in [Format::Fcp7Xml, Format::Fcpxml] {
+        assert!(warned(&p, format), "{format:?}: a saved instance warns");
+        let (imp, text, _) = roundtrip(&p, s, format, &ExportOptions::default());
+        let q = imp.project.sequence(only_seq(&imp)).unwrap();
+        let read: Vec<_> = q.audio_tracks.iter().flat_map(|t| &t.items).flat_map(|it| &it.effects).filter(|e| e.effect == "vocal_enhancer").collect();
+        assert!(read.len() >= 2, "{format:?}: {text}");
+        // A2 alone has two Vocal Enhancers. FCPXML carries only float parameters on
+        // standard filters, so use the position on that clip to identify the saved effect.
+        let saved = q
+            .audio_tracks
+            .iter()
+            .flat_map(|t| &t.items)
+            .find_map(|it| it.effects.iter().filter(|e| e.effect == "vocal_enhancer").nth(1))
+            .unwrap_or_else(|| panic!("{format:?}: saved Vocal Enhancer missing: {text}"));
+        if matches!(format, Format::Fcp7Xml) {
+            assert_eq!(saved.param("mode").map(|p| &p.value), Some(&ParamValue::Choice(2)), "saved Music mode");
+        }
+        for e in read {
+            assert_eq!(e.param("reference_voicing").map(|p| &p.value), Some(&ParamValue::Bool(true)), "{format:?}: read back flagged");
+        }
+    }
+}
+
 /// #6503: FCP7 XML comes from a reference that keeps a Convolution Reverb's channels apart, so a
 /// reverb read from it carries the `reference_stereo` flag, whether or not the one written had it.
 /// Exporting one without the flag (it sums to mono) says the file cannot keep that; one with it
