@@ -250,13 +250,15 @@ fn timecode_config(rate: FrameRate, drop_frame: bool, reel: &str) -> Option<film
 }
 
 /// Whether an export is HDR: an HDR working space, SDR not asked for, and a format whose encoder
-/// writes HDR (`hdr_available` says so for H.265 and AV1, which have no built-in encoder).
+/// writes HDR (H.264, ProRes, DNxHR, APV, H.265 via its built-in Main 10 software encoder or a
+/// registered HDR probe, and AV1 when `hdr_available` says so).
 pub(crate) fn hdr_output(working_hdr: bool, sdr: bool, format: Format, hdr_available: impl Fn(Format) -> bool) -> bool {
     working_hdr
         && !sdr
         && match format {
             Format::H264 | Format::ProRes | Format::DnxHr | Format::Apv => true,
-            Format::Hevc | Format::Av1 => hdr_available(format),
+            Format::Hevc => format.has_builtin_encoder() || hdr_available(Format::Hevc),
+            Format::Av1 => hdr_available(Format::Av1),
             _ => false,
         }
 }
@@ -277,6 +279,9 @@ fn software_fallback(settings: &ExportSettings, venc: &dyn VideoEncoder, decline
         Some(why) => Some(format!("hardware encoding declined ({why}); the software {} encoder ran", format.label())),
         None if format == Format::H264 && settings.hardware_encoding == HardwareEncoding::Auto => {
             Some("hardware encoding is Auto, but no hardware H.264 encoder is available here; the software encoder ran".into())
+        }
+        None if format == Format::Hevc && settings.hardware_encoding == HardwareEncoding::Auto => {
+            Some("hardware encoding is Auto, but no hardware H.265 encoder is available here; the software encoder ran".into())
         }
         None => None,
     }
@@ -334,8 +339,8 @@ impl Exporter {
         }
         settings.validate()?;
         let q = project.sequence(seq).ok_or(ExportError::NoSequence)?;
-        // HDR sequences export HDR (H.264 / ProRes / DNxHR / APV, and H.265 where a registered encoder
-        // writes Main 10) unless SDR is asked for; elsewhere H.265 is tone-mapped 8-bit SDR
+        // HDR sequences export HDR (H.264 / ProRes / DNxHR / APV, and H.265 via the built-in Main 10
+        // software encoder or a registered HDR probe) unless SDR is asked for.
         let pipe = q.settings.color;
         let hdr_out = hdr_output(pipe.working.is_hdr(), settings.sdr, settings.video_format(), crate::hdr_available);
         let mut settings = settings.clone();
@@ -346,6 +351,7 @@ impl Exporter {
         };
         // bake the derived bitrate / keyframe values in for the encoder factories
         let r = settings.resolve(q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate);
+        let user_max_bitrate = settings.max_bitrate_kbps;
         settings.bitrate_kbps = r.target_kbps;
         settings.max_bitrate_kbps = Some(r.max_kbps);
         settings.keyframe_distance = Some(r.keyint);
@@ -360,7 +366,16 @@ impl Exporter {
             progress.total.store(nframes * if two_pass { 2 } else { 1 }, Ordering::Relaxed);
             progress.set_status(format!("Exporting {} frames ({})", nframes, settings.format.label()));
         }
-        let (venc, declined) = make_venc(&settings, pipe.w, pipe.h, pipe.rate)?;
+        let (venc, declined) = match make_venc(&settings, pipe.w, pipe.h, pipe.rate) {
+            Ok(v) => v,
+            Err(_) if settings.video_format() == Format::Hevc && user_max_bitrate.is_none() => {
+                // Hardware HEVC factories expect the resolved max bitrate, while the built-in
+                // software HEVC encoder rejects any max bitrate; clear the derived value on fallback.
+                settings.max_bitrate_kbps = None;
+                make_venc(&settings, pipe.w, pipe.h, pipe.rate)?
+            }
+            Err(e) => return Err(e),
+        };
         log::info!("{} export: {} encoder", settings.video_format().label(), venc.hardware().unwrap_or("software"));
         let warnings: Vec<String> = software_fallback(&settings, venc.as_ref(), declined).into_iter().collect();
         for w in &warnings {
