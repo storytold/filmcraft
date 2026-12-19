@@ -3,9 +3,7 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use super::cards::{Card, V3, eye, focal_for};
-use super::{
-    Tx, bell, ease_in, ease_in_out, ease_out, hash, line_frame, mid_mix, mix, mix_frames, over, paint, scale4, shutter, smoothstep, temporal, zoom_frame,
-};
+use super::{Tx, bell, ease_in, ease_in_out, ease_out, hash, line_frame, mix, mix_frames, over, paint, scale4, shutter, smoothstep, temporal, zoom_frame};
 use crate::image::Image;
 
 /// One textured card in a 3D scene.
@@ -125,6 +123,61 @@ fn spring(x: f32, bounce: f32) -> f32 {
     f(x) + x * (1.0 - f(1.0))
 }
 
+/// Move alternating copies of A and B along the requested axis. The bow is
+/// evaluated in screen space so both sides of the moving join bend together.
+fn rolling(t: &Tx) -> Image {
+    let (sin, cos) = t.num("angle").to_radians().sin_cos();
+    let sign = if t.flag("reverse_direction") { -1.0 } else { 1.0 };
+    let (dx, dy) = (sign * sin, -sign * cos);
+    let (w, h) = (t.wf, t.hf);
+    let span = (w * dx.abs() + h * dy.abs()).max(1.0);
+    let passes = 2.0 * t.num("rolls").round().clamp(1.0, 3.0) - 1.0;
+    let amplitude = t.num("amplitude").clamp(-200.0, 200.0) / 200.0;
+    let edge = t.choice("edge_behavior");
+    let strength = bell(t.p);
+    // A small lead per pass carries the join farther by the cut for each
+    // additional roll. The lead falls away towards the two clean endpoints.
+    let travel = smoothstep(0.0, 1.0, t.p) + 0.05 * (PI * t.p).sin().powi(2);
+    let phase = passes * travel;
+    let curvature = amplitude * strength;
+    // Bend along the roll as well as across it. In normalized coordinates
+    // s + k*s*(1-s²) fixes both ends and stays monotone for -1 <= k <= 1/2.
+    let stretch = curvature / (1.0 + curvature.max(0.0));
+    let strip = paint(t.w, t.h, |x, y| {
+        let (x, y) = (x - w * 0.5, y - h * 0.5);
+        let along = x * dx + y * dy;
+        let across = y * dx - x * dy;
+        let profile = 1.0 - (2.0 * along / span).powi(2);
+        let bend = curvature * profile;
+        // Use the same coordinate to select the shot and sample its image.
+        let along = along * (1.0 + stretch * profile);
+        let tile = (phase + 0.5 - along / span).floor();
+        let src = if tile as i32 % 2 == 0 { t.a } else { t.b };
+        let u = along - (phase - tile) * span;
+        let v = if bend >= 0.0 { across * (1.0 + bend) } else { across / (1.0 - bend) };
+        let sx = w * 0.5 + dx * u - dy * v;
+        let sy = h * 0.5 + dy * u + dx * v;
+        match edge {
+            0 => src.sample_bilinear_clamped(sx.rem_euclid(w), sy.rem_euclid(h)),
+            1 => {
+                let reflect = |p: f32, size: f32| size - (p.rem_euclid(2.0 * size) - size).abs();
+                src.sample_bilinear_clamped(reflect(sx, w), reflect(sy, h))
+            }
+            _ => src.sample_bilinear(sx, sy),
+        }
+    });
+    // At full speed, sparse shutter samples produce several distinct copies
+    // of thin edges. Integrate along the travel direction like Whip.
+    let length = t.frac("motion_blur").clamp(0.0, 1.0) * span * passes * strength * 0.02;
+    if t.flag("blur_enabled") && length >= 0.75 {
+        // Cover both endpoints with no more than one pixel between samples.
+        let samples = (2.0 * length).ceil() as usize + 1;
+        line_frame(&strip, dx * length, dy * length, samples, |x, y| (x, y))
+    } else {
+        strip
+    }
+}
+
 pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
     let c = center3(t);
     let (w, h) = (t.wf, t.hf);
@@ -191,6 +244,7 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
                 vec![Layer::new(Card::flat().rot_z(hub, a), t.a), Layer::new(Card::flat().rot_z(hub, a - gap * sign), t.b)]
             })
         }
+        "roll_3d" if filmcraft_project::vtransition::repeated_roll(t.e) => rolling(t),
         "roll_3d" => {
             // a cube: A on the front face, B on the face that turns to the front
             let side = if horiz { w } else { h };
@@ -578,7 +632,14 @@ pub(super) fn apply(id: &str, t: &Tx) -> Option<Image> {
             let rot = t.num("rotation").to_radians();
             let mb = t.frac("motion_blur");
             let p = t.p;
-            let k = mid_mix(p);
+            // Position divides the time outside the dissolve between A and B. A full
+            // dissolve spans the shot, and older edits keep the original 30–70% mix.
+            let duration = t.frac("dissolve_duration").clamp(0.0, 1.0);
+            let position = t.frac("dissolve_position").clamp(0.0, 1.0);
+            let rest = 1.0 - duration;
+            let start = rest * position;
+            let end = if duration == 0.0 { start } else { 1.0 - rest * (1.0 - position) };
+            let k = smoothstep(start, end, p);
             // A pushes in and turns; B arrives from the same push, settling to rest
             let (za, ra) = (1.0 + zoom * ease_in(p.min(0.7) / 0.7), rot * ease_in(p));
             let (zb, rb) = (1.0 + zoom * (1.0 - ease_out(((p - 0.3) / 0.7).clamp(0.0, 1.0))), -rot * (1.0 - ease_out(p)));
