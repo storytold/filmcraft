@@ -573,8 +573,10 @@ pub(crate) fn command_states(app: &FilmcraftApp) -> craft::ui::runtime::commands
 /// The interface language `language`, saved as `pref` (`"system"` for Automatic).
 fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &str) -> Result<Value, String> {
     // The Taiwan face is selected with the new language, so coverage of the current fonts cannot
-    // decide whether it will work. Use the same installation and fallback as Settings.
-    if code != "zh-tw" && !crate::appearance::covers_language(ctx, code) {
+    // decide whether it will work. Use the same installation and fallback as Settings. A web font
+    // the host can still fetch is not a refusal: `apply_language` requests it.
+    let fetchable = crate::i18n::needs_web_font(app, code);
+    if code != "zh-tw" && !fetchable && !crate::appearance::covers_language(ctx, code) {
         if code == "hi" {
             let message =
                 tl!("no Hindi font is installed on this system (for example Nirmala UI or Noto Sans Devanagari); the interface language is unchanged");
@@ -597,6 +599,10 @@ fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &
     }
     if let Err(e) = saved {
         app.ui.status = tlf!("The language changed but could not be saved: {e}", e);
+    }
+    if crate::i18n::web_font_pending(app) {
+        // The language is not shown yet: report the request rather than the old language as a switch.
+        return Ok(json!({"loadingLanguage": code}));
     }
     Ok(json!(app.ui.language))
 }
