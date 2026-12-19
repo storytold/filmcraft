@@ -1054,6 +1054,34 @@ fn transition_seed_is_integral_on_apply_and_edit_without_rounding_amount() {
     assert_eq!(values(&s), (9999.0, 17.25));
 }
 
+/// #6357: a new Non-Additive Dissolve carries the hidden `reference_brighter` flag (the brighter
+/// clip throughout), `sequence.setTransition` refuses to set it, and Reset keeps a transition saved
+/// before the change without it, so it plays as it did.
+#[test]
+fn reset_leaves_a_saved_non_additive_dissolve_fading() {
+    let mut s = demo();
+    let cut = s.active_sequence().unwrap().video_tracks[0].items[2].start;
+    s.execute("playhead.set", json!({"time": cut.0})).unwrap();
+    let id = s.execute("sequence.applyVideoTransition", json!({"effect": "non_additive_dissolve", "frames": 30})).unwrap()["transition"].as_u64().unwrap();
+    let flag = |s: &Session| {
+        let tr = s.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|t| t.id.0 == id).unwrap().clone();
+        tr.effect.params.get("reference_brighter").map(|p| p.value.clone())
+    };
+    assert_eq!(flag(&s), Some(filmcraft_project::ParamValue::Bool(true)));
+    assert!(s.execute("sequence.setTransition", json!({"transition": id, "params": {"reference_brighter": false}})).is_err());
+    s.execute("sequence.setTransition", json!({"transition": id, "reset": true})).unwrap();
+    assert_eq!(flag(&s), Some(filmcraft_project::ParamValue::Bool(true)), "Reset keeps a new dissolve on the brighter clip");
+    // a transition saved before the change: no flag
+    s.edit_sequence("Old Non-Additive Dissolve", |q, _, _| {
+        let tr = q.video_tracks[0].transitions.iter_mut().find(|t| t.id.0 == id).unwrap();
+        tr.effect.params.remove("reference_brighter");
+        Ok(())
+    })
+    .unwrap();
+    s.execute("sequence.setTransition", json!({"transition": id, "reset": true})).unwrap();
+    assert!(flag(&s).is_none(), "Reset moved the saved dissolve to the brighter clip throughout");
+}
+
 #[test]
 fn legacy_radial_direction_survives_reopen_and_reset_undo() {
     let mut s = demo();
@@ -1074,6 +1102,35 @@ fn legacy_radial_direction_survives_reopen_and_reset_undo() {
     assert_eq!(read(&s), edited);
     s.execute("edit.redo", json!({})).unwrap();
     assert_eq!(read(&s), initial);
+}
+
+/// #6353: a new Iris Cross carries the hidden `reference_bars` flag (full-length bars),
+/// `sequence.setTransition` refuses to set it, and Reset keeps a transition saved before the
+/// change without it, so it draws as it did.
+#[test]
+fn reset_leaves_a_saved_iris_cross_on_its_cross() {
+    let mut s = demo();
+    let cut = s.active_sequence().unwrap().video_tracks[0].items[2].start;
+    s.execute("playhead.set", json!({"time": cut.0})).unwrap();
+    let id = s.execute("sequence.applyVideoTransition", json!({"effect": "iris_cross", "frames": 30})).unwrap()["transition"].as_u64().unwrap();
+    let flag = |s: &Session| {
+        let tr = s.active_sequence().unwrap().video_tracks[0].transitions.iter().find(|t| t.id.0 == id).unwrap().clone();
+        tr.effect.params.get("reference_bars").map(|p| p.value.clone())
+    };
+    assert_eq!(flag(&s), Some(filmcraft_project::ParamValue::Bool(true)));
+    assert!(s.execute("sequence.setTransition", json!({"transition": id, "params": {"reference_bars": false}})).is_err());
+    s.execute("sequence.setTransition", json!({"transition": id, "reset": true})).unwrap();
+    assert_eq!(flag(&s), Some(filmcraft_project::ParamValue::Bool(true)), "Reset keeps a new Iris Cross on full-length bars");
+    // a transition saved before the change: no flag
+    s.edit_sequence("Old Iris Cross", |q, _, _| {
+        let tr = q.video_tracks[0].transitions.iter_mut().find(|t| t.id.0 == id).unwrap();
+        tr.effect.params.remove("reference_bars");
+        Ok(())
+    })
+    .unwrap();
+    s.execute("sequence.setTransition", json!({"transition": id, "params": {"border_width": 4.0}})).unwrap();
+    s.execute("sequence.setTransition", json!({"transition": id, "reset": true})).unwrap();
+    assert!(flag(&s).is_none(), "Reset gave the saved Iris Cross full-length bars");
 }
 
 #[test]
