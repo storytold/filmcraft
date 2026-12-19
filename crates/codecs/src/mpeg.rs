@@ -207,6 +207,7 @@ impl MpegSource {
                 audio_streams: Vec::new(),
                 container: file.format.name().to_string(),
                 start_timecode: None,
+                drop_frame_timecode: false,
                 file_size: Some(bytes.0.len()),
             },
             bytes,
@@ -248,6 +249,16 @@ impl MpegSource {
                     src.file = Some(file);
                     src.video = Some(track);
                     src.describe_video(rate_from_pts)?;
+                    // the first random-access picture's GOP time code (MPEG-2 video only)
+                    let gop = src
+                        .video
+                        .as_ref()
+                        .filter(|v| v.kind == VKind::Mpeg2)
+                        .and_then(|v| src.read_unit(v, 0).ok())
+                        .and_then(|au| craft_video::mpeg2::scan_access_unit(&au).gop);
+                    if let Some(tc) = gop {
+                        src.set_start_timecode(&tc);
+                    }
                     if let Some(file) = src.file.take() {
                         src.setup_audio(file, origin);
                     }
@@ -266,6 +277,8 @@ impl MpegSource {
                         bitrate: None,
                         hdr: None,
                         color_assumed: None,
+                        dolby_vision: None,
+                        dolby_vision_switches: false,
                     });
                     src.setup_audio(file, None);
                 }
@@ -313,6 +326,7 @@ impl MpegSource {
                 audio_streams: Vec::new(),
                 container: "MPEG video elementary stream".into(),
                 start_timecode: None,
+                drop_frame_timecode: false,
                 file_size: Some(bytes.0.len()),
             },
             bytes,
@@ -325,12 +339,20 @@ impl MpegSource {
             unsupported_audio: None,
         };
         src.describe_video(None)?;
-        // the first GOP's time code (non-drop-frame count at the nominal rate)
         if let Some(tc) = infos[first_key].gop {
-            let fps = src.info.frame_rate().as_f64().round().max(1.0) as i64;
-            src.info.start_timecode = Some(((tc.hours as i64 * 60 + tc.minutes as i64) * 60 + tc.seconds as i64) * fps + tc.pictures as i64);
+            src.set_start_timecode(&tc);
         }
         Ok(src)
+    }
+
+    /// The start timecode from the first GOP header, counted drop-frame when its drop_frame_flag
+    /// says so (only at the rates that have drop-frame).
+    fn set_start_timecode(&mut self, tc: &craft_video::mpeg2::GopHeader) {
+        let rate = self.info.frame_rate();
+        let drop = tc.drop_frame && rate.supports_drop_frame();
+        self.info.start_timecode =
+            Some(filmcraft_time::fields_to_frames(tc.hours.into(), tc.minutes.into(), tc.seconds.into(), tc.pictures.into(), rate, drop));
+        self.info.drop_frame_timecode = drop;
     }
 
     /// The demuxed file (streams and their access-unit tables); `None` for elementary streams.
@@ -459,6 +481,8 @@ impl MpegSource {
             bitrate: (secs > 0.0).then(|| (total_bytes as f64 * 8.0 / secs) as u64),
             hdr: None,
             color_assumed: None,
+            dolby_vision: None,
+            dolby_vision_switches: false,
         });
         Ok(())
     }
@@ -853,17 +877,7 @@ impl MediaSource for MpegSource {
             }
             return Ok(out);
         }
-        let frac = s0 as f64 - start as f64 * ratio;
-        for k in 0..frames {
-            let pos = k as f64 * ratio - frac;
-            let i0 = pos.floor().max(0.0) as usize;
-            let f = (pos - i0 as f64) as f32;
-            for c in 0..ch {
-                let x = src[c].get(i0).copied().unwrap_or(0.0);
-                let y = src[c].get(i0 + 1).copied().unwrap_or(x);
-                out.channels[c][k] = x + (y - x) * f;
-            }
-        }
+        filmcraft_media::resample_window_into(&src, s0, a.rate, start, sample_rate, &mut out.channels);
         Ok(out)
     }
 }
@@ -1013,6 +1027,25 @@ mod tests {
         assert_eq!(a0.channels.len(), 2);
         assert_eq!(a1.channels.len(), 2);
         assert!(source.audio_stream(2, 0, 64, 48_000).is_err());
+    }
+
+    /// Resampled audio must not depend on where a read starts (#4673): 16-bit DVD LPCM at 48 kHz in
+    /// a program stream.
+    #[test]
+    fn resampled_audio_does_not_depend_on_the_read_cuts() {
+        let signs = filmcraft_testkit::cuts::signs(filmcraft_testkit::cuts::SOURCE_SAMPLES, 6);
+        let mut out = vec![0, 0, 1, 0xBA, 0x44, 0x00, 0x04, 0x00, 0x04, 0x01, 0x01, 0x89, 0xC3, 0xF8];
+        for (k, block) in signs.chunks(1000).enumerate() {
+            // sub-stream 0xA0: frame count, first access unit pointer, emphasis, 16-bit 48 kHz mono, dynamic range
+            let mut payload = vec![0xA0, 1, 0, 4, 0, 0, 0x80];
+            payload.extend(block.iter().flat_map(|v| ((v * 32767.0) as i16).to_be_bytes()));
+            out.extend(pes(0xBD, Some(90_000 + 1875 * k as i64), &payload));
+        }
+        let source = MpegSource::open("cuts.vob", out.into()).unwrap();
+        assert_eq!(source.info().audio().map(|a| (a.sample_rate, a.channels)), Some((48_000, 1)));
+        filmcraft_testkit::cuts::assert_cut_independent("DVD LPCM 48 kHz at 1999 Hz", 1_000, filmcraft_testkit::cuts::FRAMES, |s, n| {
+            source.audio(s, n, filmcraft_testkit::cuts::RATE).unwrap().channels
+        });
     }
 
     #[test]

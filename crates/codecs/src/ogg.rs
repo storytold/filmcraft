@@ -106,6 +106,7 @@ impl OggSource {
             audio_streams: vec![AudioStreamInfo { sample_rate: rate, channels: channels.max(1), codec: codec.into(), bits_per_sample: None }],
             container: "Ogg".into(),
             start_timecode: None,
+            drop_frame_timecode: false,
             file_size: Some(bytes.0.len()),
         };
         Ok(Self { info, bytes, file, stream, kind })
@@ -130,22 +131,37 @@ impl OggSource {
             d.reset();
             let from = timing.starts.partition_point(|&x| x <= timing.starts[i].saturating_sub(OPUS_PRE_ROLL as i64)).saturating_sub(1);
             for j in from..i {
-                if let Ok(prev) = read(j) {
-                    let _ = d.decode(&prev, 0);
+                match read(j) {
+                    Ok(prev) => {
+                        if let Err(e) = d.decode(&prev, 0) {
+                            log::debug!("stream {}: audio priming packet {j} failed: {e:?}", self.stream);
+                        }
+                    }
+                    Err(e) => log::debug!("stream {}: audio priming packet {j} unreadable: {e:?}", self.stream),
                 }
             }
         }
         let data = read(i)?;
         let r = st.decoder.as_mut().ok_or_else(|| CodecError::Decode("no audio decoder".into()))?.decode(&data, 0);
-        st.last_decoded = Some(i);
-        let p = Arc::new(r.unwrap_or_default());
-        st.packets.insert(i, p.clone());
-        st.order.push(i);
-        if st.order.len() > 2048 {
-            let old = st.order.remove(0);
-            st.packets.remove(&old);
+        match r {
+            Ok(samples) => {
+                st.last_decoded = Some(i);
+                let p = Arc::new(samples);
+                st.packets.insert(i, p.clone());
+                st.order.push(i);
+                if st.order.len() > 2048 {
+                    let old = st.order.remove(0);
+                    st.packets.remove(&old);
+                }
+                Ok(p)
+            }
+            Err(_) => {
+                // The failed packet may have advanced the decoder: forget the position so a
+                // retry resets and primes again instead of decoding on from a half-consumed state.
+                st.last_decoded = None;
+                Err(CodecError::Decode("failed to decode audio packet".into()))
+            }
         }
-        Ok(p)
     }
 }
 
@@ -252,17 +268,7 @@ impl MediaSource for OggSource {
             out.channels = src;
             return Ok(out);
         }
-        let frac = s0 as f64 - start as f64 * ratio;
-        for k in 0..frames {
-            let pos = k as f64 * ratio - frac;
-            let i0 = pos.floor().max(0.0) as usize;
-            let f = (pos - i0 as f64) as f32;
-            for c in 0..ch {
-                let a = src[c].get(i0).copied().unwrap_or(0.0);
-                let b = src[c].get(i0 + 1).copied().unwrap_or(a);
-                out.channels[c][k] = a + (b - a) * f;
-            }
-        }
+        filmcraft_media::resample_window_into(&src, s0, OPUS_RATE, start, sample_rate, &mut out.channels);
         Ok(out)
     }
 }
@@ -285,4 +291,119 @@ pub fn reader_opener(name: &str, head: &[u8], reader: &filmcraft_media::SharedRe
         return None;
     }
     Some(OggSource::open_reader(name, reader.clone()).map(|s| Arc::new(s) as SharedSource).map_err(Into::into))
+}
+
+#[cfg(test)]
+mod cut_tests {
+    use super::*;
+
+    /// Ogg CRC-32 (polynomial 0x04C11DB7, no reflection, no final XOR; RFC 3533).
+    fn crc(data: &[u8]) -> u32 {
+        let mut crc = 0u32;
+        for &b in data {
+            crc ^= u32::from(b) << 24;
+            for _ in 0..8 {
+                crc = if crc & 0x8000_0000 != 0 { (crc << 1) ^ 0x04C1_1DB7 } else { crc << 1 };
+            }
+        }
+        crc
+    }
+
+    /// One page holding whole packets (each under 255 bytes).
+    fn page(out: &mut Vec<u8>, flags: u8, granule: i64, seq: u32, packets: &[&[u8]]) {
+        let start = out.len();
+        out.extend_from_slice(b"OggS");
+        out.push(0);
+        out.push(flags);
+        out.extend_from_slice(&granule.to_le_bytes());
+        out.extend_from_slice(&9u32.to_le_bytes());
+        out.extend_from_slice(&seq.to_le_bytes());
+        out.extend_from_slice(&[0; 4]);
+        out.push(packets.len() as u8);
+        out.extend(packets.iter().map(|p| p.len() as u8));
+        for p in packets {
+            out.extend_from_slice(p);
+        }
+        let sum = crc(&out[start..]);
+        out[start + 22..start + 26].copy_from_slice(&sum.to_le_bytes());
+    }
+
+    /// An Ogg Opus file of CELT 20 ms packets with pseudo-random payloads, 3 packets a page.
+    fn opus_file(packets: usize) -> Vec<u8> {
+        opus_file_with_gain(packets, 0)
+    }
+
+    /// As [`opus_file`], with `output_gain` (Q7.8 dB) written into the `OpusHead`.
+    fn opus_file_with_gain(packets: usize, output_gain: i16) -> Vec<u8> {
+        let mut head = b"OpusHead".to_vec();
+        head.extend_from_slice(&[1, 1, 0, 0]);
+        head.extend_from_slice(&48_000u32.to_le_bytes());
+        head.extend_from_slice(&output_gain.to_le_bytes());
+        head.push(0);
+        let mut f = Vec::new();
+        page(&mut f, 0x02, 0, 0, &[&head]);
+        page(&mut f, 0, 0, 1, &[b"OpusTags\0\0\0\0\0\0\0\0"]);
+        let noise = filmcraft_testkit::cuts::noise(packets * 120, 6);
+        let pkts: Vec<Vec<u8>> = noise
+            .chunks(120)
+            .map(|c| {
+                let mut p = vec![0xF8];
+                p.extend(c.iter().map(|v| (v * 127.0 + 128.0) as u8));
+                p
+            })
+            .collect();
+        let mut done = 0;
+        for (seq, chunk) in (2u32..).zip(pkts.chunks(3)) {
+            done += chunk.len();
+            let refs: Vec<&[u8]> = chunk.iter().map(Vec::as_slice).collect();
+            page(&mut f, if done == packets { 0x04 } else { 0 }, done as i64 * 960, seq, &refs);
+        }
+        f
+    }
+
+    /// Resampled audio must not depend on where a read starts (#4673): Opus (48 kHz) read at 47 kHz.
+    #[test]
+    fn resampled_opus_does_not_depend_on_the_read_cuts() {
+        let src = OggSource::open("cuts.opus", opus_file(30).into()).unwrap();
+        filmcraft_testkit::cuts::assert_cut_independent("Opus 48 kHz at 47 kHz", 1_000, 20_000, |s, n| src.audio(s, n, 47_000).unwrap().channels);
+    }
+
+    /// The `OpusHead` output gain is applied on import: -6 dB is about half the amplitude.
+    #[test]
+    fn opus_head_output_gain_reaches_the_imported_samples() {
+        let rms = |gain| {
+            let src = OggSource::open("gain.opus", opus_file_with_gain(10, gain).into()).unwrap();
+            let audio = src.audio(0, 9_600, 48_000).unwrap();
+            let energy: f32 = audio.channels.iter().flatten().map(|s| s * s).sum();
+            (energy / audio.channels.iter().map(Vec::len).sum::<usize>() as f32).sqrt()
+        };
+        let ratio = rms(-1_536) / rms(0);
+        assert!((ratio - 0.5).abs() < 0.05, "-6 dB gain halves the level, got a ratio of {ratio}");
+    }
+
+    /// A packet decode failure after successful progress is returned to the caller, not
+    /// cached as silence: the decoder position is forgotten, and the retry decodes from
+    /// reset state like a fresh source would.
+    #[test]
+    fn a_failed_packet_is_returned_not_cached_and_retries_from_reset() {
+        let bytes: Arc<[u8]> = opus_file(10).into();
+        let src = OggSource::open("fail-once.opus", bytes.clone()).unwrap();
+        let Kind::Opus { state, .. } = &src.kind else { panic!("Opus source") };
+        // Packet 0 decodes first, so the decoder has progress (and a position) to lose.
+        src.audio(0, 960, 48_000).unwrap();
+        {
+            let mut st = state.lock().unwrap();
+            assert_eq!(st.last_decoded, Some(0));
+            st.decoder.as_mut().expect("decoder after packet 0").fail_next_decode();
+        }
+        assert!(src.audio(960, 960, 48_000).is_err(), "the decode failure must reach the caller");
+        {
+            let st = state.lock().unwrap();
+            assert!(!st.packets.contains_key(&1), "the failed packet must not be cached");
+            assert_eq!(st.last_decoded, None, "the decoder position must be forgotten for the retry");
+        }
+        let retried = src.audio(960, 960, 48_000).unwrap();
+        let fresh = OggSource::open("fresh.opus", bytes).unwrap().audio(960, 960, 48_000).unwrap();
+        assert_eq!(retried.channels, fresh.channels, "the retry decodes from reset state, like a fresh source");
+    }
 }

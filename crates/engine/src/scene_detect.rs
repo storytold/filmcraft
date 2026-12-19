@@ -10,7 +10,7 @@
 //! - **Apply a cut at each detected cut point**: the clip (and its linked audio) is cut at the
 //!   first frame of each new shot;
 //! - **Create a bin of subclips from each detected cut point**: one subclip per shot, in a new
-//!   bin "<clip> Scenes";
+//!   bin "`<clip>` Scenes";
 //! - **Create a clip marker at each detected cut point**: a marker on the clip's master clip
 //!   (media time) at each cut.
 
@@ -95,6 +95,8 @@ pub struct PendingScene {
     pub seq: ItemId,
     pub apply: SceneApply,
     pub results: Arc<Mutex<Option<Vec<ClipScenes>>>>,
+    /// `Session::document_epoch` when the job started: ids mean something else in another project.
+    pub epoch: u64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -185,9 +187,9 @@ fn detect(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("none of the selected clips is a video clip with media to analyse".into()));
     }
     let total: usize = work.iter().map(|w| w.frames.len()).sum();
-    let id = s.jobs.iter().map(|j| j.id).max().unwrap_or(0) + 1;
+    let id = s.next_job_id();
     let label = format!("Scene Edit Detection ({} clip{})", work.len(), if work.len() == 1 { "" } else { "s" });
-    let job = crate::Job { id, label, progress: Default::default(), result: Default::default() };
+    let job = crate::Job::new(id, label, crate::JobKind::Other);
     job.progress.total.store(total as u64, std::sync::atomic::Ordering::Relaxed);
     let results: Arc<Mutex<Option<Vec<ClipScenes>>>> = Arc::default();
     let (prog, res, out) = (job.progress.clone(), job.result.clone(), results.clone());
@@ -246,7 +248,7 @@ fn detect(s: &mut Session, p: &Value) -> Result<Value> {
                     seconds: secs,
                     bytes: 0,
                     render_fps: done as f64 / secs.max(1e-6),
-                    extra_files: Vec::new(),
+                    ..Default::default()
                 })
             }
         };
@@ -255,7 +257,7 @@ fn detect(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);
-    s.scene_jobs.push(PendingScene { job: id, seq: seq_id, apply, results: results.clone() });
+    s.scene_jobs.push(PendingScene { job: id, seq: seq_id, apply, results: results.clone(), epoch: s.document_epoch });
     let wait = bool_p(p, "wait").unwrap_or(false);
     let mut out = json!({"job": id, "frames": total});
     if wait || cfg!(target_arch = "wasm32") {
@@ -273,7 +275,7 @@ fn detect(s: &mut Session, p: &Value) -> Result<Value> {
         }
         poll(s);
     } else {
-        std::thread::Builder::new().name("filmcraft-scene-detect".into()).spawn(run).map_err(|e| EngineError::Other(e.to_string()))?;
+        crate::export_tools::spawn_job(s, id, "filmcraft-scene-detect", run)?;
     }
     if let Some(Err(e)) = s.jobs.iter().find(|j| j.id == id).and_then(|j| lock(&j.result).clone()) {
         return Err(EngineError::Other(e));
@@ -297,6 +299,10 @@ pub fn poll(s: &mut Session) {
         }
         let pj = s.scene_jobs.remove(i);
         let Some(results) = lock(&pj.results).take().filter(|_| !cancelled) else { continue };
+        if pj.epoch != s.document_epoch {
+            s.error_toast("clip.sceneEditDetection", "Scene Edit Detection: the project was replaced; nothing was changed");
+            continue;
+        }
         if let Err(e) = apply_results(s, pj.seq, pj.apply, results) {
             s.error_toast("clip.sceneEditDetection", format!("Scene Edit Detection: {e}"));
         }

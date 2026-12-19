@@ -1,6 +1,6 @@
 //! Multi-camera source sequences and merged clips.
 //!
-//! A **multi-camera source sequence** is an ordinary [`Sequence`](crate::Sequence) whose
+//! A **multi-camera source sequence** is an ordinary [`Sequence`] whose
 //! [`Sequence::multicam`](crate::Sequence::multicam) describes its cameras: each camera (angle) is
 //! one video track plus its audio tracks, with the clips already synchronised. Edited into another
 //! sequence it is a nested clip; with [`TrackItem::multicam`](crate::TrackItem::multicam) enabled

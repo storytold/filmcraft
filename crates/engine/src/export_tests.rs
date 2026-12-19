@@ -110,6 +110,64 @@ fn demo() -> Session {
 }
 
 #[test]
+fn each_job_reports_the_kind_that_started_it() {
+    use filmcraft_media::{Generator, generators::GeneratorSource};
+    use filmcraft_project::{Label, SequenceSettings, TrackKind};
+    use filmcraft_time::{FrameRate, Tick, TimeRange};
+    use std::sync::Arc;
+
+    let dir = Scratch::new("job-kinds");
+    let mut s = Session::default();
+    s.previews.set_dir(Some(dir.0.join("previews")));
+    let rate = FrameRate::FPS_24;
+    let mut project = (*s.project).clone();
+    let video = crate::demo::add_generator(
+        &mut project,
+        &s.media,
+        GeneratorSource::new(Generator::ColorMatte { color: [0.2, 0.5, 0.8, 1.0] }, 64, 36, rate, rate.tick_of(2)),
+        "Matte",
+        Label::Iris,
+        None,
+    );
+    let audio = crate::demo::add_generator(
+        &mut project,
+        &s.media,
+        GeneratorSource::new(Generator::Tone { hz: 440.0, db: -12.0 }, 0, 0, rate, rate.tick_of(2)),
+        "Tone",
+        Label::Iris,
+        None,
+    );
+    let seq = project.new_sequence("Seq", SequenceSettings { width: 64, height: 36, frame_rate: rate, ..Default::default() }, 1, 1, None);
+    let range = TimeRange::new(Tick::ZERO, rate.tick_of(2));
+    let video_item = project.make_track_item(video, TrackKind::Video, Tick::ZERO, range, rate).unwrap();
+    let audio_item = project.make_track_item(audio, TrackKind::Audio, Tick::ZERO, range, rate).unwrap();
+    let sequence = project.sequence_mut(seq).unwrap();
+    sequence.video_tracks[0].items.push(video_item);
+    sequence.audio_tracks[0].items.push(audio_item);
+    s.project = Arc::new(project);
+    s.state.active_sequence = Some(seq);
+    s.state.open_sequences = vec![seq];
+
+    let export = s.execute("file.exportMedia", json!({"path": dir.path("export.wav"), "format": "wav", "wait": true})).unwrap()["job"].as_u64().unwrap();
+    let quick = s.execute("export.quick", json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path("quick.wav"), "wait": true})).unwrap()["job"]
+        .as_u64()
+        .unwrap();
+    let item =
+        s.execute("export.queue.add", json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path("queue.wav")})).unwrap()["added"][0].as_u64().unwrap();
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    let queued = queue(&mut s).iter().find(|entry| entry["id"] == item).unwrap()["job"].as_u64().unwrap();
+    let preview = s.execute("sequence.renderInToOut", json!({"wait": true})).unwrap()["job"].as_u64().unwrap();
+    let audio_preview = s.execute("sequence.renderAudio", json!({"wait": true})).unwrap()["job"].as_u64().unwrap();
+    let other = s.jobs.iter().map(|j| j.id).max().unwrap() + 1;
+    s.jobs.push(crate::Job::new(other, "Other".into(), crate::JobKind::Other));
+    let jobs = s.execute("jobs.list", json!({})).unwrap();
+    for (id, kind) in [(export, "export"), (quick, "quickExport"), (queued, "queue"), (preview, "preview"), (audio_preview, "audioPreview"), (other, "other")] {
+        let job = jobs.as_array().unwrap().iter().find(|job| job["id"] == id).unwrap();
+        assert_eq!(job["kind"], kind, "job {id}");
+    }
+}
+
+#[test]
 fn single_frame_in_out_warning_follows_the_selected_range() {
     let mut s = demo();
     for rate in [filmcraft_time::FrameRate::FPS_25, filmcraft_time::FrameRate::FPS_23_976] {
@@ -187,6 +245,157 @@ fn single_frame_in_out_queue_add_retains_warnings_and_ranges() {
     }
     let quiet = s.execute("export.queue.add", json!({"path":dir.path("custom.wav"),"format":"wav","startFrame":12,"endFrame":13})).unwrap();
     assert_eq!(quiet["warnings"], json!([]), "warnings describe this addition, not previously queued items");
+}
+
+/// Two queued exports to one file would overwrite each other: a later one is numbered while the
+/// earlier one is ready, encoding or done (in any letter case), and a generated name skips a file
+/// that exists. A cancelled item no longer holds its name.
+#[test]
+fn queue_add_numbers_an_output_another_queued_item_writes() {
+    let mut s = demo();
+    let dir = Scratch::new("queue-same-path");
+    let add = |s: &mut Session, start: f64| {
+        s.execute(
+            "export.queue.add",
+            json!({"path": dir.path("clip.wav"), "format": "wav", "range": "custom", "startSeconds": start, "endSeconds": start + 0.25}),
+        )
+        .unwrap()
+    };
+    let paths = |s: &mut Session| -> Vec<String> { queue(s).iter().map(|i| i["path"].as_str().unwrap().to_string()).collect() };
+    let first = add(&mut s, 0.0);
+    assert_eq!(first["warnings"], json!([]));
+    let second = add(&mut s, 1.0);
+    assert_eq!(second["warnings"], json!([crate::export_tools::RENAMED_WARNING]));
+    add(&mut s, 2.0);
+    assert_eq!(paths(&mut s), [dir.path("clip.wav"), dir.path("clip_2.wav"), dir.path("clip_3.wav")]);
+    // a cancelled item frees its name
+    s.execute("export.queue.cancel", json!({"id": first["added"][0]})).unwrap();
+    let again = add(&mut s, 3.0);
+    assert_eq!(again["warnings"], json!([]));
+    assert_eq!(paths(&mut s)[3], dir.path("clip.wav"));
+    // retried, the cancelled item finds its name taken and is numbered
+    let retried = s.execute("export.queue.retry", json!({"id": first["added"][0]})).unwrap();
+    assert_eq!(retried["warnings"], json!([crate::export_tools::RENAMED_WARNING]));
+    assert_eq!(paths(&mut s)[0], dir.path("clip_4.wav"));
+    s.execute("export.queue.cancel", json!({"id": first["added"][0]})).unwrap();
+    // the queue writes four separate files
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    for f in ["clip.wav", "clip_2.wav", "clip_3.wav"] {
+        assert!(Path::new(&dir.path(f)).exists(), "{f}");
+    }
+    assert_eq!(queue(&mut s).iter().filter(|i| i["status"] == "done").count(), 3);
+    // a finished item still holds its file, in any letter case
+    let after = add(&mut s, 4.0);
+    assert_eq!(after["warnings"], json!([crate::export_tools::RENAMED_WARNING]));
+    let upper = s
+        .execute("export.queue.add", json!({"path": dir.path("CLIP.WAV"), "format": "wav", "range": "custom", "startSeconds": 0, "endSeconds": 0.25}))
+        .unwrap();
+    assert_eq!(upper["warnings"], json!([crate::export_tools::RENAMED_WARNING]));
+    let n = queue(&mut s).len();
+    assert_eq!(paths(&mut s)[n - 2..], [dir.path("clip_4.wav"), dir.path("CLIP_5.WAV")]);
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+    // a generated name skips a file that is there
+    std::fs::write(dir.path("take_2.wav"), b"keep").unwrap();
+    for start in [0.0, 1.0] {
+        s.execute(
+            "export.queue.add",
+            json!({"path": dir.path("take.wav"), "format": "wav", "range": "custom", "startSeconds": start, "endSeconds": start + 0.25}),
+        )
+        .unwrap();
+    }
+    assert_eq!(paths(&mut s), [dir.path("take.wav"), dir.path("take_3.wav")]);
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert_eq!(std::fs::read(dir.path("take_2.wav")).unwrap(), b"keep");
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+    // several ranges in one add keep their own numbering
+    let many = s
+        .execute(
+            "export.queue.add",
+            json!({"path": dir.path("set.wav"), "format": "wav", "ranges": [{"startSeconds": 0, "endSeconds": 0.25}, {"startSeconds": 1, "endSeconds": 1.25}]}),
+        )
+        .unwrap();
+    assert_eq!(many["warnings"], json!([]));
+    assert_eq!(paths(&mut s), [dir.path("set.wav"), dir.path("set_2.wav")]);
+}
+
+/// A generated queue name also skips what the host holds (web files are not on disk) and, for an
+/// image sequence, the numbered stills its name would write.
+#[test]
+fn queue_add_numbering_skips_host_files_and_image_sequence_stills() {
+    use std::collections::BTreeSet;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct HostFiles(Mutex<BTreeSet<String>>);
+    impl crate::Services for HostFiles {
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            if self.0.lock().unwrap().contains(path) { Ok(b"keep".to_vec()) } else { Err(std::io::ErrorKind::NotFound.into()) }
+        }
+        fn write_file(&self, path: &str, _: &[u8]) -> std::io::Result<()> {
+            self.0.lock().unwrap().insert(path.to_owned());
+            Ok(())
+        }
+        fn export_in_memory(&self) -> bool {
+            true
+        }
+        fn list_dir(&self, _dir: &str) -> Option<std::io::Result<Vec<String>>> {
+            Some(Ok(self.0.lock().unwrap().iter().cloned().collect()))
+        }
+    }
+    // names no file in the working directory has: the native file system is asked too
+    let name = |n: &str| format!("queue-host-{}{n}.wav", std::process::id());
+    let files = Arc::new(HostFiles::default());
+    files.0.lock().unwrap().insert(name("_2"));
+    let mut s = Session::new(files.clone());
+    s.execute("file.newSequence", json!({"name": "Host", "fps": 25, "width": 16, "height": 16, "video": 0, "audio": 1})).unwrap();
+    for _ in 0..2 {
+        s.execute("export.queue.add", json!({"path": name(""), "format": "wav", "range": "custom", "startSeconds": 0, "endSeconds": 0.2})).unwrap();
+    }
+    let paths: Vec<Value> = queue(&mut s).iter().map(|i| i["path"].clone()).collect();
+    assert_eq!(paths, [json!(name("")), json!(name("_3"))], "the host's _2 file is kept");
+    // a later still the host holds takes a generated image-sequence name too
+    let still = |n: &str| format!("queue-host-{}{n}.png", std::process::id());
+    files.0.lock().unwrap().insert(still("_2017"));
+    for _ in 0..2 {
+        s.execute("export.queue.add", json!({"path": still(""), "format": "png", "range": "custom", "startSeconds": 0, "endSeconds": 0.1})).unwrap();
+    }
+    let paths: Vec<Value> = queue(&mut s).iter().map(|i| i["path"].clone()).collect();
+    assert_eq!(paths[2..], [json!(still("")), json!(still("_3"))], "the host's _2017 still is kept");
+
+    let mut s = demo();
+    let dir = Scratch::new("queue-still-names");
+    // `still_2.png` would start with still_2000.png, which is there
+    std::fs::write(dir.path("still_2000.png"), b"keep").unwrap();
+    for _ in 0..2 {
+        s.execute("export.queue.add", json!({"path": dir.path("still.png"), "format": "png", "range": "custom", "startSeconds": 0, "endSeconds": 0.1}))
+            .unwrap();
+    }
+    let paths: Vec<String> = queue(&mut s).iter().map(|i| i["path"].as_str().unwrap().to_string()).collect();
+    assert_eq!(paths, [dir.path("still.png"), dir.path("still_3.png")]);
+    // only a later still of a name is there (the first one was deleted): the name is still taken
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+    std::fs::write(dir.path("shot_2017.png"), b"keep").unwrap();
+    for _ in 0..2 {
+        s.execute("export.queue.add", json!({"path": dir.path("shot.png"), "format": "png", "range": "custom", "startSeconds": 0, "endSeconds": 0.1})).unwrap();
+    }
+    let paths: Vec<String> = queue(&mut s).iter().map(|i| i["path"].as_str().unwrap().to_string()).collect();
+    assert_eq!(paths, [dir.path("shot.png"), dir.path("shot_3.png")]);
+    // still.png over 1001+ frames writes still0000.png, which a 1-frame still0.png writes too
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+    let long =
+        s.execute("export.queue.add", json!({"path": dir.path("long.png"), "format": "png", "range": "custom", "startFrame": 0, "endFrame": 1100})).unwrap();
+    assert_eq!(long["warnings"], json!([]));
+    let one =
+        s.execute("export.queue.add", json!({"path": dir.path("long0.png"), "format": "png", "range": "custom", "startFrame": 0, "endFrame": 1})).unwrap();
+    assert_eq!(one["warnings"], json!([crate::export_tools::RENAMED_WARNING]));
+    let three =
+        s.execute("export.queue.add", json!({"path": dir.path("other0.png"), "format": "png", "range": "custom", "startFrame": 0, "endFrame": 1})).unwrap();
+    assert_eq!(three["warnings"], json!([]), "a still no queued sequence writes");
+    let paths: Vec<String> = queue(&mut s).iter().map(|i| i["path"].as_str().unwrap().to_string()).collect();
+    assert_eq!(paths, [dir.path("long.png"), dir.path("long0_2.png"), dir.path("other0.png")]);
+    let frames =
+        s.execute("export.resolve", json!({"path": dir.path("long.png"), "format": "png", "range": "custom", "startFrame": 0, "endFrame": 1100})).unwrap();
+    assert!(frames["frames"].as_u64().unwrap() > 1000, "the long one has 4-digit frame numbers: {}", frames["frames"]);
 }
 
 #[test]
@@ -487,9 +696,28 @@ fn verify_video_preset(name: &str, format: &str, format_name: &str, settings: &V
         "prores" => verify_prores_preset(name, settings, video, audio, video_bitrate, pixel_rate, format_name),
         "dnxhr" => verify_dnx_preset(name, settings, video, audio, video_bitrate, pixel_rate),
         "apv" => verify_apv_preset(name, settings, video, audio, format_name),
+        "uncompressed" => verify_uncompressed_preset(name, settings, video, audio, format_name),
         "mxf-op1a" => verify_op1a_preset(name, settings, video, audio, format_name),
         other => panic!("{name}: unexpected format {other}"),
     }
+}
+
+fn verify_uncompressed_preset(name: &str, settings: &Value, video: &Value, audio: &Value, format_name: &str) {
+    assert!(format_name.contains("mov"), "{name}: {format_name}");
+    let expected = match settings["uncompressedPixelFormat"].as_str().unwrap_or("uyvy8") {
+        "v210" => "v210",
+        "rgb24" => "rawvideo",
+        _ => "rawvideo",
+    };
+    // ffmpeg names 2vuy and raw RGB both `rawvideo`; the pixel format says which
+    let pix = video["pix_fmt"].as_str().unwrap_or("");
+    match settings["uncompressedPixelFormat"].as_str().unwrap_or("uyvy8") {
+        "v210" => assert_eq!(video["codec_name"], "v210", "{name}"),
+        "rgb24" => assert_eq!(pix, "rgb24", "{name}: {pix}"),
+        _ => assert_eq!(pix, "uyvy422", "{name}: {pix}"),
+    }
+    let _ = expected;
+    assert_eq!(audio["codec_name"], "pcm_s24le", "{name}");
 }
 
 fn verify_h264_preset(name: &str, format_name: &str, settings: &Value, video: &Value, audio: &Value) {
@@ -677,6 +905,423 @@ fn queue(s: &mut Session) -> Vec<Value> {
 }
 
 #[test]
+fn timeline_subclips_in_a_bin_export_their_own_audio_ranges() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-audio"));
+    let input = dir.path("Shot.wav");
+    let mut s = Session::default();
+    s.execute("file.newSequence", json!({"fps": 24})).unwrap();
+    let rate = s.sequence_rate();
+    let cut = rate.tick_of(4);
+    let end = rate.tick_of(10);
+    let samples_at = |time: filmcraft_time::Tick| (time.seconds() * 48_000.0).round() as usize;
+    // Original mono fixture: the part before the cut is quieter than the part after it.
+    let mut samples = vec![0.5; samples_at(end)];
+    samples[..samples_at(cut)].fill(0.125);
+    let original = filmcraft_export::write_wav(&samples, 1, 48_000, filmcraft_export::SampleFormat::Int16).unwrap();
+    std::fs::write(&input, &original).unwrap();
+    let source = s.execute("file.import", json!({"paths": [input]})).unwrap()["items"][0].as_u64().unwrap();
+    s.execute("timeline.place", json!({"item": source, "audioTrack": "A1", "frame": 0})).unwrap();
+    s.execute("timeline.razor", json!({"frame": 4})).unwrap();
+    let clips: Vec<_> = s.active_sequence().unwrap().audio_tracks[0].items.iter().map(|clip| clip.id.0).collect();
+    assert_eq!(clips.len(), 2);
+    let subclips: Vec<_> =
+        clips.iter().map(|clip| s.execute("clip.makeSubclip", json!({"clip": clip, "name": "Shot"})).unwrap()["item"].as_u64().unwrap()).collect();
+    let bin = s.execute("file.newBinFromSelection", json!({"items": subclips, "name": "Shots"})).unwrap()["bin"].clone();
+    s.execute("sequence.close", json!({})).unwrap();
+    let project = s.project.clone();
+    let revision = s.revision;
+    let undo = s.history.undo.len();
+
+    let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "preset": "Waveform Audio 48 kHz 16-bit"})).unwrap();
+    assert_eq!(added["added"].as_array().unwrap().len(), subclips.len());
+    assert!(std::sync::Arc::ptr_eq(&s.project, &project));
+    assert_eq!((s.revision, s.history.undo.len(), s.state.active_sequence), (revision, undo, None));
+    assert!(added["items"].as_array().unwrap().iter().all(|item| item["status"] == "ready"));
+    s.execute("clip.editSubclip", json!({"item": subclips[1], "start": 0, "end": cut.0})).unwrap();
+    let ran = s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    let items = ran["items"].as_array().unwrap();
+    let check = |i: usize, duration: filmcraft_time::Tick| {
+        let job = &items[i];
+        assert_eq!(job["sourceItem"], subclips[i]);
+        assert_eq!(job["status"], "done", "{job}");
+        let out = Path::new(job["path"].as_str().unwrap());
+        assert_ne!(out, Path::new(&input));
+        let audio = filmcraft_media::open_path(out, &[]).unwrap();
+        assert!((audio.info().duration - duration).seconds().abs() < 2.0 / 48_000.0, "{job}");
+        audio.audio((samples_at(duration) / 2) as i64, 1, 48_000).unwrap().channels[0][0]
+    };
+    let quiet = check(0, cut);
+    let loud = check(1, end - cut);
+    assert!(quiet > 0.0 && loud > quiet * 2.0);
+    assert_ne!(items[0]["path"], items[1]["path"]);
+    assert_eq!(std::fs::read(input).unwrap(), original);
+}
+
+#[test]
+fn a_bin_queues_nested_sequences_with_their_effects_and_reports_skipped_items() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-images"));
+    let previous = dir.path("Shot_000.png");
+    std::fs::write(&previous, b"previous export").unwrap();
+    let mut s = Session::default();
+    let bin = s.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].as_u64().unwrap();
+    let inner = s.execute("file.newBin", json!({"name": "Nested", "parent": bin})).unwrap()["bin"].as_u64().unwrap();
+    let source =
+        s.execute("file.newColorMatte", json!({"bin": bin, "name": "Shot", "color": "#ff0000", "width": 64, "height": 36, "seconds": 0.2})).unwrap()["item"]
+            .as_u64()
+            .unwrap();
+    let script = s.execute("script.importText", json!({"bin": bin, "name": "Notes", "text": "Shot notes"})).unwrap()["item"].clone();
+    let sequence = s.execute("file.newSequenceFromClip", json!({"items": [source]})).unwrap();
+    let clip = sequence["clips"][0].as_u64().unwrap();
+    let sequence = sequence["sequence"].as_u64().unwrap();
+    s.execute("effects.setParam", json!({"clip": clip, "effect": "opacity", "param": "opacity", "value": 20.0})).unwrap();
+    s.execute("markers.markIn", json!({"frame": 1})).unwrap();
+    s.execute("markers.markOut", json!({"frame": 2})).unwrap();
+    s.execute("project.moveToBin", json!({"bin": inner, "items": [sequence]})).unwrap();
+    let batch = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "png", "start": true, "wait": true})).unwrap();
+    assert_eq!(batch["skipped"][0]["item"], script);
+    let items = batch["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    let edited = items.iter().find(|job| job["sequence"] == sequence).unwrap();
+    let media = items.iter().find(|job| job["sourceItem"] == source).unwrap();
+    let red = |job: &Value| {
+        assert_eq!(job["status"], "done", "{job}");
+        let image = image::open(job["result"]["path"].as_str().unwrap()).unwrap().to_rgb8();
+        assert_eq!(image.dimensions(), (64, 36));
+        image.get_pixel(32, 18)[0]
+    };
+    assert!(red(edited) < red(media));
+    assert_eq!(edited["result"]["frames"], 2);
+    assert_ne!(edited["result"]["path"], media["result"]["path"]);
+    assert_eq!(std::fs::read(previous).unwrap(), b"previous export");
+}
+
+#[test]
+fn bin_exports_reserve_the_audio_files_of_queued_mxf_outputs() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-mxf"));
+    let mut s = Session::default();
+    let first = s.execute("file.newBin", json!({"name": "First"})).unwrap()["bin"].as_u64().unwrap();
+    let second = s.execute("file.newBin", json!({"name": "Second"})).unwrap()["bin"].as_u64().unwrap();
+    s.execute("file.newBarsAndTone", json!({"bin": first, "name": "Shot"})).unwrap();
+    s.execute("file.newBarsAndTone", json!({"bin": second, "name": "Shot_A1"})).unwrap();
+    let add = |s: &mut Session, bin| s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "mxf-opatom"})).unwrap();
+    let one = add(&mut s, first);
+    let two = add(&mut s, second);
+    let original = one["items"][0]["path"].as_str().unwrap();
+    let later = two["items"][1]["path"].as_str().unwrap();
+    assert!(!filmcraft_export::opatom_audio_paths(original, 2).iter().any(|audio| audio.eq_ignore_ascii_case(later)));
+}
+
+#[test]
+fn aliased_bin_destinations_reserve_distinct_names_before_the_directory_exists() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-paths"));
+    let direct = dir.0.join("renders");
+    #[cfg(unix)]
+    let alias = {
+        let parent = dir.0.join("parent");
+        std::fs::create_dir(&parent).unwrap();
+        let link = parent.join("link");
+        std::os::unix::fs::symlink(&dir.0, &link).unwrap();
+        link.join("new/../renders")
+    };
+    #[cfg(not(unix))]
+    let alias = dir.0.join("new/../renders");
+    let mut s = Session::default();
+    let bin = s.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].clone();
+    s.execute("file.newBarsAndTone", json!({"bin": bin, "name": "Shot", "width": 64, "height": 36})).unwrap();
+    s.execute("export.queue.addBin", json!({"bin": bin, "path": direct, "format": "wav"})).unwrap();
+    let queued = s.execute("export.queue.addBin", json!({"bin": bin, "path": alias, "format": "wav"})).unwrap();
+    let a = Path::new(queued["items"][0]["path"].as_str().unwrap());
+    let b = Path::new(queued["items"][1]["path"].as_str().unwrap());
+    assert_ne!(a.file_name(), b.file_name());
+    // the output keeps the folder as given, not its resolved form
+    assert!(b.starts_with(std::path::absolute(&alias).unwrap()), "{}", b.display());
+    assert!(!direct.exists());
+}
+
+#[test]
+fn a_bin_destination_through_a_missing_folder_sees_the_files_of_the_folder_it_resolves_to() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-alias-existing"));
+    let renders = dir.0.join("renders");
+    std::fs::create_dir(&renders).unwrap();
+    std::fs::write(renders.join("Shot.wav"), b"earlier export").unwrap();
+    // `new` does not exist, so this folder cannot be listed as written; the export creates it
+    let alias = dir.0.join("new/../renders");
+    let mut s = Session::default();
+    let bin = s.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].clone();
+    s.execute("file.newBarsAndTone", json!({"bin": bin, "name": "Shot", "width": 64, "height": 36})).unwrap();
+    let queued = s.execute("export.queue.addBin", json!({"bin": bin, "path": alias, "format": "wav"})).unwrap();
+    let path = Path::new(queued["items"][0]["path"].as_str().unwrap());
+    assert_eq!(path.file_name().unwrap(), "Shot_2.wav", "{}", path.display());
+    assert!(path.starts_with(std::path::absolute(&alias).unwrap()), "the output keeps the absolute folder as given: {}", path.display());
+    assert_eq!(std::fs::read(renders.join("Shot.wav")).unwrap(), b"earlier export");
+}
+
+#[test]
+#[cfg(unix)]
+fn bin_destination_lists_existing_outputs_at_the_exact_virtual_path() {
+    struct Virtual;
+    impl crate::Services for Virtual {
+        fn read_file(&self, _path: &str) -> std::io::Result<Vec<u8>> {
+            Err(std::io::ErrorKind::NotFound.into())
+        }
+        fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn exclusive_writes(&self, _dir: &str) -> bool {
+            true
+        }
+        fn export_in_memory(&self) -> bool {
+            true
+        }
+        fn list_dir(&self, dir: &str) -> Option<std::io::Result<Vec<String>>> {
+            Some(Ok(if dir == "/exports/new/../renders" { vec!["Shot.wav".into()] } else { Vec::new() }))
+        }
+    }
+    let mut s = Session::new(std::sync::Arc::new(Virtual));
+    let bin = s.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].clone();
+    s.execute("file.newBarsAndTone", json!({"bin": bin, "name": "Shot", "width": 64, "height": 36})).unwrap();
+    let queued = s.execute("export.queue.addBin", json!({"bin": bin, "path": "/exports/new/../renders", "format": "wav"})).unwrap();
+    assert_eq!(queued["items"][0]["path"], "/exports/new/../renders/Shot_2.wav");
+}
+
+#[test]
+fn a_job_that_does_not_start_discards_only_the_exclusive_caption_sidecar_it_wrote() {
+    use std::collections::BTreeSet;
+    use std::sync::{Arc, Mutex};
+    #[derive(Default)]
+    struct Files(Mutex<BTreeSet<String>>);
+    impl crate::Services for Files {
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::new(std::io::ErrorKind::NotFound, path.to_string()))
+        }
+        fn write_file(&self, path: &str, _data: &[u8]) -> std::io::Result<()> {
+            self.0.lock().unwrap().insert(path.to_string());
+            Ok(())
+        }
+        fn remove_file(&self, path: &str) -> std::io::Result<()> {
+            self.0.lock().unwrap().remove(path).then_some(()).ok_or_else(|| std::io::ErrorKind::NotFound.into())
+        }
+    }
+    let files = Arc::new(Files::default());
+    let s = Session::new(files.clone());
+    for path in ["bin.srt", "single.srt"] {
+        crate::Services::write_file(&*files, path, b"caption").unwrap();
+    }
+    crate::export_tools::discard_sidecar(&s, false, Some("single.srt"));
+    crate::export_tools::discard_sidecar(&s, true, None);
+    assert_eq!(files.0.lock().unwrap().len(), 2, "an ordinary export's sidecar is not this job's to remove");
+    crate::export_tools::discard_sidecar(&s, true, Some("bin.srt"));
+    assert_eq!(files.0.lock().unwrap().iter().collect::<Vec<_>>(), ["single.srt"]);
+}
+
+#[test]
+fn ordinary_queue_add_refuses_a_bin_jobs_reserved_movie_stills_or_sidecars() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-queue-reservations"));
+    let destination = dir.0.join("renders");
+    let alias = dir.0.join("new/../renders");
+    let mut s = Session::default();
+    let clip = s.execute("file.newBarsAndTone", json!({"name": "Shot", "width": 64, "height": 36, "seconds": 0.25})).unwrap()["item"].clone();
+    let sequence = s.execute("file.newSequenceFromClip", json!({"items": [clip]})).unwrap()["sequence"].clone();
+    s.execute("captions.add", json!({"seconds": 0, "durationSeconds": 0.125, "text": "Shot caption"})).unwrap();
+    let bin = s.execute("file.newBinFromSelection", json!({"items": [sequence], "name": "Shots"})).unwrap()["bin"].clone();
+    let add_bin = |s: &mut Session, format: &str| {
+        s.execute("export.queue.addBin", json!({"bin": bin, "path": destination, "format": format, "captionSidecar": "srt"})).unwrap()["items"][0]["path"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let conflict = |s: &mut Session, params: Value| {
+        let error = s.execute("export.queue.add", params).unwrap_err();
+        assert!(error.to_string().contains("overlaps output reserved by bin export"), "{error}");
+        assert_eq!(queue(s).len(), 1);
+    };
+
+    let movie = add_bin(&mut s, "prores");
+    let movie = alias.join(Path::new(&movie).file_name().unwrap());
+    conflict(&mut s, json!({"path": movie, "format": "prores"}));
+    let audio = movie.with_extension("wav");
+    conflict(&mut s, json!({"path": audio, "format": "wav", "captionSidecar": "srt"}));
+    s.execute("export.queue.add", json!({"path": audio, "format": "wav"})).unwrap();
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+
+    let stills = add_bin(&mut s, "png");
+    conflict(&mut s, json!({"path": stills, "format": "png"}));
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+
+    let atom = add_bin(&mut s, "mxf-opatom");
+    let companion = &filmcraft_export::opatom_audio_paths(&atom, 2)[0];
+    conflict(&mut s, json!({"path": companion, "format": "mxf-op1a"}));
+}
+
+#[test]
+fn bin_exports_keep_files_created_after_enqueue_and_retry_to_a_free_name() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-no-clobber"));
+    let mut s = Session::default();
+    let bin = s.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].clone();
+    s.execute("file.newBarsAndTone", json!({"bin": bin, "name": "Shot", "width": 64, "height": 36, "seconds": 0.125})).unwrap();
+    for format in ["wav", "png"] {
+        let folder = dir.0.join(format);
+        std::fs::create_dir(&folder).unwrap();
+        let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": folder, "format": format})).unwrap();
+        let id = added["added"][0].clone();
+        let base = added["items"][0]["path"].as_str().unwrap();
+        let path = if format == "png" { filmcraft_export::image_sequence_path(base, 0, 3) } else { base.to_string() };
+        std::fs::write(&path, b"another writer").unwrap();
+
+        let failed = s.execute("export.queue.start", json!({"wait": true})).unwrap();
+        assert_eq!(failed["items"][0]["status"], "failed", "{failed}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"another writer");
+        let retried = s.execute("export.queue.retry", json!({"id": id, "start": true, "wait": true})).unwrap();
+        let job = &retried["items"][0];
+        assert_eq!(job["status"], "done", "{job}");
+        assert_ne!(job["path"], base);
+        assert_eq!(std::fs::read(&path).unwrap(), b"another writer");
+        s.execute("export.queue.clear", json!({})).unwrap();
+    }
+}
+
+#[test]
+fn a_bin_job_keeps_a_foreign_caption_sidecar_and_removes_its_own_when_it_fails() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-sidecar"));
+    let mut s = Session::default();
+    let clip = s.execute("file.newBarsAndTone", json!({"name": "Shot", "width": 64, "height": 36, "seconds": 0.25})).unwrap()["item"].clone();
+    let sequence = s.execute("file.newSequenceFromClip", json!({"items": [clip]})).unwrap()["sequence"].clone();
+    s.execute("captions.add", json!({"seconds": 0, "durationSeconds": 0.125, "text": "Caption from the shot"})).unwrap();
+    let bin = s.execute("file.newBinFromSelection", json!({"items": [sequence], "name": "Shots"})).unwrap()["bin"].clone();
+    let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav", "captionSidecar": "srt"})).unwrap();
+    let sidecar = Path::new(added["items"][0]["path"].as_str().unwrap()).with_extension("srt");
+    std::fs::write(&sidecar, b"already here").unwrap();
+    let failed = s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert_eq!(failed["items"][0]["status"], "failed", "{failed}");
+    assert_eq!(std::fs::read(sidecar).unwrap(), b"already here");
+
+    // the job writes its sidecar, then finds its media name taken: the sidecar goes with it
+    s.execute("export.queue.clear", json!({"all": true})).unwrap();
+    let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav", "captionSidecar": "srt"})).unwrap();
+    let media = added["items"][0]["path"].as_str().unwrap();
+    std::fs::write(media, b"another writer").unwrap();
+    let failed = s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    assert_eq!(failed["items"][0]["status"], "failed", "{failed}");
+    assert!(!Path::new(media).with_extension("srt").exists());
+}
+
+#[test]
+fn bin_names_avoid_only_existing_files_they_would_meet() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-numbered"));
+    std::fs::write(dir.0.join("Take2.mov"), b"other").unwrap();
+    let mut s = Session::default();
+    let bin = s.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].clone();
+    s.execute("file.newBarsAndTone", json!({"bin": bin, "name": "Take", "width": 64, "height": 36, "seconds": 0.125})).unwrap();
+    let added = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": "wav"})).unwrap();
+    assert_eq!(Path::new(added["items"][0]["path"].as_str().unwrap()).file_name().unwrap(), "Take.wav");
+}
+
+#[test]
+fn bin_add_refuses_a_folder_without_exclusive_file_creation() {
+    struct Plain;
+    impl crate::Services for Plain {
+        fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+            Err(std::io::Error::new(std::io::ErrorKind::NotFound, path.to_string()))
+        }
+        fn write_file(&self, _path: &str, _data: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut s = Session::new(std::sync::Arc::new(Plain));
+    let bin = s.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].clone();
+    s.execute("file.newColorMatte", json!({"bin": bin, "width": 64, "height": 36, "seconds": 0.125})).unwrap();
+    let error = s.execute("export.queue.addBin", json!({"bin": bin, "path": "/opfs/renders", "format": "png"})).unwrap_err();
+    assert!(error.to_string().contains("exclusively"), "{error}");
+    assert!(queue(&mut s).is_empty());
+}
+
+#[test]
+fn a_bin_skips_incompatible_streams_and_bad_ranges_but_queues_valid_siblings() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-skips"));
+    let mut s = Session::default();
+    let bin = s.execute("file.newBin", json!({"name": "Sources"})).unwrap()["bin"].clone();
+    let picture = s.execute("file.newColorMatte", json!({"bin": bin, "width": 64, "height": 36, "seconds": 0.25})).unwrap()["item"].clone();
+    let audio_path = dir.path("tone.wav");
+    let wav = filmcraft_export::write_wav(&[0.125; 12_000], 1, 48_000, filmcraft_export::SampleFormat::Int16).unwrap();
+    std::fs::write(&audio_path, wav).unwrap();
+    let audio = s.execute("file.import", json!({"paths": [audio_path], "bin": bin})).unwrap()["items"][0].clone();
+    let bad = s.execute("file.newBarsAndTone", json!({"bin": bin, "width": 64, "height": 36, "seconds": 0.25})).unwrap()["item"].clone();
+    s.execute("project.setMarks", json!({"item": bad, "in": filmcraft_time::Tick::from_seconds_f64(1.0).0})).unwrap();
+    for (format, source, wrong) in [("png", picture.clone(), audio.clone()), ("wav", audio, picture)] {
+        let queued = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0, "format": format})).unwrap();
+        assert_eq!(queued["items"].as_array().unwrap().len(), 1);
+        assert_eq!(queued["items"][0]["sourceItem"], source);
+        let skipped = queued["skipped"].as_array().unwrap();
+        assert!(skipped.iter().any(|entry| entry["item"] == wrong && entry["reason"].as_str().unwrap().contains("requires")));
+        assert!(skipped.iter().any(|entry| entry["item"] == bad && entry["reason"].as_str().unwrap().contains("positive duration")));
+        s.execute("export.queue.clear", json!({"all": true})).unwrap();
+    }
+}
+
+#[test]
+fn bin_exports_keep_surround_channels_separate_with_a_surround_preset() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-surround"));
+    let source = dir.path("surround.wav");
+    let frame = [0.0625, 0.125, 0.1875, 0.25, 0.3125, 0.375];
+    let wav = filmcraft_export::write_wav(&frame.repeat(12_000), 6, 48_000, filmcraft_export::SampleFormat::Int16).unwrap();
+    std::fs::write(&source, wav).unwrap();
+    let mut s = Session::default();
+    let bin = s.execute("file.newBin", json!({"name": "Surround"})).unwrap()["bin"].clone();
+    s.execute("file.import", json!({"paths": [source], "bin": bin})).unwrap();
+    let result = s
+        .execute(
+            "export.queue.addBin",
+            json!({"bin": bin, "path": dir.0, "format": "wav", "settings": {"audio": {"channels": 6}}, "start": true, "wait": true}),
+        )
+        .unwrap();
+    let job = &result["items"][0];
+    assert_eq!(job["status"], "done", "{job}");
+    let audio = filmcraft_media::open_path(Path::new(job["path"].as_str().unwrap()), &[]).unwrap().audio(6_000, 1, 48_000).unwrap();
+    let levels: Vec<_> = audio.channels.iter().map(|ch| ch[0]).collect();
+    assert_eq!(levels.len(), frame.len());
+    assert!(levels.iter().zip(frame).all(|(got, wanted)| (got - wanted).abs() < 0.001), "{levels:?}");
+}
+
+#[test]
+fn bin_add_rejects_bad_ids_and_bins_without_renderable_items() {
+    let dir = Scratch(crate::media_test_util::tmp_dir("bin-empty"));
+    let mut s = Session::default();
+    let bin = s.execute("file.newBin", json!({"name": "Empty"})).unwrap()["bin"].as_u64().unwrap();
+    for (params, error) in [
+        (json!({}), "need a Project bin id"),
+        (json!({"bin": [bin]}), "need a Project bin id"),
+        (json!({"bin": -1}), "need a Project bin id"),
+        (json!({"bin": bin as f64 + 0.25}), "need a Project bin id"),
+        (json!({"bin": u64::MAX}), "no Project bin"),
+        (json!({"bin": bin}), "is empty"),
+    ] {
+        let actual = s.execute("export.queue.addBin", params.clone()).unwrap_err().to_string();
+        assert!(actual.contains(error), "{params}: {actual}");
+    }
+    s.execute("script.create", json!({"bin": bin, "name": "Notes"})).unwrap();
+    let error = s.execute("export.queue.addBin", json!({"bin": bin, "path": dir.0})).unwrap_err();
+    assert!(error.to_string().contains("contains no exportable clips or sequences"), "{error}");
+    s.execute("file.newBarsAndTone", json!({"bin": bin, "width": 64, "height": 36, "seconds": 0.125})).unwrap();
+    // a range key is refused whatever its value: a mistyped or unparseable one is not "absent"
+    for range in [
+        json!({"range": "entire"}),
+        json!({"ranges": ["entire"]}),
+        json!({"startSeconds": 0, "endSeconds": 0.1}),
+        json!({"startFrame": "10"}),
+        json!({"endFrame": 2.5}),
+        json!({"startTimecode": "bad"}),
+        json!({"endTimecode": 7}),
+        json!({"endTime": "soon"}),
+    ] {
+        let mut params = json!({"bin": bin, "path": dir.0, "format": "wav"});
+        params.as_object_mut().unwrap().extend(range.as_object().unwrap().clone());
+        let error = s.execute("export.queue.addBin", params).unwrap_err();
+        assert!(error.to_string().contains("each item exports its own range"), "{range}: {error}");
+    }
+    assert!(queue(&mut s).is_empty());
+}
+
+#[test]
 fn queue_orders_cancels_and_retries() {
     let mut s = demo();
     let dir = Scratch::new("queue");
@@ -774,7 +1419,7 @@ fn jobs_and_queue_items_report_the_time_they_have_left() {
     use crate::export_tools::QueueStatus;
     let mut s = demo();
     let dir = Scratch::new("eta");
-    let job = crate::Job { id: 77, label: "Exporting".into(), progress: Default::default(), result: Default::default() };
+    let job = crate::Job::new(77, "Exporting".into(), crate::JobKind::Queue);
     job.progress.total.store(1000, Ordering::Relaxed);
     assert!(job.to_json()["etaSeconds"].is_null(), "no speed measured yet");
     // 50 units a second for 5 s, read from the near future (the JSON reads the real clock, which is then behind them)
@@ -805,6 +1450,112 @@ fn jobs_and_queue_items_report_the_time_they_have_left() {
     let jobs = s.execute("jobs.list", json!({})).unwrap();
     let listed = jobs["jobs"].as_array().or(jobs.as_array()).expect("a list of jobs").iter().find(|j| j["id"] == 77).cloned().expect("the job is listed");
     assert!(listed["etaSeconds"].as_f64().is_some(), "{listed}");
+}
+
+#[test]
+fn a_waiting_queue_start_sees_a_running_encode_through_then_the_rest() {
+    // an item started without waiting is still encoding when `export.queue.start` waits: the call
+    // returns once that encode is done and the rest of the queue is exported (#4143)
+    use crate::export_tools::QueueStatus;
+    let mut s = demo();
+    let dir = Scratch::new("queue-wait");
+    for name in ["running.wav", "next.wav"] {
+        s.execute(
+            "export.queue.add",
+            json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path(name), "range": "custom", "startSeconds": 0, "endSeconds": 0.25}),
+        )
+        .unwrap();
+    }
+    // the first item's encode runs in the background and ends a little later
+    let job = crate::Job::new(77, "Exporting".into(), crate::JobKind::Queue);
+    let (result, progress) = (job.result.clone(), job.progress.clone());
+    s.jobs.push(job);
+    s.export_queue.items[0].status = QueueStatus::Encoding;
+    s.export_queue.items[0].job = Some(77);
+    s.export_queue.running = true;
+    let ender = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let report = filmcraft_export::Report { frames: 1, ..Default::default() };
+        *result.lock().unwrap() = Some(Ok(report));
+        progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    s.execute("export.queue.start", json!({"wait": true})).unwrap();
+    let items = queue(&mut s);
+    assert_eq!(items[0]["status"], "done", "{}", items[0]);
+    assert_eq!(items[1]["status"], "done", "the rest of the queue ran: {}", items[1]);
+    assert!(std::fs::metadata(dir.path("next.wav")).map(|m| m.len() > 44).unwrap_or(false));
+    ender.join().unwrap();
+}
+
+#[test]
+fn a_waiting_cancel_of_one_item_does_not_wait_for_another_items_encode() {
+    // B is cancelled before it starts while A still encodes: the cancel returns at once (#4143)
+    use crate::export_tools::QueueStatus;
+    let mut s = demo();
+    let dir = Scratch::new("queue-cancel-one");
+    for name in ["a.wav", "b.wav"] {
+        s.execute(
+            "export.queue.add",
+            json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path(name), "range": "custom", "startSeconds": 0, "endSeconds": 0.25}),
+        )
+        .unwrap();
+    }
+    // A's encode runs in the background and ends well after the cancel
+    let job = crate::Job::new(78, "Exporting".into(), crate::JobKind::Queue);
+    let (result, progress) = (job.result.clone(), job.progress.clone());
+    s.jobs.push(job);
+    s.export_queue.items[0].status = QueueStatus::Encoding;
+    s.export_queue.items[0].job = Some(78);
+    s.export_queue.running = true;
+    let ender = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        *result.lock().unwrap() = Some(Ok(filmcraft_export::Report { frames: 1, ..Default::default() }));
+        progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let b = s.export_queue.items[1].id;
+    let r = s.execute("export.queue.cancel", json!({"id": b, "wait": true})).unwrap();
+    let items = r["items"].as_array().unwrap();
+    assert_eq!(items[1]["status"], "cancelled", "{}", items[1]);
+    assert_eq!(items[0]["status"], "encoding", "the cancel of B waited for A: {}", items[0]);
+    ender.join().unwrap();
+}
+
+#[test]
+fn a_waiting_queue_never_returns_with_an_encode_unsettled() {
+    // an encode that ends between the queue's look at it and its decision to wait is still settled
+    // before `pump_queue` returns (#4143). 3000 finished encodes after it make that gap a few
+    // milliseconds wide, and the encode ends at points spread across it.
+    use crate::export_tools::{QueueItem, QueueStatus, pump_queue};
+    let mut s = demo();
+    let dir = Scratch::new("queue-settle");
+    s.execute(
+        "export.queue.add",
+        json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": dir.path("x.wav"), "range": "custom", "startSeconds": 0, "endSeconds": 0.25}),
+    )
+    .unwrap();
+    let base = s.export_queue.items[0].clone();
+    let finished = || Some(Ok(filmcraft_export::Report { frames: 1, ..Default::default() }));
+    for delay_us in (0..40u64).map(|k| k * 100) {
+        s.jobs.clear();
+        s.export_queue.items.clear();
+        for k in 0..3001u64 {
+            let job = crate::Job::new(1000 + k, String::new(), crate::JobKind::Queue);
+            if k > 0 {
+                *job.result.lock().unwrap() = finished();
+            }
+            s.jobs.push(job);
+            s.export_queue.items.push(QueueItem { id: k + 1, status: QueueStatus::Encoding, job: Some(1000 + k), ..base.clone() });
+        }
+        s.export_queue.running = true;
+        let result = s.jobs[0].result.clone();
+        let ender = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_micros(delay_us));
+            *result.lock().unwrap() = finished();
+        });
+        pump_queue(&mut s, true);
+        ender.join().unwrap();
+        assert_eq!(s.export_queue.items[0].status, QueueStatus::Done, "ended after {delay_us} µs: returned with the encode unsettled");
+    }
 }
 
 #[test]
@@ -980,13 +1731,92 @@ fn ranges_resolve_and_sidecar_captions_are_written() {
     let srt = std::fs::read_to_string(dir.path("cap.srt")).unwrap();
     // Timed from In at 1 s (the caption starts on frame 35), clipped to the export duration.
     let resolved = s.execute("export.resolve", json!({"preset": "Waveform Audio 48 kHz 16-bit"})).unwrap();
-    let duration = filmcraft_time::Tick(resolved["range"]["duration"].as_i64().unwrap());
+    let duration = filmcraft_captions::Tick(resolved["range"]["duration"].as_i64().unwrap());
     let timing = format!("00:00:00,460 --> {}", filmcraft_captions::format_clock(duration, ','));
     assert!(srt.contains("Hello sidecar") && srt.contains(&timing), "{srt}");
     s.execute("file.exportMedia", json!({"preset": "Waveform Audio 48 kHz 16-bit", "path": out, "captionSidecar": "vtt", "wait": true})).unwrap();
     assert!(std::fs::read_to_string(dir.path("cap.vtt")).unwrap().starts_with("WEBVTT"));
     // a bad preset name is a clean error
     assert!(s.execute("file.exportMedia", json!({"preset": "Nope", "path": out})).is_err());
+}
+
+#[test]
+fn default_output_folder_persists_and_explicit_export_paths_take_precedence() {
+    let mut s = demo();
+    let dir = Scratch::new("default-output-folder");
+    let preferred = dir.path("Shared Renders");
+    let project = dir.path("Project");
+    let explicit = dir.path("Explicit");
+    std::fs::create_dir(&preferred).unwrap();
+    s.path = Some(Path::new(&project).join("edit.fcproj").to_string_lossy().into_owned());
+    let prefs_path = dir.0.join("preferences.json");
+    s.prefs_path = Some(prefs_path.clone());
+    let key = "general.defaultOutputFolder";
+    s.execute("prefs.set", json!({"key": key, "value": format!(" {preferred} ")})).unwrap();
+    s.prefs = crate::autosave::Preferences::load(&prefs_path);
+
+    let resolve = |s: &mut Session, params: Value| {
+        let output = s.execute("export.resolve", params).unwrap();
+        PathBuf::from(output["settings"]["path"].as_str().unwrap())
+    };
+    assert_eq!(resolve(&mut s, json!({})).parent(), Some(Path::new(&preferred)));
+    let explicit_path = Path::new(&explicit).join("cut.wav");
+    assert_eq!(resolve(&mut s, json!({"path": explicit_path, "format": "wav"})), explicit_path);
+
+    let quick = s.execute("export.quick", json!({"preset": "Waveform Audio 48 kHz 16-bit", "startSeconds": 0, "endSeconds": 0.1, "wait": true})).unwrap();
+    let quick_path = Path::new(quick["path"].as_str().unwrap());
+    assert_eq!(quick_path.parent(), Some(Path::new(&preferred)));
+    assert!(quick_path.is_file());
+
+    s.execute("prefs.set", json!({"key": key, "value": ""})).unwrap();
+    assert_eq!(resolve(&mut s, json!({})).parent(), Some(Path::new(&project)));
+}
+
+#[test]
+fn relative_default_output_folder_is_ignored() {
+    let mut s = Session { path: Some("/projects/show/edit.fcproj".into()), ..Default::default() };
+    for value in ["renders", "./renders", "~renders"] {
+        s.execute("prefs.set", json!({"key": "general.defaultOutputFolder", "value": value})).unwrap();
+        assert_eq!(crate::export_tools::configured_export_dir(&s), None, "{value}");
+        assert_eq!(crate::export_tools::default_export_dir(&s), PathBuf::from("/projects/show"), "{value}");
+    }
+}
+
+/// #1543: a caption that runs past the last clip used to stretch the export range, so the export
+/// ended on black frames showing only that caption.
+#[test]
+fn captions_past_the_media_do_not_extend_the_export_range() {
+    let mut s = demo();
+    let frames = |s: &mut Session, p: Value| s.execute("export.resolve", p).unwrap()["frames"].as_i64().unwrap();
+    let media_frames = frames(&mut s, json!({"preset": "PNG Sequence", "range": "entire"}));
+    let media_end = s.active_sequence().unwrap().duration();
+    s.execute("captions.add", json!({"seconds": media_end.seconds() - 0.5, "durationSeconds": 2.0, "text": "Past the end"})).unwrap();
+    assert!(s.active_sequence().unwrap().duration() > media_end, "the caption runs past the last clip");
+    assert_eq!(frames(&mut s, json!({"preset": "PNG Sequence"})), media_frames, "default range");
+    assert_eq!(frames(&mut s, json!({"preset": "PNG Sequence", "range": "entire"})), media_frames, "Entire Sequence");
+    let inspect = s.execute("sequence.inspect", json!({})).unwrap();
+    assert_eq!(inspect["durationFrames"], media_frames, "durationFrames is the frames export renders");
+}
+
+/// Where no media is left after the export's start, the captions still export to their end: an In
+/// point placed in captions that run past the last clip, and a sequence holding only captions.
+#[test]
+fn an_export_that_starts_past_the_media_runs_to_the_captions_end() {
+    let frames = |s: &mut Session, p: Value| s.execute("export.resolve", p).unwrap()["frames"].as_i64().unwrap();
+    let mut s = demo();
+    let media_end = s.active_sequence().unwrap().duration();
+    s.execute("captions.add", json!({"seconds": media_end.seconds() - 0.5, "durationSeconds": 2.0, "text": "Past the end"})).unwrap();
+    let in_frame = s.active_sequence().unwrap().settings.frame_rate.frame_at(media_end) + 10;
+    s.execute("markers.markIn", json!({"frame": in_frame})).unwrap();
+    let resolved = s.execute("export.resolve", json!({"preset": "PNG Sequence"})).unwrap();
+    assert!(resolved["frames"].as_i64().unwrap() > 1, "the In point exports the captions after it, not one frame: {resolved}");
+    let end = resolved["range"]["start"].as_i64().unwrap() + resolved["range"]["duration"].as_i64().unwrap();
+    assert_eq!(end, s.active_sequence().unwrap().duration().0, "to the captions' end");
+
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Titles", "video": 1, "audio": 1})).unwrap();
+    s.execute("captions.add", json!({"seconds": 0.0, "durationSeconds": 2.0, "text": "Only captions"})).unwrap();
+    assert!(frames(&mut s, json!({"preset": "PNG Sequence"})) > 1, "a sequence of only captions exports them");
 }
 
 /// Export mode asks for a default folder as soon as it opens. With no saved project and no
@@ -1084,7 +1914,7 @@ fn caption_sidecars_keep_only_the_exported_interval() {
     let (mut s, files) = session(fixture);
     let original = serde_json::to_value(&s.project).unwrap();
     let history = s.execute("history.list", json!({})).unwrap();
-    let ticks = |tenths: i64| Tick(tenths * (TICKS_PER_SECOND / 10));
+    let ticks = |tenths: i64| filmcraft_captions::Tick(tenths * (TICKS_PER_SECOND / 10));
     let expected = [(ticks(0), ticks(4), "Crossing In"), (ticks(10), ticks(20), "Inside"), (ticks(26), ticks(30), "Crossing Out")];
     for format in [Format::Srt, Format::WebVtt] {
         for range in [json!({"range":"custom", "startTime":2 * TICKS_PER_SECOND, "endTime":5 * TICKS_PER_SECOND}), json!({"range":"inOut"}), json!({})] {
@@ -1137,4 +1967,32 @@ fn max_threads_reaches_the_export_settings() {
     assert_eq!(settings_of(json!({"format": "mjpeg", "path": "out.mov"})).unwrap().max_threads, 0, "all cores unless asked");
     assert!(settings_of(json!({"format": "mjpeg", "path": "out.mov", "maxThreads": -1})).is_err(), "a negative count is refused");
     assert!(settings_of(json!({"format": "mjpeg", "path": "out.mov", "settings": {"maxThread": 2}})).is_err(), "a misspelt setting is refused, not ignored");
+}
+
+#[test]
+fn cqp_multipass_spatial_aq_and_lookahead_flat_params_reach_export_settings() {
+    filmcraft_export::register_cqp_probe(filmcraft_export::Format::Hevc, || true);
+    let session = Session::default();
+    let settings_of = |params: Value| crate::export_tools::settings_from_params(&session, &params, "file.exportMedia").map(|(_, s)| s);
+
+    let cqp = settings_of(json!({"format": "hevc", "path": "out.mp4", "bitrateMode": "cqp", "qp": 21})).unwrap();
+    assert_eq!(cqp.bitrate_mode, filmcraft_export::BitrateMode::Cqp);
+    assert_eq!(cqp.qp, Some(21));
+
+    let vbr = settings_of(json!({
+        "format": "hevc",
+        "path": "out.mp4",
+        "bitrateMode": "vbr1Pass",
+        "multipass": true,
+        "spatialAq": true,
+        "lookahead": 12
+    }))
+    .unwrap();
+    assert!(vbr.multipass);
+    assert!(vbr.spatial_aq);
+    assert_eq!(vbr.lookahead, Some(12));
+
+    let implied_cqp = settings_of(json!({"format": "hevc", "path": "out.mp4", "qp": 28})).unwrap();
+    assert_eq!(implied_cqp.bitrate_mode, filmcraft_export::BitrateMode::Cqp);
+    assert_eq!(implied_cqp.qp, Some(28));
 }
