@@ -411,9 +411,14 @@ struct LayerListSelection {
     clip: u64,
     structure: Vec<u64>,
     epoch: u64,
+    owner_revision: u64,
     sequence: Option<u64>,
     project: std::sync::Weak<()>,
     selection: Selection<usize>,
+}
+
+fn layer_selection_id(ui: &egui::Ui) -> egui::Id {
+    ui.make_persistent_id(("gfx-props", "graphics-layer-list-selection"))
 }
 
 impl DisplayOrder<usize> for LayerRows {
@@ -437,7 +442,7 @@ impl ItemSource<usize> for LayerRows {
     }
 }
 
-fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, sel: Option<usize>) {
+fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &TrackItem, sel: Option<usize>, selection_id: egui::Id) {
     let indices = layer_indices(&it.effects);
     let rows = LayerRows {
         order: (0..indices.len()).rev().collect(),
@@ -453,8 +458,8 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
     let selected: Vec<usize> = app.session.state.graphic_layers.iter().copied().filter(|layer| *layer < indices.len()).collect();
     let structure: Vec<u64> = indices.iter().map(|index| it.effects[*index].layer.as_ref().map_or(0, |layer| layer.uid)).collect();
     let epoch = app.session.document_epoch;
+    let owner_revision = app.session.graphic_layer_owner_revision;
     let sequence = app.session.state.active_sequence.map(|sequence| sequence.0);
-    let selection_id = ui.make_persistent_id("graphics-layer-list-selection");
     let project = std::sync::Arc::downgrade(&app.session.project_instance);
     let saved = ui.ctx().data(|data| data.get_temp::<LayerListSelection>(selection_id));
     let mut selection = match saved {
@@ -463,6 +468,7 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
                 && saved.clip == clip.0
                 && saved.structure == structure
                 && saved.epoch == epoch
+                && saved.owner_revision == owner_revision
                 && saved.sequence == sequence
                 && saved.selection.items == selected =>
         {
@@ -574,7 +580,7 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
         commands.push(("graphics.selectLayer", json!({"clip": clip.0, "layers": selection.items, "preserveSelection": true})));
     }
     ui.ctx().data_mut(|data| {
-        data.insert_temp(selection_id, LayerListSelection { clip: clip.0, structure, epoch, sequence, project, selection: selection.clone() })
+        data.insert_temp(selection_id, LayerListSelection { clip: clip.0, structure, epoch, owner_revision, sequence, project, selection: selection.clone() })
     });
     for (command, params) in commands {
         if let Err(error) = app.session.execute(command, params) {
@@ -591,12 +597,9 @@ fn layers_section(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, it: &
     }
 }
 
-/// The clips a layer property change in the editor goes to (#4625): `clip`, the one it shows,
-/// then each other selected graphic clip whose layer `l` is the same kind of layer (text or
-/// shape), outside locked tracks. With several text clips selected, a Font or Font Size change
-/// sets that value on all of them.
-fn property_targets(app: &FilmcraftApp, clip: ClipId, it: &TrackItem, l: usize) -> Vec<u64> {
-    let mut ids = vec![clip.0];
+/// Collects the unlocked selected graphics whose layer matches the one shown in Properties (#4625).
+fn property_targets(app: &FilmcraftApp, it: &TrackItem, l: usize) -> Vec<u64> {
+    let mut ids = Vec::new();
     let layer_kind = |it: &TrackItem| layer_indices(&it.effects).get(l).and_then(|&i| it.effects.get(i)).map(|e| e.effect.clone());
     let (Some(q), Some(kind)) = (app.session.active_sequence(), layer_kind(it)) else { return ids };
     for &c in &app.session.state.selection {
@@ -609,9 +612,11 @@ fn property_targets(app: &FilmcraftApp, clip: ClipId, it: &TrackItem, l: usize) 
 }
 
 pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
+    let selection_id = layer_selection_id(ui);
     let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("gfx-props"));
     bui.set_clip_rect(rect);
     let Some((clip, it)) = selected_graphic(app) else {
+        bui.ctx().data_mut(|data| data.remove::<LayerListSelection>(selection_id));
         Inspector::new(tl!("Properties"))
             .empty(tl!("Select a graphic clip, or use the Type tool (T) on the Program monitor"))
             .empty_action(NoticeAction::command("graphics.createNew").part("createNew"))
@@ -622,7 +627,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let mt = it.effect_time_at(ph.clamp(it.start, it.end() - Tick(1)));
     let idx = layer_indices(&it.effects);
     let sel = app.session.state.graphic_layers.first().copied().filter(|l| *l < idx.len());
-    let group = sel.map_or_else(Vec::new, |l| property_targets(app, clip, &it, l));
+    let group = sel.filter(|_| app.session.state.selection.len() > 1).map(|l| property_targets(app, &it, l));
     let mut actions: Vec<(String, Value)> = Vec::new();
     let [r, g, b] = app.session.prefs.labels.rgb(it.label);
     // An inspector leaves its inset to its host: the docked Properties pads it by the panel padding, as production
@@ -636,7 +641,7 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                 // One label column for the whole inspector, so the values line up under every section.
                 FieldGroup::new(tl!("Properties")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
                     // ---- layers (front first)
-                    layers_section(app, ui, clip, &it, sel);
+                    layers_section(app, ui, clip, &it, sel, selection_id);
                     // ---- template properties (a graphic made from a graphics template)
                     crate::panels::graphics_templates::template_controls(app, ui, clip, &it, mt);
                     let Some(l) = sel else {
@@ -962,21 +967,25 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                             });
                         }
                     });
-                    // a property change goes to the layer of every clip in the group (#4625); character styles
-                    // of a Type-tool selection stay on their own clip
-                    if group.len() > 1 {
-                        for (_, command, params) in &mut cx.edits {
-                            if command == "graphics.set"
+                    actions.append(&mut cx.actions);
+                    let picker_open = cx.picker_open;
+                    for (event, command, mut params) in cx.edits {
+                        // Bulk properties skip all locked clips, even the one supplying the displayed value.
+                        // Character styles for a Type-tool selection stay on their own clip.
+                        if command == "graphics.set"
+                            && let Some(targets) = &group
+                        {
+                            if targets.is_empty() {
+                                crate::value_edit::track(app, &event);
+                                continue;
+                            }
+                            if targets.as_slice() != [clip.0]
                                 && let Some(object) = params.as_object_mut()
                             {
                                 object.remove("clip");
-                                object.insert("clips".into(), json!(group));
+                                object.insert("clips".into(), json!(targets));
                             }
                         }
-                    }
-                    actions.append(&mut cx.actions);
-                    let picker_open = cx.picker_open;
-                    for (event, command, params) in cx.edits {
                         // A style button pressed on the selected characters leaves the text session going:
                         // the text editor takes the keyboard back, so the selection keeps extending. An open
                         // colour picker keeps it: taking it would close the picker under the user's edit.
@@ -999,6 +1008,11 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             app.ui.status = error.to_string();
         }
     }
+}
+
+pub(crate) fn clear_layer_selection_cache(ui: &egui::Ui) {
+    let selection_id = layer_selection_id(ui);
+    ui.ctx().data_mut(|data| data.remove::<LayerListSelection>(selection_id));
 }
 
 #[cfg(test)]

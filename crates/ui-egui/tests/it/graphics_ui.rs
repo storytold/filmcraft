@@ -128,35 +128,63 @@ fn layers_list_selects_ranges_and_select_all_only_when_focused() {
     let selected_timeline_clips: Vec<_> = d.harness.state().session.state.selection.iter().map(|clip| clip.0).collect();
     assert_eq!(selected_timeline_clips, [clip, other_clip], "list-focused Select All leaves both Timeline clips selected");
 
-    d.ok("ui.click", json!({"id": "graphics.layers.0"}));
-    d.frames(3);
-    assert_eq!(d.harness.state().session.state.graphic_layers, [0]);
-    let row2 = d.rect("graphics.layers.2");
-    d.ok("ui.click", json!({"x": row2[0] + row2[2] / 2.0, "y": row2[1] + row2[3] / 2.0, "modifiers": {"command": true}}));
-    d.frames(3);
-    let mut saved_selection = d.harness.state().session.state.graphic_layers.clone();
-    saved_selection.sort_unstable();
-    assert_eq!(saved_selection, [0, 2], "the UI saves two layers with row 2 as its lead and anchor");
+    for draw_other_graphic in [true, false] {
+        d.ok("ui.click", json!({"id": "graphics.layers.0"}));
+        d.frames(3);
+        assert_eq!(d.harness.state().session.state.graphic_layers, [0]);
+        let row2 = d.rect("graphics.layers.2");
+        d.ok("ui.click", json!({"x": row2[0] + row2[2] / 2.0, "y": row2[1] + row2[3] / 2.0, "modifiers": {"command": true}}));
+        d.frames(3);
+        assert_eq!(d.harness.state().session.state.graphic_layers, [0, 2], "row 2 is the anchor of the exact saved layer set");
 
-    d.exec("timeline.select", json!({"clips": [other_clip], "linked": false}));
-    d.frames(3);
-    d.exec("timeline.select", json!({"clips": [clip], "linked": false}));
-    // Restore the exact old set before rendering the returned panel. A clip-keyed cache would now
-    // reuse its old anchor on A, while a per-panel live cache starts at the first selected row.
-    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0, 2]}));
-    d.frames(3);
-    let row4 = d.rect("graphics.layers.4");
-    d.ok("ui.click", json!({"x": row4[0] + row4[2] / 2.0, "y": row4[1] + row4[3] / 2.0, "modifiers": {"shift": true}}));
-    d.frames(3);
-    let mut returned_range = d.harness.state().session.state.graphic_layers.clone();
-    returned_range.sort_unstable();
-    assert_eq!(returned_range, [0, 1, 2, 3, 4], "after A-to-B-to-A, restoring [0, 2] seeds a fresh range anchor at its first selected row");
+        if draw_other_graphic {
+            d.exec("timeline.select", json!({"clips": [other_clip], "linked": false}));
+            d.frames(3);
+            d.exec("timeline.select", json!({"clips": [clip], "linked": false}));
+            d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0, 2]}));
+        } else {
+            // Both successful commands run against the real session before Properties draws again.
+            let session = &mut d.harness.state_mut().session;
+            session.execute("graphics.selectLayer", json!({"clip": other_clip, "layers": [0]})).unwrap();
+            assert_eq!(session.state.selection, [filmcraft_project::ClipId(other_clip)]);
+            session.execute("graphics.selectLayer", json!({"clip": clip, "layers": [0, 2]})).unwrap();
+        }
+        assert_eq!(d.harness.state().session.state.graphic_layers, [0, 2], "the original graphic returns with the identical ordered selection");
+        d.frames(3);
+        let row4 = d.rect("graphics.layers.4");
+        d.ok("ui.click", json!({"x": row4[0] + row4[2] / 2.0, "y": row4[1] + row4[3] / 2.0, "modifiers": {"shift": true}}));
+        d.frames(3);
+        let mut returned_range = d.harness.state().session.state.graphic_layers.clone();
+        returned_range.sort_unstable();
+        assert_eq!(returned_range, [0, 1, 2, 3, 4], "after A-to-B-to-A, restoring [0, 2] seeds a fresh range anchor at its first selected row");
+    }
 
     let timeline_selection = d.harness.state().session.state.selection.clone();
     d.ok("ui.key", json!({"key": "Cmd+A"}));
     d.frames(3);
     assert_eq!(d.harness.state().session.state.graphic_layers.len(), 5, "focused layer list selects every layer");
     assert_eq!(d.harness.state().session.state.selection, timeline_selection, "Select All leaves the timeline selection alone");
+
+    d.ok("ui.click", json!({"id": "graphics.layers.0"}));
+    d.frames(3);
+    let row2 = d.rect("graphics.layers.2");
+    d.ok("ui.click", json!({"x": row2[0] + row2[2] / 2.0, "y": row2[1] + row2[3] / 2.0, "modifiers": {"command": true}}));
+    d.frames(3);
+    let mut saved_selection = d.harness.state().session.state.graphic_layers.clone();
+    saved_selection.sort_unstable();
+    assert_eq!(saved_selection, [0, 2], "the same-set return control begins with row 2 as its stale anchor");
+    d.exec("timeline.select", json!({"clips": []}));
+    d.frames(3);
+    assert!(d.find_element("graphics.layers.list").is_none(), "the standard Properties fallback replaces the Layers list when no graphic is selected");
+    d.exec("timeline.select", json!({"clips": [clip], "linked": false}));
+    d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [0, 2]}));
+    d.frames(3);
+    let row4 = d.rect("graphics.layers.4");
+    d.ok("ui.click", json!({"x": row4[0] + row4[2] / 2.0, "y": row4[1] + row4[3] / 2.0, "modifiers": {"shift": true}}));
+    d.frames(3);
+    let mut returned_after_empty = d.harness.state().session.state.graphic_layers.clone();
+    returned_after_empty.sort_unstable();
+    assert_eq!(returned_after_empty, [0, 1, 2, 3, 4], "A-to-no-graphic-to-A clears the standard Properties panel's old range anchor");
 
     let layer_positions = |d: &mut Driver| {
         d.exec("graphics.list", json!({"clip": clip}))["layers"]
@@ -1094,24 +1122,35 @@ fn a_text_property_change_applies_to_every_selected_text_clip() {
         q.video_tracks.iter().position(|t| t.items.iter().any(|it| it.id.0 == clips[2])).unwrap()
     };
     d.exec("timeline.setTrack", json!({"track": format!("V{}", locked_track + 1), "locked": true}));
-    d.exec("timeline.select", json!({"clips": clips, "linked": false}));
-    d.frames(4);
+    d.exec("graphics.selectLayer", json!({"clip": clips[0], "layers": []}));
+    assert!(d.app().session.state.graphic_layers.is_empty());
+    d.exec("timeline.select", json!({"clips": [clips[1], clips[2]], "add": true, "linked": false}));
+    assert_eq!(d.app().session.state.graphic_layers, [0], "adding titles exposes Font Size while the first title stays selected");
     let size = |d: &mut Driver, clip: u64| text_param(d, clip, "size").and_then(|v| v.as_f64()).unwrap();
-    let before = d.harness.state().session.project.clone();
-    let n = d.harness.state().session.history.undo.len();
-    let r = d.rect("graphics.prop.size");
-    d.ok(
-        "ui.drag",
-        json!({"from": {"x": r[0] + r[2] / 2.0, "y": r[1] + r[3] / 2.0}, "to": {"x": r[0] + r[2] / 2.0 + 80.0, "y": r[1] + r[3] / 2.0}, "steps": 8}),
-    );
+    for selection in [[clips[0], clips[1], clips[2]], [clips[2], clips[0], clips[1]]] {
+        d.exec("timeline.select", json!({"clips": selection, "linked": false}));
+        d.frames(4);
+        let state = &d.app().session.state;
+        assert_eq!(state.selection.iter().map(|c| c.0).collect::<Vec<_>>(), selection);
+        assert_eq!(state.graphic_layers, [0], "bulk Timeline selection exposes the text layer in Properties");
+        let before = d.harness.state().session.project.clone();
+        let n = d.harness.state().session.history.undo.len();
+        d.reveal("graphics.prop.size");
+        let r = d.rect("graphics.prop.size");
+        let x = r[0] + r[2] / 2.0;
+        let y = r[1] + r[3] / 2.0;
+        d.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + 80.0, "y": y}, "steps": 8}));
+        d.frames(3);
+        let first = size(&mut d, clips[0]);
+        assert_ne!(first, 60.0, "the drag changes the first unlocked clip");
+        assert_eq!(size(&mut d, clips[1]), first, "the other unlocked text clip gets the same size");
+        assert_eq!(size(&mut d, clips[2]), 90.0, "the locked clip keeps its size even when shown in Properties");
+        assert_eq!(d.harness.state().session.history.undo.len(), n + 1, "the bulk drag is one undo step");
+        d.exec("edit.undo", json!({}));
+        assert_eq!(*d.harness.state().session.project, *before, "one undo restores every clip's own size");
+    }
+    d.exec("timeline.select", json!({"clips": clips, "linked": false}));
     d.frames(3);
-    let first = size(&mut d, clips[0]);
-    assert_ne!(first, 60.0, "the drag changed the size shown in the panel");
-    assert_eq!(size(&mut d, clips[1]), first, "the other selected text clip gets the same size");
-    assert_eq!(size(&mut d, clips[2]), 90.0, "a clip on a locked track keeps its size");
-    assert_eq!(d.harness.state().session.history.undo.len(), n + 1, "the drag is one undo step for every clip");
-    d.exec("edit.undo", json!({}));
-    assert_eq!(*d.harness.state().session.project, *before, "one undo restores every clip's own size");
     // Font: picking a family in the drop-down sets it on every selected text clip. The drop-down
     // lists the framework's font catalog once its scan is done; the family is one it lists that
     // titles can draw as well (`filmcraft_text`), so it holds on any machine's fonts and with or
@@ -1136,6 +1175,9 @@ fn a_text_property_change_applies_to_every_selected_text_clip() {
         assert_eq!(text_param(&mut d, *clip, "font"), Some(filmcraft_project::ParamValue::Text(fam.clone())), "clip {clip} has the picked family");
     }
     assert_ne!(text_param(&mut d, clips[2], "font"), Some(filmcraft_project::ParamValue::Text(fam.clone())), "the locked clip keeps its family");
+    d.exec("graphics.selectLayer", json!({"clip": clips[0], "layers": [], "preserveSelection": true}));
+    d.exec("timeline.select", json!({"clips": clips, "linked": false}));
+    assert!(d.app().session.state.graphic_layers.is_empty(), "an existing bulk selection keeps an explicitly cleared layer");
 }
 
 /// Switching tools ends the Pen's draft as the Pen documents: a draft of three points becomes a closed path layer

@@ -680,6 +680,11 @@ pub struct Session {
     #[cfg(not(target_arch = "wasm32"))]
     folder: Option<Box<folder_edit::OpenFolder>>,
     pub state: EditorState,
+    /// Changes when a Timeline or graphic selection command leaves or replaces the selected layer owner.
+    pub graphic_layer_owner_revision: u64,
+    /// A one-owner, runtime-only layer selection snapshot used only to restore the same graphic
+    /// after its timeline owner is briefly cleared. Stable layer UIDs prevent stale index reuse.
+    pub(crate) graphic_layer_selection_restore: Option<(filmcraft_project::ItemId, filmcraft_project::ClipId, Vec<u64>)>,
     pub media: Arc<MediaPool>,
     pub services: Arc<dyn Services>,
     pub events: Vec<Event>,
@@ -861,6 +866,7 @@ impl Session {
     fn begin_document(&mut self) {
         self.project_instance = Arc::new(());
         self.document_epoch = self.document_epoch.wrapping_add(1);
+        self.graphic_layer_selection_restore = None;
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.folder = None;
@@ -889,6 +895,8 @@ impl Session {
                 default_audio_transition: "constant_power".into(),
                 ..Default::default()
             },
+            graphic_layer_owner_revision: 0,
+            graphic_layer_selection_restore: None,
             media: Arc::new(MediaPool::default()),
             services,
             events: Vec::new(),
@@ -1612,13 +1620,21 @@ impl Session {
     }
 
     /// Stable identity for the selected layers of the first selected graphic clip across history restore.
-    fn graphic_layer_selection_uids(&self) -> Option<(ItemId, ClipId, Vec<u64>)> {
+    pub(crate) fn graphic_layer_selection_uids(&self) -> Option<(ItemId, ClipId, Vec<u64>)> {
         if self.state.graphic_layers.is_empty() {
             return None;
         }
-        let sequence = self.state.active_sequence?;
         let seq = self.active_sequence()?;
+        let sequence = self.state.active_sequence?;
         let clip = self.state.selection.iter().copied().find(|clip| crate::graphics::is_graphic(self, seq, *clip))?;
+        self.graphic_layer_selection_uids_for(sequence, clip, &self.state.graphic_layers)
+    }
+
+    pub(crate) fn graphic_layer_selection_uids_for(&self, sequence: ItemId, clip: ClipId, layers: &[usize]) -> Option<(ItemId, ClipId, Vec<u64>)> {
+        let seq = self.project.sequence(sequence)?;
+        if !crate::graphics::is_graphic(self, seq, clip) {
+            return None;
+        }
         let (_, item) = seq.find_item(clip)?;
         let order = filmcraft_project::graphic::layer_indices(&item.effects);
         let mut uid_counts = std::collections::HashMap::new();
@@ -1628,9 +1644,7 @@ impl Session {
             }
         }
         let mut seen = std::collections::HashSet::new();
-        let uids = self
-            .state
-            .graphic_layers
+        let uids = layers
             .iter()
             .filter_map(|layer| {
                 let effect = *order.get(*layer)?;
@@ -1643,7 +1657,7 @@ impl Session {
     }
 
     /// Rebind selected layer indices only when the same selected graphic clip remains their owner.
-    fn restore_graphic_layer_selection_uids(&mut self, selected: Option<(ItemId, ClipId, Vec<u64>)>) {
+    pub(crate) fn restore_graphic_layer_selection_uids(&mut self, selected: Option<(ItemId, ClipId, Vec<u64>)>) {
         let layers = selected
             .and_then(|(sequence, clip, uids)| {
                 if self.state.active_sequence != Some(sequence) {

@@ -177,7 +177,9 @@ pub(crate) fn place_video_clip(
 
 /// Add a layer to an existing graphic clip; returns the new layer index.
 fn add_layer(s: &mut Session, clip: ClipId, mut layer: filmcraft_project::EffectInstance) -> Result<usize> {
-    let frame = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    require_unlocked_graphic_track(seq, clip)?;
+    let frame = (seq.settings.width, seq.settings.height);
     filmcraft_project::resolve_auto_points(&mut layer, frame, frame);
     s.edit_sequence("Add Graphic Layer", |q, _, st| {
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
@@ -373,6 +375,7 @@ fn set_text_type(s: &mut Session, p: &Value) -> Result<Value> {
     if (tp.box_width > 0.0) == to_paragraph {
         return Ok(json!({"clip": clip.0, "layer": layer, "type": name(to_paragraph), "changed": false}));
     }
+    require_unlocked_graphic_track(seq, clip)?;
     // where point text's origin (its alignment point on the first baseline) sits in a box `w` wide
     let origin_x = |w: f32| match tp.align {
         1 => w / 2.0,
@@ -525,7 +528,17 @@ fn layers_p(s: &Session, clip: ClipId, p: &Value) -> Result<Vec<usize>> {
     Ok(vec![l])
 }
 
+pub(super) fn require_unlocked_graphic_track(seq: &Sequence, clip: ClipId) -> Result<()> {
+    let track = seq.find_item(clip).map(|(track, _)| track).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+    if seq.track(track).is_some_and(|track| track.locked) {
+        return Err(filmcraft_edit::EditError::Locked.into());
+    }
+    Ok(())
+}
+
 pub(crate) fn move_layers(s: &mut Session, clip: ClipId, moves: Vec<(usize, Vec2)>, label: &str) -> Result<()> {
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    require_unlocked_graphic_track(seq, clip)?;
     let tl = s.playhead();
     s.edit_sequence(label, |q, _, _| {
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
@@ -723,6 +736,7 @@ fn distribute_layers(s: &mut Session, p: &Value, vertical: bool, space: bool) ->
 fn arrange_layer(s: &mut Session, p: &Value, to: Value) -> Result<Value> {
     let clip = target_clip(s, p).ok_or_else(|| bad("graphics.arrangeLayer", "no graphic clip"))?;
     let (l, _) = layer_effect_index(s, clip, p)?;
+    require_unlocked_graphic_track(s.active_sequence().ok_or(EngineError::NoSequence)?, clip)?;
     let dest = s.edit_sequence("Arrange Graphic Layer", |q, _, st| {
         let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
         let idx = layer_indices(&it.effects);
@@ -768,6 +782,16 @@ fn graphic_clips(s: &Session) -> Vec<(Tick, usize, ClipId)> {
     v
 }
 
+/// Select one graphic explicitly, ending any temporary layer-selection restoration.
+fn select_only_graphic(s: &mut Session, clip: ClipId) {
+    let owner = s.state.active_sequence.map(|sequence| (sequence, clip));
+    if crate::commands::selected_graphic_owner(s) != owner {
+        s.graphic_layer_owner_revision = s.graphic_layer_owner_revision.wrapping_add(1);
+    }
+    s.state.selection = vec![clip];
+    s.graphic_layer_selection_restore = None;
+}
+
 /// Graphics ▸ Select ▸ Select Next / Previous Graphic.
 fn select_graphic(s: &mut Session, forward: bool) -> Result<Value> {
     let all = graphic_clips(s);
@@ -781,7 +805,7 @@ fn select_graphic(s: &mut Session, forward: bool) -> Result<Value> {
     };
     let (start, _, clip) = *pick.ok_or_else(|| bad("graphics.select", if forward { "no next graphic" } else { "no previous graphic" }))?;
     let dur = s.active_sequence().and_then(|q| q.find_item(clip)).map_or(Tick::ZERO, |(_, it)| it.duration);
-    s.state.selection = vec![clip];
+    select_only_graphic(s, clip);
     s.state.graphic_layers.clear();
     if !(ph >= start && ph < start + dur) {
         s.set_playhead(start);
@@ -802,7 +826,7 @@ fn select_layer_step(s: &mut Session, forward: bool) -> Result<Value> {
         (None, true) => 0,
         (None, false) => n - 1,
     };
-    s.state.selection = vec![clip];
+    select_only_graphic(s, clip);
     s.state.graphic_layers = vec![l];
     Ok(json!({"clip": clip.0, "layer": l}))
 }
@@ -974,7 +998,9 @@ fn menu_commands() -> Vec<CommandSpec> {
             has_graphic,
             |s, p| {
                 let clip = target_clip(s, p).ok_or_else(|| bad("graphics.resetAllParameters", "no graphic clip"))?;
-                let frame = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
+                let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+                require_unlocked_graphic_track(seq, clip)?;
+                let frame = (seq.settings.width, seq.settings.height);
                 let want: Vec<usize> = match p.get("layers").and_then(Value::as_array) {
                     Some(a) => a.iter().filter_map(Value::as_u64).map(|v| v as usize).collect(),
                     None => s.state.graphic_layers.clone(),
@@ -1003,6 +1029,7 @@ fn menu_commands() -> Vec<CommandSpec> {
             has_graphic,
             |s, p| {
                 let clip = target_clip(s, p).ok_or_else(|| bad("graphics.resetDuration", "no graphic clip"))?;
+                require_unlocked_graphic_track(s.active_sequence().ok_or(EngineError::NoSequence)?, clip)?;
                 let seconds = f64_p(p, "seconds").unwrap_or(5.0).max(0.01);
                 let d = s.edit_sequence("Reset Duration", |q, _, _| {
                     let rate = q.settings.frame_rate;
@@ -1108,6 +1135,8 @@ pub fn commands() -> Vec<CommandSpec> {
             let clip = target_clip(s, p).ok_or_else(|| bad("graphics.setText", "no graphic clip"))?;
             let (layer, ei) = layer_effect_index(s, clip, p)?;
             let text = str_p(p, "text").ok_or_else(|| bad("graphics.setText", "need `text`"))?.to_string();
+            let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+            require_unlocked_graphic_track(seq, clip)?;
             // A key names one gesture. Without one, a typing session is a change with `merge: false`
             // (or none) followed by changes with `merge: true`: all of it is one undo step.
             let merge = match p.get("merge") {
@@ -1146,6 +1175,10 @@ pub fn commands() -> Vec<CommandSpec> {
                 };
                 let targets = clips.iter().map(|&c| layer_effect_index(s, c, p).map(|(_, ei)| (c, ei))).collect::<Result<Vec<_>>>()?;
                 let props = p.get("props").and_then(Value::as_object).ok_or_else(|| bad("graphics.set", "need `props`"))?.clone();
+                let sequence = s.active_sequence().ok_or(EngineError::NoSequence)?;
+                for &(clip, _) in &targets {
+                    require_unlocked_graphic_track(sequence, clip)?;
+                }
                 let tl = time_p(s, p, "").unwrap_or_else(|| s.playhead());
                 // `merge`: a drag of a property is one undo step; `begin` starts a new one (#201)
                 let key = targets.iter().map(|(c, ei)| format!("{}:{ei}", c.0)).collect::<Vec<_>>().join(",");
@@ -1184,11 +1217,6 @@ pub fn commands() -> Vec<CommandSpec> {
                 // undo step, each keeping its place relative to the others (pinned layers keep
                 // following their targets from the new place, as with Align)
                 let clip = target_clip(s, p).ok_or_else(|| bad("graphics.moveLayers", "no graphic clip"))?;
-                let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-                let track = seq.find_item(clip).map(|(track, _)| track).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
-                if seq.track(track).is_some_and(|track| track.locked) {
-                    return Err(filmcraft_edit::EditError::Locked.into());
-                }
                 let mut layers = layers_p(s, clip, p)?;
                 layers.sort_unstable();
                 layers.dedup();
@@ -1212,8 +1240,10 @@ pub fn commands() -> Vec<CommandSpec> {
             }
             let layers: Vec<usize> =
                 p.get("layers").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).map(|v| v as usize).collect()).unwrap_or_default();
-            if !preserve_selection {
-                s.state.selection = vec![clip];
+            if preserve_selection {
+                s.graphic_layer_selection_restore = None;
+            } else {
+                select_only_graphic(s, clip);
             }
             s.state.graphic_layers = layers;
             Ok(Value::Null)
@@ -1221,6 +1251,7 @@ pub fn commands() -> Vec<CommandSpec> {
         spec("graphics.deleteLayer", "Delete Graphic Layer", &[], None, r#"{"clip":id?,"layer":n?}"#, has_graphic, |s, p| {
             let clip = target_clip(s, p).ok_or_else(|| bad("graphics.deleteLayer", "no graphic clip"))?;
             let (_, ei) = layer_effect_index(s, clip, p)?;
+            require_unlocked_graphic_track(s.active_sequence().ok_or(EngineError::NoSequence)?, clip)?;
             s.edit_sequence("Delete Graphic Layer", |q, _, st| {
                 let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
                 it.effects.remove(ei);

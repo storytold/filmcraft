@@ -323,6 +323,60 @@ fn set_with_clips_changes_every_listed_graphic_in_one_undo_step() {
 }
 
 #[test]
+fn graphics_set_rejects_a_locked_target_before_changing_any_properties() {
+    let mut s = demo();
+    let editable = s.execute("graphics.newText", json!({"text": "Unlocked"})).unwrap()["clip"].as_u64().unwrap();
+    let locked = s.execute("graphics.newText", json!({"text": "Locked"})).unwrap()["clip"].as_u64().unwrap();
+    let styled = s.execute("graphics.setCharStyle", json!({"clip": locked, "layer": 0, "start": 0, "end": 2, "style": {"bold": true}})).unwrap();
+    assert!(styled["styles"].as_array().is_some_and(|runs| !runs.is_empty()), "clearing the range would remove a real style");
+    s.execute("graphics.newShape", json!({"clip": locked, "shape": "rectangle"})).unwrap();
+    s.execute("graphics.set", json!({"clip": locked, "layer": 0, "props": {"rotation": 15}})).unwrap();
+    s.execute("graphics.set", json!({"clip": locked, "layer": 1, "props": {"opacity": 50}})).unwrap();
+    s.execute("graphics.selectLayer", json!({"clip": locked, "layers": [0, 1]})).unwrap();
+    let seq = s.active_sequence().unwrap();
+    let editable_track = seq.find_item(ClipId(editable)).unwrap().0;
+    let locked_track = seq.find_item(ClipId(locked)).unwrap().0;
+    assert_ne!(editable_track, locked_track);
+    std::sync::Arc::make_mut(&mut s.project).sequence_mut(s.state.active_sequence.unwrap()).unwrap().track_mut(locked_track).unwrap().locked = true;
+
+    s.execute("graphics.set", json!({"clip": editable, "layer": 0, "props": {"size": 90}, "merge": true, "begin": true})).unwrap();
+    let before = s.project.clone();
+    let history = s.history.undo.len();
+    let merge_key = s.history.merge_key.clone();
+    assert!(merge_key.is_some(), "the preceding property edit started a merge group");
+    let selected_clips = s.state.selection.clone();
+    let selected_layers = s.state.graphic_layers.clone();
+    assert_eq!(selected_clips, [ClipId(locked)]);
+    assert_eq!(selected_layers, [0, 1]);
+    let same_type = s.execute("graphics.setTextType", json!({"clip": locked, "layer": 0, "type": "point"})).unwrap();
+    assert_eq!(same_type["changed"], false, "the locked layer can still report its existing type");
+    for (command, request) in [
+        ("graphics.set", json!({"clip": locked, "layer": 0, "props": {"enabled": false}, "begin": true})),
+        ("graphics.set", json!({"clips": [editable, locked], "layer": 0, "props": {"size": 120}, "begin": true})),
+        ("graphics.setText", json!({"clip": locked, "layer": 0, "text": "Rejected text", "begin": true})),
+        ("graphics.setTextType", json!({"clip": locked, "layer": 0, "type": "paragraph"})),
+        ("graphics.setCharStyle", json!({"clip": locked, "layer": 0, "start": 0, "end": 2, "style": {"size": 120}, "merge": true, "begin": true})),
+        ("graphics.setCharStyle", json!({"clip": locked, "layer": 0, "start": 0, "end": 2, "clear": true, "merge": true, "begin": true})),
+        ("graphics.newText", json!({"clip": locked, "text": "Rejected layer"})),
+        ("graphics.newShape", json!({"clip": locked, "shape": "ellipse"})),
+        ("graphics.arrangeLayer", json!({"clip": locked, "layer": 0, "to": "front"})),
+        ("graphics.deleteLayer", json!({"clip": locked, "layer": 1})),
+        ("graphics.resetAllParameters", json!({"clip": locked})),
+        ("graphics.resetDuration", json!({"clip": locked, "seconds": 0.5})),
+        ("graphics.setRoll", json!({"clip": locked, "mode": "roll", "merge": true, "begin": true})),
+        ("graphics.setResponsiveTime", json!({"clip": locked, "introFrames": 2, "merge": true, "begin": true})),
+    ] {
+        let error = s.execute(command, request).unwrap_err();
+        assert!(matches!(error, crate::EngineError::Edit(filmcraft_edit::EditError::Locked)));
+        assert_eq!(s.project, before, "no layer changes when any target is locked");
+        assert_eq!(s.history.undo.len(), history);
+        assert_eq!(s.history.merge_key, merge_key, "a rejected gesture does not break the current undo group");
+        assert_eq!(s.state.selection, selected_clips, "{command} keeps the clip selection");
+        assert_eq!(s.state.graphic_layers, selected_layers, "{command} keeps the layer selection");
+    }
+}
+
+#[test]
 fn align_and_distribute_layers() {
     let mut s = demo();
     let (w, h) = {
@@ -568,6 +622,20 @@ fn arrange_select_and_reset() {
     assert_eq!(sh.shape, 2, "still a polygon");
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(layers(&s, ClipId(clip))[2].transform.rotation, 30.0);
+
+    for (layer, rotation) in [(0, 15), (1, 45), (2, 30)] {
+        s.execute("graphics.set", json!({"clip": clip, "layer": layer, "props": {"rotation": rotation}})).unwrap();
+    }
+    s.execute("graphics.selectLayer", json!({"clip": clip, "layers": [0, 2]})).unwrap();
+    let rotations = |s: &Session| layers(s, ClipId(clip)).iter().map(|l| l.transform.rotation).collect::<Vec<_>>();
+    let undo_len = s.history.undo.len();
+    let result = s.execute("graphics.resetAllParameters", json!({"clip": clip})).unwrap();
+    assert_eq!(result["reset"], 2);
+    assert_eq!(rotations(&s), [0.0, 45.0, 0.0], "only the selected layers reset");
+    assert_eq!(s.state.graphic_layers, [0, 2]);
+    assert_eq!(s.history.undo.len(), undo_len + 1, "both layer resets create one undo step");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(rotations(&s), [15.0, 45.0, 30.0]);
 }
 
 #[test]
@@ -639,7 +707,9 @@ fn select_next_graphic_and_reset_duration() {
     assert_eq!(s.state.selection, vec![ClipId(b)]);
     assert!(s.execute("graphics.selectNextGraphic", json!({})).is_err(), "no next graphic");
     // reset duration: 2 s → 5 s
+    let history = s.history.undo.len();
     let r = s.execute("graphics.resetDuration", json!({})).unwrap();
+    assert_eq!(s.history.undo.len(), history + 1, "resetting duration is one Undo step");
     let rate = s.active_sequence().unwrap().settings.frame_rate;
     assert_eq!(Tick(r["duration"].as_i64().unwrap()), rate.snap_nearest(Tick::from_seconds_f64(5.0)));
     s.execute("edit.undo", json!({})).unwrap();
@@ -995,13 +1065,161 @@ fn selected_layers_move_together_in_one_undo_step() {
     let before_locked_move = layers(&s, ClipId(clip));
     let undo_before_locked_move = s.history.undo.len();
     let error = s.execute("graphics.moveLayers", json!({"clip": clip, "layers": [0, 2], "delta": [40, -25]})).unwrap_err();
-    assert_eq!(error.to_string(), "track is locked");
+    assert!(matches!(&error, crate::EngineError::Edit(filmcraft_edit::EditError::Locked)), "{error:?}");
     assert_eq!(
         layers(&s, ClipId(clip)).iter().map(|layer| layer.transform.position).collect::<Vec<_>>(),
         before_locked_move.iter().map(|layer| layer.transform.position).collect::<Vec<_>>(),
         "a locked track's graphic layers do not move"
     );
     assert_eq!(s.history.undo.len(), undo_before_locked_move, "a refused move creates no history step");
+
+    let error = s.execute("graphics.align", json!({"clip": clip, "layers": [0, 1], "align": "left"})).unwrap_err();
+    assert!(matches!(&error, crate::EngineError::Edit(filmcraft_edit::EditError::Locked)), "{error:?}");
+    assert_eq!(
+        layers(&s, ClipId(clip)).iter().map(|layer| layer.transform.position).collect::<Vec<_>>(),
+        before_locked_move.iter().map(|layer| layer.transform.position).collect::<Vec<_>>(),
+        "align refuses to move graphic layers on a locked track"
+    );
+    assert_eq!(s.history.undo.len(), undo_before_locked_move, "a refused align creates no history step");
+
+    let error = s.execute("graphics.distribute", json!({"clip": clip, "layers": [0, 1, 2], "axis": "horizontal"})).unwrap_err();
+    assert!(matches!(&error, crate::EngineError::Edit(filmcraft_edit::EditError::Locked)), "{error:?}");
+    assert_eq!(
+        layers(&s, ClipId(clip)).iter().map(|layer| layer.transform.position).collect::<Vec<_>>(),
+        before_locked_move.iter().map(|layer| layer.transform.position).collect::<Vec<_>>(),
+        "distribute refuses to move graphic layers on a locked track"
+    );
+    assert_eq!(s.history.undo.len(), undo_before_locked_move, "a refused distribute creates no history step");
+}
+
+#[test]
+fn graphic_layer_selection_restores_only_after_the_same_owner_is_reselected() {
+    let mut s = demo();
+    let first = three_shapes(&mut s);
+    let other_start = Tick::from_seconds_f64(20.0);
+    let other = s.execute("graphics.newShape", json!({"shape": "rectangle", "position": [300, 900], "time": other_start.0})).unwrap()["clip"].as_u64().unwrap();
+    s.execute("graphics.selectLayer", json!({"clip": first, "layers": [0, 2]})).unwrap();
+
+    let original_owner_revision = s.graphic_layer_owner_revision;
+    s.execute("timeline.select", json!({"clips": [first]})).unwrap();
+    assert_eq!(s.graphic_layer_owner_revision, original_owner_revision, "reselecting the current owner keeps its range anchor");
+    s.execute("timeline.select", json!({"clips": []})).unwrap();
+    assert_ne!(s.graphic_layer_owner_revision, original_owner_revision, "leaving the graphic invalidates its range anchor");
+    assert!(s.state.graphic_layers.is_empty(), "an ownerless layer vector is cleared while the Timeline selection is empty");
+    s.execute("timeline.select", json!({"clips": [first]})).unwrap();
+    assert_eq!(s.state.graphic_layers, [0, 2], "the same clip restores its own uniquely identified layers");
+    assert_ne!(s.graphic_layer_owner_revision, original_owner_revision, "restoring the layers does not restore the old anchor");
+
+    s.execute("timeline.select", json!({"clips": [other]})).unwrap();
+    assert!(s.state.graphic_layers.is_empty(), "a different graphic never inherits the first clip's layer indices");
+    s.execute("timeline.select", json!({"clips": [first]})).unwrap();
+    assert!(s.state.graphic_layers.is_empty(), "returning after a different owner does not resurrect a stale group");
+
+    s.execute("graphics.selectLayer", json!({"clip": first, "layers": [0, 2]})).unwrap();
+    s.execute("timeline.select", json!({"clips": []})).unwrap();
+    assert!(s.graphic_layer_selection_restore.is_some(), "blank Timeline selection retains the first graphic's layers");
+    s.set_playhead(other_start);
+    s.execute("graphics.selectNextGraphic", json!({})).unwrap();
+    assert_eq!(s.state.selection, [ClipId(other)], "graphic navigation explicitly selected the other clip");
+    s.execute("edit.clear", json!({})).unwrap();
+    assert!(s.state.selection.is_empty(), "deleting the other clip leaves no owner");
+    s.execute("timeline.select", json!({"clips": [first]})).unwrap();
+    assert!(s.state.graphic_layers.is_empty(), "navigating to and then deleting a different graphic cannot restore the first graphic's old layers");
+}
+
+#[test]
+fn gap_selection_preserves_graphic_restore_but_replacing_with_a_clip_discards_it() {
+    let mut s = demo();
+    let graphic = three_shapes(&mut s);
+    s.execute("graphics.selectLayer", json!({"clip": graphic, "layers": [0, 2]})).unwrap();
+
+    let (track, gap_time) = {
+        let q = s.active_sequence().unwrap();
+        q.video_tracks
+            .iter()
+            .find_map(|track| filmcraft_edit::through::track_gaps(track).first().map(|gap| (track.id, gap.start)))
+            .expect("demo sequence provides a gap for the blank-selection control")
+    };
+    s.execute("timeline.selectGap", json!({"track": track.0, "time": gap_time.0})).unwrap();
+    assert!(s.state.graphic_layers.is_empty());
+    assert!(s.graphic_layer_selection_restore.is_some(), "selecting blank timeline space keeps the same-owner snapshot");
+    s.execute("timeline.select", json!({"clips": [graphic], "linked": false})).unwrap();
+    assert_eq!(s.state.graphic_layers, [0, 2], "reselecting the same graphic restores its layers after a gap selection");
+
+    s.execute("timeline.selectGap", json!({"track": track.0, "time": gap_time.0})).unwrap();
+    assert!(s.graphic_layer_selection_restore.is_some());
+
+    let q = s.active_sequence().unwrap();
+    let other = q
+        .all_tracks()
+        .flat_map(|track| track.items.iter())
+        .find(|item| item.id.0 != graphic && !crate::graphics::is_graphic(&s, q, item.id))
+        .expect("demo media clip")
+        .id
+        .0;
+    s.execute("timeline.select", json!({"clips": [other], "linked": false})).unwrap();
+    assert!(s.state.graphic_layers.is_empty());
+    assert!(s.graphic_layer_selection_restore.is_none(), "a non-graphic clip replacement discards the stale snapshot");
+
+    s.execute("timeline.select", json!({"clips": [graphic], "linked": false})).unwrap();
+    s.execute("timeline.selectGap", json!({"track": track.0, "time": gap_time.0})).unwrap();
+    let transition =
+        s.active_sequence().unwrap().all_tracks().find_map(|track| track.transitions.first().map(|transition| transition.id.0)).expect("demo transition");
+    s.execute("timeline.select", json!({"transitions": [transition]})).unwrap();
+    assert!(s.graphic_layer_selection_restore.is_none(), "a transition replacement discards the stale snapshot");
+}
+
+#[test]
+fn caption_replacement_discards_pending_graphic_restore_but_addition_preserves_it() {
+    let mut s = demo();
+    let graphic = s.execute("graphics.newText", json!({"text": "Graphic"})).unwrap()["clip"].as_u64().unwrap();
+    let caption = s.execute("captions.add", json!({"text": "Caption", "seconds": 1.0, "durationSeconds": 1.0})).unwrap()["caption"].as_u64().unwrap();
+
+    s.execute("graphics.selectLayer", json!({"clip": graphic, "layers": [0]})).unwrap();
+    s.execute("captions.select", json!({"captions": [caption]})).unwrap();
+    assert!(s.graphic_layer_selection_restore.is_none(), "replacing the selected graphic with a caption discards latent layer state");
+    assert!(s.state.graphic_layers.is_empty(), "caption replacement clears the now-ownerless live layer indices immediately");
+    s.execute("timeline.select", json!({"clips": [graphic]})).unwrap();
+    assert!(s.state.graphic_layers.is_empty(), "reselecting after direct caption replacement does not restore a layer");
+
+    s.execute("graphics.selectLayer", json!({"clip": graphic, "layers": [0]})).unwrap();
+    s.execute("timeline.select", json!({"clips": []})).unwrap();
+    assert!(s.graphic_layer_selection_restore.is_some(), "the ordinary graphic deselection keeps its same-owner restoration");
+    s.execute("captions.select", json!({"captions": [caption]})).unwrap();
+    assert!(s.graphic_layer_selection_restore.is_none(), "caption replacement consumes the pending restoration");
+    s.execute("timeline.select", json!({"clips": [graphic]})).unwrap();
+    assert!(s.state.graphic_layers.is_empty(), "a pending layer group does not return after caption replacement");
+
+    s.execute("graphics.selectLayer", json!({"clip": graphic, "layers": [0]})).unwrap();
+    s.execute("timeline.select", json!({"clips": []})).unwrap();
+    s.execute("captions.select", json!({"captions": [caption], "add": true})).unwrap();
+    assert!(s.graphic_layer_selection_restore.is_some(), "additive caption selection leaves the clip-selection restoration alone");
+    s.execute("timeline.select", json!({"clips": [graphic]})).unwrap();
+    assert_eq!(s.state.graphic_layers, [0], "the same graphic's pending selection remains valid across additive caption selection");
+
+    s.execute("timeline.select", json!({"clips": []})).unwrap();
+    assert!(s.graphic_layer_selection_restore.is_some());
+    s.execute("captions.goTo", json!({"caption": caption})).unwrap();
+    assert!(s.graphic_layer_selection_restore.is_none(), "direct caption navigation replaces clip selection and clears its pending restore");
+
+    s.execute("graphics.selectLayer", json!({"clip": graphic, "layers": [0]})).unwrap();
+    s.execute("timeline.select", json!({"clips": []})).unwrap();
+    assert!(s.graphic_layer_selection_restore.is_some());
+    s.execute("captions.add", json!({"text": "New caption", "seconds": 2.0, "durationSeconds": 1.0})).unwrap();
+    assert!(s.graphic_layer_selection_restore.is_none(), "creating and selecting a caption replaces clip selection");
+}
+
+#[test]
+fn explicit_empty_layer_selection_survives_same_owner_reselection() {
+    let mut s = demo();
+    let first = s.execute("graphics.newText", json!({"text": "First"})).unwrap()["clip"].as_u64().unwrap();
+    let second = s.execute("graphics.newText", json!({"text": "Second"})).unwrap()["clip"].as_u64().unwrap();
+    s.execute("timeline.select", json!({"clips": [first, second], "linked": false})).unwrap();
+    assert_eq!(s.state.graphic_layers, [0], "an ordinary homogeneous text multi-selection defaults to its first text layer");
+    s.execute("graphics.selectLayer", json!({"clip": first, "layers": [], "preserveSelection": true})).unwrap();
+    s.execute("timeline.select", json!({"clips": []})).unwrap();
+    s.execute("timeline.select", json!({"clips": [first, second], "linked": false})).unwrap();
+    assert!(s.state.graphic_layers.is_empty(), "same-owner re-selection does not undo an explicit clear");
 }
 
 /// a pinned layer moved together with the layer it is pinned to moves once, with
