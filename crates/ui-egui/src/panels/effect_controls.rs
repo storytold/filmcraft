@@ -227,7 +227,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
     };
     use craft::timeline::{FollowMode, TimeFormat, TimeRange, TimeView};
     use craft::ui::buttons::IconButton;
-    use craft::ui::contract::{Bind, Show as _, Styled as _};
+    use craft::ui::contract::{Bind, Show as _};
     use craft::ui::display::Badge;
     use craft::ui::layout_components::{Row, Stack};
     use craft::ui::runtime::env::Env;
