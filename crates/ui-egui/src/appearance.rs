@@ -205,15 +205,15 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(ChoiceLook::Well);
     env.values.set(ChosenOption::Accent);
     env.values.set(PushButtonLook::Filled);
-    env.values.set(DialogButtonLook::Filled);
+    env.values.set(DialogButtonLook::Pill);
     env.values.set(NumberLook::Inline);
     env.values.set(DropdownArrow::Triangle);
     env.values.set(CommandHighlight::Hover);
     env.values.set(DialogTitleAlign::Centre);
-    // Production's dialogs were egui windows: the title on a title bar of the hover fill with a rule under it across the
-    // window, the body a row under it, and Cancel then OK at the start of the foot, OK in the look of the others.
+    // Shared dialog chrome: a themed title band and rounded actions at the end edge,
+    // with Cancel before the primary action on every platform.
     env.values.set(DialogHeaderLook::Band);
-    env.values.set(DialogFooterLook::Start);
+    env.values.set(DialogFooterLook::End);
     // Production's dials (the mixer's pan knobs): an open ring and a pointer in its ink, brighter under the pointer.
     env.values.set(DialLook::Ring);
     env.values.set(ModalBackdrop::Clear);
