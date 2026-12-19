@@ -909,7 +909,7 @@ mod tests {
         };
         let tar = craft::nightly::canonical_profile_root(crate::profile_root::APP_ID).unwrap();
         let packaged = std::path::Path::new("/nightly-data/filmcraft-nightly/profile");
-        let launcher = std::path::Path::new("/nightly-data/profiles/filmcraft");
+        let launcher = std::path::Path::new(if cfg!(windows) { r"C:\NightlyData\profiles\filmcraft" } else { "/nightly-data/profiles/filmcraft" });
         // The wrappers are Linux's; elsewhere every root keeps the launcher's separator.
         for wrapper in [tar.as_path(), packaged].into_iter().filter(|_| cfg!(target_os = "linux")) {
             let l = run(wrapper, &["--graphics", "software", "--demo", "cut.fcproj"]);
