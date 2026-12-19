@@ -431,6 +431,14 @@ impl MediaPool {
         self.cache_file(item, path, src, raw);
     }
 
+    /// How often what the pool reads for `item` was changed from outside an open: a file read again after it changed
+    /// on disk, a relink. Anything kept of the item's source (a waveform) is that of another source once this has
+    /// moved. Switching proxies on or off does not move it ([`Self::use_proxies`] says which is read). `item` is the
+    /// media item itself, not a subclip of it.
+    pub fn source_generation(&self, item: ItemId) -> u64 {
+        self.generation(item)
+    }
+
     fn generation(&self, item: ItemId) -> u64 {
         self.sources.read().unwrap_or_else(PoisonError::into_inner).generation(item)
     }
