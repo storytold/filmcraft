@@ -849,6 +849,18 @@ fn picture_video(app: &mut FilmcraftApp, ui: &mut egui::Ui, video_area: Rect, da
     }
 }
 
+/// Reuse the same timing, exact-frame lookup, prediction and fallback as a full
+/// Program pass. A retained editor only refers to the native texture by ID.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn update_program_texture(app: &mut FilmcraftApp, ctx: &egui::Context) -> Option<egui::TextureId> {
+    let target = Target::Sequence(app.session.state.active_sequence?);
+    let seq = app.session.active_sequence()?;
+    let request =
+        FrameRequest { target, rate: seq.settings.frame_rate, time: app.session.playhead(), duration: seq.duration(), prefix: "program", compare: false };
+    let mv = app.ui.program.clone();
+    prepare_picture(app, ctx, Which::Program, &mv, &request).shown
+}
+
 const ASKED_KEYS: usize = 64;
 
 /// Note that the monitor `prefix` asks for `key`, and return the frames it asked for on the passes

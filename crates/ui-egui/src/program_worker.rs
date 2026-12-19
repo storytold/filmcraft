@@ -61,10 +61,47 @@ impl Picture {
     }
 }
 
+// On the first UI update after an audio callback, block_picture samples the
+// beginning of the confirmed block. A busy editor may only see those updates.
+// Keep the phase in ticks: a 10 ms block at 240 fps steps by both 2 and 3.
+#[derive(Clone, Copy, PartialEq)]
+struct AudioBlock {
+    end: Tick,
+    length: Tick,
+    rate: FrameRate,
+    confirmations: u8,
+}
+
+impl AudioBlock {
+    fn following(&mut self, old: Self) {
+        if self.length != old.length || self.rate != old.rate {
+            return;
+        }
+        let elapsed = self.end - old.end;
+        if elapsed == Tick::ZERO {
+            self.confirmations = old.confirmations; // repeated layout pass
+        } else if elapsed == self.length || elapsed == self.length * 2 {
+            self.confirmations = old.confirmations.saturating_add(1);
+        }
+    }
+
+    fn predicts(self, frame: i64) -> bool {
+        if self.confirmations < 3 {
+            return true;
+        }
+        // First boundary on or after the frame start. Sampling on the exact
+        // next frame boundary belongs to that next picture.
+        let start = self.rate.tick_of(frame);
+        let offset = (self.end - start).0.rem_euclid(self.length.0);
+        self.rate.frame_at(start + Tick(offset)) == frame
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Window {
     due: FrameKey,
     steps: [u8; 3],
+    block: Option<AudioBlock>,
     last: i64,
     depth: u8,
     // No autonomous extension before playback starts or when hidden.
@@ -87,6 +124,11 @@ impl Window {
             return self;
         }
         let delta = self.due.frame.saturating_sub(old.due.frame);
+        if (0..=i64::from(self.depth)).contains(&delta)
+            && let (Some(block), Some(prior)) = (&mut self.block, old.block)
+        {
+            block.following(prior);
+        }
         if delta == 0 {
             self.steps = old.steps;
         } else if delta > i64::from(self.depth) && delta < i64::from(u64::BITS) - 1 {
@@ -122,6 +164,13 @@ impl Window {
 
     fn contains(self, k: FrameKey) -> bool {
         k.frame <= self.last && self.offsets().contains(&k.frame.saturating_sub(self.due.frame)) && k == FrameKey { frame: k.frame, ..self.due }
+    }
+
+    // Narrow only speculative draws of decoded video. Plans stay available
+    // for a faster refresh and in-progress composition work keeps its lead.
+    fn draw(self, frame: i64, plan: &FramePlan) -> bool {
+        self.block.is_none_or(|block| block.predicts(frame))
+            || !matches!(plan, FramePlan::Layers { layers, .. } if layers.iter().all(|l| matches!(l.frame.data, filmcraft_frame::PixelData::Nv12(_))))
     }
 }
 
@@ -179,6 +228,9 @@ struct State<T> {
     extra: u8,
     deadline: Option<Instant>,
     skipped: Vec<FrameKey>,
+    // Predictions outside this callback's cadence. Do not touch those plans
+    // again on every decoder wake. Reconsider them on the next UI update.
+    deferred: Vec<FrameKey>,
     stop: bool,
     counts: Counts,
 }
@@ -194,6 +246,7 @@ impl<T> Default for State<T> {
             generation: 0,
             ready: Vec::new(),
             skipped: Vec::new(),
+            deferred: Vec::new(),
             stop: false,
             counts: Counts::default(),
         }
@@ -256,6 +309,7 @@ impl<T> State<T> {
         }
         self.counts.sparse_windows += u64::from(next.is_some_and(|w| w.sparse_lead().is_some()));
         self.window = next;
+        self.deferred.clear();
         self.extra = 0;
         // Sparse predictions already cover the next monitor update. Extending
         // them on every source tick would recreate the work we just skipped.
@@ -296,7 +350,12 @@ impl<T> State<T> {
         let w = self.horizon()?;
         for offset in w.offsets() {
             let key = FrameKey { frame: w.due.frame.checked_add(offset)?, ..w.due };
-            if after.is_none_or(|f| key.frame > f) && w.contains(key) && !self.skipped.contains(&key) && !self.ready.iter().any(|entry| entry.key == key) {
+            if after.is_none_or(|f| key.frame > f)
+                && w.contains(key)
+                && !self.skipped.contains(&key)
+                && !self.deferred.contains(&key)
+                && !self.ready.iter().any(|entry| entry.key == key)
+            {
                 return Some((self.generation, key));
             }
         }
@@ -517,6 +576,10 @@ fn render_one(shared: &Shared, source: &Weak<FrameServer>, compositor: &mut GpuC
         if !state.wants(generation, key) {
             return true;
         }
+        if state.window.is_some_and(|w| !w.draw(key.frame, &plan.plan)) {
+            state.deferred.push(key);
+            return true;
+        }
         let Some(scratch) = scratch else {
             state.counts.rejected += 1;
             state.skipped.push(key);
@@ -579,6 +642,26 @@ fn render_one(shared: &Shared, source: &Weak<FrameServer>, compositor: &mut GpuC
 }
 
 impl crate::FilmcraftApp {
+    fn observed_program_block(&self, frame: i64) -> Option<AudioBlock> {
+        let p = &self.playback;
+        // An update inside the block (e.g. a fast monitor or Program only)
+        // restores dense draws immediately, even at the same due frame.
+        if !p.audio_clock || p.smooth_playhead?.1 != p.audio_seen.1 {
+            return None;
+        }
+        let rate = self.session.sequence_rate();
+        let length = p.program_audio_block;
+        if length <= rate.frame_duration() {
+            return None;
+        }
+        let sample_rate = self.audio.as_ref()?.sample_rate();
+        if sample_rate == 0 {
+            return None;
+        }
+        let end = p.anchor_tick + Tick::from_seconds_f64(p.audio_seen.0 as f64 / f64::from(sample_rate));
+        (rate.frame_at(end - length) == frame).then_some(AudioBlock { end, length, rate, confirmations: 0 })
+    }
+
     pub(crate) fn prediction_window(&mut self, key: FrameKey, last: i64, fps: f64, active: bool) -> Option<Window> {
         let gpu = self.gpu.as_mut()?;
         let enabled = matches!(key.target, Target::SequencePlan(_, caps) if caps.resident_nv12) && !key.draft && !gpu.broken.load(Ordering::Acquire);
@@ -595,7 +678,8 @@ impl crate::FilmcraftApp {
             None
         };
         let previous = gpu.worker.as_ref()?.state.lock().unwrap_or_else(PoisonError::into_inner).window;
-        Some(Window { due: key, steps: [0; 3], last, depth: depth(fps), interval, epoch: self.session.document_epoch }.following(previous))
+        let block = interval.and_then(|_| self.observed_program_block(key.frame));
+        Some(Window { due: key, steps: [0; 3], block, last, depth: depth(fps), interval, epoch: self.session.document_epoch }.following(previous))
     }
 
     pub(crate) fn predicted_picture(&mut self, window: Window) -> Option<Picture> {
@@ -606,24 +690,24 @@ impl crate::FilmcraftApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use filmcraft_frame::{Nv12Surface, PixelData, VideoFrame};
     use filmcraft_project::ItemId;
+    use filmcraft_render::{Blend, plan::PlanLayer};
+
+    #[derive(Debug)]
+    struct Surface;
+    impl Nv12Surface for Surface {
+        fn textures(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
+            panic!("comparing held pictures must not read pixels")
+        }
+    }
 
     #[test]
     fn held_shots_reuse_only_identical_draws_without_pinning_the_decoder() {
-        use filmcraft_frame::{Nv12Surface, PixelData, VideoFrame};
         use filmcraft_geom::Affine;
-        use filmcraft_render::{Blend, plan::PlanLayer};
-
-        #[derive(Debug)]
-        struct Surface;
-        impl Nv12Surface for Surface {
-            fn textures(&self) -> &dyn std::any::Any {
-                self
-            }
-            fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
-                panic!("comparing held pictures must not read pixels")
-            }
-        }
         let source: Arc<dyn Nv12Surface> = Arc::new(Surface);
         let layer = |src: Arc<dyn Nv12Surface>| {
             let frame = VideoFrame { data: PixelData::Nv12(src), ..VideoFrame::transparent_f32(4, 2) };
@@ -651,9 +735,65 @@ mod tests {
             due: FrameKey { target: Target::SequencePlan(ItemId(1), caps), frame, size: 1000, revision: 7, draft: false },
             epoch: 3,
             steps: [0; 3],
+            block: None,
             last: 59,
             depth: 2,
             interval: None,
+        }
+    }
+
+    #[test]
+    fn block_paced_draws_follow_fractional_frame_boundaries_and_restore_dense_work_on_fast_paints() {
+        use filmcraft_geom::Affine;
+        #[derive(Debug)]
+        struct Composition;
+        impl filmcraft_frame::CompositionPicture for Composition {
+            fn render(&self, _: &mut dyn std::any::Any) -> Result<u64, String> {
+                panic!("prediction must not render a composition")
+            }
+            fn linear_pixels(&self) -> Result<Arc<Vec<f32>>, String> {
+                panic!("prediction must not read a composition")
+            }
+        }
+        let layer = |data| {
+            let frame = VideoFrame { data, ..VideoFrame::transparent_f32(4, 2) };
+            PlanLayer::new(Arc::new(frame), Affine::IDENTITY, 1.0, Blend::Normal)
+        };
+        let video = layer(PixelData::Nv12(Arc::new(Surface)));
+        let ec = layer(PixelData::Composition(Arc::new(Composition)));
+        let mixed = FramePlan::Layers { width: 4, height: 2, layers: vec![video.clone(), ec] };
+        let clip = FramePlan::Layers { width: 4, height: 2, layers: vec![video] };
+        for fps in [120, 240] {
+            let rate = FrameRate::new(fps, 1);
+            let length = Tick::from_seconds_f64(0.010);
+            let update = |n: i64| {
+                let block = AudioBlock { end: length * (n + 1), length, rate, confirmations: 0 };
+                Window {
+                    block: Some(block),
+                    interval: Some(Duration::from_secs_f64(1.0 / fps as f64)),
+                    depth: depth(fps as f64),
+                    ..at(rate.frame_at(length * n))
+                }
+            };
+            let mut w = update(0);
+            for n in [1, 3, 4] {
+                w = update(n).following(Some(w));
+            }
+            let mut state = State::<i64>::default();
+            state.advance(Some(w));
+            for frame in w.due.frame + 1..=w.due.frame + i64::from(w.depth) {
+                let reachable = (5..=10).any(|n| update(n).due.frame == frame);
+                assert_eq!(w.draw(frame, &clip), reachable);
+                if !reachable {
+                    state.deferred.push(at(frame).due);
+                }
+                assert!(w.draw(frame, &mixed));
+                assert!(Window { block: None, ..w }.following(Some(w)).draw(frame, &clip));
+                assert!(update(1).following(Some(w)).draw(frame, &clip));
+            }
+            assert_eq!(state.next(None).unwrap().1, update(5).due);
+            state.advance(Some(Window { block: None, ..w }.following(Some(w))));
+            assert_eq!(state.next(None).unwrap().1.frame, w.due.frame + 1);
         }
     }
 

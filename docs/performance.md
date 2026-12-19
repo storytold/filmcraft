@@ -69,6 +69,30 @@ Unchanged command tables and menu layouts can be reused between editor passes.
 The docked Program monitor still shares a rendering surface with the editor.
 Full Screen Program provides a useful separate measurement of layout costs.
 
+### Docked Program refresh
+
+During forward GPU playback above 60 fps or after missed refreshes, the native editor can
+reuse its last draw commands, widget rectangles and accessibility nodes
+between full workspace updates. The Program monitor still requests the due
+picture on every pass and updates the same texture binding. The renderer
+still submits the window as a whole. Timeline and meter layout can follow
+at a lower cadence for up to one 30 Hz interval. Input, viewport changes,
+export, inactive monitors and interactive clip overlays require a fresh pass.
+
+For a comparison, set `FILMCRAFT_PLAYBACK_BENCH=unlimited` on Windows and
+play the same high-rate sequence in the Editing workspace twice. Set
+`FILMCRAFT_FULL_EDITOR_PLAYBACK=1` for the control launch and remove that
+variable for the other launch. In `perf.stats`, compare
+`ui.presentationBenchmark.stages.dockedPicture.count` with the workspace
+pass count. The stage is absent when no pass reused the editor. Count
+matching Program frames separately. Rebinding the same picture twice
+cannot increase the number of matching timeline positions.
+
+The worker can also narrow speculative NV12 draws during sustained gaps
+between audio callbacks. The current picture stays eligible. A refresh
+inside a confirmed block restores the dense window. Decoder prefetch and
+composition plans retain their normal scheduling.
+
 ## Interactive builds and redraw work
 
 For interactive editing, build with `cargo build --release -p filmcraft` (speech-to-text included) and

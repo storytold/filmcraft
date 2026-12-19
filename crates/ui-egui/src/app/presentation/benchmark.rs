@@ -42,6 +42,10 @@ impl Benchmark {
         }
     }
 
+    pub(crate) fn count(&mut self, stage: &'static str) {
+        self.add(stage, Duration::ZERO);
+    }
+
     fn add(&mut self, stage: &'static str, duration: Duration) {
         let (count, time) = self.totals.entry(stage).or_default();
         *count += 1;

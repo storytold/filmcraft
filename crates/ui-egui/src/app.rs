@@ -5,6 +5,8 @@ use super::gpu::{gpu_compositor_unsupported, plan_side};
 use super::*;
 
 pub(crate) mod control;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod docked;
 mod files;
 mod frame;
 mod gpu;
@@ -163,6 +165,8 @@ impl FilmcraftApp {
             fps: 60.0,
             #[cfg(windows)]
             presentation: presentation::Presentation::from_env(),
+            #[cfg(not(target_arch = "wasm32"))]
+            docked: docked::Docked::new(),
             last_time: 0.0,
             tl: Default::default(),
             meters: Default::default(),
@@ -543,7 +547,12 @@ impl FilmcraftApp {
         // window: catch it, keep the session, and say what happened.
         #[cfg(windows)]
         let workspace = self.presentation.benchmark.start(self.playback.playing);
-        let draw = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ui)));
+        let draw = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(not(target_arch = "wasm32"))]
+            self.editor_or_picture(ui);
+            #[cfg(target_arch = "wasm32")]
+            self.frame(ui);
+        }));
         self.monitor_stats.program.finish_pass(draw.is_err(), ctx.will_discard());
         #[cfg(windows)]
         self.presentation.benchmark.end("workspace", workspace);
@@ -607,6 +616,8 @@ impl eframe::App for FilmcraftApp {
             self.presentation.pace(raw_input);
         }
         crate::framework::before_input(ctx, self);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.docked.input(raw_input);
         self.cut_chords = [self.cut_chords[1], keys::is_cut_chord(&raw_input.events)];
         self.native_window_focused = Some(raw_input.focused);
         crate::framework::restore_dropped_paste_press(ctx, raw_input);
@@ -647,6 +658,10 @@ impl eframe::App for FilmcraftApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         // The previous root paint has been submitted or discarded. A later
         // panel may have disabled compositing after the timeline painted.
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.retired_tiles.is_empty() {
+            self.docked.invalidate();
+        }
         for (state, id) in self.retired_tiles.drain(..) {
             state.renderer.write().free_texture(&id);
         }

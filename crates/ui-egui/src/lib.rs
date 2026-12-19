@@ -459,6 +459,8 @@ pub struct FilmcraftApp {
     pub fps: f32,
     #[cfg(windows)]
     presentation: app::presentation::Presentation,
+    #[cfg(not(target_arch = "wasm32"))]
+    docked: app::docked::Docked,
     last_time: f64,
     pub tl: panels::timeline::TlState,
     /// The audio meters' levels per strip.
