@@ -21,6 +21,9 @@ pub(crate) struct LineData {
     pub keys: Vec<ValueKey>,
     /// The line's accessible name, when it has one.
     pub name: Option<String>,
+    /// The line's level in words ("-6.0 dB"), which a screen reader reads in place of its 0 to 1 position, while it
+    /// stands at one level.
+    pub text: Option<String>,
     /// The line's automation key.
     pub key: String,
 }
@@ -48,8 +51,12 @@ impl LineData {
     /// The borrowed info of this line.
     pub(crate) fn info(&self) -> ValueLineInfo<'_> {
         let info = ValueLineInfo::new(&self.points, &self.keys, &self.key);
-        match &self.name {
+        let info = match &self.name {
             Some(name) => info.name(name),
+            None => info,
+        };
+        match &self.text {
+            Some(text) => info.text(text),
             None => info,
         }
     }
