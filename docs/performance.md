@@ -42,6 +42,29 @@ Workspace includes the named panels. The eframe estimate samples the preceding
 frame excluding measured presentation waits. These are host observations, not GPU
 execution time. Use the same binary and timeline for comparisons.
 
+### Interpreting fast Program playback
+
+For throughput tests, use `unlimited`. Keep the audio device active and compare
+the same timeline and layout. The application still follows the timeline clock.
+A UI pass may repeat a picture or advance by several source frames. Compare
+`playback.excludingEndFrames.shown` and the two drop counters over identical
+ranges. A worker submission is a prediction, not a confirmed presentation.
+
+On desktop, ordinary forward GPU playback can interpolate picture time inside
+the most recent confirmed audio block when it spans more than one picture.
+The interpolation window is at most 10 ms before frame snapping. The audio
+clock still determines transport, recording and end-of-range decisions.
+
+When updates repeatedly jump beyond the usual prediction window, the frame
+server and GPU worker target a small band around the median advance. The
+current exact frame remains eligible. Check changes in
+`gpu.playbackWorker.sparseWindows`, `submitted`, `displayed` and `discarded`.
+A lower draw count is useful only if exact pictures still reach the monitor.
+
+Unchanged command tables and menu layouts can be reused between editor passes.
+The docked Program monitor still shares a rendering surface with the editor.
+Full Screen Program provides a useful separate measurement of layout costs.
+
 ## Interactive builds and redraw work
 
 For interactive editing, build with `cargo build --release -p filmcraft` (speech-to-text included) and
