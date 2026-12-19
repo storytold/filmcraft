@@ -289,6 +289,8 @@ impl EffectInstance {
     /// sampled every frame and used only the shot chosen by the pattern.
     pub fn missing_value<'a>(&self, pd: &'a ParamDef) -> &'a ParamValue {
         match (self.effect.as_str(), pd.id) {
+            ("extract", "black" | "softness") | ("luma_key", "threshold") => &ParamValue::Float(0.0),
+            ("extract", "white") => &ParamValue::Float(255.0),
             ("light_leaks", _) if !self.uses_light_leak_washes() => match pd.id {
                 "c1" => &ParamValue::Color([1.0, 0.45, 0.1, 1.0]),
                 "c2" => &ParamValue::Color([1.0, 0.15, 0.35, 1.0]),
@@ -806,9 +808,9 @@ fn build_effects() -> Vec<EffectDef> {
             "Extract",
             ADJUST,
             vec![
-                fs("black", "Black Input Level", 0.0, (0.0, 255.0), (0.0, 255.0), "", 0),
-                fs("white", "White Input Level", 255.0, (0.0, 255.0), (0.0, 255.0), "", 0),
-                f("softness", "Softness", 0.0, 0.0, 100.0, ""),
+                fs("black", "Black Input Level", 64.0, (0.0, 255.0), (0.0, 255.0), "", 0),
+                fs("white", "White Input Level", 192.0, (0.0, 255.0), (0.0, 255.0), "", 0),
+                f("softness", "Softness", 25.0, 0.0, 100.0, ""),
                 b("invert", "Invert", false),
             ],
         ),
@@ -995,7 +997,7 @@ fn build_effects() -> Vec<EffectDef> {
             "luma_key",
             "Luma Key",
             KEYING,
-            vec![f("threshold", "Threshold", 0.0, 0.0, 100.0, "%"), f("cutoff", "Cutoff", 0.0, 0.0, 100.0, "%"), b("invert", "Key Out Brights", false)],
+            vec![f("threshold", "Threshold", 100.0, 0.0, 100.0, "%"), f("cutoff", "Cutoff", 0.0, 0.0, 100.0, "%"), b("invert", "Key Out Brights", false)],
         ),
         video(
             "four_color_gradient",
