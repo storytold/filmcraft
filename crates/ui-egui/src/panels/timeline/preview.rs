@@ -210,6 +210,7 @@ fn line_tip(app: &FilmcraftApp, owner: LineOwner, position: f32) -> Option<Strin
 impl ClipGesture {
     /// The preview of one `Update` of a clip drag.
     fn of(app: &FilmcraftApp, edit: &ClipEdit) -> Self {
+        let edit = &super::audio_units::held(app, edit);
         let mut g = ClipGesture { running: true, ..ClipGesture::default() };
         let Some(seq) = app.session.active_sequence() else { return g };
         match edit {

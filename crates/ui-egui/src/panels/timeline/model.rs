@@ -601,6 +601,10 @@ impl ct::TimelineModel for SequenceModel<'_> {
             .collect()
     }
 
+    fn edit_grid(&self, track: ct::TrackId) -> Option<filmcraft_time::FrameRate> {
+        super::audio_units::grid(self.app, self.seq, TrackId(track.0))
+    }
+
     fn allows(&self, edit: &ClipEdit) -> bool {
         let locked = |t: TrackId| self.seq.track(t).is_some_and(|t| t.locked);
         let home_locked = |c: ClipId| self.seq.find_item(c).is_some_and(|(t, _)| locked(t));

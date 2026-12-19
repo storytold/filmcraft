@@ -16,6 +16,7 @@ use craft::ui::runtime::env::Env;
 use egui::{Response, Ui};
 use serde_json::json;
 
+use super::switch_glyphs;
 use crate::FilmcraftApp;
 
 /// Shows the Nest toggle, the toolbar's lead member, lit while sequences edit in as nests. The response
@@ -30,12 +31,32 @@ pub(crate) fn nest(ui: &mut Ui, on: bool) -> Response {
         .response
 }
 
+/// Shows the Edit Audio Between Frames toggle, the lead slot's second member, lit while a drag that takes audio clips
+/// alone lands on the audio samples of the sequence instead of its frames. The response goes back through the lead
+/// slot to [`after`], which runs View ▸ Edit Audio Between Frames.
+pub(crate) fn audio_between_frames(ui: &mut Ui, on: bool) -> Response {
+    ToggleButton::new(tl!("Edit Audio Between Frames"), Bind::given(on))
+        .icon(IconSpec::glyph(&switch_glyphs::ON_FRAMES))
+        .on_icon(IconSpec::glyph(&switch_glyphs::BETWEEN_FRAMES))
+        .icon_only()
+        .automation_key("timeline.toggle.audioBetweenFrames")
+        .show(ui)
+        .edit
+        .response
+}
+
 /// Maps what the framework's toolbar buttons reported to engine commands. The commands toggle, so no
 /// `on` parameter is sent.
 pub(crate) fn after(app: &mut FilmcraftApp, ctx: &egui::Context, toolbar: &TimelineToolbar) {
-    // The lead slot's members come back in the order `toolbar_lead` returned them: Nest first.
+    // The lead slot's members come back in the order `toolbar_lead` returned them: Nest, then Edit Audio Between Frames.
     if toolbar.lead.first().is_some_and(Response::clicked) {
         run(app, "sequence.nestSequences", json!({}));
+    }
+    // through the menu path, so the button and its View menu item stay one switch
+    if toolbar.lead.get(1).is_some_and(Response::clicked)
+        && let Err(e) = crate::menus::invoke(app, ctx, "view.editAudioBetweenFrames", json!({}))
+    {
+        app.ui.status = e;
     }
     if toolbar.snap.value().is_some() {
         run(app, "sequence.snap", json!({}));
