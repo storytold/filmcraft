@@ -157,9 +157,10 @@ fn pick(ui: &mut egui::Ui, actions: &Actions, key: &str, value: &str, names: &[&
     edits(actions, key, out.events, 1.0);
 }
 
-fn choice(ui: &mut egui::Ui, actions: &Actions, key: &str, value: u32, entries: &[Entry<u32>], enabled: bool) {
-    // The segments are as wide as their words, as production's two-segment choices.
-    let out = Segmented::new(key.to_string(), Bind::given(value), entries).enabled(enabled).automation_key(format!("essentialSound.{key}")).show(ui);
+fn choice(ui: &mut egui::Ui, actions: &Actions, label: &str, key: &str, value: u32, entries: &[Entry<u32>], enabled: bool) {
+    // The segments are as wide as their words, as production's two-segment choices. The label names the choice to
+    // assistive technology; the segments' words are what shows.
+    let out = Segmented::new(label.to_string(), Bind::given(value), entries).enabled(enabled).automation_key(format!("essentialSound.{key}")).show(ui);
     edits(actions, key, out.events, 1.0);
 }
 
@@ -423,7 +424,7 @@ fn typed_body(
                     slot(ui, actions, tl!("Reduce Rumble"), "repair.rumble", st.repair.rumble, on);
                     slot(ui, actions, tl!("DeHum"), "repair.dehum", st.repair.dehum, on);
                     let entries = [Entry::new(50, "50 Hz"), Entry::new(60, "60 Hz")];
-                    choice(ui, actions, "repair.humHz", st.repair.hum_hz, &entries, on && st.repair.dehum.on);
+                    choice(ui, actions, tl!("Hum Frequency"), "repair.humHz", st.repair.hum_hz, &entries, on && st.repair.dehum.on);
                     slot(ui, actions, tl!("DeEss"), "repair.deess", st.repair.deess, on);
                     slot(ui, actions, tl!("Reduce Reverb"), "repair.reverb", st.repair.reverb, on);
                 }
@@ -435,7 +436,7 @@ fn typed_body(
                     slider(ui, actions, tl!("Amount"), "clarity.eq.amount", st.clarity.eq.amount, Shown::plain(0.0..=10.0), on && st.clarity.eq.on);
                     switch(ui, actions, tl!("Enhance Speech"), "clarity.enhance.on", st.clarity.enhance.on, on);
                     let entries = [Entry::new(0, tl!("Low Tone")), Entry::new(1, tl!("High Tone"))];
-                    choice(ui, actions, "clarity.enhanceTone", st.clarity.enhance_tone, &entries, on && st.clarity.enhance.on);
+                    choice(ui, actions, tl!("Speech Tone"), "clarity.enhanceTone", st.clarity.enhance_tone, &entries, on && st.clarity.enhance.on);
                     slider(ui, actions, tl!("Mix"), "clarity.enhance.amount", st.clarity.enhance.amount, Shown::plain(0.0..=10.0), on && st.clarity.enhance.on);
                 }
                 Section::Creative => {
