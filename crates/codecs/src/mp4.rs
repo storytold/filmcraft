@@ -478,20 +478,26 @@ impl Mp4Source {
         })
     }
 
-    /// The track of the file whose video this source plays, if any.
-    pub fn video_track(&self) -> Option<usize> {
-        self.vtrack
+    /// The video track this source plays, for a caller that decodes its samples itself.
+    pub fn played_video(&self) -> Option<PlayedVideo<'_>> {
+        let track = self.vtrack?;
+        Some(PlayedVideo { samples: Mp4Video { src: self, track } })
     }
 
     fn read(&self, track: usize, i: usize) -> crate::Result<Vec<u8>> {
         self.file.read_sample(&self.bytes, track, i).map_err(|e| CodecError::Container(e.to_string()))
     }
 
-    fn video_at(&self, t: Tick) -> crate::Result<Arc<VideoFrame>> {
-        let ti = self.vtrack.ok_or_else(|| CodecError::Unsupported("no video".into()))?;
+    /// The track time to look up the frame shown at `t` by ([`crate::gop::lookup_time`]).
+    fn video_time_at(&self, ti: usize, t: Tick) -> i64 {
         let ts = self.file.tracks[ti].timescale as i64;
         let rate = self.info.video.as_ref().map(|v| v.frame_rate).unwrap_or_default();
-        let at = |t: Tick| crate::gop::lookup_time(t, 1, ts, rate, self.snap);
+        crate::gop::lookup_time(t, 1, ts, rate, self.snap)
+    }
+
+    fn video_at(&self, t: Tick) -> crate::Result<Arc<VideoFrame>> {
+        let ti = self.vtrack.ok_or_else(|| CodecError::Unsupported("no video".into()))?;
+        let at = |t: Tick| self.video_time_at(ti, t);
         let late = filmcraft_media::cancel::catch_up().map(|m| at(t - m));
         self.video.frame_late(&Mp4Video { src: self, track: ti }, at(t), late)
     }
@@ -596,6 +602,48 @@ impl Mp4Video<'_> {
     }
 }
 
+/// The video track an [`Mp4Source`] plays, for a caller that decodes its samples with another
+/// decoder (a browser's). The source corrects the file's sample table when it opens it: it passes
+/// over a track the file was cut short of, moves frame times onto the frame grid, starts the track at
+/// its first picture and ends it where the file does. A caller that read the table from the file
+/// again would miss all of that and show other frames than the source.
+pub struct PlayedVideo<'a> {
+    samples: Mp4Video<'a>,
+}
+
+impl PlayedVideo<'_> {
+    /// The sample description the track's samples name for their decoder, as the source makes its
+    /// own decoder from it: not necessarily the first in the file.
+    pub fn description(&self) -> Option<&filmcraft_isobmff::SampleEntry> {
+        self.samples.src.file.tracks[self.samples.track].decoded_entry()
+    }
+
+    /// Clockwise quarter turns the track's matrix applies for display (0: none, or not a simple one).
+    pub fn rotation(&self) -> u8 {
+        self.samples.src.file.tracks[self.samples.track].display_rotation().unwrap_or(0)
+    }
+
+    /// How many samples of the track the file holds; the track ends after them.
+    pub fn sample_count(&self) -> usize {
+        self.samples.count()
+    }
+
+    /// The sample whose picture the source shows at `t`.
+    pub fn sample_at(&self, t: Tick) -> Option<usize> {
+        self.samples.sample_at(self.samples.src.video_time_at(self.samples.track, t))
+    }
+
+    /// The sync sample to start decoding at to reach sample `i`.
+    pub fn sync_before(&self, i: usize) -> usize {
+        self.samples.sync_before(i)
+    }
+
+    /// Where sample `i` is in the file, and its times: `None` past [`Self::sample_count`].
+    pub fn sample(&self, i: usize) -> Option<Sample> {
+        (i < self.sample_count()).then(|| self.samples.src.file.tracks[self.samples.track].samples[i])
+    }
+}
+
 impl MediaSource for Mp4Source {
     fn info(&self) -> &MediaInfo {
         &self.info
@@ -615,9 +663,7 @@ impl MediaSource for Mp4Source {
     fn video_frame_unturned(&self, req: FrameRequest) -> Result<(Arc<VideoFrame>, u8), MediaError> {
         let ti = self.vtrack.ok_or_else(|| CodecError::Unsupported("no video".into()))?;
         let t = req.time.max(Tick::ZERO);
-        let ts = self.file.tracks[ti].timescale as i64;
-        let rate = self.info.video.as_ref().map(|v| v.frame_rate).unwrap_or_default();
-        let at = |t: Tick| crate::gop::lookup_time(t, 1, ts, rate, self.snap);
+        let at = |t: Tick| self.video_time_at(ti, t);
         let late = filmcraft_media::cancel::catch_up().map(|m| at(t - m));
         Ok(self.video.frame_late_unturned(&Mp4Video { src: self, track: ti }, at(t), late)?)
     }
