@@ -929,6 +929,10 @@ pub trait LayoutExt {
     fn is_docked(&self, panel: PanelKind) -> bool;
     /// The shown panel of each frame in layout order, then of each floating window.
     fn visible_panels(&self) -> Vec<PanelKind>;
+    /// The docked panels that sit left or right of `panel`'s frame: the ones that step aside when the frame takes
+    /// the whole width of the window. Panels above and below it, floating windows and the tabs of its own frame are
+    /// not among them. Empty when `panel` is not docked.
+    fn panels_beside(&self, panel: PanelKind) -> Vec<PanelKind>;
     /// Put the Timeline panel back where the workspaces keep it (left of the audio meters) after
     /// it was closed, so opening a sequence always has somewhere to show it.
     fn restore_timeline(&mut self);
@@ -943,6 +947,25 @@ impl LayoutExt for Layout {
 
     fn is_docked(&self, panel: PanelKind) -> bool {
         Layout::new(self.root.clone(), Vec::new()).contains(&panel)
+    }
+
+    fn panels_beside(&self, panel: PanelKind) -> Vec<PanelKind> {
+        use craft::behavior::dock::PanelPlace;
+        let path = match self.place(&panel) {
+            Some(PanelPlace::Node(path) | PanelPlace::Dock { path, .. }) => path,
+            _ => return Vec::new(),
+        };
+        let mut beside = Vec::new();
+        let mut node = self.root.as_ref();
+        for second_child in path {
+            let Some(Node::Split { axis, first, second, .. }) = node else { break };
+            let (on_path, other) = if second_child { (second, first) } else { (first, second) };
+            if *axis == Axis::X {
+                beside.extend(Layout::new(Some((**other).clone()), Vec::new()).panels().into_iter().copied());
+            }
+            node = Some(on_path);
+        }
+        beside
     }
 
     fn visible_panels(&self) -> Vec<PanelKind> {
@@ -985,6 +1008,24 @@ impl LayoutExt for Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panels_beside_the_timeline_are_the_ones_of_its_row() {
+        // Editing: the monitors' row over the row of Project, Tools, Timeline and the audio meters.
+        let layout = workspace("Editing");
+        let beside = layout.panels_beside(PanelKind::Timeline);
+        for panel in [PanelKind::Project, PanelKind::Tools, PanelKind::AudioMeters] {
+            assert!(beside.contains(&panel), "{panel:?} is beside the Timeline: {beside:?}");
+        }
+        for panel in [PanelKind::Timeline, PanelKind::Program, PanelKind::Source] {
+            assert!(!beside.contains(&panel), "{panel:?} is not beside the Timeline: {beside:?}");
+        }
+        // The Program monitor has the Source group and the Properties group beside it, and the lower row under it.
+        let beside = layout.panels_beside(PanelKind::Program);
+        assert!(beside.contains(&PanelKind::Source) && !beside.contains(&PanelKind::Timeline) && !beside.contains(&PanelKind::Project), "{beside:?}");
+        // A panel that is not docked has nothing beside it.
+        assert!(Layout::default().panels_beside(PanelKind::Timeline).is_empty());
+    }
 
     #[test]
     fn vertical_workspace_gives_program_the_full_height() {

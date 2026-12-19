@@ -28,7 +28,7 @@ impl FilmcraftApp {
         self.dock_focus_pass = None;
         self.dock_raise = None;
         self.dock_raise_pass = None;
-        self.ui.keys.maximized = None;
+        self.ui.keys.unmaximize();
     }
 
     /// Keep the layout in use as the one to reopen with (`workspaces.json` ▸ `last`), so panel
