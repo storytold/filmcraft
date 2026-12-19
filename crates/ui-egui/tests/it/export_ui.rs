@@ -837,3 +837,50 @@ fn the_export_range_follows_the_sequence_marks() {
     d.frames(2);
     assert_eq!(d.app().ui.export.range, "inOut");
 }
+
+/// Types `text` into the field `id` in place of its value and commits it with Enter.
+fn type_into(d: &mut Driver, id: &str, text: &str) {
+    d.click(id);
+    d.ok("ui.key", json!({"key": "Cmd+A"}));
+    d.ok("ui.type", json!({"text": text}));
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(3);
+}
+
+/// The Width and Height fields show the size the file gets: an odd size typed for H.264 reads as the even size the
+/// export writes and the Summary names, while GIF, which stores odd sizes, keeps it.
+#[test]
+fn an_odd_frame_size_shows_the_size_the_file_gets() {
+    use filmcraft_engine::export::Format;
+    let mut d = Driver::new("odd-size");
+    d.ok("ui.set", json!({"mode": "export"}));
+    d.frames(4);
+    d.ok("ui.set", json!({"export": {"preset": "YouTube 1080p Full HD"}}));
+    d.frames(3);
+    if d.app().ui.export.settings.frame_size.is_none() {
+        d.click("export.video.matchSize");
+    }
+    let field = |d: &mut Driver, id: &str| -> u32 {
+        let element = d.find_element(id).unwrap_or_else(|| panic!("no element {id}"));
+        let digits: String = element["value"].as_str().unwrap_or_default().chars().filter(char::is_ascii_digit).collect();
+        digits.parse().unwrap_or_else(|_| panic!("a size in {element}"))
+    };
+    for format in [Format::H264, Format::Gif] {
+        d.app().ui.export.settings.format = format;
+        d.frames(3);
+        let (w, h) = d.app().ui.export.settings.frame_size.expect("a frame size of its own");
+        let typed = (w | 1, h | 1);
+        type_into(&mut d, "export.video.width", &typed.0.to_string());
+        type_into(&mut d, "export.video.height", &typed.1.to_string());
+        let out = d.app().ui.export.settings.resolve(1920, 1080, filmcraft_time::FrameRate::FPS_24, 48_000);
+        let shown = (field(&mut d, "export.video.width"), field(&mut d, "export.video.height"));
+        assert_eq!(shown, (out.width, out.height), "{format:?}: the fields show the size the file gets");
+        if format == Format::H264 {
+            assert_ne!(shown, typed, "premise: H.264 stores even sizes");
+            let summary = d.find_element("export.summary.video").expect("the summary")["label"].as_str().unwrap_or_default().to_string();
+            assert!(summary.contains(&format!("{}x{}", out.width, out.height)), "the Summary names the same size: {summary}");
+        } else {
+            assert_eq!(shown, typed, "GIF keeps an odd size");
+        }
+    }
+}
