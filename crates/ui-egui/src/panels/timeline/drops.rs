@@ -18,12 +18,41 @@ use crate::drag::DragPayload;
 use crate::panels::source_drag::SourceDrag;
 
 /// Where a drop is, as the hover and the release both report it.
+#[derive(Clone, Copy)]
 struct Spot {
     track: Option<LaneId>,
     new_track: Option<LaneKind>,
     at: Tick,
     /// Cmd (Ctrl off macOS) is held: the drop inserts.
     cmd: bool,
+}
+
+/// Retain the release point while the user chooses one or more compositions.
+/// Never replay an overwrite onto another sequence or across a later edit.
+#[derive(Clone, Copy)]
+pub(in crate::panels) struct CompositionDrop {
+    sequence: Option<ItemId>,
+    revision: u64,
+    spot: Option<Spot>,
+}
+
+impl CompositionDrop {
+    fn begin(app: &mut FilmcraftApp, paths: &[String], spot: Option<Spot>) -> bool {
+        let [path] = paths else { return false };
+        let drop = Self { sequence: app.session.state.active_sequence, revision: app.session.revision, spot };
+        crate::panels::compositions::queue_drop(app, path, drop)
+    }
+
+    pub(in crate::panels) fn current(&self, app: &FilmcraftApp) -> bool {
+        self.sequence == app.session.state.active_sequence && self.revision == app.session.revision
+    }
+
+    pub(in crate::panels) fn place(self, app: &mut FilmcraftApp, ctx: &egui::Context, items: &[ItemId]) {
+        match self.spot {
+            Some(spot) => place_imported(app, ctx, &spot, items),
+            None => sequence_from(app, items),
+        }
+    }
 }
 
 impl Spot {
@@ -561,7 +590,7 @@ fn apply_effect(app: &mut FilmcraftApp, spot: &Spot, effect: &str) {
 /// point, as one edit.
 fn place_files(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, files: &OsFiles) {
     let paths = paths_of(files);
-    if paths.is_empty() {
+    if paths.is_empty() || CompositionDrop::begin(app, &paths, Some(*spot)) {
         return;
     }
     let items = app.import_paths(ctx, paths);
@@ -572,6 +601,9 @@ fn place_files(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, files: 
 /// first, so a drag imports only what is new (#1360).
 fn place_browser_files(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot, paths: &[std::path::PathBuf]) {
     let paths: Vec<String> = paths.iter().map(|p| p.to_string_lossy().to_string()).collect();
+    if CompositionDrop::begin(app, &paths, Some(*spot)) {
+        return;
+    }
     let items = browser_items(app, ctx, &paths);
     place_imported(app, ctx, spot, &items);
 }
@@ -580,7 +612,10 @@ fn place_browser_files(app: &mut FilmcraftApp, ctx: &egui::Context, spot: &Spot,
 /// its item, the others imported first. A file that does not import is left out; an import its path
 /// does not lead back to still goes in, after the rest.
 fn browser_items(app: &mut FilmcraftApp, ctx: &egui::Context, paths: &[String]) -> Vec<ItemId> {
-    let known = |app: &FilmcraftApp, path: &String| filmcraft_engine::media_browser::item_for_path(&app.session, path.as_str());
+    // A project path alone cannot identify any one composition in it.
+    let known = |app: &FilmcraftApp, path: &String| {
+        if crate::panels::compositions::linked_project(path) { None } else { filmcraft_engine::media_browser::item_for_path(&app.session, path.as_str()) }
+    };
     let fresh: Vec<String> = paths.iter().filter(|p| known(app, p).is_none()).cloned().collect();
     let imported = if fresh.is_empty() { Vec::new() } else { app.import_paths(ctx, fresh) };
     let mut items: Vec<ItemId> = paths.iter().filter_map(|p| known(app, p)).collect();
@@ -673,10 +708,16 @@ pub(crate) fn empty_apply(app: &mut FilmcraftApp, ctx: &egui::Context, drop: Emp
             }
         }
         EmptyDrop::Paths(paths) => {
+            if CompositionDrop::begin(app, &paths, None) {
+                return;
+            }
             let items = app.import_paths(ctx, paths);
             sequence_from(app, &items);
         }
         EmptyDrop::BrowserFiles(paths) => {
+            if CompositionDrop::begin(app, &paths, None) {
+                return;
+            }
             let items = browser_items(app, ctx, &paths);
             sequence_from(app, &items);
         }
@@ -698,5 +739,31 @@ fn sequence_from(app: &mut FilmcraftApp, items: &[ItemId]) {
         if let Err(e) = app.session.execute("timeline.place", params) {
             fail(app, e);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delayed_composition_drop_uses_the_release_point_and_rejects_later_edits() {
+        let ctx = egui::Context::default();
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.newSequence", json!({"name":"Cut", "video":1,"audio":1})).unwrap();
+        let item = ItemId(session.execute("file.newBlackVideo", json!({"seconds":2.0})).unwrap()["item"].as_u64().unwrap());
+        let at = session.sequence_rate().tick_of(4);
+        let spot = Spot { track: None, new_track: None, at, cmd: false };
+        let drop = CompositionDrop { sequence: session.state.active_sequence, revision: session.revision, spot: Some(spot) };
+        session.set_playhead(session.sequence_rate().tick_of(40));
+        let mut app = FilmcraftApp::new(session, &ctx);
+        app.session.prefs.timeline.clip_mismatch_warning = false;
+        assert!(drop.current(&app));
+        drop.place(&mut app, &ctx, &[item]);
+        assert!(!drop.current(&app));
+        let placed = &app.session.active_sequence().unwrap().video_tracks[0].items[0];
+        assert_eq!((placed.item, placed.start), (item, at));
+        app.session.undo();
+        assert!(app.session.active_sequence().unwrap().video_tracks[0].items.is_empty());
     }
 }

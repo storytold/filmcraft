@@ -42,7 +42,7 @@ pub mod adapter;
 pub mod export_renderer;
 pub mod fx;
 mod linear;
-pub use linear::LinkedFrame;
+pub use linear::{CompositionTarget, LinkedFrame};
 pub mod lut;
 pub mod mask;
 pub mod thumbnail;
@@ -69,6 +69,7 @@ struct UploadKey {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum PixelKey {
+    Composition(usize),
     Nv12(usize),
     Rgba8(usize),
     RgbaF32(usize),
@@ -82,6 +83,7 @@ impl UploadKey {
             Arc::as_ptr(data).cast::<()>() as usize
         }
         let pixels = match &frame.data {
+            PixelData::Composition(picture) => PixelKey::Composition(id(picture)),
             PixelData::Nv12(surface) => PixelKey::Nv12(id(surface.texture_owner().unwrap_or(surface))),
             PixelData::Rgba8(data) => PixelKey::Rgba8(id(data)),
             PixelData::RgbaF32(data) => PixelKey::RgbaF32(id(data)),
@@ -110,6 +112,7 @@ struct Uploaded {
 /// handles and allocates its own writable uniforms, texture pools and counters.
 #[derive(Clone)]
 struct CompositorPrograms {
+    adapter: Option<wgpu::Adapter>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     layer_pipeline: wgpu::RenderPipeline,
@@ -129,6 +132,11 @@ struct CompositorPrograms {
 }
 
 pub struct GpuCompositor {
+    composition: Option<CompositionTarget>,
+    pub composition_frames: u64,
+    pub composition_upload_bytes: u64,
+    pub composition_fallbacks: u64,
+    composition_failed: bool,
     layer_clock: Option<timestamps::Clock>,
     layer_uniforms: Option<LayerUniforms>,
     linear: Option<linear::Transfer>,
@@ -376,7 +384,7 @@ fn checked_frame<E: Send>(f: &VideoFrame, check: &(impl Fn() -> Result<(), E> + 
             let table = code_table(*bits);
             planes.iter().chain(alpha.as_ref()).map(|p| half_bytes(p, |c| table[*c as usize], check)).collect::<Result<_, _>>()?
         }
-        PixelData::Rgba8(_) | PixelData::Yuv8 { .. } | PixelData::Nv12(_) => return Ok(None),
+        PixelData::Rgba8(_) | PixelData::Yuv8 { .. } | PixelData::Nv12(_) | PixelData::Composition(_) => return Ok(None),
     };
     Ok(Some(Prepared { planes }))
 }
@@ -662,6 +670,7 @@ impl CompositorPrograms {
         // the stage, effects render on the CPU.
         let fx = fx::FxPrograms::supported(device).then(|| capture_fx_errors(device, || fx::FxPrograms::new(device, fx_source, &shader, &layer_bgl))).flatten();
         Self {
+            adapter: None,
             device: device.clone(),
             queue: queue.clone(),
             layer_pipeline,
@@ -699,6 +708,7 @@ impl GpuCompositor {
 
     fn shared_programs(&self) -> CompositorPrograms {
         CompositorPrograms {
+            adapter: self.composition.as_ref().map(|t| t.adapter.clone()),
             device: self.device.clone(),
             queue: self.queue.clone(),
             layer_pipeline: self.layer_pipeline.clone(),
@@ -739,6 +749,11 @@ impl GpuCompositor {
 
     fn from_programs(p: CompositorPrograms) -> Self {
         Self {
+            composition: p.adapter.map(|a| CompositionTarget::new(a, &p.device, &p.queue)),
+            composition_frames: 0,
+            composition_upload_bytes: 0,
+            composition_fallbacks: 0,
+            composition_failed: false,
             layer_pipeline: p.layer_pipeline,
             blend_pipeline: p.blend_pipeline,
             final_pipeline: p.final_pipeline,
@@ -863,6 +878,29 @@ impl GpuCompositor {
         let d0 = self.dummy.clone();
         let dummy = || d0.clone();
         let up = match &f.data {
+            PixelData::Composition(picture) => {
+                if let Some(view) = self.composition_view(picture.as_ref(), w, h) {
+                    Uploaded {
+                        views: [view, dummy(), dummy(), dummy()],
+                        kind: 1,
+                        code_scale: 1.0,
+                        alpha_scale: 0.0,
+                        chroma: (w, h),
+                        last_used: self.clock,
+                        _pixels: f.data.clone(),
+                    }
+                } else {
+                    self.composition_fallbacks += 1;
+                    match f.cpu_pixels() {
+                        Ok(cpu) => return self.upload(&cpu, None),
+                        Err(error) => {
+                            log::error!("Composition frame unavailable: {error}");
+                            self.composition_failed = true;
+                            return self.upload(&VideoFrame::transparent_f32(1, 1), None);
+                        }
+                    }
+                }
+            }
             PixelData::Nv12(surface) => {
                 let textures = surface.textures().downcast_ref::<Nv12Textures>().filter(|v| v.device == self.device);
                 if let Some(v) = textures {
@@ -974,6 +1012,12 @@ impl GpuCompositor {
                 }
             }
         };
+        // A rendered composition owns a full-size float view and a live source.
+        // Bind groups hold earlier views until submission. Do not retain a
+        // sequence of these pictures in the ordinary decoder texture LRU.
+        if matches!(key.pixels, PixelKey::Composition(_)) {
+            self.uploads.retain(|k, _| !matches!(k.pixels, PixelKey::Composition(_)));
+        }
         self.uploads.insert(key, up);
         self.evict_uploads();
         key
@@ -1161,6 +1205,10 @@ impl GpuCompositor {
     /// Return the worker's frame storage when playback yields to export.
     /// Already submitted commands and views held by the display stay valid.
     pub fn release_playback_frames(&mut self) {
+        if let Some(target) = &mut self.composition {
+            target.workspace = None;
+            target.output = None;
+        }
         self.accum = None;
         self.backdrop = None;
         self.output = None;
@@ -1211,6 +1259,14 @@ impl GpuCompositor {
             }
         };
         let (w, h) = (w.max(1), h.max(1));
+        if clear
+            && let Some(target) = &mut self.composition
+            && target.workspace.is_some()
+            && !layers.iter().any(|layer| matches!(layer.frame.data, PixelData::Composition(_)))
+        {
+            target.workspace = None;
+            self.uploads.retain(|key, _| !matches!(key.pixels, PixelKey::Composition(_)));
+        }
         let accum_view = Self::target(&self.device, &mut self.accum, w, h, ACCUM_FORMAT, wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST);
         let backdrop_view = if layers.iter().any(|l| l.blend.reads_destination()) {
             Some(Self::target(&self.device, &mut self.backdrop, w, h, ACCUM_FORMAT, wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC))

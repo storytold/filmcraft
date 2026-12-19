@@ -1573,6 +1573,11 @@ dependencies = [
  "craft-gpu-link",
  "effectcraft-linked-render",
  "filmcraft",
+ "filmcraft-engine",
+ "filmcraft-frame 0.21.1",
+ "filmcraft-gpu",
+ "filmcraft-media 0.21.1",
+ "filmcraft-time 0.21.1",
  "sha2 0.10.9",
  "wgpu",
 ]

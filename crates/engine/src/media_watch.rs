@@ -389,15 +389,35 @@ impl Session {
         // the read of each changed path: the record of an open that passed as media, or, for a
         // file that won't open, the stamp it was seen with and no identity
         let mut reads: BTreeMap<String, FileRecord> = BTreeMap::new();
+        let mut catalogs = HashMap::new();
         let mut failed = BTreeSet::new();
         for (id, it) in &self.project.items {
             let Some(m) = it.as_media().filter(|m| !m.offline) else { continue };
             let MediaRef::File { path } = &m.media else { continue };
             let Some(stamp) = changed.get(path) else { continue };
-            if failed.contains(path) {
+            if m.interpret.composition.is_none() && failed.contains(path) {
                 continue;
             }
             let Ok(file) = self.media.follow(path) else { continue };
+            if let Some(composition) = m.interpret.composition {
+                // Re-read a saved project once. Only sources requested by
+                // the viewer or exporter should retain a renderer afterwards.
+                let catalog = catalogs.entry(file.clone()).or_insert_with(|| crate::compositions::catalog(&file, &*self.services, None).ok());
+                self.media.remove(*id);
+                if let Some(catalog) = catalog
+                    && let Some(entry) = catalog.entries.get(&composition)
+                {
+                    reads.insert(path.clone(), catalog.record.clone());
+                    fresh.push((*id, path.clone(), crate::compositions::media_info(entry), catalog.record.clone(), None));
+                } else {
+                    *self.media_revisions.entry(*id).or_default() += 1;
+                    if !self.offline.missing.contains(id) {
+                        self.offline.missing.push(*id);
+                    }
+                    reads.entry(path.clone()).or_insert_with(|| FileRecord { file: crate::doc_path::spelled_out(&file), stamp: Some(*stamp), identity: None });
+                }
+                continue;
+            }
             // Opened as the pool opens the item (a sequence as a sequence, at its rate), so the
             // info is what a new import would get, and the record is what that open read.
             match self.media.open_recorded(m, &file, &it.name, &*self.services, Identify::IfReadable) {
@@ -409,7 +429,7 @@ impl Session {
                         v.frame_rate = crate::settings::timebase_rate(&self.prefs.media.indeterminate_timebase);
                     }
                     reads.insert(path.clone(), record.clone());
-                    fresh.push((*id, path.clone(), info, record, src));
+                    fresh.push((*id, path.clone(), info, record, Some(src)));
                 }
                 Err(_) => {
                     failed.insert(path.clone());
@@ -423,6 +443,7 @@ impl Session {
         let p = Arc::make_mut(&mut self.project);
         let mut refreshed: Vec<ItemId> = Vec::new();
         for (id, path, info, record, src) in fresh {
+            let old_size = if src.is_none() { p.source_size(id) } else { None };
             if let Some(m) = p.item_mut(id).and_then(|i| i.as_media_mut()) {
                 m.info = info;
                 // from the open above: a file renamed over the path since must not become the one Make Offline may delete (#5863)
@@ -430,7 +451,14 @@ impl Session {
                     m.identity = record.identity;
                 }
                 m.last_read = Some(record);
-                self.media.insert_reopened_file(id, &path, src, m.interpret.raw);
+                if let Some(src) = src {
+                    self.media.insert_reopened_file(id, &path, src, m);
+                } else {
+                    self.offline.missing.retain(|missing| *missing != id);
+                    if let (Some(from), Some(to)) = (old_size, p.source_size(id)) {
+                        crate::relink::rescale_anchors(p, id, from, to);
+                    }
+                }
                 *self.media_revisions.entry(id).or_default() += 1;
                 refreshed.push(id);
             }

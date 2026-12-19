@@ -147,6 +147,9 @@ pub(crate) struct Counts {
     pub reads: u64,
     pub read_bytes: u64,
     pub layers: u64,
+    pub composition_frames: u64,
+    pub composition_upload_bytes: u64,
+    pub composition_fallbacks: u64,
 }
 
 struct Ready<T> {
@@ -333,9 +336,14 @@ fn working_bytes(plan: &FramePlan, max: u32, effect_limit: u32) -> Option<usize>
     let mut bytes = width.saturating_mul(*height).saturating_mul(if backdrop { 24 } else { 16 });
     let mut sizes = Vec::new();
     for layer in layers {
-        let filmcraft_frame::PixelData::Nv12(surface) = &layer.frame.data else { return None };
-        if !surface.has_gpu_views() {
-            return None;
+        match &layer.frame.data {
+            filmcraft_frame::PixelData::Nv12(surface) if surface.has_gpu_views() => {}
+            filmcraft_frame::PixelData::Composition(_) => {
+                // Each clip keeps a separate linear texture through blending.
+                // The native renderer reserves the shared scratch buffer.
+                bytes = bytes.checked_add(layer.frame.byte_size() / 2)?;
+            }
+            _ => return None,
         }
         if let Some(fx) = &layer.fx {
             // The foreground compositor can fall back to a CPU working
@@ -555,6 +563,9 @@ fn render_one(shared: &Shared, source: &Weak<FrameServer>, compositor: &mut GpuC
     c.submitted += 1;
     c.submit_ns += elapsed.as_nanos() as u64;
     c.layers = compositor.resident_layers;
+    c.composition_frames = compositor.composition_frames;
+    c.composition_upload_bytes = compositor.composition_upload_bytes;
+    c.composition_fallbacks = compositor.composition_fallbacks;
     c.bytes = compositor.uploaded_bytes;
     c.uploads = compositor.plane_uploads;
     c.hits = compositor.upload_hits;

@@ -14,6 +14,11 @@ unsafe_code = "forbid"
 [dependencies]
 sha2 = "0.10"
 filmcraft = { path = "../../apps/filmcraft", features = ["linked-preview"] }
+filmcraft-engine = { path = "../../crates/engine" }
+filmcraft-frame = { path = "../../crates/frame" }
+filmcraft-gpu = { path = "../../crates/gpu" }
+filmcraft-media = { path = "../../crates/media" }
+filmcraft-time = { path = "../../crates/time" }
 craft-gpu-link = { path = "../../../craft-libs/crates/gpu-link", features = ["host"] }
 wgpu = "30.0.1"
 effectcraft-linked-render = { path = "../../../effectcraft/crates/linked-render" }

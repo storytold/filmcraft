@@ -245,6 +245,7 @@ pub struct FilmcraftApp {
     /// the bin each goes into: they are imported, a project into the current one, where a dropped
     /// file in the same or another batch opens; never saved.
     pub(crate) pending_import: Vec<(u64, filmcraft_project::BinId)>,
+    pub(crate) composition_picks: panels::compositions::Queue,
     /// While no project is open, the document epoch of the empty project the session holds in its place (at launch on
     /// Home, and after Close Project). New, Open, the demo or adding media to it opens a project. See
     /// [`FilmcraftApp::project_open`].

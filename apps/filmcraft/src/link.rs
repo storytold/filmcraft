@@ -8,6 +8,17 @@ pub use crate::graphics::LinkAdapter;
 pub use filmcraft_platform::transfers::record_link_wait;
 pub use filmcraft_ui_egui::link::*;
 
+/// Use the same device budget for ordinary timeline composition sources and
+/// the optional full-session foreground.
+pub fn composition_budget(adapter: &wgpu::Adapter) -> LinkAdapter {
+    #[cfg(windows)]
+    if adapter.get_info().backend == wgpu::Backend::Vulkan {
+        return LinkAdapter::new(filmcraft_platform::amf::vulkan_luid(adapter), adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu);
+    }
+    let _ = adapter;
+    LinkAdapter::unmeasured()
+}
+
 pub enum Source<'a> {
     Composition { adapter: &'a wgpu::Adapter, project: &'a Path },
     Parameters(std::process::Command),

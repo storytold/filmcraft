@@ -22,7 +22,8 @@ impl FilmcraftApp {
         }));
         self.clear_native_tiles();
         self.frames.set_thumbnail_device(None);
-        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| filmcraft_gpu::GpuCompositor::new(&rs.device, &rs.queue)));
+        let made =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| filmcraft_gpu::GpuCompositor::new(&rs.device, &rs.queue).with_adapter(&rs.adapter)));
         match made {
             Ok(compositor) if !broken.load(std::sync::atomic::Ordering::Relaxed) => {
                 let max_texture = rs.device.limits().max_texture_dimension_2d;
@@ -66,14 +67,17 @@ impl FilmcraftApp {
         if !matches!(backend, eframe::wgpu::Backend::Vulkan | eframe::wgpu::Backend::Metal) {
             return None;
         }
-        Some(filmcraft_gpu::export_renderer::WindowExport::new(
-            rs.device.clone(),
-            rs.queue.clone(),
-            backend, // A linked renderer can run on the window device even if the
-            // decoder cannot import surfaces. Keep that capability disabled.
-            gpu.resident_nv12.clone().unwrap_or_default(),
-            gpu.broken.clone(),
-        ))
+        Some(
+            filmcraft_gpu::export_renderer::WindowExport::new(
+                rs.device.clone(),
+                rs.queue.clone(),
+                backend, // A linked renderer can run on the window device even if the
+                // decoder cannot import surfaces. Keep that capability disabled.
+                gpu.resident_nv12.clone().unwrap_or_default(),
+                gpu.broken.clone(),
+            )
+            .with_adapter(&rs.adapter),
+        )
     }
 
     /// Drop the GPU compositor after a GPU error; the monitors composite on the CPU from then on.

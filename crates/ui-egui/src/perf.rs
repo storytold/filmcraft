@@ -168,6 +168,9 @@ pub fn stats(app: &FilmcraftApp) -> Value {
             "readbackBytes": bytes,
             "uploadedBytes": g.compositor.uploaded_bytes,
             "residentNv12Layers": g.compositor.resident_layers,
+            "compositionGpuFrames": g.compositor.composition_frames,
+            "compositionSourceUploadBytes": g.compositor.composition_upload_bytes,
+            "compositionCpuFallbacks": g.compositor.composition_fallbacks,
             "transitions": g.compositor.gpu_transitions,
             "cpuTransitions": g.compositor.cpu_transitions,
             "adjustments": g.compositor.gpu_adjustments,
@@ -185,6 +188,9 @@ pub fn stats(app: &FilmcraftApp) -> Value {
             ("readbackBytes", c.read_bytes),
             ("uploadedBytes", c.bytes),
             ("residentNv12Layers", c.layers),
+            ("compositionGpuFrames", c.composition_frames),
+            ("compositionSourceUploadBytes", c.composition_upload_bytes),
+            ("compositionCpuFallbacks", c.composition_fallbacks),
         ] {
             v["gpu"][field] = json!(v["gpu"][field].as_u64().unwrap_or_default() + extra);
         }

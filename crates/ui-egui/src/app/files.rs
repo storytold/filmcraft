@@ -44,7 +44,7 @@ fn import_handles(app: &mut FilmcraftApp, handles: Vec<FileHandle>, bin: Option<
 
 /// File ▸ Import: imports the picked files into `bin` (the shown Project bin without one).
 fn import_picked(app: &mut FilmcraftApp, picked: Picked, bin: Option<Value>) {
-    let paths = picked_paths(&picked);
+    let paths = panels::compositions::queue_imports(app, picked_paths(&picked), bin.as_ref().and_then(Value::as_u64));
     if paths.is_empty() {
         return;
     }
@@ -126,14 +126,24 @@ impl FilmcraftApp {
                     .chain(&filmcraft_engine::interchange::EXTENSIONS)
                     .chain(&["srt", "vtt", "scc", "prfpset", "fcproj"])
                     .copied()
+                    .chain(filmcraft_engine::compositions::available().then_some("ecproj"))
                     .collect();
                 let bin = params.get("bin").cloned();
                 let handle_bin = bin.clone();
+                let project = self.session.project_instance.clone();
                 // a system without the FilmCraft type can still show projects for import
                 let request = PickRequest::open_many("import").filter(tl!("Media"), &exts).filter(tl!("All files"), &["*"]);
                 self.pick_by_reference(
                     request,
-                    move |app, picked| import_picked(app, picked, bin),
+                    move |app, picked| {
+                        if !std::sync::Arc::ptr_eq(&project, &app.session.project_instance)
+                            && picked_paths(&picked).iter().any(|path| panels::compositions::linked_project(path))
+                        {
+                            app.status(tl!("The project changed. Choose the files again."));
+                            return;
+                        }
+                        import_picked(app, picked, bin);
+                    },
                     move |app, handles| import_handles(app, handles, handle_bin),
                 )
             }

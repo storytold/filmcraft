@@ -8,6 +8,20 @@ FilmCraft builds independently with `cargo build --locked -p filmcraft`. Its wor
 
 The combined executable registers its backend with `filmcraft::run_with_link` before the window opens. Only this packaging workspace depends on `craft-gpu-link`. FilmCraft selects the device, limits the number of lanes and schedules them. The adapter passes the original queue, storage buffers, timing and cancellation callbacks through to the shared client. The EC provider retains a device cache for the lifetime of the desktop. No project selects a binary. A parameter-only worker can be requested by setting both `FILMCRAFT_LINK_PROJECT` and `FILMCRAFT_LINK_WORKER` in the launcher environment. An explicit composition argument always selects the built-in renderer.
 
+## Import a composition as footage
+
+Start the combined desktop normally. In FilmCraft, use **File → Import** and select a saved `.ecproj`, or drop the file into a Project bin. **Import Compositions** lists the project folder, name, item ID, root or nested status, dimensions, frame rate and duration. Search by name, folder or ID (for example `#194`). Selected items stay visible as you filter. Select one or more compositions and choose **Import**. Each selection creates its own reusable video source with alpha. Place it on a track like other footage. No separate render or startup option is required.
+
+Dropping a single `.ecproj` on the timeline opens the same picker and uses the drop position. When dropping a mix of projects and other files, place the selected compositions from the Project panel after import.
+
+Right-click a linked item in the Project panel and choose **Replace Footage…**. Select another composition in the current project, or choose **Browse…** to load another project and select one of its compositions. **Replace** updates all timeline instances of that bin item, preserving their placement and trims. Other bin items keep their original selection. Cancel leaves the link unchanged. Undo restores the previous link.
+
+FilmCraft saves the file reference and numeric composition ID together. Names and the current EffectCraft tab never determine identity. A detected save invalidates the affected footage. A missing composition requires relinking. The file watcher uses size and modification time. Reopen the project if an external tool preserved both when replacing the file.
+
+Only the combined desktop installs the renderer. The source supplies video, including transparency, without audio. It uses the linked renderer's existing project limits, including square pixels and media confined to the project directory. Each timeline instance requests its own source time. Compatible layer plans render to a shared GPU buffer and sample it through an independent layer texture. A CPU source path supplies ordinary image consumers and covers unsupported GPU work. In `perf.stats`, inspect `compositionGpuFrames`, `compositionSourceUploadBytes` and `compositionCpuFallbacks` under `gpu` and `export.gpu`. These count layer renders, their input uploads and GPU requests resolved on the CPU. They exclude direct CPU-only requests.
+
+For automation, run `media.listCompositions` with `path`, pass selected IDs to `media.importCompositions` as `compositions` together with the same `path` and optional destination `bin`. To switch a linked item, run `media.replaceFootage` with the FilmCraft `item`, EffectCraft project `path` and EffectCraft `composition` ID.
+
 ## Native device support
 
 The combined launcher uses the monitor's wgpu device and queue for both preview and export. The native host accepts a compatible Vulkan or Metal device. This revision was exercised on Windows with Vulkan. Linux and macOS builds and runtime behavior still need verification.
@@ -35,9 +49,9 @@ cargo build --locked --manifest-path packaging/linked-desktop/Cargo.toml
 
 With a custom Cargo target directory, run the executable from its `debug` folder. Omitting `--linked-composition` starts the ordinary FilmCraft desktop.
 
-### Choosing a composition
+### Optional session foreground
 
-The combined desktop puts one saved composition over the Program picture for this session. It does not create an editable clip or save the link in the FilmCraft project. There is no import picker yet.
+The `--linked-composition` flag puts one saved composition over the Program picture for this session. It does not create an editable clip or save the link in the FilmCraft project. Use **File → Import** for a persistent timeline source.
 
 By default the renderer uses the only composition that no other composition references as a layer. The active EffectCraft tab has no influence. For example, if Title contains Logo and these are the only compositions, Title is selected. If the project also has an independent Credits composition, automatic selection fails. Choose an item ID explicitly to resolve the ambiguity or to select a nested composition.
 

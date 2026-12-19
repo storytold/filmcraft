@@ -505,6 +505,9 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
     nodes.push(row("file.reveal", json!({"items": [id.0]}), "Reveal in Finder", k("file.reveal")).enabled(can_reveal));
     if matches!(&kind, ItemKind::Media(m) if file(&m.media)) {
         nodes.push(Node::Separator);
+        if super::compositions::source(app, id).is_some() {
+            nodes.push(row("media.replaceFootage", json!({"item": id.0}), "Replace Footage…", k("replaceFootage")));
+        }
         nodes.push(on_items(&one, "media.linkMedia", json!({}), "Link Media…", k("linkMedia")));
         nodes.push(on_items(&one, "media.makeOffline", json!({}), "Make Offline…", k("makeOffline")));
         // Create, Attach and Detach act on every target (#1885, #2280): Attach picks one file per clip and

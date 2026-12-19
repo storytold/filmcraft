@@ -3,6 +3,53 @@
 use super::{ACCUM_FORMAT, GpuCompositor, accum_pass, timed_accum_pass, timestamps};
 use filmcraft_render::plan::FramePlan;
 
+/// One device-local workspace per compositor. The native source may retain
+/// its renderer here. Each call must publish a new result on the same queue.
+pub struct CompositionTarget {
+    pub adapter: wgpu::Adapter,
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub workspace: Option<Box<dyn std::any::Any + Send + Sync>>,
+    pub output: Option<wgpu::Buffer>,
+}
+
+impl CompositionTarget {
+    pub(super) fn new(adapter: wgpu::Adapter, device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        Self { adapter, device: device.clone(), queue: queue.clone(), workspace: None, output: None }
+    }
+}
+
+impl GpuCompositor {
+    /// Supply the adapter that created the compositor device for native media.
+    pub fn with_adapter(mut self, adapter: &wgpu::Adapter) -> Self {
+        self.composition = Some(CompositionTarget::new(adapter.clone(), &self.device, &self.queue));
+        self
+    }
+
+    pub(super) fn composition_view(&mut self, picture: &dyn filmcraft_frame::CompositionPicture, width: u32, height: u32) -> Option<wgpu::TextureView> {
+        let target = self.composition.as_mut()?;
+        let bytes = image_bytes(&target.device, width, height)?;
+        target.output = None;
+        let uploaded = match picture.render(target) {
+            Ok(n) => n,
+            Err(error) => {
+                log::warn!("Using CPU composition frame: {error}");
+                return None;
+            }
+        };
+        let buffer = target.output.take().filter(|b| b.size() == bytes)?;
+        // A clip is an independent layer. Never render it into the existing
+        // timeline accumulator or overwrite another layer's sampled view.
+        let timeline = self.accum.take();
+        let view = self.composite_linear_buffer(width, height, &buffer);
+        self.accum = timeline;
+        let view = view?;
+        self.composition_frames += 1;
+        self.composition_upload_bytes = self.composition_upload_bytes.saturating_add(uploaded);
+        Some(view)
+    }
+}
+
 const SHADER: &str = "
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var<storage, read_write> linear_pixels: array<vec4<f32>>;

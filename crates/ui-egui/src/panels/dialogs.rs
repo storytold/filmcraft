@@ -130,6 +130,7 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
         super::recovery::offer(app, ctx);
     }
     command_forms::pump(app, ctx);
+    super::compositions::pump(app, ctx);
     super::save_prompts::pump(app, ctx);
     command_forms::colors(app, ctx);
     super::marker_properties::poll(app, ctx);

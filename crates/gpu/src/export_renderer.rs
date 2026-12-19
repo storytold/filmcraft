@@ -139,11 +139,15 @@ pub mod timing {
     static I420_MISSES: AtomicU64 = AtomicU64::new(0);
     static READBACK_PADDING_BYTES: AtomicU64 = AtomicU64::new(0);
     static CPU_PLAN_FRAMES: AtomicU64 = AtomicU64::new(0);
+    static COMPOSITION_FRAMES: AtomicU64 = AtomicU64::new(0);
+    static COMPOSITION_UPLOAD_BYTES: AtomicU64 = AtomicU64::new(0);
+    static COMPOSITION_FALLBACKS: AtomicU64 = AtomicU64::new(0);
 
     // Sample the worker-local compositor on either side of rendering. Preview work
     // uses separate instances and must never appear in export totals.
     pub(crate) fn render(c: &mut crate::GpuCompositor, render: impl FnOnce(&mut crate::GpuCompositor)) {
         let plane_uploads = c.plane_uploads;
+        let composition = (c.composition_frames, c.composition_upload_bytes, c.composition_fallbacks);
         let uploaded_bytes = c.uploaded_bytes;
         let upload_hits = c.upload_hits;
         let resident_layers = c.resident_layers;
@@ -152,6 +156,9 @@ pub mod timing {
         let cpu_adjustments = c.cpu_adjustments;
         let gpu_adjustments = c.gpu_adjustments;
         render(c);
+        COMPOSITION_FRAMES.fetch_add(c.composition_frames.saturating_sub(composition.0), Ordering::Relaxed);
+        COMPOSITION_UPLOAD_BYTES.fetch_add(c.composition_upload_bytes.saturating_sub(composition.1), Ordering::Relaxed);
+        COMPOSITION_FALLBACKS.fetch_add(c.composition_fallbacks.saturating_sub(composition.2), Ordering::Relaxed);
         PLANE_UPLOADS.fetch_add(c.plane_uploads.saturating_sub(plane_uploads), Ordering::Relaxed);
         UPLOADED_BYTES.fetch_add(c.uploaded_bytes.saturating_sub(uploaded_bytes), Ordering::Relaxed);
         UPLOAD_HITS.fetch_add(c.upload_hits.saturating_sub(upload_hits), Ordering::Relaxed);
@@ -221,6 +228,9 @@ pub mod timing {
         ("programBuilds", &PROGRAM_BUILDS),
         ("renderers", &RENDERERS),
         ("planeUploads", &PLANE_UPLOADS),
+        ("compositionGpuFrames", &COMPOSITION_FRAMES),
+        ("compositionSourceUploadBytes", &COMPOSITION_UPLOAD_BYTES),
+        ("compositionCpuFallbacks", &COMPOSITION_FALLBACKS),
         ("uploadedBytes", &UPLOADED_BYTES),
         ("reusedUploads", &UPLOAD_HITS),
         ("residentNv12Layers", &RESIDENT_LAYERS),
@@ -355,6 +365,7 @@ pub enum ExportPicture {
 /// Offscreen compositor on the monitor's device. Its own targets and caches
 /// are independent, but decoder textures are valid without another upload.
 pub struct WindowExport {
+    adapter: Option<wgpu::Adapter>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     backend: wgpu::Backend,
@@ -371,7 +382,13 @@ impl WindowExport {
         decoder: std::sync::Arc<std::sync::atomic::AtomicBool>,
         broken: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> Self {
-        Self { device, queue, backend, decoder, broken, programs: Default::default() }
+        Self { adapter: None, device, queue, backend, decoder, broken, programs: Default::default() }
+    }
+
+    /// The window adapter that created the supplied device and queue.
+    pub fn with_adapter(mut self, adapter: &wgpu::Adapter) -> Self {
+        self.adapter = Some(adapter.clone());
+        self
     }
 
     pub fn renderer(&self) -> Option<ExportRenderer> {
@@ -380,7 +397,8 @@ impl WindowExport {
         }
         let programs = self.programs.get_or_init(|| {
             let started = std::time::Instant::now();
-            let programs = crate::CompositorPrograms::new(&self.device, &self.queue);
+            let mut programs = crate::CompositorPrograms::new(&self.device, &self.queue);
+            programs.adapter = self.adapter.clone();
             timing::initialized(self.backend, std::time::Duration::ZERO, std::time::Duration::ZERO, started.elapsed());
             programs
         });
@@ -481,7 +499,8 @@ impl ExportRenderer {
                 device.set_device_lost_callback(|reason, msg| mark_device_failed(&format!("GPU device lost ({reason:?}): {msg}")));
                 let device_time = start.elapsed();
                 let build = std::time::Instant::now();
-                let programs = crate::CompositorPrograms::new(&device, &queue);
+                let mut programs = crate::CompositorPrograms::new(&device, &queue);
+                programs.adapter = Some(adapter);
                 timing::initialized(info.backend, selection, device_time, build.elapsed());
                 Some((instance, programs, shared_with_encoder, encoder))
             })
@@ -535,7 +554,7 @@ impl ExportRenderer {
     }
 
     fn failed(&self) -> bool {
-        device_failed() || self.window_error.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+        self.compositor.composition_failed || device_failed() || self.window_error.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
     }
 
     /// One frame as `render_sequence` would return it (premultiplied linear-light RGBA at the

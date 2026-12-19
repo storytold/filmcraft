@@ -100,6 +100,8 @@ pub struct PendingJob {
 #[derive(Clone, Debug)]
 pub struct JobOutput {
     pub item: ItemId,
+    /// Two compositions can share a path, duration and file fingerprint.
+    pub composition: Option<u64>,
     /// The file written.
     pub path: String,
     /// The copy's length: a generated proxy is as long as that copy, which a project's stored
@@ -613,7 +615,8 @@ fn start_job(s: &mut Session, label: String, work: Vec<(ItemId, ReservedOutput, 
                     bytes += r.bytes;
                     warnings.extend(r.warnings);
                     output.preserve();
-                    outs.lock().unwrap_or_else(|e| e.into_inner()).push(JobOutput { item, path: out, duration, origin, reads_opened });
+                    let composition = source.as_media().and_then(|m| m.interpret.composition);
+                    outs.lock().unwrap_or_else(|e| e.into_inner()).push(JobOutput { item, composition, path: out, duration, origin, reads_opened });
                 }
                 Err(e) => {
                     err = Some(format!("{name}: {e}"));
@@ -752,7 +755,10 @@ pub fn poll(s: &mut Session) {
 pub(crate) fn unchanged_since_start(p: &Project, out: &JobOutput, started: &[(ItemId, String, Tick)]) -> bool {
     let Some((_, path, dur)) = started.iter().find(|(i, ..)| *i == out.item) else { return true };
     let Some((clip, now, _)) = media_path(p, out.item) else { return false };
-    now == *path && clip.info.duration == *dur && clip.original().is_some_and(|record| out.origin.describes(&record))
+    now == *path
+        && clip.interpret.composition == out.composition
+        && clip.info.duration == *dur
+        && clip.original().is_some_and(|record| out.origin.describes(&record))
 }
 
 /// Check a proxy file against its clip: duration within one frame, same frame rate.

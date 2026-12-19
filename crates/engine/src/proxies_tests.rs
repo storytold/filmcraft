@@ -1687,6 +1687,7 @@ fn a_generated_proxy_records_what_its_job_encoded_even_when_the_original_is_gone
 fn output_of(s: &Session, item: ItemId, out: &Path, (copy, origin): (SharedSource, FileRecord)) -> crate::proxies::JobOutput {
     crate::proxies::JobOutput {
         item,
+        composition: s.project.item(item).unwrap().as_media().unwrap().interpret.composition,
         path: out.to_string_lossy().into_owned(),
         duration: copy.info().duration,
         origin,

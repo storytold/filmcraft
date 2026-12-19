@@ -2,11 +2,15 @@ use effectcraft_linked_render::{DeviceCache, ItemId};
 use std::sync::{Arc, OnceLock, Weak};
 
 pub(super) struct Provider {
-    cache: Arc<DeviceCache>,
+    pub(super) cache: Arc<DeviceCache>,
     selected: Option<ItemId>,
 }
 
 static PROVIDER: OnceLock<Weak<Provider>> = OnceLock::new();
+
+pub(super) fn current() -> Result<Arc<Provider>, String> {
+    PROVIDER.get().and_then(Weak::upgrade).ok_or_else(|| "composition provider unavailable".into())
+}
 
 pub(super) fn install() -> Result<Arc<Provider>, String> {
     let selected = std::env::var_os("EC_LINK_COMP_ID")

@@ -5,6 +5,51 @@ use filmcraft_render::Blend;
 use filmcraft_render::plan::execute_cpu;
 
 #[test]
+fn composition_picture_keeps_alpha_and_distinct_views_after_scratch_reuse() {
+    #[derive(Debug)]
+    struct Picture([f32; 4]);
+    impl filmcraft_frame::CompositionPicture for Picture {
+        fn render(&self, target: &mut dyn std::any::Any) -> Result<u64, String> {
+            let t = target.downcast_mut::<CompositionTarget>().unwrap();
+            let scratch = t
+                .workspace
+                .get_or_insert_with(|| {
+                    Box::new(t.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: None,
+                        size: 64,
+                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    }))
+                })
+                .downcast_ref::<wgpu::Buffer>()
+                .unwrap();
+            let bytes: Vec<_> = self.0.repeat(4).into_iter().flat_map(f32::to_le_bytes).collect();
+            t.queue.write_buffer(scratch, 0, &bytes);
+            t.output = Some(scratch.clone());
+            Ok(bytes.len() as u64)
+        }
+        fn linear_pixels(&self) -> Result<Arc<Vec<f32>>, String> {
+            Ok(Arc::new(self.0.repeat(4)))
+        }
+    }
+    let Some((adapter, device, queue)) = super::blend_tests::device_and_adapter() else { return };
+    let mut gpu = GpuCompositor::new(&device, &queue).with_adapter(&adapter);
+    let layer = |rgba, dx| {
+        let frame = VideoFrame { data: PixelData::Composition(Arc::new(Picture(rgba))), ..VideoFrame::transparent_f32(2, 2) };
+        PlanLayer::new(Arc::new(frame), Affine::translate(dx, 0.), 1., Blend::Normal)
+    };
+    let plan = FramePlan::Layers { width: 3, height: 2, layers: vec![layer([1., 0., 0., 1.], 0.), layer([0., 0.5, 0., 0.5], 1.)] };
+    let expected = execute_cpu(&plan).over_black_rgba8();
+    let actual = gpu.render_export_rgba8_prepared(&plan, None).unwrap().2;
+    assert_eq!(gpu.composition_frames, 2);
+    assert_eq!(gpu.composition_fallbacks, 0);
+    assert_eq!(actual.len(), expected.len());
+    assert!(actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2));
+    gpu.release_playback_frames();
+    assert!(gpu.composition.as_ref().unwrap().workspace.is_none());
+}
+
+#[test]
 fn cancelled_preparation_stops_inside_a_large_plane() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 

@@ -60,6 +60,7 @@ impl FilmcraftApp {
             pending_relink: None,
             relink_pick: None,
             pending_import: Vec::new(),
+            composition_picks: Default::default(),
             no_project: None,
             offer_recovery,
             control: None,

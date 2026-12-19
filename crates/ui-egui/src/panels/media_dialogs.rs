@@ -47,6 +47,9 @@ fn file_clips(app: &FilmcraftApp) -> Vec<u64> {
 
 /// Menu / shortcut entry points without params open a dialog. Returns None for other ids.
 pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if id == "media.replaceFootage" && params.get("path").is_none() {
+        return super::compositions::replace(app, params);
+    }
     let empty = params.as_object().is_none_or(|m| m.is_empty());
     if !empty {
         return None;

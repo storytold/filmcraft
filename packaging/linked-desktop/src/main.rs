@@ -1,5 +1,6 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
+mod footage;
 mod lane;
 mod provider;
 use filmcraft::link::OpenError;
@@ -17,6 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Retain the renderer cache only while this desktop owns the event loop.
     let _owner = provider::install()?;
+    filmcraft_engine::compositions::register(footage::catalog, footage::open, footage::validate)?;
     filmcraft::run_with_link(connect)?;
     Ok(())
 }
