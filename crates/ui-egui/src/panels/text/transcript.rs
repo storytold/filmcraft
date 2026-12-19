@@ -1,7 +1,7 @@
 //! Transcript search, selection and editing.
 
-use craft::behavior::IconId;
 use craft::behavior::fit::FitKeep;
+use craft::behavior::{EditEvent, EditPolicy, IconId};
 use craft::keymap::CommandRef;
 use craft::theme::variant::Tone;
 use craft::ui::bars::{Bar, BarItem, BarItems, BarKind};
@@ -62,11 +62,12 @@ fn transcribing(app: &mut FilmcraftApp, ui: &mut egui::Ui, id: u64) {
             }
         }
     };
+    let speakers = app.session.transcribe_jobs.iter().any(|pending| pending.job == id && pending.label() == "Identify Speakers");
     let stopping = job.progress.cancel.load(Ordering::Relaxed);
     let fraction = if total > 0 { (done as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
     let shown = Notice::new(Tone::Neutral, status)
         .layout(NoticeLayout::Inline)
-        .title(tl!("Transcribing…"))
+        .title(if speakers { tl!("Identifying speakers…") } else { tl!("Transcribing…") })
         // what it is doing changes away from focus: screen readers hear it
         .announce(Politeness::Polite)
         .content(Progress::new(fraction).automation_key("text.transcribing.progress"), |_| {})
@@ -137,17 +138,37 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                 ("removeFillers", "transcript.removeFillers", false),
                 ("removePauses", "transcript.removePauses", false),
                 ("createCaptions", "transcript.createCaptions", false),
+                ("identifySpeakers", "transcript.identifySpeakers", false),
                 ("export", "transcript.export", false),
             ]
             .into_iter()
             .map(|(part, command, needs_range)| {
-                let command = CommandRef::with_params(command, if needs_range { params.clone() } else { json!({}) });
+                let command = match part {
+                    // in the background, with progress and Cancel above the transcript
+                    "identifySpeakers" => CommandRef::with_params(command, json!({"wait": false})),
+                    _ => CommandRef::with_params(command, if needs_range { params.clone() } else { json!({}) }),
+                };
                 // The selection actions stay on the strip beside the search field; the rest may move into "More".
                 let keep = if needs_range { FitKeep::Pinned } else { FitKeep::Free };
                 BarItem::new(command).keep(keep).automation_key(format!("text.transcript.{part}")).enabled(!needs_range || range.is_some())
             })
             .collect();
             BarItems::new(items).show(ui);
+            // One word picked: its spelling can be corrected here (Enter); the timing and speaker stay.
+            if let Some(word) = range.as_ref().filter(|r| r.first() == r.last()).and_then(|r| words.get(*r.first())) {
+                let bind = Bind::given(word.text.clone()).policy(EditPolicy::OnCommit);
+                let out = TextField::new(tl!("Correct word"), bind).submits().select_on_focus().automation_key("text.transcript.correct").show(ui);
+                for event in out.events.iter() {
+                    if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
+                        && *after != word.text
+                    {
+                        actions.push((
+                            "transcript.correctWord".into(),
+                            json!({"item": word.item.0, "index": word.index, "text": after.trim(), "expected": word.text}),
+                        ));
+                    }
+                }
+            }
         });
         let highlights = app.transcript_cache.highlights(&app.ui.transcript_search);
         let current = content.word_at(app.session.playhead());

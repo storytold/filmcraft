@@ -949,3 +949,189 @@ impl MediaSource for UnsupportedVideoWithAudio {
         self.inner.audio(start, frames, sample_rate)
     }
 }
+
+/// The words of `item`'s transcript, as (text, start, end, speaker).
+fn media_words(s: &Session, item: ItemId) -> Vec<(String, Tick, Tick, Option<u32>)> {
+    s.project.transcripts[&item].words.iter().map(|w| (w.text.clone(), w.start, w.end, w.speaker)).collect()
+}
+
+/// Whether two word lists have the same text and timing (speakers may differ).
+fn same_words(a: &[(String, Tick, Tick, Option<u32>)], b: &[(String, Tick, Tick, Option<u32>)]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (&x.0, x.1, x.2) == (&y.0, y.1, y.2))
+}
+
+/// Correcting a word changes its text alone, as one undo step, and a correction made from an
+/// older reading of the transcript is refused.
+#[test]
+fn correct_a_word_keeps_its_timing_and_speaker() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    let before = media_words(&s, item);
+    let r = s.execute("transcript.inspect", json!({})).unwrap();
+    assert_eq!(r["words"][1]["index"], 1, "inspect lists each word's index in its media item's transcript");
+    let undo = s.history.undo.len();
+    let r = s.execute("transcript.correctWord", json!({"item": item.0, "index": 1, "text": "uh", "expected": "um"})).unwrap();
+    assert_eq!(r["changed"], true);
+    let after = media_words(&s, item);
+    assert_eq!(after[1].0, "uh");
+    assert_eq!((after[1].1, after[1].2, after[1].3), (before[1].1, before[1].2, before[1].3), "timing and speaker stay");
+    assert_eq!(after[0], before[0]);
+    assert_eq!(s.project.transcripts[&item].words[1].confidence, 1.0, "a corrected word is certain");
+    assert_eq!(s.history.undo.len(), undo + 1);
+    // the same text again changes nothing and adds no undo step
+    assert_eq!(s.execute("transcript.correctWord", json!({"item": item.0, "index": 1, "text": "uh"})).unwrap()["changed"], false);
+    assert_eq!(s.history.undo.len(), undo + 1);
+    // stale, hostile or malformed corrections fail and change nothing
+    for bad in [
+        json!({"item": item.0, "index": 1, "text": "er", "expected": "um"}),
+        json!({"item": item.0, "index": 1, "text": "two words"}),
+        json!({"item": item.0, "index": 1, "text": "  "}),
+        json!({"item": item.0, "index": 1, "text": "x".repeat(1025)}),
+        json!({"item": item.0, "index": 1, "text": "a\u{0}b"}),
+        json!({"item": item.0, "index": 6, "text": "x"}),
+        json!({"item": item.0, "index": u64::MAX, "text": "x"}),
+        json!({"item": item.0, "index": -1, "text": "x"}),
+        json!({"item": item.0, "text": "x"}),
+        json!({"item": u64::MAX, "index": 0, "text": "x"}),
+        json!({"index": 0, "text": "x"}),
+    ] {
+        assert!(s.execute("transcript.correctWord", bad.clone()).is_err(), "{bad}");
+    }
+    assert_eq!(s.history.undo.len(), undo + 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(media_words(&s, item), before);
+}
+
+/// Assigning a speaker changes exactly the words named, even when they are not next to each other.
+#[test]
+fn assign_a_speaker_to_exactly_the_words_named() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    let before = media_words(&s, item);
+    s.execute("transcript.assignSpeaker", json!({"item": item.0, "indices": [3, 5], "speaker": 0})).unwrap();
+    let w = media_words(&s, item);
+    assert_eq!([w[3].3, w[4].3, w[5].3], [Some(0), Some(1), Some(0)], "the word between them keeps its speaker");
+    assert!(same_words(&w, &before), "text and timing stay");
+    // no speaker, then a new speaker by name (added once, reused after)
+    s.execute("transcript.assignSpeaker", json!({"item": item.0, "indices": [0], "speaker": null})).unwrap();
+    assert_eq!(media_words(&s, item)[0].3, None);
+    let r = s.execute("transcript.assignSpeaker", json!({"item": item.0, "indices": [0, 1], "name": " Interviewer "})).unwrap();
+    assert_eq!(r["speaker"], 2);
+    assert_eq!(s.project.transcripts[&item].speakers[2].name, "Interviewer");
+    s.execute("transcript.assignSpeaker", json!({"item": item.0, "indices": [2], "name": "Interviewer"})).unwrap();
+    assert_eq!(s.project.transcripts[&item].speakers.len(), 3, "an existing name is reused");
+    assert_eq!(s.execute("transcript.inspect", json!({})).unwrap()["words"][2]["speaker"], "Interviewer");
+    // `expected` guards against a stale view
+    let expected = json!([{"index": 4, "text": "speaker"}]);
+    s.execute("transcript.assignSpeaker", json!({"item": item.0, "indices": [4], "speaker": 0, "expected": expected})).unwrap();
+    let undo = s.history.undo.len();
+    for bad in [
+        json!({"item": item.0, "indices": [4], "speaker": 1, "expected": [{"index": 4, "text": "other"}]}),
+        json!({"item": item.0, "indices": [4], "speaker": 1, "name": "Both"}),
+        json!({"item": item.0, "indices": [4]}),
+        json!({"item": item.0, "indices": [], "speaker": 0}),
+        json!({"item": item.0, "indices": [6], "speaker": 0}),
+        json!({"item": item.0, "indices": [u64::MAX], "speaker": 0}),
+        json!({"item": item.0, "indices": ["1"], "speaker": 0}),
+        json!({"item": item.0, "indices": [1], "speaker": 3}),
+        json!({"item": item.0, "indices": [1], "speaker": u64::MAX}),
+        json!({"item": item.0, "indices": [1], "speaker": -1}),
+        json!({"item": item.0, "indices": [1], "name": ""}),
+        json!({"item": item.0, "indices": [1], "name": "a\nb"}),
+        json!({"item": item.0, "indices": [1], "name": "x".repeat(257)}),
+        json!({"item": item.0, "indices": vec![0; 10_001], "speaker": 0}),
+        json!({"item": 999_999, "indices": [1], "speaker": 0}),
+    ] {
+        let shown: String = bad.to_string().chars().take(120).collect();
+        assert!(s.execute("transcript.assignSpeaker", bad).is_err(), "{shown}");
+    }
+    assert_eq!(s.history.undo.len(), undo, "a refused assignment changes nothing");
+    // at most 64 speakers by hand
+    for n in 3..64 {
+        s.execute("transcript.assignSpeaker", json!({"item": item.0, "indices": [0], "name": format!("S{n}")})).unwrap();
+    }
+    assert_eq!(s.project.transcripts[&item].speakers.len(), 64);
+    assert!(s.execute("transcript.assignSpeaker", json!({"item": item.0, "indices": [0], "name": "One too many"})).is_err());
+}
+
+/// Renaming refuses an item that is not a media item instead of renaming in every transcript, a
+/// stale `expected`, and names that are empty, too long or have control characters.
+#[test]
+fn rename_speaker_refuses_unknown_items_stale_names_and_bad_names() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    let undo = s.history.undo.len();
+    for bad in [
+        json!({"speaker": "Speaker 1", "name": "Ann", "item": 999_999}),
+        json!({"speaker": "Speaker 1", "name": "Ann", "item": "x"}),
+        json!({"speaker": "Speaker 1", "name": "Ann", "expected": "Speaker 2"}),
+        json!({"speaker": 0, "name": "Ann", "item": item.0, "expected": "Someone"}),
+        json!({"speaker": "Speaker 1", "name": "A\u{7}nn"}),
+        json!({"speaker": "Speaker 1", "name": "x".repeat(257)}),
+        json!({"speaker": u64::MAX, "name": "Ann", "item": item.0}),
+    ] {
+        assert!(s.execute("transcript.renameSpeaker", bad.clone()).is_err(), "{bad}");
+    }
+    assert_eq!(s.history.undo.len(), undo);
+    s.execute("transcript.renameSpeaker", json!({"speaker": 0, "name": "Ann", "item": item.0, "expected": "Speaker 1"})).unwrap();
+    assert_eq!(s.project.transcripts[&item].speakers[0].name, "Ann");
+}
+
+/// Identify Speakers labels the speakers of an existing transcript again without recognising it
+/// again: the words keep their text and timing, and it is one undo step.
+#[test]
+fn identify_speakers_relabels_without_changing_the_words() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    // the recogniser is not used: take it away
+    s.transcriber = None;
+    let before = media_words(&s, item);
+    let undo = s.history.undo.len();
+    let r = s.execute("transcript.identifySpeakers", json!({"items": [item.0], "maxSpeakers": 1})).unwrap();
+    assert_eq!(r["items"][0]["item"], item.0, "{r}");
+    let t = s.project.transcripts[&item].clone();
+    assert!(t.speakers.len() <= 1, "maxSpeakers is an upper bound: {:?}", t.speakers);
+    let after = media_words(&s, item);
+    assert!(same_words(&after, &before), "text and timing stay");
+    assert!(after.iter().all(|w| w.3.is_none_or(|k| (k as usize) < t.speakers.len())), "every speaker index is a speaker");
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(media_words(&s, item), before);
+    // hostile or impossible requests fail and change nothing
+    for bad in [json!({"items": [item.0], "maxSpeakers": 0}), json!({"items": [item.0], "maxSpeakers": 33}), json!({"items": [item.0], "maxSpeakers": "2"})] {
+        assert!(s.execute("transcript.identifySpeakers", bad.clone()).is_err(), "{bad}");
+    }
+    assert_eq!(media_words(&s, item), before);
+    s.execute("transcript.delete", json!({})).unwrap();
+    assert!(s.execute("transcript.identifySpeakers", json!({"items": [item.0]})).is_err(), "nothing to label without a transcript");
+}
+
+/// In the background it is a job like a transcription, its result is stored when it finishes, and
+/// a transcript corrected meanwhile keeps the correction.
+#[test]
+fn identify_speakers_in_the_background_keeps_a_correction_made_meanwhile() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    let before = media_words(&s, item);
+    let undo = s.history.undo.len();
+    let id = s.execute("transcript.identifySpeakers", json!({"wait": false})).unwrap()["job"].as_u64().expect("a job");
+    finish_job(&mut s, id);
+    assert!(same_words(&media_words(&s, item), &before));
+    assert_eq!(s.history.undo.len(), undo + 1, "stored as one undo step");
+    assert!(crate::transcript::running_job(&s).is_none());
+
+    // a correction made while it ran: the job has finished, its result is not stored yet
+    let id = s.execute("transcript.identifySpeakers", json!({"items": [item.0], "wait": false})).unwrap()["job"].as_u64().unwrap();
+    wait_finished(&progress_of(&s, id));
+    let mut corrected = (*s.project.transcripts[&item]).clone();
+    corrected.words[0].text = "Hi".into();
+    s.edit("Correct Transcript Word", move |pr, _| {
+        pr.transcripts.insert(item, Arc::new(corrected));
+        Ok(())
+    })
+    .unwrap();
+    s.poll_persistence();
+    assert_eq!(s.project.transcripts[&item].words[0].text, "Hi", "the correction made while it ran is kept");
+    let jobs = s.execute("jobs.list", json!({})).unwrap().to_string();
+    assert!(jobs.contains("changed meanwhile"), "{jobs}");
+}
