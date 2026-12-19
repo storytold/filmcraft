@@ -32,6 +32,12 @@ fn f(e: &EffectInstance, id: &str, mt: Tick) -> f32 {
     e.f64_at(id, mt) as f32
 }
 
+/// Like [`f`], but a non-animatable parameter uses its static stored value, as [`effective_value`]
+/// does in the editors.
+fn effective_f(e: &EffectInstance, id: &str, t: Tick) -> f32 {
+    effective_value(e, id, t).map_or_else(|| f(e, id, t), |v| v as f32)
+}
+
 // Both gain inserts start at unity. Run the Amplify smoother's 20 ms ramp
 // (audio-dsp/effects/channel.rs) before returning samples from a fresh chain.
 const GAIN_PREROLL_S: f64 = 0.020;
@@ -57,7 +63,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 d.set_param("input_gain", f(e, "boost", t));
                 d.set_param("release", f(e, "release", t));
                 set_if_changed(d, "lookahead", f(e, "lookahead", t)); // #905
-                set_if_changed(d, "link", f(e, "link", t));
+                set_if_changed(d, "link", effective_f(e, "link", t));
             },
         },
         "delay" => Mapping {
@@ -86,9 +92,9 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
             dsp: "dehum",
             preroll: |_, _| 0.2,
             apply: |d, e, t| {
-                d.set_param("frequency", e.param("freq").and_then(|p| p.value_at(t).as_f64()).unwrap_or(1.0) as f32);
+                d.set_param("frequency", effective_f(e, "freq", t));
                 d.set_param("amount", (1.0 - 10f32.powf(f(e, "gain", t).min(0.0) / 20.0)) * 100.0);
-                set_if_changed(d, "harmonics", f(e, "harmonics", t));
+                set_if_changed(d, "harmonics", effective_f(e, "harmonics", t));
                 set_if_changed(d, "q", f(e, "q", t));
             },
         },
@@ -114,7 +120,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
             preroll: |_, _| 0.3,
             apply: |d, e, t| {
                 d.set_param("mix", f(e, "mix", t));
-                d.set_param("tone", e.param("tone").and_then(|p| p.value_at(t).as_f64()).unwrap_or(0.0) as f32);
+                d.set_param("tone", effective_f(e, "tone", t));
             },
         },
         "stereo_width" => Mapping { dsp: "stereo_width", preroll: |_, _| 0.0, apply: |d, e, t| ignore(d.set_param("width", f(e, "width", t))) },
@@ -161,8 +167,8 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
             dsp: "amplify",
             preroll: |_, _| GAIN_PREROLL_S,
             apply: |d, e, t| {
-                let bypass = e.f64_at("bypass", t) >= 0.5;
-                set_if_changed(d, "gain", if bypass { 0.0 } else { f(e, "level", t).clamp(-96.0, 24.0) });
+                let bypass = effective_f(e, "bypass", t) >= 0.5;
+                set_if_changed(d, "gain", if bypass { 0.0 } else { effective_f(e, "level", t).clamp(-96.0, 24.0) });
             },
         },
         "analog_delay" => Mapping {

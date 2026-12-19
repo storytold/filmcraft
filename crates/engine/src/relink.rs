@@ -240,6 +240,12 @@ impl Candidate {
 /// diagnostics, but opening its media (needed for duration, timecode and metadata) is skipped when a
 /// cheap check already failed.
 pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) -> Result<Candidate> {
+    check_candidate_with(s, item, path, o, false)
+}
+
+/// [`check_candidate`], optionally letting a forced relink continue when only the fingerprint is
+/// still loading: the media header can be readable while the read of the file's ends is deferred.
+fn check_candidate_with(s: &Session, item: ItemId, path: &str, o: &MatchOptions, allow_identity_loading: bool) -> Result<Candidate> {
     let it = s.project.item(item).ok_or_else(|| bad("media.relink", format!("no item {}", item.0)))?;
     let m = it.as_media().ok_or_else(|| bad("media.relink", format!("item {} is not media", item.0)))?;
     let old = match &m.media {
@@ -261,37 +267,18 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
     if cheap_failed {
         c.score = u32::from(name_ok) * 4 + u32::from(ext_ok) * 2;
     }
-    // one open of the file gives its identity for the check, its record and, past the checks, the
-    // source the item reads. A read still being fetched (the web build) is no mismatch: it is
-    // reported as loading, whatever words the reader's error uses, with the pending flag left set,
-    // and the command runs again once the bytes are there. A cheap check that already failed only
-    // wants the identity, so a deferred read does not block a search.
-    let (read, deferred) = crate::media_pool::deferring(|| {
-        crate::media_pool::Input::open(path, &*s.services).and_then(|input| Ok((input.record(crate::media_pool::Identify::Required)?, input)))
-    });
     let still_loading = || EngineError::Other(format!("{path}: {}", crate::media_pool::STILL_LOADING));
-    let input = match read {
-        Err(_) if deferred && cheap_failed => return Ok(c),
-        Err(_) if deferred => return Err(still_loading()),
-        Ok((record, input)) => {
-            if let (Some(want), Some(id)) = (m.identity, record.identity) {
-                let same = want == id;
-                c.identity_match = Some(same);
-                if !cheap_failed && o.clip_id && !same {
-                    c.problems.push(if want.size != id.size {
-                        format!("not the same file: {} bytes, the original had {}", id.size, want.size)
-                    } else {
-                        "not the same file: the content fingerprint differs".to_string()
-                    });
-                }
-            }
-            c.record = Some(record);
-            if cheap_failed {
-                c.score = u32::from(c.identity_match == Some(true)) * 8 + u32::from(name_ok) * 4 + u32::from(ext_ok) * 2;
-                return Ok(c);
-            }
-            input
-        }
+    // One open of the file gives its identity for the check, its record and, past the checks, the
+    // source the item reads. A deferred header read is loading, whatever words the reader's error
+    // uses, with the pending flag left set, and the command runs again once the bytes are there. A
+    // cheap check that already failed only wants the identity, so a deferred read does not block a
+    // search. A forced relink may open the media without the fingerprint: the Script review still
+    // asks for confirmation when the identity cannot be confirmed.
+    let (input, open_deferred) = crate::media_pool::deferring(|| crate::media_pool::Input::open(path, &*s.services));
+    let input = match input {
+        Err(_) if open_deferred && cheap_failed => return Ok(c),
+        Err(_) if open_deferred => return Err(still_loading()),
+        Ok(input) => input,
         Err(e) => {
             if cheap_failed {
                 return Ok(c);
@@ -300,6 +287,41 @@ pub fn check_candidate(s: &Session, item: ItemId, path: &str, o: &MatchOptions) 
             return Ok(c);
         }
     };
+    let identify = if allow_identity_loading { crate::media_pool::Identify::IfReadable } else { crate::media_pool::Identify::Required };
+    let (record, record_deferred) = crate::media_pool::deferring(|| input.record(identify));
+    let record = match record {
+        Ok(record) => record,
+        Err(_) if record_deferred && cheap_failed => return Ok(c),
+        Err(_) if record_deferred => return Err(still_loading()),
+        Err(e) => {
+            if cheap_failed {
+                return Ok(c);
+            }
+            c.problems.push(format!("can't read {path}: {e}"));
+            return Ok(c);
+        }
+    };
+    if record_deferred && allow_identity_loading {
+        // The fingerprint deferral is tolerated here: a header read below marks the command
+        // loading on its own if the media cannot be opened yet.
+        let _ = filmcraft_media::pending::take();
+    }
+    if let (Some(want), Some(id)) = (m.identity, record.identity) {
+        let same = want == id;
+        c.identity_match = Some(same);
+        if o.clip_id && !same {
+            c.problems.push(if want.size != id.size {
+                format!("not the same file: {} bytes, the original had {}", id.size, want.size)
+            } else {
+                "not the same file: the content fingerprint differs".to_string()
+            });
+        }
+    }
+    c.record = Some(record);
+    if cheap_failed {
+        c.score = u32::from(c.identity_match == Some(true)) * 8 + u32::from(name_ok) * 4 + u32::from(ext_ok) * 2;
+        return Ok(c);
+    }
     if c.problems.is_empty() {
         let (opened, deferred) = crate::media_pool::deferring(|| s.media.open_input(path, input).and_then(crate::dolby_vision::showable));
         match opened {
@@ -573,7 +595,7 @@ pub fn relink(s: &mut Session, p: &Value) -> Result<Value> {
         Some(MediaRef::File { path }) => path,
         _ => return Err(bad("media.relink", format!("item {} is not file media", item.0))),
     };
-    let mut c = check_candidate(s, item, &path, &o)?;
+    let mut c = check_candidate_with(s, item, &path, &o, force)?;
     if !c.ok && !force {
         return Err(EngineError::Other(format!("{} doesn't match {}: {}", file_name(&path), file_name(&old), c.problems.join("; "))));
     }

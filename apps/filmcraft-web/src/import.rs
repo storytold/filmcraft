@@ -94,12 +94,13 @@ static NEXT_IMPORT_ID: AtomicU64 = AtomicU64::new(1);
 
 enum ImportPathOutcome {
     Done(Result<Value, String>),
-    Cancelled,
+    Cancelled { dispatched: bool },
 }
 
 /// `file.import` one path, retried while its bytes are loading.
 async fn import_path(path: String, bin: u64, epoch: u64) -> ImportPathOutcome {
     let import_id = format!("web-{}", NEXT_IMPORT_ID.fetch_add(1, Ordering::Relaxed));
+    let mut dispatched = false;
     for _ in 0..2000 {
         let p = path.clone();
         let id = import_id.clone();
@@ -113,8 +114,10 @@ async fn import_path(path: String, bin: u64, epoch: u64) -> ImportPathOutcome {
         })
         .await;
         if stale {
-            return ImportPathOutcome::Cancelled;
+            return ImportPathOutcome::Cancelled { dispatched };
         }
+        // An attempt reached the engine: it may already have linked this file to an item.
+        dispatched = true;
         let failed = match &r {
             Ok(v) => v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()),
             Err(_) => true,
@@ -174,7 +177,12 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>, epoch: u
         let path = fs::register_blob(&name, f.clone().into());
         prewarm(&path, size).await;
         match import_path(path.clone(), bin, epoch).await {
-            ImportPathOutcome::Cancelled => return None,
+            ImportPathOutcome::Cancelled { dispatched } => {
+                if !dispatched {
+                    fs::release_blob(&path);
+                }
+                return None;
+            }
             ImportPathOutcome::Done(Ok(v)) => {
                 items.extend(v.get("items").and_then(Value::as_array).cloned().unwrap_or_default());
                 errors.extend(v.get("errors").and_then(Value::as_array).cloned().unwrap_or_default());
@@ -227,7 +235,7 @@ pub async fn import_blob(name: String, blob: web_sys::Blob) {
     let size = blob.size() as u64;
     let path = fs::register_blob(&name, blob);
     prewarm(&path, size).await;
-    match import_path(path, bin, epoch).await {
+    match import_path(path.clone(), bin, epoch).await {
         ImportPathOutcome::Done(Ok(v)) => {
             if let Some(errors) = v.get("errors").and_then(Value::as_array).filter(|e| !e.is_empty()) {
                 let msg = errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
@@ -235,7 +243,11 @@ pub async fn import_blob(name: String, blob: web_sys::Blob) {
             }
         }
         ImportPathOutcome::Done(Err(e)) => crate::post(move |w, _| w.app.status(e)),
-        ImportPathOutcome::Cancelled => {}
+        ImportPathOutcome::Cancelled { dispatched } => {
+            if !dispatched {
+                fs::release_blob(&path);
+            }
+        }
     }
 }
 

@@ -200,7 +200,8 @@ impl FilmcraftApp {
         if !prior_wait {
             return;
         }
-        if let Some((status, owner)) = self.loading_retries.iter().find_map(|r| r.status.clone().zip(r.status_owner)) {
+        let dismissed = self.dismissed_loading_status;
+        if let Some((status, owner)) = self.loading_retries.iter().filter(|r| r.status_owner != dismissed).find_map(|r| r.status.clone().zip(r.status_owner)) {
             self.ui.status = status;
             self.loading_status_owner = Some(owner);
         } else if self.ui.status == before_status || self.loading_status_owner == before_owner {
@@ -363,6 +364,7 @@ impl FilmcraftApp {
                     retry.status_owner = Some(owner);
                 } else if self.ui.status.is_empty()
                     && self.loading_status_owner.is_none()
+                    && self.dismissed_loading_status != retry.status_owner
                     && let Some(status) = retry.status.clone()
                 {
                     self.ui.status = status;
@@ -392,7 +394,12 @@ impl FilmcraftApp {
 
     /// Takes down the current loading status, or hands it to another wait that shows the same message.
     fn drop_loading_status(&mut self) {
-        let next_owner = self.loading_retries.iter().find(|r| r.status.as_deref() == Some(self.ui.status.as_str())).and_then(|r| r.status_owner);
+        let dismissed = self.dismissed_loading_status;
+        let next_owner = self
+            .loading_retries
+            .iter()
+            .find(|r| r.status_owner != dismissed && r.status.as_deref() == Some(self.ui.status.as_str()))
+            .and_then(|r| r.status_owner);
         if let Some(owner) = next_owner {
             self.loading_status_owner = Some(owner);
         } else {

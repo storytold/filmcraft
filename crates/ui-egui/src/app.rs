@@ -138,6 +138,7 @@ impl FilmcraftApp {
             loudness: None,
             status_seen: (String::new(), 0.0),
             loading_status_owner: None,
+            dismissed_loading_status: None,
             next_loading_status_owner: 1,
             monitor_inexact: false,
             monitor_asked: HashMap::new(),

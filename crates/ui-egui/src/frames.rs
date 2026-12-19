@@ -418,7 +418,7 @@ impl filmcraft_render::SourceProvider for JobProvider {
             filmcraft_render::StageSource::Original(s) => filmcraft_render::StageSource::Original(show(s)),
             filmcraft_render::StageSource::Bypassed(s) => filmcraft_render::StageSource::Bypassed(show(s)),
         };
-        Some((source, Some(filmcraft_render::StageBinding { root, generation })))
+        Some((source, Some(filmcraft_render::StageBinding { root, generation, clip: None })))
     }
     fn stage_fallback(&self, item: ItemId, binding: filmcraft_render::StageBinding) {
         self.notes.0.lock().unwrap_or_else(PoisonError::into_inner).push((item, binding, false));
@@ -458,12 +458,17 @@ impl PlanCache {
     const BUDGET: usize = 1 << 30;
 
     fn get(&mut self, k: &FrameKey) -> Option<Arc<GpuPlan>> {
+        self.get_with_presentation(k).map(|(p, _)| p)
+    }
+
+    /// The cached plan with its presentation identity, read under one lock.
+    fn get_with_presentation(&mut self, k: &FrameKey) -> Option<(Arc<GpuPlan>, u64)> {
+        let id = self.presentation(k)?;
         self.clock += 1;
         let clock = self.clock;
-        self.map.get_mut(k).map(|(p, used, _)| {
-            *used = clock;
-            p.clone()
-        })
+        let (p, used, _) = self.map.get_mut(k)?;
+        *used = clock;
+        Some((p.clone(), id))
     }
 
     fn insert(&mut self, k: FrameKey, p: GpuPlan) {
@@ -638,6 +643,16 @@ impl Cache {
 
     fn presentation(&self, k: &FrameKey) -> Option<u64> {
         self.map.contains_key(k).then(|| self.published.get(k).copied()).flatten()
+    }
+
+    /// The cached image with its presentation identity, read under one lock.
+    fn get_with_presentation(&mut self, k: &FrameKey) -> Option<(Arc<Rgba>, u64)> {
+        let id = self.presentation(k)?;
+        self.clock += 1;
+        let clock = self.clock;
+        let (v, used) = self.map.get_mut(k)?;
+        *used = clock;
+        Some((v.clone(), id))
     }
 
     /// Back down to 80% of the budget, oldest first, once past it; the frames on screen are kept
@@ -1024,8 +1039,18 @@ impl FrameServer {
         })
     }
 
+    /// The cached image with its presentation identity, read under one lock.
+    pub fn get_with_presentation(&self, k: &FrameKey) -> Option<(Arc<Rgba>, u64)> {
+        self.shared.done.lock().unwrap_or_else(PoisonError::into_inner).get_with_presentation(k)
+    }
+
     pub fn get_plan(&self, k: &FrameKey) -> Option<Arc<GpuPlan>> {
         self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).get(k)
+    }
+
+    /// The cached plan with its presentation identity, read under one lock.
+    pub fn get_plan_with_presentation(&self, k: &FrameKey) -> Option<(Arc<GpuPlan>, u64)> {
+        self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner).get_with_presentation(k)
     }
 
     /// The published result's presentation identity for `k`, separate from the request key so a
@@ -1058,6 +1083,16 @@ impl FrameServer {
         std::iter::once(key.frame).chain(back.frames_before(key.frame)).find_map(|frame| {
             let k = FrameKey { frame, ..key };
             g.get(&k).map(|p| (k, p))
+        })
+    }
+
+    /// [`Self::nearest_plan`] with the presentation identity read under the same lock.
+    pub fn nearest_plan_with_presentation(&self, key: FrameKey, back: Lookback) -> Option<(FrameKey, Arc<GpuPlan>, u64)> {
+        let mut g = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
+        std::iter::once(key.frame).chain(back.frames_before(key.frame)).find_map(|frame| {
+            let k = FrameKey { frame, ..key };
+            let id = g.presentation(&k)?;
+            g.get(&k).map(|p| (k, p, id))
         })
     }
 

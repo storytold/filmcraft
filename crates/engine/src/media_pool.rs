@@ -46,7 +46,7 @@ use filmcraft_media::generators::GeneratorSource;
 use filmcraft_media::raw::RawSettings;
 use filmcraft_media::sequence::ImageSequenceRate;
 use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaSource, Opener, SharedReader, SharedSource};
-use filmcraft_project::{FileRecord, FileStamp, ItemId, MediaClip, MediaRef, Project};
+use filmcraft_project::{ClipId, FileRecord, FileStamp, ItemId, MediaClip, MediaRef, Project};
 use filmcraft_render::offline::OfflineReason;
 
 use crate::Services;
@@ -287,7 +287,7 @@ pub struct MediaPool {
     /// Per item: video frames that failed in a row in the monitors (see [`Self::monitor_source`]).
     failures: Arc<Mutex<HashMap<ItemId, FailingSource>>>,
     /// Per item root: the generation at which a staged monitor frame used its proxy after a read error.
-    stage_bypass: Mutex<HashMap<ItemId, u64>>,
+    stage_bypass: Mutex<HashMap<(ClipId, ItemId), u64>>,
     /// Openers tried before the built-in ones (MP4/MOV + codecs register here).
     pub openers: RwLock<Vec<Opener>>,
     /// Media and proxy paths that came from a document, with that document's path (see
@@ -540,7 +540,7 @@ impl MediaPool {
     fn replace(&self, item: ItemId, entry: Option<CachedSource>, offline: OfflineChange, bind: Option<&AtomicU64>) {
         let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
         sources.advance(item);
-        self.stage_bypass.lock().unwrap_or_else(PoisonError::into_inner).remove(&item);
+        self.stage_bypass.lock().unwrap_or_else(PoisonError::into_inner).retain(|(_, root), _| *root != item);
         if let Some(bound) = bind {
             bound.store(sources.generation(item), Ordering::Relaxed);
         }
@@ -829,33 +829,33 @@ impl MediaPool {
     /// The proxy the monitors show for `item` in place of its original: the original is recorded
     /// offline, or the monitor confirmed its frames damaged, and a proxy stands in. The renderer and
     /// the status notes ask this one question, so they agree.
-    pub fn monitor_bypass(&self, p: &Project, item: ItemId, services: &dyn Services, open: bool) -> Option<SharedSource> {
+    pub fn monitor_bypass(&self, p: &Project, clip: ClipId, item: ItemId, services: &dyn Services, open: bool) -> Option<SharedSource> {
         if let Some(proxy) = self.source_bypass(p, item, services, open) {
             return Some(proxy);
         }
         let root = p.resolve_media(item).map(|(root, _, _)| root).unwrap_or(item);
         let generation = self.generation(root);
-        let fallback = self.stage_bypass.lock().unwrap_or_else(PoisonError::into_inner).get(&root).is_some_and(|recorded| *recorded == generation);
+        let fallback = self.stage_bypass.lock().unwrap_or_else(PoisonError::into_inner).get(&(clip, root)).is_some_and(|recorded| *recorded == generation);
         if fallback {
             return self.proxy_in_use(p, item, services, open);
         }
         None
     }
 
-    /// Note a staged monitor frame of `item` (root) that used its proxy after a read error. The
-    /// generation is checked under the sources read lock, in the same order `replace` takes it.
-    fn note_stage_bypass(&self, root: ItemId, generation: u64) {
+    /// Note a staged monitor frame of timeline clip `clip` that used its proxy after a read error.
+    /// The generation is checked under the sources read lock, in the same order `replace` takes it.
+    fn note_stage_bypass(&self, clip: ClipId, root: ItemId, generation: u64) {
         let sources = self.sources.read().unwrap_or_else(PoisonError::into_inner);
         if sources.generation(root) == generation {
-            self.stage_bypass.lock().unwrap_or_else(PoisonError::into_inner).insert(root, generation);
+            self.stage_bypass.lock().unwrap_or_else(PoisonError::into_inner).insert((clip, root), generation);
         }
     }
 
-    /// Note a staged monitor frame of `item` (root) that used the original again.
-    fn clear_stage_bypass(&self, root: ItemId, generation: u64) {
+    /// Note a staged monitor frame of timeline clip `clip` that used the original again.
+    fn clear_stage_bypass(&self, clip: ClipId, root: ItemId, generation: u64) {
         let mut bypass = self.stage_bypass.lock().unwrap_or_else(PoisonError::into_inner);
-        if bypass.get(&root) == Some(&generation) {
-            bypass.remove(&root);
+        if bypass.get(&(clip, root)) == Some(&generation) {
+            bypass.remove(&(clip, root));
         }
     }
 
@@ -1401,8 +1401,10 @@ impl PoolProvider {
             return None;
         }
         let root = self.project.resolve_media(item).map(|(root, _, _)| root)?;
+        let generation = self.pool.generation_as_of(root, self.as_of);
         let src = self.pool.proxy_in_use(&self.project, item, &*self.services, true)?;
-        Some((src, root, self.pool.generation(root)))
+        let generation = if self.pool.generation_as_of(root, self.as_of) == generation { generation } else { u64::MAX };
+        Some((src, root, generation))
     }
 
     /// The staged source for `item` with its root and generation.
@@ -1438,16 +1440,20 @@ impl filmcraft_render::SourceProvider for PoolProvider {
     }
     fn stage_source_bound(&self, item: ItemId) -> Option<(filmcraft_render::StageSource, Option<filmcraft_render::StageBinding>)> {
         self.stage_source_with_binding(item).map(|(src, root, generation)| {
-            let binding = (!self.full_res).then_some(filmcraft_render::StageBinding { root, generation });
+            let binding = (!self.full_res).then_some(filmcraft_render::StageBinding { root, generation, clip: None });
             (src, binding)
         })
     }
     fn stage_fallback(&self, _item: ItemId, binding: filmcraft_render::StageBinding) {
-        self.pool.note_stage_bypass(binding.root, binding.generation);
+        if let Some(clip) = binding.clip {
+            self.pool.note_stage_bypass(clip, binding.root, binding.generation);
+        }
     }
     fn stage_original(&self, _item: ItemId, binding: filmcraft_render::StageBinding) {
-        if self.pool.generation(binding.root) == binding.generation {
-            self.pool.clear_stage_bypass(binding.root, binding.generation);
+        if let Some(clip) = binding.clip
+            && self.pool.generation(binding.root) == binding.generation
+        {
+            self.pool.clear_stage_bypass(clip, binding.root, binding.generation);
         }
     }
 }
@@ -1699,6 +1705,34 @@ impl DamagedAsSlate {
     fn source_key(&self) -> usize {
         Arc::as_ptr(&self.inner) as *const () as usize
     }
+
+    /// A successful frame of the source that was failing, at its current generation, clears the
+    /// count: an older generation's success cannot clear a newer damage record, and a proxy that
+    /// decodes says nothing about the original's damaged frames.
+    fn clear_failure(&self) {
+        let source = self.source_key();
+        let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(failing) = failures.get(&self.item)
+            && (failing.generation < self.generation || (failing.generation == self.generation && failing.root == self.root && failing.source == source))
+        {
+            failures.remove(&self.item);
+        }
+    }
+
+    /// Count one failed frame of this source and say whether it reached [`DAMAGED_AFTER`].
+    fn note_failure(&self) -> bool {
+        let source = self.source_key();
+        let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+        if failures.get(&self.item).is_some_and(|f| f.generation > self.generation || (f.generation == self.generation && f.root != self.root)) {
+            return false;
+        }
+        let failing = failures.entry(self.item).or_insert(FailingSource { source, root: self.root, generation: self.generation, count: 0 });
+        if failing.source != source || failing.root != self.root || failing.generation != self.generation {
+            *failing = FailingSource { source, root: self.root, generation: self.generation, count: 0 };
+        }
+        failing.count = failing.count.saturating_add(1);
+        failing.count >= DAMAGED_AFTER
+    }
 }
 
 impl MediaSource for DamagedAsSlate {
@@ -1713,32 +1747,13 @@ impl MediaSource for DamagedAsSlate {
         if filmcraft_media::optional::is_active() {
             return r;
         }
-        let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-        let source = self.source_key();
         match r {
             Ok(f) => {
-                // Only a frame of the source that was failing, at its current generation, clears
-                // the count: an older generation's success cannot clear a newer damage record, and
-                // a proxy that decodes says nothing about the original's damaged frames.
-                if let Some(failing) = failures.get(&self.item)
-                    && (failing.generation < self.generation
-                        || (failing.generation == self.generation && failing.root == self.root && failing.source == source))
-                {
-                    failures.remove(&self.item);
-                }
+                self.clear_failure();
                 Ok(f)
             }
             Err(MediaError::Decode(_) | MediaError::Io(_)) if !filmcraft_media::pending::is_set() => {
-                if failures.get(&self.item).is_some_and(|f| f.generation > self.generation || (f.generation == self.generation && f.root != self.root)) {
-                    return r;
-                }
-                let failing = failures.entry(self.item).or_insert(FailingSource { source, root: self.root, generation: self.generation, count: 0 });
-                if failing.source != source || failing.root != self.root || failing.generation != self.generation {
-                    *failing = FailingSource { source, root: self.root, generation: self.generation, count: 0 };
-                }
-                failing.count = failing.count.saturating_add(1);
-                if failing.count >= DAMAGED_AFTER {
-                    drop(failures);
+                if self.note_failure() {
                     return self.slate.video_frame(req);
                 }
                 r
@@ -1746,8 +1761,9 @@ impl MediaSource for DamagedAsSlate {
             r => r,
         }
     }
-    /// The inner source's unturned frame. A success resets the failure count; a failure goes
-    /// through [`Self::video_frame`], which counts it and draws the slate once the file is damaged.
+    /// The inner source's unturned frame, counted once from its first result: a success resets the
+    /// failure count; a qualifying failure is counted and draws the upright slate once the file is
+    /// damaged, without asking the original for the frame a second time.
     fn video_frame_unturned(&self, req: FrameRequest) -> filmcraft_media::Result<(Arc<VideoFrame>, u8)> {
         if self.generation == u64::MAX {
             return self.inner.video_frame_unturned(req);
@@ -1758,18 +1774,16 @@ impl MediaSource for DamagedAsSlate {
         }
         match r {
             Ok(f) => {
-                let source = self.source_key();
-                let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-                if let Some(failing) = failures.get(&self.item)
-                    && (failing.generation < self.generation
-                        || (failing.generation == self.generation && failing.root == self.root && failing.source == source))
-                {
-                    failures.remove(&self.item);
-                }
+                self.clear_failure();
                 Ok(f)
             }
-            // failures are counted (and the slate drawn) as for any frame
-            Err(_) => self.video_frame(req).map(|f| (f, 0)),
+            Err(MediaError::Decode(_) | MediaError::Io(_)) if !filmcraft_media::pending::is_set() => {
+                if self.note_failure() {
+                    return self.slate.video_frame(req).map(|f| (f, 0));
+                }
+                r
+            }
+            r => r,
         }
     }
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {

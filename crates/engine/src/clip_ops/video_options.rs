@@ -191,7 +191,7 @@ fn instance_notes_with(
     let Some(q) = s.active_sequence() else { return Vec::new() };
     // the original is missing or damaged and its proxy is what the monitors show: the stage doesn't
     // run there. The renderer asks the same question ([`filmcraft_engine::media_pool::MediaPool::monitor_bypass`]).
-    let proxy_shown = s.media.monitor_bypass(&s.project, item.item, &*s.services, open_proxy).is_some();
+    let proxy_shown = s.media.monitor_bypass(&s.project, item.id, item.item, &*s.services, open_proxy).is_some();
     filmcraft_render::deinterlace::instance_notes(&s.project, q, item, effect_index, opened.as_ref().map(|o| o.info()), proxy_shown)
 }
 
@@ -215,7 +215,7 @@ pub fn deinterlace_status(s: &Session, clip: ClipId) -> Option<Value> {
     // the original is missing or damaged and its proxy is what the monitors show: no stage there
     let mut proxy_unknown = false;
     if st.active {
-        if s.media.monitor_bypass(&s.project, item.item, &*s.services, true).is_some() {
+        if s.media.monitor_bypass(&s.project, item.id, item.item, &*s.services, true).is_some() {
             st.bypassed_for_proxy();
         } else if s.media.has_current_proxy(&s.project, item.item) && !original_is_known(s, item.item, opened.as_ref()) {
             // the original was never read here, and reading it to answer would open a file for a

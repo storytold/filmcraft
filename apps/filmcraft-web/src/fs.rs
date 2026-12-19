@@ -88,6 +88,20 @@ pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
     })
 }
 
+/// Drop a registered blob that no import attempt has read yet, with its cached bytes and read
+/// marks: a cancelled import before its first dispatch leaves nothing behind.
+pub fn release_blob(path: &str) {
+    FS.with(|fs| {
+        let mut fs = fs.borrow_mut();
+        let Some(Entry::Blob { id, .. }) = fs.entries.remove(path) else { return };
+        fs.blobs.remove(&id);
+        fs.chunks.retain(|(i, _), _| *i != id);
+        fs.inflight.retain(|(i, _)| *i != id);
+        fs.failed.retain(|(i, _), _| *i != id);
+        fs.recount();
+    });
+}
+
 /// Put bytes at a path (no download).
 pub fn put(path: &str, data: Vec<u8>) {
     FS.with(|fs| fs.borrow_mut().entries.insert(path.to_string(), Entry::Mem(data.into())));

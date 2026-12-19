@@ -274,6 +274,18 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 } else {
                     let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(render).collect();
                     if deferred.load(Ordering::Relaxed) {
+                        let written = (f - f0) as u64;
+                        if written > 0 {
+                            let first = pcm::image_sequence_path(&settings.path, 0, count);
+                            let last = pcm::image_sequence_path(&settings.path, written - 1, count);
+                            let report = format!("{written} still(s) already written ({first} to {last})");
+                            progress
+                                .warnings
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .push(format!("Export stopped while media was still loading: {report}"));
+                            return Err(ExportError::Io(format!("media data is still loading; retry the export once it has loaded; {report}")));
+                        }
                         return Err(ExportError::Io("media data is still loading; retry the export once it has loaded".into()));
                     }
                     let written: Vec<Result<u64>> = frames

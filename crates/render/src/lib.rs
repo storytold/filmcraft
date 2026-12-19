@@ -43,7 +43,7 @@ use std::sync::Arc;
 use filmcraft_frame::{PixelData, VideoFrame, pool};
 use filmcraft_geom::{Affine, Vec2};
 use filmcraft_media::{FrameRequest, SharedSource};
-use filmcraft_project::{ItemId, ItemKind, ParamValue, Project, Sequence, TrackItem};
+use filmcraft_project::{ClipId, ItemId, ItemKind, ParamValue, Project, Sequence, TrackItem};
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 
 pub use blend::Blend;
@@ -79,11 +79,13 @@ pub trait SourceProvider: Sync {
     fn stage_original(&self, _item: ItemId, _binding: StageBinding) {}
 }
 
-/// The media file and generation a staged source was read from.
+/// The media file and generation a staged source was read from, and the timeline clip it was
+/// read for (so one clip's proxy fallback does not clear another clip's on the same media).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StageBinding {
     pub root: ItemId,
     pub generation: u64,
+    pub clip: Option<ClipId>,
 }
 
 /// What a clip whose frames a deinterlacing stage works on is read from.
@@ -821,21 +823,23 @@ pub(crate) fn clip_source(
 ) -> Option<(SharedSource, Option<deinterlace::Stage>, Option<StageBinding>)> {
     if let Some(rate) = source_rate(project, item, None) {
         if deinterlace::stage_for(project, item, t, rate, seq.settings.frame_rate).is_some() {
+            let with_clip = |binding: Option<StageBinding>| binding.map(|b| StageBinding { clip: Some(item.id), ..b });
             return match sources.stage_source_bound(item.item)? {
                 (StageSource::Original(original), binding) => {
                     let rate = source_rate(project, item, Some(&original)).unwrap_or(rate);
-                    Some((original, deinterlace::stage_for(project, item, t, rate, seq.settings.frame_rate), binding))
+                    Some((original, deinterlace::stage_for(project, item, t, rate, seq.settings.frame_rate), with_clip(binding)))
                 }
-                (StageSource::Bypassed(proxy), binding) => Some((proxy, None, binding)),
+                (StageSource::Bypassed(proxy), binding) => Some((proxy, None, with_clip(binding))),
             };
         }
         return sources.source(item.item).map(|src| (src, None, None));
     }
     let src = sources.source(item.item)?;
     let Some(stage) = source_stage(project, seq, item, t, &src) else { return Some((src, None, None)) };
+    let with_clip = |binding: Option<StageBinding>| binding.map(|b| StageBinding { clip: Some(item.id), ..b });
     match sources.stage_source_bound(item.item)? {
-        (StageSource::Original(original), binding) => Some((original, Some(stage), binding)),
-        (StageSource::Bypassed(proxy), binding) => Some((proxy, None, binding)),
+        (StageSource::Original(original), binding) => Some((original, Some(stage), with_clip(binding))),
+        (StageSource::Bypassed(proxy), binding) => Some((proxy, None, with_clip(binding))),
     }
 }
 

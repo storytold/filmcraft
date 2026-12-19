@@ -172,8 +172,10 @@ impl FilmcraftApp {
             self.watched_render = None;
         }
         if surface_clicked {
+            if let Some(owner) = self.loading_status_owner.take() {
+                self.dismissed_loading_status = Some(owner);
+            }
             self.ui.status.clear();
-            self.loading_status_owner = None;
         }
     }
 
