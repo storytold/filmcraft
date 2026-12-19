@@ -1812,6 +1812,34 @@ fn document_epoch_changes_with_the_project_not_with_edits() {
     }
 }
 
+#[test]
+fn enabling_compressor_animation_preserves_missing_saved_levels() {
+    let mut s = demo();
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].id;
+    for id in ["single_band_compressor", "tube_compressor", "dynamics", "multiband_compressor"] {
+        let fields: &[(&str, f64)] = if id == "multiband_compressor" {
+            &[("b1_threshold", -18.0), ("b2_threshold", -18.0), ("b3_threshold", -18.0), ("b4_threshold", -18.0)]
+        } else {
+            &[("threshold", -20.0), ("ratio", 4.0)]
+        };
+        let mut saved = filmcraft_project::find_effect(id).unwrap().instance();
+        for &(name, _) in fields {
+            saved.params.remove(name);
+        }
+        let seq = s.state.active_sequence.unwrap();
+        std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1.effects.push(saved);
+        for &(name, expected) in fields {
+            for animated in [true, false] {
+                s.execute("effects.toggleAnimation", json!({"clip": clip.0, "effect": id, "param": name})).unwrap();
+                let effect = s.active_sequence().unwrap().find_item(clip).unwrap().1.effect(id).unwrap();
+                let param = effect.param(name).unwrap();
+                assert_eq!(param.is_animated(), animated);
+                assert_eq!(param.f64_at(Tick::ZERO), expected, "{id}.{name}");
+            }
+        }
+    }
+}
+
 /// #2358: Toggle Animation on a parameter an older effect instance lacks (it was added to the
 /// effect later) creates it from its default and animates it, instead of "no such param".
 #[test]

@@ -637,6 +637,23 @@ mod tests {
     }
 
     #[test]
+    fn saved_compressor_without_threshold_and_ratio_keeps_old_settings() {
+        let level = |inst: &EffectInstance| {
+            let mut fx = configured(inst, Tick::ZERO, 48000).unwrap();
+            let mut l: Vec<f32> = (0..48000).map(|i| 0.5 * (i as f32 * 0.1).sin()).collect();
+            let mut r = l.clone();
+            fx.process(&mut [&mut l, &mut r]);
+            l[24000..].iter().fold(0.0_f32, |m, v| m.max(v.abs()))
+        };
+        let new = filmcraft_project::find_effect("single_band_compressor").unwrap().instance();
+        let mut saved = new.clone();
+        saved.params.remove("threshold");
+        saved.params.remove("ratio");
+        assert!(level(&new) > 0.45, "a new compressor leaves the signal alone");
+        assert!(level(&saved) < level(&new) * 0.8, "a saved one without the fields still compresses");
+    }
+
+    #[test]
     fn dynamics_keeps_its_compressor_time_limits() {
         // a saved Dynamics instance with times past the compressor's range renders as it did
         // at the range's ends: attack up to 300 ms, release up to 3000 ms

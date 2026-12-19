@@ -299,6 +299,11 @@ impl EffectInstance {
             ("fft_filter", "interp") if !self.uses_linear_fft_hz() => &ParamValue::Choice(1),
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
+            // Compressors used to start at -20 dB / 4:1 (multiband: -18 dB per band); saved
+            // instances without these fields keep that sound.
+            ("dynamics" | "single_band_compressor" | "tube_compressor", "threshold") => &ParamValue::Float(-20.0),
+            ("dynamics" | "single_band_compressor" | "tube_compressor", "ratio") => &ParamValue::Float(4.0),
+            ("multiband_compressor", "b1_threshold" | "b2_threshold" | "b3_threshold" | "b4_threshold") => &ParamValue::Float(-18.0),
             // Before Direction was available this transition always turned about the centre.
             ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
             ("plateau_wipe" | "roll_3d", "style") => &ParamValue::Choice(0),
