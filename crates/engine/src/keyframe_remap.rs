@@ -183,32 +183,37 @@ impl RemapMove {
             (m, self.curve(&shifted).map_or(f64::INFINITY, |map| self.time_of(&map, m) - want))
         };
         let (lo, hi) = self.media;
-        let ends = (late(lo), late(hi));
-        let mut tried = vec![ends.0, ends.1];
-        let mut place = root(&late, ends.0, ends.1);
-        if place.is_none() {
-            // The place is a straight line only between two other keys, and can jump at one: look
-            // between each two that a moved key would pass.
-            let others = self.rest.keyframes.iter().map(|k| k.time.0 as f64).chain(start.iter().enumerate().filter(|(j, _)| !moves(*j)).map(|(_, m)| *m));
-            let mut crossings: Vec<f64> = others
-                .flat_map(|o| start.iter().enumerate().filter(|(j, _)| moves(*j)).take(MAX_CROSSINGS).map(move |(_, s)| o + (from - s)))
-                .filter(|m| *m > lo && *m < hi)
-                .collect();
-            crossings.sort_by(|a, b| (a - from).abs().total_cmp(&(b - from).abs()));
-            crossings.truncate(MAX_CROSSINGS);
-            crossings.sort_by(f64::total_cmp);
-            crossings.dedup();
-            let mut p = ends.0;
-            let mut found: Vec<f64> = Vec::new();
-            for c in crossings {
-                let (before, on, after) = (late((c - 1.0).max(lo)), late(c), late((c + 1.0).min(hi)));
-                found.extend(root(&late, p, before));
-                found.extend(root(&late, on, on));
-                tried.extend([before, on, after]);
-                p = after;
+        // A key goes the way it is dragged along the media (the other way on a reversed clip). The
+        // place is a straight line in `m` only between two other keys and can jump where the key
+        // passes one, so the same drop can be reached further back too: the key would jump over
+        // keys it was not dragged across. Look on the dragged side only, from the key outwards,
+        // between each two keys it passes, and take the first place found.
+        let forward = (delta > 0.0) != self.reverse;
+        let way = if forward { 1.0 } else { -1.0 };
+        let others = self.rest.keyframes.iter().map(|k| k.time.0 as f64).chain(start.iter().enumerate().filter(|(j, _)| !moves(*j)).map(|(_, m)| *m));
+        let mut crossings: Vec<f64> = others
+            .flat_map(|o| start.iter().enumerate().filter(|(j, _)| moves(*j)).take(MAX_CROSSINGS).map(move |(_, s)| o + (from - s)))
+            .filter(|m| *m > lo && *m < hi && (m - from) * way > 0.0)
+            .collect();
+        crossings.sort_by(|a, b| (a - from).abs().total_cmp(&(b - from).abs()));
+        crossings.dedup();
+        crossings.truncate(MAX_CROSSINGS);
+        let mut p = late(from);
+        let mut tried = vec![p];
+        let mut place = None;
+        for c in crossings {
+            let (before, on, after) = (late((c - way).clamp(lo, hi)), late(c), late((c + way).clamp(lo, hi)));
+            tried.extend([before, on, after]);
+            place = root(&late, p, before).or_else(|| root(&late, on, on));
+            if place.is_some() {
+                break;
             }
-            found.extend(root(&late, p, ends.1));
-            place = found.into_iter().min_by(|a, b| (a - from).abs().total_cmp(&(b - from).abs()));
+            p = after;
+        }
+        if place.is_none() {
+            let end = late(if forward { hi } else { lo });
+            tried.push(end);
+            place = root(&late, p, end);
         }
         let Some(m) = place else {
             // as far as the key gets on this side of where it should be
