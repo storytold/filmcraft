@@ -11,12 +11,42 @@ use crate::Session;
 
 #[test]
 fn project_names_become_one_export_filename_component() {
-    for name in ["../../outside", "/absolute/path", r"C:\\outside", ".."] {
+    for name in ["../../outside", "/absolute/path", r"C:\\outside", "..", "."] {
         let safe = crate::export_tools::file_safe(name);
         assert!(!safe.contains(['/', '\\']), "{name:?} became {safe:?}");
         assert_ne!(safe, ".");
         assert_ne!(safe, "..");
     }
+    assert_eq!(crate::export_tools::file_safe("Tom & Jerry, v2 [final]"), "Tom & Jerry, v2 [final]");
+}
+
+#[test]
+fn filename_normalization_does_not_merge_unicode_spacing_with_ascii_trimming() {
+    assert_eq!(crate::export_tools::file_safe(" Shot "), "Shot");
+    assert_eq!(crate::export_tools::file_safe("Shot\u{00A0}"), "Shot_");
+    assert_eq!(crate::export_tools::file_safe("Shot\u{3000}"), "Shot_");
+}
+
+#[test]
+fn long_names_stay_within_one_filesystem_component_and_distinct() {
+    let long = "\u{1F3AC}".repeat(70);
+    let a = crate::export_tools::file_safe(&long);
+    let b = crate::export_tools::file_safe(&format!("{long}x"));
+    for name in [&a, &b] {
+        assert!(format!("{name} Audio Extracted 99.wav").len() < 255, "{} bytes", name.len());
+    }
+    assert_ne!(a, b);
+    assert!(a.starts_with("\u{1F3AC}"));
+}
+
+#[test]
+fn export_names_round_trip_through_stored_media_paths() {
+    let name = crate::export_tools::file_safe("Take\u{FF0F}A\u{FF3C}B\u{2215}C\u{29F5}D & notes");
+    assert_eq!(name, "Take_A_B_C_D & notes");
+    let filename = format!("{name}.wav");
+    let document = std::env::temp_dir().join("export-test.fcproj");
+    let path = crate::doc_path::resolve(&filename, Some(&document)).unwrap();
+    assert_eq!(Path::new(&path).file_name().unwrap().to_str(), Some(filename.as_str()));
 }
 
 #[test]
