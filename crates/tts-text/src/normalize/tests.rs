@@ -257,6 +257,15 @@ fn percent() {
         assert_eq!(words("100 %", lang), "one hundred percent");
         assert_eq!(words("20.5 %", lang), "twenty point five percent");
         assert_eq!(words("20.5%", lang), words("twenty point five percent", lang));
+        // A hyphen between two percentages is a range, not a sign.
+        assert_eq!(words("20%-30%", lang), "twenty percent to thirty percent");
+        assert_eq!(words("5 %-10 %", lang), "five percent to ten percent");
+        assert_eq!(words("20% -30%", lang), "twenty percent minus thirty percent");
+        // Not a range unless a percentage follows: "100%-1/4" subtracts a quarter.
+        assert!(words("100%-1/4=75%", lang).starts_with("one hundred percent minus one quarter"));
+        assert_eq!(words("2.5%-3.5%", lang), "two point five percent to three point five percent");
+        // nor unless one precedes it: a stray sign is no percentage
+        assert!(!words("% -5% and %-5%", lang).contains(" to "));
     }
 }
 
