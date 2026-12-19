@@ -22,6 +22,9 @@ pub enum Format {
     /// where a hardware encoder registers one.
     #[serde(rename = "av1", alias = "Av1")]
     Av1,
+    /// WebM, AV1 video + Opus audio (pure-Rust `craft-video` AV1 + `craft-audio` Opus).
+    #[serde(rename = "webm-av1", alias = "WebmAv1")]
+    WebmAv1,
     /// QuickTime, Apple ProRes 422 (HQ unless the settings pick another flavour) + PCM.
     #[serde(rename = "prores", alias = "ProRes")]
     ProRes,
@@ -94,6 +97,7 @@ impl Format {
             "h264" | "mp4" | "avc" | "m4v" => Format::H264,
             "hevc" | "h265" | "hvc1" | "hev1" | "x265" => Format::Hevc,
             "av1" | "av01" => Format::Av1,
+            "webmav1" | "av1webm" => Format::WebmAv1,
             "prores" | "mov" | "appleprores" => Format::ProRes,
             "dnxhr" | "dnxhd" | "dnx" | "avid" | "aviddnxhr" | "aviddnxhd" | "vc3" => Format::DnxHr,
             "apv" | "apv1" => Format::Apv,
@@ -127,6 +131,7 @@ impl Format {
             Format::H264 => "h264",
             Format::Hevc => "hevc",
             Format::Av1 => "av1",
+            Format::WebmAv1 => "webm-av1",
             Format::ProRes => "prores",
             Format::DnxHr => "dnxhr",
             Format::Apv => "apv",
@@ -152,6 +157,7 @@ impl Format {
     pub fn extension(self) -> &'static str {
         match self {
             Format::H264 | Format::Hevc | Format::Av1 => "mp4",
+            Format::WebmAv1 => "webm",
             Format::ProRes | Format::DnxHr | Format::Apv | Format::Mjpeg | Format::Uncompressed => "mov",
             Format::PngSequence => "png",
             Format::TiffSequence => "tif",
@@ -174,6 +180,7 @@ impl Format {
             Format::H264 => "H.264",
             Format::Hevc => "H.265 (HEVC)",
             Format::Av1 => "AV1",
+            Format::WebmAv1 => "WebM (AV1)",
             Format::ProRes => "Apple ProRes",
             Format::DnxHr => "Avid DNxHR",
             Format::Apv => "APV",
@@ -237,10 +244,11 @@ impl Format {
         }
         self == Format::Av1 || (self.is_h26x() && mux == Multiplexer::Mp4)
     }
-    pub const ALL: [Format; 23] = [
+    pub const ALL: [Format; 24] = [
         Format::H264,
         Format::Hevc,
         Format::Av1,
+        Format::WebmAv1,
         Format::ProRes,
         Format::DnxHr,
         Format::Apv,
@@ -545,6 +553,11 @@ fn default_qp() -> Option<u32> {
 
 impl ExportSettings {
     fn validate_audio_settings(&self) -> Result<()> {
+        // Opus is written only by the WebM export: in any other container an explicit Opus
+        // request would fall through to PCM (or AAC) while the summary still said Opus.
+        if (self.has_audio() || self.format.is_audio_only()) && self.audio.codec == AudioCodec::Opus && self.format != Format::WebmAv1 {
+            return Err(ExportError::Unsupported("Opus audio is only supported in WebM exports".into()));
+        }
         if self.audio.sample_rate.is_some_and(|rate| rate == 0 || rate > 384_000) {
             return Err(ExportError::Unsupported("output sample rate must be between 1 and 384000 Hz".into()));
         }
@@ -553,7 +566,7 @@ impl ExportSettings {
         }
         let sample_format = self.audio.sample_format();
         if (self.has_audio() || self.format.is_audio_only())
-            && !matches!(self.audio_codec(), AudioCodec::Aac | AudioCodec::Mp3)
+            && !matches!(self.audio_codec(), AudioCodec::Aac | AudioCodec::Mp3 | AudioCodec::Opus)
             && !self.supports_sample_format(sample_format)
         {
             let codec = if self.audio_codec() == AudioCodec::Flac { "FLAC" } else { self.format.label() };
@@ -567,6 +580,11 @@ impl ExportSettings {
     /// has no Matroska mapping here. Both are found before any file is created.
     fn validate_multiplexer(&self) -> Result<()> {
         if self.multiplexer != Multiplexer::Mkv {
+            return Ok(());
+        }
+        // WebM is Matroska: a leftover Mkv choice on a WebM (AV1) preset reads as WebM through
+        // `effective_multiplexer`, so it must not be refused here.
+        if self.format == Format::WebmAv1 {
             return Ok(());
         }
         if !matches!(self.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::Mjpeg) {
@@ -587,6 +605,9 @@ impl ExportSettings {
         }
         if self.format == Format::Av1 && self.bitrate_mode == BitrateMode::Vbr2Pass {
             return Err(ExportError::Unsupported("AV1 export has no two-pass mode: choose CBR or VBR, 1 pass".into()));
+        }
+        if self.format == Format::WebmAv1 && self.bitrate_mode == BitrateMode::Vbr2Pass {
+            return Err(ExportError::Unsupported("WebM (AV1) export has no two-pass mode: choose CBR, VBR (1 pass) or CRF".into()));
         }
         if self.bitrate_mode == BitrateMode::Crf {
             if self.format == Format::Hevc {
@@ -641,6 +662,9 @@ impl ExportSettings {
         }
         self.validate_audio_settings()?;
         self.validate_multiplexer()?;
+        if self.has_video() && self.format == Format::WebmAv1 && self.pixel_aspect.is_some_and(|(n, d)| n.max(1) != d.max(1)) {
+            return Err(ExportError::Unsupported("WebM AV1 export cannot carry a non-square pixel aspect: set the pixel aspect to 1:1".into()));
+        }
         if self.field_order != FieldOrder::Progressive && self.has_video() {
             return Err(ExportError::Unsupported(format!("{} field order: FilmCraft's encoders write progressive frames", self.field_order.label())));
         }
