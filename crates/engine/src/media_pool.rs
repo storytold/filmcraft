@@ -1120,7 +1120,7 @@ pub struct PoolProvider {
 #[derive(Clone, Default)]
 struct MediaReport {
     used: BTreeMap<ItemId, Option<OfflineStatus>>,
-    frame_errors: BTreeMap<ItemId, String>,
+    frame_errors: BTreeMap<ItemId, Arc<OnceLock<String>>>,
 }
 
 impl PoolProvider {
@@ -1166,8 +1166,8 @@ impl PoolProvider {
     /// The offline items among those asked for since [`PoolProvider::recording`], once each, in
     /// item order (subclips count as their media). Empty when not recording. What this provider
     /// read decides, not what the item became since: its own copy of a file says itself whether it
-    /// showed the slate ([`SourceState::shown`]), and the pool's source what the item's record said
-    /// as it was handed out, or says now.
+    /// showed the slate ([`SourceState::shown`]). For shared sources, record per-frame slates
+    /// on this provider and file-level failures when the pool hands out the source.
     pub fn offline_used(&self) -> Vec<OfflineMedia> {
         let Some(report) = &self.report else { return Vec::new() };
         let MediaReport { used, frame_errors } = report.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -1179,10 +1179,10 @@ impl PoolProvider {
                     .or(seen)
                     .or_else(|| match own.get(&id) {
                         Some(Some(copy)) => copy.state.shown.get().cloned(),
-                        _ => self.pool.offline_status(id),
+                        _ => None,
                     })
                     .or_else(|| {
-                        let error = frame_errors.get(&id)?.clone();
+                        let error = frame_errors.get(&id)?.get()?.clone();
                         let media = self.project.item(id)?.as_media()?;
                         // A proxy-aware render may have read the proxy or fallen back to the original.
                         let proxy_possible = !self.full_res && self.pool.use_proxies() && media.proxy.is_some();
@@ -1216,7 +1216,16 @@ impl filmcraft_render::SourceProvider for PoolProvider {
         };
         if let (Some(report), Some(media)) = (&self.report, media) {
             let mut report = report.lock().unwrap_or_else(PoisonError::into_inner);
-            let seen = report.used.entry(media).or_default();
+            let MediaReport { used, frame_errors } = &mut *report;
+            let seen = used.entry(media).or_default();
+            // The pool remembers unsupported frames for the Project panel. A render must
+            // report only slates it actually read, even when it shares that decoder.
+            if shared
+                && let Some(src) = &src
+                && let Some(local) = src.recording_slates(frame_errors.entry(media).or_default().clone())
+            {
+                return Some(local);
+            }
             if shared && seen.is_none() {
                 *seen = self.pool.offline_status(media);
             }
@@ -1230,7 +1239,7 @@ impl filmcraft_render::SourceProvider for PoolProvider {
             && !filmcraft_media::pending::is_set()
             && let Some((id, _, _)) = self.project.resolve_media(item)
         {
-            report.lock().unwrap_or_else(PoisonError::into_inner).frame_errors.entry(id).or_insert_with(|| error.to_string());
+            report.lock().unwrap_or_else(PoisonError::into_inner).frame_errors.entry(id).or_default().get_or_init(|| error.to_string());
         }
     }
 }
@@ -1294,9 +1303,11 @@ impl MediaSource for SlateSource {
 /// true of the file this source reads, and a source kept from before the file was replaced or the
 /// pool let go of the item speaks for a file that is no longer the item's ([`SourceState::bound`]).
 /// Such a source keeps showing its own slate; it just changes nothing about the item.
+#[derive(Clone)]
 struct UnsupportedAsSlate {
     inner: SharedSource,
-    slate: SlateSource,
+    slate: Arc<SlateSource>,
+    report: Option<Arc<OnceLock<String>>>,
     item: ItemId,
     path: String,
     /// Why no frame of the picture shows, when FilmCraft can't show it at all.
@@ -1349,7 +1360,7 @@ impl UnsupportedAsSlate {
     ) -> Self {
         let slate = SlateSource::new(inner.info().clone(), &file_name(path), OfflineReason::Unreadable);
         let refused = crate::dolby_vision::refusal(inner.info());
-        Self { inner, slate, item, path: path.to_string(), refused, offline, sources, state }
+        Self { inner, slate: Arc::new(slate), report: None, item, path: path.to_string(), refused, offline, sources, state }
     }
 
     /// The item's record for a picture that doesn't show, for the reason `why`.
@@ -1372,6 +1383,11 @@ impl UnsupportedAsSlate {
     /// writes nothing: its item belongs to no live pool. The source's own word on what it showed
     /// ([`SourceState::shown`]) needs neither.
     fn record_unreadable(&self, why: String) {
+        if let Some(report) = &self.report
+            && !filmcraft_media::pending::is_set()
+        {
+            report.get_or_init(|| why.clone());
+        }
         self.state.shown.get_or_init(|| self.unreadable(why.clone()));
         let Some(sources) = self.sources.upgrade() else { return };
         let sources = sources.read().unwrap_or_else(PoisonError::into_inner);
@@ -1395,6 +1411,13 @@ impl UnsupportedAsSlate {
 }
 
 impl MediaSource for UnsupportedAsSlate {
+    fn recording_slates(&self, reason: Arc<OnceLock<String>>) -> Option<SharedSource> {
+        // A refusal known at open applies to the whole file.
+        if self.refused.is_some() {
+            return None;
+        }
+        Some(Arc::new(Self { report: Some(reason), ..self.clone() }))
+    }
     fn info(&self) -> &MediaInfo {
         self.inner.info()
     }
@@ -1433,7 +1456,9 @@ impl MediaSource for UnsupportedAsSlate {
         let inner = self.inner.with_raw_settings(settings)?;
         // The rewrap speaks for the same file: it shares this source's record, its binding and the
         // pool it checks that binding against.
-        Some(Arc::new(Self::new(inner, self.item, &self.path, self.offline.clone(), self.sources.clone(), self.state.clone())))
+        let mut source = Self::new(inner, self.item, &self.path, self.offline.clone(), self.sources.clone(), self.state.clone());
+        source.report = self.report.clone();
+        Some(Arc::new(source))
     }
 }
 

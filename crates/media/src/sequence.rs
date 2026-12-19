@@ -5,8 +5,9 @@
 //! - [`ImageSequenceSource`] decodes frames on demand through a [`FrameLoader`] (the host's file
 //!   access) with the still decoders (PNG, JPEG, TIFF, BMP, WebP, GIF, Targa, DPX; OpenEXR and DNG
 //!   camera raw as linear float frames), keeps recently used frames in a byte-budgeted
-//!   [`FrameCache`], and shows the nearest earlier frame for a missing or undecodable one (the
-//!   nearest later frame before the first).
+//!   [`FrameCache`], and holds the nearest earlier frame across numbering gaps (the nearest
+//!   later frame before the first). Preview also skips undecodable files. Exact requests
+//!   propagate a read or decode error so the export can report the failed frame.
 //! - An explicit rate controls playback. Otherwise, CinemaDNG's first frame supplies the rate
 //!   when tagged, with the caller's Indeterminate Media Timebase as fallback. CinemaDNG also
 //!   supplies the sequence's start timecode when tagged.
@@ -249,6 +250,7 @@ impl MediaSource for ImageSequenceSource {
         for i in candidates.filter(|&i| self.frames[i].is_some()).take(8) {
             match self.decode(i, level) {
                 Ok(f) => return Ok(f),
+                Err(e) if crate::cancel::exact() => return Err(e),
                 Err(e) => last_err = Some(e),
             }
         }
@@ -387,6 +389,18 @@ mod tests {
                 _ => panic!(),
             }
         }
+    }
+
+    #[test]
+    fn preview_skips_a_failed_read_but_exact_frames_report_it() {
+        let loader: FrameLoader = Arc::new(|path| if path == "f0.png" { Ok(png(8, 4, 10)) } else { Err(std::io::Error::other("read failed")) });
+        let frames = vec![Some("f0.png".into()), None, Some("f2.png".into())];
+        let s = ImageSequenceSource::new("f0.png", frames, FrameRate::FPS_25, loader).unwrap();
+        let request = |i| FrameRequest::full(FrameRate::FPS_25.tick_of(i));
+        assert!(s.video_frame(request(2)).is_ok());
+        let exact = crate::exact_source(Arc::new(s));
+        assert!(exact.video_frame(request(1)).is_ok(), "an intentional numbering gap holds");
+        assert!(matches!(exact.video_frame(request(2)), Err(MediaError::Io(_))));
     }
 
     #[test]

@@ -1831,7 +1831,7 @@ impl Session {
     /// [`Session::try_render_program_at`], also naming the items whose picture was unavailable.
     pub fn try_render_program_with_offline_at(&self, scale: f32, t: Tick) -> Result<(filmcraft_render::Image, Vec<media_pool::OfflineMedia>)> {
         let provider = self.media.provider(self.project.clone(), self.services.clone()).recording();
-        let img = self.render_program_with(scale, t, &provider)?;
+        let img = self.render_program_with(scale, t, &filmcraft_render::ExactSources(&provider))?;
         Ok((img, provider.offline_used()))
     }
 

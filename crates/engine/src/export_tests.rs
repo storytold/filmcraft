@@ -175,6 +175,24 @@ fn export_reports_an_unsupported_frame_from_an_unwrapped_source() {
 }
 
 #[test]
+fn a_shared_file_reports_only_the_slate_read_by_this_render() {
+    use std::sync::Arc;
+    let (mut s, item) = partial_video_session(0..0);
+    let path = "/media/partial.mov";
+    let source = s.media.cached(item).unwrap();
+    Arc::make_mut(&mut s.project).item_mut(item).unwrap().as_media_mut().unwrap().media = filmcraft_project::MediaRef::File { path: path.into() };
+    s.media.insert_file(item, path, Arc::new(PartialVideo { source, failed_frames: 0..1, unsupported: true }));
+
+    let (_, failed) = s.try_render_program_with_offline_at(1.0, filmcraft_time::Tick::ZERO).unwrap();
+    assert_eq!(failed[0].item, item.0);
+    assert_eq!(failed[0].path, path);
+    assert!(failed[0].error.contains("rejected this frame"));
+    let (_, healthy) = s.try_render_program_with_offline_at(1.0, s.sequence_rate().tick_of(3)).unwrap();
+    assert!(healthy.is_empty());
+    assert!(s.media.offline_status(item).is_some(), "the Project panel keeps its diagnostic");
+}
+
+#[test]
 fn single_frame_render_reports_only_the_failed_request() {
     let (s, item) = partial_video_session(0..2);
     let (_, offline) = s.try_render_program_with_offline_at(1.0, filmcraft_time::Tick::ZERO).unwrap();
