@@ -6,7 +6,12 @@
 //! and sharpen, which depend on the pixel's place or its neighbours, and the HSL Secondary
 //! denoise and blur) is switched off for the sampling and named in the result.
 
-use filmcraft_color::{ColorPipeline, Lut3d};
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use filmcraft_color::{ColorPipeline, Lut, Lut3d};
 use filmcraft_project::{EffectInstance, Param, ParamValue, Project};
 use filmcraft_time::Tick;
 
@@ -115,6 +120,102 @@ pub fn sample_lumetri(
         data.push(enc([p[0], p[1], p[2]]).map(|v| v.clamp(0.0, 1.0)));
     }
     Ok(CubeSample { lut: Lut3d { title: title.to_string(), size, domain_min: [0.0; 3], domain_max: [1.0; 3], data }, left_out })
+}
+
+/// Lattice edge of the tables [`grade_cube`] samples for the GPU compositor.
+pub const GRADE_CUBE_SIZE: usize = 65;
+
+/// Cached tables, keyed by the grade's evaluated identity (see [`grade_cube`]). Each entry keeps
+/// the LUTs the grade read alive, so their addresses in the key can't be reused while it is here.
+type GradeCache = Mutex<HashMap<u64, (Arc<Lut>, Vec<Arc<Lut>>)>>;
+const GRADE_CACHE_MAX: usize = 512;
+
+fn grade_cache() -> &'static GradeCache {
+    static C: OnceLock<GradeCache> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+/// A Color Grading effect's whole per-pixel grade at `cx.t` as one `size`³ table, for the GPU
+/// compositor (`FxOp::eval_gpu`): the grades the GPU shader can't run (HSL Secondary, curves,
+/// wheels, looks) become a 3D LUT the shader can. The table is the grade's own CPU effect sampled
+/// as in [`sample_lumetri`], so it matches the CPU render within the table's interpolation.
+///
+/// None when a table can't hold the grade: an HDR or wide signal, sharpen, HSL denoise or blur,
+/// or masks. The vignette is left out of the table: the caller keeps it as a separate step.
+pub(crate) fn grade_cube(e: &EffectInstance, cx: &FxCtx, size: usize) -> Option<Arc<Lut>> {
+    if e.effect != "lumetri" || !e.enabled || !e.masks.is_empty() || cx.working.is_hdr() || !(MIN_SIZE..=MAX_SIZE).contains(&size) {
+        return None;
+    }
+    let mut left_out = Vec::new();
+    let flat = tabulable(e, cx.t, &mut left_out);
+    if left_out.iter().any(|n| *n != "Vignette") {
+        return None;
+    }
+    if crate::effects::grade_space(e, cx, "hdr_white").is_hdr() {
+        return None;
+    }
+    // what the grade reads: its parameters (at `t` when any is animated), the LUTs it resolves,
+    // the working space and the table size
+    let on = |id: &str| e.param(id).and_then(|p| p.value.as_bool()).unwrap_or(true);
+    let luts: Vec<Arc<Lut>> = [("basic_on", "input_lut"), ("creative_on", "look_lut")]
+        .iter()
+        .filter(|(sw, _)| on(sw))
+        .filter_map(|(_, id)| crate::luts::resolve(cx.project, crate::effects::text(e, id)))
+        .collect();
+    let mut hs = DefaultHasher::new();
+    format!("{:?}", flat.params).hash(&mut hs);
+    if flat.params.values().any(|p| !p.keyframes.is_empty()) {
+        cx.t.hash(&mut hs);
+    }
+    for l in &luts {
+        (Arc::as_ptr(l) as usize).hash(&mut hs);
+    }
+    format!("{:?}", cx.working).hash(&mut hs);
+    size.hash(&mut hs);
+    let key = hs.finish();
+    if let Some((l, _)) = grade_cache().lock().ok()?.get(&key) {
+        return Some(l.clone());
+    }
+
+    let mut img = Image::new(size, size * size);
+    let n = (size - 1) as f32;
+    for (i, px) in img.px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (r, g, b) = (i % size, (i / size) % size, i / (size * size));
+        let lin = dec([r as f32 / n, g as f32 / n, b as f32 / n]);
+        px.copy_from_slice(&[lin[0], lin[1], lin[2], 1.0]);
+    }
+    let sx = FxCtx {
+        t: cx.t,
+        px_scale: 1.0,
+        mask_scale: 1.0,
+        seconds: cx.seconds,
+        timecode: "",
+        clip_name: "",
+        project: cx.project,
+        env: None,
+        frame_rate: cx.frame_rate,
+        working: cx.working,
+    };
+    effects::apply(&mut img, &flat, &sx);
+    let mut data = Vec::with_capacity(size * size * size);
+    for p in img.px.as_chunks::<4>().0 {
+        if !p.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        data.push(enc([p[0], p[1], p[2]]).map(|v| v.clamp(0.0, 1.0)));
+    }
+    let lut = Arc::new(Lut {
+        title: "grade".into(),
+        shaper: None,
+        cube: Some(Lut3d { title: "grade".into(), size, domain_min: [0.0; 3], domain_max: [1.0; 3], data }),
+    });
+    if let Ok(mut c) = grade_cache().lock() {
+        if c.len() >= GRADE_CACHE_MAX {
+            c.clear();
+        }
+        c.insert(key, (lut.clone(), luts));
+    }
+    Some(lut)
 }
 
 #[cfg(test)]
