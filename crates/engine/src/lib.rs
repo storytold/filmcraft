@@ -259,6 +259,11 @@ pub trait Services: Send + Sync {
             self.file_size(path).map(|_| None)
         }
     }
+    /// Host evidence that a file is still the same entry it was registered as (for example the
+    /// browser's registration id). `None` where the host has no such evidence.
+    fn file_token(&self, _path: &str) -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
     /// Up to `len` bytes of a file starting at `offset` (fewer at the end of the file).
     fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
         let b = self.read_file(path)?;
@@ -658,6 +663,28 @@ pub enum Event {
     RevealInProject(ItemId),
 }
 
+/// The paths of a deferred `file.import` batch that already completed, so a retry with the same
+/// `importId` returns their result without importing them again.
+pub(crate) struct ImportProgress {
+    pub(crate) epoch: u64,
+    pub(crate) completed: std::collections::HashMap<String, Value>,
+    /// Post-import errors already reported for completed paths (for example ingest).
+    pub(crate) post_errors: Vec<String>,
+    /// Auto-transcription errors from completed paths, keyed by item so a later successful retry
+    /// clears that item's error.
+    pub(crate) transcription_errors: std::collections::BTreeMap<u64, String>,
+    /// Successful ingest result from an earlier attempt, kept for the resumed response.
+    pub(crate) ingest: Value,
+    /// Completed paths whose earlier items were only partly removed; a retry reports them instead
+    /// of silently importing them again.
+    pub(crate) invalidated: std::collections::BTreeSet<String>,
+    /// The snapshot of the project a replacement import replaced, kept for the resumed response.
+    pub(crate) snapshot: Option<String>,
+    /// The ingest settings the import started with, so a retry cannot switch its action, preset
+    /// or destination while it is pending.
+    pub(crate) ingest_settings: filmcraft_project::IngestSettings,
+}
+
 pub struct Session {
     pub project: Arc<Project>,
     /// Runtime identity of the opened project, stable across edits/undo and renewed on replacement.
@@ -673,6 +700,13 @@ pub struct Session {
     pub document_epoch: u64,
     /// The `document_epoch` the demo project (`file.openDemoProject`) was installed at; see [`Session::demo_open`].
     pub demo_epoch: Option<u64>,
+    /// The media an interchange import opened while it waited for another file still loading (the web
+    /// build), kept for its next attempt at the same document.
+    pub(crate) interchange_preflight: Option<crate::interchange::Preflight>,
+    /// Completed paths of a `file.import` batch retried with the same `importId` in this document.
+    pub(crate) import_progress: std::collections::HashMap<String, ImportProgress>,
+    /// Candidate checks already completed for a relink retried while media bytes load.
+    pub(crate) relink_checks: std::sync::Mutex<relink::RelinkChecks>,
     pub saved_revision: u64,
     pub path: Option<String>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -861,6 +895,9 @@ impl Session {
     fn begin_document(&mut self) {
         self.project_instance = Arc::new(());
         self.document_epoch = self.document_epoch.wrapping_add(1);
+        self.interchange_preflight = None;
+        self.import_progress.clear();
+        self.relink_checks = Default::default();
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.folder = None;
@@ -876,6 +913,9 @@ impl Session {
             display_only_revisions: 0,
             document_epoch: 0,
             demo_epoch: None,
+            interchange_preflight: None,
+            import_progress: std::collections::HashMap::new(),
+            relink_checks: Default::default(),
             saved_revision: 1,
             path: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1015,6 +1055,11 @@ impl Session {
         p.last_sent = Some(cur);
     }
 
+    /// Apply the reads of files the pool opened anew, before a command retry checks media bindings.
+    pub fn poll_media_reads(&mut self) {
+        self.poll_reads();
+    }
+
     /// Apply worker notifications (call regularly, e.g. once per UI frame). Also applies the
     /// results of finished proxy / ingest jobs, and the reads of files the pool opened anew.
     pub fn poll_persistence(&mut self) {
@@ -1103,6 +1148,27 @@ impl Session {
         self.bump();
         if clean {
             self.saved_revision = self.revision;
+        }
+    }
+
+    /// Drop the media an interchange import opened, when that import is abandoned: its sources
+    /// would otherwise stay allocated until another interchange import or the session's end.
+    pub fn abandon_interchange_preflight(&mut self) {
+        self.interchange_preflight = None;
+    }
+
+    /// Drop the retained preflight of one import attempt only.
+    pub fn abandon_interchange_preflight_for(&mut self, owner: &str) {
+        self.import_progress.remove(owner);
+        let empty = match self.interchange_preflight.as_mut() {
+            Some(p) => {
+                p.entries.retain(|(owner_key, _), _| owner_key != owner);
+                p.entries.is_empty()
+            }
+            None => false,
+        };
+        if empty {
+            self.interchange_preflight = None;
         }
     }
 
@@ -1709,9 +1775,12 @@ impl Session {
 
     /// The revision of what the project renders: it moves with [`Session::revision`] except for a
     /// change of only a sequence's time display format (Timecode, Feet + Frames, Frames), so frames
-    /// cached for a sequence stay valid when the format is changed, undone or redone.
+    /// cached for a sequence stay valid when the format is changed, undone or redone. It also moves
+    /// when a media source's damage state changes, so a cached proxy bypass is rendered again once
+    /// the original recovers.
     pub fn render_revision(&self) -> u64 {
-        self.revision.saturating_sub(self.display_only_revisions)
+        let render = self.revision.saturating_sub(self.display_only_revisions).saturating_add(self.media.damage_revision());
+        render.wrapping_add(self.document_epoch.wrapping_mul(0x9E37_79B9_7F4A_7C15))
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {

@@ -12,14 +12,17 @@
 pub mod animated;
 pub mod cache;
 pub mod cancel;
+pub mod coded;
 pub mod digits;
 pub mod dpx;
 mod exact;
 pub mod generators;
+pub mod optional;
 pub mod pending;
 pub mod raw;
 pub mod reader;
 pub mod sequence;
+pub mod slate;
 pub mod still;
 pub mod tga;
 pub mod wav;
@@ -147,6 +150,37 @@ pub enum MediaKind {
     Synthetic,
 }
 
+/// How a video stream is scanned, as the file declares it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FieldOrder {
+    /// Whole frames, one instant each.
+    Progressive,
+    /// Interlaced: the field on the even rows (the upper one) comes first in time.
+    UpperFirst,
+    /// Interlaced: the field on the odd rows (the lower one) comes first in time.
+    LowerFirst,
+}
+
+impl FieldOrder {
+    /// The English label shown to the user.
+    pub fn label(self) -> &'static str {
+        match self {
+            FieldOrder::Progressive => "Progressive",
+            FieldOrder::UpperFirst => "Upper First",
+            FieldOrder::LowerFirst => "Lower First",
+        }
+    }
+    /// The name automation uses (`progressive`, `upperFirst`, `lowerFirst`).
+    pub fn name(self) -> &'static str {
+        match self {
+            FieldOrder::Progressive => "progressive",
+            FieldOrder::UpperFirst => "upperFirst",
+            FieldOrder::LowerFirst => "lowerFirst",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VideoStreamInfo {
     pub width: u32,
@@ -182,6 +216,10 @@ pub struct VideoStreamInfo {
     /// before this was recorded, say `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dolby_vision_switches: bool,
+    /// How the stream is scanned, as the file declares it; `None` where the reader doesn't know
+    /// (and for media info saved before this was recorded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_order: Option<FieldOrder>,
 }
 
 /// Most audio streams a source reports (the count comes from the file: never trusted).
@@ -269,7 +307,8 @@ pub trait MediaSource: Send + Sync {
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>>;
     /// Like [`video_frame`](Self::video_frame), but a source may leave the container's display
     /// rotation to the caller: the frame comes with the clockwise quarter turns still to apply
-    /// to it (0: upright, as `video_frame` returns it).
+    /// to it (0: upright, as `video_frame` returns it). Inside [`coded::read`] the frame is in coded
+    /// orientation (cropped, not turned) and the turns are all of the display rotation; see [`coded`].
     fn video_frame_unturned(&self, req: FrameRequest) -> Result<(Arc<VideoFrame>, u8)> {
         self.video_frame(req).map(|f| (f, 0))
     }
@@ -529,6 +568,34 @@ mod importable_tests {
         let mut edge = vec![vec![0.0; 1]];
         resample_window_into(&[vec![1.0]], 1, 1, 1, 2, &mut edge);
         assert_eq!(edge, vec![vec![0.5]]);
+    }
+
+    #[test]
+    fn media_info_saved_without_a_field_order_loads_as_unknown() {
+        let mut video = VideoStreamInfo {
+            width: 720,
+            height: 576,
+            frame_rate: FrameRate::FPS_25,
+            par: (1, 1),
+            codec: "MPEG-2 Video".into(),
+            pixel_format: String::new(),
+            color: filmcraft_color::ColorInfo::REC709,
+            has_alpha: false,
+            bitrate: None,
+            hdr: None,
+            color_assumed: None,
+            dolby_vision: None,
+            dolby_vision_switches: false,
+            field_order: None,
+        };
+        let json = serde_json::to_value(&video).unwrap();
+        // an unknown scan isn't written, so a project saved before the field existed reads the same
+        assert!(json.get("fieldOrder").is_none() && json.get("field_order").is_none());
+        let back: VideoStreamInfo = serde_json::from_value(json).unwrap();
+        assert_eq!(back.field_order, None);
+        video.field_order = Some(FieldOrder::LowerFirst);
+        let back: VideoStreamInfo = serde_json::from_value(serde_json::to_value(&video).unwrap()).unwrap();
+        assert_eq!(back.field_order, Some(FieldOrder::LowerFirst));
     }
 }
 

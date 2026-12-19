@@ -385,7 +385,13 @@ pub fn release(s: &mut Session, strip: TrackId, lane: &str, t: Tick) -> Result<V
         }
         Some(o) => {
             set_value(s, strip, lane, o.value, t)?;
-            Ok(json!({"recording": false, "value": o.value}))
+            let animatable = lane_animatable(s, strip, lane);
+            let value = active_seq(s)
+                .ok()
+                .and_then(|q| q.strip(strip))
+                .map(|tr| if animatable { tr.lane_value(lane, t) } else { tr.lane_static(lane).unwrap_or(o.value) })
+                .unwrap_or(o.value);
+            Ok(json!({"recording": false, "value": value}))
         }
         None => Ok(json!({"recording": false})),
     }
@@ -472,6 +478,13 @@ pub fn record_stop(s: &mut Session, t_stop: Tick) -> Result<Value> {
                 let n = seq.mix_track_mut(g.strip).map(|tr| write_clip_points(tr, &lane, &thinned, rate)).unwrap_or(0);
                 keyframes += n;
                 written.push(json!({"strip": g.strip.0, "lane": lane, "from": t0.0, "to": t1.0, "keyframes": n, "points": pts.len(), "clips": true}));
+                continue;
+            }
+            // An insert replaced after this gesture started may now have a non-animatable
+            // parameter at the same slot; its keys would be silently ignored, so skip the gesture.
+            if let Some((slot, param)) = parse_fx_lane(&g.lane)
+                && tr.effects.get(slot).and_then(|e| e.def()).is_some_and(|def| def.param(param).is_some_and(|p| !p.animatable))
+            {
                 continue;
             }
             let before = (t0.0 > 0).then(|| underlying(&tr, &g.lane, t0 - eps));
@@ -616,6 +629,69 @@ fn lane_p(s: &Session, p: &Value, strip: TrackId, cmd: &str) -> Result<String> {
     Ok(lane)
 }
 
+/// Like [`lane_p`], for automation writers: a declared effect parameter that is not animatable
+/// has no keyframe lane. Static insert edits keep using [`lane_p`].
+fn automation_lane_p(s: &Session, p: &Value, strip: TrackId, cmd: &str) -> Result<String> {
+    let lane = lane_p(s, p, strip, cmd)?;
+    if let Some((slot, param)) = parse_fx_lane(&lane) {
+        let seq = active_seq(s)?;
+        let tr = seq.strip(strip).ok_or_else(|| bad(cmd, "no such strip"))?;
+        let animatable = match tr.effects.get(slot).and_then(|e| e.def()) {
+            Some(def) => def.param(param).is_some_and(|p| p.animatable),
+            None => true,
+        };
+        if !animatable {
+            return Err(bad(cmd, format!("parameter `{param}` is not animatable")));
+        }
+    }
+    Ok(lane)
+}
+
+/// Validation for releasing a held control: a non-animatable effect parameter is allowed when
+/// this control already has a live hold or a recorder gesture, since the effect may have been
+/// replaced after the touch (both release and cancellation must still reach that gesture).
+fn release_lane_p(s: &Session, p: &Value, strip: TrackId, cmd: &str) -> Result<String> {
+    let lane = lane_p(s, p, strip, cmd)?;
+    if let Some((_, param)) = parse_fx_lane(&lane)
+        && !lane_animatable(s, strip, &lane)
+        && s.previews.live.get(strip, &lane).is_none()
+    {
+        let gesture = s.mixrec.gestures.iter().any(|g| g.strip == strip && g.lane == lane);
+        if !gesture {
+            return Err(bad(cmd, format!("parameter `{param}` is not animatable")));
+        }
+    }
+    Ok(lane)
+}
+
+/// Whether an effect parameter lane accepts keyframes; non-effect lanes always do.
+fn lane_animatable(s: &Session, strip: TrackId, lane: &str) -> bool {
+    let Some((slot, param)) = parse_fx_lane(lane) else { return true };
+    let Ok(seq) = active_seq(s) else { return true };
+    let Some(tr) = seq.strip(strip) else { return true };
+    match tr.effects.get(slot).and_then(|e| e.def()) {
+        Some(def) => def.param(param).is_some_and(|p| p.animatable),
+        None => true,
+    }
+}
+
+/// Validation for cleanup commands: a non-animatable effect parameter is allowed when it already
+/// has stray keyframes to remove, while new keys stay blocked by [`automation_lane_p`].
+fn cleanup_lane_p(s: &Session, p: &Value, strip: TrackId, cmd: &str) -> Result<String> {
+    let lane = lane_p(s, p, strip, cmd)?;
+    if let Some((slot, param)) = parse_fx_lane(&lane)
+        && !lane_animatable(s, strip, &lane)
+    {
+        let seq = active_seq(s)?;
+        let tr = seq.strip(strip).ok_or_else(|| bad(cmd, "no such strip"))?;
+        let has_keys = tr.effects.get(slot).and_then(|e| e.param(param)).is_some_and(|p| !p.keyframes.is_empty());
+        if !has_keys {
+            return Err(bad(cmd, format!("parameter `{param}` is not animatable")));
+        }
+    }
+    Ok(lane)
+}
+
 fn value_p(p: &Value, lane: &str, cmd: &str) -> Result<f64> {
     let v = p.get("value").ok_or_else(|| bad(cmd, "need `value`"))?;
     let x = v.as_f64().or_else(|| v.as_bool().map(|b| if b { 1.0 } else { 0.0 })).ok_or_else(|| bad(cmd, "`value` must be a number"))?;
@@ -625,11 +701,12 @@ fn value_p(p: &Value, lane: &str, cmd: &str) -> Result<f64> {
 /// Set a control outside a recording pass: the static value, or a keyframe at `t` when the lane
 /// is automated and the strip reads automation.
 pub fn set_value(s: &mut Session, strip: TrackId, lane: &str, v: f64, t: Tick) -> Result<()> {
+    let animatable = lane_animatable(s, strip, lane);
     let lane = lane.to_string();
     let hold = lane_info(&lane).is_some_and(|i| i.hold);
     s.edit_sequence("Track Mixer Adjust", move |q, _, _| {
         q.with_strip_mut(strip, |tr| {
-            let animated = tr.lane(&lane).is_some_and(Param::is_animated) && tr.mixer.mode.reads();
+            let animated = animatable && tr.lane(&lane).is_some_and(Param::is_animated) && tr.mixer.mode.reads();
             if animated {
                 if let Some(p) = tr.lane_mut(&lane) {
                     set_keyframe(p, t, v, hold);
@@ -876,6 +953,7 @@ fn add_insert(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit_sequence(&format!("Add Track Effect {}", def.name), move |q, _, _| {
         q.with_strip_mut(id, |t| t.effects.insert(at, inst)).ok_or_else(|| EngineError::Other("no such strip".into()))
     })?;
+    s.previews.live.clear_prefix_from_slot(id, "fx.", at);
     Ok(json!({"slot": at}))
 }
 
@@ -886,14 +964,17 @@ fn remove_insert(s: &mut Session, p: &Value) -> Result<Value> {
     if !ok {
         return Err(bad("mixer.removeInsert", "no effect in that slot"));
     }
+    s.previews.live.clear_prefix_from_slot(id, "fx.", slot);
     Ok(Value::Null)
 }
 
 fn set_insert(s: &mut Session, p: &Value) -> Result<Value> {
     let id = strip_p(s, p, "mixer.setInsert")?;
     let slot = slot_p(p, "mixer.setInsert")?;
+    let merge = merge_key(s, p);
+    let written: Vec<String> = p.get("params").and_then(Value::as_object).map(|o| o.keys().cloned().collect()).unwrap_or_default();
     let p = p.clone();
-    s.edit_sequence("Track Effect Settings", move |q, _, _| {
+    s.edit_sequence_as("Track Effect Settings", merge.as_deref(), move |q, _, _| {
         q.with_strip_mut(id, |t| -> Result<()> {
             let e = t.effects.get_mut(slot).ok_or_else(|| bad("mixer.setInsert", "no effect in that slot"))?;
             if let Some(v) = bool_p(&p, "enabled") {
@@ -923,6 +1004,15 @@ fn set_insert(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .ok_or_else(|| EngineError::Other("no such strip".into()))?
     })?;
+    for k in written {
+        let lane = format!("fx.{slot}.{k}");
+        if !lane_animatable(s, id, &lane) {
+            s.previews.live.clear(id, &lane);
+            if let Some(g) = s.mixrec.find(id, &lane) {
+                g.before_touch = None;
+            }
+        }
+    }
     Ok(Value::Null)
 }
 
@@ -1014,7 +1104,7 @@ const MAX_SET_KEYS: usize = 1024;
 
 fn set_kf(s: &mut Session, p: &Value) -> Result<Value> {
     let id = strip_p(s, p, "mixer.setKeyframe")?;
-    let lane = lane_p(s, p, id, "mixer.setKeyframe")?;
+    let lane = automation_lane_p(s, p, id, "mixer.setKeyframe")?;
     // `keys`: several keyframes at explicit times (both ends of a dragged segment), in one step
     let keys: Vec<(Tick, f64)> = match p.get("keys") {
         Some(keys) => {
@@ -1062,10 +1152,21 @@ fn set_kf(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn delete_kf(s: &mut Session, p: &Value) -> Result<Value> {
     let id = strip_p(s, p, "mixer.deleteKeyframe")?;
-    let lane = lane_p(s, p, id, "mixer.deleteKeyframe")?;
+    let lane = cleanup_lane_p(s, p, id, "mixer.deleteKeyframe")?;
+    let keep_static = !lane_animatable(s, id, &lane);
     let t = time_p(s, p, "").ok_or_else(|| bad("mixer.deleteKeyframe", "need `time`"))?;
     let ok = s.edit_sequence("Delete Track Keyframe", move |q, _, _| {
-        Ok(q.with_strip_mut(id, |tr| tr.lane_mut(&lane).is_some_and(|par| par.remove_keyframe_at(t))).unwrap_or(false))
+        Ok(q.with_strip_mut(id, |tr| {
+            let Some(par) = tr.lane_mut(&lane) else { return false };
+            if keep_static {
+                let Ok(i) = par.keyframes.binary_search_by_key(&t, |k| k.time) else { return false };
+                par.keyframes.remove(i);
+                true
+            } else {
+                par.remove_keyframe_at(t)
+            }
+        })
+        .unwrap_or(false))
     })?;
     if !ok {
         return Err(bad("mixer.deleteKeyframe", "no keyframe at that time"));
@@ -1075,7 +1176,7 @@ fn delete_kf(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn move_kf(s: &mut Session, p: &Value) -> Result<Value> {
     let id = strip_p(s, p, "mixer.moveKeyframe")?;
-    let lane = lane_p(s, p, id, "mixer.moveKeyframe")?;
+    let lane = automation_lane_p(s, p, id, "mixer.moveKeyframe")?;
     let t = time_p(s, p, "").ok_or_else(|| bad("mixer.moveKeyframe", "need `time` (the keyframe)"))?;
     let nt = time_p(s, p, "new");
     let nv = p.get("value").map(|_| value_p(p, &lane, "mixer.moveKeyframe")).transpose()?;
@@ -1108,15 +1209,22 @@ fn move_kf(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn clear_lane(s: &mut Session, p: &Value) -> Result<Value> {
     let id = strip_p(s, p, "mixer.clearLane")?;
-    let lane = lane_p(s, p, id, "mixer.clearLane")?;
+    let lane = cleanup_lane_p(s, p, id, "mixer.clearLane")?;
+    let keep_static = !lane_animatable(s, id, &lane);
     let t = s.playhead();
     s.edit_sequence("Clear Track Keyframes", move |q, _, _| {
         q.with_strip_mut(id, |tr| {
-            let v = tr.lane_value(&lane, t);
-            if let Some(par) = tr.lane_mut(&lane) {
-                par.keyframes.clear();
+            if keep_static {
+                if let Some(par) = tr.lane_mut(&lane) {
+                    par.keyframes.clear();
+                }
+            } else {
+                let v = tr.lane_value(&lane, t);
+                if let Some(par) = tr.lane_mut(&lane) {
+                    par.keyframes.clear();
+                }
+                tr.set_lane_static(&lane, v);
             }
-            tr.set_lane_static(&lane, v);
             if parse_fx_lane(&lane).is_none() {
                 tr.mixer.lanes.remove(&lane);
             }
@@ -1128,7 +1236,7 @@ fn clear_lane(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn write_automation(s: &mut Session, p: &Value) -> Result<Value> {
     let id = strip_p(s, p, "mixer.writeAutomation")?;
-    let lane = lane_p(s, p, id, "mixer.writeAutomation")?;
+    let lane = automation_lane_p(s, p, id, "mixer.writeAutomation")?;
     let pts: Vec<(Tick, f64)> = p
         .get("points")
         .and_then(Value::as_array)
@@ -1183,9 +1291,13 @@ fn clip_set(s: &mut Session, p: &Value) -> Result<Value> {
         let (_, it) = seq.find_item_mut(clip).ok_or_else(|| bad("clipMixer.set", "no such clip"))?;
         let mt = it.source_time_at(t.clamp(it.start, it.end()));
         let e = it.effect_mut(&effect).ok_or_else(|| bad("clipMixer.set", format!("the clip has no `{effect}` effect")))?;
+        let animatable = e.def().is_none_or(|def| def.param(&param).is_some_and(|p| p.animatable));
         let par = e.declared_param_mut(&param).ok_or_else(|| bad("clipMixer.set", format!("no parameter `{param}`")))?;
         let v = if param == "level" { v.clamp(FADER_MIN_DB, FADER_MAX_DB) } else { v.clamp(-100.0, 100.0) };
         if kf || par.is_animated() {
+            if !animatable {
+                return Err(bad("clipMixer.set", format!("parameter `{param}` is not animatable")));
+            }
             par.put_keyframe(mt, ParamValue::Float(v));
         } else {
             par.value = ParamValue::Float(v);
@@ -1370,12 +1482,28 @@ pub fn commands() -> Vec<CommandSpec> {
                 let lane = lane_p(s, p, id, "mixer.setValue")?;
                 let v = value_p(p, &lane, "mixer.setValue")?;
                 let t = time_p(s, p, "").unwrap_or(s.playhead());
+                let animatable = lane_animatable(s, id, &lane);
+                let read_back = |s: &Session| {
+                    active_seq(s)
+                        .ok()
+                        .and_then(|q| q.strip(id))
+                        .map(|tr| if animatable { tr.lane_value(&lane, t) } else { tr.lane_static(&lane).unwrap_or(v) })
+                        .unwrap_or(v)
+                };
+                if !animatable {
+                    set_value(s, id, &lane, v, t)?;
+                    s.previews.live.clear(id, &lane);
+                    if let Some(g) = s.mixrec.find(id, &lane) {
+                        g.before_touch = None;
+                    }
+                    return Ok(json!({"value": read_back(s)}));
+                }
                 if s.mixrec.active() {
                     touch(s, id, &lane, v, t)?;
                     return release(s, id, &lane, t);
                 }
                 set_value(s, id, &lane, v, t)?;
-                Ok(json!({"value": v}))
+                Ok(json!({"value": read_back(s)}))
             },
             journal: true,
         }),
@@ -1388,7 +1516,7 @@ pub fn commands() -> Vec<CommandSpec> {
             enabled: has_seq,
             run: |s, p| {
                 let id = strip_p(s, p, "mixer.touch")?;
-                let lane = lane_p(s, p, id, "mixer.touch")?;
+                let lane = automation_lane_p(s, p, id, "mixer.touch")?;
                 let v = value_p(p, &lane, "mixer.touch")?;
                 let t = time_p(s, p, "").unwrap_or(s.playhead());
                 touch(s, id, &lane, v, t)
@@ -1404,7 +1532,7 @@ pub fn commands() -> Vec<CommandSpec> {
             enabled: has_seq,
             run: |s, p| {
                 let id = strip_p(s, p, "mixer.release")?;
-                let lane = lane_p(s, p, id, "mixer.release")?;
+                let lane = release_lane_p(s, p, id, "mixer.release")?;
                 if bool_p(p, "cancel").unwrap_or(false) {
                     return Ok(cancel(s, id, &lane));
                 }

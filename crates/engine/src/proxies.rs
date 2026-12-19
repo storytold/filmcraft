@@ -473,6 +473,16 @@ fn partial_matching(originals: &[(ItemId, String)], paths: &[String]) -> Vec<std
         .collect()
 }
 
+/// The matched `(clip, path index)` pairs of a partial by-name pick.
+pub fn partial_pairs_by_name(originals: &[(ItemId, String)], paths: &[String]) -> Vec<(ItemId, usize)> {
+    originals.iter().zip(partial_matching(originals, paths)).filter_map(|((item, _), chosen)| chosen.ok().map(|f| (*item, f))).collect()
+}
+
+/// The clips a partial by-name pick found no unique proxy for, with the matching reason.
+pub fn partial_unmatched_by_name(originals: &[(ItemId, String)], paths: &[String]) -> Vec<(ItemId, &'static str)> {
+    originals.iter().zip(partial_matching(originals, paths)).filter_map(|((item, _), chosen)| chosen.err().map(|reason| (*item, reason))).collect()
+}
+
 fn attach_partial(s: &mut Session, originals: &[(ItemId, String)], paths: &[String]) -> Result<Value> {
     let mut pairs = Vec::new();
     let mut skipped = Vec::new();
@@ -481,11 +491,22 @@ fn attach_partial(s: &mut Session, originals: &[(ItemId, String)], paths: &[Stri
         match candidate {
             Ok(f) => {
                 let path = &paths[f];
-                if let Err(error) = check_proxy(s, *item, path, None) {
-                    skipped.push(json!({"item":item.0, "source":source, "path":path, "reason":error.to_string()}));
-                } else {
-                    used[f] = true;
-                    pairs.push((*item, path.clone()));
+                match check_proxy(s, *item, path, None) {
+                    ProxyCheck::Ready => {
+                        used[f] = true;
+                        pairs.push((*item, path.clone()));
+                    }
+                    // A partial by-name pick keeps the independently valid pairs: a header still
+                    // loading is skipped like an ordinary invalid pick and can be attached again
+                    // once its bytes are there.
+                    ProxyCheck::Deferred(deferred) => {
+                        let _ = filmcraft_media::pending::take();
+                        skipped
+                            .push(json!({"item":item.0, "source":source, "path":path, "reason":format!("{deferred}: {}", crate::media_pool::STILL_LOADING)}));
+                    }
+                    ProxyCheck::Failed(error) => {
+                        skipped.push(json!({"item":item.0, "source":source, "path":path, "reason":error.to_string()}));
+                    }
                 }
             }
             Err(reason) => skipped.push(json!({"item":item.0, "source":source, "reason":reason})),
@@ -754,16 +775,34 @@ pub(crate) fn unchanged_since_start(p: &Project, out: &JobOutput, started: &[(It
     now == *path && clip.info.duration == *dur && clip.original().is_some_and(|record| out.origin.describes(&record))
 }
 
+/// The outcome of checking a proxy file against its clip: valid, waiting for a header still being
+/// fetched (with its path), or a permanent error the batch may skip.
+enum ProxyCheck {
+    Ready,
+    Deferred(String),
+    Failed(EngineError),
+}
+
 /// Check a proxy file against its clip: duration within one frame, same frame rate.
 /// `source_duration`: the length a generated proxy has (the opened source's), when known; otherwise the clip's stored duration.
-fn check_proxy(s: &Session, item: ItemId, path: &str, source_duration: Option<Tick>) -> Result<()> {
-    let (clip, _, name) = media_path(&s.project, item).ok_or_else(|| bad("media.attachProxies", format!("item {} is not file media", item.0)))?;
-    let src = s.media.open_file(path, &*s.services).and_then(crate::dolby_vision::showable).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+fn check_proxy(s: &Session, item: ItemId, path: &str, source_duration: Option<Tick>) -> ProxyCheck {
+    let Some((clip, _, name)) = media_path(&s.project, item) else {
+        return ProxyCheck::Failed(bad("media.attachProxies", format!("item {} is not file media", item.0)));
+    };
+    let (src, deferred) = crate::media_pool::deferring(|| s.media.open_file(path, &*s.services).and_then(crate::dolby_vision::showable));
+    // A header still being fetched (the web build) is a typed deferral, with the pending flag left
+    // set: the caller runs the command again once the bytes are there. A permanent error whose
+    // message merely contains the loading text must stay skippable.
+    let src = match src {
+        Ok(src) => src,
+        Err(_) if deferred => return ProxyCheck::Deferred(path.to_owned()),
+        Err(e) => return ProxyCheck::Failed(EngineError::Other(format!("{path}: {e}"))),
+    };
     let pi = src.info();
     let fd = clip.info.frame_rate().frame_duration();
     let expected = source_duration.unwrap_or(clip.info.duration);
     if (pi.duration - expected).0.abs() > fd.0 {
-        return Err(EngineError::Other(format!(
+        return ProxyCheck::Failed(EngineError::Other(format!(
             "{}: the proxy is {:.3}s long but {name} is {:.3}s",
             Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             pi.duration.seconds(),
@@ -773,12 +812,12 @@ fn check_proxy(s: &Session, item: ItemId, path: &str, source_duration: Option<Ti
     if let (Some(a), Some(b)) = (&pi.video, &clip.info.video)
         && a.frame_rate != b.frame_rate
     {
-        return Err(EngineError::Other(format!("the proxy runs at {} fps but {name} at {} fps", a.frame_rate.label(), b.frame_rate.label())));
+        return ProxyCheck::Failed(EngineError::Other(format!("the proxy runs at {} fps but {name} at {} fps", a.frame_rate.label(), b.frame_rate.label())));
     }
     if pi.video.is_none() && clip.info.video.is_some() {
-        return Err(EngineError::Other("the proxy has no video".into()));
+        return ProxyCheck::Failed(EngineError::Other("the proxy has no video".into()));
     }
-    Ok(())
+    ProxyCheck::Ready
 }
 
 /// Attach proxies (checked unless `force`). One undo step. Each records its item's record of its
@@ -794,7 +833,11 @@ pub fn attach(s: &mut Session, pairs: &[(ItemId, String)], force: bool) -> Resul
 fn attach_checked(s: &mut Session, proxies: &[(ItemId, &str, Option<&JobOutput>)], force: bool) -> Result<Value> {
     if !force {
         for (i, p, made) in proxies {
-            check_proxy(s, *i, p, made.map(|o| o.duration))?;
+            match check_proxy(s, *i, p, made.map(|o| o.duration)) {
+                ProxyCheck::Ready => {}
+                ProxyCheck::Deferred(path) => return Err(EngineError::Other(format!("{path}: {}", crate::media_pool::STILL_LOADING))),
+                ProxyCheck::Failed(error) => return Err(error),
+            }
         }
     }
     // A proxy stands in for a file, so `force` does not attach one to an item that has none: the
@@ -939,6 +982,12 @@ fn copy_for_ingest(s: &mut Session, item: ItemId, path: &str, dir: &Path) -> Res
 /// Ingest freshly imported items per the project's ingest settings.
 pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
     let ing = s.project.settings.ingest.clone();
+    ingest_with(s, items, &ing)
+}
+
+/// Ingest freshly imported items with explicit settings (a resumed import keeps its original ones).
+pub fn ingest_with(s: &mut Session, items: &[ItemId], settings: &filmcraft_project::IngestSettings) -> Result<Value> {
+    let ing = settings.clone();
     if !ing.enabled || items.is_empty() {
         return Ok(Value::Null);
     }
@@ -960,9 +1009,12 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
             let Some((_, path, _)) = media_path(&s.project, i) else { continue };
             let dir = match &destination {
                 Some(d) => d.clone(),
-                _ => Path::new(&path).parent().unwrap_or(Path::new(".")).join("Ingested Media"),
+                _ => {
+                    let parent = Path::new(&path).parent().unwrap_or(Path::new("."));
+                    if parent.file_name().is_some_and(|name| name == "Ingested Media") { parent.to_path_buf() } else { parent.join("Ingested Media") }
+                }
             };
-            if Path::new(&path).file_name().is_some_and(|name| Path::new(&path) == dir.join(name)) {
+            if destination.is_some() && Path::new(&path).parent() == Some(dir.as_path()) {
                 continue;
             }
             let out_s = copy_for_ingest(s, i, &path, &dir)?;
@@ -1005,7 +1057,8 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
         }
         IngestAction::Copy => {}
     }
-    Ok(json!({"copied": copied, "job": job}))
+    let jobs = if job.is_null() { Vec::new() } else { vec![job.clone()] };
+    Ok(json!({"copied": copied, "job": job, "jobs": jobs}))
 }
 
 pub fn commands() -> Vec<CommandSpec> {

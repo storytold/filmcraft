@@ -172,19 +172,26 @@ impl FilmcraftApp {
             self.watched_render = None;
         }
         if surface_clicked {
+            let loading_owned = self.loading_status_owner.is_some_and(|owner| self.loading_retries.iter().any(|r| r.owns_status(owner, &self.ui.status)));
+            if let Some(owner) = self.loading_status_owner.take()
+                && loading_owned
+            {
+                self.dismissed_loading_status.insert(owner);
+            }
             self.ui.status.clear();
         }
     }
 
     /// The text of the status bar's message: the status the app set, which clears after eight
     /// seconds, else the control server's startup notice, else the hint of the current tool.
-    fn status_text(&mut self, ui: &egui::Ui) -> String {
+    pub(super) fn status_text(&mut self, ui: &egui::Ui) -> String {
         let now = ui.input(|i| i.time);
         if self.ui.status != self.status_seen.0 {
             self.status_seen = (self.ui.status.clone(), now);
         } else if !self.ui.status.is_empty() {
             if now - self.status_seen.1 > 8.0 {
                 self.ui.status.clear();
+                self.loading_status_owner = None;
             } else {
                 ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
             }

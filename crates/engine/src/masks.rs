@@ -239,6 +239,9 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
         if e.effect == "motion" {
             return Err(bad("masks.add", "Motion has no masks"));
         }
+        if e.effect == filmcraft_render::deinterlace::EFFECT_ID {
+            return Err(bad("masks.add", "Deinterlace has no masks: it works on the clip's whole source frame"));
+        }
         let n = e.masks.iter().filter_map(|m| m.name.strip_prefix("Mask (")?.strip_suffix(')')?.parse::<usize>().ok()).max().unwrap_or(0) + 1;
         let name = format!("Mask ({n})");
         e.masks.push(Mask::new(name.clone(), path));

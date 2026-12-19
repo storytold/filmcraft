@@ -23,6 +23,8 @@ pub(crate) enum RowContent {
     ParamGroup { effect: usize, group: &'static str },
     /// The button opening an effect's custom editor.
     CustomSetup { effect: usize },
+    /// A line of the status of Deinterlace, which works on the clip's source frames.
+    Note { effect: usize, note: filmcraft_render::deinterlace::Note },
     /// The mask creation tools for an effect.
     MaskTools { effect: usize },
     /// A mask's group row.
@@ -87,9 +89,20 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
             b.content.push(content);
             b.lanes.push(LaneKeys::default());
         }
+        if e.effect == filmcraft_render::deinterlace::EFFECT_ID {
+            for note in deinterlace_notes(app, it, idx) {
+                let content = RowContent::Note { effect: idx, note };
+                let info = PropertyRowInfo::new(row_key(clip, &content), RowKind::Plain, note_text(note)).depth(1);
+                b.infos.push(info.automation_key(format!("effectControls.{}.note", e.effect)));
+                b.content.push(content);
+                b.lanes.push(LaneKeys::default());
+            }
+        }
         // Emit each group at its first member. Extensions can append more members after other groups.
+        let deinterlace = e.effect == filmcraft_render::deinterlace::EFFECT_ID;
+        let shows = |id: &str| !deinterlace || filmcraft_render::deinterlace::shows_param(e, id);
         let mut seen = std::collections::HashSet::new();
-        for pd in &def.params {
+        for pd in def.params.iter().filter(|pd| shows(pd.id)) {
             let Some(group) = pd.group else {
                 param_row(app, b, ParamAt { clip, it, idx, e, mask: None, pd }, mt);
                 continue;
@@ -107,7 +120,7 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
             b.content.push(content);
             b.lanes.push(LaneKeys::default());
             if open {
-                for member in def.params.iter().filter(|p| p.group == Some(group)) {
+                for member in def.params.iter().filter(|p| p.group == Some(group) && shows(p.id)) {
                     param_row(app, b, ParamAt { clip, it, idx, e, mask: None, pd: member }, mt);
                 }
             }
@@ -179,6 +192,42 @@ pub(crate) fn is_graphable(value: &ParamValue) -> bool {
 /// The expansion key shared by effect and mask parameter graphs.
 pub(crate) fn graph_key(clip: ClipId, idx: usize, pid: &str) -> String {
     format!("graph:{}:{idx}:{pid}", clip.0)
+}
+
+/// What the Deinterlace instance `idx` of the clip `it` does (not nothing, so the user is told rather
+/// than left to guess).
+fn deinterlace_notes(app: &FilmcraftApp, it: &TrackItem, idx: usize) -> Vec<filmcraft_render::deinterlace::Note> {
+    filmcraft_engine::clip_ops::deinterlace_instance_notes_cached(&app.session, it, idx)
+}
+
+/// A note of Deinterlace's status, translated.
+pub(super) fn note_text(note: filmcraft_render::deinterlace::Note) -> String {
+    use filmcraft_render::deinterlace::Note;
+    let order = |f: filmcraft_render::deinterlace::Field| match f {
+        filmcraft_render::deinterlace::Field::Upper => tl!("Upper First"),
+        filmcraft_render::deinterlace::Field::Lower => tl!("Lower First"),
+    };
+    match note {
+        Note::BeforeOtherEffects => tl!("Works on the clip's source frames, before other effects.").to_string(),
+        Note::VideoClipsOnly => tl!("Deinterlace works on video clips only.").to_string(),
+        Note::OrderFromMedia(f) => tlf!("Field order: {order} (from the media).", order = order(f)),
+        Note::OrderFromMediaReversed { media, used } => {
+            tlf!("Field order: {used} (Reverse Field Dominance; the media says {media}).", used = order(used), media = order(media))
+        }
+        Note::OrderAssumed(f) => tlf!("Field order: {order} (assumed: the media does not say).", order = order(f)),
+        Note::OrderProgressive(f) => tlf!("Field order: {order} (the media says it is progressive).", order = order(f)),
+        Note::FieldRateSequenceRate => tl!("Field Rate has no effect: the sequence frame rate is not above the clip's.").to_string(),
+        Note::FieldRateFrameHold => tl!("Field Rate has no effect: a frame hold shows one moment.").to_string(),
+        Note::FieldRateInterpolation => tl!("Field Rate has no effect: Frame Blending and Optical Flow mix whole frames, so it shows Frame Rate.").to_string(),
+        Note::FieldRateFieldBlend => tl!("Field Rate has no effect: Field Blend already mixes both fields.").to_string(),
+        Note::FieldOptionsToo => tl!("Clip ▸ Field Options also deinterlaces this clip; the effect's settings are used.").to_string(),
+        Note::NotUsed => tl!("Only the first enabled Deinterlace effect on a clip is used; this one has no effect.").to_string(),
+        Note::FlickerRemovalNotApplied => tl!("Flicker Removal is not applied yet.").to_string(),
+        Note::ProxyShownOriginalMissing => {
+            tl!("Not deinterlaced in the monitors: the original media is missing or unreadable, so its proxy is shown as it is. Export needs the original.")
+                .to_string()
+        }
+    }
 }
 
 /// Shows the control for opening an effect's custom editor.

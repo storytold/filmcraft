@@ -106,7 +106,19 @@ pub fn render_grid_page(
     let (cols, rows) = (l.cols, l.rows);
     let (cw, ch) = output_size(seq, cell_scale);
     let opts = RenderOptions { scale: cell_scale, ..Default::default() };
-    let cells: Vec<Image> = angles.par_iter().map(|&a| render_angle(project, seq, a, t, opts, sources)).collect();
+    let was_deferred = filmcraft_media::optional::is_deferred();
+    let checked_cells: Vec<(Image, bool)> = angles
+        .par_iter()
+        .map(|&a| {
+            let _ = filmcraft_media::optional::take_deferred();
+            let cell = render_angle(project, seq, a, t, opts, sources);
+            (cell, filmcraft_media::optional::take_deferred())
+        })
+        .collect();
+    if was_deferred || checked_cells.iter().any(|(_, deferred)| *deferred) {
+        filmcraft_media::optional::mark_deferred();
+    }
+    let cells: Vec<Image> = checked_cells.into_iter().map(|(cell, _)| cell).collect();
     let mut out = Image::filled(cw * cols, ch * rows, [0.0, 0.0, 0.0, 1.0]);
     for (k, cell) in cells.iter().enumerate().take(cols * rows) {
         let (x0, y0) = ((k % cols) * cw, (k / cols) * ch);

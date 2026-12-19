@@ -156,6 +156,92 @@ pub(super) fn insert_frame_hold_segment(s: &mut Session, p: &Value) -> Result<Va
     Ok(json!({"clip": id.0, "duration": dur.0}))
 }
 
+/// The original `item` reads, when the status can't tell its field order without it: the order is
+/// Auto and the project records none (a project saved before orders were recorded). Never asked for
+/// otherwise, and never when the project opens.
+fn deinterlace_opened(s: &Session, item: &TrackItem) -> Option<filmcraft_media::SharedSource> {
+    let needed = filmcraft_render::deinterlace::needs_opened_info(&s.project, item) || filmcraft_render::deinterlace::needs_opened_rate(&s.project, item);
+    if !needed {
+        return None;
+    }
+    let (opened, _) = crate::media_pool::deferring(|| s.media.full_res_source(&s.project, item.item, &*s.services));
+    opened
+}
+
+/// The notes to show for the Deinterlace instance `effect_index` of `item` in the active sequence
+/// ([`filmcraft_render::deinterlace::instance_notes`], with the opened original when it is needed).
+pub fn deinterlace_instance_notes(s: &Session, item: &TrackItem, effect_index: usize) -> Vec<filmcraft_render::deinterlace::Note> {
+    instance_notes_with(s, item, effect_index, deinterlace_opened(s, item), true)
+}
+
+/// [`deinterlace_instance_notes`] from an original that is already open: never opens a file, for the
+/// Effect Controls, which are drawn on the UI thread. Until the viewer or a render has opened the
+/// original, the notes are those without the media's field order.
+pub fn deinterlace_instance_notes_cached(s: &Session, item: &TrackItem, effect_index: usize) -> Vec<filmcraft_render::deinterlace::Note> {
+    // the pool caches an original under the media an item resolves to (a subclip's parent)
+    let needed = filmcraft_render::deinterlace::needs_opened_info(&s.project, item) || filmcraft_render::deinterlace::needs_opened_rate(&s.project, item);
+    let opened = needed.then(|| s.media.cached_original(&s.project, item.item)).flatten();
+    // only a proxy that is already open can be said to stand in: the notes never open a file
+    instance_notes_with(s, item, effect_index, opened, false)
+}
+
+fn instance_notes_with(
+    s: &Session,
+    item: &TrackItem,
+    effect_index: usize,
+    opened: Option<filmcraft_media::SharedSource>,
+    open_proxy: bool,
+) -> Vec<filmcraft_render::deinterlace::Note> {
+    let Some(q) = s.active_sequence() else { return Vec::new() };
+    // the original is missing or damaged and its proxy is what the monitors show: the stage doesn't
+    // run there. The renderer asks the same question ([`filmcraft_engine::media_pool::MediaPool::monitor_bypass`]).
+    let proxy_shown = s.media.monitor_bypass(&s.project, item.id, item.item, &*s.services, open_proxy).is_some();
+    filmcraft_render::deinterlace::instance_notes(&s.project, q, item, effect_index, opened.as_ref().map(|o| o.info()), proxy_shown)
+}
+
+/// Whether the original of `item` was resolved (or is recorded offline) without opening it again:
+/// a deferred open's temporary slate says nothing, and the monitors may have read it since.
+fn original_is_known(s: &Session, item: filmcraft_project::ItemId, opened: Option<&filmcraft_media::SharedSource>) -> bool {
+    let root = s.project.resolve_media(item).map_or(item, |(root, _, _)| root);
+    opened.is_some_and(|o| !o.is_offline_slate())
+        || s.media.offline_status(root).is_some()
+        || s.media.cached_original(&s.project, root).is_some_and(|c| !c.is_offline_slate())
+}
+
+/// What the deinterlacing source stage does for `clip` in the active sequence, for the results of the
+/// commands that change it and for the Effect Controls: whether it runs, where it comes from, the
+/// field order it uses (and whether that is a guess) and notes on what it can't do.
+pub fn deinterlace_status(s: &Session, clip: ClipId) -> Option<Value> {
+    let q = s.active_sequence()?;
+    let (_, item) = q.find_item(clip)?;
+    let opened = deinterlace_opened(s, item);
+    let mut st = filmcraft_render::deinterlace::status(&s.project, q, item, opened.as_ref().map(|o| o.info()));
+    // the original is missing or damaged and its proxy is what the monitors show: no stage there
+    let mut proxy_unknown = false;
+    if st.active {
+        if s.media.monitor_bypass(&s.project, item.id, item.item, &*s.services, true).is_some() {
+            st.bypassed_for_proxy();
+        } else if s.media.has_current_proxy(&s.project, item.item) && !original_is_known(s, item.item, opened.as_ref()) {
+            // the original was never read here, and reading it to answer would open a file for a
+            // note: whether the proxy stands in stays unknown until the monitors read it
+            proxy_unknown = true;
+        }
+    }
+    Some(json!({
+        "clip": clip.0,
+        "active": st.active,
+        "bypassed": if proxy_unknown { Value::Null } else { json!(st.bypassed) },
+        "proxyUnknown": proxy_unknown,
+        "source": st.origin.map(|o| match o {
+            filmcraft_render::deinterlace::Origin::Effect => "effect",
+            filmcraft_render::deinterlace::Origin::FieldOptions => "fieldOptions",
+        }),
+        "fieldOrder": st.field_order.label(),
+        "fieldOrderAssumed": st.assumed,
+        "notes": st.notes.iter().map(|n| n.text()).collect::<Vec<_>>(),
+    }))
+}
+
 pub(super) fn field_options(s: &mut Session, p: &Value) -> Result<Value> {
     let clips = video_clips(s, p);
     if clips.is_empty() {
@@ -176,7 +262,9 @@ pub(super) fn field_options(s: &mut Session, p: &Value) -> Result<Value> {
         }
         Ok(())
     })?;
-    Ok(json!({"clips": clips.len()}))
+    // what the setting does, per clip (Flicker Removal is stored but nothing applies it yet)
+    let status: Vec<Value> = clips.iter().filter_map(|c| deinterlace_status(s, *c)).collect();
+    Ok(json!({"clips": clips.len(), "status": status}))
 }
 
 pub(super) fn set_interpolation(s: &mut Session, p: &Value, m: TimeInterpolation) -> Result<Value> {

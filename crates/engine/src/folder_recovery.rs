@@ -34,7 +34,8 @@ impl Session {
         let mut cut = storage::editor_cut(dir, head, revision(p)?, source.0, &folder.project, &self.project).map_err(error)?;
         let item = cut.items.remove(&source).ok_or_else(|| error("missing saved sequence"))?;
         let first = self.project.next_id.max(cut.next_id).max(folder.project.next_id);
-        let (copy, next) = storage::recovered_item(item, first).map_err(error)?;
+        let created = self.project.next_created();
+        let (copy, next) = storage::recovered_item(item, first, created).map_err(error)?;
         let id = copy.id;
         folder.snapshot.while_current(|| Ok(())).map_err(error)?;
         self.edit("Restore Sequence as Copy", move |project, _| {

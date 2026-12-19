@@ -193,14 +193,25 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             let exts: Vec<&str> =
                 filmcraft_media::VIDEO_EXTENSIONS.iter().chain(filmcraft_media::AUDIO_EXTENSIONS).chain(filmcraft_media::STILL_EXTENSIONS).copied().collect();
             let ctx = ctx.clone();
-            Some(app.pick(PickRequest::open("file.mediaPropertiesFile").filter(tl!("Media"), &exts), move |app, picked| {
+            let picked = app.pick(PickRequest::open("file.mediaPropertiesFile").filter(tl!("Media"), &exts), move |app, picked| {
                 if let Some(path) = picked_path(picked) {
-                    match app.session.execute("file.mediaPropertiesFile", json!({"path": path.to_string_lossy()})) {
-                        Ok(v) => crate::panels::info_dialogs::open_properties(app, &ctx, &json!([v])),
-                        Err(e) => app.ui.status = e.to_string(),
-                    }
+                    // a header still being fetched (the browser) is retried once it is there
+                    let generation = app.media_properties_request.wrapping_add(1);
+                    app.media_properties_request = generation;
+                    app.cancel_command_retries("file.mediaPropertiesFile");
+                    let ctx = ctx.clone();
+                    app.execute_when_loaded("file.mediaPropertiesFile", json!({"path": path.to_string_lossy()}), move |app, r| {
+                        if app.media_properties_request != generation {
+                            return;
+                        }
+                        match r {
+                            Ok(v) => crate::panels::info_dialogs::open_properties(app, &ctx, &json!([v])),
+                            Err(e) => app.ui.status = e,
+                        }
+                    });
                 }
-            }))
+            });
+            Some(picked)
         }
         _ => None,
     }

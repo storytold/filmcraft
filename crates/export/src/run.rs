@@ -2,8 +2,8 @@ use super::format::{ExportSettings, Format};
 use super::output::{AudioWriter, Out, SharedBuf, write_output};
 use super::still_encode::encode_still_with;
 use super::{
-    Arc, ExportError, Exporter, FrameRate, IntoParallelIterator, ItemId, Ordering, ParallelIterator, PoisonError, Progress, Project, Report, Result,
-    SourceProvider, Step, Tick, TimeRange, Write, aac_out, audio_out, mp3_out, pcm, pipeline, stepped,
+    Arc, ExportError, Exporter, FrameRate, IndexedParallelIterator, IntoParallelIterator, ItemId, Ordering, ParallelIterator, PoisonError, Progress, Project,
+    Report, Result, SourceProvider, Step, Tick, TimeRange, Write, aac_out, audio_out, mp3_out, pcm, pipeline, stepped,
 };
 use filmcraft_project::marked_end;
 
@@ -214,10 +214,10 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
         }
         f if f.is_image_sequence() || f == Format::Gif => {
             let pipe = pipeline::Pipeline::new(project.clone(), seq, settings, false)?;
-            let batch = pipe.render_batch_limit(batch);
             let (f0, f1) = frame_span(pipe.rate, range);
             let count = (f1 - f0) as u64;
             let (w, h) = (pipe.w, pipe.h);
+            let batch = crate::job::overlap_batch(pipe.render_batch_limit(batch), crate::job::frame_bytes(w, h, false, false), crate::job::IN_FLIGHT_BUDGET);
             if !settings.part_of_batch {
                 progress.total.store(count, Ordering::Relaxed);
                 progress.set_status(format!("Exporting {count} frames ({})", settings.format.label()));
@@ -237,8 +237,28 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                     return Err(ExportError::Cancelled);
                 }
                 let end = (f + batch).min(f1);
+                let deferred = std::sync::atomic::AtomicBool::new(false);
+                let render = |fi: i64| {
+                    // Deferrals left by an earlier command on this thread are not this export's;
+                    // an enclosing frame's deferral comes back when this task ends.
+                    let (rgba, required, optional) = filmcraft_media::optional::isolate_deferred(|| {
+                        let earlier_pending = filmcraft_media::pending::save();
+                        let rgba = pipe.frame(fi, sources).0;
+                        let required = filmcraft_media::pending::take();
+                        let optional = filmcraft_media::optional::take_deferred();
+                        filmcraft_media::pending::restore(earlier_pending);
+                        (rgba, required, optional)
+                    });
+                    if required || optional {
+                        deferred.store(true, Ordering::Relaxed);
+                    }
+                    rgba
+                };
                 if let Some(enc) = gif.as_mut() {
-                    let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(|fi| pipe.frame(fi, sources).0).collect();
+                    let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(render).collect();
+                    if deferred.load(Ordering::Relaxed) {
+                        return Err(ExportError::Io("media data is still loading; retry the export once it has loaded".into()));
+                    }
                     for (fi, mut rgba) in (f..end).zip(frames) {
                         // GIF89a has one transparent palette index, not partial alpha. Decide
                         // coverage before quantization and keep the straight colour of visible pixels.
@@ -256,18 +276,33 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                         enc.encode_frame(image::Frame::from_parts(img, 0, 0, delay)).map_err(|e| ExportError::Encode(e.to_string()))?;
                     }
                 } else {
-                    let written: Vec<Result<u64>> = (f..end)
+                    let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(render).collect();
+                    if deferred.load(Ordering::Relaxed) {
+                        let written = (f - f0) as u64;
+                        if written > 0 {
+                            let first = pcm::image_sequence_path(&settings.path, 0, count);
+                            let last = pcm::image_sequence_path(&settings.path, written - 1, count);
+                            let report = format!("{written} still(s) already written ({first} to {last})");
+                            progress
+                                .warnings
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .push(format!("Export stopped while media was still loading: {report}"));
+                            let advice = if settings.exclusive_output {
+                                "choose a new output name or remove the listed partial output before retrying"
+                            } else {
+                                "retry the export once it has loaded"
+                            };
+                            return Err(ExportError::Io(format!("media data is still loading; {advice}; {report}")));
+                        }
+                        return Err(ExportError::Io("media data is still loading; retry the export once it has loaded".into()));
+                    }
+                    let written: Vec<Result<u64>> = frames
                         .into_par_iter()
-                        .map(|fi| {
-                            let data = encode_still_with(
-                                settings.format,
-                                pipe.frame(fi, sources).0,
-                                w,
-                                h,
-                                settings.alpha,
-                                settings.quality,
-                                settings.exr_compression,
-                            )?;
+                        .enumerate()
+                        .map(|(i, rgba)| {
+                            let fi = f + i as i64;
+                            let data = encode_still_with(settings.format, rgba, w, h, settings.alpha, settings.quality, settings.exr_compression)?;
                             write_output(settings, &pcm::image_sequence_path(&settings.path, (fi - f0) as u64, count), data)
                         })
                         .collect();

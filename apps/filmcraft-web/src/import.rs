@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use filmcraft_engine::Services;
 use filmcraft_ui_egui::FilmcraftApp;
@@ -89,16 +90,66 @@ async fn prewarm(path: &str, size: u64) {
     }
 }
 
+static NEXT_IMPORT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Release a registered Blob only when the open project does not reference its path.
+async fn release_blob_if_unused(path: String) {
+    on_ui(move |w, _| {
+        let referenced = w.app.session.project.items.values().any(|item| match &item.kind {
+            filmcraft_engine::project::ItemKind::Media(m) => {
+                matches!(&m.media, filmcraft_engine::project::MediaRef::File { path: p } if p == &path)
+                    || m.proxy.as_ref().is_some_and(|proxy| matches!(proxy, filmcraft_engine::project::MediaRef::File { path: p } if p == &path))
+            }
+            _ => false,
+        });
+        if !referenced {
+            fs::release_blob(&path);
+        }
+    })
+    .await;
+}
+
+enum ImportPathOutcome {
+    Done(Result<Value, String>),
+    CommittedTimeout(String),
+    Cancelled { dispatched: bool },
+}
+
+async fn path_committed(path: &str, epoch: u64) -> bool {
+    let path = path.to_string();
+    on_ui(move |w, _| {
+        w.app.session.document_epoch == epoch
+            && w.app
+                .session
+                .project
+                .items
+                .values()
+                .any(|it| it.as_media().is_some_and(|m| matches!(&m.media, filmcraft_engine::project::MediaRef::File { path: p } if p == &path)))
+    })
+    .await
+}
+
 /// `file.import` one path, retried while its bytes are loading.
-async fn import_path(path: String, bin: u64) -> Result<Value, String> {
+async fn import_path(path: String, bin: u64, epoch: u64) -> ImportPathOutcome {
+    let import_id = format!("web-{}", NEXT_IMPORT_ID.fetch_add(1, Ordering::Relaxed));
+    let mut dispatched = false;
     for _ in 0..2000 {
         let p = path.clone();
-        let (r, pending) = on_ui(move |w, _| {
+        let id = import_id.clone();
+        let (r, pending, stale) = on_ui(move |w, _| {
+            if w.app.session.document_epoch != epoch {
+                return (Err(format!("{p}: another project opened meanwhile")), false, true);
+            }
             let _ = filmcraft_media::pending::take();
-            let r = w.app.session.execute("file.import", json!({"paths": [p], "bin": bin})).map_err(|e| e.to_string());
-            (r, filmcraft_media::pending::take())
+            let r = w.app.session.execute("file.import", json!({"paths": [p], "bin": bin, "importId": id})).map_err(|e| e.to_string());
+            (r, filmcraft_media::pending::take(), false)
         })
         .await;
+        if stale {
+            return ImportPathOutcome::Cancelled { dispatched };
+        }
+        // An attempt reached the engine: it may already have linked this file to an item.
+        dispatched = true;
         let failed = match &r {
             Ok(v) => v.get("errors").and_then(Value::as_array).is_some_and(|e| !e.is_empty()),
             Err(_) => true,
@@ -107,22 +158,50 @@ async fn import_path(path: String, bin: u64) -> Result<Value, String> {
             fs::idle().await;
             continue;
         }
-        return r;
+        if failed {
+            // A terminal failure leaves no import to resume: release what this attempt opened.
+            let id = import_id.clone();
+            on_ui(move |w, _| {
+                if w.app.session.document_epoch == epoch {
+                    w.app.session.abandon_interchange_preflight_for(&id);
+                }
+            })
+            .await;
+        }
+        return ImportPathOutcome::Done(r);
     }
-    Err(format!("{path}: timed out loading the file"))
+    // The import is abandoned: drop only the media this attempt opened.
+    let id = import_id.clone();
+    on_ui(move |w, _| {
+        if w.app.session.document_epoch == epoch {
+            w.app.session.abandon_interchange_preflight_for(&id);
+        }
+    })
+    .await;
+    let message = format!("{path}: timed out loading the file");
+    if path_committed(&path, epoch).await { ImportPathOutcome::CommittedTimeout(message) } else { ImportPathOutcome::Done(Err(message)) }
+}
+
+/// The result of one import batch and whether a project switch cancelled the remaining files.
+struct ImportBatch {
+    value: Value,
+    cancelled: bool,
 }
 
 /// Import browser files (no copies). Project imports also report their sequences and missing media.
 pub async fn import_files(files: Vec<web_sys::File>) -> Value {
-    import_files_into(files, None).await
+    // Capture once per batch: navigation while prewarming must not redirect pending imports.
+    let (bin, epoch) = on_ui(move |w, _| (w.app.import_bin().0, w.app.session.document_epoch)).await;
+    import_files_into(files, Some(bin), epoch).await.value
 }
 
-/// [`import_files`] into `bin`, else the shown Project bin.
-async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value {
-    // Capture once per batch: navigation while prewarming must not redirect pending imports.
+/// [`import_files`] into `bin`, else the shown Project bin, with the batch's captured document epoch.
+/// A project switch cancels the rest of the batch and returns the completed paths and earlier
+/// errors, without the old project's item IDs.
+async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>, epoch: u64) -> ImportBatch {
     let bin = match bin {
         Some(bin) => bin,
-        None => on_ui(|w, _| w.app.import_bin().0).await,
+        None => on_ui(move |w, _| w.app.import_bin().0).await,
     };
     let mut items = Vec::new();
     let mut errors = Vec::new();
@@ -130,12 +209,21 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value
     let mut sequences = Vec::new();
     let mut documents = Vec::new();
     for f in files {
+        if on_ui(move |w, _| w.app.session.document_epoch).await != epoch {
+            return ImportBatch { value: json!({"items": [], "errors": errors, "paths": paths, "cancelled": true}), cancelled: true };
+        }
         let name = f.name();
         let size = f.size() as u64;
         let path = fs::register_blob(&name, f.clone().into());
         prewarm(&path, size).await;
-        match import_path(path.clone(), bin).await {
-            Ok(v) => {
+        match import_path(path.clone(), bin, epoch).await {
+            ImportPathOutcome::Cancelled { dispatched } => {
+                if !dispatched {
+                    release_blob_if_unused(path.clone()).await;
+                }
+                return ImportBatch { value: json!({"items": [], "errors": errors, "paths": paths, "cancelled": true}), cancelled: true };
+            }
+            ImportPathOutcome::Done(Ok(v)) => {
                 items.extend(v.get("items").and_then(Value::as_array).cloned().unwrap_or_default());
                 errors.extend(v.get("errors").and_then(Value::as_array).cloned().unwrap_or_default());
                 if crate::host::is_project(&name) {
@@ -145,9 +233,18 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value
                     crate::recovery::keep_media(&path, &f);
                 }
             }
-            Err(e) => errors.push(json!(e)),
+            ImportPathOutcome::Done(Err(e)) => errors.push(json!(e)),
+            ImportPathOutcome::CommittedTimeout(e) => {
+                if !crate::host::is_project(&name) {
+                    crate::recovery::keep_media(&path, &f);
+                }
+                errors.push(json!(e));
+            }
         }
         paths.push(json!(path));
+    }
+    if on_ui(move |w, _| w.app.session.document_epoch).await != epoch {
+        return ImportBatch { value: json!({"items": [], "errors": errors, "paths": paths, "cancelled": true}), cancelled: true };
     }
     if !errors.is_empty() {
         let msg = errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
@@ -158,7 +255,7 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>) -> Value
         result["sequences"] = json!(sequences);
         result["documents"] = json!(documents);
     }
-    result
+    ImportBatch { value: result, cancelled: false }
 }
 
 /// Open a `.fcproj` file picked or dropped by the user.
@@ -183,18 +280,23 @@ pub async fn open_project_bytes(path: String, bytes: Vec<u8>) -> Result<Value, S
 /// `file.import`. Media from the host is not kept for crash recovery: host sessions don't
 /// recover.
 pub async fn import_blob(name: String, blob: web_sys::Blob) {
-    let bin = on_ui(|w, _| w.app.import_bin().0).await;
+    let (bin, epoch) = on_ui(|w, _| (w.app.import_bin().0, w.app.session.document_epoch)).await;
     let size = blob.size() as u64;
     let path = fs::register_blob(&name, blob);
     prewarm(&path, size).await;
-    match import_path(path, bin).await {
-        Ok(v) => {
+    match import_path(path.clone(), bin, epoch).await {
+        ImportPathOutcome::Done(Ok(v)) => {
             if let Some(errors) = v.get("errors").and_then(Value::as_array).filter(|e| !e.is_empty()) {
                 let msg = errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
                 crate::post(move |w, _| w.app.status(msg));
             }
         }
-        Err(e) => crate::post(move |w, _| w.app.status(e)),
+        ImportPathOutcome::Done(Err(e)) | ImportPathOutcome::CommittedTimeout(e) => crate::post(move |w, _| w.app.status(e)),
+        ImportPathOutcome::Cancelled { dispatched } => {
+            if !dispatched {
+                release_blob_if_unused(path.clone()).await;
+            }
+        }
     }
 }
 
@@ -231,8 +333,11 @@ pub fn take_dropped(app: &mut FilmcraftApp, dropped: Vec<craft::platform::open::
                 None => bins.push((bin, vec![file])),
             }
         }
+        let epoch = on_ui(move |w, _| w.app.session.document_epoch).await;
         for (bin, media) in bins {
-            import_files_into(media, bin).await;
+            if import_files_into(media, bin, epoch).await.cancelled {
+                break;
+            }
         }
     });
 }
@@ -245,24 +350,23 @@ fn relink_file(f: web_sys::File, command: String, mut params: Value) {
             params = json!({});
         }
         params["path"] = json!(path);
-        let outcome = on_ui(move |w, ctx| {
+        crate::post(move |w, ctx| {
             // Link Media's Locate…: the dialog relinks it, asking the Script-marks question when the engine wants one.
             if command == "media.relink" {
                 match filmcraft_ui_egui::panels::media_dialogs::locate_answered(ctx, params, path) {
-                    Ok(()) => return Ok(Value::Null),
+                    Ok(()) => return,
                     Err(back) => params = back,
                 }
             }
-            w.app.session.execute(&command, params).map_err(|e| e.to_string())
-        })
-        .await;
-        crate::post(move |w, _| match outcome {
-            Ok(v) => {
-                if let Some(n) = v.get("relinked").and_then(Value::as_array).map(Vec::len) {
-                    w.app.status(format!("Linked {n} clip(s)"));
+            // A header still being fetched is retried on a later frame, once its bytes have arrived.
+            w.app.execute_in_document_when_loaded(&command, params, |app, r| match r {
+                Ok(v) => {
+                    if let Some(n) = v.get("relinked").and_then(Value::as_array).map(Vec::len) {
+                        app.status(format!("Linked {n} clip(s)"));
+                    }
                 }
-            }
-            Err(e) => w.app.status(e),
+                Err(e) => app.status(e),
+            });
         });
     });
 }

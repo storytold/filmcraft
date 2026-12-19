@@ -863,7 +863,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     let mut done_bases = Vec::new();
     let mut skipped = Vec::new();
     let mut cached = Vec::new();
-    let mut unreadable: Vec<String> = Vec::new();
+    let mut unreadable: Vec<(u64, String)> = Vec::new();
     for item in items {
         let ranges = media_ranges(s, item, span);
         let key = cache.as_ref().filter(|_| may_use_cache(s, item)).and_then(|_| cache_key(s, item, &model, &opts));
@@ -892,7 +892,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             Err(e) => {
                 log::warn!("transcript.generate: {e}");
                 skipped.push(item.0);
-                unreadable.push(e);
+                unreadable.push((item.0, e));
                 continue;
             }
         };
@@ -911,7 +911,9 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         work.push(TranscribeWork { item, source, ranges, channel, whole, base, basis, key });
     }
     // say why a clip with audio could not be read, not that there was no audio
-    let nothing = |unreadable: &[String]| EngineError::Other(unreadable.first().map_or(none_msg, String::as_str).to_string());
+    let nothing = |unreadable: &[(u64, String)]| EngineError::Other(unreadable.first().map_or(none_msg, |(_, e)| e.as_str()).to_string());
+    let errors_json =
+        |unreadable: &[(u64, String)]| -> Value { json!(unreadable.iter().map(|(item, reason)| json!({"item": item, "reason": reason})).collect::<Vec<_>>()) };
     if work.is_empty() && done.is_empty() {
         return Err(nothing(&unreadable));
     }
@@ -933,7 +935,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
     if work.is_empty() {
         let items = report(&done);
         apply_transcripts(s, done, &done_bases)?;
-        return Ok(json!({"items": items, "skipped": skipped, "cached": cached, "errors": unreadable}));
+        return Ok(json!({"items": items, "skipped": skipped, "cached": cached, "errors": errors_json(&unreadable)}));
     }
     // the model is checked (not loaded) only when something needs recognising
     let t = transcriber(s, &model)?;
@@ -951,7 +953,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         let (fresh, failed) = run_transcription(&work, t.as_ref(), &opts, &filmcraft_export::Progress::default(), |_, _| {})?;
         for (item, e) in failed {
             skipped.push(item);
-            unreadable.push(e);
+            unreadable.push((item, e));
         }
         store_in_cache(s, cache.as_deref(), &keys, &fresh);
         done.extend(fresh);
@@ -960,7 +962,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let items = report(&done);
         apply_transcripts(s, done, &done_bases)?;
-        return Ok(json!({"items": items, "skipped": skipped, "cached": cached, "errors": unreadable}));
+        return Ok(json!({"items": items, "skipped": skipped, "cached": cached, "errors": errors_json(&unreadable)}));
     }
     // in the background (the app): progress and Cancel; `poll` stores the result
     let label = format!("Transcribe ({} clip{})", work.len(), if work.len() == 1 { "" } else { "s" });
@@ -998,7 +1000,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
             });
         crate::narration::finish(&prog, &res, r, t0);
     })?;
-    Ok(json!({"job": id, "skipped": skipped, "cached": cached, "errors": unreadable}))
+    Ok(json!({"job": id, "skipped": skipped, "cached": cached, "errors": errors_json(&unreadable)}))
 }
 
 fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1050,6 +1052,9 @@ struct TranscribeWork {
 /// is: Replace Footage, or a transcript set meanwhile (imported, edited), keeps it out.
 #[derive(Clone)]
 struct Basis {
+    /// The item's creation identity ([`ProjectItem::created`]): an instance recreated by an import
+    /// after undo is not the one this transcription started on.
+    created: u64,
     media: Option<filmcraft_project::MediaRef>,
     /// The file reread at the same path ([`Session::media_revisions`]): new audio, same reference.
     revision: u64,
@@ -1060,13 +1065,14 @@ struct Basis {
 }
 
 fn basis(s: &Session, item: ItemId) -> Basis {
+    let created = s.project.item(item).map_or(0, |i| i.created);
     let media = s.project.item(item).and_then(|i| match &i.kind {
         ItemKind::Media(m) => Some(m.media.clone()),
         _ => None,
     });
     let revision = s.media_revisions.get(&item).copied().unwrap_or(0);
     let transcript_revision = s.transcript_revisions.get(&item).copied().unwrap_or(0);
-    Basis { media, revision, transcript: s.project.transcripts.get(&item).cloned(), transcript_revision }
+    Basis { created, media, revision, transcript: s.project.transcripts.get(&item).cloned(), transcript_revision }
 }
 
 fn bases(work: &[TranscribeWork]) -> Vec<(ItemId, Basis)> {
@@ -1082,6 +1088,7 @@ fn unchanged(s: &Session, item: ItemId, bases: &[(ItemId, Basis)]) -> bool {
     let Some((_, then)) = bases.iter().find(|(i, _)| *i == item) else { return false };
     let now = basis(s, item);
     now.media.is_some()
+        && now.created == then.created
         && now.media == then.media
         && now.revision == then.revision
         && now.transcript_revision == then.transcript_revision
@@ -2005,7 +2012,7 @@ mod tests {
                     channel: Channel::Mix,
                     whole: true,
                     base: None,
-                    basis: Basis { media: None, revision: 0, transcript: None, transcript_revision: 0 },
+                    basis: Basis { created: 0, media: None, revision: 0, transcript: None, transcript_revision: 0 },
                     key: None,
                 };
                 let r = run_transcription(&[work], &recogniser, &craft_asr::transcribe::Options::default(), &progress, |_, _| {});

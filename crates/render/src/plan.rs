@@ -271,6 +271,10 @@ fn gpu_chain<'a>(project: &Project, item: &'a TrackItem, opts: RenderOptions) ->
         if !e.enabled {
             continue;
         }
+        // Deinterlace runs on the decoded source frame, before the effect stage: nothing to draw here
+        if e.effect == crate::deinterlace::EFFECT_ID {
+            continue;
+        }
         let masked = e.masks.iter().any(|m| m.mode != filmcraft_project::MaskMode::None);
         if masked || !crate::gpufx::GPU_EFFECTS.contains(&e.effect.as_str()) {
             return None;
@@ -595,18 +599,154 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         }
         return true;
     }
-    if let Some(chain) = gpu_chain(project, item, opts) {
-        let Some(src) = sources.source(item.item) else { return false };
+    if seq.settings.color.is_plain()
+        && crate::colorman::gpu_input_possible(project, item.item, &seq.settings.color)
+        && let Some(chain) = gpu_chain(project, item, opts)
+    {
+        // A deinterlaced clip is read at full resolution: a proxy has half the rows, and its fields are
+        // gone. With the original missing the monitors show the proxy as it is, without the stage.
+        let Some((src, mut stage, binding, started_bypassed)) = crate::clip_source(project, seq, item, t, sources) else { return false };
         let Some(size) = crate::source_size(project, item.item) else { return false };
         let motion = motion_matrix(seq, item, size, crate::source_par(project, item.item), mt);
         let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
         let want = (lin * opts.scale as f64).clamp(1.0 / 64.0, 1.0) as f32;
-        let time = crate::video_source_time(item, t, src.info().frame_rate());
+        let mut src = src;
+        let mut time = crate::video_source_time(item, t, src.info().frame_rate());
+        // A blended in-between frame is built on the CPU, with its partner: reconstructing the
+        // current picture (and its neighbours, if it is deinterlaced) here would be thrown away.
+        if crate::media_interpolation(item, t, &src, seq.settings.frame_rate).is_some() {
+            let tc = filmcraft_time::format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
+            let layer = crate::item_layer(project, seq, item, t, opts, sources, &tc);
+            match layer {
+                Some((img, op2, _)) => {
+                    out.push(PlanLayer::new(cpu_frame(img), Affine::IDENTITY, op2 * extra_opacity, bl));
+                    return true;
+                }
+                None => return false,
+            }
+        }
         // The GPU turns the frame as decoded, the container's display rotation folded into the
         // layer's matrix or its effect stage: turning a 4K frame on the CPU is too slow to play (#3467).
-        let resident = caps.resident_nv12 && !filmcraft_media::cancel::draft();
-        let request = FrameRequest { time, scale: want };
-        let Ok((frame, turns)) = filmcraft_frame::with_resident_nv12(resident, || src.video_frame_unturned(request)) else { return false };
+        // Deinterlacing reads the picture's planes on the CPU: a picture resident on the device only without it
+        let resident = caps.resident_nv12 && !filmcraft_media::cancel::draft() && stage.is_none();
+        let mut request = FrameRequest { time, scale: want };
+        filmcraft_media::slate::clear();
+        let fetched = filmcraft_frame::with_resident_nv12(resident, || crate::deinterlace::fetch_unturned(&src, time, want, stage.as_ref()));
+        let first_slate = filmcraft_media::slate::take();
+        let mut proxy_fallback: Option<crate::StageFallback> = None;
+        let mut retained_slate = false;
+        let fetch_original = |sources: &dyn crate::SourceProvider|
+            -> Option<(SharedSource, filmcraft_time::Tick, Option<crate::deinterlace::Stage>, Arc<VideoFrame>, u8, bool)> {
+            let original = sources.bypassed_original(item.item)?;
+            let original_stage = crate::source_stage(project, seq, item, t, &original);
+            let original_time = crate::video_source_time(item, t, original.info().frame_rate());
+            filmcraft_media::slate::clear();
+            let fetched = crate::deinterlace::fetch_unturned(&original, original_time, want, original_stage.as_ref());
+            let slate = filmcraft_media::slate::take();
+            if slate {
+                let (frame, turns) = fetched.ok()?;
+                return Some((original, original_time, None, frame, turns, true));
+            }
+            let (frame, turns) = fetched.ok()?;
+            Some((original, original_time, original_stage, frame, turns, false))
+        };
+        let (frame, turns) = match fetched {
+            Ok(pair) if started_bypassed => {
+                if !first_slate {
+                    proxy_fallback = Some(crate::StageFallback::Bypass);
+                    pair
+                } else if let Some((original, original_time, original_stage, frame, turns, slate)) = fetch_original(sources) {
+                    if slate {
+                        proxy_fallback = Some(crate::StageFallback::Retry);
+                        retained_slate = true;
+                        pair
+                    } else {
+                        proxy_fallback = None;
+                        stage = original_stage;
+                        src = original;
+                        time = original_time;
+                        (frame, turns)
+                    }
+                } else {
+                    // The proxy returned a slate and the original cannot be read: keep the slate,
+                    // but do not settle it as a readable bypass.
+                    proxy_fallback = Some(crate::StageFallback::Retry);
+                    retained_slate = true;
+                    pair
+                }
+            }
+            Ok(pair) if stage.is_some() && (first_slate || !matches!(sources.stage_source(item.item), Some(crate::StageSource::Original(_)))) => {
+                // The original became damaged or missing during the read, or its read returned the
+                // unreadable slate: show its proxy without the stage. If the proxy cannot be read,
+                // keep the slate instead of dropping the layer.
+                let proxy_frame = sources.proxy_source(item.item).and_then(|proxy| {
+                    let proxy_time = crate::video_source_time(item, t, proxy.info().frame_rate());
+                    filmcraft_media::slate::clear();
+                    let fetched = crate::deinterlace::fetch_unturned(&proxy, proxy_time, want, None);
+                    let slate = filmcraft_media::slate::take();
+                    fetched.ok().map(|(frame, turns)| (proxy, proxy_time, frame, turns, slate))
+                });
+                if let Some((proxy, proxy_time, frame, turns, slate)) = proxy_frame {
+                    proxy_fallback = Some(if slate {
+                        crate::StageFallback::Retry
+                    } else if first_slate {
+                        crate::StageFallback::Read
+                    } else {
+                        crate::StageFallback::Bypass
+                    });
+                    src = proxy;
+                    time = proxy_time;
+                    (frame, turns)
+                } else {
+                    retained_slate = true;
+                    if first_slate {
+                        proxy_fallback = Some(crate::StageFallback::Retry);
+                    }
+                    pair
+                }
+            }
+            Ok(pair) => pair,
+            Err(_) if started_bypassed => {
+                let Some((original, original_time, original_stage, frame, turns, slate)) = fetch_original(sources) else { return false };
+                src = original;
+                time = original_time;
+                if slate {
+                    stage = None;
+                    proxy_fallback = Some(crate::StageFallback::Retry);
+                    retained_slate = true;
+                } else {
+                    stage = original_stage;
+                    proxy_fallback = None;
+                }
+                (frame, turns)
+            }
+            Err(_) if stage.is_some() => {
+                // As the CPU path: a failed staged read with proxies on shows the proxy without deinterlacing.
+                let Some(proxy) = sources.proxy_source(item.item) else { return false };
+                let proxy_time = crate::video_source_time(item, t, proxy.info().frame_rate());
+                filmcraft_media::slate::clear();
+                let Ok((frame, turns)) = crate::deinterlace::fetch_unturned(&proxy, proxy_time, want, None) else { return false };
+                let slate = filmcraft_media::slate::take();
+                proxy_fallback = Some(if slate { crate::StageFallback::Retry } else { crate::StageFallback::Read });
+                src = proxy;
+                time = proxy_time;
+                (frame, turns)
+            }
+            Err(_) => return false,
+        };
+        // Report the accepted staged read only after any proxy substitution, and never for a frame
+        // discarded by cancellation.
+        if !filmcraft_media::cancel::cancelled()
+            && !filmcraft_media::pending::is_set()
+            && let Some(binding) = binding
+        {
+            if let Some(reason) = proxy_fallback {
+                sources.stage_fallback(item.item, binding, reason);
+            } else if stage.is_some() && !retained_slate {
+                sources.stage_original(item.item, binding);
+            }
+        }
+        request.time = time;
         let frame = recoverable(frame, &src, request, turns);
         let upright = |f: &VideoFrame| if turns % 2 == 1 { (f.height, f.width) } else { (f.width, f.height) };
         let cs = crate::colorman::source_space(project, item.item, &frame);
@@ -645,6 +785,12 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                     .then_apply(&Affine::scale(1.0 / px_scale as f64, 1.0 / px_scale as f64));
                 let fx = LayerFx { size: (lw as u32, lh as u32), decimation: n as u32, turns, ops };
                 out.push(PlanLayer { frame, matrix: m, opacity: op * extra_opacity, blend: bl, fx: Some(Arc::new(fx)), input });
+                return true;
+            }
+            let tc = filmcraft_time::format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
+            let ctx = crate::LayerCtx { project, seq, item, t, opts, sources };
+            if let Some((img, op2, _)) = crate::item_layer_prefetched(ctx, &tc, crate::Prefetched { src: &src, frame: &frame, stage: stage.as_ref(), turns }) {
+                out.push(PlanLayer::new(cpu_frame(img), Affine::IDENTITY, op2 * extra_opacity, bl));
                 return true;
             }
         } else if plain {

@@ -305,7 +305,13 @@ impl Track {
                     }
                 } else if let Some((slot, p)) = parse_fx_lane(k) {
                     match self.effects.get_mut(slot).and_then(|e| e.declared_param_mut(p)) {
-                        Some(par) => par.value = ParamValue::Float(v),
+                        Some(par) => {
+                            par.value = match &par.value {
+                                ParamValue::Bool(_) => ParamValue::Bool(v >= 0.5),
+                                ParamValue::Choice(_) => ParamValue::Choice(v.max(0.0).round() as u32),
+                                _ => ParamValue::Float(v),
+                            };
+                        }
                         None => return false,
                     }
                 } else {

@@ -302,13 +302,13 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, name: O
     let mut doc = filmcraft_captions::parse(bytes, format).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let stem = std::path::Path::new(path).file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Captions".into());
     let track_name = name.map(str::to_string).unwrap_or_else(|| stem.clone());
-    let seq_id = match s.state.active_sequence.filter(|id| s.project.sequence(*id).is_some()) {
-        Some(id) => id,
+    let (seq_id, created_sequence) = match s.state.active_sequence.filter(|id| s.project.sequence(*id).is_some()) {
+        Some(id) => (id, false),
         None => {
             let id = s.edit("New Sequence", |p, _| Ok(p.new_sequence(&stem, SequenceSettings::default(), 3, 3, None)))?;
             s.state.active_sequence = Some(id);
             s.state.open_sequences.push(id);
-            id
+            (id, true)
         }
     };
     let q = s.project.sequence(seq_id);
@@ -349,7 +349,9 @@ pub fn import(s: &mut Session, path: &str, bytes: &[u8], format: Format, name: O
         st.caption_selection.clear();
         Ok((tid, language))
     })?;
-    Ok(json!({"format": format.name(), "sequence": seq_id.0, "track": tid.0, "language": language, "captions": n, "warnings": warnings}))
+    Ok(
+        json!({"format": format.name(), "sequence": seq_id.0, "createdSequence": created_sequence, "track": tid.0, "language": language, "captions": n, "warnings": warnings}),
+    )
 }
 
 /// Delete captions (Clear / Ripple Delete with captions selected).

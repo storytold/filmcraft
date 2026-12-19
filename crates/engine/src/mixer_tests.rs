@@ -788,3 +788,50 @@ fn audio_transition_schema_lists_edge_params_and_reverse() {
         assert!(params.contains(key), "schema `{params}` is missing {key}");
     }
 }
+
+#[test]
+fn release_returns_the_converted_lane_value() {
+    let mut s = demo();
+    s.execute("mixer.addInsert", json!({"strip": "A1", "effect": "mute"})).unwrap();
+    s.execute("mixer.touch", json!({"strip": "A1", "lane": "fx.0.mute", "value": 0.25, "time": sec(1.0)})).unwrap();
+    let r = s.execute("mixer.release", json!({"strip": "A1", "lane": "fx.0.mute", "time": sec(1.0)})).unwrap();
+    assert_eq!(r["value"].as_f64(), Some(0.0), "{r}");
+    assert_eq!(a1(&s).effects[0].param("mute").unwrap().value, ParamValue::Bool(false));
+}
+
+#[test]
+fn a_static_insert_write_clears_the_pending_touch_snapshot() {
+    let mut s = demo();
+    set_mode(&mut s, "A1", "Write");
+    s.execute("mixer.addInsert", json!({"strip": "A1", "effect": "surround_reverb"})).unwrap();
+    let id = a1(&s).id;
+    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+    s.execute("mixer.touch", json!({"strip": "A1", "lane": "fx.0.room_size", "value": -10.0, "time": sec(1.0)})).unwrap();
+    s.execute("mixer.release", json!({"strip": "A1", "lane": "fx.0.room_size", "time": sec(2.0)})).unwrap();
+    s.execute("mixer.touch", json!({"strip": "A1", "lane": "fx.0.room_size", "value": -20.0, "time": sec(3.0)})).unwrap();
+    s.execute("mixer.removeInsert", json!({"strip": "A1", "slot": 0})).unwrap();
+    s.execute("mixer.addInsert", json!({"strip": "A1", "effect": "convolution_reverb"})).unwrap();
+    s.execute("mixer.setInsert", json!({"strip": "A1", "slot": 0, "params": {"room_size": -6.0}})).unwrap();
+    s.execute("mixer.release", json!({"strip": "A1", "lane": "fx.0.room_size", "cancel": true, "time": sec(5.0)})).unwrap();
+    assert!(s.previews.live.get(id, "fx.0.room_size").is_none(), "the obsolete touch value was restored as a live hold");
+}
+
+/// A static write on a non-animatable lane clears the pending touch snapshot, so a later cancel
+/// cannot restore a value from before a replaced effect.
+#[test]
+fn a_static_write_clears_the_pending_touch_snapshot() {
+    let mut s = demo();
+    set_mode(&mut s, "A1", "Write");
+    s.execute("mixer.addInsert", json!({"strip": "A1", "effect": "surround_reverb"})).unwrap();
+    let id = a1(&s).id;
+    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+    s.execute("mixer.touch", json!({"strip": "A1", "lane": "fx.0.room_size", "value": -10.0, "time": sec(1.0)})).unwrap();
+    s.execute("mixer.release", json!({"strip": "A1", "lane": "fx.0.room_size", "time": sec(2.0)})).unwrap();
+    s.execute("mixer.touch", json!({"strip": "A1", "lane": "fx.0.room_size", "value": -20.0, "time": sec(3.0)})).unwrap();
+    // Replace the effect: room_size is now a non-animatable parameter at the same slot.
+    s.execute("mixer.removeInsert", json!({"strip": "A1", "slot": 0})).unwrap();
+    s.execute("mixer.addInsert", json!({"strip": "A1", "effect": "convolution_reverb"})).unwrap();
+    s.execute("mixer.setValue", json!({"strip": "A1", "lane": "fx.0.room_size", "value": -6.0, "time": sec(4.0)})).unwrap();
+    s.execute("mixer.release", json!({"strip": "A1", "lane": "fx.0.room_size", "cancel": true, "time": sec(5.0)})).unwrap();
+    assert!(s.previews.live.get(id, "fx.0.room_size").is_none(), "the obsolete touch value was restored as a live hold");
+}

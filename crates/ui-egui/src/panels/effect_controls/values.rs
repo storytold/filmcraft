@@ -42,6 +42,96 @@ pub(crate) enum ParamTarget {
     },
 }
 
+/// The DSP-sanitized choice index for direct audio mappings whose DSP clamps an out-of-range saved
+/// index to its last option instead of falling back to the project parameter's default.
+fn dsp_direct_choice(effect: &str, id: &str, value: u32) -> Option<u32> {
+    let dsp = match (effect, id) {
+        ("chorus_flanger", "mode") => "chorus_flanger",
+        ("convolution_reverb", "impulse") => "convolution_reverb",
+        ("parametric_eq", "hp_slope" | "lp_slope") => "parametric_eq_full",
+        ("notch", "width") => "notch_filter",
+        ("scientific_filter", "type" | "mode") => "scientific_filter",
+        ("fft_filter", "interp") => "fft_filter",
+        ("distortion", "curve") => "distortion",
+        ("guitar_suite", "dist_type" | "amp" | "filter") => "guitar_suite",
+        ("mastering", "exciter_mode") => "mastering",
+        ("vocal_enhancer", "mode") => "vocal_enhancer",
+        _ => return None,
+    };
+    let spec = filmcraft_audio_dsp::effect_info(dsp)?.params.iter().find(|p| p.id == id)?;
+    Some(spec.sanitize(value as f32) as u32)
+}
+
+/// The choice index to show: `value` when in bounds, else the default when in bounds, else the
+/// first choice. `default` is the parameter's default value. The radial wipe legacy renderer
+/// treats an out-of-range direction as its Centre full-turn fallback, so show Centre there.
+fn choice_selected(options: &[&str], value: u32, default: &ParamValue, effect: Option<&str>, id: &str) -> u32 {
+    if (value as usize) < options.len() {
+        value
+    } else if effect == Some("radial_wipe_legacy") && id == "direction" && options.len() > 4 {
+        4
+    } else if effect == Some("radial_wipe") && id == "style" {
+        // The renderer only treats Choice(1) as Iris; every other out-of-range value draws Corner Sweep.
+        0
+    } else if effect == Some("vr_color_gradients") && id == "point_count" && !options.is_empty() {
+        // The renderer clamps the saved index to the last gradient point.
+        options.len() as u32 - 1
+    } else if id == "antialias" && options.len() == 4 {
+        // Wipe and iris transitions clamp the saved index to High.
+        3
+    } else if let Some(effective) = match (effect, id) {
+        // Renderer clamp/fallback rules for out-of-range saved choices.
+        // Move and Spin's renderer treats an out-of-range easing as Linear.
+        (Some("move"), "easing") | (Some("spin"), "easing") => Some(0),
+        // Analog Delay's DSP clamps the mode to Analog.
+        (Some("analog_delay"), "mode") => Some(2),
+        (Some("auto_reframe"), "preset") => Some(2),
+        (Some("auto_reframe"), "aspect") => Some(4),
+        (Some("auto_align"), "horizontal") | (Some("auto_align"), "vertical") => Some(0),
+        (Some("video_limiter"), "compression") => Some(4),
+        (Some("video_limiter"), "axis") => Some(2),
+        (Some("bokeh_blur"), "shape") => Some(5),
+        (Some("turbulent_displace"), "pinning") | (Some("warp_stabilizer"), "framing") => Some(0),
+        (Some("turbulent_displace"), "displacement") => Some(8),
+        (Some("speech_enhance"), "tone") => Some(1),
+        (Some("metadata_burnin"), "time_format") => Some(3),
+        (Some("metadata_burnin"), "source") => Some(5),
+        (Some("metadata_burnin"), "alignment") => Some(6),
+        (Some("logo_cutout"), "background") => Some(2),
+        (Some("cell_pattern"), "pattern") => Some(7),
+        (Some("glint"), "rays") => Some(3),
+        (Some("simple_text"), "font") => Some(1),
+        (Some("stroke"), "position") => Some(2),
+        (Some("paint_bucket"), "selector") => Some(3),
+        (Some("checkerboard"), "mode") => Some(5),
+        (Some("split"), "orientation") | (Some("louver"), "orientation") => Some(1),
+        (Some("barn_doors"), "orientation") => Some(0),
+        (Some("cineon_converter"), "conversion") => Some(2),
+        _ => None,
+    } {
+        effective.min(options.len().saturating_sub(1) as u32)
+    } else if let Some(effective) = effect.and_then(|effect| dsp_direct_choice(effect, id, value)) {
+        // Direct audio effects hand the choice index to the DSP, which clamps it to its own last
+        // option; show that effective option without changing the saved value.
+        effective.min(options.len().saturating_sub(1) as u32)
+    } else {
+        match default {
+            ParamValue::Choice(d) if (*d as usize) < options.len() => *d,
+            _ => 0,
+        }
+    }
+}
+
+/// The label of an out-of-range saved choice that rendering does not map to a valid option, if
+/// this parameter shows one; `None` when the renderer's effective option is shown instead.
+fn invalid_choice_label(effect: Option<&str>, id: &str, value: u32) -> Option<String> {
+    match (effect, id) {
+        (Some("video_limiter"), "clip_level") => Some(format!("{} IRE (invalid)", 100u64 + u64::from(value))),
+        (Some("invert"), "channel") | (Some("lightning"), "mode") | (Some("lens_flare"), "lens_type") => Some(format!("{value} (invalid)")),
+        _ => None,
+    }
+}
+
 /// The value cell for `pd` showing `value`.
 pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarget, pd: &ParamDef, value: &ParamValue) {
     let effect = match target {
@@ -57,6 +147,15 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             })
         }
         ParamTarget::Transition { .. } => None,
+    };
+    let effect_name = match target {
+        ParamTarget::Effect { .. } => effect.as_ref().map(|(name, _)| name.clone()),
+        ParamTarget::Transition { id, .. } => app.session.active_sequence().and_then(|seq| {
+            seq.all_tracks()
+                .flat_map(|track| track.transitions.iter())
+                .find(|transition| transition.id == *id)
+                .map(|transition| transition.effect.effect.clone())
+        }),
     };
     let pkey = match target {
         ParamTarget::Effect { mask: Some(mask), .. } => format!("mask{mask}.{}", pd.id),
@@ -154,9 +253,18 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             }
         }
         (ParamKind::Choice(options), ParamValue::Choice(v)) => {
-            let entries: Vec<_> =
-                options.iter().enumerate().map(|(i, name)| Entry::new(i as u32, crate::i18n::t(name).to_owned()).key(format!("option.{i}"))).collect();
-            let events = Select::new(label, Bind::given(*v), &entries)
+            let invalid = (*v as usize) >= options.len() && invalid_choice_label(effect_name.as_deref(), pd.id, *v).is_some();
+            let selected = if invalid { *v } else { choice_selected(options, *v, &pd.default, effect_name.as_deref(), pd.id) };
+            let entries: Vec<_> = options
+                .iter()
+                .enumerate()
+                .map(|(i, name)| Entry::new(i as u32, crate::i18n::t(name).to_owned()).key(format!("option.{i}")))
+                .chain(invalid.then(|| {
+                    Entry::new(*v, invalid_choice_label(effect_name.as_deref(), pd.id, *v).unwrap_or_else(|| format!("{v} (invalid)")))
+                        .key(format!("option.{}", *v))
+                }))
+                .collect();
+            let events = Select::new(label, Bind::given(selected), &entries)
                 .look(craft::ui::pickers::SelectLook::Fitted)
                 .sizing(Sizing::Content)
                 // A small box, as production's, that stands inside the property row.

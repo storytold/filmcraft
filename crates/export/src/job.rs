@@ -134,11 +134,22 @@ fn render_batch(
     let frames: Vec<Frame> = (f..end)
         .into_par_iter()
         .map(|fi| {
-            let frame = pipe.frame_for_encoder(fi, sources, accepts_gpu);
-            if filmcraft_media::pending::take() {
+            // A deferral left by an earlier command on this thread is not this batch's; an
+            // enclosing frame's deferral comes back when this task ends.
+            let (frame, required, optional) = filmcraft_media::optional::isolate_deferred(|| {
+                let earlier_pending = filmcraft_media::pending::save();
+                let frame = pipe.frame_for_encoder(fi, sources, accepts_gpu);
+                let required = filmcraft_media::pending::take();
+                let optional = filmcraft_media::optional::take_deferred();
+                filmcraft_media::pending::restore(earlier_pending);
+                (frame, required, optional)
+            });
+            if required || optional {
                 pending.store(true, Ordering::Relaxed);
             }
-            if let (Some(prepare), Frame::Pixels(rgba, hdr)) = (prepare, &frame) {
+            if !(required || optional)
+                && let (Some(prepare), Frame::Pixels(rgba, hdr)) = (prepare, &frame)
+            {
                 let index = u64::try_from(fi - f0).unwrap_or(u64::MAX);
                 prepare(&EncoderFrame { width: pipe.w, height: pipe.h, rgba, hdr: pipe.float_frames.then_some(hdr.as_slice()), index });
             }
@@ -871,10 +882,19 @@ impl Exporter {
                 } else {
                     // A device failure can prevent readback too. The usual pipeline can still
                     // render the picture on the CPU. Don't encode a pending source as a blank.
-                    let pixels = self.pipe.cpu_frame(f, sources);
-                    if filmcraft_media::pending::take() {
+                    let earlier = filmcraft_media::pending::save();
+                    let _ = filmcraft_media::pending::take();
+                    let _ = filmcraft_media::optional::take_deferred();
+                    let (pixels, optional) = filmcraft_media::optional::isolate_deferred(|| {
+                        let pixels = self.pipe.cpu_frame(f, sources);
+                        let optional = filmcraft_media::optional::take_deferred();
+                        (pixels, optional)
+                    });
+                    let deferred = filmcraft_media::pending::take() || optional;
+                    if deferred {
                         return Err(ExportError::Encode("source not ready after GPU readback failed".into()));
                     }
+                    filmcraft_media::pending::restore(earlier);
                     pixels
                 }
             }
