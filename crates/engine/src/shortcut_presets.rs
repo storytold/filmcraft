@@ -274,6 +274,8 @@ pub const PREMIERE: &[Entry] = &[
 /// Premiere's panel-scoped default keys for the keyboard-only commands (M3.12). FilmCraft Default
 /// uses them as they are, and they are part of the "Premiere Pro Compatible" preset ([`premiere`]).
 pub const PREMIERE_PANEL: &[Entry] = &[
+    ("playhead.nextEdit", "Down", "Timeline"),
+    ("playhead.prevEdit", "Up", "Timeline"),
     ("timeline.nudgeLeft", "Cmd+Left", "Timeline"),
     ("timeline.nudgeRight", "Cmd+Right", "Timeline"),
     ("timeline.nudgeLeft5", "Cmd+Shift+Left", "Timeline"),
