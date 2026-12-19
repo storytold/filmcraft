@@ -947,10 +947,11 @@ fn media_properties_file(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_p(p, "path").ok_or_else(|| bad("file.mediaPropertiesFile", "need `path`"))?;
     let (src, deferred) = crate::media_pool::deferring(|| s.media.open_file(path, &*s.services));
     // A header still being fetched (the web build) is reported as such, with the pending flag left set:
-    // the caller runs the command again once the bytes are there.
-    let src = match src {
-        Err(_) if deferred => return Err(EngineError::Other(format!("{path}: {}", crate::media_pool::STILL_LOADING))),
-        other => other?,
+    // the caller runs the command again once the bytes are there. An open that succeeded while a
+    // required read was deferred is incomplete too (a timecode sample still loading).
+    let src = match (src, deferred) {
+        (Ok(_), true) | (Err(_), true) => return Err(EngineError::Other(format!("{path}: {}", crate::media_pool::STILL_LOADING))),
+        (src, false) => src?,
     };
     let name = std::path::Path::new(path).file_name().map(|x| x.to_string_lossy().to_string()).unwrap_or_default();
     Ok(info_json(&name, Some(path), src.info()))

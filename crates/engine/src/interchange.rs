@@ -159,14 +159,16 @@ pub fn import_with_owner(s: &mut Session, path: &str, bytes: &[u8], format: Form
             Ok(file) => {
                 // Only a file that won't open is offline: one whose identity is still loading (the
                 // browser) is linked all the same, its identity unknown until the file is next read.
-                let (r, deferred) = crate::media_pool::deferring(|| s.media.open_file_recorded(&file, &*s.services, crate::media_pool::Identify::IfReadable));
-                match r {
-                    Ok((src, record)) => Opened::File(src, record),
-                    Err(_) if deferred => {
+                // Opening that still deferred a required read (a timecode sample) is incomplete: keep
+                // the already opened files and retry once those bytes arrive.
+                match s.media.open_file_recorded_status(&file, &*s.services, crate::media_pool::Identify::IfReadable) {
+                    Ok((src, record, false)) => Opened::File(src, record),
+                    Ok((_, _, true)) | Err(_) if filmcraft_media::pending::is_set() => {
                         let preflight = s.interchange_preflight.get_or_insert_with(|| Preflight { epoch: s.document_epoch, entries: HashMap::new() });
                         preflight.entries.insert(owner_key, PreflightEntry { document: path.to_owned(), opened });
                         return Err(EngineError::Other(format!("{mpath}: {}", crate::media_pool::STILL_LOADING)));
                     }
+                    Ok(_) => Opened::Unopened,
                     Err(_) => Opened::Unopened,
                 }
             }

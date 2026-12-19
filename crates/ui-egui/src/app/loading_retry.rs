@@ -47,6 +47,9 @@ pub(crate) struct LoadingRetry {
     status: Option<String>,
     /// The loading error of the last attempt, the answer once the time is up.
     last_error: Option<String>,
+    /// For a command whose `Ok` result can still be partial: the next request parameters, if
+    /// another attempt is needed.
+    next: Option<Box<dyn Fn(&Value) -> Option<Value> + Send>>,
     then: Then,
 }
 
@@ -62,7 +65,7 @@ impl FilmcraftApp {
     /// by this run), it runs again on a later frame instead of reporting the error; `then` gets the
     /// final result. Other errors and successes reach `then` at once.
     pub fn execute_when_loaded(&mut self, command: &str, params: Value, then: impl FnOnce(&mut FilmcraftApp, Result<Value, String>) + Send + 'static) {
-        self.queue_loading(command, params, false, LOADING_RETRY_TIMEOUT, Box::new(then));
+        self.queue_loading(command, params, false, LOADING_RETRY_TIMEOUT, None, Box::new(then));
     }
 
     /// [`Self::execute_when_loaded`] for a command that names items of the open document: when another
@@ -73,7 +76,20 @@ impl FilmcraftApp {
         params: Value,
         then: impl FnOnce(&mut FilmcraftApp, Result<Value, String>) + Send + 'static,
     ) {
-        self.queue_loading(command, params, true, LOADING_RETRY_TIMEOUT, Box::new(then));
+        self.queue_loading(command, params, true, LOADING_RETRY_TIMEOUT, None, Box::new(then));
+    }
+
+    /// [`Self::execute_in_document_when_loaded`] for a command whose `Ok` result can still contain
+    /// partial rows to retry: `next` gets the result and returns the next request's parameters,
+    /// or `None` when the result is final.
+    pub(crate) fn execute_partial_in_document_when_loaded(
+        &mut self,
+        command: &str,
+        params: Value,
+        next: impl Fn(&Value) -> Option<Value> + Send + 'static,
+        then: impl FnOnce(&mut FilmcraftApp, Result<Value, String>) + Send + 'static,
+    ) {
+        self.queue_loading(command, params, true, LOADING_RETRY_TIMEOUT, Some(Box::new(next)), Box::new(then));
     }
 
     fn item_media_state(&self, id: u64) -> Option<ItemMediaState> {
@@ -87,7 +103,15 @@ impl FilmcraftApp {
         })
     }
 
-    fn queue_loading(&mut self, command: &str, params: Value, in_document: bool, timeout: Duration, then: Then) {
+    fn queue_loading(
+        &mut self,
+        command: &str,
+        params: Value,
+        in_document: bool,
+        timeout: Duration,
+        next: Option<Box<dyn Fn(&Value) -> Option<Value> + Send>>,
+        then: Then,
+    ) {
         let document = in_document.then_some(self.session.document_epoch);
         let media = if in_document { named_items(&params).into_iter().map(|id| (id, self.item_media_state(id))).collect() } else { Vec::new() };
         if in_document {
@@ -114,6 +138,7 @@ impl FilmcraftApp {
             media,
             status: None,
             last_error: None,
+            next,
             then,
         });
     }
@@ -167,6 +192,16 @@ impl FilmcraftApp {
                 retry.last_error = Some(e);
                 self.loading_retries.push(retry);
             }
+            Ok(v) => {
+                let next_params = retry.next.as_ref().and_then(|next| next(&v));
+                if let Some(next_params) = next_params {
+                    retry.params = next_params;
+                    retry.last_error = None;
+                    self.loading_retries.push(retry);
+                } else {
+                    self.answer_loading(retry, Ok(v));
+                }
+            }
             result => self.answer_loading(retry, result),
         }
     }
@@ -203,7 +238,11 @@ impl FilmcraftApp {
     /// Imports from the Media Browser, retrying deferred interchange imports on later frames.
     /// Completed paths in a multi-path request are kept; only paths whose error says their media
     /// is still loading are tried again.
-    pub(crate) fn import_media_browser(&mut self, params: Value) -> Result<Value, String> {
+    pub(crate) fn import_media_browser(&mut self, mut params: Value) -> Result<Value, String> {
+        // Capture a selection-backed request once: retries must import the same selection.
+        if params.get("paths").is_none() && params.get("path").is_none() {
+            params["paths"] = serde_json::json!(self.session.browser.selection);
+        }
         let earlier = filmcraft_media::pending::save();
         let result = self.session.execute("mediaBrowser.import", params.clone()).map_err(|e| e.to_string());
         let deferred = filmcraft_media::pending::take();
@@ -215,8 +254,8 @@ impl FilmcraftApp {
                 Ok(Value::Null)
             }
             Ok(v) => {
-                if let Some(next) = deferred_media_browser_paths(&params, &v) {
-                    let deadline = Instant::now() + LOADING_RETRY_TIMEOUT;
+                let deadline = Instant::now() + LOADING_RETRY_TIMEOUT;
+                for next in deferred_media_browser_paths(&params, &v).unwrap_or_default() {
                     self.retry_media_browser_paths(next, deadline);
                 }
                 Ok(v)
@@ -228,11 +267,10 @@ impl FilmcraftApp {
     fn retry_media_browser_paths(&mut self, params: Value, deadline: Instant) {
         self.execute_in_document_when_loaded("mediaBrowser.import", params.clone(), move |app, result| match result {
             Ok(v) => {
-                if let Some(next) = deferred_media_browser_paths(&params, &v) {
-                    if Instant::now() < deadline {
+                let next = deferred_media_browser_paths(&params, &v).unwrap_or_default();
+                if !next.is_empty() && Instant::now() < deadline {
+                    for next in next {
                         app.retry_media_browser_paths(next, deadline);
-                    } else if let Some(errors) = v["errors"].as_array().filter(|e| !e.is_empty()) {
-                        app.ui.status = errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
                     }
                 } else if let Some(errors) = v["errors"].as_array().filter(|e| !e.is_empty()) {
                     app.ui.status = errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
@@ -243,24 +281,43 @@ impl FilmcraftApp {
     }
 }
 
-/// The paths of a Media Browser import whose errors say their media is still loading, as a new
-/// request that keeps the other parameters.
-fn deferred_media_browser_paths(params: &Value, result: &Value) -> Option<Value> {
+/// The paths of a Media Browser import whose errors say their media is still loading, grouped by
+/// their destination bin as retry requests that keep the other parameters. Folder children retry
+/// into the bin that already holds their folder, without recreating the folder bins.
+fn deferred_media_browser_paths(params: &Value, result: &Value) -> Option<Vec<Value>> {
+    use std::collections::{BTreeMap, BTreeSet};
+
     let errors: Vec<&str> = result["errors"].as_array()?.iter().filter_map(Value::as_str).collect();
     let paths: Vec<&str> = params["paths"].as_array()?.iter().filter_map(Value::as_str).collect();
-    let failed: Vec<&str> = paths
-        .into_iter()
-        .filter(|path| {
-            let prefix = format!("{path}: ");
-            errors.iter().any(|e| e.starts_with(&prefix) && e.contains(filmcraft_engine::media_pool::STILL_LOADING))
-        })
-        .collect();
+    let folder_bins = result["folderBins"].as_object();
+    let base_bin = params["bin"].as_u64();
+    let mut failed: BTreeMap<Option<u64>, BTreeSet<String>> = BTreeMap::new();
+    for error in errors.iter().filter(|e| e.contains(filmcraft_engine::media_pool::STILL_LOADING)) {
+        if let Some(path) = paths.iter().copied().find(|path| error.starts_with(&format!("{path}: "))) {
+            failed.entry(base_bin).or_default().insert(path.to_owned());
+        } else if let Some(bins) = folder_bins
+            && let Some((path, bin)) = bins.iter().find_map(|(path, bin)| error.starts_with(&format!("{path}: ")).then_some((path, bin)))
+        {
+            let bin = bin.as_u64();
+            failed.entry(bin).or_default().insert(path.clone());
+        }
+    }
     if failed.is_empty() {
         return None;
     }
-    let mut next = params.clone();
-    next["paths"] = serde_json::json!(failed);
-    Some(next)
+    Some(
+        failed
+            .into_iter()
+            .map(|(bin, paths)| {
+                let mut next = params.clone();
+                next["paths"] = serde_json::json!(paths);
+                if let Some(bin) = bin {
+                    next["bin"] = serde_json::json!(bin);
+                }
+                next
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]

@@ -764,6 +764,48 @@ impl MediaPool {
         Ok((src, input.record(identify)?))
     }
 
+    /// [`Self::open_file_recorded`], also reporting whether opening the source itself deferred a
+    /// required read. A deferral of the optional identity read only is not reported: the source is
+    /// complete with its identity unknown.
+    pub(crate) fn open_file_recorded_status(
+        &self,
+        path: &str,
+        services: &dyn Services,
+        identify: Identify,
+    ) -> std::result::Result<(SharedSource, FileRecord, bool), MediaError> {
+        use filmcraft_media::pending;
+
+        let earlier = pending::save();
+        let input = match Input::open(path, services) {
+            Ok(input) => input,
+            Err(e) => {
+                if !pending::is_set() {
+                    pending::restore(earlier);
+                }
+                return Err(e);
+            }
+        };
+        let (src, opening_deferred) = deferring(|| self.open_input(path, input.clone()));
+        let src = match src {
+            Ok(src) => src,
+            Err(e) => {
+                if !opening_deferred {
+                    pending::restore(earlier);
+                }
+                return Err(e);
+            }
+        };
+        let opening = opening_deferred.then(pending::save);
+        let record = input.record(identify);
+        let _identity_deferred = pending::take();
+        if let Some(opening) = opening {
+            pending::restore(opening);
+        } else {
+            pending::restore(earlier);
+        }
+        Ok((src, record?, opening_deferred))
+    }
+
     /// Open `input`, the file `path` as the host gives it.
     pub(crate) fn open_input(&self, path: &str, input: Input) -> Result<SharedSource, MediaError> {
         match input.bytes {

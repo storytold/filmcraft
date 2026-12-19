@@ -36,6 +36,53 @@ fn mb(b: u64) -> String {
     if b >= 1 << 30 { format!("{:.2} GB", b as f64 / (1u64 << 30) as f64) } else { format!("{:.1} MB", b as f64 / (1u64 << 20) as f64) }
 }
 
+/// Run a partial proxy attachment, retrying only its deferred rows while keeping the attached,
+/// skipped and unused results of earlier attempts for the final report.
+fn attach_proxies_when_loaded(app: &mut FilmcraftApp, ctx: egui::Context, params: Value, total: usize, deadline: web_time::Instant) {
+    let accumulated: Arc<Mutex<(Vec<Value>, Vec<Value>, Vec<Value>)>> = Arc::new(Mutex::new((Vec::new(), Vec::new(), Vec::new())));
+    let next_accumulated = Arc::clone(&accumulated);
+    let base = params.clone();
+    let next = move |report: &Value| {
+        let deferred = report["deferred"].as_array()?.clone();
+        if deferred.is_empty() || web_time::Instant::now() >= deadline {
+            return None;
+        }
+        let mut acc = next_accumulated.lock().unwrap_or_else(PoisonError::into_inner);
+        acc.0.extend(report["attached"].as_array().cloned().unwrap_or_default());
+        acc.1.extend(report["skipped"].as_array().cloned().unwrap_or_default());
+        acc.2.extend(report["unused"].as_array().cloned().unwrap_or_default());
+        let mut next = base.clone();
+        next["items"] = json!(deferred.iter().filter_map(|d| d["item"].as_u64()).collect::<Vec<_>>());
+        next["paths"] = json!(deferred.iter().filter_map(|d| d["path"].as_str()).collect::<Vec<_>>());
+        Some(next)
+    };
+    app.execute_partial_in_document_when_loaded("media.attachProxies", params, next, move |app, r| {
+        let (mut attached, mut skipped, mut unused) = {
+            let mut acc = accumulated.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut *acc)
+        };
+        match r {
+            Ok(report) => {
+                attached.extend(report["attached"].as_array().cloned().unwrap_or_default());
+                skipped.extend(report["skipped"].as_array().cloned().unwrap_or_default());
+                unused.extend(report["unused"].as_array().cloned().unwrap_or_default());
+                skipped.extend(report["deferred"].as_array().cloned().unwrap_or_default());
+                let result = Ok(json!({"attached": attached, "skipped": skipped, "unused": unused}));
+                super::info_dialogs::proxy_results(app, &ctx, total, result);
+            }
+            Err(e) => {
+                if attached.is_empty() && skipped.is_empty() {
+                    super::info_dialogs::proxy_results(app, &ctx, total, Err(e));
+                } else {
+                    skipped.push(json!({"source": "", "reason": e}));
+                    let result = Ok(json!({"attached": attached, "skipped": skipped, "unused": unused}));
+                    super::info_dialogs::proxy_results(app, &ctx, total, result);
+                }
+            }
+        }
+    });
+}
+
 /// The selected items that are file media, the ones a proxy can be attached to.
 fn file_clips(app: &FilmcraftApp) -> Vec<u64> {
     let project = &app.session.project;
@@ -145,9 +192,13 @@ pub fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, params: &Val
                         let total = items.len();
                         let params = json!({"items": items, "paths": paths, "byName": true, "partial": true});
                         let results_ctx = ctx.clone();
-                        app.execute_in_document_when_loaded("media.attachProxies", params, move |app, r| {
-                            super::info_dialogs::proxy_results(app, &results_ctx, total, r);
-                        });
+                        attach_proxies_when_loaded(
+                            app,
+                            results_ctx,
+                            params,
+                            total,
+                            web_time::Instant::now() + crate::app::loading_retry::LOADING_RETRY_TIMEOUT,
+                        );
                     }
                     // a failure's own message is already in the status bar (`finish_pick`)
                     Picked::Cancelled | Picked::Failed(_) | Picked::Unavailable(_) => {}

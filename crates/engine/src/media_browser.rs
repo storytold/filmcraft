@@ -655,16 +655,25 @@ fn import_into(s: &mut Session, files: &[String], bin: Option<u64>, out: &mut se
 
 /// Import a folder as a bin named after it, in `parent`: its files go into the bin, each
 /// sub-folder becomes a bin inside it (Premiere's Media Browser keeps the folder structure).
-fn import_folder(s: &mut Session, folder: &Folder, parent: Option<u64>, out: &mut serde_json::Map<String, Value>) -> Result<()> {
+fn import_folder(
+    s: &mut Session,
+    folder: &Folder,
+    parent: Option<u64>,
+    out: &mut serde_json::Map<String, Value>,
+    folder_bins: &mut serde_json::Map<String, Value>,
+) -> Result<()> {
     let name = folder.name.clone();
     let bin = s.edit("New Bin", |pr, _| Ok(pr.add_bin(&name, parent.map(filmcraft_project::BinId))))?;
     merge_import(out, json!({"bins": [bin.0]}));
     if !folder.files.is_empty() {
+        for file in &folder.files {
+            folder_bins.insert(file.clone(), json!(bin.0));
+        }
         import_into(s, &folder.files, Some(bin.0), out);
     }
     // recursion as deep as the walk went, which is bounded
     for sub in &folder.subs {
-        import_folder(s, sub, Some(bin.0), out)?;
+        import_folder(s, sub, Some(bin.0), out, folder_bins)?;
     }
     Ok(())
 }
@@ -766,8 +775,12 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         if !files.is_empty() {
             import_into(s, &files, bin, &mut out);
         }
+        let mut folder_bins = serde_json::Map::new();
         for f in &folders {
-            import_folder(s, f, bin, &mut out)?;
+            import_folder(s, f, bin, &mut out, &mut folder_bins)?;
+        }
+        if !folder_bins.is_empty() {
+            out.insert("folderBins".into(), Value::Object(folder_bins));
         }
         Ok(Value::Object(out))
     })
