@@ -7,6 +7,11 @@ use super::{
 };
 use filmcraft_project::marked_end;
 
+/// Whether [`ImageExporter`] handles a format: still image sequences and GIF animations.
+pub fn image_stepped(format: Format) -> bool {
+    format.is_image_sequence() || format == Format::Gif
+}
+
 /// The range to export (settings → In/Out → whole sequence).
 pub fn export_range(project: &Project, seq: ItemId, settings: &ExportSettings) -> Result<TimeRange> {
     let q = project.sequence(seq).ok_or(ExportError::NoSequence)?;
@@ -357,6 +362,199 @@ fn rollback_owned(written: &[String]) -> Vec<String> {
     written.to_vec()
 }
 
+/// Render the still/GIF frames `[f, end)` for one batch, isolating the per-thread pending flag.
+/// A deferred frame leaves the batch to be rendered again by the next call.
+fn render_still_frames(pipe: &pipeline::Pipeline, f: i64, end: i64, sources: &dyn SourceProvider) -> (Vec<Vec<u8>>, bool) {
+    let deferred = std::sync::atomic::AtomicBool::new(false);
+    let frames: Vec<Vec<u8>> = (f..end)
+        .into_par_iter()
+        .map(|fi| {
+            let earlier_pending = filmcraft_media::pending::save();
+            let earlier_optional = filmcraft_media::optional::save();
+            let rgba = pipe.frame(fi, sources).0;
+            let required = filmcraft_media::pending::take();
+            let optional = filmcraft_media::optional::take_deferred();
+            filmcraft_media::pending::restore(earlier_pending);
+            filmcraft_media::optional::restore(earlier_optional);
+            if required || optional {
+                deferred.store(true, Ordering::Relaxed);
+            }
+            rgba
+        })
+        .collect();
+    (frames, deferred.load(Ordering::Relaxed))
+}
+
+/// A still image sequence or GIF export advanced one batch at a time. The pipeline and its
+/// decoders stay open while media loads: a deferred batch is rendered again on the next step,
+/// instead of restarting the export from a cold decoder.
+pub struct ImageExporter {
+    pipe: pipeline::Pipeline,
+    settings: ExportSettings,
+    f0: i64,
+    f1: i64,
+    next: i64,
+    batch: i64,
+    count: u64,
+    w: u32,
+    h: u32,
+    gif_buf: SharedBuf,
+    gif: Option<image::codecs::gif::GifEncoder<SharedBuf>>,
+    stager: StillStager,
+    written_paths: Vec<String>,
+    t0: web_time::Instant,
+}
+
+impl ImageExporter {
+    /// Set up a still sequence or GIF export; sets `progress.total`.
+    pub fn new(project: Arc<Project>, seq: ItemId, settings: &ExportSettings, progress: &Progress) -> Result<Self> {
+        if !image_stepped(settings.format) {
+            return Err(ExportError::Unsupported(format!("{} is not a still or GIF export", settings.format.label())));
+        }
+        settings.validate()?;
+        let range = export_range(&project, seq, settings)?;
+        let pipe = pipeline::Pipeline::new(project, seq, settings, false)?;
+        let batch = pipe.render_batch_limit(rayon::current_num_threads().clamp(2, 16) as i64);
+        let (f0, f1) = frame_span(pipe.rate, range);
+        let count = (f1 - f0) as u64;
+        let (w, h) = (pipe.w, pipe.h);
+        if !settings.part_of_batch {
+            progress.total.store(count, Ordering::Relaxed);
+            progress.set_status(format!("Exporting {count} frames ({})", settings.format.label()));
+        }
+        let gif_buf = SharedBuf::default();
+        let gif = if settings.format == Format::Gif {
+            let mut enc = image::codecs::gif::GifEncoder::new_with_speed(gif_buf.clone(), 10);
+            enc.set_repeat(image::codecs::gif::Repeat::Infinite).map_err(|e| ExportError::Encode(e.to_string()))?;
+            Some(enc)
+        } else {
+            None
+        };
+        Ok(Self {
+            pipe,
+            settings: settings.clone(),
+            f0,
+            f1,
+            next: f0,
+            batch,
+            count,
+            w,
+            h,
+            gif_buf,
+            gif,
+            stager: StillStager::new(),
+            written_paths: Vec::new(),
+            t0: web_time::Instant::now(),
+        })
+    }
+
+    /// Render, encode and stage the next batch (or finish the output).
+    pub fn set_batch(&mut self, n: i64) {
+        self.batch = self.pipe.render_batch_limit(n.max(1));
+    }
+
+    pub fn step(&mut self, sources: &dyn SourceProvider, progress: &Progress) -> Result<Step> {
+        if progress.cancel.load(Ordering::Relaxed) {
+            return Err(ExportError::Cancelled);
+        }
+        if self.next < self.f1 {
+            let f = self.next;
+            let end = (f + self.batch).min(self.f1);
+            let (frames, deferred) = render_still_frames(&self.pipe, f, end, sources);
+            if deferred {
+                return Ok(Step::Pending);
+            }
+            if let Some(enc) = self.gif.as_mut() {
+                for (fi, mut rgba) in (f..end).zip(frames) {
+                    // GIF89a has one transparent palette index, not partial alpha. Decide
+                    // coverage before quantization and keep the straight colour of visible pixels.
+                    if self.settings.keeps_alpha() {
+                        for px in rgba.as_chunks_mut::<4>().0 {
+                            if px[3] < 128 {
+                                *px = [0; 4];
+                            } else {
+                                px[3] = 255;
+                            }
+                        }
+                    }
+                    let img = image::RgbaImage::from_raw(self.w, self.h, rgba).ok_or_else(|| ExportError::Encode("frame".into()))?;
+                    let delay = image::Delay::from_numer_denom_ms(u32::from(gif_delay_cs(self.pipe.rate, fi - self.f0)) * 10, 1);
+                    enc.encode_frame(image::Frame::from_parts(img, 0, 0, delay)).map_err(|e| ExportError::Encode(e.to_string()))?;
+                }
+            } else {
+                let settings = &self.settings;
+                let (f0, w, h, count) = (self.f0, self.w, self.h, self.count);
+                let encoded: Vec<Result<(String, Vec<u8>)>> = frames
+                    .into_par_iter()
+                    .enumerate()
+                    .map(|(i, rgba)| {
+                        let fi = f + i as i64;
+                        let path = pcm::image_sequence_path(&settings.path, (fi - f0) as u64, count);
+                        let data = encode_still_with(settings.format, rgba, w, h, settings.alpha, settings.quality, settings.exr_compression)?;
+                        Ok((path, data))
+                    })
+                    .collect();
+                let mut first_error = None;
+                for r in encoded {
+                    match r {
+                        Ok((path, data)) => self.stager.stage(&self.settings, path, data)?,
+                        Err(e) => {
+                            if first_error.is_none() {
+                                first_error = Some(e);
+                            }
+                        }
+                    }
+                }
+                if let Some(e) = first_error {
+                    return Err(e);
+                }
+            }
+            progress.done.fetch_add((end - f) as u64, Ordering::Relaxed);
+            self.next = end;
+            return Ok(Step::Progress);
+        }
+        let cancelled = || progress.cancel.load(Ordering::Relaxed);
+        let gif = self.gif.take();
+        let result = if let Some(enc) = gif {
+            let buf = self.gif_buf.clone();
+            drop(enc);
+            let data = std::mem::take(&mut *buf.0.lock().unwrap_or_else(PoisonError::into_inner));
+            write_output(&self.settings, &self.settings.path, data)
+        } else {
+            let Self { settings, stager, written_paths, .. } = self;
+            stager.publish(settings, &cancelled, written_paths)
+        };
+        let bytes = match result {
+            Ok(v) => v,
+            Err(e) => {
+                if self.settings.sink.is_none() && self.settings.exclusive_output {
+                    let left = rollback_owned(&self.written_paths);
+                    if !left.is_empty() {
+                        let note = format!("left published files in place: {}", left.join(", "));
+                        if matches!(e, ExportError::Cancelled) {
+                            progress.warnings.lock().unwrap_or_else(PoisonError::into_inner).push(note);
+                            return Err(e);
+                        }
+                        return Err(ExportError::Io(format!("{e}; {note}")));
+                    }
+                }
+                return Err(e);
+            }
+        };
+        let secs = self.t0.elapsed().as_secs_f64();
+        if !self.settings.part_of_batch {
+            progress.finished.store(true, Ordering::Relaxed);
+            progress.set_status(format!("Done in {secs:.1}s"));
+        }
+        let path = if self.settings.format.is_image_sequence() && self.count > 0 {
+            pcm::image_sequence_path(&self.settings.path, 0, self.count)
+        } else {
+            self.settings.path.clone()
+        };
+        Ok(Step::Done(Report { path, frames: self.count, seconds: secs, bytes, render_fps: self.count as f64 / secs.max(1e-6), ..Default::default() }))
+    }
+}
+
 /// [`export`] on the threads it is called from.
 fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, sources: &dyn SourceProvider, progress: &Progress) -> Result<Report> {
     settings.validate()?;
@@ -367,6 +565,17 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 Step::Progress => {}
                 Step::Done(r) => return Ok(r),
                 // only asynchronous (web) sources defer; a blocking export cannot wait for them
+                Step::Pending => return Err(ExportError::Io("media data is still loading; run the export as a stepped job".into())),
+            }
+        }
+    }
+    if image_stepped(settings.format) {
+        let mut ex = ImageExporter::new(project.clone(), seq, settings, progress)?;
+        loop {
+            match ex.step(sources, progress)? {
+                Step::Progress => {}
+                Step::Done(r) => return Ok(r),
+                // only asynchronous (web) sources defer; the browser runs this export stepped
                 Step::Pending => return Err(ExportError::Io("media data is still loading; run the export as a stepped job".into())),
             }
         }
@@ -442,131 +651,6 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
                 progress.done.store(1, Ordering::Relaxed);
             }
             (n, frames)
-        }
-        f if f.is_image_sequence() || f == Format::Gif => {
-            let mut written_paths: Vec<String> = Vec::new();
-            let result = (|| -> Result<(u64, u64)> {
-                let pipe = pipeline::Pipeline::new(project.clone(), seq, settings, false)?;
-                let batch = pipe.render_batch_limit(batch);
-                let (f0, f1) = frame_span(pipe.rate, range);
-                let count = (f1 - f0) as u64;
-                let (w, h) = (pipe.w, pipe.h);
-                if !settings.part_of_batch {
-                    progress.total.store(count, Ordering::Relaxed);
-                    progress.set_status(format!("Exporting {count} frames ({})", settings.format.label()));
-                }
-                let gif_buf = SharedBuf::default();
-                let mut gif = if settings.format == Format::Gif {
-                    let mut enc = image::codecs::gif::GifEncoder::new_with_speed(gif_buf.clone(), 10);
-                    enc.set_repeat(image::codecs::gif::Repeat::Infinite).map_err(|e| ExportError::Encode(e.to_string()))?;
-                    Some(enc)
-                } else {
-                    None
-                };
-                let mut stager = StillStager::new();
-                let mut f = f0;
-                while f < f1 {
-                    if cancelled() {
-                        return Err(ExportError::Cancelled);
-                    }
-                    let end = (f + batch).min(f1);
-                    let deferred = std::sync::atomic::AtomicBool::new(false);
-                    let render = |fi: i64| {
-                        let earlier_pending = filmcraft_media::pending::save();
-                        let earlier_optional = filmcraft_media::optional::save();
-                        let rgba = pipe.frame(fi, sources).0;
-                        let required = filmcraft_media::pending::take();
-                        let optional = filmcraft_media::optional::take_deferred();
-                        filmcraft_media::pending::restore(earlier_pending);
-                        filmcraft_media::optional::restore(earlier_optional);
-                        if required || optional {
-                            deferred.store(true, Ordering::Relaxed);
-                        }
-                        rgba
-                    };
-                    if let Some(enc) = gif.as_mut() {
-                        let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(&render).collect();
-                        if deferred.load(Ordering::Relaxed) {
-                            return Err(ExportError::Io("media data is still loading; retry the export once it has loaded".into()));
-                        }
-                        for (fi, mut rgba) in (f..end).zip(frames) {
-                            // GIF89a has one transparent palette index, not partial alpha. Decide
-                            // coverage before quantization and keep the straight colour of visible pixels.
-                            if settings.keeps_alpha() {
-                                for px in rgba.as_chunks_mut::<4>().0 {
-                                    if px[3] < 128 {
-                                        *px = [0; 4];
-                                    } else {
-                                        px[3] = 255;
-                                    }
-                                }
-                            }
-                            let img = image::RgbaImage::from_raw(w, h, rgba).ok_or_else(|| ExportError::Encode("frame".into()))?;
-                            let delay = image::Delay::from_numer_denom_ms(u32::from(gif_delay_cs(pipe.rate, fi - f0)) * 10, 1);
-                            enc.encode_frame(image::Frame::from_parts(img, 0, 0, delay)).map_err(|e| ExportError::Encode(e.to_string()))?;
-                        }
-                    } else {
-                        let frames: Vec<Vec<u8>> = (f..end).into_par_iter().map(render).collect();
-                        if deferred.load(Ordering::Relaxed) {
-                            return Err(ExportError::Io("media data is still loading; retry the export once it has loaded".into()));
-                        }
-                        let encoded: Vec<Result<(String, Vec<u8>)>> = frames
-                            .into_par_iter()
-                            .enumerate()
-                            .map(|(i, rgba)| {
-                                let fi = f + i as i64;
-                                let path = pcm::image_sequence_path(&settings.path, (fi - f0) as u64, count);
-                                let data = encode_still_with(settings.format, rgba, w, h, settings.alpha, settings.quality, settings.exr_compression)?;
-                                Ok((path, data))
-                            })
-                            .collect();
-                        let mut first_error = None;
-                        for r in encoded {
-                            match r {
-                                Ok((path, data)) => stager.stage(settings, path, data)?,
-                                Err(e) => {
-                                    if first_error.is_none() {
-                                        first_error = Some(e);
-                                    }
-                                }
-                            }
-                        }
-                        if let Some(e) = first_error {
-                            return Err(e);
-                        }
-                    }
-                    progress.done.fetch_add((end - f) as u64, Ordering::Relaxed);
-                    f = end;
-                }
-                let total = if let Some(enc) = gif {
-                    let buf = gif_buf.clone();
-                    drop(enc);
-                    let data = std::mem::take(&mut *buf.0.lock().unwrap_or_else(PoisonError::into_inner));
-                    write_output(settings, &settings.path, data)?
-                } else {
-                    // Publish the stills only once every frame is ready, so a deferred retry
-                    // starts with no files written (including through an output sink).
-                    stager.publish(settings, &cancelled, &mut written_paths)?
-                };
-                Ok((total, count))
-            })();
-            match result {
-                Ok(v) => v,
-                Err(e) => {
-                    if settings.sink.is_none() && settings.exclusive_output {
-                        let left = rollback_owned(&written_paths);
-                        if !left.is_empty() {
-                            let note = format!("left published files in place: {}", left.join(", "));
-                            if matches!(e, ExportError::Cancelled) {
-                                progress.warnings.lock().unwrap_or_else(PoisonError::into_inner).push(note);
-                                return Err(e);
-                            }
-                            return Err(ExportError::Io(format!("{e}; {note}")));
-                        }
-                    }
-                    return Err(e);
-                }
-            }
         }
         _ => {
             // Handled by the stepped exporter above; reaching here would be a dispatch bug.

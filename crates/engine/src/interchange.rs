@@ -29,7 +29,7 @@ fn report_json(r: &filmcraft_interchange::Report) -> Vec<String> {
 /// What opening one of a document's media files came to, before the import changes anything.
 #[derive(Clone)]
 enum Opened {
-    File(filmcraft_media::SharedSource, filmcraft_project::FileRecord),
+    File(filmcraft_media::SharedSource, filmcraft_project::FileRecord, Option<String>),
     /// The stored path can't be followed to a file (why).
     NotFollowed(String),
     Unopened,
@@ -62,13 +62,17 @@ fn is_file_media(item: &filmcraft_project::ProjectItem) -> bool {
 }
 
 /// Whether the retained `Opened::File` of `mpath` still describes the file the document now
-/// points to. A host that gives the file's stamp can prove it unchanged without reading any
-/// content again, so a cache holding one header at a time still lets the import finish. Without
-/// a stamp, compare the file's identity; a read still loading leaves the source to be reopened.
-fn retained_file_unchanged(s: &Session, mpath: &str, document: &str, record: &filmcraft_project::FileRecord) -> bool {
+/// points to. A host that gives the file's registration token can prove it is the same file
+/// without reading any content again, so a cache holding one header at a time still lets the
+/// import finish. Otherwise a host that gives the file's stamp can prove it unchanged; without
+/// either, compare the file's identity, and a read still loading leaves the source to be reopened.
+fn retained_file_unchanged(s: &Session, mpath: &str, document: &str, record: &filmcraft_project::FileRecord, token: Option<&str>) -> bool {
     let Ok(current) = s.media.follow_in_document(mpath, document) else { return false };
     if current != record.file {
         return false;
+    }
+    if let Some(then) = token {
+        return matches!(s.services.file_token(&current), Ok(Some(now)) if now == then);
     }
     if let (Ok(Some(stamp)), Some(then)) = (s.services.file_stamp(&current), record.stamp) {
         return stamp == then;
@@ -211,7 +215,7 @@ pub(crate) fn prepare_import(s: &mut Session, path: &str, bytes: &[u8], format: 
     }
     for mpath in paths {
         let keep = match opened.get(&mpath) {
-            Some(Opened::File(_, record)) => retained_file_unchanged(s, &mpath, path, record),
+            Some(Opened::File(_, record, token)) => retained_file_unchanged(s, &mpath, path, record, token.as_deref()),
             Some(_) => true,
             None => false,
         };
@@ -225,7 +229,10 @@ pub(crate) fn prepare_import(s: &mut Session, path: &str, bytes: &[u8], format: 
                 // browser) is linked all the same, its identity unknown until the file is next read.
                 let (r, deferred) = crate::media_pool::deferring(|| s.media.open_file_recorded(&file, &*s.services, crate::media_pool::Identify::IfReadable));
                 match r {
-                    Ok((src, record)) => Opened::File(src, record),
+                    Ok((src, record)) => {
+                        let token = s.services.file_token(&file).ok().flatten();
+                        Opened::File(src, record, token)
+                    }
                     Err(_) if deferred => {
                         let preflight = s.interchange_preflight.get_or_insert_with(|| Preflight { epoch: s.document_epoch, entries: HashMap::new() });
                         preflight.entries.insert(preflight_key, opened);
@@ -281,7 +288,8 @@ fn import_prepared_into(s: &mut Session, path: &str, prepared: PreparedImport, b
         s.media.add_stored_paths(std::iter::once(written_path.clone()), Some(path));
         match s.media.open_file_recorded(&written_path, &*s.services, crate::media_pool::Identify::IfReadable) {
             Ok((src, record)) => {
-                opened.insert(written_path, Opened::File(src, record));
+                let token = s.services.file_token(&written_path).ok().flatten();
+                opened.insert(written_path, Opened::File(src, record, token));
             }
             Err(e) => {
                 log::warn!("{written_path} is not opened: {e}");
@@ -318,7 +326,7 @@ fn import_prepared_into(s: &mut Session, path: &str, prepared: PreparedImport, b
         // import does (only the container index is read now, not the whole file: #461).
         for (id, mpath) in new_media {
             let (src, record) = match opened.get(&mpath) {
-                Some(Opened::File(src, record)) => (src.clone(), record.clone()),
+                Some(Opened::File(src, record, _)) => (src.clone(), record.clone()),
                 Some(Opened::NotFollowed(why)) => {
                     log::warn!("{mpath} is not opened: {why}");
                     offline.push(mpath);

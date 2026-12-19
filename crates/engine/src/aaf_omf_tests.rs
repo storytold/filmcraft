@@ -241,6 +241,80 @@ fn an_import_keeps_the_files_it_opened_while_another_loads() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A host like the browser: no file modification stamp, only a stable registration token, and a
+/// cache holding one file's header at a time. Retained files must compare the token, or every
+/// attempt reopens the files and the eviction never lets the import through.
+struct StampLess(Arc<std::sync::Mutex<Option<String>>>);
+
+impl crate::Services for StampLess {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        crate::FsServices.read_file(path)
+    }
+    fn write_file(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        crate::FsServices.write_file(path, data)
+    }
+    fn write_file_new(&self, path: &str, data: &[u8]) -> std::io::Result<()> {
+        crate::FsServices.write_file_new(path, data)
+    }
+    fn file_stamp(&self, _path: &str) -> std::io::Result<Option<filmcraft_project::FileStamp>> {
+        Ok(None)
+    }
+    fn file_token(&self, path: &str) -> std::io::Result<Option<String>> {
+        Ok(Some(path.to_owned()))
+    }
+    fn reader(&self, path: &str) -> Option<std::io::Result<filmcraft_media::SharedReader>> {
+        let opened = crate::FsServices.reader(path)?;
+        let cache = path.ends_with(".mov").then(|| (self.0.clone(), path.to_owned()));
+        Some(opened.map(|r| Arc::new(StampLessReader(r, cache)) as filmcraft_media::SharedReader))
+    }
+}
+
+struct StampLessReader(filmcraft_media::SharedReader, Option<(Arc<std::sync::Mutex<Option<String>>>, String)>);
+
+impl filmcraft_media::ByteReader for StampLessReader {
+    fn len(&self) -> u64 {
+        self.0.len()
+    }
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+        if let Some((resident, path)) = &self.1 {
+            let mut resident = resident.lock().unwrap();
+            if resident.as_deref() != Some(path) {
+                *resident = Some(path.clone());
+                return Err(filmcraft_media::pending::would_block());
+            }
+        }
+        self.0.read_at(offset, buf)
+    }
+    fn modified(&self) -> Option<std::time::SystemTime> {
+        None
+    }
+}
+
+#[test]
+fn a_token_only_host_keeps_the_files_it_opened_while_another_loads() {
+    let (mut s, _items, seq, dir) = setup("preflight-token-kept");
+    let path = dir.join("linked.aaf");
+    s.execute("file.exportAaf", json!({"path": path.to_string_lossy(), "audio": "linked", "sequence": seq.0})).unwrap();
+    s.services = Arc::new(StampLess(Arc::default()));
+
+    let mut done = None;
+    for attempt in 1..=6 {
+        let _ = filmcraft_media::pending::take();
+        match s.execute("file.import", json!({"paths": [path.to_string_lossy()]})) {
+            Ok(v) => {
+                done = Some((attempt, v));
+                break;
+            }
+            Err(e) => assert!(e.to_string().contains("still loading"), "{e}"),
+        }
+    }
+    let (attempt, result) = done.expect("the import goes through with only registration tokens");
+    assert_eq!(attempt, 3, "one file per attempt, none read twice");
+    assert_eq!(result["documents"][0]["linkedMedia"], 2, "{result}");
+    assert!(s.interchange_preflight.is_none(), "nothing is kept once the import is done");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn aaf_separate_aiff_breakout_and_linked() {
     let (mut s, items, seq, dir) = setup("aaf-separate");

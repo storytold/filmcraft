@@ -867,7 +867,7 @@ impl MediaSource for MkvSource {
         let t = req.time.max(Tick::ZERO);
         let rate = self.info.video.as_ref().map(|v| v.frame_rate).unwrap_or_default();
         let target = from_tick(&self.file.tracks[ti], rate, t, self.snap);
-        self.video.has_cached(&MkvVideo { src: self, track: ti }, target)
+        filmcraft_media::optional::read(|| self.video.has_cached(&MkvVideo { src: self, track: ti }, target))
     }
 
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer, MediaError> {

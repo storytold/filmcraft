@@ -484,6 +484,14 @@ impl Services for WebServices {
         Self::entry_reader(path).map(|r| r.len())
     }
 
+    fn file_token(&self, path: &str) -> io::Result<Option<String>> {
+        FS.with(|fs| match fs.borrow().entries.get(path) {
+            Some(Entry::Blob { id, .. }) => Ok(Some(id.to_string())),
+            Some(Entry::Mem(_)) => Ok(None),
+            None => Err(not_found(path)),
+        })
+    }
+
     fn read_range(&self, path: &str, offset: u64, len: usize) -> io::Result<Vec<u8>> {
         filmcraft_media::reader::read_range(&*Self::entry_reader(path)?, offset, len)
     }

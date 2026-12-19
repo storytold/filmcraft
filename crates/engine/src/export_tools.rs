@@ -660,10 +660,17 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
     let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let offline = s.export_offline.entry(id).or_default().clone();
-    if cfg!(target_arch = "wasm32") && !wait && filmcraft_export::stepped(format) {
+    if cfg!(target_arch = "wasm32") && !wait && (filmcraft_export::stepped(format) || filmcraft_export::image_stepped(format)) {
         // No threads: the host advances the export between UI frames (`Session::pump_jobs`).
-        let mut exporter = filmcraft_export::Exporter::new(project, seq, &settings, &prog).map_err(|e| EngineError::Other(e.to_string()))?;
-        exporter.set_batch(1);
+        let exporter = if filmcraft_export::image_stepped(format) {
+            let mut exporter = filmcraft_export::ImageExporter::new(project, seq, &settings, &prog).map_err(|e| EngineError::Other(e.to_string()))?;
+            exporter.set_batch(1);
+            crate::SteppedExporter::Images(exporter)
+        } else {
+            let mut exporter = filmcraft_export::Exporter::new(project, seq, &settings, &prog).map_err(|e| EngineError::Other(e.to_string()))?;
+            exporter.set_batch(1);
+            crate::SteppedExporter::Video(exporter)
+        };
         s.jobs.push(job);
         s.stepped.push(crate::SteppedJob { job: id, exporter, provider, progress: prog, result: res });
         return Ok(id);

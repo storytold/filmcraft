@@ -2625,6 +2625,7 @@ fn build() -> Vec<CommandSpec> {
                             errors: Vec::new(),
                             installed: false,
                             completed: false,
+                            snapshot: Value::Null,
                         },
                     );
                 }
@@ -2669,22 +2670,25 @@ fn build() -> Vec<CommandSpec> {
                                 errors,
                                 installed: true,
                                 completed: false,
+                                snapshot: snapshot.clone(),
                             },
                         );
                     }
                 } else if let Some(attempt) = attempt.as_ref() {
+                    snapshot = attempt.snapshot.clone();
                     replace =
                         Some(ReplaceImport { prepared: std::collections::HashMap::new(), failed: attempt.failed.clone(), errors: attempt.errors.clone() });
                 }
             }
             let label = import_label(&paths);
-            let mut out = s.one_undo_step(&label, |s| import_paths(s, p, paths, bin, image_sequence_rate, replace))?;
+            let result = s.one_undo_step(&label, |s| import_paths(s, p, paths, bin, image_sequence_rate, replace));
             if let Some(id) = owner
                 && !filmcraft_media::pending::is_set()
                 && let Some(attempt) = s.replace_imports.get_mut(id)
             {
                 attempt.completed = true;
             }
+            let mut out = result?;
             if !snapshot.is_null() {
                 out["snapshot"] = snapshot;
             }

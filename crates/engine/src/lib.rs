@@ -271,6 +271,11 @@ pub trait Services: Send + Sync {
             self.file_size(path).map(|_| None)
         }
     }
+    /// A stable token for the file registration at `path`, without reading its content (the
+    /// browser Blob id). `None` where the host has no such token.
+    fn file_token(&self, _path: &str) -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
     /// Up to `len` bytes of a file starting at `offset` (fewer at the end of the file).
     fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
         let b = self.read_file(path)?;
@@ -701,6 +706,8 @@ pub(crate) struct ReplaceImportAttempt {
     pub(crate) errors: Vec<String>,
     pub(crate) installed: bool,
     pub(crate) completed: bool,
+    /// The replaced project's snapshot returned when the replacement was installed.
+    pub(crate) snapshot: Value,
 }
 
 pub struct Session {
@@ -845,10 +852,31 @@ pub struct Session {
 /// An export advanced a batch at a time on the host's thread ([`Session::pump_jobs`]).
 pub struct SteppedJob {
     pub job: u64,
-    pub exporter: filmcraft_export::Exporter,
+    pub exporter: SteppedExporter,
     pub provider: media_pool::PoolProvider,
     pub progress: Arc<filmcraft_export::Progress>,
     pub result: Arc<std::sync::Mutex<Option<std::result::Result<filmcraft_export::Report, String>>>>,
+}
+
+/// The stepped export jobs the browser host can advance between UI frames.
+pub enum SteppedExporter {
+    /// An encoded-video export.
+    Video(filmcraft_export::Exporter),
+    /// A still image sequence or GIF export.
+    Images(filmcraft_export::ImageExporter),
+}
+
+impl SteppedExporter {
+    fn step(
+        &mut self,
+        provider: &dyn filmcraft_render::SourceProvider,
+        progress: &filmcraft_export::Progress,
+    ) -> filmcraft_export::Result<filmcraft_export::Step> {
+        match self {
+            Self::Video(exporter) => exporter.step(provider, progress),
+            Self::Images(exporter) => exporter.step(provider, progress),
+        }
+    }
 }
 
 /// What a background job is, so readers need not parse its label.
