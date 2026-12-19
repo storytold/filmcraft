@@ -295,7 +295,7 @@ fn notch_preroll(e: &EffectInstance, t: Tick, sample_rate: u32) -> f64 {
     let width = e.f64_at("width", t) as f32;
     let slowest = [("n1_on", "n1_freq"), ("n2_on", "n2_freq"), ("n3_on", "n3_freq"), ("n4_on", "n4_freq"), ("n5_on", "n5_freq"), ("n6_on", "n6_freq")]
         .into_iter()
-        .filter(|(on, _)| e.f64_at(on, t) >= 0.5)
+        .filter(|(on, _)| e.f64_at(on, t) as f32 >= 0.5)
         .map(|(_, freq)| filmcraft_audio_dsp::effects::reference_notch_preroll(e.f64_at(freq, t), width, sample_rate))
         .fold(baseline, f64::max);
     // Clip seeks bound their history read. Mixer seeks additionally apply their graph-wide cap.
@@ -519,6 +519,27 @@ mod tests {
         let (mut pl, mut pr) = (left.clone(), vec![0.0f32; left.len()]);
         plain.process(&mut [&mut pl, &mut pr]);
         assert!(pl.iter().zip(&sl).chain(pr.iter().zip(&sr)).all(|(a, b)| a.to_bits() == b.to_bits()), "a saved instance changed");
+    }
+
+    #[test]
+    fn notch_history_follows_the_dsp_toggle_at_the_rounding_boundary() {
+        use filmcraft_project::ParamValue;
+
+        let mut effect = filmcraft_project::find_effect("notch").unwrap().instance();
+        effect.param_mut("width").unwrap().value = ParamValue::Choice(2);
+        for band in 1..=6 {
+            for i in 1..=6 {
+                effect.param_mut(&format!("n{i}_on")).unwrap().value = ParamValue::Bool(false);
+            }
+            effect.param_mut(&format!("n{band}_freq")).unwrap().value = ParamValue::Float(120.0);
+            let toggle = format!("n{band}_on");
+            for value in [0.49999, 0.49999999, 0.5] {
+                effect.param_mut(&toggle).unwrap().value = ParamValue::Float(value);
+                let dsp = configured(&effect, Tick::ZERO, 48_000).unwrap();
+                let extended = notch_preroll(&effect, Tick::ZERO, 48_000) > direct_preroll("notch");
+                assert_eq!(extended, dsp.param(&toggle) == Some(1.0), "{toggle} at {value}");
+            }
+        }
     }
 
     #[test]

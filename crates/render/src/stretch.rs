@@ -119,45 +119,44 @@ pub(crate) fn applies(item: &TrackItem, speed: f64) -> bool {
     item.maintain_pitch && item.frame_hold.is_none() && speed.is_finite() && (speed - 1.0).abs() >= 1e-9
 }
 
+// Leave room for warm-up grains, overlap and alignment within the source span limit
+fn read_step(item: &TrackItem) -> usize {
+    let rate = item.speed.abs().max(1.0);
+    ((MAX_SPAN as f64 / 4.0 / rate) as usize).max(4096)
+}
+
 /// The clip's source audio for timeline samples `[a0, a0 + n)` (inside the clip), time-stretched
 /// to the clip's speed with its pitch kept, in the source's channels; the channels the clip does
 /// not play on a track of `w` channels are left silent. `None` when the source has no audio there
 /// or even a minimum-size sub-read would exceed the span limit (the caller then resamples).
 pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize) -> Option<AudioBuffer> {
-    // One read spans about `n * speed` source samples; a longer request is cut into consecutive
-    // reads that each fit. A read continues the chain the previous one left at its end, so the
-    // joins are exact. (A speed so high that one sub-read of the minimum size still exceeds
-    // `MAX_SPAN` falls back to varispeed as before.)
-    let rate = item.speed.abs().max(1.0);
-    let step = ((MAX_SPAN as f64 / 4.0 / rate) as usize).max(4096);
-    if n <= step {
-        return read_span(item, src, a0, n, sr, w);
+    if n == 0 {
+        return None;
     }
-    let mut out: Option<AudioBuffer> = None;
-    let mut done = 0usize;
+    // Only the endpoints of the complete request belong to the shared cache. Another
+    // reader can end at an internal join and needs to keep its own continuation there.
+    let key = key(item, sr, w);
+    let prior = cache().lock().unwrap_or_else(|e| e.into_inner()).take(key, a0);
+    let step = read_step(item);
+    let mut done = n.min(step);
+    let (mut out, mut chain) = read_span(item, src, a0, done, sr, w, prior)?;
+    for channel in &mut out.channels {
+        channel.reserve(n - done);
+    }
     while done < n {
         let m = step.min(n - done);
-        let part = read_span(item, src, a0.checked_add(i64::try_from(done).ok()?)?, m, sr, w)?;
-        match out.as_mut() {
-            None => {
-                let mut first = part;
-                for c in &mut first.channels {
-                    c.reserve(n - m);
-                }
-                out = Some(first);
-            }
-            Some(o) => {
-                for (d, p) in o.channels.iter_mut().zip(part.channels) {
-                    d.extend(p);
-                }
-            }
+        let (part, next) = read_span(item, src, chain.next_a0, m, sr, w, Some(chain))?;
+        for (dst, samples) in out.channels.iter_mut().zip(part.channels) {
+            dst.extend(samples);
         }
+        chain = next;
         done += m;
     }
-    out
+    cache().lock().unwrap_or_else(|e| e.into_inner()).put(key, chain);
+    Some(out)
 }
 
-fn read_span(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize) -> Option<AudioBuffer> {
+fn read_span(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize, prior: Option<Chain>) -> Option<(AudioBuffer, Chain)> {
     let ws = Wsola::new(sr);
     let (h, tol) = (ws.hop() as i64, ws.tolerance() as i64);
     let last = a0.checked_add(i64::try_from(n).ok()?)?.checked_sub(1)?;
@@ -172,11 +171,8 @@ fn read_span(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: 
     let nominal = |k: i64| q_at(k.saturating_mul(h));
     // the clip's own source in playing order, `[q_in, q_out)`: grains read silence outside it
     let (q_in, q_out) = (q_at(item.start.to_units_floor(rate)), q_at(item.end().to_units_floor(rate)));
-    let key = key(item, sr, w);
-    // this reader's chain: the one its previous read left off at `a0`
-    let taken = cache().lock().unwrap_or_else(|e| e.into_inner()).take(key, a0);
     // `before`: the position of grain `first - 1`, which the chain continues from
-    let (first, before) = match taken.and_then(|c| c.position(k0 - 1)) {
+    let (first, before) = match prior.and_then(|c| c.position(k0 - 1)) {
         Some(q) => (k0, q),
         None => (k0 - WARMUP, nominal(k0 - WARMUP - 1)),
     };
@@ -247,11 +243,8 @@ fn read_span(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: 
             }
         }
     }
-    if let (Some(q0), Some(q1)) = (at(k1 - 1), at(k1)) {
-        let chain = Chain { next_a0: last + 1, last: [(k1 - 1, q0), (k1, q1)] };
-        cache().lock().unwrap_or_else(|e| e.into_inner()).put(key, chain);
-    }
-    Some(out)
+    let chain = Chain { next_a0: last + 1, last: [(k1 - 1, at(k1 - 1)?), (k1, at(k1)?)] };
+    Some((out, chain))
 }
 
 #[cfg(test)]
@@ -328,13 +321,24 @@ mod tests {
             .expect("track item")
         };
         let (a0, n) = (5 * i64::from(sr), 2 * sr as usize);
-        let whole = read_span(&item(6_466_010), &sound, a0, n, sr, 2).expect("fits one read");
+        let (whole, _) = read_span(&item(6_466_010), &sound, a0, n, sr, 2, None).expect("fits one read");
+        // Another reader finished at our first internal join and will resume there
+        let clip = item(6_466_011);
+        let key = key(&clip, sr, 2);
+        let other = chain(a0 + read_step(&clip) as i64, 42);
+        cache().lock().unwrap().put(key, other);
         let calls = Cell::new(0);
         let counted = |m: i64, len: usize| {
             calls.set(calls.get() + 1);
             sound(m, len)
         };
-        let split = read(&item(6_466_011), &counted, a0, n, sr, 2).expect("split read");
+        let split = read(&clip, &counted, a0, n, sr, 2).expect("split read");
+        let mut chains = cache().lock().unwrap();
+        let resumed = chains.take(key, other.next_a0);
+        let finished = chains.take(key, a0 + n as i64);
+        drop(chains);
+        assert_eq!(resumed, Some(other), "the split read displaced another reader at its join");
+        assert!(finished.is_some(), "the next request can continue the complete read");
         assert!(calls.get() > 1, "the request was taken in one read");
         assert_eq!(split.channels[0].len(), n);
         let worst = whole.channels[0].iter().zip(&split.channels[0]).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
