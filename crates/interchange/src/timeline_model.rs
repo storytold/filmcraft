@@ -1107,20 +1107,22 @@ fn warn_mono_convolution_reverb(project: &film::Project, seq: film::ItemId, repo
 /// A Stereo Expander saved before FilmCraft took the reference's pan law (no `reference_pan` flag)
 /// pans only its mid signal. At a Center Channel Pan of 0 both laws sound the same; anywhere else
 /// the file's reader pans with the reference's law, so the effect comes back different. These
-/// formats have no place for the flag. One note covers every sequence the file writes.
+/// formats have no place for the flag. One note counts each affected sequence the file writes.
 fn warn_old_stereo_expander_pan(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
     let nonzero = |v: &film::ParamValue| v.as_f64().is_some_and(|x| x != 0.0);
     let off_centre = |p: &film::Param| if p.keyframes.is_empty() { nonzero(&p.value) } else { p.keyframes.iter().any(|k| nonzero(&k.value)) };
-    let old = written_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|q| {
-        q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| {
-            e.effect == "stereo_expander"
-                && !matches!(e.params.get(film::effect::REFERENCE_PAN).map(|p| &p.value), Some(film::ParamValue::Bool(true)))
-                && e.params.get("center_pan").is_some_and(off_centre)
+    let old = written_sequences(project, seq)
+        .into_iter()
+        .filter_map(|id| project.sequence(id))
+        .filter(|q| {
+            q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| {
+                e.effect == "stereo_expander"
+                    && !matches!(e.params.get(film::effect::REFERENCE_PAN).map(|p| &p.value), Some(film::ParamValue::Bool(true)))
+                    && e.params.get("center_pan").is_some_and(off_centre)
+            })
         })
-    });
-    if old {
-        report.warn("A Stereo Expander in this project pans with FilmCraft's earlier Center Channel Pan law, which leaves the side signal in place. This format cannot keep that: the file's reader also pans the side signal. Use a FilmCraft project or OTIO to retain the earlier pan.");
-    }
+        .count();
+    report.push_n(crate::Level::Warning, "A Stereo Expander in this project pans with FilmCraft's earlier Center Channel Pan law, which leaves the side signal in place. This format cannot keep that: the file's reader also pans the side signal. Use a FilmCraft project or OTIO to retain the earlier pan.", old as u32);
 }
 
 fn warn_saved_convolution_room_size(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {

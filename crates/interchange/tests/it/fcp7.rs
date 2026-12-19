@@ -1210,8 +1210,15 @@ fn stereo_expander_reference_pan_warns_for_saved_instances() {
                 clip(&mut p, child, TrackKind::Audio, 0, a, 0..48, 0);
             }
             let s = sequence(&mut p, "Parent", r, false);
-            clip(&mut p, s, TrackKind::Audio, 0, child, 0..48, 0);
+            let parent = clip(&mut p, s, TrackKind::Audio, 0, child, 0..48, 0);
             let (_, rep) = export(&p, s, format, &ExportOptions::default()).expect("export");
+            if expect {
+                let effects = &mut p.sequence_mut(s).unwrap().find_item_mut(parent).unwrap().1.effects;
+                effects.extend([expander(false, pan), expander(false, pan)]);
+                let (_, both) = export(&p, s, format, &ExportOptions::default()).expect("export");
+                let counts: Vec<_> = both.warnings().filter(|w| w.message.contains(note)).map(|w| w.count).collect();
+                assert_eq!(counts, [2], "{format:?}: {both}");
+            }
             let n = rep.to_string().matches(note).count();
             assert_eq!(n, usize::from(expect), "{format:?} flagged {flagged} pan {pan} unused {unused_only}: {rep}");
         }
