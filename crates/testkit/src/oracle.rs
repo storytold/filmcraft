@@ -35,17 +35,14 @@ fn exe_names(name: &str) -> Vec<String> {
 /// Whether `p` is a file a process can execute. On Unix a non-executable file on `PATH` is not a
 /// usable oracle candidate, so the search continues to the next directory or known install.
 fn is_executable_file(p: &Path) -> bool {
-    if !p.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        p.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+        p.is_file() && p.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
     }
     #[cfg(not(unix))]
     {
-        true
+        p.is_file()
     }
 }
 

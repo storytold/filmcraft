@@ -1754,7 +1754,7 @@ fn import_paths(
         if let Some(seq) = imported.opened_sequence {
             batch_opened.push(ItemId(seq));
         }
-        if imported.committed() && imported.errors.is_empty() && owner.is_some() {
+        if owner.is_some() && ((imported.committed() && imported.errors.is_empty()) || (!deferred && !imported.errors.is_empty())) {
             pending_completions.push(completion_of(tracked_path, occurrence, &imported));
         }
         acc.absorb(imported);
@@ -2588,6 +2588,9 @@ fn build() -> Vec<CommandSpec> {
                 return Err(EngineError::Other("import canceled: this importId belongs to a replacement import; use a new importId".into()));
             }
             if replace_requested {
+                if bin.is_some_and(|b| b != s.project.root.id) {
+                    return Err(EngineError::Other("import canceled: replacement imports can only use the project root bin".into()));
+                }
                 let attempt = owner.and_then(|id| s.replace_imports.get(id).cloned());
                 if let Some(attempt) = attempt.as_ref()
                     && attempt.epoch != s.document_epoch

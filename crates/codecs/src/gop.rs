@@ -963,6 +963,10 @@ impl GopCache {
         let n = s.count();
         let Some(i) = s.sample_at(target.max(0)).or_else(|| (n > 0).then(|| n - 1)) else { return false };
         let want_pts = s.pts(i);
+        let me = self as *const Self as usize;
+        if DecodingGuard::active(me) {
+            return false;
+        }
         let draft = filmcraft_media::cancel::draft();
         let exact = filmcraft_media::cancel::exact();
         let st = self.shared.state.lock().unwrap_or_else(PoisonError::into_inner);

@@ -114,6 +114,18 @@ fn transposes(orientation: Orientation) -> bool {
     matches!(orientation, Orientation::Rotate90 | Orientation::Rotate90FlipH | Orientation::Rotate270 | Orientation::Rotate270FlipH)
 }
 
+/// The clockwise quarter turns that take a row-preserving coded reading of an upright picture back
+/// to upright, for EXIF `orientation`. A horizontal mirror leaves the rows in place, so every
+/// orientation splits into that row-preserving mirror and whole quarter turns (see [`crate::coded`]).
+pub(crate) fn display_turns(orientation: Orientation) -> u8 {
+    match orientation {
+        Orientation::NoTransforms | Orientation::FlipHorizontal => 0,
+        Orientation::Rotate90 | Orientation::Rotate270FlipH => 1,
+        Orientation::Rotate180 | Orientation::FlipVertical => 2,
+        Orientation::Rotate270 | Orientation::Rotate90FlipH => 3,
+    }
+}
+
 /// The size [`StillSource::decode`] would report for the still `name` in `bytes`, and
 /// the orientation its decoder would apply, read from the file's headers alone: no
 /// picture is decoded and nothing is retained, so a caller that only needs to compare
@@ -334,6 +346,13 @@ impl MediaSource for StillSource {
     }
     fn video_frame(&self, _req: FrameRequest) -> Result<Arc<VideoFrame>> {
         Ok(self.frame.clone())
+    }
+    fn video_frame_unturned(&self, _req: FrameRequest) -> Result<(Arc<VideoFrame>, u8)> {
+        let turns = display_turns(self.orientation);
+        if turns == 0 || !crate::coded::is_active() {
+            return Ok((self.frame.clone(), 0));
+        }
+        Ok((Arc::new(self.frame.rotated((4 - turns) % 4)), turns))
     }
     fn frame_read_without_restart(&self, _req: FrameRequest) -> bool {
         true

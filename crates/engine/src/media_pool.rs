@@ -1720,6 +1720,9 @@ impl MediaSource for DamagedAsSlate {
             r => r,
         }
     }
+    fn is_offline_slate(&self) -> bool {
+        self.inner.is_offline_slate()
+    }
     /// The inner source's unturned frame. A success resets the failure count; a failure goes
     /// through [`Self::video_frame`], which counts it and draws the slate once the file is damaged.
     fn video_frame_unturned(&self, req: FrameRequest) -> filmcraft_media::Result<(Arc<VideoFrame>, u8)> {

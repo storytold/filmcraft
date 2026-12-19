@@ -366,6 +366,9 @@ impl filmcraft_media::MediaSource for TimedSource {
     fn frame_read_without_restart(&self, req: filmcraft_media::FrameRequest) -> bool {
         self.0.frame_read_without_restart(req)
     }
+    fn is_offline_slate(&self) -> bool {
+        self.0.is_offline_slate()
+    }
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
         self.0.audio(start, frames, sample_rate)
     }

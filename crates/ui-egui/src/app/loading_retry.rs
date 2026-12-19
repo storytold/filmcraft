@@ -297,10 +297,11 @@ impl FilmcraftApp {
         if self.loading_retries.is_empty() {
             return;
         }
-        let (run, kept): (Vec<_>, Vec<_>) =
-            std::mem::take(&mut self.loading_retries).into_iter().partition(|retry| dialog.is_none_or(|wanted| retry.dialog.is_some() == wanted));
-        self.loading_retries.extend(kept);
-        for retry in run {
+        let run_ids: Vec<u64> =
+            self.loading_retries.iter().filter(|retry| dialog.is_none_or(|wanted| retry.dialog.is_some() == wanted)).map(|retry| retry.id).collect();
+        for id in run_ids {
+            let Some(index) = self.loading_retries.iter().position(|retry| retry.id == id) else { continue };
+            let retry = self.loading_retries.remove(index);
             self.run_loading_attempt(retry, Some(ctx));
         }
         if !self.loading_retries.is_empty() {
