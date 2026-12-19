@@ -481,8 +481,10 @@ pub fn file_safe(n: &str) -> String {
     if s.is_empty() || matches!(s.as_str(), "." | "..") { "Export".into() } else { s }
 }
 
-/// `path` with the settings' extension (added when missing; image sequences keep theirs).
-fn with_extension(path: &str, settings: &ExportSettings) -> String {
+/// `path` with the settings' extension (added when missing; image sequences keep theirs). For image
+/// sequences and AIFF a different media extension is replaced, any other text after the last period
+/// (`Scene.v1`) is part of the name and kept.
+pub(crate) fn with_extension(path: &str, settings: &ExportSettings) -> String {
     let ext = settings.extension();
     match Path::new(path).extension().and_then(|e| e.to_str()) {
         Some(e)
@@ -493,9 +495,18 @@ fn with_extension(path: &str, settings: &ExportSettings) -> String {
         {
             path.to_string()
         }
-        Some(_) if settings.is_image_sequence() || matches!(settings.format, Format::Aiff) => format!("{}.{ext}", path.rsplit_once('.').map_or(path, |x| x.0)),
+        Some(e) if (settings.is_image_sequence() || matches!(settings.format, Format::Aiff)) && is_media_extension(e) => {
+            format!("{}.{ext}", path.rsplit_once('.').map_or(path, |x| x.0))
+        }
         _ => format!("{path}.{ext}"),
     }
+}
+
+/// `e` is a still, audio or video file extension (what a user's `out.mov` would carry).
+fn is_media_extension(e: &str) -> bool {
+    [filmcraft_media::STILL_EXTENSIONS, filmcraft_media::AUDIO_EXTENSIONS, filmcraft_media::VIDEO_EXTENSIONS]
+        .iter()
+        .any(|list| list.iter().any(|x| x.eq_ignore_ascii_case(e)))
 }
 
 /// `~/` expanded to the home directory (`USERPROFILE` on Windows). On Windows `/` becomes `\`:
