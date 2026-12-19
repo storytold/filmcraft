@@ -936,8 +936,39 @@ fn copy_for_ingest(s: &mut Session, item: ItemId, path: &str, dir: &Path) -> Res
     Ok(out_s)
 }
 
-/// Ingest freshly imported items per the project's ingest settings.
-pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
+/// Before a waited import whose ingest may start a proxy or transcode job: let the media jobs
+/// already queued finish, and apply them, each in its own undo step. The ingest job would run after
+/// them anyway, and its poll would apply them inside the import's undo step, so undoing the import
+/// would take back their proxies too. An import that can't start one waits for nothing.
+pub(crate) fn settle_before_waited_ingest(s: &mut Session, paths: &[String], image_sequence: bool) {
+    use std::sync::atomic::Ordering;
+    let ing = &s.project.settings.ingest;
+    if !ing.enabled || matches!(ing.action, IngestAction::Copy) {
+        return;
+    }
+    // judged by extension, before the files are read: only a clip with video gets a job, so an
+    // audio file never starts one, nor a still for proxies (only movies get them) or in an image
+    // sequence (ingest leaves sequences out). A GIF, PNG or WebP may hold an animation, which opens
+    // as a movie, so it may start one, as may anything else.
+    let proxies = !matches!(ing.action, IngestAction::Transcode);
+    let may_start = paths.iter().any(|p| {
+        let ext = Path::new(p).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let still = filmcraft_media::STILL_EXTENSIONS.contains(&ext.as_str()) && !matches!(ext.as_str(), "gif" | "png" | "webp");
+        !filmcraft_media::AUDIO_EXTENSIONS.contains(&ext.as_str()) && !(still && (proxies || image_sequence))
+    });
+    if !may_start {
+        return;
+    }
+    let running = |s: &Session| s.media_jobs.iter().any(|pj| s.jobs.iter().any(|j| j.id == pj.job && !j.progress.finished.load(Ordering::Acquire)));
+    while !cfg!(target_arch = "wasm32") && running(s) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    poll(s);
+}
+
+/// Ingest freshly imported items per the project's ingest settings. With `wait`, a proxy or
+/// transcode job runs here and is applied before this returns; else it runs in the background.
+pub fn ingest(s: &mut Session, items: &[ItemId], wait: bool) -> Result<Value> {
     let ing = s.project.settings.ingest.clone();
     if !ing.enabled || items.is_empty() {
         return Ok(Value::Null);
@@ -972,7 +1003,7 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
     let mut job = Value::Null;
     match ing.action {
         IngestAction::CreateProxies | IngestAction::CopyAndCreateProxies => {
-            let p = json!({"items": items.iter().map(|i| i.0).collect::<Vec<_>>(), "preset": if ing.preset.is_empty() { DEFAULT_PROXY_PRESET } else { ing.preset.as_str() }, "destination": destination.as_ref().map(|d| d.to_string_lossy().into_owned())});
+            let p = json!({"items": items.iter().map(|i| i.0).collect::<Vec<_>>(), "preset": if ing.preset.is_empty() { DEFAULT_PROXY_PRESET } else { ing.preset.as_str() }, "destination": destination.as_ref().map(|d| d.to_string_lossy().into_owned()), "wait": wait});
             if items.iter().any(|i| s.project.item(*i).and_then(|x| x.as_media()).is_some_and(|m| m.info.video.is_some() && m.info.kind == MediaKind::Movie)) {
                 job = create(s, &p)?;
             }
@@ -999,7 +1030,7 @@ pub fn ingest(s: &mut Session, items: &[ItemId]) -> Result<Value> {
                 work.push((i, output, pr));
             }
             if !work.is_empty() {
-                let id = start_job(s, format!("Ingest: transcode {} clip(s)", work.len()), work, OnDone::ReplaceMedia, false)?;
+                let id = start_job(s, format!("Ingest: transcode {} clip(s)", work.len()), work, OnDone::ReplaceMedia, wait)?;
                 job = json!({"job": id});
             }
         }
