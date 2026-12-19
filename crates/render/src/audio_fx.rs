@@ -26,6 +26,12 @@ pub(crate) struct Mapping {
     pub(crate) apply: fn(&mut dyn AudioEffect, &EffectInstance, Tick),
 }
 
+impl Mapping {
+    pub(crate) fn preroll_seconds(&self, effect: &EffectInstance, time: Tick, sample_rate: u32) -> f64 {
+        if effect.effect == "notch" && effect.uses_reference_notch_width() { notch_preroll(effect, time, sample_rate) } else { (self.preroll)(effect, time) }
+    }
+}
+
 fn ignore(_: bool) {}
 
 fn f(e: &EffectInstance, id: &str, mt: Tick) -> f32 {
@@ -218,6 +224,14 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 set_if_changed(d, filmcraft_project::effect::FFT_LINEAR_HZ, if e.uses_linear_fft_hz() { 1.0 } else { 0.0 });
             },
         },
+        "notch" => Mapping {
+            dsp: "notch_filter",
+            preroll: |_, _| direct_preroll("notch"),
+            apply: |d, e, t| {
+                direct(d, e, t);
+                set_if_changed(d, filmcraft_project::effect::REFERENCE_NOTCH_WIDTH, if e.uses_reference_notch_width() { 1.0 } else { 0.0 });
+            },
+        },
         "surround_reverb" => {
             Mapping { dsp: "surround_reverb", preroll: |e, t| (e.f64_at("decay", t) + e.f64_at("predelay", t) / 1000.0).clamp(0.12, 8.0), apply: direct }
         }
@@ -289,6 +303,18 @@ fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
         let v = d.params().iter().find(|s| s.id == p.id).map_or(v as f32, |s| s.sanitize(v as f32));
         set_if_changed(d, p.id, v);
     }
+}
+
+fn notch_preroll(e: &EffectInstance, t: Tick, sample_rate: u32) -> f64 {
+    let baseline = direct_preroll("notch");
+    let width = e.f64_at("width", t) as f32;
+    let slowest = [("n1_on", "n1_freq"), ("n2_on", "n2_freq"), ("n3_on", "n3_freq"), ("n4_on", "n4_freq"), ("n5_on", "n5_freq"), ("n6_on", "n6_freq")]
+        .into_iter()
+        .filter(|(on, _)| e.f64_at(on, t) as f32 >= 0.5)
+        .map(|(_, freq)| filmcraft_audio_dsp::effects::reference_notch_preroll(e.f64_at(freq, t), width, sample_rate))
+        .fold(baseline, f64::max);
+    // Clip seeks bound their history read. Mixer seeks additionally apply their graph-wide cap.
+    slowest.min(12.0)
 }
 
 /// A DSP instance configured like the project effect `e` at media time `t` (for the graphical
@@ -370,6 +396,9 @@ fn structure_hash(item: &TrackItem) -> u64 {
     for (e, m) in active(item) {
         e.effect.hash(&mut h);
         m.dsp.hash(&mut h);
+        if e.effect == "notch" {
+            e.uses_reference_notch_width().hash(&mut h);
+        }
         if e.effect == "convolution_reverb" {
             e.uses_convolution_room_decay().hash(&mut h);
         }
@@ -433,7 +462,7 @@ pub(crate) fn process_for_source(
         None => {
             let act = active(item);
             let mt = item.source_time_at(Tick::from_units(a0, sr as i64));
-            let pre_s = act.iter().map(|(e, m)| (m.preroll)(e, mt)).fold(0.0, f64::max);
+            let pre_s = act.iter().map(|(e, m)| m.preroll_seconds(e, mt, sr)).fold(0.0, f64::max);
             let pre = (pre_s * sr as f64).ceil() as usize;
             let mut fx: Vec<Box<dyn AudioEffect>> = Vec::new();
             for (_, m) in &act {
@@ -571,6 +600,104 @@ mod tests {
         effect.param_mut("interp").unwrap().value = ParamValue::Choice(1);
         saved.params.remove("interp");
         assert_eq!(gain(&saved, 1500.0), gain(&effect, 1500.0), "saved instances missing Interpolation keep the earlier Smooth default");
+    }
+
+    #[test]
+    fn notch_history_follows_the_dsp_toggle_at_the_rounding_boundary() {
+        use filmcraft_project::ParamValue;
+
+        let mut effect = filmcraft_project::find_effect("notch").unwrap().instance();
+        effect.param_mut("width").unwrap().value = ParamValue::Choice(2);
+        for band in 1..=6 {
+            for i in 1..=6 {
+                effect.param_mut(&format!("n{i}_on")).unwrap().value = ParamValue::Bool(false);
+            }
+            effect.param_mut(&format!("n{band}_freq")).unwrap().value = ParamValue::Float(120.0);
+            let toggle = format!("n{band}_on");
+            for value in [0.49999, 0.49999999, 0.5] {
+                effect.param_mut(&toggle).unwrap().value = ParamValue::Float(value);
+                let dsp = configured(&effect, Tick::ZERO, 48_000).unwrap();
+                let extended = notch_preroll(&effect, Tick::ZERO, 48_000) > direct_preroll("notch");
+                assert_eq!(extended, dsp.param(&toggle) == Some(1.0), "{toggle} at {value}");
+            }
+        }
+    }
+
+    #[test]
+    fn fractional_notch_width_warms_up_for_the_same_band_as_the_filter() {
+        use filmcraft_project::ParamValue;
+
+        let mut effect = filmcraft_project::find_effect("notch").unwrap().instance();
+        for id in ["n1_on", "n2_on", "n3_on", "n4_on", "n5_on", "n6_on"] {
+            effect.param_mut(id).unwrap().value = ParamValue::Bool(id == "n1_on");
+        }
+        effect.param_mut("n1_freq").unwrap().value = ParamValue::Float(120.0);
+        effect.param_mut("width").unwrap().value = ParamValue::Float(1.6);
+        let dsp = configured(&effect, Tick::ZERO, 48_000).unwrap();
+        let history = notch_preroll(&effect, Tick::ZERO, 48_000);
+        let selected = dsp.param("width").unwrap();
+        assert_eq!(selected, 2.0);
+        effect.param_mut("width").unwrap().value = ParamValue::Choice(2);
+        assert_eq!(history, notch_preroll(&effect, Tick::ZERO, 48_000));
+        effect.param_mut("width").unwrap().value = ParamValue::Choice(1);
+        assert!(history > notch_preroll(&effect, Tick::ZERO, 48_000));
+    }
+
+    /// #6500: Narrow leaves the -3 dB shoulder at roughly the same fraction of the
+    /// centre at both measured frequencies. The other widths leave more of a nearby tone.
+    #[test]
+    fn notch_bandwidth_tracks_frequency_on_new_instances() {
+        use filmcraft_project::{ParamValue, effect::REFERENCE_NOTCH_WIDTH};
+
+        let definition = filmcraft_project::find_effect("notch").unwrap();
+        for centre in [120.0, 1000.0] {
+            let mut effect = definition.instance();
+            for id in ["n1_on", "n2_on", "n3_on", "n4_on", "n5_on", "n6_on"] {
+                effect.param_mut(id).unwrap().value = ParamValue::Bool(id == "n1_on");
+            }
+            effect.param_mut("n1_freq").unwrap().value = ParamValue::Float(centre);
+            effect.param_mut("n1_gain").unwrap().value = ParamValue::Float(-30.0);
+            let at = |e: &EffectInstance, frequency| configured(e, Tick::ZERO, 48_000).unwrap().response_db(frequency).unwrap();
+            let shoulder = at(&effect, centre * 1.022);
+            assert!((-4.0..-2.0).contains(&shoulder), "{centre} Hz: {shoulder} dB at the shoulder");
+            assert!(at(&effect, centre) < -29.0, "the centre still has the requested cut");
+            let nearby = centre * 1.005;
+            let narrow = at(&effect, nearby);
+            effect.param_mut("width").unwrap().value = ParamValue::Choice(1);
+            let very_narrow = at(&effect, nearby);
+            effect.param_mut("width").unwrap().value = ParamValue::Choice(2);
+            let super_narrow = at(&effect, nearby);
+            assert!(narrow < very_narrow && very_narrow < super_narrow);
+            effect.param_mut("width").unwrap().value = ParamValue::Choice(0);
+            effect.params.remove(REFERENCE_NOTCH_WIDTH);
+            assert!(at(&effect, centre * 1.022) < shoulder - 4.0, "a saved instance keeps its wider cut");
+        }
+    }
+
+    /// A20 brackets the cut at 120 Hz and 6 kHz. At a fixed fractional offset
+    /// from the centre, the shoulders should have about the same gain.
+    #[test]
+    fn notch_fractional_width_remains_steady_at_high_frequencies() {
+        use filmcraft_project::ParamValue;
+
+        let mut effect = filmcraft_project::find_effect("notch").unwrap().instance();
+        for id in ["n1_on", "n2_on", "n3_on", "n4_on", "n5_on", "n6_on"] {
+            effect.param_mut(id).unwrap().value = ParamValue::Bool(id == "n1_on");
+        }
+        effect.param_mut("n1_gain").unwrap().value = ParamValue::Float(-30.0);
+        for (width, offset) in [(0, 0.022), (1, 0.0058), (2, 0.0037)] {
+            effect.param_mut("width").unwrap().value = ParamValue::Choice(width);
+            let mut measure = |centre| {
+                effect.param_mut("n1_freq").unwrap().value = ParamValue::Float(centre);
+                let dsp = configured(&effect, Tick::ZERO, 48_000).unwrap();
+                let low = dsp.response_db(centre * (1.0 - offset)).unwrap();
+                let high = dsp.response_db(centre * (1.0 + offset)).unwrap();
+                (low + high) / 2.0
+            };
+            let low = measure(120.0);
+            let high = measure(6000.0);
+            assert!((low - high).abs() < 0.15, "width {width}: low {low} dB, high {high} dB");
+        }
     }
 
     #[test]

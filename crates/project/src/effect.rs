@@ -103,6 +103,9 @@ impl EffectDef {
         if self.id == "fft_filter" {
             params.insert(FFT_LINEAR_HZ.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if self.id == "notch" {
+            params.insert(REFERENCE_NOTCH_WIDTH.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         EffectInstance {
             effect: self.id.to_string(),
             enabled: true,
@@ -132,6 +135,8 @@ pub const REFERENCE_SIGN: &str = "reference_sign";
 /// [`REFERENCE_SIGN`] it is not a declared parameter and no command can set, keyframe or reset it.
 pub const REFERENCE_STEREO: &str = "reference_stereo";
 
+/// Hidden flag for the revised bandwidths of the Notch Filter (#6500).
+pub const REFERENCE_NOTCH_WIDTH: &str = "reference_notch_width";
 /// Hidden flag that applies Room Size to the generated Convolution Reverb tail (#6466).
 pub const CONVOLUTION_ROOM_DECAY: &str = "convolution_room_decay";
 
@@ -259,6 +264,11 @@ impl EffectInstance {
     pub fn param_mut(&mut self, id: &str) -> Option<&mut Param> {
         self.params.get_mut(id)
     }
+    /// Whether this Notch Filter uses the narrower bandwidths introduced in #6500.
+    pub fn uses_reference_notch_width(&self) -> bool {
+        self.param(REFERENCE_NOTCH_WIDTH).and_then(|p| p.value.as_bool()) == Some(true)
+    }
+
     /// Whether this convolution reverb keeps early reflection times when changing room size.
     pub fn uses_convolution_room_decay(&self) -> bool {
         self.param(CONVOLUTION_ROOM_DECAY).and_then(|p| p.value.as_bool()) == Some(true)
@@ -1226,7 +1236,8 @@ mod tests {
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
             assert!(
-                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ].contains(&k.as_str())),
+                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ, REFERENCE_NOTCH_WIDTH]
+                    .contains(&k.as_str())),
                 "{}: {extra:?}",
                 e.id
             );

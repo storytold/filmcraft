@@ -67,7 +67,7 @@ id, name, range, default, `Unit`, log-scale hint and choice labels so UIs can be
 | `stereo_width` | mid/side width 0–200 % (100 % = identity, 0 % = mono) |
 | `graphic_eq_10/20/30` | constant-Q peaking bands at octave / half-octave / third-octave ISO centres (Q from the bandwidth), ±24 dB, master gain |
 | `parametric_eq_full` | Premiere's Parametric Equalizer: master gain, high-pass and low-pass (12–48 dB/oct Butterworth cascades), low shelf, 5 peaking bands, high shelf |
-| `notch_filter` | 6 constant-bandwidth cuts (`FilterType::Cut` = 1 + (g − 1)·BP: the width stays f/Q however deep), Narrow / Very Narrow / Super Narrow |
+| `notch_filter` | Six cuts with selectable Q. New instances use narrower bands for Narrow, Very Narrow and Super Narrow, with compensation for frequency warping. Saved instances keep the earlier width mapping. |
 | `scientific_filter` | Bessel / Butterworth / Chebyshev I / elliptic, LP / HP / BP / BS, order 1–12 (`design`: analog prototype → frequency transform at pre-warped edges → bilinear → biquads; elliptic via Landen-transformation Jacobi functions after Orfanidis) |
 | `fft_filter` | 8-point gain curve, linear in hertz on new FilmCraft instances. Smooth curves and saved linear curves interpolate on a logarithmic frequency axis. √Hann STFT at 75 % overlap (latency = FFT size) |
 | `dynamics_rack` | Dynamics: auto gate (hold) → expander → compressor (auto make-up) → limiter (soft clip), stereo-linked; gate and expander read the peak of the last 25 ms (a tone reads as its peak level), compressor and limiter the sample peak; `transfer_db` gives the static curve |
