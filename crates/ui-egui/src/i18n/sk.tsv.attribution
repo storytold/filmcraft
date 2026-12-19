@@ -1,0 +1,8 @@
+asset:        sk.tsv
+title:        Slovak interface translation catalog
+author:       Craft Slovak contributors and @lachyboy
+source:       https://github.com/storytold/craft-i18n/tree/main/locales/sk and original work
+license:      MIT OR Apache-2.0
+license-file: LICENSE-MIT, LICENSE-APACHE
+added:        2026-12-14 by lachyboy
+notes:        Based on craft-i18n #715 and #767 with AI-assisted translations of local English labels. No manual review claimed.
