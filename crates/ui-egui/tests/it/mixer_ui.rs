@@ -434,3 +434,31 @@ fn effect_and_send_slots_show_their_state_and_new_submix_sends_to_a_new_submix()
     d.click("mixer.A1.send.3");
     assert!(d.harness.query_by_label("Fill the slots above first").is_some());
 }
+
+/// Cmd-click on the Track Mixer's M or S of one strip and then of another sets both and the strips between, as the
+/// Timeline headers do; the two clicks may be one in each place.
+#[test]
+fn cmd_on_two_mixer_switches_sets_them_and_every_strip_between() {
+    let mut d = Driver::demo();
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    // a header of one line: on one of two, Mute takes no clicks yet (#6039)
+    d.app().ui.timeline.audio_track_h = 32.0;
+    d.frames(3);
+    let on = |d: &mut Driver, field: &str| -> String { ["A1", "A2", "A3"].iter().map(|r| if d.strip(r)[field] == true { '1' } else { '0' }).collect() };
+    let press = |d: &mut Driver, id: &str| {
+        let [x, y, w, h] = d.expect_rect(id);
+        d.ok("ui.click", json!({"x": x + w / 2.0, "y": y + h / 2.0, "modifiers": {"command": true}}));
+        d.frames(4);
+    };
+    assert_eq!((on(&mut d, "muted"), on(&mut d, "solo")), ("000".into(), "000".into()), "premise");
+    press(&mut d, "mixer.A1.mute");
+    press(&mut d, "mixer.A3.mute");
+    assert_eq!(on(&mut d, "muted"), "111", "the mixer's M from A1 to A3");
+    press(&mut d, "mixer.A3.solo");
+    press(&mut d, "mixer.A2.solo");
+    assert_eq!(on(&mut d, "solo"), "011", "the mixer's S from A3 to A2");
+    // started on the Timeline, ended in the mixer
+    press(&mut d, "timeline.track.A1.muted");
+    press(&mut d, "mixer.A2.mute");
+    assert_eq!(on(&mut d, "muted"), "001", "{}", on(&mut d, "muted"));
+}
