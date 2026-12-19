@@ -196,3 +196,73 @@ fn maintain_audio_pitch_leaves_a_locked_linked_sound_alone() {
     assert!(flag(&s, picture), "the picture's own setting changes");
     assert!(!flag(&s, sound), "the locked sound keeps its setting");
 }
+
+fn clip_state(s: &Session, c: ClipId) -> (Tick, Tick, f64) {
+    s.active_sequence().unwrap().find_item(c).map(|(_, i)| (i.start, i.duration, i.speed)).unwrap()
+}
+
+/// Lifts clip `n` of [`three_clips`] (its picture and sound) out of the sequence, leaving a gap.
+fn lift(s: &mut Session, clips: &[(ClipId, ClipId); 3], n: usize) {
+    s.execute("timeline.select", json!({"clips": [clips[n].0.0, clips[n].1.0]})).unwrap();
+    s.execute("edit.clear", json!({})).unwrap();
+}
+
+/// Rate Stretch with Shift on several selected clips: the dragged clip's change of length is a factor every selected
+/// clip takes on its own length and speed (a clip already at another speed keeps its own, it does not copy the
+/// dragged one's), the clips grow as a block that keeps its start (an Out edge) and keeps touching, their sounds go
+/// with them, and one undo takes it all back.
+#[test]
+fn a_group_rate_stretch_grows_the_selected_clips_as_a_block_each_by_the_same_factor() {
+    let mut s = Session::default();
+    let clips = three_clips(&mut s);
+    let rate = s.sequence_rate();
+    lift(&mut s, &clips, 2);
+    let [(p1, a1), (p2, a2), _] = clips;
+    // the second clip is already faster and shorter than the first
+    s.execute("timeline.rateStretch", json!({"clip": p2.0, "edge": "out", "deltaFrames": -12})).unwrap();
+    let before = [p1, p2].map(|c| clip_state(&s, c));
+    assert!((before[1].2 - before[0].2).abs() > 0.1, "fixture: two speeds");
+    let undo = s.history.undo.len();
+
+    s.execute("timeline.rateStretch", json!({"clip": p1.0, "edge": "out", "deltaFrames": 24, "clips": [p1.0, p2.0]})).unwrap();
+    let factor = 72.0 / 48.0;
+    let after = [p1, p2].map(|c| clip_state(&s, c));
+    assert_eq!(after[0].0, before[0].0, "the block keeps its start");
+    for (b, a) in before.iter().zip(&after) {
+        let want = b.1.0 as f64 * factor;
+        assert!((a.1.0 as f64 - want).abs() <= rate.frame_duration().0 as f64, "each clip's length grows by the factor: {b:?} then {a:?}");
+        assert!((a.2 - b.2 / factor).abs() < 0.02, "each clip keeps its own speed, slowed by the factor: {b:?} then {a:?}");
+        assert_eq!(rate.snap(a.0), a.0, "a picture starts on a frame");
+        assert_eq!(rate.snap(a.0 + a.1), a.0 + a.1, "a picture ends on a frame");
+    }
+    assert_eq!(after[1].0, after[0].0 + after[0].1, "the clips still touch");
+    assert_eq!(range(&s, a1), range(&s, p1), "the sound goes with its picture");
+    assert_eq!(range(&s, a2), range(&s, p2), "the sound goes with its picture");
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!([p1, p2].map(|c| clip_state(&s, c)), before);
+}
+
+/// Dragging an In edge, the block keeps its end and grows to the left.
+#[test]
+fn a_group_rate_stretch_on_an_in_edge_keeps_the_end_of_the_block() {
+    let mut s = Session::default();
+    let clips = three_clips(&mut s);
+    lift(&mut s, &clips, 0);
+    let [_, (p2, _), (p3, _)] = clips;
+    let end = range(&s, p3).1;
+    s.execute("timeline.rateStretch", json!({"clip": p3.0, "edge": "in", "deltaFrames": -24, "clips": [p2.0, p3.0]})).unwrap();
+    assert_eq!(range(&s, p3).1, end, "the block keeps its end");
+    assert_eq!(range(&s, p2).1, range(&s, p3).0, "the clips still touch");
+    assert!(range(&s, p2).0 < range(&s, p3).0 && range(&s, p2).1 - range(&s, p2).0 > s.sequence_rate().tick_of(48), "the first clip grew too");
+}
+
+/// The block stops at a clip that is not selected: with the next clip touching it, it cannot grow.
+#[test]
+fn a_group_rate_stretch_stops_at_the_next_clip() {
+    let mut s = Session::default();
+    let [(p1, _), (p2, _), (p3, _)] = three_clips(&mut s);
+    let before = [p1, p2, p3].map(|c| range(&s, c));
+    let _ = s.execute("timeline.rateStretch", json!({"clip": p1.0, "edge": "out", "deltaFrames": 24, "clips": [p1.0, p2.0]}));
+    assert_eq!([p1, p2, p3].map(|c| range(&s, c)), before, "nothing grows into the next clip");
+}
