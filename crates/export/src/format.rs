@@ -80,6 +80,10 @@ pub enum Format {
     /// audio channel ([`opatom_audio_paths`](crate::opatom_audio_paths)).
     #[serde(rename = "mxf-opatom", alias = "MxfOpAtom")]
     MxfOpAtom,
+    /// WebM (Matroska), VP9 video + Opus audio. No hardware encoder: offered where a registered
+    /// encoder says so.
+    #[serde(rename = "vp9", alias = "webm", alias = "Vp9")]
+    Vp9,
     /// QuickTime, uncompressed video ([`ExportSettings::uncompressed_pixel_format`]: 8-bit 4:2:2
     /// `2vuy`, 10-bit 4:2:2 `v210`, or 24-bit RGB `raw `) + PCM. All three use an 8-bit SDR render.
     /// The sample entry's `colr` box signals limited-range BT.709 for `2vuy` and
@@ -118,6 +122,7 @@ impl Format {
             "aac" | "aacaudio" | "m4a" | "adts" => Format::Aac,
             "mp3" | "mp3audio" | "mpeg3" | "mpeglayer3" => Format::Mp3,
             "flac" | "fla" => Format::Flac,
+            "webm" | "vp9" => Format::Vp9,
             _ => return None,
         })
     }
@@ -147,6 +152,7 @@ impl Format {
             Format::Flac => "flac",
             Format::MxfOp1a => "mxf-op1a",
             Format::MxfOpAtom => "mxf-opatom",
+            Format::Vp9 => "vp9",
         }
     }
     pub fn extension(self) -> &'static str {
@@ -167,6 +173,7 @@ impl Format {
             Format::Mp3 => "mp3",
             Format::Flac => "flac",
             Format::MxfOp1a | Format::MxfOpAtom => "mxf",
+            Format::Vp9 => "webm",
         }
     }
     pub fn label(self) -> &'static str {
@@ -194,6 +201,7 @@ impl Format {
             Format::Flac => "FLAC",
             Format::MxfOp1a => "MXF OP1a",
             Format::MxfOpAtom => "MXF OP-Atom",
+            Format::Vp9 => "WebM (VP9)",
         }
     }
     /// Numbered stills, one per frame ([`image_sequence_path`](crate::image_sequence_path)).
@@ -237,7 +245,7 @@ impl Format {
         }
         self == Format::Av1 || (self.is_h26x() && mux == Multiplexer::Mp4)
     }
-    pub const ALL: [Format; 23] = [
+    pub const ALL: [Format; 24] = [
         Format::H264,
         Format::Hevc,
         Format::Av1,
@@ -261,6 +269,7 @@ impl Format {
         Format::Flac,
         Format::MxfOp1a,
         Format::MxfOpAtom,
+        Format::Vp9,
     ];
 }
 
@@ -552,8 +561,14 @@ impl ExportSettings {
             return Err(ExportError::Unsupported("floating-point audio is 32-bit: set the sample size to 32".into()));
         }
         let sample_format = self.audio.sample_format();
+        if (self.has_audio() || self.format.is_audio_only()) && self.audio.codec == AudioCodec::Opus && self.format != Format::Vp9 {
+            return Err(ExportError::Unsupported(format!(
+                "Opus audio is written only by the WebM (VP9) export: {} export cannot carry it",
+                self.format.label()
+            )));
+        }
         if (self.has_audio() || self.format.is_audio_only())
-            && !matches!(self.audio_codec(), AudioCodec::Aac | AudioCodec::Mp3)
+            && !matches!(self.audio_codec(), AudioCodec::Aac | AudioCodec::Mp3 | AudioCodec::Opus)
             && !self.supports_sample_format(sample_format)
         {
             let codec = if self.audio_codec() == AudioCodec::Flac { "FLAC" } else { self.format.label() };
@@ -567,6 +582,11 @@ impl ExportSettings {
     /// has no Matroska mapping here. Both are found before any file is created.
     fn validate_multiplexer(&self) -> Result<()> {
         if self.multiplexer != Multiplexer::Mkv {
+            return Ok(());
+        }
+        // WebM is Matroska: a leftover Mkv choice on a VP9 preset reads as WebM through
+        // `effective_multiplexer`, so it must not be refused here.
+        if self.format == Format::Vp9 {
             return Ok(());
         }
         if !matches!(self.format, Format::H264 | Format::Hevc | Format::Av1 | Format::ProRes | Format::Mjpeg) {
@@ -587,6 +607,9 @@ impl ExportSettings {
         }
         if self.format == Format::Av1 && self.bitrate_mode == BitrateMode::Vbr2Pass {
             return Err(ExportError::Unsupported("AV1 export has no two-pass mode: choose CBR or VBR, 1 pass".into()));
+        }
+        if self.format == Format::Vp9 && self.bitrate_mode == BitrateMode::Vbr2Pass {
+            return Err(ExportError::Unsupported("VP9 export has no two-pass mode: choose CBR, VBR (1 pass) or CRF".into()));
         }
         if self.bitrate_mode == BitrateMode::Crf {
             if self.format == Format::Hevc {
@@ -628,6 +651,12 @@ impl ExportSettings {
         }
         if let Some((width, height)) = self.frame_size {
             filmcraft_project::validate_frame_size(width, height).map_err(ExportError::Unsupported)?;
+        }
+        // The WebM writer records only PixelWidth/PixelHeight: a non-square pixel aspect would
+        // change the rendered picture's shape (Geometry) but be lost from the track, which readers
+        // take as square pixels.
+        if self.format == Format::Vp9 && self.pixel_aspect.is_some_and(|(n, d)| n != d) {
+            return Err(ExportError::Unsupported("WebM has no display dimensions: export with square pixels (aspect 1:1) or choose another format".into()));
         }
         if let Some(rate) = self.frame_rate
             && (rate.num <= 0

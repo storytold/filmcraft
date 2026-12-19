@@ -1,6 +1,7 @@
 mod hlg_sdr;
 mod pool_trim;
 mod renderer_reentrancy;
+mod webm;
 
 /// The frame pool (`filmcraft_frame::pool`) is one per process, and the tests of this binary run
 /// as threads of one process. A test that renders in this process holds this for its whole run, so
