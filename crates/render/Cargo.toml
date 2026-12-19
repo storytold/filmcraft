@@ -10,6 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+log = { workspace = true }
 filmcraft-time = { workspace = true }
 filmcraft-geom = { workspace = true }
 filmcraft-color = { workspace = true }
@@ -19,10 +20,10 @@ filmcraft-project = { workspace = true }
 filmcraft-audio-dsp = { workspace = true }
 filmcraft-captions = { workspace = true }
 filmcraft-text = { workspace = true }
+filmcraft-plugin = { workspace = true }
 rayon = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-log = { workspace = true }
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
