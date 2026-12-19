@@ -366,3 +366,33 @@ fn manage_guides_rows_keep_their_templates() {
     let names: Vec<Value> = d.exec("prefs.get", json!({"key": "guides.templates"})).as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
     assert_eq!(names, [json!("C")], "B went, C stayed");
 }
+
+/// Zoom stands at the start beside the current time and Playback Resolution at the end beside the duration, apart, on
+/// the times' line; a monitor too narrow for one line puts them together on a line of their own under the times.
+#[test]
+fn zoom_stands_by_the_time_and_resolution_by_the_duration() {
+    let mut d = Driver::demo();
+    let item = d.app().session.project.items.values().find(|i| i.name == "Ocean_Sunset.mp4").map(|i| i.id.0).expect("a video clip in the demo");
+    d.exec("source.open", json!({"item": item}));
+    let centre_y = |r: [f64; 4]| r[1] + r[3] / 2.0;
+    d.harness.set_size(egui::vec2(2600.0, 1200.0));
+    d.frames(6);
+    for (monitor, panel) in [("program", "panel.Program"), ("source", "panel.Source")] {
+        let (panel, time) = (d.rect(panel), d.rect(&format!("{monitor}.timecode")));
+        let (zoom, res) = (d.rect(&format!("{monitor}.zoom")), d.rect(&format!("{monitor}.resolution")));
+        let after_time = zoom[0] - (time[0] + time[2]);
+        let between = res[0] - (zoom[0] + zoom[2]);
+        let to_end = panel[0] + panel[2] - (res[0] + res[2]);
+        assert!(after_time >= 0.0 && after_time < between, "{monitor}: Zoom stands by the time ({after_time} from it, {between} from Resolution)");
+        assert!(to_end < between, "{monitor}: Resolution stands toward the end ({to_end} from it, {between} from Zoom)");
+        assert!((centre_y(zoom) - centre_y(time)).abs() < time[3] / 2.0, "{monitor}: Zoom on the times' line");
+        assert!((centre_y(res) - centre_y(time)).abs() < time[3] / 2.0, "{monitor}: Resolution on the times' line");
+    }
+    d.shot("controls-wide");
+    d.harness.set_size(egui::vec2(900.0, 800.0));
+    d.frames(6);
+    d.shot("controls-narrow");
+    let (time, zoom, res) = (d.rect("program.timecode"), d.rect("program.zoom"), d.rect("program.resolution"));
+    assert!(zoom[1] >= time[1] + time[3] - 1.0 && res[1] >= time[1] + time[3] - 1.0, "narrow: under the times");
+    assert!((centre_y(zoom) - centre_y(res)).abs() < zoom[3] / 2.0 && res[0] > zoom[0], "narrow: together on one line, Zoom first");
+}
