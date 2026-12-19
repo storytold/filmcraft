@@ -64,10 +64,10 @@ pub(crate) fn picture(app: &mut FilmcraftApp, ctx: &egui::Context, display_size:
     let key = FrameKey { target: Target::Item(item), frame, size: size_key, revision: rev, draft: false };
     let project = app.session.project.clone();
     app.frames.request_in_view(key, rate.tick_of(frame), scale, &project, view);
-    let tex = if let Some(img) = app.frames.get(&key) {
-        Some(app.texture_for(ctx, tex_name, key, &img))
-    } else if let Some(img) = app.frames.nearest(Target::Item(item), frame, size_key, rev, 48) {
-        Some(app.texture_for(ctx, tex_name, FrameKey { frame: frame - 1, ..key }, &img))
+    let tex = if let Some((img, presentation)) = app.frames.get_with_presentation(&key) {
+        Some(app.texture_for_with_presentation(ctx, tex_name, key, &img, presentation))
+    } else if let Some((k, img, presentation)) = app.frames.nearest_with_presentation(Target::Item(item), frame, size_key, rev, 48) {
+        Some(app.texture_for_with_presentation(ctx, tex_name, k, &img, presentation))
     } else {
         app.texture_existing(tex_name).map(|(id, _)| id)
     };

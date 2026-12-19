@@ -1407,6 +1407,15 @@ impl PoolProvider {
         Some((src, root, generation))
     }
 
+    /// The full-resolution original behind a bypassed proxy, for a proxy read that cannot supply
+    /// the requested frame (the original may itself be the unreadable slate).
+    pub fn bypassed_original_with_binding(&self, item: ItemId) -> Option<(SharedSource, ItemId, u64)> {
+        if self.full_res {
+            return None;
+        }
+        self.source_binding_at(item, true)
+    }
+
     /// The staged source for `item` with its root and generation.
     pub fn stage_source_with_binding(&self, item: ItemId) -> Option<(filmcraft_render::StageSource, ItemId, u64)> {
         let (original, root, generation) = self.source_binding_at(item, true)?;
@@ -1430,6 +1439,9 @@ impl filmcraft_render::SourceProvider for PoolProvider {
     }
     fn proxy_source(&self, item: ItemId) -> Option<SharedSource> {
         self.proxy_source_with_binding(item).map(|(src, _, _)| src)
+    }
+    fn bypassed_original(&self, item: ItemId) -> Option<SharedSource> {
+        self.bypassed_original_with_binding(item).map(|(src, _, _)| src)
     }
     /// The original first: it is resolved before anything else is asked, which records it missing or
     /// unreadable when it is. Only then, and only for the monitors, its current proxy stands in for it,
@@ -1487,6 +1499,7 @@ impl MediaSource for SlateSource {
         let v = self.info.video.as_ref().ok_or(MediaError::NoStream("video"))?;
         let s = req.scale.clamp(1.0 / 64.0, 1.0);
         let (w, h) = (((v.width as f32 * s).round() as u32).max(2), ((v.height as f32 * s).round() as u32).max(2));
+        filmcraft_media::slate::mark();
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(f) = last.as_ref()
             && f.width == w

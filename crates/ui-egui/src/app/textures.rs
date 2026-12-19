@@ -6,18 +6,18 @@ impl FilmcraftApp {
     /// Upload a rendered frame into a named texture (only when the key changed), opaque: the
     /// picture over black.
     pub fn texture_for(&mut self, ctx: &egui::Context, name: &str, key: FrameKey, img: &frames::Rgba) -> egui::TextureId {
-        self.upload_frame(ctx, name, key, img, false, None)
+        self.upload_frame(ctx, name, key, img, false, 0)
     }
 
     /// [`Self::texture_for`] with the presentation identity read together with `img`.
     pub fn texture_for_with_presentation(&mut self, ctx: &egui::Context, name: &str, key: FrameKey, img: &frames::Rgba, presentation: u64) -> egui::TextureId {
-        self.upload_frame(ctx, name, key, img, false, Some(presentation))
+        self.upload_frame(ctx, name, key, img, false, presentation)
     }
 
     /// Like [`Self::texture_for`], keeping the frame's alpha, so what is painted under the
     /// texture (the monitors' Transparency Grid) shows through its transparent areas.
     pub fn texture_with_alpha(&mut self, ctx: &egui::Context, name: &str, key: FrameKey, img: &frames::Rgba) -> egui::TextureId {
-        self.upload_frame(ctx, name, key, img, true, None)
+        self.upload_frame(ctx, name, key, img, true, 0)
     }
 
     /// [`Self::texture_with_alpha`] with the presentation identity read together with `img`.
@@ -29,14 +29,13 @@ impl FilmcraftApp {
         img: &frames::Rgba,
         presentation: u64,
     ) -> egui::TextureId {
-        self.upload_frame(ctx, name, key, img, true, Some(presentation))
+        self.upload_frame(ctx, name, key, img, true, presentation)
     }
 
-    /// Fetch or create the named texture and upload only when `key` changed; `alpha` selects
-    /// transparent or opaque conversion. Returns the texture's stable id.
-    fn upload_frame(&mut self, ctx: &egui::Context, name: &str, key: FrameKey, img: &frames::Rgba, alpha: bool, presentation: Option<u64>) -> egui::TextureId {
+    /// Fetch or create the named texture and upload only when `key` or its presentation identity
+    /// changed; `alpha` selects transparent or opaque conversion. Returns the texture's stable id.
+    fn upload_frame(&mut self, ctx: &egui::Context, name: &str, key: FrameKey, img: &frames::Rgba, alpha: bool, presentation: u64) -> egui::TextureId {
         let image = || img.color_image(alpha);
-        let presentation = presentation.unwrap_or_else(|| self.frames.presentation_id(&key).unwrap_or(0));
         if let Some((k, p, tex)) = self.textures.get_mut(name) {
             if *k != key || *p != presentation {
                 tex.set(image(), TextureOptions::LINEAR);
@@ -60,7 +59,7 @@ impl FilmcraftApp {
         img: &frames::Rgba,
         map: impl FnOnce(&frames::Rgba) -> frames::Rgba,
     ) -> egui::TextureId {
-        self.upload_mapped(ctx, name, key, img, None, map)
+        self.upload_mapped(ctx, name, key, img, 0, map)
     }
 
     /// [`Self::texture_for_mapped`] with the presentation identity read together with `img`.
@@ -73,7 +72,7 @@ impl FilmcraftApp {
         presentation: u64,
         map: impl FnOnce(&frames::Rgba) -> frames::Rgba,
     ) -> egui::TextureId {
-        self.upload_mapped(ctx, name, key, img, Some(presentation), map)
+        self.upload_mapped(ctx, name, key, img, presentation, map)
     }
 
     fn upload_mapped(
@@ -82,10 +81,9 @@ impl FilmcraftApp {
         name: &str,
         key: FrameKey,
         img: &frames::Rgba,
-        presentation: Option<u64>,
+        presentation: u64,
         map: impl FnOnce(&frames::Rgba) -> frames::Rgba,
     ) -> egui::TextureId {
-        let presentation = presentation.unwrap_or_else(|| self.frames.presentation_id(&key).unwrap_or(0));
         if let Some((k, p, tex)) = self.textures.get_mut(name) {
             if *k != key || *p != presentation {
                 let m = map(img);
@@ -175,8 +173,8 @@ impl FilmcraftApp {
         {
             return self.thumbnail_stale(ctx, &name);
         }
-        if let Some(img) = self.frames.get(&key) {
-            let id = self.texture_for(ctx, &name, key, &img);
+        if let Some((img, presentation)) = self.frames.get_with_presentation(&key) {
+            let id = self.texture_for_with_presentation(ctx, &name, key, &img, presentation);
             self.thumb_touched(ctx, &name);
             return Some((id, egui::vec2(img.w as f32, img.h as f32)));
         }

@@ -706,10 +706,20 @@ fn edge_shift_alpha<T: Sample>(a: &[T], b: &[T], g: Geo, ar: &[f32], br: &[f32],
     })
 }
 
+/// Whether a rebuilt plane is ordinary colour, an alpha matte, or premultiplied RGBA.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reconstruction {
+    /// Ordinary colour plane.
+    Plain,
+    /// Alpha matte: a shifted pair with zero coverage falls back to the visible vertical pair.
+    Matte,
+    /// Packed RGBA with premultiplied colour, whose coverage is its alpha channel.
+    Premultiplied,
+}
+
 /// The plane with its missing rows (those not of the field `keep`) rebuilt. `alpha`: Motion Adaptive's
-/// weight of the rebuilt sample per pixel. `matte`: the plane is an alpha matte, so a shifted pair
-/// with zero coverage falls back to the visible vertical pair instead of being clamped up empty.
-/// `premultiplied`: packed RGBA with premultiplied colour, whose coverage is its alpha channel.
+/// weight of the rebuilt sample per pixel. `reconstruction` selects a plain colour plane, an alpha
+/// matte, or premultiplied RGBA.
 fn rebuild<T: Sample>(
     planes: &Planes<'_, T>,
     g: Geo,
@@ -717,9 +727,13 @@ fn rebuild<T: Sample>(
     keep: Field,
     alpha: Option<&[f32]>,
     shifts: Option<&[isize]>,
-    matte: bool,
-    premultiplied: bool,
+    reconstruction: Reconstruction,
 ) -> Vec<T> {
+    let (matte, premultiplied) = match reconstruction {
+        Reconstruction::Plain => (false, false),
+        Reconstruction::Matte => (true, false),
+        Reconstruction::Premultiplied => (false, true),
+    };
     let rl = g.row_len();
     let mut out = vec![T::put(0.0, g.max); g.len()];
     if rl == 0 {
@@ -768,15 +782,11 @@ fn rebuild<T: Sample>(
                     let d = shifts.and_then(|s| s.get(y * g.w + x)).copied().unwrap_or_else(|| edge_shift(a, b, g, x));
                     let col = |i: isize| i.clamp(0, g.w as isize - 1) as usize * g.ch;
                     let (xa, xb) = (col(x as isize + d), col(x as isize - d));
-                    let vertical_pair = premultiplied && a[xa + 3].get() <= 0.0 && b[xb + 3].get() <= 0.0 && (a[at + 3].get() > 0.0 || b[at + 3].get() > 0.0);
+                    let clear_pair = a[xa + 3].get() <= 0.0 && b[xb + 3].get() <= 0.0 && (a[at + 3].get() > 0.0 || b[at + 3].get() > 0.0);
                     for c in 0..g.ch {
-                        let e = if vertical_pair {
-                            (a[at + c].get() + b[at + c].get()) / 2.0
-                        } else if matte && a[xa + c].get() <= 0.0 && b[xb + c].get() <= 0.0 && (a[at + c].get() > 0.0 || b[at + c].get() > 0.0) {
-                            (a[at + c].get() + b[at + c].get()) / 2.0
-                        } else {
-                            edge_value(a, b, g, x, c, d)
-                        };
+                        let shifted_pair_empty = (premultiplied && clear_pair)
+                            || (matte && a[xa + c].get() <= 0.0 && b[xb + c].get() <= 0.0 && (a[at + c].get() > 0.0 || b[at + c].get() > 0.0));
+                        let e = if shifted_pair_empty { (a[at + c].get() + b[at + c].get()) / 2.0 } else { edge_value(a, b, g, x, c, d) };
                         row[at + c] = T::put(if w >= 1.0 { e } else { (1.0 - w) * src[at + c].get() + w * e }, g.max);
                     }
                 }
@@ -1138,7 +1148,7 @@ fn packed<T: Sample>(
     Some(if straight {
         rebuild_straight(&planes, g, mode, s.keep, alpha.as_deref())
     } else {
-        rebuild(&planes, g, mode, s.keep, alpha.as_deref(), None, false, true)
+        rebuild(&planes, g, mode, s.keep, alpha.as_deref(), None, Reconstruction::Premultiplied)
     })
 }
 
@@ -1375,7 +1385,7 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
         let p = plane(i);
         Arc::new(match alpha {
             Some(alpha) => rebuild_alpha_aware(&p, geo, mode, s.keep, AlphaAware { weights: wgt, alpha, neutral, shifts }),
-            None => rebuild(&p, geo, mode, s.keep, wgt, shifts, false, false),
+            None => rebuild(&p, geo, mode, s.keep, wgt, shifts, Reconstruction::Plain),
         })
     };
     let chroma_plane = |i: usize| {
@@ -1388,7 +1398,7 @@ fn yuv<T: Sample>(input: YuvIn<T>, (w, h): (usize, usize), shifts: (u32, u32), m
     let out = [rebuild_plane(0, luma, luma_weights.as_deref(), alpha_luma, 0.0, luma_shifts.as_deref()), chroma_plane(1), chroma_plane(2)];
     let alpha = input.alpha.as_ref().map(|a| {
         let p = Planes { cur: a.as_slice(), prev: None, next: None };
-        Arc::new(rebuild(&p, luma, mode, s.keep, alpha_weights.as_deref(), luma_shifts.as_deref(), true, false))
+        Arc::new(rebuild(&p, luma, mode, s.keep, alpha_weights.as_deref(), luma_shifts.as_deref(), Reconstruction::Matte))
     });
     Some((out, alpha))
 }

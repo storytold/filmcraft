@@ -568,6 +568,8 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> 
         if let Some(d) = &new_dir {
             tries.push(d.join(&m.file_name).to_string_lossy().into_owned());
         }
+        let mut loading = None;
+        let mut found = false;
         for p in tries {
             if s.services.file_size(&p).is_err() {
                 continue;
@@ -575,11 +577,19 @@ fn others(s: &Session, skip: ItemId, old: &str, new: &str, o: &MatchOptions) -> 
             match check_candidate(s, id, &p, o) {
                 Ok(c) if c.ok => {
                     out.push(Plan { item: id, cand: c });
+                    found = true;
                     break;
                 }
-                Err(e) if e.to_string().contains(crate::media_pool::STILL_LOADING) => return Err(e),
+                Err(e) if e.to_string().contains(crate::media_pool::STILL_LOADING) => {
+                    if loading.is_none() {
+                        loading = Some(e);
+                    }
+                }
                 _ => {}
             }
+        }
+        if !found && let Some(e) = loading {
+            return Err(e);
         }
     }
     Ok(out)
@@ -648,6 +658,7 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
             match check_candidate(s, ItemId(m.item), &np, &o) {
                 Ok(c) if c.ok => plans.push(Plan { item: ItemId(m.item), cand: c }),
                 Ok(c) => failed.push(json!({"item": m.item, "path": np, "problems": c.problems})),
+                Err(e) if e.to_string().contains(crate::media_pool::STILL_LOADING) => return Err(e),
                 Err(e) => failed.push(json!({"item": m.item, "path": np, "problems": [e.to_string()]})),
             }
         }
@@ -656,16 +667,21 @@ pub fn auto_relink(s: &mut Session, p: &Value) -> Result<Value> {
         for m in &missing {
             let key = m.file_name.to_ascii_lowercase();
             let mut best: Option<Candidate> = None;
+            let mut loading = None;
             for cand in index.get(&key).into_iter().flatten() {
-                if let Ok(c) = check_candidate(s, ItemId(m.item), &cand.to_string_lossy(), &o)
-                    && c.ok
-                    && best.as_ref().is_none_or(|b| c.score > b.score)
-                {
-                    best = Some(c);
+                match check_candidate(s, ItemId(m.item), &cand.to_string_lossy(), &o) {
+                    Ok(c) if c.ok && best.as_ref().is_none_or(|b| c.score > b.score) => best = Some(c),
+                    Err(e) if e.to_string().contains(crate::media_pool::STILL_LOADING) => {
+                        if loading.is_none() {
+                            loading = Some(e);
+                        }
+                    }
+                    _ => {}
                 }
             }
             match best {
                 Some(c) => plans.push(Plan { item: ItemId(m.item), cand: c }),
+                None if let Some(e) = loading => return Err(e),
                 None => failed.push(json!({"item": m.item, "path": m.path, "problems": ["no matching file found"]})),
             }
         }

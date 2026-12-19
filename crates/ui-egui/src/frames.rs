@@ -404,6 +404,12 @@ impl filmcraft_render::SourceProvider for JobProvider {
         let (s, root, generation) = self.inner.proxy_source_with_binding(item)?;
         Some(Arc::new(TimedSource(self.inner.pool.monitor_source_bound(item, root, generation, s), item)))
     }
+    /// The original behind a bypassed proxy, for a proxy read that cannot supply a frame.
+    fn bypassed_original(&self, item: ItemId) -> Option<filmcraft_media::SharedSource> {
+        let (s, root, generation) = self.inner.bypassed_original_with_binding(item)?;
+        let s = self.inner.pool.monitor_source_bound(item, root, generation, s);
+        Some(Arc::new(TimedSource(s, item)))
+    }
     /// The original, or its proxy as it is when the original is missing (a deinterlaced clip), shown and
     /// timed like [`Self::source`].
     fn stage_source(&self, item: ItemId) -> Option<filmcraft_render::StageSource> {
@@ -1446,9 +1452,16 @@ impl FrameServer {
 
     /// The most recent cached frame for `target` at or before `frame` within `max_back` frames.
     pub fn nearest(&self, target: Target, frame: i64, size: u32, revision: u64, max_back: i64) -> Option<Arc<Rgba>> {
+        self.nearest_with_presentation(target, frame, size, revision, max_back).map(|(_, v, _)| v)
+    }
+
+    /// [`Self::nearest`] with the key and presentation identity read under the same lock.
+    pub fn nearest_with_presentation(&self, target: Target, frame: i64, size: u32, revision: u64, max_back: i64) -> Option<(FrameKey, Arc<Rgba>, u64)> {
+        let mut c = self.shared.done.lock().unwrap_or_else(PoisonError::into_inner);
         for d in 0..=max_back {
-            if let Some(v) = self.get(&FrameKey { target, frame: frame - d, size, revision, draft: false }) {
-                return Some(v);
+            let key = FrameKey { target, frame: frame - d, size, revision, draft: false };
+            if let Some((v, id)) = c.get_with_presentation(&key) {
+                return Some((key, v, id));
             }
         }
         None

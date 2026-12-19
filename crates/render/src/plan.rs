@@ -605,7 +605,7 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
     {
         // A deinterlaced clip is read at full resolution: a proxy has half the rows, and its fields are
         // gone. With the original missing the monitors show the proxy as it is, without the stage.
-        let Some((src, stage, binding)) = crate::clip_source(project, seq, item, t, sources) else { return false };
+        let Some((src, stage, binding, started_bypassed)) = crate::clip_source(project, seq, item, t, sources) else { return false };
         let Some(size) = crate::source_size(project, item.item) else { return false };
         let motion = motion_matrix(seq, item, size, crate::source_par(project, item.item), mt);
         let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
@@ -630,13 +630,37 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         // Deinterlacing reads the picture's planes on the CPU: a picture resident on the device only without it
         let resident = caps.resident_nv12 && !filmcraft_media::cancel::draft() && stage.is_none();
         let mut request = FrameRequest { time, scale: want };
+        filmcraft_media::slate::clear();
         let fetched = filmcraft_frame::with_resident_nv12(resident, || crate::deinterlace::fetch_unturned(&src, time, want, stage.as_ref()));
+        let first_slate = filmcraft_media::slate::take();
         let mut proxy_fallback = false;
         let mut retained_slate = false;
+        let fetch_original = |sources: &dyn crate::SourceProvider| -> Option<(SharedSource, filmcraft_time::Tick, Arc<VideoFrame>, u8)> {
+            let original = sources.bypassed_original(item.item)?;
+            let original_time = crate::video_source_time(item, t, original.info().frame_rate());
+            crate::deinterlace::fetch_unturned(&original, original_time, want, None).ok().map(|(frame, turns)| (original, original_time, frame, turns))
+        };
         let (frame, turns) = match fetched {
-            Ok(pair) if stage.is_some() && !matches!(sources.stage_source(item.item), Some(crate::StageSource::Original(_))) => {
-                // The original became damaged or missing during the read: show its proxy without the stage.
-                // If the proxy cannot be read, keep the successful slate instead of dropping the layer.
+            Ok(pair) if started_bypassed => {
+                if !first_slate {
+                    proxy_fallback = true;
+                    pair
+                } else if let Some((original, original_time, frame, turns)) = fetch_original(sources) {
+                    proxy_fallback = true;
+                    src = original;
+                    time = original_time;
+                    (frame, turns)
+                } else {
+                    // The proxy returned a slate and the original cannot be read: keep the slate.
+                    proxy_fallback = true;
+                    retained_slate = true;
+                    pair
+                }
+            }
+            Ok(pair) if stage.is_some() && (first_slate || !matches!(sources.stage_source(item.item), Some(crate::StageSource::Original(_)))) => {
+                // The original became damaged or missing during the read, or its read returned the
+                // unreadable slate: show its proxy without the stage. If the proxy cannot be read,
+                // keep the slate instead of dropping the layer.
                 let proxy_frame = sources.proxy_source(item.item).and_then(|proxy| {
                     let proxy_time = crate::video_source_time(item, t, proxy.info().frame_rate());
                     crate::deinterlace::fetch_unturned(&proxy, proxy_time, want, None).ok().map(|(frame, turns)| (proxy, proxy_time, frame, turns))
@@ -648,10 +672,20 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
                     (frame, turns)
                 } else {
                     retained_slate = true;
+                    if first_slate {
+                        proxy_fallback = true;
+                    }
                     pair
                 }
             }
             Ok(pair) => pair,
+            Err(_) if started_bypassed => {
+                let Some((original, original_time, frame, turns)) = fetch_original(sources) else { return false };
+                proxy_fallback = true;
+                src = original;
+                time = original_time;
+                (frame, turns)
+            }
             Err(_) if stage.is_some() => {
                 // As the CPU path: a failed staged read with proxies on shows the proxy without deinterlacing.
                 let Some(proxy) = sources.proxy_source(item.item) else { return false };

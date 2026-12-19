@@ -149,16 +149,23 @@ async fn import_path(path: String, bin: u64, epoch: u64) -> ImportPathOutcome {
     ImportPathOutcome::Done(Err(format!("{path}: timed out loading the file")))
 }
 
+/// The result of one import batch and whether a project switch cancelled the remaining files.
+struct ImportBatch {
+    value: Value,
+    cancelled: bool,
+}
+
 /// Import browser files (no copies). Project imports also report their sequences and missing media.
 pub async fn import_files(files: Vec<web_sys::File>) -> Value {
     // Capture once per batch: navigation while prewarming must not redirect pending imports.
     let (bin, epoch) = on_ui(move |w, _| (w.app.import_bin().0, w.app.session.document_epoch)).await;
-    import_files_into(files, Some(bin), epoch).await.unwrap_or_else(|| json!({"items": [], "errors": [], "paths": [], "cancelled": true}))
+    import_files_into(files, Some(bin), epoch).await.value
 }
 
 /// [`import_files`] into `bin`, else the shown Project bin, with the batch's captured document epoch.
-/// Returns `None` when a project switch cancels the rest of the batch.
-async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>, epoch: u64) -> Option<Value> {
+/// A project switch cancels the rest of the batch and returns the completed paths and earlier
+/// errors, without the old project's item IDs.
+async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>, epoch: u64) -> ImportBatch {
     let bin = match bin {
         Some(bin) => bin,
         None => on_ui(move |w, _| w.app.import_bin().0).await,
@@ -170,7 +177,7 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>, epoch: u
     let mut documents = Vec::new();
     for f in files {
         if on_ui(move |w, _| w.app.session.document_epoch).await != epoch {
-            return None;
+            return ImportBatch { value: json!({"items": [], "errors": errors, "paths": paths, "cancelled": true}), cancelled: true };
         }
         let name = f.name();
         let size = f.size() as u64;
@@ -181,7 +188,7 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>, epoch: u
                 if !dispatched {
                     fs::release_blob(&path);
                 }
-                return None;
+                return ImportBatch { value: json!({"items": [], "errors": errors, "paths": paths, "cancelled": true}), cancelled: true };
             }
             ImportPathOutcome::Done(Ok(v)) => {
                 items.extend(v.get("items").and_then(Value::as_array).cloned().unwrap_or_default());
@@ -206,7 +213,7 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>, epoch: u
         result["sequences"] = json!(sequences);
         result["documents"] = json!(documents);
     }
-    Some(result)
+    ImportBatch { value: result, cancelled: false }
 }
 
 /// Open a `.fcproj` file picked or dropped by the user.
@@ -286,7 +293,7 @@ pub fn take_dropped(app: &mut FilmcraftApp, dropped: Vec<craft::platform::open::
         }
         let epoch = on_ui(move |w, _| w.app.session.document_epoch).await;
         for (bin, media) in bins {
-            if import_files_into(media, bin, epoch).await.is_none() {
+            if import_files_into(media, bin, epoch).await.cancelled {
                 break;
             }
         }

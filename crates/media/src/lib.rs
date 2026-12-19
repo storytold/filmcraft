@@ -22,6 +22,7 @@ pub mod pending;
 pub mod raw;
 pub mod reader;
 pub mod sequence;
+pub mod slate;
 pub mod still;
 pub mod tga;
 pub mod wav;

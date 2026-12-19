@@ -64,6 +64,11 @@ pub trait SourceProvider: Sync {
         let _ = item;
         None
     }
+    /// The full-resolution original behind an already-bypassed proxy, for a proxy read that cannot
+    /// supply the requested frame (it may itself be the unreadable slate).
+    fn bypassed_original(&self, item: ItemId) -> Option<SharedSource> {
+        self.full_res_source(item)
+    }
     /// What a clip that a deinterlacing stage works on is read from (see [`StageSource`]). Providers
     /// without proxies need not override it.
     fn stage_source(&self, item: ItemId) -> Option<StageSource> {
@@ -820,26 +825,26 @@ pub(crate) fn clip_source(
     item: &TrackItem,
     t: Tick,
     sources: &dyn SourceProvider,
-) -> Option<(SharedSource, Option<deinterlace::Stage>, Option<StageBinding>)> {
+) -> Option<(SharedSource, Option<deinterlace::Stage>, Option<StageBinding>, bool)> {
     if let Some(rate) = source_rate(project, item, None) {
         if deinterlace::stage_for(project, item, t, rate, seq.settings.frame_rate).is_some() {
             let with_clip = |binding: Option<StageBinding>| binding.map(|b| StageBinding { clip: Some(item.id), ..b });
             return match sources.stage_source_bound(item.item)? {
                 (StageSource::Original(original), binding) => {
                     let rate = source_rate(project, item, Some(&original)).unwrap_or(rate);
-                    Some((original, deinterlace::stage_for(project, item, t, rate, seq.settings.frame_rate), with_clip(binding)))
+                    Some((original, deinterlace::stage_for(project, item, t, rate, seq.settings.frame_rate), with_clip(binding), false))
                 }
-                (StageSource::Bypassed(proxy), binding) => Some((proxy, None, with_clip(binding))),
+                (StageSource::Bypassed(proxy), binding) => Some((proxy, None, with_clip(binding), true)),
             };
         }
-        return sources.source(item.item).map(|src| (src, None, None));
+        return sources.source(item.item).map(|src| (src, None, None, false));
     }
     let src = sources.source(item.item)?;
-    let Some(stage) = source_stage(project, seq, item, t, &src) else { return Some((src, None, None)) };
+    let Some(stage) = source_stage(project, seq, item, t, &src) else { return Some((src, None, None, false)) };
     let with_clip = |binding: Option<StageBinding>| binding.map(|b| StageBinding { clip: Some(item.id), ..b });
     match sources.stage_source_bound(item.item)? {
-        (StageSource::Original(original), binding) => Some((original, Some(stage), with_clip(binding))),
-        (StageSource::Bypassed(proxy), binding) => Some((proxy, None, with_clip(binding))),
+        (StageSource::Original(original), binding) => Some((original, Some(stage), with_clip(binding), false)),
+        (StageSource::Bypassed(proxy), binding) => Some((proxy, None, with_clip(binding), true)),
     }
 }
 
@@ -847,6 +852,14 @@ pub(crate) fn clip_source(
 /// deinterlaced), with the source and the stage that made it, the decimation to convert it with,
 /// and the interpolation partner frame when one was read.
 type SourceFrame = (SharedSource, Arc<VideoFrame>, usize, Option<deinterlace::Stage>, Option<(Arc<VideoFrame>, f32)>);
+
+/// A frame read together with whether it is the unreadable slate rather than decoded pixels.
+fn fetch_with_slate(src: &SharedSource, time: Tick, want: f32, stage: Option<&deinterlace::Stage>) -> (filmcraft_media::Result<Arc<VideoFrame>>, bool) {
+    filmcraft_media::slate::clear();
+    let r = deinterlace::fetch(src, time, want, stage);
+    let slate = filmcraft_media::slate::take();
+    (r, slate)
+}
 
 /// Read the frame at `t` and, when the clip interpolates, its partner from `src`: both with `stage`
 /// when it is given. A partner that cannot be read or has another size is left out.
@@ -876,64 +889,117 @@ fn media_frame(
     want: f32,
     src_size: (u32, u32),
 ) -> Option<SourceFrame> {
-    let (src, stage, binding) = clip_source(project, seq, item, t, sources)?;
+    let (src, stage, binding, started_bypassed) = clip_source(project, seq, item, t, sources)?;
     let seq_rate = seq.settings.frame_rate;
     let wants_pair = media_interpolation(item, t, &src, seq_rate).is_some();
     let mut chosen_src = src;
     let mut chosen_stage = stage;
     let mut fallback = false;
     let mut retained_slate = false;
-    let first = deinterlace::fetch(&chosen_src, video_source_time(item, t, chosen_src.info().frame_rate()), want, chosen_stage.as_ref());
+    let first_time = video_source_time(item, t, chosen_src.info().frame_rate());
+    let (first, first_slate) = fetch_with_slate(&chosen_src, first_time, want, chosen_stage.as_ref());
+    // A proxy selected before the read (the original was damaged or unavailable) is fallback output.
+    if started_bypassed && matches!(&first, Ok(_)) && !first_slate {
+        fallback = true;
+    }
+    let fallback_original = |sources: &dyn SourceProvider| -> Option<(SharedSource, Arc<VideoFrame>, Option<(Arc<VideoFrame>, f32)>)> {
+        let original = sources.bypassed_original(item.item)?;
+        let (frame, partner) = fetch_frames(item, t, &original, None, want, seq_rate)?;
+        Some((original, frame, partner))
+    };
     let (frame, partner) = match first {
-        Ok(frame) => {
-            // A monitor source reports a damaged original's slate as a successful frame: recheck
-            // the bypass after the read so the healthy proxy is shown instead.
-            if chosen_stage.is_some()
-                && let Some(StageSource::Bypassed(proxy)) = sources.stage_source(item.item)
-            {
-                if let Some((proxy_frame, proxy_partner)) = fetch_frames(item, t, &proxy, None, want, seq_rate) {
-                    chosen_src = proxy;
-                    chosen_stage = None;
-                    fallback = true;
-                    (proxy_frame, proxy_partner)
-                } else {
-                    // The proxy cannot be read: keep the successful slate instead of dropping the layer.
-                    retained_slate = true;
-                    (frame, None)
-                }
-            } else {
+        Ok(frame) if started_bypassed => {
+            if !first_slate {
                 let partner = if wants_pair {
                     media_interpolation(item, t, &chosen_src, seq_rate).and_then(|(next_time, wgt)| {
-                        let second = deinterlace::fetch(&chosen_src, next_time, want, chosen_stage.as_ref()).ok()?;
+                        let second = deinterlace::fetch(&chosen_src, next_time, want, None).ok()?;
                         (second.width == frame.width && second.height == frame.height).then_some((second, wgt))
                     })
                 } else {
                     None
                 };
+                (frame, partner)
+            } else if let Some((original, original_frame, original_partner)) = fallback_original(sources) {
+                fallback = true;
+                chosen_src = original;
+                (original_frame, original_partner)
+            } else {
+                // The proxy returned a slate and the original cannot be read: retain the slate.
+                fallback = true;
+                retained_slate = true;
+                (frame, None)
+            }
+        }
+        Ok(frame) => {
+            let bypass_proxy = match sources.stage_source(item.item) {
+                Some(StageSource::Bypassed(proxy)) => Some(proxy),
+                _ => None,
+            };
+            // A monitor source reports a damaged original's slate as a successful frame: distinguish
+            // it by the read's outcome, then try the proxy when available.
+            if chosen_stage.is_some() && (first_slate || bypass_proxy.is_some()) {
+                let proxy = bypass_proxy.or_else(|| if first_slate { sources.proxy_source(item.item) } else { None });
+                if let Some(proxy) = proxy
+                    && let Some((proxy_frame, proxy_partner)) = fetch_frames(item, t, &proxy, None, want, seq_rate)
+                {
+                    chosen_src = proxy;
+                    chosen_stage = None;
+                    fallback = true;
+                    (proxy_frame, proxy_partner)
+                } else {
+                    // The proxy cannot be read: keep the slate (or the frame) instead of dropping
+                    // the layer, and never report the slate as original recovery.
+                    retained_slate = true;
+                    if first_slate {
+                        fallback = true;
+                    }
+                    (frame, None)
+                }
+            } else {
+                let (partner, partner_slate) = if wants_pair {
+                    media_interpolation(item, t, &chosen_src, seq_rate)
+                        .map(|(next_time, wgt)| {
+                            let (second, slate) = fetch_with_slate(&chosen_src, next_time, want, chosen_stage.as_ref());
+                            (second.ok().filter(|s| s.width == frame.width && s.height == frame.height).map(|s| (s, wgt)), slate)
+                        })
+                        .unwrap_or((None, false))
+                } else {
+                    (None, false)
+                };
                 // The partner read can cross the damage threshold and return a slate: recheck the bypass.
-                let damaged_now = chosen_stage.is_some() && matches!(sources.stage_source(item.item), Some(StageSource::Bypassed(_)));
-                let mut retained = damaged_now;
-                let mut selected = if damaged_now { (frame, None) } else { (frame, partner) };
-                if chosen_stage.is_some()
+                let damaged_now = partner_slate || (chosen_stage.is_some() && matches!(sources.stage_source(item.item), Some(StageSource::Bypassed(_))));
+                if damaged_now
+                    && chosen_stage.is_some()
                     && wants_pair
-                    && selected.1.is_none()
                     && let Some(proxy) = sources.proxy_source(item.item)
                     && let Some((proxy_frame, Some(proxy_partner))) = fetch_frames(item, t, &proxy, None, want, seq_rate)
                 {
                     // Either staged frame of the pair failed: use both frames from the proxy without
-                    // the stage. With no usable pair, keep the first original frame.
+                    // the stage.
                     chosen_src = proxy;
                     chosen_stage = None;
                     fallback = true;
-                    retained = false;
-                    selected = (proxy_frame, Some(proxy_partner));
+                    (proxy_frame, Some(proxy_partner))
+                } else if damaged_now {
+                    // Keep the first original frame, but never report the damaged pair as final.
+                    retained_slate = true;
+                    if partner_slate {
+                        fallback = true;
+                    }
+                    (frame, None)
+                } else {
+                    (frame, partner)
                 }
-                retained_slate |= retained;
-                selected
             }
         }
         // The original opened but a frame could not be read or decoded: with proxies on, show the
         // proxy as it is (without the stage) instead of losing the picture altogether.
+        Err(_) if started_bypassed => {
+            let (original, frame, partner) = fallback_original(sources)?;
+            chosen_src = original;
+            fallback = true;
+            (frame, partner)
+        }
         Err(_) if chosen_stage.is_some() => {
             let proxy = sources.proxy_source(item.item)?;
             let (frame, partner) = fetch_frames(item, t, &proxy, None, want, seq_rate)?;
