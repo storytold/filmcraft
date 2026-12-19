@@ -38,6 +38,20 @@ writing them is `crates/format` (`filmcraft-format`); the engine's `file.*` comm
   and with it the real picture size; a file that merely comes back at its old path does not
   change it. `null` anywhere else is a damaged file.
 
+### Light Leaks in older projects
+
+New Light Leaks effects draw two animated washes, a drifting band and a diagonal streak.
+They start with muted violet and cyan, Intensity 100%, Direction 60°, Scale 100%, Speed 1
+and Screen blending. Set Speed to 0 to hold the pattern still.
+
+An effect saved with the older noise pattern keeps that look. Reset restores its original
+orange and pink colours, 70% intensity and 30° direction. To switch to the new look,
+remove the old effect and apply Light Leaks again.
+
+Use a FilmCraft project or OTIO to keep the older look when moving a sequence.
+FCP7 XML and FCPXML load Light Leaks with the new washes on reimport.
+FilmCraft warns on export when this will change a saved effect.
+
 ### Reuse work from another project
 
 Choose **File ▸ Import…** and select a `.fcproj`, or import it from the Media Browser.
@@ -160,6 +174,13 @@ built for native targets only.
 cargo run -p filmcraft-format --example project_folder -- pack edit.fcproj edit-folder
 cargo run -p filmcraft-format --example project_folder -- unpack edit-folder restored.fcproj
 ```
+
+Use `project_folder inspect FOLDER` to list the current revision, sequences and other items.
+For the current schema, an unreadable item is listed as unavailable. The editor refuses to
+open an incomplete folder for writing. You can still use `rescue` with the printed revision
+and sequence ID to recover an intact cut and its sources into a new file. A readable
+sequence can depend on an unavailable source, in which case rescue fails. Older schemas
+still require the whole project for migration.
 
 Each bin and project item (including each sequence) has its own JSON record. The
 `project.fcmod` manifest maps stable project IDs to filenames. Each filename is the
@@ -510,7 +531,7 @@ opens the dialog on a page.
 
 | Category | Takes effect |
 |---|---|
-| General | At Startup (Show Home = demo project, Open Most Recent, empty project; recent projects are remembered on open/save), Show Tool Tips |
+| General | At Startup (Show Home = demo project, Open Most Recent, empty project; recent projects are remembered on open/save), Show Tool Tips, Default Output Folder `defaultOutputFolder` (the default destination for Export mode, Quick Export and Export Frame while their folder is left at its default; an explicit path or folder wins; empty = beside the saved project or the platform default; `~/` is expanded, a relative value is ignored) |
 | Appearance | Appearance Mode `appearanceMode` (`auto` = Sync with system / `dark` (default) / `light`; the header button and View ▸ Appearance ▸ Next Appearance Mode cycle the store's mode), Dark Theme `darkTheme` (`darkest` (default) / `dark`), Light Theme `lightTheme` (`light`), highlight colour, accessible contrast. `colorTheme` (Darkest / Dark / Light) is legacy input: setting it (older files and clients) sets that theme and fixes the mode to its family; a file without `appearanceMode` migrates to its theme's fixed mode. These appearance values seed the suite theme store once, while no selection is saved; from then on the store's selection (`appearance.lastSuite`, written only by the interface and refused by `prefs.set`) is the theme shown, and View ▸ Appearance or `ui.set` `theme` changes it. It is kept in line with the choices: the theme a fixed mode shows, the dark theme in Auto |
 | Audio | Automatch Time, Large Volume Adjustment, automation keyframe thinning (linear, minimum time) |
 | Audio Hardware | device class (cpal host), output device, I/O buffer size, sample rate, force document rate, Output Mapping (programme L/R → device channels) |
@@ -624,6 +645,12 @@ are recorded as this build reads their files.
 - `duration` (true): within one frame;
 - `mediaStart` (false): the start timecode;
 - `metadata` (true): frame size, frame rate and audio channels.
+
+A file of another frame size (the original of a proxy) links with `force`, or with `metadata` off
+and every other check that fails off too (`clipId` when the proxy has a recorded identity, since the
+original's fingerprint differs; `fileName` when the names differ). Motion's Anchor Point then keeps
+its spot in the picture, scaled by the new size over the old one, keyframes too. Position (sequence
+pixels) and Scale (relative to the source) stay as they are.
 
 `force: true` bypasses the media matching checks, but not the Script mark review described below.
 **Relink others automatically** works out the folder remap from the
