@@ -662,7 +662,7 @@ fn parse_number_core(rest: &str, lang: Lang) -> Option<(Vec<Token>, usize)> {
         return Some((words, used));
     }
     let value: u64 = digits.parse().ok()?;
-    if let Some((tokens, u)) = parse_continuation(rest, used, value, &digits) {
+    if let Some((tokens, u)) = parse_continuation(rest, used, value, &digits, lang) {
         return Some((tokens, u));
     }
     if has_leading_zero_str(&digits) {
@@ -724,7 +724,7 @@ fn spoken_integer(value: u64, digits: &str) -> Vec<String> {
     if has_leading_zero_str(digits) { digits.chars().map(|c| english_digit_word(c).into()).collect() } else { english_cardinal(value) }
 }
 
-fn parse_continuation(rest: &str, used: usize, value: u64, digits: &str) -> Option<(Vec<Token>, usize)> {
+fn parse_continuation(rest: &str, used: usize, value: u64, digits: &str, lang: Lang) -> Option<(Vec<Token>, usize)> {
     let after = rest.get(used..)?;
     if let Some(suffix_len) = percent_suffix_len(after) {
         let mut words = spoken_integer(value, digits);
@@ -754,14 +754,15 @@ fn parse_continuation(rest: &str, used: usize, value: u64, digits: &str) -> Opti
             }
             Some((words.into_iter().map(Token::Word).collect(), number_end))
         }
-        Some('-') => parse_digit_groups(rest, used),
+        Some('-') => parse_digit_groups(rest, used, lang),
         _ => None,
     }
 }
 
 /// `555-0134` → digit words (any group with a leading zero, or 7+ digits in total);
-/// otherwise `A-B` with two small groups reads "A to B".
-fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
+/// otherwise `A-B` with two small groups reads "A to B". Two years (`2019-2020`) are
+/// checked first and read as years: see [`year_range`].
+fn parse_digit_groups(rest: &str, used: usize, lang: Lang) -> Option<(Vec<Token>, usize)> {
     let after = rest.get(used..)?.strip_prefix('-')?;
     let mut groups: Vec<String> = Vec::new();
     let mut current = String::new();
@@ -785,6 +786,9 @@ fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
     }
     if groups.len() == 1 {
         let group = groups.first()?;
+        if let Some((words, year_end)) = year_range(rest, used, group, lang) {
+            return Some((words, year_end));
+        }
         let leading_zero = has_leading_zero_str(rest.get(..used)?) || group.starts_with('0');
         // Total digits across the whole cluster: the integer before the dash plus this group.
         let total = rest.get(..used).map_or(0, |head| head.chars().filter(char::is_ascii_digit).count()) + group.len();
@@ -843,6 +847,39 @@ fn parse_digit_groups(rest: &str, used: usize) -> Option<(Vec<Token>, usize)> {
         return Some((words.into_iter().map(Token::Word).collect(), end));
     }
     None
+}
+
+/// `2019-2020` → "twenty nineteen to twenty twenty". Both sides must read as years on
+/// their own (bare 4-digit numbers from 1100 to 2099, the same rule as a lone year) and
+/// the range must go up. Without this, the eight digits fell into the phone-number rule
+/// (7+ digits) and were read one by one. `rest[..used]` is the first year and `group` the
+/// one after the hyphen. Anything after the second year that continues it (a letter, a
+/// digit, another hyphen, `.`, `,`, `:` or `/` before a digit, or a percent sign) leaves
+/// the cluster to the other rules. Returns the words and the bytes consumed.
+fn year_range(rest: &str, used: usize, group: &str, lang: Lang) -> Option<(Vec<Token>, usize)> {
+    let head = rest.get(..used)?;
+    if head.len() != 4 || group.len() != 4 || !head.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let from: u64 = head.parse().ok()?;
+    let to: u64 = group.parse().ok()?;
+    if !(1100..=2099).contains(&from) || !(1100..=2099).contains(&to) || from >= to {
+        return None;
+    }
+    let end = used + 1 + group.len();
+    let after = rest.get(end..)?;
+    let continues = match peek(after, 0) {
+        Some(c) if c.is_alphanumeric() || c == '-' => true,
+        Some('.' | ',' | ':' | '/') => peek(after, 1).is_some_and(|c| c.is_ascii_digit()),
+        _ => false,
+    };
+    if continues || percent_suffix_len(after).is_some() {
+        return None;
+    }
+    let mut words = year_words(from, lang);
+    words.push(Token::Word("to".into()));
+    words.extend(year_words(to, lang));
+    Some((words, end))
 }
 
 fn is_ordinal_suffix(suffix: &str) -> bool {
