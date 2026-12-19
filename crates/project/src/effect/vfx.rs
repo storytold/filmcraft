@@ -93,6 +93,7 @@ pub fn auto_point(effect: &str, param: &str) -> Option<(f64, f64)> {
         ("checkerboard", "anchor") => (0.0, 0.0),
         ("write_on", "brush") => (0.5, 0.5),
         ("volumetric_rays", "center") => (0.5, 0.25),
+        ("lens_flare", "center") => (0.3, 0.3),
         ("four_color_gradient", "p1") => (0.25, 0.25),
         ("four_color_gradient", "p2") => (0.75, 0.25),
         ("four_color_gradient", "p3") => (0.25, 0.75),
@@ -108,16 +109,16 @@ fn lighting_effects() -> EffectDef {
         ps.push(grp(ch(ids[0], "Light Type", LIGHT_TYPES, if i == 0 { 3 } else { 0 }), g));
         ps.push(grp(col(ids[1], "Light Color", [1.0, 1.0, 1.0, 1.0]), g));
         ps.push(grp(pt(ids[2], "Center", f64::NAN, f64::NAN), g));
-        ps.push(grp(fs(ids[3], "Major Radius", 20.0, (0.0, 100.0), (0.0, 100.0), "", 1), g));
+        ps.push(grp(fs(ids[3], "Major Radius", 30.0, (0.0, 100.0), (0.0, 100.0), "", 1), g));
         ps.push(grp(fs(ids[4], "Minor Radius", 20.0, (0.0, 100.0), (0.0, 100.0), "", 1), g));
-        ps.push(grp(ang(ids[5], "Angle", 0.0), g));
-        ps.push(grp(fs(ids[6], "Intensity", 20.0, (-100.0, 100.0), (-100.0, 100.0), "", 1), g));
+        ps.push(grp(ang(ids[5], "Angle", 225.0), g));
+        ps.push(grp(fs(ids[6], "Intensity", 30.0, (-100.0, 100.0), (-100.0, 100.0), "", 1), g));
         ps.push(grp(f(ids[7], "Focus", 50.0, 0.0, 100.0, ""), g));
     }
     ps.push(col("ambient_color", "Ambience Light Color", [1.0, 1.0, 1.0, 1.0]));
     ps.push(fs("ambient", "Ambience Intensity", 20.0, (-100.0, 100.0), (-100.0, 100.0), "", 1));
     ps.push(fs("gloss", "Surface Gloss", 0.0, (-100.0, 100.0), (-100.0, 100.0), "", 1));
-    ps.push(fs("material", "Surface Material", 0.0, (-100.0, 100.0), (-100.0, 100.0), "", 1));
+    ps.push(fs("material", "Surface Material", 45.0, (-100.0, 100.0), (-100.0, 100.0), "", 1));
     ps.push(fs("exposure", "Exposure", 0.0, (-100.0, 100.0), (-100.0, 100.0), "", 1));
     ps.push(fs("bump_height", "Bump Height", 0.0, (-100.0, 100.0), (-100.0, 100.0), "", 1));
     ps.push(b("white_high", "White Is High", true));
@@ -563,11 +564,11 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "Light Leaks",
             LIGHTS,
             vec![
-                col("c1", "Color 1", [1.0, 0.45, 0.1, 1.0]),
-                col("c2", "Color 2", [1.0, 0.15, 0.35, 1.0]),
-                pct("intensity", "Intensity", 70.0),
+                col("c1", "Color 1", [0.52, 0.45, 0.53, 1.0]),
+                col("c2", "Color 2", [0.28, 0.73, 0.8, 1.0]),
+                pct("intensity", "Intensity", 100.0),
                 fs("scale", "Scale", 100.0, (10.0, 1000.0), (20.0, 400.0), "%", 0),
-                ang("direction", "Direction", 30.0),
+                ang("direction", "Direction", 60.0),
                 fs("speed", "Speed", 1.0, (0.0, 20.0), (0.0, 5.0), "", 2),
                 seed(),
                 ch("mode", "Blending Mode", &["Screen", "Add", "Overlay"], 0),
@@ -1346,6 +1347,14 @@ mod tests {
         assert_eq!((v("upper_left").x, v("upper_left").y), (0.0, 0.0));
         assert_eq!((v("lower_right").x, v("lower_right").y), (1920.0, 1080.0));
         assert_eq!((v("upper_right").x, v("upper_right").y), (1920.0, 0.0));
+    }
+
+    #[test]
+    fn lens_flare_centre_resolves_to_three_tenths_of_the_frame() {
+        let mut e = find_effect("lens_flare").unwrap().instance();
+        crate::resolve_auto_points(&mut e, (1920, 1080), (1920, 1080));
+        let c = e.param("center").unwrap().value.as_vec2().unwrap();
+        assert_eq!((c.x, c.y), (576.0, 324.0));
     }
 
     #[test]

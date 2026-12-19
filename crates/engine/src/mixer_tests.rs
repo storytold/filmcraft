@@ -65,6 +65,47 @@ impl Session {
     }
 }
 
+/// An insert carrying a hidden per-instance flag (`reference_sign`, as new instances of some
+/// effects do), which is not a declared parameter of the effect.
+fn insert_with_hidden_flag() -> Session {
+    let mut s = demo();
+    s.execute("mixer.addInsert", json!({"strip": "A1", "effect": "dynamics_rack"})).unwrap();
+    let id = a1(&s).id;
+    s.edit_sequence("Test", move |q, _, _| {
+        q.with_strip_mut(id, |t| {
+            t.effects[0].params.insert("reference_sign".to_string(), filmcraft_project::Param::new(ParamValue::Bool(true)));
+        });
+        Ok(())
+    })
+    .unwrap();
+    s
+}
+
+#[test]
+fn set_insert_refuses_a_hidden_flag() {
+    // a hidden per-instance flag is not a parameter: an insert edit must not be able to flip it, as
+    // `effects.setParam` already refuses it
+    let mut s = insert_with_hidden_flag();
+    let err = s.execute("mixer.setInsert", json!({"strip": "A1", "slot": 0, "params": {"reference_sign": false}}));
+    assert!(err.is_err(), "the hidden flag was accepted as a parameter");
+    s.execute("mixer.setInsert", json!({"strip": "A1", "slot": 0, "params": {"comp_on": true}})).unwrap();
+}
+
+#[test]
+fn automation_lanes_refuse_a_hidden_flag() {
+    // a hidden flag has no automation lane (a Float written into it would replace its Bool), and
+    // `mixer.inspect` doesn't list it as a parameter
+    let mut s = insert_with_hidden_flag();
+    for cmd in ["mixer.setValue", "mixer.setKeyframe"] {
+        let r = s.execute(cmd, json!({"strip": "A1", "lane": "fx.0.reference_sign", "time": 0, "value": 0.0}));
+        assert!(r.is_err(), "{cmd} wrote the hidden flag");
+    }
+    s.execute("mixer.setValue", json!({"strip": "A1", "lane": "fx.0.comp_threshold", "value": -30.0})).unwrap();
+    let v = s.execute("mixer.inspect", json!({})).unwrap();
+    let params = &v["strips"][0]["inserts"][0]["params"];
+    assert!(params.get("comp_threshold").is_some() && params.get("reference_sign").is_none(), "{params}");
+}
+
 #[test]
 fn strip_settings_undo_redo_and_inspect() {
     let mut s = demo();

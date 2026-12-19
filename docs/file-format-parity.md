@@ -52,6 +52,10 @@ only). "Tested" names the evidence.
 
 ### Import an image sequence
 
+On desktop, numbered AVIF files such as `render_0001.avif` and `render_0002.avif` use the same
+import options as WebP. FilmCraft converts them to 8-bit sRGB with straight alpha. A single
+animated AVIF file is outside this workflow.
+
 1. Put the frames in a single folder with a consistent name and number, such as `shot_0001.png`,
    `shot_0002.png` and `shot_0003.png`.
 2. Set **Edit ▸ Preferences ▸ Media ▸ Indeterminate Media Timebase** to the frame rate you want.
@@ -72,6 +76,7 @@ For EffectCraft, see its [image sequence import guide](https://github.com/storyt
 |---|---|---|---|---|
 | PNG, JPEG, TIFF, BMP, GIF | read + write | yes; EXIF Orientation 1–8 applied to JPEG, PNG (`eXIf`) and TIFF (#1583), including uncompressed / PackBits YCbCr TIFF; not yet to DNG | PNG / TIFF / BMP / JPEG sequences; GIF with optional binary transparency (alpha 0–127 transparent, 128–255 opaque, #3396) | 90% |
 | WebP | — | yes, EXIF Orientation applied (#1583) | no | ahead |
+| AVIF | — | desktop stills and numbered sequences, including alpha (#4740) | no | animated AVIF and web import unsupported |
 | **PSD** (layers as sequence) | read (layered) | the flattened composite (Merge All Layers): Grayscale / RGB, 8 / 16-bit (kept at 8), raw or PackBits, merged transparency (unblended from white); files saved without Maximize Compatibility refused; no layers, PSB, CMYK, Lab, indexed, 32-bit or ZIP | — | 30% |
 | **PhotoCraft** (`.pcraft`) | — | ZIP projects with a saved full-size composite import as one flattened sRGB still. For projects without a full-size composite, export a PNG from PhotoCraft. | — | — |
 | **OpenEXR** | read + write | stills and sequences: scan-line, none / RLE / ZIPS / ZIP / PXR24, half / float / uint, RGB(A) or Y, kept as linear float (#828); no PIZ, B44, DWA, tiled, multi-part or deep | sequences (half float, linear RGB / premultiplied RGBA; uncompressed, RLE, ZIPS or ZIP; #806, #874) | 70% |
