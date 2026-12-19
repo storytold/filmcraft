@@ -280,6 +280,132 @@ fn timecode_track_starts_at_the_sequence_start_time_and_names_the_reel() {
     }
 }
 
+#[test]
+fn mp4_and_mov_export_only_requested_chapters_inside_the_range() {
+    use filmcraft_isobmff::Chapter;
+    use filmcraft_project::{Marker, MarkerId, MarkerKind};
+
+    let (project, seq, sources) = project();
+    let mut project = Arc::unwrap_or_clone(project);
+    let rate = FrameRate::FPS_24;
+    let chapter = |id, frame, name: &str, kind| Marker {
+        id: MarkerId(id),
+        start: rate.tick_of(frame),
+        duration: Tick::ZERO,
+        name: name.into(),
+        comment: String::new(),
+        kind,
+        color: Label::Iris,
+        url: String::new(),
+        author: String::new(),
+        custom_color: None,
+    };
+    project.sequence_mut(seq).unwrap().markers = vec![
+        chapter(1, 6, "Before In", MarkerKind::Chapter),
+        chapter(2, 8, "An ordinary note", MarkerKind::Comment),
+        chapter(3, 9, "Scene two", MarkerKind::Chapter),
+        chapter(4, 9, "Same timestamp", MarkerKind::Chapter),
+        chapter(5, 12, "At Out", MarkerKind::Chapter),
+    ];
+    let project = Arc::new(project);
+    let range = Some(TimeRange::from_bounds(rate.tick_of(6) + Tick(1), rate.tick_of(12)));
+    let expected = [Chapter { start: 125, title: "Scene two".into() }];
+    for (name, multiplexer, include_chapters) in [
+        ("included-chapters.mp4", Multiplexer::Mp4, true),
+        ("included-chapters.mov", Multiplexer::Mov, true),
+        ("excluded-chapters.mp4", Multiplexer::Mp4, false),
+    ] {
+        let path = tmp(name);
+        let settings = ExportSettings { path: path.clone(), multiplexer, range, include_chapters, include_audio: false, ..Default::default() };
+        let report = export(&project, seq, &settings, &sources, &Progress::default()).unwrap();
+        assert_eq!(report.warnings.iter().any(|w| w.starts_with("Chapter markers")), include_chapters, "{name}");
+        let bytes = std::fs::read(path).unwrap();
+        let movie = filmcraft_isobmff::open(bytes.as_slice()).unwrap();
+        let want = if include_chapters { expected.as_slice() } else { &[] };
+        assert_eq!(movie.read_chapters(bytes.as_slice()).unwrap(), want, "{name}");
+    }
+
+    // A one-frame 24 fps movie lasts 41 ms: the writer drops a chapter starting at or after that, so
+    // the 41.2 ms marker (41 ms once floored to the movie timescale) must be reported, the 40 ms one not.
+    let one_frame = Some(TimeRange::from_bounds(Tick::ZERO, rate.tick_of(1)));
+    for (start, kept) in [(TICKS_PER_SECOND * 40 / 1000, true), (TICKS_PER_SECOND * 412 / 10_000, false)] {
+        let mut marker = chapter(1, 0, "Late", MarkerKind::Chapter);
+        marker.start = Tick(start);
+        let mut project = project.as_ref().clone();
+        project.sequence_mut(seq).unwrap().markers = vec![marker];
+        let path = tmp(&format!("one-frame-{start}.mov"));
+        let settings = ExportSettings {
+            format: Format::Mjpeg,
+            path: path.clone(),
+            multiplexer: Multiplexer::Mov,
+            range: one_frame,
+            include_chapters: true,
+            include_audio: false,
+            ..Default::default()
+        };
+        let report = export(&Arc::new(project), seq, &settings, &sources, &Progress::default()).unwrap();
+        let bytes = std::fs::read(path).unwrap();
+        let movie = filmcraft_isobmff::open(bytes.as_slice()).unwrap();
+        assert_eq!(movie.duration, 41, "{start}");
+        assert_eq!(movie.read_chapters(bytes.as_slice()).unwrap().len(), usize::from(kept), "{start}");
+        assert_eq!(report.warnings.iter().any(|w| w.starts_with("Chapter markers")), !kept, "{start}");
+        assert!(!report.warnings.iter().any(|w| w.contains("could not be verified")), "{start}");
+    }
+
+    // A caller can reserve a MOV with a write-only handle. Keep the movie and report the failed check.
+    let mut project = Arc::unwrap_or_clone(project);
+    project.sequence_mut(seq).unwrap().markers = vec![chapter(1, 0, "Intro", MarkerKind::Chapter)];
+    let path = tmp("reserved-chapters.mov");
+    let settings = ExportSettings {
+        format: Format::Mjpeg,
+        output_file: Some(Arc::new(std::fs::File::create(&path).unwrap())),
+        path: path.clone(),
+        multiplexer: Multiplexer::Mov,
+        range: one_frame,
+        include_chapters: true,
+        include_audio: false,
+        ..Default::default()
+    };
+    let project = Arc::new(project);
+    let report = export(&project, seq, &settings, &sources, &Progress::default()).unwrap();
+    assert!(report.warnings.iter().any(|w| w.contains("could not be verified")));
+    let bytes = std::fs::read(&path).unwrap();
+    let movie = filmcraft_isobmff::open(bytes.as_slice()).unwrap();
+    assert_eq!(movie.read_chapters(bytes.as_slice()).unwrap()[0].title, "Intro");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        drop(settings.output_file);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o200)).unwrap();
+        let write_only = std::fs::File::open(&path).is_err();
+        let settings = ExportSettings { output_file: None, ..settings };
+        let report = export(&project, seq, &settings, &sources, &Progress::default()).unwrap();
+        assert!(report.bytes > 0);
+        assert_eq!(report.warnings.iter().any(|w| w.contains("could not be verified")), write_only);
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn mov_without_chapters_can_overwrite_a_write_only_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (project, seq, sources) = project();
+    let path = tmp("write-only.mov");
+    std::fs::File::create(&path).unwrap().set_permissions(std::fs::Permissions::from_mode(0o200)).unwrap();
+    let settings = ExportSettings {
+        format: Format::Mjpeg,
+        path: path.clone(),
+        range: Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(1))),
+        include_audio: false,
+        ..Default::default()
+    };
+    let report = export(&project, seq, &settings, &sources, &Progress::default()).unwrap();
+    assert!(report.bytes > 0);
+    std::fs::remove_file(path).unwrap();
+}
+
 /// ProRes 4444 / 4444 XQ export (#342): 4:4:4 frames under the `ap4h` / `ap4x` codes, and with
 /// Include Alpha Channel the picture's alpha survives instead of being flattened over black.
 #[test]

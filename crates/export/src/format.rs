@@ -396,6 +396,8 @@ pub struct ExportSettings {
     pub caption_sidecar_every_frame: bool,
     pub effects: ExportEffects,
     pub metadata: ExportMetadata,
+    /// Include sequence chapter markers in MP4 and MOV video exports.
+    pub include_chapters: bool,
     /// QuickTime and MP4 movies: write a timecode track (`tmcd`) that starts at the sequence's
     /// Start Time, as MXF files always do. Off unless asked for.
     #[serde(default)]
@@ -416,6 +418,7 @@ pub struct ExportSettings {
     /// An already-created primary output file. Internal callers use this to retain an exclusive
     /// reservation made while choosing an output name, rather than reopening that path later.
     /// MP4 video outputs require read and write access for fast-start finalization.
+    /// MOV accepts write-only handles, but reports a warning if it cannot verify chapter markers.
     #[serde(skip)]
     pub output_file: Option<Arc<std::fs::File>>,
     /// Generated names must claim each file at creation, including numbered stills and MXF audio.
@@ -521,6 +524,7 @@ impl Default for ExportSettings {
             caption_sidecar_every_frame: false,
             effects: ExportEffects::default(),
             metadata: ExportMetadata::default(),
+            include_chapters: false,
             timecode_track: false,
             reel_name: String::new(),
             h264_pass: H264Pass::Single,

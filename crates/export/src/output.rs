@@ -25,15 +25,23 @@ pub(crate) enum Out {
 
 impl Out {
     pub(crate) fn create(settings: &ExportSettings) -> Result<Out> {
+        Self::create_with_readback(settings, false)
+    }
+
+    pub(crate) fn create_with_readback(settings: &ExportSettings, read_back: bool) -> Result<Out> {
         if let Some(file) = &settings.output_file {
             let file = file.try_clone().map_err(|e| ExportError::Io(e.to_string()))?;
             return Ok(Out::File(std::io::BufWriter::new(file)));
         }
-        Out::create_path(settings, &settings.path)
+        Self::open_path(settings, &settings.path, read_back)
     }
 
     /// An output file at `path` (OP-Atom exports write several).
     pub(crate) fn create_path(settings: &ExportSettings, path: &str) -> Result<Out> {
+        Self::open_path(settings, path, false)
+    }
+
+    fn open_path(settings: &ExportSettings, path: &str, read_back: bool) -> Result<Out> {
         if settings.sink.is_some() {
             return Ok(Out::Mem(std::io::Cursor::new(Vec::new())));
         }
@@ -43,7 +51,7 @@ impl Out {
             let file = file.try_clone().map_err(|e| ExportError::Io(e.to_string()))?;
             return Ok(Out::File(std::io::BufWriter::new(file)));
         }
-        let f = open_output_file(settings, path).map_err(|e| ExportError::Io(format!("{path}: {e}")))?;
+        let f = open_output_file(settings, path, read_back).map_err(|e| ExportError::Io(format!("{path}: {e}")))?;
         Ok(Out::File(std::io::BufWriter::new(f)))
     }
 
@@ -69,15 +77,20 @@ impl Out {
     }
 }
 
-fn open_output_file(settings: &ExportSettings, path: &str) -> std::io::Result<std::fs::File> {
+fn open_output_file(settings: &ExportSettings, path: &str, read_back: bool) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
-    options.read(settings.format.is_mp4_with(settings.effective_multiplexer())).write(true);
+    let required = settings.format.is_mp4_with(settings.effective_multiplexer());
+    options.read(read_back || required).write(true);
     if settings.exclusive_output {
         options.create_new(true);
     } else {
         options.create(true).truncate(true);
     }
-    options.open(path)
+    match options.open(path) {
+        // MOV reads back only to verify chapters. The writer can still finish and report a warning.
+        Err(err) if read_back && !required && err.kind() == std::io::ErrorKind::PermissionDenied => options.read(false).open(path),
+        result => result,
+    }
 }
 
 /// Whether `path` still names the open `file` (the same device and inode). Another process can
@@ -119,7 +132,7 @@ pub(crate) fn write_output(settings: &ExportSettings, path: &str, data: Vec<u8>)
                 Err(std::io::Error::other(format!("{path} was replaced while the export was written; the export was not saved there")))
             }
         })(),
-        (None, _) if settings.exclusive_output => open_output_file(settings, path).and_then(|mut f| {
+        (None, _) if settings.exclusive_output => open_output_file(settings, path, false).and_then(|mut f| {
             f.write_all(&data)?;
             if path_is_file(path, &f) { Ok(()) } else { Err(std::io::Error::other("file was replaced while the export was written")) }
         }),
