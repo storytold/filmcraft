@@ -273,6 +273,11 @@ impl ByteReader for BlobReader {
     fn len(&self) -> u64 {
         self.size
     }
+    /// The registered Blob: a browser `Blob` never changes its bytes, and a file registered
+    /// again gets a new id.
+    fn source_id(&self) -> Option<u64> {
+        Some(u64::from(self.id))
+    }
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<()> {
         if buf.is_empty() {
             return Ok(());

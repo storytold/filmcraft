@@ -39,6 +39,7 @@ pub mod media_browser;
 pub mod media_pool;
 
 use media_pool::OfflineChange;
+pub mod lead_in_migration;
 #[cfg(not(target_arch = "wasm32"))]
 mod media_queue;
 pub mod media_watch;
@@ -701,6 +702,9 @@ pub struct Session {
     /// Schema version of the file at `path` as found on disk (older = upgraded on load; the first
     /// save over it keeps a backup of the original).
     pub loaded_schema: u32,
+    /// The lead-in migration moved edits of the project at `path` on load
+    /// ([`lead_in_migration`]): the first save over it keeps a backup of the original.
+    pub lead_in_backup: bool,
     /// Render preview files + render-bar segments (shared with the frontend's frame workers).
     pub previews: Arc<previews::PreviewStore>,
     /// Audio Track Mixer automation pass in progress.
@@ -900,6 +904,7 @@ impl Session {
             persistence: None,
             snapshot_dirs: Vec::new(),
             loaded_schema: filmcraft_format::SCHEMA_VERSION,
+            lead_in_backup: false,
             previews: Arc::new(previews::PreviewStore::temp()),
             mixrec: Default::default(),
             mcrec: Default::default(),
@@ -1935,6 +1940,8 @@ mod interchange_bin_tests;
 mod job_spawn_tests;
 #[cfg(test)]
 mod keyboard_tests;
+#[cfg(test)]
+mod lead_in_migration_tests;
 #[cfg(test)]
 mod linked_speed_tests;
 #[cfg(test)]
