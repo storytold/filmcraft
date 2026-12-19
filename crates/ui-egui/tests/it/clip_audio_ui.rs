@@ -322,6 +322,45 @@ fn a_shift_drag_leaves_a_selected_clip_on_a_locked_track_alone() {
     assert_eq!(after[1], before[1], "the locked track's clip stays");
 }
 
+/// A clip turned further down than the line shows (by the volume keys, or silence from an imported timeline) is not
+/// pulled up to the line's lowest level by a Shift drag of the others, whichever way they go.
+#[test]
+fn a_shift_drag_leaves_a_level_under_the_lines_range_where_it_is() {
+    let (mut d, clips) = Driver::three_clips();
+    d.exec("effects.setParam", json!({"clip": clips[1], "effect": "volume", "param": "level", "value": -200.0}));
+    let levels = |d: &Driver| clips.map(|c| d.level(c).0);
+    let before = levels(&d);
+    assert_eq!(before[1], -200.0, "premise: the level is under the line's range");
+    d.shift_drag(clips[0], 0.75, -10.0);
+    let after = levels(&d);
+    assert!(after[0] < before[0] - 1.0, "premise: the others went down: {before:?} to {after:?}");
+    assert_eq!(after[1], before[1], "the clip under the range is as quiet as it was: {before:?} to {after:?}");
+}
+
+/// A level past the lowest Volume can hold (an imported timeline can carry -300 dB) does not stop a Shift drag: the
+/// others move, and that clip comes back inside what Volume holds.
+#[test]
+fn a_shift_drag_moves_the_others_past_a_level_volume_cannot_hold() {
+    let (mut d, clips) = Driver::three_clips();
+    let hard_min = match filmcraft_project::find_effect("volume").and_then(|v| v.param("level")).map(|p| &p.kind) {
+        Some(filmcraft_project::ParamKind::Float { min, .. }) => *min,
+        _ => panic!("Volume has a level"),
+    };
+    let session = &mut d.harness.state_mut().session;
+    let seq = session.state.active_sequence.expect("a sequence");
+    let project = std::sync::Arc::make_mut(&mut session.project);
+    let (_, it) = project.sequence_mut(seq).and_then(|s| s.find_item_mut(ClipId(clips[1]))).expect("the clip");
+    it.effect_mut("volume").and_then(|e| e.param_mut("level")).expect("a Volume level").value = filmcraft_project::ParamValue::Float(hard_min - 12.5);
+    d.frames(3);
+    let levels = |d: &Driver| clips.map(|c| d.level(c).0);
+    let before = levels(&d);
+    assert!(before[1] < hard_min, "premise: the level is past what Volume holds");
+    d.shift_drag(clips[0], 0.75, -10.0);
+    let after = levels(&d);
+    assert!(after[0] < before[0] - 1.0, "the others went down: {before:?} to {after:?}");
+    assert!(after[1] >= hard_min, "the clip is back inside what Volume holds: {before:?} to {after:?}");
+}
+
 /// Clips with volume keyframes move at the playhead, wherever the line was grabbed: the keyframe on the playhead, or
 /// the two around it. A clip the playhead is not on moves as a whole.
 #[test]
