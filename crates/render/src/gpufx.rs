@@ -16,6 +16,7 @@ use rayon::prelude::*;
 
 use crate::effects::{FxCtx, b, choice, color, dec, enc, f, gaussian_boxes, grade_space, lift_scale, on, point, text};
 use crate::image::Image;
+use crate::mask::FlatMask;
 
 /// A bilinear resample of the working image through an affine map (`Image::transformed` at a
 /// magnification or mild minification: no mip pre-filter).
@@ -32,6 +33,12 @@ pub struct Resample {
 /// One evaluated effect.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FxOp {
+    /// An effect limited to its masks (`mask::apply_effect`): `op` runs, then each pixel is
+    /// `lerp(before, after, coverage)`. `masks` are flattened in working-image pixels and active.
+    Masked {
+        op: Box<FxOp>,
+        masks: Vec<FlatMask>,
+    },
     BrightnessContrast {
         br: f32,
         co: f32,
@@ -261,6 +268,11 @@ pub const GPU_EFFECTS: &[&str] = &[
     "lumetri",
 ];
 
+/// The most polygon points, plus three per mask, a masked effect's masks may have together on the
+/// GPU: its mix pass loops over every mask, and over every edge of a mask for each pixel near it
+/// (the CPU only over the edges near each row).
+pub const MASK_GPU_MAX_POINTS: usize = 4096;
+
 /// `Image::transformed` without the mip path: the destination rectangle it writes and the inverse.
 fn resample(w: usize, h: usize, m: &Affine, opacity: f32) -> Resample {
     let Some(inv) = m.inverse() else { return Resample { inv: None, rect: [0; 4], opacity } };
@@ -290,8 +302,16 @@ impl FxOp {
             if [sh, md, hi].iter().all(|w| w.iter().all(|v| *v == 0.0)) && *sat == 1.0)
     }
 
-    /// Evaluate `e` at `cx.t` for a `w`×`h` working image. None for effects without a GPU
-    /// implementation (and for disabled effects).
+    /// [`eval`](Self::eval) limited to `e`'s masks, as `mask::apply_effect` limits the effect
+    /// (outlines at `cx.mask_scale` working pixels per clip pixel).
+    pub fn eval_masked(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Option<FxOp> {
+        let op = Self::eval(e, cx, w, h)?;
+        let masks = crate::mask::prepare(&e.masks, cx.t, cx.mask_scale);
+        Some(if masks.is_empty() { op } else { FxOp::Masked { op: Box::new(op), masks } })
+    }
+
+    /// Evaluate `e` at `cx.t` for a `w`×`h` working image, ignoring its masks. None for effects
+    /// without a GPU implementation (and for disabled effects).
     pub fn eval(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Option<FxOp> {
         if !e.enabled {
             return None;
@@ -674,6 +694,11 @@ impl FxOp {
     pub fn gpu_ok(&self) -> bool {
         let fin = |v: &[f32]| v.iter().all(|x| x.is_finite());
         match self {
+            FxOp::Masked { op, masks } => {
+                op.gpu_ok()
+                    && masks.iter().map(|m| m.pts.len() + 3).sum::<usize>() <= MASK_GPU_MAX_POINTS
+                    && masks.iter().all(|m| fin(&[m.feather, m.expansion, m.opacity]) && m.pts.iter().all(|p| fin(p)))
+            }
             FxOp::BrightnessContrast { br, co } => fin(&[*br, *co]),
             FxOp::ProcAmp { br, co, hue, sat } => fin(&[*br, *co, *hue, *sat]),
             FxOp::Tint { black, white, amount } => fin(black) && fin(white) && amount.is_finite(),
@@ -723,6 +748,13 @@ impl FxOp {
             return;
         }
         match self {
+            FxOp::Masked { op, masks } => {
+                let original = img.clone();
+                op.apply(img);
+                if let Some(cov) = crate::mask::coverage(masks, img.w, img.h) {
+                    crate::mask::mix(img, &original, &cov);
+                }
+            }
             FxOp::BrightnessContrast { br, co } => {
                 let (br, co) = (*br, *co);
                 img.map_rgb(|c, _, _| {
@@ -1299,5 +1331,75 @@ mod tests {
         e.params.get_mut("shutter_override").unwrap().value = ParamValue::Bool(false);
         e.params.get_mut("shutter_angle").unwrap().value = ParamValue::Float(360.0);
         assert!(on_gpu(&e), "the angle counts only with the override");
+    }
+
+    fn mask_cx() -> FxCtx<'static> {
+        FxCtx {
+            t: Tick::ZERO,
+            px_scale: 0.5,
+            mask_scale: 0.5,
+            seconds: 0.0,
+            timecode: "",
+            clip_name: "",
+            project: None,
+            env: None,
+            frame_rate: 24.0,
+            working: filmcraft_color::WorkingSpace::Rec709,
+        }
+    }
+
+    /// A masked op's CPU reference is `mask::apply_effect`'s result bit for bit, so planning a
+    /// masked effect for the GPU changes nothing on the CPU.
+    #[test]
+    fn masked_op_applies_like_mask_apply_effect() {
+        use filmcraft_project::{Mask, MaskMode, MaskPath};
+        let cx = mask_cx();
+        let mut e = find_effect("gaussian_blur").unwrap().instance();
+        e.params.get_mut("blurriness").unwrap().value = ParamValue::Float(16.0);
+        let mut a = Mask::new("a", MaskPath::ellipse(filmcraft_geom::Vec2::new(60.0, 40.0), filmcraft_geom::Vec2::new(30.0, 20.0)));
+        a.feather.value = ParamValue::Float(8.0);
+        let mut b = Mask::new("b", MaskPath::rect(50.0, 0.0, 120.0, 80.0));
+        b.mode = MaskMode::Difference;
+        b.inverted = true;
+        e.masks = vec![a, b];
+        let (w, h) = (64, 40);
+        let src = Image { w, h, px: (0..w * h * 4).map(|i| ((i * 37) % 101) as f32 / 100.0).collect() };
+        let mut want = src.clone();
+        crate::mask::apply_effect(&mut want, &e, &cx);
+        let op = FxOp::eval_masked(&e, &cx, w, h).unwrap();
+        assert!(matches!(op, FxOp::Masked { .. }) && op.gpu_ok());
+        let mut got = src.clone();
+        op.apply(&mut got);
+        assert_eq!(got.px, want.px);
+        assert_ne!(got.px, src.px);
+        // masks set to None leave the effect unmasked, as on the CPU
+        for m in &mut e.masks {
+            m.mode = MaskMode::None;
+        }
+        assert!(matches!(FxOp::eval_masked(&e, &cx, w, h), Some(FxOp::Gaussian { .. })));
+    }
+
+    /// Masks the mix pass can't take stay on the CPU: non-finite numbers, and more than
+    /// [`MASK_GPU_MAX_POINTS`] points and masks.
+    #[test]
+    fn masked_ops_past_the_gpu_limits_stay_on_the_cpu() {
+        use crate::mask::FlatMask;
+        let mask = |pts: usize, feather: f32| FlatMask {
+            pts: (0..pts).map(|i| [i as f32, (i % 7) as f32]).collect(),
+            feather,
+            expansion: 0.0,
+            opacity: 1.0,
+            inverted: false,
+            mode: filmcraft_project::MaskMode::Add,
+        };
+        let masked = |masks| FxOp::Masked { op: Box::new(FxOp::BlackWhite), masks };
+        assert!(masked(vec![mask(MASK_GPU_MAX_POINTS - 3, 2.0)]).gpu_ok());
+        assert!(!masked(vec![mask(MASK_GPU_MAX_POINTS - 3, 2.0), mask(0, 2.0)]).gpu_ok(), "every mask counts, even without points");
+        assert!(!masked(vec![mask(8, f32::NAN)]).gpu_ok());
+        let mut nan = mask(8, 2.0);
+        nan.pts[3][0] = f32::INFINITY;
+        assert!(!masked(vec![nan]).gpu_ok());
+        let inner = FxOp::Gamma { g: f32::NAN };
+        assert!(!FxOp::Masked { op: Box::new(inner), masks: vec![mask(8, 2.0)] }.gpu_ok());
     }
 }
