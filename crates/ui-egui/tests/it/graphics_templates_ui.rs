@@ -6,6 +6,7 @@
 use crate::support::{Drive, builder, demo_session, driver, save_shot, start, with_shots};
 use craft::host::Files;
 use egui_kittest::kittest::{NodeT, Queryable};
+use filmcraft_engine::project::{ClipId, graphic_design::RollMode};
 use serde_json::json;
 
 driver!(Driver);
@@ -97,7 +98,7 @@ fn browse_search_apply_and_edit_template_properties() {
     d.frames(2);
     let c = d.exec("graphics.template.controls", json!({"clip": clips[0]}));
     assert_eq!(c["controls"][0]["value"], "THANKS", "{c}");
-    // Roll options remain available in Responsive Design - Time, including Off mode (no layer selected).
+    // the roll options are in Responsive Design - Time (no layer selected)
     d.exec("graphics.selectLayer", json!({"clip": clips[0], "layers": []}));
     d.frames(3);
     assert!(d.ids("graphics.roll.").contains(&"graphics.roll.startOffScreen".to_string()));
@@ -119,17 +120,37 @@ fn credits_roll_controls_remain_available_with_either_layer_selected() {
     assert_eq!(clips.len(), 1);
     let clip = clips[0];
     d.ok("ui.set", json!({"gfxTemplates": {"tab": "edit"}}));
+    d.exec("graphics.setResponsiveTime", json!({"clip": clip, "introFrames": 7, "outroFrames": 11}));
 
+    let sample_at = {
+        let session = &d.app().session;
+        let item = session.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1;
+        item.start.0 + item.duration.0 / 2
+    };
+    d.exec("playhead.set", json!({"time": sample_at}));
+    let authored = |d: &mut Driver| {
+        let session = &d.app().session;
+        let item = session.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1;
+        let metadata = item.graphic.as_deref().unwrap();
+        (metadata.roll.clone(), [metadata.intro, metadata.outro, metadata.design_in, metadata.design_duration], item.effects.clone())
+    };
+    let authored_time = authored(&mut d).1;
+    let rate = d.app().session.sequence_rate();
+    assert_eq!([rate.frame_at(authored_time[0]), rate.frame_at(authored_time[1])], [7, 11]);
+
+    let panel = "panel.EssentialGraphics";
     for (layer, control, changed, other, text) in [
         (0, "graphics.roll.startOffScreen", "startOffScreen", "endOffScreen", "Heading edited"),
         (1, "graphics.roll.endOffScreen", "endOffScreen", "startOffScreen", "Credits edited"),
     ] {
         d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [layer]}));
         d.frames(3);
+        let before = d.exec("graphics.list", json!({"clip": clip}));
+        crate::support::reveal_in_graphics_panel(&mut d, panel, control);
+        assert_eq!(d.exec("graphics.list", json!({"clip": clip})), before, "revealing the checkbox does not edit the graphic");
         let controls = d.ids("graphics.roll.");
         assert!(controls.contains(&"graphics.roll.startOffScreen".to_string()), "{controls:?}");
         assert!(controls.contains(&"graphics.roll.endOffScreen".to_string()), "{controls:?}");
-        let before = d.exec("graphics.list", json!({"clip": clip}));
         d.ok("ui.click", json!({"id": control}));
         d.frames(3);
         let after = d.exec("graphics.list", json!({"clip": clip}));
@@ -140,24 +161,85 @@ fn credits_roll_controls_remain_available_with_either_layer_selected() {
         let edited = d.exec("graphics.list", json!({"clip": clip}));
         assert_eq!(edited["layers"][layer]["text"], text, "{edited}");
         assert_eq!(edited["layers"][1 - layer]["text"], before["layers"][1 - layer]["text"], "{edited}");
-    }
 
-    d.click("graphics.roll.mode");
-    d.click("graphics.roll.mode.option.off");
+        let (saved_roll, saved_time, saved_layers) = authored(&mut d);
+        // Use the keyboard in Essential Graphics Edit; the Properties case selects the named options.
+        for mode in [RollMode::Off, RollMode::Roll] {
+            let before_picker = d.exec("graphics.list", json!({"clip": clip}));
+            crate::support::reveal_in_graphics_panel(&mut d, panel, "graphics.roll.mode");
+            assert_eq!(d.exec("graphics.list", json!({"clip": clip})), before_picker, "revealing the picker does not edit the graphic");
+            d.ok("ui.click", json!({"id": "graphics.roll.mode"}));
+            d.frames(2);
+            d.ok("ui.key", json!({"key": "Home"}));
+            if mode == RollMode::Roll {
+                d.ok("ui.key", json!({"key": "ArrowDown"}));
+            }
+            d.ok("ui.key", json!({"key": "Enter"}));
+            d.frames(3);
+            // The list reports evaluated positions, and default Off has no serialized Roll field.
+            let (roll, time, layers) = authored(&mut d);
+            assert_eq!(roll.mode, mode, "the picker changes mode while layer {layer} stays selected");
+            assert_eq!(time, saved_time, "changing mode preserves the clip's protected timing");
+            assert_eq!(layers, saved_layers, "changing mode preserves the authored layers");
+            if layer == 0 && mode == RollMode::Off {
+                let shown = d.exec("graphics.list", json!({"clip": clip}));
+                assert_ne!(shown["layers"][0]["position"][1], edited["layers"][0]["position"][1], "Off stops the rendered Roll offset");
+            }
+            assert_eq!(d.app().session.state.graphic_layers, [layer], "changing mode preserves the selected layer");
+            assert!(d.ids("graphics.roll.").contains(&"graphics.roll.mode".to_string()));
+            assert!(d.ids("graphics.time.").contains(&"graphics.time.intro".to_string()));
+            assert!(d.ids("graphics.time.").contains(&"graphics.time.outro".to_string()));
+        }
+        assert_eq!(authored(&mut d).0, saved_roll, "Off and Roll preserve the saved roll settings");
+        let restored = d.exec("graphics.list", json!({"clip": clip}));
+        crate::support::reveal_in_graphics_panel(&mut d, panel, "graphics.roll.startOffScreen");
+        assert_eq!(d.exec("graphics.list", json!({"clip": clip})), restored, "revealing Roll again leaves the saved values intact");
+        assert!(d.ids("graphics.roll.").contains(&"graphics.roll.startOffScreen".to_string()));
+        assert!(d.ids("graphics.roll.").contains(&"graphics.roll.endOffScreen".to_string()));
+    }
+    d.exec("graphics.setText", json!({"clip": clip, "text": "Still selected"}));
+    let edited = d.exec("graphics.list", json!({"clip": clip}));
+    assert_eq!(edited["layers"][1]["text"], "Still selected", "{edited}");
+    assert_eq!(edited["layers"][0]["text"], "Heading edited", "{edited}");
+
+    // The adjacent dock tab renders the same inspector through its own panel entry point.
+    d.ok("ui.panel.show", json!({"panel": "Properties"}));
     d.frames(3);
-    let off_controls = d.ids("graphics.");
-    assert!(off_controls.contains(&"graphics.roll.mode".to_string()), "{off_controls:?}");
-    assert!(off_controls.contains(&"graphics.time.intro".to_string()), "{off_controls:?}");
-    assert!(off_controls.contains(&"graphics.time.outro".to_string()), "{off_controls:?}");
-    d.click("graphics.roll.mode");
-    d.click("graphics.roll.mode.option.roll");
-    d.frames(3);
-    let restored = d.exec("graphics.list", json!({"clip": clip}));
-    assert_eq!(restored["graphic"]["roll"]["mode"], "roll", "{restored}");
-    let restored_controls = d.ids("graphics.");
-    assert!(restored_controls.contains(&"graphics.roll.mode".to_string()), "{restored_controls:?}");
-    assert!(restored_controls.contains(&"graphics.time.intro".to_string()), "{restored_controls:?}");
-    assert!(restored_controls.contains(&"graphics.time.outro".to_string()), "{restored_controls:?}");
+    let panel = "panel.Properties";
+    for (layer, control, changed, other) in
+        [(0, "graphics.roll.startOffScreen", "startOffScreen", "endOffScreen"), (1, "graphics.roll.endOffScreen", "endOffScreen", "startOffScreen")]
+    {
+        d.exec("graphics.selectLayer", json!({"clip": clip, "layers": [layer]}));
+        d.frames(3);
+        let (roll, time, layers) = authored(&mut d);
+        assert_eq!(roll.mode, RollMode::Roll);
+        crate::support::reveal_in_graphics_panel(&mut d, panel, "graphics.roll.mode");
+        crate::support::reveal_in_graphics_panel(&mut d, panel, control);
+        let before = d.exec("graphics.list", json!({"clip": clip}));
+        d.ok("ui.click", json!({"id": control}));
+        d.frames(3);
+        let after = d.exec("graphics.list", json!({"clip": clip}));
+        assert_ne!(after["graphic"]["roll"][changed], before["graphic"]["roll"][changed]);
+        assert_eq!(after["graphic"]["roll"][other], before["graphic"]["roll"][other]);
+        assert_eq!(d.app().session.state.graphic_layers, [layer]);
+        assert_eq!(authored(&mut d).2, layers);
+        d.ok("ui.click", json!({"id": control}));
+        d.frames(3);
+        for (key, mode) in [("graphics.roll.mode.option.off", RollMode::Off), ("graphics.roll.mode.option.roll", RollMode::Roll)] {
+            let before_picker = d.exec("graphics.list", json!({"clip": clip}));
+            crate::support::reveal_in_graphics_panel(&mut d, panel, "graphics.roll.mode");
+            assert_eq!(d.exec("graphics.list", json!({"clip": clip})), before_picker, "revealing Roll leaves the graphic intact");
+            d.ok("ui.click", json!({"id": "graphics.roll.mode"}));
+            d.frames(2);
+            d.ok("ui.click", json!({"id": key}));
+            d.frames(3);
+            let (current, current_time, _) = authored(&mut d);
+            assert_eq!(current.mode, mode, "Properties changes Roll through {key}");
+            assert_eq!(current_time, authored_time, "Properties preserves protected timing even while Roll is Off");
+            assert_eq!(d.app().session.state.graphic_layers, [layer], "Properties keeps the selected layer");
+        }
+        assert_eq!(authored(&mut d), (roll, time, layers), "Properties restores the same clip timing and layers");
+    }
 }
 
 #[test]
