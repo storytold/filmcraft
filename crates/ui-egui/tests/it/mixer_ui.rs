@@ -265,78 +265,58 @@ fn keyboard_focus_reveals_a_clipped_rack_slot() {
     }
 }
 
-/// The keyboard route reaches the same lower bound as the wheel on a short, full-height rack.
-#[test]
-fn keyboard_reveal_of_the_last_send_stays_at_the_rack_boundary() {
-    let last = filmcraft_project::mixer::MAX_SENDS - 1;
-    let rack = "mixer.A2.slotRack";
-    let last_send = format!("mixer.A2.send.{last}");
-    let peer_send = format!("mixer.A1.send.{last}");
-    let previous = format!("mixer.A2.send.{}", last - 1);
-    let setup = || {
-        let mut d = Driver::demo_at_size(egui::vec2(1120.0, 800.0));
-        let target = d.ok("mixer.addSubmix", json!({"name": "Rack test bus"}))["ref"].clone();
-        for track in ["A1", "A2"] {
-            for _ in 0..last {
-                d.ok("mixer.addSend", json!({"strip": track, "target": target}));
-            }
+fn full_mixer_racks(last: usize) -> Driver {
+    let mut d = Driver::demo_at_size(egui::vec2(1120.0, 800.0));
+    let target = d.ok("mixer.addSubmix", json!({"name": "Rack test bus"}))["ref"].clone();
+    for track in ["A1", "A2"] {
+        for _ in 0..last {
+            d.ok("mixer.addSend", json!({"strip": track, "target": target}));
         }
-        d.ok("ui.set", json!({"workspace": "Audio"}));
-        d.frames(3);
-        d.click("mixer.showEffects");
-        d.frames(4);
-        d
-    };
-    let end_gap = |d: &mut Driver| d.rack_rect(rack).unwrap().bottom() - d.rack_rect(&last_send).unwrap().bottom();
-    let wheel_gap = {
-        let mut wheel = setup();
-        assert!(!wheel.rack_contains(rack, &last_send), "the final send starts below the short rack");
-        let initial = wheel.rack_rect(rack).unwrap();
-        let center = initial.center();
-        // One point-based turn reaches the rack's lower bound from the start. An extra
-        // turn after the rack stops could instead scroll the enclosing mixer.
-        wheel.ok("ui.scroll", json!({"x": center.x, "y": center.y, "dy": -2000.0}));
-        wheel.frames(4);
-        let viewport = wheel.rack_rect(rack).unwrap();
-        assert!(
-            (initial.top() - viewport.top()).abs() <= 0.5 && (initial.bottom() - viewport.bottom()).abs() <= 0.5,
-            "the wheel reference must move only the rack contents: {initial:?} -> {viewport:?}"
-        );
-        assert!(wheel.rack_contains(rack, &last_send));
-        let gap = end_gap(&mut wheel);
-
-        // Grow the same workspace without sending another wheel event or moving focus.
-        wheel.harness.set_size(egui::vec2(1120.0, 1300.0));
-        wheel.frames(10);
-        let taller = wheel.rack_rect(rack).expect("resized rack");
-        assert!(taller.height() > viewport.height() + 1.0, "the rack actually grew: {viewport:?} -> {taller:?}");
-        let resized_gap = end_gap(&mut wheel);
-        assert!((resized_gap - gap).abs() <= 1.0, "growing the rack clamps the old bottom offset: {resized_gap} vs {gap}");
-        assert!(wheel.rack_contains(rack, &last_send));
-        assert!(wheel.rack_contains("mixer.A1.slotRack", &peer_send));
-        gap
-    };
-
-    let mut keyboard = setup();
-    assert!(!keyboard.rack_contains(rack, &last_send));
-    let before = keyboard.find_element(&previous).expect("penultimate send");
-    keyboard.ok("ui.focus", json!({"id": before["widgetId"]}));
-    keyboard.frames(4);
-    keyboard.ok("ui.key", json!({"key": "Tab"}));
-    for frames in [4, 10] {
-        keyboard.frames(frames);
-        let focus = keyboard.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
-        assert_eq!(focus["elementIds"], json!([&last_send]));
-        assert!(keyboard.rack_contains(rack, &last_send));
-        let gap = end_gap(&mut keyboard);
-        assert!((gap - wheel_gap).abs() <= 1.0, "keyboard stops at the wheel boundary: {gap} vs {wheel_gap}");
-        let focused = keyboard.rack_rect(&last_send).unwrap();
-        let peer = keyboard.rack_rect(&peer_send).unwrap();
-        assert!((focused.top() - peer.top()).abs() < 1.0, "the peer rack stays aligned at the bottom");
     }
+    d.ok("ui.set", json!({"workspace": "Audio"}));
+    d.frames(3);
+    d.click("mixer.showEffects");
+    d.frames(4);
+    d
+}
+
+fn last_send_gap(d: &mut Driver, rack: &str, last_send: &str) -> f32 {
+    d.rack_rect(rack).unwrap().bottom() - d.rack_rect(last_send).unwrap().bottom()
+}
+
+fn wheel_scroll_boundary(last: usize, rack: &str, last_send: &str, peer_send: &str) -> f32 {
+    let mut wheel = full_mixer_racks(last);
+    assert!(!wheel.rack_contains(rack, last_send), "the final send starts below the short rack");
+    let initial = wheel.rack_rect(rack).unwrap();
+    let center = initial.center();
+    // One point-based turn reaches the rack's lower bound from the start. An extra
+    // turn after the rack stops could instead scroll the enclosing mixer.
+    wheel.ok("ui.scroll", json!({"x": center.x, "y": center.y, "dy": -2000.0}));
+    wheel.frames(4);
+    let viewport = wheel.rack_rect(rack).unwrap();
+    assert!(
+        (initial.top() - viewport.top()).abs() <= 0.5 && (initial.bottom() - viewport.bottom()).abs() <= 0.5,
+        "the wheel reference must move only the rack contents: {initial:?} -> {viewport:?}"
+    );
+    assert!(wheel.rack_contains(rack, last_send));
+    let gap = last_send_gap(&mut wheel, rack, last_send);
+
+    // Grow the same workspace without sending another wheel event or moving focus.
+    wheel.harness.set_size(egui::vec2(1120.0, 1300.0));
+    wheel.frames(10);
+    let taller = wheel.rack_rect(rack).expect("resized rack");
+    assert!(taller.height() > viewport.height() + 1.0, "the rack actually grew: {viewport:?} -> {taller:?}");
+    let resized_gap = last_send_gap(&mut wheel, rack, last_send);
+    assert!((resized_gap - gap).abs() <= 1.0, "growing the rack clamps the old bottom offset: {resized_gap} vs {gap}");
+    assert!(wheel.rack_contains(rack, last_send));
+    assert!(wheel.rack_contains("mixer.A1.slotRack", peer_send));
+    gap
+}
+
+fn assert_same_frame_wheel_preserves_focus(last: usize, rack: &str, last_send: &str, peer_send: &str, wheel_gap: f32) {
     // A wheel event on the next strip is processed after the focused strip draws.
     // Put both inputs in one frame, with the shared scroll between its endpoints.
-    let mut combined = setup();
+    let mut combined = full_mixer_racks(last);
     let peer_rack = "mixer.A1.slotRack";
     let peer_previous = format!("mixer.A1.send.{}", last - 1);
     let before = combined.find_element(&peer_previous).expect("penultimate send on the peer");
@@ -345,7 +325,7 @@ fn keyboard_reveal_of_the_last_send_stays_at_the_rack_boundary() {
     combined.harness.input_mut().events.push(egui::Event::PointerMoved(center));
     combined.frames(4);
     assert!(combined.rack_contains(peer_rack, &peer_previous));
-    assert!(!combined.rack_contains(peer_rack, &peer_send));
+    assert!(!combined.rack_contains(peer_rack, peer_send));
     assert!(!combined.rack_contains(rack, "mixer.A2.fx.0"), "the peer can still scroll upward");
     combined.harness.input_mut().events.extend([
         egui::Event::Key { key: egui::Key::Tab, physical_key: Some(egui::Key::Tab), pressed: true, repeat: false, modifiers: egui::Modifiers::NONE },
@@ -359,11 +339,41 @@ fn keyboard_reveal_of_the_last_send_stays_at_the_rack_boundary() {
     ]);
     combined.frames(4);
     let focus = combined.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
-    assert_eq!(focus["elementIds"], json!([&peer_send]));
-    assert!(combined.rack_contains(peer_rack, &peer_send), "the same-frame wheel cannot hide the newly focused send");
-    assert!(combined.rack_contains(rack, &last_send));
-    let gap = end_gap(&mut combined);
+    assert_eq!(focus["elementIds"], json!([peer_send]));
+    assert!(combined.rack_contains(peer_rack, peer_send), "the same-frame wheel cannot hide the newly focused send");
+    assert!(combined.rack_contains(rack, last_send));
+    let gap = last_send_gap(&mut combined, rack, last_send);
     assert!((gap - wheel_gap).abs() <= 1.0, "the two inputs settle at the last send: {gap} vs {wheel_gap}");
+}
+
+/// The keyboard route reaches the same lower bound as the wheel on a short, full-height rack.
+#[test]
+fn keyboard_reveal_of_the_last_send_stays_at_the_rack_boundary() {
+    let last = filmcraft_project::mixer::MAX_SENDS - 1;
+    let rack = "mixer.A2.slotRack";
+    let last_send = format!("mixer.A2.send.{last}");
+    let peer_send = format!("mixer.A1.send.{last}");
+    let previous = format!("mixer.A2.send.{}", last - 1);
+    let wheel_gap = wheel_scroll_boundary(last, rack, &last_send, &peer_send);
+
+    let mut keyboard = full_mixer_racks(last);
+    assert!(!keyboard.rack_contains(rack, &last_send));
+    let before = keyboard.find_element(&previous).expect("penultimate send");
+    keyboard.ok("ui.focus", json!({"id": before["widgetId"]}));
+    keyboard.frames(4);
+    keyboard.ok("ui.key", json!({"key": "Tab"}));
+    for frames in [4, 10] {
+        keyboard.frames(frames);
+        let focus = keyboard.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
+        assert_eq!(focus["elementIds"], json!([&last_send]));
+        assert!(keyboard.rack_contains(rack, &last_send));
+        let gap = last_send_gap(&mut keyboard, rack, &last_send);
+        assert!((gap - wheel_gap).abs() <= 1.0, "keyboard stops at the wheel boundary: {gap} vs {wheel_gap}");
+        let focused = keyboard.rack_rect(&last_send).unwrap();
+        let peer = keyboard.rack_rect(&peer_send).unwrap();
+        assert!((focused.top() - peer.top()).abs() < 1.0, "the peer rack stays aligned at the bottom");
+    }
+    assert_same_frame_wheel_preserves_focus(last, rack, &last_send, &peer_send, wheel_gap);
 
     // Grow past the original lower bound, then shrink without sending any input.
     // The last send retains focus and should be revealed again when the rack gets shorter.
@@ -373,7 +383,7 @@ fn keyboard_reveal_of_the_last_send_stays_at_the_rack_boundary() {
     let tall_height = keyboard.rack_rect(rack).unwrap().height();
     assert!(tall_height > short_height + 1.0, "the focused rack grows before shrinking");
     assert!(keyboard.rack_contains(rack, &last_send));
-    let grown_gap = end_gap(&mut keyboard);
+    let grown_gap = last_send_gap(&mut keyboard, rack, &last_send);
     assert!((grown_gap - wheel_gap).abs() <= 1.0, "the grown rack clamps to its lower bound");
 
     keyboard.harness.set_size(egui::vec2(1120.0, 800.0));
@@ -382,7 +392,7 @@ fn keyboard_reveal_of_the_last_send_stays_at_the_rack_boundary() {
     let focus = keyboard.ok("ui.inspect", json!({}))["keyboardFocus"].clone();
     assert_eq!(focus["elementIds"], json!([&last_send]), "resizing does not move keyboard focus");
     assert!(keyboard.rack_contains(rack, &last_send), "the still-focused send remains visible in the shorter rack");
-    let resized_gap = end_gap(&mut keyboard);
+    let resized_gap = last_send_gap(&mut keyboard, rack, &last_send);
     assert!((resized_gap - wheel_gap).abs() <= 1.0, "the focused send returns to the shared lower bound");
     let focused = keyboard.rack_rect(&last_send).unwrap();
     let peer = keyboard.rack_rect(&peer_send).unwrap();
