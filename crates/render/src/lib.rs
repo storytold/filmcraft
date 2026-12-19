@@ -284,7 +284,9 @@ fn seq_canvas(project: &Project, seq: &Sequence, t: Tick, opts: RenderOptions, s
             };
             let la = la.map(|l| l.0).unwrap_or_else(|| Image::new(w, h));
             let lb = lb.map(|l| l.0).unwrap_or_else(|| Image::new(w, h));
-            let mixed = transitions::apply_timed(tr, &la, &lb, t, seq.settings.frame_rate.frame_duration(), opts.scale);
+            // a plain Rec. 709 sequence mixes Cross Dissolve's encoded pictures (#4477)
+            let plain = seq.settings.color.is_plain();
+            let mixed = transitions::apply_timed(tr, &la, &lb, t, seq.settings.frame_rate.frame_duration(), opts.scale, plain);
             blend::composite(canvas.get(), &mixed, 1.0, bl);
             continue;
         }

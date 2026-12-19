@@ -149,3 +149,76 @@ fn rebase_shifts_source_times() {
     assert_eq!(p.sequence(s).unwrap().video_tracks[0].items[0].source_in, r.tick_of(10 * r.timecode_base()));
     assert_eq!(p.item(item).unwrap().as_media().unwrap().info.start_timecode, Some(3600 * r.timecode_base()));
 }
+
+/// #4477: Cross Dissolve's Mix through interchange. OTIO keeps the whole instance, so a dissolve
+/// saved before #4477 (no Mix: Straight) and a new one (Eased) come back as they were. The formats
+/// that carry a transition by its name only (EDL, FCP7 XML, FCPXML, AAF, OMF) read it back as a new
+/// instance, Eased: their export warns when that changes a Straight dissolve, and only then.
+#[test]
+fn cross_dissolve_mix_through_interchange() {
+    use filmcraft_project::vtransition::cross_dissolve_eased;
+    let r = FrameRate::FPS_25;
+    let mut p = Project::new("mix");
+    let a = media(&mut p, "/m/a.mov", true, false, r);
+    let s = sequence(&mut p, "S", r, false);
+    let v1 = clip(&mut p, s, TrackKind::Video, 0, a, 0..50, 0);
+    let v2 = clip(&mut p, s, TrackKind::Video, 0, a, 50..100, 100);
+    let v3 = clip(&mut p, s, TrackKind::Video, 0, a, 100..150, 200);
+    transition(&mut p, s, (TrackKind::Video, 0), "cross_dissolve", (Some(v1), Some(v2)), 45..55, TransitionAlign::CenterAtCut);
+    transition(&mut p, s, (TrackKind::Video, 0), "cross_dissolve", (Some(v2), Some(v3)), 95..105, TransitionAlign::CenterAtCut);
+    // the first one as a project saved before #4477 holds it: no parameters at all
+    p.sequence_mut(s).unwrap().video_tracks[0].transitions[0].effect.params.clear();
+    let mixes = |p: &Project, s| p.sequence(s).unwrap().video_tracks[0].transitions.iter().map(|t| cross_dissolve_eased(&t.effect)).collect::<Vec<_>>();
+    assert_eq!(mixes(&p, s), [false, true]);
+    let warning = "Mix Straight (Linear Light)";
+
+    let (bytes, rep) = export(&p, s, Format::Otio, &ExportOptions::default()).unwrap();
+    assert!(!rep.mentions(warning), "{rep}");
+    let (back, _) = import(&bytes, Format::Otio, None).unwrap();
+    let bs = back.project.sequence(back.sequences[0]).unwrap();
+    let effects: Vec<_> = bs.video_tracks[0].transitions.iter().map(|t| &t.effect).collect();
+    let before: Vec<_> = p.sequence(s).unwrap().video_tracks[0].transitions.iter().map(|t| &t.effect).collect();
+    assert_eq!(effects, before, "OTIO keeps both instances as they are");
+
+    for format in [Format::Fcp7Xml, Format::Fcpxml, Format::Edl] {
+        let (bytes, rep) = export(&p, s, format, &ExportOptions::default()).unwrap();
+        assert!(rep.mentions(warning), "{format:?}: {rep}");
+        let (back, _) = import(&bytes, format, None).unwrap();
+        let ts = &back.project.sequence(back.sequences[0]).unwrap().video_tracks[0].transitions;
+        assert!(!ts.is_empty() && ts.iter().all(|t| t.effect.effect == "cross_dissolve" && cross_dissolve_eased(&t.effect)), "{format:?}: {ts:?}");
+    }
+    for format in [Format::Aaf, Format::Omf] {
+        let (_, rep) = export(&p, s, format, &ExportOptions::default()).unwrap();
+        assert!(rep.mentions(warning), "{format:?}: {rep}");
+    }
+    // nothing to warn about once every dissolve is Eased
+    p.sequence_mut(s).unwrap().video_tracks[0].transitions[0].effect = filmcraft_project::find_effect("cross_dissolve").unwrap().instance();
+    let (_, rep) = export(&p, s, Format::Fcp7Xml, &ExportOptions::default()).unwrap();
+    assert!(!rep.mentions(warning), "{rep}");
+
+    // an OTIO dissolve from another application (no FilmCraft metadata) is a new instance: Eased
+    let doc = String::from_utf8(bytes_without_filmcraft_effect(&export(&p, s, Format::Otio, &ExportOptions::default()).unwrap().0)).unwrap();
+    let (back, _) = import(doc.as_bytes(), Format::Otio, None).unwrap();
+    let ts = &back.project.sequence(back.sequences[0]).unwrap().video_tracks[0].transitions;
+    assert!(!ts.is_empty() && ts.iter().all(|t| t.effect.effect == "cross_dissolve" && cross_dissolve_eased(&t.effect)), "{ts:?}");
+}
+
+/// An OTIO document with the FilmCraft effect of every transition removed, as another application
+/// writes it (name and `transition_type` only).
+fn bytes_without_filmcraft_effect(otio: &[u8]) -> Vec<u8> {
+    fn strip(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(m) => {
+                if m.get("OTIO_SCHEMA").and_then(|s| s.as_str()).is_some_and(|s| s.starts_with("Transition")) {
+                    m.insert("metadata".into(), serde_json::json!({}));
+                }
+                m.values_mut().for_each(strip);
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut v: serde_json::Value = serde_json::from_slice(otio).unwrap();
+    strip(&mut v);
+    serde_json::to_vec(&v).unwrap()
+}

@@ -111,6 +111,39 @@ fn transitions_are_their_own_segments() {
     assert_eq!(s[1].need, Need::Realtime);
 }
 
+/// #4477: an Eased Cross Dissolve (a new instance) renders on the CPU, so its segment costs more
+/// than a Straight one, which the layered plan draws; an instance saved before #4477 (no Mix) is
+/// Straight and keeps its cost.
+#[test]
+fn eased_cross_dissolve_costs_more_than_a_straight_or_saved_one() {
+    let cost = |mix: Option<u32>| {
+        let (mut p, matte, ocean, seq) = setup();
+        let a = place(&mut p, seq, 0, ocean, 0, 48);
+        let b = place(&mut p, seq, 0, matte, 48, 48);
+        let r = FrameRate::FPS_24;
+        let mut effect = find_effect("cross_dissolve").unwrap().instance();
+        match mix {
+            Some(m) => effect.params.get_mut("mix").unwrap().value = filmcraft_project::ParamValue::Choice(m),
+            None => effect.params.clear(),
+        }
+        let tr = filmcraft_project::Transition {
+            id: Default::default(),
+            effect,
+            start: r.tick_of(36),
+            duration: r.tick_of(24),
+            from: Some(a),
+            to: Some(b),
+            align: Default::default(),
+            reverse: false,
+        };
+        p.sequence_mut(seq).unwrap().video_tracks[0].transitions.push(tr);
+        video_segments(&p, seq)[1].cost_ms
+    };
+    let (eased, straight, saved) = (cost(Some(0)), cost(Some(1)), cost(None));
+    assert!(eased > straight, "{eased} vs {straight}");
+    assert_eq!(straight, saved);
+}
+
 #[test]
 fn editing_one_clip_invalidates_only_its_segments() {
     let (mut p, matte, ocean, seq) = setup();

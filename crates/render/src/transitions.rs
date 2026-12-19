@@ -29,6 +29,8 @@ use crate::image::Image;
 
 pub mod cards;
 mod dissolve;
+#[cfg(test)]
+pub(crate) use dissolve::cross_dissolve_curve;
 mod grunge;
 mod legacy;
 mod lights;
@@ -53,14 +55,15 @@ pub(crate) fn flicker_progress(tr: &filmcraft_project::Transition, t: Tick, fram
 }
 
 /// Only the seeded pattern holds. Endpoints and envelopes follow live time.
-pub(crate) fn apply_timed(tr: &filmcraft_project::Transition, a: &Image, b: &Image, t: Tick, frame: Tick, scale: f32) -> Image {
+/// `plain`: the sequence's colour pipeline is plain Rec. 709 (see [`apply_in`]).
+pub(crate) fn apply_timed(tr: &filmcraft_project::Transition, a: &Image, b: &Image, t: Tick, frame: Tick, scale: f32, plain: bool) -> Image {
     let p = tr.progress(t) as f32;
     let pattern = (tr.effect.effect == "flicker").then(|| flicker_progress(tr, t, frame));
     // Play both clocks backwards and swap inputs so the cut still goes from A to B.
     if tr.reverse {
-        apply_with_pattern(&tr.effect, b, a, 1.0 - p, pattern.map(|v| 1.0 - v), scale)
+        apply_with_pattern(&tr.effect, b, a, 1.0 - p, pattern.map(|v| 1.0 - v), scale, plain)
     } else {
-        apply_with_pattern(&tr.effect, a, b, p, pattern, scale)
+        apply_with_pattern(&tr.effect, a, b, p, pattern, scale, plain)
     }
 }
 
@@ -71,11 +74,19 @@ pub fn apply(e: &EffectInstance, a: &Image, b: &Image, p: f32) -> Image {
 
 /// Render transition `e` at progress `p`; `scale` converts pixel parameters (border width, blur
 /// length, centre) from sequence pixels to working-image pixels (½ for half-resolution playback).
+/// As in a plain Rec. 709 sequence ([`apply_in`] for the others).
 pub fn apply_scaled(e: &EffectInstance, a: &Image, b: &Image, p: f32, scale: f32) -> Image {
-    apply_with_pattern(e, a, b, p, None, scale)
+    apply_in(e, a, b, p, scale, true)
 }
 
-fn apply_with_pattern(e: &EffectInstance, a: &Image, b: &Image, p: f32, pattern: Option<f32>, scale: f32) -> Image {
+/// [`apply_scaled`] in a sequence whose colour pipeline is plain Rec. 709 (`plain`) or HDR /
+/// wide gamut. `plain` only matters to a Cross Dissolve with Mix Eased, which mixes the encoded
+/// pictures in a plain Rec. 709 sequence (#4477, `dissolve::cross_dissolve`).
+pub fn apply_in(e: &EffectInstance, a: &Image, b: &Image, p: f32, scale: f32, plain: bool) -> Image {
+    apply_with_pattern(e, a, b, p, None, scale, plain)
+}
+
+fn apply_with_pattern(e: &EffectInstance, a: &Image, b: &Image, p: f32, pattern: Option<f32>, scale: f32, plain: bool) -> Image {
     let p = if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 };
     if a.w == 0 || a.h == 0 || (a.w, a.h) != (b.w, b.h) {
         return if p < 0.5 { a.clone() } else { b.clone() };
@@ -92,6 +103,11 @@ fn apply_with_pattern(e: &EffectInstance, a: &Image, b: &Image, p: f32, pattern:
     }
     if t.p >= 1.0 {
         return b.clone();
+    }
+    // Cross Dissolve: eased (new instances) or the straight linear-light mix it always had
+    // (instances saved before #4477, or set to it); never the shared `legacy()` arm (#6351)
+    if e.effect == "cross_dissolve" {
+        return dissolve::cross_dissolve(&t, plain);
     }
     if let Some(img) = legacy::apply(&t) {
         return img;

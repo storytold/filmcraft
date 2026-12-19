@@ -1525,6 +1525,26 @@ fn lens_export_sequences(project: &film::Project, root: film::ItemId) -> Vec<&fi
     out
 }
 
+/// Warns when an export of `seq` in a format that carries a transition by its name only (EDL, FCP7
+/// XML, FCPXML, AAF, OMF) holds a Cross Dissolve with Mix Straight (Linear Light), as every one
+/// saved before #4477 has: the file says Cross Dissolve, a file read back is a new instance, which
+/// is Eased, so the picture differs. OTIO keeps the whole instance and needs no warning.
+pub(crate) fn warn_straight_cross_dissolve_export(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let n = lens_export_sequences(project, seq)
+        .into_iter()
+        .flat_map(|s| &s.video_tracks)
+        .flat_map(|t| &t.transitions)
+        .filter(|t| t.effect.effect == "cross_dissolve" && !film::vtransition::cross_dissolve_eased(&t.effect))
+        .count();
+    if n > 0 {
+        report.push_n(
+            crate::Level::Warning,
+            "A Cross Dissolve with Mix Straight (Linear Light), as saved before the eased mix, is written by its name only: a file read back has the Eased mix, so the picture differs.",
+            n as u32,
+        );
+    }
+}
+
 /// Warns about what a Lens Distortion loses in an FCP7 XML or FCPXML export of `seq` (#6510), in every
 /// sequence the file holds. An instance saved before the reference model has no flag: the file carries
 /// its values, but a file read back is a new instance, which bends and decentres by the reference

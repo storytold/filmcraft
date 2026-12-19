@@ -400,6 +400,53 @@ mod tests {
         assert_eq!(fx[1].param(REFERENCE_SIGN).map(|p| &p.value), Some(&ParamValue::Bool(true)), "the new instance keeps the reference direction");
     }
 
+    /// #4477: open → save → reopen keeps each Cross Dissolve's Mix. A dissolve from a project saved
+    /// before the eased mix (no parameters: Straight) comes back without Mix, so it keeps the
+    /// straight linear-light mix; a new one (Eased) and one set to Straight explicitly keep theirs.
+    #[test]
+    fn cross_dissolve_mix_survives_save_and_reopen() {
+        use filmcraft_project::vtransition::cross_dissolve_eased;
+        use filmcraft_project::{ParamValue, SequenceSettings, TrackKind, Transition, TransitionId};
+        use filmcraft_time::{FrameRate, Tick, TimeRange};
+
+        let mut p = Project::new("Cross Dissolve");
+        let rate = FrameRate::FPS_25;
+        let source = p.new_sequence("Source", SequenceSettings::default(), 1, 1, None);
+        let seq = p.new_sequence("Sequence 01", SequenceSettings::default(), 1, 1, None);
+        let new = filmcraft_project::find_effect("cross_dissolve").unwrap().instance();
+        let mut saved = new.clone();
+        saved.params.clear();
+        let mut straight = new.clone();
+        straight.param_mut("mix").unwrap().value = ParamValue::Choice(1);
+        let mut clips = Vec::new();
+        for i in 0..4 {
+            let clip = p.make_track_item(source, TrackKind::Video, rate.tick_of(50 * i), TimeRange::new(Tick::ZERO, rate.tick_of(50)), rate).unwrap();
+            clips.push(clip.id);
+            p.sequence_mut(seq).unwrap().video_tracks[0].items.push(clip);
+        }
+        for (i, effect) in [saved, new, straight].into_iter().enumerate() {
+            let t = Transition {
+                id: TransitionId(9000 + i as u64),
+                effect,
+                start: rate.tick_of(50 * (i as i64 + 1) - 5),
+                duration: rate.tick_of(10),
+                from: Some(clips[i]),
+                to: Some(clips[i + 1]),
+                align: Default::default(),
+                reverse: false,
+            };
+            p.sequence_mut(seq).unwrap().video_tracks[0].transitions.push(t);
+        }
+        let effects: Vec<_> = p.sequence(seq).unwrap().video_tracks[0].transitions.iter().map(|t| t.effect.clone()).collect();
+
+        let opened = decode(&encode(&p, true)).unwrap().project;
+        let reopened = decode(&encode(&opened, true)).unwrap().project;
+        let back: Vec<_> = reopened.sequence(seq).unwrap().video_tracks[0].transitions.iter().map(|t| t.effect.clone()).collect();
+        assert_eq!(back, effects);
+        assert!(back[0].param("mix").is_none(), "the saved dissolve stays without Mix");
+        assert_eq!(back.iter().map(cross_dissolve_eased).collect::<Vec<_>>(), [false, true, false]);
+    }
+
     /// #6331: open → save → reopen keeps each 3D Rotate's X and Y tilt. An instance from a project
     /// saved before the change (no `reference_sign` flag) comes back without the flag and with its
     /// keyframes; a new instance keeps the flag.
