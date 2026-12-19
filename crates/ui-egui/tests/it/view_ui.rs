@@ -366,3 +366,179 @@ fn manage_guides_rows_keep_their_templates() {
     let names: Vec<Value> = d.exec("prefs.get", json!({"key": "guides.templates"})).as_array().unwrap().iter().map(|t| t["name"].clone()).collect();
     assert_eq!(names, [json!("C")], "B went, C stayed");
 }
+
+fn pan_of(v: &Value) -> (f64, f64) {
+    (num(&v["pan"][0]), num(&v["pan"][1]))
+}
+
+fn centre_of(r: [f64; 4]) -> (f64, f64) {
+    (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+}
+
+/// #807: the wheel with Cmd / Ctrl over a monitor zooms about the pointer (#2685 gave the plain
+/// wheel to scrolling), a middle-button drag pans, Fit resets, and each monitor keeps its own view.
+#[test]
+fn wheel_zooms_about_the_pointer_and_the_middle_button_pans() {
+    let mut d = Driver::demo();
+    // at 100% the picture is larger than the monitor, so the element is the monitor's area
+    d.menu("view.magnification.100");
+    d.frames(2);
+    let area = d.rect("program.picture");
+    let centre = centre_of(area);
+    let at = (area[0] + area[2] * 0.25, area[1] + area[3] * 0.4);
+    // Cmd+wheel up: zooms in about the pointer, keeping the point under the pointer still
+    d.ok("ui.scroll", json!({"x": at.0, "y": at.1, "dx": 0.0, "dy": 40.0, "modifiers": {"command": true}}));
+    d.frames(2);
+    let p = d.program();
+    let zoom1 = num(&p["zoom"]);
+    assert!(zoom1 > 1.05, "Cmd+wheel up zoomed in: {p}");
+    let want = ((centre.0 - at.0) * (zoom1 - 1.0), (centre.1 - at.1) * (zoom1 - 1.0));
+    assert!((num(&p["pan"][0]) - want.0).abs() < 2.0 && (num(&p["pan"][1]) - want.1).abs() < 2.0, "pan {} for {want:?}", p["pan"]);
+    // a matching notch down, then up again, comes back to the same zoom
+    d.ok("ui.scroll", json!({"x": at.0, "y": at.1, "dx": 0.0, "dy": -40.0, "modifiers": {"command": true}}));
+    d.frames(2);
+    assert!((num(&d.program()["zoom"]) - 1.0).abs() < 1e-3, "{}", d.program());
+    d.ok("ui.scroll", json!({"x": at.0, "y": at.1, "dx": 0.0, "dy": 40.0, "modifiers": {"command": true}}));
+    d.frames(2);
+    let p = d.program();
+    assert!((num(&p["zoom"]) - zoom1).abs() < 1e-3, "{p}");
+
+    // the middle button drags the picture, whatever the tool
+    let (zoom, pan) = (num(&p["zoom"]), [num(&p["pan"][0]), num(&p["pan"][1])]);
+    let send = |d: &mut Driver, e: egui::Event| {
+        d.harness.input_mut().events.push(e);
+        d.frames(1);
+    };
+    let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers: Default::default() };
+    let from = egui::pos2(centre.0 as f32, centre.1 as f32);
+    send(&mut d, egui::Event::PointerMoved(from));
+    send(&mut d, button(from, true));
+    for k in 1..=4 {
+        send(&mut d, egui::Event::PointerMoved(from + egui::vec2(-10.0 * k as f32, 5.0 * k as f32)));
+    }
+    send(&mut d, button(from + egui::vec2(-40.0, 20.0), false));
+    let p = d.program();
+    assert!((num(&p["zoom"]) - zoom).abs() < 1e-4, "a pan does not zoom: {p}");
+    assert!((num(&p["pan"][0]) - (pan[0] - 40.0)).abs() < 2.0 && (num(&p["pan"][1]) - (pan[1] + 20.0)).abs() < 2.0, "pan {} after {pan:?}", p["pan"]);
+
+    // zooming out stops at the menu's smallest level; Fit resets zoom and pan
+    for _ in 0..12 {
+        d.ok("ui.scroll", json!({"x": centre.0, "y": centre.1, "dx": 0.0, "dy": -200.0, "modifiers": {"command": true}}));
+    }
+    d.frames(2);
+    assert!((num(&d.program()["zoom"]) - 0.1).abs() < 1e-4, "stops at 10%: {}", d.program());
+    d.menu("view.magnification.fit");
+    d.frames(2);
+    let p = d.program();
+    assert!(p["zoom"].is_null() && p["pan"] == json!([0.0, 0.0]), "{p}");
+
+    // from Fit, Cmd+wheel zooms in too; the Source monitor keeps its own view
+    d.ok("ui.scroll", json!({"x": centre.0, "y": centre.1, "dx": 0.0, "dy": 40.0, "modifiers": {"command": true}}));
+    d.frames(2);
+    assert!(d.program()["zoom"].as_f64().is_some(), "zoomed in from Fit: {}", d.program());
+    let source = d.ok("ui.inspect", json!({}))["ui"]["source"].clone();
+    assert!(source["zoom"].is_null() && source["pan"] == json!([0.0, 0.0]), "{source}");
+}
+
+/// #2685: past Fit a monitor's picture can be moved off centre. Scroll bars show along the axes
+/// the magnified picture overflows; the wheel scrolls it (vertically, sideways with Shift, both
+/// ways on a trackpad), the bars drag and page, the pan stays within the picture whatever sets
+/// it, and Fit takes the bars away and recentres. The Source monitor does the same.
+#[test]
+fn magnified_monitor_scrolls_with_bars_and_the_wheel() {
+    let mut d = Driver::demo();
+    assert!(d.try_rect("program.scroll.horizontal").is_none() && d.try_rect("program.scroll.vertical").is_none(), "no scroll bars at Fit");
+    // plain wheel at Fit leaves it at Fit
+    let fit_at = centre_of(d.rect("program.picture"));
+    d.ok("ui.scroll", json!({"x": fit_at.0, "y": fit_at.1, "dx": 0.0, "dy": -50.0}));
+    d.frames(2);
+    assert!(d.program()["zoom"].is_null() && d.program()["pan"] == json!([0.0, 0.0]), "plain wheel at Fit does nothing: {}", d.program());
+
+    d.menu("view.magnification.400");
+    d.frames(2);
+    let (ht, vt) = (d.rect("program.scroll.horizontal"), d.rect("program.scroll.vertical"));
+    let at = centre_of(d.rect("program.picture"));
+
+    // the wheel scrolls (content follows the wheel), Shift turns it sideways, a trackpad does both
+    d.ok("ui.scroll", json!({"x": at.0, "y": at.1, "dx": 0.0, "dy": -50.0}));
+    d.frames(2);
+    let p = d.program();
+    assert!((num(&p["zoom"]) - 4.0).abs() < 1e-4, "the plain wheel does not zoom: {p}");
+    assert!(pan_of(&p).0.abs() < 1.0 && (pan_of(&p).1 + 50.0).abs() < 1.5, "{p}");
+    d.ok("ui.scroll", json!({"x": at.0, "y": at.1, "dx": 0.0, "dy": -30.0, "modifiers": {"shift": true}}));
+    d.frames(2);
+    let pan = pan_of(&d.program());
+    assert!((pan.0 + 30.0).abs() < 1.5 && (pan.1 + 50.0).abs() < 1.5, "{pan:?}");
+    d.ok("ui.scroll", json!({"x": at.0, "y": at.1, "dx": 20.0, "dy": 10.0}));
+    d.frames(2);
+    let pan = pan_of(&d.program());
+    assert!((pan.0 + 10.0).abs() < 1.5 && (pan.1 + 40.0).abs() < 1.5, "{pan:?}");
+
+    // the wheel stops at the picture's top edge
+    d.ok("ui.scroll", json!({"x": at.0, "y": at.1, "dx": 0.0, "dy": 100_000.0}));
+    d.frames(2);
+    let max_y = pan_of(&d.program()).1;
+    assert!(max_y > 100.0, "{max_y}");
+    d.ok("ui.scroll", json!({"x": at.0, "y": at.1, "dx": 0.0, "dy": 500.0}));
+    d.frames(2);
+    assert!((pan_of(&d.program()).1 - max_y).abs() < 1e-2, "clamped");
+
+    // drag the horizontal thumb (near the centre of the track) past the right end: picture's right edge in view
+    let (hx, hy) = centre_of(ht);
+    d.ok("ui.drag", json!({"from": {"x": hx, "y": hy}, "to": {"x": ht[0] + ht[2] + 60.0, "y": hy}, "steps": 6}));
+    d.frames(2);
+    let min_x = pan_of(&d.program()).0;
+    assert!(min_x < -100.0, "dragged horizontal thumb to right edge: {min_x}");
+
+    // clicking the vertical track below the top thumb pages downward
+    d.ok("ui.click", json!({"x": vt[0] + vt[2] / 2.0, "y": vt[1] + vt[3] - 4.0}));
+    d.frames(2);
+    assert!(pan_of(&d.program()).1 < max_y - 50.0, "paged downward from top: {}", d.program()["pan"]);
+
+    // a pan set from outside reads back clamped to the picture
+    d.ok("ui.set", json!({"program": {"pan": [1.0e6, -1.0e6]}}));
+    d.frames(2);
+    let pan = pan_of(&d.program());
+    assert!((pan.0 + min_x).abs() < 1.5 && (pan.1 + max_y).abs() < 1.5, "{pan:?} vs ({min_x}, {max_y})");
+    d.shot("scrolled");
+
+    // Comparison View always fits, so no scroll bars show there
+    d.menu("view.display.comparison");
+    d.frames(2);
+    assert!(d.try_rect("program.scroll.horizontal").is_none() && d.try_rect("program.scroll.vertical").is_none(), "no scroll bars in Comparison View");
+    d.menu("view.display.composite");
+    d.frames(2);
+
+    // Fit: no bars, centred
+    d.menu("view.magnification.fit");
+    d.frames(2);
+    let p = d.program();
+    assert!(p["zoom"].is_null() && p["pan"] == json!([0.0, 0.0]), "{p}");
+    assert!(d.try_rect("program.scroll.horizontal").is_none() && d.try_rect("program.scroll.vertical").is_none());
+    // a pan set at Fit has nothing to move
+    d.ok("ui.set", json!({"program": {"pan": [40.0, 40.0]}}));
+    d.frames(2);
+    assert_eq!(d.program()["pan"], json!([0.0, 0.0]));
+    // a zoom set from outside reads back as the one shown: past the menu's range at 1600%,
+    // one that is no factor at all as Fit
+    d.ok("ui.set", json!({"program": {"zoom": 1.0e6}}));
+    d.frames(2);
+    assert!((num(&d.program()["zoom"]) - 16.0).abs() < 1e-4, "{}", d.program());
+    d.ok("ui.set", json!({"program": {"zoom": -2.0}}));
+    d.frames(2);
+    assert!(d.program()["zoom"].is_null(), "{}", d.program());
+
+    // the Source monitor scrolls its own picture
+    let project = d.exec("project.inspect", json!({}));
+    let item = first_media_item(&project).expect("media item");
+    d.exec("source.open", json!({"item": item}));
+    d.ok("ui.menu.invoke", json!({"id": "view.magnification.200", "params": {"monitor": "source"}}));
+    d.frames(3);
+    assert!(d.try_rect("source.scroll.horizontal").is_some() && d.try_rect("source.scroll.vertical").is_some(), "source bars at 200%");
+    let at = centre_of(d.rect("source.picture"));
+    d.ok("ui.scroll", json!({"x": at.0, "y": at.1, "dx": 0.0, "dy": -25.0}));
+    d.frames(2);
+    let s = d.ok("ui.inspect", json!({}))["ui"]["source"].clone();
+    assert!((pan_of(&s).1 + 25.0).abs() < 1.5, "{s}");
+    assert_eq!(d.program()["pan"], json!([0.0, 0.0]), "the Program monitor keeps its own view");
+}

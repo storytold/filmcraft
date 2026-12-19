@@ -91,6 +91,22 @@ the Markers menu and in `shortcuts.list`; the Keyboard Shortcuts dialog names th
 Tests: `crates/engine/src/marker_color_commands.rs` and
 `crates/ui-egui/tests/it/marker_color_keys_ui.rs`.
 
+## Mouse wheel and trackpad in the monitors
+
+These are gestures, not rebindable shortcuts, and are the same in every preset
+([`monitors.md`](monitors.md), `crates/ui-egui/src/panels/monitor.rs`):
+
+| Gesture over the Program or Source monitor | Does |
+|---|---|
+| Cmd/Ctrl+wheel, or a pinch | Zoom about the pointer (from Fit too, 10%–1600%) |
+| Wheel | Scroll a picture magnified past the monitor vertically (nothing at Fit) |
+| Shift+wheel | Scroll it sideways |
+| Two-finger trackpad swipe | Scroll it both ways |
+| Middle-button drag, or a drag with the Hand tool (H) | Pan it |
+
+**Changed in #2685:** the plain wheel used to zoom the monitors (#807). It now scrolls a
+magnified picture, as in Premiere; zoom with Cmd/Ctrl+wheel or a pinch.
+
 ## Skipped Premiere default shortcuts
 
 | Premiere command (key, scope) | Reason |

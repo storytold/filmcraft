@@ -1,7 +1,8 @@
 //! Monitor view options (the View menu and the monitors' wrench menus): Playback / Paused
 //! Resolution, High Quality Playback, Display Mode (Composite Video, Alpha, Red, Green, Blue,
 //! Multi-Camera, Audio Waveform, Comparison View, Video and Audio Waveform Split), Magnification
-//! (Fit, 10%…1600%, the wheel zooming about the pointer, middle-button or Hand-tool panning),
+//! (Fit, 10%…1600%, a pinch or Cmd/Ctrl+wheel zooming about the pointer; scroll bars, the wheel,
+//! a middle-button or Hand-tool drag panning a magnified picture),
 //! rulers, guides (dragged out of the rulers, Add
 //! Guide…, Clear Guides, Lock Guides, templates saved in the user preferences), Snap in Program
 //! Monitor (graphic drags snap to guides, the frame edges and center) and Transparency Grid (a
@@ -12,6 +13,7 @@
 //! `params.monitor` ("program" / "source"), else on the focused monitor (Program by default).
 //!
 //! Automation ids: `<monitor>.zoom`, `<monitor>.zoom.<fit|10|…|1600>`,
+//! `<monitor>.scroll.horizontal`, `<monitor>.scroll.vertical`,
 //! `<monitor>.settings.<command suffix>` (wrench menu, e.g. `program.settings.display.alpha`),
 //! `<monitor>.ruler.top`, `<monitor>.ruler.left`, `<monitor>.guide.<n>`,
 //! `program.compare.<prev|next|set>`, `source.waveform`, and in the dialogs `guides.add.*`,
@@ -35,6 +37,38 @@ use crate::state::{CenterGridPattern, DisplayMode, Guide, MonitorChoice, Monitor
 /// Magnification levels (View ▸ Magnification and the monitor zoom menu).
 pub const ZOOMS: [(&str, f32); 10] =
     [("10", 0.1), ("25", 0.25), ("50", 0.5), ("75", 0.75), ("100", 1.0), ("150", 1.5), ("200", 2.0), ("400", 4.0), ("800", 8.0), ("1600", 16.0)];
+
+/// Magnification rungs and ceiling for monitor canvases (10%–1600%), while keeping Fit able to
+/// shrink large frames (4K/8K) into small monitors.
+pub(crate) const ZOOM_SCHEME: craft::behavior::ZoomScheme = craft::behavior::ZoomScheme::new(
+    &[0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 4.0, 8.0, 16.0],
+    craft::behavior::ZoomFloor::shorter_side_within(2.0, 0.001, 0.1),
+    16.0,
+);
+
+/// A usable magnification: `None` for Fit, else a finite factor within the zoom menu's 10%–1600%
+/// (`ui.set` can put anything in the state).
+pub fn sane_zoom(zoom: Option<f32>) -> Option<f32> {
+    let (lo, hi) = (ZOOMS[0].1, ZOOMS[ZOOMS.len() - 1].1);
+    zoom.filter(|z| z.is_finite() && *z > 0.0).map(|z| z.clamp(lo, hi))
+}
+
+/// Finite pan offset in points, resetting any non-finite component to the centre.
+pub(crate) fn finite_pan(pan: [f32; 2]) -> egui::Vec2 {
+    egui::vec2(if pan[0].is_finite() { pan[0] } else { 0.0 }, if pan[1].is_finite() { pan[1] } else { 0.0 })
+}
+
+/// The magnification a zoom gesture taking `before` to `next` lands on within the zoom menu's
+/// 10%–1600% range, or `None` when clamping would move the picture the opposite way (an 8K frame
+/// fitted below 10% zoomed out, or a tiny frame fitted above 1600% zoomed in).
+pub(crate) fn clamp_gesture_zoom(before: f64, next: f64) -> Option<f64> {
+    if !before.is_finite() || !next.is_finite() || next <= 0.0 {
+        return None;
+    }
+    let (lo, hi) = (f64::from(ZOOMS[0].1), f64::from(ZOOMS[ZOOMS.len() - 1].1));
+    let clamped = next.clamp(lo, hi);
+    ((clamped - before) * (next - before) > 0.0).then_some(clamped)
+}
 pub(crate) const RES_NAMES: [(&str, PlaybackRes); 6] = [
     ("auto", PlaybackRes::Auto),
     ("full", PlaybackRes::Full),
@@ -671,5 +705,41 @@ mod tests {
             assert_eq!(compositor_resolution(manual, true), manual);
             assert_eq!(compositor_resolution(manual, false), manual);
         }
+    }
+
+    #[test]
+    fn sane_zoom_clamps_to_menu_range_and_drops_hostile_values() {
+        assert_eq!(sane_zoom(None), None);
+        assert_eq!(sane_zoom(Some(f32::NAN)), None);
+        assert_eq!(sane_zoom(Some(f32::INFINITY)), None);
+        assert_eq!(sane_zoom(Some(0.0)), None);
+        assert_eq!(sane_zoom(Some(-2.0)), None);
+        assert_eq!(sane_zoom(Some(0.01)), Some(0.1));
+        assert_eq!(sane_zoom(Some(999.0)), Some(16.0));
+        assert_eq!(sane_zoom(Some(1.5)), Some(1.5));
+    }
+
+    #[test]
+    fn a_zoom_gesture_never_moves_the_picture_the_other_way() {
+        // within range: stays at the requested zoom
+        assert!(clamp_gesture_zoom(1.0, 1.1).is_some_and(|z| (z - 1.1).abs() < 1e-6));
+        assert!(clamp_gesture_zoom(1.0, 0.9).is_some_and(|z| (z - 0.9).abs() < 1e-6));
+        // an 8K frame fitted at 5%: zooming out would clamp up to 10%, so nothing changes;
+        // zooming in still works
+        assert_eq!(clamp_gesture_zoom(0.05, 0.045), None);
+        assert!(clamp_gesture_zoom(0.05, 0.055).is_some_and(|z| (z - 0.1).abs() < 1e-6));
+        // a tiny frame fitted at 3000%: zooming in would clamp down to 1600%
+        assert_eq!(clamp_gesture_zoom(30.0, 33.0), None);
+        assert!(clamp_gesture_zoom(30.0, 27.0).is_some_and(|z| (z - 16.0).abs() < 1e-6));
+        // already at a limit: no change
+        assert_eq!(clamp_gesture_zoom(16.0, 17.6), None);
+        assert_eq!(clamp_gesture_zoom(0.1, 0.09), None);
+    }
+
+    #[test]
+    fn finite_pan_resets_non_finite_components() {
+        assert_eq!(finite_pan([12.0, -4.0]), egui::vec2(12.0, -4.0));
+        assert_eq!(finite_pan([f32::NAN, f32::INFINITY]), egui::Vec2::ZERO);
+        assert_eq!(finite_pan([f32::NEG_INFINITY, 8.0]), egui::vec2(0.0, 8.0));
     }
 }

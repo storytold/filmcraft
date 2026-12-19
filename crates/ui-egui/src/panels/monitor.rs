@@ -213,7 +213,8 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
         kurbo::{Point, Rect as DocRect},
     };
     use craft::ui::canvas::{
-        AppPaint, Canvas, HandTool, NavigationOptions, RasterDisplay, Rulers, Snap, ToolHost, ViewCommands, ViewFit, WheelScheme, canvas_space, tool_pass,
+        AppPaint, Canvas, CanvasScrollbars, HandTool, NavigationOptions, RasterDisplay, Rulers, ShownBars, Snap, ToolHost, ViewFit, WheelScheme, canvas_space,
+        tool_pass,
     };
     use craft::ui::canvas_controls::{Guides, SafeMargins};
     use craft::ui::contract::{Bind, Pad, RowAlign};
@@ -233,26 +234,13 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     let aspect = monitor_view::pixel_aspect(app, which);
     let doc = DocRect::new(0.0, 0.0, f64::from(frame.0) * aspect, f64::from(frame.1));
     let size = PixelSize::new(doc.width().round() as u32, frame.1);
+    let ppp = ctx.pixels_per_point();
     let scheme = Env::of_root(&ctx).view().get::<ZoomScheme>();
     let force_fit = reference || cinema || mv.display == DisplayMode::Comparison;
     let mut held = if force_fit { craft::ui::dialog::FullWindowView::new() } else { runtime(app, which).view };
-    held = held.settled(area, size, ctx.pixels_per_point(), &scheme).fitting(ViewFit::EdgeToEdge);
+    held = held.settled(area, size, ppp, &scheme).fitting(ViewFit::EdgeToEdge);
     if !force_fit {
-        match mv.zoom {
-            None if !held.is_fit() => {
-                held.apply(ViewCommands::FitOnScreen);
-            }
-            Some(zoom) if held.is_fit() || (held.device_zoom() - f64::from(zoom)).abs() > 1e-6 => {
-                held.set_device_zoom(f64::from(zoom));
-            }
-            _ => {}
-        }
-        if mv.zoom.is_some() {
-            let mut view = held.view();
-            let pan = egui::vec2(mv.pan[0], mv.pan[1]);
-            view.center = doc.center() - view.unmap_vec(pan);
-            held = held.took(view);
-        }
+        sync_held_view(&mut held, mv, doc);
     }
     // the saved guides are in frame pixels: a vertical guide's x is stretched into the document
     let mut guides = monitor_view::canvas_guides(&mv.guides);
@@ -270,7 +258,10 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     options.selection = false;
     let targets = SnapTargets::new().with_document(&options, doc, guides.iter().map(|g| (g.along, g.position)), None);
     let mut navigation = NavigationOptions::default();
-    navigation.wheel = WheelScheme::Zoom;
+    // Plain wheel scrolls a magnified monitor vertically, Shift+wheel sideways, two-finger swipe both
+    // ways, and Cmd/Ctrl+wheel or a pinch zooms about the pointer (#2685).
+    navigation.wheel = WheelScheme::Scroll;
+    navigation.flick_panning = false;
     let mut zero = Point::ZERO;
     let rulers = (mv.show_rulers && !reference && !cinema).then(|| {
         // The monitors' rulers count from the frame's corner, as production's did: no zero point to drag.
@@ -304,10 +295,27 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     }
     let path = if which == Which::Program && !reference && !cinema && !armed { crate::panels::motion_path::path(app) } else { None };
     let mut hosted = None;
+    let mut scrolled = None;
     let mut background = false;
     let mut source_double_click = false;
     let output = canvas
         .show_at(ui, area, |ui, body| {
+            // A picture magnified past the monitor gets scroll bars along its overflowing axes (#2685).
+            // Shown first so a press or drag on a bar stays out of the picture's overlays and tools.
+            let mut over_scrollbars = false;
+            if !force_fit {
+                let current = canvas_space(&body.env).map_or_else(|| held.view(), |space| space.view);
+                let mut next = current;
+                let bars = CanvasScrollbars::new(tl!("Picture"), Bind::bound(&mut next), doc)
+                    .bars(ShownBars::Overflowing)
+                    .automation_key(format!("{prefix}.scroll"))
+                    .show_at(ui, body.rect);
+                expose_scrollbar_regions(ui, prefix, body.rect, &current, doc);
+                over_scrollbars = bars.over;
+                if next != current {
+                    scrolled = Some(next);
+                }
+            }
             if !reference && !cinema && mv.show_guides {
                 Guides::new(tl!("Guides"), canvas_id, Bind::bound(&mut guides)).automation_key(prefix).interactive(!mv.lock_guides).show_at(ui, body.rect);
             }
@@ -317,7 +325,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                 crate::panels::masks::canvas_controls(app, ui);
                 crate::panels::transform_handles::canvas_controls(app, ui, frame);
             }
-            if !reference && !cinema {
+            if !reference && !cinema && !over_scrollbars {
                 if let Some(space) = canvas_space(&body.env) {
                     background = which == Which::Program && space.background().pressed.is_some();
                 }
@@ -342,6 +350,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                         crate::panels::masks::pen_holds_deletes(app, ui.ctx(), pass.id);
                     } else if app.ui.tool == crate::state::Tool::Hand {
                         let tool = runtime_mut(app, which).hand_tool.get_or_insert_with(|| HandTool::new(navigation));
+                        tool.options = navigation;
                         hosted = Some(ToolHost::new().run(ui, &pass, tool));
                     } else if which == Which::Source {
                         let response = ToolHost::new().run(ui, &pass, &mut runtime_mut(app, which).drag_tool);
@@ -433,20 +442,120 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             monitor_view::view_mut(app, which).guides = monitor_view::app_guides(&guides);
         }
         if !force_fit {
-            if let Some(view) = hosted.and_then(|response| response.view).or(output.view) {
-                held = held.took(view);
-            }
-            runtime_mut(app, which).view = held;
-            let view = held.view();
-            let pan = view.map_vec(doc.center() - view.center);
-            let saved = monitor_view::view_mut(app, which);
-            saved.zoom = (!held.is_fit()).then_some(held.device_zoom() as f32);
-            saved.pan = [pan.x, pan.y];
+            let next = scrolled.or_else(|| hosted.and_then(|response| response.view)).or(output.view);
+            commit_held_view(app, which, held, next, doc, ppp, &scheme);
         }
     }
     if armed {
         app.eyedropper.focus = false;
         crate::panels::eyedropper::finish(app);
+    }
+}
+
+/// Syncs `held` from the stored [`MonitorView`], sanitizing out-of-range zoom and clamping pan to `doc`.
+fn sync_held_view(held: &mut craft::ui::dialog::FullWindowView, mv: &crate::state::MonitorView, doc: craft::behavior::kurbo::Rect) {
+    use craft::ui::canvas::{CanvasScrollbars, ViewCommands};
+
+    let sane = monitor_view::sane_zoom(mv.zoom);
+    match sane {
+        None if !held.is_fit() => {
+            held.apply(ViewCommands::FitOnScreen);
+        }
+        Some(zoom) if held.is_fit() || (held.device_zoom() - f64::from(zoom)).abs() > 1e-6 => {
+            held.set_device_zoom(f64::from(zoom));
+        }
+        _ => {}
+    }
+    if sane.is_some() {
+        let mut view = held.view();
+        let pan = monitor_view::finite_pan(mv.pan);
+        view.center = doc.center() - view.unmap_vec(pan);
+        CanvasScrollbars::clamp(&mut view, doc);
+        *held = held.took(view);
+    }
+}
+
+/// Applies a canvas/scrollbar/tool view change to `held` (clamping zoom to 10%–1600% without
+/// reversing a gesture and clamping pan to `doc`) and writes the settled zoom and pan back to state.
+fn commit_held_view(
+    app: &mut FilmcraftApp,
+    which: Which,
+    mut held: craft::ui::dialog::FullWindowView,
+    next: Option<craft::behavior::CanvasView>,
+    doc: craft::behavior::kurbo::Rect,
+    ppp: f32,
+    scheme: &craft::behavior::ZoomScheme,
+) {
+    use craft::behavior::canvas::zoom;
+    use craft::ui::canvas::{CanvasScrollbars, ViewCommands};
+
+    if let Some(mut view) = next {
+        let before_zoom = if held.is_fit() {
+            let mut fitted = view;
+            ViewCommands::FitOnScreen.apply(&mut fitted, &held.target(), None, ppp, scheme);
+            zoom::device(&fitted, ppp)
+        } else {
+            held.device_zoom()
+        };
+        let next_zoom = zoom::device(&view, ppp);
+        let apply = if (next_zoom - before_zoom).abs() > 1e-9 {
+            match monitor_view::clamp_gesture_zoom(before_zoom, next_zoom) {
+                None => false,
+                Some(clamped) => {
+                    if (clamped - next_zoom).abs() > 1e-9 {
+                        let center = view.rect.center();
+                        zoom::about(&mut view, center, clamped, false, ppp);
+                    }
+                    true
+                }
+            }
+        } else {
+            true
+        };
+        if apply {
+            CanvasScrollbars::clamp(&mut view, doc);
+            held = held.took(view);
+        }
+    }
+    runtime_mut(app, which).view = held;
+    let view = held.view();
+    let pan = view.map_vec(doc.center() - view.center);
+    let saved = monitor_view::view_mut(app, which);
+    saved.zoom = (!held.is_fit()).then_some(held.device_zoom() as f32);
+    saved.pan = [pan.x, pan.y];
+}
+
+/// Exposes `<prefix>.scroll.horizontal` and `<prefix>.scroll.vertical` automation regions matching
+/// the overflowing docked bars drawn by [`CanvasScrollbars`].
+fn expose_scrollbar_regions(ui: &egui::Ui, prefix: &str, rect: Rect, view: &craft::behavior::CanvasView, doc: craft::behavior::kurbo::Rect) {
+    if !(view.zoom.is_finite() && view.zoom > 0.0 && doc.width() > 0.0 && doc.height() > 0.0) {
+        return;
+    }
+    let has_h = f64::from(view.rect.width()) / view.zoom < doc.width();
+    let has_v = f64::from(view.rect.height()) / view.zoom < doc.height();
+    if !has_h && !has_v {
+        return;
+    }
+    let env = craft::ui::runtime::env::Env::of(ui);
+    let thickness = env.tokens.size.icon.md;
+    let margin = env.tokens.space.gap.tight;
+    let width = thickness.min((rect.width() - 2.0 * margin).max(0.0)).min((rect.height() - 2.0 * margin).max(0.0));
+    if width <= 0.0 {
+        return;
+    }
+    if has_h {
+        let h_right = if has_v { rect.right() - 2.0 * margin - width } else { rect.right() - margin };
+        let h_rect = Rect::from_min_max(pos2(rect.left() + margin, rect.bottom() - margin - width), pos2(h_right, rect.bottom() - margin));
+        if h_rect.is_positive() {
+            crate::automation::access_region(ui, &format!("{prefix}.scroll.horizontal"), h_rect, "horizontal scroll bar");
+        }
+    }
+    if has_v {
+        let v_bottom = if has_h { rect.bottom() - 2.0 * margin - width } else { rect.bottom() - margin };
+        let v_rect = Rect::from_min_max(pos2(rect.right() - margin - width, rect.top() + margin), pos2(rect.right() - margin, v_bottom));
+        if v_rect.is_positive() {
+            crate::automation::access_region(ui, &format!("{prefix}.scroll.vertical"), v_rect, "vertical scroll bar");
+        }
     }
 }
 

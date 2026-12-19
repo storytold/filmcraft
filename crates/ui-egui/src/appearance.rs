@@ -149,6 +149,8 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     env.values.set(craft::ui::style::ZoomEnds::Grips);
     // Production's scroll areas showed a solid bar, its thumb the bar's whole thickness on a tinted track, at rest too.
     env.values.set(craft::ui::style::ScrollBarRest::Solid);
+    // Monitor magnification spans 10%–1600% (the zoom menu's levels); Fit can still shrink larger frames into small monitors.
+    env.values.set(crate::panels::monitor_view::ZOOM_SCHEME);
     // Production's sliders showed the groove alone, with no fill up to the thumb.
     env.values.set(craft::ui::style::TrackFill::Plain);
     // Production's colour wells were desktop colour buttons, wider than high (Effect Controls, Label Colors).
