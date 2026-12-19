@@ -171,6 +171,7 @@ fn sequence_parameters_are_bounded_and_failed_changes_are_atomic() {
             json!({"width":1920.25}),
             json!({"fps":1001}),
             json!({"sampleRate":384001}),
+            json!({"fps":25,"dropFrame":true}),
         ] {
             assert!(s.execute(command, params.clone()).is_err(), "{command} {params}");
             assert_eq!(*s.project, before);
@@ -187,6 +188,29 @@ fn sequence_parameters_are_bounded_and_failed_changes_are_atomic() {
     assert_eq!(s.active_sequence().unwrap().settings.width, 15360, "16K, and integer-valued floats, are accepted");
     s.execute("sequence.settings", json!({"width":16384,"height":8192})).unwrap();
     assert_eq!(s.active_sequence().unwrap().settings.height, 8192, "a 16384x8192 panorama is accepted");
+}
+
+/// `file.newSequence` takes `dropFrame` as `sequence.settings` does: a script that asks for a
+/// drop-frame sequence gets one, and asking for it at a rate without drop-frame is an error.
+#[test]
+fn a_new_sequence_takes_drop_frame_where_its_rate_has_it() {
+    let mut s = demo();
+    let wrong: Vec<String> = [
+        (json!({"fps": 29.97, "dropFrame": true}), true),
+        (json!({"fps": 59.94, "dropFrame": true}), true),
+        (json!({"fps": 29.97, "dropFrame": false}), false),
+        (json!({"fps": 29.97}), false),
+    ]
+    .into_iter()
+    .filter_map(|(params, want)| {
+        let got = s.execute("file.newSequence", params.clone()).map(|_| s.active_sequence().unwrap().settings.drop_frame);
+        (got.as_ref().ok() != Some(&want)).then(|| format!("{params}: {got:?}"))
+    })
+    .collect();
+    assert!(wrong.is_empty(), "drop-frame of the new sequence: {wrong:?}");
+    let sequences = s.project.sequences().count();
+    assert!(s.execute("file.newSequence", json!({"dropFrame": true})).is_err(), "the default 23.976 has no drop-frame");
+    assert_eq!(s.project.sequences().count(), sequences);
 }
 
 /// The first video clip's Motion Position and Scale (static values).
