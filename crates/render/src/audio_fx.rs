@@ -211,6 +211,7 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 set_if_changed(d, filmcraft_project::effect::CONVOLUTION_ROOM_DECAY, if e.uses_convolution_room_decay() { 1.0 } else { 0.0 });
             },
         },
+        "chorus_flanger" => Mapping { dsp: "chorus_flanger", preroll: |e, _| chorus_preroll(e), apply: direct },
         "flanger" => Mapping { dsp: "flanger", preroll: flanger_preroll, apply: direct },
         "fft_filter" => Mapping {
             dsp: "fft_filter",
@@ -266,6 +267,17 @@ pub const DIRECT: &[(&str, &str, f64)] = &[
     ("convolution_reverb", "convolution_reverb", 0.0),
     ("surround_reverb", "surround_reverb", 0.0),
 ];
+
+// The reference Chorus compares two envelopes for its transient boost. Give
+// the slow one five 200 ms releases of active audio, even across a Mode change.
+fn chorus_preroll(e: &EffectInstance) -> f64 {
+    if uses_reference_model(e) && !e.flanger_mode_only() && (e.f64_at("transience", Tick::ZERO) > 0.0 || e.param("transience").is_some_and(|p| p.is_animated()))
+    {
+        5.0 * 0.2
+    } else {
+        direct_preroll("chorus_flanger")
+    }
+}
 
 // Cover the first late tap and enough feedback loops for an 80 dB decay.
 // The reference comb caps feedback at 95% and delay at 20 ms.
@@ -613,7 +625,7 @@ impl History<'_> {
         let Some(mode) = effect.param("mode").filter(|p| p.is_animated()) else { return Vec::new() };
         let media = |pos: i64| self.timing.source_time_at(Tick::from_units(pos.div_euclid(BLOCK as i64) * BLOCK as i64, clock.sr as i64));
         let cuts = mode_cuts(mode, media, clock.first, clock.seek);
-        let mut left = (direct_preroll("chorus_flanger") * clock.sr as f64).ceil() as i64;
+        let mut left = (chorus_preroll(effect) * clock.sr as f64).ceil() as i64;
         let mut spans = Vec::new();
         for pair in cuts.windows(2).rev() {
             if mode.scalar_at(media(pair[0])) as f32 >= 0.5 {
