@@ -54,7 +54,7 @@ use rayon::prelude::*;
 
 use crate::SourceProvider;
 use crate::audio::{pan_gains, track_input_at};
-use crate::audio_fx::{Mapping, mapping};
+use crate::audio_fx::{Mapping, SourceIdentity, mapping};
 
 /// Strip id of the Mix (master) track in [`LiveMix`] and commands.
 pub const MASTER: TrackId = filmcraft_project::mixer::MASTER_STRIP;
@@ -614,9 +614,85 @@ fn build_state(plan: &Plan, sr: u32) -> Option<GraphState> {
     Some(GraphState { next_out: 0, strips, latency })
 }
 
-fn cache() -> &'static Mutex<HashMap<u64, Vec<GraphState>>> {
-    static C: OnceLock<Mutex<HashMap<u64, Vec<GraphState>>>> = OnceLock::new();
+type GraphKey = (u64, Vec<SourceIdentity>);
+
+const MAX_GRAPHS: usize = 64;
+const MAX_GRAPH_READERS: usize = 4;
+
+#[derive(Default)]
+struct Graphs {
+    clock: u64,
+    map: HashMap<GraphKey, (u64, Vec<GraphState>)>,
+}
+
+impl Graphs {
+    fn take(&mut self, key: &GraphKey, start: i64) -> Option<GraphState> {
+        self.clock += 1;
+        let (used, v) = self.map.get_mut(key)?;
+        *used = self.clock;
+        let i = v.iter().position(|g| g.next_out == start)?;
+        Some(v.swap_remove(i))
+    }
+
+    fn put(&mut self, key: GraphKey, st: GraphState) {
+        self.clock += 1;
+        if !self.map.contains_key(&key) && self.map.len() >= MAX_GRAPHS {
+            self.map.retain(|k, _| k.1.iter().all(SourceIdentity::is_alive));
+            if self.map.len() >= MAX_GRAPHS
+                && let Some(oldest) = self.map.iter().min_by_key(|(_, (used, _))| *used).map(|(k, _)| k.clone())
+            {
+                self.map.remove(&oldest);
+            }
+        }
+        let (used, v) = self.map.entry(key).or_default();
+        *used = self.clock;
+        v.retain(|g| g.next_out != st.next_out);
+        v.push(st);
+        if v.len() > MAX_GRAPH_READERS {
+            v.remove(0);
+        }
+    }
+}
+
+fn cache() -> &'static Mutex<Graphs> {
+    static C: OnceLock<Mutex<Graphs>> = OnceLock::new();
     C.get_or_init(Default::default)
+}
+
+/// Unique media sources feeding `seq`'s audio tracks (through nested sequences up to
+/// [`crate::MAX_NEST_DEPTH`]), ordered canonically so two projects with the same track and insert
+/// structure do not share stateful mixer DSP graphs.
+fn sequence_sources(project: &Project, seq: &Sequence, sources: &dyn SourceProvider, depth: u32) -> Vec<SourceIdentity> {
+    fn visit(
+        project: &Project,
+        seq: &Sequence,
+        sources: &dyn SourceProvider,
+        depth: u32,
+        seen_items: &mut HashSet<filmcraft_project::ItemId>,
+        out: &mut Vec<SourceIdentity>,
+    ) {
+        if depth > crate::MAX_NEST_DEPTH {
+            return;
+        }
+        for track in &seq.audio_tracks {
+            for item in &track.items {
+                if !seen_items.insert(item.item) {
+                    continue;
+                }
+                if let Some(nested) = project.sequence(item.item) {
+                    visit(project, nested, sources, depth + 1, seen_items, out);
+                } else if let Some(src) = sources.source(item.item) {
+                    out.push(SourceIdentity::from_source(&src));
+                }
+            }
+        }
+    }
+    let mut seen_items = HashSet::new();
+    let mut out = Vec::new();
+    visit(project, seq, sources, depth, &mut seen_items, &mut out);
+    out.sort_unstable_by_key(SourceIdentity::ptr_addr);
+    out.dedup_by_key(|s| s.ptr_addr());
+    out
 }
 
 /// Keys of graphs [`build_state`] refused (same key and sample rate: same refusal).
@@ -933,18 +1009,16 @@ pub(crate) fn mix_graph_at(
     let sr = crate::audio::bounded_sample_rate(seq.settings.sample_rate);
     let ovs = live.filter(|l| l.is_active()).map(LiveMix::overrides).unwrap_or_default();
     let plan = Plan::build(seq, &ovs);
-    let key = plan.structure_hash(sr);
-    let taken = {
-        let mut c = lock(cache());
-        c.get_mut(&key).and_then(|v| v.iter().position(|g| g.next_out == start).map(|i| v.swap_remove(i)))
-    };
+    let struct_hash = plan.structure_hash(sr);
+    let key = (struct_hash, sequence_sources(project, seq, sources, depth));
+    let taken = lock(cache()).take(&key, start);
     let (mut st, skip) = match taken {
         Some(st) => (st, 0usize),
         None => {
             // refused: silence in the Mix's own width (6 channels for a 5.1 Mix)
             let refused = || AudioBuffer::silence(sr, plan.strips.last().map_or(2, |s| s.width), frames);
             // a refused graph is remembered by its key, so every block does not rebuild all its DSP states to refuse it again
-            if lock(refused_graphs()).contains(&key) {
+            if lock(refused_graphs()).contains(&struct_hash) {
                 return refused();
             }
             let Some(st) = build_state(&plan, sr) else {
@@ -952,7 +1026,7 @@ pub(crate) fn mix_graph_at(
                 if r.len() >= 64 {
                     r.clear();
                 }
-                r.insert(key);
+                r.insert(struct_hash);
                 return refused();
             };
             let pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency);
@@ -1026,17 +1100,7 @@ pub(crate) fn mix_graph_at(
         }
     }
     st.next_out = start + frames as i64;
-    {
-        let mut c = lock(cache());
-        let v = c.entry(key).or_default();
-        v.push(st);
-        if v.len() > 4 {
-            v.remove(0);
-        }
-        if c.len() > 64 {
-            c.clear();
-        }
-    }
+    lock(cache()).put(key, st);
     if let Some(l) = live {
         l.post_meters(&meters);
     }

@@ -341,7 +341,21 @@ struct Chain {
 
 /// Retain the allocation identity without keeping the media source itself alive.
 #[derive(Clone)]
-struct SourceIdentity(Weak<dyn MediaSource>);
+pub(crate) struct SourceIdentity(Weak<dyn MediaSource>);
+
+impl SourceIdentity {
+    pub(crate) fn from_source(s: &SharedSource) -> Self {
+        Self(Arc::downgrade(s))
+    }
+
+    pub(crate) fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+
+    pub(crate) fn ptr_addr(&self) -> usize {
+        self.0.as_ptr().cast::<()>() as usize
+    }
+}
 
 impl PartialEq for SourceIdentity {
     fn eq(&self, other: &Self) -> bool {
@@ -359,8 +373,46 @@ impl Hash for SourceIdentity {
 
 type Key = (u64, u64, u32, usize, Option<SourceIdentity>);
 
-fn cache() -> &'static Mutex<HashMap<Key, Vec<Chain>>> {
-    static C: OnceLock<Mutex<HashMap<Key, Vec<Chain>>>> = OnceLock::new();
+const MAX_KEYS: usize = 256;
+const MAX_READERS: usize = 4;
+
+#[derive(Default)]
+struct Chains {
+    clock: u64,
+    map: HashMap<Key, (u64, Vec<Chain>)>,
+}
+
+impl Chains {
+    fn take(&mut self, key: &Key, a0: i64) -> Option<Chain> {
+        self.clock += 1;
+        let (used, v) = self.map.get_mut(key)?;
+        *used = self.clock;
+        let i = v.iter().position(|ch| ch.next_out == a0)?;
+        Some(v.swap_remove(i))
+    }
+
+    fn put(&mut self, key: Key, chain: Chain) {
+        self.clock += 1;
+        if !self.map.contains_key(&key) && self.map.len() >= MAX_KEYS {
+            self.map.retain(|k, _| k.4.as_ref().is_none_or(SourceIdentity::is_alive));
+            if self.map.len() >= MAX_KEYS
+                && let Some(oldest) = self.map.iter().min_by_key(|(_, (used, _))| *used).map(|(k, _)| k.clone())
+            {
+                self.map.remove(&oldest);
+            }
+        }
+        let (used, v) = self.map.entry(key).or_default();
+        *used = self.clock;
+        v.retain(|c| c.next_out != chain.next_out);
+        v.push(chain);
+        if v.len() > MAX_READERS {
+            v.remove(0);
+        }
+    }
+}
+
+fn cache() -> &'static Mutex<Chains> {
+    static C: OnceLock<Mutex<Chains>> = OnceLock::new();
     C.get_or_init(Default::default)
 }
 
@@ -420,11 +472,8 @@ pub(crate) fn process_for_source(
     source: Option<&SharedSource>,
 ) -> Vec<Vec<f32>> {
     let width = read(a0, 0).len().max(1);
-    let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
-    let taken = {
-        let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
-        c.get_mut(&key).and_then(|v| v.iter().position(|ch| ch.next_out == a0).map(|i| v.swap_remove(i)))
-    };
+    let key = (item.id.0, structure_hash(item), sr, width, source.map(SourceIdentity::from_source));
+    let taken = cache().lock().unwrap_or_else(|e| e.into_inner()).take(&key, a0);
     let (mut chain, mut input, skip) = match taken {
         Some(chain) => {
             let l = chain.latency as i64;
@@ -451,15 +500,7 @@ pub(crate) fn process_for_source(
     run(&mut chain, item, in0, &mut input, sr);
     chain.next_out = a0 + n as i64;
     let out: Vec<Vec<f32>> = input.iter().map(|c| c[skip..].to_vec()).collect();
-    let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
-    let v = c.entry(key).or_default();
-    v.push(chain);
-    if v.len() > 4 {
-        v.remove(0);
-    }
-    if c.len() > 256 {
-        c.clear();
-    }
+    cache().lock().unwrap_or_else(|e| e.into_inner()).put(key, chain);
     out
 }
 
@@ -880,5 +921,126 @@ mod tests {
         saved.params.remove("target");
         assert_eq!(render(&saved).1, Some(-23.0));
         assert_eq!(render(&meter).1, Some(-24.0));
+    }
+
+    /// #6821: filling the clip FX cache past `MAX_KEYS` with other projects' clips must prune dead
+    /// sources / evict only the oldest key instead of clearing an active stateful restoration chain
+    /// mid-export.
+    #[test]
+    fn cache_eviction_does_not_clear_an_active_denoise_chain_mid_stream() {
+        use filmcraft_frame::{AudioBuffer, VideoFrame};
+        use filmcraft_media::{AudioStreamInfo, FrameRequest, MediaError, MediaInfo, MediaKind};
+        use filmcraft_project::{ClipId, ParamValue};
+
+        struct DummySource(MediaInfo);
+        impl MediaSource for DummySource {
+            fn info(&self) -> &MediaInfo {
+                &self.0
+            }
+            fn video_frame(&self, _: FrameRequest) -> filmcraft_media::Result<Arc<VideoFrame>> {
+                Err(MediaError::NoStream("video"))
+            }
+            fn audio(&self, _start: i64, frames: usize, sr: u32) -> filmcraft_media::Result<AudioBuffer> {
+                Ok(AudioBuffer::silence(sr, 2, frames))
+            }
+        }
+        let mk_source = || -> SharedSource {
+            Arc::new(DummySource(MediaInfo {
+                name: "voice.wav".into(),
+                kind: MediaKind::AudioOnly,
+                duration: Tick(filmcraft_time::TICKS_PER_SECOND * 5),
+                video: None,
+                audio_streams: vec![AudioStreamInfo { sample_rate: 48_000, channels: 2, codec: "PCM".into(), bits_per_sample: Some(16) }],
+                container: "WAV".into(),
+                start_timecode: None,
+                drop_frame_timecode: false,
+                file_size: None,
+            }))
+        };
+        let mut denoise = filmcraft_project::find_effect("denoise").unwrap().instance();
+        denoise.param_mut("amount").unwrap().value = ParamValue::Float(90.0);
+        let mut p = filmcraft_project::Project::new("cache_test");
+        let clip_id = p.add_item(
+            "voice.wav",
+            filmcraft_project::Label::Iris,
+            filmcraft_project::ItemKind::Media(Box::new(filmcraft_project::MediaClip {
+                media: filmcraft_project::MediaRef::File { path: "voice.wav".into() },
+                info: MediaInfo {
+                    name: "voice.wav".into(),
+                    kind: MediaKind::AudioOnly,
+                    duration: Tick(filmcraft_time::TICKS_PER_SECOND * 5),
+                    video: None,
+                    audio_streams: vec![AudioStreamInfo { sample_rate: 48_000, channels: 2, codec: "PCM".into(), bits_per_sample: Some(16) }],
+                    container: "WAV".into(),
+                    start_timecode: None,
+                    drop_frame_timecode: false,
+                    file_size: None,
+                },
+                interpret: Default::default(),
+                mark_in: None,
+                mark_out: None,
+                markers: vec![],
+                offline: false,
+                proxy: None,
+                proxy_made_from: None,
+                identity: None,
+                last_read: None,
+            })),
+            None,
+        );
+        let template = p
+            .make_track_item(
+                clip_id,
+                filmcraft_project::TrackKind::Audio,
+                Tick::ZERO,
+                filmcraft_time::TimeRange::new(Tick::ZERO, Tick(filmcraft_time::TICKS_PER_SECOND * 5)),
+                filmcraft_time::FrameRate::FPS_24,
+            )
+            .unwrap();
+        let mk_item = |id: u64| {
+            let mut item = template.clone();
+            item.id = ClipId(id);
+            item.effects.push(denoise.clone());
+            item
+        };
+        // Non-stationary signal: loud noise during 0..1s, then quiet tone during 1..3s, so a
+        // continuous DeNoise chain starting at 0 behaves differently at 2s from one rebuilt with
+        // only 1s of preroll.
+        let signal = |x0: i64, len: usize| -> Vec<Vec<f32>> {
+            let ch: Vec<f32> = (0..len)
+                .map(|i| {
+                    let s = x0 + i as i64;
+                    if s < 0 {
+                        0.0
+                    } else if s < 48_000 {
+                        let mut z = (s as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                        z ^= z >> 31;
+                        0.45 * ((z as f32 / u64::MAX as f32) * 2.0 - 1.0)
+                    } else {
+                        0.25 * (std::f32::consts::TAU * 300.0 * s as f32 / 48_000.0).sin()
+                    }
+                })
+                .collect();
+            vec![ch.clone(), ch]
+        };
+
+        // Baseline: continuous sequential chunks with no cache pressure.
+        let base_src = mk_source();
+        let base_item = mk_item(0x6821_0001);
+        let _ = process_for_source(&base_item, 0, 96_000, 48_000, &signal, Some(&base_src));
+        let want = process_for_source(&base_item, 96_000, 4_800, 48_000, &signal, Some(&base_src));
+
+        // Under pressure: process > MAX_KEYS unrelated clips whose sources are dropped before
+        // continuing the active clip.
+        let live_src = mk_source();
+        let live_item = mk_item(0x6821_0002);
+        let _ = process_for_source(&live_item, 0, 96_000, 48_000, &signal, Some(&live_src));
+        for k in 0..(MAX_KEYS as u64 + 16) {
+            let tmp_src = mk_source();
+            let tmp_item = mk_item(0x6821_1000 + k);
+            let _ = process_for_source(&tmp_item, 0, 256, 48_000, &|_, n| vec![vec![0.0; n]; 2], Some(&tmp_src));
+        }
+        let got = process_for_source(&live_item, 96_000, 4_800, 48_000, &signal, Some(&live_src));
+        assert_eq!(got, want, "active DeNoise chain was evicted mid-stream");
     }
 }
