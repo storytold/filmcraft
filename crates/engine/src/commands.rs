@@ -3365,15 +3365,30 @@ fn build() -> Vec<CommandSpec> {
             })?;
             Ok(Value::Null)
         }),
-        cmd!(
-            "markers.exportCsv",
-            "Export Markers as CSV…",
-            ["Markers"],
-            None,
-            r#"{"path":str} (all markers in the active sequence)"#,
-            has_seq,
-            crate::marker_export::export
-        ),
+        // Writing a report changes nothing in the project: not journaled, so it never settles a
+        // dynamic trim or ends a held multicam pass, and is not replayed.
+        CommandSpec {
+            id: "markers.exportCsv",
+            label: "Export Markers as CSV…",
+            menu: &["Markers"],
+            shortcut: None,
+            params: r#"{"path":str} (all markers in the active sequence)"#,
+            enabled: has_seq,
+            run: crate::marker_export::export,
+            journal: false,
+            named: NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "markers.exportHtml",
+            label: "Export Markers as HTML…",
+            menu: &["Markers"],
+            shortcut: None,
+            params: r#"{"path":str,"thumbnails":bool?,"thumbnailWidth":u64?} (all markers in the active sequence; thumbnails on by default, 160 px wide, 16 to 320)"#,
+            enabled: has_seq,
+            run: crate::marker_export::export_html,
+            journal: false,
+            named: NamedKeys::NONE,
+        },
         cmd!("markers.clearAll", "Clear Markers", ["Markers"], Some("Cmd+Alt+Shift+M"), r#"{"target":"program|source"}"#, always, |s, p| {
             if let Some(v) = crate::source_monitor::route(s, "markers.clearAll", p)? {
                 return Ok(v);
