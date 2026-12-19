@@ -1631,6 +1631,7 @@ impl Session {
             }
             relink::refresh(self);
         }
+        relink::cancel_mask_tracking_after_source_size_change(self, previous);
         // A history change swaps the whole project, offline flags and all, without touching the
         // pool. The watcher stops looking at the file of media made offline, so that file may have
         // changed unseen while the flag said offline: for every media item whose flag the swap
