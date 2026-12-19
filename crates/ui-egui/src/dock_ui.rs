@@ -376,7 +376,14 @@ impl FilmcraftApp {
         let focus = self.dock_focus_pass;
         let raise = self.dock_raise_pass;
         let focused = self.ui.focused;
-        let mut panels = FilmPanels { app: self, open, active, seq_events: Vec::new() };
+        // Program can be hidden or show the trim, slip or multicamera view without a
+        // sequence picture. A scope may only use a picture selected in this dock pass.
+        self.program_shown = None;
+        self.program_plan_requested = None;
+        // A device error can arrive while Program is hidden. Retire its textures
+        // before any panel in this pass can refer to their registrations.
+        self.drop_broken_gpu();
+        let mut panels = FilmPanels { app: self, open, active, seq_events: Vec::new(), deferred_scopes: Vec::new(), program_visited: false };
         let mut area = DockArea::new(DOCK_KEY, Bind::given(workspace), &specs, &mut panels, config).current_panel(focused);
         if let Some(panel) = maximized {
             area = area.maximized(panel);
@@ -388,6 +395,11 @@ impl FilmcraftApp {
             area = area.raise(panel);
         }
         let output = area.show(&mut child);
+        // Color places Scopes before Program. Complete those docked bodies with the
+        // original child IDs, layers and clipping after Program has selected its frame.
+        for (panel, mut child, rect) in std::mem::take(&mut panels.deferred_scopes) {
+            panels::show(panels.app, &mut child, panel, rect);
+        }
         let FilmPanels { seq_events, .. } = panels;
         // Keys pressed in a floating window that nothing there took are the app's: the dock hands
         // them over (a window runs no app input hook of its own), so run them as the main window's.
@@ -540,6 +552,8 @@ impl FilmcraftApp {
 
 /// FilmCraft's side of the dock area for one pass.
 struct FilmPanels<'a> {
+    deferred_scopes: Vec<(PanelKind, egui::Ui, Rect)>,
+    program_visited: bool,
     app: &'a mut FilmcraftApp,
     /// The open sequences, `(project item id, name)`, in tab order.
     open: Vec<(u64, String)>,
@@ -588,7 +602,24 @@ impl DockPanels<PanelKind> for FilmPanels<'_> {
         if *panel == PanelKind::Timeline {
             crate::framework::host_canvas(ui.ctx(), child.scope_id());
         }
-        panels::show(self.app, &mut child, *panel, rect);
+        if *panel == PanelKind::Program {
+            self.program_visited = true;
+        }
+        let scopes = *panel == PanelKind::LumetriScopes
+            || (*panel == PanelKind::ReferenceMonitor && self.app.ui.panels.reference.display == panels::panel_state::RefDisplay::Scopes);
+        // Never move a panel out of a floating window's own paint callback.
+        if scopes
+            && !self.program_visited
+            && !ui.is_sizing_pass()
+            && ui.ctx().viewport_id() == egui::ViewportId::ROOT
+            && panels::monitor_view::uses_gpu_compositor(self.app, panels::monitor::Which::Program, &self.app.ui.program)
+            && self.app.ui.dock.is_docked(*panel)
+            && self.app.ui.dock.is_visible(PanelKind::Program)
+        {
+            self.deferred_scopes.push((*panel, child, rect));
+        } else {
+            panels::show(self.app, &mut child, *panel, rect);
+        }
         // The body fills its frame; allocating it lets a floated panel take its full size.
         ui.allocate_rect(rect, Sense::hover());
     }
