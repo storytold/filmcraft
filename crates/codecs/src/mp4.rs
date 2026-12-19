@@ -362,6 +362,18 @@ impl Mp4Source {
                     info.has_alpha = h.alpha;
                 }
             }
+            if matches!(entry.codec, CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"png ")
+                && let Some(s0) = t.samples.first()
+            {
+                match filmcraft_media::still::probe_png_has_alpha(&*bytes.0, s0.offset, u64::from(s0.size)) {
+                    Ok(Some(has_alpha)) => {
+                        info.has_alpha = has_alpha;
+                        info.pixel_format = if has_alpha { "RGBA 8-bit".into() } else { "RGB 8-bit".into() };
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Err(CodecError::Container(e.to_string())),
+                    Ok(None) | Err(_) => {}
+                }
+            }
             if matches!(entry.codec, CodecConfig::ProRes { .. }) {
                 // a 4444 fourcc doesn't mean the frames carry alpha (alpha_channel_type does): read the first frame header
                 if let Some(h) = first_frame()?.and_then(|d| craft_video::prores::probe(&d).ok()) {
@@ -804,6 +816,7 @@ pub(crate) fn codec_label(c: &CodecConfig) -> String {
         ),
         CodecConfig::Hevc(_) => "HEVC".into(),
         CodecConfig::Vp9(c) => format!("VP9 (Profile {})", c.profile),
+        CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"png " => "PNG".into(),
         CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"vp08" => "VP8".into(),
         CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"raw " => "Uncompressed RGB".into(),
         CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"2vuy" => "Uncompressed YUV 4:2:2".into(),
@@ -906,6 +919,7 @@ fn pixfmt_label(c: &CodecConfig) -> String {
         CodecConfig::ProRes { fourcc } if fourcc.0[2] == b'4' => "YUV 4:4:4 12-bit".into(),
         CodecConfig::ProRes { .. } => "YUV 4:2:2 10-bit".into(),
         CodecConfig::Jpeg { .. } => "YUV 4:2:x 8-bit".into(),
+        CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"png " => "RGB 8-bit".into(),
         _ => String::new(),
     }
 }

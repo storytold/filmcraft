@@ -1127,6 +1127,50 @@ fn is_mpeg2_entry(fourcc: &[u8; 4], raw: &[u8]) -> bool {
     }
 }
 
+/// QuickTime PNG video (`png ` fourcc, lossless RGB/RGBA frames, #6282).
+pub struct PngVideoDecoder {
+    last: Option<(Vec<u8>, VideoFrame)>,
+}
+
+impl VideoDecoder for PngVideoDecoder {
+    fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
+        if let Some((prev, frame)) = &self.last
+            && prev.as_slice() == sample
+        {
+            return Ok(vec![DecodedFrame { pts, frame: frame.clone(), draft: false }]);
+        }
+        if !sample.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Err(CodecError::Decode("QuickTime PNG sample does not start with PNG signature".into()));
+        }
+        let raster = filmcraft_media::still::decode_raster("quicktime.png", sample).map_err(|e| CodecError::Decode(e.to_string()))?;
+        let frame = VideoFrame::rgba8(raster.width, raster.height, raster.rgba);
+        self.last = Some((sample.to_vec(), frame.clone()));
+        Ok(vec![DecodedFrame { pts, frame, draft: false }])
+    }
+
+    fn flush(&mut self) -> Vec<DecodedFrame> {
+        Vec::new()
+    }
+
+    fn reset(&mut self) {
+        self.last = None;
+    }
+
+    fn name(&self) -> &str {
+        "png"
+    }
+
+    fn intra_only(&self) -> bool {
+        true
+    }
+}
+
+/// QuickTime PNG (`png ` fourcc) decoder factory.
+pub fn png_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
+    matches!(&e.codec, CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"png ")
+        .then(|| Ok(Box::new(PngVideoDecoder { last: None }) as Box<dyn VideoDecoder>))
+}
+
 /// Uncompressed QuickTime / MP4 video (`raw ` 24-bit RGB, `2vuy`, `v210`, #2340).
 pub fn raw_factory(e: &SampleEntry) -> Option<Result<Box<dyn VideoDecoder>>> {
     let v = e.video.as_ref()?;
@@ -1329,6 +1373,28 @@ mod raw_video_tests {
         assert!(matches!(short.decode(&[1, 2], 0), Err(CodecError::Decode(m)) if m.contains("2 bytes is too short for 2x2")));
         let huge = RawVideoDecoder { format: RawFormat::Gray8, width: u32::MAX, height: 1, bottom_up: false };
         assert!(matches!(huge.picture(&[]), Err(CodecError::Unsupported(m)) if m.contains("uncompressed video")));
+    }
+
+    #[test]
+    fn quicktime_png_decodes_rgba_alpha_and_rejects_non_png() {
+        // Minimal valid 1x1 RGBA PNG with pixel [200, 100, 50, 128].
+        const PNG_1X1: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+            0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x38, 0x91, 0x62, 0xD4,
+            0x00, 0x00, 0x05, 0x35, 0x01, 0xDF, 0x73, 0x62, 0xE3, 0xDB, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let mut dec = PngVideoDecoder { last: None };
+        assert!(dec.intra_only());
+        let first = dec.decode(PNG_1X1, 10).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].pts, 10);
+        assert!(matches!(&first[0].frame.data, PixelData::Rgba8(px) if px.as_slice() == [200, 100, 50, 128]));
+        let repeated = dec.decode(PNG_1X1, 20).unwrap();
+        assert_eq!(repeated[0].pts, 20);
+        assert!(matches!(&repeated[0].frame.data, PixelData::Rgba8(px) if px.as_slice() == [200, 100, 50, 128]));
+        assert!(dec.decode(b"not a png", 30).is_err());
+        assert!(dec.flush().is_empty());
+        dec.reset();
     }
 }
 

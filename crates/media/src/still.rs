@@ -165,28 +165,36 @@ pub fn probe_geometry(name: &str, bytes: &[u8]) -> Option<(u32, u32, Orientation
     Some((w, h, orientation))
 }
 
-/// Bounded `Read + Seek` adapter over a [`crate::ByteReader`], capping cumulative bytes
-/// read so a damaged header cannot force an unbounded read.
+/// Bounded `Read + Seek` adapter over a byte range of a [`crate::ByteReader`], capping
+/// cumulative bytes read so a damaged header cannot force an unbounded read.
 struct BoundedReader<'a> {
     inner: &'a dyn crate::ByteReader,
+    base: u64,
+    len: u64,
     pos: u64,
     remaining: u64,
 }
 
 impl<'a> BoundedReader<'a> {
     fn new(inner: &'a dyn crate::ByteReader, budget: u64) -> Self {
-        Self { inner, pos: 0, remaining: budget }
+        Self::slice(inner, 0, inner.len(), budget)
+    }
+
+    fn slice(inner: &'a dyn crate::ByteReader, offset: u64, size: u64, budget: u64) -> Self {
+        let len = inner.len().saturating_sub(offset).min(size);
+        Self { inner, base: offset, len, pos: 0, remaining: budget }
     }
 }
 
 impl std::io::Read for BoundedReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let avail = self.inner.len().saturating_sub(self.pos);
+        let avail = self.len.saturating_sub(self.pos);
         let want = (buf.len() as u64).min(avail).min(self.remaining) as usize;
         if want == 0 {
             return if avail == 0 { Ok(0) } else { Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "still header probe exceeded read budget")) };
         }
-        self.inner.read_at(self.pos, &mut buf[..want])?;
+        let at = self.base.checked_add(self.pos).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "read offset overflow"))?;
+        self.inner.read_at(at, &mut buf[..want])?;
         self.pos += want as u64;
         self.remaining -= want as u64;
         Ok(want)
@@ -195,10 +203,9 @@ impl std::io::Read for BoundedReader<'_> {
 
 impl std::io::Seek for BoundedReader<'_> {
     fn seek(&mut self, style: std::io::SeekFrom) -> std::io::Result<u64> {
-        let len = self.inner.len();
         let next = match style {
             std::io::SeekFrom::Start(n) => i128::from(n),
-            std::io::SeekFrom::End(n) => i128::from(len) + i128::from(n),
+            std::io::SeekFrom::End(n) => i128::from(self.len) + i128::from(n),
             std::io::SeekFrom::Current(n) => i128::from(self.pos) + i128::from(n),
         };
         if next < 0 {
@@ -206,6 +213,21 @@ impl std::io::Seek for BoundedReader<'_> {
         }
         self.pos = u64::try_from(next).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "seek overflow"))?;
         Ok(self.pos)
+    }
+}
+
+/// Whether the PNG at `offset..offset + size` decodes with an alpha channel, from its header
+/// chunks alone (via the same PNG decoder [`decode_raster`] uses, without decoding pixels).
+/// Propagates [`std::io::ErrorKind::WouldBlock`] for deferred readers.
+pub fn probe_png_has_alpha(reader: &dyn crate::ByteReader, offset: u64, size: u64) -> std::io::Result<Option<bool>> {
+    const HEADER_READ_BUDGET: u64 = 16 * 1024 * 1024;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(HEADER_READ_BUDGET);
+    let src = std::io::BufReader::new(BoundedReader::slice(reader, offset, size, HEADER_READ_BUDGET));
+    match image::codecs::png::PngDecoder::with_limits(src, limits) {
+        Ok(dec) => Ok(Some(dec.color_type().has_alpha())),
+        Err(image::ImageError::IoError(e)) if e.kind() == std::io::ErrorKind::WouldBlock => Err(e),
+        Err(_) => Ok(None),
     }
 }
 
@@ -336,5 +358,84 @@ impl MediaSource for StillSource {
     }
     fn audio(&self, _start: i64, _frames: usize, _sample_rate: u32) -> Result<filmcraft_frame::AudioBuffer> {
         Err(MediaError::NoStream("audio"))
+    }
+}
+
+#[cfg(test)]
+mod png_probe_tests {
+    use super::*;
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        !crc
+    }
+
+    fn png_stub(color_type: u8, extra_chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+        let mut out = Vec::from(*b"\x89PNG\r\n\x1a\n");
+        let mut ihdr = [0u8; 13];
+        ihdr[3] = 1;
+        ihdr[7] = 1;
+        ihdr[8] = 8;
+        ihdr[9] = color_type;
+        for (tag, payload) in std::iter::once((b"IHDR", ihdr.as_slice())).chain(extra_chunks.iter().copied()) {
+            out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            let crc_start = out.len();
+            out.extend_from_slice(tag);
+            out.extend_from_slice(payload);
+            let crc = crc32(&out[crc_start..]);
+            out.extend_from_slice(&crc.to_be_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn probe_png_has_alpha_handles_ihdr_trns_metadata_and_would_block() {
+        struct SliceReader<'a>(&'a [u8]);
+        impl crate::ByteReader for SliceReader<'_> {
+            fn len(&self) -> u64 {
+                self.0.len() as u64
+            }
+            fn read_at(&self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
+                let start = offset as usize;
+                let end = start + buf.len();
+                let slice = self.0.get(start..end).ok_or(std::io::ErrorKind::UnexpectedEof)?;
+                buf.copy_from_slice(slice);
+                Ok(())
+            }
+        }
+        struct PendingReader;
+        impl crate::ByteReader for PendingReader {
+            fn len(&self) -> u64 {
+                64
+            }
+            fn read_at(&self, _offset: u64, _buf: &mut [u8]) -> std::io::Result<()> {
+                Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "pending"))
+            }
+        }
+
+        let rgba = png_stub(6, &[(b"IDAT", &[0u8; 4])]);
+        assert_eq!(probe_png_has_alpha(&SliceReader(&rgba), 0, rgba.len() as u64).unwrap(), Some(true));
+        let rgb = png_stub(2, &[(b"sRGB", &[0]), (b"IDAT", &[0u8; 4])]);
+        assert_eq!(probe_png_has_alpha(&SliceReader(&rgb), 0, rgb.len() as u64).unwrap(), Some(false));
+        let mut embedded = vec![0xAA; 17];
+        embedded.extend_from_slice(&png_stub(2, &[(b"tRNS", &[0u8; 6]), (b"IDAT", &[0u8; 4])]));
+        assert_eq!(probe_png_has_alpha(&SliceReader(&embedded), 17, (embedded.len() - 17) as u64).unwrap(), Some(true));
+        for count in [63usize, 64] {
+            let mut chunks: Vec<(&[u8; 4], &[u8])> = vec![(b"tEXt", b"k\0v"); count];
+            chunks.push((b"tRNS", &[0u8; 6]));
+            chunks.push((b"IDAT", &[0u8; 4]));
+            let many = png_stub(2, &chunks);
+            assert_eq!(probe_png_has_alpha(&SliceReader(&many), 0, many.len() as u64).unwrap(), Some(true));
+        }
+        let bogus = [0u8; 64];
+        assert_eq!(probe_png_has_alpha(&SliceReader(&bogus), 0, bogus.len() as u64).unwrap(), None);
+        let err = probe_png_has_alpha(&PendingReader, 0, 64).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
     }
 }

@@ -90,7 +90,7 @@ impl From<CodecError> for filmcraft_media::MediaError {
 }
 
 /// Our own (pure-Rust) decoders, in the order they are tried.
-const BUILTIN_FACTORIES: [VideoDecoderFactory; 11] = [
+const BUILTIN_FACTORIES: [VideoDecoderFactory; 12] = [
     video::h264_factory,
     video::hevc_factory,
     video::vp8_factory,
@@ -100,6 +100,7 @@ const BUILTIN_FACTORIES: [VideoDecoderFactory; 11] = [
     video::prores_factory,
     video::dnx_factory,
     video::mjpeg_factory,
+    video::png_factory,
     video::mpeg2_factory,
     video::raw_factory,
 ];
