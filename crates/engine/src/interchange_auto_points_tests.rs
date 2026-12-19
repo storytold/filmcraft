@@ -140,17 +140,54 @@ fn a_linked_clip_gets_its_anchor_from_the_real_size_of_the_media() {
     let mut t = Session::default();
     t.execute("file.open", json!({"path": path})).unwrap();
     assert_eq!(*t.project, *s.project);
-    // undo: Link Media takes the real size and the anchor back together, then the import itself
+    // one undo step takes the import back with the real size and the anchor it gave its clip
     let linked = s.project.clone();
-    s.execute("edit.undo", json!({})).unwrap();
-    let clip = first_clip(&s, seq);
-    assert_eq!(s.project.source_size(clip.item), Some((3840, 2160)), "the size the document declared");
-    assert!(motion_point(&clip, "anchor").x.is_nan());
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(*s.project, *before);
     s.execute("edit.redo", json!({})).unwrap();
-    s.execute("edit.redo", json!({})).unwrap();
     assert_eq!(*s.project, *linked);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A document is one undo step however many media files it links. With a step per file, one that
+/// links more files than the history holds could not be undone, and it pushed out earlier edits.
+#[test]
+fn an_import_that_links_more_files_than_the_history_holds_is_one_undo_step() {
+    let d = tmp_dir("ix-undo");
+    let mut edl = String::from("TITLE: Cut\nFCM: NON-DROP FRAME\n\n");
+    for n in 1..=5 {
+        // shot5.mov is missing
+        if n < 5 {
+            make_movie(&d.join(format!("shot{n}.mov")), DemoScene::OceanSunset, 64, 36, 24);
+        }
+        edl += &format!("{n:03}  AX       V     C        00:00:00:00 00:00:01:00 01:00:0{}:00 01:00:0{n}:00\n", n - 1);
+        edl += &format!("* FROM CLIP NAME: shot{n}.mov\n* SOURCE FILE: shot{n}.mov\n");
+    }
+    let doc = d.join("cut.edl");
+    std::fs::write(&doc, edl).unwrap();
+    let mut s = Session::default();
+    s.history.limit = 3;
+    s.execute("file.newBin", json!({"name": "Mine"})).unwrap();
+    let before = s.project.clone();
+    let (r, seq) = import(&mut s, &doc);
+    assert_eq!((r["linkedMedia"].as_u64(), r["offlineMedia"].as_array().map(Vec::len)), (Some(4), Some(1)), "{r}");
+    let imported = s.project.clone();
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(*s.project, *before, "one undo takes the import back");
+    s.execute("edit.redo", json!({})).unwrap();
+    // the missing shot's anchor is still "auto" (NaN != NaN, so compare what is written)
+    assert_eq!(filmcraft_format::encode(&s.project, false), filmcraft_format::encode(&imported, false), "one redo brings it back");
+    let clips: Vec<ItemId> = s.project.sequence(seq).unwrap().video_tracks[0].items.iter().map(|c| c.item).collect();
+    for (n, &item) in (1..).zip(&clips) {
+        s.media.source_for(&s.project, item, &*s.services);
+        assert_eq!(s.media.offline_status(item).is_none(), n < 5, "shot{n}.mov plays after the redo unless it is missing");
+    }
+    assert_eq!(clips.len(), 5);
+
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.project.root.children.is_empty(), "the edit made before the import can still be undone");
     let _ = std::fs::remove_dir_all(&d);
 }
 
@@ -208,12 +245,64 @@ fn relinking_later_resolves_the_anchor_that_waited_for_the_real_size() {
     assert_eq!(auto_points(&t.project), ["motion.anchor"]);
     t.execute("edit.redo", json!({})).unwrap();
     assert_eq!(*t.project, *linked);
-    // an anchor that is already a number is not touched by a later relink to another size
+    // an anchor that is already a number keeps its spot in the picture on a later relink to
+    // another size: the centre of 320×180 is the centre of 160×90
     std::fs::create_dir_all(d.join("other")).unwrap();
     let other = d.join("other/shot.mov");
     make_movie(&other, DemoScene::OceanSunset, 160, 90, 24);
     t.execute("media.relink", json!({"item": clip.item.0, "path": other.to_string_lossy(), "force": true})).unwrap();
-    assert_eq!(motion_point(&first_clip(&t, seq), "anchor"), Vec2::new(160.0, 90.0));
+    assert_eq!(motion_point(&first_clip(&t, seq), "anchor"), Vec2::new(80.0, 45.0));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Relinking centres the anchors that waited for the media and nothing else: a point measured in
+/// the frame that a saved project still holds as "auto" renders where it always did, even where a
+/// new instance of its effect now starts somewhere else, on the relinked media's clips and on the
+/// clips of other media alike.
+#[test]
+fn relinking_leaves_the_auto_points_measured_in_the_frame() {
+    let d = tmp_dir("ix-auto-relink-frame");
+    let doc = d.join("cut.xml");
+    std::fs::write(&doc, xml_with_a_scale_only_motion_filter()).unwrap();
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let demo_seq = s.state.active_sequence.unwrap();
+    let other = first_clip(&s, demo_seq);
+    // the clip of the missing media, its anchor waiting for the real size
+    let (_, seq) = import(&mut s, &doc);
+    let missing = first_clip(&s, seq);
+    assert!(motion_point(&missing, "anchor").x.is_nan());
+    assert_ne!(other.item, missing.item);
+    // both clips carry effects saved with their points still "auto", and one point set by hand
+    let saved = |explicit: Vec2| {
+        let mut fx: Vec<_> = ["lens_flare", "four_color_gradient", "simple_text"].map(|id| filmcraft_project::find_effect(id).unwrap().instance()).into();
+        fx[1].params.get_mut("p2").unwrap().value = ParamValue::Vec2(explicit);
+        fx
+    };
+    let explicit = Vec2::new(12.0, 34.0);
+    let clips = [(demo_seq, other.id), (seq, missing.id)];
+    for (sq, clip) in clips {
+        let it = std::sync::Arc::make_mut(&mut s.project).sequence_mut(sq).unwrap().find_item_mut(clip).unwrap().1;
+        it.effects.extend(saved(explicit));
+    }
+    let effects = |s: &Session, (sq, clip): (ItemId, filmcraft_project::ClipId)| s.project.sequence(sq).unwrap().find_item(clip).unwrap().1.effects.clone();
+    let other_before = effects(&s, clips[0]);
+    std::fs::create_dir_all(d.join("found")).unwrap();
+    let found = d.join("found/shot.mov");
+    make_movie(&found, DemoScene::OceanSunset, 320, 180, 24);
+    let r = s.execute("media.relink", json!({"item": missing.item.0, "path": found.to_string_lossy(), "force": true})).unwrap();
+    assert_eq!(r["relinked"].as_array().map(Vec::len), Some(1), "{r}");
+    assert!(!motion_point(&first_clip(&s, seq), "anchor").x.is_nan(), "the anchor that waited for the media is centred in it");
+    for clip in clips {
+        let fx = effects(&s, clip);
+        let point = |effect: &str, k: &str| fx.iter().find(|e| e.effect == effect).unwrap().vec2_at(k, Tick::ZERO);
+        for (effect, k) in [("lens_flare", "center"), ("four_color_gradient", "p1"), ("simple_text", "position")] {
+            let v = point(effect, k);
+            assert!(v.x.is_nan() && v.y.is_nan(), "{effect}.{k} stays auto, got {v:?}");
+        }
+        assert_eq!(point("four_color_gradient", "p2"), explicit, "a point set by hand is kept");
+    }
+    assert_eq!(effects(&s, clips[0]), other_before, "the clip of other media is not touched");
     let _ = std::fs::remove_dir_all(&d);
 }
 

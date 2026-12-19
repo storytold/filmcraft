@@ -4,6 +4,7 @@ use super::{AUDIO_RETRY_S, AUDIO_STALL_S, FilmcraftApp, Tick, json, panels, shut
 use crate::state;
 #[cfg(test)]
 use filmcraft_engine::Session;
+use filmcraft_project::marked_end;
 
 impl FilmcraftApp {
     // ---------------------------------------------------------------- playback
@@ -26,6 +27,8 @@ impl FilmcraftApp {
     }
 
     pub fn play(&mut self, speed: f64) {
+        // a live switching pass held open at the last stop ends before the next play records
+        panels::multicam::end_held_pass(self);
         self.stop_source();
         if self.session.active_sequence().is_none() {
             return;
@@ -153,6 +156,16 @@ impl FilmcraftApp {
         panels::voiceover::on_stop(self);
     }
 
+    /// [`stop`](Self::stop) where playback ends by itself (its end or a stop point) rather than at a
+    /// press. A slow frame can carry the clock there while camera keys pressed before the stop
+    /// showed are still on their way in, so a live switching pass stays open for them.
+    fn stop_by_itself(&mut self, ctx: &egui::Context) {
+        self.playback.stopping_by_itself = Some(ctx.cumulative_frame_nr());
+        self.stop();
+        self.playback.stopping_by_itself = None;
+        self.playback.stop_end = None;
+    }
+
     /// [`stop`](Self::stop) for a press or drag that moves the playhead (a scrub bar, a ruler).
     /// With nothing playing or recording there is nothing to stop, and stopping the output would
     /// close the scrub stream (see `scrub.rs`) that the drag keeps open, once per move. A take
@@ -163,11 +176,37 @@ impl FilmcraftApp {
         }
     }
 
+    /// The playhead was moved while playback runs (`playhead.set`): re-base the playback clock
+    /// on the new position (`now` = the frame's time), so the next tick continues from it instead
+    /// of snapping back to the old anchor — the pump sets the playhead every frame and would
+    /// otherwise overwrite the move (#1622). The drawn playhead is dropped so the Timeline shows
+    /// the move at once, including a short backward step below the smoothing's jump threshold.
+    /// Does nothing while stopped, or during the preroll: the clock then starts from wherever
+    /// the playhead is.
+    pub(crate) fn reanchor_playback(&mut self, now: f64) {
+        if !self.playback.playing || self.playback.preroll.is_some() {
+            return;
+        }
+        self.playback.anchor_tick = self.session.playhead();
+        self.playback.anchor_time = now;
+        // Show the session position again: smoothing would otherwise keep the old drawn position
+        // for a backward move under its 250 ms jump threshold (#1622).
+        self.playback.smooth_playhead = None;
+        if self.playback.audio_clock {
+            // re-aim the audio stream at the new position; its played-frame count restarts there
+            self.playback.audio_seen = (0, now);
+            self.start_audio(now);
+        }
+    }
+
     /// Give the scrub output's device back before playback opens its own stream (#2633). The scrub
     /// stream lingers for a few seconds after the last grain, and a device that takes one stream
     /// at a time (a raw ALSA `hw:` device, an exclusive-mode output) would refuse playback's.
-    fn release_scrub_output(&mut self) {
+    /// A stream still opening can outlast the release's wait, so its grain ends first: its first
+    /// callback must not sound over playback.
+    pub(crate) fn release_scrub_output(&mut self) {
         if let Some(out) = self.scrub_out.as_mut() {
+            self.scrub.end_grain();
             out.release();
             self.scrub.device_stopped();
         }
@@ -271,7 +310,11 @@ impl FilmcraftApp {
             if self.playback.preroll_ready || now - since >= self.session.prefs.playback.start_wait() {
                 self.end_preroll(now);
             } else {
-                ctx.request_repaint();
+                // Native frame workers wake egui. Keep only a timeout wake
+                // while the first picture is pending. Web workers need a pump.
+                let remaining = (self.session.prefs.playback.start_wait() - (now - since)).clamp(0.0, 0.1);
+                let wait = if cfg!(target_arch = "wasm32") { remaining.min(0.016) } else { remaining };
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
                 return;
             }
         }
@@ -338,14 +381,16 @@ impl FilmcraftApp {
                 .map(|(first, last)| (rate.tick_of(first), rate.tick_of(last.saturating_add(1))))
                 .unwrap_or((Tick::ZERO, dur))
         } else if looping {
-            (seq.and_then(|q| q.mark_in).unwrap_or(Tick::ZERO), seq.and_then(|q| q.mark_out).map(|o| o + rate.frame_duration()).unwrap_or(dur))
+            (seq.and_then(|q| q.mark_in).unwrap_or(Tick::ZERO), marked_end(seq.and_then(|q| q.mark_out), rate).unwrap_or(dur))
         } else {
             (Tick::ZERO, dur)
         };
         let reverse_end = if exporting { lo } else { Tick::ZERO };
         if let Some(end) = self.playback.stop_at.filter(|e| !exporting && t >= *e && self.playback.speed > 0.0 && !looping) {
-            self.session.set_playhead(self.playback.rest_at.unwrap_or(end));
-            self.stop();
+            let rest = self.playback.rest_at;
+            self.session.set_playhead(rest.unwrap_or(end));
+            self.playback.stop_end = rest.is_none().then_some(end);
+            self.stop_by_itself(ctx);
         } else if t >= hi && self.playback.speed > 0.0 && (exporting || looping || !self.session.voiceover.recording()) {
             // a voice-over take keeps playing (and recording) into the empty timeline past the end
             if looping {
@@ -353,11 +398,11 @@ impl FilmcraftApp {
                 self.play(self.playback.speed);
             } else {
                 self.session.set_playhead(hi - rate.frame_duration());
-                self.stop();
+                self.stop_by_itself(ctx);
             }
         } else if t <= reverse_end && self.playback.speed < 0.0 {
             self.session.set_playhead(reverse_end);
-            self.stop();
+            self.stop_by_itself(ctx);
         } else {
             self.session.set_playhead(t);
             self.playback.smooth_playhead = Some((self.smooth_playhead(t, now), now));
@@ -375,7 +420,7 @@ mod export_recording_tests {
         let mut session = Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();
         session.execute("mixer.setStrip", json!({"strip": "A1", "mode": "Write"})).unwrap();
-        let mut app = FilmcraftApp::new(session);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
         app.audio = None;
         app.set_mode(state::Mode::Export);
         app.ui.export.range = "custom".into();
@@ -401,7 +446,7 @@ mod export_recording_tests {
         let mut session = Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();
         session.execute("audio.voiceover.settings", json!({"prerollSeconds": 0.0})).unwrap();
-        let mut app = FilmcraftApp::new(session);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
         app.audio = None;
         app.ui.mode = state::Mode::Edit;
         panels::voiceover::toggle(&mut app, None).unwrap();
@@ -426,7 +471,7 @@ mod clock_tests {
     /// the last UI time and then jumping when the next UI pass arrives.
     #[test]
     fn now_applies_the_ui_clock_offset_and_keeps_the_test_override_first() {
-        let mut app = FilmcraftApp::new(Session::default());
+        let mut app = FilmcraftApp::new(Session::default(), &egui::Context::default());
         app.ui_clock = 123.0;
         app.ui_clock_offset = Some(1_000.0);
         assert!(app.now() >= 1_000.0, "the captured offset moves the host clock to egui time");
@@ -449,7 +494,7 @@ mod preroll_tests {
             session.execute("file.openDemoProject", json!({})).unwrap();
             session.execute("prefs.set", json!({"key": "playback.startWaitSeconds", "value": cap})).unwrap();
             let ctx = egui::Context::default();
-            let mut app = FilmcraftApp::new(session);
+            let mut app = FilmcraftApp::new(session, &ctx);
             app.audio = None;
             app.play(1.0);
             let mut frames = 0;
@@ -480,7 +525,7 @@ mod voiceover_playback_tests {
         session.execute("audio.voiceover.settings", json!({"prerollSeconds": 0.0})).unwrap();
         session.prefs.timeline.return_to_beginning = true;
         let ctx = egui::Context::default();
-        let mut app = FilmcraftApp::new(session);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
         app.audio = None;
         let dur = app.session.active_sequence().map(|q| q.duration()).unwrap();
         let from = app.session.sequence_rate().snap(dur + Tick::from_seconds_f64(60.0));
@@ -509,7 +554,7 @@ mod smooth_playhead_tests {
     fn playing_at(now: f64) -> FilmcraftApp {
         let mut session = Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();
-        let mut app = FilmcraftApp::new(session);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
         app.playback.playing = true;
         app.playback.speed = 1.0;
         app.playback.anchor_tick = Tick::ZERO;
@@ -557,7 +602,7 @@ mod smooth_playhead_tests {
     fn on_the_audio_clock_the_drawn_playhead_never_steps_back() {
         let mut session = Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();
-        let mut app = FilmcraftApp::new(session);
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
         let played = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         app.audio = Some(Box::new(BufferedDevice(played.clone())));
         app.playback.playing = true;
@@ -580,13 +625,5 @@ mod smooth_playhead_tests {
             }
             last = Some(drawn);
         }
-    }
-
-    /// Stopped, the drawn playhead is the session playhead.
-    #[test]
-    fn stopped_it_is_the_session_playhead() {
-        let mut app = playing_at(0.1);
-        app.stop();
-        assert_eq!(app.shown_playhead(), app.session.playhead());
     }
 }

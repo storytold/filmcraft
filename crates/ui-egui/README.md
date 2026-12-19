@@ -84,6 +84,18 @@ ranges do not show this warning. `export_ui::single_frame_in_out_warning_updates
 checks the warning and duration as marks and range selections change; the same test can render
 `export-single-frame-warning.png` with `FILMCRAFT_UI_SNAPSHOT_DIR`.
 
+## Export caption warning
+
+Before a video export, Export mode shows `export.captions.warning` when enabled caption tracks have
+visible text in the selected range and neither burn-in nor a caption sidecar would keep it. The
+sidecar holds only the first caption track, so text on other enabled tracks still shows the warning.
+The warning appears even while the Captions section is collapsed and applies to both Export and Send
+to Queue. `export.captions.burn` (Burn Captions Into Video) enables burn-in, the live region then
+reads "Caption burning is enabled." (shown only when burning has text to draw), and focus moves to
+Send to Queue. Exporting without captions remains possible.
+`export_ui::export_offers_to_burn_captions_that_would_be_omitted` and
+`export_ui::caption_notices_follow_the_text_that_export_keeps` cover the cases.
+
 ## Control input limits
 
 The control channel bounds `ui.click` to 10 clicks and `ui.drag` to 1024 movement steps (#2784).
@@ -111,13 +123,12 @@ render screenshots with wgpu.
 ## Localisation
 
 Edit > Language offers English, Japanese, Spanish, Brazilian Portuguese, Ukrainian, Simplified
-Chinese, German, Russian, French, Indonesian, Korean, Italian, Czech, Polish, Swedish and Turkish (all but Ukrainian cover
-the whole interface; Ukrainian covers the core menus). The language is stored in the engine's `general.interfaceLanguage` preference,
+Chinese, German, Russian, French, Indonesian, Korean, Italian, Czech, Polish, Swedish, Turkish,
+Bosnian and Hindi. Native builds also offer Traditional Chinese (Taiwan).
+The language is stored in the engine's `general.interfaceLanguage` preference,
 restored on startup, and also available in Settings > General.
 Its default, System Language (`system`), follows the operating system: the first of the user's
-preferred languages that the interface has (the host supplies them through
-`HostHooks::system_languages`: `sys-locale` on the desktop, `navigator.languages` on the web),
-otherwise English.
+preferred languages that the interface has (`I18n::system_lang`), otherwise English.
 The `app.language.*` UI commands and `prefs.set` reach it through the control channel.
 Japanese requires a craft-fonts build or a suitable installed font.
 
@@ -198,10 +209,10 @@ separately. Focus and input-ownership regressions cover document/playhead preser
 
 Compact monitor layouts separate the current and duration timecodes from zoom, resolution and
 settings. Source video/audio drag choices retain their existing placement behavior. Transport
-buttons use `widgets::toolbar_fit::fit_toolbar`; commands beyond the available width remain available
-through More, including their selected state and Source/Program routing. A scrolling fallback
-retains all commands if even More cannot fit. `monitor_geometry` checks the painted readouts,
-control bounds, overflow actions and Source drag payloads across monitor widths and themes.
+buttons use the framework overflow (the bar's "More" item); commands beyond the available width
+remain available through More, including their selected state and Source/Program routing. The
+framework `TransportBar` trial `a_narrow_transport_moves_its_last_buttons_into_more_and_a_more_row_presses_them`
+covers the fold-out, and `source_drag_ui` covers Source drag payloads.
 
 ## Marker properties
 
@@ -233,11 +244,13 @@ Red/Rose, Orange/Mango, Cyan/Teal and Pink/Magenta resolve to the same presets. 
 (including white, black, pink, and gray) override a marker's preset. Preset color filters
 leave custom markers visible. Selecting a preset clears the override, preserving the author. The preset colors also follow Settings → Labels in both views.
 
-The opaque sRGB editor lives in `widgets::color_picker`, independently of marker models,
-dialogs and project commands. Callers provide a `ColorDraft`, automation registry and id
-prefix. Its HSV conversion operates on sRGB channels; using linear-light saturation would
-make the center too white. Color Grading's grading wheels remain separate: they edit grading
-offsets. Existing effect/graphics pickers retain their alpha/float/color-space semantics.
+The opaque sRGB editor is the framework `ColorPicker`, independently of marker models, dialogs
+and project commands. Callers provide a `ColorDraft` built from the colour's RGB bytes
+(`ColorDraft::new(rgb)`), an id prefix, and a layout from `app.color_panel.layout()`: the
+`SystemPanel` layout (with Choose Color) when a system colour panel can open, and `Compact`
+(the editor inline) when none is available. `app.color_panel` only chooses the panel source;
+it does not hold the draft. Color Grading's grading wheels remain separate: they edit
+grading offsets. Existing effect/graphics pickers retain their alpha/float/color-space semantics.
 
 The same author and hex values are available to Source marker commands. Existing markers
 have an empty author; FilmCraft never infers authorship from the operating-system account.
