@@ -447,6 +447,8 @@ fn handle_ui_set(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Resu
         merge(&mut cur, patch);
         let patched = serde_json::from_value(cur).map_err(|e| format!("`export`: {e}"))?;
         let old = std::mem::replace(&mut app.ui.export, patched);
+        app.ui.export.location_uses_default = patch.get("location").is_none() && old.location_uses_default;
+        app.ui.export.quick_folder_uses_default = patch.get("quickPath").is_none() && old.quick_folder_uses_default;
         app.ui.export.keep_unserialized(old);
     }
     // panel settings (`panels::panel_state`): {"scopes": {...}, "timecode": {...}, …}, merged
