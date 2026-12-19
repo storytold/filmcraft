@@ -236,11 +236,11 @@ impl FilmcraftMcp {
         input: impl tokio::io::AsyncRead + Unpin + Send + 'static,
         output: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
     ) -> Result<(), AutomationError> {
-        // A full-size 268M-pixel RGBA PNG encoded as base64 can exceed 1 GiB.
-        // Bound both directions without imposing the internal duplex pipe's 1 MiB capacity.
-        const MAX_MCP_LINE: usize = 2 * 1024 * 1024 * 1024;
+        // A full-size 268M-pixel RGBA PNG encoded as base64 can exceed 1 GiB: that is a reply. A request is a
+        // command and its parameters, so its line stays small, and one endless line can't take the server's memory.
+        const MAX_MCP_REPLY_LINE: usize = 2 * 1024 * 1024 * 1024;
         let craft::jsonrpc::async_lines::Adapter { service_in, service_out, tasks } =
-            craft::jsonrpc::async_lines::spawn(input, output, MAX_MCP_LINE, MAX_MCP_LINE);
+            craft::jsonrpc::async_lines::spawn(input, output, MAX_MCP_REQUEST_LINE, MAX_MCP_REPLY_LINE);
         let running = self.serve((service_in, service_out)).await.map_err(|e| AutomationError::Other(format!("MCP init: {e}")))?;
         let r = running.waiting().await.map_err(|e| AutomationError::Other(e.to_string()));
         tasks.finish().await;
@@ -673,6 +673,9 @@ impl FilmcraftMcp {
         Some(format!("unknown argument \"{bad}\" for {tool}; expected: {accepted}"))
     }
 }
+
+/// The longest request line a client may send (a command with its parameters).
+const MAX_MCP_REQUEST_LINE: usize = 16 * 1024 * 1024;
 
 const INSTRUCTIONS: &str = "FilmCraft video editor (Premiere Pro-class). Every edit is an engine command: `command_list` to discover ids/params, `command_run` to execute (undoable; `command_batch` runs several). `doc_inspect` (or `project_inspect`/`sequence_inspect`) returns ids you can pass to commands; `render_preview` shows the result; `agent_folders` tells where to put files for FilmCraft and where it saves. With the open app the `ui_*` tools drive its window: `ui_elements` lists clickable ids, `ui_click`/`ui_drag`/`ui_key` operate it, `ui_screenshot` shows it. Time is in ticks: 254016000000 per second (commands also accept `seconds`, `frame` or `timecode`).";
 
