@@ -174,7 +174,9 @@ fn dragging_a_clip_to_another_track_carries_its_fade_in_the_preview() {
         d.pointer(p, None);
     }
     // mid-drag: the fade previews where the drop will put it, on the V2 row, still keeping its
-    // offset to the clip
+    // offset to the clip (a running drag's preview lands on the next frame: updates repaint
+    // instead of discarding, so multi-pass frames do not string together)
+    d.frames(1);
     let tr_mid = d.rect(&format!("timeline.transition.{}", tr0.id.0));
     let clip_mid = d.rect(&format!("timeline.clip.{}", a0.id.0));
     // a transition's band is inside the destination row, below the row's top and above its bottom
