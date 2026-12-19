@@ -20,6 +20,7 @@ use crate::panels::labels;
 use crate::state::Tool;
 
 mod audio_units;
+pub(crate) use audio_units::key_grid;
 mod clips;
 mod drops;
 mod edits;

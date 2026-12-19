@@ -383,8 +383,11 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
             // zoom would leave the keyframe behind the pointer.
             let still = ui.input(|i| i.pointer.any_down());
             let lanes_view = if still { Bind::given(view) } else { Bind::bound(&mut view) };
+            // Edit Audio Between Frames: audio keys are dragged on the samples, as the Timeline's volume line drags them
+            let key_grid = crate::panels::timeline::key_grid(app, &clip_ids);
             let output = PropertyRows::new(tl!("Effect properties"), &infos, &selection, Bind::bound(&mut drag), lanes_view, format, end)
                 .playhead(lane_playhead)
+                .grid(key_grid)
                 .list_width(list)
                 .divider_key("effectControls.divider")
                 .show(ui, |ui, key, cell| {

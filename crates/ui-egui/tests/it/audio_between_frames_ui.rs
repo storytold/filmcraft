@@ -5,9 +5,9 @@
 //!
 //! With `FILMCRAFT_UI_SHOTS=<dir>` the tests also render the UI with wgpu and write PNGs there.
 
-use crate::support::{Drive, Launch, builder, demo_session, driver, pointer_drag, save_shot, with_shots};
+use crate::support::{Drive, Launch, builder, demo_session, driver, pointer_drag, reveal_in_effect_controls, save_shot, with_shots};
 use egui::pos2;
-use filmcraft_project::ClipId;
+use filmcraft_project::{ClipId, TrackItem};
 use filmcraft_time::{FrameRate, Tick};
 use serde_json::{Value, json};
 
@@ -72,7 +72,57 @@ impl Driver {
         let menus = self.ok("ui.menu.list", json!({}));
         menus.as_array().unwrap().iter().find(|m| m["id"] == COMMAND).expect("View ▸ Edit Audio Between Frames")["checked"].clone()
     }
+
+    /// A clip as the sequence holds it now.
+    fn item(&self, clip: u64) -> TrackItem {
+        self.harness.state().session.active_sequence().expect("sequence").find_item(ClipId(clip)).expect("clip").1.clone()
+    }
+
+    /// The frame `n` frames after the music's start, on the sequence's frame grid.
+    fn music_frame(&self, n: i64) -> Tick {
+        let (music, ..) = self.clips();
+        let rate = self.harness.state().session.sequence_rate();
+        rate.tick_of(rate.frame_at(self.span(music).0) + n)
+    }
+
+    /// The timeline times of the music's volume keys, in time order.
+    fn music_keys(&self) -> Vec<Tick> {
+        let (music, ..) = self.clips();
+        let it = self.item(music);
+        let level = it.effect("volume").and_then(|e| e.param("level")).expect("the music's Volume level");
+        // the music plays at its own speed, forward: a key's media time is its clip time
+        level.keyframes.iter().map(|k| it.start + (k.time - it.source_in)).collect()
+    }
+
+    /// The music with volume keys 10 and 30 frames after its start, zoomed in to 600 points a second (some 25 points a
+    /// frame) with its first key in view.
+    fn music_with_keys(&mut self) -> u64 {
+        let (music, ..) = self.clips();
+        for n in [10, 30] {
+            let at = self.music_frame(n);
+            self.exec("effects.addKeyframe", json!({"clip": music, "effect": "volume", "param": "level", "time": at.0}));
+        }
+        let scroll = (self.music_frame(10) - Tick::from_seconds_f64(0.5)).max(Tick::ZERO).seconds();
+        self.ok("ui.set", json!({"timeline": {"pps": PPS, "scroll": scroll}}));
+        self.frames(3);
+        music
+    }
+
+    /// Points on the timeline for `frames` of the sequence at the zoom of [`Driver::music_with_keys`].
+    fn frame_points(&self, frames: f64) -> f32 {
+        (self.harness.state().session.sequence_rate().frame_duration().seconds() * frames * PPS) as f32
+    }
+
+    /// The centre of the element `id`.
+    fn centre_of(&mut self, id: &str) -> egui::Pos2 {
+        self.frames(2);
+        let r = self.element_rect(id).unwrap_or_else(|| panic!("no element {id}"));
+        pos2((r[0] + r[2] / 2.0) as f32, (r[1] + r[3] / 2.0) as f32)
+    }
 }
+
+/// Points a second of the timeline in the keyframe tests: a frame of the demo's 23.976 fps is some 25 points.
+const PPS: f64 = 600.0;
 
 /// The Timeline's button and View ▸ Edit Audio Between Frames are one switch, off at first; it is kept with the
 /// window's setup, not in the project.
@@ -132,4 +182,104 @@ fn a_linked_pair_stays_on_frames_with_the_switch_on() {
     assert!(sound < before, "the drag trimmed the pair: {before:?} → {sound:?}");
     assert_eq!(picture, sound, "the picture and its sound end together");
     assert!(d.on_grids(sound).0, "on a frame: {sound:?}");
+}
+
+/// A volume key dragged on an audio clip's line lands on a frame while the switch is off and where the pointer leaves
+/// it, on an audio sample between two frames, while it is on: keys follow Edit Audio Between Frames as the clip's edges
+/// do (the demo runs at 24000/1001 fps).
+#[test]
+fn a_volume_key_dragged_on_the_timeline_follows_the_switch() {
+    let mut d = Driver::demo();
+    let music = d.music_with_keys();
+    let key = format!("timeline.clip.{music}.volume.kf.0");
+    for (switch, by) in [(false, 2.4), (true, 2.4)] {
+        d.exec(COMMAND, json!({"on": switch}));
+        d.frames(2);
+        let before = d.music_keys()[0];
+        let from = d.centre_of(&key);
+        let to = from + egui::vec2(d.frame_points(by), 0.0);
+        pointer_drag(&mut d, from, to, 12);
+        d.frames(2);
+        let after = d.music_keys()[0];
+        let moved = (after - before).seconds() * d.harness.state().session.sequence_rate().as_f64();
+        assert!((moved - by).abs() < 0.6, "switch {switch}: the key went where the pointer did, {by} frames: {moved} frames");
+        if switch {
+            assert_eq!(d.on_grids(after), (false, true), "with the switch on the key is on a sample between two frames: {after:?}");
+        } else {
+            assert!(d.on_grids(after).0, "with the switch off the key is on a frame: {after:?}");
+        }
+    }
+}
+
+/// The Pen adds a volume key where it clicks the line: on a frame with the switch off, on an audio sample between two
+/// frames with it on.
+#[test]
+fn the_pen_adds_a_volume_key_between_frames_only_while_the_switch_is_on() {
+    let mut d = Driver::demo();
+    let music = d.music_with_keys();
+    d.ok("ui.set", json!({"tool": "Pen"}));
+    d.frames(2);
+    let line = d.centre_of(&format!("timeline.clip.{music}.volume")).y;
+    let key = d.centre_of(&format!("timeline.clip.{music}.volume.kf.0")).x;
+    for (switch, frames) in [(false, 3.5), (true, 6.5)] {
+        d.exec(COMMAND, json!({"on": switch}));
+        d.frames(2);
+        let before = d.music_keys();
+        let x = key + d.frame_points(frames);
+        d.ok("ui.click", json!({"x": x, "y": line}));
+        d.frames(3);
+        let added: Vec<Tick> = d.music_keys().into_iter().filter(|k| !before.contains(k)).collect();
+        assert_eq!(added.len(), 1, "switch {switch}: one click adds one key: {before:?} → {added:?}");
+        if switch {
+            assert_eq!(d.on_grids(added[0]), (false, true), "with the switch on the Pen's key is between two frames: {added:?}");
+        } else {
+            assert!(d.on_grids(added[0]).0, "with the switch off the Pen's key is on a frame: {added:?}");
+        }
+    }
+}
+
+/// In Effect Controls a dragged key of an audio clip lands on an audio sample between two frames while the switch is
+/// on, and a dragged key of a video clip still lands on a frame: a picture's keys stay on frames.
+#[test]
+fn effect_controls_drags_audio_keys_between_frames_and_video_keys_on_frames() {
+    let mut d = Driver::demo();
+    d.ok("ui.panel.show", json!({"panel": "EffectControls"}));
+    d.exec(COMMAND, json!({"on": true}));
+    let (music, video, _) = d.clips();
+    // the music's Volume and the picture's Scale, each with one key 10 frames after the clip's start
+    let at = d.music_frame(10);
+    d.exec("effects.addKeyframe", json!({"clip": music, "effect": "volume", "param": "level", "time": at.0}));
+    let picture = d.item(video).start;
+    let rate = d.harness.state().session.sequence_rate();
+    let picture_at = rate.tick_of(rate.frame_at(picture) + 10);
+    d.exec("effects.addKeyframe", json!({"clip": video, "effect": "motion", "param": "scale", "time": picture_at.0}));
+    for (clip, effect, param, audio) in [(music, "volume", "level", true), (video, "motion", "scale", false)] {
+        d.exec("timeline.select", json!({"clips": [clip], "linked": false}));
+        d.frames(3);
+        let lane = format!("effectControls.{effect}.{param}.lane");
+        let prefix = format!("effectControls.{effect}.{param}.keyframe.");
+        let key =
+            d.ok("ui.elements", json!({"prefix": prefix})).as_array().expect("elements").first().expect("the lane's key")["id"].as_str().unwrap().to_owned();
+        reveal_in_effect_controls(&mut d, &key, |d, id| d.element_rect(id).unwrap_or_else(|| panic!("no element {id}")));
+        // the lane shows the clip's whole length: a hundred frames and two fifths of it, in points
+        let width = d.element_rect(&lane).expect("the lane")[2];
+        let it = d.item(clip);
+        let by = (width * 100.4 / (it.duration.seconds() * rate.as_f64())) as f32;
+        let from = d.centre_of(&key);
+        let time = |d: &Driver| {
+            let it = d.item(clip);
+            let k = it.effect(effect).and_then(|e| e.param(param)).expect("the parameter").keyframes[0].time;
+            it.start + (k - it.source_in)
+        };
+        let before = time(&d);
+        pointer_drag(&mut d, from, from + egui::vec2(by, 0.0), 12);
+        d.frames(3);
+        let after = time(&d);
+        assert!(after > before, "{effect}: the drag moved the key: {before:?} → {after:?}");
+        if audio {
+            assert_eq!(d.on_grids(after), (false, true), "the audio key is on a sample between two frames: {after:?}");
+        } else {
+            assert!(d.on_grids(after).0, "the picture's key is on a frame: {after:?}");
+        }
+    }
 }

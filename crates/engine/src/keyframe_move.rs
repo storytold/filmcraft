@@ -252,6 +252,45 @@ mod tests {
         assert_eq!(s.history.undo.len(), undo + 1, "a boundary no-op creates no edit");
     }
 
+    /// Edit Audio Between Frames lives in the window, which snaps what a drag asks for to the grid the switch picks; the
+    /// engine keeps an audio key's time as it is given, to the sample, between two frames of the 24000/1001 sequence:
+    /// added at a time, moved to one, and moved by a delta.
+    #[test]
+    fn an_audio_key_keeps_a_time_between_frames_to_the_sample() {
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let rate = q.settings.frame_rate;
+        assert_eq!((rate.num, rate.den), (24000, 1001), "premise: the demo runs at 23.976 fps");
+        let samples = filmcraft_time::FrameRate::new(i64::from(q.settings.sample_rate), 1);
+        let frame = rate.frame_duration();
+        let it = q.audio_tracks.iter().flat_map(|t| &t.items).find(|it| it.name == "Ambient_Score.wav").unwrap();
+        let (clip, start, source_in) = (it.id, it.start, it.source_in);
+        let media = |t: Tick| source_in + (t - start);
+        let between = |frames: i64, samples_after: i64| rate.tick_of(rate.frame_at(start) + frames) + samples.tick_of(samples_after);
+        let keys = |s: &Session| -> Vec<Tick> {
+            let it = s.active_sequence().unwrap().find_item(clip).unwrap().1;
+            it.effect("volume").unwrap().param("level").unwrap().keyframes.iter().map(|k| k.time).collect()
+        };
+        let at = between(10, 300);
+        assert!(rate.snap_nearest(at) != at && samples.snap_nearest(at) == at, "premise: a sample between two frames");
+
+        let added = s.execute("effects.addKeyframe", json!({"clip":clip.0,"effect":"volume","param":"level","time":at.0})).unwrap();
+        assert_eq!(added["mediaTime"].as_i64(), Some(media(at).0), "added where it was asked");
+        assert_eq!(keys(&s), [media(at)]);
+
+        let to = between(20, 777);
+        s.execute("effects.moveKeyframe", json!({"clip":clip.0,"effect":"volume","param":"level","mediaTime":media(at).0,"to":media(to).0})).unwrap();
+        assert_eq!(keys(&s), [media(to)], "moved to the time it was asked");
+
+        let effect = s.active_sequence().unwrap().find_item(clip).unwrap().1.effects.iter().position(|e| e.effect == "volume").unwrap();
+        let delta = frame * 3 + samples.tick_of(123);
+        let key = json!({"clip":clip.0,"effect":effect,"param":"level","time":media(to).0});
+        let out = s.execute(COMMAND, json!({"keyframes":[key],"delta":delta.0})).unwrap();
+        assert_eq!(out["delta"].as_i64(), Some(delta.0), "the whole delta: frames and samples");
+        assert_eq!(keys(&s), [media(to + delta)], "moved by the delta it was asked");
+    }
+
     #[test]
     fn invalid_references_and_hostile_requests_cannot_make_partial_edits() {
         let (mut s, keys) = fixture();
