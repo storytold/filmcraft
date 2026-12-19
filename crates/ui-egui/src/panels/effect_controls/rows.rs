@@ -354,6 +354,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn old_vr_gradients_keep_inactive_points_visible_and_protect_their_keys() {
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let seq = session.state.active_sequence.unwrap();
+        let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        let item = std::sync::Arc::make_mut(&mut session.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
+        let mut old = filmcraft_project::find_effect("vr_color_gradients").unwrap().instance();
+        let start = item.start;
+        let mid = item.effect_time_at(start + Tick::from_seconds_f64(0.5));
+        old.params.remove("point_count");
+        for ids in &filmcraft_project::effect::VR_GRADIENT_POINTS[3..] {
+            for &id in ids {
+                old.params.remove(id);
+            }
+        }
+        item.effects = vec![old];
+        session.execute("timeline.select", json!({"clips": [clip.0]})).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        app.ui.focused = crate::dock::PanelKind::EffectControls;
+        let enabled = |app: &mut FilmcraftApp, id: &str| {
+            let (_, item, _) = super::super::selected_clips(app).remove(0);
+            let mut rows = RowsBuild::default();
+            effect_rows(app, &mut rows, clip, &item, Tick::ZERO);
+            let index = rows.content.iter().position(|row| matches!(row, RowContent::Param { param, .. } if *param == id)).unwrap();
+            rows.infos[index].enabled
+        };
+        assert!(enabled(&mut app, "point_count"));
+        assert!(enabled(&mut app, "c3"));
+        assert!(!enabled(&mut app, "p4_lon"));
+        assert!(app.session.active_sequence().unwrap().find_item(clip).unwrap().1.effects[0].param("point_count").is_none());
+        let count = |app: &mut FilmcraftApp, value: &str| {
+            app.session.execute("effects.setParam", json!({"clip":clip.0,"effect":0,"param":"point_count","value":value})).unwrap();
+        };
+        count(&mut app, "8");
+        assert!(enabled(&mut app, "p8_lon"));
+        for (time, value) in [(start, 20.0), (start + Tick::from_seconds_f64(1.0), 80.0)] {
+            let params = json!({"clip":clip.0,"effect":0,"param":"p4_lon","value":value,"keyframe":true,"time":time.0});
+            app.session.execute("effects.setParam", params).unwrap();
+        }
+        let midpoint = |app: &FilmcraftApp| app.session.active_sequence().unwrap().find_item(clip).unwrap().1.effects[0].f64_at("p4_lon", mid);
+        count(&mut app, "1");
+        assert!(!enabled(&mut app, "p8_lon"));
+        assert!(!enabled(&mut app, "c2"));
+        assert!(enabled(&mut app, "p1_lat"));
+        assert!(super::super::select_all_keyframes(&mut app));
+        assert!(app.ui.keyframe_selection.is_empty());
+        assert_eq!(midpoint(&app), 50.0);
+        app.session.execute("effects.resetParam", json!({"clip":clip.0,"effect":0,"param":"point_count"})).unwrap();
+        assert!(enabled(&mut app, "c3"));
+        assert!(!enabled(&mut app, "c4"));
+        app.session.execute("edit.undo", json!({})).unwrap();
+        assert!(!enabled(&mut app, "c3"));
+        app.session.execute("edit.redo", json!({})).unwrap();
+        assert!(enabled(&mut app, "c3"));
+        count(&mut app, "8");
+        assert_eq!(midpoint(&app), 50.0);
+        assert!(super::super::select_all_keyframes(&mut app));
+        assert_eq!(app.ui.keyframe_selection.len(), 2);
+        assert!(app.ui.keyframe_selection.iter().all(|k| k.param == "p4_lon"));
+    }
+
+    #[test]
     fn folding_one_group_keeps_every_other_property_and_its_row_key() {
         let mut session = filmcraft_engine::Session::default();
         session.execute("file.openDemoProject", json!({})).unwrap();

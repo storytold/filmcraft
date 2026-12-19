@@ -19,6 +19,14 @@ cargo xtask web --dev           # unoptimised build (faster to compile, slow to 
 cargo xtask web --serve 8765    # build, then serve dist on http://127.0.0.1:8765/
 ```
 
+The Simplified Chinese interface font is a separate static asset, `filmcraft-cjk-sc.otf`, copied
+from the `CRAFT_FONTS_DIR` checkout (the manifest's `Noto Sans CJK SC` row). The app fetches it when
+Chinese is chosen. Without it the Chinese choice cannot draw, so set `CRAFT_FONTS_DIR` for a
+release. A failed download keeps the current language and shows a message; choosing Chinese again
+retries. Japanese is embedded in the wasm and Korean is served on demand under `fonts/ui/`, so
+neither takes this path. `apps/filmcraft-web/tests/smoke.mjs --language-fonts` checks the
+Chinese failure and retry flow in the browser.
+
 `--serve` is a tiny localhost-only static server that sends `Cross-Origin-Opener-Policy` /
 `Cross-Origin-Embedder-Policy`, so the page is cross-origin isolated like a production deployment
 should be. Any static server works (`python3 -m http.server -d target/web/dist 8765`); it must

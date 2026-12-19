@@ -200,6 +200,52 @@ fn a_multicam_clip_is_labelled_by_its_angle_and_camera() {
 }
 
 #[test]
+fn replacing_a_multicam_audio_fade_across_picture_cuts_keeps_its_span() {
+    let (s, items) = session();
+    let mut d = super::timeline_transition_move_ui::zoomed(s);
+    d.exec("clip.createMulticam", json!({"items":items,"method":"in","audio":"switch"}));
+    let src = d.app().session.state.project_selection[0];
+    d.exec("source.open", json!({"item":src.0}));
+    d.exec("source.overwrite", json!({}));
+    let clip = d.sequence().audio_tracks[0].items[0].id;
+    for edge in ["in", "out"] {
+        d.exec("sequence.applyAudioTransition", json!({"clip":clip.0,"edge":edge,"frames":40,"effect":"constant_power"}));
+    }
+    d.exec("multicam.audioFollowsVideo", json!({"enabled":true}));
+    d.exec("multicam.recordStart", json!({"frame":0}));
+    for (frame, camera) in [(12, 2), (24, 3), (84, 1)] {
+        d.exec("multicam.cut", json!({"frame":frame,"camera":camera,"videoOnly":true}));
+    }
+    d.exec("multicam.recordStop", json!({"frame":96}));
+    d.app().set_workspace("Effects");
+    d.app().ui.effects_search = "Constant Gain".to_string();
+    d.frames(2);
+    let audio = &d.sequence().audio_tracks[0];
+    let before = d.app().session.project.to_json();
+    assert_eq!(audio.transitions.len(), 2);
+    for (index, fraction) in [(0, 0.5), (1, 0.5), (0, 0.1)] {
+        let fade = &audio.transitions[index];
+        let strip = d.rect(&format!("timeline.transition.{}", fade.id.0));
+        // Both midpoints are on non-anchor pieces. Also drop near the start on the anchor.
+        let target = egui::pos2(strip.left() + fraction * strip.width(), strip.center().y);
+        let from = d.rect("effects.item.constant_gain").center();
+        d.pointer(from, Some(true));
+        d.pointer(from + egui::vec2(0.0, 10.0), None);
+        d.pointer(target, None);
+        let preview = d.find_element("timeline.transitionDropPreview").unwrap();
+        let [left, _, width, _] = crate::support::rect_of(&preview);
+        assert!((left as f32 - strip.left()).abs() < 1.0 && (width as f32 - strip.width()).abs() < 1.0);
+        d.pointer(target, Some(false));
+        d.frames(1);
+        let mut expected = audio.transitions.clone();
+        expected[index].effect = filmcraft_project::find_effect("constant_gain").unwrap().instance();
+        assert_eq!(d.sequence().audio_tracks[0].transitions, expected);
+        d.exec("edit.undo", json!({}));
+        assert_eq!(d.app().session.project.to_json(), before);
+    }
+}
+
+#[test]
 fn a_stalled_frame_keeps_a_live_switching_pass_one_undo_step() {
     let (s, items) = session();
     let mut d = Driver::new(s);
