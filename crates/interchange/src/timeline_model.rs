@@ -1033,10 +1033,9 @@ fn export_shared(
 /// written sequence holds one; OTIO keeps the instance whole and does not come through here.
 fn warn_saved_twirls(project: &film::Project, root: film::ItemId, report: &mut crate::Report) {
     let found = written_sequences(project, root).into_iter().filter_map(|id| project.sequence(id)).any(|seq| {
-        seq.all_tracks()
-            .flat_map(|t| &t.items)
-            .flat_map(|c| &c.effects)
-            .any(|e| film::effect::takes_reference_twirl(&e.effect) && !e.params.contains_key(film::effect::REFERENCE_TWIRL))
+        seq.all_tracks().flat_map(|t| &t.items).flat_map(|c| &c.effects).any(|e| {
+            film::effect::takes_reference_twirl(&e.effect) && e.params.get(film::effect::REFERENCE_TWIRL).and_then(|p| p.value.as_bool()) != Some(true)
+        })
     });
     if found {
         report.warn("A Twirl saved in an earlier version of FilmCraft turns differently once written to this format. Use a FilmCraft project or OTIO to keep how it looks.");
