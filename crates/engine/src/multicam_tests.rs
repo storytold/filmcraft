@@ -530,6 +530,13 @@ fn mc_session(audio: &str) -> (Session, Vec<ItemId>, ItemId, ItemId) {
     for (f, sc) in files.iter().zip([DemoScene::OceanSunset, DemoScene::CityNight, DemoScene::Aurora]) {
         make_movie(f, sc, W, H, 96);
     }
+    mc_edit(&files, audio)
+}
+
+/// A multi-camera source of `files` (one camera each), edited into a new active sequence "Cut" as
+/// one multi-camera clip showing camera 1. Returns the session, the media items, the multi-camera
+/// source sequence and the edit sequence.
+fn mc_edit(files: &[PathBuf], audio: &str) -> (Session, Vec<ItemId>, ItemId, ItemId) {
     let mut s = Session::default();
     let refs: Vec<&Path> = files.iter().map(|p| p.as_path()).collect();
     let items = import(&mut s, &refs);
@@ -544,6 +551,40 @@ fn mc_session(audio: &str) -> (Session, Vec<ItemId>, ItemId, ItemId) {
     s.execute("source.overwrite", json!({})).unwrap();
     s.set_playhead(Tick::ZERO);
     (s, items, src, edit)
+}
+
+/// An export of a multi-camera clip names only the media it rendered as offline: a missing camera
+/// the clip does not show is neither opened nor reported (the export lookahead's exclusion walks
+/// every angle, from the project alone). A missing camera the clip shows still is.
+#[test]
+fn an_export_reports_a_missing_camera_only_when_the_clip_shows_it() {
+    let dir = tmp_dir("mc-offline-angle");
+    let files: Vec<PathBuf> = ["a.mov", "b.mov"].iter().map(|f| dir.join(f)).collect();
+    for (f, sc) in files.iter().zip([DemoScene::OceanSunset, DemoScene::CityNight]) {
+        make_movie(f, sc, W, H, 96);
+    }
+    let (mut s, items, _, edit) = mc_edit(&files, "camera1");
+    assert_eq!(v1(&s), [(0, 0)], "the clip shows camera 1");
+    let path = dir.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.save", json!({"path": path})).unwrap();
+    let export = |name: &str| {
+        let mut s = Session::default();
+        s.execute("file.open", json!({"path": path})).unwrap();
+        let out = dir.join(name).to_string_lossy().into_owned();
+        s.execute("file.exportMedia", json!({"path": out, "format": "mjpeg", "sequence": edit.0, "wait": true})).unwrap()
+    };
+    // camera 2 (not shown) is missing: nothing the render read is offline
+    let hidden = dir.join("b.hidden");
+    std::fs::rename(&files[1], &hidden).unwrap();
+    let r = export("cam2-missing.mov");
+    assert_eq!(r["offlineMedia"], json!([]), "{r}");
+    // camera 1 (shown) is missing: it is reported
+    std::fs::rename(&hidden, &files[1]).unwrap();
+    std::fs::rename(&files[0], dir.join("a.hidden")).unwrap();
+    let r = export("cam1-missing.mov");
+    let off = r["offlineMedia"].as_array().unwrap();
+    assert_eq!(off.iter().map(|o| o["item"].clone()).collect::<Vec<_>>(), [json!(items[0].0)], "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn v1(s: &Session) -> Vec<(i64, u32)> {
