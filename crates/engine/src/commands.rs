@@ -979,6 +979,43 @@ fn with_groups(s: &Session, clips: &[ClipId]) -> Vec<ClipId> {
     out
 }
 
+/// Select Forward / Select Backward (Edit menu): every clip on every unlocked track and every
+/// caption on an unlocked caption track whose start is at or after the playhead (forward), or
+/// whose end is at or before it (backward). Grouped clips, and linked partners with Linked
+/// Selection on, come along as a click selects them, unless they are on a locked track. Both
+/// selections are replaced, like `edit.selectAll`, and the transition, gap and edit point
+/// selections clear (leaving trim mode), even when nothing lies in the range, so a later Delete
+/// cannot remove something selected before.
+fn select_from_playhead(s: &mut Session, p: &Value, forward: bool) -> Result<Value> {
+    let ph = time_p(s, p, "").unwrap_or_else(|| s.playhead());
+    let picked = |start: Tick, end: Tick| if forward { start >= ph } else { end <= ph };
+    let (clips, captions) = match s.active_sequence() {
+        Some(q) => {
+            let clips: Vec<ClipId> =
+                q.all_tracks().filter(|t| !t.locked).flat_map(|t| t.items.iter()).filter(|i| picked(i.start, i.end())).map(|i| i.id).collect();
+            let captions: Vec<ClipId> =
+                q.caption_tracks.iter().filter(|t| !t.locked).flat_map(|t| t.captions.iter()).filter(|c| picked(c.start, c.end())).map(|c| c.id).collect();
+            (clips, captions)
+        }
+        None => (Vec::new(), Vec::new()),
+    };
+    let clips = with_groups_and_links(s, &clips);
+    let clips: Vec<ClipId> = match s.active_sequence() {
+        // a partner or group member on a locked track stays out, as the track's own clips do
+        Some(q) => clips.into_iter().filter(|c| q.find_item(*c).is_some_and(|(t, _)| q.track(t).is_some_and(|tr| !tr.locked))).collect(),
+        None => clips,
+    };
+    s.state.selection = clips;
+    s.state.caption_selection = captions;
+    s.state.gap_selection = None;
+    s.state.transition_selection.clear();
+    // a clip selection leaves trim mode, as `timeline.select` and `trim.clear` do
+    s.state.edit_points.clear();
+    s.state.trim_shift = Default::default();
+    s.trim_play.around = None;
+    Ok(json!({"clips": s.state.selection.len(), "captions": s.state.caption_selection.len()}))
+}
+
 /// The delta a trim of `clips` (a clip and its linked partners) can apply together: `delta`
 /// clamped by each one's media and neighbours.
 fn clamp_trim_linked(q: &filmcraft_project::Sequence, clips: &[ClipId], edge: Edge, mode: TrimMode, delta: Tick, ctx: &edit::EditCtx) -> Result<Tick> {
@@ -2446,6 +2483,12 @@ fn build() -> Vec<CommandSpec> {
             s.state.gap_selection = None;
             Ok(json!({"selected": s.state.selection.len()}))
         }),
+        cmd!("edit.selectBackward", "Select Backward", ["Edit"], Some("Cmd+Alt+Shift+Up"), r#"{"time":ticks?}"#, has_seq, |s, p| select_from_playhead(
+            s, p, false
+        )),
+        cmd!("edit.selectForward", "Select Forward", ["Edit"], Some("Cmd+Alt+Shift+Down"), r#"{"time":ticks?}"#, has_seq, |s, p| select_from_playhead(
+            s, p, true
+        )),
         cmd!("edit.deselectAll", "Deselect All", ["Edit"], Some("Cmd+Shift+A"), "{}", always, |s, _| {
             s.state.selection.clear();
             s.state.caption_selection.clear();
