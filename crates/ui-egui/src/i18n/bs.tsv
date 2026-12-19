@@ -1,8 +1,9 @@
+@id	language.name	Bosanski
 # Bosnian (bs) catalog, Latin script, Ijekavian. Columns separated by TAB: context <TAB> source <TAB> translation
 # Empty context is a plain UI string. Escapes: \n, \t, \\; preserve placeholders and trailing …
 # Original clean-room translations from the meaning of FilmCraft's English labels, using standard
 # Bosnian video-editing vocabulary (sekvenca, glava za reprodukciju, radno područje). No proprietary
-# localization resources were used. AI-assisted (Claude Code), not yet reviewed by a native speaker;
+# localization resources were used. AI-assisted, not yet reviewed by a native speaker;
 # the wording is shared with storytold/craft-i18n (locales/bs/filmcraft.tsv and common.tsv).
 
 	About FilmCraft	O FilmCraftu
@@ -590,6 +591,7 @@
 	Create a caption track or import a caption file.	Kreirajte traku titlova ili uvezite datoteku titlova.
 	Create new caption track	Kreiraj novu traku titlova
 	Import captions file…	Uvezi datoteku titlova…
+	Import Captions…	Uvezi datoteku titlova…
 	New {format} track	Nova {format} traka
 	Add caption at playhead	Dodaj titl na glavu za reprodukciju
 	Split caption at playhead	Razdvoji titl na glavi za reprodukciju
@@ -733,6 +735,7 @@
 	Camera Angle Metadata	Metapodaci ugla kamere
 	Move source clips to Processed Clips bin	Premjesti izvorne klipove u korpu Obrađeni klipovi
 	Synchronized {n} clip group(s)	Sinhronizovano grupa klipova: {n}
+	Synchronized {n} clip group(s). {skipped} clip(s) left in place because their audio did not match.	Sinhronizovano grupa klipova: {n}. Klipova ostavljenih na mjestu jer im se zvuk nije podudarao: {skipped}.
 	Merged clip created	Spojeni klip je kreiran
 	Multi-camera source sequence with {n} camera(s)	Izvorna sekvenca s više kamera s kamerama: {n}
 	No multi-camera clip at the playhead	Nema klipa s više kamera na glavi za reprodukciju
@@ -3676,6 +3679,10 @@
 	Toggle Color Grading Section	Uključi/isključi odjeljak gradacije boja
 	Color Grading Section	Odjeljak gradacije boja
 	Read Video Scopes	Očitaj video skopove
+	AV1 1080p Full HD	AV1 1080p Full HD
+	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD
+	AV1 1920×1080, VBR 1 pass, 14 Mbps target, AAC 320 kbps	AV1 1920×1080, VBR 1 prolaz, cilj 14 Mbps, AAC 320 kbps
+	AV1 3840×2160, VBR 1 pass, 35 Mbps target, AAC 320 kbps	AV1 3840×2160, VBR 1 prolaz, cilj 35 Mbps, AAC 320 kbps
 
 # Strings added on main since (markers, custom colors, preset import, export messages).
 	1 frame ({seconds} s)	1 sličica ({seconds} s)
@@ -3758,3 +3765,11 @@
 	{count} selected	Odabrano: {count}
 	{frames} frames ({seconds} s)	{frames} sličica ({seconds} s)
 	{name} already exists, so nothing was exported. To replace it, choose it in the save dialog.	{name} već postoji, pa ništa nije izvezeno. Da ga zamijenite, odaberite ga u dijalogu za čuvanje.
+	CQP (constant quantizer)	CQP (konstantni kvantizator)
+	Quantizer (QP)	Kvantizator (QP)
+	Multipass	Višeprolazno
+	Spatial AQ	Prostorni AQ
+	Lookahead	Predviđanje unaprijed
+	Enable hardware two-pass / multipass rate control	Omogući hardversku dvoprolaznu / višeprolaznu kontrolu protoka
+	Enable spatial adaptive quantization	Omogući prostornu adaptivnu kvantizaciju
+	Enable lookahead frame analysis	Omogući analizu kadrova unaprijed

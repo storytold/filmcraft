@@ -22,10 +22,10 @@ use std::cell::RefCell;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::mpsc::Sender;
 
-use craft_web_api::methods::Methods;
-use craft_web_api::page::{PageApi, Request};
+use craft::web_api::methods::Methods;
+use craft::web_api::page::{PageApi, Request};
 use filmcraft_ui_egui::ControlRequest;
 use serde_json::{Value, json};
 use wasm_bindgen::JsCast;
@@ -51,40 +51,18 @@ pub fn from_js(v: &JsValue) -> Value {
     js_sys::JSON::stringify(v).ok().and_then(|s| s.as_string()).and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null)
 }
 
-/// How often a waiting call looks for the app's reply, in milliseconds (about a frame).
-const POLL_MS: i32 = 16;
-
 /// Queue a control request for the app and wait for its reply, as the protocol's `{ok, result}` /
 /// `{ok: false, error}` object. FilmCraft's control requests cannot be withdrawn, so a call the page
 /// gave up on still runs when the app reaches it, as it does for a desktop client that timed out.
 fn send(method: &str, params: Value) -> Pin<Box<dyn Future<Output = Value>>> {
     let (req, rx) = ControlRequest::new(method, params);
+    let future = craft::web_api::page::reply(rx);
     let sent = TX.with(|t| t.borrow().as_ref().map(|tx| tx.send(req).is_ok()).unwrap_or(false));
     if !sent {
         return Box::pin(async { json!({"ok": false, "error": "FilmCraft is not running yet"}) });
     }
     crate::repaint();
-    Box::pin(wait(rx))
-}
-
-/// The app's reply, polled about once a frame.
-async fn wait(reply: Receiver<Value>) -> Value {
-    loop {
-        match reply.try_recv() {
-            Ok(reply) => return reply,
-            Err(TryRecvError::Empty) => sleep(POLL_MS).await,
-            Err(TryRecvError::Disconnected) => return json!({"ok": false, "error": "request dropped"}),
-        }
-    }
-}
-
-async fn sleep(ms: i32) {
-    let promise = js_sys::Promise::new(&mut |resolve, _| {
-        if let Some(window) = web_sys::window() {
-            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
-        }
-    });
-    let _ = JsFuture::from(promise).await;
+    future
 }
 
 fn set_fn(obj: &js_sys::Object, name: &str, f: JsValue) -> Result<(), JsValue> {
@@ -201,6 +179,45 @@ pub fn install() -> Result<(), JsValue> {
                     None => files_of(&src).into_iter().next().ok_or("need a File or URL")?,
                 };
                 crate::import::open_project_file(file).await.map(|v| to_js(&v)).map_err(|e| JsValue::from(js_sys::Error::new(&e)))
+            }))
+        })
+        .into_js_value(),
+    )?;
+    set_fn(
+        &obj,
+        "seedRecovery",
+        Closure::<dyn Fn(JsValue, JsValue) -> js_sys::Promise>::new(|project: JsValue, name: JsValue| {
+            let mut bytes = project.dyn_ref::<js_sys::Uint8Array>().map(js_sys::Uint8Array::to_vec);
+            let name = name.as_string().unwrap_or_else(|| "Recovered".to_string());
+            js_sys::Promise::new(&mut |resolve, reject| {
+                let done: crate::opfs::Done = Box::new(move |ok| {
+                    let _ = if ok {
+                        resolve.call1(&JsValue::NULL, &JsValue::TRUE)
+                    } else {
+                        reject.call1(&JsValue::NULL, &js_sys::Error::new("the OPFS write failed or OPFS is unavailable").into())
+                    };
+                });
+                crate::recovery::seed(bytes.take(), &name, done);
+            })
+        })
+        .into_js_value(),
+    )?;
+    set_fn(
+        &obj,
+        "hostMessage",
+        Closure::<dyn Fn(String, JsValue) -> js_sys::Promise>::new(|kind: String, detail: JsValue| {
+            future_to_promise(caught(async move {
+                if !kind.starts_with("filmcraft:") {
+                    return Err("the message type must start with `filmcraft:`".into());
+                }
+                let document = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
+                let canvas =
+                    document.query_selector("canvas[data-host=\"page\"]")?.ok_or("the page is not in host mode (no canvas with data-host=\"page\")")?;
+                let init = web_sys::CustomEventInit::new();
+                init.set_detail(&detail);
+                let event = web_sys::CustomEvent::new_with_event_init_dict(&kind, &init)?;
+                canvas.dispatch_event(&event)?;
+                Ok(JsValue::TRUE)
             }))
         })
         .into_js_value(),

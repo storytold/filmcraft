@@ -227,6 +227,8 @@ pub struct Line {
     pub glyphs: Range<usize>,
     /// Caret stops `(byte offset, x)` for every character boundary in the line, by byte offset.
     pub carets: Vec<(usize, f32)>,
+    /// Byte ranges and direction of the visual runs, in visual order.
+    pub runs: Vec<(Range<usize>, bool)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -270,7 +272,7 @@ impl Layout {
     pub fn hit(&self, x: f32, y: f32) -> usize {
         let d = |l: &Line| {
             if self.vertical {
-                let dx = if x < l.x - l.ascent * 0.5 { l.x - l.ascent * 0.5 - x } else { (x - l.x - l.width - l.ascent * 0.5).max(0.0) };
+                let dx = if x < l.x { l.x - x } else { (x - l.x - l.width).max(0.0) };
                 line_dist(l, y) + dx
             } else {
                 line_dist(l, y)
@@ -279,7 +281,19 @@ impl Layout {
         let Some(l) = self.lines.iter().min_by(|a, b| d(a).total_cmp(&d(b))) else {
             return 0;
         };
-        l.carets.iter().min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs())).map_or(l.range.start, |c| c.0)
+        if self.vertical {
+            // A 縦中横 cell sets its characters side by side like horizontal text, so a click picks
+            // the caret stop nearest in x, not the one before or after the whole cell.
+            if l.range.end - l.range.start > 1 {
+                l.carets.iter().min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs())).map_or(l.range.start, |c| c.0)
+            } else if y < l.baseline + (l.descent - l.ascent) / 2.0 {
+                l.range.start
+            } else {
+                l.range.end
+            }
+        } else {
+            l.carets.iter().min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs())).map_or(l.range.start, |c| c.0)
+        }
     }
     /// Selection highlight rectangles `[x0, y0, x1, y1]` for the byte range `a..b`.
     pub fn selection_rects(&self, a: usize, b: usize) -> Vec<[f32; 4]> {
@@ -299,6 +313,10 @@ impl Layout {
             let mut x1 = xs.iter().copied().fold(f32::MIN, f32::max);
             if b > l.range.end {
                 x1 += l.ascent * 0.25; // selected newline
+            }
+            if xs.len() < 2 {
+                // part of a 縦中横 cell: a caret-width sliver instead of a wide bracket
+                x1 = x0 + l.ascent * 0.25;
             }
             out.push([x0.min(x1), l.baseline - l.ascent, x1, l.baseline + l.descent]);
         }
@@ -393,6 +411,7 @@ fn shape_item(text: &str, chars: &[(usize, char, char)], rtl: bool, face: FaceId
 
 struct ParaLine {
     range: Range<usize>,
+    runs: Vec<(Range<usize>, bool)>,
     glyphs: Vec<Glyph>,
     carets: Vec<(usize, f32)>,
     content: f32,
@@ -445,6 +464,7 @@ fn paragraph(text: &str, base: usize, sty: &Styles, para: &ParagraphStyle) -> Ve
         let pm = fonts::face(primary.face).metrics(sty.list[0].size);
         return vec![ParaLine {
             range: base..base,
+            runs: Vec::new(),
             glyphs: vec![],
             carets: vec![(base, 0.0)],
             content: 0.0,
@@ -587,14 +607,16 @@ impl Para<'_> {
 
     /// Place the glyphs of the visual runs of line `r`; returns them, each cluster's extent and the
     /// final pen position.
-    fn place_glyphs(&self, r: &Range<usize>, ce: usize, space_extra: f32) -> (Vec<Glyph>, Extents, f32) {
+    fn place_glyphs(&self, r: &Range<usize>, ce: usize, space_extra: f32) -> (Vec<Glyph>, Extents, f32, Vec<(Range<usize>, bool)>) {
         let (items, sty, text) = (&self.items, self.sty, self.text);
         let (levels, runs) = self.bidi.visual_runs(&self.bidi.paragraphs[0], r.clone());
         let mut pen = 0.0f32;
         let mut glyphs = Vec::new();
         let mut extents: Extents = HashMap::new();
+        let mut visual = Vec::new();
         for run in runs {
             let rtl = levels[run.start].is_rtl();
+            visual.push((self.base + run.start..self.base + run.end, rtl));
             // items are consecutive and ascending, so those meeting the run are a contiguous stretch
             let first = items.partition_point(|it| it.range.end <= run.start);
             let last = first + items[first..].partition_point(|it| it.range.start < run.end);
@@ -634,7 +656,7 @@ impl Para<'_> {
                 }
             }
         }
-        (glyphs, extents, pen)
+        (glyphs, extents, pen, visual)
     }
 
     /// Caret stops for each char boundary in line `r`, interpolated within multi-char clusters.
@@ -726,7 +748,7 @@ impl Para<'_> {
         let (ce, tw) = self.trailing_ws(&r);
         let content = self.range_w(r.start..ce);
         let space_extra = self.space_extra(li, nlines, &r, ce, content);
-        let (glyphs, extents, pen) = self.place_glyphs(&r, ce, space_extra);
+        let (glyphs, extents, pen, runs) = self.place_glyphs(&r, ce, space_extra);
         let mut cluster_starts: Vec<usize> = extents.keys().copied().collect();
         cluster_starts.sort_unstable();
         let mut carets = self.caret_stops(&r, &extents, &cluster_starts);
@@ -741,6 +763,7 @@ impl Para<'_> {
         let base_rtl = self.bidi.paragraphs[0].level.is_rtl();
         ParaLine {
             range: self.base + r.start..self.base + r.end,
+            runs,
             glyphs,
             carets,
             content: content_w,
@@ -754,7 +777,34 @@ impl Para<'_> {
     }
 }
 
-/// Lay out `text` (paragraphs separated by `\n`).
+/// The paragraphs of `text` with the byte offset each starts at: the text split at every
+/// mandatory line break of UAX #14 (classes BK, CR, LF and NL: LF, VT, FF, CR, NEL, LINE
+/// SEPARATOR, PARAGRAPH SEPARATOR), CR LF counting as one break. The breaks themselves belong to
+/// no paragraph.
+pub fn hard_paragraphs(text: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let mut next = i + c.len_utf8();
+        match c {
+            '\r' => {
+                if chars.next_if(|&(_, n)| n == '\n').is_some() {
+                    next += 1;
+                }
+            }
+            '\n' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}' => {}
+            _ => continue,
+        }
+        out.push((start, text.get(start..i).unwrap_or_default()));
+        start = next;
+    }
+    out.push((start, text.get(start..).unwrap_or_default()));
+    out
+}
+
+/// Lay out `text` (paragraphs separated by mandatory line breaks: `\n`, `\r\n`, U+2028…; see
+/// [`hard_paragraphs`]).
 pub fn layout_uncached(text: &str, style: &TextStyle, para: &ParagraphStyle) -> Layout {
     layout_rich_uncached(text, style, &[], para)
 }
@@ -768,12 +818,9 @@ pub fn layout_rich_uncached(text: &str, style: &TextStyle, runs: &[StyleRun], pa
     if para.vertical {
         return layout_vertical(text, &sty, para, line_h, lay);
     }
-    let mut base = 0usize;
     let mut plines = Vec::new();
-    for p in text.split('\n') {
-        let p_clean = p.strip_suffix('\r').unwrap_or(p);
-        plines.extend(paragraph(p_clean, base, &sty, para));
-        base += p.len() + 1;
+    for (base, p) in hard_paragraphs(text) {
+        plines.extend(paragraph(p, base, &sty, para));
     }
     let rich = sty.rich();
     let first_baseline = match (para.width.is_some(), rich) {
@@ -843,6 +890,7 @@ pub fn layout_rich_uncached(text: &str, style: &TextStyle, runs: &[StyleRun], pa
         }
         lay.lines.push(Line {
             range: pl.range,
+            runs: pl.runs,
             baseline,
             x,
             width: pl.content,
@@ -881,12 +929,9 @@ fn layout_vertical(text: &str, sty: &Styles, para: &ParagraphStyle, col_w: f32, 
     let row = (pm.ascent + pm.descent).max(style.size * 0.5) + style.tracking * style.size / 1000.0;
     let flat = ParagraphStyle { vertical: true, ..Default::default() };
     lay.vertical = true;
-    let rich = sty.rich();
-    let mut base = 0usize;
     let mut ncols = 0usize;
-    for (c, p) in text.split('\n').enumerate() {
+    for (c, (base, p_clean)) in hard_paragraphs(text).into_iter().enumerate() {
         ncols = c + 1;
-        let p_clean = p.strip_suffix('\r').unwrap_or(p);
         let mut cells: Vec<ParaLine> = Vec::new();
         if p_clean.is_empty() {
             cells.extend(paragraph("", base, sty, &flat));
@@ -913,7 +958,7 @@ fn layout_vertical(text: &str, sty: &Styles, para: &ParagraphStyle, col_w: f32, 
         for (k, (first, count)) in rows.into_iter().enumerate() {
             // Where the line sits in its column: the column's centre, the row height and the
             // baseline every glyph of the cell is set on.
-            let geom = CellGeom { cx, baseline: y0 + row * k as f32, row, rich };
+            let geom = CellGeom { cx, baseline: y0 + row * k as f32, row, rich: sty.rich() };
             let line = if count == 1 {
                 let Some(pl) = cells.get_mut(first) else { continue };
                 place_single_cell(&mut lay, pl, sty, geom, text)
@@ -923,7 +968,6 @@ fn layout_vertical(text: &str, sty: &Styles, para: &ParagraphStyle, col_w: f32, 
             };
             lay.lines.push(line);
         }
-        base += p.len() + 1;
     }
     let (mut y0, mut y1) = (f32::MAX, f32::MIN);
     for l in &lay.lines {
@@ -1015,7 +1059,11 @@ fn place_single_cell(lay: &mut Layout, pl: &mut ParaLine, sty: &Styles<'_>, geom
             lay.underline_runs.push(0);
         }
     }
+    // the cell's own bidi run (right to left for an Arabic or Hebrew letter); an empty cell is one
+    // empty left-to-right run
+    let runs = if pl.runs.is_empty() { vec![(pl.range.clone(), false)] } else { std::mem::take(&mut pl.runs) };
     Line {
+        runs,
         range: pl.range.clone(),
         baseline: geom.baseline,
         x: shift + pl.left_trim,
@@ -1053,7 +1101,16 @@ fn place_group_cell(lay: &mut Layout, group: &mut [ParaLine], sty: &Styles<'_>, 
     let mut carets = Vec::new();
     let mut ascent = 0.0f32;
     let mut descent = 0.0f32;
+    // The cell's bidi runs: each member's own runs in visual (reading) order, so the text layer
+    // (PDF, copy) still emits the characters in their logical order; a member without runs is one
+    // left-to-right run.
+    let mut runs: Vec<(Range<usize>, bool)> = Vec::new();
     for pl in group.iter_mut() {
+        if pl.runs.is_empty() {
+            runs.push((pl.range.clone(), false));
+        } else {
+            runs.append(&mut pl.runs);
+        }
         let slot = x0 + cum;
         for mut g in std::mem::take(&mut pl.glyphs) {
             g.x += slot;
@@ -1110,6 +1167,7 @@ fn place_group_cell(lay: &mut Layout, group: &mut [ParaLine], sty: &Styles<'_>, 
         }
     }
     Line {
+        runs,
         range: group.first().map(|pl| pl.range.start).unwrap_or(fallback)..group.last().map(|pl| pl.range.end).unwrap_or(fallback),
         baseline: geom.baseline,
         x: x0,
@@ -1134,6 +1192,7 @@ pub fn layout(text: &str, style: &TextStyle, para: &ParagraphStyle) -> Arc<Layou
 /// Lay out `text` with per-character style runs (cached by text, styles and runs).
 pub fn layout_rich(text: &str, style: &TextStyle, runs: &[StyleRun], para: &ParagraphStyle) -> Arc<Layout> {
     let mut h = std::collections::hash_map::DefaultHasher::new();
+    crate::fonts::generation().hash(&mut h);
     text.hash(&mut h);
     style.hash(&mut h);
     para.hash(&mut h);
