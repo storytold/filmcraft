@@ -1097,8 +1097,13 @@ fn edit_matching_sequence(s: &mut Session, p: &Value, item: Option<ItemId>, labe
 pub fn import_bytes(s: &mut Session, path: &str, bytes: std::sync::Arc<[u8]>, bin: Option<filmcraft_project::BinId>) -> Result<ItemId> {
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
     // bytes handed over, not a file opened: they have no stamp
-    let record =
-        filmcraft_project::FileRecord { file: crate::doc_path::spelled_out(path), stamp: None, identity: Some(crate::relink::identity_of_bytes(&bytes)) };
+    let record = filmcraft_project::FileRecord {
+        file: crate::doc_path::spelled_out(path),
+        stamp: None,
+        identity: Some(crate::relink::identity_of_bytes(&bytes)),
+        sequence_stamp: None,
+        sequence_stamp_v2: None,
+    };
     let src = s.media.open_bytes(&name, bytes)?;
     import_source(s, path, name, src, record, bin)
 }
@@ -1131,12 +1136,14 @@ fn import_image_sequence_at_rate(
         Some(rate) => ImageSequenceRate::Override(rate),
         None => ImageSequenceRate::MetadataOr(crate::settings::timebase_rate(&s.prefs.media.indeterminate_timebase)),
     };
-    let src = crate::media_pool::open_image_sequence_with_rate(path, &*s.services, rate, &name)?;
-    // its frames are read as they are shown: what is recorded is the first, the file the item names
-    let record =
-        crate::media_pool::read_record(path, &*s.services, crate::media_pool::Identify::Required).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let frame_count = frames.len();
+    let (src, record, sequence) =
+        crate::media_pool::open_observed_image_sequence(path, frames, &*s.services, rate, &name, crate::media_pool::Identify::Required)?;
     let id = import_source(s, path, name, src, record, bin)?;
-    Ok((id, frames.len(), missing))
+    if let Some(sequence) = sequence {
+        s.note_sequence_observation(id, sequence);
+    }
+    Ok((id, frame_count, missing))
 }
 
 /// Settings ▸ Media ▸ Import image sequences: a single numbered still with later frames beside it.

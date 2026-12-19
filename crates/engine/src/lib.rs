@@ -772,7 +772,7 @@ pub struct Session {
     /// What was last seen of each media file, by the path its items name: its size and
     /// modification time when the watcher last looked (Settings ▸ Media ▸ Automatically refresh
     /// growing files, [`media_watch`]), and the latest read of it ([`media_watch::Seen`]).
-    pub media_stamps: std::collections::HashMap<String, media_watch::Seen>,
+    pub media_stamps: std::collections::HashMap<media_watch::MediaPath, media_watch::Seen>,
     /// The stamps being taken on a worker thread ([`Session::start_media_scan`]).
     pub media_scan: Option<media_watch::MediaScan>,
 }
