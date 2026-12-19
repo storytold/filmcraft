@@ -55,6 +55,7 @@ const OP_BOKEH_BOOST: u32 = 33u;
 const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
+const OP_MEDIAN: u32 = 40u;
 
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
@@ -645,12 +646,58 @@ fn lumetri_op(c: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
     return dec(v);
 }
 
+// ---- Median (`effects::median`): per channel, a binary search over the window's values in
+// `f32::total_cmp` order for the smallest one with more than half the window at or below it.
+// The result is one of the window's own values, bit for bit.
+
+fn total_key(v: vec4<f32>) -> vec4<u32> {
+    let b = bitcast<vec4<u32>>(v);
+    return select(b ^ vec4(0x80000000u), ~b, (b & vec4(0x80000000u)) != vec4(0u));
+}
+
+fn from_total_key(k: vec4<u32>) -> vec4<f32> {
+    return bitcast<vec4<f32>>(select(~k, k ^ vec4(0x80000000u), (k & vec4(0x80000000u)) != vec4(0u)));
+}
+
+fn median(p: vec2<i32>) -> vec4<f32> {
+    let s = size();
+    let r = i32(u.i1.x);
+    let side = u32(2 * r + 1);
+    let mid = vec4(side * side / 2u);
+    var lo = vec4(0xFFFFFFFFu);
+    var hi = vec4(0u);
+    for (var dy = -r; dy <= r; dy++) {
+        for (var dx = -r; dx <= r; dx++) {
+            let k = total_key(ld_in(p + vec2(dx, dy), s));
+            lo = min(lo, k);
+            hi = max(hi, k);
+        }
+    }
+    // Each round halves every channel's range; 32 rounds cover any u32 range.
+    for (var i = 0; i < 32 && any(lo < hi); i++) {
+        let m = lo + (hi - lo) / 2u;
+        var below = vec4(0u);
+        for (var dy = -r; dy <= r; dy++) {
+            for (var dx = -r; dx <= r; dx++) {
+                below += select(vec4(0u), vec4(1u), total_key(ld_in(p + vec2(dx, dy), s)) <= m);
+            }
+        }
+        let enough = below > mid;
+        hi = select(hi, m, enough);
+        lo = select(m + 1u, lo, enough);
+    }
+    return from_total_key(lo);
+}
+
 // One output pixel of every op but the running-sum box blur.
 fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
     let s = size();
     let pc = vec2<f32>(p) + 0.5;
     if op >= OP_BOKEH_DOWN && op <= OP_BOKEH_UP {
         return bokeh(op, p);
+    }
+    if op == OP_MEDIAN {
+        return median(p);
     }
     switch op {
         case OP_INVERT_ALPHA: {
