@@ -43,6 +43,7 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("tr", "Türkçe"),
     ("ru", "Русский"),
     ("uk", "Українська"),
+    ("he", "עברית"),
     ("hi", "हिन्दी"),
     ("ja", "日本語"),
     ("zh-cn", "简体中文"),
@@ -59,6 +60,7 @@ pub static EMBEDDED: &Embedded = &[
     ("de", "", include_str!("i18n/de.tsv")),
     ("es", "", include_str!("i18n/es.tsv")),
     ("fr", "", include_str!("i18n/fr.tsv")),
+    ("he", "", include_str!("i18n/he.tsv")),
     ("hi", "", include_str!("i18n/hi.tsv")),
     ("id", "", include_str!("i18n/id.tsv")),
     ("it", "", include_str!("i18n/it.tsv")),
@@ -100,13 +102,19 @@ pub fn lang() -> Lang {
     LANG.with(std::cell::Cell::get)
 }
 
+/// Whether the active interface language is written right to left.
+pub fn is_rtl() -> bool {
+    I18N.rtl(lang())
+}
+
 /// Sets the language for drawing. Setting the language already shown changes nothing; a change
-/// raises [`generation`]. The host in `ctx` follows the selected language.
+/// raises [`generation`]. The host in `ctx` and egui's layout direction follow the selected language.
 pub fn set_lang(ctx: &egui::Context, lang: Lang) {
     if LANG.with(std::cell::Cell::get) != lang {
         LANG.with(|current| current.set(lang));
         GENERATION.with(|generation| generation.set(generation.get() + 1));
     }
+    ctx.all_styles_mut(|s| s.set_right_to_left(I18N.rtl(lang)));
     if let Some(host) = craft::host::Host::try_of_ctx(ctx)
         && host.lang() != lang
     {
@@ -368,6 +376,7 @@ fn covers_traditional_chinese(fonts: &craft::ui::fonts::Stack) -> bool {
 /// The status line when the installed fonts cannot draw the language of `code`.
 fn refusal(code: &str) -> &'static str {
     match code {
+        "he" => tl!("no Hebrew font is installed on this system; the interface stays in English"),
         "ja" => tl!("no Japanese font is installed on this system; the interface stays in English"),
         "zh-cn" => tl!("no Chinese font is installed on this system; the interface stays in English"),
         // The previous language may differ and the requested glyphs are unavailable. Use the fallback language.
@@ -378,7 +387,14 @@ fn refusal(code: &str) -> &'static str {
     }
 }
 
-/// Match Chinese tags by their script, including Traditional Chinese regions outside Taiwan.
+/// Maps legacy ISO 639-1 `iw` locale tags (`iw`, `iw-IL`, `iw_IL.UTF-8`) to Hebrew (`he`).
+fn legacy_hebrew(tag: &str) -> Option<Lang> {
+    let primary = tag.trim().split(['-', '_', '.', '@']).next().unwrap_or_default();
+    if primary.eq_ignore_ascii_case("iw") { code_lang("he") } else { None }
+}
+
+/// Match Chinese tags by their script, including Traditional Chinese regions outside Taiwan, and
+/// normalize legacy `iw` tags to Hebrew (`he`).
 fn match_tag(tag: &str) -> Option<Lang> {
     use craft::i18n::Han;
     let primary = tag.trim().split(['-', '_', '.', '@']).next().unwrap_or_default();
@@ -389,7 +405,7 @@ fn match_tag(tag: &str) -> Option<Lang> {
             _ => None,
         };
     }
-    I18N.match_tag(tag)
+    I18N.match_tag(tag).or_else(|| legacy_hebrew(tag))
 }
 
 #[cfg(test)]

@@ -235,6 +235,7 @@ pub(crate) const LANGUAGE_IDS: &[(&str, &str)] = &[
     ("app.language.spanish", "es"),
     ("app.language.portuguese", "pt-br"),
     ("app.language.ukrainian", "uk"),
+    ("app.language.hebrew", "he"),
     ("app.language.chinese", "zh-cn"),
     #[cfg(not(target_arch = "wasm32"))]
     ("app.language.traditionalChinese", "zh-tw"),
@@ -581,6 +582,9 @@ fn set_language(app: &mut FilmcraftApp, ctx: &egui::Context, code: &str, pref: &
             let message =
                 tl!("no Hindi font is installed on this system (for example Nirmala UI or Noto Sans Devanagari); the interface language is unchanged");
             return Err(message.into());
+        }
+        if code == "he" {
+            return Err(tl!("no Hebrew font is installed on this system; the interface language is unchanged").into());
         }
         return Err(format!("no installed font covers the language `{code}`; the interface stays in English"));
     }
