@@ -587,6 +587,26 @@ fn split_points_on_the_sequence() {
     assert!(!s.active_sequence().unwrap().split.is_empty(), "split points are undoable");
 }
 
+/// A picture split point asked for between two frames (a `time` in ticks) stands on the nearest frame, as one asked for
+/// by frame or timecode does; a sound split point keeps the time it was given.
+#[test]
+fn video_split_points_from_ticks_land_on_frames() {
+    let (mut s, bars) = fresh();
+    place(&mut s, bars, "V1", 0, 0, 240);
+    let rate = s.sequence_rate();
+    let half = rate.frame_duration().0 / 2;
+    for (side, asked) in [("VideoOut", f(&s, 50) + Tick(777)), ("VideoIn", f(&s, 30) + Tick(half + 777))] {
+        s.execute(&format!("markers.markSplit{side}"), json!({"time": asked.0})).unwrap();
+        let split = s.active_sequence().unwrap().split;
+        let got = (if side == "VideoIn" { split.video_in } else { split.video_out }).expect("the split point is set");
+        assert_eq!(rate.snap(got), got, "{side}: on a frame");
+        assert!((got - asked).0.abs() * 2 <= rate.frame_duration().0, "{side}: the frame nearest the time asked for");
+    }
+    let audio = f(&s, 20) + Tick(777);
+    s.execute("markers.markSplitAudioIn", json!({"time": audio.0})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().split.audio_in, Some(audio), "a sound split point keeps its time");
+}
+
 #[test]
 fn source_split_points_make_l_and_j_cuts() {
     let (mut s, bars) = fresh();
