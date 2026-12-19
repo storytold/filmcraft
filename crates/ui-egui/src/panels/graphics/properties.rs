@@ -707,6 +707,20 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
                                     Field::new(tl!("Orientation")).show(ui, |ui, _| {
                                         cx.check(ui, "vertical", tl!("Vertical Text"));
                                     });
+                                    // 縦中横: half-width digits and short Latin set side by side in one cell (vertical only).
+                                    let vertical = cx.value("vertical").as_bool().unwrap_or(false);
+                                    let mut tcy = cx.value("tate_chu_yoko").as_bool().unwrap_or(false);
+                                    Field::new(tl!("Tate-Chu-Yoko")).show(ui, |ui, _| {
+                                        let out = Checkbox::new(Bind::given(tcy))
+                                            .label(tl!("Tate-Chu-Yoko"))
+                                            .enabled(vertical)
+                                            .automation_key("graphics.prop.tate_chu_yoko")
+                                            .show(ui);
+                                        tcy = out.value().copied().unwrap_or(tcy);
+                                        for event in out.events {
+                                            cx.edit("tate_chu_yoko", event.map(Value::from), json!(tcy));
+                                        }
+                                    });
                                     cx.number(
                                         ui,
                                         tl!("Text Box Width"),
