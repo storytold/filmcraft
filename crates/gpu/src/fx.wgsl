@@ -17,11 +17,14 @@ struct U {
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var src: texture_2d<f32>;
 @group(0) @binding(2) var dst: texture_storage_2d<rgba32float, write>;
-// Unsharp Mask: the image before blurring.
+// Unsharp Mask and Gradient Tint: original input while processing intermediate data.
 @group(0) @binding(3) var aux: texture_2d<f32>;
 
 const OP_BRIGHTNESS_CONTRAST: u32 = 1u;
 const OP_PROC_AMP: u32 = 2u;
+const OP_GRADIENT_TINT: u32 = 64u;
+const OP_TINT_ROW: u32 = 67u;
+const OP_TINT_BOUNDS: u32 = 68u;
 const OP_TINT: u32 = 3u;
 const OP_BLACK_WHITE: u32 = 4u;
 const OP_COLOR_BALANCE: u32 = 5u;
@@ -769,6 +772,44 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
             let o = ld(p);
             return q + (o - q) * u.p0.z;
         }
+        case OP_GRADIENT_TINT: {
+            var o: vec4<f32>;
+            if u.i1.y == 2u { o = ld(p); } else { o = textureLoad(aux, p, 0); }
+            if o.a <= 1e-6 || (u.p0.w == 0.0 && u.p1.w == 0.0) { return o; }
+            let c = o.rgb / o.a;
+            let b = enc(c);
+            var axis = vec2(0.0);
+            var d = luma709(b) - 0.5;
+            if u.i1.y != 2u {
+                let bounds = ld(vec2(0, 0));
+                let extent = bounds.zw - bounds.xy;
+                let v = vec2<f32>(p) - (bounds.xy + extent * u.p2.zw);
+                if u.i1.y == 1u {
+                    let radius = max(1.0, length(extent) * 0.5) * u.p2.x;
+                    if radius > 0.0 { axis.x = 1.0 / max(radius, 1e-6); }
+                    d = select(length(v) * axis.x - 0.5, 1.0, axis.x == 0.0);
+                } else {
+                    let span = dot(extent, abs(u.p2.xy));
+                    if span > 0.0 { axis = u.p2.xy / span; }
+                    d = dot(v, axis);
+                }
+            }
+            var t = step(-1e-7, d);
+            if u.p3.x > 0.0 { t = clamp(0.5 + d / u.p3.x, 0.0, 1.0); }
+            else if u.i1.w != 0u {
+                let half_step = 0.5 * max(abs(axis.x), abs(axis.y));
+                // Keep CPU and fused shader projections on the same side of a tie.
+                let seam_d = d + 1e-7;
+                t = select(0.0, 0.5, d == 0.0 || (seam_d >= -half_step && seam_d < half_step));
+            }
+            if u.i1.w != 0u { t = 1.0 - abs(2.0 * t - 1.0); }
+            if u.i1.z != 0u { t = 1.0 - t; }
+            let tint = mix(u.p1.xyz,u.p0.xyz,t);
+            let mode = u.i1.x;
+            var mixed = vec3(sep(mode,b.r,tint.r),sep(mode,b.g,tint.g),sep(mode,b.b,tint.b));
+            if mode == 0xffffffffu { mixed = 2.0 * luma709(b) * tint; }
+            return vec4(mix(c, dec(mixed), mix(u.p1.w,u.p0.w,t)) * o.a, o.a);
+        }
         case OP_VIGNETTE: {
             let o = ld(p);
             let a = o.a;
@@ -852,6 +893,35 @@ fn fx_px(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(dst, p, pixel(u.i0.x, p));
 }
 
+// The first run records an interval for each row. The second combines
+// those intervals. Both passes keep the original texture on the device.
+fn tint_row(s: vec2<i32>, y: i32) {
+    var left = 0;
+    var right = s.x - 1;
+    while left < s.x {
+        if ld(vec2(left, y)).a > 1e-6 { break; }
+        left++;
+    }
+    while right > left {
+        if ld(vec2(right, y)).a > 1e-6 { break; }
+        right--;
+    }
+    textureStore(dst, vec2(0, y), vec4(f32(left), f32(y), f32(right), f32(y)));
+}
+
+fn tint_bounds(s: vec2<i32>) {
+    var lo = vec2<f32>(s);
+    var hi = vec2(0.0);
+    for (var y = 0; y < s.y; y++) {
+        let row = ld(vec2(0,y));
+        if row.x <= row.z {
+            lo = min(lo, row.xy);
+            hi = max(hi, row.zw);
+        }
+    }
+    textureStore(dst, vec2(0, 0), vec4(lo, hi));
+}
+
 // A box pass as a running sum along one row (i1.z = 0) or column (1) per invocation: O(1) per
 // pixel for any radius, the arithmetic of `effects::box_rows`.
 @compute @workgroup_size(64)
@@ -861,6 +931,14 @@ fn fx_run(@builtin(global_invocation_id) id: vec3<u32>) {
     let n = select(s.x, s.y, vertical);
     let lines = select(s.y, s.x, vertical);
     let line = i32(id.x);
+    if u.i0.x == OP_TINT_BOUNDS {
+        if line == 0 { tint_bounds(s); }
+        return;
+    }
+    if u.i0.x == OP_TINT_ROW {
+        if line < s.y { tint_row(s, line); }
+        return;
+    }
     if line >= lines {
         return;
     }

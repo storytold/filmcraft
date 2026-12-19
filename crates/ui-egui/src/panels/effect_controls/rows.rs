@@ -90,6 +90,9 @@ pub(crate) fn effect_rows(app: &mut FilmcraftApp, b: &mut RowsBuild, clip: ClipI
         // Emit each group at its first member. Extensions can append more members after other groups.
         let mut seen = std::collections::HashSet::new();
         for pd in &def.params {
+            if e.effect == "gradient_tint" && super::keys::param_disabled(it, e, pd.id, mt) {
+                continue;
+            }
             let Some(group) = pd.group else {
                 param_row(app, b, ParamAt { clip, it, idx, e, mask: None, pd }, mt);
                 continue;
@@ -215,6 +218,7 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     let mut save = false;
     let mut clear = false;
     let mut reset = false;
+    let mut start_fresh = false;
     let mut apply_preset: Option<String> = None;
     let fx_id = effect.effect.clone();
     let presets: Vec<String> = app.session.presets.all().into_iter().filter(|p| p.effects.iter().any(|x| x.effect == fx_id)).map(|p| p.name).collect();
@@ -234,6 +238,9 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
             }
         });
         reset = MenuItem::new(tl!("Reset Effect")).automation_key(format!("effectControls.effect.{}.resetEffect", effect.effect)).show(ui).ran;
+        if fx_id == "gradient_tint" {
+            start_fresh = MenuItem::new(tl!("Start Fresh")).automation_key(format!("effectControls.effect.{fx_id}.startFresh")).show(ui).ran;
+        }
         if !def.intrinsic {
             ui.separator();
             clear = MenuItem::new(tl!("Clear")).show(ui).ran;
@@ -247,7 +254,9 @@ pub(crate) fn effect_menu(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipI
     {
         app.ui.status = err.to_string();
     }
-    if reset && let Err(err) = app.session.execute("effects.reset", json!({"clip": clip.0, "index": idx})) {
+    if (reset || start_fresh)
+        && let Err(err) = app.session.execute("effects.reset", json!({"clip": clip.0, "index": idx,"startFresh":start_fresh}))
+    {
         app.ui.status = err.to_string();
     }
     if clear && let Err(err) = app.session.execute("effects.remove", json!({"clip": clip.0, "index": idx})) {
@@ -352,6 +361,47 @@ pub(crate) fn handle_events(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: Cli
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gradient_tint_shows_only_active_controls_without_discarding_keys() {
+        use filmcraft_project::ParamValue;
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let seq = session.state.active_sequence.unwrap();
+        let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        let item = std::sync::Arc::make_mut(&mut session.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap().1;
+        let mut old = filmcraft_project::find_effect("gradient_tint").unwrap().instance();
+        // An early project has no type, offsets or radial controls.
+        old.params.retain(|k, _| matches!(k.as_str(), "angle" | "feather" | "tone" | "ambient" | "amount" | "blend_mode"));
+        old.param_mut("angle").unwrap().put_keyframe(Tick::ZERO, ParamValue::Float(90.0));
+        item.effects = vec![old];
+        session.execute("timeline.select", json!({"clips":[clip.0]})).unwrap();
+        let mut app = FilmcraftApp::new(session, &egui::Context::default());
+        let check = |app: &mut FilmcraftApp, kind: i32| {
+            let (_, item, _) = super::super::selected_clips(app).remove(0);
+            let mut rows = RowsBuild::default();
+            effect_rows(app, &mut rows, clip, &item, Tick::ZERO);
+            for (id, visible) in [
+                ("type", true),
+                ("angle", kind == 0),
+                ("scale", kind == 1),
+                ("offset_x", kind != 2),
+                ("offset_y", kind != 2),
+                ("mirror", kind != 2),
+                ("invert", true),
+                ("feather", true),
+            ] {
+                assert_eq!(rows.content.iter().any(|row| matches!(row,RowContent::Param{param,..} if *param==id)), visible, "{kind} {id}");
+            }
+            assert_eq!(item.effects[0].params["angle"].keyframes[0].value, ParamValue::Float(90.0));
+        };
+        check(&mut app, 0);
+        assert!(app.session.active_sequence().unwrap().find_item(clip).unwrap().1.effects[0].param("scale").is_none());
+        for kind in [1, 2, 0] {
+            app.session.execute("effects.setParam", json!({"clip":clip.0,"effect":"gradient_tint","param":"type","value":kind})).unwrap();
+            check(&mut app, kind);
+        }
+    }
 
     #[test]
     fn old_vr_gradients_keep_inactive_points_visible_and_protect_their_keys() {

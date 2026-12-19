@@ -182,6 +182,33 @@ fn wav_png_gif() {
     assert!(std::path::Path::new(&tmp("seq005.png")).exists());
 }
 
+#[test]
+fn gradient_tint_export_follows_the_animated_direction() {
+    use filmcraft_project::ParamValue;
+    let (mut p, seq, m) = project();
+    let mut tint = filmcraft_project::find_effect("gradient_tint").unwrap().instance();
+    // Normal mode on a red matte makes the two ends of the ramp easy to distinguish.
+    tint.param_mut("blend_mode").unwrap().value = ParamValue::Choice(1);
+    let rate = FrameRate::FPS_24;
+    let angle = tint.param_mut("angle").unwrap();
+    angle.put_keyframe(Tick::ZERO, ParamValue::Float(0.0));
+    angle.put_keyframe(rate.tick_of(2), ParamValue::Float(180.0));
+    Arc::make_mut(&mut p).sequence_mut(seq).unwrap().video_tracks[0].items[0].effects.push(tint);
+    let settings = ExportSettings {
+        format: Format::PngSequence,
+        path: tmp("tint.png"),
+        range: Some(TimeRange::new(Tick::ZERO, rate.tick_of(3))),
+        gpu_rendering: crate::GpuRendering::Off,
+        ..Default::default()
+    };
+    export(&p, seq, &settings, &m, &Progress::default()).unwrap();
+    let frame = |i| image::open(tmp(&format!("tint{i:03}.png"))).unwrap().to_rgb8();
+    let (a, b, c) = (frame(0), frame(1), frame(2));
+    assert!(a.get_pixel(160, 10)[0] > a.get_pixel(160, 170)[0]);
+    assert!(b.get_pixel(310, 90)[0] > b.get_pixel(10, 90)[0]);
+    assert!(c.get_pixel(160, 10)[0] < c.get_pixel(160, 170)[0]);
+}
+
 /// GIF delays are whole centiseconds (#854): at 24 fps they alternate 4/4/5 cs so a second of
 /// frames lasts 1000 ms, not 24 × 40 ms = 960 ms.
 #[test]

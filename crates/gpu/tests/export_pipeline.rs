@@ -191,6 +191,33 @@ fn assert_parity(cpu_png: &[u8], gpu_png: &[u8], what: &str) {
     assert!(p99 <= 6 && mean < 1.5, "{what}: GPU parity p99 {p99}, mean {mean:.3}");
 }
 
+#[test]
+fn gradient_tint_reaches_the_gpu_plan_on_clips_and_adjustments() {
+    use filmcraft_render::{
+        RenderOptions,
+        gpufx::FxOp,
+        plan::{self, DeviceCaps, FramePlan, PlanStep},
+    };
+    for adjusted in [false, true] {
+        let (mut project, seq, sources) = project_with(320, 180, adjusted);
+        let track = usize::from(adjusted);
+        let item = &mut Arc::make_mut(&mut project).sequence_mut(seq).unwrap().video_tracks[track].items[0];
+        let effect = filmcraft_project::find_effect("gradient_tint").unwrap().instance();
+        item.effects.insert(0, effect);
+        let frame = plan::plan_frame(&project, seq, filmcraft_time::Tick::ZERO, RenderOptions::default(), DeviceCaps::ALL, &sources);
+        let tint = |op: &FxOp| matches!(op, FxOp::GradientTint { .. });
+        match frame {
+            FramePlan::Layers { layers, .. } if !adjusted => {
+                assert!(layers.iter().filter_map(|layer| layer.fx.as_ref()).flat_map(|fx| &fx.ops).any(tint), "clip was baked on CPU");
+            }
+            FramePlan::Composite { steps, .. } if adjusted => {
+                assert!(steps.iter().any(|step| matches!(step, PlanStep::Adjust {ops} if ops.iter().any(tint))));
+            }
+            _ => panic!("missing GPU plan, adjusted={adjusted}"),
+        }
+    }
+}
+
 fn assert_adjustment_layer_export(base: &std::path::Path) {
     let composited = filmcraft_gpu::export_renderer::timing::get().frames;
     let GpuRenderStats { fallbacks, .. } = filmcraft_export::gpu_render_stats();
@@ -203,6 +230,53 @@ fn assert_adjustment_layer_export(base: &std::path::Path) {
     let gpu = filmcraft_gpu::export_renderer::timing::get().frames - composited;
     assert_eq!(gpu, 2, "both frames with the adjustment layer composited on the GPU");
     assert_eq!(filmcraft_export::gpu_render_stats().fallbacks, fallbacks, "no frame with the adjustment layer fell back to the CPU");
+}
+
+fn assert_gradient_tint_export(base: &std::path::Path) {
+    use filmcraft_project::ParamValue;
+    use filmcraft_time::{FrameRate, Tick};
+    for adjusted in [false, true] {
+        let (mut project, seq, sources) = project_with(320, 180, adjusted);
+        let mut effect = filmcraft_project::find_effect("gradient_tint").unwrap().instance();
+        effect.param_mut("blend_mode").unwrap().value = ParamValue::Choice(1);
+        if adjusted {
+            effect.param_mut("type").unwrap().value = ParamValue::Choice(1);
+        } else {
+            effect.param_mut("feather").unwrap().value = ParamValue::Float(0.0);
+        }
+        effect.param_mut("mirror").unwrap().value = ParamValue::Bool(true);
+        let param = effect.param_mut(if adjusted { "offset_x" } else { "offset_y" }).unwrap();
+        param.put_keyframe(Tick::ZERO, ParamValue::Float(0.0));
+        param.put_keyframe(FrameRate::FPS_24.tick_of(1), ParamValue::Float(50.0));
+        Arc::make_mut(&mut project).sequence_mut(seq).unwrap().video_tracks[usize::from(adjusted)].items[0].effects.insert(0, effect);
+        let before = filmcraft_gpu::export_renderer::timing::get().frames;
+        let fallbacks = filmcraft_export::gpu_render_stats().fallbacks;
+        let cpu = format!("gradient_tint-{adjusted}-cpu");
+        let gpu = format!("gradient_tint-{adjusted}-gpu");
+        for (dir, gpu_rendering) in [(&cpu, GpuRendering::Off), (&gpu, GpuRendering::Auto)] {
+            let settings = ExportSettings {
+                format: Format::PngSequence,
+                path: base.join(dir).to_string_lossy().into_owned(),
+                gpu_rendering,
+                range: Some(TimeRange::new(Tick::ZERO, FrameRate::FPS_24.tick_of(2))),
+                ..Default::default()
+            };
+            export(&project, seq, &settings, &sources, &Progress::default()).unwrap();
+        }
+        for pic in ["img000.png", "img001.png"] {
+            assert_parity(&png(base, &cpu, pic), &png(base, &gpu, pic), &format!("gradient_tint {pic} adjusted={adjusted}"));
+        }
+        if !adjusted {
+            for dir in [&cpu, &gpu] {
+                let frame = image::load_from_memory(&png(base, dir, "img000.png")).unwrap().to_rgb8();
+                let rows = (0..180).filter(|&y| frame.get_pixel(160, y)[0] > 200).collect::<Vec<_>>();
+                assert!(rows == [89] || rows == [90], "{dir}: {rows:?}");
+            }
+        }
+        assert_ne!(png(base, &cpu, "img000.png"), png(base, &cpu, "img001.png"), "keys change the exported picture");
+        assert_eq!(filmcraft_gpu::export_renderer::timing::get().frames - before, 2);
+        assert_eq!(filmcraft_export::gpu_render_stats().fallbacks, fallbacks);
+    }
 }
 
 fn assert_push_transition_export(base: &std::path::Path) {
@@ -265,4 +339,5 @@ fn gpu_export_matches_cpu_and_counts() {
     // A Push transition (`FramePlan::Composite` with `PlanStep::Transition`) also exports on the
     // GPU `render_rgba8` path without falling back to the CPU, and matches the CPU export.
     assert_push_transition_export(base);
+    assert_gradient_tint_export(base);
 }
