@@ -509,14 +509,15 @@ mod tests {
     }
 
     #[test]
-    fn a_gapped_manifest_does_not_claim_resumable_progress() {
-        let dir = tempfile::tempdir().unwrap();
+    fn a_gapped_manifest_does_not_claim_resumable_progress() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
         let store = Store::at(dir.path().join("k"));
         let total = 30 * MIN;
-        store.save_part(total, "ko", 0, 10 * MIN, &Transcript::default()).unwrap();
-        store.save_part(total, "ko", 20 * MIN, 30 * MIN, &Transcript::default()).unwrap();
+        assert!(store.save_part(total, "ko", 0, 10 * MIN, &Transcript::default()).is_ok());
+        assert!(store.save_part(total, "ko", 20 * MIN, 30 * MIN, &Transcript::default()).is_ok());
         assert!(store.load(total).is_none(), "the gap is rejected by load");
         assert_eq!(store.done_samples(total), None, "progress must agree with load");
+        Ok(())
     }
 
     #[test]
