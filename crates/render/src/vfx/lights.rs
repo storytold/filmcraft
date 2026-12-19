@@ -225,7 +225,7 @@ fn edge_glow_reference(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     light.px.par_chunks_mut(w.max(1) * 4).enumerate().for_each(|(y, row)| {
         let index = |x: isize, y: isize| y.clamp(0, h as isize - 1) as usize * w + x.clamp(0, w as isize - 1) as usize;
         let at = |x, y| l[index(x, y)];
-        for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+        for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let (x, y) = (x as isize, y as isize);
             let gx = at(x + 1, y - 1) + 2.0 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2.0 * at(x - 1, y) - at(x - 1, y + 1);
             let gy = at(x - 1, y + 1) + 2.0 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2.0 * at(x, y - 1) - at(x + 1, y - 1);
