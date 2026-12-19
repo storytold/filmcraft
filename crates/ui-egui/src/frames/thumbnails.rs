@@ -47,6 +47,16 @@ impl Tiles {
             if w.saturating_mul(h) > 256 * 256 || is_cpu_frame(&job.project, item, job.time, opts, caps) {
                 return None;
             }
+            // The poster compositor accepts NV12 layers only. If the top
+            // active layer is synthetic, planning could fetch the underlying
+            // movie only to request it again in the CPU fallback. A generator
+            // hidden below a covering movie must not disable the fast path.
+            if let Some(top) = seq.video_tracks.iter().rev().filter(|track| track.enabled).find_map(|track| track.item_at(job.time).filter(|clip| clip.enabled))
+                && let Some((_, media, _)) = job.project.resolve_media(top.item)
+                && matches!(media.media, filmcraft_project::MediaRef::Generator(_))
+            {
+                return None;
+            }
             let plan = plan_frame(&job.project, item, job.time, opts, caps, provider);
             if job.cancel.load(Ordering::Relaxed) || !self.active() || filmcraft_media::pending::is_set() {
                 return None;

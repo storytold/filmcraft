@@ -287,9 +287,16 @@ impl Session {
     pub fn open() -> Result<Session, String> {
         let api = api()?;
         #[cfg(windows)]
-        let device = if let Some(ctx) = bridge::requested() { Device::Cuda(ctx) } else { Device::new()? };
-        #[cfg(not(windows))]
-        let device = Device::new()?;
+        if let Some(ctx) = bridge::requested() {
+            match Self::open_on(api, Device::Cuda(ctx)) {
+                Ok(session) => return Ok(session),
+                Err(error) => log::warn!("NVENC rejected the optional CUDA session, retrying with Direct3D: {error}"),
+            }
+        }
+        Self::open_on(api, Device::new()?)
+    }
+
+    fn open_on(api: &'static Api, device: Device) -> Result<Session, String> {
         // SAFETY: a zeroed parameter block with its version and the matching device pointer; the
         // device is kept in the session for as long as the encoder lives. On failure a non-null
         // handle is the driver's and is destroyed exactly once, here, before returning.

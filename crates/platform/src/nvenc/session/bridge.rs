@@ -310,12 +310,17 @@ impl Session {
 
     pub(in crate::nvenc) fn submit_device(&mut self, slot: usize, pts: u64, image: &(dyn std::any::Any + Send + Sync)) -> Result<Submitted, String> {
         let frame = image.downcast_ref::<Frame>().ok_or("foreign device input")?;
-        if !matches!(self._device, Device::Cuda(_)) || self.fmt != NV_ENC_BUFFER_FORMAT_NV12 || self.size != (frame.width, frame.height) {
-            return Err("wrong NVENC device, dimensions or format".into());
+        if self.fmt != NV_ENC_BUFFER_FORMAT_NV12 || self.size != (frame.width, frame.height) {
+            return Err("wrong NVENC dimensions or format".into());
         }
         let started = Instant::now();
         let mut surface = frame.completed()?;
-        let prepared = self.prepare_input(slot, frame, &mut surface);
+        // The producer can already have queued device frames when the
+        // optional CUDA session is declined. Preserve their order and PTS.
+        let prepared = match self._device {
+            Device::Cuda(_) => self.prepare_input(slot, frame, &mut surface),
+            Device::DirectX(_) => Err(Refusal::Host("session opened with Direct3D".into())),
+        };
         if let Err(Refusal::Unsettled(error)) = prepared {
             // Unknown stream completion. Neither end of the pending
             // transfer can safely be reused, read back or freed.

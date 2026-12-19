@@ -49,7 +49,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 pub struct Thumbnails {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    pipeline: OnceLock<Option<wgpu::ComputePipeline>>,
+    pipeline: OnceLock<wgpu::ComputePipeline>,
     tables: [Mutex<Option<(ColorInfo, wgpu::Buffer)>>; 3],
 }
 
@@ -72,22 +72,23 @@ impl Thumbnails {
     }
 
     fn pipeline(&self) -> Option<&wgpu::ComputePipeline> {
-        self.pipeline
-            .get_or_init(|| {
-                self.checked(|| {
-                    let label = Some("FilmCraft NV12 thumbnail");
-                    let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label, source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
-                    self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                        label,
-                        layout: None,
-                        module: &module,
-                        entry_point: Some("main"),
-                        compilation_options: Default::default(),
-                        cache: None,
-                    })
-                })
+        if let Some(pipeline) = self.pipeline.get() {
+            return Some(pipeline);
+        }
+        // A temporary allocation failure must not disable later thumbnails.
+        let pipeline = self.checked(|| {
+            let label = Some("FilmCraft NV12 thumbnail");
+            let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label, source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
+            self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label,
+                layout: None,
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
             })
-            .as_ref()
+        })?;
+        Some(self.pipeline.get_or_init(|| pipeline))
     }
 
     fn table(&self, info: ColorInfo, n: usize) -> Option<wgpu::Buffer> {

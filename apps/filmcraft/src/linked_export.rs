@@ -167,18 +167,14 @@ pub(super) fn shutdown() {
 }
 
 fn snapshot(cfg: &Config) -> Option<Vec<u8>> {
-    use std::io::Read;
     // Match the selected EC loader. A finished scene can exceed the old
     // template limit and must still export after a successful preview.
     let limit = if cfg.host.worker.is_none() { 16 * 1024 * 1024 } else { 4 * 1024 * 1024 };
-    let file = std::fs::File::open(&cfg.project).ok()?;
-    let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > limit {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() as u64 <= limit).then_some(bytes)
+    // Both initial and post-open checks must survive a FIFO swapped in
+    // between polling the revision and opening the project on Unix.
+    let bytes = filmcraft_media::reader::read_regular_file_bounded(&cfg.project, limit).ok()?;
+    let current = cfg.project.metadata().ok()?;
+    (current.is_file() && current.len() == bytes.len() as u64).then_some(bytes)
 }
 
 impl Session {

@@ -69,13 +69,13 @@ impl Destination {
     pub(super) fn publish(self, mut writer: io::BufWriter<NamedTempFile>, progress: &crate::Progress, group: Option<&mut super::VideoGroup>) -> Result<u64> {
         let io = |e: io::Error| ExportError::Io(format!("{}: {e}", self.path.display()));
         writer.flush().map_err(io)?;
-        let temp = writer.into_inner().map_err(|e| io(e.into_error()))?;
+        let mut temp = writer.into_inner().map_err(|e| io(e.into_error()))?;
         let bytes = temp.as_file().metadata().map_err(io)?.len();
         if progress.cancel.load(Ordering::Relaxed) {
             return Err(ExportError::Cancelled);
         }
         match self.original {
-            Some(original) => replace(&self.path, original, temp, progress)?,
+            Some(original) => replace(&self.path, original, progress, |target| write_contents(target, temp.as_file_mut()))?,
             None => {
                 let entry = if group.is_some() { Some(Original::capture(temp.path(), temp.as_file().try_clone().map_err(io)?).map_err(io)?) } else { None };
                 temp.persist_noclobber(&self.path).map_err(|e| io(e.error))?;
@@ -91,7 +91,7 @@ impl Destination {
 // Write through the checked file rather than replacing its directory entry.
 // This keeps ownership, ACLs and already open readers attached to the movie.
 // A writer that already holds the original cannot lose a displaced backup.
-fn replace(path: &Path, original: Original, mut temp: NamedTempFile, progress: &crate::Progress) -> Result<()> {
+fn replace(path: &Path, original: Original, progress: &crate::Progress, publish: impl FnOnce(&mut File) -> io::Result<()>) -> Result<()> {
     let output_error = |e: io::Error| ExportError::Io(format!("{}: {e}", path.display()));
     #[cfg(not(windows))]
     let mut target = original.file.try_clone().map_err(output_error)?;
@@ -118,7 +118,7 @@ fn replace(path: &Path, original: Original, mut temp: NamedTempFile, progress: &
     if progress.cancel.load(Ordering::Relaxed) {
         return Err(ExportError::Cancelled);
     }
-    if let Err(error) = write_contents(&mut target, temp.as_file_mut()) {
+    if let Err(error) = publish(&mut target) {
         if let Err(restore) = write_contents(&mut target, recovery.as_file_mut()) {
             recovery.disable_cleanup(true);
             return Err(output_error(io::Error::other(format!(
@@ -189,8 +189,27 @@ fn linked_publish_rechecks_the_destination_before_commit() {
     original.validate(&path).unwrap();
     fs::rename(&path, dir.path().join("old")).unwrap();
     fs::write(&path, b"successor").unwrap();
-    let temp = NamedTempFile::new_in(dir.path()).unwrap();
-    assert!(replace(&path, original, temp, &crate::Progress::default()).is_err());
+    assert!(replace(&path, original, &crate::Progress::default(), |_| panic!("changed destination must not be written")).is_err());
     assert_eq!(fs::read(&path).unwrap(), b"successor");
     assert_eq!(dir.path().read_dir().unwrap().count(), 2);
+}
+
+#[test]
+fn failed_linked_write_restores_the_original_bytes_and_length() {
+    use std::io::Seek;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("export.mov");
+    let previous = b"old movie";
+    fs::write(&path, previous).unwrap();
+    let original = Original::open(&path).unwrap();
+    let reader = File::open(&path).unwrap();
+    let result = replace(&path, original, &crate::Progress::default(), |target| {
+        target.rewind()?;
+        target.write_all(b"longer partial replacement")?;
+        target.sync_all()?;
+        Err(io::Error::other("injected partial write"))
+    });
+    assert!(matches!(result, Err(ExportError::Io(message)) if message.contains("injected partial write")));
+    assert!(same_file(&path, &reader));
+    assert_eq!(fs::read(&path).unwrap(), previous);
 }

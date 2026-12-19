@@ -333,6 +333,8 @@ pub struct FilmcraftApp {
     /// The UI pass each thumbnail texture was last used in: thumbnails beyond
     /// [`MAX_THUMB_TEXTURES`] are freed, least recently used first (#1682).
     thumb_used: HashMap<String, u64>,
+    /// Native bindings can still be referenced by meshes in the current paint.
+    retired_tiles: Vec<(eframe::egui_wgpu::RenderState, egui::TextureId)>,
     /// Why the control server is not serving although `--control` was given (a malformed
     /// `FILMCRAFT_CONTROL_TOKEN`, a port that cannot be bound): shown whenever the status bar is
     /// idle (#3436). It is also in `filmcraft.log`; `None` when the server is running.

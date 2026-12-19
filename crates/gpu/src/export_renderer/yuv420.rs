@@ -502,7 +502,9 @@ impl ExportRenderer {
         let mut pending = Some(enc);
         let data = nv12_stride(target.planes.layout())
             .and_then(|n| u32::try_from(n).ok())
-            .and_then(|stride| handoff(Nv12Pass { device: &c.device, queue: &c.queue, planes: &target.planes, stride, linked, encoder: &mut pending }));
+            .and_then(|stride| handoff(Nv12Pass { device: &c.device, queue: &c.queue, planes: &target.planes, stride, linked, encoder: &mut pending }))
+            // A callback that skipped copy() cannot have received this frame.
+            .filter(|_| pending.is_none());
         // Only an untouched command encoder can be submitted to the fallback.
         // Once copy() takes it, the platform owns completion and any late map.
         if data.is_none()
@@ -669,4 +671,16 @@ fn nv12_device_handoff_defers_staging_until_first_readback() {
     let (_, _, next) = renderer.draw_yuv420(&plan, Format::Nv12, false, Tick::ZERO).expect("second readback");
     assert_eq!(renderer.yuv420.as_ref().and_then(|t| t.staging.as_ref()), Some(&staging));
     assert_eq!(first.as_ref(), next.as_ref());
+
+    // A premature success must leave the original conversion available to the fallback.
+    assert!(renderer.handoff_nv12(&plan, Tick::ZERO, |_| Some(()), None).is_none());
+    let (_, _, bytes) = renderer
+        .handoff_nv12(
+            &plan,
+            Tick::ZERO,
+            |_| Some(Vec::new()),
+            Some(|_, stride, mapped| mapped.as_ref().as_ref().chunks_exact(stride).flat_map(|row| row[..320].iter().copied()).collect()),
+        )
+        .expect("untouched encoder falls back to mapped NV12");
+    assert_eq!(bytes, first.as_ref());
 }

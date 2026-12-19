@@ -201,7 +201,7 @@ impl FilmcraftApp {
         if let Some(gpu) = &mut self.gpu
             && let Some((_, id, _)) = gpu.tiles.remove(name)
         {
-            gpu.render_state.renderer.write().free_texture(&id);
+            self.retired_tiles.push((gpu.render_state.clone(), id));
         }
     }
 
@@ -209,9 +209,8 @@ impl FilmcraftApp {
         if let Some(gpu) = &mut self.gpu
             && !gpu.tiles.is_empty()
         {
-            let mut renderer = gpu.render_state.renderer.write();
             for (_, (_, id, _)) in gpu.tiles.drain() {
-                renderer.free_texture(&id);
+                self.retired_tiles.push((gpu.render_state.clone(), id));
             }
         }
     }

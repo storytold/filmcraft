@@ -33,7 +33,42 @@ cargo build --locked --manifest-path packaging/linked-desktop/Cargo.toml
 .\packaging\linked-desktop\target\debug\craft-combined-desktop.exe --linked-composition "C:\Projects\title.ecproj" "C:\Projects\cut.fcproj"
 ```
 
-With a custom Cargo target directory, run the executable from its `debug` folder. Choose a saved project with one root composition. For multiple roots, set `EC_LINK_COMP_ID` to the numeric composition item ID before starting the process. The overlay applies to this session. It is not an editable timeline clip. Omitting the option starts the ordinary FilmCraft desktop.
+With a custom Cargo target directory, run the executable from its `debug` folder. Omitting `--linked-composition` starts the ordinary FilmCraft desktop.
+
+### Choosing a composition
+
+The combined desktop puts one saved composition over the Program picture for this session. It does not create an editable clip or save the link in the FilmCraft project. There is no import picker yet.
+
+By default the renderer uses the only composition that no other composition references as a layer. The active EffectCraft tab has no influence. For example, if Title contains Logo and these are the only compositions, Title is selected. If the project also has an independent Credits composition, automatic selection fails. Choose an item ID explicitly to resolve the ambiguity or to select a nested composition.
+
+List the compositions with EffectCraft's CLI, then replace the example ID with the desired item's ID. Use a fresh PowerShell session so the override does not affect later launches.
+
+```powershell
+$project = effectcraft-cli exec project.summary "C:\Projects\title.ecproj" --json | ConvertFrom-Json
+$project.items | Where-Object type -eq Composition | Select-Object id,name,parent,size,duration,frameRate
+$env:EC_LINK_COMP_ID = "194"
+.\packaging\linked-desktop\target\debug\craft-combined-desktop.exe --linked-composition "C:\Projects\title.ecproj" "C:\Projects\cut.fcproj"
+Remove-Item Env:EC_LINK_COMP_ID
+```
+
+## Checking a linked build
+
+Record all three revisions with each result. Cargo's lockfile cannot identify sibling path revisions. Run from a clean checkout of FilmCraft with matching clean sibling checkouts.
+
+```powershell
+git rev-parse HEAD
+git -C ../effectcraft rev-parse HEAD
+git -C ../craft-libs rev-parse HEAD
+cargo test --locked --manifest-path packaging/linked-desktop/Cargo.toml
+cargo test --locked -p filmcraft --features linked-preview linked_export::
+cargo test --locked -p filmcraft-platform gpu_budget::
+```
+
+These tests cover admission, cancellation, ownership and memory accounting. For a required hardware check, set `FILMCRAFT_REQUIRE_GPU=1` for `cargo test --locked -p filmcraft-gpu nv12_device_handoff_defers_staging_until_first_readback`. It checks device copy and mapped recovery on a real adapter. The test does not exercise a native encoder or measure playback speed.
+
+For end-to-end verification, compare exported frames against the same composition rendered separately. Include a shot where the foreground is visible. Check an invalid project, a mid-export edit and a cancellation with a disposable output. Verify the job reports failure or cancellation and preserves any previous movie. Record backend, driver, transfer counters and output comparison alongside the revisions.
+
+Keep the optional Windows interop paths separate in the report. The Media Foundation split rejects a timed-out producer without publishing views. Decoder sample reuse after a late fence still needs driver-level validation. The Vulkan encoder bridge uses host completion waits around external ownership transfers. Verify visibility in both directions on each driver before enabling it by default.
 
 ## Ownership and memory
 

@@ -11,7 +11,7 @@ build = "build.rs"
 workspace = true
 
 [features]
-linked-preview = ["craft/platform-usage", "filmcraft-ui-egui/linked-preview"]
+linked-preview = ["craft/platform-usage", "filmcraft-ui-egui/linked-preview", "dep:filmcraft-media"]
 # Speech-to-text is on in release builds (G19): the model itself is not bundled, it is
 # downloaded once after the user confirms (size, source and licence shown).
 default = ["whisper"]
@@ -27,6 +27,7 @@ filmcraft-engine = { workspace = true }
 filmcraft-export = { workspace = true }
 # The durable no-follow session record (nightly_session.rs).
 filmcraft-format = { workspace = true }
+filmcraft-media = { workspace = true, optional = true }
 filmcraft-project = { workspace = true }
 filmcraft-render = { workspace = true }
 filmcraft-time = { workspace = true }

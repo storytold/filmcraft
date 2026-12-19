@@ -4018,6 +4018,7 @@ dependencies = [
  "filmcraft-export",
  "filmcraft-format",
  "filmcraft-gpu",
+ "filmcraft-media",
  "filmcraft-platform",
  "filmcraft-project",
  "filmcraft-render",

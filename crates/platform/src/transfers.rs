@@ -1,5 +1,8 @@
 //! Host-visible video surfaces. These counters describe mapped payload, not bus traffic.
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicU64,
+    Ordering::{Acquire, Relaxed, Release},
+};
 
 #[cfg(windows)]
 static DECODE: Surface = Surface::new();
@@ -110,7 +113,7 @@ pub fn record_link_wait(delay: std::time::Duration, granted: bool) {
     LINK_DELAYED.fetch_add(1, Relaxed);
     LINK_DELAY_NS.fetch_add(delay.as_nanos() as u64, Relaxed);
     if granted {
-        LINK_RECOVERED.fetch_add(1, Relaxed);
+        LINK_RECOVERED.fetch_add(1, Release);
     }
 }
 
@@ -205,6 +208,8 @@ pub(crate) fn decoded(width: u32, height: u32, pitch: u32, bits: u32, wait: std:
     // Attribute the first CPU map to the consumer. A thumbnail may use a
     // picture originally decoded for the monitor or vice versa.
     if filmcraft_media::cancel::background() {
+        // Publish the corresponding totals before any background increments.
+        std::sync::atomic::fence(Release);
         BACKGROUND_DECODE.add(row, pitch, rows, wait, std::time::Duration::ZERO);
     }
 }
@@ -226,6 +231,16 @@ pub(crate) fn encoded(row: u64, pitch: u32, rows: u64, lock: std::time::Duration
 /// gpuLinkWaits counts completed waits, gpuLinkRecoveries the subset that
 /// obtained a reservation. gpuLinkWaitNs sums host time after first refusal.
 pub fn counters() -> Vec<(&'static str, u64)> {
+    // Sample subsets first. Acquiring their publication keeps each total at
+    // least as large as its subset, even during concurrent decode and export.
+    let recoveries = LINK_RECOVERED.load(Acquire);
+    #[cfg(windows)]
+    let background = {
+        let b = &BACKGROUND_DECODE;
+        let sample = (b.frames.load(Relaxed), b.bytes.load(Relaxed), b.padding.load(Relaxed), b.wait.load(Relaxed));
+        std::sync::atomic::fence(Acquire);
+        sample
+    };
     vec![
         #[cfg(windows)]
         ("mfDeviceNs", MF_DEVICE_NS.load(Relaxed)),
@@ -278,7 +293,7 @@ pub fn counters() -> Vec<(&'static str, u64)> {
         ("gpuWorkerHeadroomBytes", 0),
         ("gpuLinkAdmissionHeadroomBytes", LINK_ADMISSION_FREE.load(Relaxed)),
         ("gpuLinkWaits", LINK_DELAYED.load(Relaxed)),
-        ("gpuLinkRecoveries", LINK_RECOVERED.load(Relaxed)),
+        ("gpuLinkRecoveries", recoveries),
         ("gpuLinkWaitNs", LINK_DELAY_NS.load(Relaxed)),
         #[cfg(windows)]
         ("mfDeferredByteLimitHits", MF_BYTE_LIMIT.load(Relaxed)),
@@ -311,13 +326,13 @@ pub fn counters() -> Vec<(&'static str, u64)> {
         #[cfg(windows)]
         ("mfCopyMapNs", DECODE.wait.load(Relaxed)),
         #[cfg(windows)]
-        ("mfBackgroundReadbacks", BACKGROUND_DECODE.frames.load(Relaxed)),
+        ("mfBackgroundReadbacks", background.0),
         #[cfg(windows)]
-        ("mfBackgroundReadbackBytes", BACKGROUND_DECODE.bytes.load(Relaxed)),
+        ("mfBackgroundReadbackBytes", background.1),
         #[cfg(windows)]
-        ("mfBackgroundPaddingBytes", BACKGROUND_DECODE.padding.load(Relaxed)),
+        ("mfBackgroundPaddingBytes", background.2),
         #[cfg(windows)]
-        ("mfBackgroundCopyMapNs", BACKGROUND_DECODE.wait.load(Relaxed)),
+        ("mfBackgroundCopyMapNs", background.3),
         #[cfg(windows)]
         ("amfDeviceInputs", AMF_DEVICE.frames.load(Relaxed)),
         #[cfg(windows)]

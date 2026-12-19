@@ -140,6 +140,8 @@ fn program_monitor_keeps_its_frame_when_the_display_format_changes() {
     assert!(d.harness.state().session.revision > revision, "the project did change");
     let stable = monitor(&d);
     assert_eq!(stable["cpuTextures"]["program"], before["cpuTextures"]["program"], "repaint reuses the texture");
+    assert_eq!(stable["program"]["requests"], before["program"]["requests"], "repaint does not request another picture");
+    assert!(stable["program"]["pendingNs"].is_null());
     assert_eq!(stable["program"]["matched"], before["program"]["matched"], "repaint is not a new request");
     d.exec("effects.setParam", json!({"clip": clip, "effect": "motion", "param": "scale", "value": 50.0}));
     assert_ne!(d.due(warm), warm, "a change of the picture asks for a new frame");

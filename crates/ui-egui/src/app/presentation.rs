@@ -4,13 +4,16 @@ use crate::frames::FrameServer;
 use benchmark::{Benchmark, Mode};
 use craft::platform::pacing::FrameCap;
 use eframe::{SurfaceConfig, wgpu};
+use std::time::{Duration, Instant};
 
 const MAILBOX: SurfaceConfig = SurfaceConfig { present_mode: wgpu::PresentMode::Mailbox, ..SurfaceConfig::HIGH_THROUGHPUT };
+const MONITOR_RECHECK: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(crate) struct Presentation {
     supported: Option<bool>,
     pacing: Option<(u32, FrameCap)>,
+    last_monitor_check: Option<Instant>,
     active: bool,
     reserved: bool,
     pub(crate) benchmark: Benchmark,
@@ -106,10 +109,14 @@ impl Presentation {
                 self.pacing = None;
                 return None;
             }
-            if (!eligible || (!self.benchmark.enabled() && missed_refreshes == 0)) && reserve() {
-                self.active = false;
-                self.pacing = None;
-                return Some(SurfaceConfig::LOW_LATENCY);
+            if !eligible || (!self.benchmark.enabled() && missed_refreshes == 0) {
+                if reserve() {
+                    self.active = false;
+                    self.pacing = None;
+                    return Some(SurfaceConfig::LOW_LATENCY);
+                }
+            } else if !self.benchmark.enabled() {
+                self.follow_monitor(Instant::now(), refresh);
             }
             return None;
         }
@@ -121,14 +128,28 @@ impl Presentation {
         {
             return None;
         }
-        let target = match self.benchmark.mode {
-            Mode::Normal => Some(((refresh().unwrap_or(60_000).saturating_add(500)) / 1000).clamp(60, 240)),
-            Mode::Hz240 => Some(240),
-            Mode::Unlimited => None,
-        };
+        match self.benchmark.mode {
+            Mode::Normal => self.follow_monitor(Instant::now(), refresh),
+            Mode::Hz240 => self.pacing = Some((240, FrameCap::new(240))),
+            Mode::Unlimited => self.pacing = None,
+        }
         self.active = true;
-        self.pacing = target.map(|fps| (fps, FrameCap::new(fps)));
         Some(MAILBOX)
+    }
+
+    /// The window can move between displays or change refresh rate mid-play.
+    /// Avoid a native monitor query every paint and preserve the pacing clock
+    /// across unchanged rates or a temporarily missing monitor while dragging.
+    fn follow_monitor(&mut self, now: Instant, refresh: impl FnOnce() -> Option<u32>) {
+        if self.pacing.is_some() && self.last_monitor_check.is_some_and(|last| now.saturating_duration_since(last) < MONITOR_RECHECK) {
+            return;
+        }
+        self.last_monitor_check = Some(now);
+        let reported = refresh().filter(|&rate| rate > 0).map(|rate| (rate.saturating_add(500) / 1000).clamp(60, 240));
+        let target = reported.or_else(|| self.limit()).unwrap_or(60);
+        if self.limit() != Some(target) {
+            self.pacing = Some((target, FrameCap::new(target)));
+        }
     }
 
     pub(crate) fn limit(&self) -> Option<u32> {
@@ -172,6 +193,25 @@ mod tests {
         assert!(!p.active());
         p.benchmark.mode = Mode::parse(Some("invalid"));
         assert!(!p.benchmark.enabled());
+    }
+
+    #[test]
+    fn active_playback_follows_the_monitor_without_reconfiguring_the_surface() {
+        let mut p = Presentation::default();
+        let initial = SurfaceConfig::LOW_LATENCY;
+        assert_eq!(p.transition(initial, true, 5, || true, || Some(60_000), || true), Some(MAILBOX));
+        assert_eq!(p.limit(), Some(60));
+        let first = p.last_monitor_check.unwrap();
+        p.follow_monitor(first, || unreachable!("a second paint must reuse the sample"));
+        p.last_monitor_check = first.checked_sub(super::MONITOR_RECHECK);
+        assert_eq!(p.transition(MAILBOX, true, 7, || unreachable!(), || Some(143_980), || unreachable!()), None);
+        assert_eq!(p.limit(), Some(144));
+        let moved = p.last_monitor_check.unwrap();
+        p.follow_monitor(moved + super::MONITOR_RECHECK, || None);
+        assert_eq!(p.limit(), Some(144), "keep the previous rate during a transient monitor loss");
+        p.follow_monitor(moved + super::MONITOR_RECHECK * 2, || Some(59_940));
+        assert_eq!(p.limit(), Some(60));
+        assert!(p.active());
     }
 
     #[test]

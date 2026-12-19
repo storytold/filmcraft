@@ -111,6 +111,7 @@ impl FilmcraftApp {
             native_dialog: None,
             textures: HashMap::new(),
             thumb_used: HashMap::new(),
+            retired_tiles: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             agents: Default::default(),
             control_notice: None,
@@ -643,6 +644,11 @@ impl eframe::App for FilmcraftApp {
     /// Eframe's UI entry: hand the runtime the root's native window, draw `ui_inner`, then show the file panels the
     /// pass asked for.
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // The previous root paint has been submitted or discarded. A later
+        // panel may have disabled compositing after the timeline painted.
+        for (state, id) in self.retired_tiles.drain(..) {
+            state.renderer.write().free_texture(&id);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         crate::framework::before_ui(&ui.ctx().clone(), frame);
         #[cfg(windows)]

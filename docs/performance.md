@@ -12,6 +12,10 @@ After a loop, this includes interior positions from a partially played next pass
 For whole-pass comparisons, stop at a natural endpoint before the next pass starts.
 Report an empty sample if the denominator is zero. The same rule applies whether
 the monitor displayed the endpoint during playback or only painted it after stopping.
+At a stepped rate the boundary may fall between scheduled frames. In that case
+there is no measured endpoint to exclude for this pass. If no earlier pass
+measured an endpoint, `excludingEndFrames` is null. The last scheduled frame
+still counts, even when it was missed.
 A gap spanning several positions still counts every earlier miss. The two drop counters
 separate intervals without a refresh from refreshed intervals without an exact picture.
 
