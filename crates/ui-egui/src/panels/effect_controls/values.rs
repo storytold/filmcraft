@@ -211,6 +211,11 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
                 );
             });
         }
+        (ParamKind::Curve { .. }, ParamValue::Curve(points))
+            if matches!(target, ParamTarget::Effect { mask: None, .. }) && effect.as_ref().is_some_and(|(name, _)| name == "lumetri") =>
+        {
+            curve_row(app, ui, target, pd, points, &key, &label);
+        }
         (ParamKind::Path, _) => {
             if let ParamTarget::Effect { clip, idx, mask } = target {
                 // The track buttons and the tracking-method button stand in one line.
@@ -284,6 +289,27 @@ pub(crate) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarg
             Text::new(super::param_text(&app.session.project, pd.id, value)).show(ui);
         }
     }
+}
+
+/// An anchored curve editor for one Color Grading parameter.
+fn curve_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, target: &ParamTarget, pd: &ParamDef, points: &[[f32; 2]], key: &str, label: &str) {
+    use craft::ui::buttons::Button;
+    use craft::ui::popover::Popover;
+
+    let ParamKind::Curve { hue } = &pd.kind else { return };
+    // Separate the panel, document, clip, effect slot and parameter.
+    let id = ui.scope_id().with(("effectControls.curve", app.session.document_epoch, format!("{target:?}"), key));
+    let mut open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let opener = Button::new(tlf!("Edit Curve for {curve}", curve = label)).painted(tl!("Edit Curve")).automation_key(format!("{key}.open")).show(ui);
+    if opener.clicked() {
+        open = !open;
+    }
+    let _ = Popover::new(label.to_owned(), Bind::bound(&mut open)).opened_by(&opener.response).automation_key(format!("{key}.popover")).show(ui, |ui, _| {
+        crate::panels::curve_editor::show(ui, points, (pd.id, label, *hue), format!("{key}.graph"), |event| {
+            apply(app, target, pd.id, event.map(|points| json!(points)).into(), json!(points));
+        });
+    });
+    ui.data_mut(|d| d.insert_temp(id, open));
 }
 
 fn apply(app: &mut FilmcraftApp, target: &ParamTarget, param: &str, events: EditEvents<Value>, before: Value) {
