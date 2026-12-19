@@ -79,13 +79,18 @@ impl Out {
 
 fn open_output_file(settings: &ExportSettings, path: &str, read_back: bool) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
-    options.read(read_back || settings.format.is_mp4_with(settings.effective_multiplexer())).write(true);
+    let required = settings.format.is_mp4_with(settings.effective_multiplexer());
+    options.read(read_back || required).write(true);
     if settings.exclusive_output {
         options.create_new(true);
     } else {
         options.create(true).truncate(true);
     }
-    options.open(path)
+    match options.open(path) {
+        // MOV reads back only to verify chapters. The writer can still finish and report a warning.
+        Err(err) if read_back && !required && err.kind() == std::io::ErrorKind::PermissionDenied => options.read(false).open(path),
+        result => result,
+    }
 }
 
 /// Whether `path` still names the open `file` (the same device and inode). Another process can

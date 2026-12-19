@@ -366,11 +366,24 @@ fn mp4_and_mov_export_only_requested_chapters_inside_the_range() {
         include_audio: false,
         ..Default::default()
     };
-    let report = export(&Arc::new(project), seq, &settings, &sources, &Progress::default()).unwrap();
+    let project = Arc::new(project);
+    let report = export(&project, seq, &settings, &sources, &Progress::default()).unwrap();
     assert!(report.warnings.iter().any(|w| w.contains("could not be verified")));
-    let bytes = std::fs::read(path).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
     let movie = filmcraft_isobmff::open(bytes.as_slice()).unwrap();
     assert_eq!(movie.read_chapters(bytes.as_slice()).unwrap()[0].title, "Intro");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        drop(settings.output_file);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o200)).unwrap();
+        let write_only = std::fs::File::open(&path).is_err();
+        let settings = ExportSettings { output_file: None, ..settings };
+        let report = export(&project, seq, &settings, &sources, &Progress::default()).unwrap();
+        assert!(report.bytes > 0);
+        assert_eq!(report.warnings.iter().any(|w| w.contains("could not be verified")), write_only);
+        std::fs::remove_file(path).unwrap();
+    }
 }
 
 #[cfg(unix)]
