@@ -140,6 +140,7 @@ fn hosted_field(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>, pid: 
     let value = view.inst.f64_at(pid, view.mt);
     let field = || {
         let field = SliderField::new(label.to_owned(), Bind::given(value), *min..=*max)
+            .select_on_focus()
             .unit((*unit).to_owned())
             .typed_decimals(2)
             .field_decimals(FieldDecimals::Fixed(usize::from(*decimals)))
@@ -500,6 +501,7 @@ fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
             let gain = value("master_gain");
             let field = || {
                 SliderField::new(tl!("Master Gain"), Bind::given(gain), *min..=*max)
+                    .select_on_focus()
                     .unit((*unit).to_owned())
                     .typed_decimals(2)
                     .field_decimals(FieldDecimals::Fixed(usize::from(*decimals)))
@@ -534,6 +536,7 @@ fn hosted_generic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
                 ParamKind::Float { min, max, soft_min, soft_max, unit, decimals } => {
                     let field = || {
                         SliderField::new(label.clone(), Bind::given(value), *soft_min..=*soft_max)
+                            .select_on_focus()
                             .numeric_range(*min..=*max)
                             .typed_decimals(2)
                             .field_decimals(FieldDecimals::Fixed(usize::from(*decimals)))

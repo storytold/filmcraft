@@ -364,6 +364,7 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
             actions.push(("captions.setStyle".into(), json!({"track": tr.id.0, "fontStyle": style})));
         }
         let size = craft::ui::text::NumberField::new(tl!("Caption size"), Bind::given(Some(f64::from(st.size))))
+            .select_on_focus()
             .range(8.0..=200.0)
             // production's size dragged half a pixel per point
             .scrub_step(0.5)
@@ -460,6 +461,7 @@ fn outline_controls(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, act
         }
     }
     let field = craft::ui::text::NumberField::new(tl!("Outline Width"), Bind::given(Some(f64::from(width))))
+        .select_on_focus()
         .range(0.1..=40.0)
         // a fine scrub, as production's outline width dragged 0.2 px per point
         .scrub_step(0.2)

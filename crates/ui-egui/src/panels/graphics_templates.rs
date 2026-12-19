@@ -395,6 +395,7 @@ pub(crate) fn template_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip:
                                 Row::new().show(ui, |ui, _| {
                                     for (index, axis) in ["x", "y"].into_iter().enumerate() {
                                         let out = NumberField::new(format!("{label} {}", axis.to_uppercase()), Bind::bound(&mut values[index]))
+                                            .plain_edit(true)
                                             .look(FieldLook::Inline)
                                             .unit(axis.to_uppercase())
                                             .automation_key(format!("{id}.{axis}"))
@@ -502,6 +503,7 @@ fn frame_field(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: ClipId, merge: &
     let row = Field::new(label.to_string()).show(ui, |ui, _| {
         // A frame count is a boxed field as wide as its value, as production's.
         NumberField::new(label.to_string(), Bind::bound(&mut value))
+            .select_on_focus()
             .sizing(craft::ui::contract::Sizing::Content)
             .fit(craft::ui::text::NumberFit::Value)
             .unit_kind(UnitKind::Frames)

@@ -360,6 +360,7 @@ fn preview_details(
         if ex.range == "custom" {
             let (mut start, mut end) = (Some(ex.custom_start), Some(ex.custom_end));
             NumberField::new(tl!("Start"), Bind::bound(&mut start))
+                .select_on_focus()
                 .range(0.0..=86_400.0)
                 .unit("s")
                 .fixed_decimals(2)
@@ -367,6 +368,7 @@ fn preview_details(
                 .automation_key("export.range.start")
                 .show(ui);
             NumberField::new(tl!("End"), Bind::bound(&mut end))
+                .select_on_focus()
                 .range(0.0..=86_400.0)
                 .unit("s")
                 .fixed_decimals(2)

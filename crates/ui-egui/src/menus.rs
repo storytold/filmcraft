@@ -481,7 +481,21 @@ pub(crate) fn catalog(app: &FilmcraftApp) -> Result<craft::ui::runtime::commands
     // takes Cmd+=. A Cmd+Plus binding of its own outranked that panel's Cmd+= from the monitor last focused (#2253).
     let zoom_in = craft::keymap::CommandRef::from(craft::ui::canvas::ViewCommands::ZoomIn).id;
     let cmd_equals = craft::keymap::Binding::new(craft::keymap::Chord::new(craft::keymap::Mods::CMD, craft::keymap::Key::Equals));
-    Ok(AppCatalog::new(defs, catalog_generation(app))?.typing_rule(TypingRule::PlainKeysWait).replace_defaults(zoom_in, vec![cmd_equals]))
+    // The time area's Zoom In keeps = alone: the layout reads Shift+= as + too, so a + binding took Shift+=, the
+    // Timeline's Expand All Tracks.
+    let time_zoom_in = craft::keymap::CommandRef::from(craft::timeline::ui::view::TimeCommand::ZoomIn).id;
+    let equals = craft::keymap::Binding::new(craft::keymap::Chord::new(craft::keymap::Mods::NONE, craft::keymap::Key::Equals));
+    // A Blend row's Next and Previous Blend Mode keys are Shift+= and Shift+- in the shared library: in FilmCraft
+    // those are Expand and Minimize All Tracks, and a Blend row's step key took them from the Timeline, where nothing
+    // runs it ("unknown command"). The steps keep no key here; the row's menu still sets the mode.
+    let blend_next = craft::keymap::CommandRef::from(craft::ui::patterns::blend_keys::BlendStep::Next).id;
+    let blend_previous = craft::keymap::CommandRef::from(craft::ui::patterns::blend_keys::BlendStep::Previous).id;
+    Ok(AppCatalog::new(defs, catalog_generation(app))?
+        .typing_rule(TypingRule::PlainKeysWait)
+        .replace_defaults(zoom_in, vec![cmd_equals])
+        .replace_defaults(time_zoom_in, vec![equals])
+        .replace_defaults(blend_next, Vec::new())
+        .replace_defaults(blend_previous, Vec::new()))
 }
 
 /// Whether a focused text field or the graphic text editor takes the Edit command `id` itself, so

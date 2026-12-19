@@ -182,3 +182,39 @@ fn shift_wheel_is_scoped_to_the_native_timeline_window() {
     assert_eq!(d.app().ui.timeline.video_track_h, before + 12.);
     assert_eq!(d.view(), view);
 }
+
+/// A press as a US keyboard sends it: the key it types, the key's position, the modifiers and the text.
+fn press_typed(d: &mut Driver, key: egui::Key, physical: egui::Key, modifiers: egui::Modifiers, text: &str) {
+    let events = &mut d.harness.input_mut().events;
+    events.push(egui::Event::ModifiersChanged(modifiers));
+    events.push(egui::Event::Key { key, physical_key: Some(physical), pressed: true, repeat: false, modifiers });
+    events.push(egui::Event::Text(text.into()));
+    events.push(egui::Event::Key { key, physical_key: Some(physical), pressed: false, repeat: false, modifiers });
+    events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    d.frames(3);
+}
+
+/// Shift+= and Shift+- are Expand and Minimize All Tracks with the Timeline focused, as the app lists them: they change
+/// the tracks' heights and leave the zoom alone, while plain = still zooms in. Shift+= (which types +) used to zoom in:
+/// the time area's Zoom In took + and, through the key's plain = fallback, = too, before the app's Shift+= was tried.
+#[test]
+fn shift_equals_and_shift_minus_expand_and_minimize_all_tracks() {
+    let shift = egui::Modifiers::SHIFT;
+    let mut d = Driver::demo();
+    let first = d.app().session.active_sequence().expect("sequence").video_tracks[0].items[0].id.0;
+    d.ok("ui.click", json!({"id": format!("timeline.clip.{first}")}));
+    d.frames(3);
+    let heights = |d: &mut Driver| (d.app().ui.timeline.video_track_h, d.app().ui.timeline.audio_track_h);
+    let zoom = |d: &mut Driver| format!("{:?}", d.app().ui.timeline.time);
+    let (h0, z0) = (heights(&mut d), zoom(&mut d));
+    press_typed(&mut d, egui::Key::Plus, egui::Key::Equals, shift, "+");
+    let expanded = heights(&mut d);
+    assert!(expanded.0 > h0.0 && expanded.1 > h0.1, "Shift+= expands every track: {h0:?} to {expanded:?}");
+    assert_eq!(zoom(&mut d), z0, "Shift+= leaves the zoom alone");
+    press_typed(&mut d, egui::Key::Minus, egui::Key::Minus, shift, "_");
+    let minimized = heights(&mut d);
+    assert!(minimized.0 < h0.0 && minimized.1 < h0.1, "Shift+- minimizes every track: {h0:?} to {minimized:?}");
+    assert_eq!(zoom(&mut d), z0, "Shift+- leaves the zoom alone");
+    press_typed(&mut d, egui::Key::Equals, egui::Key::Equals, egui::Modifiers::NONE, "=");
+    assert_ne!(zoom(&mut d), z0, "plain = still zooms in");
+}

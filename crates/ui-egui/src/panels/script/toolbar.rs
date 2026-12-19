@@ -266,6 +266,7 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 let stored = if left { state.text_inset } else { state.text_column_width };
                 let mut value = stored.map(f64::from);
                 let out = NumberField::new(label, Bind::bound(&mut value))
+                    .select_on_focus()
                     .range(range)
                     .unit_kind(UnitKind::Pixels)
                     .automation_key(format!("script.settings.{key}"))

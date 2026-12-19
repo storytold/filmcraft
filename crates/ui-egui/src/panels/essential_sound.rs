@@ -117,6 +117,7 @@ fn slider(ui: &mut egui::Ui, actions: &Actions, label: &str, key: &str, value: f
     // value on its own line, as production's.
     let layout = if label.is_empty() { SliderFieldLayout::Inline } else { SliderFieldLayout::Stacked };
     let mut field = SliderField::new(label.to_string(), Bind::given(value), range)
+        .select_on_focus()
         .step(step)
         .layout(layout)
         .field_decimals(FieldDecimals::Step)
@@ -540,6 +541,7 @@ fn footer(ui: &mut egui::Ui, actions: &Actions, st: &EssentialSound) {
         Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
             switch(ui, actions, tl!("Clip Volume"), "volume.on", st.volume.on, true);
             let field = NumberField::new(tl!("Clip Volume"), Bind::given(Some(st.volume.level_db)))
+                .plain_edit(true)
                 .look(FieldLook::Inline)
                 .unit_kind(UnitKind::Decibels)
                 .range(-24.0..=15.0)
