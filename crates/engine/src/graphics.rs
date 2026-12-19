@@ -9,9 +9,10 @@
 
 use filmcraft_geom::Vec2;
 use filmcraft_project::graphic::{
-    self, LayerContent, SHAPE_OPTS, ensure_layer_uids, eval_layer, layer_display_name, layer_indices, new_shape_layer, new_text_layer,
+    self, LayerContent, SHAPE_OPTS, TEXT_LAYER, ensure_layer_uids, eval_layer, layer_display_name, layer_indices, new_shape_layer, new_text_layer,
 };
-use filmcraft_project::{ClipId, EffectInstance, ItemId, ItemKind, Label, Param, ParamValue, Sequence, TrackKind};
+use filmcraft_project::graphic_design::{CharStyle, range_styles};
+use filmcraft_project::{ClipId, EffectInstance, ItemId, ItemKind, Label, Param, ParamValue, Sequence, TrackItem, TrackKind};
 use filmcraft_render::graphic_clip::{item_layer_specs, layer_local_bounds, layer_quad, text_layout};
 use filmcraft_time::{Tick, TimeRange};
 use serde_json::{Value, json};
@@ -59,6 +60,185 @@ pub fn target_clip(s: &Session, p: &Value) -> Option<ClipId> {
 fn has_graphic(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
     target_clip(s, &Value::Null).map(|_| ()).ok_or_else(|| "select a graphic clip".into())
+}
+
+/// Text parameters that describe the look of a title, as opposed to its content, geometry, or
+/// transform. New titles deliberately keep their own text, position and box dimensions.
+const INHERITED_TEXT_STYLE: &[&str] = &[
+    "font",
+    "font_style",
+    "size",
+    "align",
+    "tracking",
+    "kerning",
+    "ligatures",
+    "leading",
+    "baseline_shift",
+    "faux_bold",
+    "faux_italic",
+    "caps",
+    "underline",
+    "strikethrough",
+    "fill",
+    "fill_color",
+    "fill_kind",
+    "gradient_start",
+    "gradient_end",
+    "gradient_angle",
+    "gradient_offset",
+    "stroke",
+    "stroke_color",
+    "stroke_width",
+    "stroke_type",
+    "stroke2",
+    "stroke2_color",
+    "stroke2_width",
+    "stroke2_type",
+    "background",
+    "background_color",
+    "background_opacity",
+    "background_size",
+    "background_radius",
+    "shadow",
+    "shadow_color",
+    "shadow_opacity",
+    "shadow_angle",
+    "shadow_distance",
+    "shadow_size",
+    "shadow_blur",
+];
+
+fn front_text_layer(item: &TrackItem) -> Option<&EffectInstance> {
+    let layers = layer_indices(&item.effects);
+    layers.into_iter().rev().find_map(|index| item.effects.get(index).filter(|effect| effect.effect == TEXT_LAYER))
+}
+
+/// The text layer the person was just working with: a selected text layer takes precedence,
+/// followed by the front-most text layer of a selected graphic. Once editing has ended and the
+/// timeline selection is cleared, prefer the latest text graphic under the playhead, then the
+/// latest one ending at/before it.
+/// This mirrors making another title block like the one just finished without copying its content
+/// or placement.
+fn selected_text_layer_from_selection(s: &Session) -> Option<&EffectInstance> {
+    let sequence = s.active_sequence()?;
+    for clip in &s.state.selection {
+        let Some((_, item)) = sequence.find_item(*clip) else { continue };
+        let layers = layer_indices(&item.effects);
+        for layer in s.state.graphic_layers.iter().copied().chain((0..layers.len()).rev()) {
+            let Some(effect) = layers.get(layer).and_then(|idx| item.effects.get(*idx)) else { continue };
+            if effect.effect == TEXT_LAYER {
+                return Some(effect);
+            }
+        }
+    }
+    None
+}
+
+/// Preserve the title being finished before timeline deselection clears its identity. The stored
+/// layer is editor-only context; the next title still copies only the visual fields below.
+pub(crate) fn remember_selected_text_style(s: &mut Session) {
+    let Some(sequence) = s.state.active_sequence else { return };
+    let Some(layer) = selected_text_layer_from_selection(s).cloned() else { return };
+    s.state.last_text_styles.insert(sequence, layer);
+}
+
+fn selected_text_layer(s: &Session) -> Option<&EffectInstance> {
+    if let Some(layer) = selected_text_layer_from_selection(s) {
+        return Some(layer);
+    }
+    let sequence_id = s.state.active_sequence?;
+    if let Some(layer) = s.state.last_text_styles.get(&sequence_id) {
+        return Some(layer);
+    }
+    let sequence = s.active_sequence()?;
+    let playhead = s.playhead();
+    let covering = sequence
+        .video_tracks
+        .iter()
+        .flat_map(|track| &track.items)
+        .filter(|item| item.start <= playhead && playhead < item.end())
+        .filter_map(|item| front_text_layer(item).map(|text| (item.start, text)))
+        .max_by_key(|(start, _)| *start)
+        .map(|(_, text)| text);
+    covering.or_else(|| {
+        sequence
+            .video_tracks
+            .iter()
+            .flat_map(|track| &track.items)
+            .filter(|item| item.end() <= playhead)
+            .filter_map(|item| front_text_layer(item).map(|text| (item.end(), text)))
+            .max_by_key(|(end, _)| *end)
+            .map(|(_, text)| text)
+    })
+}
+
+fn promote_uniform_char_style(from: &EffectInstance, into: &mut EffectInstance) {
+    let Some(runs) = from.layer.as_deref().map(|layer| &layer.runs).filter(|runs| !runs.is_empty()) else { return };
+    let n = graphic::text_chars(from, Tick::ZERO);
+    let styles = range_styles(runs, n, 0, n);
+    let Some(style) = styles.first().filter(|style| styles.iter().all(|other| other == *style)) else { return };
+
+    let mut set = |id: &str, value: Option<ParamValue>| {
+        if let Some(value) = value {
+            into.params.insert(id.into(), Param::new(value));
+        }
+    };
+    let CharStyle {
+        font,
+        font_style,
+        size,
+        fill,
+        stroke,
+        stroke_color,
+        stroke2_color,
+        stroke_width,
+        stroke_type,
+        stroke2,
+        stroke2_width,
+        stroke2_type,
+        faux_bold,
+        faux_italic,
+        underline,
+        strikethrough,
+        tracking,
+        baseline_shift,
+        caps,
+    } = style.clone();
+    set("font", font.map(ParamValue::Text));
+    set("font_style", font_style.map(ParamValue::Text));
+    set("size", size.map(|v| ParamValue::Float(v as f64)));
+    if let Some(fill) = fill {
+        set("fill_color", Some(ParamValue::Color(fill)));
+        set("fill_kind", Some(ParamValue::Choice(0)));
+    }
+    set("stroke", stroke.map(ParamValue::Bool));
+    set("stroke_color", stroke_color.map(ParamValue::Color));
+    set("stroke2_color", stroke2_color.map(ParamValue::Color));
+    set("stroke_width", stroke_width.map(|v| ParamValue::Float(v as f64)));
+    set("stroke_type", stroke_type.map(ParamValue::Choice));
+    set("stroke2", stroke2.map(ParamValue::Bool));
+    set("stroke2_width", stroke2_width.map(|v| ParamValue::Float(v as f64)));
+    set("stroke2_type", stroke2_type.map(ParamValue::Choice));
+    set("faux_bold", faux_bold.map(ParamValue::Bool));
+    set("faux_italic", faux_italic.map(ParamValue::Bool));
+    set("underline", underline.map(ParamValue::Bool));
+    set("strikethrough", strikethrough.map(ParamValue::Bool));
+    set("tracking", tracking.map(|v| ParamValue::Float(v as f64)));
+    set("baseline_shift", baseline_shift.map(|v| ParamValue::Float(v as f64)));
+    set("caps", caps.map(ParamValue::Choice));
+}
+
+/// Copy only fixed visual text settings. Animation belongs to the original title and must never
+/// sneak into a newly-created text layer.
+fn inherit_text_style(from: &EffectInstance, into: &mut EffectInstance) {
+    for id in INHERITED_TEXT_STYLE {
+        if let Some(value) = from.params.get(*id) {
+            let mut value = value.clone();
+            value.keyframes.clear();
+            into.params.insert((*id).into(), value);
+        }
+    }
+    promote_uniform_char_style(from, into);
 }
 
 /// Effect index of graphic layer `layer` (or the selected / frontmost layer) of `clip`.
@@ -1037,7 +1217,11 @@ pub fn commands() -> Vec<CommandSpec> {
                 let text = if gp.smart_quotes { crate::settings::smart_quotes(&text) } else { text };
                 let (w, h) = s.active_sequence().map(|q| (q.settings.width, q.settings.height)).unwrap_or((1920, 1080));
                 let pos = vec2_p(p, "position").unwrap_or(Vec2::new(w as f64 / 2.0, h as f64 / 2.0));
-                let size = f64_p(p, "size").unwrap_or(100.0);
+                // `defaultSize` is the Type tool's frame-height-scaled starting size. It is only a
+                // default, so an inherited title size may replace it. Public callers' explicit
+                // `size` remains an override and is restored after inheritance below.
+                let explicit_size = f64_p(p, "size");
+                let size = explicit_size.or_else(|| f64_p(p, "defaultSize")).unwrap_or(100.0);
                 let vertical = p.get("vertical").and_then(Value::as_bool) == Some(true);
                 let mut layer = if vertical { graphic::new_vertical_text_layer(&text, pos, size) } else { new_text_layer(&text, pos, size) };
                 if let Some(b) = vec2_p(p, "box").filter(|_| !vertical) {
@@ -1048,6 +1232,12 @@ pub fn commands() -> Vec<CommandSpec> {
                 layer.params.insert("ligatures".into(), Param::new(ParamValue::Bool(gp.ligatures)));
                 if !gp.default_font.trim().is_empty() {
                     layer.params.insert("font".into(), Param::new(ParamValue::Text(gp.default_font.trim().into())));
+                }
+                if let Some(previous) = selected_text_layer(s) {
+                    inherit_text_style(previous, &mut layer);
+                }
+                if let Some(size) = explicit_size {
+                    layer.params.insert("size".into(), Param::new(ParamValue::Float(size)));
                 }
                 for (k, id) in [("font", "font"), ("fontStyle", "font_style")] {
                     if let Some(v) = str_p(p, k) {

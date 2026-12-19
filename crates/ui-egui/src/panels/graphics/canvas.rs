@@ -18,6 +18,12 @@ fn frame_to_screen(pic: Rect, frame: (u32, u32)) -> Affine {
     Affine::translate(pic.min.x as f64, pic.min.y as f64).then_apply(&Affine::scale(kx, ky))
 }
 
+/// Screen mapping for a brand-new graphic clip. Unlike `canvas_target`, this deliberately does
+/// not inherit a selected graphic clip's Motion transform or add a layer to that clip.
+pub(super) fn sequence_canvas(pic: Rect, frame: (u32, u32)) -> Affine {
+    frame_to_screen(pic, frame)
+}
+
 /// Layers of the graphic clips visible at the playhead, front-most first, mapped onto `pic`. A
 /// layer whose visibility is off is not in the picture, so it has no box and cannot be clicked
 /// either.

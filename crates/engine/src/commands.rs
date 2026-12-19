@@ -2447,6 +2447,7 @@ fn build() -> Vec<CommandSpec> {
             Ok(json!({"selected": s.state.selection.len()}))
         }),
         cmd!("edit.deselectAll", "Deselect All", ["Edit"], Some("Cmd+Shift+A"), "{}", always, |s, _| {
+            crate::graphics::remember_selected_text_style(s);
             s.state.selection.clear();
             s.state.caption_selection.clear();
             s.state.gap_selection = None;
@@ -2823,6 +2824,7 @@ fn build() -> Vec<CommandSpec> {
         cmd!("sequence.open", "Open in Timeline", [], None, r#"{"item":id}"#, always, |s, p| {
             let id = item_p(p, "item").ok_or_else(|| bad("sequence.open", "need `item`"))?;
             s.project.sequence(id).ok_or_else(|| bad("sequence.open", "not a sequence"))?;
+            crate::graphics::remember_selected_text_style(s);
             s.state.active_sequence = Some(id);
             if !s.state.open_sequences.contains(&id) {
                 s.state.open_sequences.push(id);
@@ -2847,6 +2849,7 @@ fn build() -> Vec<CommandSpec> {
             let closed = s.state.open_sequences.len().saturating_sub(1);
             s.state.open_sequences = vec![id];
             if s.state.active_sequence != Some(id) {
+                crate::graphics::remember_selected_text_style(s);
                 s.state.active_sequence = Some(id);
                 s.state.selection.clear();
                 s.events.push(crate::Event::OpenSequence(id));
