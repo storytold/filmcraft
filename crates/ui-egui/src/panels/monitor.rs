@@ -8,10 +8,10 @@
 //! that is dragged instead of waiting for the mouse to rest.
 
 use craft::theme::TypeRole;
-use craft_ui::contract::{Props as _, Show as _, ShowContainer as _};
+use craft_ui::contract::{Politeness, Props as _, Show as _, ShowContainer as _, announce};
 use craft_ui::display::{Shade, Text};
 use craft_ui::layout_components::Stack;
-use egui::{Rect, pos2, vec2};
+use egui::{Color32, Rect, Sense, pos2, vec2};
 use filmcraft_project::ItemKind;
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 use serde_json::json;
@@ -306,6 +306,9 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
     let mut hosted = None;
     let mut background = false;
     let mut source_double_click = false;
+    // The picture as this pass paints it, inside the canvas body (the rulers left out): where the
+    // Marker Notes plates go.
+    let mut painted_picture = None;
     let output = canvas
         .show_at(ui, area, |ui, body| {
             if !reference && !cinema && mv.show_guides {
@@ -380,6 +383,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                 raster = raster.checkerboard(Checker::new());
             }
             raster.show_at(ui, body.rect);
+            painted_picture = picture_rect.map(|rect| rect.intersect(body.rect));
             for (rect, id) in path_keys {
                 crate::automation::access_region(ui, &id, rect, "motion path keyframe");
             }
@@ -443,10 +447,230 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
             saved.zoom = (!held.is_fit()).then_some(held.device_zoom() as f32);
             saved.pan = [pan.x, pan.y];
         }
+        let picture = painted_picture.unwrap_or_else(|| Rect::from_points(&held.view().quad(doc)).intersect(area));
+        marker_notes(app, ui, which, mv, picture);
     }
     if armed {
         app.eyedropper.focus = false;
         crate::panels::eyedropper::finish(app);
+    }
+}
+
+/// Coincident markers looked at for Marker Notes: every one whose plate fits is shown; the bound
+/// only limits the work for a damaged project with very many markers on one frame.
+const MARKER_NOTES_SCAN: usize = 64;
+
+/// Whether the frame `frame` is on the marker `m`: its own frame, or any frame of a range marker.
+fn on_marker(m: &filmcraft_project::Marker, frame: i64, rate: filmcraft_time::FrameRate) -> bool {
+    on_span(m.start, m.duration, frame, rate)
+}
+
+/// Whether the frame `frame` is on a marker at `start` lasting `duration`: the frame of `start`,
+/// and for a range every frame up to the one holding its last tick. A range ending inside a frame
+/// takes that frame in; one ending on a frame boundary does not take in the frame that starts there.
+fn on_span(start: Tick, duration: Tick, frame: i64, rate: filmcraft_time::FrameRate) -> bool {
+    let first = rate.frame_at(start);
+    let last = if duration > Tick::ZERO { rate.frame_at(Tick(start.0.saturating_add(duration.0).saturating_sub(1))).max(first) } else { first };
+    (first..=last).contains(&frame)
+}
+
+/// A marker under the parked Program playhead with a name or notes to show.
+struct MarkerNote {
+    id: u64,
+    name: String,
+    comment: String,
+    colour: Color32,
+}
+
+impl MarkerNote {
+    /// The note as a screen reader reads it: its name and notes.
+    fn label(&self) -> String {
+        match (self.name.is_empty(), self.comment.is_empty()) {
+            (false, false) => format!("{}: {}", self.name, self.comment),
+            (false, true) => self.name.clone(),
+            _ => self.comment.clone(),
+        }
+    }
+}
+
+/// Marker Notes: while the Program playhead is parked on sequence markers, their names and notes
+/// are written over the bottom of the visible picture `area`, each with its marker's colour.
+/// Monitor display only: nothing is rendered into the sequence or an export. The plates appear
+/// away from keyboard focus, so landing on markers is announced politely, once. The announcement
+/// reads every note under the playhead, also one the picture has no room for, so a resized
+/// monitor that fits more or fewer plates announces nothing. The notes are announced again when
+/// they change: the playhead lands on other markers, a note is edited, playback stops on them,
+/// Marker Notes is turned back on, or the picture returns after the app hid it (see
+/// [`announced_marker_notes`]).
+fn marker_notes(app: &FilmcraftApp, ui: &mut egui::Ui, which: Which, mv: &crate::state::MonitorView, area: Rect) {
+    if which != Which::Program {
+        return;
+    }
+    let notes = marker_notes_under_playhead(app, mv);
+    marker_note_plates(ui, area, &notes);
+    let shown: Vec<(u64, String)> = notes.iter().map(|note| (note.id, note.label())).collect();
+    let ctx = ui.ctx();
+    let (viewport, pass) = (ctx.viewport_id(), ctx.cumulative_pass_nr());
+    let previous = announced_marker_notes(ctx, viewport, pass);
+    if let Some(text) = marker_notes_announcement(&previous, &shown) {
+        announce(ctx, text, Politeness::Polite);
+    }
+    ctx.data_mut(|d| d.insert_temp(marker_notes_key(), AnnouncedNotes { viewport, pass, notes: shown }));
+}
+
+/// The Marker Notes last announced (marker id and text, in marker order), and the window and pass
+/// of the Program picture that last looked at them.
+#[derive(Clone)]
+struct AnnouncedNotes {
+    viewport: egui::ViewportId,
+    pass: u64,
+    notes: Vec<(u64, String)>,
+}
+
+/// Where the Program monitor keeps the Marker Notes it last announced.
+fn marker_notes_key() -> egui::Id {
+    egui::Id::unique("filmcraft.programMarkerNotesAnnounced")
+}
+
+/// The Marker Notes announced as of the pass before `pass` of the window `viewport`, or none when
+/// the Program picture was not painted in that pass. Every way the app hides the picture skips its
+/// paint in the passes it is hidden (Cinema, the multicam grid without its preview, the Trim or
+/// Slip Monitor in its place, its tab hidden or closed, no sequence open), so the notes are
+/// announced again when it returns. Moving the Program panel to another window counts as its
+/// return, as passes are counted per window. A window the system minimizes or covers keeps its
+/// passes going or runs none, so its notes are not announced again.
+fn announced_marker_notes(ctx: &egui::Context, viewport: egui::ViewportId, pass: u64) -> Vec<(u64, String)> {
+    ctx.data(|d| d.get_temp::<AnnouncedNotes>(marker_notes_key()))
+        .filter(|last| last.viewport == viewport && (last.pass == pass || last.pass.saturating_add(1) == pass))
+        .map(|last| last.notes)
+        .unwrap_or_default()
+}
+
+/// What Marker Notes announces when the notes under the playhead change from `previous` to `shown`
+/// (marker id and text, in marker order): the new notes' text, one sentence each, or nothing when
+/// they are unchanged (so a parked playhead is announced once, not on every paint) or when there
+/// are none.
+fn marker_notes_announcement(previous: &[(u64, String)], shown: &[(u64, String)]) -> Option<String> {
+    if shown.is_empty() || previous == shown {
+        return None;
+    }
+    let mut text = String::new();
+    for (_, note) in shown {
+        if !text.is_empty() {
+            // a note that ends its own sentence is not given a second full stop
+            if !text.ends_with(['.', '!', '?', '…', '。', '！', '？']) {
+                text.push('.');
+            }
+            text.push(' ');
+        }
+        text.push_str(note);
+    }
+    Some(text)
+}
+
+/// The markers under the parked Program playhead with a name or notes to show, in marker order;
+/// none while Marker Notes is off or the Program plays.
+fn marker_notes_under_playhead(app: &FilmcraftApp, mv: &crate::state::MonitorView) -> Vec<MarkerNote> {
+    if !mv.marker_notes || app.program_playing() {
+        return Vec::new();
+    }
+    let Some(q) = app.session.active_sequence() else { return Vec::new() };
+    let rate = q.settings.frame_rate;
+    let frame = rate.frame_at(app.session.playhead());
+    let labels = &app.session.prefs.labels;
+    q.markers
+        .iter()
+        .filter(|m| on_marker(m, frame, rate) && !(m.name.trim().is_empty() && m.comment.trim().is_empty()))
+        .take(MARKER_NOTES_SCAN)
+        .map(|m| {
+            let c = m.custom_color.map_or_else(|| labels.rgb(m.color), |c| c.0);
+            MarkerNote { id: m.id.0, name: m.name.trim().to_owned(), comment: m.comment.trim().to_owned(), colour: Color32::from_rgb(c[0], c[1], c[2]) }
+        })
+        .collect()
+}
+
+/// Draws the plates of `notes` over the bottom of `area`, stacked in marker order with the last
+/// one lowest. The earliest notes keep their place when the room runs out; a plate too tall for
+/// the room left is left out and the shorter ones after it may still fit. Each plate is one
+/// accessibility node, a Label keyed `program.markerNotes.<marker id>`, in marker order.
+fn marker_note_plates(ui: &mut egui::Ui, area: Rect, notes: &[MarkerNote]) {
+    if notes.is_empty() || area.width() < 80.0 || area.height() < 60.0 {
+        return;
+    }
+    // Over the picture, not the panel: a dark plate keeps white text readable on any frame, in every theme.
+    let size = (area.height() * 0.04).clamp(11.0, 22.0);
+    let pad = (size * 0.6).round();
+    let width = (area.width() * 0.8).min(size * 40.0);
+    let wrap = width - 2.0 * pad - 4.0;
+    let spacing = (pad * 0.5).round();
+    let painter = ui.painter().clone();
+    let lowest = area.max.y - (area.height() * 0.06).max(pad);
+    let galley_of = |text: &str, font: egui::FontId, rows: usize| {
+        let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, Color32::WHITE, wrap);
+        job.wrap.max_rows = rows;
+        painter.layout_job(job)
+    };
+    // the plates that fit, in marker order: the note, its title and body, the gap between them, and the plate's size
+    let mut room = lowest - area.min.y;
+    let mut fitted = Vec::new();
+    for note in notes {
+        if room <= 2.0 * pad {
+            // not even an empty plate fits
+            break;
+        }
+        let title =
+            (!note.name.is_empty()).then(|| galley_of(&note.name, egui::FontId::new(size, egui::FontFamily::Name(craft::ui::fonts::SEMIBOLD.into())), 1));
+        let body = (!note.comment.is_empty()).then(|| galley_of(&note.comment, egui::FontId::proportional(size * 0.85), 3));
+        let gap = if title.is_some() && body.is_some() { (size * 0.25).round() } else { 0.0 };
+        let text_w = title.iter().chain(body.iter()).map(|g| g.size().x).fold(0.0, f32::max);
+        let text_h = title.as_ref().map_or(0.0, |g| g.size().y) + gap + body.as_ref().map_or(0.0, |g| g.size().y);
+        let plate = vec2((text_w + 2.0 * pad + 4.0).min(width), text_h + 2.0 * pad);
+        if plate.y > room {
+            // too tall for the room left: a shorter plate after it may still fit
+            continue;
+        }
+        room -= plate.y + spacing;
+        fitted.push((note, title, body, gap, plate));
+    }
+    // stacked upwards from the lowest, the last note at the bottom
+    let mut bottom = lowest;
+    let mut rects = vec![Rect::NOTHING; fitted.len()];
+    for (rect, (_, _, _, _, plate)) in rects.iter_mut().zip(&fitted).rev() {
+        *rect = Rect::from_min_max(pos2(area.center().x - plate.x / 2.0, bottom - plate.y), pos2(area.center().x + plate.x / 2.0, bottom));
+        bottom = rect.min.y - spacing;
+    }
+    for ((note, title, body, gap, _), plate) in fitted.into_iter().zip(rects) {
+        painter.rect_filled(plate, 3.0, Color32::from_black_alpha(185));
+        // the bar follows the plate's rounded left corners
+        let bar = egui::CornerRadius { nw: 3, sw: 3, ne: 0, se: 0 };
+        painter.rect_filled(Rect::from_min_size(plate.min, vec2(4.0, plate.height())), bar, note.colour);
+        let x = plate.min.x + 4.0 + pad;
+        let mut y = plate.min.y + pad;
+        if let Some(g) = title {
+            let h = g.size().y;
+            painter.galley(pos2(x, y), g, Color32::WHITE);
+            y += h + gap;
+        }
+        if let Some(g) = body {
+            painter.galley(pos2(x, y), g, Color32::WHITE);
+        }
+        // One accessibility node per plate: static text, named by label and by value as AccessKit
+        // reads a Label (and as egui and craft name theirs), keyed for automation.
+        let response = ui.interact(plate, ui.scope_id().with(("program-marker-notes", note.id)), Sense::hover());
+        let label = note.label();
+        let key = format!("program.markerNotes.{}", note.id);
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_role(egui::accesskit::Role::Label);
+            node.set_label(label.clone());
+            node.set_value(label);
+            node.set_author_id(key);
+            node.set_bounds(egui::accesskit::Rect {
+                x0: f64::from(plate.min.x),
+                y0: f64::from(plate.min.y),
+                x1: f64::from(plate.max.x),
+                y1: f64::from(plate.max.y),
+            });
+        });
     }
 }
 
@@ -495,6 +719,7 @@ fn shown_view(saved: &crate::state::MonitorView, cinema: bool) -> crate::state::
         mv.safe_margins = false;
         mv.center_grid = false;
         mv.transparency_grid = false;
+        mv.marker_notes = false;
         mv.zoom = None;
         mv.show_rulers = false;
     }
@@ -846,4 +1071,57 @@ pub fn quantize_scale(s: f32) -> f32 {
 pub fn fit(area: Rect, w: f32, h: f32) -> Rect {
     let s = (area.width() / w).min(area.height() / h);
     Rect::from_center_size(area.center(), vec2(w * s, h * s))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AnnouncedNotes, Tick, announced_marker_notes, marker_notes_announcement, marker_notes_key, on_span};
+    use filmcraft_time::FrameRate;
+
+    /// A range marker 1.5 frames long covers its first two frames; one exactly a frame long, only
+    /// its first; a point marker, only its own.
+    #[test]
+    fn a_range_marker_covers_the_frame_its_end_falls_in() {
+        let rate = FrameRate { num: 24, den: 1 };
+        let one = rate.tick_of(1);
+        let half = Tick(one.0 + one.0 / 2);
+        assert!(on_span(Tick::ZERO, half, 0, rate) && on_span(Tick::ZERO, half, 1, rate) && !on_span(Tick::ZERO, half, 2, rate));
+        assert!(on_span(Tick::ZERO, one, 0, rate) && !on_span(Tick::ZERO, one, 1, rate));
+        assert!(on_span(one, Tick::ZERO, 1, rate) && !on_span(one, Tick::ZERO, 2, rate));
+    }
+
+    /// Landing on markers announces their notes once; staying on them, or leaving them, does not;
+    /// landing on a different set announces again, one sentence per note.
+    #[test]
+    fn marker_notes_are_announced_when_the_shown_set_changes() {
+        let a = vec![(1, "Intro: check the logo".to_owned())];
+        let ab = vec![(1, "Intro: check the logo".to_owned()), (2, "Fix colour".to_owned())];
+        let landed = marker_notes_announcement(&[], &a);
+        assert!(landed.as_deref().is_some_and(|t| t.contains("check the logo")));
+        assert_eq!(marker_notes_announcement(&a, &a), None);
+        assert_eq!(marker_notes_announcement(&a, &[]), None);
+        let more = marker_notes_announcement(&a, &ab);
+        assert!(more.as_deref().is_some_and(|t| t.contains("check the logo") && t.contains("Fix colour")));
+        // one sentence per note, without a second full stop after a note that ends its own
+        let ended = vec![(1, "Fix colour.".to_owned()), (2, "Trim".to_owned()), (3, "Why?".to_owned()), (4, "Done".to_owned())];
+        assert_eq!(marker_notes_announcement(&[], &ended).as_deref(), Some("Fix colour. Trim. Why? Done"));
+    }
+
+    /// What was announced holds only while the Program picture is painted pass after pass: a pass
+    /// without its paint (the picture hidden in any way) forgets it, as does another window.
+    #[test]
+    fn marker_notes_announced_hold_only_while_the_picture_is_painted_every_pass() {
+        let ctx = egui::Context::default();
+        let main = egui::ViewportId::ROOT;
+        let a = vec![(1, "Intro: check the logo".to_owned())];
+        ctx.data_mut(|d| d.insert_temp(marker_notes_key(), AnnouncedNotes { viewport: main, pass: 10, notes: a.clone() }));
+        // the same pass (painted twice) and the next one remember it: no announcement
+        assert_eq!(announced_marker_notes(&ctx, main, 10), a);
+        assert_eq!(marker_notes_announcement(&announced_marker_notes(&ctx, main, 11), &a), None);
+        // a pass without the paint (the picture hidden) forgets it: the same notes are announced again
+        assert!(announced_marker_notes(&ctx, main, 12).is_empty());
+        assert!(marker_notes_announcement(&announced_marker_notes(&ctx, main, 12), &a).is_some());
+        // another window counts its own passes
+        assert!(announced_marker_notes(&ctx, egui::ViewportId::from_hash_of("floating"), 11).is_empty());
+    }
 }
