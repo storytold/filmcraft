@@ -4526,7 +4526,7 @@ fn build() -> Vec<CommandSpec> {
         query!(
             "effects.list",
             "List Effects",
-            r#"{"kind":"Video"|"Audio"|"VideoTransition"|"AudioTransition"?,"folder":"Video Transitions/Wipe"?,"detail":bool?}"#,
+            r#"{"kind":"Video"|"Audio"|"VideoTransition"|"AudioTransition"?,"folder":"Video Transitions/Wipe"?,"search":str?,"detail":bool?}"#,
             |_, p| Ok(list_effects(p))
         ),
         query!("history.list", "List History", "{}", |s, _| Ok(
@@ -5283,15 +5283,17 @@ fn nest(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// `effects.list`: every effect definition with its Effects-panel folder (optionally filtered by
-/// kind or folder prefix); `detail` adds each parameter's label, type, default and choices.
+/// kind, folder prefix, or a case-insensitive name/id substring). `detail` adds parameter info.
 fn list_effects(p: &Value) -> Value {
     let kind = str_p(p, "kind");
     let folder = str_p(p, "folder");
+    let search = str_p(p, "search").map(str::trim).filter(|s| !s.is_empty()).map(str::to_lowercase);
     let detail = p.get("detail").and_then(Value::as_bool).unwrap_or(false);
     let out = filmcraft_project::effect_defs()
         .iter()
         .filter(|d| kind.is_none_or(|k| format!("{:?}", d.kind).eq_ignore_ascii_case(k)))
         .filter(|d| folder.is_none_or(|f| d.category.join("/").starts_with(f)))
+        .filter(|d| search.as_ref().is_none_or(|q| d.id.to_lowercase().contains(q) || d.name.to_lowercase().contains(q)))
         .map(|d| {
             let mut v = json!({
                 "id": d.id,
