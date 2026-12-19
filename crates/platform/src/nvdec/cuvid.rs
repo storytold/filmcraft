@@ -21,7 +21,7 @@ mod vulkan_probe;
 const MAX_SURFACES: u32 = 64;
 const MAX_FRAME_BYTES: usize = 256 * 1024 * 1024;
 const MAX_PACKET_BYTES: usize = 64 * 1024 * 1024;
-const MAX_READY_BYTES: usize = 512 * 1024 * 1024;
+pub(super) const MAX_READY_BYTES: usize = 512 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 struct Api {
@@ -209,10 +209,7 @@ impl State {
     fn map_picture(&mut self, info: &CUVIDPARSERDISPINFO) -> Result<(), String> {
         // Both resident and CPU-backed pictures occupy this queue. Check its budget before
         // mapping or copying, regardless of which output path is available for this picture.
-        let picture_bytes = (self.coded.0 as usize)
-            .checked_mul(self.coded.1 as usize)
-            .and_then(|n| n.checked_mul(if self.geometry.bits == 10 { 3 } else { 2 }))
-            .ok_or("NVDEC output size overflows")?;
+        let picture_bytes = picture_bytes(self.coded, self.geometry.bits)?;
         if self.ready.len() >= MAX_SURFACES as usize
             || self.ready.len().checked_add(1).and_then(|n| n.checked_mul(picture_bytes)).is_none_or(|n| n > MAX_READY_BYTES)
         {
@@ -258,6 +255,13 @@ impl State {
         to_frame(&Biplanar { luma, chroma, stride: pitch as usize, chroma_stride: pitch as usize, rows: self.coded.1 as usize }, &self.geometry)
     }
 }
+pub(super) fn picture_bytes(coded: (u32, u32), bits: u32) -> Result<usize, String> {
+    (coded.0 as usize)
+        .checked_mul(coded.1 as usize)
+        .and_then(|n| n.checked_mul(if bits == 10 { 3 } else { 2 }))
+        .ok_or_else(|| "NVDEC output size overflows".into())
+}
+
 pub(super) fn mapped_layout(coded: (u32, u32), bits: u32, pitch: u32) -> Result<(usize, usize), String> {
     let row_bytes = coded.0.checked_mul(if bits == 10 { 2 } else { 1 }).ok_or("NVDEC row size overflows")?;
     if pitch < row_bytes || pitch == 0 || coded.1 == 0 || !coded.1.is_multiple_of(2) || !matches!(bits, 8 | 10) {
@@ -477,11 +481,20 @@ impl Session {
         }
         Ok(std::mem::take(&mut state.ready))
     }
-    pub fn feed(&mut self, annex_b: &[u8], pts: i64) -> Result<Vec<(i64, VideoFrame)>, String> {
-        if annex_b.is_empty() || annex_b.len() > MAX_PACKET_BYTES {
+    pub fn set_color(&mut self, color: filmcraft_color::ColorInfo) {
+        self.state().geometry.color = color;
+    }
+
+    pub(super) fn picture_bytes(&mut self) -> Result<usize, String> {
+        let state = self.state();
+        picture_bytes(state.coded, state.geometry.bits)
+    }
+
+    pub fn feed(&mut self, access_unit: &[u8], pts: i64) -> Result<Vec<(i64, VideoFrame)>, String> {
+        if access_unit.is_empty() || access_unit.len() > MAX_PACKET_BYTES {
             return Err("NVDEC access unit is empty or too large".into());
         }
-        let result = self.parse(annex_b, pts, CUVID_PKT_TIMESTAMP | CUVID_PKT_ENDOFPICTURE);
+        let result = self.parse(access_unit, pts, CUVID_PKT_TIMESTAMP | CUVID_PKT_ENDOFPICTURE);
         if let Err(error) = &result {
             self.state().error.get_or_insert_with(|| error.clone());
         }

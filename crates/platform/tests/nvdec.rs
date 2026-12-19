@@ -1,14 +1,14 @@
 //! NVDEC decoding against our software decoders (Linux, NVIDIA's driver): every picture of the
-//! shared H.264 High, HEVC Main (open GOP) and Main 10 fixtures, of a VP8 fixture and of 1080p
-//! streams must be identical (bit-exact planes, colour, pixel aspect, pts and presentation
-//! order), also after `reset` + reseek; a forced mid-stream failure and a later VP8 keyframe of
-//! another size must continue in software with the software decoder's exact output; what the
-//! hardware path does not take is declined; damaged samples give errors or fall back, never
-//! crash or hang. Skips without ffmpeg (fixture generator) or without an NVIDIA GPU; with
-//! `FILMCRAFT_REQUIRE_NVDEC=1` (and `FILMCRAFT_REQUIRE_ORACLES=1`, so a missing ffmpeg fails
-//! too) a missing NVDEC decoder fails instead of skipping, so a named hardware run cannot pass
-//! without exercising the hardware path. Its own
-//! test binary: one test turns the process-wide Hardware decoding switch off and on.
+//! shared H.264 High, HEVC Main (open GOP) and Main 10 fixtures, of 1080p streams, of a VP8
+//! fixture and of VP9 / AV1 files (8- and 10-bit) must be identical (bit-exact planes, colour,
+//! pixel aspect, pts and presentation order), also after `reset` + reseek; a forced mid-stream
+//! failure and a later VP8 keyframe of another size must continue in software with the software
+//! decoder's exact output; what the hardware path does not take is declined; damaged samples give
+//! errors or fall back, never crash or hang. Skips without ffmpeg (fixture generator) or without
+//! an NVIDIA GPU; with `FILMCRAFT_REQUIRE_NVDEC=1` (and `FILMCRAFT_REQUIRE_ORACLES=1`, so a
+//! missing ffmpeg fails too) a missing NVDEC decoder fails instead of skipping, so a named
+//! hardware run cannot pass without exercising the hardware path. Its own test binary: one test
+//! turns the process-wide Hardware decoding switch off and on.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
 #[path = "it/common/mod.rs"]
@@ -37,6 +37,12 @@ fn hardware(s: &Stream) -> Option<Box<dyn VideoDecoder>> {
             if require_hardware() {
                 panic!("FILMCRAFT_REQUIRE_NVDEC is set but no NVDEC hardware decoder for {}", s.entry.codec.name());
             }
+            // A stream the NVDEC decoder itself takes must not be lost by the factory's routing:
+            // that is a regression, not a machine without hardware. (The Hardware decoding
+            // switch is process-wide and another test may be turning it off.)
+            if filmcraft_codecs::hw::hardware_decoding() && stream_info(&s.entry).is_some_and(|info| NvDecoder::new(info).is_ok()) {
+                panic!("routing regression: NvDecoder takes {} but nvdec_factory returned None", s.entry.codec.name());
+            }
             eprintln!("SKIPPED: no NVDEC hardware decoder for {}", s.entry.codec.name());
             None
         }
@@ -47,7 +53,44 @@ fn software(s: &Stream) -> Box<dyn VideoDecoder> {
     filmcraft_codecs::software_video_decoder(&s.entry).unwrap()
 }
 
-/// The NVDEC stream description of `entry`: NAL for H.264 / HEVC, frame-coded (VP8) otherwise.
+/// VP9 and AV1 fixtures at 640x360: 8-bit and 10-bit (the P016 readback) for each codec. An ffmpeg
+/// without the encoder reports a skip (`FILMCRAFT_REQUIRE_ORACLES=1` makes it a failure); an
+/// encoder that is there but fails is an error, never a silently missing stream.
+fn frame_fixtures(ff: &std::path::Path) -> Vec<(String, Stream)> {
+    let src = "testsrc2=s=640x360:r=24:d=2,noise=alls=12:allf=t";
+    let cases: [(&str, &str, &[&str]); 4] = [
+        ("nv_vp9_420p.mp4", "libvpx-vp9", &["-row-mt", "1", "-b:v", "0", "-crf", "32", "-g", "24", "-pix_fmt", "yuv420p"]),
+        ("nv_vp9_p2_10bit.mp4", "libvpx-vp9", &["-row-mt", "1", "-b:v", "0", "-crf", "32", "-g", "24", "-profile:v", "2", "-pix_fmt", "yuv420p10le"]),
+        ("nv_av1_main.mp4", "libaom-av1", &["-cpu-used", "8", "-row-mt", "1", "-b:v", "0", "-crf", "35", "-g", "24", "-pix_fmt", "yuv420p"]),
+        ("nv_av1_main10.mp4", "libaom-av1", &["-cpu-used", "8", "-row-mt", "1", "-b:v", "0", "-crf", "35", "-g", "24", "-pix_fmt", "yuv420p10le"]),
+    ];
+    let mut out = Vec::new();
+    for (name, encoder, enc) in cases {
+        if !filmcraft_testkit::ffmpeg_has_encoder(ff, encoder) {
+            filmcraft_testkit::skip("NVDEC VP9/AV1 fixtures", &format!("ffmpeg has no {encoder} encoder"));
+            continue;
+        }
+        let args: Vec<&str> = ["-f", "lavfi", "-i", src, "-c:v", encoder].into_iter().chain(enc.iter().copied()).collect();
+        let Some(path) = fixture(ff, name, &args) else { panic!("{name}: ffmpeg failed to encode the fixture") };
+        out.push((name.to_string(), read_stream(&path)));
+    }
+    // A frame-coded stream that could have been made must be in the list: the VP9 / AV1 paths are
+    // the point of this test, and it must not pass with none of them.
+    for (encoder, prefix) in [("libvpx-vp9", "nv_vp9"), ("libaom-av1", "nv_av1")] {
+        assert!(
+            !filmcraft_testkit::ffmpeg_has_encoder(ff, encoder) || out.iter().any(|(name, _)| name.starts_with(prefix)),
+            "{prefix}: {encoder} is available but no fixture was produced"
+        );
+    }
+    out
+}
+
+/// The 640x360 fixtures (the 1080p ones are slower to fuzz).
+const SMALL_FIXTURES: &[&str] =
+    &["h264_high.mp4", "hevc_main.mp4", "hevc_main10.mp4", "nv_vp8.ivf", "nv_vp9_420p.mp4", "nv_vp9_p2_10bit.mp4", "nv_av1_main.mp4", "nv_av1_main10.mp4"];
+
+/// The NVDEC stream description of `entry`: NAL for H.264 / HEVC, frame-coded (VP8 / VP9 / AV1)
+/// otherwise.
 fn stream_info(entry: &filmcraft_isobmff::SampleEntry) -> Option<StreamInfo> {
     match NalStreamInfo::from_entry(entry) {
         Some(Ok(info)) => Some(StreamInfo::Nal(info)),
@@ -122,6 +165,8 @@ fn vp8_stream(name: &str, ivf: &[u8]) -> Stream {
 fn streams(ff: &std::path::Path) -> Vec<(String, Stream)> {
     let mut out: Vec<_> =
         ["h264_high.mp4", "hevc_main.mp4", "hevc_main10.mp4"].iter().filter_map(|n| Some((n.to_string(), read_stream(&named(ff, n)?)))).collect();
+    // VP9 and AV1: real MP4 files that go through the frame model (`vpcC` / `av1C`).
+    out.extend(frame_fixtures(ff));
     out.push(("nv_vp8.ivf".to_string(), vp8_fixture(ff, "nv_vp8.ivf", "testsrc2=s=640x360:r=24:d=3,noise=alls=12:allf=t")));
     let src = "testsrc2=s=1920x1080:r=24:d=2,noise=alls=12:allf=t";
     let gop = "bframes=3:b-pyramid=normal:keyint=24:min-keyint=24:scenecut=0:ref=4";
@@ -157,17 +202,17 @@ fn bit_exact_with_the_software_decoder() {
         // (open GOP) the pictures shown before it are concealed differently: only those from the
         // seek point on must match. (HEVC drops such pictures, RASL, in both decoders; a VP8
         // keyframe is an exact restart point, so nothing is retained away for it.)
-        let nal = match NalStreamInfo::from_entry(&s.entry) {
-            Some(Ok(info)) => Some(info),
-            _ => None,
-        };
+        let info = stream_info(&s.entry).unwrap();
         for k in (1..s.samples.len()).filter(|&i| s.sync[i]).rev() {
             let end = (k + 17).min(s.samples.len());
             hw.reset();
             sw.reset();
             let mut a = decode_all(hw.as_mut(), &s.samples[k..end]);
             let mut b = decode_all(sw.as_mut(), &s.samples[k..end]);
-            if nal.as_ref().is_some_and(|info| info.codec == NalCodec::H264 && !info.nal_types(&s.samples[k].0).contains(&5)) {
+            if let StreamInfo::Nal(nal) = &info
+                && nal.codec == NalCodec::H264
+                && !nal.nal_types(&s.samples[k].0).contains(&5)
+            {
                 let start = s.samples[k].1;
                 a.retain(|f| f.pts >= start);
                 b.retain(|f| f.pts >= start);
@@ -298,20 +343,20 @@ fn declines_what_the_hardware_path_does_not_take() {
 #[test]
 fn damaged_samples_never_crash_or_hang() {
     let ff = filmcraft_testkit::require_ffmpeg!();
-    // the small fixtures only: the shared three and the VP8 one, not the 1080p streams
-    for (name, s) in streams(&ff).into_iter().filter(|(name, _)| !name.contains("1080")) {
+    for (name, s) in streams(&ff).into_iter().filter(|(name, _)| SMALL_FIXTURES.contains(&name.as_str())) {
         if hardware(&s).is_none() {
             continue;
         }
+        let info = stream_info(&s.entry).unwrap();
         for seed in 1..=8u64 {
-            let (samples, entry) = (s.samples.clone(), s.entry.clone());
+            let (samples, entry, info) = (s.samples.clone(), s.entry.clone(), info.clone());
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
                 let r = std::panic::catch_unwind(move || {
                     let mut seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
                     // through the hybrid, and straight into the hardware decoder (no fallback)
                     let mut d = filmcraft_platform::nvdec_factory(&entry).unwrap().unwrap();
-                    let mut raw = NvDecoder::new(stream_info(&entry).unwrap()).unwrap();
+                    let mut raw = NvDecoder::new(info).unwrap();
                     for (i, (smp, pts)) in samples.iter().enumerate().take(40) {
                         let mut m = smp.clone();
                         match xorshift(&mut seed) % 4 {
