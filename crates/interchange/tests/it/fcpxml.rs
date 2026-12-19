@@ -307,6 +307,33 @@ fn standalone_video_stills_keep_timing_paths_and_transitions() {
     assert_eq!((seq.markers[0].name.as_str(), seq.markers[0].start), ("Slide marker", rate.tick_of(30)));
 }
 
+/// Radial Blur and Zoom Blur name both a transition and a video effect. A transition of that name
+/// imports as the transition, not as Cross Dissolve with a warning.
+#[test]
+fn transitions_that_share_a_name_with_a_video_effect_import_as_transitions() {
+    for (name, id) in [("Radial Blur", "radial_blur"), ("Zoom Blur", "zoom_blur")] {
+        let xml = format!(
+            r#"<fcpxml version="1.11"><resources>
+      <format id="f" frameDuration="1/30s" width="1920" height="1080"/>
+      <asset id="a" name="Slide A" start="0s" duration="0s" hasVideo="1" format="f">
+        <media-rep kind="original-media" src="slide-a.jpg"/>
+      </asset>
+      <asset id="b" name="Slide B" start="0s" duration="0s" hasVideo="1" format="f">
+        <media-rep kind="original-media" src="slide-b.jpg"/>
+      </asset>
+    </resources><project name="Slideshow"><sequence format="f" tcStart="0s"><spine>
+      <video ref="a" name="First slide" offset="0s" start="3600s" duration="10s"/>
+      <transition name="{name}" offset="19/2s" duration="1s"/>
+      <video ref="b" name="Second slide" offset="10s" start="3600s" duration="10s"/>
+    </spine></sequence></project></fcpxml>"#
+        );
+        let (imp, report) = import(xml.as_bytes(), Format::Fcpxml, Some("/Slides")).unwrap();
+        assert!(!report.has_warnings(), "{name}: {report}");
+        let seq = imp.project.sequence(only_seq(&imp)).unwrap();
+        assert_eq!(seq.video_tracks[0].transitions[0].effect.effect, id, "{name}");
+    }
+}
+
 /// A video element selects only picture from an AV asset, including on connected lanes.
 #[test]
 fn standalone_video_uses_only_video_and_preserves_connected_placement() {

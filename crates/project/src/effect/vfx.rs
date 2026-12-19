@@ -27,6 +27,8 @@ pub const FRAME_LAYOUTS: &[&str] = &["Monoscopic", "Stereoscopic - Over/Under", 
 /// Easing for the animated Transform presets (Grow, Shrink, Move, Spin).
 pub const EASINGS: &[&str] = &["Linear", "Ease In", "Ease Out", "Ease In and Out"];
 pub const ECHO_OPERATORS: &[&str] = &["Add", "Maximum", "Minimum", "Screen", "Composite In Back", "Composite In Front", "Blend"];
+/// Radial Blur: Spin smears along circles round the centre, Zoom along lines towards it.
+pub const RADIAL_BLUR_TYPES: &[&str] = &["Spin", "Zoom"];
 pub const SIMPLE_BLEND: &[&str] = &["Normal", "Add", "Screen", "Multiply", "Overlay"];
 
 /// Color, longitude and latitude IDs in point order. Inactive points retain their keys.
@@ -305,6 +307,13 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 b("show", "Show Focus Area", false),
             ],
         ),
+        video(
+            "radial_blur_effect",
+            "Radial Blur",
+            BLUR,
+            vec![pct("amount", "Amount", 10.0), pt("center", "Center", f64::NAN, f64::NAN), ch("type", "Type", RADIAL_BLUR_TYPES, 0)],
+        ),
+        video("zoom_blur_effect", "Zoom Blur", BLUR, vec![pct("amount", "Amount", 10.0), pt("center", "Center", f64::NAN, f64::NAN)]),
         video("reduce_interlace_flicker", "Reduce Interlace Flicker", BLUR, vec![fs("softness", "Softness", 0.0, (0.0, 10.0), (0.0, 10.0), "", 2)]),
         // ---- Color Correction ----
         video(
@@ -1299,6 +1308,9 @@ mod tests {
         "Twirl (Legacy)",
     ];
 
+    /// Effects Premiere added to the Video Effects bin after 26 that FilmCraft has too.
+    const ADDED_AFTER_26: &[(&str, &[&str])] = &[("Blur & Sharpen", &["Radial Blur", "Zoom Blur"])];
+
     #[test]
     fn premiere_26_video_effects_catalogue() {
         let mut n = 0;
@@ -1323,7 +1335,7 @@ mod tests {
             if f == "Obsolete" {
                 continue;
             }
-            let listed = d.id == fill.id || CATALOGUE.iter().any(|(cf, names)| *cf == f && names.contains(&d.name));
+            let listed = d.id == fill.id || CATALOGUE.iter().chain(ADDED_AFTER_26).any(|(cf, names)| *cf == f && names.contains(&d.name));
             assert!(listed, "{} in {f} is not in Premiere's list", d.name);
         }
         for name in LEGACY_NAMES {

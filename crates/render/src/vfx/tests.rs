@@ -67,6 +67,8 @@ const NEW_IDS: &[&str] = &[
     "channel_blur",
     "compound_blur",
     "focus_blur",
+    "radial_blur_effect",
+    "zoom_blur_effect",
     "reduce_interlace_flicker",
     "asc_cdl",
     "video_limiter",
@@ -231,6 +233,8 @@ fn neutral_parameters_are_identity() {
         ("linear_wipe_legacy", vec![]),
         ("channel_blur", vec![]),
         ("bokeh_blur", vec![("amount", ParamValue::Float(0.0))]),
+        ("radial_blur_effect", vec![("amount", ParamValue::Float(0.0))]),
+        ("zoom_blur_effect", vec![("amount", ParamValue::Float(0.0))]),
         ("reduce_interlace_flicker", vec![]),
         ("vr_blur", vec![]),
         ("vr_sharpen", vec![]),
@@ -2308,6 +2312,22 @@ mod hostile_work {
         assert!(o.px.iter().all(|v| v.is_finite()), "{id}");
     }
 
+    /// A Center the engine accepts as a finite f64 can be too large for the renderer's f32.
+    #[test]
+    fn radial_and_zoom_blur_with_a_center_past_f32() {
+        for (id, ty) in [("radial_blur_effect", Some(0)), ("radial_blur_effect", Some(1)), ("zoom_blur_effect", None)] {
+            for center in [Vec2::new(1e40, 24.0), Vec2::new(32.0, -1e40), Vec2::new(1e30, 1e30)] {
+                let mut e = inst(id);
+                setf(&mut e, "amount", 100.0);
+                set(&mut e, "center", ParamValue::Vec2(center));
+                if let Some(ty) = ty {
+                    set(&mut e, "type", ParamValue::Choice(ty));
+                }
+                finishes_quickly(id, &e, &cx());
+            }
+        }
+    }
+
     #[test]
     fn lightning_with_huge_width_and_branching() {
         let mut e = inst("lightning");
@@ -2429,4 +2449,65 @@ fn saved_camera_blur_and_edge_feather_without_the_field_keep_their_old_zero() {
         assert_eq!(run(id, &saved, &img, &cx()), run(id, &zero, &img, &cx()), "{id}: a saved instance without `{k}` renders as 0");
         assert!(max_diff(&run(id, &fresh, &img, &cx()), &img) > 1e-3, "{id}: a new instance changes the picture");
     }
+}
+
+/// Radial Blur smears along circles about its Center (Spin) or along lines through it (Zoom), and
+/// Zoom Blur is the Zoom smear on its own. A picture that only changes with the distance from the
+/// Center (rings) survives Spin and is smeared by Zoom, and one that only changes with the angle
+/// (spokes) survives Zoom and is smeared by Spin. The Center stays sharp. The Center here is well
+/// off the middle of the frame, so a blur that ignored it would smear the wrong picture.
+#[test]
+fn radial_and_zoom_blur_follow_their_type_about_an_off_centre_point() {
+    let (w, h) = (128usize, 96usize);
+    let (ccx, ccy, tau) = (40.0f32, 60.0f32, std::f32::consts::TAU);
+    let paint = |f: &dyn Fn(f32, f32) -> f32| {
+        let mut img = Image::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let v = f(x as f32 + 0.5 - ccx, y as f32 + 0.5 - ccy);
+                img.px[(y * w + x) * 4..(y * w + x) * 4 + 4].copy_from_slice(&[v, v, v, 1.0]);
+            }
+        }
+        img
+    };
+    let rings = paint(&|dx, dy| 0.5 + 0.5 * (dx.hypot(dy) * tau / 8.0).sin());
+    let spokes = paint(&|dx, dy| 0.5 + 0.5 * (dy.atan2(dx) * 12.0).sin());
+    // the mean change in a band of distances from the Center
+    let change = |a: &Image, b: &Image, r0: f32, r1: f32| {
+        let (mut sum, mut n) = (0.0, 0);
+        for y in 0..h {
+            for x in 0..w {
+                let r = (x as f32 + 0.5 - ccx).hypot(y as f32 + 0.5 - ccy);
+                if (r0..r1).contains(&r) {
+                    sum += (a.get(x, y)[0] - b.get(x, y)[0]).abs();
+                    n += 1;
+                }
+            }
+        }
+        sum / n as f32
+    };
+    let blur = |id: &str, img: &Image, ty: Option<u32>| {
+        let mut e = inst(id);
+        setf(&mut e, "amount", 30.0);
+        set(&mut e, "center", ParamValue::Vec2(Vec2::new(f64::from(ccx), f64::from(ccy))));
+        if let Some(ty) = ty {
+            set(&mut e, "type", ParamValue::Choice(ty));
+        }
+        run(id, &e, img, &cx())
+    };
+    let (spin, zoom) = (Some(0), Some(1));
+    // a band that lies inside the frame on every side of the Center
+    let (outer, inner) = ((20.0, 34.0), (0.0, 3.0));
+    let spun_rings = change(&blur("radial_blur_effect", &rings, spin), &rings, outer.0, outer.1);
+    let zoomed_rings = change(&blur("radial_blur_effect", &rings, zoom), &rings, outer.0, outer.1);
+    assert!(zoomed_rings > 4.0 * spun_rings, "rings: zoom {zoomed_rings} spin {spun_rings}");
+    let spun_spokes = change(&blur("radial_blur_effect", &spokes, spin), &spokes, outer.0, outer.1);
+    let zoomed_spokes = change(&blur("radial_blur_effect", &spokes, zoom), &spokes, outer.0, outer.1);
+    assert!(spun_spokes > 4.0 * zoomed_spokes, "spokes: spin {spun_spokes} zoom {zoomed_spokes}");
+    // the Center stays (close to) sharp
+    let centre = change(&blur("radial_blur_effect", &rings, zoom), &rings, inner.0, inner.1);
+    assert!(centre < zoomed_rings / 3.0, "centre {centre} outer {zoomed_rings}");
+    // Zoom Blur is Radial Blur's Zoom
+    assert_eq!(blur("zoom_blur_effect", &rings, None), blur("radial_blur_effect", &rings, zoom));
+    assert_eq!(blur("zoom_blur_effect", &spokes, None), blur("radial_blur_effect", &spokes, zoom));
 }

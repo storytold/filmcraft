@@ -410,6 +410,8 @@ pub fn effect_cost_ms(id: &str) -> f64 {
         | "bokeh_blur"
         | "compound_blur"
         | "focus_blur"
+        | "radial_blur_effect"
+        | "zoom_blur_effect"
         | "channel_blur"
         | "turbulent_displace"
         | "warp_stabilizer"
