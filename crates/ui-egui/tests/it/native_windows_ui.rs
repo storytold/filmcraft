@@ -499,7 +499,6 @@ fn a_floating_source_shortcut_focuses_the_docked_media_browser() {
     let raw = d.harness.input_mut();
     raw.focused = true;
     raw.viewports.get_mut(&root).unwrap().focused = Some(true);
-    raw.modifiers = shift;
     raw.events.push(key_event(egui::Key::O, true, shift));
     d.frames(2);
 
