@@ -400,6 +400,30 @@ fn nest_overhang_is_the_part_past_the_contents() {
     assert_eq!(p.nest_overhang(&nest), Some(nest.range()));
 }
 
+/// With keyframed Time Remapping the contents end where the curve plays their end, not where the
+/// clip's average speed would.
+#[test]
+fn nest_overhang_follows_the_speed_curve() {
+    let (mut p, clip, a) = demo_project();
+    let rate = p.sequence(a).unwrap().settings.frame_rate;
+    let f = |n: i64| rate.tick_of(n);
+    let media = p.make_track_item(clip, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, f(100)), rate).unwrap();
+    p.sequence_mut(a).unwrap().video_tracks[0].items.push(media);
+    // 100 frames of contents at 100 %, then 100 empty ones at 200 %
+    let mut nest = p.make_track_item(a, TrackKind::Video, f(10), TimeRange::new(Tick::ZERO, f(150)), rate).unwrap();
+    let speed = nest.effect_mut("time_remap").unwrap().param_mut("speed").unwrap();
+    speed.put_keyframe(Tick::ZERO, ParamValue::Float(100.0));
+    speed.put_keyframe(f(100), ParamValue::Float(200.0));
+    for k in &mut speed.keyframes {
+        k.interp = Interpolation::Hold;
+    }
+    nest.speed = 200.0 / 150.0;
+    assert_eq!(nest.source_out(), f(200));
+    assert_eq!(p.nest_overhang(&nest), Some(TimeRange::new(f(110), f(50))));
+    nest.reverse = true;
+    assert_eq!(p.nest_overhang(&nest), Some(TimeRange::new(f(10), f(50))));
+}
+
 #[test]
 fn pixel_aspect_ratios_are_reduced_and_hostile_ones_are_square() {
     assert_eq!(checked_par((4, 3)), Some((4, 3)));

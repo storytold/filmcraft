@@ -412,15 +412,29 @@ fn synchronize(s: &mut Session, p: &Value) -> Result<Value> {
         (0..units.len()).min_by_key(|&i| (if units[i].rep_track.0 == TrackKind::Video { 0 } else { 1 }, units[i].rep_track.1)).unwrap_or(0)
     };
     let clips: Vec<SyncClip> = units.iter().map(|u| sync::timeline_clip(&s.project, &u.rep)).collect();
-    let anchors = sync::anchors(s, &clips, reference, &method, offset_p(p, rate))?;
+    let offset = offset_p(p, rate);
+    let anchors = sync::anchors(s, &clips, reference, &method, offset)?;
     // An audio match too weak to trust (`reliable: false`) leaves its clips where they are, as a
     // clip with no match stays put; they are listed in `skipped`. `moveUnreliable` moves them.
     let move_unreliable = bool_p(p, "moveUnreliable").unwrap_or(false);
     let stays: Vec<bool> = anchors.iter().map(|a| !move_unreliable && a.audio.is_some_and(|r| !r.reliable())).collect();
     // timeline time of each unit's anchor must equal the reference's
-    let at = |u: &Unit, a: Tick| u.rep.start + Tick(((a - u.rep.source_in).0 as f64 / u.rep.speed.abs().max(1e-9)).round() as i64);
-    let t_ref = at(&units[reference], anchors[reference].anchor);
-    let mut deltas: Vec<Tick> = units.iter().zip(&anchors).zip(&stays).map(|((u, a), stay)| if *stay { Tick::ZERO } else { t_ref - at(u, a.anchor) }).collect();
+    let at = |i: usize, u: &Unit, a: Tick| {
+        // the offset, which `anchors` took off the media time, is time on the timeline, whatever
+        // speed the clip plays at
+        let offset = if i == reference { Tick::ZERO } else { offset };
+        let a = a + offset;
+        // a reversed clip plays its media backwards from its Out. In and Out stay the clip's two ends.
+        let at = if u.rep.reverse && !matches!(method, Method::In | Method::Out) {
+            u.rep.timeline_time_of(a)
+        } else {
+            u.rep.start + Tick(u.rep.timeline_span(u.rep.source_in, a).round() as i64)
+        };
+        at - offset
+    };
+    let t_ref = at(reference, &units[reference], anchors[reference].anchor);
+    let mut deltas: Vec<Tick> =
+        units.iter().zip(&anchors).zip(&stays).enumerate().map(|(i, ((u, a), stay))| if *stay { Tick::ZERO } else { t_ref - at(i, u, a.anchor) }).collect();
     // nothing may move before the sequence start: shift everything that moves (reference too) right
     let min_start = units
         .iter()
@@ -452,7 +466,10 @@ fn synchronize(s: &mut Session, p: &Value) -> Result<Value> {
             let mut it = it.clone();
             it.start += dd;
             if shift > Tick::ZERO {
-                it.source_in += Tick((shift.0 as f64 * it.speed.abs()).round() as i64);
+                // one frame shorter: what is cut at the start is `shift` long, the rest goes off the
+                // end. A reversed clip starts at its Out, so its In is the end.
+                let cut = if it.reverse { rate.frame_duration() - shift } else { shift };
+                it.source_in = it.media_after(it.source_in, cut);
                 it.duration = (it.duration - rate.frame_duration()).max(rate.frame_duration());
             }
             remove.push(*m);

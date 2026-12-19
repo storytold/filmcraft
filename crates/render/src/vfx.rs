@@ -222,6 +222,14 @@ pub fn clip_key(item: &TrackItem) -> u64 {
     for v in [item.item.0, item.duration.0 as u64, item.source_in.0 as u64, item.speed.to_bits(), item.reverse as u64, item.frame_hold.is_some() as u64, held] {
         h = (h ^ v).wrapping_mul(0x0100_0000_01b3);
     }
+    // a remapped clip's frames follow its speed keyframes too
+    if let Some(p) = item.effect("time_remap").filter(|_| item.is_remapped()).and_then(|e| e.param("speed")) {
+        for k in &p.keyframes {
+            for v in [k.time.0 as u64, k.value.as_f64().unwrap_or(0.0).to_bits(), k.interp as u64, k.in_influence.to_bits(), k.out_influence.to_bits()] {
+                h = (h ^ v).wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+    }
     h
 }
 

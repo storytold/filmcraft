@@ -2589,7 +2589,7 @@ fn build() -> Vec<CommandSpec> {
             "Speed/Duration…",
             ["Clip"],
             Some("Cmd+R"),
-            r#"{"clips":[id]?,"speed":percent=100,"reverse":bool,"ripple":bool,"maintainPitch":bool? (Maintain Audio Pitch; unchanged when left out),"interpolation":"frameSampling|frameBlending|opticalFlow"?}"#,
+            r#"{"clips":[id]?,"speed":percent=100,"reverse":bool,"keepSpeed":bool? (every clip keeps its speed, Time Remapping keyframes and length: `speed` and `ripple` are not used, and `reverse` is unchanged when left out),"ripple":bool,"maintainPitch":bool? (Maintain Audio Pitch; unchanged when left out),"interpolation":"frameSampling|frameBlending|opticalFlow"?}"#,
             has_selection,
             |s, p| {
                 // a `speed` that is present but not a number is an error, not "100 %"
@@ -2597,7 +2597,9 @@ fn build() -> Vec<CommandSpec> {
                     None | Some(Value::Null) => 100.0,
                     Some(v) => v.as_f64().ok_or_else(|| bad("clip.speedDuration", format!("`speed` must be a number (percent), got {v}")))?,
                 } / 100.0;
-                let reverse = bool_p(p, "reverse").unwrap_or(false);
+                let direction = bool_p(p, "reverse");
+                let reverse = direction.unwrap_or(false);
+                let keep_speed = bool_p(p, "keepSpeed").unwrap_or(false);
                 let ripple = bool_p(p, "ripple").unwrap_or(false);
                 let maintain_pitch = bool_p(p, "maintainPitch");
                 let interp = match str_p(p, "interpolation") {
@@ -2628,7 +2630,24 @@ fn build() -> Vec<CommandSpec> {
                         if unlocked.is_empty() {
                             return Err(edit::EditError::Locked.into());
                         }
-                        edit::set_speed_group(q, &unlocked, speed, reverse, ripple, ctx)?;
+                        if keep_speed {
+                            // the same media in the same time, played the other way: a ramp's
+                            // keyframes stay on their media, so it plays backwards too
+                            for c in &unlocked {
+                                if let (Some(reverse), Some((_, it))) = (direction, q.find_item_mut(*c)) {
+                                    it.reverse = reverse;
+                                }
+                            }
+                            continue;
+                        }
+                        // a Time Remapped clip's dialog shows its average speed (to two decimals): OK
+                        // without changing it (to pick a Time Interpolation) leaves the ramp alone, and
+                        // a linked sound that doesn't follow the ramp at its own speed
+                        let mut remapped = unlocked.iter().filter_map(|c| q.find_item(*c)).map(|(_, it)| it).filter(|it| it.is_remapped()).peekable();
+                        let unchanged = remapped.peek().is_some() && remapped.all(|it| (it.speed.abs() - speed).abs() < 5e-5 && it.reverse == reverse);
+                        if !unchanged {
+                            edit::set_speed_group(q, &unlocked, speed, reverse, ripple, ctx)?;
+                        }
                     }
                     for c in &sel {
                         // a linked partner on a locked track keeps its speed (above) and how its sound
@@ -3405,11 +3424,29 @@ fn build() -> Vec<CommandSpec> {
         cmd!("colors.updateCustom", "Edit Custom Color", [], None, r#"{"color":hex,"replacement":hex?,"name":str?}"#, always, crate::palette::update),
         cmd!("colors.removeCustom", "Remove Custom Color", [], None, r#"{"color":hex}"#, always, crate::palette::remove),
         // ================= Playhead / navigation =================
-        cmd!("playhead.set", "Set Playhead", [], None, r#"{"time":ticks|"frame":i64|"seconds":f64|"timecode":str}"#, has_seq, |s, p| {
-            let t = time_p(s, p, "").ok_or_else(|| bad("playhead.set", "need time/frame/seconds/timecode"))?;
-            s.set_playhead(t);
-            Ok(json!({"time": s.playhead().0}))
-        }),
+        // with `clip` and `mediaTime`, the playhead goes there for that keyframe of the clip, and edits at the
+        // playhead change it even where another keyframe shares its frame
+        cmd!(
+            "playhead.set",
+            "Set Playhead",
+            [],
+            None,
+            r#"{"time":ticks|"frame":i64|"seconds":f64|"timecode":str,"clip":id?,"mediaTime":ticks?}"#,
+            has_seq,
+            |s, p| {
+                let t = time_p(s, p, "").ok_or_else(|| bad("playhead.set", "need time/frame/seconds/timecode"))?;
+                match (clip_p(p, "clip"), p.get("mediaTime").and_then(Value::as_i64)) {
+                    (Some(clip), Some(key)) => {
+                        s.set_playhead_at_key(t, clip, Tick(key));
+                        // another keyframe, also one on the same frame: a speed drag doesn't go on
+                        // with the one it had
+                        s.history.remap_anchor = None;
+                    }
+                    _ => s.set_playhead(t),
+                }
+                Ok(json!({"time": s.playhead().0}))
+            }
+        ),
         cmd!("playhead.step", "Step Frames", [], None, r#"{"frames":i64}"#, has_seq, |s, p| {
             let n = p.get("frames").and_then(Value::as_i64).unwrap_or(1);
             let r = s.sequence_rate();
@@ -4017,7 +4054,26 @@ fn build() -> Vec<CommandSpec> {
                 // works while it is usable); on needs an analysis to show, so the next check can refuse it
                 let stabilize_off = pid == "stabilize" && mask_arg.is_none() && val.as_bool() == Some(false);
                 let stabilize_on = pid == "stabilize" && mask_arg.is_none() && val.as_bool() == Some(true);
-                let (keyframes, value) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
+                // a Time Remapping speed drag keeps writing the keyframe its first step wrote (each
+                // step retimes the clip, which moves the media under the playhead)
+                fn addressed<'a>(s: &'a Session, c: ClipId, eff: &Value) -> Option<&'a filmcraft_project::EffectInstance> {
+                    let (_, it) = s.active_sequence()?.find_item(c)?;
+                    match eff {
+                        Value::Number(n) => it.effects.get(n.as_u64().unwrap_or(0) as usize),
+                        Value::String(sid) => it.effects.iter().find(|e| &e.effect == sid),
+                        _ => None,
+                    }
+                }
+                let is_remap = addressed(s, c, &eff).is_some_and(|e| e.effect == "time_remap");
+                let anchor = match (&s.history.remap_anchor, &merge) {
+                    (Some((k, t)), Some(m)) if at.is_none() && is_remap && k == m && s.history.merge_key.as_ref() == Some(m) => Some(*t),
+                    _ => None,
+                };
+                // the playhead was on the clip: a speed keyframe written there takes it along (below)
+                let on_clip = s.active_sequence().and_then(|q| q.find_item(c)).is_some_and(|(_, it)| it.range().contains(ph));
+                let sent_to = s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, it)| s.sent_to_key(it));
+                let (keyframes, value, written_at) = s.edit_sequence_as("Change Effect Parameter", merge.as_deref(), |q, _, _| {
+                    let frame = q.settings.frame_rate.frame_duration();
                     let fps = q.settings.frame_rate.as_f64();
                     let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
                     let ready = |it: &filmcraft_project::TrackItem, idx: usize| {
@@ -4039,7 +4095,9 @@ fn build() -> Vec<CommandSpec> {
                             return Err(bad("effects.setParam", "Warp Stabilizer has no analysis for this clip and its settings: run effects.stabilize"));
                         }
                     }
-                    let mt = it.effect_time_at(at.unwrap_or_else(|| ph.clamp(it.start, (it.end() - Tick(1)).max(it.start))));
+                    let mt = anchor.unwrap_or_else(|| it.effect_time_at(at.unwrap_or_else(|| ph.clamp(it.start, (it.end() - Tick(1)).max(it.start)))));
+                    // on a remapped clip the playhead may sit a hair off the keyframe it is on
+                    let probe = (at.is_none() && anchor.is_none() && it.is_remapped()).then(|| it.clone());
                     let e = match &eff {
                         Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
                         Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
@@ -4091,8 +4149,9 @@ fn build() -> Vec<CommandSpec> {
                     {
                         e.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
                     }
-                    let (keyframes, v) = {
+                    let (keyframes, v, mt) = {
                         let prm = crate::masks::target_param(e, &pq, &pid).ok_or_else(|| bad("effects.setParam", format!("no param `{pid}`")))?;
+                        let mt = probe.as_ref().and_then(|it| key_at(prm, sent_to).or_else(|| it.keyframe_near(prm, mt, frame))).unwrap_or(mt);
                         let v = json_to_param(&prm.value, &val).ok_or_else(|| bad("effects.setParam", "value has the wrong type"))?;
                         // the parameter's hard range, which `effects.list` publishes: a value outside it
                         // (a factor where a percentage is meant, #2679) is refused, not saved
@@ -4114,7 +4173,7 @@ fn build() -> Vec<CommandSpec> {
                         {
                             prm.keyframes[i].interp = interp;
                         }
-                        (prm.keyframes.len(), v)
+                        (prm.keyframes.len(), v, mt)
                     };
                     let accepted_value = param_value_to_json(&v);
 
@@ -4132,7 +4191,7 @@ fn build() -> Vec<CommandSpec> {
                             }
                         }
                     }
-                    Ok((keyframes, accepted_value))
+                    Ok((keyframes, accepted_value, mt))
                 })?;
                 // Only a committed edit may stop the running analysis: a request the edit refuses
                 // (an unanimated `stabilize` with `keyframe: true`) leaves the job running.
@@ -4141,6 +4200,29 @@ fn build() -> Vec<CommandSpec> {
                 {
                     crate::stabilizer::cancel(s, c, idx);
                 }
+                s.history.remap_anchor = merge.filter(|_| is_remap).map(|m| (m, written_at));
+                // A speed keyframe retimes the clip, moving the frame it sits on along the timeline:
+                // the playhead goes with it, so the Program monitor keeps the frame being changed,
+                // Effect Controls keeps showing the keyframe's speed (a drag carries on from it) and
+                // the next change at the playhead edits the same keyframe. The playhead snaps to
+                // frames: the nearest one keeps it within half a frame of the keyframe, which is
+                // what counts as on it (`TrackItem::keyframe_near`).
+                let rate = s.sequence_rate();
+                if is_remap
+                    && at.is_none()
+                    && on_clip
+                    && keyframes > 0
+                    && let Some(t) = s.active_sequence().and_then(|q| q.find_item(c)).map(|(_, it)| {
+                        let t = it.timeline_time_of(written_at).clamp(it.start, (it.end() - Tick(1)).max(it.start));
+                        let near = rate.snap_nearest(t);
+                        if it.range().contains(near) { near } else { t }
+                    })
+                {
+                    s.set_playhead_at_key(t, c, written_at);
+                }
+                // a static speed is kept within what a clip can play at
+                let stored = || Some(param_value_to_json(&addressed(s, c, &eff)?.param(&pid)?.value));
+                let value = if is_remap && keyframes == 0 { stored().unwrap_or(value) } else { value };
                 // 0 keyframes: the value is static (`time` was not used)
                 Ok(json!({"keyframes": keyframes, "param": pid, "value": value}))
             }
@@ -4675,6 +4757,11 @@ fn parse_interpolation(name: &str) -> filmcraft_project::Interpolation {
     }
 }
 
+/// `key`, if `param` has a keyframe there.
+fn key_at(param: &filmcraft_project::Param, key: Option<Tick>) -> Option<Tick> {
+    key.filter(|t| param.keyframes.iter().any(|k| k.time == *t))
+}
+
 /// `effects.addKeyframe` / `deleteKeyframe` / `moveKeyframe` / `setKeyframe` / `setKeyframeInterpolation`.
 /// An explicit `time` keeps its place, outside the clip too (#1055, as in `effects.setParam`); only
 /// the playhead fallback is pinned to the clip's last tick. `add` replies `{added, mediaTime}`:
@@ -4700,10 +4787,14 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
     if bool_p(p, "begin").unwrap_or(false) {
         s.history.merge_key = None;
     }
+    let sent_to = s.active_sequence().and_then(|q| q.find_item(c)).and_then(|(_, it)| s.sent_to_key(it));
     s.edit_sequence_as(label, merge.as_deref(), |q, _, _| {
         let mut reply = Value::Null;
+        let frame = q.settings.frame_rate.frame_duration();
         let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
         let mt_now = it.effect_time_at(at.unwrap_or_else(|| playhead.clamp(it.start, (it.end() - Tick(1)).max(it.start))));
+        // on a remapped clip the playhead may sit a hair off the keyframe it is on
+        let probe = (at.is_none() && it.is_remapped()).then(|| it.clone());
         let e = match &eff {
             Value::Number(n) => it.effects.get_mut(n.as_u64().unwrap_or(0) as usize),
             Value::String(sid) => it.effects.iter_mut().find(|e| &e.effect == sid),
@@ -4723,6 +4814,8 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
         match op {
             "add" => {
+                // toggle: remove if a keyframe sits at the playhead, else add
+                let mt_now = probe.as_ref().and_then(|it| key_at(prm, sent_to).or_else(|| it.keyframe_near(prm, mt_now, frame))).unwrap_or(mt_now);
                 // Toggle an existing key off even on Fill Alpha, which otherwise takes no keys.
                 if fill_alpha && !prm.keyframes.iter().any(|k| k.time == mt_now) {
                     return Err(bad("keyframe", format!("`{pid}` cannot be animated")));
@@ -5996,6 +6089,19 @@ fn install_with_migration(s: &mut Session, mut proj: Project, path: Option<Strin
     // Stored paths become the files they name at load; what cannot be followed keeps its stored
     // path and the pool refuses it (#3067).
     crate::doc_path::absolutize(&mut proj, path.as_deref(), crate::doc_path::FindMedia::of(s));
+    // Static Time Remapping speeds show their clips' speeds, and ramps saved before they played
+    // stop at the timing they had. A project folder saves what differs from its files, so the
+    // project as it was read is what `before_change` gets.
+    let read = proj.clone();
+    // (only an edit can be refused, so this can't fail)
+    crate::follow_time_remapping(None, &mut proj).ok();
+    let mut before_change = Some(before_change);
+    if proj != read
+        && let Some(f) = before_change.take()
+    {
+        f(&read);
+    }
+    drop(read);
     let proxies = s.media.use_proxies();
     s.media = std::sync::Arc::new(crate::MediaPool::default());
     s.media.set_use_proxies(proxies);
@@ -6004,7 +6110,11 @@ fn install_with_migration(s: &mut Session, mut proj: Project, path: Option<Strin
     s.media.add_stored(&proj, path.as_deref());
     // Projects saved before stills applied EXIF Orientation keep a portrait still's
     // unturned size and the anchors baked from it (#4613).
-    crate::still_migration::migrate_legacy_still_sizes(&mut proj, &s.media, &*s.services, before_change);
+    crate::still_migration::migrate_legacy_still_sizes(&mut proj, &s.media, &*s.services, |p| {
+        if let Some(f) = before_change {
+            f(p);
+        }
+    });
     s.project = std::sync::Arc::new(proj);
     s.begin_document();
     s.history = Default::default();

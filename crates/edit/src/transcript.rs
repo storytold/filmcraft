@@ -79,8 +79,10 @@ pub fn sequence_words(seq: &Sequence, transcripts: &Transcripts, media_of: impl 
             let Some(tr) = transcripts.get(&media) else { continue };
             mine.push(it.range());
             let speed = it.speed;
-            let media_end = it.source_in + ticks(it.duration.0 as f64 * speed);
-            let to_tl = |m: Tick| it.start + ticks((m - it.source_in).0 as f64 / speed);
+            // a sound that follows Time Remapping plays its words along the speed curve
+            let map = it.time_map();
+            let media_end = it.source_out();
+            let to_tl = |m: Tick| it.start + ticks(map.as_ref().map_or_else(|| (m - it.source_in).0 as f64 / speed, |map| map.span(it.source_in, m)));
             for wi in tr.words_in(TimeRange::from_bounds(it.source_in, media_end.max(it.source_in))) {
                 let w = &tr.words[wi];
                 let (a, b) = (to_tl(w.start), to_tl(w.end.max(w.start)));
