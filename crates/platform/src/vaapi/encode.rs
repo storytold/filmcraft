@@ -160,6 +160,23 @@ fn intel_rc_blocked(rc: RcMode, vendor: &str) -> bool {
     rc != RcMode::Cqp && vendor.contains("Intel")
 }
 
+/// Trial sessions kept alive, one per render node: destroying a VA context and then
+/// encoding on the next session created on the same node wedges Mesa radeonsi's VCN
+/// engine (RX 7800 XT, measured: the following session's picture submissions time out
+/// in `vaSyncBuffer` and the kernel resets the ring; an independent FFmpeg encode on
+/// the same stack is fine). Keeping a session alive across that gap — the trial's own
+/// session, replaced only after a later trial has encoded — avoids the wedge while
+/// that node's driver is in use. One small (320x240) session per node tried is
+/// retained for the life of the process.
+static TRIAL_SESSIONS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u32, EncSession>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// Retain a successful trial's session for `node`, queueing the replaced session's
+/// deferred teardown only now that its replacement has encoded.
+fn retain_trial_session(node: u32, session: EncSession) {
+    let _replaced = TRIAL_SESSIONS.lock().unwrap_or_else(|e| e.into_inner()).insert(node, session);
+}
+
 impl VaEncoder {
     /// Open an encoder for `cfg` on the first display whose driver takes it.
     pub fn new(cfg: Config) -> Result<Self, String> {
@@ -191,7 +208,9 @@ impl VaEncoder {
         // can. The trial runs before the export session is created, so a failed trial leaves
         // only its own (off-caller-thread) teardown behind — no second session on this
         // display exists yet whose synchronous destruction could wait on the driver mutex
-        // the cleanup holds.
+        // the cleanup holds. A successful trial's session stays alive on its node
+        // (`retain_trial_session`), so the export session never encodes right after a
+        // teardown on that node.
         let mut why = "no VA-API display".to_string();
         let mut intel_rc_skipped: Option<u32> = None;
         for display in all_displays() {
@@ -266,14 +285,20 @@ impl VaEncoder {
             hevc_config: None,
             failed_sync: false,
         };
-        if cfg.profile.bits() == 8 {
+        let encoded = if cfg.profile.bits() == 8 {
             let rgba = vec![128u8; (w * h * 4) as usize];
             trial.encode_rgba(&rgba, (w * 4) as usize).map(|(d, _)| !d.is_empty()).unwrap_or(false)
         } else {
             let luma = vec![0u8; (w * h * 2) as usize];
             let chroma = vec![0u8; (w * h * 2 / 2) as usize];
             trial.encode_biplanar(&luma, (w * 2) as usize, &chroma, (w * 2) as usize, 2).map(|(d, _)| !d.is_empty()).unwrap_or(false)
+        };
+        if encoded {
+            // Keep the trial session alive on this node (see `TRIAL_SESSIONS`): the
+            // export session created next must not encode right after a teardown.
+            retain_trial_session(node, trial.session);
         }
+        encoded
     }
 
     pub fn vendor(&self) -> &str {
