@@ -477,6 +477,9 @@ pub(crate) fn item_nodes(app: &FilmcraftApp, id: ItemId, targets: &[u64]) -> Vec
     if !script {
         nodes.push(row("file.newSequence", json!({"fromItem": id.0}), "New Sequence From Clip", k("newSequenceFromClip")));
     }
+    if matches!(kind, ItemKind::Media(_) | ItemKind::Subclip { .. }) {
+        nodes.push(on_items(targets, "clip.editMetadata", json!({}), "Edit Metadata…", k("editMetadata")));
+    }
     nodes.push(on_items(&one, "edit.duplicate", json!({}), "Duplicate", k("duplicate")));
     if !script {
         // the hover-scrubbed time when there is one
@@ -545,6 +548,8 @@ fn label_node(app: &FilmcraftApp, id: ItemId) -> Node {
 pub(crate) fn bin_nodes(prefix: &str, bin: u64) -> Vec<Node> {
     let k = |part: &str| format!("{prefix}.binMenu.{part}");
     vec![
+        row("projectPanel.queueBin", json!({"bin": bin}), "Send to Export Queue", k("queue")),
+        Node::Separator,
         row("projectPanel.openBin", json!({"bin": bin, "how": "inPlace"}), "Open in Place", k("inPlace")),
         row("projectPanel.openBin", json!({"bin": bin, "how": "newTab"}), "Open in New Tab", k("newTab")),
         row("projectPanel.openBin", json!({"bin": bin, "how": "newWindow"}), "Open in New Window", k("newWindow")),
