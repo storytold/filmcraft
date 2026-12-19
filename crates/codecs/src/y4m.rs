@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use filmcraft_color::{ColorInfo, Range};
 use filmcraft_frame::{AudioBuffer, Chroma, PixelData, VideoFrame};
-use filmcraft_media::{FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource, SharedSource, VideoStreamInfo};
+use filmcraft_media::{FieldOrder, FrameRequest, MediaError, MediaInfo, MediaKind, MediaSource, SharedSource, VideoStreamInfo};
 use filmcraft_time::{FrameRate, Tick};
 
 use crate::CodecError;
@@ -36,6 +36,23 @@ fn layout_label(layout: craft_y4m::Layout) -> String {
         (Some(c), false) => return format!("YUV {} {}-bit", chroma(c).label(), layout.bits),
     };
     format!("{sub} {}-bit", layout.bits)
+}
+
+/// The field order declared by the Y4M header's `I` tag, when it states one unambiguously.
+fn field_order(reader: &filmcraft_media::SharedReader, len: u64) -> crate::Result<Option<FieldOrder>> {
+    let head = match filmcraft_media::reader::read_range(&**reader, 0, len.min(64 << 10) as usize) {
+        Ok(head) => head,
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Err(CodecError::Container(e.to_string())),
+        Err(_) => return Ok(None),
+    };
+    let line = &head[..head.iter().position(|b| *b == b'\n').unwrap_or(head.len())];
+    let Some(tag) = line.split(|b| b.is_ascii_whitespace()).find_map(|token| token.strip_prefix(b"I")) else { return Ok(None) };
+    Ok(match tag {
+        b"p" => Some(FieldOrder::Progressive),
+        b"t" => Some(FieldOrder::UpperFirst),
+        b"b" => Some(FieldOrder::LowerFirst),
+        _ => None,
+    })
 }
 
 pub struct Y4mSource {
@@ -87,6 +104,7 @@ impl Y4mSource {
                 color_assumed: Some(filmcraft_color::ColorAssumed::ALL),
                 dolby_vision: None,
                 dolby_vision_switches: false,
+                field_order: field_order(&reader, len)?,
             }),
             audio_streams: Vec::new(),
             container: "Y4M".into(),
@@ -142,6 +160,10 @@ impl Y4mSource {
 impl MediaSource for Y4mSource {
     fn info(&self) -> &MediaInfo {
         &self.info
+    }
+
+    fn frame_read_without_restart(&self, _req: FrameRequest) -> bool {
+        true
     }
 
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>, MediaError> {

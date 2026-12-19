@@ -161,6 +161,8 @@ impl FilmcraftApp {
         crate::notices::ends(self, &ctx, &notices.ends);
         panels::shortcuts::ends(self, &notices.ends);
         panels::dialogs::show(self, &ctx);
+        // Link Media retries run after the dialog show pass, so a Cancel clicked in this pass wins.
+        self.poll_dialog_loading_retries(&ctx);
         // after the panels, so a Cancel pressed in this pass wins over a download finishing in it
         panels::speech_model::poll(self, &ctx);
         updates_ui::show(self, ui);
@@ -178,7 +180,7 @@ impl FilmcraftApp {
 
     /// The text of the status bar's message: the status the app set, which clears after eight
     /// seconds, else the control server's startup notice, else the hint of the current tool.
-    fn status_text(&mut self, ui: &egui::Ui) -> String {
+    pub(super) fn status_text(&mut self, ui: &egui::Ui) -> String {
         let now = ui.input(|i| i.time);
         if self.ui.status != self.status_seen.0 {
             self.status_seen = (self.ui.status.clone(), now);

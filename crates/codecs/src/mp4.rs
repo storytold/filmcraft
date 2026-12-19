@@ -196,7 +196,7 @@ fn hdr_metadata(md: Option<&filmcraft_isobmff::MasteringDisplay>, cll: Option<(u
 /// samples. `None` (the whole picture is shown) when it is the whole picture or makes no sense: a
 /// zero denominator, an empty or larger-than-the-picture size, a rectangle outside the picture.
 /// [`VideoFrame::cropped`] moves an odd corner onto the chroma grid.
-fn clean_aperture(c: CleanAperture, (w, h): (u32, u32)) -> Option<Region> {
+fn clean_aperture(c: &CleanAperture, (w, h): (u32, u32)) -> Option<Region> {
     let q = |(n, d): (u32, u32)| (d != 0).then(|| f64::from(n) / f64::from(d));
     let qs = |(n, d): (i32, u32)| (d != 0).then(|| f64::from(n) / f64::from(d));
     let (cw, ch, dx, dy) = (q(c.width)?.round(), q(c.height)?.round(), qs(c.horiz_offset)?, qs(c.vert_offset)?);
@@ -211,6 +211,40 @@ fn clean_aperture(c: CleanAperture, (w, h): (u32, u32)) -> Option<Region> {
     }
     let r = Region { x: x as usize, y: y as usize, w: cw as usize, h: ch as usize };
     (!r.is_full(w as usize, h as usize)).then_some(r)
+}
+
+/// Whether a clean aperture changes the decoded picture of a `w`×`h` coded frame.
+pub fn clean_aperture_crops(c: &CleanAperture, size: (u32, u32)) -> bool {
+    clean_aperture(c, size).is_some()
+}
+
+/// Whether `file`'s video track at `track` has a clean aperture that crops its decoder output.
+pub fn track_clean_aperture_crops(file: &Mp4File, track: usize) -> bool {
+    let Some(t) = file.tracks.get(track) else { return false };
+    let Some(entry) = t.decoded_entry() else { return false };
+    let Some(vp) = entry.video.clone() else { return false };
+    let (w, h) = (if vp.width > 0 { vp.width as u32 } else { t.width }, if vp.height > 0 { vp.height as u32 } else { t.height });
+    let (w, h) = match crate::hw::NalStreamInfo::from_entry(entry) {
+        Some(Ok(n)) if n.crop.2 > 0 && n.crop.3 > 0 => (n.crop.2, n.crop.3),
+        _ => (w, h),
+    };
+    vp.clean_aperture.as_ref().is_some_and(|c| clean_aperture(c, (w, h)).is_some())
+}
+
+/// The clean aperture of interlaced media moved up onto the field grid: a start on an odd row would
+/// put the other field on the even rows, and on a chroma-subsampled picture a start that isn't a
+/// whole chroma field row would shift the chroma against the luma, so the fields would disagree.
+/// The start goes down to a multiple of 4 whatever the chroma format: that is even, which keeps the
+/// luma parity, and at 4:2:0 a chroma row is two luma rows and a chroma field is one chroma row, so
+/// it keeps the chroma parity too. At 4:2:2 and 4:4:4 it may move the picture two rows more than
+/// needed. The format isn't consulted because its label is empty for some codecs (MPEG-2 in MOV).
+/// Moving the corner up (never down) keeps it inside the picture; the size stays. Progressive media
+/// is cut as it is; media whose field order is unknown is still aligned, since it may be interlaced.
+fn field_aligned_crop(r: Region, order: Option<filmcraft_media::FieldOrder>) -> Region {
+    if matches!(order, Some(filmcraft_media::FieldOrder::Progressive)) {
+        return r;
+    }
+    Region { y: r.y - r.y % 4, ..r }
 }
 
 /// Start timecode from a Sony `rtmd` track as a frame count at `rate` (issue #460), and whether it
@@ -266,6 +300,7 @@ impl Mp4Source {
         let rotation = vtrack.and_then(|i| file.tracks[i].display_rotation()).unwrap_or(0);
         // the clean aperture ('clap') cut from every frame, before the rotation
         let mut aperture = None;
+        let mut field_aperture = None;
         let video = vtrack.map(|i| -> crate::Result<Option<VideoStreamInfo>> {
             let t = &file.tracks[i];
             // The description the track's samples name for their decoder, not the first in the
@@ -276,11 +311,12 @@ impl Mp4Source {
             let (w, h) = (if vp.width > 0 { vp.width as u32 } else { t.width }, if vp.height > 0 { vp.height as u32 } else { t.height });
             // H.264 and HEVC say their own output size (frame cropping / conformance window), which
             // is what the decoder returns; a sample entry can give the coded size instead (#288)
-            let (w, h) = match crate::hw::NalStreamInfo::from_entry(entry) {
+            let nal = crate::hw::NalStreamInfo::from_entry(entry);
+            let (w, h) = match &nal {
                 Some(Ok(n)) if n.crop.2 > 0 && n.crop.3 > 0 => (n.crop.2, n.crop.3),
                 _ => (w, h),
             };
-            aperture = vp.clean_aperture.and_then(|c| clean_aperture(c, (w, h)));
+            aperture = vp.clean_aperture.and_then(|c| clean_aperture(&c, (w, h)));
             let (w, h) = aperture.map_or((w, h), |r| (r.w as u32, r.h as u32));
             // A rate that rounds to zero (one sample per huge duration) can't be divided by.
             let rate = nominal_rate(t.timescale, &t.samples).unwrap_or_default();
@@ -340,6 +376,11 @@ impl Mp4Source {
                 // file lists: a fragmented file can declare tracks whose samples never come
                 dolby_vision: entry.video.as_ref().and_then(|v| v.dolby_vision.as_ref()).map(filmcraft_isobmff::DolbyVisionConfig::summary),
                 dolby_vision_switches,
+                // the `fiel` box; ProRes and DNx say it themselves in their first frame header, below.
+                // A progressive AVC SPS also rules out field alignment.
+                field_order: vp.field_info.and_then(|f| crate::video::quicktime_field_order(f.fields, f.detail)).or_else(|| {
+                    matches!(&nal, Some(Ok(n)) if n.codec == crate::hw::NalCodec::H264 && !n.interlaced).then_some(filmcraft_media::FieldOrder::Progressive)
+                }),
             };
             if rotation % 2 == 1 {
                 (info.width, info.height) = (info.height, info.width);
@@ -361,12 +402,33 @@ impl Mp4Source {
                     };
                     info.pixel_format = format!("{sub} {}-bit", h.bit_depth);
                     info.has_alpha = h.alpha;
+                    // a usable `fiel` box wins over the frame header
+                    if info.field_order.is_none() {
+                        info.field_order = match (h.interlaced, h.field) {
+                            (false, _) => Some(filmcraft_media::FieldOrder::Progressive),
+                            // a field-coded frame starts with the field it lists first
+                            (true, craft_video::dnx::FieldCode::Field1) => Some(filmcraft_media::FieldOrder::UpperFirst),
+                            (true, craft_video::dnx::FieldCode::Field2) if !h.frame_encoding => Some(filmcraft_media::FieldOrder::LowerFirst),
+                            // a frame-coded interlaced picture decodes top-first whatever its field code
+                            (true, craft_video::dnx::FieldCode::Field2) => Some(filmcraft_media::FieldOrder::UpperFirst),
+                            // an interlaced frame coded as one unit: the header doesn't say which field is first
+                            (true, craft_video::dnx::FieldCode::Frame) => None,
+                        };
+                    }
                 }
             }
             if matches!(entry.codec, CodecConfig::ProRes { .. }) {
                 // a 4444 fourcc doesn't mean the frames carry alpha (alpha_channel_type does): read the first frame header
                 if let Some(h) = first_frame()?.and_then(|d| craft_video::prores::probe(&d).ok()) {
                     info.has_alpha = h.alpha != craft_video::prores::AlphaType::None;
+                    // a usable `fiel` box wins over the frame header
+                    if info.field_order.is_none() {
+                        info.field_order = Some(match h.interlace {
+                            craft_video::prores::Interlace::Progressive => filmcraft_media::FieldOrder::Progressive,
+                            craft_video::prores::Interlace::TopFieldFirst => filmcraft_media::FieldOrder::UpperFirst,
+                            craft_video::prores::Interlace::BottomFieldFirst => filmcraft_media::FieldOrder::LowerFirst,
+                        });
+                    }
                     let sub = match h.chroma {
                         craft_video::prores::ChromaFormat::Yuv422 => "4:2:2 10-bit",
                         craft_video::prores::ChromaFormat::Yuv444 => "4:4:4 12-bit",
@@ -374,6 +436,10 @@ impl Mp4Source {
                     info.pixel_format = format!("{} {sub}", if info.has_alpha { "YUVA" } else { "YUV" });
                 }
             }
+            // Interlaced media is cut on the field grid, so luma and chroma keep their fields and the
+            // order read above stays true. The chroma format isn't needed for that; the cache below
+            // gets the region as moved.
+            field_aperture = aperture.map(|r| field_aligned_crop(r, info.field_order));
             Ok(Some(info))
         });
         let video = video.transpose()?.flatten();
@@ -470,7 +536,7 @@ impl Mp4Source {
             bytes,
             file,
             vtrack,
-            video: GopCache::new(explicit_color).with_rotation(rotation).with_crop(aperture),
+            video: GopCache::new(explicit_color).with_rotation(rotation).with_crop(aperture).with_field_crop(field_aperture),
             snap,
             audios,
             video_held,
@@ -630,6 +696,15 @@ impl MediaSource for Mp4Source {
         let at = |t: Tick| crate::gop::lookup_time(t, 1, ts, rate, self.snap);
         let late = filmcraft_media::cancel::catch_up().map(|m| at(t - m));
         Ok(self.video.frame_late_unturned(&Mp4Video { src: self, track: ti }, at(t), late)?)
+    }
+
+    fn frame_read_without_restart(&self, req: FrameRequest) -> bool {
+        let Some(ti) = self.vtrack else { return false };
+        let t = req.time.max(Tick::ZERO);
+        let ts = self.file.tracks[ti].timescale as i64;
+        let rate = self.info.video.as_ref().map(|v| v.frame_rate).unwrap_or_default();
+        let target = crate::gop::lookup_time(t, 1, ts, rate, self.snap);
+        self.video.has_cached(&Mp4Video { src: self, track: ti }, target)
     }
 
     fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> Result<AudioBuffer, MediaError> {

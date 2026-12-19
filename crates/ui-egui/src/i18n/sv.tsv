@@ -3766,3 +3766,5 @@
 	Enable hardware two-pass / multipass rate control	Aktivera hårdvarubaserad tvåpass- / flerpasshastighetsstyrning
 	Enable spatial adaptive quantization	Aktivera spatiell adaptiv kvantisering
 	Enable lookahead frame analysis	Aktivera framåtblickande bildanalys
+	Warning: {warning}	Varning: {warning}
+	The export is missing captions: the caption sidecar could not be published: {error}	Exporten saknar undertexter: {error}

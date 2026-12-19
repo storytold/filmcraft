@@ -3728,3 +3728,5 @@
 	{added} added to the export queue	{added} zur Exportwarteschlange hinzugefügt
 	{added} added to the export queue, {skipped} skipped: {details}	{added} zur Exportwarteschlange hinzugefügt, {skipped} übersprungen: {details}
 	bin must be a Project bin id, not {value}	Die Ablage muss eine Ablage-ID des Projekts sein, nicht {value}
+	Warning: {warning}	Warnung: {warning}
+	The export is missing captions: the caption sidecar could not be published: {error}	Dem Export fehlen Untertitel: {error}

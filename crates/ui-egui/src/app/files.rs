@@ -37,7 +37,8 @@ fn import_handles(app: &mut FilmcraftApp, handles: Vec<FileHandle>, bin: Option<
     let bin = bin.as_ref().and_then(Value::as_u64).map_or_else(|| app.import_bin(), filmcraft_project::BinId);
     if app.intake.is_some() {
         // each picked file is known by its handle, so a drop that reaches the intake first still opens
-        app.pending_import.extend(handles.iter().map(|handle| (handle.key, bin)));
+        let epoch = app.session.document_epoch;
+        app.pending_import.extend(handles.iter().map(|handle| (handle.key, bin, epoch)));
     }
     forward_handles(app, handles);
 }
@@ -104,9 +105,9 @@ impl FilmcraftApp {
     pub(crate) fn relink_handles(&mut self, handles: Vec<FileHandle>) {
         let hint = self.pending_relink.take();
         if self.intake.is_some()
-            && let (Some(handle), Some((command, params))) = (handles.first(), hint)
+            && let (Some(handle), Some(hint)) = (handles.first(), hint)
         {
-            self.relink_pick = Some((handle.key, command, params));
+            self.relink_pick = Some((handle.key, hint));
         }
         forward_handles(self, handles);
     }
@@ -263,9 +264,9 @@ mod tests {
         assert_ne!(app.import_bin().0, bin, "the request names a bin other than the shown one");
         let handle = FileHandle { name: "clip.mp4".into(), size: 1, key: 7 };
         super::import_handles(&mut app, vec![handle], Some(json!(bin)));
-        assert_eq!(app.take_pending_import(8), None, "a dropped file is no pick");
-        assert_eq!(app.take_pending_import(7), Some(filmcraft_project::BinId(bin)));
-        assert_eq!(app.take_pending_import(7), None, "taken once");
+        assert_eq!(app.take_pending_import(8), crate::ImportPick::Dropped, "a dropped file is no pick");
+        assert!(matches!(app.take_pending_import(7), crate::ImportPick::Picked { bin: b, .. } if b.0 == bin));
+        assert_eq!(app.take_pending_import(7), crate::ImportPick::Dropped, "taken once");
     }
 
     /// A Locate pick's relink hint belongs to the file that answers the pick: a file dropped while the pick is open
@@ -274,13 +275,14 @@ mod tests {
     fn locate_hint_relinks_only_the_file_that_answered() {
         let (_intake, sender) = FileIntake::new(Wake::new(|| {}));
         let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default()).with_intake(sender);
-        app.pending_relink = Some(("media.relink".into(), json!({"item": 3})));
+        app.pending_relink = Some(crate::RelinkPickHint { command: "media.relink".into(), params: json!({"item": 3}), dialog: None, epoch: 0 });
         assert_eq!(app.take_relink_pick(8), None, "a drop while the pick is open is no answer");
         assert!(app.pending_relink.is_some(), "the open pick keeps its hint");
         app.relink_handles(vec![FileHandle { name: "clip.mp4".into(), size: 1, key: 7 }]);
-        assert_eq!(app.pending_relink, None, "the pick is answered");
+        assert!(app.pending_relink.is_none(), "the pick is answered");
         assert_eq!(app.take_relink_pick(8), None, "another file of the same or a later batch imports");
-        assert_eq!(app.take_relink_pick(7), Some(("media.relink".into(), json!({"item": 3}))));
+        let hint = app.take_relink_pick(7).expect("the answer relinks");
+        assert_eq!((hint.command.as_str(), hint.params), ("media.relink", json!({"item": 3})));
         assert_eq!(app.take_relink_pick(7), None, "taken once");
     }
 }

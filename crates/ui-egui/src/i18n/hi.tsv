@@ -3795,3 +3795,5 @@
 	✔ matches	✔ मेल
 	✔ same file	✔ समान फ़ाइल
 	✖ different file	✖ अलग फ़ाइल
+	Warning: {warning}	चेतावनी: {warning}
+	The export is missing captions: the caption sidecar could not be published: {error}	निर्यात में कैप्शन गायब हैं: {error}

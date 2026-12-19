@@ -58,6 +58,7 @@ pub fn still(name: &str, bytes: &[u8]) -> Result<StillSource> {
             color_assumed: None,
             dolby_vision: None,
             dolby_vision_switches: false,
+            field_order: None,
         }),
         audio_streams: Vec::new(),
         container: "Image".into(),
@@ -65,7 +66,57 @@ pub fn still(name: &str, bytes: &[u8]) -> Result<StillSource> {
         drop_frame_timecode: false,
         file_size: Some(bytes.len() as u64),
     };
-    Ok(StillSource { info, frame: Arc::new(frame), orientation: Orientation::NoTransforms })
+    Ok(StillSource { info, frame: Arc::new(frame), orientation: orientation(bytes) })
+}
+
+/// The Radiance resolution line's axis order, as the orientation the decoder applies when it
+/// turns the stored scan lines upright. `NoTransforms` when the line can't be read.
+pub(crate) fn orientation(b: &[u8]) -> Orientation {
+    let Some(line) = resolution_line(b) else { return Orientation::NoTransforms };
+    let mut parts = line.split_whitespace();
+    let (Some(major), Some(_), Some(minor), Some(_)) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return Orientation::NoTransforms;
+    };
+    let (major, minor) = (major.as_bytes(), minor.as_bytes());
+    if major.len() != 2 || minor.len() != 2 {
+        return Orientation::NoTransforms;
+    }
+    let major_plus = major[0] == b'+';
+    let minor_plus = minor[0] == b'+';
+    match (major[1], minor[1]) {
+        (b'Y', b'X') => match (major_plus, minor_plus) {
+            (false, true) => Orientation::NoTransforms,
+            (false, false) => Orientation::FlipHorizontal,
+            (true, true) => Orientation::FlipVertical,
+            (true, false) => Orientation::Rotate180,
+        },
+        (b'X', b'Y') => match (major_plus, minor_plus) {
+            (true, false) => Orientation::Rotate90FlipH,
+            (true, true) => Orientation::Rotate270,
+            (false, false) => Orientation::Rotate90,
+            (false, true) => Orientation::Rotate270FlipH,
+        },
+        _ => Orientation::NoTransforms,
+    }
+}
+
+/// Without its trailing carriage returns.
+fn trim_cr(mut line: &[u8]) -> &[u8] {
+    while let Some(rest) = line.strip_suffix(b"\r") {
+        line = rest;
+    }
+    line
+}
+
+/// The resolution line after the header's blank line, without its trailing carriage returns.
+fn resolution_line(b: &[u8]) -> Option<String> {
+    let mut lines = b.split(|&c| c == b'\n').skip(1).map(trim_cr);
+    for line in lines.by_ref() {
+        if line.is_empty() {
+            return lines.next().map(|line| String::from_utf8_lossy(line).into_owned());
+        }
+    }
+    None
 }
 
 /// Decode through the shared codec, retaining FilmCraft's image and scratch limits.

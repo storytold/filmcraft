@@ -50,7 +50,9 @@
 //! `?author=`.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use craft::web_host::web::{FileData, Host, Message};
 use filmcraft_engine::Session;
@@ -101,12 +103,58 @@ pub struct Bridge {
     saves: Saves,
 }
 
+/// A host save whose hand-over failed, kept with its bytes so the next flush can resume it.
+#[derive(Clone)]
+struct PendingSave {
+    path: String,
+    bytes: Arc<[u8]>,
+}
+
+/// Most bytes of failed hand-overs kept for retry in this page. Past it, the save is logged and
+/// dropped so one huge refused export cannot hold memory or block later writes.
+const MAX_PENDING_BYTES: usize = 512 << 20;
+
+/// Caption sidecar extensions written next to an export.
+const CAPTION_EXTS: [&str; 7] = ["srt", "vtt", "scc", "mcc", "stl", "ttml", "dfxp"];
+
+fn file_ext(path: &str) -> Option<String> {
+    std::path::Path::new(path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase)
+}
+
+/// Drop retained retries for `path` once a newer write to that path was delivered, releasing
+/// their share of the pending byte budget.
+fn retire_older_saves(retained: &mut VecDeque<PendingSave>, path: &str, pending_bytes: &mut usize) {
+    let mut removed = 0usize;
+    retained.retain(|older| {
+        if older.path == path {
+            removed = removed.saturating_add(older.bytes.len());
+            false
+        } else {
+            true
+        }
+    });
+    *pending_bytes = pending_bytes.saturating_sub(removed);
+}
+
+/// Whether `path` is a caption sidecar next to `media`: the same folder and stem with a caption
+/// extension. Such a sidecar stays behind its media while the media waits for retry.
+fn is_caption_sidecar_of(path: &str, media: &str) -> bool {
+    if !file_ext(path).is_some_and(|e| CAPTION_EXTS.contains(&e.as_str())) {
+        return false;
+    }
+    let (sidecar, media) = (std::path::Path::new(path), std::path::Path::new(media));
+    sidecar.parent() == media.parent() && sidecar.file_stem() == media.file_stem()
+}
+
 /// Writes waiting for the file service and the document known to the hosting page.
 #[derive(Clone, Default)]
 pub struct Saves {
     /// Files written since the last frame: their paths (the bytes stay in the file table,
     /// [`crate::fs::mem_bytes`], so a large export is never copied a second time).
     written: Rc<RefCell<Vec<String>>>,
+    /// Deliveries whose hand-over failed, retried before newer writes; a caption sidecar
+    /// waits behind its own media while unrelated saves proceed.
+    pending: Rc<RefCell<VecDeque<PendingSave>>>,
     /// The document file the host knows: the project it opened here, and every file it was
     /// sent with `saveAs: true`.
     host_document: Rc<RefCell<Option<String>>>,
@@ -182,16 +230,39 @@ impl Saves {
     pub fn flush(&self, ctx: &egui::Context, session: &Session) {
         let Some(host) = craft::host::Host::try_of_ctx(ctx) else { return };
         let written = std::mem::take(&mut *self.written.borrow_mut());
-        if written.is_empty() {
+        let mut queue = std::mem::take(&mut *self.pending.borrow_mut());
+        if written.is_empty() && queue.is_empty() {
             return;
         }
-        let current = session.path.clone();
         for path in written {
             let Some(bytes) = crate::fs::mem_bytes(&path) else {
                 log::warn!("host save {path}: the written bytes are gone");
                 continue;
             };
+            queue.push_back(PendingSave { path, bytes });
+        }
+        let current = session.path.clone();
+        let mut retained: VecDeque<PendingSave> = VecDeque::new();
+        let mut failed_media: Vec<String> = Vec::new();
+        let mut dropped_media: Vec<String> = Vec::new();
+        let mut pending_bytes = 0usize;
+        while let Some(save) = queue.pop_front() {
+            let path = save.path.clone();
+            let bytes = save.bytes.clone();
             let name = craft::web_host::file_name(std::path::Path::new(&path).file_name().and_then(|n| n.to_str()), "document");
+            if dropped_media.iter().any(|media| is_caption_sidecar_of(&path, media)) {
+                log::error!("couldn't hand {name} to the host: its media was not kept for retry");
+                continue;
+            }
+            if failed_media.iter().any(|media| is_caption_sidecar_of(&path, media)) {
+                if pending_bytes.saturating_add(bytes.len()) <= MAX_PENDING_BYTES {
+                    pending_bytes += bytes.len();
+                    retained.push_back(save);
+                } else {
+                    log::error!("host save {name}: not retried, pending save buffer is full");
+                }
+                continue;
+            }
             // Each save is classified against the host's document as it is now, after the
             // previous hand-overs (a failed one changed nothing), and the borrow is dropped before
             // sending: in page mode a host listener reacts to a save synchronously, and may open
@@ -199,20 +270,45 @@ impl Saves {
             let before = self.host_document.borrow().clone();
             let save_as = is_save_as(&path, before.as_deref(), current.as_deref());
             let intent = if save_as { craft::host::WriteIntent::SaveAs } else { craft::host::WriteIntent::Save };
-            match host.files().write(std::path::Path::new(&path), &bytes, intent) {
+            let delivered = match host.files().write(std::path::Path::new(&path), &bytes, intent) {
                 // The host has this file as the document now, unless it opened another one while
                 // handling the save; a failed hand-over changes nothing, so a retry is still a Save As.
                 Ok(true) if save_as => {
                     let mut document = self.host_document.borrow_mut();
                     if *document == before {
-                        *document = Some(path);
+                        *document = Some(path.clone());
                     }
+                    true
                 }
-                Ok(true) => {}
-                Ok(false) => log::error!("couldn't hand {name} to the host: write was declined"),
-                Err(e) => log::error!("couldn't hand {name} to the host: {e}"),
+                Ok(true) => true,
+                // `Ok(false)` is a completed browser download, not a refusal: the file was
+                // delivered, so it leaves the queue and the host document stays as it was.
+                Ok(false) => {
+                    log::info!("host handed {name} to a browser download");
+                    true
+                }
+                Err(e) => {
+                    log::error!("couldn't hand {name} to the host: {e}");
+                    if pending_bytes.saturating_add(bytes.len()) <= MAX_PENDING_BYTES {
+                        pending_bytes += bytes.len();
+                        retained.push_back(save);
+                        if !file_ext(&path).is_some_and(|e| CAPTION_EXTS.contains(&e.as_str())) {
+                            failed_media.push(path.clone());
+                        }
+                    } else {
+                        log::error!("host save {name}: not retried, pending save buffer is full");
+                        dropped_media.push(path.clone());
+                    }
+                    false
+                }
+            };
+            if delivered {
+                failed_media.retain(|media| media != &path);
+                dropped_media.retain(|media| media != &path);
+                retire_older_saves(&mut retained, &path, &mut pending_bytes);
             }
         }
+        self.pending.borrow_mut().extend(retained);
     }
 }
 
@@ -266,4 +362,34 @@ fn blob_from_bytes(view: &js_sys::Uint8Array) -> Option<web_sys::Blob> {
     let opts = web_sys::BlobPropertyBag::new();
     opts.set_type("application/octet-stream");
     web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::Arc;
+
+    use super::{PendingSave, is_caption_sidecar_of, retire_older_saves};
+
+    #[test]
+    fn a_delivered_save_retires_older_retries_for_its_path() {
+        let mut retained = VecDeque::from([
+            PendingSave { path: "/projects/reel.fcproj".to_string(), bytes: Arc::from(&[1u8, 2u8, 3u8][..]) },
+            PendingSave { path: "/exports/reel.mov".to_string(), bytes: Arc::from(&[4u8][..]) },
+        ]);
+        let mut pending_bytes = retained.iter().map(|save| save.bytes.len()).sum();
+        retire_older_saves(&mut retained, "/projects/reel.fcproj", &mut pending_bytes);
+        assert_eq!(retained.len(), 1);
+        assert_eq!(retained[0].path, "/exports/reel.mov");
+        assert_eq!(pending_bytes, 1);
+    }
+
+    #[test]
+    fn a_caption_sidecar_is_matched_to_its_media() {
+        assert!(is_caption_sidecar_of("/exports/reel.srt", "/exports/reel.mov"));
+        assert!(is_caption_sidecar_of("/exports/reel.VTT", "/exports/reel.mp4"));
+        assert!(!is_caption_sidecar_of("/exports/other.srt", "/exports/reel.mov"));
+        assert!(!is_caption_sidecar_of("/exports/reel.srt", "/other/reel.mov"));
+        assert!(!is_caption_sidecar_of("/projects/reel.fcproj", "/exports/reel.mov"));
+    }
 }

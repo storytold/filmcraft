@@ -280,6 +280,35 @@ fn gpu_chain<'a>(project: &Project, item: &'a TrackItem, opts: RenderOptions) ->
     Some(chain)
 }
 
+/// Whether every effect in `chain` evaluates to a GPU-capable operation without reading the
+/// picture: parameters the GPU does not implement (for example HDR Lumetri or sharpening above
+/// its cutoff) let the caller fall back to the CPU before a full-size frame is reconstructed.
+fn gpu_chain_usable(project: &Project, seq: &Sequence, item: &TrackItem, t: Tick, chain: &[&filmcraft_project::EffectInstance], size: (u32, u32)) -> bool {
+    if chain.is_empty() {
+        return true;
+    }
+    let mt = item.effect_time_at(t);
+    let cx = crate::effects::FxCtx {
+        t: mt,
+        px_scale: 1.0,
+        mask_scale: 1.0,
+        seconds: (t - item.start).seconds(),
+        timecode: "",
+        clip_name: &item.name,
+        project: Some(project),
+        env: None,
+        frame_rate: seq.settings.frame_rate.as_f64(),
+        working: seq.settings.color.working,
+    };
+    let (w, h) = (size.0.max(1) as usize, size.1.max(1) as usize);
+    chain.iter().all(|e| match FxOp::eval(e, &cx, w, h) {
+        Some(op) if op.gpu_ok() => true,
+        // Resample/Crop failures depend on the working size and stay for the evaluation at lw/lh.
+        Some(FxOp::Resample(_) | FxOp::Crop { .. }) => true,
+        _ => false,
+    })
+}
+
 /// Plan the frame at timeline `t` for a device that runs `caps`.
 pub fn plan_frame(project: &Project, seq_id: ItemId, t: Tick, opts: RenderOptions, caps: DeviceCaps, sources: &dyn SourceProvider) -> FramePlan {
     let Some(seq) = project.sequence(seq_id) else { return FramePlan::Image(crate::Image::new(1, 1)) };
@@ -596,17 +625,43 @@ fn push_item(sc: Scene, item: &TrackItem, extra_opacity: f32, blend: Option<Blen
         return true;
     }
     if let Some(chain) = gpu_chain(project, item, opts) {
-        let Some(src) = sources.source(item.item) else { return false };
+        // A deinterlaced clip is read at full resolution: a proxy has half the rows, and its fields are
+        // gone. With the original missing the monitors show the proxy as it is, without the stage.
+        let Some((src, stage)) = crate::clip_source(project, item, sources) else { return false };
         let Some(size) = crate::source_size(project, item.item) else { return false };
+        if !gpu_chain_usable(project, seq, item, t, &chain, size) {
+            let tc = filmcraft_time::format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
+            if let Some((img, op2, _)) = crate::item_layer(project, seq, item, t, opts, sources, &tc) {
+                out.push(PlanLayer::new(cpu_frame(img), Affine::IDENTITY, op2 * extra_opacity, bl));
+                return true;
+            }
+            return false;
+        }
         let motion = motion_matrix(seq, item, size, crate::source_par(project, item.item), mt);
         let lin = ((motion.a * motion.a + motion.b * motion.b).sqrt()).max((motion.c * motion.c + motion.d * motion.d).sqrt());
         let want = (lin * opts.scale as f64).clamp(1.0 / 64.0, 1.0) as f32;
         let time = crate::video_source_time(item, t, src.info().frame_rate());
+        // A blended in-between frame is built on the CPU, with its partner: reconstructing the
+        // current picture (and its neighbours, if it is deinterlaced) here would be thrown away.
+        if crate::media_interpolation(item, t, &src, seq.settings.frame_rate).is_some() {
+            let tc = filmcraft_time::format_time(t, seq.settings.frame_rate, seq.settings.drop_frame, filmcraft_time::TimeDisplay::Timecode, 48_000);
+            let layer = crate::item_layer(project, seq, item, t, opts, sources, &tc);
+            match layer {
+                Some((img, op2, _)) => {
+                    out.push(PlanLayer::new(cpu_frame(img), Affine::IDENTITY, op2 * extra_opacity, bl));
+                    return true;
+                }
+                None => return false,
+            }
+        }
         // The GPU turns the frame as decoded, the container's display rotation folded into the
         // layer's matrix or its effect stage: turning a 4K frame on the CPU is too slow to play (#3467).
-        let resident = caps.resident_nv12 && !filmcraft_media::cancel::draft();
+        // Deinterlacing reads the picture's planes on the CPU: a picture resident on the device only without it
+        let resident = caps.resident_nv12 && !filmcraft_media::cancel::draft() && stage.is_none();
         let request = FrameRequest { time, scale: want };
-        let Ok((frame, turns)) = filmcraft_frame::with_resident_nv12(resident, || src.video_frame_unturned(request)) else { return false };
+        let Ok((frame, turns)) = filmcraft_frame::with_resident_nv12(resident, || crate::deinterlace::fetch_unturned(&src, time, want, stage.as_ref())) else {
+            return false;
+        };
         let frame = recoverable(frame, &src, request, turns);
         let upright = |f: &VideoFrame| if turns % 2 == 1 { (f.height, f.width) } else { (f.width, f.height) };
         let cs = crate::colorman::source_space(project, item.item, &frame);

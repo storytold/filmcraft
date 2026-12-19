@@ -3360,3 +3360,136 @@ fn undoing_an_edit_after_a_read_landed_over_a_copy_takes_the_read_not_the_copy()
     );
     assert!(m.proxy_is_stale(), "the undo leaves the read's file current, not the copy's");
 }
+
+/// A proxy whose header is still being fetched (the browser) is not attached and not refused for
+/// good: the command says it is still loading, whatever words the reader's own error uses, and leaves
+/// the pending flag set, so its caller runs it again once the bytes are there. A file that is not
+/// media is refused as before.
+#[test]
+fn attaching_a_proxy_still_loading_says_so() {
+    let root = tmp_dir("proxy-still-loading");
+    let (a, proxy) = (root.join("a.mov"), root.join("proxy.mxf"));
+    make_movie(&a, DemoScene::OceanSunset, W, H, 12);
+    make_movie_at(&proxy, DemoScene::OceanSunset, W / 2, H / 2, filmcraft_time::FrameRate::FPS_24, 12, 0);
+    let (mut s, items, _) = session_with(&[&a]);
+    s.services = std::sync::Arc::new(crate::relink_tests::OpenLoadingOnce::worded(".mxf"));
+    let params = json!({"item": items[0].0, "path": proxy.to_string_lossy()});
+
+    let _ = filmcraft_media::pending::take();
+    let first = s.execute("media.attachProxies", params.clone());
+    assert!(filmcraft_media::pending::take(), "the proxy's read was still loading: {first:?}");
+    let error = first.expect_err("not attached yet").to_string();
+    assert!(error.contains("still loading"), "{error}");
+    assert_eq!(s.project.item(items[0]).unwrap().as_media().unwrap().proxy, None);
+
+    s.execute("media.attachProxies", params).unwrap();
+    assert!(s.project.item(items[0]).unwrap().as_media().unwrap().proxy.is_some(), "attached once it has loaded");
+    assert!(!filmcraft_media::pending::take(), "nothing was left loading");
+
+    let not_media = root.join("notes.txt");
+    std::fs::write(&not_media, b"not media").unwrap();
+    let refused = s.execute("media.attachProxies", json!({"item": items[0].0, "path": not_media.to_string_lossy()})).expect_err("not a proxy").to_string();
+    assert!(!refused.contains("still loading"), "{refused}");
+    assert!(!filmcraft_media::pending::take(), "a refusal is no deferral");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// `file.mediaPropertiesFile` of a file whose header is still being fetched (the browser) says so,
+/// whatever words the reader's own error uses, and leaves the pending flag set, where its caller can
+/// run it again; once the bytes are there it answers.
+#[test]
+fn media_properties_file_reports_a_deferred_open_as_still_loading() {
+    let root = tmp_dir("properties-still-loading");
+    let a = root.join("a.mxf");
+    make_movie_at(&a, DemoScene::OceanSunset, W, H, filmcraft_time::FrameRate::FPS_24, 12, 0);
+    let mut s = Session { services: std::sync::Arc::new(crate::relink_tests::OpenLoadingOnce::worded(".mxf")), ..Session::default() };
+    let params = json!({"path": a.to_string_lossy()});
+
+    let _ = filmcraft_media::pending::take();
+    let first = s.execute("file.mediaPropertiesFile", params.clone());
+    assert!(filmcraft_media::pending::take(), "the header's read was still loading: {first:?}");
+    let error = first.expect_err("no answer yet").to_string();
+    assert!(error.contains("still loading"), "{error}");
+
+    let info = s.execute("file.mediaPropertiesFile", params).unwrap();
+    assert_eq!(info["video"]["width"], json!(W), "{info}");
+    assert!(!filmcraft_media::pending::take());
+
+    let not_media = root.join("notes.txt");
+    std::fs::write(&not_media, b"not media").unwrap();
+    let refused = s.execute("file.mediaPropertiesFile", json!({"path": not_media.to_string_lossy()})).expect_err("not media").to_string();
+    assert!(!refused.contains("still loading"), "{refused}");
+    assert!(!filmcraft_media::pending::take(), "a refusal is no deferral");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Always Deinterlace reads the original; when the pool has recorded the original missing, the monitors
+/// show the clip's current proxy as it is (the stage is bypassed, and the clip says so), not the
+/// missing slate. Export and previews keep to the original.
+#[test]
+fn always_deinterlace_shows_the_proxy_when_the_original_is_missing() {
+    use filmcraft_render::{SourceProvider, StageSource};
+    let Proxied { mut s, item, root, a, proxy, .. } = proxied("deinterlace-proxy-missing");
+    let clip = s.active_sequence().unwrap().video_tracks[0].items[0].id.0;
+    let field_options = |s: &mut Session, processing: &str| s.execute("clip.fieldOptions", json!({"clips": [clip], "processing": processing})).unwrap();
+    field_options(&mut s, "alwaysDeinterlace");
+    let monitor = |s: &Session| s.media.provider(s.project.clone(), s.services.clone());
+    // what the source is: its kind, and the width of the pictures it gives
+    let width = |source: Option<StageSource>| {
+        let picture = |src: SharedSource| src.video_frame(FrameRequest { time: Tick::ZERO, scale: 1.0 }).unwrap().width;
+        match source {
+            Some(StageSource::Original(src)) => ("original", picture(src)),
+            Some(StageSource::Bypassed(src)) => ("bypassed", picture(src)),
+            None => ("none", 0),
+        }
+    };
+
+    // the original is there: the stage reads it, whatever the proxy
+    assert_eq!(width(monitor(&s).stage_source(item)), ("original", W), "original first");
+    assert_eq!(s.execute("clip.fieldOptions", json!({"clips": [clip], "processing": "alwaysDeinterlace"})).unwrap()["status"][0]["bypassed"], json!(false));
+
+    // the project opened again with its original missing, as when its drive is disconnected
+    let saved = root.join("p.fcproj").to_string_lossy().into_owned();
+    s.execute("file.saveAs", json!({"path": saved})).unwrap();
+    std::fs::rename(&a, root.join("away.mov")).unwrap();
+    s.execute("file.open", json!({"path": saved})).unwrap();
+    s.execute("media.toggleProxies", json!({"enabled": true})).unwrap();
+    let original = width(monitor(&s).full_res_source(item).map(StageSource::Original));
+    assert_eq!(original.0, "original");
+    assert_eq!(
+        s.media.offline_status(item).map(|status| status.reason),
+        Some(filmcraft_render::offline::OfflineReason::Missing),
+        "setup: the pool recorded the original missing"
+    );
+
+    let proxy_width = file_width(&s, &proxy);
+    assert_ne!(proxy_width, W, "setup: the proxy has its own size");
+    assert_eq!(width(monitor(&s).stage_source(item)), ("bypassed", proxy_width), "the proxy, not the slate");
+    let shown = frame_rgba(&mut s, 5, 1.0);
+    field_options(&mut s, "none");
+    assert_eq!(shown, frame_rgba(&mut s, 5, 1.0), "the proxy as it is: the same as without the stage");
+    field_options(&mut s, "alwaysDeinterlace");
+
+    // exports and previews read the original only: its slate, at the original's size
+    let export = s.media.full_res_provider(s.project.clone(), s.services.clone());
+    assert_eq!(width(export.stage_source(item)), ("original", W));
+    assert!(export.stage_source(item).is_some_and(|source| matches!(source, StageSource::Original(src) if src.is_offline_slate())), "the slate");
+
+    // what a frame reports as drawn offline is the same for the clip whose stage is bypassed as for one that shows its
+    // proxy over the missing original without a stage
+    let reported = |s: &Session| {
+        let (_, offline) = s.try_render_program_with_offline_at(1.0, Tick::ZERO).unwrap();
+        offline.iter().map(|m| (m.item, m.status)).collect::<Vec<_>>()
+    };
+    let bypassed = reported(&s);
+    field_options(&mut s, "none");
+    let ordinary = reported(&s);
+    field_options(&mut s, "alwaysDeinterlace");
+    assert_eq!(bypassed, vec![(item.0, "missing")], "the missing original is reported");
+    assert_eq!(bypassed, ordinary, "a bypassed clip is reported as an ordinarily proxied one with a missing original");
+
+    let status = s.execute("clip.fieldOptions", json!({"clips": [clip], "processing": "alwaysDeinterlace"})).unwrap();
+    assert_eq!(status["status"][0]["bypassed"], json!(true), "{status}");
+    let notes = status["status"][0]["notes"].as_array().unwrap();
+    assert!(notes.iter().any(|n| n.as_str().is_some_and(|n| n.contains("proxy is shown as it is"))), "{notes:?}");
+}

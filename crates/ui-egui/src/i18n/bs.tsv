@@ -3773,3 +3773,5 @@
 	Enable hardware two-pass / multipass rate control	Omogući hardversku dvoprolaznu / višeprolaznu kontrolu protoka
 	Enable spatial adaptive quantization	Omogući prostornu adaptivnu kvantizaciju
 	Enable lookahead frame analysis	Omogući analizu kadrova unaprijed
+	Warning: {warning}	Upozorenje: {warning}
+	The export is missing captions: the caption sidecar could not be published: {error}	Izvozu nedostaju titlovi: {error}

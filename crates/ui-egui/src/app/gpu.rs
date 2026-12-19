@@ -30,6 +30,7 @@ impl FilmcraftApp {
                     compositor,
                     texture: None,
                     last_key: None,
+                    last_generation: None,
                     size: (0, 0),
                     last_ms: 0.0,
                     broken,
@@ -60,14 +61,16 @@ impl FilmcraftApp {
         self.ui.status = tl!("Graphics problem: switched to software compositing").into();
     }
 
-    /// Composite a plan on the GPU and return the egui texture showing it.
-    pub fn gpu_present(&mut self, key: FrameKey, plan: &frames::GpuPlan) -> Option<(egui::TextureId, (u32, u32))> {
+    /// Composite a plan on the GPU and return the egui texture showing it. `generation` is the
+    /// plan's publication token from the same cache read as the plan.
+    pub fn gpu_present(&mut self, key: FrameKey, plan: &frames::GpuPlan, generation: Option<u64>) -> Option<(egui::TextureId, (u32, u32))> {
         if self.gpu.as_ref()?.broken.load(std::sync::atomic::Ordering::Relaxed) {
             self.disable_gpu("device error");
             return None;
         }
         let g = self.gpu.as_mut()?;
         if g.last_key == Some(key)
+            && g.last_generation == generation
             && let Some(t) = g.texture
         {
             return Some((t, g.size));
@@ -97,6 +100,7 @@ impl FilmcraftApp {
         };
         g.texture = Some(id);
         g.last_key = Some(key);
+        g.last_generation = generation;
         g.size = size;
         Some((id, size))
     }

@@ -38,7 +38,16 @@ enum Entry {
 #[derive(Default)]
 struct Fs {
     entries: HashMap<String, Entry>,
+    /// Bytes written under `/opfs/` in this session, kept out of the virtual file table but
+    /// readable back for a reopen in the same page.
+    opfs_mem: HashMap<String, Arc<[u8]>>,
+    export_stages: HashMap<String, Arc<[u8]>>,
+    /// Bytes of each exclusive export sidecar still held for publication; a later ordinary write
+    /// to the same path replaces the entry but not this reservation.
+    staged_sidecars: HashMap<String, Arc<[u8]>>,
     blobs: HashMap<u32, web_sys::Blob>,
+    /// Blob registrations a `file.import` has taken; a cancelled prewarm must keep them.
+    adopted: HashSet<u32>,
     next_id: u32,
     chunks: HashMap<(u32, u64), (Arc<[u8]>, u64)>,
     bytes: usize,
@@ -49,6 +58,14 @@ struct Fs {
     on_data: Option<Rc<dyn Fn()>>,
     /// Called after a file was written (path, bytes): the app offers it as a download.
     on_write: Option<Rc<dyn Fn(&str, &[u8])>>,
+    /// Monotonic write order; an export token is the order it was submitted at.
+    write_seq: u64,
+    /// Last write to a destination: its order and the export token that made it (`None` for a
+    /// command, import or other writer). OPFS keys use the durable path the resolver opens.
+    last_writes: HashMap<String, (u64, Option<u64>)>,
+    /// A page host delivers files one at a time and can refuse one; do not promise it an
+    /// all-or-none batch hand-off.
+    hosted: bool,
 }
 
 thread_local! {
@@ -60,9 +77,22 @@ pub fn set_on_data(f: impl Fn() + 'static) {
     FS.with(|fs| fs.borrow_mut().on_data = Some(Rc::new(f)));
 }
 
+/// Tell the app that media data became available (Blob bytes or decoded pictures).
+pub fn notify_data() {
+    let wake = FS.with(|fs| fs.borrow().on_data.clone());
+    if let Some(w) = wake {
+        w();
+    }
+}
+
 /// Hook for written files (downloads).
 pub fn set_on_write(f: impl Fn(&str, &[u8]) + 'static) {
     FS.with(|fs| fs.borrow_mut().on_write = Some(Rc::new(f)));
+}
+
+/// Whether the app runs inside a page host (`?host=parent` / `data-host="page"`).
+pub fn set_hosted(hosted: bool) {
+    FS.with(|fs| fs.borrow_mut().hosted = hosted);
 }
 
 /// The diagnostic for a failed browser call: `op` and the JS error's bounded name
@@ -74,7 +104,7 @@ pub fn js_failure(op: &str, e: &wasm_bindgen::JsValue) -> String {
 
 /// Register a browser `File` (or named `Blob`) at an unused virtual path; collisions get numbered names.
 /// Name + size do not identify content: replacing an occupied path changes every project item referencing it.
-pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
+pub fn register_blob(name: &str, blob: web_sys::Blob) -> (String, u32) {
     let size = blob.size() as u64;
     FS.with(|fs| {
         let mut fs = fs.borrow_mut();
@@ -84,7 +114,50 @@ pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
         fs.blobs.insert(id, blob);
         fs.entries.insert(path.clone(), Entry::Blob { id, size });
         fs.recount();
-        path
+        (path, id)
+    })
+}
+
+/// Mark the Blob currently registered at `path` as taken by a `file.import`; a cancelled prewarm
+/// must then leave its registration and bytes in place for that import.
+pub fn adopt_blob(path: &str) {
+    FS.with(|fs| {
+        let mut fs = fs.borrow_mut();
+        if let Some(id) = match fs.entries.get(path) {
+            Some(Entry::Blob { id, .. }) => Some(*id),
+            _ => None,
+        } {
+            fs.adopted.insert(id);
+        }
+    });
+}
+
+/// Drop a Blob registration that no import has taken yet (prewarm cancelled the import).
+pub fn release_blob(path: &str, id: u32) {
+    FS.with(|fs| {
+        let mut fs = fs.borrow_mut();
+        if fs.adopted.contains(&id) {
+            return;
+        }
+        if matches!(fs.entries.get(path), Some(Entry::Blob { id: current, .. }) if *current == id) {
+            let _ = fs.entries.remove(path);
+        }
+        fs.blobs.remove(&id);
+        fs.chunks.retain(|(blob, _), _| *blob != id);
+        fs.failed.retain(|(blob, _), _| *blob != id);
+        fs.recount();
+    });
+}
+
+/// Whether `[a, b)` of `path` is already in the Blob chunk cache (no read needed).
+pub fn range_cached(path: &str, a: u64, b: u64) -> bool {
+    FS.with(|fs| match fs.borrow().entries.get(path) {
+        Some(Entry::Blob { id, size }) => {
+            let (c0, c1) = (a / CHUNK, b.min(*size).div_ceil(CHUNK));
+            let fs = fs.borrow();
+            (c0..c1).all(|c| fs.chunks.contains_key(&(*id, c)))
+        }
+        _ => false,
     })
 }
 
@@ -331,13 +404,82 @@ fn not_found(path: &str) -> io::Error {
 /// The engine's host services on the web.
 pub struct WebServices;
 
+/// Key under which a write is ordered. The OPFS resolver collapses empty path parts, so its key
+/// must do the same even though the virtual file table keeps the original strings.
+fn write_key(path: &str) -> String {
+    match path.strip_prefix("/opfs/") {
+        Some(rel) => {
+            let parts: Vec<_> = rel.split('/').filter(|p| !p.is_empty()).collect();
+            format!("/opfs/{}", parts.join("/"))
+        }
+        None => path.to_owned(),
+    }
+}
+
+fn record_write(fs: &mut Fs, path: &str, export: Option<u64>) {
+    fs.write_seq = fs.write_seq.saturating_add(1);
+    fs.last_writes.insert(write_key(path), (fs.write_seq, export));
+}
+
+fn check_export_write(fs: &Fs, path: &str, token: u64) -> io::Result<()> {
+    let Some(&(seq, writer)) = fs.last_writes.get(&write_key(path)) else {
+        return Ok(());
+    };
+    let newer = match writer {
+        Some(prev) => prev > token,
+        None => seq > token,
+    };
+    if newer {
+        return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{path}: the destination was replaced after this export started")));
+    }
+    Ok(())
+}
+
 impl WebServices {
     fn entry_reader(path: &str) -> io::Result<SharedReader> {
-        FS.with(|fs| match fs.borrow().entries.get(path) {
-            Some(Entry::Blob { id, size }) => Ok(Arc::new(BlobReader { id: *id, size: *size }) as SharedReader),
-            Some(Entry::Mem(b)) => Ok(Arc::new(MemReader(b.clone())) as SharedReader),
-            None => Err(not_found(path)),
+        FS.with(|fs| {
+            let fs = fs.borrow();
+            match fs.entries.get(path) {
+                Some(Entry::Blob { id, size }) => Ok(Arc::new(BlobReader { id: *id, size: *size }) as SharedReader),
+                Some(Entry::Mem(b)) => Ok(Arc::new(MemReader(b.clone())) as SharedReader),
+                None => match fs.opfs_mem.get(&write_key(path)) {
+                    Some(b) => Ok(Arc::new(MemReader(b.clone())) as SharedReader),
+                    None => Err(not_found(path)),
+                },
+            }
         })
+    }
+
+    fn write_file_inner(&self, path: &str, data: &[u8], export: Option<u64>) -> io::Result<()> {
+        if write_key(path).starts_with("/opfs/media/") {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{path}: the recovery media folder is reserved")));
+        }
+        if FS.with(|fs| matches!(fs.borrow().entries.get(path), Some(Entry::Blob { .. }))) {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{path}: an imported media file occupies this path")));
+        }
+        let opfs_rel = path.strip_prefix("/opfs/").map(str::to_owned);
+        let hook = FS.with(|fs| -> io::Result<Option<Rc<dyn Fn(&str, &[u8])>>> {
+            let mut fs = fs.borrow_mut();
+            if let Some(token) = export {
+                check_export_write(&fs, path, token)?;
+            }
+            record_write(&mut fs, path, export);
+            if opfs_rel.is_some() {
+                fs.opfs_mem.insert(write_key(path), Arc::from(data));
+                Ok(None)
+            } else {
+                fs.entries.insert(path.to_string(), Entry::Mem(Arc::from(data)));
+                Ok(fs.on_write.clone())
+            }
+        })?;
+        if let Some(rel) = opfs_rel {
+            crate::opfs::write(rel, data.to_vec());
+            return Ok(());
+        }
+        if let Some(h) = hook {
+            h(path, data);
+        }
+        Ok(())
     }
 }
 
@@ -363,29 +505,130 @@ impl Services for WebServices {
     }
 
     fn write_file(&self, path: &str, data: &[u8]) -> io::Result<()> {
-        if let Some(rel) = path.strip_prefix("/opfs/") {
-            crate::opfs::write(rel.to_string(), data.to_vec());
-        }
-        let hook = FS.with(|fs| {
+        self.write_file_inner(path, data, None)
+    }
+
+    fn export_write_token(&self) -> Option<u64> {
+        FS.with(|fs| {
             let mut fs = fs.borrow_mut();
-            fs.entries.insert(path.to_string(), Entry::Mem(Arc::from(data)));
-            fs.on_write.clone()
-        });
-        if !path.starts_with("/opfs/")
-            && let Some(h) = hook
-        {
-            h(path, data);
-        }
-        Ok(())
+            fs.write_seq = fs.write_seq.saturating_add(1);
+            Some(fs.write_seq)
+        })
+    }
+
+    fn write_export_file(&self, path: &str, data: &[u8], token: u64) -> io::Result<()> {
+        self.write_file_inner(path, data, Some(token))
+    }
+
+    fn settle_relink_file(&self, path: &str, linked: bool) {
+        crate::recovery::settle_provisional(path, linked);
     }
 
     fn exclusive_writes(&self, dir: &str) -> bool {
         dir != "/opfs" && !dir.starts_with("/opfs/")
     }
 
+    fn supports_atomic_export_batches(&self, dir: &str) -> bool {
+        self.exclusive_writes(dir) && !FS.with(|fs| fs.borrow().hosted)
+    }
+
+    fn write_export_stage(&self, path: &str, data: &[u8]) -> io::Result<()> {
+        FS.with(|fs| {
+            fs.borrow_mut().export_stages.insert(path.to_string(), Arc::from(data));
+        });
+        Ok(())
+    }
+
+    fn read_export_stage(&self, path: &str) -> io::Result<Vec<u8>> {
+        FS.with(|fs| match fs.borrow().export_stages.get(path) {
+            Some(bytes) => Ok(bytes.to_vec()),
+            None => Err(not_found(path)),
+        })
+    }
+
+    fn remove_export_stage(&self, path: &str) -> io::Result<()> {
+        FS.with(|fs| fs.borrow_mut().export_stages.remove(path).map(|_| ()).ok_or_else(|| not_found(path)))
+    }
+
     fn write_file_new(&self, path: &str, data: &[u8]) -> io::Result<()> {
         self.stage_export_sidecar(path, data)?;
-        self.publish_export_sidecar(path);
+        self.publish_export_sidecar(path)
+    }
+
+    fn write_files_new_exclusive(&self, files: &[(String, Vec<u8>)]) -> io::Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        for (path, _) in files {
+            if path.starts_with("/opfs/") {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, "exclusive OPFS writes are unavailable"));
+            }
+        }
+        let published = FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            let mut seen = HashSet::with_capacity(files.len());
+            for (path, _) in files {
+                if !seen.insert(path.as_str()) || fs.entries.contains_key(path) {
+                    return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{path}: file already exists")));
+                }
+            }
+            let hook = fs.on_write.clone();
+            let mut written = Vec::with_capacity(files.len());
+            for (path, data) in files {
+                let bytes: Arc<[u8]> = Arc::from(data.as_slice());
+                fs.entries.insert(path.clone(), Entry::Mem(bytes.clone()));
+                record_write(&mut fs, path, None);
+                written.push((path.clone(), bytes));
+            }
+            Ok((hook, written))
+        })?;
+        if let Some(hook) = published.0 {
+            for (path, bytes) in published.1 {
+                hook(&path, &bytes);
+            }
+        }
+        Ok(())
+    }
+
+    fn write_export_stages_new_exclusive(&self, files: &[(String, String)]) -> io::Result<()> {
+        if files.is_empty() {
+            return Ok(());
+        }
+        for (_, path) in files {
+            if path.starts_with("/opfs/") {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, "exclusive OPFS writes are unavailable"));
+            }
+        }
+        let published = FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            let mut seen = HashSet::with_capacity(files.len());
+            let mut seen_stages = HashSet::with_capacity(files.len());
+            for (stage, path) in files {
+                if !seen_stages.insert(stage.as_str()) {
+                    return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{stage}: duplicate staging key")));
+                }
+                if !seen.insert(path.as_str()) || fs.entries.contains_key(path) {
+                    return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{path}: file already exists")));
+                }
+                if !fs.export_stages.contains_key(stage) {
+                    return Err(not_found(stage));
+                }
+            }
+            let hook = fs.on_write.clone();
+            let mut written = Vec::with_capacity(files.len());
+            for (stage, path) in files {
+                let Some(bytes) = fs.export_stages.remove(stage) else { return Err(not_found(stage)) };
+                fs.entries.insert(path.clone(), Entry::Mem(bytes.clone()));
+                record_write(&mut fs, path, None);
+                written.push((path.clone(), bytes));
+            }
+            Ok((hook, written))
+        })?;
+        if let Some(hook) = published.0 {
+            for (path, bytes) in published.1 {
+                hook(&path, &bytes);
+            }
+        }
         Ok(())
     }
 
@@ -398,20 +641,42 @@ impl Services for WebServices {
             if fs.entries.contains_key(path) {
                 return Err(io::Error::from(io::ErrorKind::AlreadyExists));
             }
-            fs.entries.insert(path.to_owned(), Entry::Mem(Arc::from(data)));
+            let bytes: Arc<[u8]> = Arc::from(data);
+            fs.entries.insert(path.to_owned(), Entry::Mem(bytes.clone()));
+            fs.staged_sidecars.insert(path.to_owned(), bytes);
             Ok(())
         })
     }
 
-    fn publish_export_sidecar(&self, path: &str) {
+    fn publish_export_sidecar(&self, path: &str) -> io::Result<()> {
         let written = FS.with(|fs| {
-            let fs = fs.borrow();
-            let Entry::Mem(bytes) = fs.entries.get(path)? else { return None };
-            Some((fs.on_write.clone()?, bytes.clone()))
-        });
-        if let Some((hook, bytes)) = written {
+            let mut fs = fs.borrow_mut();
+            let reserved = fs.staged_sidecars.get(path).cloned().ok_or_else(|| not_found(path))?;
+            let Entry::Mem(bytes) = fs.entries.get(path).ok_or_else(|| not_found(path))? else { return Err(not_found(path)) };
+            if !Arc::ptr_eq(bytes, &reserved) {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{path}: the sidecar path was replaced before publication")));
+            }
+            let bytes = bytes.clone();
+            fs.staged_sidecars.remove(path);
+            record_write(&mut fs, path, None);
+            Ok((fs.on_write.clone(), bytes))
+        })?;
+        if let (Some(hook), bytes) = written {
             hook(path, &bytes);
         }
+        Ok(())
+    }
+
+    fn verify_export_sidecar(&self, path: &str) -> io::Result<()> {
+        FS.with(|fs| {
+            let fs = fs.borrow();
+            let reserved = fs.staged_sidecars.get(path).ok_or_else(|| not_found(path))?;
+            let Entry::Mem(bytes) = fs.entries.get(path).ok_or_else(|| not_found(path))? else { return Err(not_found(path)) };
+            if !Arc::ptr_eq(bytes, reserved) {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{path}: the sidecar path was replaced before publication")));
+            }
+            Ok(())
+        })
     }
 
     /// Drop a file the app wrote into the virtual table, so a retry can take its name again. A file
@@ -423,6 +688,14 @@ impl Services for WebServices {
         }
         FS.with(|fs| {
             let mut fs = fs.borrow_mut();
+            if let Some(reserved) = fs.staged_sidecars.remove(path) {
+                // A replacement written after the reservation belongs to its own writer; settling
+                // the old export must neither delete it nor claim its bytes.
+                if matches!(fs.entries.get(path), Some(Entry::Mem(bytes)) if Arc::ptr_eq(bytes, &reserved)) {
+                    fs.entries.remove(path);
+                }
+                return Ok(());
+            }
             match fs.entries.get(path) {
                 Some(Entry::Mem(_)) => {
                     fs.entries.remove(path);
@@ -438,6 +711,14 @@ impl Services for WebServices {
         Self::entry_reader(path).map(|r| r.len())
     }
 
+    fn file_token(&self, path: &str) -> io::Result<Option<String>> {
+        FS.with(|fs| match fs.borrow().entries.get(path) {
+            Some(Entry::Blob { id, .. }) => Ok(Some(id.to_string())),
+            Some(Entry::Mem(_)) => Ok(None),
+            None => Err(not_found(path)),
+        })
+    }
+
     fn read_range(&self, path: &str, offset: u64, len: usize) -> io::Result<Vec<u8>> {
         filmcraft_media::reader::read_range(&*Self::entry_reader(path)?, offset, len)
     }
@@ -447,6 +728,10 @@ impl Services for WebServices {
     }
 
     fn export_in_memory(&self) -> bool {
+        true
+    }
+
+    fn export_staging(&self) -> bool {
         true
     }
 
@@ -493,6 +778,49 @@ mod exclusive_write_tests {
     use super::*;
 
     #[test]
+    fn a_delayed_export_does_not_replace_a_newer_output_or_durable_opfs_file() {
+        let host = WebServices;
+        let path = "/exports/ordered-test.png";
+        FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            fs.on_write = None;
+            fs.entries.remove(path);
+            fs.last_writes.clear();
+            fs.write_seq = 0;
+        });
+        let old = host.export_write_token().unwrap();
+        let new = host.export_write_token().unwrap();
+        host.write_export_file(path, b"new", new).unwrap();
+        assert_eq!(host.write_export_file(path, b"old", old).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(host.read_file(path).unwrap(), b"new");
+        let started = host.export_write_token().unwrap();
+        host.write_file(path, b"user").unwrap();
+        assert_eq!(host.write_export_file(path, b"late", started).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(host.read_file(path).unwrap(), b"user");
+
+        // The durable OPFS resolver collapses repeated separators, so ordering must use that key.
+        let mut fs = Fs::default();
+        record_write(&mut fs, "/opfs/renders/frame.png", Some(1));
+        assert!(check_export_write(&fs, "/opfs/renders//frame.png", 0).is_err());
+        assert!(check_export_write(&fs, "/opfs/renders/frame.png", 2).is_ok());
+        FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            fs.entries.remove(path);
+            fs.last_writes.clear();
+            fs.write_seq = 0;
+        });
+    }
+
+    #[test]
+    fn a_page_host_is_not_offered_an_all_or_none_batch_handoff() {
+        let host = WebServices;
+        set_hosted(true);
+        assert!(!host.supports_atomic_export_batches("/exports"));
+        set_hosted(false);
+        assert!(host.supports_atomic_export_batches("/exports"));
+    }
+
+    #[test]
     fn virtual_file_creation_is_exclusive_and_opfs_fails_closed() {
         let host = WebServices;
         let existing = "/files/collision-test.wav";
@@ -527,14 +855,30 @@ mod exclusive_write_tests {
         assert_eq!(host.write_file_new(path, b"collision").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert!(downloads.borrow().is_empty());
         host.remove_file(path).unwrap();
-        host.publish_export_sidecar(path);
+        assert_eq!(host.publish_export_sidecar(path).unwrap_err().kind(), io::ErrorKind::NotFound);
         assert!(downloads.borrow().is_empty());
 
         host.stage_export_sidecar(path, b"retry").unwrap();
-        host.publish_export_sidecar(path);
+        host.publish_export_sidecar(path).unwrap();
         assert_eq!(*downloads.borrow(), [(path.to_owned(), b"retry".to_vec())]);
         host.remove_file(path).unwrap();
-        FS.with(|fs| fs.borrow_mut().on_write = None);
+
+        let replaced = "/exports/replaced-caption-test.srt";
+        host.stage_export_sidecar(replaced, b"reserved").unwrap();
+        host.write_file(replaced, b"standalone").unwrap();
+        downloads.borrow_mut().clear();
+        assert_eq!(host.publish_export_sidecar(replaced).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert!(downloads.borrow().is_empty());
+        // The rejected replacement keeps its reservation until the export settles it.
+        assert!(FS.with(|fs| fs.borrow().staged_sidecars.contains_key(replaced)));
+        host.remove_file(replaced).unwrap();
+        assert_eq!(host.read_file(replaced).unwrap(), b"standalone");
+        FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            fs.entries.remove(path);
+            fs.entries.remove(replaced);
+            fs.on_write = None;
+        });
     }
 
     #[test]
@@ -561,6 +905,40 @@ mod exclusive_write_tests {
             let mut fs = fs.borrow_mut();
             fs.entries.remove(written);
             fs.entries.remove(imported);
+        });
+    }
+
+    #[test]
+    fn an_opfs_save_is_readable_in_the_same_session() {
+        let host = WebServices;
+        let path = "/opfs/session-reopen-test.fcproj";
+        FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            fs.on_write = None;
+            fs.opfs_mem.remove(&write_key(path));
+        });
+        host.write_file(path, b"project bytes").unwrap();
+        assert!(FS.with(|fs| !fs.borrow().entries.contains_key(path)), "OPFS stays out of the virtual file table");
+        assert_eq!(host.read_file(path).unwrap(), b"project bytes");
+        assert_eq!(host.read_file_bounded(path, 100).unwrap(), b"project bytes");
+        assert_eq!(host.file_size(path).unwrap(), 13);
+        FS.with(|fs| fs.borrow_mut().opfs_mem.remove(&write_key(path)));
+    }
+
+    #[test]
+    fn an_ordinary_write_does_not_replace_registered_media() {
+        let host = WebServices;
+        let path = "/files/late-export-test.png";
+        FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            fs.on_write = None;
+            fs.entries.insert(path.into(), Entry::Blob { id: 77, size: 12 });
+        });
+        assert_eq!(host.write_file(path, b"late export").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert!(FS.with(|fs| matches!(fs.borrow().entries.get(path), Some(Entry::Blob { id: 77, size: 12 }))));
+        FS.with(|fs| {
+            let mut fs = fs.borrow_mut();
+            fs.entries.remove(path);
         });
     }
 }

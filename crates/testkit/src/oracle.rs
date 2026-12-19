@@ -32,8 +32,17 @@ fn exe_names(name: &str) -> Vec<String> {
     if cfg!(windows) { vec![format!("{name}.exe"), name.to_string()] } else { vec![name.to_string(), format!("{name}.exe")] }
 }
 
-fn is_file(p: &Path) -> bool {
-    p.is_file()
+/// Whether `p` is a file a process can execute. On Unix a non-executable file on `PATH` is not a
+/// usable oracle candidate, so the search continues to the next directory or known install.
+fn is_executable_file(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        p.is_file() && rustix::fs::access(p, rustix::fs::Access::EXEC_OK).is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        p.is_file()
+    }
 }
 
 /// Find `name` given an explicit override, a `PATH`-style list and extra directories.
@@ -41,14 +50,20 @@ fn is_file(p: &Path) -> bool {
 pub fn find_tool_in(name: &str, explicit: Option<&std::ffi::OsStr>, path: Option<&std::ffi::OsStr>, extra: &[&str]) -> Result<Option<PathBuf>, String> {
     if let Some(e) = explicit.filter(|e| !e.is_empty()) {
         let p = PathBuf::from(e);
-        return if is_file(&p) { Ok(Some(p)) } else { Err(format!("{} is set but `{}` is not a file", env_var(name), p.display())) };
+        return if is_executable_file(&p) {
+            // A bare filename accepted from the working directory must not reach `Command` as a
+            // name it would search on `PATH`: resolve it to the file that was checked.
+            Ok(Some(std::fs::canonicalize(&p).unwrap_or(p)))
+        } else {
+            Err(format!("{} is set but `{}` is not an executable file", env_var(name), p.display()))
+        };
     }
     let names = exe_names(name);
     if let Some(path) = path {
         for dir in std::env::split_paths(path) {
             for n in &names {
                 let p = dir.join(n);
-                if is_file(&p) {
+                if is_executable_file(&p) {
                     return Ok(Some(p));
                 }
             }
@@ -57,7 +72,7 @@ pub fn find_tool_in(name: &str, explicit: Option<&std::ffi::OsStr>, path: Option
     for dir in extra {
         for n in &names {
             let p = Path::new(dir).join(n);
-            if is_file(&p) {
+            if is_executable_file(&p) {
                 return Ok(Some(p));
             }
         }
@@ -206,13 +221,28 @@ mod tests {
         tempfile::tempdir().unwrap().keep()
     }
 
+    fn executable(p: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = std::fs::metadata(p).unwrap().permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(p, permissions).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = p;
+        }
+    }
+
     #[test]
     fn explicit_path_wins_and_bad_path_errors() {
         let d = tmpdir("explicit");
         let f = d.join("my-ffmpeg");
         std::fs::write(&f, b"").unwrap();
+        executable(&f);
         let got = find_tool_in("ffmpeg", Some(f.as_os_str()), None, &[]).unwrap();
-        assert_eq!(got, Some(f.clone()));
+        assert_eq!(got, Some(std::fs::canonicalize(&f).unwrap()));
         let missing = d.join("nope");
         assert!(find_tool_in("ffmpeg", Some(missing.as_os_str()), None, &[]).is_err());
         // empty value = unset
@@ -224,10 +254,12 @@ mod tests {
         let a = tmpdir("path-a");
         let b = tmpdir("path-b");
         std::fs::write(b.join("ffprobe.exe"), b"").unwrap();
+        executable(&b.join("ffprobe.exe"));
         let path = std::env::join_paths([&a, &b]).unwrap();
         let got = find_tool_in("ffprobe", None, Some(&path), &[]).unwrap();
         assert_eq!(got, Some(b.join("ffprobe.exe")));
         std::fs::write(a.join("ffprobe"), b"").unwrap();
+        executable(&a.join("ffprobe"));
         let got = find_tool_in("ffprobe", None, Some(&path), &[]).unwrap();
         assert!(got.is_some_and(|p| p.starts_with(&a)), "earlier PATH entry wins");
     }
@@ -236,6 +268,7 @@ mod tests {
     fn known_dirs_are_the_fallback() {
         let d = tmpdir("known");
         std::fs::write(d.join("ffmpeg"), b"").unwrap();
+        executable(&d.join("ffmpeg"));
         let ds = d.to_string_lossy().to_string();
         let got = find_tool_in("ffmpeg", None, Some(OsString::new().as_os_str()), &[ds.as_str()]).unwrap();
         assert_eq!(got, Some(d.join("ffmpeg")));

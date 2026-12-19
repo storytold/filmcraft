@@ -166,7 +166,7 @@ impl ImageSequenceSource {
         let bytes = loader(&first).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound { MediaError::Offline(format!("{first}: {e}")) } else { MediaError::Io(format!("{first}: {e}")) }
         })?;
-        let (frame, has_alpha, pixel_format, timing) = decode_frame(&first, &bytes, &settings, 0)?;
+        let (frame, has_alpha, pixel_format, timing, first_turns) = decode_frame(&first, &bytes, &settings, 0)?;
         let raw = timing.is_some().then(|| RawInfo { as_shot: crate::still::dng::as_shot(&bytes), settings });
         let (w, h) = (frame.width, frame.height);
         let (rate, start_timecode) = match rate_policy {
@@ -194,6 +194,7 @@ impl ImageSequenceSource {
                 color_assumed: None,
                 dolby_vision: None,
                 dolby_vision_switches: false,
+                field_order: None,
             }),
             audio_streams: Vec::new(),
             container: "Image Sequence".into(),
@@ -202,7 +203,8 @@ impl ImageSequenceSource {
             file_size: None,
         };
         let cache = FrameCache::new(256 << 20);
-        cache.insert((frames.iter().position(Option::is_some).unwrap_or(0), 0), Arc::new(frame));
+        let first_index = frames.iter().position(Option::is_some).unwrap_or(0);
+        cache.insert_with_turns((first_index, 0), Arc::new(frame), first_turns);
         Ok(Self { info, frames, loader, cache, raw })
     }
 
@@ -220,17 +222,18 @@ impl ImageSequenceSource {
         self.frames.get(i).and_then(|f| f.as_deref())
     }
 
-    fn decode(&self, i: usize, level: u8) -> Result<Arc<VideoFrame>> {
+    fn decode(&self, i: usize, level: u8) -> Result<(Arc<VideoFrame>, u8)> {
         let level = if self.raw.is_some() { level } else { 0 };
-        if let Some(f) = self.cache.get(&(i, level)) {
-            return Ok(f);
+        if let Some((f, turns)) = self.cache.get_with_turns(&(i, level)) {
+            return Ok((f, turns));
         }
         let path = self.frames.get(i).and_then(|f| f.as_deref()).ok_or(MediaError::NoStream("video"))?;
         let bytes = (self.loader)(path).map_err(|e| MediaError::Io(format!("{path}: {e}")))?;
         let settings = self.raw.map(|r| r.settings).unwrap_or_default();
-        let f = Arc::new(decode_frame(path, &bytes, &settings, level)?.0);
-        self.cache.insert((i, level), f.clone());
-        Ok(f)
+        let (frame, _, _, _, turns) = decode_frame(path, &bytes, &settings, level)?;
+        let f = Arc::new(frame);
+        self.cache.insert_with_turns((i, level), f.clone(), turns);
+        Ok((f, turns))
     }
 }
 
@@ -240,19 +243,19 @@ impl MediaSource for ImageSequenceSource {
     }
 
     fn video_frame(&self, req: FrameRequest) -> Result<Arc<VideoFrame>> {
-        let n = self.frames.len();
-        let want = self.info.frame_rate().frame_at(req.time.max(filmcraft_time::Tick::ZERO)).clamp(0, n as i64 - 1) as usize;
-        // the wanted frame, else the nearest earlier present frame, else the nearest later one
-        let candidates = (0..=want).rev().chain(want + 1..n);
-        let mut last_err = None;
-        let level = crate::raw::scale_level(req.scale);
-        for i in candidates.filter(|&i| self.frames[i].is_some()).take(8) {
-            match self.decode(i, level) {
-                Ok(f) => return Ok(f),
-                Err(e) => last_err = Some(e),
-            }
+        self.frame_for(req).map(|(frame, _)| frame)
+    }
+
+    fn video_frame_unturned(&self, req: FrameRequest) -> Result<(Arc<VideoFrame>, u8)> {
+        let (frame, turns) = self.frame_for(req)?;
+        if turns == 0 || !crate::coded::is_active() {
+            return Ok((frame, 0));
         }
-        Err(last_err.unwrap_or(MediaError::NoStream("video")))
+        Ok((Arc::new(frame.rotated((4 - turns) % 4)), turns))
+    }
+
+    fn frame_read_without_restart(&self, _req: FrameRequest) -> bool {
+        true
     }
 
     fn audio(&self, _start: i64, _frames: usize, _sample_rate: u32) -> Result<AudioBuffer> {
@@ -271,25 +274,46 @@ impl MediaSource for ImageSequenceSource {
     }
 }
 
+impl ImageSequenceSource {
+    /// The frame at `req`, with the turns from its coded rows to its upright picture: the wanted
+    /// frame, else the nearest earlier present frame, else the nearest later one.
+    fn frame_for(&self, req: FrameRequest) -> Result<(Arc<VideoFrame>, u8)> {
+        let n = self.frames.len();
+        let want = self.info.frame_rate().frame_at(req.time.max(filmcraft_time::Tick::ZERO)).clamp(0, n as i64 - 1) as usize;
+        let candidates = (0..=want).rev().chain(want + 1..n);
+        let mut last_err = None;
+        let level = crate::raw::scale_level(req.scale);
+        for i in candidates.filter(|&i| self.frames[i].is_some()).take(8) {
+            match self.decode(i, level) {
+                Ok(f) => return Ok(f),
+                Err(e) => last_err = Some(e),
+            }
+        }
+        Err(last_err.unwrap_or(MediaError::NoStream("video")))
+    }
+}
+
 /// Decode one frame file: OpenEXR, Radiance HDR and DNG camera raw as linear floats (DNG with its metadata, for
 /// the sequence's timing), every other format through the still decoders as RGBA8. Returns the
 /// frame, whether it has alpha, and its pixel format for the media info.
-fn decode_frame(name: &str, bytes: &[u8], settings: &RawSettings, level: u8) -> Result<(VideoFrame, bool, String, Option<filmcraft_dng::Info>)> {
+fn decode_frame(name: &str, bytes: &[u8], settings: &RawSettings, level: u8) -> Result<(VideoFrame, bool, String, Option<filmcraft_dng::Info>, u8)> {
     if crate::still::exr::sniff(bytes) {
         let d = crate::still::exr::decode(name, bytes)?;
-        return Ok((d.frame, d.has_alpha, d.pixel_format, None));
+        return Ok((d.frame, d.has_alpha, d.pixel_format, None, 0));
     }
     if crate::still::hdr::sniff(bytes) {
         let frame = crate::still::hdr::decode(name, bytes)?;
-        return Ok((frame, false, "RGB 32-bit float (RGBE)".to_string(), None));
+        let turns = crate::still::display_turns(crate::still::hdr::orientation(bytes));
+        return Ok((frame, false, "RGB 32-bit float (RGBE)".to_string(), None, turns));
     }
     if crate::still::dng::sniff(bytes) {
         let d = crate::still::dng::decode_with(name, bytes, settings, level)?;
-        return Ok((d.frame, false, d.pixel_format, Some(d.info)));
+        return Ok((d.frame, false, d.pixel_format, Some(d.info), 0));
     }
     let img = crate::still::decode_raster(name, bytes)?;
     let pixel_format = if img.has_alpha { "RGBA 8-bit" } else { "RGB 8-bit" }.to_string();
-    Ok((VideoFrame::rgba8(img.width, img.height, img.rgba), img.has_alpha, pixel_format, None))
+    let turns = crate::still::display_turns(img.orientation);
+    Ok((VideoFrame::rgba8(img.width, img.height, img.rgba), img.has_alpha, pixel_format, None, turns))
 }
 
 #[cfg(test)]

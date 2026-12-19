@@ -316,8 +316,11 @@ impl FormOwner for EditCamerasOwner {
             }
             let key = FrameKey { target: Target::MulticamAngle(self.src, a as u32), frame, size: (scale * 1000.0) as u32, revision: rev, draft: false };
             app.frames.request(key, rate.tick_of(frame), scale, &project, 2);
-            *slot = app.frames.get(&key).map(|img| {
-                (app.texture_for(ctx, &format!("edit-cameras-{}-{a}", self.src.0), key, &img), vec2(q.settings.width as f32, q.settings.height as f32))
+            *slot = app.frames.read(&key).map(|read| {
+                (
+                    app.texture_for_read(ctx, &format!("edit-cameras-{}-{a}", self.src.0), key, &read, false),
+                    vec2(q.settings.width as f32, q.settings.height as f32),
+                )
             });
         }
         if let Ok(mut thumbs) = self.thumbs.lock() {
@@ -386,10 +389,10 @@ pub(crate) fn grid(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         app.frames.request(key, rate.tick_of(frame), scale, &project, 0);
     }
     let ctx = ui.ctx().clone();
-    let texture = match app.frames.get(&key) {
-        Some(img) => Some(app.texture_for(&ctx, "monitor-multicam", key, &img)),
-        None => match app.frames.nearest(key.target, frame, key.size, key.revision, 6) {
-            Some(img) => Some(app.texture_for(&ctx, "monitor-multicam", FrameKey { frame: frame - 1, ..key }, &img)),
+    let texture = match app.frames.read(&key) {
+        Some(read) => Some(app.texture_for_read(&ctx, "monitor-multicam", key, &read, false)),
+        None => match app.frames.nearest_read(key.target, frame, key.size, key.revision, 6) {
+            Some((k, read)) => Some(app.texture_for_read(&ctx, "monitor-multicam", k, &read, false)),
             None => app.texture_existing("monitor-multicam").map(|(id, _)| id),
         },
     };

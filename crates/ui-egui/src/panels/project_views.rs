@@ -386,7 +386,15 @@ impl FilmThumbs<'_> {
 impl ThumbSource<ProjectKey> for FilmThumbs<'_> {
     fn revision(&self, key: &ProjectKey, request: &ThumbRequest) -> Revision {
         match self.frame(key, request.side) {
-            Some((frame, ..)) => Revision::of(&(frame, self.app.frames.get(&frame).is_some())),
+            Some((frame, ..)) => {
+                // Pending/provisional frames retry when media data arrives, even if the thumbnail
+                // library caches the blank render callback until the revision changes.
+                let read = self.app.frames.read(&frame);
+                let ready = read.as_ref().is_some_and(|r| !r.provisional);
+                let generation = if ready { 0 } else { crate::frames::FrameServer::media_data_generation() };
+                let token = read.map(|r| r.token);
+                Revision::of(&(frame, ready, generation, token))
+            }
             None => Revision::of(&()),
         }
     }

@@ -3808,3 +3808,5 @@
 	{added} added to the export queue	{added} 件を書き出しキューに追加しました
 	{added} added to the export queue, {skipped} skipped: {details}	{added} 件を書き出しキューに追加しました。{skipped} 件はスキップしました: {details}
 	bin must be a Project bin id, not {value}	ビンにはプロジェクトのビン ID を指定してください ({value} は使えません)
+	Warning: {warning}	警告: {warning}
+	The export is missing captions: the caption sidecar could not be published: {error}	エクスポートにキャプションがありません: {error}

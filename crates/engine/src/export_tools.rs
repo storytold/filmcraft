@@ -614,6 +614,30 @@ fn sidecar_path(path: &str, kind: &str, format: filmcraft_captions::Format) -> S
     format!("{}.{ext}", path.rsplit_once('.').map_or(path, |x| x.0))
 }
 
+/// Validate the requested caption sidecar before a blocking export starts its media work. The
+/// sidecar itself is still written only after the media export succeeds.
+fn validate_sidecar(project: &Project, seq: ItemId, settings: &ExportSettings) -> Result<()> {
+    let Some(kind) = settings.caption_sidecar.as_deref() else {
+        if settings.caption_sidecar_every_frame {
+            return Err(bad("export", "captionSidecarEveryFrame pads an MCC sidecar: set captionSidecar to mcc"));
+        }
+        return Ok(());
+    };
+    let q = project.sequence(seq).ok_or(EngineError::NoSequence)?;
+    if q.caption_tracks.is_empty() && !settings.caption_sidecar_every_frame {
+        return Ok(());
+    }
+    let format = filmcraft_captions::Format::from_name(kind)
+        .ok_or_else(|| bad("export", format!("caption sidecar `{kind}`: srt | vtt | scc | mcc | stl | ttml | dfxp")))?;
+    let range = filmcraft_export::export_range(project, seq, settings).map_err(|e| EngineError::Other(e.to_string()))?;
+    if settings.caption_sidecar_every_frame {
+        let rate = settings.resolve(q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate).rate;
+        let (f0, f1) = filmcraft_export::frame_span(rate, range);
+        crate::captions::every_frame_until("export", "captionSidecarEveryFrame", format, rate, rate.tick_of(f1 - f0))?;
+    }
+    Ok(())
+}
+
 /// Run an export of `seq` in `project` as a background job (or now, with `wait`); returns the job id
 /// and the caption sidecar it wrote first, as [`write_sidecar`] reports it.
 pub fn spawn_export(
@@ -629,28 +653,105 @@ pub fn spawn_export(
     if !filmcraft_export::available(format) {
         return Err(EngineError::Other(format!("{} export is not available (no encoder registered)", format.label())));
     }
-    if s.services.export_in_memory() {
-        let services = s.services.clone();
-        let exclusive = settings.exclusive_output;
-        settings.sink =
-            Some(filmcraft_export::OutputSink(Arc::new(
-                move |path: &str, data: Vec<u8>| {
-                    if exclusive { services.write_file_new(path, &data) } else { services.write_file(path, &data) }
-                },
-            )));
-    }
     if let Some(dir) = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
         let _ = std::fs::create_dir_all(dir);
     }
-    let sidecar = write_sidecar(s, &project, seq, &settings)?;
+    // A blocking export has no resumable job: write an ordinary sidecar only after the media
+    // succeeds, so a pending media read cannot leave or already deliver a requested sidecar.
+    let deferred_sidecar = wait && !settings.exclusive_output;
+    if deferred_sidecar {
+        validate_sidecar(&project, seq, &settings)?;
+    }
+    let sidecar_project = project.clone();
+    let sidecar_settings = settings.clone();
+    let sidecar = if deferred_sidecar { None } else { write_sidecar(s, &project, seq, &settings)? };
     let exclusive = settings.exclusive_output;
-    let started = start_export(s, project, seq, settings, label, kind, wait);
+    let export_token = s.services.export_write_token();
+    let sidecar_path = exclusive.then(|| sidecar.as_ref().and_then(|v| v["path"].as_str()).map(str::to_owned)).flatten();
+    if s.services.export_in_memory() {
+        let services = s.services.clone();
+        let guard = sidecar_path.clone();
+        settings.sink = Some(filmcraft_export::OutputSink(Arc::new(move |path: &str, data: Vec<u8>| {
+            if exclusive {
+                if let Some(sidecar) = &guard
+                    && let Err(error) = services.verify_export_sidecar(sidecar)
+                {
+                    return Err(error);
+                }
+                services.write_file_new(path, &data)
+            } else if let Some(token) = export_token {
+                services.write_export_file(path, &data, token)
+            } else {
+                services.write_file(path, &data)
+            }
+        })));
+        // Only hosts that advertise atomic multi-file publication get the batch callbacks; the
+        // others use the bounded per-file fallback, including sequences over the batch limit.
+        let batch_dir = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let atomic = exclusive && s.services.supports_atomic_export_batches(&batch_dir);
+        if atomic {
+            let services = s.services.clone();
+            let guard = sidecar_path.clone();
+            settings.sink_exclusive_batch = Some(filmcraft_export::SinkExclusiveBatch(Arc::new(move |files: &[(String, Vec<u8>)]| {
+                if let Some(sidecar) = &guard
+                    && let Err(error) = services.verify_export_sidecar(sidecar)
+                {
+                    return Err(error);
+                }
+                services.write_files_new_exclusive(files)
+            })));
+        }
+        if s.services.export_staging() {
+            let write_services = s.services.clone();
+            let read_services = s.services.clone();
+            let remove_services = s.services.clone();
+            settings.sink_staging = Some(filmcraft_export::SinkStaging {
+                write: Arc::new(move |path, data| write_services.write_export_stage(path, data)),
+                read: Arc::new(move |path| read_services.read_export_stage(path)),
+                remove: Arc::new(move |path| remove_services.remove_export_stage(path)),
+            });
+            if atomic {
+                let services = s.services.clone();
+                let guard = sidecar_path;
+                settings.sink_exclusive_staged = Some(filmcraft_export::SinkExclusiveStaged(Arc::new(move |files: &[(String, String)]| {
+                    if let Some(sidecar) = &guard
+                        && let Err(error) = services.verify_export_sidecar(sidecar)
+                    {
+                        return Err(error);
+                    }
+                    services.write_export_stages_new_exclusive(files)
+                })));
+            }
+        }
+    }
+    let sidecar_path = sidecar.as_ref().and_then(|v| v["path"].as_str()).map(str::to_owned);
+    let started = match start_export(s, project, seq, settings, label, kind, wait) {
+        Ok(id) if deferred_sidecar => {
+            let failed = s.jobs.iter().rev().find(|j| j.id == id).is_some_and(|j| j.to_json()["result"]["error"].is_string());
+            if failed {
+                Ok((id, None))
+            } else {
+                match write_sidecar(s, &sidecar_project, seq, &sidecar_settings) {
+                    Ok(sidecar) => Ok((id, sidecar)),
+                    Err(error) => {
+                        let message = format!("export completed, but the caption sidecar could not be written: {error}");
+                        if let Some(job) = s.jobs.iter().rev().find(|job| job.id == id) {
+                            *job.progress.status.lock().unwrap_or_else(|e| e.into_inner()) = message.clone();
+                            fail_job(&job.progress, &job.result, message.clone());
+                        }
+                        Err(EngineError::Other(message))
+                    }
+                }
+            }
+        }
+        other => other.map(|id| (id, sidecar)),
+    };
     if started.is_err() {
         // The job never ran: the exclusive sidecar written above would stay behind, and a retry
         // writes another one under a new name. A failed `write_sidecar` returned before this point.
-        discard_sidecar(s, exclusive, sidecar.as_ref().and_then(|v| v["path"].as_str()));
+        discard_sidecar(s, exclusive, sidecar_path.as_deref());
     }
-    started.map(|id| (id, sidecar))
+    started
 }
 
 /// Remove the caption sidecar an exclusive export wrote when its job did not run to the end.
@@ -671,10 +772,17 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
     let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();
     let (prog, res) = (job.progress.clone(), job.result.clone());
     let offline = s.export_offline.entry(id).or_default().clone();
-    if cfg!(target_arch = "wasm32") && !wait && filmcraft_export::stepped(format) {
+    if cfg!(target_arch = "wasm32") && !wait && (filmcraft_export::stepped(format) || filmcraft_export::image_stepped(format)) {
         // No threads: the host advances the export between UI frames (`Session::pump_jobs`).
-        let mut exporter = filmcraft_export::Exporter::new(project, seq, &settings, &prog).map_err(|e| EngineError::Other(e.to_string()))?;
-        exporter.set_batch(1);
+        let exporter = if filmcraft_export::image_stepped(format) {
+            let mut exporter = filmcraft_export::ImageExporter::new(project, seq, &settings, &prog).map_err(|e| EngineError::Other(e.to_string()))?;
+            exporter.set_batch(1);
+            crate::SteppedExporter::Images(Box::new(exporter))
+        } else {
+            let mut exporter = filmcraft_export::Exporter::new(project, seq, &settings, &prog).map_err(|e| EngineError::Other(e.to_string()))?;
+            exporter.set_batch(1);
+            crate::SteppedExporter::Video(Box::new(exporter))
+        };
         s.jobs.push(job);
         s.stepped.push(crate::SteppedJob { job: id, exporter, provider, progress: prog, result: res });
         return Ok(id);
@@ -865,8 +973,19 @@ pub struct QueueItem {
     /// The background job while encoding / after it ran.
     pub job: Option<u64>,
     pub error: Option<String>,
+    /// What finished after the media was delivered but is incomplete (for example a caption
+    /// sidecar whose path another writer took).
+    pub warning: Option<String>,
+    /// The translatable template for `warning` and the exact failure reason to fill into it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning_template: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning_reason: Option<String>,
     /// The share of the encode done when it stopped (failed or cancelled), kept after its job is gone.
     pub reached: Option<f64>,
+    /// The caption sidecar reservation this item's running job actually made, settled when it ends.
+    #[serde(skip)]
+    pub sidecar_reservation: Option<String>,
     /// The project as it was when the item was queued.
     #[serde(skip)]
     pub project: Arc<Project>,
@@ -925,6 +1044,9 @@ fn item_json(s: &Session, it: &QueueItem) -> Value {
         "statusText": status_text,
         "job": it.job,
         "error": it.error,
+        "warning": it.warning,
+        "warningTemplate": it.warning_template,
+        "warningReason": it.warning_reason,
         "offlineMedia": it.job.map_or_else(|| json!([]), |j| offline_media_json(s, j)),
         // the finished export's report, as `file.exportMedia` and `jobs.list` give it: the encoder
         // that ran and its warnings (`null` until it is done, and when it failed)
@@ -943,6 +1065,7 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
         // settle; `unsettled`: an encode this pass saw still running
         let mut finished_any = false;
         let mut unsettled = false;
+        let mut warning_toasts = Vec::new();
         for i in 0..s.export_queue.items.len() {
             let it = &s.export_queue.items[i];
             if it.status != QueueStatus::Encoding {
@@ -968,13 +1091,30 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
                     it.reached = Some(reached);
                 }
             }
-            // Only successful bin exports offer the previously reserved sidecar for download.
-            // Failed and cancelled jobs release the file so a retry can use the same name.
+            // Settle the reservation the job actually made, including padded MCC sidecars for
+            // sequences without a caption track. Failed and cancelled jobs release it so a retry
+            // can use the same name.
             if it.settings.exclusive_output
-                && let Some(sidecar) = bin::caption_sidecar(&it.project, it.sequence, &it.settings)
+                && let Some(sidecar) = it.sidecar_reservation.take()
             {
                 if it.status == QueueStatus::Done {
-                    s.services.publish_export_sidecar(&sidecar);
+                    if let Err(error) = s.services.publish_export_sidecar(&sidecar) {
+                        if error.kind() == std::io::ErrorKind::AlreadyExists {
+                            // Another writer replaced the reserved path: keep its sidecar, let the
+                            // delivered media stay done, and report the captions as skipped.
+                            let reason = error.to_string();
+                            let warning = format!("The export is missing captions: the caption sidecar could not be published: {reason}");
+                            warning_toasts.push(format!("Export warning: {warning}"));
+                            it.warning = Some(warning);
+                            it.warning_template = Some("The export is missing captions: the caption sidecar could not be published: {error}");
+                            it.warning_reason = Some(reason);
+                            discard_sidecar(s, true, Some(&sidecar));
+                        } else {
+                            it.status = QueueStatus::Failed;
+                            it.error = Some(format!("the caption sidecar could not be published: {error}"));
+                            discard_sidecar(s, true, Some(&sidecar));
+                        }
+                    }
                 } else {
                     discard_sidecar(s, true, Some(&sidecar));
                 }
@@ -988,6 +1128,9 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
             std::thread::sleep(std::time::Duration::from_millis(5));
             continue;
         }
+        for message in warning_toasts {
+            s.events.push(Event::Toast { message, error: false });
+        }
         if s.export_queue.items.iter().any(|i| i.status == QueueStatus::Encoding) || !s.export_queue.running {
             return;
         }
@@ -995,7 +1138,13 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
             s.export_queue.running = false;
             if finished_any || !wait {
                 let failed = s.export_queue.items.iter().filter(|i| i.status == QueueStatus::Failed).count();
-                let message = if failed > 0 { format!("Export queue finished ({failed} failed)") } else { "Export queue finished".into() };
+                let warnings = s.export_queue.items.iter().filter(|i| i.warning.is_some()).count();
+                let message = match (failed, warnings) {
+                    (0, 0) => "Export queue finished".into(),
+                    (f, 0) => format!("Export queue finished ({f} failed)"),
+                    (0, w) => format!("Export queue finished ({w} with warnings)"),
+                    (f, w) => format!("Export queue finished ({f} failed, {w} with warnings)"),
+                };
                 s.events.push(Event::Toast { message, error: failed > 0 });
             }
             return;
@@ -1003,11 +1152,13 @@ pub fn pump_queue(s: &mut Session, wait: bool) {
         let it = s.export_queue.items[i].clone();
         let label = format!("Queue: {} → {}", it.sequence_name, file_name(&it.settings.path));
         match spawn_export(s, it.project.clone(), it.sequence, it.settings.clone(), label, crate::JobKind::Queue, wait) {
-            Ok((job, _)) => {
+            Ok((job, sidecar)) => {
                 let x = &mut s.export_queue.items[i];
                 x.status = QueueStatus::Encoding;
                 x.job = Some(job);
                 x.error = None;
+                x.warning = None;
+                x.sidecar_reservation = sidecar.as_ref().and_then(|v| v["path"].as_str()).map(str::to_owned);
             }
             Err(e) => {
                 let x = &mut s.export_queue.items[i];
@@ -1246,7 +1397,11 @@ fn enqueue(s: &mut Session, p: &Value, project: Arc<Project>, preset: Option<&Ex
             status: QueueStatus::Ready,
             job: None,
             error: None,
+            warning: None,
+            warning_template: None,
+            warning_reason: None,
             reached: None,
+            sidecar_reservation: None,
             project: project.clone(),
         });
         ids.push(id);
@@ -1352,8 +1507,12 @@ fn queue_retry(s: &mut Session, p: &Value) -> Result<Value> {
     }
     it.status = QueueStatus::Ready;
     it.error = None;
+    it.warning = None;
+    it.warning_template = None;
+    it.warning_reason = None;
     it.reached = None;
     it.job = None;
+    it.sidecar_reservation = None;
     if bool_p(p, "start").unwrap_or(false) {
         s.export_queue.running = true;
         pump_queue(s, bool_p(p, "wait").unwrap_or(false));
