@@ -213,7 +213,7 @@ fn defaults(app: &FilmcraftApp, id: &str) -> (Value, Value) {
             let duration = it.as_ref().map_or(0, |i| i.duration.0);
             let duration_text = filmcraft_time::format_timecode_frames(rate.frame_at(filmcraft_time::Tick(duration)).max(1), rate, false);
             (
-                json!({"speed": (speed.abs() * 100.0 * 100.0).round() / 100.0, "duration": duration_text, "reverse": speed < 0.0 || it.as_ref().is_some_and(|i| i.reverse), "maintainPitch": maintain_pitch, "ripple": false, "interpolation": interp.name()}),
+                json!({"speed": (speed.abs() * 100.0 * 100.0).round() / 100.0, "duration": duration_text, "reverse": speed < 0.0 || it.as_ref().is_some_and(|i| i.reverse), "maintainPitch": maintain_pitch, "ripple": app.ui.speed_ripple, "interpolation": interp.name()}),
                 // the setting the checkbox starts at: sent on OK only when changed, so a selection whose
                 // clips differ keeps each clip's own setting unless the checkbox is used
                 json!({"duration": it.as_ref().map_or(0, |i| i.duration.0), "speed": speed.abs(), "fps": fps, "maintainPitch": maintain_pitch}),
@@ -537,6 +537,12 @@ impl FormOwner for Owner {
         let params = finish(&self.command, &value, &self.info);
         match app.session.execute(&self.command, params.clone()) {
             Ok(_) => {
+                // the dialog offers the applied Ripple Edit choice again next time (#2019)
+                if self.command == "clip.speedDuration"
+                    && let Some(r) = value["ripple"].as_bool()
+                {
+                    app.ui.speed_ripple = r;
+                }
                 result.remember(ctx);
                 if self.command == attributes_dialog::PASTE
                     && attributes_dialog::keeps_choice(&result.fields)
