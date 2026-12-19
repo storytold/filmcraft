@@ -6,6 +6,29 @@ use crate::state;
 use filmcraft_engine::Session;
 use filmcraft_project::marked_end;
 
+#[cfg(not(target_arch = "wasm32"))]
+impl crate::Playback {
+    /// Desktop audio reports the end of a block when it fills that block. A
+    /// late UI poll may observe several blocks at once. Never spread a large
+    /// jump over more than 10 ms or borrow time from the next callback.
+    fn observe_program_block(&mut self, frames: u64, sample_rate: u32) {
+        let samples = frames.saturating_sub(self.audio_seen.0);
+        self.program_audio_block = if sample_rate == 0 { Tick::ZERO } else { Tick::from_seconds_f64((samples as f64 / f64::from(sample_rate)).min(0.010)) };
+    }
+
+    /// Interpolate only when a block spans more than a picture. Each callback
+    /// supplies a new absolute end time, so observation jitter cannot accumulate.
+    fn block_picture(&self, before: Tick, audio: Tick, now: f64, rate: filmcraft_time::FrameRate) -> Option<Tick> {
+        let block = self.program_audio_block;
+        if block <= rate.frame_duration() {
+            return None;
+        }
+        let advanced = Tick::from_seconds_f64((now - self.audio_seen.1).max(0.0)).min(block);
+        let picture = audio - (block - advanced);
+        Some(picture.max(before).min(audio))
+    }
+}
+
 impl FilmcraftApp {
     // ---------------------------------------------------------------- playback
 
@@ -226,6 +249,11 @@ impl FilmcraftApp {
     }
 
     pub(super) fn start_audio(&mut self, now: f64) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // Includes seeks, loop restarts and a replacement audio device.
+            self.playback.program_audio_block = Tick::ZERO;
+        }
         let Some(seq_id) = self.session.state.active_sequence else { return };
         let start_tick = self.session.playhead();
         self.release_scrub_output();
@@ -296,7 +324,7 @@ impl FilmcraftApp {
     // Only ordinary forward playback can use the prediction window.
     // End points, audio health, recording and the cursor keep the raw clock.
     #[cfg(not(target_arch = "wasm32"))]
-    fn program_picture_time(&mut self, before: Tick, t: Tick, rate: filmcraft_time::FrameRate) -> Tick {
+    fn program_picture_time(&mut self, before: Tick, t: Tick, now: f64, rate: filmcraft_time::FrameRate) -> Tick {
         if self.playback.audio_clock
                 && self.playback.speed == 1.0
                 && self.ui.mode != state::Mode::Export
@@ -311,6 +339,11 @@ impl FilmcraftApp {
             #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
             if g.link.active() || g.link.suspended() {
                 return g.link.picture_time(before, t, rate);
+            }
+            // Do not also retain an intervening frame against a clock already
+            // interpolating within the current callback.
+            if let Some(picture) = self.playback.block_picture(before, t, now, rate) {
+                return picture;
             }
             if rate.frames_between(before, t) == 2
                 && let Some(worker) = &g.worker
@@ -420,6 +453,8 @@ impl FilmcraftApp {
         }
         if let Some((f, sr)) = reading {
             if f != self.playback.audio_seen.0 {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.playback.observe_program_block(f, sr);
                 self.playback.audio_seen = (f, now);
             } else if now - self.playback.audio_seen.1 >= AUDIO_STALL_S {
                 // the device stopped consuming samples: continue from where the audio got to on
@@ -474,7 +509,7 @@ impl FilmcraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             let before = self.session.playhead();
             #[cfg(not(target_arch = "wasm32"))]
-            let picture = self.program_picture_time(before, t, rate);
+            let picture = self.program_picture_time(before, t, now, rate);
             #[cfg(target_arch = "wasm32")]
             let picture = t;
             self.session.set_playhead(picture);
@@ -556,6 +591,56 @@ mod clock_tests {
         assert_eq!(app.now(), 2_000.0, "an egui clock ahead of host+offset still wins");
         app.set_now_for_test(7.0);
         assert_eq!(app.now(), 7.0, "the deterministic test override keeps precedence");
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod program_clock_tests {
+    use super::*;
+    use filmcraft_time::FrameRate;
+
+    #[test]
+    fn fast_program_pictures_advance_between_audio_callbacks_without_drift() {
+        let mut clock = crate::Playback::default();
+        let rate = FrameRate::new(240, 1);
+        let mut before = Tick::ZERO;
+        // A 300 Hz monitor poll and 100 Hz device callbacks over several seconds.
+        // Each callback accounts for two or three pictures.
+        for poll in 0..900 {
+            let now = f64::from(poll) / 300.0;
+            if poll % 3 == 0 {
+                let samples = clock.audio_seen.0 + 480;
+                clock.observe_program_block(samples, 48_000);
+                clock.audio_seen = (samples, now);
+            }
+            let audio = Tick::from_units(clock.audio_seen.0 as i64, 48_000);
+            let picture = clock.block_picture(before, audio, now, rate).unwrap();
+            assert!(picture >= before && picture <= audio);
+            assert!(rate.frames_between(before, picture) <= 1, "skipped a picture at poll {poll}");
+            assert_eq!(rate.frame_at(picture), rate.frame_at(Tick::from_seconds_f64(now)));
+            before = rate.snap(picture);
+        }
+    }
+
+    #[test]
+    fn program_picture_waits_for_audio_and_catches_up_after_a_missed_poll() {
+        let mut clock = crate::Playback::default();
+        let rate = FrameRate::new(240, 1);
+        let audio = Tick::from_seconds_f64(1.0);
+        // Missing many callbacks cannot put the picture a second behind, nor
+        // does a stalled device let the picture advance past its last sample.
+        clock.observe_program_block(48_000, 48_000);
+        clock.audio_seen = (48_000, 2.0);
+        let near = clock.block_picture(Tick::ZERO, audio, 2.0, rate).unwrap();
+        assert!(near > audio - rate.tick_of(3));
+        assert_eq!(clock.block_picture(near, audio, 2.5, rate), Some(audio));
+        assert_eq!(clock.block_picture(audio, audio, 2.0, rate), Some(audio));
+        assert_eq!(clock.block_picture(near, audio, 2.0, FrameRate::new(60, 1)), None);
+        clock.observe_program_block(0, 48_000);
+        assert_eq!(clock.block_picture(audio, Tick::ZERO, 3.0, rate), None, "a restarted device has no block");
+        clock.audio_seen = (0, 3.0);
+        clock.observe_program_block(96, 48_000);
+        assert_eq!(clock.block_picture(audio, audio, 3.0, rate), None, "shorter blocks already resolve every frame");
     }
 }
 
