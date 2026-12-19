@@ -954,6 +954,171 @@ pub(crate) fn unsharp_boxes(img: &mut Image, rx: &[u32], ry: &[u32], amount: f32
     });
 }
 
+// ---- Sharpen, Unsharp Mask and Reduce Interlace Flicker on new instances (#6379)
+//
+// Instances carrying `filmcraft_project::effect::REFERENCE_SHARPEN` run on display-encoded values
+// (sRGB-encoded, premultiplied) with a true Gaussian, tuned to the reference app's results under
+// clean-room §2.3 as amended by RFC-0085; no measured output is stored. Instances saved before
+// keep the linear-light box-Gaussian unsharp mask above.
+
+/// Widest sigma (working pixels) blurred with a true Gaussian kernel. Beyond it the three-box
+/// form is within a fraction of a level of the Gaussian, and its cost does not grow with sigma.
+pub(crate) const GAUSS_TAPS_MAX_SIGMA: f32 = 8.0;
+
+/// Below this sigma a blur leaves the picture as it is.
+const GAUSS_MIN_SIGMA: f32 = 0.1;
+
+/// How a Gaussian blur of the reference-tuned filters runs.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Soft {
+    /// A true Gaussian kernel of sigma `sx` / `sy` per axis (0: that axis is untouched), radius
+    /// [`gauss_radius`], edge pixels repeated.
+    Taps { sx: f32, sy: f32 },
+    /// Three box passes per axis ([`gaussian_boxes`]), edge pixels repeated.
+    Boxes { rx: Vec<u32>, ry: Vec<u32> },
+}
+
+impl Soft {
+    /// The blur of sigma `sx` × `sy` on a `w`×`h` image (a non-finite or negative sigma is none).
+    pub(crate) fn new(w: usize, h: usize, sx: f32, sy: f32) -> Soft {
+        let clean = |s: f32| if s.is_finite() && s >= GAUSS_MIN_SIGMA { s } else { 0.0 };
+        let (sx, sy) = (clean(sx), clean(sy));
+        if sx.max(sy) <= GAUSS_TAPS_MAX_SIGMA {
+            Soft::Taps { sx, sy }
+        } else {
+            let (rx, ry) = gaussian_boxes(w, h, sx, sy);
+            Soft::Boxes { rx, ry }
+        }
+    }
+}
+
+/// Spread a wide Gaussian over three passes so its border is extended after each
+/// pass, as it is just beyond the box cutoff. Keep one pass for narrow kernels.
+/// The variances add to s² as the two extra passes grow to equal the first.
+pub fn gaussian_passes(s: f32) -> impl Iterator<Item = f32> {
+    let fraction = (2.0 * s / GAUSS_TAPS_MAX_SIGMA - 1.0).clamp(0.0, 1.0);
+    let primary = s / (1.0 + 2.0 * fraction * fraction).sqrt();
+    let extra = primary * fraction;
+    [primary, extra, extra].into_iter().filter(|&sigma| sigma >= GAUSS_MIN_SIGMA)
+}
+
+/// Taps either side of the centre of a Gaussian kernel of sigma `s` (at least 1).
+pub fn gauss_radius(s: f32) -> i32 {
+    ((3.5 * s).ceil() as i32).max(1)
+}
+
+/// One Gaussian pass along every row of `px` (rows of `w` pixels), edge pixels repeated.
+fn gauss_rows(px: &mut [f32], w: usize, sigma: f32) {
+    let r = gauss_radius(sigma);
+    let k: Vec<f32> = (0..=r).map(|i| (-((i * i) as f32) / (2.0 * sigma * sigma)).exp()).collect();
+    px.par_chunks_mut(w * 4).for_each(|row| {
+        let src = row.to_vec();
+        for x in 0..w {
+            let mut acc = [0f32; 4];
+            let mut sum = 0f32;
+            for i in -r..=r {
+                let j = (x as i64 + i as i64).clamp(0, w as i64 - 1) as usize;
+                let wt = k[i.unsigned_abs() as usize];
+                sum += wt;
+                for c in 0..4 {
+                    acc[c] += wt * src[j * 4 + c];
+                }
+            }
+            for c in 0..4 {
+                row[x * 4 + c] = acc[c] / sum;
+            }
+        }
+    });
+}
+
+/// Blur `img` as `soft` says.
+pub(crate) fn soft_blur(img: &mut Image, soft: &Soft) {
+    match soft {
+        Soft::Taps { sx, sy } => {
+            for sigma in gaussian_passes(*sx) {
+                gauss_rows(&mut img.px, img.w, sigma);
+            }
+            if *sy > 0.0 {
+                let mut t = transpose(img);
+                for sigma in gaussian_passes(*sy) {
+                    gauss_rows(&mut t.px, t.w, sigma);
+                }
+                *img = transpose(&t);
+            }
+        }
+        Soft::Boxes { rx, ry } => box_blur(img, rx, ry, true),
+    }
+}
+
+/// Premultiplied linear → premultiplied sRGB-encoded (a pixel without alpha becomes black).
+pub(crate) fn encode_premultiplied(img: &mut Image) {
+    img.px.par_chunks_mut(4).for_each(|p| {
+        let a = p[3];
+        for v in &mut p[..3] {
+            *v = if a > 1e-6 { linear_to_srgb((*v / a).max(0.0)) * a } else { 0.0 };
+        }
+    });
+}
+
+/// One channel of a reference-tuned filter: `e` is the encoded premultiplied value, `delta` the
+/// filter's change to it, `a` the alpha. An unchanged value keeps the source `o` as it is
+/// (HDR and negative values survive); a changed one is clamped to 0..alpha (or its own value, if
+/// larger) and decoded back to linear. In an HDR working space (`hdr`) there is no upper clamp:
+/// values above 1 are real highlights and must be able to rise as well as fall.
+#[inline]
+fn reference_channel(o: f32, e: f32, delta: f32, a: f32, hdr: bool) -> f32 {
+    if delta == 0.0 || a <= 1e-6 {
+        return o;
+    }
+    let hi = if hdr { f32::INFINITY } else { a.max(e) };
+    srgb_to_linear((e + delta).clamp(0.0, hi) / a) * a
+}
+
+/// Unsharp Mask on a new instance: `out = e + amount · soft(|d| − threshold)` per channel, with
+/// `d = e − blur(e)` on encoded values. `threshold` is in encoded 0..1 (the 0..255 control / 255);
+/// a difference below it changes nothing and one above it changes by its excess.
+pub(crate) fn unsharp_reference(img: &mut Image, soft: &Soft, amount: f32, threshold: f32, hdr: bool) {
+    let mut enc_img = img.clone();
+    encode_premultiplied(&mut enc_img);
+    let mut blurred = enc_img.clone();
+    soft_blur(&mut blurred, soft);
+    img.px.par_chunks_mut(4).zip(enc_img.px.par_chunks(4)).zip(blurred.px.par_chunks(4)).for_each(|((p, e), bq)| {
+        let a = p[3];
+        for k in 0..3 {
+            let d = e[k] - bq[k];
+            let t = threshold * a;
+            let change = if d > 0.0 { (d - t).max(0.0) } else { (d + t).min(0.0) };
+            p[k] = reference_channel(p[k], e[k], amount * change, a, hdr);
+        }
+    });
+}
+
+/// Sharpen on a new instance: `out = e + gain · (4e − Σ four neighbours)` on encoded values, the
+/// neighbours `dist` working pixels away (1 at full resolution, bilinear when not whole pixels).
+pub(crate) fn sharpen_reference(img: &mut Image, gain: f32, dist: f32, hdr: bool) {
+    let mut enc_img = img.clone();
+    encode_premultiplied(&mut enc_img);
+    let w = img.w;
+    img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+        let (cy, d) = (y as f32 + 0.5, dist);
+        for x in 0..w {
+            let cx = x as f32 + 0.5;
+            let c = enc_img.get(x, y);
+            let n = [
+                enc_img.sample_bilinear_clamped(cx - d, cy),
+                enc_img.sample_bilinear_clamped(cx + d, cy),
+                enc_img.sample_bilinear_clamped(cx, cy - d),
+                enc_img.sample_bilinear_clamped(cx, cy + d),
+            ];
+            let a = c[3];
+            for k in 0..3 {
+                let lap = 4.0 * c[k] - (n[0][k] + n[1][k] + n[2][k] + n[3][k]);
+                row[x * 4 + k] = reference_channel(row[x * 4 + k], c[k], gain * lap, a, hdr);
+            }
+        }
+    });
+}
+
 /// Average of `steps` edge-clamped bilinear taps along (dx, dy), centred on each pixel (no-op
 /// below 2 steps).
 pub(crate) fn directional_taps(img: &mut Image, dx: f32, dy: f32, steps: usize) {

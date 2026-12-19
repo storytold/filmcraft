@@ -135,6 +135,22 @@ pub enum FxOp {
         amount: f32,
         threshold: f32,
     },
+    /// Sharpen on a new instance ([`crate::effects::sharpen_reference`]): `gain` times the
+    /// four-neighbour Laplacian of the encoded picture, neighbours `dist` pixels away.
+    SharpenRef {
+        gain: f32,
+        dist: f32,
+        /// HDR working space: no upper clamp on a changed value.
+        hdr: bool,
+    },
+    /// Unsharp Mask on a new instance ([`crate::effects::unsharp_reference`]).
+    UnsharpRef {
+        soft: crate::effects::Soft,
+        amount: f32,
+        threshold: f32,
+        /// HDR working space: no upper clamp on a changed value.
+        hdr: bool,
+    },
     /// Crop / Edge Feather: alpha falloff `feather` px inside the rectangle (0: half-pixel AA).
     Crop {
         x0: f32,
@@ -432,6 +448,20 @@ impl FxOp {
                     rings: (rr.ceil() as usize).clamp(1, 12) as u32,
                 }
             }
+            "sharpen" if b(e, filmcraft_project::effect::REFERENCE_SHARPEN) => {
+                // the neighbours sit one working pixel away at full resolution and scale with the
+                // preview, but never closer than 0.6 px, so Sharpen shows at 1/2 and 1/4 (#1351)
+                FxOp::SharpenRef { gain: f(e, "amount", cx) / 64.0, dist: cx.px_scale.max(0.6), hdr: cx.working != filmcraft_color::WorkingSpace::Rec709 }
+            }
+            "unsharp_mask" if b(e, filmcraft_project::effect::REFERENCE_SHARPEN) => {
+                let sigma = (0.75 * f(e, "radius", cx) + 0.6) * cx.px_scale;
+                FxOp::UnsharpRef {
+                    soft: crate::effects::Soft::new(w, h, sigma, sigma),
+                    amount: f(e, "amount", cx) / 100.0,
+                    threshold: f(e, "threshold", cx) / 255.0,
+                    hdr: cx.working != filmcraft_color::WorkingSpace::Rec709,
+                }
+            }
             "sharpen" => {
                 // below a sigma of ~0.58 the three boxes all round to radius 0 and the mask is a
                 // no-op, so Sharpen vanished at 1/2 playback resolution and below (#1351)
@@ -692,6 +722,8 @@ impl FxOp {
             FxOp::DirectionalBlur { dx, dy, .. } => fin(&[*dx, *dy]),
             FxOp::Bokeh { boost, threshold, sides, rot, rr, rings, .. } => fin(&[*boost, *threshold, *rot, *rr]) && *sides <= 8 && *rings <= 12,
             FxOp::Unsharp { amount, threshold, .. } => fin(&[*amount, *threshold]),
+            FxOp::SharpenRef { gain, dist, .. } => fin(&[*gain, *dist]),
+            FxOp::UnsharpRef { amount, threshold, .. } => fin(&[*amount, *threshold]),
             FxOp::Crop { x0, x1, y0, y1, feather } => fin(&[*x0, *x1, *y0, *y1, *feather]),
             FxOp::Resample(r) => {
                 r.rect[0] != u32::MAX
@@ -899,6 +931,8 @@ impl FxOp {
                 }
             }
             FxOp::Unsharp { rx, ry, amount, threshold } => crate::effects::unsharp_boxes(img, rx, ry, *amount, *threshold),
+            FxOp::SharpenRef { gain, dist, hdr } => crate::effects::sharpen_reference(img, *gain, *dist, *hdr),
+            FxOp::UnsharpRef { soft, amount, threshold, hdr } => crate::effects::unsharp_reference(img, soft, *amount, *threshold, *hdr),
             FxOp::Crop { x0, x1, y0, y1, feather } => crate::effects::crop_px(img, *x0, *x1, *y0, *y1, *feather),
             FxOp::Resample(r) => {
                 let out = match (&r.inv, r.rect[0]) {

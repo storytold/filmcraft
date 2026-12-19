@@ -218,6 +218,11 @@ fn cases() -> Vec<(&'static str, Vec<(&'static str, ParamValue)>, bool)> {
         ("unsharp_mask", vec![("amount", fl(150.0)), ("radius", fl(3.0)), ("threshold", fl(10.0))], true),
         ("unsharp_mask", vec![("radius", fl(0.1))], false),
         ("unsharp_mask", vec![("amount", fl(300.0)), ("radius", fl(250.0))], false),
+        // new instances: sigma = 0.75 * Radius + 0.6. Radius 9.7 is sigma 7.875, the widest true
+        // kernel (28 taps either side); Radius 12 is sigma 9.6, the three-box blur
+        ("unsharp_mask", vec![("amount", fl(200.0)), ("radius", fl(9.7)), ("threshold", fl(6.0))], true),
+        ("unsharp_mask", vec![("amount", fl(120.0)), ("radius", fl(12.0))], false),
+        ("sharpen", vec![("amount", fl(10.0))], false),
         ("crop", vec![("left", fl(10.0)), ("top", fl(5.0)), ("right", fl(20.0)), ("bottom", fl(15.0))], false),
         ("crop", vec![("left", fl(10.0)), ("top", fl(5.0)), ("right", fl(20.0)), ("bottom", fl(15.0)), ("feather", fl(12.0))], false),
         ("crop", vec![("left", fl(12.0)), ("top", fl(5.0)), ("right", fl(20.0)), ("zoom", ParamValue::Bool(true))], false),
@@ -458,18 +463,36 @@ fn effects_match_cpu_exactly(dev: &wgpu::Device, q: &wgpu::Queue) {
     let px = picture(w, h);
     let frame = VideoFrame::rgba_f32(w, h, px.clone());
     let mut failures = Vec::new();
+    // every case as a new instance, and Sharpen / Unsharp Mask also as one saved before the
+    // reference-tuned filters (no flag), which keeps the old unsharp mask; preview scales go
+    // through the neighbour distance and the sigma
+    let mut runs = Vec::new();
     for (id, params, steps) in cases() {
-        let e = effect(id, &params);
-        let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w as usize, h as usize).unwrap_or_else(|| panic!("{id} has no GPU op"));
-        assert!(op.gpu_ok(), "{id} {params:?}: not GPU-capable");
+        runs.push((id, params.clone(), steps, false, 1.0f32));
+        if filmcraft_project::effect::has_reference_sharpen(id) {
+            runs.push((id, params.clone(), steps, true, 1.0));
+            runs.push((id, params.clone(), steps, false, 0.5));
+            runs.push((id, params, steps, false, -1.0)); // an HDR working space, scale 1
+        }
+    }
+    for (id, params, steps, saved, scale) in runs {
+        // (a negative scale stands for Rec.2100 PQ at scale 1)
+        let (scale, working) = if scale < 0.0 { (1.0, filmcraft_color::WorkingSpace::Rec2100Pq) } else { (scale, filmcraft_color::WorkingSpace::Rec709) };
+        let mut e = effect(id, &params);
+        if saved {
+            e.params.remove(filmcraft_project::effect::REFERENCE_SHARPEN);
+        }
+        let params = format!("{params:?} saved {saved} scale {scale} {working:?}");
+        let op = FxOp::eval(&e, &FxCtx { working, ..cx(Tick::ZERO, scale) }, w as usize, h as usize).unwrap_or_else(|| panic!("{id} has no GPU op"));
+        assert!(op.gpu_ok(), "{id} {params}: not GPU-capable");
         let mut cpu = filmcraft_render::Image { w: w as usize, h: h as usize, px: px.clone() };
         op.apply(&mut cpu);
         let fx = LayerFx { size: (w, h), decimation: 1, turns: 0, ops: vec![op] };
         let (_, _, gpu) = c.effect_image(&frame, &fx).expect("effect image");
         let (worst, flips) = compare(&cpu.px, &gpu);
-        eprintln!("{id} {params:?}: max rel diff {worst:.2e}, {:.3}% flipped", flips * 100.0);
+        eprintln!("{id} {params}: max rel diff {worst:.2e}, {:.3}% flipped", flips * 100.0);
         if worst > EXACT || flips > if steps { FLIPS } else { 0.0 } {
-            failures.push(format!("{id} {params:?}: {worst:.2e}, flips {flips:.4}"));
+            failures.push(format!("{id} {params}: {worst:.2e}, flips {flips:.4}"));
         }
     }
     assert!(failures.is_empty(), "GPU effects differ from the CPU:\n{}", failures.join("\n"));
@@ -532,6 +555,27 @@ fn gpu_extract_zero_softness_has_no_fractional_edge() {
     }
     for ((normal, inverted), src) in masks[0].as_chunks::<4>().0.iter().zip(masks[1].as_chunks::<4>().0.iter()).zip(px.as_chunks::<4>().0.iter()) {
         assert_eq!(normal[0] + inverted[0], src[3], "inversion must complement the premultiplied mask");
+    }
+}
+
+#[test]
+fn sharpen_and_unsharp_match_the_cpu_at_negative_neighbours() {
+    let Some((dev, q)) = device() else { return };
+    let mut c = GpuCompositor::new(&dev, &q);
+    let (w, h) = (16usize, 12usize);
+    let mut px = [0.1, 0.2, 0.3, 0.5].repeat(w * h);
+    px[4 * (6 * w + 8)] = -0.05;
+    let frame = VideoFrame::rgba_f32(w as u32, h as u32, px.clone());
+    for id in ["sharpen", "unsharp_mask"] {
+        let e = effect(id, &[("amount", fl(80.0))]);
+        let op = FxOp::eval(&e, &cx(Tick::ZERO, 1.0), w, h).unwrap();
+        assert!(op.gpu_ok());
+        let mut cpu = filmcraft_render::Image { w, h, px: px.clone() };
+        op.apply(&mut cpu);
+        let layer = LayerFx { size: (w as u32, h as u32), decimation: 1, turns: 0, ops: vec![op] };
+        let (_, _, gpu) = c.effect_image(&frame, &layer).unwrap();
+        let (worst, flips) = compare(&cpu.px, &gpu);
+        assert!(worst < EXACT * 2.0 && flips == 0.0, "{id}: {worst}, {flips}");
     }
 }
 
