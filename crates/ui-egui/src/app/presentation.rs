@@ -1,5 +1,6 @@
 //! Windows Vulkan presentation for the Program monitor.
 mod benchmark;
+use crate::frames::FrameServer;
 use benchmark::{Benchmark, Mode};
 use craft::platform::pacing::FrameCap;
 use eframe::{SurfaceConfig, wgpu};
@@ -41,11 +42,12 @@ impl Presentation {
         self.active
     }
 
-    pub(crate) fn before_input(&mut self, worker: Option<&crate::program_worker::Worker>) {
-        if std::mem::take(&mut self.reserved)
-            && let Some(worker) = worker
-        {
-            worker.resume_after_surface();
+    pub(crate) fn before_input(&mut self, frames: &FrameServer, worker: Option<&crate::program_worker::Worker>) {
+        if std::mem::take(&mut self.reserved) {
+            frames.resume_after_surface();
+            if let Some(worker) = worker {
+                worker.resume_after_surface();
+            }
         }
     }
 
@@ -54,6 +56,7 @@ impl Presentation {
         frame: &mut eframe::Frame,
         eligible: bool,
         missed_refreshes: u64,
+        frames: &FrameServer,
         worker: Option<&crate::program_worker::Worker>,
         ctx: &egui::Context,
     ) {
@@ -68,10 +71,16 @@ impl Presentation {
             || supports_mailbox(frame),
             || frame.winit_window().and_then(|w| w.current_monitor()).and_then(|m| m.refresh_rate_millihertz()),
             || {
-                let Some(worker) = worker else { return true };
                 ctx.request_repaint();
-                reserved = worker.reserve_surface();
-                reserved
+                if !frames.reserve_surface() {
+                    return false;
+                }
+                if worker.is_some_and(|w| !w.reserve_surface()) {
+                    frames.resume_after_surface();
+                    return false;
+                }
+                reserved = true;
+                true
             },
         );
         self.reserved |= reserved;

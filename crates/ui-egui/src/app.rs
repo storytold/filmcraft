@@ -601,7 +601,7 @@ impl eframe::App for FilmcraftApp {
         let input = self.presentation.benchmark.start(self.playback.playing);
         #[cfg(windows)]
         {
-            self.presentation.before_input(self.gpu.as_ref().and_then(|gpu| gpu.worker.as_ref()));
+            self.presentation.before_input(&self.frames, self.gpu.as_ref().and_then(|gpu| gpu.worker.as_ref()));
             self.presentation.pace(raw_input);
         }
         crate::framework::before_input(ctx, self);
@@ -662,14 +662,14 @@ impl eframe::App for FilmcraftApp {
                 && (self.presentation.active()
                     || self.presentation.benchmark.enabled()
                     || f64::from(self.fps) * self.session.sequence_rate().frame_duration().seconds() < self.playback.speed.abs());
-            // On stop the decoder may still be importing the last surfaces.
-            // Its submissions use the same device as the Program compositor.
-            // Leave all jobs running and restore the surface after they drain.
-            if self.presentation.active() && !needs_more && self.frames.pending_jobs() != 0 {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
-            } else {
-                self.presentation.update(frame, needs_more, self.playback.meter.no_refresh, self.gpu.as_ref().and_then(|gpu| gpu.worker.as_ref()), ui.ctx());
-            }
+            self.presentation.update(
+                frame,
+                needs_more,
+                self.playback.meter.no_refresh,
+                &self.frames,
+                self.gpu.as_ref().and_then(|gpu| gpu.worker.as_ref()),
+                ui.ctx(),
+            );
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.pump_file_panels(ui.ctx(), frame);

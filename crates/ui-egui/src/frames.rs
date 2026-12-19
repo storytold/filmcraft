@@ -161,6 +161,8 @@ struct Job {
 struct Shared {
     queue: Mutex<VecDeque<Job>>,
     cv: Condvar,
+    #[cfg(windows)]
+    surface_reserved: AtomicBool,
     done: Mutex<Cache>,
     plans: Mutex<PlanCache>,
     /// Running jobs: key, cancel flag, prefetch, view.
@@ -1036,6 +1038,8 @@ impl FrameServer {
         let shared = Arc::new(Shared {
             queue: Mutex::new(VecDeque::new()),
             cv: Condvar::new(),
+            #[cfg(windows)]
+            surface_reserved: AtomicBool::new(false),
             done: Mutex::new(Cache { map: HashMap::new(), bytes: 0, budget: 768 << 20, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() }),
             plans: Mutex::new(PlanCache::default()),
             in_flight: Mutex::new(Vec::new()),
@@ -1618,6 +1622,27 @@ impl FrameServer {
         self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner).len()
     }
 
+    /// Reserve one native paint for surface configuration. A decoder can import
+    /// pictures on the same GPU queue as the UI. Hold admission, never a worker
+    /// or the queue lock, across the paint. Already running jobs take priority.
+    #[cfg(windows)]
+    pub(crate) fn reserve_surface(&self) -> bool {
+        let _queue = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.shared.taken.load(Ordering::Acquire) != 0 {
+            return false;
+        }
+        self.shared.surface_reserved.store(true, Ordering::Relaxed);
+        true
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn resume_after_surface(&self) {
+        let queue = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        self.shared.surface_reserved.store(false, Ordering::Relaxed);
+        drop(queue);
+        self.shared.cv.notify_all();
+    }
+
     /// Jobs queued or running. At 0 every job asked for so far is in [`FrameServer::stats`],
     /// cancelled ones included, so a test can take a baseline that later jobs alone change.
     pub fn pending_jobs(&self) -> usize {
@@ -1845,6 +1870,15 @@ fn take_ready_job(queue: &mut VecDeque<Job>, busy: Option<&AtomicBool>, defer: b
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn take_native_job(sh: &Shared, queue: &mut VecDeque<Job>, defer_thumbnails: bool) -> Option<Job> {
+    #[cfg(windows)]
+    if sh.surface_reserved.load(Ordering::Relaxed) {
+        return None;
+    }
+    take_ready_job(queue, Some(&sh.thumbnail_busy), defer_thumbnails)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn worker(sh: Arc<Shared>, pool: Arc<MediaPool>, services: Arc<dyn Services>, previews: Arc<PreviewStore>, repaint: Arc<Mutex<Option<egui::Context>>>) {
     loop {
         let job = {
@@ -1854,7 +1888,7 @@ fn worker(sh: Arc<Shared>, pool: Arc<MediaPool>, services: Arc<dyn Services>, pr
                     return;
                 }
                 let wait = if q.is_empty() { None } else { thumbnail_wait(&sh) };
-                if let Some(job) = take_ready_job(&mut q, Some(&sh.thumbnail_busy), wait.is_some()) {
+                if let Some(job) = take_native_job(&sh, &mut q, wait.is_some()) {
                     claim_job(&sh, &job);
                     sh.taken.fetch_add(1, Ordering::AcqRel);
                     break job;
@@ -2197,6 +2231,24 @@ mod tests {
         playback_plan, playback_span, prefetch_depth, recent_keys, source_cannot_keep_up,
     };
     use filmcraft_project::ItemId;
+
+    #[cfg(windows)]
+    #[test]
+    fn surface_change_yields_to_running_decodes_and_preserves_queued_frames() {
+        use super::{FrameServer, Ordering};
+        let s = filmcraft_engine::Session::default();
+        let fs = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let key = FrameKey { target: Target::Item(ItemId(1)), frame: 1, size: 1000, revision: 0, draft: false };
+        fs.request(key, filmcraft_time::Tick::ZERO, 1.0, &s.project, 0);
+        fs.shared.taken.fetch_add(1, Ordering::AcqRel);
+        assert!(!fs.reserve_surface());
+        fs.shared.taken.fetch_sub(1, Ordering::AcqRel);
+        let next = || super::take_native_job(&fs.shared, &mut fs.shared.queue.lock().unwrap(), false);
+        assert!(fs.reserve_surface());
+        assert!(next().is_none());
+        fs.resume_after_surface();
+        assert_eq!(next().unwrap().key, key);
+    }
 
     #[test]
     fn frames_on_screen_stay_cached_when_they_do_not_fit_the_budget() {
