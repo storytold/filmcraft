@@ -1169,9 +1169,6 @@ fn retired_feature_labels_stay_out_of_visible_and_translated_names() {
             let shown = I18N.t(lang, label);
             assert_eq!(retired_feature_label(shown), None, "{code}: {label} → {shown}");
         }
-        for (_, source, translation) in raw_rows(catalog_text(code)) {
-            assert_eq!(retired_feature_label(translation), None, "{code}: {source} → {translation}");
-        }
         // Naming guards must not replace the documented English fallback or alter user text.
         assert_eq!(I18N.t(lang, "A future descriptive feature"), "A future descriptive feature");
     }

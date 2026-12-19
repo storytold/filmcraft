@@ -107,6 +107,35 @@ are the last fallbacks of every UI font family. The framework text primitive's `
 `TextLayout` (`crates/ui-contract/src/primitives/text.rs` in craft-libs) set paragraph direction and
 lay out each row in bidirectional runs.
 
+### Building with shared interface catalogs
+
+The optional [craft-i18n](https://github.com/storytold/craft-i18n) checkout is pinned by
+[`craft-i18n.rev`](../craft-i18n.rev); it is a build input, not a Cargo dependency. Build with it to
+include its shared and FilmCraft catalogs:
+
+```sh
+git clone https://github.com/storytold/craft-i18n ../craft-i18n
+git -C ../craft-i18n checkout "$(tr -d '[:space:]' < craft-i18n.rev)"
+CRAFT_I18N_DIR="$PWD/../craft-i18n" cargo run --release -p filmcraft
+```
+
+The build embeds the same catalogs for desktop and Web. A provider FilmCraft row overrides a shared
+row; unchanged app-local rows follow as an offline fallback. A missing translation still displays
+its English source. The pinned provider has FilmCraft catalogs for 24 locales, independently of
+FilmCraft's language menu. A missing provider locale keeps its app-local catalog; the menu does not
+change. Without `CRAFT_I18N_DIR`, the existing app-local catalogs are used unchanged. `zh-cn`
+remains the saved interface-language code and reads the provider's `zh-hans` catalog. Language
+selection and persistence work as before.
+
+To check an interface change with the pinned catalogs, run
+`CRAFT_I18N_DIR="$PWD/../craft-i18n" cargo test -p filmcraft-ui-egui` and
+`CRAFT_I18N_DIR="$PWD/../craft-i18n" cargo xtask wasm`. For a manual comparison, run the desktop
+app and Web build with the same environment and saved interface-language preference, then verify
+that both show the same translated controls and preserve that preference after restart. The shared
+CI and release workflows check out the pinned provider when `craft-i18n.rev` is present; they set
+`CRAFT_I18N_REQUIRED=1`, which fails a build if that checkout is missing or invalid. Missing
+individual translations do not fail the build.
+
 ## 3. Quality gates
 
 Run the checks that apply to the crates you changed. `cargo xtask ci` runs all of them:

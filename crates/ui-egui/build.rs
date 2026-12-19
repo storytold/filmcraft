@@ -12,6 +12,9 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
+#[path = "src/i18n_catalogs.rs"]
+mod i18n_catalogs;
+
 fn main() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contributors");
     let json = read(&dir.join("contributors.json"), "the About window shows no contributors", |t| serde_json::from_str::<Value>(t).map_err(|e| e.to_string()))
@@ -21,6 +24,48 @@ fn main() {
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("credits.rs");
     if let Err(e) = std::fs::write(&out, generate(&json, &people)) {
         println!("cargo::warning=writing {}: {e}", out.display());
+    }
+
+    println!("cargo::rerun-if-env-changed=CRAFT_I18N_DIR");
+    println!("cargo::rerun-if-env-changed=CRAFT_I18N_REQUIRED");
+    let i18n_out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap_or_default()).join("i18n_catalogs.rs");
+    let provider = std::env::var_os("CRAFT_I18N_DIR");
+    let required = std::env::var("CRAFT_I18N_REQUIRED").is_ok_and(|value| value == "1");
+    let local = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/i18n");
+    let provider = provider.as_deref().map(std::path::Path::new);
+    let mut rerun_if_changed = |path: &std::path::Path| println!("cargo::rerun-if-changed={}", path.display());
+    let catalogs = if required {
+        match provider {
+            Some(provider) => i18n_catalogs::generate_required_catalogs(&local, provider, &mut rerun_if_changed),
+            None => {
+                println!("cargo::error=CRAFT_I18N_REQUIRED=1 but CRAFT_I18N_DIR is unset");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        i18n_catalogs::generate_catalogs(&local, provider, &mut rerun_if_changed)
+    };
+    match catalogs {
+        Ok(catalogs) => {
+            if let Err(e) = std::fs::write(&i18n_out, catalogs) {
+                println!("cargo::warning=writing {}: {e}", i18n_out.display());
+            }
+        }
+        Err(e) => {
+            if required {
+                println!("cargo::error=translation catalogs: {e}");
+                std::process::exit(1);
+            }
+            println!("cargo::warning=translation catalogs: {e}; using app-local catalogs");
+            match i18n_catalogs::generate_catalogs(&local, None, &mut rerun_if_changed) {
+                Ok(catalogs) => {
+                    if let Err(error) = std::fs::write(&i18n_out, catalogs) {
+                        println!("cargo::warning=writing {}: {error}", i18n_out.display());
+                    }
+                }
+                Err(error) => println!("cargo::warning=app-local translation catalogs: {error}"),
+            }
+        }
     }
 }
 
