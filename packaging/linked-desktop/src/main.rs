@@ -55,7 +55,7 @@ fn connect(request: filmcraft::link::Request<'_>) -> Result<Vec<filmcraft::link:
             background,
             cancelled,
             |blocked| {
-                let mut claim = |buffers, double| reserve_buffers(budget, buffers, export, double, blocked, &allocated);
+                let mut claim = |buffers, double| reserve_buffers(&budget, buffers, export, double, blocked, &allocated);
                 let Some(startup) = &startup else { return claim(buffers, double) };
                 if matches!(buffers, Buffers::ParallelForeground { .. }) {
                     startup
@@ -170,7 +170,7 @@ fn admit_link<T>(
 }
 
 fn reserve_buffers(
-    budget: filmcraft::link::LinkAdapter,
+    budget: &filmcraft::link::LinkAdapter,
     buffers: craft_gpu_link::budget::Buffers,
     export: bool,
     double: bool,
@@ -188,20 +188,22 @@ fn export_can_reclaim_unmeasured_preview_memory_only_after_the_last_reader() {
     let frame = 1920 * 1080 * 16;
     let ram = RendererMemory::default();
     let (slots, preview) = ram
-        .reserve(frame, None, |_| reserve_buffers(adapter, Buffers::BufferedPreview { frame, allocation: frame }, false, true, &mut false, &Default::default()))
+        .reserve(frame, None, |_| {
+            reserve_buffers(&adapter, Buffers::BufferedPreview { frame, allocation: frame }, false, true, &mut false, &Default::default())
+        })
         .unwrap();
     assert_eq!(slots, 1);
     let viewer = preview.clone();
     drop(preview);
-    assert!(reserve_buffers(adapter, Buffers::ParallelForeground { frame }, true, true, &mut false, &Default::default()).is_err());
-    let oversized = |blocked: &mut bool| reserve_buffers(adapter, Buffers::Foreground { frame: frame * 4 }, true, false, blocked, &Default::default());
+    assert!(reserve_buffers(&adapter, Buffers::ParallelForeground { frame }, true, true, &mut false, &Default::default()).is_err());
+    let oversized = |blocked: &mut bool| reserve_buffers(&adapter, Buffers::Foreground { frame: frame * 4 }, true, false, blocked, &Default::default());
     assert!(admit_link(true, &|| false, oversized, |_| panic!("permanent refusal retried")).is_err());
     let released = std::cell::Cell::new(false);
     let export = |blocked: &mut bool| {
         ram.reserve(frame, Some(5 << 30), |pair| {
             assert_eq!(pair, released.get());
             let buffers = if pair { Buffers::ParallelForeground { frame } } else { Buffers::Foreground { frame } };
-            reserve_buffers(adapter, buffers, true, pair, blocked, &Default::default())
+            reserve_buffers(&adapter, buffers, true, pair, blocked, &Default::default())
         })
     };
     assert!(admit_link(false, &|| false, export, |_| panic!("startup must not wait")).is_err());

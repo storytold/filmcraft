@@ -163,7 +163,7 @@ pub fn linked_preview(options: &mut eframe::NativeOptions, mode: Mode, requested
             (LinkAdapter::new(luid, integrated), luid)
         };
         #[cfg(not(windows))]
-        let selected = LinkAdapter::unmeasured();
+        let selected = crate::link::composition_budget(&adapter);
         let desc = (create.device_descriptor)(&adapter);
         let connect = *super::CONNECT.get().ok_or("linked preview requires the linked desktop package")?;
         // A CLI composition always uses the built-in renderer. A separate

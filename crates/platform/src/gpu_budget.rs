@@ -9,6 +9,10 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+#[allow(unsafe_code)]
+mod linux;
+
 const MIB: u64 = 1024 * 1024;
 const FALLBACK_ROOM: u64 = 512 * MIB;
 
@@ -199,8 +203,10 @@ impl Drop for Lease {
 
 /// Re-sample the window's physical device for each preview or export claim.
 /// A missing OS sample never permits speculative extra lanes.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Adapter {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    vulkan: Option<wgpu::Adapter>,
     native: Option<([u8; 8], bool)>,
 }
 
@@ -211,10 +217,26 @@ impl Adapter {
     }
 
     pub fn unmeasured() -> Self {
-        Self { native: None }
+        Self {
+            native: None,
+            #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+            vulkan: None,
+        }
     }
 
-    fn sample(self) -> Option<Sample> {
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    pub fn vulkan(adapter: &wgpu::Adapter) -> Self {
+        // Keep the live adapter for fresh readings. Do not assign Windows
+        // LUID credits to Vulkan leases without matching decoder telemetry.
+        Self { native: None, vulkan: Some(adapter.clone()) }
+    }
+
+    fn sample(&self) -> Option<Sample> {
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        if let Some(adapter) = &self.vulkan {
+            return linux::sample(adapter);
+        }
+
         #[cfg(windows)]
         if let Some((id, integrated)) = self.native {
             return crate::media_foundation::gpu::window_sample(id, integrated);
@@ -227,7 +249,7 @@ impl Adapter {
     /// Planning runs under the admission lock and must not re-enter this method.
     /// Keep a lease reference for every reader of the shared resources.
     pub fn reserve(
-        self,
+        &self,
         double: bool,
         choose: impl FnOnce(Option<u64>, Option<u64>, u64) -> Option<(usize, u64, u64)>,
     ) -> Result<(usize, Arc<dyn Send + Sync>), String> {
@@ -239,7 +261,7 @@ impl Adapter {
     /// Each retry must take a fresh sample and use the real charges.
     /// Set `allocated` with release ordering only once all buffers exist.
     pub fn reserve_for_handoff(
-        self,
+        &self,
         double: bool,
         blocked: &mut bool,
         allocated: &Arc<AtomicBool>,
@@ -253,7 +275,7 @@ impl Adapter {
     }
 
     fn reserve_planned(
-        self,
+        &self,
         double: bool,
         allocated: Option<Arc<AtomicBool>>,
         plan: impl FnOnce(Option<Sample>, Charges, u64, u64) -> Option<Plan>,
@@ -274,7 +296,7 @@ impl Adapter {
             LINK_UNMEASURED.fetch_add(1, Relaxed);
         }
         LINK_ADMISSION_FREE.store(headroom.unwrap_or(0), Relaxed);
-        let lease = Lease::new(self, shared, work, sample.map(|s| s.usage), allocated);
+        let lease = Lease::new(self.clone(), shared, work, sample.map(|s| s.usage), allocated);
         leases.push(Arc::downgrade(&lease));
         Ok((lanes, lease))
     }
@@ -494,7 +516,9 @@ mod tests {
         use super::{Arc, AtomicBool, Lease, covered_links, ready_on, retained_credit};
         let id = [1; 8];
         let claim = |adapter, before, allocated| {
-            Lease::new(Adapter { native: Some((adapter, false)) }, 32, 0, Some(before), Some(Arc::new(AtomicBool::new(allocated))))
+            let mut device = Adapter::unmeasured();
+            device.native = Some((adapter, false));
+            Lease::new(device, 32, 0, Some(before), Some(Arc::new(AtomicBool::new(allocated))))
         };
         let older = claim(id, 64, true);
         let lower = claim(id, 32, true);

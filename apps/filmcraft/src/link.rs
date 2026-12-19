@@ -15,6 +15,10 @@ pub fn composition_budget(adapter: &wgpu::Adapter) -> LinkAdapter {
     if adapter.get_info().backend == wgpu::Backend::Vulkan {
         return LinkAdapter::new(filmcraft_platform::amf::vulkan_luid(adapter), adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu);
     }
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    if adapter.get_info().backend == wgpu::Backend::Vulkan {
+        return LinkAdapter::vulkan(adapter);
+    }
     let _ = adapter;
     LinkAdapter::unmeasured()
 }
@@ -80,8 +84,16 @@ impl Host {
             return Err(OpenError::Failed("invalid linked project revision".into()));
         }
         let source = source(&self.adapter, project, self.worker.as_deref(), export)?;
-        let clients =
-            (self.connect)(Request { device: &self.device, queue: &self.queue, source, operation, expected, budget: self.budget, available_ram, cancelled })?;
+        let clients = (self.connect)(Request {
+            device: &self.device,
+            queue: &self.queue,
+            source,
+            operation,
+            expected,
+            budget: self.budget.clone(),
+            available_ram,
+            cancelled,
+        })?;
         validate_slots(operation, clients.len())?;
         Ok(clients)
     }
