@@ -682,7 +682,7 @@ pub(crate) fn poll_link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
         }
         link.dialog.set_rows(rows);
         let located = link.located.lock().unwrap_or_else(PoisonError::into_inner).take();
-        let reviews = link.review.iter().map(|(item, id)| (*item, *id)).collect();
+        let reviews: Vec<(u64, DialogId)> = link.review.iter().map(|(item, id)| (*item, *id)).collect();
         Some((link.dialog.take_request(), located, link.params(), Arc::clone(&link.located), reviews))
     });
     let Some((request, located, params, slot, reviews)) = work else { return };

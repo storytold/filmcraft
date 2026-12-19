@@ -428,7 +428,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                                         let value = if filmcraft_project::graphic::is_layer(e) {
                                             let graphic_at = filmcraft_render::graphic_clip::graphic_time(item, at).0;
                                             p.value_at(graphic_at)
-                                        } else if !pd.animatable && matches!(e.effect.as_str(), "motion" | "deinterlace") {
+                                        } else if mask.is_none() && !pd.animatable {
                                             p.value.clone()
                                         } else {
                                             p.value_at(at)

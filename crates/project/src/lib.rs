@@ -157,7 +157,15 @@ impl Default for Project {
 /// A creation identity that is not reused after undo, higher than every existing item's.
 fn next_created(max_existing: u64) -> u64 {
     static NEXT_CREATED: AtomicU64 = AtomicU64::new(1);
-    NEXT_CREATED.fetch_max(max_existing.saturating_add(1), Ordering::Relaxed).saturating_add(1)
+    let floor = max_existing.saturating_add(1);
+    let mut current = NEXT_CREATED.load(Ordering::Relaxed);
+    loop {
+        let next = current.max(floor).saturating_add(1);
+        match NEXT_CREATED.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(actual) => current = actual,
+        }
+    }
 }
 
 impl Project {

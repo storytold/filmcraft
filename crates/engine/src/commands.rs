@@ -1434,10 +1434,10 @@ fn record_completed_path(s: &Session, completed: &mut std::collections::HashMap<
     saved["identities"] = Value::Object(import_completion_identities(s, &saved));
     let mut track_ids = serde_json::Map::new();
     for d in saved.get("documents").and_then(Value::as_array).into_iter().flatten() {
-        if let (Some(seq), Some(track)) = (d.get("sequence").and_then(Value::as_u64), d.get("track").and_then(Value::as_u64)) {
-            if let Some(t) = s.project.sequence(ItemId(seq)).and_then(|q| q.caption_track(TrackId(track))) {
-                track_ids.insert(format!("{seq}:{track}"), json!(t.created));
-            }
+        if let (Some(seq), Some(track)) = (d.get("sequence").and_then(Value::as_u64), d.get("track").and_then(Value::as_u64))
+            && let Some(t) = s.project.sequence(ItemId(seq)).and_then(|q| q.caption_track(TrackId(track)))
+        {
+            track_ids.insert(format!("{seq}:{track}"), json!(t.created));
         }
     }
     saved["trackIdentities"] = Value::Object(track_ids);

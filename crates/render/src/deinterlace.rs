@@ -659,7 +659,7 @@ fn edge_straight_value<T: Sample>(a: &[T], b: &[T], g: Geo, x: usize, c: usize, 
     let (xa, xb) = (col(x as isize + shift), col(x as isize - shift));
     let (aa, ab) = (a[xa + 3].get() / g.max, b[xb + 3].get() / g.max);
     let cover = (aa + ab) / 2.0;
-    let shifted = if cover > 0.0 { ((a[xa + c].get() / g.max) * aa + (b[xb + c].get() / g.max) * ab) / (2.0 * cover) } else { 0.0 };
+    let shifted = if cover > 0.0 { ((a[xa + c].get() / g.max) + (b[xb + c].get() / g.max)) / (2.0 * cover) } else { 0.0 };
     let straight = |row: &[T]| {
         let alpha = row[x * g.ch + 3].get() / g.max;
         (alpha > 0.0).then(|| (row[x * g.ch + c].get() / g.max) / alpha)

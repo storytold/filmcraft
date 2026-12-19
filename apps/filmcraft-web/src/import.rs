@@ -204,6 +204,9 @@ async fn import_files_into(files: Vec<web_sys::File>, bin: Option<u64>, epoch: u
         }
         paths.push(json!(path));
     }
+    if on_ui(move |w, _| w.app.session.document_epoch).await != epoch {
+        return ImportBatch { value: json!({"items": [], "errors": errors, "paths": paths, "cancelled": true}), cancelled: true };
+    }
     if !errors.is_empty() {
         let msg = errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ");
         crate::post(move |w, _| w.app.status(msg));
