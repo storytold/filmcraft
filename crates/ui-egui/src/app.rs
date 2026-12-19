@@ -73,6 +73,7 @@ impl FilmcraftApp {
             intake: None,
             os_requests: None,
             os_files: Default::default(),
+            caption_import_drain: None,
             quit_frame: None,
             color_panel: Default::default(),
             color_panel_slot: None,
