@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::preview::shift_track;
 use crate::FilmcraftApp;
 use crate::dock::PanelKind;
-use crate::panels::mixer::{FADER_RANGE, FADER_SCALE};
+use crate::panels::mixer::{self, FADER_RANGE, FADER_SCALE};
 use crate::panels::timeline_volume::VolumesDrag;
 use crate::state::Tool;
 
@@ -424,9 +424,17 @@ fn switch_track(app: &mut FilmcraftApp, track: craft::timeline::TrackId, switch:
     } else {
         Vec::new()
     };
-    exec(app, command, json!({"track": track.0, key: value}));
-    for other in others {
-        exec(app, command, json!({"track": other, key: !value}));
+    // A Mute click in an automation pass on a track whose mode writes records like the Track Mixer's M, and on a track
+    // whose Mute is heard from its automation it keys Mute there (the header shows that): its own Mute would not be heard.
+    let at = app.session.playhead();
+    let recording = app.session.mixrec.active();
+    let set = |id: u64, value: bool| {
+        let mute = matches!(switch, TrackSwitch::Muted).then(|| seq.track(TrackId(id)).and_then(|t| mixer::mute_commands(recording, t, value, at))).flatten();
+        mute.unwrap_or_else(|| vec![(command, json!({"track": id, key: value}))])
+    };
+    let changes: Vec<(&str, Value)> = std::iter::once(set(track.0, value)).chain(others.into_iter().map(|other| set(other, !value))).flatten().collect();
+    for (command, params) in changes {
+        exec(app, command, params);
     }
 }
 
