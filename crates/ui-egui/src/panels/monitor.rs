@@ -356,14 +356,14 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                     }
                 }
             }
-            // the motion path's keyframe squares, registered for automation once the picture is painted
-            let mut path_keys: Vec<(Rect, String)> = Vec::new();
             // The picture's rectangle on screen, captured from the same quad that paints it: the
             // grid follows the letterbox, zoom and pan instead of marking the viewport's thirds.
             let mut picture_rect = None;
+            let mut path_view = None;
             let paint = AppPaint::new(|painter: &craft::ui::primitives::ContentPainterCx<'_>, view: craft::behavior::CanvasView| {
                 let rect = Rect::from_points(&view.quad(doc));
                 picture_rect = Some(rect);
+                path_view = Some(view);
                 if cinema {
                     painter.painter.rect_filled(view.rect, 0.0, egui::Color32::BLACK);
                 }
@@ -371,7 +371,7 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                     painter.picture(texture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0.0);
                 }
                 if let Some(path) = &path {
-                    path_keys = path.paint(painter, &view);
+                    path.paint(painter, &view);
                 }
             });
             let key = if reference { "program.compare.reference".to_owned() } else { format!("{prefix}.picture") };
@@ -380,8 +380,9 @@ fn picture_canvas(app: &mut FilmcraftApp, ui: &mut egui::Ui, picture: PicturePas
                 raster = raster.checkerboard(Checker::new());
             }
             raster.show_at(ui, body.rect);
-            for (rect, id) in path_keys {
-                crate::automation::access_region(ui, &id, rect, "motion path keyframe");
+            if let (Some(path), Some(view)) = (&path, path_view) {
+                let interactive = app.ui.tool != crate::state::Tool::Hand && app.mask_pen.is_none();
+                path.canvas_controls(app, ui, &view, interactive);
             }
             if mv.safe_margins && !reference && !cinema {
                 SafeMargins::new(tl!("Safe Margins")).cross().show_at(ui, body.rect);

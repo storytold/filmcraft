@@ -138,6 +138,48 @@ pub(crate) fn interpolate_many(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Null)
 }
 
+/// Applies a spatial interpolation mode to all Vec2 keyframes in a selection in one undo step,
+/// leaving non-Vec2 keyframes unchanged.
+pub(crate) fn spatial_many(s: &mut Session, p: &Value) -> Result<Value> {
+    const SET: &str = "effects.setKeyframe";
+    let raw = p.get("keyframes").and_then(Value::as_array).ok_or_else(|| bad(SET, "need keyframes"))?;
+    if raw.is_empty() || raw.len() > MAX_KEYS {
+        return Err(bad(SET, "keyframe count must be between 1 and 4096"));
+    }
+    let keys: Vec<Key> = serde_json::from_value(Value::Array(raw.clone())).map_err(|_| bad(SET, "invalid keyframe reference"))?;
+    let mode = match p.get("spatial").and_then(Value::as_str) {
+        Some("linear") => filmcraft_project::SpatialInterpolation::Linear,
+        Some("bezier") => filmcraft_project::SpatialInterpolation::Bezier,
+        Some(other) => return Err(bad(SET, format!("unknown spatial interpolation `{other}`"))),
+        None => return Err(bad(SET, "need spatial interpolation mode")),
+    };
+    s.edit_sequence("Spatial Interpolation", |sequence, _, _| {
+        for key in &keys {
+            let lane = (key.clip, key.effect, key.mask, key.param.clone());
+            let param = param_mut(sequence, &lane, SET)?;
+            let Some(idx) = param.keyframes.iter().position(|k| k.time == key.time) else {
+                return Err(bad(SET, "keyframe does not exist"));
+            };
+            let Some(cur) = param.keyframes[idx].value.as_vec2() else { continue };
+            let prev = idx.checked_sub(1).and_then(|j| param.keyframes[j].value.as_vec2());
+            let next = param.keyframes.get(idx + 1).and_then(|nk| nk.value.as_vec2());
+            let k = &mut param.keyframes[idx];
+            k.spatial = mode;
+            if mode == filmcraft_project::SpatialInterpolation::Bezier && (k.spatial_in.is_none() || k.spatial_out.is_none()) {
+                let (di, do_) = filmcraft_project::keyframe::default_spatial_tangents(prev, cur, next);
+                if k.spatial_in.is_none() {
+                    k.spatial_in = Some(di);
+                }
+                if k.spatial_out.is_none() {
+                    k.spatial_out = Some(do_);
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok(Value::Null)
+}
+
 /// Deletes selected keys across lanes in one edit.
 pub(crate) fn delete_many(s: &mut Session, p: &Value) -> Result<Value> {
     const DELETE: &str = "effects.deleteKeyframes";

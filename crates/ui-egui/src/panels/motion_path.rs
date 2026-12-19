@@ -1,23 +1,27 @@
-//! Motion path: the route a selected clip's Motion > Position takes from its first keyframe to its
-//! last, painted on the Program picture under the canvas controls (Premiere shows the same line).
-//! Keyframes are squares with an arrow on each leg for the direction of travel, and the position
-//! at the playhead is a dot.
+//! Motion path: the route a selected clip's Motion ▸ Position takes from its first keyframe to its
+//! last, painted on the Program picture and editable directly on the canvas (#448).
 //!
-//! Interpolation eases every component of a position with the same factor, so each leg is a straight
-//! line between its two keyframe values whatever the interpolation (it changes the speed along the
-//! leg, not the route). The path is therefore just the keyframe values joined up: no sampling.
+//! Keyframes are squares with a direction arrow on each leg, and the position at the playhead is a
+//! dot. Drag a keyframe square to reposition it (one undo step per drag); right-click a keyframe
+//! to switch between Linear and Spatial Bezier modes, reset spatial handles, or delete the
+//! keyframe. In Spatial Bezier mode, drag the circular tangent handles to curve the path (hold Alt
+//! while dragging to break handle symmetry).
 //!
-//! The one exception is a Hold leg: the value stays at the first keyframe and jumps at the second,
-//! so nothing travels. It is drawn faint and thin with no arrow, to show where the jump goes.
-//!
-//! Display only: the keyframe squares are registered for automation
-//! (`program.motionPath.<clip>.keyframe.<media ticks>`) but cannot be dragged. Edit Position keyframes in Effect
-//! Controls.
+//! Automation ids: `program.motionPath.<clip>.keyframe.<media ticks>` for each keyframe square,
+//! plus `.in` / `.out` for active Spatial Bezier tangent handles, and
+//! `program.motionPath.menu.{linear,bezier,reset,delete}` for the keyframe context menu.
 
 use craft::behavior::{CanvasView, kurbo::Point};
+use craft::ui::contract::overlay::Anchor;
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
+use craft::ui::display::Divider;
+use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::{ContentPainterCx, StrokeWidth};
-use egui::{Pos2, Rect, Stroke, StrokeKind, Vec2, vec2};
-use filmcraft_project::Interpolation;
+use egui::{Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, vec2};
+use filmcraft_geom::Vec2 as GeomVec2;
+use filmcraft_project::{Interpolation, Keyframe, ParamValue, SpatialInterpolation, TrackItem, keyframe::eval_spatial_segment};
+use filmcraft_time::Tick;
+use serde_json::json;
 
 use crate::FilmcraftApp;
 
@@ -37,11 +41,28 @@ const HOLD_FADE: f32 = 0.35;
 /// How far past the picture the path still shows, in screen points: a keyframe at the frame's edge
 /// keeps its whole square.
 const PICTURE_MARGIN: f32 = 8.0;
+/// Number of polyline subdivisions per Spatial Bezier leg.
+const BEZIER_SAMPLES: usize = 24;
+/// Hit target minimum size in screen points for keyframe squares and tangent handles.
+const HIT_MIN_SIDE: f32 = 14.0;
 
-/// One selected clip's path, in sequence pixels: each keyframe's point, interpolation and media time.
+#[derive(Clone, Copy)]
+struct KeyPoint {
+    pos: Point,
+    interp: Interpolation,
+    spatial: SpatialInterpolation,
+    spatial_in: Option<GeomVec2>,
+    spatial_out: Option<GeomVec2>,
+    /// Keyframe time in clip media ticks.
+    time: i64,
+    /// Timeline time where this keyframe plays, for click-to-seek (`None` when outside the clip).
+    tl_time: Option<i64>,
+}
+
+/// One selected clip's path, in sequence pixels.
 struct ClipPath {
     clip: u64,
-    points: Vec<(Point, Interpolation, i64)>,
+    points: Vec<KeyPoint>,
     now: Point,
     reverse: bool,
 }
@@ -52,6 +73,11 @@ pub(crate) struct MotionPath {
     frame: (u32, u32),
     /// The sequence's pixel aspect: the Program canvas's document is in square units, `par` times as wide.
     par: f64,
+}
+
+fn timeline_time_of(it: &TrackItem, m: Tick) -> Tick {
+    let offset = if it.reverse { it.source_out() - m - Tick(1) } else { m - it.source_in };
+    it.start + Tick((offset.0 as f64 / it.speed.abs().max(1e-6)).round() as i64)
 }
 
 /// The paths of the selected clips under the playhead whose Motion Position has keyframes; `None`
@@ -67,13 +93,23 @@ pub(crate) fn path(app: &FilmcraftApp) -> Option<MotionPath> {
         }
         let Some(motion) = it.effect("motion").filter(|m| m.enabled) else { continue };
         let Some(param) = motion.param("position").filter(|p| p.keyframes.len() >= 2) else { continue };
+        let finite = |v: GeomVec2| v.x.is_finite() && v.y.is_finite();
         let points = param
             .keyframes
             .iter()
             .take(MAX_KEYFRAMES)
             .filter_map(|k| {
                 let v = k.value.as_vec2()?;
-                (v.x.is_finite() && v.y.is_finite()).then_some((Point::new(v.x, v.y), k.interp, k.time.0))
+                let tl = timeline_time_of(it, k.time);
+                finite(v).then_some(KeyPoint {
+                    pos: Point::new(v.x, v.y),
+                    interp: k.interp,
+                    spatial: k.spatial,
+                    spatial_in: k.spatial_in.filter(|t| finite(*t)),
+                    spatial_out: k.spatial_out.filter(|t| finite(*t)),
+                    time: k.time.0,
+                    tl_time: (tl >= it.start && tl < it.end()).then_some(tl.0),
+                })
             })
             .collect();
         let now = motion.vec2_at("position", it.effect_time_at(ph));
@@ -115,62 +151,172 @@ fn travel_dir(a: Pos2, b: Pos2, reverse: bool) -> Option<Vec2> {
     (len.is_finite() && len >= ARROW_MIN_LEG).then(|| d / len)
 }
 
+fn as_keyframe(kp: &KeyPoint) -> Keyframe {
+    let mut k = Keyframe::new(Tick(kp.time), ParamValue::Vec2(GeomVec2::new(kp.pos.x, kp.pos.y)));
+    k.interp = kp.interp;
+    k.spatial = kp.spatial;
+    k.spatial_in = kp.spatial_in;
+    k.spatial_out = kp.spatial_out;
+    k
+}
+
+fn draw_dotted_polyline(painter: &egui::Painter, pts: &[Pos2], stroke: Stroke) {
+    if pts.len() < 2 {
+        return;
+    }
+    let mut total = 0.0_f32;
+    for seg in pts.windows(2) {
+        let len = (seg[1] - seg[0]).length();
+        if !len.is_finite() {
+            return;
+        }
+        total += len;
+        if total > MAX_DOTTED_LEN {
+            for s in pts.windows(2) {
+                painter.line_segment([s[0], s[1]], stroke);
+            }
+            return;
+        }
+    }
+    let mut carry = 0.0_f32;
+    for seg in pts.windows(2) {
+        let d = seg[1] - seg[0];
+        let len = d.length();
+        if len <= 0.0 {
+            continue;
+        }
+        let dir = d / len;
+        let mut at = carry;
+        while at < len {
+            painter.line_segment([seg[0] + dir * at, seg[0] + dir * (at + DOT_LEN).min(len)], stroke);
+            at += DOT_SPACING;
+        }
+        carry = (at - len).rem_euclid(DOT_SPACING);
+    }
+}
+
 impl MotionPath {
     /// The screen point of sequence pixel `p`: through the pixel aspect into the canvas's square units, then `view`.
     fn to_screen(&self, view: &CanvasView, p: Point) -> Pos2 {
         view.to_screen(Point::new(p.x * self.par, p.y))
     }
 
-    /// Paints the paths through `view`, inside the picture's paint and so under the canvas
-    /// controls. Returns each keyframe square's screen rect and automation id.
-    pub(crate) fn paint(&self, cx: &ContentPainterCx<'_>, view: &CanvasView) -> Vec<(Rect, String)> {
-        let (w, h) = (f64::from(self.frame.0), f64::from(self.frame.1));
-        let corners = [Point::new(0.0, 0.0), Point::new(w, 0.0), Point::new(w, h), Point::new(0.0, h)].map(|p| self.to_screen(view, p));
-        if self.frame.0 == 0 || self.frame.1 == 0 || !corners.iter().all(|p| p.is_finite()) {
-            return Vec::new();
+    /// The sequence pixel corresponding to screen position `s` through `view`.
+    fn to_sequence(&self, view: &CanvasView, s: Pos2) -> Option<GeomVec2> {
+        if !s.is_finite() || !self.par.is_finite() || self.par <= 0.0 {
+            return None;
         }
-        let mut keys = Vec::new();
-        cx.clipped(Rect::from_points(&corners).expand(PICTURE_MARGIN), |cx| keys = self.paint_clipped(cx, view));
-        keys
+        let doc = view.to_doc(s);
+        (doc.x.is_finite() && doc.y.is_finite()).then_some(GeomVec2::new(doc.x / self.par, doc.y))
     }
 
-    fn paint_clipped(&self, cx: &ContentPainterCx<'_>, view: &CanvasView) -> Vec<(Rect, String)> {
+    fn picture_clip(&self, view: &CanvasView) -> Option<Rect> {
+        if self.frame.0 == 0 || self.frame.1 == 0 {
+            return None;
+        }
+        let (w, h) = (f64::from(self.frame.0), f64::from(self.frame.1));
+        let corners = [Point::new(0.0, 0.0), Point::new(w, 0.0), Point::new(w, h), Point::new(0.0, h)].map(|p| self.to_screen(view, p));
+        corners.iter().all(|p| p.is_finite()).then(|| Rect::from_points(&corners).expand(PICTURE_MARGIN))
+    }
+
+    /// Paints the paths through `view`, inside the picture's paint and so under the canvas
+    /// controls.
+    pub(crate) fn paint(&self, cx: &ContentPainterCx<'_>, view: &CanvasView) {
+        let Some(clip_rect) = self.picture_clip(view) else { return };
+        cx.clipped(clip_rect, |cx| self.paint_clipped(cx, view));
+    }
+
+    fn paint_clipped(&self, cx: &ContentPainterCx<'_>, view: &CanvasView) {
         let style = cx.style_cx();
         let overlay = &style.tokens.color.overlay;
         let (line, fill) = (style.color(overlay.line).egui(), style.color(overlay.handle_fill).egui());
+        let handle_accent = style.color(style.tokens.color.status.warn.solid).egui();
         let side = style.tokens.size.handle.sm;
-        let mut keys = Vec::new();
         let (leg, mark) = (Stroke::new(cx.stroke_width(StrokeWidth::Medium), line), Stroke::new(cx.stroke_width(StrokeWidth::Thin), line));
+        let arm_stroke = Stroke::new(cx.stroke_width(StrokeWidth::Thin), handle_accent);
         for clip in &self.clips {
-            let points: Vec<_> =
-                clip.points.iter().map(|(p, interp, time)| (self.to_screen(view, *p), *interp, *time)).filter(|(p, ..)| p.is_finite()).collect();
-            for pair in points.windows(2) {
-                let [(a, interp, _), (b, ..)] = pair else { continue };
-                if *interp == Interpolation::Hold {
-                    // nothing travels on a Hold leg: the value jumps at the next keyframe
+            let screen_pts: Vec<(Pos2, &KeyPoint)> = clip
+                .points
+                .iter()
+                .filter_map(|kp| {
+                    let s = self.to_screen(view, kp.pos);
+                    s.is_finite().then_some((s, kp))
+                })
+                .collect();
+            for pair in screen_pts.windows(2) {
+                let [(a_scr, a_kp), (b_scr, b_kp)] = pair else { continue };
+                if a_kp.interp == Interpolation::Hold {
                     cx.faded(HOLD_FADE, |cx| {
-                        for (from, to) in leg_segments(*a, *b) {
+                        for (from, to) in leg_segments(*a_scr, *b_scr) {
                             cx.painter.line_segment([from, to], mark);
                         }
                     });
                     continue;
                 }
-                for (from, to) in leg_segments(*a, *b) {
-                    cx.painter.line_segment([from, to], leg);
-                }
-                // a chevron one small handle across at the middle of the leg, pointing along it
-                if let Some(n) = travel_dir(*a, *b, clip.reverse) {
-                    let (mid, half) = (a.lerp(*b, 0.5), side / 2.0);
-                    let across = vec2(-n.y, n.x) * half;
-                    cx.painter.line_segment([mid - n * half + across, mid + n * half], leg);
-                    cx.painter.line_segment([mid - n * half - across, mid + n * half], leg);
+                if a_kp.spatial == SpatialInterpolation::Bezier || b_kp.spatial == SpatialInterpolation::Bezier {
+                    let (ka, kb) = (as_keyframe(a_kp), as_keyframe(b_kp));
+                    let mut poly = Vec::with_capacity(BEZIER_SAMPLES + 1);
+                    for step in 0..=BEZIER_SAMPLES {
+                        let s = step as f64 / BEZIER_SAMPLES as f64;
+                        let pt = eval_spatial_segment(&ka, &kb, s)
+                            .unwrap_or(GeomVec2::new(a_kp.pos.x + (b_kp.pos.x - a_kp.pos.x) * s, a_kp.pos.y + (b_kp.pos.y - a_kp.pos.y) * s));
+                        let scr = self.to_screen(view, Point::new(pt.x, pt.y));
+                        if scr.is_finite() {
+                            poly.push(scr);
+                        }
+                    }
+                    draw_dotted_polyline(&cx.painter, &poly, leg);
+                    if poly.len() >= 3 {
+                        let m = poly.len() / 2;
+                        let chord = (poly[poly.len() - 1] - poly[0]).length();
+                        let tangent = if clip.reverse { poly[m - 1] - poly[m + 1] } else { poly[m + 1] - poly[m - 1] };
+                        let tlen = tangent.length();
+                        if chord >= ARROW_MIN_LEG && tlen.is_finite() && tlen > 1e-3 {
+                            let n = tangent / tlen;
+                            let (mid, half) = (poly[m], side / 2.0);
+                            let across = vec2(-n.y, n.x) * half;
+                            cx.painter.line_segment([mid - n * half + across, mid + n * half], leg);
+                            cx.painter.line_segment([mid - n * half - across, mid + n * half], leg);
+                        }
+                    }
+                } else {
+                    for (from, to) in leg_segments(*a_scr, *b_scr) {
+                        cx.painter.line_segment([from, to], leg);
+                    }
+                    if let Some(n) = travel_dir(*a_scr, *b_scr, clip.reverse) {
+                        let (mid, half) = (a_scr.lerp(*b_scr, 0.5), side / 2.0);
+                        let across = vec2(-n.y, n.x) * half;
+                        cx.painter.line_segment([mid - n * half + across, mid + n * half], leg);
+                        cx.painter.line_segment([mid - n * half - across, mid + n * half], leg);
+                    }
                 }
             }
-            for (p, _, time) in points {
-                let square = Rect::from_center_size(p, vec2(side, side));
+            let n_pts = screen_pts.len();
+            for (idx, (p, kp)) in screen_pts.iter().enumerate() {
+                if kp.spatial == SpatialInterpolation::Bezier {
+                    let r = (side * 0.55).max(3.5);
+                    let in_active = idx > 0 && clip.points[idx - 1].interp != Interpolation::Hold;
+                    let out_active = idx + 1 < n_pts && kp.interp != Interpolation::Hold;
+                    if in_active && let Some(ti) = kp.spatial_in {
+                        let h = self.to_screen(view, Point::new(kp.pos.x + ti.x, kp.pos.y + ti.y));
+                        if h.is_finite() {
+                            cx.painter.line_segment([*p, h], arm_stroke);
+                            cx.painter.circle_filled(h, r, handle_accent);
+                            cx.painter.circle_stroke(h, r, Stroke::new(cx.stroke_width(StrokeWidth::Thin), fill));
+                        }
+                    }
+                    if out_active && let Some(to) = kp.spatial_out {
+                        let h = self.to_screen(view, Point::new(kp.pos.x + to.x, kp.pos.y + to.y));
+                        if h.is_finite() {
+                            cx.painter.line_segment([*p, h], arm_stroke);
+                            cx.painter.circle_filled(h, r, handle_accent);
+                            cx.painter.circle_stroke(h, r, Stroke::new(cx.stroke_width(StrokeWidth::Thin), fill));
+                        }
+                    }
+                }
+                let square = Rect::from_center_size(*p, vec2(side, side));
                 cx.painter.rect_filled(square, 0.0, fill);
                 cx.painter.rect_stroke(square, 0.0, leg, StrokeKind::Middle);
-                keys.push((square, format!("program.motionPath.{}.keyframe.{time}", clip.clip)));
             }
             let now = self.to_screen(view, clip.now);
             if now.is_finite() {
@@ -178,7 +324,224 @@ impl MotionPath {
                 cx.painter.circle_stroke(now, side / 2.0, Stroke::new(cx.stroke_width(StrokeWidth::Thin), fill));
             }
         }
-        keys
+    }
+
+    /// Registers interactive keyframe squares, Spatial Bezier tangent handles, and context menus
+    /// on the Program canvas. When `interactive` is false (e.g. while the Hand tool or mask pen is
+    /// active), automation regions are still published without capturing pointer drags.
+    pub(crate) fn canvas_controls(&self, app: &mut FilmcraftApp, ui: &mut egui::Ui, view: &CanvasView, interactive: bool) {
+        let Some(clip_rect) = self.picture_clip(view) else { return };
+        let side = HIT_MIN_SIDE;
+        let mut actions: Vec<(&'static str, serde_json::Value)> = Vec::new();
+
+        for clip in &self.clips {
+            let n_pts = clip.points.len();
+            for (idx, kp) in clip.points.iter().enumerate() {
+                let p = self.to_screen(view, kp.pos);
+                if !p.is_finite() {
+                    continue;
+                }
+                let base_id = format!("program.motionPath.{}.keyframe.{}", clip.clip, kp.time);
+
+                // Spatial Bezier tangent handles (in / out) are interacted with first so handles
+                // close to a keyframe remain grabbable.
+                let in_active = idx > 0 && clip.points[idx - 1].interp != Interpolation::Hold;
+                let out_active = idx + 1 < n_pts && kp.interp != Interpolation::Hold;
+                if kp.spatial == SpatialInterpolation::Bezier {
+                    for (is_out, show, tangent) in [(false, in_active, kp.spatial_in), (true, out_active, kp.spatial_out)] {
+                        let Some(t_off) = tangent.filter(|_| show) else { continue };
+                        let h_scr = self.to_screen(view, Point::new(kp.pos.x + t_off.x, kp.pos.y + t_off.y));
+                        let suffix = if is_out { "out" } else { "in" };
+                        let handle_id = format!("{base_id}.{suffix}");
+                        let egui_id = ui.scope_id().with(&handle_id);
+                        let active_drag = interactive && ui.ctx().is_being_dragged(egui_id);
+                        if !h_scr.is_finite() || (!clip_rect.contains(h_scr) && !active_drag) {
+                            continue;
+                        }
+                        let hit = Rect::from_center_size(h_scr, vec2(side, side));
+                        if !interactive {
+                            crate::automation::access_region(ui, &handle_id, hit, "motion path tangent handle");
+                            continue;
+                        }
+                        let resp = ui.interact(hit, egui_id, Sense::drag());
+                        ui.ctx().accesskit_node_builder(resp.id, |builder| {
+                            builder.set_role(egui::accesskit::Role::Button);
+                            builder.set_author_id(handle_id.clone());
+                            builder.set_label(tl!("Motion Path Tangent Handle").to_owned());
+                        });
+                        if resp.hovered() || resp.dragged() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                        }
+                        let off_id = egui_id.with("grab_offset");
+                        if resp.drag_started() {
+                            let origin = ui.ctx().input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos()));
+                            let grab_offset = origin.map_or(Vec2::ZERO, |o| h_scr - o);
+                            ui.ctx().data_mut(|d| d.insert_temp(off_id, grab_offset));
+                        }
+                        if (resp.dragged() || resp.drag_stopped())
+                            && let Some(ptr) = resp.interact_pointer_pos()
+                        {
+                            let grab_offset = ui.ctx().data(|d| d.get_temp::<Vec2>(off_id)).unwrap_or(Vec2::ZERO);
+                            if let Some(seq_pt) = self.to_sequence(view, ptr + grab_offset) {
+                                let off = GeomVec2::new(seq_pt.x - kp.pos.x, seq_pt.y - kp.pos.y);
+                                let alt = ui.input(|i| i.modifiers.alt);
+                                let mut params = json!({
+                                    "clip": clip.clip,
+                                    "effect": "motion",
+                                    "param": "position",
+                                    "mediaTime": kp.time,
+                                    "merge": true,
+                                    "begin": resp.drag_started(),
+                                });
+                                if is_out {
+                                    params["spatialOut"] = json!([off.x, off.y]);
+                                    if !alt && in_active {
+                                        params["spatialIn"] = json!([-off.x, -off.y]);
+                                    }
+                                } else {
+                                    params["spatialIn"] = json!([off.x, off.y]);
+                                    if !alt && out_active {
+                                        params["spatialOut"] = json!([-off.x, -off.y]);
+                                    }
+                                }
+                                actions.push(("effects.setKeyframe", params));
+                            }
+                        }
+                        if !resp.dragged() {
+                            ui.ctx().data_mut(|d| d.remove::<Vec2>(off_id));
+                        }
+                    }
+                }
+
+                let hit = Rect::from_center_size(p, vec2(side, side));
+                let egui_id = ui.scope_id().with(&base_id);
+                let active_drag = interactive && ui.ctx().is_being_dragged(egui_id);
+                if !interactive || (!clip_rect.contains(p) && !active_drag) {
+                    crate::automation::access_region(ui, &base_id, hit, "motion path keyframe");
+                    continue;
+                }
+                let resp = ui.interact(hit, egui_id, Sense::click_and_drag());
+                ui.ctx().accesskit_node_builder(resp.id, |builder| {
+                    builder.set_role(egui::accesskit::Role::Button);
+                    builder.set_author_id(base_id.clone());
+                    builder.set_label(tl!("Motion Path Keyframe").to_owned());
+                    builder.add_action(egui::accesskit::Action::Click);
+                    builder.add_action(egui::accesskit::Action::ShowContextMenu);
+                });
+                if resp.hovered() || resp.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+                }
+                let off_id = egui_id.with("grab_offset");
+                if resp.drag_started() {
+                    let origin = ui.ctx().input(|i| i.pointer.press_origin().or_else(|| i.pointer.interact_pos()));
+                    let grab_offset = origin.map_or(Vec2::ZERO, |o| p - o);
+                    ui.ctx().data_mut(|d| d.insert_temp(off_id, grab_offset));
+                }
+                if (resp.dragged() || resp.drag_stopped())
+                    && let Some(ptr) = resp.interact_pointer_pos()
+                {
+                    let grab_offset = ui.ctx().data(|d| d.get_temp::<Vec2>(off_id)).unwrap_or(Vec2::ZERO);
+                    if let Some(seq_pt) = self.to_sequence(view, ptr + grab_offset) {
+                        actions.push((
+                            "effects.setKeyframe",
+                            json!({
+                                "clip": clip.clip,
+                                "effect": "motion",
+                                "param": "position",
+                                "mediaTime": kp.time,
+                                "value": [seq_pt.x, seq_pt.y],
+                                "merge": true,
+                                "begin": resp.drag_started(),
+                            }),
+                        ));
+                    }
+                }
+                if !resp.dragged() {
+                    ui.ctx().data_mut(|d| d.remove::<Vec2>(off_id));
+                }
+                if resp.clicked()
+                    && let Some(tl_time) = kp.tl_time
+                {
+                    actions.push(("playhead.set", json!({"time": tl_time})));
+                }
+                let base_params = json!({
+                    "clip": clip.clip,
+                    "effect": "motion",
+                    "param": "position",
+                    "mediaTime": kp.time,
+                });
+                let menu_id = egui_id.with("ctx_menu");
+                let access_ctx = ui.ctx().input(|i| {
+                    i.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            egui::Event::AccessKitActionRequest(r)
+                                if r.target_node == resp.id.accesskit_id() && r.action == egui::accesskit::Action::ShowContextMenu
+                        )
+                    })
+                });
+                let mut open = ui.ctx().data(|d| d.get_temp::<bool>(menu_id)).unwrap_or(false);
+                if resp.secondary_clicked() || access_ctx {
+                    open = true;
+                }
+                if open {
+                    ui.push_id(&base_id, |ui| {
+                        let shown =
+                            Menu::context(tl!("Motion Path Keyframe"), &resp).anchor(Anchor::Rect(hit)).open(Bind::bound(&mut open)).show(ui, |ui, _| {
+                                if MenuItem::new(tl!("Spatial: Linear"))
+                                    .automation_key("program.motionPath.menu.linear")
+                                    .check(kp.spatial == SpatialInterpolation::Linear)
+                                    .show(ui)
+                                    .ran
+                                {
+                                    let mut p = base_params.clone();
+                                    p["spatial"] = json!("linear");
+                                    actions.push(("effects.setKeyframe", p));
+                                }
+                                if MenuItem::new(tl!("Spatial: Bezier"))
+                                    .automation_key("program.motionPath.menu.bezier")
+                                    .check(kp.spatial == SpatialInterpolation::Bezier)
+                                    .show(ui)
+                                    .ran
+                                {
+                                    let mut p = base_params.clone();
+                                    p["spatial"] = json!("bezier");
+                                    actions.push(("effects.setKeyframe", p));
+                                }
+                                if kp.spatial == SpatialInterpolation::Bezier
+                                    && MenuItem::new(tl!("Reset Spatial Handles")).automation_key("program.motionPath.menu.reset").show(ui).ran
+                                {
+                                    let mut p = base_params.clone();
+                                    p["resetSpatial"] = json!(true);
+                                    actions.push(("effects.setKeyframe", p));
+                                }
+                                Divider::horizontal().show(ui);
+                                if MenuItem::new(tl!("Delete Keyframe")).automation_key("program.motionPath.menu.delete").show(ui).ran {
+                                    actions.push(("effects.deleteKeyframe", base_params.clone()));
+                                }
+                            });
+                        if shown.output.closed.is_some() {
+                            open = false;
+                        }
+                    });
+                }
+                ui.ctx().data_mut(|d| {
+                    if open {
+                        d.insert_temp(menu_id, true);
+                    } else {
+                        d.remove::<bool>(menu_id);
+                    }
+                });
+            }
+        }
+
+        for (cmd, params) in actions {
+            match app.session.execute(cmd, params) {
+                Ok(_) if cmd == "playhead.set" => app.reanchor_playback(app.now()),
+                Ok(_) => {}
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
     }
 }
 

@@ -53,10 +53,29 @@ fn from_interp(value: shared::Interpolation) -> film::Interpolation {
 }
 
 fn to_effect(effect: &film::EffectInstance) -> Result<shared::EffectInstance, serde_json::Error> {
+    let mut spatial_keys: std::collections::BTreeMap<String, Vec<serde_json::Value>> = std::collections::BTreeMap::new();
     let params = effect
         .params
         .iter()
         .map(|(name, param)| {
+            let has_spatial =
+                param.keyframes.iter().any(|k| k.spatial != film::SpatialInterpolation::Linear || k.spatial_in.is_some() || k.spatial_out.is_some());
+            if has_spatial {
+                spatial_keys.insert(
+                    name.clone(),
+                    param
+                        .keyframes
+                        .iter()
+                        .map(|k| {
+                            serde_json::json!({
+                                "spatial": k.spatial,
+                                "spatial_in": k.spatial_in,
+                                "spatial_out": k.spatial_out,
+                            })
+                        })
+                        .collect(),
+                );
+            }
             let keyframes = param
                 .keyframes
                 .iter()
@@ -74,32 +93,43 @@ fn to_effect(effect: &film::EffectInstance) -> Result<shared::EffectInstance, se
         })
         .collect::<Result<_, serde_json::Error>>()?;
     // Shared OTIO emits extension fields after the shared fields; retain FilmCraft's effect-only data.
-    let ext = serde_json::json!({"masks": effect.masks, "post_fader": effect.post_fader, "essential": effect.essential, "layer": effect.layer, "analysis": effect.analysis});
+    let mut ext = serde_json::json!({"masks": effect.masks, "post_fader": effect.post_fader, "essential": effect.essential, "layer": effect.layer, "analysis": effect.analysis});
+    if !spatial_keys.is_empty() {
+        ext["spatial_keys"] = serde_json::json!(spatial_keys);
+    }
     Ok(shared::EffectInstance { effect: effect.effect.clone(), enabled: effect.enabled, params, ext: Some(serde_json::to_string(&ext)?) })
 }
 
 fn from_effect(effect: &shared::EffectInstance) -> Result<film::EffectInstance, serde_json::Error> {
+    let ext: serde_json::Value = effect.ext.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| serde_json::json!({}));
+    let spatial_map = ext.get("spatial_keys").and_then(serde_json::Value::as_object);
     let params: std::collections::BTreeMap<String, film::Param> = effect
         .params
         .iter()
         .map(|(name, param)| {
+            let sp_list = spatial_map.and_then(|m| m.get(name)).and_then(serde_json::Value::as_array);
             let keyframes = param
                 .keyframes
                 .iter()
-                .map(|k| {
-                    Ok(film::Keyframe {
-                        time: Tick(k.time.0),
-                        value: from_value(&k.value)?,
-                        interp: from_interp(k.interp),
-                        out_influence: k.out_influence,
-                        in_influence: k.in_influence,
-                    })
+                .enumerate()
+                .map(|(idx, k)| {
+                    let mut kf = film::Keyframe::new(Tick(k.time.0), from_value(&k.value)?);
+                    kf.interp = from_interp(k.interp);
+                    kf.out_influence = k.out_influence;
+                    kf.in_influence = k.in_influence;
+                    if let Some(sp) = sp_list.and_then(|v| v.get(idx)) {
+                        if let Some(mode) = sp.get("spatial").and_then(|v| serde_json::from_value(v.clone()).ok()) {
+                            kf.spatial = mode;
+                        }
+                        kf.spatial_in = sp.get("spatial_in").and_then(|v| serde_json::from_value(v.clone()).ok());
+                        kf.spatial_out = sp.get("spatial_out").and_then(|v| serde_json::from_value(v.clone()).ok());
+                    }
+                    Ok(kf)
                 })
                 .collect::<Result<Vec<_>, serde_json::Error>>()?;
             Ok((name.clone(), film::Param { value: from_value(&param.value)?, keyframes }))
         })
         .collect::<Result<_, serde_json::Error>>()?;
-    let ext: serde_json::Value = effect.ext.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| serde_json::json!({}));
     Ok(film::EffectInstance {
         effect: effect.effect.clone(),
         enabled: effect.enabled,
