@@ -318,14 +318,13 @@ fn browse_lut(app: &mut FilmcraftApp, target: &ParamTarget, pd: &ParamDef) {
         app.session.active_sequence().and_then(|q| q.find_item(clip)).map(|(_, it)| it.effects.iter().map(|e| e.effect.clone()).collect::<Vec<_>>())
     };
     let opened = effects_of(app);
-    app.pick_ui(craft::host::PickRequest::open("lut").filter(tl!("LUT"), &["cube", "3dl"]), move |app, picked| {
-        let Some(path) = picked.first_path() else { return };
+    crate::panels::lumetri::browse_luts(app, move |app, file| {
         if opened.is_none() || effects_of(app) != opened {
             app.ui.status = tl!("The clip's effects changed while the LUT was chosen; the LUT was not set.").to_string();
             return;
         }
         let result = app.session.edit_group(label, |session| {
-            let reference = session.execute("lut.import", json!({"path": path}))?["ref"].clone();
+            let reference = file.import(session)?;
             let mut params = json!({"clip": clip.0, "effect": idx, "param": param, "value": reference});
             if let Some(mask) = mask {
                 params["mask"] = json!(mask);

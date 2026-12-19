@@ -345,17 +345,90 @@ fn lut_select(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, par
                     app.ui.status = err.to_string();
                 }
             }
-            LutPick::Browse => {
-                let clip = clip.0;
-                app.pick_ui(craft::host::PickRequest::open("LUT").filter("LUT", &["cube", "3dl"]), move |app, picked| {
-                    let Some(path) = picked.first_path() else { return };
-                    if let Err(err) = app.session.execute(command, json!({"path": path.to_string_lossy(), "clip": clip})) {
-                        app.ui.status = err.to_string();
-                    }
-                });
-            }
+            LutPick::Browse => browse_slot(app, command, clip),
         }
     }
+}
+
+fn browse_slot(app: &mut FilmcraftApp, command: &'static str, clip: ClipId) {
+    let label = if command == "lumetri.setInputLut" { "Input LUT" } else { "Creative Look" };
+    browse_luts(app, move |app, file| {
+        // The import and the slot are one undo step, and a clip that is gone leaves the library as it was.
+        let result = app.session.edit_group(label, |session| match file {
+            SingleLut::Path(path) => session.execute(command, json!({"path": path, "clip": clip.0})),
+            file => {
+                let lut = file.import(session)?;
+                session.execute(command, json!({"lut": lut, "clip": clip.0}))
+            }
+        });
+        if let Err(err) = result {
+            app.ui.status = err.to_string();
+        }
+    });
+}
+
+pub(crate) enum SingleLut {
+    Path(String),
+    Contents(Value),
+}
+
+impl SingleLut {
+    /// Import and return the library reference for this slot.
+    pub(crate) fn import(self, session: &mut filmcraft_engine::Session) -> filmcraft_engine::Result<Value> {
+        match self {
+            Self::Path(path) => Ok(session.execute("lut.import", json!({"path": path}))?["ref"].clone()),
+            Self::Contents(params) => Ok(session.execute("lut.import", params)?["luts"][0]["ref"].clone()),
+        }
+    }
+}
+
+/// One file goes to the slot's handler so it can check its target before importing.
+/// Several go straight to the library in one edit, leaving the slot alone.
+pub(crate) fn browse_luts(app: &mut FilmcraftApp, apply_one: impl FnOnce(&mut FilmcraftApp, SingleLut) + Send + 'static) {
+    use craft::host::{PickRequest, Picked};
+
+    let epoch = app.session.document_epoch;
+    let request = PickRequest::open_many("lut").filter(tl!("LUT"), &["cube", "3dl"]);
+    app.pick_ui(request, move |app, picked| {
+        if app.session.document_epoch != epoch {
+            return;
+        }
+        let mut import = json!({});
+        match picked {
+            Picked::Paths(paths) if !paths.is_empty() => {
+                if let [path] = paths.as_slice() {
+                    return apply_one(app, SingleLut::Path(path.to_string_lossy().into_owned()));
+                }
+                import["paths"] = paths.iter().map(|p| Value::from(p.to_string_lossy().into_owned())).collect();
+            }
+            // A normal browser pick returns the bytes here. File › Import requests handles instead.
+            Picked::Contents(files) if !files.is_empty() => {
+                let mut batch = Vec::with_capacity(files.len());
+                for (name, bytes) in files {
+                    let text = match String::from_utf8(bytes) {
+                        Ok(text) => text,
+                        Err(err) => {
+                            app.ui.status = format!("{name}: {err}");
+                            return;
+                        }
+                    };
+                    let mut file = json!({"name": name});
+                    file["text"] = Value::String(text);
+                    batch.push(file);
+                }
+                let single = batch.len() == 1;
+                import["files"] = Value::Array(batch);
+                if single {
+                    return apply_one(app, SingleLut::Contents(import));
+                }
+            }
+            _ => return,
+        }
+        match app.session.execute("lut.import", import) {
+            Ok(result) => app.ui.status = tlf!("Imported {n} LUTs", n = result["imported"]),
+            Err(err) => app.ui.status = err.to_string(),
+        }
+    });
 }
 
 /// A LUT reference or a request to browse for one.
@@ -363,7 +436,7 @@ fn lut_select(ui: &mut egui::Ui, app: &mut FilmcraftApp, e: &EffectInstance, par
 pub(crate) enum LutPick {
     /// A LUT reference (`builtin:<id>`, `lib:<id>`), or "" for None.
     Lut(String),
-    /// Browse…: pick a .cube / .3dl file.
+    /// Browse…: pick .cube / .3dl files.
     Browse,
 }
 
@@ -620,5 +693,150 @@ fn match_controls(ui: &mut egui::Ui, app: &mut FilmcraftApp, clip: ClipId) {
         if let Err(err) = app.session.execute("lumetri.applyMatch", params) {
             app.ui.status = err.to_string();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft::host::{AppInfo, Host, PickKind, Picked, ScriptedFiles, Wake};
+    use craft::platform::open::FileIntake;
+    use filmcraft_color::{Lut, Lut3d};
+    use std::sync::Arc;
+
+    fn picker(files: ScriptedFiles) -> (FilmcraftApp, egui::Context, Arc<ScriptedFiles>, ClipId) {
+        let files = Arc::new(files);
+        let ctx = egui::Context::default();
+        Host::builder(AppInfo { id: "filmcraft", name: "FilmCraft", version: "0" }).files(files.clone()).install(&ctx);
+        let mut session = filmcraft_engine::Session::default();
+        session.execute("file.openDemoProject", json!({})).unwrap();
+        let clip = session.active_sequence().unwrap().video_tracks[0].items[0].id;
+        session.execute("lumetri.setLook", json!({"clip": clip.0, "lut": "builtin:look-monochrome"})).unwrap();
+        (FilmcraftApp::new(session, &ctx), ctx, files, clip)
+    }
+
+    fn look(app: &FilmcraftApp, clip: ClipId) -> &ParamValue {
+        let (_, item) = app.session.active_sequence().unwrap().find_item(clip).unwrap();
+        &item.effects.iter().find(|e| e.effect == "lumetri").unwrap().param("look_lut").unwrap().value
+    }
+
+    #[test]
+    fn lut_browse_imports_multiple_files_and_keeps_the_single_picker() {
+        let _english = crate::i18n::English::hold();
+        let temp = tempfile::tempdir().unwrap();
+        let swap = temp.path().join("Swap.cube");
+        let tint = temp.path().join("Tint.cube");
+        std::fs::write(&swap, Lut::from_cube(Lut3d::from_fn(2, |c| [c[2], c[1], c[0]])).to_cube()).unwrap();
+        std::fs::write(&tint, Lut::from_cube(Lut3d::from_fn(2, |c| [c[0], c[1] * 0.5, c[2]])).to_cube()).unwrap();
+        let (mut app, ctx, files, clip) = picker(ScriptedFiles::held());
+        let before = app.session.project.clone();
+        browse_slot(&mut app, "lumetri.setLook", clip);
+        app.poll_native_dialog(&ctx);
+        assert_eq!(files.requests()[0].kind, PickKind::OpenMany);
+        assert_eq!(files.requests()[0].filters[0].extensions, ["cube", "3dl"]);
+        files.answer(Picked::Paths(vec![swap.clone(), tint.clone()])).unwrap();
+        app.poll_native_dialog(&ctx);
+        assert_eq!(app.session.project.luts.iter().map(|lut| lut.name.as_str()).collect::<Vec<_>>(), ["Swap", "Tint"]);
+        assert_eq!(app.ui.status, "Imported 2 LUTs");
+        assert_eq!(look(&app, clip), &ParamValue::Text("builtin:look-monochrome".into()));
+        app.session.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(app.session.project, before, "one undo removes the batch");
+
+        browse_slot(&mut app, "lumetri.setLook", clip);
+        app.poll_native_dialog(&ctx);
+        files.answer(Picked::Paths(vec![swap.clone()])).unwrap();
+        app.poll_native_dialog(&ctx);
+        assert_eq!(look(&app, clip), &ParamValue::Text(format!("lib:{}", app.session.project.luts[0].id)));
+        app.session.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(app.session.project, before, "the import and the look are one undo step");
+
+        browse_slot(&mut app, "lumetri.setLook", clip);
+        app.poll_native_dialog(&ctx);
+        app.session.execute("file.newProject", json!({"force": true})).unwrap();
+        files.answer(Picked::Paths(vec![swap, tint])).unwrap();
+        app.poll_native_dialog(&ctx);
+        assert!(app.session.project.luts.is_empty(), "the answer belongs to the previous project");
+    }
+
+    #[test]
+    fn delayed_browser_lut_browse_never_imports_media() {
+        let (app, ctx, files, clip) = picker(ScriptedFiles::held().in_browser());
+        let (intake, sender) = FileIntake::new(Wake::new(|| {}));
+        let mut app = app.with_intake(sender);
+        let swap = Lut::from_cube(Lut3d::from_fn(2, |c| [c[2], c[1], c[0]]));
+        let tint = Lut::from_cube(Lut3d::from_fn(2, |c| [c[0], c[1] * 0.5, c[2]]));
+        let before = app.session.project.clone();
+        let sources = app.session.media.open_sources();
+        let journal = app.session.journal.len();
+        let frame = |app: &mut FilmcraftApp| {
+            ctx.run_ui(egui::RawInput::default(), |ui| app.poll_native_dialog(ui.ctx())).textures_delta.clear();
+        };
+        let pick = |app: &mut FilmcraftApp, batch| {
+            browse_slot(app, "lumetri.setLook", clip);
+            frame(app);
+            assert!(app.pending_pick());
+            assert_eq!(app.session.project, before, "nothing imported before the answer");
+            assert!(!files.requests().last().unwrap().by_reference, "the browser must return bytes to this picker");
+            files.answer(Picked::Contents(batch)).unwrap();
+            frame(app);
+            assert!(!app.pending_pick());
+            assert!(intake.take().is_empty(), "no files reached the browser media intake");
+            assert!(app.session.journal[journal..].iter().all(|(id, _)| id != "file.import"));
+            assert!(app.session.log.entries.iter().all(|entry| entry.source != "file.import"), "no failed media import either");
+            assert!(app.session.project.items.keys().eq(before.items.keys()));
+            for (id, item) in &before.items {
+                if matches!(item.kind, filmcraft_project::ItemKind::Media(_)) {
+                    assert_eq!(app.session.project.item(*id), Some(item));
+                }
+            }
+            assert_eq!(app.session.media.open_sources(), sources);
+        };
+        pick(&mut app, vec![("Swap.3dl".into(), swap.to_3dl().unwrap().into_bytes()), ("Tint.3dl".into(), tint.to_3dl().unwrap().into_bytes())]);
+        assert_eq!(app.session.project.items, before.items);
+        assert_eq!(app.session.project.luts.iter().map(|lut| lut.name.as_str()).collect::<Vec<_>>(), ["Swap", "Tint"]);
+        assert_eq!(look(&app, clip), &ParamValue::Text("builtin:look-monochrome".into()));
+        app.session.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(app.session.project, before);
+
+        pick(&mut app, vec![("Swap.cube".into(), swap.to_cube().into_bytes())]);
+        assert_eq!(app.session.project.luts.len(), 1);
+        assert_eq!(look(&app, clip), &ParamValue::Text(format!("lib:{}", app.session.project.luts[0].id)));
+        // The sequence itself is an item. Restore its look to check that nothing else in any item changed.
+        app.session.execute("lumetri.setLook", json!({"clip": clip.0, "lut": "builtin:look-monochrome"})).unwrap();
+        assert_eq!(app.session.project.items, before.items);
+    }
+
+    #[test]
+    fn a_browser_lut_pick_is_one_undo_step_and_a_missing_clip_imports_nothing() {
+        let (mut app, ctx, files, clip) = picker(ScriptedFiles::held().in_browser());
+        let swap = Lut::from_cube(Lut3d::from_fn(2, |c| [c[2], c[1], c[0]]));
+        let before = app.session.project.clone();
+        let frame = |app: &mut FilmcraftApp| {
+            ctx.run_ui(egui::RawInput::default(), |ui| app.poll_native_dialog(ui.ctx())).textures_delta.clear();
+        };
+        let open = |app: &mut FilmcraftApp| {
+            browse_slot(app, "lumetri.setLook", clip);
+            frame(app);
+            assert!(app.pending_pick());
+        };
+        let answer = |app: &mut FilmcraftApp| {
+            files.answer(Picked::Contents(vec![("Swap.cube".into(), swap.to_cube().into_bytes())])).unwrap();
+            frame(app);
+        };
+
+        open(&mut app);
+        answer(&mut app);
+        assert_eq!(look(&app, clip), &ParamValue::Text(format!("lib:{}", app.session.project.luts[0].id)));
+        app.session.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(app.session.project, before, "the import and the look are one undo step");
+
+        // The clip is deleted while the picker is open: the answer imports nothing.
+        open(&mut app);
+        app.session.execute("timeline.delete", json!({"clips": [clip.0]})).unwrap();
+        let without_clip = app.session.project.clone();
+        app.ui.status.clear();
+        answer(&mut app);
+        assert_eq!(app.session.project, without_clip, "a slot that is gone leaves the library as it was");
+        assert!(!app.ui.status.is_empty(), "the refusal is shown");
     }
 }

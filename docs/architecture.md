@@ -694,6 +694,9 @@ frame (Y'CbCr/RGB + metadata) ─► source colour space: Interpret Footage over
   conversions and looks). `filmcraft-gpu::GpuLut` is the WGSL tetrahedral counterpart, tested for
   parity.
 
+  In Color Grading and Effect Controls, Browse applies one LUT to the slot. Choosing several
+  adds them to the project library in one undo step and leaves the slot unchanged.
+
 ### 5.4 Multi-camera and synchronisation
 
 ```text
