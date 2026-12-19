@@ -610,6 +610,13 @@ pub(super) fn show_scopes(
         |ui| {
             let response = scopes.show(ui);
             if live {
+                // The GPU API returns a texture without the polar counts the widget
+                // uses for its numeric summary. Make that state explicit in the tree.
+                if shown.iter().any(|kind| matches!(kind, ScopeKind::VectorscopeHls | ScopeKind::VectorscopeYuv)) {
+                    ui.ctx().accesskit_node_builder(response.id, |node| {
+                        node.set_description(format!("{} / {}{}", tl!("Hue"), tl!("Saturation"), tl!(" (unavailable)")));
+                    });
+                }
                 live::paint(ui, response.rect, shown, &picture.textures, red);
             }
             response

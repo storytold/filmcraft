@@ -10,6 +10,12 @@ impl FilmcraftApp {
             self.ui.status = format!("{} ({why})", tl!("GPU acceleration is unavailable; preview renders on the CPU"));
             return;
         }
+        self.install_gpu_compositor(rs);
+    }
+
+    /// Install a device after desktop adapter selection. The GPU test harness
+    /// provides its own device, including a software Vulkan adapter on CI.
+    pub(crate) fn install_gpu_compositor(&mut self, rs: eframe::egui_wgpu::RenderState) {
         // wgpu's default reaction to a validation or internal error, or a lost device, is to panic,
         // which closed the app (or left the monitors blank) on GPUs the compositor doesn't suit. Log
         // instead and fall back to the CPU compositor. The effect stage captures its own errors, so
@@ -59,12 +65,15 @@ impl FilmcraftApp {
         self.ui.status = tl!("Graphics problem: switched to software compositing").into();
     }
 
+    pub(crate) fn drop_broken_gpu(&mut self) {
+        if self.gpu.as_ref().is_some_and(|gpu| gpu.broken.load(std::sync::atomic::Ordering::Relaxed)) {
+            self.disable_gpu("device error");
+        }
+    }
+
     /// Composite a plan on the GPU and return the egui texture showing it.
     pub fn gpu_present(&mut self, key: FrameKey, plan: &frames::GpuPlan) -> Option<(egui::TextureId, (u32, u32))> {
-        if self.gpu.as_ref()?.broken.load(std::sync::atomic::Ordering::Relaxed) {
-            self.disable_gpu("device error");
-            return None;
-        }
+        self.drop_broken_gpu();
         let g = self.gpu.as_mut()?;
         if g.last_key == Some(key)
             && g.presented_epoch == self.session.document_epoch

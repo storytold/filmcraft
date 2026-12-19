@@ -380,6 +380,9 @@ impl FilmcraftApp {
         // sequence picture. A scope may only use a picture selected in this dock pass.
         self.program_shown = None;
         self.program_plan_requested = None;
+        // A device error can arrive while Program is hidden. Retire its textures
+        // before any panel in this pass can refer to their registrations.
+        self.drop_broken_gpu();
         let mut panels = FilmPanels { app: self, open, active, seq_events: Vec::new(), deferred_scopes: Vec::new(), program_visited: false };
         let mut area = DockArea::new(DOCK_KEY, Bind::given(workspace), &specs, &mut panels, config).current_panel(focused);
         if let Some(panel) = maximized {

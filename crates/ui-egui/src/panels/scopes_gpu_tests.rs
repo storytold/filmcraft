@@ -3,21 +3,25 @@ use crate::frames::GpuPlan;
 use filmcraft_render::plan::{DeviceCaps, FramePlan};
 
 /// Exercise the same device, compositor registration and scope panel as the desktop app.
-/// The general UI suite can run without an adapter; run this test explicitly on hardware.
+/// The normal Linux gate provides a Vulkan adapter and requires GPU tests.
 #[test]
-#[ignore = "requires a hardware adapter supported by the desktop compositor"]
 fn resident_program_scopes_draw_native_texture_without_cpu_frame_requests() {
+    if std::env::var_os("FILMCRAFT_REQUIRE_GPU").is_none() {
+        eprintln!("Skipping the native scopes harness. Set FILMCRAFT_REQUIRE_GPU=1 to require a wgpu device.");
+        return;
+    }
     let mut session = filmcraft_engine::Session::default();
     session.execute("file.openDemoProject", serde_json::json!({})).expect("demo sequence");
     let mut harness = egui_kittest::Harness::builder().wgpu().build_eframe(move |cc| {
         crate::framework::install_headless(&cc.egui_ctx);
         let mut app = FilmcraftApp::new(session, &cc.egui_ctx);
-        app.set_wgpu(cc.wgpu_render_state.clone().expect("headless wgpu device"));
+        app.install_gpu_compositor(cc.wgpu_render_state.clone().expect("headless wgpu device"));
         app
     });
     let ctx = harness.ctx.clone();
+    ctx.enable_accesskit();
     let app = harness.state_mut();
-    assert!(app.supports_gpu_scopes(), "run this check on a supported hardware adapter");
+    assert!(app.supports_gpu_scopes(), "the required adapter must support GPU scopes");
     let target = Target::SequencePlan(app.session.state.active_sequence.expect("active sequence"), DeviceCaps::ALL);
     let key = FrameKey { target, frame: 5, revision: app.session.render_revision(), size: 250, draft: false };
     let plan = FramePlan::Image(filmcraft_render::Image::new(64, 32));
@@ -47,6 +51,13 @@ fn resident_program_scopes_draw_native_texture_without_cpu_frame_requests() {
                 _ => None,
             })
             .collect::<std::collections::BTreeSet<_>>();
+        if !native.is_empty() {
+            let tree = out.platform_output.accesskit_update.expect("scope accessibility tree");
+            let unavailable = tl!(" (unavailable)");
+            assert!(tree.nodes.iter().any(|(_, node)| {
+                node.description().is_some_and(|text| text.contains(tl!("Hue")) && text.contains(tl!("Saturation")) && text.ends_with(unavailable))
+            }));
+        }
         let after = app.frames.stats();
         (native, (after.request_hits + after.request_misses) - (before.request_hits + before.request_misses))
     };
@@ -123,6 +134,16 @@ fn resident_program_scopes_draw_native_texture_without_cpu_frame_requests() {
         app.dock_area(ui, screen);
         assert!(app.program_picture().is_none(), "a hidden Program cannot supply its previous picture");
         assert!(app.program_plan_requested.is_none());
+    });
+    out.textures_delta.clear();
+
+    // A hidden Program won't call gpu_present to release a lost device.
+    app.gpu.as_ref().unwrap().broken.store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::framework::before_input(&ctx, app);
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+        app.dock_area(ui, screen);
+        assert!(app.gpu.is_none(), "scope-only workspace must recover from device failure");
+        assert!(app.program_picture().is_none());
     });
     out.textures_delta.clear();
 }
