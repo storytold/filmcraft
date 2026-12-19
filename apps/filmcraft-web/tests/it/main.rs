@@ -1,3 +1,3 @@
-mod download_pacing;
+mod diag;
 mod hostmode;
-mod recovery_policy;
+mod names;

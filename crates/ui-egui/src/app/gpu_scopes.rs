@@ -1,22 +1,34 @@
 use std::collections::HashMap;
 use std::sync::{OnceLock, atomic::Ordering};
 
+use craft_scopes::gpu::{GpuScopes, Sampling, ScopeSettings, ScopeTexture, SignalTexture};
 use eframe::wgpu;
-use filmcraft_scopes::Signal;
-use filmcraft_scopes::gpu::{GpuScopes, ScopeSettings, ScopeTexture, SignalTexture};
 
 use crate::dock::{LayoutExt, PanelKind};
 use crate::frames::{FrameKey, PLAYING_REVISION_LAG, Target};
 use crate::{FilmcraftApp, GpuState};
 
-pub(crate) enum ScopeInput<'a> {
-    Preview(&'a wgpu::TextureView, (u32, u32)),
-    Signal(&'a Signal),
+struct UploadedSignal {
+    epoch: u64,
+    key: u64,
+    view: wgpu::TextureView,
+}
+
+#[derive(Default)]
+struct SignalSlot {
+    texture: SignalTexture,
+    uploaded: Option<UploadedSignal>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TraceSource {
+    Preview(FrameKey),
+    Signal(u64),
 }
 
 #[derive(Default)]
 struct ImageSlot {
-    rendered: Option<(u64, u64, bool)>,
+    rendered: Option<(u64, u64, TraceSource)>,
     output: Option<ScopeTexture>,
     registered: Option<(egui::TextureId, wgpu::TextureView)>,
 }
@@ -24,9 +36,8 @@ struct ImageSlot {
 #[derive(Default)]
 pub(crate) struct LiveScopes {
     pipeline: OnceLock<Option<GpuScopes>>,
-    uploaded: SignalTexture,
-    uploaded_key: Option<(u64, u64)>,
     images: HashMap<String, ImageSlot>,
+    signals: HashMap<String, SignalSlot>,
 }
 
 impl Drop for GpuState {
@@ -46,22 +57,24 @@ impl Drop for GpuState {
 /// Whether the scopes may plot the Program picture `shown` for `frame` at project `revision`.
 /// Forward or backward playback follows whatever the monitor shows, including the stand-in of an
 /// earlier revision (within [`PLAYING_REVISION_LAG`]) it keeps up while the edited frame
-/// renders; anything else needs the current revision, and the frame asked for.
-fn follows_monitor(shown: FrameKey, revision: u64, frame: i64, reference: bool, playing: bool) -> bool {
-    let follows_playback = playing && !reference;
-    let current =
-        shown.revision == revision || (follows_playback && shown.revision < revision && shown.revision.saturating_add(PLAYING_REVISION_LAG) >= revision);
-    current && (follows_playback || shown.frame == frame)
+/// renders. A paused or independently parked monitor needs an exact, non-draft frame.
+fn follows_monitor(shown: FrameKey, revision: u64, frame: i64, parked: bool, playing: bool) -> bool {
+    if playing && !parked {
+        revision.checked_sub(shown.revision).is_some_and(|lag| lag <= PLAYING_REVISION_LAG)
+    } else {
+        !shown.draft && shown.revision == revision && shown.frame == frame
+    }
 }
 
 impl FilmcraftApp {
     #[cfg(test)]
-    pub(crate) fn rendered_scope_key(&self, slot: &str) -> Option<(u64, u64, bool)> {
-        self.gpu.as_ref()?.scopes.images.get(slot)?.rendered
+    pub(crate) fn rendered_scope_key(&self, slot: &str) -> Option<(u64, u64)> {
+        let (epoch, key, _) = self.gpu.as_ref()?.scopes.images.get(slot)?.rendered?;
+        Some((epoch, key))
     }
 
     pub(crate) fn supports_gpu_scopes(&self) -> bool {
-        if crate::panels::menu_dialogs::software_renderer(self) {
+        if crate::panels::menu_commands::software_renderer(self) {
             return false;
         }
         self.gpu.as_ref().is_some_and(|gpu| {
@@ -72,7 +85,7 @@ impl FilmcraftApp {
                     .get_or_init(|| {
                         let rs = &gpu.render_state;
                         let caps = rs.adapter.get_downlevel_capabilities();
-                        let format = rs.adapter.get_texture_format_features(filmcraft_scopes::gpu::OUTPUT_FORMAT);
+                        let format = rs.adapter.get_texture_format_features(craft_scopes::gpu::OUTPUT_FORMAT);
                         if !caps.flags.contains(wgpu::DownlevelFlags::COMPUTE_SHADERS) || !format.allowed_usages.contains(wgpu::TextureUsages::STORAGE_BINDING)
                         {
                             return None;
@@ -86,52 +99,92 @@ impl FilmcraftApp {
     /// The Program texture is reused by the compositor. A reference at another time, a
     /// different document/revision, or a Program panel showing a CPU frame cannot use it.
     pub(crate) fn scope_preview_source(&self, frame: i64, reference: bool) -> Option<(FrameKey, wgpu::TextureView, (u32, u32))> {
-        if !self.supports_gpu_scopes() || !self.ui.dock.is_visible(PanelKind::Program) {
+        if !self.ui.dock.is_visible(PanelKind::Program) {
             return None;
         }
         let gpu = self.gpu.as_ref()?;
         let shown = self.program_picture()?;
+        let parked = reference && !self.ui.panels.reference.ganged;
         if gpu.last_key != Some(shown)
             || self.session.document_epoch != gpu.presented_epoch
-            || !matches!(shown.target, Target::SequencePlan(id,_) if Some(id)==self.session.state.active_sequence)
-            || !follows_monitor(shown, self.session.revision, frame, reference, self.playback.playing)
+            || !matches!(shown.target, Target::SequencePlan(id, _) if Some(id) == self.session.state.active_sequence)
+            || !follows_monitor(shown, self.session.render_revision(), frame, parked, self.playback.playing)
+            || !self.supports_gpu_scopes()
         {
             return None;
         }
         Some((shown, gpu.presented_view.clone()?, gpu.size))
     }
 
+    /// Share a single floating-point input across all the traces of a parked reference
+    /// or a working-space HDR signal. Never read the monitor back to make this input.
+    pub(crate) fn scope_signal_source(&mut self, slot: &str, key: u64, signal: &filmcraft_scopes::Signal) -> Option<(wgpu::TextureView, (u32, u32))> {
+        if signal.w > craft_scopes::MAX_SIGNAL_W || signal.h > craft_scopes::MAX_SIGNAL_H || !self.supports_gpu_scopes() {
+            return None;
+        }
+        let gpu = self.gpu.as_mut()?;
+        let epoch = self.session.document_epoch;
+        let input = gpu.scopes.signals.entry(slot.to_owned()).or_default();
+        let size = (signal.w as u32, signal.h as u32);
+        if let Some(upload) = &input.uploaded
+            && upload.epoch == epoch
+            && upload.key == key
+        {
+            let texture = upload.view.texture();
+            return ((texture.width(), texture.height()) == size).then(|| (upload.view.clone(), size));
+        }
+        let state = &gpu.render_state;
+        let uploaded = input.texture.upload_rgb(&state.device, &state.queue, signal.w, signal.h, &signal.rgb)?;
+        if gpu.broken.load(Ordering::Relaxed) {
+            return None;
+        }
+        // SignalTexture reuses a same-sized allocation. Give each upload a distinct view
+        // so an older clone cannot silently name the new signal in gpu_scope_texture.
+        let view = uploaded.texture().create_view(&Default::default());
+        input.uploaded = Some(UploadedSignal { epoch, key, view: view.clone() });
+        Some((view, size))
+    }
+
     pub(crate) fn gpu_scope_texture(
         &mut self,
         slot: &str,
         key: u64,
-        source_key: u64,
-        input: ScopeInput<'_>,
+        source: &wgpu::TextureView,
+        size: (u32, u32),
         settings: ScopeSettings,
     ) -> Option<egui::TextureId> {
         if !self.supports_gpu_scopes() {
             return None;
         }
         let gpu = self.gpu.as_mut()?;
-        let state = &gpu.render_state;
+        // A cloned view can outlive a resize, a document change or a device reset.
         let epoch = self.session.document_epoch;
-        let cache_key = (epoch, key, matches!(input, ScopeInput::Preview(_, _)));
+        let input = match settings.sampling {
+            Sampling::Decimate if gpu.presented_view.as_ref() == Some(source) && gpu.presented_epoch == epoch && gpu.size == size => {
+                let shown = self.program_shown?;
+                if gpu.last_key != Some(shown) {
+                    return None;
+                }
+                TraceSource::Preview(shown)
+            }
+            Sampling::AsIs => {
+                let (panel, _) = slot.split_once('-')?;
+                let upload = gpu.scopes.signals.get(panel)?.uploaded.as_ref()?;
+                if upload.epoch != epoch || &upload.view != source || (source.texture().width(), source.texture().height()) != size {
+                    return None;
+                }
+                TraceSource::Signal(upload.key)
+            }
+            _ => return None,
+        };
+        let state = &gpu.render_state;
+        let cache_key = (epoch, key, input);
         let image = gpu.scopes.images.entry(slot.to_owned()).or_default();
         if image.rendered == Some(cache_key) {
             return image.registered.as_ref().map(|r| r.0);
         }
-        let (source, size) = match input {
-            ScopeInput::Preview(view, size) => (view, size),
-            ScopeInput::Signal(signal) => {
-                if gpu.scopes.uploaded_key != Some((epoch, source_key)) {
-                    gpu.scopes.uploaded.upload(&state.device, &state.queue, signal)?;
-                    gpu.scopes.uploaded_key = Some((epoch, source_key));
-                }
-                (gpu.scopes.uploaded.view()?, (signal.w as u32, signal.h as u32))
-            }
-        };
         let pipeline = gpu.scopes.pipeline.get_mut()?.as_mut()?;
-        if !pipeline.render(&state.device, &state.queue, source, size, settings, &mut image.output) {
+        if !pipeline.render(&state.device, &state.queue, source, size, settings, &mut image.output) || gpu.broken.load(Ordering::Relaxed) {
             return None;
         }
         let view = &image.output.as_ref()?.view;
@@ -156,6 +209,15 @@ mod tests {
 
     fn shown(revision: u64, frame: i64) -> FrameKey {
         FrameKey { target: Target::Item(ItemId(1)), frame, size: 250, revision, draft: false }
+    }
+
+    #[test]
+    fn only_a_monitor_following_playback_can_reuse_a_draft_picture() {
+        let draft = FrameKey { draft: true, ..shown(12, 4) };
+        assert!(follows_monitor(draft, 12, 4, false, true));
+        assert!(!follows_monitor(draft, 12, 4, false, false));
+        assert!(!follows_monitor(draft, 12, 4, true, true));
+        assert!(follows_monitor(shown(12, 4), 12, 4, true, true));
     }
 
     #[test]

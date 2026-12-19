@@ -1,362 +1,478 @@
-//! Script toolbar, settings, and keyboard coverage controls.
+//! The Script toolbar: the document chooser, settings, the candle colour, labels, marks, search and the linked-take
+//! chooser, in production's order over two rows.
+
+use std::num::NonZeroU8;
+
+use craft::behavior::{IconId, Mixed};
+use craft::timeline::ui::ScriptView;
+use craft::ui::bars::{Bar, BarKind};
+use craft::ui::buttons::{Button, IconButton, SwitchMeaning, ToggleButton};
+use craft::ui::choice::{Checkbox, Swatch};
+use craft::ui::contract::{Bind, Entry, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::display::Text;
+use craft::ui::form::Field;
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::menu::Menu;
+use craft::ui::pickers::Select;
+use craft::ui::popover::Popover;
+use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::env::UnitKind;
+use craft::ui::style::TypeRole;
+use craft::ui::text::{NumberField, TextField};
+use craft::ui::value_drag::Slider;
 
 use super::{
-    Action, Arc, DEFAULT_TEXT_INSET, FilmcraftApp, ItemId, MAX_THUMB_W, MIN_THUMB_W, PanelKind, Rect, SCRIPT_FONT_SIZE, ScriptColor, ScriptDocument, Stroke,
-    current_line, guide_contents, json, pos2, script_color, select_line, select_source_match, selected_take_lines, source_matches, take_by_id, thumbnail_width,
-    vec2,
+    Action, Arc, CANDLE_DISTANCE, FilmcraftApp, ItemId, MAX_CANDLE_W, MAX_ROW_SPACING, MAX_THUMB_W, MIN_CANDLE_W, MIN_THUMB_W, ScriptColor, ScriptDocument,
+    ScriptLine, ScriptUi, candle_color_params, candle_distance, candle_width, current_line, guide, json, row_spacing, script_color, search_matches,
+    select_line, select_source_match, selected_take_lines, source_matches, take_by_id, thumbnail_width,
 };
 
-pub(super) fn header(
-    app: &mut FilmcraftApp,
-    ui: &mut egui::Ui,
-    rect: Rect,
-    scripts: &[(ItemId, String)],
-    doc: Option<&Arc<ScriptDocument>>,
-    actions: &mut Vec<Action>,
-) -> f32 {
-    let t = app.tokens;
-    let help_rect = Rect::from_min_size(pos2((rect.right() - 37.0).max(rect.left()), rect.top() + 4.0), vec2(29.0, ui.spacing().interact_size.y.max(23.0)));
-    let mut help_ui = ui.new_child(egui::UiBuilder::new().max_rect(help_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
-    let help = help_ui.add(egui::Button::new("?").min_size(vec2(29.0, 23.0))).on_hover_text(tl!("Script help"));
-    app.auto.add("script.help", help.rect, "Script help");
-    let help_width = (ui.ctx().content_rect().width() - 32.0).clamp(1.0, 640.0);
-    let help_height = (ui.ctx().content_rect().height() - 120.0).max(1.0);
-    egui::Popup::menu(&help).width(help_width).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        ui.set_width(help_width);
-        egui::ScrollArea::vertical().id_salt("script.help.scroll").max_height(help_height).show(ui, |ui| {
-            guide_contents(app, ui, "script.help.guide");
+/// The toolbar: a first row of the document and candle controls with the help button at its end, and a second row of
+/// the search group; a pick in the document chooser opens that script in this pass.
+pub(super) fn toolbar(app: &mut FilmcraftApp, ui: &mut egui::Ui, scripts: &[(ItemId, String)], doc: Option<&Arc<ScriptDocument>>, actions: &mut Vec<Action>) {
+    // The bar wraps instead of scrolling, so its first row continues on a new line in a narrow panel, as production's.
+    Bar::new(tl!("Script toolbar"), BarKind::Tool).rows(NonZeroU8::MIN.saturating_add(1)).wrap().automation_key("script.toolbar").show(ui, |ui, _| {
+        Row::new().fill_width().show(ui, |ui, _| {
+            Row::new().wrap(true).fill().show(ui, |ui, _| controls(app, ui, scripts, doc, actions));
+            help(app, ui);
         });
+        Row::new().wrap(true).fill_width().show(ui, |ui, _| search_row(app, ui, doc));
     });
-    let mut top = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(rect.min + vec2(8.0, 4.0), rect.max - vec2(45.0, 0.0))));
-    let controls = top.horizontal_wrapped(|ui| {
-        let name =
-            app.ui.script.item.and_then(|id| scripts.iter().find(|entry| entry.0.0 == id).map(|entry| entry.1.as_str())).unwrap_or(tl!("Choose a script"));
-        let document = crate::legacy_dropdown::Dropdown::from_id_salt("script.document").selected_text(name).width(180.0).show_ui(ui, |ui| {
-            for (id, name) in scripts {
-                let response = ui.selectable_label(app.ui.script.item == Some(id.0), name);
-                app.auto.add(&format!("script.document.{}", id.0), response.rect, name);
-                if response.clicked() {
-                    app.ui.script.open_document(Some(id.0));
-                }
-            }
-        });
-        app.auto.add("script.document", document.response.rect, "Choose a script");
-        let settings = ui.menu_button("⚙", |ui| {
-            ui.label(tl!("Script settings"));
-            let mut font_size = app.ui.script.font_size.unwrap_or(SCRIPT_FONT_SIZE);
-            let size = ui.add(egui::Slider::new(&mut font_size, 10.0..=24.0).text(tl!("Text size")));
-            app.auto.add("script.settings.textSize", size.rect, "Script text size");
-            if size.changed() {
-                app.ui.script.font_size = Some(font_size);
-            }
-            let mut thumb_w = thumbnail_width(&app.ui.script);
-            let thumb_size = ui.add(egui::Slider::new(&mut thumb_w, MIN_THUMB_W..=MAX_THUMB_W).text(tl!("Thumbnail size")).suffix(" px"));
-            app.auto.add("script.settings.thumbnailSize", thumb_size.rect, "Thumbnail width; picture keeps a 16:9 aspect ratio");
-            if thumb_size.changed() {
-                app.ui.script.thumbnail_width = Some(thumb_w.round());
-            }
-            let mut left_margin = app.ui.script.text_inset.unwrap_or(DEFAULT_TEXT_INSET);
-            let margin = ui.add(egui::DragValue::new(&mut left_margin).range(54.0..=600.0).suffix(" px").prefix(format!("{} ", tl!("Left margin"))));
-            app.auto.add("script.settings.leftMargin", margin.rect, "Script left margin");
-            if margin.changed() {
-                app.ui.script.text_inset = Some(left_margin);
-            }
-            let mut wrap_margin = app.ui.script.text_column_width.unwrap_or((rect.width() * 0.49).max(180.0));
-            let wrap = ui.add(egui::DragValue::new(&mut wrap_margin).range(180.0..=1600.0).suffix(" px").prefix(format!("{} ", tl!("Wrap margin"))));
-            app.auto.add("script.settings.wrapMargin", wrap.rect, "Script wrap margin");
-            if wrap.changed() {
-                app.ui.script.text_column_width = Some(wrap_margin);
-            }
-            let mut row_colors = app.ui.script.show_row_colors.unwrap_or(true);
-            let stripes = ui.checkbox(&mut row_colors, tl!("Show row colors"));
-            app.auto.add("script.settings.rowColors", stripes.rect, "Show row colors");
-            if stripes.changed() {
-                app.ui.script.show_row_colors = Some(row_colors);
-            }
-            let mut line_numbers = app.ui.script.show_line_numbers.unwrap_or(true);
-            let numbers = ui.checkbox(&mut line_numbers, tl!("Show line numbers"));
-            app.auto.add("script.settings.lineNumbers", numbers.rect, "Show line numbers");
-            if numbers.changed() {
-                app.ui.script.show_line_numbers = Some(line_numbers);
-            }
-        });
-        app.auto.add("script.settings", settings.response.rect, "Script settings");
-        for (key, text, action) in [("new", tl!("New"), Action::Create), ("import", tl!("Import Text…"), Action::Import)] {
-            let response = ui.button(text);
-            let response = if key == "import" { response.on_hover_text(tl!("Plain text .txt supported.")) } else { response };
-            app.auto.add(&format!("script.{key}"), response.rect, text);
-            if response.clicked() {
-                actions.push(action);
-            }
+}
+
+/// The first row's controls, in production's order.
+fn controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, scripts: &[(ItemId, String)], doc: Option<&Arc<ScriptDocument>>, actions: &mut Vec<Action>) {
+    let entries: Vec<Entry<u64>> = scripts.iter().map(|(id, name)| Entry::new(id.0, name.clone()).key(id.0.to_string())).collect();
+    let current = app.ui.script.item.unwrap_or(u64::MAX);
+    if let Some(&item) = Select::new(tl!("Choose a script"), Bind::given(current), &entries)
+        .placeholder(tl!("Choose a script"))
+        .automation_key("script.document")
+        .show(ui)
+        .value()
+    {
+        // The chooser leaves the old document's pending edits behind, as production's does; a tab switch commits them.
+        super::tabs::activate(app, Some(item));
+    }
+    settings(app, ui);
+    if Button::new(tl!("New")).automation_key("script.new").show(ui).clicked() {
+        actions.push(Action::Create);
+    }
+    if Button::new(tl!("Import Text…")).tooltip(tl!("Plain text .txt supported.")).automation_key("script.import").show(ui).clicked() {
+        actions.push(Action::Import);
+    }
+    candle_color(app, ui, doc, actions);
+    let Some(doc) = doc else { return };
+    let line = current_line(doc, &app.ui.script).map(|line| line.id);
+    for (key, label, scene, tooltip) in
+        [("scene.add", "S#", true, tl!("Add or edit Scene on the selected line")), ("page.add", "P#", false, tl!("Add or edit Page on the selected line"))]
+    {
+        let clicked = Button::new(label).tooltip(tooltip).enabled(line.is_some()).automation_key(format!("script.{key}")).show(ui).clicked();
+        if clicked && let Some(line) = current_line(doc, &app.ui.script) {
+            edit_label(&mut app.ui.script, line, scene);
         }
-        let paint = ui
-            .add(egui::Button::new("  ").min_size(vec2(29.0, 23.0)))
-            .on_hover_text(tl!("Set selected candle rows to the current color; right-click for palette"));
-        app.auto.add("script.color.apply", paint.rect, "Set candle row color");
-        let sample = script_color(app, app.ui.script.paint_color);
-        let icon = paint.rect.shrink2(vec2(7.0, 4.0));
-        ui.painter().rect_filled(icon, 1.0, sample);
-        ui.painter().rect_stroke(icon, 1.0, Stroke::new(1.0, t.text_dim), egui::StrokeKind::Inside);
-        let corner = paint.rect.right_bottom() - vec2(3.0, 3.0);
-        ui.painter().add(egui::Shape::convex_polygon(vec![corner - vec2(6.0, 0.0), corner - vec2(0.0, 6.0), corner], t.text_dim, Stroke::NONE));
-        paint.clone().context_menu(|ui| {
-            ui.label(tl!("Candle color"));
-            for colors in ScriptColor::ALL.chunks(9) {
-                ui.horizontal(|ui| {
-                    for &color in colors {
-                        let response = ui
-                            .add(egui::Button::new("  ").fill(script_color(app, color)).min_size(vec2(24.0, 21.0)))
-                            .on_hover_text(crate::i18n::t(color.name()));
-                        app.auto.add(&format!("script.color.{}", color.name().to_lowercase()), response.rect, color.name());
-                        if response.clicked() {
-                            app.ui.script.paint_color = color;
-                            ui.close();
-                        }
-                    }
-                });
-            }
-        });
-        if paint.clicked()
-            && let Some(doc) = doc
-            && let Some(take) = take_by_id(doc, app.ui.script.selected_take)
+    }
+    jump(app, ui, doc, "scene", "Sc:", true);
+    if app.ui.script.show_page_controls {
+        jump(app, ui, doc, "page", "Pg:", false);
+    }
+    take_passes(app, ui, doc);
+    if let (Some(line), Some(take)) = (current_line(doc, &app.ui.script), take_by_id(doc, app.ui.script.selected_take)) {
+        let in_candle = doc
+            .line_range(take.start_line, take.end_line)
+            .is_some_and(|(start, end)| doc.line_index(line.id).is_some_and(|current| (start..=end).contains(&current)));
+        // A pass on another candle owns the Source playhead until it stops.
+        let other_pass = app.ui.script.screening.is_some_and(|pass| pass.take() != take.id.0);
+        let can_mark = !other_pass && take.source.is_some() && in_candle;
+        let tooltip = if other_pass {
+            tl!("Stop the running take before marking another candle.")
+        } else {
+            tl!("Add a mark at the Source playhead; cues the selected candle's source if needed")
+        };
+        let mark = IconButton::new(IconSpec::svg(IconId::new("diamond")))
+            .label(tl!("Mark this line at the Source playhead"))
+            .tooltip(tooltip)
+            .enabled(can_mark)
+            .automation_key("script.mark.add")
+            .show(ui);
+        if mark.clicked() {
+            actions.push(Action::AddMarkAtSelection);
+        }
+        let ids = selected_take_lines(doc, &app.ui.script, take);
+        let all_offscreen = !ids.is_empty() && ids.iter().all(|id| take.offscreen_lines.contains(id));
+        let offscreen = ToggleButton::new(tl!("Toggle off-screen passage"), Bind::given(all_offscreen))
+            .icon(IconSpec::svg(IconId::new("zigzag")))
+            .icon_only()
+            .tooltip(tl!("Mark or clear the selected candle rows as off-screen"))
+            .enabled(!ids.is_empty())
+            .automation_key("script.offscreen.toggle")
+            .show(ui);
+        if offscreen.value().is_some() {
+            actions.push(Action::ToggleOffscreenSelection);
+        }
+    }
+}
+
+/// Play take and Record script marks: each starts the selected take's pass in Source, switches a running pass to it, or
+/// stops it, and shows on while the selected take's pass is of its kind. A pass on another candle keeps running until
+/// one of these starts the selected take.
+fn take_passes(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &ScriptDocument) {
+    let take = take_by_id(doc, app.ui.script.selected_take);
+    let enabled = take.is_some_and(|take| !super::recovery::needs_rebind(app, take));
+    let hint = if take.is_some() { tl!("Reconnect the candle’s source first.") } else { tl!("Select a candle first.") };
+    let active = app.ui.script.screening.filter(|pass| take.is_some_and(|take| take.id.0 == pass.take()));
+    for (record, id, name, tooltip) in [
+        (false, "script.playTake", tl!("Play take"), tl!("Play the selected take in Source.")),
+        (true, "script.recordMarks", tl!("Record script marks"), tl!("Play the take and click candle rows to time script marks.")),
+    ] {
+        let on = active.is_some_and(|pass| pass.recording == record);
+        let tooltip = if !enabled {
+            hint
+        } else if on {
+            tl!("Stop take playback")
+        } else {
+            tooltip
+        };
+        let mut button = ToggleButton::new(name, Bind::given(on))
+            .icon(IconSpec::svg(IconId::new(if record { "circle_filled" } else { "play_filled" })))
+            .on_icon(IconSpec::svg(IconId::new("square")))
+            .icon_only()
+            .tooltip(tooltip)
+            .enabled(enabled)
+            .automation_key(id);
+        if record {
+            button = button.meaning(SwitchMeaning::Record);
+        }
+        if button.show(ui).value().is_some()
+            && let Err(error) = crate::menus::invoke_command(app, ui.ctx(), id, json!({}))
         {
-            let ids = selected_take_lines(doc, &app.ui.script, take);
-            if !ids.is_empty() {
-                let mut updated = take.line_colors.clone();
-                updated.retain(|entry| !ids.contains(&entry.line));
-                for line in ids {
-                    if app.ui.script.paint_color != take.color {
-                        updated.push(filmcraft_project::ScriptLineColor { line, color: app.ui.script.paint_color });
-                    }
-                }
-                actions.push(Action::Command(
-                    "script.setTakeStyle",
-                    json!({"item": app.ui.script.item, "take": take.id.0,
-                        "lineColors": updated.iter().map(|entry| json!({"line":entry.line.0,"color":entry.color.name()})).collect::<Vec<_>>()}),
-                ));
-            }
+            app.ui.status = error;
         }
-        if let Some(doc) = doc {
-            for (key, label, focus, tooltip) in
-                [("scene.add", "S#", 1, tl!("Add or edit Scene on the selected line")), ("page.add", "P#", 2, tl!("Add or edit Page on the selected line"))]
+    }
+}
+
+/// Opens the scene or page label editor on `line`, holding its current label.
+fn edit_label(state: &mut ScriptUi, line: &ScriptLine, scene: bool) {
+    state.label_line = Some(line.id.0);
+    state.scroll_to_line = Some(line.id.0);
+    state.edit_line = None;
+    if scene {
+        state.scene_text = line.scene.clone().unwrap_or_default();
+        state.edit_scene = Some(line.id.0);
+        state.edit_page = None;
+    } else {
+        state.page_text = line.page.clone().unwrap_or_default();
+        state.edit_page = Some(line.id.0);
+        state.edit_scene = None;
+    }
+    state.focus_editor = true;
+}
+
+/// The settings gear and the popover it opens: text and thumbnail size, the pre-roll, the two margins, row colours and
+/// numbers, the page controls and the page numbers in the margin.
+fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let gear = IconButton::new(IconSpec::svg(IconId::new("settings")))
+        .label(tl!("Script settings"))
+        .tooltip(tl!("Script settings"))
+        .automation_key("script.settings")
+        .show(ui);
+    if gear.clicked() {
+        app.ui.script.settings_open = !app.ui.script.settings_open;
+    }
+    let view = ScriptView::default();
+    let mut size = f64::from(app.ui.script.font_size.unwrap_or(view.text_size));
+    let mut width = f64::from(thumbnail_width(&app.ui.script));
+    let mut spacing = f64::from(row_spacing(&app.ui.script));
+    let mut candle = f64::from(candle_width(&app.ui.script));
+    let mut distance = f64::from(candle_distance(&app.ui.script));
+    let mut stripes = app.ui.script.show_row_colors.unwrap_or(view.stripes);
+    let mut numbers = app.ui.script.show_line_numbers.unwrap_or(view.numbers);
+    let mut preroll = app.session.prefs.playback.lined_script_preroll_seconds;
+    let mut preroll_set = None;
+    let state = &mut app.ui.script;
+    let _ = Popover::new(tl!("Script settings"), Bind::bound(&mut state.settings_open)).opened_by(&gear.response).show(ui, |ui, _| {
+        Stack::new().show(ui, |ui, _| {
+            Field::new(tl!("Text size")).show(ui, |ui, _| {
+                let out = Slider::new(Bind::bound(&mut size), 10.0..=24.0).label(tl!("Text size")).automation_key("script.settings.textSize").show(ui);
+                if out.value().is_some() {
+                    state.font_size = Some(size as f32);
+                }
+            });
+            Field::new(tl!("Row spacing")).show(ui, |ui, _| {
+                let shown = tlf!("{points} pt", points = spacing.round());
+                let out = Slider::new(Bind::bound(&mut spacing), 0.0..=f64::from(MAX_ROW_SPACING))
+                    .label(tl!("Row spacing"))
+                    .step(1.0)
+                    .value_text(shown)
+                    .automation_key("script.settings.rowSpacing")
+                    .show(ui);
+                if out.value().is_some() {
+                    state.row_spacing = Some(spacing.round().clamp(0.0, f64::from(MAX_ROW_SPACING)) as u8);
+                }
+            });
+            Field::new(tl!("Thumbnail size")).show(ui, |ui, _| {
+                let shown = tlf!("{width} px", width = width.round());
+                let out = Slider::new(Bind::bound(&mut width), f64::from(MIN_THUMB_W)..=f64::from(MAX_THUMB_W))
+                    .label(tl!("Thumbnail size"))
+                    .step(1.0)
+                    .value_text(shown)
+                    .tooltip(tl!("Thumbnail width; picture keeps a 16:9 aspect ratio"))
+                    .automation_key("script.settings.thumbnailSize")
+                    .show(ui);
+                if out.value().is_some() {
+                    state.thumbnail_width = Some(width.round() as f32);
+                }
+            });
+            Field::new(tl!("Candle width")).show(ui, |ui, _| {
+                let shown = tlf!("{points} pt", points = candle.round());
+                let out = Slider::new(Bind::bound(&mut candle), f64::from(MIN_CANDLE_W)..=f64::from(MAX_CANDLE_W))
+                    .label(tl!("Candle width"))
+                    .step(1.0)
+                    .value_text(shown)
+                    .automation_key("script.settings.candleWidth")
+                    .show(ui);
+                if out.value().is_some() {
+                    state.candle_width = Some(candle.round() as f32);
+                }
+            });
+            Field::new(tl!("Candle distance")).show(ui, |ui, _| {
+                let (least, most) = (f64::from(*CANDLE_DISTANCE.start()), f64::from(*CANDLE_DISTANCE.end()));
+                let shown = tlf!("{points} pt", points = distance.round());
+                let out = Slider::new(Bind::bound(&mut distance), least..=most)
+                    .label(tl!("Candle distance"))
+                    .step(1.0)
+                    .value_text(shown)
+                    .tooltip(tl!("Space between the outer edges of script marks on adjacent takes."))
+                    .automation_key("script.settings.candleDistance")
+                    .show(ui);
+                if out.value().is_some() {
+                    state.candle_distance = Some(distance.round().clamp(least, most) as u8);
+                }
+            });
+            Field::new(tl!("Pre-Roll Playback")).show(ui, |ui, _| {
+                let shown = tlf!("{seconds} s", seconds = format!("{preroll:.1}"));
+                let out = Slider::new(Bind::bound(&mut preroll), 0.0..=5.0)
+                    .label(tl!("Pre-Roll Playback"))
+                    .step(0.1)
+                    .value_text(shown)
+                    .tooltip(tl!("Cue Source this many seconds before a script mark or candle row."))
+                    .automation_key("script.settings.preroll")
+                    .show(ui);
+                if out.value().is_some() {
+                    preroll_set = Some(preroll);
+                }
+            });
+            for (key, label, range, left) in [("leftMargin", tl!("Left margin"), 54.0..=600.0, true), ("wrapMargin", tl!("Wrap margin"), 180.0..=1600.0, false)]
             {
-                let response = ui.add_enabled(current_line(doc, &app.ui.script).is_some(), egui::Button::new(label)).on_hover_text(tooltip);
-                app.auto.add(&format!("script.{key}"), response.rect, tooltip);
-                if response.clicked()
-                    && let Some(line) = current_line(doc, &app.ui.script)
-                {
-                    app.ui.script.label_line = Some(line.id.0);
-                    app.ui.script.scroll_to_line = Some(line.id.0);
-                    app.ui.script.label_focus = Some(focus);
-                    if focus == 1 {
-                        app.ui.script.scene_text = line.scene.clone().unwrap_or_default();
-                        app.ui.script.edit_scene = Some(line.id.0);
-                        app.ui.script.edit_page = None;
+                let stored = if left { state.text_inset } else { state.text_column_width };
+                let mut value = stored.map(f64::from);
+                let out = NumberField::new(label, Bind::bound(&mut value))
+                    .range(range)
+                    .unit_kind(UnitKind::Pixels)
+                    .automation_key(format!("script.settings.{key}"))
+                    .show(ui);
+                if out.edit.value().is_some() {
+                    let value = value.map(|value| value as f32);
+                    if left {
+                        state.text_inset = value;
                     } else {
-                        app.ui.script.page_text = line.page.clone().unwrap_or_default();
-                        app.ui.script.edit_page = Some(line.id.0);
-                        app.ui.script.edit_scene = None;
+                        state.text_column_width = value;
                     }
                 }
             }
-            for (key, caption, scene) in [("scene", "Sc:", true), ("page", "Pg:", false)] {
-                // Labels are navigation points: repeated numbers belong to
-                // distinct script rows and must remain separate options.
-                let values: Vec<_> = doc
-                    .lines
-                    .iter()
-                    .filter_map(|line| {
-                        let value = if scene { line.scene.as_deref() } else { line.page.as_deref() }?.trim();
-                        (!value.is_empty()).then_some((value, line))
-                    })
-                    .collect();
-                let selected_line = current_line(doc, &app.ui.script).and_then(|line| doc.line_index(line.id)).and_then(|index| {
-                    doc.lines[..=index]
-                        .iter()
-                        .rev()
-                        .find(|line| (if scene { line.scene.as_deref() } else { line.page.as_deref() }).is_some_and(|value| !value.trim().is_empty()))
-                });
-                let selected = selected_line.and_then(|line| if scene { line.scene.as_deref() } else { line.page.as_deref() });
-                let label_width = ui.painter().layout_no_wrap(caption.to_owned(), egui::TextStyle::Body.resolve(ui.style()), t.text).size().x;
-                let group_size = vec2(label_width + ui.spacing().item_spacing.x + 60.0, ui.spacing().interact_size.y);
-                ui.allocate_ui_with_layout(group_size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(caption);
-                    let combo = crate::legacy_dropdown::Dropdown::from_id_salt(format!("script.{key}.combo"))
-                        .selected_text(selected.unwrap_or("—"))
-                        .width(44.0)
-                        .show_ui(ui, |ui| {
-                            for (value, line) in &values {
-                                let response = ui.selectable_label(selected_line.is_some_and(|selected| selected.id == line.id), *value);
-                                app.auto.add(&format!("script.{key}.option.{}", line.id.0), response.rect, value);
-                                if response.clicked() {
-                                    select_line(&mut app.ui.script, line, false);
-                                    app.ui.script.scroll_to_line = Some(line.id.0);
-                                }
-                            }
-                        });
-                    app.auto.add(&format!("script.{key}.combo"), combo.response.rect, &tlf!("Jump to {caption} label", caption));
-                });
+            let _ = Checkbox::new(Bind::bound(&mut state.keep_thumbnails_visible))
+                .label(tl!("Keep setup thumbnails visible while scrolling"))
+                .automation_key("script.settings.keepThumbnailsVisible")
+                .show(ui);
+            if Checkbox::new(Bind::bound(&mut stripes)).label(tl!("Show row colors")).automation_key("script.settings.rowColors").show(ui).value().is_some() {
+                state.show_row_colors = Some(stripes);
             }
-            if let (Some(line), Some(take)) = (current_line(doc, &app.ui.script), take_by_id(doc, app.ui.script.selected_take)) {
-                let in_candle = doc
-                    .line_range(take.start_line, take.end_line)
-                    .is_some_and(|(start, end)| doc.line_index(line.id).is_some_and(|current| (start..=end).contains(&current)));
-                let can_mark = take.source.is_some() && in_candle;
-                let mark = ui
-                    .add_enabled(can_mark, egui::Button::new("  ").min_size(vec2(29.0, 23.0)))
-                    .on_hover_text(tl!("Add a mark at the Source playhead; cues the selected candle's source if needed"));
-                app.auto.add("script.mark.add", mark.rect, "Mark this line at the Source playhead");
-                let center = mark.rect.center();
-                let icon_color = if can_mark { t.text } else { t.text_dim };
-                ui.painter().add(egui::Shape::convex_polygon(
-                    vec![center + vec2(0.0, -5.5), center + vec2(5.5, 0.0), center + vec2(0.0, 5.5), center + vec2(-5.5, 0.0)],
-                    icon_color,
-                    Stroke::NONE,
-                ));
-                if mark.clicked() {
-                    actions.push(Action::AddMarkAtSelection);
-                }
-                let ids = selected_take_lines(doc, &app.ui.script, take);
-                let all_offscreen = !ids.is_empty() && ids.iter().all(|id| take.offscreen_lines.contains(id));
-                let offscreen = ui
-                    .add_enabled(!ids.is_empty(), egui::Button::new("  ").min_size(vec2(29.0, 23.0)).selected(all_offscreen))
-                    .on_hover_text(tl!("Mark or clear the selected candle rows as off-screen"));
-                app.auto.add("script.offscreen.toggle", offscreen.rect, "Toggle off-screen passage");
-                let center = offscreen.rect.center();
-                ui.painter().add(egui::Shape::line(
-                    vec![center + vec2(0.0, -6.0), center + vec2(-3.0, -3.0), center + vec2(3.0, 0.0), center + vec2(-3.0, 3.0), center + vec2(0.0, 6.0)],
-                    Stroke::new(2.5, if ids.is_empty() { t.text_dim } else { t.text }),
-                ));
-                if offscreen.clicked() {
-                    actions.push(Action::ToggleOffscreenSelection);
-                }
+            if Checkbox::new(Bind::bound(&mut numbers)).label(tl!("Show line numbers")).automation_key("script.settings.lineNumbers").show(ui).value().is_some()
+            {
+                state.show_line_numbers = Some(numbers);
             }
-        }
+            let _ = Checkbox::new(Bind::bound(&mut state.show_page_controls))
+                .label(tl!("Show page controls"))
+                .automation_key("script.settings.showPageControls")
+                .show(ui);
+            let _ = Checkbox::new(Bind::bound(&mut state.hide_page_numbers))
+                .label(tl!("Hide page numbers in the right margin"))
+                .automation_key("script.settings.hidePageNumbers")
+                .show(ui);
+        });
     });
-    let search_top = controls.response.rect.bottom() + 5.0;
-    let mut search = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(rect.left() + 8.0, search_top), rect.max - vec2(8.0, 0.0))));
-    let search = search.horizontal_wrapped(|ui| {
-        ui.label(tl!("Find in Script"));
-        let response = ui.add(egui::TextEdit::singleline(&mut app.ui.script.search).hint_text(tl!("Search text")).desired_width(140.0));
-        app.auto.add_response("script.search", &response, "Find in Script");
-        if let Some(doc) = doc {
-            let query_changed =
-                response.changed() || app.ui.script.search_cache_query != app.ui.script.search || app.ui.script.search_cache_item != app.ui.script.item;
-            if query_changed || app.ui.script.search_cache_doc.as_ref().is_none_or(|cached| !Arc::ptr_eq(cached, doc)) {
-                let query = app.ui.script.search.to_lowercase();
-                app.ui.script.search_results = if query.is_empty() {
-                    Vec::new()
-                } else {
-                    doc.lines.iter().filter(|line| line.text.to_lowercase().contains(&query)).map(|line| line.id.0).collect()
-                };
-                app.ui.script.search_cache_item = app.ui.script.item;
-                app.ui.script.search_cache_doc = Some(Arc::clone(doc));
-                app.ui.script.search_cache_query = app.ui.script.search.clone();
-                if query_changed {
-                    app.ui.script.search_result_index = 0;
-                    if let Some(&id) = app.ui.script.search_results.first()
-                        && let Some(line) = doc.lines.iter().find(|line| line.id.0 == id)
-                    {
-                        select_line(&mut app.ui.script, line, false);
-                        app.ui.script.scroll_to_line = Some(id);
-                    } else if !query.is_empty() {
-                        app.ui.script.selected_lines = None;
-                    }
-                } else {
-                    app.ui.script.search_result_index = app.ui.script.search_result_index.min(app.ui.script.search_results.len().saturating_sub(1));
-                }
-            }
-            let count = app.ui.script.search_results.len();
-            if !app.ui.script.search.is_empty() {
-                let previous = ui.add_enabled(count > 0, egui::Button::new("‹")).on_hover_text(tl!("Previous match (Shift+Enter)"));
-                app.auto.add("script.search.previous", previous.rect, "Previous search match");
-                let next = ui.add_enabled(count > 0, egui::Button::new("›")).on_hover_text(tl!("Next match (Enter)"));
-                app.auto.add("script.search.next", next.rect, "Next search match");
-                let enter = response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                if count > 0 && (previous.clicked() || next.clicked() || enter) {
-                    let backwards = previous.clicked() || enter && ui.input(|input| input.modifiers.shift);
-                    let index = &mut app.ui.script.search_result_index;
-                    *index = if backwards { (*index + count - 1) % count } else { (*index + 1) % count };
-                    let id = app.ui.script.search_results[*index];
-                    if let Some(line) = doc.lines.iter().find(|line| line.id.0 == id) {
-                        select_line(&mut app.ui.script, line, false);
-                        app.ui.script.scroll_to_line = Some(id);
-                    }
-                }
-                let status = if count == 0 {
-                    tl!("No matches").to_owned()
-                } else {
-                    tlf!("{current} of {count}", current = app.ui.script.search_result_index + 1, count)
-                };
-                let label = ui.label(status);
-                app.auto.add("script.search.count", label.rect, "Search result count");
-            }
-        }
-        if let Some(source) = app.ui.script.find_source {
-            let matches = source_matches(app, ItemId(source));
-            let chooser = crate::legacy_dropdown::Dropdown::from_id_salt("script.findSource")
-                .selected_text(tlf!("Choose linked take ({count})", count = matches.len()))
-                .width(190.0);
-            chooser.show_ui(ui, |ui| {
-                for entry in matches {
-                    let response = ui.selectable_label(false, &entry.label);
-                    app.auto.add(&format!("script.findSource.{}.{}", entry.item.0, entry.take), response.rect, &entry.label);
-                    if response.clicked() {
-                        select_source_match(&mut app.ui.script, &entry);
-                        app.ui.script.find_source = None;
+    if let Some(seconds) = preroll_set {
+        super::command(app, "prefs.set", json!({"key": "playback.linedScriptPrerollSeconds", "value": seconds}));
+    }
+}
+
+/// The candle colour: a click paints the selected candle rows; a right click opens the palette of every colour.
+fn candle_color(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: Option<&Arc<ScriptDocument>>, actions: &mut Vec<Action>) {
+    let paint = app.ui.script.paint_color;
+    let swatch = Swatch::optional(crate::i18n::t(paint.name()), Mixed::Same(script_color(app, paint)))
+        .tooltip(tl!("Set selected candle rows to the current color; right-click for palette"))
+        .automation_key("script.color.apply")
+        .show(ui);
+    let mut picked = None;
+    let _ = Menu::context(tl!("Candle color"), &swatch.response).show(ui, |ui, body| {
+        for colors in ScriptColor::ALL.chunks(9) {
+            Row::new().show(ui, |ui, _| {
+                for &color in colors {
+                    let name = crate::i18n::t(color.name());
+                    let out = Swatch::optional(name, Mixed::Same(script_color(app, color)))
+                        .tooltip(name)
+                        .automation_key(format!("script.color.{}", color.name().to_lowercase()))
+                        .show(ui);
+                    if out.clicked {
+                        picked = Some(color);
                     }
                 }
             });
         }
-        if let Some(line) = doc.and_then(|doc| current_line(doc, &app.ui.script)) {
-            ui.label(tlf!(
-                "Line {current} of {total}",
-                current = doc.map_or(0, |d| d.lines.iter().position(|candidate| candidate.id == line.id).map_or(0, |index| index + 1)),
-                total = doc.map_or(0, |d| d.lines.len())
-            ));
+        if picked.is_some() {
+            body.request_close();
         }
     });
-    let bottom = (search.response.rect.bottom().max(search_top + 25.0) + 8.0).min(rect.bottom());
-    app.auto.add("script.toolbar", Rect::from_min_max(rect.min, pos2(rect.right(), bottom)), "Script toolbar");
-    ui.painter().line_segment([pos2(rect.min.x, bottom - 1.0), pos2(rect.max.x, bottom - 1.0)], Stroke::new(1.0, t.separator));
-    bottom
+    if let Some(color) = picked {
+        app.ui.script.paint_color = color;
+    }
+    if !swatch.clicked {
+        return;
+    }
+    let Some(doc) = doc else { return };
+    let Some(take) = take_by_id(doc, app.ui.script.selected_take) else { return };
+    if let Some(params) = candle_color_params(&app.ui.script, doc, take) {
+        actions.push(Action::Command("script.setTakeStyle", params));
+    }
 }
 
-/// The selected take's keyboard coverage commands stay active without a second toolbar row.
-pub(super) fn coverage_hotkeys(app: &mut FilmcraftApp, ui: &egui::Ui, doc: &ScriptDocument, actions: &mut Vec<Action>) {
-    if app.ui.focused == PanelKind::Script
-        && !ui.ctx().text_edit_focused()
-        && let Some(take) = take_by_id(doc, app.ui.script.selected_take)
-    {
-        let move_key = ui.input(|input| {
-            input.events.iter().find_map(|event| {
-                let egui::Event::Key { key, pressed: true, modifiers, .. } = event else { return None };
-                if modifiers.alt && !modifiers.command && !modifiers.ctrl {
-                    match key {
-                        egui::Key::ArrowUp => Some((!modifiers.shift, -1_i32)),
-                        egui::Key::ArrowDown => Some((!modifiers.shift, 1_i32)),
-                        _ => None,
-                    }
-                } else {
-                    None
-                }
-            })
+/// A jump select over the rows labelled with a scene (or a page), every such row in row order even where labels
+/// repeat, since they are distinct places; it shows the label at or above the current row, and a pick selects that row.
+fn jump(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: &ScriptDocument, key: &str, caption: &str, scene: bool) {
+    let label = |line: &ScriptLine| row_label(line, scene).is_some();
+    let entries: Vec<Entry<u64>> = doc
+        .lines
+        .iter()
+        .filter_map(|line| Some(Entry::new(line.id.0, row_label(line, scene)?.to_owned()).full_key(format!("script.{key}.option.{}", line.id.0))))
+        .collect();
+    let shown = current_line(doc, &app.ui.script)
+        .and_then(|line| doc.line_index(line.id))
+        .and_then(|index| doc.lines.get(..=index))
+        .and_then(|above| above.iter().rev().find(|line| label(line)))
+        .map_or(u64::MAX, |line| line.id.0);
+    Row::new().show(ui, |ui, _| {
+        Text::new(caption.to_owned()).show(ui);
+        let picked = Select::new(tlf!("Jump to {caption} label", caption), Bind::given(shown), &entries)
+            .placeholder("—")
+            .automation_key(format!("script.{key}.combo"))
+            .show(ui)
+            .value()
+            .copied();
+        if let Some(line) = picked.and_then(|id| doc.lines.iter().find(|line| line.id.0 == id)) {
+            select_line(&mut app.ui.script, line, false);
+            app.ui.script.scroll_to_line = Some(line.id.0);
+        }
+    });
+}
+
+/// `line`'s scene label (or its page label), trimmed; `None` when it has none.
+fn row_label(line: &ScriptLine, scene: bool) -> Option<&str> {
+    if scene { line.scene.as_deref() } else { line.page.as_deref() }.map(str::trim).filter(|value| !value.is_empty())
+}
+
+/// The help button at the first row's end and its popover, which its button opens and closes: Show Help script, which
+/// shows Help's practice script and closes the popover, over the guide.
+fn help(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    let button = Button::new("?").tooltip(tl!("Script help")).automation_key("script.help").show(ui);
+    if button.clicked() {
+        app.ui.script.help_open = !app.ui.script.help_open;
+    }
+    let (mut show_script, mut opened_guide) = (false, false);
+    let popover = Popover::new(tl!("Script help"), Bind::bound(&mut app.ui.script.help_open)).opened_by(&button.response);
+    let _ = popover.show(ui, |ui, _| {
+        Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
+            show_script = Button::new(tl!("Show Help script")).automation_key("script.help.showScript").show(ui).clicked();
+            opened_guide = guide(ui, "script.help.guide", "script.help.openGuide");
         });
-        if let Some((top, delta)) = move_key {
-            let start = doc.lines.iter().position(|line| line.id == take.start_line);
-            let end = doc.lines.iter().position(|line| line.id == take.end_line);
-            if let (Some(start), Some(end)) = (start, end) {
-                let idx = if top { start } else { end };
-                let next = if delta < 0 { idx.checked_sub(1) } else { idx.checked_add(1) };
-                if let Some(line) = next.filter(|n| *n < doc.lines.len() && if top { *n <= end } else { *n >= start }).and_then(|n| doc.lines.get(n)) {
-                    actions.push(Action::Command(
-                        "script.setCoverage",
-                        json!({"item": app.ui.script.item, "take": take.id.0,
-                        "startLine": if top { line.id.0 } else { take.start_line.0 },
-                        "endLine": if top { take.end_line.0 } else { line.id.0 }}),
-                    ));
-                }
+    });
+    // The guide opens in the browser; the popover closes behind it.
+    if opened_guide {
+        app.ui.script.help_open = false;
+    }
+    if show_script && super::finish_script_fields(app) {
+        app.ui.script.help_open = false;
+        super::tabs::activate(app, None);
+    }
+}
+
+/// The second row: Find in Script with its steps and count, the linked-take chooser and the current line.
+fn search_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, doc: Option<&Arc<ScriptDocument>>) {
+    Text::new(tl!("Find in Script")).show(ui);
+    let query = app.ui.script.search.clone();
+    let field = TextField::search(tl!("Find in Script"), Bind::bound(&mut app.ui.script.search))
+        .placeholder(tl!("Search text"))
+        .submits()
+        .automation_key("script.search")
+        .show(ui);
+    if let Some(doc) = doc {
+        if app.ui.script.search != query {
+            // A new query starts at its first match, which the canvas brings into view.
+            app.ui.script.search_results = search_matches(doc, &app.ui.script.search);
+            app.ui.script.search_result_index = 0;
+            if let Some(line) = app.ui.script.search_results.first().and_then(|id| doc.lines.iter().find(|line| line.id.0 == *id)) {
+                select_line(&mut app.ui.script, line, false);
+                app.ui.script.scroll_to_line = Some(line.id.0);
+            } else if !app.ui.script.search.is_empty() {
+                app.ui.script.selected_lines = None;
             }
         }
+        let count = app.ui.script.search_results.len();
+        if !app.ui.script.search.is_empty() {
+            let previous = IconButton::new(IconSpec::svg(IconId::new("chevron_left")))
+                .label(tl!("Previous match"))
+                .tooltip(tl!("Previous match (Shift+Enter)"))
+                .enabled(count > 0)
+                .automation_key("script.search.previous")
+                .show(ui);
+            let next = IconButton::new(IconSpec::svg(IconId::new("chevron_right")))
+                .label(tl!("Next match"))
+                .tooltip(tl!("Next match (Enter)"))
+                .enabled(count > 0)
+                .automation_key("script.search.next")
+                .show(ui);
+            let backwards = previous.clicked() || (field.submitted && field.submit_mods.shift);
+            if count > 0 && (previous.clicked() || next.clicked() || field.submitted) {
+                let index = &mut app.ui.script.search_result_index;
+                *index = if backwards { (*index + count - 1) % count } else { (*index + 1) % count };
+                let found = app.ui.script.search_results.get(*index).and_then(|id| doc.lines.iter().find(|line| line.id.0 == *id));
+                if let Some(line) = found {
+                    select_line(&mut app.ui.script, line, false);
+                    app.ui.script.scroll_to_line = Some(line.id.0);
+                }
+            }
+            let status =
+                if count == 0 { tl!("No matches").to_owned() } else { tlf!("{current} of {count}", current = app.ui.script.search_result_index + 1, count) };
+            Text::new(status).automation_key("script.search.count").show(ui);
+        }
+    }
+    if let Some(source) = app.ui.script.find_source {
+        let matches = source_matches(app, ItemId(source));
+        let entries: Vec<Entry<usize>> =
+            matches.iter().enumerate().map(|(at, entry)| Entry::new(at, entry.label.clone()).key(format!("{}.{}", entry.item.0, entry.take))).collect();
+        let name = tlf!("Choose linked take ({count})", count = matches.len());
+        let picked =
+            Select::new(name.clone(), Bind::given(usize::MAX), &entries).placeholder(name).automation_key("script.findSource").show(ui).value().copied();
+        // the open row or label edit is saved before the chosen take's script opens; one that cannot be saved keeps
+        // the editor on this script
+        if let Some(entry) = picked.and_then(|at| matches.get(at))
+            && super::finish_script_fields(app)
+        {
+            select_source_match(app, entry);
+            app.ui.script.find_source = None;
+        }
+    }
+    if let Some(doc) = doc
+        && let Some(index) = current_line(doc, &app.ui.script).and_then(|line| doc.line_index(line.id))
+    {
+        Text::new(tlf!("Line {current} of {total}", current = index + 1, total = doc.lines.len())).role(TypeRole::Caption).show(ui);
     }
 }
