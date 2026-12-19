@@ -575,6 +575,36 @@ struct Folder {
     subs: Vec<Folder>,
 }
 
+/// Mutable state shared by every root in a single folder import.
+#[derive(Default)]
+struct FolderScan {
+    budget: usize,
+    errors: Vec<String>,
+    skipped: usize,
+    depth_reported: bool,
+    folder_budget_reported: bool,
+    omitted_subtrees: usize,
+}
+
+impl FolderScan {
+    fn depth(&mut self, path: &str) {
+        self.omitted_subtrees = self.omitted_subtrees.saturating_add(1);
+        if !self.depth_reported {
+            self.errors.push(format!("{path}: deeper folders were not scanned because the folder import depth limit ({FOLDER_IMPORT_MAX_DEPTH}) was reached"));
+            self.depth_reported = true;
+        }
+    }
+
+    fn folder_budget(&mut self, path: &str) {
+        self.omitted_subtrees = self.omitted_subtrees.saturating_add(1);
+        if !self.folder_budget_reported {
+            self.errors
+                .push(format!("{path}: this folder subtree was not scanned because the shared {FOLDER_IMPORT_MAX_FOLDERS}-folder import limit was reached"));
+            self.folder_budget_reported = true;
+        }
+    }
+}
+
 /// Whether a folder import leaves `path` out: a Premiere project, which brings in all of its
 /// sequences. A job's folder holds the project and dozens of its auto-saves beside the media, so a
 /// folder import takes the media; a project chosen by itself imports.
@@ -592,20 +622,16 @@ fn skipped_message(dir: &str, n: usize) -> String {
 /// holds none (or `budget` folders were walked already). A folder that cannot be listed is added
 /// to `errors` rather than silently left out of the import, and `skipped` counts the files left
 /// out ([`skipped_in_folder`]).
-fn walk_folder(
-    services: &dyn Services,
-    dir: &str,
-    depth: usize,
-    budget: &mut usize,
-    errors: &mut Vec<String>,
-    skipped: &mut usize,
-    include_projects: bool,
-) -> Option<Folder> {
-    *budget = budget.checked_sub(1)?;
+fn walk_folder(services: &dyn Services, dir: &str, depth: usize, scan: &mut FolderScan, include_projects: bool) -> Option<Folder> {
+    let Some(remaining) = scan.budget.checked_sub(1) else {
+        scan.folder_budget(dir);
+        return None;
+    };
+    scan.budget = remaining;
     let entries = match list(services, dir, "all") {
         Ok(entries) => entries,
         Err(e) => {
-            errors.push(format!("{dir}: {e}"));
+            scan.errors.push(format!("{dir}: {e}"));
             return None;
         }
     };
@@ -613,14 +639,16 @@ fn walk_folder(
     for e in entries {
         if !e.is_dir {
             if skipped_in_folder(&e.path) {
-                *skipped += 1;
+                scan.skipped += 1;
             } else if include_projects || !crate::project_import::is_project_file(&e.path) {
                 folder.files.push(e.path);
             }
-        } else if depth < FOLDER_IMPORT_MAX_DEPTH
-            && let Some(sub) = walk_folder(services, &e.path, depth + 1, budget, errors, skipped, include_projects)
-        {
-            folder.subs.push(sub);
+        } else if depth < FOLDER_IMPORT_MAX_DEPTH {
+            if let Some(sub) = walk_folder(services, &e.path, depth + 1, scan, include_projects) {
+                folder.subs.push(sub);
+            }
+        } else {
+            scan.depth(&e.path);
         }
     }
     (!folder.files.is_empty() || !folder.subs.is_empty()).then_some(folder)
@@ -687,8 +715,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     let mut files = Vec::new();
     let mut folders = Vec::new();
     let mut empty = Vec::new();
-    let mut walk_errors = Vec::new();
-    let mut budget = FOLDER_IMPORT_MAX_FOLDERS;
+    let mut scan = FolderScan { budget: FOLDER_IMPORT_MAX_FOLDERS, ..FolderScan::default() };
     for path in paths {
         let is_dir = matches!(s.services.list_entries(&path), Some(Ok(_))) && kind_of(&path).is_none();
         if !is_dir {
@@ -701,25 +728,27 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
                 Ok(entries) => {
                     let skipped = entries.iter().filter(|e| !e.is_dir && skipped_in_folder(&e.path)).count();
                     if skipped > 0 {
-                        walk_errors.push(skipped_message(&path, skipped));
+                        scan.errors.push(skipped_message(&path, skipped));
                     }
                     let numbered = |e: &Entry| !e.is_dir && filmcraft_media::sequence::Numbered::parse(&e.path).is_some();
                     let frames: Vec<String> = entries.into_iter().filter(numbered).map(|e| e.path).collect();
                     if frames.is_empty() {
-                        walk_errors.push(format!("{path}: no numbered images"));
+                        scan.errors.push(format!("{path}: no numbered images"));
                     }
                     files.extend(frames);
                 }
                 Err(_) => files.push(path),
             }
         } else {
-            let mut skipped = 0;
-            match walk_folder(&*s.services, &path, 0, &mut budget, &mut walk_errors, &mut skipped, include_projects) {
+            scan.skipped = 0;
+            let omitted_before = scan.omitted_subtrees;
+            match walk_folder(&*s.services, &path, 0, &mut scan, include_projects) {
                 Some(f) => folders.push(f),
-                None => empty.push(path.clone()),
+                None if scan.omitted_subtrees == omitted_before => empty.push(path.clone()),
+                None => {}
             }
-            if skipped > 0 {
-                walk_errors.push(skipped_message(&path, skipped));
+            if scan.skipped > 0 {
+                scan.errors.push(skipped_message(&path, scan.skipped));
             }
         }
     }
@@ -731,7 +760,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // folders without media, or with sub-folders that could not be listed: reported alongside
     // whatever did import, not silently skipped
-    let folder_errors: Vec<String> = walk_errors.into_iter().chain(empty.iter().map(|e| format!("{e}: no media files"))).collect();
+    let folder_errors: Vec<String> = scan.errors.into_iter().chain(empty.iter().map(|e| format!("{e}: no media files"))).collect();
     if folders.is_empty() {
         if files.is_empty() && !folder_errors.is_empty() {
             return Err(bad("mediaBrowser.import", folder_errors.join("; ")));
