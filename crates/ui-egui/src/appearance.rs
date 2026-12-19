@@ -112,6 +112,9 @@ pub fn root_env(selection: &Accepted, system: &SystemState, highlight: &str) -> 
     // Production's pages and canvases stand on a plain surface, with no pattern over the surround.
     env.canvas_pattern = false;
     env.values.set(DocumentTabLook::Underline);
+    // Markers show in eight bright colours of their own with plain names, apart from the clip labels; a light theme
+    // takes their deep set, which stands out on its light ruler.
+    env.values.set(crate::panels::labels::marker_palette(mode == Mode::Light));
     // Production titled a group of options with a bare bold caption (Working Color Space, Synchronize Point, Audio,
     // Camera Names); Interpret's one plain caption with a colon follows that one way.
     env.values.set(HeadCaptionColon::Bare);

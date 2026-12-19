@@ -413,7 +413,7 @@ fn custom_marker_properties_preserve_presets_and_commit_once() {
     let history = d.app().session.history.undo.len();
     d.right_marker(id, false);
     d.click("timeline.markerMenu.label");
-    assert_eq!(d.ids("timeline.markerMenu.color.").len(), filmcraft_project::Label::ALL.len());
+    assert_eq!(d.ids("timeline.markerMenu.color.").len(), filmcraft_project::Label::MARKERS.len(), "one item per marker colour");
     d.click("timeline.markerMenu.customColor");
     assert!(!d.ids("markerColor.hex").is_empty());
     d.click("markerColor.hex");
@@ -432,7 +432,7 @@ fn custom_marker_properties_preserve_presets_and_commit_once() {
     d.click("markerColor.add");
     assert_eq!(d.app().session.project.custom_colors, vec![filmcraft_project::HexColor([255, 128, 192])]);
     assert!(d.ids("markerColor.hex").is_empty(), "the picker is not embedded in the marker window");
-    assert_eq!(d.ids("markerProperties.preset.").len(), filmcraft_project::Label::ALL.len());
+    assert_eq!(d.ids("markerProperties.preset.").len(), filmcraft_project::Label::MARKERS.len(), "the dialog offers the marker colours");
     let with_palette = d.app().session.project.to_json();
     d.click("markerProperties.author");
     d.ok("ui.type", json!({"text":"BENJI"}));
@@ -453,7 +453,7 @@ fn custom_marker_properties_preserve_presets_and_commit_once() {
     let second = d.exec("markers.add", json!({"frame":90,"name":"Another"}))["marker"].as_u64().unwrap();
     d.right_marker(second, false);
     d.click("timeline.markerMenu.label");
-    assert_eq!(d.ids("timeline.markerMenu.color.").len(), filmcraft_project::Label::ALL.len());
+    assert_eq!(d.ids("timeline.markerMenu.color.").len(), filmcraft_project::Label::MARKERS.len(), "one item per marker colour");
     assert!(!d.ids("timeline.markerMenu.custom.#FF80C0").is_empty());
     d.snapshot("marker-custom-menu", "timeline.markerMenu.");
     d.click("timeline.markerMenu.custom.#FF80C0");
@@ -1580,7 +1580,7 @@ fn timeline_marker_label_edits_only_the_clicked_marker_and_is_undoable() {
     d.right_marker(target, false);
     assert!(d.ids("timeline.markerMenu.").contains(&"timeline.markerMenu.label".into()), "a marker needs its own Label menu");
     d.click("timeline.markerMenu.label");
-    assert_eq!(d.ids("timeline.markerMenu.color.").len(), filmcraft_project::Label::ALL.len());
+    assert_eq!(d.ids("timeline.markerMenu.color.").len(), filmcraft_project::Label::MARKERS.len(), "one item per marker colour");
     d.snapshot("marker-colour-menu", "timeline.markerMenu.");
     d.click("timeline.markerMenu.color.Blue");
     let mut expected = before.clone();
@@ -1675,7 +1675,7 @@ fn markers_panel_label_refreshes_the_colour_filter_in_both_themes() {
         d.ok("ui.click", json!({"id":format!("markers.row.{target}"),"button":"right"}));
         d.frames(3);
         d.click("markers.menu.label");
-        assert_eq!(d.ids("markers.menu.color.").len(), filmcraft_project::Label::ALL.len());
+        assert_eq!(d.ids("markers.menu.color.").len(), filmcraft_project::Label::MARKERS.len(), "one item per marker colour");
         d.snapshot(&format!("marker-panel-label-{theme}"), "markers.menu.");
         let undo = d.app().session.history.undo.len();
         d.click("markers.menu.color.Blue");

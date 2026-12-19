@@ -1440,10 +1440,9 @@ fn list(s: &Session, p: &Value) -> Value {
             if assigned_only && bs.is_empty() {
                 return None;
             }
-            let label = crate::marker_color_commands::shortcut_label(s, &c.id).unwrap_or_else(|| c.label.clone());
+            let label = c.label.clone();
             if let Some(q) = &q {
                 let hit = label.to_lowercase().contains(q.as_str())
-                    || c.label.to_lowercase().contains(q.as_str())
                     || c.id.to_lowercase().contains(q.as_str())
                     || bs.iter().any(|b| b.trigger.portable().to_lowercase().contains(q.as_str()) || b.trigger.display(plat).to_lowercase().contains(q.as_str()));
                 if !hit {
@@ -1481,7 +1480,7 @@ pub fn commands() -> Vec<CommandSpec> {
             let c = s.shortcuts.command(id).ok_or_else(|| bad("shortcuts.get", format!("unknown command `{id}`")))?;
             let plat = platform_p(p);
             let bs: Vec<Value> = s.shortcuts.bindings_of(id).iter().map(|b| binding_json(b, plat)).collect();
-            let label = crate::marker_color_commands::shortcut_label(s, &c.id).unwrap_or(c.label);
+            let label = c.label;
             Ok(json!({"id": c.id, "label": label, "category": c.category, "shortcuts": bs}))
         }),
         sc!("shortcuts.set", "Assign Shortcut", r#"{"command":id,"keys":"Cmd+Shift+K","panel":str?,"add":bool?,"keepConflicts":bool?}"#, true, |s, p| {

@@ -91,23 +91,29 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
         if c.menu.is_empty() {
             continue;
         }
-        let row = match label_choice_of(c.id) {
-            // Edit ▸ Label and Markers ▸ Add Colored Marker items carry the names and colours from Settings ▸ Labels:
-            // a name the user typed is shown as typed, a name FilmCraft ships is translated
-            Some(l) => {
-                let name = prefs.labels.name(l);
-                Row::new(c.menu, c.id, crate::panels::labels::menu_name(&prefs.labels, l)).english(name).swatch(crate::panels::labels::rgba(
-                    &prefs.labels,
-                    l,
-                    None,
-                ))
-            }
-            // Clip ▸ Link says what Cmd+L will do, as the Timeline's clip menu does (#1103)
-            None if c.id == "clip.link" && filmcraft_engine::commands::link_unlinks(&app.session, &app.session.state.selection) => {
-                Row::new(c.menu, c.id, translate("Unlink")).english("Unlink")
-            }
-            None => Row::new(c.menu, c.id, translate(c.label)).english(c.label),
-        };
+        let row =
+            match (filmcraft_engine::marker_color_commands::color_of(c.id), label_choice_of(c.id)) {
+                // Markers ▸ Add Colored Marker items carry the eight marker colours' plain names and bright swatches, apart
+                // from the clip labels Settings ▸ Labels names
+                (Some(l), _) => Row::new(c.menu, c.id, crate::panels::labels::marker_name(l))
+                    .english(l.marker_name())
+                    .swatch(crate::panels::labels::marker_rgba(l, None, crate::panels::labels::light_marks(app))),
+                // Edit ▸ Label items carry the names and colours from Settings ▸ Labels: a name the user typed is shown as
+                // typed, a name FilmCraft ships is translated
+                (None, Some(l)) => {
+                    let name = prefs.labels.name(l);
+                    Row::new(c.menu, c.id, crate::panels::labels::menu_name(&prefs.labels, l)).english(name).swatch(crate::panels::labels::rgba(
+                        &prefs.labels,
+                        l,
+                        None,
+                    ))
+                }
+                // Clip ▸ Link says what Cmd+L will do, as the Timeline's clip menu does (#1103)
+                (None, None) if c.id == "clip.link" && filmcraft_engine::commands::link_unlinks(&app.session, &app.session.state.selection) => {
+                    Row::new(c.menu, c.id, translate("Unlink")).english("Unlink")
+                }
+                (None, None) => Row::new(c.menu, c.id, translate(c.label)).english(c.label),
+            };
         rows.push(hint(row));
     }
     for c in UI_COMMANDS.iter().chain(crate::panels::keyboard::COMMANDS) {
@@ -139,9 +145,9 @@ fn rows(app: &FilmcraftApp) -> Vec<Row> {
     rows
 }
 
-/// The label an Edit ▸ Label or Markers ▸ Add Colored Marker command stands for.
+/// The label an Edit ▸ Label command stands for.
 fn label_choice_of(id: &str) -> Option<filmcraft_project::Label> {
-    id.strip_prefix("edit.label.").and_then(filmcraft_project::Label::from_name).or_else(|| filmcraft_engine::marker_color_commands::color_of(id))
+    id.strip_prefix("edit.label.").and_then(filmcraft_project::Label::from_name)
 }
 
 /// The Appearance choice the theme client shows: the system mode, or the theme of the shown mode's slot.
