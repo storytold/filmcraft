@@ -22,6 +22,41 @@ fn session() -> (Session, ItemId) {
 }
 
 #[test]
+fn required_link_rejects_program_stills_but_keeps_source_frames() {
+    // The host's requirement lasts until process exit.
+    const CHILD: &str = "FILMCRAFT_TEST_LINKED_STILL";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "frame_export_tests::required_link_rejects_program_stills_but_keeps_source_frames", "--nocapture"])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+
+    let (mut s, _) = session();
+    filmcraft_export::require_linked_composition();
+    let dir = std::env::temp_dir().join(format!("fc-linked-still-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("frame.png");
+    for params in [json!({"path": path}), json!({"target": "program", "path": path})] {
+        let error = s.execute("file.exportFrame", params).unwrap_err();
+        assert!(error.to_string().contains("linked composition"));
+    }
+    for format in ["gif", "png"] {
+        let error = s.execute("file.exportMedia", json!({"format": format, "path": path.with_extension(format), "wait": true})).unwrap_err();
+        assert!(error.to_string().contains("linked composition"));
+    }
+    assert!(dir.read_dir().unwrap().next().is_none());
+    s.execute("file.exportFrame", json!({"target": "source", "path": path})).unwrap();
+    let source = image::load_from_memory(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!((source.width(), source.height()), (128, 72));
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
 fn frame_export_uses_the_preference_when_no_path_is_given() {
     let (mut s, _) = session();
     let dir = std::env::temp_dir().join(format!("fc-frame-default-output-{}", std::process::id()));

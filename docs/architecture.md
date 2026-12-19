@@ -413,6 +413,15 @@ file ──► codecs (MP4/MOV, MKV, audio)        demux + decode, GOP-aware see
   thread only copies them. Where the adapter has 16-bit normalized textures (Vulkan, Metal,
   DX12; `filmcraft_gpu::optional_features`), 10- and 12-bit planes are left as their codes
   (`prepare_with`) and upload as `R16Unorm`; elsewhere (WebGPU) they are converted to half floats.
+- **Program GPU scheduling.** At 1x forward playback, the desktop worker submits cached
+  resident video plans ahead of the monitor. When the same frame has been due for two frame
+  intervals, it can extend the queue by one picture per interval, up to one additional
+  prediction window. The previous tail must be ready. A missing plan leaves the worker
+  asleep until a plan or monitor update arrives. This never starts a decode or changes the
+  playhead. Memory admission and the playback range still apply to every submission.
+  In `perf.stats.gpu.playbackWorker`, `extendedReady` counts pictures published beyond
+  the normal window and `extendedDisplayed` counts those taken by the monitor at their
+  exact position. Both are subsets of the existing totals. They do not measure scanout.
 - **Audio clock.** The desktop app passes a cpal output (`apps/filmcraft/src/audio.rs`) to the UI as
   `AudioOut`. While playing, the samples played by the sound card drive the playhead and video follows.
   Without an audio device, playback falls back to the wall clock. `PlaybackMeter` counts timeline

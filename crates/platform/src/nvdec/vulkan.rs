@@ -600,6 +600,12 @@ struct Resident {
 }
 
 impl Nv12Surface for Resident {
+    // The Program worker and occlusion planner may rely on these views
+    // only while the bridge that imported them is still active.
+    fn has_gpu_views(&self) -> bool {
+        BRIDGE.get().is_some_and(|bridge| bridge.enabled.load(Ordering::Acquire) && self.textures.device == bridge.device)
+    }
+
     fn textures(&self) -> &dyn std::any::Any {
         &self.textures
     }

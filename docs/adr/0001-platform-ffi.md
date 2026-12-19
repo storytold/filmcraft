@@ -377,3 +377,13 @@ be registered, under these rules.
 The rest of the guarantee is unchanged: what the hardware path does not take is declined up front,
 and a decoder that fails mid-stream becomes the software decoder. No decoder on `main` uses a
 tolerance yet.
+
+## Addendum (2026-12-19) — Vulkan memory for linked media on 64-bit Linux
+
+[`gpu_budget::linux`](../../crates/platform/src/gpu_budget/linux.rs) reads the
+current physical device's `VK_EXT_memory_budget` properties for linked media
+admission. The HAL guard keeps the adapter alive during the read. The query
+creates no device, exports no handles and retains no raw pointers. It requires
+Vulkan 1.1 and a single identifiable device-local heap. Unsupported or ambiguous
+devices keep the existing unmeasured allowance. A measured zero blocks admission.
+The reservation and fallback policies remain in safe Rust.

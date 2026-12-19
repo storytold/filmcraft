@@ -578,6 +578,11 @@ pub fn frame_export_target(s: &Session, p: &Value) -> Result<FrameExportTarget> 
         Some(Value::String(t)) if t == "source" => true,
         _ => return Err(bad(CMD, "target must be source or program")),
     };
+    // The Program still writer renders the plain sequence. It cannot verify
+    // the linked foreground. Source capture intentionally uses original media.
+    if !source && filmcraft_export::linked_composition_required() {
+        return Err(bad(CMD, "Program frame export cannot include the required linked composition"));
+    }
     let key = if source { "item" } else { "sequence" };
     let item = match p.get(key) {
         Some(v) => filmcraft_project::ItemId(v.as_u64().ok_or_else(|| bad(CMD, format!("{key} must be an item id")))?),

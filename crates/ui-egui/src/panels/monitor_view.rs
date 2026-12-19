@@ -102,9 +102,23 @@ pub(crate) fn uses_gpu_compositor(app: &FilmcraftApp, which: Which, view: &Monit
         && !crate::panels::menu_commands::software_renderer(app)
 }
 
-/// Auto adapts on the CPU monitor path. A GPU-bound picture requests Full.
-pub(crate) fn compositor_resolution(requested: PlaybackRes, use_gpu: bool) -> PlaybackRes {
-    if use_gpu && requested == PlaybackRes::Auto { PlaybackRes::Full } else { requested }
+/// The linked monitor has its own playback pressure signal. Keep the
+/// ordinary GPU monitor, paused pictures and high quality fixed at Full.
+pub(crate) fn adaptive_link(app: &FilmcraftApp, which: Which, view: &MonitorView) -> bool {
+    #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
+    {
+        which == Which::Program && !view.high_quality && app.gpu.as_ref().is_some_and(|g| g.link.active() || g.link.suspended())
+    }
+    #[cfg(any(target_arch = "wasm32", not(feature = "linked-preview")))]
+    {
+        let _ = (app, which, view);
+        false
+    }
+}
+
+/// A fixed GPU path requests Full even when Auto is selected.
+pub(crate) fn compositor_resolution(requested: PlaybackRes, fixed_gpu: bool) -> PlaybackRes {
+    if fixed_gpu && requested == PlaybackRes::Auto { PlaybackRes::Full } else { requested }
 }
 
 /// Name the requested option and disclose its fixed resolution on the GPU.

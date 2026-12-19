@@ -267,6 +267,9 @@ impl Mft {
         let name = friendly_name(activate).unwrap_or_else(|| "a decoder MFT".into());
         // SAFETY: plain COM calls on live interfaces.
         let transform: IMFTransform = unsafe { activate.ActivateObject() }.map_err(|e| format!("{name}: cannot be created: {e}"))?;
+        // MF_SA_D3D12_AWARE (Windows SDK mfd3d12.h), absent from windows 0.62.
+        const D3D12_AWARE: GUID = GUID::from_u128(0x77f0bacb_17a8_4a50_9a7d_a5cc09d39d44);
+        let d3d12;
         // SAFETY: plain COM calls on live interfaces; the D3D manager parameter is a pointer to
         // the device manager, kept alive by `gpu` (which every decoder holds an `Arc` of).
         unsafe {
@@ -277,6 +280,7 @@ impl Mft {
             if attrs.GetUINT32(&MF_SA_D3D11_AWARE).unwrap_or(0) == 0 {
                 return Err(format!("{name}: does not decode on Direct3D 11"));
             }
+            d3d12 = attrs.GetUINT32(&D3D12_AWARE).ok().map(|value| value != 0);
             transform
                 .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, gpu.manager_param())
                 .map_err(|e| format!("{name}: refused the Direct3D device manager: {e}"))?;
@@ -335,6 +339,7 @@ impl Mft {
             mft.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0).map_err(|e| e.to_string())?;
             mft.transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0).map_err(|e| e.to_string())?;
         }
+        crate::transfers::decoder_capability(d3d12);
         Ok(mft)
     }
 

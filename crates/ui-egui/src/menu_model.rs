@@ -236,32 +236,80 @@ fn theme_rows() -> Vec<ThemeRow> {
         .collect()
 }
 
+/// Dependencies of the translated rows and keymap. These settings can
+/// change without a project edit, even while the transport is running.
+#[derive(PartialEq)]
+struct MenuLayout {
+    language: &'static str,
+    preference: String,
+    shortcuts: u64,
+    theme: ThemeChoice,
+    labels: filmcraft_engine::settings::LabelPrefs,
+    recent: Vec<String>,
+    workspaces: Vec<String>,
+    workspace: String,
+    unlink: bool,
+}
+
+impl MenuLayout {
+    fn current(app: &FilmcraftApp) -> Self {
+        let prefs = &app.session.prefs;
+        Self {
+            language: crate::i18n::code(crate::i18n::lang()),
+            preference: prefs.general.interface_language.clone(),
+            shortcuts: app.session.shortcuts.revision(),
+            theme: current_theme(app),
+            labels: prefs.labels.clone(),
+            recent: prefs.general.recent_projects.clone(),
+            workspaces: crate::dock::names(&app.workspaces),
+            workspace: app.ui.workspace.clone(),
+            unlink: filmcraft_engine::commands::link_unlinks(&app.session, &app.session.state.selection),
+        }
+    }
+}
+
+pub(crate) struct MenuInputs {
+    layout: MenuLayout,
+    items: Vec<(String, ItemState)>,
+}
+
+fn sync_bar(app: &mut FilmcraftApp, field: bool, editing: bool) {
+    let layout = MenuLayout::current(app);
+    let state = |id: &str| {
+        let (enabled, checked) = menus::state_of(app, id);
+        // AppKit sends no disabled item's command, so the Edit items a text editor takes stay enabled.
+        ItemState::default().enabled(enabled || editing && menus::text_keeps_enabled(id, field)).checked(checked)
+    };
+    // Logic can move the playhead or change selection after the input hook.
+    // Re-evaluate the live rows here, even when the editor received no input.
+    if let Some(previous) = &app.menu_inputs
+        && previous.layout == layout
+        && previous.items.iter().all(|(id, held)| state(id) == *held)
+    {
+        return;
+    }
+    let mut fresh = Tracked::new(build(app));
+    apply_keymap(&mut fresh, app.session.shortcuts.keymap());
+    let mut items = Vec::new();
+    apply_state(&mut fresh, |command| {
+        let current = state(&command.id);
+        items.push((command.id.clone(), current));
+        current
+    });
+    if *fresh != *app.menu_bar {
+        let built = (*fresh).clone();
+        app.menu_bar.edit(|current| *current = built);
+    }
+    app.menu_inputs = Some(MenuInputs { layout, items });
+}
+
 /// Runs the keymap, command states and text-editing gate into the menu bar, syncs the held
 /// native menu on every OS (creating one on macOS when none is held) and invokes the clicked
 /// rows through `menus::invoke`.
 pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
     let field = ctx.text_edit_focused();
     let editing = field || app.ui.gfx_edit.is_some();
-    // The rows read the preferences, the workspaces and the theme client, which carry no revision to key on, so the
-    // bar is laid out and given its keymap and states each pass, and `app.menu_bar` is written (its revision moves)
-    // only when the result differs from what it holds.
-    let mut fresh = Tracked::new(build(app));
-    apply_keymap(&mut fresh, app.session.shortcuts.keymap());
-    let states: std::collections::HashMap<String, (bool, Option<bool>)> =
-        fresh.items().into_iter().map(|it| (it.command.id.clone(), menus::state_of(app, &it.command.id))).collect();
-    apply_state(&mut fresh, |command| {
-        let (mut enabled, checked) = states.get(&command.id).copied().unwrap_or((true, None));
-        // AppKit sends no disabled item's command, so the Edit items a text editor takes stay enabled
-        enabled |= editing && menus::text_keeps_enabled(&command.id, field);
-        let mut state = ItemState::default();
-        state.enabled = enabled;
-        state.checked = checked;
-        state
-    });
-    if *fresh != *app.menu_bar {
-        let built = (*fresh).clone();
-        app.menu_bar.edit(|current| *current = built);
-    }
+    sync_bar(app, field, editing);
     let gate = Gate::default().text_editing(editing);
     let generation = menus::catalog_generation(app);
     #[cfg(target_os = "macos")]
@@ -323,6 +371,40 @@ mod tests {
 
     fn default_app() -> FilmcraftApp {
         FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default())
+    }
+
+    #[test]
+    fn playback_menu_tracks_live_checks_and_replaced_recent_projects() {
+        let mut app = default_app();
+        app.session.prefs.general.recent_projects = vec!["first.fcproj".into()];
+        sync_bar(&mut app, false, false);
+        let snap = CommandRef::new("sequence.snap");
+        let recent = CommandRef::new("file.openRecent.0");
+        let initial = app.menu_bar.find(&snap).unwrap().kind.checked();
+        assert_eq!(initial, Some(app.session.state.snapping));
+        app.session.state.snapping = !app.session.state.snapping;
+        sync_bar(&mut app, false, false);
+        assert_ne!(app.menu_bar.find(&snap).unwrap().kind.checked(), initial);
+        assert_eq!(app.menu_bar.find(&recent).unwrap().label, "first.fcproj");
+        app.session.prefs.general.recent_projects[0] = "second.fcproj".into();
+        sync_bar(&mut app, false, false);
+        assert_eq!(app.menu_bar.find(&recent).unwrap().label, "second.fcproj");
+    }
+
+    #[test]
+    fn playback_input_refreshes_registry_and_panel_overrides_independently() {
+        let mut app = default_app();
+        let read = |app: &FilmcraftApp, id: &str| app.command_states.get(&CommandRef::new(id)).unwrap().clone();
+        menus::sync_command_states(&mut app);
+        let snap = read(&app, "sequence.snap");
+        let scrub = read(&app, "projectPanel.hoverScrub");
+        app.session.state.snapping = !app.session.state.snapping;
+        menus::sync_command_states(&mut app);
+        assert_ne!(read(&app, "sequence.snap"), snap);
+        assert_eq!(read(&app, "projectPanel.hoverScrub"), scrub);
+        app.session.prefs.project_panel.hover_scrub = !app.session.prefs.project_panel.hover_scrub;
+        menus::sync_command_states(&mut app);
+        assert_ne!(read(&app, "projectPanel.hoverScrub"), scrub);
     }
 
     /// A native backend that keeps the last bar it was synced with.

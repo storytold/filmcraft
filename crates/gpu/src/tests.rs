@@ -5,6 +5,192 @@ use filmcraft_render::Blend;
 use filmcraft_render::plan::execute_cpu;
 
 #[test]
+fn composition_picture_keeps_alpha_and_distinct_views_after_scratch_reuse() {
+    #[derive(Debug)]
+    struct Picture([f32; 4]);
+    impl filmcraft_frame::CompositionPicture for Picture {
+        fn render(&self, target: &mut dyn std::any::Any) -> Result<u64, String> {
+            let t = target.downcast_mut::<CompositionTarget>().unwrap();
+            let scratch = t
+                .workspace
+                .get_or_insert_with(|| {
+                    Box::new(t.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: None,
+                        size: 64,
+                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    }))
+                })
+                .downcast_ref::<wgpu::Buffer>()
+                .unwrap();
+            let bytes: Vec<_> = self.0.repeat(4).into_iter().flat_map(f32::to_le_bytes).collect();
+            t.queue.write_buffer(scratch, 0, &bytes);
+            t.output = Some(scratch.clone());
+            Ok(bytes.len() as u64)
+        }
+        fn linear_pixels(&self) -> Result<Arc<Vec<f32>>, String> {
+            Ok(Arc::new(self.0.repeat(4)))
+        }
+    }
+    let Some((adapter, device, queue)) = super::blend_tests::device_and_adapter() else { return };
+    let mut gpu = GpuCompositor::new(&device, &queue).with_adapter(&adapter);
+    let layer = |rgba, dx| {
+        let frame = VideoFrame { data: PixelData::Composition(Arc::new(Picture(rgba))), ..VideoFrame::transparent_f32(2, 2) };
+        PlanLayer::new(Arc::new(frame), Affine::translate(dx, 0.), 1., Blend::Normal)
+    };
+    let plan = FramePlan::Layers { width: 3, height: 2, layers: vec![layer([1., 0., 0., 1.], 0.), layer([0., 0.5, 0., 0.5], 1.)] };
+    let expected = execute_cpu(&plan).over_black_rgba8();
+    let actual = gpu.render_export_rgba8_prepared(&plan, None).unwrap().2;
+    assert_eq!(gpu.composition_frames, 2);
+    assert_eq!(gpu.composition_fallbacks, 0);
+    assert_eq!(actual.len(), expected.len());
+    assert!(actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2));
+    gpu.release_playback_frames();
+    assert!(gpu.composition.as_ref().unwrap().workspace.is_none());
+}
+
+#[test]
+fn cancelled_preparation_stops_inside_a_large_plane() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // Cancel during the first chunk. One worker prevents all chunks from
+    // starting at once, regardless of the machine's core count.
+    let converted = AtomicUsize::new(0);
+    let values = vec![1u16; CHUNK * 3];
+    let result = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap().install(|| {
+        half_bytes(
+            &values,
+            |v| {
+                converted.fetch_add(1, Ordering::Relaxed);
+                v.to_le_bytes()
+            },
+            &|| if converted.load(Ordering::Relaxed) == 0 { Ok(()) } else { Err(()) },
+        )
+    });
+    assert!(result.is_err());
+    assert!((1..values.len()).contains(&converted.load(Ordering::Relaxed)));
+}
+
+#[test]
+fn cancelled_preparation_does_not_affect_a_later_request_for_the_same_frame() {
+    use std::sync::atomic::AtomicBool;
+
+    let frame = Arc::new(VideoFrame::rgba_f32(4, 4, vec![0.5; 64]));
+    let run = || PlanStep::Layers(vec![PlanLayer::new(frame.clone(), Affine::IDENTITY, 1.0, Blend::Normal)]);
+    let plan = FramePlan::Composite { width: 4, height: 4, steps: vec![run(), run()] };
+    assert!(prepare_cancellable(&plan, false, &AtomicBool::new(true)).is_none());
+    let ready = prepare_cancellable(&plan, false, &AtomicBool::new(false)).unwrap();
+    let first = ready.children[0].layers[0].as_ref().unwrap();
+    let second = ready.children[1].layers[0].as_ref().unwrap();
+    assert!(Arc::ptr_eq(first, second));
+    assert_eq!(first.planes[0], f32_to_f16(0.5).to_le_bytes().repeat(64));
+    assert_eq!(ready.bytes(), first.bytes());
+}
+
+#[test]
+fn cancellable_preparation_respects_raw_planes_and_preserves_alpha() {
+    use std::sync::atomic::AtomicBool;
+
+    let codes = |code| Arc::new(vec![code; 4]);
+    let frame = VideoFrame {
+        width: 2,
+        height: 2,
+        data: PixelData::Yuv16 { planes: [codes(64), codes(512), codes(768)], chroma: Chroma::C444, bits: 10, alpha: Some(codes(256)) },
+        color: filmcraft_color::ColorInfo::REC709,
+        par: (1, 1),
+        pts: Default::default(),
+    };
+    let layer = PlanLayer::new(Arc::new(frame), Affine::IDENTITY, 1.0, Blend::Normal);
+    let plan = FramePlan::Layers { width: 2, height: 2, layers: vec![layer] };
+    let live = AtomicBool::new(false);
+    let raw = prepare_cancellable(&plan, true, &live).unwrap();
+    assert!(raw.layers[0].is_none());
+    let converted = prepare_cancellable(&plan, false, &live).unwrap();
+    let expected = [64, 512, 768, 256].map(|code| f32_to_f16(code as f32 / 1024.0).to_le_bytes().repeat(4));
+    assert_eq!(converted.layers[0].as_ref().unwrap().planes, expected);
+}
+
+#[test]
+fn repeated_pixels_share_preparation_across_layer_runs() {
+    let frame = VideoFrame::rgba_f32(4, 4, vec![0.5; 64]);
+    let bytes = prepare_frame(&frame).unwrap().bytes();
+    let layer = |f| PlanLayer::new(Arc::new(f), Affine::IDENTITY, 1.0, Blend::Normal);
+    let distinct = VideoFrame::rgba_f32(4, 4, vec![0.25; 64]);
+    let steps = vec![PlanStep::Layers(vec![layer(frame.clone())]), PlanStep::Layers(vec![layer(frame), layer(distinct)])];
+    let plan = FramePlan::Composite { width: 4, height: 4, steps };
+    let prepared = prepare(&plan);
+    assert_eq!(prepared.bytes(), bytes * 2);
+    let first = prepared.children[0].layers[0].as_ref().unwrap();
+    let repeated = prepared.children[1].layers[0].as_ref().unwrap();
+    assert!(Arc::ptr_eq(first, repeated));
+    let Some((dev, q)) = device() else { return };
+    let mut gpu = GpuCompositor::new(&dev, &q);
+    let lazy = gpu.render_export_rgba8_prepared(&plan, None).unwrap();
+    assert_eq!(gpu.upload_hits, 1);
+    let warm = gpu.render_export_rgba8_prepared(&plan, None).unwrap();
+    assert_eq!(gpu.upload_hits, 4);
+    let eager = GpuCompositor::new(&dev, &q).render_export_rgba8_prepared(&plan, Some(&prepared)).unwrap();
+    assert_eq!(lazy, eager);
+    assert_eq!(warm, eager);
+}
+
+#[test]
+fn shared_luma_does_not_reuse_stale_chroma_or_alpha() {
+    let Some((dev, q)) = device() else { return };
+    let mut gpu = GpuCompositor::new(&dev, &q);
+    let y = Arc::new(vec![128u8; 16]);
+    let u = Arc::new(vec![128u8; 4]);
+    let v = Arc::new(vec![128u8; 4]);
+    let picture = |u, alpha| VideoFrame {
+        width: 4,
+        height: 4,
+        data: PixelData::Yuv8 { planes: [y.clone(), u, v.clone()], chroma: Chroma::C420, alpha },
+        color: filmcraft_color::ColorInfo::REC709,
+        par: (1, 1),
+        pts: Default::default(),
+    };
+    let mut render = |f| {
+        let layer = PlanLayer::new(Arc::new(f), Affine::IDENTITY, 1.0, Blend::Normal);
+        let plan = FramePlan::Layers { width: 4, height: 4, layers: vec![layer] };
+        gpu.render_export_rgba8_prepared(&plan, None).unwrap().2
+    };
+    let gray = picture(u.clone(), None);
+    let opaque = render(gray.clone());
+    assert_eq!(render(gray), opaque);
+    let blue = render(picture(Arc::new(vec![200; 4]), None));
+    assert!(blue[2] > opaque[2], "Cb changed under the same luma");
+    let clear = render(picture(u, Some(Arc::new(vec![0; 16]))));
+    assert!(clear[0] < opaque[0], "the added mask must take effect");
+    assert_eq!(gpu.upload_hits, 1);
+}
+
+#[test]
+fn current_draw_keeps_every_alpha_plane_beyond_the_upload_cache() {
+    let Some((device, queue)) = device() else { return };
+    let mut gpu = GpuCompositor::new(&device, &queue);
+    let planes = [Arc::new(vec![235; 4]), Arc::new(vec![128]), Arc::new(vec![128])];
+    let layers = (0..32)
+        .map(|i| {
+            let frame = VideoFrame {
+                width: 2,
+                height: 2,
+                data: PixelData::Yuv8 { planes: planes.clone(), chroma: Chroma::C420, alpha: Some(Arc::new(vec![255 - i * 4; 4])) },
+                color: filmcraft_color::ColorInfo::REC709,
+                par: (1, 1),
+                pts: Default::default(),
+            };
+            PlanLayer::new(Arc::new(frame), Affine::translate(f64::from(i) * 2.0, 0.0), 1.0, Blend::Normal)
+        })
+        .collect();
+    let plan = FramePlan::Layers { width: 64, height: 2, layers };
+    let expected = execute_cpu(&plan).over_black_rgba8();
+    let actual = gpu.render_export_rgba8_prepared(&plan, None).unwrap().2;
+    assert!(gpu.uploads.len() < 32);
+    assert_eq!(actual.len(), expected.len());
+    assert!(actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2));
+}
+
+#[test]
 fn yuv_code_range_uniforms() {
     let mut mismatches = Vec::new();
     for bits in [8, 10, 12, 16] {
@@ -661,6 +847,58 @@ fn hlg_to_sdr_in_the_shader_gives_the_shared_reference_light() {
     }
 }
 
+/// The rectangle straddles the graphic's left edge. Motion moves that edge inside the
+/// output, so the real source boundary and the transparent margin of a tight crop both
+/// matter. Compare against the original clip renderer, which never sees the GPU plan.
+#[test]
+fn graphic_clip_gpu_effects_match_cpu_after_motion() {
+    use filmcraft_project::{ItemKind, Label, ParamValue, Project, SequenceSettings, TrackKind, find_effect, graphic::new_shape_layer};
+    use filmcraft_render::{RenderOptions, plan::plan_frame, render_sequence};
+    use filmcraft_time::{FrameRate, Tick, TimeRange};
+
+    let Some((dev, q)) = device() else { return };
+    let mut gpu = GpuCompositor::new(&dev, &q);
+    if gpu.fx.is_none() {
+        assert!(std::env::var_os("FILMCRAFT_REQUIRE_GPU").is_none(), "required GPU effect stage unavailable");
+        eprintln!("no GPU effect stage on this adapter; skipping");
+        return;
+    }
+    let rate = FrameRate::FPS_30;
+    let (width, height) = (384, 256);
+    let mut project = Project::new("Graphic clip effects");
+    let seq = project.new_sequence("Test", SequenceSettings { width, height, frame_rate: rate, ..Default::default() }, 1, 0, None);
+    let graphic = project.add_item("Rectangle", Label::Rose, ItemKind::Graphic { width, height, rate }, None);
+    let mut clip = project.make_track_item(graphic, TrackKind::Video, Tick::ZERO, TimeRange::new(Tick::ZERO, rate.tick_of(30)), rate).unwrap();
+    clip.effects.push(new_shape_layer(0, Vec2::new(12.0, 112.0), Vec2::new(48.0, 64.0), vec![]));
+    clip.effect_mut("motion").unwrap().param_mut("position").unwrap().value = ParamValue::Vec2(Vec2::new(224.0, 144.0));
+    let opts = RenderOptions { scale: 0.5, ..Default::default() };
+    for (id, param, value, repeat) in
+        [("brightness_contrast", "brightness", 25.0, false), ("gaussian_blur", "blurriness", 12.0, false), ("gaussian_blur", "blurriness", 12.0, true)]
+    {
+        let mut effect = find_effect(id).unwrap().instance();
+        effect.param_mut(param).unwrap().value = ParamValue::Float(value);
+        if id == "gaussian_blur" {
+            effect.param_mut("repeat_edge").unwrap().value = ParamValue::Bool(repeat);
+        }
+        let mut item = clip.clone();
+        item.effects.push(effect);
+        project.sequence_mut(seq).unwrap().video_tracks[0].items = vec![item];
+        let cpu = render_sequence(&project, seq, Tick::ZERO, opts, &|_| None);
+        assert!(cpu.get(16, 64)[3] > cpu.get(15, 64)[3], "the translated left edge should be visible");
+        let plan = plan_frame(&project, seq, Tick::ZERO, opts, DeviceCaps::ALL, &|_| None);
+        let FramePlan::Layers { layers, .. } = &plan else { panic!("{id} should produce a layer plan") };
+        let [layer] = layers.as_slice() else { panic!("expected the graphic alone") };
+        assert!(layer.fx.as_ref().is_some_and(|fx| !fx.ops.is_empty()), "{id} fell back to the CPU");
+        assert!((layer.frame.width as usize) < cpu.w && (layer.frame.height as usize) < cpu.h, "{id} kept a full canvas");
+        let (w, h, px) = gpu.render_export_prepared(&plan, Some(&prepare(&plan))).expect("GPU readback");
+        assert_eq!((w as usize, h as usize), (cpu.w, cpu.h));
+        assert_eq!(px.len(), cpu.px.len());
+        for (i, (&a, &b)) in px.iter().zip(&cpu.px).enumerate() {
+            assert!((a - b).abs() < 0.02, "{id} repeat={repeat}, channel {i}: GPU {a}, CPU {b}");
+        }
+    }
+}
+
 #[test]
 fn gpu_adjustment_step_matches_cpu_between_layers() {
     use filmcraft_project::ParamValue;
@@ -1000,21 +1238,191 @@ fn output_readback_retires_after_failed_wait_and_recovers() {
     assert_recovers(&mut compositor);
 }
 
-#[test]
-fn resident_nv12_matches_planar_yuv_colors() {
-    #[derive(Debug)]
-    struct Surface(Nv12Textures);
+#[derive(Debug)]
+struct Surface(Nv12Textures);
 
-    impl filmcraft_frame::Nv12Surface for Surface {
-        fn textures(&self) -> &dyn std::any::Any {
-            &self.0
-        }
-
-        fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
-            Err("The compositor must sample the resident planes".into())
-        }
+impl filmcraft_frame::Nv12Surface for Surface {
+    fn textures(&self) -> &dyn std::any::Any {
+        &self.0
     }
 
+    fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
+        Err("The compositor must sample the resident planes".into())
+    }
+}
+
+#[test]
+fn linked_export_overlays_premultiplied_pixels_on_the_current_video() {
+    let Some((device, queue)) = device() else { return };
+    let mut gpu = GpuCompositor::new(&device, &queue);
+    let input = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("linked export test"),
+        size: 4 * 16,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let pixels = [[0f32; 4], [0.5, 0., 0., 0.5], [0.25, 0., 0., 0.9999], [1., 0., 0., 1.]];
+    queue.write_buffer(&input, 0, bytemuck::cast_slice(&pixels));
+    for (background, channel) in [([0, 0, 255, 255], 2), ([0, 255, 0, 255], 1)] {
+        let frame = VideoFrame::rgba8(4, 1, background.repeat(4));
+        let layer = PlanLayer::new(Arc::new(frame), Affine::IDENTITY, 1., Blend::Normal);
+        let plan = FramePlan::Layers { width: 4, height: 1, layers: vec![layer] };
+        let before = gpu.readback_stats();
+        assert!(gpu.prepare_linked_frame(&plan).unwrap().overlay(&input));
+        assert_eq!(before, gpu.readback_stats());
+        let (_, _, image) = gpu.read_accumulator().unwrap();
+        // Almost opaque foreground alpha rounds to one in half precision.
+        // Evaluate over in f32 first so the background still contributes.
+        let samples = image.as_chunks::<4>().0;
+        assert_eq!(samples.len(), pixels.len());
+        assert!(samples[2][channel] > samples[3][channel]);
+        assert!(samples[2][channel] < samples[1][channel]);
+        for (src, pixel) in pixels.iter().zip(samples) {
+            assert!((pixel[0] - src[0]).abs() < 0.002);
+            assert!((pixel[channel] - (1. - src[3])).abs() < 0.002);
+            assert!((pixel[3] - 1.).abs() < 0.002);
+        }
+    }
+}
+
+#[test]
+fn linked_export_packs_the_current_video_after_an_abandoned_frame() {
+    let Some((device, queue)) = device() else { return };
+    let mut gpu = GpuCompositor::new(&device, &queue);
+    let output = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("linked export round trip"),
+        size: 4 * 16,
+        usage: wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
+    let plan = |pixel: [u8; 4]| {
+        let frame = VideoFrame::rgba8(4, 1, pixel.repeat(4));
+        let layer = PlanLayer::new(Arc::new(frame), Affine::IDENTITY, 1., Blend::Normal);
+        FramePlan::Layers { width: 4, height: 1, layers: vec![layer] }
+    };
+    drop(gpu.prepare_linked_frame(&plan([255, 0, 0, 255])).unwrap());
+    for (color, channel) in [([0, 255, 0, 255], 1), ([0, 0, 255, 255], 2)] {
+        let mut frame = gpu.prepare_linked_frame(&plan(color)).unwrap();
+        frame.publish(&output).expect("pack the new video");
+        assert!(frame.replace(&output));
+        let (_, _, image) = gpu.read_accumulator().unwrap();
+        assert!(image.as_chunks::<4>().0.iter().all(|pixel| pixel[channel] > 0.99 && pixel[0] < 0.01));
+    }
+}
+
+#[test]
+fn linked_playback_preserves_queued_views_after_reusing_the_input() {
+    let Some((device, queue)) = device() else { return };
+    let mut worker = GpuCompositor::new(&device, &queue);
+    let input = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("linked playback test"),
+        size: 4 * 2 * 16,
+        usage: wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
+    let mut draw = |color: [u8; 4]| {
+        let frame = VideoFrame::rgba8(4, 2, color.repeat(8));
+        let PixelData::Rgba8(pixels) = &frame.data else { unreachable!() };
+        let source = Arc::downgrade(pixels);
+        let layer = PlanLayer::new(Arc::new(frame), Affine::IDENTITY, 1.0, Blend::Normal);
+        let plan = FramePlan::Layers { width: 4, height: 2, layers: vec![layer] };
+        let (w, h) = worker.render_linear_into(&plan, &input).unwrap();
+        drop(plan);
+        let view = worker.display_playback_buffer(w, h, &input).unwrap();
+        assert!(source.upgrade().is_none(), "a queued view must not retain its source pixels");
+        view
+    };
+    let red = draw([255, 0, 0, 255]);
+    let blue = draw([0, 0, 255, 255]);
+    worker.release_playback_frames();
+    assert_eq!(worker.readback_stats(), (0, 0));
+    // Validate only after both submissions and retirement of the worker targets.
+    let first = thumbnail_rgba(&device, &queue, &red, 4, 2).unwrap();
+    let second = thumbnail_rgba(&device, &queue, &blue, 4, 2).unwrap();
+    assert!(first.as_chunks::<4>().0.iter().all(|p| p[0] > p[2]));
+    assert!(second.as_chunks::<4>().0.iter().all(|p| p[2] > p[0]));
+}
+
+#[test]
+fn playback_worker_preserves_held_frames_without_pinning_decoder_surfaces() {
+    let Some((device, queue)) = device() else { return };
+    let mut monitor = GpuCompositor::new(&device, &queue);
+    let mut worker = monitor.playback_worker();
+    let mut draw = |luma, blend| {
+        let surface = Arc::new(Surface(Nv12Textures {
+            device: device.clone(),
+            y: monitor.plane_texture(4, 2, wgpu::TextureFormat::R8Unorm, &[luma; 8], 1),
+            uv: monitor.plane_texture(2, 1, wgpu::TextureFormat::Rg8Unorm, &[128; 4], 2),
+        }));
+        let source = Arc::downgrade(&surface);
+        let frame =
+            VideoFrame { width: 4, height: 2, data: PixelData::Nv12(surface), color: filmcraft_color::ColorInfo::REC709, par: (1, 1), pts: Default::default() };
+        let plan = FramePlan::Layers { width: 4, height: 2, layers: vec![PlanLayer::new(Arc::new(frame), Affine::IDENTITY, 1.0, blend)] };
+        let output = worker.composite_playback(&plan, &prepare(&plan));
+        assert_eq!(worker.backdrop.is_some(), blend.reads_destination(), "a plain shot should release the previous blend's canvas");
+        drop(plan);
+        assert!(source.upgrade().is_none(), "retaining the output must not pin the source");
+        output
+    };
+    let (dark, (w, h)) = draw(32, Blend::Multiply);
+    let (light, size) = draw(210, Blend::Normal);
+    assert_eq!(size, (w, h));
+    worker.release_playback_frames();
+    assert_eq!(worker.readback_stats(), (0, 0));
+    assert_eq!(worker.resident_layers, 2);
+    assert_eq!(monitor.resident_layers, 0);
+    // Both frames have been submitted before the first validation read.
+    let a = thumbnail_rgba(&device, &queue, &dark, w, h).unwrap();
+    let b = thumbnail_rgba(&device, &queue, &light, w, h).unwrap();
+    assert!(a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).all(|(a, b)| a[0] < b[0]));
+    let totals = monitor.preview_timing_counters();
+    if !totals.is_empty() {
+        assert!(totals.iter().any(|&(key, n)| key == "previewTimestampBytes" && n > 0));
+    }
+}
+
+#[test]
+fn resident_nv12_reuses_views_across_cpu_recovery_wrappers() {
+    let Some((device, queue)) = device() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut comp = GpuCompositor::new(&device, &queue);
+    let frame = |comp: &mut GpuCompositor, luma| {
+        let surface = Arc::new(Surface(Nv12Textures {
+            device: device.clone(),
+            y: comp.plane_texture(4, 2, wgpu::TextureFormat::R8Unorm, &[luma; 8], 1),
+            uv: comp.plane_texture(2, 1, wgpu::TextureFormat::Rg8Unorm, &[128; 4], 2),
+        }));
+        VideoFrame { width: 4, height: 2, data: PixelData::Nv12(surface), color: filmcraft_color::ColorInfo::REC709, par: (1, 1), pts: Default::default() }
+    };
+    let draw = |comp: &mut GpuCompositor, frame: VideoFrame| {
+        let plan = FramePlan::Layers { width: 4, height: 2, layers: vec![PlanLayer::new(Arc::new(frame), Affine::IDENTITY, 1.0, Blend::Normal)] };
+        comp.render_export_rgba8_prepared(&plan, None).expect("GPU draw of resident picture").2
+    };
+    let weak = |frame: &VideoFrame| {
+        let PixelData::Nv12(surface) = &frame.data else { unreachable!() };
+        Arc::downgrade(surface)
+    };
+    let recover = |_: &str| -> Result<VideoFrame, String> { panic!("resident planes should be sampled directly") };
+    let dark = frame(&mut comp, 32);
+    let owner = weak(&dark);
+    let first = dark.clone().with_cpu_recovery(recover);
+    let wrapper = weak(&first);
+    let pixels = draw(&mut comp, first);
+    assert!(wrapper.upgrade().is_none(), "cached views must not pin per-request fallback state");
+    let hits = comp.upload_hits;
+    assert_eq!(draw(&mut comp, dark.with_cpu_recovery(recover).with_cpu_recovery(recover)), pixels);
+    assert!(comp.upload_hits > hits, "a second plan should reuse the same decoder surface");
+    assert!(owner.upgrade().is_some(), "the cache key must keep its owner alive");
+    let light = frame(&mut comp, 210);
+    assert_ne!(draw(&mut comp, light.with_cpu_recovery(recover)), pixels);
+    comp.release_playback_frames();
+    assert!(owner.upgrade().is_none());
+}
+
+#[test]
+fn resident_nv12_matches_planar_yuv_colors() {
     let Some((device, queue)) = device() else {
         eprintln!("no GPU adapter; skipping");
         return;

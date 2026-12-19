@@ -200,6 +200,11 @@ pub fn parse_rate(v: &Value) -> Option<FrameRate> {
 
 /// The preset named in `p` (or None), and the settings: preset ⊕ `settings` ⊕ flat overrides.
 pub fn settings_from_params(s: &Session, p: &Value, cmd: &str) -> Result<(Option<ExportPreset>, ExportSettings)> {
+    settings_for_target(s, p, cmd, false)
+}
+
+/// Only the host can select source-only exports, never a preset or automation override.
+fn settings_for_target(s: &Session, p: &Value, cmd: &str, source_only: bool) -> Result<(Option<ExportPreset>, ExportSettings)> {
     let preset = match str_p(p, "preset") {
         Some(name) => Some(s.export_presets.find(name).ok_or_else(|| bad(cmd, format!("no export preset named `{name}` (see export.presets.list)")))?),
         None => None,
@@ -212,6 +217,7 @@ pub fn settings_from_params(s: &Session, p: &Value, cmd: &str) -> Result<(Option
     }
     apply_nested_settings(&mut settings, p, cmd)?;
     apply_flat_overrides(&mut settings, p, cmd)?;
+    settings.source_only = source_only;
     settings.validate().map_err(|e| bad(cmd, e.to_string()))?;
     Ok((preset, settings))
 }
@@ -532,22 +538,38 @@ fn output_path(s: &Session, p: &Value, seq: ItemId, settings: &ExportSettings, s
     }
 }
 
-/// Write the caption sidecar (`settings.caption_sidecar`) next to `path` for `range` of `seq`.
+/// A required link can fail on the last frame. Keep the document private until the movie
+/// has been delivered. Never replace either half of an existing movie/caption pair.
+struct PendingSidecar {
+    path: String,
+    doc: filmcraft_captions::Document,
+    format: filmcraft_captions::Format,
+    opts: filmcraft_captions::WriteOptions,
+    frames: u64,
+}
+
+#[derive(Default)]
+struct PreparedSidecar {
+    report: Option<Value>,
+    pending: Option<PendingSidecar>,
+}
+
+/// Prepare the caption sidecar (`settings.caption_sidecar`) next to `path` for `range` of `seq`.
 /// Returns what `captions.export` reports for the file: `path`, `format`, `captions` and `warnings`
 /// (what the format could not hold as it is).
-fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportSettings) -> Result<Option<Value>> {
+fn prepare_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportSettings) -> Result<PreparedSidecar> {
     let Some(kind) = settings.caption_sidecar.as_deref() else {
         if settings.caption_sidecar_every_frame {
             return Err(bad("export", "captionSidecarEveryFrame pads an MCC sidecar: set captionSidecar to mcc"));
         }
-        return Ok(None);
+        return Ok(PreparedSidecar::default());
     };
     let q = project.sequence(seq).ok_or(EngineError::NoSequence)?;
     // A packet on every frame is asked for a continuous stream, so the MCC is written with or
     // without a caption track (empty packets only, then); a sparse sidecar needs captions.
     let track = q.caption_tracks.first();
     if track.is_none() && !settings.caption_sidecar_every_frame {
-        return Ok(None);
+        return Ok(PreparedSidecar::default());
     }
     let format = filmcraft_captions::Format::from_name(kind)
         .ok_or_else(|| bad("export", format!("caption sidecar `{kind}`: srt | vtt | scc | mcc | stl | ttml | dfxp")))?;
@@ -598,6 +620,25 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
     });
     let warnings = filmcraft_captions::charset_warnings(&doc, format, opts);
     let path = sidecar_path(&settings.path, kind, format);
+    let report = Some(json!({"path": path, "format": format.name(), "captions": doc.cues.len(), "warnings": warnings}));
+    if settings.has_video() && !settings.source_only && !settings.exclusive_output && filmcraft_export::linked_composition_required() {
+        let dir = Path::new(&path).parent().and_then(Path::to_str).filter(|dir| !dir.is_empty()).unwrap_or(".");
+        if cfg!(target_arch = "wasm32") || settings.sink.is_some() || settings.output_file.is_some() || !s.services.exclusive_writes(dir) {
+            return Err(bad("export", "linked exports with captions require exclusive file creation on disk"));
+        }
+        // Fail early for occupied paths. Both publishers also enforce this at commit time.
+        for target in [&settings.path, &path] {
+            match std::fs::symlink_metadata(target) {
+                Ok(_) => return Err(bad("export", format!("linked exports with captions require unused paths: {target} already exists"))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(EngineError::Other(format!("{target}: {e}"))),
+            }
+        }
+        let rate = settings.resolve(q.settings.width, q.settings.height, q.settings.frame_rate, q.settings.sample_rate).rate;
+        let (first, end) = filmcraft_export::frame_span(rate, range);
+        let frames = (end - first) as u64;
+        return Ok(PreparedSidecar { report, pending: Some(PendingSidecar { path, doc, format, opts, frames }) });
+    }
     // An exclusive export (a bin sent to the queue) reserves its sidecar's name: the host creates it
     // only if it is free, and may hold the bytes until the media succeeds.
     let written = if settings.exclusive_output {
@@ -606,7 +647,7 @@ fn write_sidecar(s: &Session, project: &Project, seq: ItemId, settings: &ExportS
         crate::captions::write_streamed(s, &path, &doc, format, opts).map(drop)
     };
     written.map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    Ok(Some(json!({"path": path, "format": format.name(), "captions": doc.cues.len(), "warnings": warnings})))
+    Ok(PreparedSidecar { report, pending: None })
 }
 
 fn sidecar_path(path: &str, kind: &str, format: filmcraft_captions::Format) -> String {
@@ -615,7 +656,7 @@ fn sidecar_path(path: &str, kind: &str, format: filmcraft_captions::Format) -> S
 }
 
 /// Run an export of `seq` in `project` as a background job (or now, with `wait`); returns the job id
-/// and the caption sidecar it wrote first, as [`write_sidecar`] reports it.
+/// and the planned caption sidecar, as [`prepare_sidecar`] reports it.
 pub fn spawn_export(
     s: &mut Session,
     project: Arc<Project>,
@@ -642,12 +683,17 @@ pub fn spawn_export(
     if let Some(dir) = Path::new(&settings.path).parent().filter(|d| !d.as_os_str().is_empty() && !s.services.export_in_memory()) {
         let _ = std::fs::create_dir_all(dir);
     }
-    let sidecar = write_sidecar(s, &project, seq, &settings)?;
+    let PreparedSidecar { report: sidecar, pending } = prepare_sidecar(s, &project, seq, &settings)?;
+    if sidecar.is_none() {
+        // No caption track: the movie is a single deliverable and may still replace a previous export.
+        settings.caption_sidecar = None;
+    }
     let exclusive = settings.exclusive_output;
-    let started = start_export(s, project, seq, settings, label, kind, wait);
+    let job = crate::Job::new(s.next_job_id(), label, kind);
+    let started = start_export(s, project, seq, settings, job, wait, pending);
     if started.is_err() {
         // The job never ran: the exclusive sidecar written above would stay behind, and a retry
-        // writes another one under a new name. A failed `write_sidecar` returned before this point.
+        // writes another one under a new name. A failed `prepare_sidecar` returned before this point.
         discard_sidecar(s, exclusive, sidecar.as_ref().and_then(|v| v["path"].as_str()));
     }
     started.map(|id| (id, sidecar))
@@ -662,10 +708,17 @@ pub(crate) fn discard_sidecar(s: &Session, exclusive: bool, sidecar: Option<&str
 }
 
 /// The part of [`spawn_export`] after the sidecar: create the exporter and start the job.
-fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: ExportSettings, label: String, kind: crate::JobKind, wait: bool) -> Result<u64> {
+fn start_export(
+    s: &mut Session,
+    project: Arc<Project>,
+    seq: ItemId,
+    mut settings: ExportSettings,
+    job: crate::Job,
+    wait: bool,
+    pending: Option<PendingSidecar>,
+) -> Result<u64> {
     let format = settings.format;
-    let id = s.next_job_id();
-    let job = crate::Job::new(id, label, kind);
+    let id = job.id;
     // Export always renders full-resolution media, whatever the proxy toggle says, from its own
     // copies of the files so the monitors keep their decoders.
     let provider = s.media.full_res_provider(project.clone(), s.services.clone()).own_sources().recording();
@@ -679,15 +732,41 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
         s.stepped.push(crate::SteppedJob { job: id, exporter, provider, progress: prog, result: res });
         return Ok(id);
     }
+    let services = s.services.clone();
+    // The movie is only the first part of this job. Pollers must not see success until
+    // exclusive sidecar publication has also succeeded.
+    let finish_pair = pending.is_some() && !settings.part_of_batch;
+    if let Some(sidecar) = &pending
+        && finish_pair
+    {
+        settings.part_of_batch = true;
+        let two_pass = settings.video_format() == Format::H264 && settings.bitrate_mode == BitrateMode::Vbr2Pass;
+        prog.total.store(sidecar.frames * if two_pass { 2 } else { 1 }, Ordering::Relaxed);
+        *prog.status.lock().unwrap_or_else(|x| x.into_inner()) = format!("Exporting {} frames ({})", sidecar.frames, format.label());
+    }
     let run = move || {
         let r = filmcraft_export::on_own_threads(settings.max_threads, || filmcraft_export::export(&project, seq, &settings, &provider, &prog))
-            .map_err(|e| e.to_string());
+            .map_err(|e| e.to_string())
+            .and_then(|report| {
+                if let Some(sidecar) = pending {
+                    let bytes = filmcraft_captions::write(&sidecar.doc, sidecar.format, sidecar.opts);
+                    services
+                        .write_file_new(&sidecar.path, &bytes)
+                        .map_err(|e| format!("Movie exported to {}, but could not publish captions to {}: {e}", report.path, sidecar.path))?;
+                }
+                Ok(report)
+            });
         *offline.lock().unwrap_or_else(|x| x.into_inner()) = provider.offline_used();
+        let finish = finish_pair || r.is_err();
         if let Err(e) = &r {
             *prog.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
-            prog.finished.store(true, Ordering::Relaxed);
+        } else if finish_pair {
+            *prog.status.lock().unwrap_or_else(|x| x.into_inner()) = "Movie and captions exported".into();
         }
         *res.lock().unwrap_or_else(|x| x.into_inner()) = Some(r);
+        if finish {
+            prog.finished.store(true, Ordering::Release);
+        }
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);

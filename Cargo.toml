@@ -105,6 +105,7 @@ craft-captions = { version = "0.1.0", git = "https://github.com/storytold/craft-
 craft-color = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264" }
 # The HLG → SDR conversion (the BT.2100 OOTF at an SDR display's system gamma) and its reference values.
 craft-color-transform = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264" }
+craft-gpu-yuv = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "a754ce614e68eaa6f767c8ede383085666f89264" }
 
 # ui
 # Shared frontend components; keep this dependency above the engine boundary.

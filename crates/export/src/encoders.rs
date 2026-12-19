@@ -541,6 +541,21 @@ impl H264Encoder {
 }
 
 impl VideoEncoder for H264Encoder {
+    fn accepts_yuv420(&self, layout: crate::Yuv420Layout) -> bool {
+        matches!(layout, crate::Yuv420Layout::I420) && !self.deep() && self.signal == ColorSignal::default()
+    }
+    fn encode_yuv420(&mut self, index: u64, frame: &crate::Yuv420Frame) -> Result<Vec<EncodedPacket>> {
+        let w = self.w as usize;
+        let (y, u, v) = frame
+            .i420(w, self.h as usize)
+            .filter(|_| self.accepts_yuv420(crate::Yuv420Layout::I420))
+            .ok_or_else(|| ExportError::Encode("Invalid H.264 I420 input".into()))?;
+        let pts = i64::try_from(index).ok().and_then(|n| n.checked_mul(self.rate.den)).ok_or_else(|| ExportError::Encode("Invalid frame timestamp".into()))?;
+        let input = craft_video::h264::YuvFrame { y, u, v, y_stride: w, uv_stride: w / 2 };
+        let ps = self.enc.try_encode(&input, pts).map_err(|e| ExportError::Encode(e.to_string()))?;
+        Ok(self.packets(ps))
+    }
+
     fn sample_entry(&self) -> SampleEntry {
         let cfg = filmcraft_isobmff::AvcConfig::parse(&self.enc.avcc()).unwrap_or_else(|_| {
             let (sps, pps) = self.enc.sps_pps();

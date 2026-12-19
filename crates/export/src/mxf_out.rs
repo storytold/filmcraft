@@ -115,6 +115,7 @@ impl MxfMux {
     pub fn new(s: MxfSetup) -> Result<Self> {
         let settings = s.settings;
         let atom = settings.format == Format::MxfOpAtom;
+        let linked = settings.requires_linked_composition();
         let rate = Rational::new(s.rate.num as i32, s.rate.den as i32);
         let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let seed = format!("{}|{now}", settings.path);
@@ -149,11 +150,14 @@ impl MxfMux {
                     a.sound = vec![SoundDesc { sample_rate: sr, channels: 1, bits }];
                     a.timecode = cfg.timecode;
                     a.modified = cfg.modified;
-                    let out = Out::create_path(settings, &path)?;
+                    let out = Out::create_new_video_path(settings, &path, linked)?;
                     audio.push((path, MxfWriter::new(out, a).map_err(io)?));
                 }
             }
-            MxfWriter::new(Out::create_path(settings, &settings.path)?, cfg).map_err(io)
+            // OP-Atom with audio cannot replace an existing set atomically. Stage
+            // linked sets only for fresh paths, including the picture itself.
+            let out = if audio.is_empty() { Out::create_video(settings, linked)? } else { Out::create_new_video_path(settings, &settings.path, linked)? };
+            MxfWriter::new(out, cfg).map_err(io)
         })();
         let video = match video {
             Ok(video) => video,
@@ -225,12 +229,37 @@ impl MxfMux {
     }
 
     /// Finish every file; returns (total bytes, extra files written besides `settings.path`).
-    pub fn finish(self, settings: &ExportSettings) -> Result<(u64, Vec<String>)> {
-        let mut total = self.video.finish().map_err(io)?.finish_path(settings, &settings.path)?;
-        let mut extra = Vec::new();
+    pub fn finish(self, settings: &ExportSettings, progress: &crate::Progress) -> Result<(u64, Vec<String>)> {
+        let video = self.video.finish().map_err(io)?;
+        if self.audio.is_empty() {
+            return Ok((video.finish_video(settings, progress)?, Vec::new()));
+        }
+        // Finish every muxer before publishing any file. For staged sets the
+        // picture is published last, so a failed sound file never leaves a
+        // picture pointing at an incomplete set. Preserve sink delivery order.
+        let mut files = Vec::with_capacity(self.audio.len() + 1);
+        files.push((settings.path.clone(), video));
         for (path, w) in self.audio {
-            total += w.finish().map_err(io)?.finish_path(settings, &path)?;
-            extra.push(path);
+            files.push((path, w.finish().map_err(io)?));
+        }
+        for (_, out) in &mut files {
+            out.preflight_video(progress)?;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(files[0].1, Out::Staged(..)) {
+            files.rotate_left(1);
+        }
+        let mut total = 0;
+        let mut extra = Vec::new();
+        let mut group = crate::output::VideoGroup::default();
+        for (path, out) in files {
+            match out.finish_video_path(settings, &path, progress, Some(&mut group)) {
+                Ok(bytes) => total += bytes,
+                Err(error) => return Err(group.rollback(error)),
+            }
+            if path != settings.path {
+                extra.push(path);
+            }
         }
         Ok((total, extra))
     }

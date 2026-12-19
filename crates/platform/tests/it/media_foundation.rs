@@ -108,6 +108,169 @@ fn drained_decoder_restarts_only_at_idr(name: &str, s: &Stream) {
 }
 
 #[test]
+fn deferred_nv12_outlives_decoder_and_materializes_once() {
+    use filmcraft_frame::PixelData;
+    let clip = std::env::var_os("FILMCRAFT_MF_TEST_CLIP").map(std::path::PathBuf::from).or_else(|| named(&filmcraft_testkit::ffmpeg()?, "h264_high.mp4"));
+    let Some(path) = clip else {
+        eprintln!("SKIPPED: H.264 fixture unavailable");
+        return;
+    };
+    let stream = read_stream(&path);
+    let Some(info) = filmcraft_platform::media_foundation::stream_info(&stream.entry) else { panic!("H.264 fixture") };
+    let Ok(mut decoder) = MfDecoder::new(info) else {
+        eprintln!("SKIPPED: no H.264 hardware decoder");
+        return;
+    };
+    decoder.defer_nv12_readback();
+    let samples = &stream.samples[..stream.samples.len().min(12)];
+    let mut actual = decode_all(&mut decoder, samples);
+    assert!(!actual.is_empty());
+    assert!(decoder.timings().readback.is_zero());
+    drop(decoder);
+    // Materialize out of display order, after the MFT has released its sample pool.
+    for pic in actual.iter_mut().rev() {
+        assert!(matches!(pic.frame.data, PixelData::Nv12(_)));
+        let first = pic.frame.cpu_pixels().unwrap();
+        let second = pic.frame.cpu_pixels().unwrap();
+        let (PixelData::Yuv8 { planes: a, .. }, PixelData::Yuv8 { planes: b, .. }) = (&first.data, &second.data) else {
+            panic!("expected planar NV12 download")
+        };
+        assert!(a.iter().zip(b).all(|(x, y)| std::sync::Arc::ptr_eq(x, y)));
+        pic.frame = first;
+    }
+    assert_same("deferred NV12", &actual, &decode_all(software(&stream).as_mut(), samples));
+}
+
+/// Set FILMCRAFT_MF_DX12=1 to require the real interop path. Optionally point
+/// FILMCRAFT_MF_DX12_CLIP at a local 8-bit 4:2:0 H.264 MP4 instead of the parity fixture.
+#[test]
+fn dx12_nv12_matches_planar_h264() {
+    use filmcraft_platform::media_foundation::install_dx12;
+
+    if std::env::var("FILMCRAFT_MF_DX12").as_deref() != Ok("1") {
+        eprintln!("SKIPPED: direct Media Foundation / DX12 interop disabled");
+        return;
+    }
+    let path = std::env::var_os("FILMCRAFT_MF_DX12_CLIP").map(std::path::PathBuf::from).unwrap_or_else(|| {
+        let ff = filmcraft_testkit::ffmpeg().expect("provide FILMCRAFT_MF_DX12_CLIP or ffmpeg");
+        named(&ff, "h264_high.mp4").expect("H.264 parity fixture")
+    });
+    let stream = read_stream(&path);
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::DX12, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("DX12 adapter");
+    eprintln!("DX12 / NV12 on {}", adapter.get_info().name);
+    let required_features = filmcraft_gpu::optional_features(&adapter) | wgpu::Features::TEXTURE_FORMAT_NV12;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor { required_features, ..Default::default() })).expect("DX12 NV12");
+    let _guard = NV12_TARGET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _registration = install_dx12(&device).expect("register DX12 device");
+    verify_nv12(&stream, device, queue, false);
+}
+
+#[test]
+fn vulkan_nv12_matches_planar_h264() {
+    use filmcraft_platform::media_foundation::{install_vulkan, open_vulkan};
+    if std::env::var("FILMCRAFT_MF_VULKAN").as_deref() != Ok("1") {
+        eprintln!("SKIPPED: Media Foundation Vulkan import disabled");
+        return;
+    }
+    let path = std::env::var_os("FILMCRAFT_MF_VULKAN_CLIP").map(std::path::PathBuf::from).unwrap_or_else(|| {
+        let ff = filmcraft_testkit::ffmpeg().expect("provide FILMCRAFT_MF_VULKAN_CLIP or ffmpeg");
+        named(&ff, "h264_high.mp4").expect("H.264 parity fixture")
+    });
+    let stream = read_stream(&path);
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN, ..wgpu::InstanceDescriptor::new_without_display_handle() });
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("Vulkan adapter");
+    eprintln!("Vulkan / NV12 on {}", adapter.get_info().name);
+    let required_features = filmcraft_gpu::optional_features(&adapter);
+    let (device, queue) = open_vulkan(&adapter, &wgpu::DeviceDescriptor { required_features, ..Default::default() }).expect("Vulkan external memory");
+    let _guard = NV12_TARGET.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _registration = install_vulkan(&device, &queue).expect("register Vulkan device");
+    verify_nv12(&stream, device.clone(), queue.clone(), false);
+    verify_nv12(&stream, device, queue, true);
+}
+
+// Both opt-in tests replace the same process-wide decoder target.
+static NV12_TARGET: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn verify_nv12(stream: &Stream, device: wgpu::Device, queue: wgpu::Queue, cached: bool) {
+    use filmcraft_frame::{PixelData, with_resident_nv12};
+    use filmcraft_gpu::{GpuCompositor, Nv12Textures};
+    use filmcraft_platform::media_foundation::stream_info;
+    let mut comp = GpuCompositor::new(&device, &queue);
+    let mut mf = MfDecoder::new(stream_info(&stream.entry).expect("stream info")).expect("hardware H.264 decoder");
+
+    for (name, value) in filmcraft_platform::transfers::counters().into_iter().filter(|(k, _)| k.starts_with("mfD3D12")) {
+        eprintln!("{name}: {value}");
+    }
+    // Retain several pictures through the drain to catch reuse of a still-visible decoder surface.
+    let samples = &stream.samples[..stream.samples.len().min(8)];
+    let counters = || filmcraft_platform::transfers::counters().into_iter().collect::<std::collections::BTreeMap<_, _>>();
+    let before = counters();
+    if cached {
+        mf.defer_nv12_readback();
+    }
+    let pictures = with_resident_nv12(!cached, || decode_all(&mut mf, samples));
+    if cached {
+        // The pre-roll of a CPU request is later consumed by a GPU planner.
+        // Transition out of order. An already prepared picture stays usable
+        // after another consumer materializes its CPU planes.
+        for (index, pic) in pictures.iter().rev().enumerate() {
+            if index % 2 == 0 {
+                pic.frame.cpu_pixels().expect("thumbnail before monitor");
+            }
+            let PixelData::Nv12(surface) = &pic.frame.data else { panic!("expected retained surface") };
+            with_resident_nv12(true, || assert!(surface.textures().is::<Nv12Textures>()));
+        }
+    }
+    let after = counters();
+    // Log process-wide deltas for a filtered run. Other MF tests can run concurrently,
+    // so the no-readback checks use this decoder and compositor's own counters.
+    for key in ["mfResidentFrames", "mfResidentBytes", "mfResidentDeclined", "mfReadbacks", "mfReadbackBytes"] {
+        eprintln!("{key}: {}", after[key] - before[key]);
+    }
+    assert!(!pictures.is_empty());
+    assert_eq!(mf.timings().frames, pictures.len() as u64);
+    assert!(after["mfResidentFrames"] - before["mfResidentFrames"] >= mf.timings().frames);
+    assert!(mf.timings().readback.is_zero() && mf.timings().convert.is_zero(), "unexpected staging copy: {:?}", mf.timings());
+    let reference = decode_all(software(stream).as_mut(), samples);
+    assert_eq!(pictures.len(), reference.len());
+    for (pic, cpu) in pictures.into_iter().zip(reference) {
+        assert_eq!(pic.pts, cpu.pts);
+        let PixelData::Nv12(surface) = &pic.frame.data else { panic!("expected resident NV12 at pts {}", pic.pts) };
+        let textures = surface.textures().downcast_ref::<Nv12Textures>().expect("wgpu NV12 textures");
+        assert_eq!(textures.device, device);
+        assert!(matches!(cpu.frame.data, PixelData::Yuv8 { .. }));
+        if cached {
+            let cpu_copy = pic.frame.cpu_pixels().expect("CPU fallback after import");
+            assert!(matches!(cpu_copy.data, PixelData::Yuv8 { .. }));
+            assert!(monitor_pixels(&mut comp, cpu_copy) == monitor_pixels(&mut comp, cpu.frame.clone()), "wrong CPU fallback picture at {}", pic.pts);
+        }
+        let before = (comp.plane_uploads, comp.uploaded_bytes, comp.resident_layers);
+        let resident = monitor_pixels(&mut comp, pic.frame);
+        assert_eq!((comp.plane_uploads, comp.uploaded_bytes, comp.resident_layers), (before.0, before.1, before.2 + 1));
+        let planar = monitor_pixels(&mut comp, cpu.frame);
+        assert_eq!(resident.len(), planar.len());
+        let mismatch = resident.iter().zip(&planar).position(|(a, b)| a != b);
+        assert!(mismatch.is_none(), "pts {}: NV12 differs from planar YUV at RGBA byte {mismatch:?}", pic.pts);
+    }
+    eprintln!("{} resident layers match software H.264. Test-only RGBA readbacks: {}", comp.resident_layers, comp.readback_stats().0);
+}
+
+fn monitor_pixels(comp: &mut filmcraft_gpu::GpuCompositor, frame: filmcraft_frame::VideoFrame) -> Vec<u8> {
+    use filmcraft_render::Blend;
+    use filmcraft_render::plan::{FramePlan, PlanLayer};
+    let (width, height) = (frame.width as usize, frame.height as usize);
+    let layer = PlanLayer::new(std::sync::Arc::new(frame), Default::default(), 1.0, Blend::Normal);
+    let before = comp.readback_stats();
+    comp.composite(&FramePlan::Layers { width, height, layers: vec![layer] });
+    assert_eq!(comp.readback_stats(), before, "monitor composition should stay on the GPU");
+    // Only the test reads the final RGBA result, after the transfer assertions.
+    let (w, h, pixels) = comp.read_output().expect("read monitor for comparison");
+    assert_eq!((w as usize, h as usize, pixels.len()), (width, height, width * height * 4));
+    pixels
+}
+
+#[test]
 fn bit_exact_with_the_software_decoders() {
     let ff = filmcraft_testkit::require_ffmpeg!();
     for (name, s) in small_streams(&ff) {

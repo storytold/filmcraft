@@ -16,6 +16,7 @@ pub mod captions;
 pub mod clip_ops;
 pub mod color;
 pub mod commands;
+pub mod compositions;
 pub mod demo;
 pub mod doc_path;
 pub mod dolby_vision;
@@ -192,6 +193,12 @@ pub type Result<T> = std::result::Result<T, EngineError>;
 
 /// Host services (file access, clipboard…) injected by the frontend.
 pub trait Services: Send + Sync {
+    /// May a registered native composition provider open this path directly?
+    /// Virtual and restricted hosts must explicitly permit native access.
+    fn allow_composition(&self, _path: &std::path::Path) -> bool {
+        false
+    }
+
     fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>>;
     /// Read a whole file, refusing one over `max` bytes. Hosts that can read natively override
     /// this so an oversize file is refused before its bytes fill memory.
@@ -313,6 +320,10 @@ pub trait Services: Send + Sync {
 /// Native filesystem services.
 pub struct FsServices;
 impl Services for FsServices {
+    fn allow_composition(&self, _path: &std::path::Path) -> bool {
+        cfg!(any(unix, windows))
+    }
+
     fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
         filmcraft_media::reader::read_regular_file(std::path::Path::new(path))
     }
@@ -1625,7 +1636,7 @@ impl Session {
     }
 
     fn fix_media_after_history_change(&mut self, origin: Option<&str>, previous: &Project) {
-        if matches!(origin, Some("file.import" | "mediaBrowser.import" | "file.importFromMediaBrowser")) {
+        if matches!(origin, Some("file.import" | "media.importCompositions" | "mediaBrowser.import" | "file.importFromMediaBrowser")) {
             for id in previous.items.keys().filter(|id| !self.project.items.contains_key(id)) {
                 self.media.remove(*id);
             }

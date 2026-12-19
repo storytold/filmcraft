@@ -6,6 +6,29 @@ use crate::state;
 use filmcraft_engine::Session;
 use filmcraft_project::marked_end;
 
+#[cfg(not(target_arch = "wasm32"))]
+impl crate::Playback {
+    /// Desktop audio reports the end of a block when it fills that block. A
+    /// late UI poll may observe several blocks at once. Never spread a large
+    /// jump over more than 10 ms or borrow time from the next callback.
+    fn observe_program_block(&mut self, frames: u64, sample_rate: u32) {
+        let samples = frames.saturating_sub(self.audio_seen.0);
+        self.program_audio_block = if sample_rate == 0 { Tick::ZERO } else { Tick::from_seconds_f64((samples as f64 / f64::from(sample_rate)).min(0.010)) };
+    }
+
+    /// Interpolate only when a block spans more than a picture. Each callback
+    /// supplies a new absolute end time, so observation jitter cannot accumulate.
+    fn block_picture(&self, before: Tick, audio: Tick, now: f64, rate: filmcraft_time::FrameRate) -> Option<Tick> {
+        let block = self.program_audio_block;
+        if block <= rate.frame_duration() {
+            return None;
+        }
+        let advanced = Tick::from_seconds_f64((now - self.audio_seen.1).max(0.0)).min(block);
+        let picture = audio - (block - advanced);
+        Some(picture.max(before).min(audio))
+    }
+}
+
 impl FilmcraftApp {
     // ---------------------------------------------------------------- playback
 
@@ -51,6 +74,11 @@ impl FilmcraftApp {
         self.playback.playing = true;
         self.playback.speed = speed;
         self.playback.anchor_tick = self.session.playhead();
+        // A loop also enters play() again, even at unchanged speed.
+        #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
+        if let Some(g) = self.gpu.as_mut() {
+            g.link.reset_clock(Some(self.playback.anchor_tick));
+        }
         self.playback.anchor_time = -1.0; // set when the preroll ends
         self.playback.smooth_playhead = None;
         self.playback.preroll = Some(-1.0);
@@ -130,7 +158,15 @@ impl FilmcraftApp {
     }
 
     pub fn stop(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(worker) = self.gpu.as_ref().and_then(|gpu| gpu.worker.as_ref()) {
+            worker.reset();
+        }
         self.playback.playing = false;
+        #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
+        if let Some(g) = self.gpu.as_mut() {
+            g.link.reset_clock(None);
+        }
         self.playback.tts_preview = false;
         self.playback.stop_at = None;
         self.playback.rest_at = None;
@@ -213,6 +249,11 @@ impl FilmcraftApp {
     }
 
     pub(super) fn start_audio(&mut self, now: f64) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // Includes seeks, loop restarts and a replacement audio device.
+            self.playback.program_audio_block = Tick::ZERO;
+        }
         let Some(seq_id) = self.session.state.active_sequence else { return };
         let start_tick = self.session.playhead();
         self.release_scrub_output();
@@ -278,6 +319,66 @@ impl FilmcraftApp {
         let next = predicted + error * 0.1;
         let next = if speed >= 0.0 { next.max(drawn.seconds()) } else { next.min(drawn.seconds()) };
         Tick::from_seconds_f64(next)
+    }
+
+    // Only ordinary forward playback can use the prediction window.
+    // End points, audio health, recording and the cursor keep the raw clock.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn program_picture_time(&mut self, before: Tick, t: Tick, now: f64, rate: filmcraft_time::FrameRate) -> Tick {
+        if self.playback.audio_clock
+                && self.playback.speed == 1.0
+                && self.ui.mode != state::Mode::Export
+                && !self.session.voiceover.recording()
+                // A pass is open on every normal play, even with no armed lanes.
+                && self.session.mixrec.gestures.is_empty()
+                && !self.session.mcrec.active()
+                && !self.playback.hidden
+                && crate::panels::monitor_view::uses_gpu_compositor(self, crate::panels::monitor::Which::Program, &self.ui.program)
+                && let Some(g) = self.gpu.as_mut()
+        {
+            #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
+            if g.link.active() || g.link.suspended() {
+                return g.link.picture_time(before, t, rate);
+            }
+            // Do not also retain an intervening frame against a clock already
+            // interpolating within the current callback.
+            if let Some(picture) = self.playback.block_picture(before, t, now, rate) {
+                return picture;
+            }
+            if rate.frames_between(before, t) == 2
+                && let Some(worker) = &g.worker
+                && let Some(shown) = self.program_shown
+                && shown.frame == rate.frame_at(before)
+                && shown.revision == self.session.render_revision()
+                && matches!(shown.target, crate::frames::Target::SequencePlan(id, _) if Some(id) == self.session.state.active_sequence)
+            {
+                return worker.picture_time(shown, self.session.document_epoch, t, rate);
+            }
+            t
+        } else {
+            t
+        }
+    }
+
+    fn finish_at_stop(&mut self, ctx: &egui::Context, end: Tick, hi: Tick) {
+        self.finish_playback_tail(if self.session.voiceover.recording() { end } else { end.min(hi) });
+        let rest = self.playback.rest_at;
+        self.session.set_playhead(rest.unwrap_or(end));
+        self.playback.stop_end = rest.is_none().then_some(end);
+        self.stop_by_itself(ctx);
+    }
+
+    // Called before moving to a rest frame or restarting a loop. The forward
+    // stop is exclusive. Reverse playback includes the frame at the lower bound.
+    fn finish_playback_tail(&mut self, boundary: Tick) {
+        let speed = self.playback.speed;
+        if self.playback.hidden || self.playback.preroll.is_some() || !speed.is_finite() || (speed.abs() > 1.0 && speed.fract() != 0.0) {
+            self.playback.meter.finish();
+            return;
+        }
+        let rate = self.session.sequence_rate();
+        let last = if speed > 0.0 { Tick(boundary.0.saturating_sub(1)) } else { boundary };
+        self.playback.meter.finish_through(rate.frame_at(self.session.playhead()), rate.frame_at(last));
     }
 
     /// Advance the Program playhead only while playing; owns preroll completion, audio-clock anchoring, output retry and the fallback to wall time when audio
@@ -352,6 +453,8 @@ impl FilmcraftApp {
         }
         if let Some((f, sr)) = reading {
             if f != self.playback.audio_seen.0 {
+                #[cfg(not(target_arch = "wasm32"))]
+                self.playback.observe_program_block(f, sr);
                 self.playback.audio_seen = (f, now);
             } else if now - self.playback.audio_seen.1 >= AUDIO_STALL_S {
                 // the device stopped consuming samples: continue from where the audio got to on
@@ -387,12 +490,10 @@ impl FilmcraftApp {
         };
         let reverse_end = if exporting { lo } else { Tick::ZERO };
         if let Some(end) = self.playback.stop_at.filter(|e| !exporting && t >= *e && self.playback.speed > 0.0 && !looping) {
-            let rest = self.playback.rest_at;
-            self.session.set_playhead(rest.unwrap_or(end));
-            self.playback.stop_end = rest.is_none().then_some(end);
-            self.stop_by_itself(ctx);
+            self.finish_at_stop(ctx, end, hi);
         } else if t >= hi && self.playback.speed > 0.0 && (exporting || looping || !self.session.voiceover.recording()) {
             // a voice-over take keeps playing (and recording) into the empty timeline past the end
+            self.finish_playback_tail(hi);
             if looping {
                 self.session.set_playhead(lo);
                 self.play(self.playback.speed);
@@ -401,10 +502,21 @@ impl FilmcraftApp {
                 self.stop_by_itself(ctx);
             }
         } else if t <= reverse_end && self.playback.speed < 0.0 {
+            self.finish_playback_tail(reverse_end);
             self.session.set_playhead(reverse_end);
             self.stop_by_itself(ctx);
         } else {
-            self.session.set_playhead(t);
+            #[cfg(not(target_arch = "wasm32"))]
+            let before = self.session.playhead();
+            #[cfg(not(target_arch = "wasm32"))]
+            let picture = self.program_picture_time(before, t, now, rate);
+            #[cfg(target_arch = "wasm32")]
+            let picture = t;
+            self.session.set_playhead(picture);
+            #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
+            if let Some(g) = self.gpu.as_mut() {
+                g.link.advance_clock(before, self.session.playhead(), self.playback.speed);
+            }
             self.playback.smooth_playhead = Some((self.smooth_playhead(t, now), now));
         }
         ctx.request_repaint();
@@ -479,6 +591,56 @@ mod clock_tests {
         assert_eq!(app.now(), 2_000.0, "an egui clock ahead of host+offset still wins");
         app.set_now_for_test(7.0);
         assert_eq!(app.now(), 7.0, "the deterministic test override keeps precedence");
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod program_clock_tests {
+    use super::*;
+    use filmcraft_time::FrameRate;
+
+    #[test]
+    fn fast_program_pictures_advance_between_audio_callbacks_without_drift() {
+        let mut clock = crate::Playback::default();
+        let rate = FrameRate::new(240, 1);
+        let mut before = Tick::ZERO;
+        // A 300 Hz monitor poll and 100 Hz device callbacks over several seconds.
+        // Each callback accounts for two or three pictures.
+        for poll in 0..900 {
+            let now = f64::from(poll) / 300.0;
+            if poll % 3 == 0 {
+                let samples = clock.audio_seen.0 + 480;
+                clock.observe_program_block(samples, 48_000);
+                clock.audio_seen = (samples, now);
+            }
+            let audio = Tick::from_units(clock.audio_seen.0 as i64, 48_000);
+            let picture = clock.block_picture(before, audio, now, rate).unwrap();
+            assert!(picture >= before && picture <= audio);
+            assert!(rate.frames_between(before, picture) <= 1, "skipped a picture at poll {poll}");
+            assert_eq!(rate.frame_at(picture), rate.frame_at(Tick::from_seconds_f64(now)));
+            before = rate.snap(picture);
+        }
+    }
+
+    #[test]
+    fn program_picture_waits_for_audio_and_catches_up_after_a_missed_poll() {
+        let mut clock = crate::Playback::default();
+        let rate = FrameRate::new(240, 1);
+        let audio = Tick::from_seconds_f64(1.0);
+        // Missing many callbacks cannot put the picture a second behind, nor
+        // does a stalled device let the picture advance past its last sample.
+        clock.observe_program_block(48_000, 48_000);
+        clock.audio_seen = (48_000, 2.0);
+        let near = clock.block_picture(Tick::ZERO, audio, 2.0, rate).unwrap();
+        assert!(near > audio - rate.tick_of(3));
+        assert_eq!(clock.block_picture(near, audio, 2.5, rate), Some(audio));
+        assert_eq!(clock.block_picture(audio, audio, 2.0, rate), Some(audio));
+        assert_eq!(clock.block_picture(near, audio, 2.0, FrameRate::new(60, 1)), None);
+        clock.observe_program_block(0, 48_000);
+        assert_eq!(clock.block_picture(audio, Tick::ZERO, 3.0, rate), None, "a restarted device has no block");
+        clock.audio_seen = (0, 3.0);
+        clock.observe_program_block(96, 48_000);
+        assert_eq!(clock.block_picture(audio, audio, 3.0, rate), None, "shorter blocks already resolve every frame");
     }
 }
 
@@ -562,6 +724,25 @@ mod smooth_playhead_tests {
         app.set_now_for_test(now);
         app.advance_playback(&egui::Context::default());
         app
+    }
+
+    #[test]
+    fn playback_tail_uses_the_exclusive_stop_before_resting_and_ignores_hidden_time() {
+        for (hidden, extra_tick, misses) in [(false, 0, 2), (false, 1, 3), (true, 0, 0)] {
+            let mut app = playing_at(0.0);
+            let rate = app.session.sequence_rate();
+            app.playback.meter.start(1.0);
+            app.playback.meter.refresh(0, true);
+            app.playback.hidden = hidden;
+            app.playback.stop_at = Some(rate.tick_of(3) + Tick(extra_tick));
+            app.playback.rest_at = Some(rate.tick_of(1));
+            app.set_now_for_test(rate.tick_of(5).seconds());
+            app.advance_playback(&egui::Context::default());
+            assert!(!app.playback.playing);
+            assert_eq!(app.session.playhead(), rate.tick_of(1));
+            assert_eq!(app.playback.meter.counts(), (1, misses));
+            assert_eq!(app.playback.meter.no_refresh, misses);
+        }
     }
 
     /// The playhead line follows the playback clock between frame boundaries, so it glides at the

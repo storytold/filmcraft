@@ -4,7 +4,7 @@ use filmcraft_project::{AudioChannels, BinId, ItemKind, ProjectItem, TrackKind, 
 
 use super::{
     Arc, EngineError, ExportSettings, Format, ItemId, Path, PathBuf, PendingExport, Project, QueueItem, Result, Session, Tick, TimeRange, Value, bad,
-    default_export_dir, enqueue, expand_home, file_name, file_safe, json, queue_list_json, range_param, sequence_files, settings_from_params, sidecar_path,
+    default_export_dir, enqueue, expand_home, file_name, file_safe, json, queue_list_json, range_param, sequence_files, settings_for_target, sidecar_path,
 };
 use crate::commands::{audio_placement_specs, default_seq_settings_for};
 
@@ -27,7 +27,8 @@ pub(super) fn queue_add_bin(s: &mut Session, params: &Value) -> Result<Value> {
     if RANGE_KEYS.iter().any(|key| params.get(key).is_some_and(|v| !v.is_null())) {
         return Err(bad(COMMAND, "each item exports its own range; range, ranges, start and end are not supported"));
     }
-    let (preset, settings) = settings_from_params(s, params, COMMAND)?;
+    // A clip's private sequence is a source transcode, even in a linked session.
+    let (preset, settings) = settings_for_target(s, params, COMMAND, true)?;
     let dir = match params.get("path") {
         None | Some(Value::Null) => {
             let dir = default_export_dir(s);
@@ -64,6 +65,14 @@ pub(super) fn queue_add_bin(s: &mut Session, params: &Value) -> Result<Value> {
             }
         };
         let mut settings = settings.clone();
+        if source_item.is_none() {
+            // Real sequences must still satisfy the Program foreground requirement.
+            settings.source_only = false;
+            if let Err(error) = settings.validate() {
+                skipped.push(json!({"item": id.0, "name": item.name, "reason": error.to_string()}));
+                continue;
+            }
+        }
         settings.path = names.take(&item.name, &settings);
         settings.range = range;
         settings.exclusive_output = true;

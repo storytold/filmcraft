@@ -31,7 +31,7 @@ fn h264_4k_nvdec_feeds_vulkan_plane_textures_without_host_pixels() {
     // first, so the process-wide bridge cannot have been set up by the matching pair
     let (_other_device, other_queue) = open();
     assert!(vulkan::install(&device, &other_queue).is_none(), "a queue of another device must be refused");
-    assert!(vulkan::install(&device, &queue).is_some());
+    let enabled = vulkan::install(&device, &queue).expect("install the matching Vulkan device");
 
     let ffmpeg = filmcraft_testkit::ffmpeg().expect("ffmpeg required for the NVDEC oracle");
     // FilmCraft-generated Rec.709 test pattern with two closed GOPs and B-pictures.
@@ -81,7 +81,12 @@ fn h264_4k_nvdec_feeds_vulkan_plane_textures_without_host_pixels() {
         let mut resident = with_resident_nv12(true, || fixtures::decode_all(&mut candidate, samples));
         assert_eq!(resident.len(), samples.len());
         for frame in &mut resident {
-            assert!(matches!(frame.frame.data, PixelData::Nv12(_)), "NVDEC fell back to the host");
+            let PixelData::Nv12(surface) = &frame.frame.data else { panic!("NVDEC fell back to the host") };
+            assert!(surface.has_gpu_views(), "the playback worker would reject the imported picture");
+            enabled.store(false, std::sync::atomic::Ordering::Release);
+            let stale = surface.has_gpu_views();
+            enabled.store(true, std::sync::atomic::Ordering::Release);
+            assert!(!stale, "a disabled bridge must not hide lower tracks");
             frame.frame = frame.frame.cpu_pixels().expect("read Vulkan planes for comparison");
         }
         fixtures::assert_same("resident textures and CPU NVDEC", &resident, &expected);

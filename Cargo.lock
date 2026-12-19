@@ -1987,6 +1987,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-gpu-yuv"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=a754ce614e68eaa6f767c8ede383085666f89264#a754ce614e68eaa6f767c8ede383085666f89264"
+dependencies = [
+ "craft-gpu",
+ "pollster 0.4.0",
+ "wgpu",
+]
+
+[[package]]
 name = "craft-hdr"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=a754ce614e68eaa6f767c8ede383085666f89264#a754ce614e68eaa6f767c8ede383085666f89264"
@@ -4008,6 +4018,7 @@ dependencies = [
  "filmcraft-export",
  "filmcraft-format",
  "filmcraft-gpu",
+ "filmcraft-media",
  "filmcraft-platform",
  "filmcraft-project",
  "filmcraft-render",
@@ -4237,8 +4248,10 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "web-time",
+ "winapi-util",
 ]
 
 [[package]]
@@ -4299,6 +4312,7 @@ version = "0.21.1"
 dependencies = [
  "bytemuck",
  "craft-color-transform",
+ "craft-gpu-yuv",
  "filmcraft-color",
  "filmcraft-export",
  "filmcraft-frame",

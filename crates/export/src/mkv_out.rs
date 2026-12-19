@@ -217,8 +217,8 @@ impl MkvMux {
         };
         let mut opts = MuxOptions { doc_type: "matroska".into(), writing_app: "FilmCraft".into(), title, ..MuxOptions::default() };
         opts.lacing = LacingMode::None;
-        // every refusal is above: a refused export must not truncate the file already at the path
-        let out = Out::create(settings)?;
+        // Even after track validation, a later linked picture can fail verification.
+        let out = Out::create_video(settings, settings.requires_linked_composition())?;
         let w = MkvWriter::new(out, tracks, opts).map_err(io)?;
         Ok(MkvMux { w, vt: 0, at, rate, frame_duration_ns, packets: 0, video_delay, audio: audio_track })
     }
@@ -318,9 +318,9 @@ impl MkvMux {
         Ok(())
     }
 
-    pub fn finish(self, settings: &ExportSettings) -> Result<(u64, Vec<String>)> {
+    pub fn finish(self, settings: &ExportSettings, progress: &crate::Progress) -> Result<(u64, Vec<String>)> {
         let out = self.w.finish().map_err(io)?;
-        Ok((out.finish(settings)?, Vec::new()))
+        Ok((out.finish_video(settings, progress)?, Vec::new()))
     }
 }
 

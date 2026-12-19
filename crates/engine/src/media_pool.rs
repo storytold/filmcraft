@@ -300,6 +300,7 @@ pub const PROBE_WHOLE_FILE_MAX: u64 = 64 * 1024 * 1024;
 /// (or comes back with undo) is generated again.
 pub fn media_key(m: &MediaClip) -> String {
     match &m.media {
+        MediaRef::File { path } if let Some(id) = m.interpret.composition => format!("composition:{id}:{}:{path}", m.offline),
         MediaRef::File { path } if m.offline => format!("offline:{path}"),
         // camera raw settings change the pictures: a change (or its undo) opens the file again
         MediaRef::File { path } => match &m.interpret.raw {
@@ -423,12 +424,13 @@ impl MediaPool {
 
     /// Cache a source opened from `path` for an item.
     pub fn insert_file(&self, item: ItemId, path: &str, src: SharedSource) {
-        self.cache_file(item, path, src, None);
+        self.cache_file(item, path, src, None, format!("file:{path}"));
     }
 
     /// Cache a freshly replaced file, so resolving its RAW settings can reuse this open.
-    pub(crate) fn insert_reopened_file(&self, item: ItemId, path: &str, src: SharedSource, raw: Option<RawSettings>) {
-        self.cache_file(item, path, src, raw);
+    pub(crate) fn insert_reopened_file(&self, item: ItemId, path: &str, src: SharedSource, m: &MediaClip) {
+        let key = if m.interpret.composition.is_some() { media_key(m) } else { format!("file:{path}") };
+        self.cache_file(item, path, src, m.interpret.raw, key);
     }
 
     fn generation(&self, item: ItemId) -> u64 {
@@ -485,9 +487,9 @@ impl MediaPool {
         })
     }
 
-    fn cache_file(&self, item: ItemId, path: &str, src: SharedSource, reopened_for: Option<RawSettings>) {
+    fn cache_file(&self, item: ItemId, path: &str, src: SharedSource, reopened_for: Option<RawSettings>, key: String) {
         let (source, state, offline) = self.unsupported_as_slate(item, path, src);
-        self.replace(item, Some(CachedSource { key: format!("file:{path}"), source, reopened_for }), offline, Some(&state.bound));
+        self.replace(item, Some(CachedSource { key, source, reopened_for }), offline, Some(&state.bound));
     }
 
     /// Change what the pool holds for `item` from outside an open: its cached source (`None`
@@ -943,7 +945,9 @@ impl MediaPool {
 
     /// Open `file`, the file of media `m` (named `name`), as the pool reads it.
     fn open_media_file(&self, m: &MediaClip, file: &str, name: &str, services: &dyn Services) -> Result<SharedSource, MediaError> {
-        if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
+        if let Some(id) = m.interpret.composition {
+            crate::compositions::open(file, id, services)
+        } else if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
             open_image_sequence_with_rate(file, services, sequence_rate(m), name)
         } else {
             self.open_file(file, services)
@@ -962,6 +966,9 @@ impl MediaPool {
         services: &dyn Services,
         identify: Identify,
     ) -> Result<(SharedSource, FileRecord), MediaError> {
+        if let Some(id) = m.interpret.composition {
+            return crate::compositions::open_recorded(file, id, services);
+        }
         if m.info.kind == filmcraft_media::MediaKind::ImageSequence {
             // the first frame is decoded from the read the record is of, so the two describe the same bytes (#5863)
             let input = Input::open(file, services)?;
@@ -1029,9 +1036,13 @@ impl MediaPool {
         // read before the file opens, as [`Self::open_copy`] does
         let seen = self.generation_as_of(item, as_of);
         let file = self.follow_media(path).ok()?;
-        let reader = services.reader(&file)?.ok()?;
-        let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
-        let src = filmcraft_media::reader::open_reader_within(&file_name(&file), reader, &filmcraft_codecs::reader_openers(), &openers, 0).ok()?;
+        let src = if let Some(id) = m.interpret.composition {
+            crate::compositions::open(&file, id, services).ok()?
+        } else {
+            let reader = services.reader(&file)?.ok()?;
+            let openers = self.openers.read().unwrap_or_else(PoisonError::into_inner).clone();
+            filmcraft_media::reader::open_reader_within(&file_name(&file), reader, &filmcraft_codecs::reader_openers(), &openers, 0).ok()?
+        };
         let (source, state, _) = self.unsupported_as_slate(item, path, with_item_raw_settings(src, m, path));
         state.bound.store(seen, Ordering::Relaxed);
         Some(OwnCopy { source, state })

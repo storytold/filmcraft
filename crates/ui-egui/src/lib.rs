@@ -161,6 +161,9 @@ pub struct Playback {
     /// The audio clock's last reading and when (monotonic host s) it last moved: a device that stops
     /// consuming samples hands the clock back to the wall clock (see [`AUDIO_STALL_S`]).
     audio_seen: (u64, f64),
+    /// Confirmed audio interval available to interpolate the Program picture only.
+    #[cfg(not(target_arch = "wasm32"))]
+    program_audio_block: Tick,
     /// When playback lost its output (a failed open or a dead stream), when it is opened again
     /// (monotonic host s; 0 = not retrying). Pause/play proves a fresh stream works, so a stream the
     /// device keeps dropping is reopened on a timer (see [`AUDIO_RETRY_S`]).
@@ -242,6 +245,7 @@ pub struct FilmcraftApp {
     /// the bin each goes into: they are imported, a project into the current one, where a dropped
     /// file in the same or another batch opens; never saved.
     pub(crate) pending_import: Vec<(u64, filmcraft_project::BinId)>,
+    pub(crate) composition_picks: panels::compositions::Queue,
     /// While no project is open, the document epoch of the empty project the session holds in its place (at launch on
     /// Home, and after Close Project). New, Open, the demo or adding media to it opens a project. See
     /// [`FilmcraftApp::project_open`].
@@ -261,6 +265,8 @@ pub struct FilmcraftApp {
     pub(crate) file_panels: Option<craft::dialogs::service::FilePanels>,
     /// The menu bar the framework draws, rebuilt when the commands change.
     pub(crate) menu_bar: craft::ui::contract::Tracked<craft::menu::MenuBar>,
+    pub(crate) menu_inputs: Option<menu_model::MenuInputs>,
+    pub(crate) command_inputs: Option<menus::CommandInputs>,
     /// The native menu on platforms that have one.
     pub native_menu: Option<craft::menu::NativeMenu>,
     /// The intake of OS open requests, set by the web `start` (`None` by default).
@@ -328,6 +334,8 @@ pub struct FilmcraftApp {
     /// The UI pass each thumbnail texture was last used in: thumbnails beyond
     /// [`MAX_THUMB_TEXTURES`] are freed, least recently used first (#1682).
     thumb_used: HashMap<String, u64>,
+    /// Native bindings can still be referenced by meshes in the current paint.
+    retired_tiles: Vec<(eframe::egui_wgpu::RenderState, egui::TextureId)>,
     /// Why the control server is not serving although `--control` was given (a malformed
     /// `FILMCRAFT_CONTROL_TOKEN`, a port that cannot be bound): shown whenever the status bar is
     /// idle (#3436). It is also in `filmcraft.log`; `None` when the server is running.
@@ -411,6 +419,7 @@ pub struct FilmcraftApp {
     pub(crate) monitor_asked: HashMap<String, std::collections::VecDeque<FrameKey>>,
     /// The frame whose picture the Program monitor drew last: the frame due, or its stand-in.
     pub(crate) program_shown: Option<FrameKey>,
+    pub(crate) monitor_stats: perf::MonitorStats,
     /// A panic in the UI pass, shown in an error window until dismissed.
     pub ui_error: Option<String>,
     /// The window runs in a fallback graphics mode (set by the desktop host): a notice with a
@@ -448,6 +457,10 @@ pub struct FilmcraftApp {
     /// That write failed. It is tried again at the next change and when the app closes, not in every frame.
     timeline_setup_unsaved: bool,
     pub fps: f32,
+    #[cfg(any(windows, target_os = "linux"))]
+    presentation: app::presentation::Presentation,
+    #[cfg(not(target_arch = "wasm32"))]
+    docked: app::docked::Docked,
     last_time: f64,
     pub tl: panels::timeline::TlState,
     /// The audio meters' levels per strip.
@@ -475,7 +488,18 @@ pub struct FilmcraftApp {
     pub workspaces: craft::behavior::dock::WorkspaceSet<PanelKind>,
 }
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
+pub mod link;
+#[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
+mod linked_preview;
+#[cfg(not(target_arch = "wasm32"))]
+mod program_worker;
 pub struct GpuState {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) worker: Option<program_worker::Worker>,
+    pub(crate) tiles: HashMap<String, (FrameKey, egui::TextureId, egui::Vec2)>,
+    #[cfg(all(not(target_arch = "wasm32"), feature = "linked-preview"))]
+    pub(crate) link: linked_preview::Preview,
     pub render_state: eframe::egui_wgpu::RenderState,
     pub compositor: filmcraft_gpu::GpuCompositor,
     pub texture: Option<egui::TextureId>,
@@ -483,6 +507,9 @@ pub struct GpuState {
     pub size: (u32, u32),
     /// Composite time of the last frame (ms).
     pub last_ms: f32,
+    /// The actual view retained by the native egui binding. A different
+    /// picture can reuse the same view. A resized target needs a new binding.
+    pub(crate) bound_view: Option<eframe::wgpu::TextureView>,
     /// Set by the device's uncaptured-error handler: the GPU path failed (validation, lost
     /// device, out of memory). The app then drops it and composites on the CPU.
     pub broken: std::sync::Arc<std::sync::atomic::AtomicBool>,

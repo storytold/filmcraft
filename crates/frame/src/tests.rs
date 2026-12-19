@@ -613,18 +613,39 @@ fn a_yuv8_picture_with_short_planes_converts_without_panicking() {
     assert!((4..8).all(|y| row(y).iter().all(|v| *v == 0.0)), "rows without luma are transparent");
 }
 
+#[derive(Debug)]
+struct Lost;
+impl Nv12Surface for Lost {
+    fn textures(&self) -> &dyn std::any::Any {
+        &()
+    }
+    fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
+        Err("device lost".into())
+    }
+}
+
+#[test]
+fn resident_nv12_shares_views_without_sharing_cpu_recovery() {
+    let owner: Arc<dyn Nv12Surface> = Arc::new(Lost);
+    let frame = VideoFrame { data: PixelData::Nv12(owner.clone()), ..VideoFrame::transparent_f32(2, 2) };
+    let failed = frame.clone().with_cpu_recovery(|_| Err("decode cancelled".into()));
+    let retry = frame.with_cpu_recovery(|_| {
+        Ok(VideoFrame {
+            data: PixelData::Yuv8 { planes: [Arc::new(vec![235; 4]), Arc::new(vec![128]), Arc::new(vec![128])], chroma: Chroma::C420, alpha: None },
+            color: ColorInfo::REC709,
+            ..VideoFrame::transparent_f32(2, 2)
+        })
+    });
+    for request in [&failed, &retry] {
+        let PixelData::Nv12(surface) = &request.data else { unreachable!() };
+        assert!(Arc::ptr_eq(surface.texture_owner().unwrap_or(surface), &owner));
+    }
+    assert!(failed.cpu_pixels().is_err());
+    assert!(retry.cpu_pixels().is_ok(), "an earlier failure must not poison another plan");
+}
+
 #[test]
 fn device_picture_with_a_whole_frame_crop_stays_on_the_device() {
-    #[derive(Debug)]
-    struct Lost;
-    impl Nv12Surface for Lost {
-        fn textures(&self) -> &dyn std::any::Any {
-            &()
-        }
-        fn download(&self) -> Result<[Arc<Vec<u8>>; 3], String> {
-            Err("device lost".into())
-        }
-    }
     let f = VideoFrame { data: PixelData::Nv12(Arc::new(Lost)), ..VideoFrame::transparent_f32(6, 4) };
     // an empty or full region needs no pixels, so a failed download cannot blank the picture
     for r in [Region { x: 0, y: 0, w: 0, h: 2 }, Region { x: 0, y: 0, w: 6, h: 4 }] {

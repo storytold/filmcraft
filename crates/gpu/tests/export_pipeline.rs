@@ -27,6 +27,10 @@ impl FrameRenderer for GpuFrameRenderer {
         self.0.render(project, seq, t, opts, sources)
     }
 
+    fn supports_rgba8_placement(&self) -> bool {
+        true
+    }
+
     fn caps(&self) -> filmcraft_render::plan::DeviceCaps {
         self.0.caps()
     }
@@ -40,6 +44,30 @@ impl FrameRenderer for GpuFrameRenderer {
         sources: &dyn filmcraft_render::SourceProvider,
     ) -> Option<(usize, usize, Vec<u8>)> {
         self.0.render_rgba8(project, seq, t, opts, sources)
+    }
+
+    fn supports_yuv420(&self) -> bool {
+        true
+    }
+
+    fn render_yuv420(
+        &mut self,
+        layout: filmcraft_export::Yuv420Layout,
+        project: &filmcraft_project::Project,
+        seq: filmcraft_project::ItemId,
+        t: filmcraft_time::Tick,
+        opts: filmcraft_render::RenderOptions,
+        sources: &dyn filmcraft_render::SourceProvider,
+    ) -> Option<(usize, usize, filmcraft_export::Yuv420Frame)> {
+        match layout {
+            filmcraft_export::Yuv420Layout::I420 => {
+                self.0.render_i420(project, seq, t, opts, sources).map(|(w, h, data)| (w, h, filmcraft_export::Yuv420Frame::I420(data)))
+            }
+            filmcraft_export::Yuv420Layout::Nv12 => self
+                .0
+                .render_nv12_mapped(project, seq, t, opts, sources)
+                .map(|(w, h, stride, bytes)| (w, h, filmcraft_export::Yuv420Frame::Nv12 { stride, bytes: Box::new(bytes) })),
+        }
     }
 }
 
@@ -249,7 +277,22 @@ fn gpu_export_matches_cpu_and_counts() {
     let sizes = [(320u32, 180u32), (17, 13), (1, 1), (257, 129)];
     for (i, size) in sizes.into_iter().enumerate() {
         export_png(base, "cpu", GpuRendering::Off, size);
+        let counters = || filmcraft_gpu::export_renderer::timing::counters().into_iter().collect::<std::collections::BTreeMap<_, _>>();
+        let before = counters();
         export_png(base, "gpu", GpuRendering::Auto, size);
+        let after = counters();
+        let delta = |k: &str| after[k] - before[k];
+        // The exporter can clamp small requests (e.g. 1x1). Count the pixels
+        // actually exported, independent of the requested sequence size.
+        let frame = image::load_from_memory(&png(base, "cpu", "img000.png")).unwrap();
+        let row = u64::from(frame.width()) * 4;
+        let rows = u64::from(frame.height()) * 2;
+        assert!(after["programBuilds"] > 0 && after["renderers"] > after["programBuilds"], "workers must share the compositor programs");
+        assert_eq!(delta("programBuilds"), 0, "resizing or starting a new export must not recompile the compositor");
+        assert_eq!(delta("readbacks"), 2);
+        assert_eq!(delta("readbackBytes"), row * rows, "exclude alignment padding");
+        assert_eq!(delta("readbackPaddingBytes"), (row.next_multiple_of(256) - row) * rows);
+        assert!(delta("uploadedBytes") > 0 && delta("planeUploads") > 0);
         for f in ["000", "001"] {
             assert_parity(&png(base, "cpu", &format!("img{f}.png")), &png(base, "gpu", &format!("img{f}.png")), &format!("{:?} frame {f}", size));
         }

@@ -1,0 +1,122 @@
+use super::*;
+use crate::media_test_util::tmp_dir;
+use filmcraft_geom::Vec2;
+use filmcraft_media::{Generator, generators::GeneratorSource};
+use filmcraft_project::{ItemId, ParamValue, SequenceSettings, TrackKind};
+use filmcraft_time::TimeRange;
+use std::sync::Arc;
+
+// Synthetic saved revisions. Both compositions intentionally share a display
+// name. A save deletes the first and changes the second without changing its ID.
+fn entries(path: &Path) -> Result<Vec<Entry>, String> {
+    let saved = std::fs::read(path).map_err(|e| e.to_string())? == b"saved";
+    let entry = |id, width| Entry {
+        id,
+        name: "Lower third".into(),
+        folder: format!("Group {id}"),
+        width,
+        height: 90,
+        duration: Tick::from_seconds_f64(3.0),
+        frame_rate: FrameRate::FPS_24,
+        root: id == 41,
+    };
+    Ok(if saved { vec![entry(42, 480)] } else { vec![entry(41, 160), entry(42, 320), entry(43, 320)] })
+}
+
+fn source(path: &Path, id: u64) -> Result<SharedSource, String> {
+    let e = entries(path)?.into_iter().find(|e| e.id == id).ok_or("missing composition")?;
+    Ok(Arc::new(GeneratorSource::new(Generator::TransparentVideo, e.width, e.height, e.frame_rate, e.duration)))
+}
+
+fn width(s: &Session, item: ItemId) -> u32 {
+    let src = s.media.full_res_source(&s.project, item, &*s.services).unwrap();
+    src.info().video.as_ref().unwrap().width
+}
+
+#[test]
+fn shared_project_keeps_composition_identity_through_replace_undo_reopen_and_refresh() {
+    register(entries, source, |_, ids| if ids.contains(&43) { Err("cannot render a template".into()) } else { Ok(()) }).unwrap();
+    let dir = tmp_dir("composition");
+    let file = dir.join("titles.ecproj");
+    let path = file.to_str().unwrap();
+    std::fs::write(&file, b"first").unwrap();
+    let mut s = Session::default();
+    let list = s.execute(LIST, json!({"path": path})).unwrap();
+    let rows = &list["compositions"];
+    assert_eq!(rows[0]["name"], rows[1]["name"]);
+    assert_ne!(rows[0]["folder"], rows[1]["folder"]);
+    let before = s.project.items.len();
+    assert!(s.execute(IMPORT, json!({"path": path, "compositions": [41, 999]})).is_err());
+    assert!(s.execute(IMPORT, json!({"path": path, "compositions": [41, 43]})).is_err());
+    assert_eq!(s.project.items.len(), before, "invalid batch cannot leave a partial import");
+    let result = s.execute(IMPORT, json!({"path": path, "compositions": [41, 42]})).unwrap();
+    let a = ItemId(result["items"][0].as_u64().unwrap());
+    let b = ItemId(result["items"][1].as_u64().unwrap());
+    assert_ne!(width(&s, a), width(&s, b));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(s.project.item(a).is_none() && s.project.item(b).is_none());
+    s.execute("edit.redo", json!({})).unwrap();
+
+    let p = Arc::make_mut(&mut s.project);
+    let proxy = dir.join("preview.mov");
+    std::fs::write(&proxy, b"proxy").unwrap();
+    let m = p.item_mut(a).unwrap().as_media_mut().unwrap();
+    m.attach_proxy(MediaRef::File { path: proxy.to_string_lossy().into_owned() }, m.last_read.clone());
+    let proxy_job = crate::proxies::JobOutput {
+        item: a,
+        composition: m.interpret.composition,
+        path: proxy.to_string_lossy().into_owned(),
+        duration: m.info.duration,
+        origin: m.last_read.clone().unwrap(),
+        reads_opened: 0,
+    };
+    let started = [(a, path.to_string(), m.info.duration)];
+    assert!(crate::proxies::unchanged_since_start(p, &proxy_job, &started));
+    let seq = p.new_sequence("Test", SequenceSettings::default(), 1, 1, None);
+    let rate = FrameRate::FPS_24;
+    let range = TimeRange::new(rate.tick_of(4), rate.tick_of(18));
+    let mut clip = p.make_track_item(a, TrackKind::Video, rate.tick_of(7), range, rate).unwrap();
+    let spot = Vec2::new(30.0, 20.0);
+    clip.effect_mut("motion").unwrap().param_mut("anchor").unwrap().value = ParamValue::Vec2(spot);
+    let trims = (clip.id, clip.item, clip.start, clip.duration, clip.source_in);
+    p.sequence_mut(seq).unwrap().video_tracks[0].items.push(clip);
+    let anchor = |s: &Session| {
+        let c = &s.project.sequence(seq).unwrap().video_tracks[0].items[0];
+        assert_eq!((c.id, c.item, c.start, c.duration, c.source_in), trims);
+        c.effect("motion").unwrap().param("anchor").unwrap().value.as_vec2().unwrap()
+    };
+    let original = width(&s, a);
+    let original_key = s.media.picture_key(&s.project, a);
+    s.execute("media.replaceFootage", json!({"item":a.0,"path":path,"composition":42})).unwrap();
+    assert!(s.project.item(a).unwrap().as_media().unwrap().proxy.is_none());
+    assert!(!crate::proxies::unchanged_since_start(&s.project, &proxy_job, &started), "late proxy belongs to the old composition");
+    assert_eq!(width(&s, a), width(&s, b));
+    assert_ne!(original_key, s.media.picture_key(&s.project, a));
+    assert_eq!(anchor(&s), Vec2::new(spot.x * 2.0, spot.y));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(anchor(&s), spot);
+    assert!(s.project.item(a).unwrap().as_media().unwrap().proxy.is_some());
+    assert_eq!(width(&s, a), original, "the same path must reopen the previous composition");
+
+    let project = dir.join("cut.fcproj");
+    s.execute("file.save", json!({"path": project})).unwrap();
+    let mut reopened = Session::default();
+    reopened.execute("file.open", json!({"path":project})).unwrap();
+    assert_eq!(width(&reopened, a), original);
+    let other = width(&reopened, b);
+    reopened.execute("media.refreshChanged", json!({})).unwrap();
+    // Both revisions have the same byte count. Give the save a new stamp
+    // explicitly so this case also works on coarse timestamp filesystems.
+    let modified = file.metadata().unwrap().modified().unwrap();
+    std::fs::write(&file, b"saved").unwrap();
+    std::fs::File::options().write(true).open(&file).unwrap().set_modified(modified + std::time::Duration::from_secs(10)).unwrap();
+    reopened.execute("media.refreshChanged", json!({})).unwrap();
+    assert!(reopened.media.cached(a).is_none() && reopened.media.cached(b).is_none());
+    assert_ne!(width(&reopened, b), other, "a missing sibling cannot suppress refresh");
+    let missing = reopened.execute("media.findMissing", json!({})).unwrap();
+    assert_eq!(missing["missing"].as_array().unwrap().len(), 1);
+    assert_eq!(missing["missing"][0]["item"], a.0);
+    assert_eq!(missing["missing"][0]["composition"], 41);
+    assert!(reopened.media.full_res_source(&reopened.project, a, &*reopened.services).unwrap().is_offline_slate());
+    let _ = std::fs::remove_dir_all(dir);
+}
