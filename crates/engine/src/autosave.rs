@@ -272,6 +272,48 @@ impl std::ops::DerefMut for Integrations {
 #[serde(rename_all = "camelCase", default)]
 pub struct GuidePrefs {
     pub templates: Vec<GuideTemplate>,
+    /// View ▸ Safe Zones: the switch of each monitor, the chosen layout and the strength of the fill.
+    #[serde(deserialize_with = "lenient_safe_zone")]
+    pub safe_zone: SafeZonePrefs,
+}
+
+/// Read the safe zone section on its own: when it does not fit (a hand-edited file), only this
+/// section goes back to its defaults, never the whole preferences file.
+fn lenient_safe_zone<'de, D: serde::Deserializer<'de>>(d: D) -> Result<SafeZonePrefs, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or_else(|e| {
+        log::warn!("preferences: the safe zone section does not fit ({:?}), using its defaults", e.classify());
+        SafeZonePrefs::default()
+    }))
+}
+
+/// View ▸ Safe Zones ([`crate::safe_zones`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SafeZonePrefs {
+    /// Whether the Program monitor shows the overlay.
+    pub program: bool,
+    /// Whether the Source monitor shows the overlay.
+    pub source: bool,
+    /// The id of the chosen layout.
+    pub layout: String,
+    /// How strong the fill of a covered area is, in percent (10 to 100).
+    pub strength: u32,
+}
+
+impl Default for SafeZonePrefs {
+    fn default() -> Self {
+        Self { program: false, source: false, layout: crate::safe_zones::BUILT_IN_ID.into(), strength: 50 }
+    }
+}
+
+impl SafeZonePrefs {
+    fn clamp(&mut self) {
+        self.strength = self.strength.clamp(*crate::safe_zones::STRENGTH.start(), *crate::safe_zones::STRENGTH.end());
+        if !crate::safe_zones::is_layout_id(&self.layout) {
+            self.layout = crate::safe_zones::BUILT_IN_ID.into();
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -464,6 +506,7 @@ impl Preferences {
         self.playback.postroll_seconds = secs(self.playback.postroll_seconds);
         self.trim.large_trim_offset = self.trim.large_trim_offset.clamp(1, 1000);
         self.labels.sanitize_labels();
+        self.guides.safe_zone.clamp();
         self.appearance.sync_color_theme();
         self.version = settings::PREFS_VERSION;
     }

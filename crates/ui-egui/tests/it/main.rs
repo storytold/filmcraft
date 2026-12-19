@@ -65,6 +65,7 @@ mod playhead_step_ui;
 mod preview_resolution_ui;
 mod project_panel_ui;
 mod remix_ui;
+mod safe_zones_ui;
 mod script_ui;
 mod scripted;
 mod scrub_stop_ui;

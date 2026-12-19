@@ -58,6 +58,45 @@ fn view_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, key: &str, 
     }
 }
 
+/// A row of the settings menu that runs an action: it has no check mark, so a screen reader does not read it as
+/// a check box that is off.
+fn action_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which, (key, label, keep_open): (&str, &str, bool), command: &str, params: serde_json::Value) {
+    let prefix = monitor_view::prefix(which);
+    if MenuItem::new(label.to_string()).keep_open(keep_open).automation_key(format!("{prefix}.settings.{key}")).show(ui).ran
+        && let Err(error) = crate::menus::invoke(app, ui.ctx(), command, params)
+    {
+        app.ui.status = error;
+    }
+}
+
+/// The Safe Zones submenu: show, next, one checked row per layout, the strength of the fill, reload.
+fn safe_zone_rows(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
+    let prefix = monitor_view::prefix(which);
+    let on = crate::panels::safe_zones::is_on(app, which);
+    let prefs = app.session.prefs.guides.safe_zone.clone();
+    let layouts: Vec<(String, String)> = app.session.safe_zones.layouts().map(|l| (l.id.clone(), crate::panels::safe_zones::name(l))).collect();
+    // keyed as its rows are, so the control channel opens the submenu by its name
+    Menu::submenu_row_keyed(ui, tl!("Safe Zones"), format!("{prefix}.settings.safeZone"), true, None, |ui, _| {
+        let item = SettingsItem { key: "safeZone.show", label: tl!("Show Safe Zones"), checked: on, toggle: true };
+        menu_command(app, ui, which, item, "view.safeZone", json!({"monitor": prefix}));
+        action_row(app, ui, which, ("safeZone.next", tl!("Next Safe Zone Layout"), true), "view.safeZone.next", json!({"monitor": prefix}));
+        Divider::horizontal().show(ui);
+        for (id, name) in &layouts {
+            let key = format!("safeZone.choose.{id}");
+            let item = SettingsItem { key: &key, label: name, checked: *id == prefs.layout, toggle: false };
+            menu_command(app, ui, which, item, "view.safeZone.choose", json!({"monitor": prefix, "layout": id}));
+        }
+        Divider::horizontal().show(ui);
+        for (key, label, percent) in [("light", tl!("Light Fill"), 25), ("medium", tl!("Medium Fill"), 50), ("strong", tl!("Strong Fill"), 75)] {
+            let key = format!("safeZone.strength.{key}");
+            let item = SettingsItem { key: &key, label, checked: prefs.strength == percent, toggle: false };
+            menu_command(app, ui, which, item, "view.safeZone.strength", json!({"percent": percent}));
+        }
+        Divider::horizontal().show(ui);
+        action_row(app, ui, which, ("safeZone.reload", tl!("Reload Safe Zone Files"), false), "view.safeZone.reload", json!({}));
+    });
+}
+
 fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
     let prefix = monitor_view::prefix(which);
     let view = monitor_view::view(app, which).clone();
@@ -158,6 +197,7 @@ fn settings(app: &mut FilmcraftApp, ui: &mut egui::Ui, which: Which) {
         view_row(app, ui, which, "transparencyGrid", tl!("Transparency Grid"), view.transparency_grid, true);
         Divider::horizontal().show(ui);
         view_row(app, ui, which, "safeMargins", tl!("Safe Margins"), view.safe_margins, true);
+        safe_zone_rows(app, ui, which);
         view_row(app, ui, which, "showTransportControls", tl!("Show Transport Controls"), view.show_transport, true);
         Divider::horizontal().show(ui);
         if which == Which::Program {

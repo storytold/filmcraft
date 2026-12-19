@@ -676,6 +676,9 @@ pub fn validate(key: &str, v: &Value) -> std::result::Result<(), String> {
         }
         return Ok(());
     }
+    if let Some(leaf) = key.strip_prefix("guides.safeZone.") {
+        return crate::safe_zones::validate_pref(key, leaf, v);
+    }
     let kind = match field(key) {
         Some(f) => f.kind,
         None if is_unit_key(key) => Kind::Choice(DURATION_UNITS),
