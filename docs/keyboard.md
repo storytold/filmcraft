@@ -102,7 +102,7 @@ Tests: `crates/engine/src/marker_color_commands.rs` and
 | Search panel: Open in Source Monitor (⇧O) | No separate Search panel; Open Search (⇧⌘F) focuses the Project panel search. |
 | Effect Controls: Remove Selected Effect (Delete), Loop During Audio-Only Playback (⌘L) | Effect Controls has no effect selection state and no audio-only playback mode; effects are removed from their context menu or `effects.remove`. |
 | Effects panel: New Custom Bin (⌘/), Delete Custom Item (Delete) | The Effects panel has no custom bins (effect presets live in the Presets bin). |
-| Media Browser: Select Directory List / Select Media List (⇧← / ⇧→) | These Premiere shortcuts are unassigned. The folder tree and media list each take one Tab stop. Use the arrow keys to move the selection. Shift+O opens the selected media in the Source monitor and imports it if needed. |
+| Media Browser: Select Directory List / Select Media List (⇧← / ⇧→) | These Premiere shortcuts are unassigned. The folder tree and media list each take one Tab stop. Use the arrow keys to move the selection. Shift+O opens the selected media in the Source monitor and imports it if needed. To reopen the selected file, use Shift+8 to return to the Media Browser, then press Shift+O again. |
 | Project panel: Delete Selection with Options (⌘Delete) | Needs the "delete instances in sequences" dialog; plain Clear (Backspace) deletes. |
 | Project panel: Next/Previous Column Field, Next/Previous Row Field (Tab, ⇧Tab, Return, ⇧Return) | The list view has no inline-editable metadata cells. |
 | Text panel: Edit Segment (Return) | No inline transcript text editing (corrections go through `transcript.set`). |
