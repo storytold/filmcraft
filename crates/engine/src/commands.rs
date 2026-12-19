@@ -217,6 +217,13 @@ fn has_clipboard(s: &Session) -> std::result::Result<(), String> {
     has_seq(s)?;
     if s.state.clipboard.is_empty() && s.state.caption_clipboard.is_empty() { Err("clipboard is empty".into()) } else { Ok(()) }
 }
+/// Paste: copied clips, or copied effects and clips to put them on.
+fn has_paste(s: &Session) -> std::result::Result<(), String> {
+    if s.state.effect_clipboard.is_some() {
+        return crate::effect_clipboard::has_effects(s).and_then(|()| has_selection(s).map_err(|_| "select the clips to paste the effect on".into()));
+    }
+    has_clipboard(s)
+}
 
 /// The ids a caller named under `many` (a list) or `one` (a single id), when the command documents
 /// that key as ids (`"clips":[id]`, `"item":id`); `None` when it named none.
@@ -2298,7 +2305,10 @@ fn build() -> Vec<CommandSpec> {
             copy_selection(s);
             Ok(json!({"copied": s.state.clipboard.len()}))
         }),
-        cmd!("edit.paste", "Paste", ["Edit"], Some("Cmd+V"), "{}", has_clipboard, |s, _| paste(s, false)),
+        cmd!("edit.paste", "Paste", ["Edit"], Some("Cmd+V"), "{}", has_paste, |s, _| {
+            // effects copied in Effect Controls go on the selected clips
+            if s.state.effect_clipboard.is_some() { crate::effect_clipboard::paste(s, &json!({})) } else { paste(s, false) }
+        }),
         cmd!("edit.pasteInsert", "Paste Insert", ["Edit"], Some("Cmd+Shift+V"), "{}", has_clipboard, |s, _| paste(s, true)),
         cmd!(
             "edit.clear",
@@ -3934,32 +3944,34 @@ fn build() -> Vec<CommandSpec> {
             })?;
             Ok(json!({"applied": applied}))
         }),
-        cmd!("effects.remove", "Remove Effect", [], None, r#"{"clip":id,"index":n}"#, has_seq, |s, p| {
-            let c = clip_p(p, "clip").ok_or_else(|| bad("effects.remove", "need `clip`"))?;
-            let idx = u64_p(p, "index").ok_or_else(|| bad("effects.remove", "need `index`"))? as usize;
-            // the selected effect: where it is, and its selection once the effect at `idx` is gone
-            let effects = s.active_sequence().and_then(|q| q.find_item(c)).map(|(_, it)| it.effects.clone()).unwrap_or_default();
-            let sel = s.state.selected_effect.clone().filter(|e| e.clip == c).and_then(|e| e.index(&effects));
-            let after = sel.filter(|i| *i != idx).and_then(|i| {
-                let mut rest = effects;
-                if idx < rest.len() {
-                    rest.remove(idx);
+        cmd!("effects.remove", "Remove Effect", [], None, r#"{"clip":id,"index":n}|{"items":[{"clip":id,"index":n}]}"#, has_seq, |s, p| {
+            let mut to_remove: std::collections::BTreeMap<ClipId, Vec<usize>> = std::collections::BTreeMap::new();
+            if let Some(items_v) = p.get("items") {
+                let items = items_v.as_array().ok_or_else(|| bad("effects.remove", "`items` must be a list of `{clip, index}`"))?;
+                if items.is_empty() {
+                    return Err(bad("effects.remove", "need at least one effect to remove"));
                 }
-                crate::EffectSel::of(c, &rest, if i > idx { i - 1 } else { i })
-            });
-            s.edit_sequence("Remove Effect", |q, _, _| {
-                let (_, it) = q.find_item_mut(c).ok_or(filmcraft_edit::EditError::NoItem(c))?;
-                if it.effects.get(idx).and_then(|e| e.def()).is_some_and(|d| d.intrinsic) {
-                    return Err(EngineError::Other("intrinsic effects cannot be removed".into()));
+                for item in items {
+                    let c = clip_p(item, "clip").ok_or_else(|| bad("effects.remove", "each item needs `clip` and `index`"))?;
+                    let idx = item
+                        .get("index")
+                        .or_else(|| item.get("effect"))
+                        .and_then(Value::as_u64)
+                        .and_then(|i| usize::try_from(i).ok())
+                        .ok_or_else(|| bad("effects.remove", "each item needs `clip` and `index`"))?;
+                    let entry = to_remove.entry(c).or_default();
+                    if !entry.contains(&idx) {
+                        entry.push(idx);
+                    }
                 }
-                if idx < it.effects.len() {
-                    it.effects.remove(idx);
-                }
-                Ok(())
-            })?;
-            if sel.is_some() {
-                s.state.selected_effect = after;
+            } else {
+                let c = clip_p(p, "clip").ok_or_else(|| bad("effects.remove", "need `clip`"))?;
+                let idx = u64_p(p, "index").ok_or_else(|| bad("effects.remove", "need `index`"))? as usize;
+                to_remove.entry(c).or_default().push(idx);
             }
+            let count: usize = to_remove.values().map(Vec::len).sum();
+            let label = if count == 1 { "Remove Effect" } else { "Remove Effects" };
+            crate::effect_clipboard::remove_effects(s, label, &to_remove)?;
             Ok(Value::Null)
         }),
         CommandSpec {
@@ -4540,6 +4552,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::multicam::commands());
     v.extend(crate::essential_sound::commands());
     v.extend(crate::color::commands());
+    v.extend(crate::effect_clipboard::commands());
     v.extend(crate::raw_settings::commands());
     v.extend(crate::graphics::commands());
     v.extend(crate::graphic_templates::commands());
@@ -4993,6 +5006,7 @@ fn set_clipboard(st: &mut crate::EditorState, (clips, markers): Clipboard) {
     st.clipboard_markers = markers;
     st.clipboard_transitions.clear();
     st.caption_clipboard.clear();
+    st.effect_clipboard = None;
     st.clipboard_copies += 1;
     st.attribute_choice = None;
 }
@@ -5385,24 +5399,65 @@ fn transition_ids_p(v: &Value) -> Option<Vec<TransitionId>> {
     }
 }
 
-/// `effects.select`: the effect selected in Effect Controls (`effect`: index, or the id of the
-/// clip's first effect of that kind). It replaces the mask selection.
+/// `effects.select`: the effect(s) selected in Effect Controls (`effect`: index, or the id of the
+/// clip's first effect of that kind; `toggle` for Cmd/Ctrl-click, `add` to append, or `items` for a
+/// multi-selection with optional `anchor`). Replaces the mask selection.
 fn select_effect(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "effects.select";
     if bool_p(p, "none") == Some(true) {
-        s.state.selected_effect = None;
+        s.state.clear_effect_selection();
         return Ok(Value::Null);
     }
-    let clip = clip_p(p, "clip").ok_or_else(|| bad(CMD, "need `clip` (or `none`)"))?;
+    let resolve = |q: &filmcraft_project::Sequence, obj: &Value| -> Result<crate::EffectSel> {
+        let clip = clip_p(obj, "clip").ok_or_else(|| bad(CMD, "need `clip` (or `none`)"))?;
+        let (_, it) = q.find_item(clip).ok_or_else(|| bad(CMD, "no such clip"))?;
+        let effect = match obj.get("effect") {
+            Some(Value::Number(n)) => n.as_u64().and_then(|i| usize::try_from(i).ok()).filter(|i| *i < it.effects.len()),
+            Some(Value::String(id)) => it.effects.iter().position(|e| &e.effect == id),
+            _ => None,
+        }
+        .ok_or_else(|| bad(CMD, "no such effect on clip"))?;
+        crate::EffectSel::of(clip, &it.effects, effect).ok_or_else(|| bad(CMD, "no such effect on clip"))
+    };
     let q = s.active_sequence().ok_or(EngineError::NoSequence)?;
-    let (_, it) = q.find_item(clip).ok_or_else(|| bad(CMD, "no such clip"))?;
-    let effect = match p.get("effect") {
-        Some(Value::Number(n)) => n.as_u64().and_then(|i| usize::try_from(i).ok()).filter(|i| *i < it.effects.len()),
-        Some(Value::String(id)) => it.effects.iter().position(|e| &e.effect == id),
-        _ => None,
+    if let Some(items) = p.get("items").and_then(Value::as_array) {
+        let mut list = Vec::new();
+        for item in items {
+            let sel = resolve(q, item)?;
+            if !list.contains(&sel) {
+                list.push(sel);
+            }
+        }
+        let anchor = p.get("anchor").map(|a| resolve(q, a)).transpose()?.filter(|a| list.contains(a));
+        s.state.selected_effect = anchor.or_else(|| list.first().cloned());
+        s.state.selected_effects = list;
+        s.state.selected_mask = None;
+        return Ok(Value::Null);
     }
-    .ok_or_else(|| bad(CMD, "no such effect on clip"))?;
-    s.state.selected_effect = crate::EffectSel::of(clip, &it.effects, effect);
+    let sel = resolve(q, p)?;
+    if bool_p(p, "toggle") == Some(true) {
+        let mut list = s.state.effect_selection();
+        if let Some(pos) = list.iter().position(|x| x == &sel) {
+            list.remove(pos);
+            if s.state.selected_effect.as_ref() == Some(&sel) {
+                s.state.selected_effect = list.last().cloned();
+            }
+        } else {
+            list.push(sel.clone());
+            s.state.selected_effect = Some(sel);
+        }
+        s.state.selected_effects = list;
+    } else if bool_p(p, "add") == Some(true) {
+        let mut list = s.state.effect_selection();
+        if !list.contains(&sel) {
+            list.push(sel.clone());
+        }
+        s.state.selected_effect = Some(sel);
+        s.state.selected_effects = list;
+    } else {
+        s.state.selected_effect = Some(sel.clone());
+        s.state.selected_effects = vec![sel];
+    }
     s.state.selected_mask = None;
     Ok(Value::Null)
 }

@@ -8,7 +8,7 @@ use egui::Rect;
 use egui::vec2;
 use filmcraft_project::{ClipId, EffectInstance, ParamDef, ParamValue, TrackItem, TrackKind};
 use filmcraft_time::Tick;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::FilmcraftApp;
 use crate::state::KeyframeRef;
@@ -177,6 +177,84 @@ fn drop_effect(app: &mut FilmcraftApp, effect: &str, clips: &[(ClipId, TrackItem
     if let Err(e) = result {
         app.ui.status = e.to_string();
     }
+}
+
+/// Visual row order of effects displayed in Effect Controls: fixed/intrinsic effects first, then
+/// added effects, for each shown clip in order.
+pub(super) fn visual_effect_order(clips: &[(ClipId, TrackItem, TrackKind)]) -> Vec<(ClipId, usize)> {
+    let mut rows = Vec::new();
+    for (clip, it, _) in clips {
+        let mut order: Vec<usize> = (0..it.effects.len()).filter(|&i| it.effects[i].def().is_some()).collect();
+        order.sort_by_key(|i| !it.effects[*i].def().is_some_and(|d| d.intrinsic));
+        for idx in order {
+            rows.push((*clip, idx));
+        }
+    }
+    rows
+}
+
+/// Selected `(clip, effect index)` pairs among `shown` clips, in visual display order.
+pub(crate) fn selected_effect_items(app: &FilmcraftApp, shown: &[(ClipId, TrackItem, TrackKind)]) -> Vec<(ClipId, usize)> {
+    visual_effect_order(shown)
+        .into_iter()
+        .filter(|&(clip, idx)| shown.iter().find(|(c, ..)| *c == clip).is_some_and(|(_, it, _)| app.session.state.is_effect_selected(clip, &it.effects, idx)))
+        .collect()
+}
+
+/// Build the `effects.select` payload for clicking an effect header (plain, Cmd/Ctrl-toggle, or Shift-range).
+pub(super) fn select_effect_click(
+    app: &FilmcraftApp,
+    clips: &[(ClipId, TrackItem, TrackKind)],
+    visual_rows: &[(ClipId, usize)],
+    selected_rows: &[(ClipId, usize)],
+    clip: ClipId,
+    idx: usize,
+    mods: egui::Modifiers,
+) -> Value {
+    if mods.shift {
+        let anchor = app.session.state.selected_effect.as_ref().and_then(|a| {
+            let (_, a_it, _) = clips.iter().find(|(c, ..)| *c == a.clip)?;
+            Some((a.clip, a.index(&a_it.effects)?))
+        });
+        if let Some(anchor) = anchor
+            && let Some(a_pos) = visual_rows.iter().position(|x| *x == anchor)
+            && let Some(c_pos) = visual_rows.iter().position(|x| *x == (clip, idx))
+        {
+            let (lo, hi) = if a_pos <= c_pos { (a_pos, c_pos) } else { (c_pos, a_pos) };
+            let items: Vec<Value> = visual_rows[lo..=hi].iter().map(|&(c, i)| json!({"clip": c.0, "effect": i})).collect();
+            return json!({"items": items, "anchor": {"clip": anchor.0.0, "effect": anchor.1}});
+        }
+        return json!({"clip": clip.0, "effect": idx});
+    }
+    if mods.command && !selected_rows.is_empty() {
+        return json!({"clip": clip.0, "effect": idx, "toggle": true});
+    }
+    json!({"clip": clip.0, "effect": idx})
+}
+
+/// Edit ▸ Cut / Copy with Effect Controls focused act on the effect(s) selected there, as in
+/// Premiere, never on the Timeline clip. With none selected they do nothing and say so. Paste needs
+/// no routing: `edit.paste` puts copied effects on the selected clips wherever focus is. Calls with
+/// parameters (agents naming their targets) are left alone, and so is a panel showing a transition.
+pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if app.ui.focused != crate::dock::PanelKind::EffectControls || !matches!(id, "edit.cut" | "edit.copy") || !params.as_object().is_none_or(|m| m.is_empty()) {
+        return None;
+    }
+    let shown = selected_clips(app);
+    if shown.is_empty() && crate::panels::transition_controls::selected(app).is_some() {
+        return None;
+    }
+    let items: Vec<Value> = selected_effect_items(app, &shown).into_iter().map(|(c, i)| json!({"clip": c.0, "effect": i})).collect();
+    let r = if !items.is_empty() {
+        let cmd = if id == "edit.cut" { "effects.cut" } else { "effects.copy" };
+        app.session.execute(cmd, json!({"items": items})).map_err(|e| e.to_string())
+    } else {
+        Err("select an effect in Effect Controls first".into())
+    };
+    if let Err(e) = &r {
+        app.ui.status = e.clone();
+    }
+    Some(r)
 }
 
 pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
@@ -442,7 +520,7 @@ fn show_body(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect, clips: &[(Cl
                 app.ui.effect_controls_split = list_width(*width, rect.width());
             }
             for ((clip, item, _), build) in clips.iter().zip(&builds) {
-                rows::handle_events(app, ui, *clip, item, &output, build);
+                rows::handle_events(app, ui, clips, *clip, item, &output, build);
             }
             // Alt held for the drag: Premiere copies the keys instead of moving them. The
             // framework previews the drop as a move; the commit keeps the originals and the
