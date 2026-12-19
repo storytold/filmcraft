@@ -811,8 +811,27 @@ pub(crate) fn slip_together(q: &mut filmcraft_project::Sequence, ctx: &mut edit:
     if !any && deltas.iter().any(|(_, d)| d.0 != 0) {
         return Err(edit::EditError::Locked.into());
     }
+    // held back by a media end, a group with picture stops on a whole frame: the first picture's
+    // scaled delta is cut toward zero to the last whole frame inside it, counted from the picture's
+    // source In (inside every clip's limit), and every member takes the same scale, so the
+    // picture's source In stays on its frames and linked sound, at any speed, stops with it. A
+    // member asked the picture's delta takes that whole-frame delta as it is: rebuilt from the
+    // scale, a delta of hours can come back a tick off it
+    let mut whole = None;
+    if scale < 1.0
+        && let Some((at, lead)) = deltas.iter().filter(|(_, d)| d.0 != 0).find_map(|(c, d)| picture_source_in(q, std::iter::once(*c)).map(|at| (at, *d)))
+    {
+        let scaled = Tick((lead.0 as f64 * scale).round() as i64);
+        let w = edit::whole_frames_from(q.settings.frame_rate, at, scaled);
+        scale = w.0 as f64 / lead.0 as f64;
+        whole = Some((lead, w));
+    }
     for (c, d) in deltas {
-        let dd = if scale < 1.0 { Tick((d.0 as f64 * scale).round() as i64) } else { *d };
+        let dd = match whole {
+            Some((lead, w)) if *d == lead => w,
+            _ if scale < 1.0 => Tick((d.0 as f64 * scale).round() as i64),
+            _ => *d,
+        };
         match edit::slip(q, *c, dd, ctx) {
             Err(edit::EditError::Locked) => continue,
             Err(e) => return Err(e.into()),
@@ -827,8 +846,38 @@ pub(crate) fn slip_together(q: &mut filmcraft_project::Sequence, ctx: &mut edit:
 /// function on a copy of the sequence ([`crate::slip::preview`]), so the drag shows what the
 /// release commits.
 pub(crate) fn slip_linked(q: &mut filmcraft_project::Sequence, ctx: &mut edit::EditCtx<'_>, clips: &[ClipId], delta: Tick) -> Result<()> {
+    let delta = slip_step(q, clips, delta);
     let deltas: Vec<(ClipId, Tick)> = clips.iter().map(|c| (*c, delta)).collect();
     slip_together(q, ctx, &deltas)
+}
+
+/// The media delta [`slip_linked`] applies to `clips`: whole sequence frames unless every one of
+/// them is sound, so a picture's source In stays on its frames and linked sound moves the same
+/// (the Timeline snaps a drag the same way); sound alone slips between frames. The frames are
+/// counted from the picture's source In: the delta takes it to the frame nearest where `delta`
+/// would, also at a rate whose frames are not whole ticks.
+pub(crate) fn slip_step(q: &filmcraft_project::Sequence, clips: &[ClipId], delta: Tick) -> Tick {
+    let rate = q.settings.frame_rate;
+    match picture_source_in(q, clips.iter().copied()) {
+        None => delta,
+        Some(at) if rate.snap(at) == at => Tick(rate.snap_nearest(Tick(at.0.saturating_add(delta.0))).0.saturating_sub(at.0)),
+        // a source In between two frames moves by whole frame lengths
+        Some(_) => rate.snap_nearest(delta),
+    }
+}
+
+/// The source In of the first clip of `clips` that an edit can change (one on an unlocked track)
+/// and that is not on an audio track: none when they are all sound, and a locked picture stays
+/// where it is, so it does not hold its sound to frames.
+fn picture_source_in(q: &filmcraft_project::Sequence, clips: impl Iterator<Item = ClipId>) -> Option<Tick> {
+    clips
+        .filter(|c| open(q, *c))
+        .find_map(|c| q.find_item(c).filter(|(t, _)| q.track(*t).is_some_and(|t| t.kind != TrackKind::Audio)).map(|(_, it)| it.source_in))
+}
+
+/// Whether `clip` is in the sequence on a track that is not locked.
+fn open(q: &filmcraft_project::Sequence, clip: ClipId) -> bool {
+    q.find_item(clip).and_then(|(t, _)| q.track(t)).is_some_and(|t| !t.locked)
 }
 
 /// The media delta of `timeline.slip` / `timeline.slipPreview`: `delta` ticks, else `deltaFrames`
@@ -3718,18 +3767,17 @@ fn build() -> Vec<CommandSpec> {
                 clip_p(p, "left").ok_or_else(|| bad("timeline.roll", "need `left`"))?,
                 clip_p(p, "right").ok_or_else(|| bad("timeline.roll", "need `right`"))?,
             );
-            let d = p
-                .get("delta")
-                .and_then(Value::as_i64)
-                .map(Tick)
-                .or_else(|| p.get("deltaFrames").and_then(Value::as_i64).map(|f| s.sequence_rate().tick_of(f)))
-                .unwrap_or_default();
+            let delta = p.get("delta").and_then(Value::as_i64).map(Tick);
+            let frames = p.get("deltaFrames").and_then(Value::as_i64);
             // `followLinks: false` rolls only this pair; the default clamps linked cuts together.
             let follow = s.state.linked_selection && p.get("followLinks").and_then(Value::as_bool).unwrap_or(true);
             let (x, n, linked) = s.edit_sequence("Rolling Edit", |q, ctx, _| {
                 let pairs = linked_roll_pairs(q, l, r, follow);
                 let linked = pairs.len() > 1;
-                let d = RollLimits::new(q, follow).clamp(&pairs, d, ctx)?;
+                let limits = RollLimits::new(q, follow);
+                // frames are counted from the picture's cut, the frames the roll lands it on
+                let d = delta.or_else(|| frames.map(|f| edit::frames_from(q.settings.frame_rate, limits.picture_cut(&pairs), f))).unwrap_or_default();
+                let d = limits.clamp(&pairs, d, ctx)?;
                 if d != Tick::ZERO {
                     for &(pl, pr) in &pairs {
                         edit::roll(q, pl, pr, d, ctx)?;
@@ -3753,12 +3801,8 @@ fn build() -> Vec<CommandSpec> {
         }),
         cmd!("timeline.slide", "Slide", [], None, r#"{"clip":id,"delta":ticks|"deltaFrames":i64}"#, has_seq, |s, p| {
             let c = clip_p(p, "clip").ok_or_else(|| bad("timeline.slide", "need `clip`"))?;
-            let d = p
-                .get("delta")
-                .and_then(Value::as_i64)
-                .map(Tick)
-                .or_else(|| p.get("deltaFrames").and_then(Value::as_i64).map(|f| s.sequence_rate().tick_of(f)))
-                .unwrap_or_default();
+            let delta = p.get("delta").and_then(Value::as_i64).map(Tick);
+            let frames = p.get("deltaFrames").and_then(Value::as_i64);
             let clips = with_links(s, &[c]);
             // clamp across all linked partners, then slide them by the common delta
             s.edit_sequence("Slide", |q, ctx, _| {
@@ -3767,6 +3811,8 @@ fn build() -> Vec<CommandSpec> {
                 if unlocked.is_empty() {
                     return Err(edit::EditError::Locked.into());
                 }
+                // frames are counted from the picture's own frame, the frames the slide lands it on
+                let d = delta.or_else(|| frames.map(|f| edit::frames_from(q.settings.frame_rate, edit::picture_start(q, &unlocked), f))).unwrap_or_default();
                 Ok(edit::slide_items(q, &unlocked, d, ctx)?)
             })?;
             Ok(Value::Null)
