@@ -268,6 +268,13 @@ pub fn unpack_steps(s: &str) -> Option<Vec<[f32; 4]>> {
 }
 
 impl EffectInstance {
+    /// Only Chorus uses the fitted model. The saved mode and every key must select
+    /// Flanger to rule out Chorus at any point in the clip.
+    pub fn flanger_mode_only(&self) -> bool {
+        let flanger = |v: &ParamValue| v.as_f64().is_some_and(|x| x as f32 >= 0.5);
+        self.effect == "chorus_flanger" && self.params.get("mode").is_some_and(|p| flanger(&p.value) && p.keyframes.iter().all(|k| flanger(&k.value)))
+    }
+
     pub fn def(&self) -> Option<&'static EffectDef> {
         find_effect(&self.effect)
     }

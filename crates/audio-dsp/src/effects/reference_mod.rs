@@ -441,9 +441,9 @@ pub(crate) const ECHO_VOICES: [EchoVoice; 3] = [
     EchoVoice { cutoff: 1508.0, q: 0.897, level: -1.474, offset: 2.4 },
 ];
 
-/// Echo level for a Trash setting in 0..1, relative to the default 25 %.
+/// Echo level for a Trash setting in 0..2, relative to the default 25 %.
 pub(crate) fn trash_level(trash: f32) -> f32 {
-    let t = trash.clamp(0.0, 1.0);
+    let t = trash.clamp(0.0, 2.0);
     let at = |t: f32| 1.017 + 0.787 * t * t;
     at(t) / at(0.25)
 }
@@ -480,6 +480,12 @@ mod tests {
     use crate::AudioEffect;
     use crate::effects::create_effect;
     use crate::testutil::*;
+
+    #[test]
+    fn trash_keeps_its_reference_level_and_continues_above_one_hundred_percent() {
+        assert_eq!(super::trash_level(0.25), 1.0);
+        assert!(super::trash_level(2.0) > super::trash_level(1.0));
+    }
 
     const SR: f32 = 48000.0;
 

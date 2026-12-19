@@ -124,6 +124,21 @@ pub(crate) fn applies(item: &TrackItem, speed: f64) -> bool {
 /// not play on a track of `w` channels are left silent. `None` when the source has no audio there
 /// or the span is too long to read at once (the caller then resamples).
 pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize) -> Option<AudioBuffer> {
+    if n == 0 {
+        return None;
+    }
+    let key = key(item, sr, w);
+    let mut chain = cache().lock().unwrap_or_else(|e| e.into_inner()).take(key, a0);
+    let out = read_span(item, src, (a0, n), (sr, w), &mut chain, MAX_SPAN)?;
+    if let Some(chain) = chain {
+        cache().lock().unwrap_or_else(|e| e.into_inner()).put(key, chain);
+    }
+    Some(out)
+}
+
+/// A long effect pre-roll at high speed can exceed the source window. Pass the
+/// WSOLA history directly between its pieces, even when another reader is active.
+fn read_span(item: &TrackItem, src: SourceAudio, (a0, n): (i64, usize), (sr, w): (u32, usize), chain: &mut Option<Chain>, limit: i64) -> Option<AudioBuffer> {
     let ws = Wsola::new(sr);
     let (h, tol) = (ws.hop() as i64, ws.tolerance() as i64);
     let last = a0.checked_add(i64::try_from(n).ok()?)?.checked_sub(1)?;
@@ -138,11 +153,8 @@ pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u3
     let nominal = |k: i64| q_at(k.saturating_mul(h));
     // the clip's own source in playing order, `[q_in, q_out)`: grains read silence outside it
     let (q_in, q_out) = (q_at(item.start.to_units_floor(rate)), q_at(item.end().to_units_floor(rate)));
-    let key = key(item, sr, w);
-    // this reader's chain: the one its previous read left off at `a0`
-    let taken = cache().lock().unwrap_or_else(|e| e.into_inner()).take(key, a0);
     // `before`: the position of grain `first - 1`, which the chain continues from
-    let (first, before) = match taken.and_then(|c| c.position(k0 - 1)) {
+    let (first, before) = match chain.as_ref().and_then(|c| c.position(k0 - 1)) {
         Some(q) => (k0, q),
         None => (k0 - WARMUP, nominal(k0 - WARMUP - 1)),
     };
@@ -150,7 +162,23 @@ pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u3
     // their nominal ones, and a grain is two hops long
     let lo = before.min(nominal(first).saturating_sub(tol));
     let hi = before.max(nominal(k1).saturating_add(tol)).saturating_add(2 * h);
-    let span = hi.checked_sub(lo).filter(|s| (1..=MAX_SPAN).contains(s))?;
+    let span = hi.checked_sub(lo)?;
+    if span > limit {
+        if k0 == k1 {
+            return None;
+        }
+        let edge = (k1 - (k1 - k0) / 2).checked_mul(h)?;
+        let lead = usize::try_from(edge.checked_sub(a0)?).ok()?;
+        let mut left = read_span(item, src, (a0, lead), (sr, w), chain, limit)?;
+        let right = read_span(item, src, (edge, n - lead), (sr, w), chain, limit)?;
+        if left.channels.len() != right.channels.len() {
+            return None;
+        }
+        for (dst, tail) in left.channels.iter_mut().zip(right.channels) {
+            dst.extend(tail);
+        }
+        return Some(left);
+    }
     let len = usize::try_from(span).ok()?;
     // only the part inside the clip's source is read; the rest stays silent
     let (r0, r1) = (lo.max(q_in), hi.min(q_out));
@@ -214,8 +242,7 @@ pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u3
         }
     }
     if let (Some(q0), Some(q1)) = (at(k1 - 1), at(k1)) {
-        let chain = Chain { next_a0: last + 1, last: [(k1 - 1, q0), (k1, q1)] };
-        cache().lock().unwrap_or_else(|e| e.into_inner()).put(key, chain);
+        *chain = Some(Chain { next_a0: last + 1, last: [(k1 - 1, q0), (k1, q1)] });
     }
     Some(out)
 }
@@ -223,6 +250,26 @@ pub(crate) fn read(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_windows_keep_the_same_grains_as_one_read() {
+        let item: TrackItem = serde_json::from_value(serde_json::json!({
+            "id": 19, "item": 2, "name": "m", "label": "Violet", "start": 0, "duration": Tick::from_seconds_f64(2.0).0, "source_in": 0,
+            "speed": 3.0, "enabled": true, "effects": []
+        }))
+        .unwrap();
+        let source = |at, len| {
+            let mut b = AudioBuffer::silence(48000, 1, len);
+            for (i, x) in b.channels[0].iter_mut().enumerate() {
+                *x = ((at + i as i64) % 97) as f32 / 97.0;
+            }
+            Some(b)
+        };
+        let render = |limit| read_span(&item, &source, (4001, 32000), (48000, 2), &mut None, limit).unwrap().channels;
+        let whole = render(MAX_SPAN);
+        assert!(whole[0].iter().any(|x| x.abs() > 0.1));
+        assert_eq!(whole, render(48000));
+    }
 
     fn chain(next_a0: i64, q: i64) -> Chain {
         Chain { next_a0, last: [(0, q), (1, q + 1)] }

@@ -1167,6 +1167,11 @@ fn unflagged_modulation_effects_warn_in_every_written_sequence() {
         p.sequence_mut(s).unwrap().find_item_mut(c).unwrap().1.effects = vec![e];
         let (_, rep) = export(&p, s, Format::Fcp7Xml, &ExportOptions::default()).expect("export");
         assert!(!rep.to_string().contains(note), "{rep}");
+        let mode = p.sequence_mut(s).unwrap().find_item_mut(c).unwrap().1.effects[0].param_mut("mode").unwrap();
+        mode.put_keyframe(r.tick_of(0), ParamValue::Choice(1));
+        mode.put_keyframe(r.tick_of(12), ParamValue::Choice(0));
+        let (_, rep) = export(&p, s, Format::Fcp7Xml, &ExportOptions::default()).expect("export");
+        assert!(rep.to_string().contains(note), "{rep}");
     }
 }
 
