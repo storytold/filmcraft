@@ -11,6 +11,7 @@ use std::sync::{Arc, mpsc::channel};
 use crate::support::{Drive, builder, demo_session, driver, save_snapshot, start, with_snapshots};
 use craft::host::{Picked, ScriptedFiles};
 use craft::window::system::NoWindows;
+use egui_kittest::kittest::{NodeT, Queryable};
 use filmcraft_ui_egui::{
     FilmcraftApp,
     framework::{self, HostServices},
@@ -100,6 +101,85 @@ fn single_frame_in_out_warning_updates_with_range_and_marks() {
     assert!(!d.has("export.range.warning"));
     let duration = d.ok("ui.elements", json!({"prefix":"export.range.duration"}));
     assert!(duration[0]["label"].as_str().unwrap().starts_with("2 frames ("), "{duration}");
+}
+
+#[test]
+fn export_offers_to_burn_captions_that_would_be_omitted() {
+    let mut d = Driver::new("caption-omission");
+    let track = d.exec("captions.newTrack", json!({"format": "Subtitle"}))["track"].as_u64().unwrap();
+    d.exec("captions.add", json!({"track": track, "seconds": 3, "durationSeconds": 1, "text": "Title in range"}));
+    let folder = d.path("");
+    d.ok("ui.set", json!({"mode": "export", "export": {"location": folder, "fileName": "captioned"}}));
+    d.frames(3);
+    let warning = "export.captions.warning";
+    assert!(d.has(warning));
+
+    d.ok("ui.set", json!({"export": {"range":"custom","customStart":0.0,"customEnd":2.0}}));
+    d.frames(3);
+    assert!(!d.has(warning), "the cue is outside the export range");
+    d.ok("ui.set", json!({"export": {"customStart":2.5,"customEnd":3.5,"settings":{"captionSidecar":"srt"}}}));
+    d.frames(3);
+    assert!(!d.has(warning), "the preset is exporting a caption sidecar");
+
+    d.exec("captions.setTrack", json!({"track":track,"enabled":false}));
+    d.ok("ui.set", json!({"export": {"settings":{"captionSidecar":null}}}));
+    d.frames(3);
+    assert!(!d.has(warning), "the cue is on a hidden track");
+    d.exec("captions.setTrack", json!({"track":track,"enabled":true}));
+    d.frames(3);
+    assert!(d.has(warning));
+    assert!(!d.app().ui.export.settings.burn_captions, "the warning leaves the omission choice alone");
+    let notice_id = d.harness.get_by_label("Captions in this range will be omitted.").accesskit_node().id();
+    let burn = "Burn Captions Into Video";
+    d.harness.get_by_role_and_label(egui::Role::Button, burn).focus();
+    d.frames(3);
+    assert!(d.harness.get_by_role_and_label(egui::Role::Button, burn).is_focused());
+    d.harness.key_press(egui::Key::Enter);
+    d.frames(3);
+    assert!(!d.has(warning));
+    assert!(d.harness.get_by_role_and_label(egui::Role::Button, "Send to Queue").is_focused(), "focus stays with the export controls");
+    let notice = d.harness.get_by_label("Caption burning is enabled.").accesskit_node();
+    assert_eq!(notice.id(), notice_id, "the existing live region announces the setting change");
+    assert_eq!(notice.live(), egui::accesskit::Live::Polite);
+    d.harness.key_press(egui::Key::Enter);
+    d.frames(3);
+    let queued = &d.app().session.export_queue.items[0].settings;
+    assert!(queued.burn_captions, "the action reaches the queued video export");
+    assert!(queued.caption_sidecar.is_none());
+}
+
+#[test]
+fn caption_notices_follow_the_text_that_export_keeps() {
+    let mut d = Driver::new("caption-notices");
+    let warning = "export.captions.warning";
+    let burning = "Caption burning is enabled.";
+    d.ok("ui.set", json!({"mode": "export", "export": {"range":"custom","customStart":2.5,"customEnd":3.5,"settings":{"burnCaptions":true}}}));
+    d.frames(3);
+    assert!(d.harness.query_by_label(burning).is_none(), "no captions, so burning has nothing to report");
+
+    // New tracks are inserted on top, so the track created last is the sidecar's.
+    let second = d.exec("captions.newTrack", json!({"format": "Subtitle"}))["track"].as_u64().unwrap();
+    let first = d.exec("captions.newTrack", json!({"format": "Subtitle"}))["track"].as_u64().unwrap();
+    d.exec("captions.add", json!({"track": second, "seconds": 3, "durationSeconds": 1, "text": "Second track"}));
+    d.frames(3);
+    assert!(d.harness.query_by_label(burning).is_some(), "burning draws the second track");
+
+    d.ok("ui.set", json!({"export": {"settings":{"burnCaptions":false,"captionSidecar":"srt"}}}));
+    d.frames(3);
+    assert!(d.has(warning), "the sidecar holds only the first track");
+    let burn = "Burn Captions Into Video";
+    d.harness.get_by_role_and_label(egui::Role::Button, burn).focus();
+    d.frames(3);
+    d.harness.key_press(egui::Key::Enter);
+    d.frames(3);
+    let settings = &d.app().ui.export.settings;
+    assert!(settings.burn_captions && settings.caption_sidecar.is_none(), "burning replaces the sidecar, as the Captions menu does");
+    d.ok("ui.set", json!({"export": {"settings":{"burnCaptions":false,"captionSidecar":"srt"}}}));
+    d.frames(3);
+    d.exec("captions.add", json!({"track": first, "seconds": 3, "durationSeconds": 1, "text": "First track"}));
+    d.exec("captions.setTrack", json!({"track": second, "enabled": false}));
+    d.frames(3);
+    assert!(!d.has(warning), "the only visible text is in the sidecar");
 }
 
 #[test]
@@ -304,6 +384,49 @@ fn queue_panel_send_reorder_cancel_start_retry() {
     d.frames(2);
     d.click("export.queue.clear");
     assert!(d.queue().is_empty());
+}
+
+#[test]
+fn export_panels_follow_the_preference_until_each_folder_is_chosen() {
+    let mut d = Driver::new("default-output-folder");
+    d.ok("ui.set", json!({"mode": "export", "export": {"fileName": "delivery"}}));
+    d.frames(3);
+    let fallback = d.app().ui.export.location.clone();
+    let first = d.path("first renders");
+    // The General page measures every language's own name, which only craft-fonts' CJK faces draw here; without them
+    // let those glyphs draw as boxes instead of panicking on them.
+    if !filmcraft_text::fonts::CRAFT_FONTS.iter().any(|font| font.scripts.contains(&"Jpan")) {
+        d.harness.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    }
+    d.menu("app.settings.general");
+    assert!(d.has("settings.general.defaultOutputFolder"), "the Default Output Folder row is on the General page");
+    d.click("settings.general.defaultOutputFolder.browse");
+    d.answer_pick(Picked::Paths(vec![PathBuf::from(&first)]));
+    assert_eq!(d.app().ui.export.location, fallback, "Preferences still holds a draft");
+    d.click("settings.ok");
+    assert_eq!(d.app().ui.export.location, first);
+    d.click("export.sendToQueue");
+    let queued = d.queue();
+    assert_eq!(Path::new(queued[0]["path"].as_str().unwrap()).parent(), Some(Path::new(&first)));
+
+    d.click("header.quickExport");
+    d.ok("ui.set", json!({"export": {"quickPath": "teaser", "quickPreset": "Waveform Audio 48 kHz 16-bit"}}));
+    d.frames(2);
+    assert_eq!(PathBuf::from(&d.app().ui.export.quick_path), Path::new(&first).join("teaser.wav"));
+    let second = d.path("second renders");
+    let key = "general.defaultOutputFolder";
+    d.exec("prefs.set", json!({"key": key, "value": second}));
+    d.frames(3);
+    assert_eq!(d.app().ui.export.location, second);
+    assert_eq!(PathBuf::from(&d.app().ui.export.quick_path), Path::new(&second).join("teaser.wav"));
+
+    let explicit = d.path("chosen");
+    let quick = Path::new(&explicit).join("trailer.wav");
+    d.ok("ui.set", json!({"export": {"location": explicit, "quickPath": quick}}));
+    d.exec("prefs.set", json!({"key": key, "value": ""}));
+    d.frames(3);
+    assert_eq!(d.app().ui.export.location, explicit);
+    assert_eq!(PathBuf::from(&d.app().ui.export.quick_path), quick);
 }
 
 #[test]

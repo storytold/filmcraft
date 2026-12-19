@@ -398,6 +398,26 @@ fn scan_keeps_snapshot_when_session_metadata_is_unreadable() {
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// The recovery journal holds unsaved projects: on Unix the folders it makes are owner-only, and a
+/// data folder that already exists keeps its mode.
+#[cfg(unix)]
+#[test]
+fn recovery_folders_are_owner_only() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    let d = temp_dir("recovery-modes");
+    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let before = mode(&d);
+    let mut s = demo();
+    start(&mut s, &d);
+    let session_dir = s.persistence.as_ref().unwrap().session_dir.clone();
+    assert_eq!(mode(&autosave::recovery_root(&d)) & 0o077, 0, "the Recovery folder has group or other bits");
+    assert_eq!(mode(&session_dir) & 0o077, 0, "the session folder has group or other bits");
+    assert_eq!(mode(&d), before, "an existing data folder keeps its mode");
+    s.shutdown();
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn portable_marker_keeps_data_next_to_the_executable() {
     // #139: a portable install must not write to %APPDATA%.
