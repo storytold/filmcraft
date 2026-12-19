@@ -154,6 +154,89 @@ pub fn logo_cutout(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     });
 }
 
+/// Ultra Key's matte on an instance with `REFERENCE_KEY` (#6388), fitted to the reference's
+/// mattes (recorded privately; none is stored here). On the display colour, in Rec.601 chroma with
+/// Cb widened by [`ReferenceMatte::CB_WEIGHT`]: `x` is the sine of the angle between the pixel's
+/// chroma and the key's, 1 past a right angle and for grey (chroma below [`ReferenceMatte::GREY`]
+/// of the key's), times Transparency's gain. Shadow and Highlight each open a share of what is
+/// left for colours darker or brighter than the key, `m = 1 - (1 - x)(1 - shadow)(1 - highlight)`,
+/// and Pedestal is applied last as `(1 + p) m - p`. Tolerance widens the core around the key that
+/// is fully keyed.
+struct ReferenceMatte {
+    key: [f32; 3],
+    kn: f32,
+    /// the key's Cb-weighted chroma and its length
+    k: (f32, f32, f32),
+    gain: f32,
+    highlight: f32,
+    shadow: f32,
+    core: f32,
+    pedestal: f32,
+}
+
+impl ReferenceMatte {
+    const CB_WEIGHT: f32 = 1.2612;
+    const GREY: f32 = 0.3963;
+    const BEYOND: f32 = 0.5;
+    /// Log-gain of Transparency about its default 45, with `t = T - 45`: `0.0315 (-t)` below it,
+    /// flat up to `t = 5`, then `-0.029 (t - 5)`.
+    const GAIN_BELOW: f32 = 0.0315;
+    const GAIN_ABOVE: f32 = 0.029;
+    const GAIN_FLAT: f32 = 5.0;
+    /// Shadow: `kS · D^qS` for a colour `D` darker (relative luma) than the key.
+    const SHADOW: (f32, f32) = (2.2082, 0.4319);
+    /// Highlight: `kH · B^qH` for a colour `B` brighter than the key.
+    const HIGHLIGHT: (f32, f32) = (2.7252, 2.1425);
+
+    fn new(kc: [f32; 3], transparency: f32, highlight: f32, shadow: f32, tolerance: f32, pedestal: f32) -> Self {
+        let key = Self::ycc601(kc);
+        Self {
+            key,
+            kn: key[1].hypot(key[2]),
+            k: (Self::CB_WEIGHT * key[1], key[2], (Self::CB_WEIGHT * key[1]).hypot(key[2])),
+            gain: {
+                let t = transparency - 45.0;
+                (if t < 0.0 { -Self::GAIN_BELOW * t } else { -Self::GAIN_ABOVE * (t - Self::GAIN_FLAT).max(0.0) }).exp()
+            },
+            highlight: highlight / 100.0,
+            shadow: shadow / 100.0,
+            core: tolerance.max(0.0) / 50.0 * 0.1,
+            pedestal: (pedestal / 100.0).clamp(0.0, 1.0),
+        }
+    }
+
+    fn ycc601(c: [f32; 3]) -> [f32; 3] {
+        let y = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+        [y, (c[2] - y) * 0.564, (c[0] - y) * 0.713]
+    }
+
+    /// The matte (0 keyed, 1 kept) of a display colour.
+    fn alpha(&self, v: [f32; 3]) -> f32 {
+        let q = Self::ycc601(v);
+        let (k1, k2, kk) = self.k;
+        let (c1, c2) = (Self::CB_WEIGHT * q[1], q[2]);
+        let cn = c1.hypot(c2);
+        let dot = c1 * k1 + c2 * k2;
+        // past a right angle the colour is opaque and above 1, by up to Self::BEYOND at the
+        // opposite chroma, so a Transparency gain below 1 still shows in far colours
+        let sin = if dot > 0.0 { (c1 * k2 - c2 * k1).abs() / (cn * kk).max(1e-9) } else { 1.0 + Self::BEYOND * (-dot / (cn * kk).max(1e-9)).min(1.0) };
+        let sat = smoothstep(0.0, 1.0, cn / self.kn.max(1e-6) / Self::GREY);
+        let m0 = sin * sat + (1.0 - sat);
+        let mut x = (self.gain * m0).clamp(0.0, 1.0);
+        if self.core > 0.0 {
+            let u = (q[1] - self.key[1]).hypot(q[2] - self.key[2]) / self.kn.max(1e-6);
+            let t = (u / self.core).min(1.0);
+            x *= t * t;
+        }
+        let d = ((self.key[0] - q[0]) / self.key[0].max(1e-6)).max(0.0);
+        let b = ((q[0] - self.key[0]) / self.key[0].max(1e-6)).max(0.0);
+        let s = (self.shadow * Self::SHADOW.0 * d.powf(Self::SHADOW.1)).clamp(0.0, 1.0);
+        let h = (self.highlight * Self::HIGHLIGHT.0 * b.powf(Self::HIGHLIGHT.1)).clamp(0.0, 1.0);
+        let m = 1.0 - (1.0 - x) * (1.0 - s) * (1.0 - h);
+        ((1.0 + self.pedestal) * m - self.pedestal).clamp(0.0, 1.0)
+    }
+}
+
 /// Ultra Key: a colour-difference keyer working in Y′CbCr against the key colour's chroma, with
 /// Premiere's matte generation, cleanup, spill suppression and colour correction stages.
 pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
@@ -161,7 +244,10 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let k = rgb_to_ycbcr(kc[0], kc[1], kc[2], Matrix::Bt709);
     let kmag2 = (k[1] * k[1] + k[2] * k[2]).max(1e-6);
     let setting = chv(e, "setting");
-    let preset = filmcraft_project::effect::ultra_key_setting(setting);
+    let reference = filmcraft_project::effect::uses_reference_key(e);
+    // new instances: Setting Default leaves the sliders alone, so Pedestal acts there (#6388)
+    let preset =
+        if reference { filmcraft_project::effect::reference_ultra_key_setting(setting) } else { filmcraft_project::effect::ultra_key_setting(setting) };
     let pf = |id: &str, fallback: f32| preset.and_then(|rows| rows.iter().find(|(k, _)| *k == id).map(|(_, v)| *v as f32)).unwrap_or(fallback);
     let transparency = pf("transparency", fv(e, "transparency", cx)) / 100.0;
     let highlight = pf("highlight", fv(e, "highlight", cx)) / 100.0;
@@ -180,9 +266,21 @@ pub fn ultra_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     // matte
     let n = img.w * img.h;
     let mut alpha = vec![1.0f32; n];
+    let reference_matte = ReferenceMatte::new(
+        [kc[0], kc[1], kc[2]],
+        pf("transparency", fv(e, "transparency", cx)),
+        pf("highlight", fv(e, "highlight", cx)),
+        pf("shadow", fv(e, "shadow", cx)),
+        pf("tolerance", fv(e, "tolerance", cx)),
+        pf("pedestal", fv(e, "pedestal", cx)),
+    );
     alpha.par_iter_mut().zip(img.px.par_chunks(4)).for_each(|(a, p)| {
         if p[3] <= 1e-6 {
             *a = 0.0;
+            return;
+        }
+        if reference {
+            *a = reference_matte.alpha(enc(Image::unpremul([p[0], p[1], p[2], p[3]])));
             return;
         }
         let v = enc(Image::unpremul([p[0], p[1], p[2], p[3]]));

@@ -4121,7 +4121,11 @@ fn build() -> Vec<CommandSpec> {
                     if e.effect == "ultra_key"
                         && pid == "setting"
                         && let ParamValue::Choice(setting) = v
-                        && let Some(rows) = filmcraft_project::effect::ultra_key_setting(setting)
+                        && let Some(rows) = if filmcraft_project::effect::uses_reference_key(e) {
+                            filmcraft_project::effect::reference_ultra_key_setting(setting)
+                        } else {
+                            filmcraft_project::effect::ultra_key_setting(setting)
+                        }
                     {
                         for (id, value) in rows {
                             if let Some(p) = e.param_mut(id) {

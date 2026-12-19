@@ -476,7 +476,8 @@ pub(super) fn defs() -> Vec<EffectDef> {
             "Color Replace",
             IMAGE_CONTROL,
             vec![
-                pct("similarity", "Similarity", 10.0),
+                // as Color Pass's: up to 127.5, a limit of 255 steps on new instances (#6385)
+                f("similarity", "Similarity", 10.0, 0.0, 127.5, ""),
                 b("solid", "Solid Colors", false),
                 col("target", "Target Color", [1.0, 0.0, 0.0, 1.0]),
                 col("replace", "Replace Color", [0.0, 0.0, 1.0, 1.0]),
@@ -1112,6 +1113,31 @@ pub fn ultra_key_setting(setting: u32) -> Option<&'static [(&'static str, f64)]>
             ("spill", 50.0),
             ("spill_luma", 50.0),
         ],
+        _ => return None,
+    })
+}
+
+/// [`ultra_key_setting`] for an instance with `REFERENCE_KEY`: the reference's preset values
+/// for each Setting. Default writes nothing, so Pedestal and the other sliders act
+/// at Setting Default. Relaxed and Aggressive write theirs.
+pub fn reference_ultra_key_setting(setting: u32) -> Option<&'static [(&'static str, f64)]> {
+    Some(match setting {
+        1 => &[
+            ("transparency", 50.0),
+            ("highlight", 15.0),
+            ("shadow", 50.0),
+            ("tolerance", 0.0),
+            ("pedestal", 0.0),
+            ("choke", 0.0),
+            ("soften", 0.0),
+            ("contrast", 0.0),
+            ("mid_point", 50.0),
+            ("desaturate", 10.0),
+            ("range", 50.0),
+            ("spill", 50.0),
+            ("spill_luma", 50.0),
+        ],
+        2 => ultra_key_setting(2)?,
         _ => return None,
     })
 }
