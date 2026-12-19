@@ -18,6 +18,9 @@ struct WindowIo {
     focused: bool,
     viewport: Option<(egui::ViewportId, egui::Rect)>,
     events: Vec<egui::Event>,
+    /// Re-deliver this frame's window events on the next show of the window, discarding the
+    /// current pass so the frame runs a second pass: a dock replaying one frame's batch.
+    replay_window_events: bool,
     hovered_files: Vec<egui::HoveredFile>,
     dropped_files: Vec<egui::DroppedFileHandle>,
 }
@@ -40,11 +43,22 @@ fn native_host() {
         let size = viewport.builder.inner_size.or_else(|| previous.map(|rect| rect.size())).unwrap_or(egui::vec2(400.0, 300.0));
         let min = viewport.builder.position.or_else(|| previous.map(|rect| rect.min)).unwrap_or_default();
         let place = egui::Rect::from_min_size(min, size);
-        let (focused, events, hovered_files, dropped_files) = WINDOW.with(|w| {
+        let (focused, events, hovered_files, dropped_files, replay) = WINDOW.with(|w| {
             let mut w = w.borrow_mut();
             w.viewport = Some((id, place));
-            (w.focused, std::mem::take(&mut w.events), std::mem::take(&mut w.hovered_files), std::mem::take(&mut w.dropped_files))
+            let events = std::mem::take(&mut w.events);
+            // A replaying dock forwards the same batch again on the frame's next pass: put this
+            // frame's events back for the next show, and discard this pass to take that pass.
+            let replay = w.replay_window_events && !events.is_empty();
+            if replay {
+                w.replay_window_events = false;
+                w.events = events.clone();
+            }
+            (w.focused, events, std::mem::take(&mut w.hovered_files), std::mem::take(&mut w.dropped_files), replay)
         });
+        if replay {
+            ctx.request_discard("native_windows_ui: replay the window's events on the next pass");
+        }
         let info = egui::ViewportInfo {
             parent: Some(viewport.ids.parent),
             inner_rect: Some(place),
@@ -422,6 +436,141 @@ fn drag_from_a_native_window_to_the_main_timeline(panel: &str, from: &str) {
 fn window_frame(d: &mut Driver, events: Vec<egui::Event>) {
     WINDOW.with(|w| w.borrow_mut().events.extend(events));
     d.frames(1);
+}
+
+/// One frame whose window events the stand-in re-delivers on a discarded second pass (see
+/// `WindowIo::replay_window_events`), so the dock forwards the same batch twice in one frame.
+fn window_frame_replayed(d: &mut Driver, events: Vec<egui::Event>) {
+    WINDOW.with(|w| {
+        let mut w = w.borrow_mut();
+        w.events.extend(events);
+        w.replay_window_events = true;
+    });
+    d.frames(1);
+}
+
+fn key_event(key: egui::Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
+    egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }
+}
+
+fn click_in(d: &mut Driver, undock: bool, at: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+    if undock {
+        WINDOW.with(|w| w.borrow_mut().focused = true);
+        window_frame(d, vec![egui::Event::PointerMoved(at)]);
+        window_frame(d, vec![button(true)]);
+        window_frame(d, vec![button(false)]);
+    } else {
+        d.harness.input_mut().events.push(egui::Event::PointerMoved(at));
+        d.frames(1);
+        d.harness.input_mut().events.push(button(true));
+        d.frames(1);
+        d.harness.input_mut().events.push(button(false));
+        d.frames(1);
+    }
+    d.frames(2);
+}
+
+/// Presses or releases `key` in the main window, or in the floating one when `undock`;
+/// a replayed press is forwarded again on the frame's second pass.
+fn tap_key(d: &mut Driver, undock: bool, key: egui::Key, pressed: bool, replay: bool) {
+    let event = key_event(key, pressed, egui::Modifiers::NONE);
+    if undock && replay && pressed {
+        window_frame_replayed(d, vec![event]);
+    } else if undock {
+        window_frame(d, vec![event]);
+    } else {
+        d.harness.input_mut().events.push(event);
+        d.frames(1);
+    }
+}
+
+/// Taps `key` in the Timeline (in its own window when `undock`) and checks the effect of its one command.
+/// A replayed press reaches the dock twice in its frame and must still run once.
+fn assert_key(d: &mut Driver, undock: bool, key: egui::Key, replay: bool) {
+    d.harness.state_mut().stop();
+    let rate = d.app().session.sequence_rate();
+    let middle = rate.tick_of(12);
+    d.harness.state_mut().session.set_playhead(middle);
+    d.frames(2);
+    // K must stop a running playback, so it has one to stop.
+    if key == egui::Key::K {
+        d.harness.state_mut().play(1.0);
+    }
+    let playing = d.app().playback.playing;
+    let before = d.app().session.playhead();
+    tap_key(d, undock, key, true, replay);
+    // The press queues its command in the pass; the app drains it at the next frame's input hook.
+    d.frames(1);
+    let (after_playing, speed) = (d.app().playback.playing, d.app().playback.speed);
+    let after = d.app().session.playhead();
+    tap_key(d, undock, key, false, false);
+    d.frames(2);
+    match key {
+        egui::Key::J => assert_eq!(speed, -1.0, "J shuttles left"),
+        egui::Key::K => assert!(!after_playing, "K stops playback"),
+        egui::Key::L => assert_eq!(speed, 1.0, "L shuttles right"),
+        egui::Key::Space => assert_eq!(after_playing, !playing, "Space toggles playback once"),
+        egui::Key::ArrowLeft => assert_eq!(after.0, before.0 - rate.frame_duration().0, "Left steps back exactly one frame"),
+        egui::Key::ArrowRight => assert_eq!(after.0, before.0 + rate.frame_duration().0, "Right steps forward exactly one frame"),
+        _ => unreachable!(),
+    }
+}
+
+/// Keys pressed in a floating Timeline run their commands, once: the dock hands over the keys
+/// nothing in the window took, and the app runs them as the main window's. Docked before
+/// undocking, floating and after redocking behave alike; a text field keeps its own keys.
+#[test]
+fn floating_timeline_keys_run_their_commands_once() {
+    let keys = [egui::Key::J, egui::Key::K, egui::Key::L, egui::Key::Space, egui::Key::ArrowLeft, egui::Key::ArrowRight];
+    let mut d = Driver::new(5);
+    let main = d
+        .app()
+        .session
+        .project
+        .items
+        .values()
+        .find(|item| matches!(item.kind, filmcraft_project::ItemKind::Sequence(_)) && item.duration().0 > 0)
+        .map(|item| item.id.0)
+        .expect("the demo sequence");
+    d.ok("engine.execute", json!({"command": "sequence.open", "params": {"item": main}}));
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.frames(2);
+    for key in keys {
+        assert_key(&mut d, false, key, false);
+    }
+    d.float("Timeline", [900.0, 120.0, 680.0, 420.0]);
+    // A press in the tracks focuses the floating Timeline. The window leaves the arrow keys over
+    // (nothing there takes them); they must still step the playhead.
+    let tracks = rect(&d.element("timeline.tracks")).center();
+    click_in(&mut d, true, tracks);
+    for key in keys {
+        assert_key(&mut d, true, key, false);
+    }
+    // The same press forwarded again on the discarded second pass of its frame (Space would
+    // toggle twice, an arrow step twice) still runs its command once.
+    for key in [egui::Key::Space, egui::Key::ArrowRight] {
+        assert_key(&mut d, true, key, true);
+    }
+    d.ok("ui.menu.invoke", json!({"id": "window.panel.dock", "params": {"panel": "Timeline"}}));
+    d.frames(4);
+    d.ok("ui.set", json!({"focused": "Timeline"}));
+    d.frames(2);
+    for key in keys {
+        assert_key(&mut d, false, key, false);
+    }
+    // A text field in a floating panel keeps its keys: typing never toggles a shortcut.
+    d.float("Project", [900.0, 120.0, 680.0, 420.0]);
+    d.frames(3);
+    let search = rect(&d.element("project.search")).center();
+    click_in(&mut d, true, search);
+    let snap = d.app().session.state.snapping;
+    window_frame(&mut d, vec![key_event(egui::Key::S, true, egui::Modifiers::NONE)]);
+    window_frame(&mut d, vec![egui::Event::Text("s".to_owned())]);
+    window_frame(&mut d, vec![key_event(egui::Key::S, false, egui::Modifiers::NONE)]);
+    d.frames(2);
+    assert_eq!(d.element("project.search")["value"], json!("s"), "the floating search field typed the key");
+    assert_eq!(d.app().session.state.snapping, snap, "S is not a shortcut while a text field has the keys");
 }
 
 /// `ui.screenshot {panel}` of a panel floated into its own OS window finds the panel there, as `ui.elements` does,
