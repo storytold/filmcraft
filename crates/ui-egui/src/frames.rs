@@ -408,7 +408,9 @@ struct PlanCache {
     oversized: Vec<(FrameKey, Arc<GpuPlan>)>,
     /// A worker can replace the selected plan before the compositor acknowledges it.
     selected_oversized: Option<FrameKey>,
-    /// The compositor already owns this picture. Keep only the key across repaints.
+    /// The picture on screen, even after its regular plan has been evicted.
+    displayed: Option<FrameKey>,
+    /// An oversized picture the compositor can reuse without requesting another plan.
     presented: Option<FrameKey>,
     map: HashMap<FrameKey, (Arc<GpuPlan>, u64, usize)>,
     clock: u64,
@@ -427,7 +429,7 @@ impl PlanCache {
         self.requested_this_pass = true;
         self.shown = Some(key);
         self.playing = playing;
-        self.trim_oversized(self.presented);
+        self.trim_oversized();
     }
 
     fn clear_handoff(&mut self) {
@@ -436,6 +438,7 @@ impl PlanCache {
         self.requested_this_pass = false;
         self.selected_oversized = None;
         self.presented = None;
+        self.displayed = None;
         self.oversized.clear();
     }
 
@@ -445,6 +448,7 @@ impl PlanCache {
             self.clear_handoff();
             return;
         }
+        self.displayed = displayed;
         let selected = self.selected_oversized.take();
         self.presented = displayed.filter(|k| self.presented == Some(*k) || selected == Some(*k));
         // The texture left from a seek can be a future preroll picture. Its newly
@@ -452,14 +456,15 @@ impl PlanCache {
         if !self.playing.is_some_and(|p| p.preroll.is_some() && Some(p.at) != displayed) {
             self.oversized.retain(|(k, _)| Some(*k) != displayed);
         }
-        self.trim_oversized(displayed);
+        self.trim_oversized();
     }
 
     fn limit_prefetch(&self, key: FrameKey) -> bool {
         self.presented == Some(key) || !self.oversized.is_empty()
     }
 
-    fn trim_oversized(&mut self, displayed: Option<FrameKey>) {
+    fn trim_oversized(&mut self) {
+        let displayed = self.displayed;
         if self.oversized.is_empty() {
             return;
         }
@@ -508,7 +513,7 @@ impl PlanCache {
                 self.bytes -= old;
             }
             self.oversized.push((k, Arc::new(p)));
-            self.trim_oversized(self.presented);
+            self.trim_oversized();
             return;
         }
         self.bytes += b;
@@ -1942,6 +1947,47 @@ mod tests {
         assert!(fs.is_ready(&program_plan(99)));
         fs.request(selected, filmcraft_time::Tick::ZERO, 1.0, &s.project, 0);
         assert_eq!(fs.pending_jobs(), 0, "the texture still shows 98");
+    }
+
+    #[test]
+    fn late_oversized_plans_cannot_rewind_an_evicted_regular_picture() {
+        let s = filmcraft_engine::Session::default();
+        for dir in [1, -1] {
+            for late_first in [true, false] {
+                let fs = super::FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+                fs.shared.plans.lock().unwrap().budget = tiny_plan(1).bytes();
+                let schedule = || fs.schedule_playback(program_plan(100), filmcraft_time::FrameRate::FPS_24, 1.0, &s.project, dir as f64, false);
+                let finish = |frame, width| fs.shared.plans.lock().unwrap().insert(program_plan(frame), tiny_plan(width));
+                let select = || fs.monitor_plan(program_plan(100), Lookback { frames: 2, dir }, &[], Some(dir)).map(|(k, _)| k);
+                schedule();
+                finish(100 - dir, 1);
+                let displayed = select();
+                assert_eq!(displayed, Some(program_plan(100 - dir)));
+                fs.finish_plan_pass(displayed);
+                let late = (100 - 2 * dir, 2);
+                let ahead = (100 + dir, 1);
+                for (frame, width) in if late_first { [late, ahead] } else { [ahead, late] } {
+                    finish(frame, width);
+                }
+                assert!(!fs.is_ready(&program_plan(100 - dir)));
+                schedule();
+                assert_eq!(select(), None, "keep the texture at direction {dir}, late first {late_first}");
+                finish(100, 1);
+                assert_eq!(select(), Some(program_plan(100)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_paused_revision_cannot_displace_a_displayed_regular_picture() {
+        let mut plans = super::PlanCache { budget: tiny_plan(1).bytes(), ..Default::default() };
+        let key = |revision| FrameKey { revision, ..program_plan(10) };
+        plans.show(key(4), None);
+        plans.insert(key(3), tiny_plan(1));
+        plans.finish_pass(Some(key(3)));
+        plans.insert(key(2), tiny_plan(2));
+        assert!(!plans.contains(&key(2)));
+        assert!(!plans.limit_prefetch(key(3)));
     }
 
     #[test]
