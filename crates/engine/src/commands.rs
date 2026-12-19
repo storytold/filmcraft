@@ -1331,13 +1331,7 @@ fn import_paths(
     // (issue #110): rebuild s.offline.missing so the "Media missing" badge clears, and drop
     // the cached slate of every item that came back so the monitors show the file again. The
     // pool opens each anew, so the file as it is now is what the item reads.
-    let was_missing = s.offline.missing.clone();
-    crate::relink::refresh(s);
-    let back: Vec<ItemId> = was_missing.iter().copied().filter(|i| !s.offline.missing.contains(i)).collect();
-    for item in &back {
-        s.media.remove(*item);
-    }
-    s.read_anew(&back);
+    crate::relink::reload_missing(s);
     Ok(out)
 }
 

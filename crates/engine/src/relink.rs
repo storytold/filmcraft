@@ -161,6 +161,40 @@ pub fn refresh(s: &mut Session) -> Vec<Missing> {
     list
 }
 
+/// Look again for the missing files at the paths the project names (a drive plugged back in): rescan, and for every item
+/// whose file is there again, let go of what the media pool held of it (the offline slate) and read the file anew, so
+/// the monitors show it. Not an edit: no undo step, and a clean project stays clean. A file made offline on purpose stays
+/// offline. Returns the items that came back.
+pub fn reload_missing(s: &mut Session) -> Vec<ItemId> {
+    let was_missing = s.offline.missing.clone();
+    refresh(s);
+    let back: Vec<ItemId> = was_missing.iter().copied().filter(|i| !s.offline.missing.contains(i)).collect();
+    for item in &back {
+        s.media.remove(*item);
+    }
+    s.read_anew(&back);
+    if !back.is_empty() {
+        s.bump_view();
+    }
+    back
+}
+
+/// The paths of the files the project misses (not those made offline on purpose): what a watcher looks for, to call
+/// [`reload_missing`] once one is there again.
+pub fn missing_paths(s: &Session) -> Vec<String> {
+    s.offline
+        .missing
+        .iter()
+        .filter_map(|i| s.project.item(*i)?.as_media())
+        .filter(|m| !m.offline)
+        .filter_map(|m| match &m.media {
+            // the file the engine opens: a path stored relative to the project file, resolved
+            MediaRef::File { path } => s.media.follow(path).ok(),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Which properties must match (Link Media ▸ Match File Properties) and how to relink.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -887,6 +921,21 @@ pub fn commands() -> Vec<CommandSpec> {
                 let list = refresh(s);
                 s.offline.prompt = !list.is_empty();
                 Ok(json!({"missing": list}))
+            },
+            journal: false,
+            named: crate::commands::NamedKeys::NONE,
+        },
+        CommandSpec {
+            id: "media.reloadMissing",
+            label: "Reload Missing Media",
+            menu: &[],
+            shortcut: None,
+            params: r#"{}  (look again for the missing files at the paths the project names, as after a drive is plugged back in; returns {back: [id], missing: n}; not an undo step)"#,
+            enabled: always,
+            run: |s, _| {
+                let back = reload_missing(s);
+                let missing = missing_paths(s).len();
+                Ok(json!({"back": back.iter().map(|i| i.0).collect::<Vec<_>>(), "missing": missing}))
             },
             journal: false,
             named: crate::commands::NamedKeys::NONE,

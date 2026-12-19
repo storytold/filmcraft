@@ -360,6 +360,93 @@ fn link_media_dialog_relinks_moved_media() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Whether Link Media is open.
+fn link_media_open(d: &mut Driver) -> bool {
+    d.ok("ui.inspect", json!({}))["dialogs"].as_array().is_some_and(|items| items.iter().any(|item| item["key"] == "linkMedia"))
+}
+
+/// Steps the window, in real time, until `done` holds or `seconds` pass; whether it held.
+fn wait_for(d: &mut Driver, seconds: u64, mut done: impl FnMut(&mut Driver) -> bool) -> bool {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    while std::time::Instant::now() < until {
+        if done(d) {
+            return true;
+        }
+        d.frames(2);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    done(d)
+}
+
+/// The drive with the media plugged back in: the moved media folder back where the project names it.
+fn plug_back(root: &Path) {
+    std::fs::rename(root.join("Moved").join("Media"), root.join("Media")).unwrap();
+}
+
+/// A project opened with its drive unplugged lists the missing media; once the drive is back, Reload
+/// finds every file where it was and the dialog closes. Pressed before, it leaves the list as it is.
+#[test]
+fn link_media_reload_finds_media_plugged_back_in() {
+    let root = tmp_dir("link-reload");
+    let path = moved_project(&root);
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(6);
+    assert_eq!(d.ids("linkMedia.row.").len(), 2);
+    d.snapshot("media-link-reload");
+    d.click("linkMedia.reload");
+    d.frames(4);
+    assert_eq!(d.ids("linkMedia.row.").len(), 2, "nothing is back yet: the list stays");
+    plug_back(&root);
+    d.click("linkMedia.reload");
+    d.frames(4);
+    assert!(!link_media_open(&mut d), "every file is back: the dialog closed");
+    let st = d.exec("media.status", json!({}));
+    assert!(st.as_array().unwrap().iter().all(|m| m["status"] == "online"), "{st}");
+    assert!(d.app().ui.status.contains("online"), "the status line says so: {}", d.app().ui.status);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// With the dialog open and no button pressed, plugging the drive back in is noticed by itself: the
+/// files come back and the dialog closes.
+#[test]
+fn link_media_notices_media_plugged_back_in_by_itself() {
+    let root = tmp_dir("link-auto");
+    let path = moved_project(&root);
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(6);
+    assert!(link_media_open(&mut d), "setup: the dialog opened");
+    plug_back(&root);
+    assert!(wait_for(&mut d, 8, |d| !link_media_open(d)), "the dialog closed by itself once the files were back");
+    let st = d.exec("media.status", json!({}));
+    assert!(st.as_array().unwrap().iter().all(|m| m["status"] == "online"), "{st}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The dialog closed with Cancel: the files still come back by themselves when the drive does, and no dialog opens.
+#[test]
+fn media_plugged_back_in_after_cancel_comes_back_without_a_dialog() {
+    let root = tmp_dir("link-auto-cancel");
+    let path = moved_project(&root);
+    let mut s = Session::default();
+    s.execute("file.open", json!({"path": path})).unwrap();
+    let mut d = Driver::new(s);
+    d.frames(6);
+    d.click("linkMedia.cancel");
+    d.frames(3);
+    assert!(!link_media_open(&mut d), "setup: Cancel closed it");
+    plug_back(&root);
+    // the app's own list of missing media (the slates, the Project panel's marks), not a fresh look at the disk
+    let online = |d: &mut Driver| d.app().session.offline.missing.is_empty();
+    assert!(!online(&mut d), "setup: still listed as missing");
+    assert!(wait_for(&mut d, 8, online), "the files came back by themselves");
+    assert!(!link_media_open(&mut d), "and no dialog opened");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A clip with a proxy attached: its project item, its media file and its proxy file.
 struct Proxied {
     item: u64,

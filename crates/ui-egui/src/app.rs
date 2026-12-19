@@ -119,6 +119,7 @@ impl FilmcraftApp {
             dock_id: None,
             dock_float_space: None,
             dock_focus: None,
+            missing_watch: Default::default(),
             dock_focus_pass: None,
             dock_raise: None,
             dock_raise_pass: None,
