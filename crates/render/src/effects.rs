@@ -992,6 +992,16 @@ impl Soft {
     }
 }
 
+/// Spread a wide Gaussian over three passes so its border is extended after each
+/// pass, as it is just beyond the box cutoff. Keep one pass for narrow kernels.
+/// The variances add to s² as the two extra passes grow to equal the first.
+pub fn gaussian_passes(s: f32) -> impl Iterator<Item = f32> {
+    let fraction = (2.0 * s / GAUSS_TAPS_MAX_SIGMA - 1.0).clamp(0.0, 1.0);
+    let primary = s / (1.0 + 2.0 * fraction * fraction).sqrt();
+    let extra = primary * fraction;
+    [primary, extra, extra].into_iter().filter(|&sigma| sigma >= GAUSS_MIN_SIGMA)
+}
+
 /// Taps either side of the centre of a Gaussian kernel of sigma `s` (at least 1).
 pub fn gauss_radius(s: f32) -> i32 {
     ((3.5 * s).ceil() as i32).max(1)
@@ -1025,12 +1035,14 @@ fn gauss_rows(px: &mut [f32], w: usize, sigma: f32) {
 pub(crate) fn soft_blur(img: &mut Image, soft: &Soft) {
     match soft {
         Soft::Taps { sx, sy } => {
-            if *sx > 0.0 {
-                gauss_rows(&mut img.px, img.w, *sx);
+            for sigma in gaussian_passes(*sx) {
+                gauss_rows(&mut img.px, img.w, sigma);
             }
             if *sy > 0.0 {
                 let mut t = transpose(img);
-                gauss_rows(&mut t.px, t.w, *sy);
+                for sigma in gaussian_passes(*sy) {
+                    gauss_rows(&mut t.px, t.w, sigma);
+                }
                 *img = transpose(&t);
             }
         }

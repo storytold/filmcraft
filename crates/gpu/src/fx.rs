@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use filmcraft_render::effects::{Soft, gauss_radius};
+use filmcraft_render::effects::{Soft, gauss_radius, gaussian_passes};
 use filmcraft_render::gpufx::FxOp;
 use filmcraft_render::plan::LayerFx;
 
@@ -250,11 +250,10 @@ fn steps(op: &FxOp, w: u32, h: u32) -> Vec<Step> {
             let first = out.len();
             match soft {
                 Soft::Taps { sx, sy } => {
-                    if *sx > 0.0 {
-                        out.push(step(OP_GAUSS, [gauss_radius(*sx) as u32, 0, 0, 0], &[*sx]));
-                    }
-                    if *sy > 0.0 {
-                        out.push(step(OP_GAUSS, [gauss_radius(*sy) as u32, 0, 1, 0], &[*sy]));
+                    for (sigma, vertical) in [(*sx, 0), (*sy, 1)] {
+                        for pass in gaussian_passes(sigma) {
+                            out.push(step(OP_GAUSS, [gauss_radius(pass) as u32, 0, vertical, 0], &[pass]));
+                        }
                     }
                 }
                 Soft::Boxes { rx, ry } => {

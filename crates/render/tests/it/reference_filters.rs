@@ -114,6 +114,18 @@ fn unsharp_mask_undershoot_is_gentle_at_radius_3() {
     assert!(new < dark, "but it does dip: {new}");
 }
 
+#[test]
+fn unsharp_mask_keeps_the_border_continuous_across_the_box_cutoff() {
+    let mut image = Image::filled(256, 1, [srgb_to_linear(0.4), 0.0, 0.0, 1.0]);
+    image.px[0] = srgb_to_linear(0.6);
+    let border = |radius| {
+        let fx = instance("unsharp_mask", false, &[("amount", 100.0), ("radius", radius), ("threshold", 0.0)]);
+        level(&run(image.clone(), &fx, 1.0), 0, 0)
+    };
+    let (taps, boxes) = (border(9.8), border(9.9));
+    assert!(taps > 0.6 && (taps - boxes).abs() < 2.0 / 255.0, "edge changed from {taps} to {boxes}");
+}
+
 /// Unsharp Mask's Threshold is soft: a step below it changes nothing, one above it is sharpened
 /// by its excess only.
 #[test]
