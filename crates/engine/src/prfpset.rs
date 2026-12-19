@@ -456,7 +456,7 @@ fn parse_component<'a, 'input>(
     let mut instance = def.instance();
     // A partial preset used to inherit Amount 50. Seed it before reading the component,
     // including the case with no Params block. An explicit Amount below still wins.
-    if effect_id == "unsharp_mask"
+    if def.id == "unsharp_mask"
         && let Some(pd) = def.param("amount")
     {
         let amount = instance.missing_value(pd).clone();
@@ -1019,7 +1019,8 @@ fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawPara
     let raw_keys = raw.keyframes.as_deref().map(raw_keyframes).unwrap_or_default();
     match &pdef.kind {
         ParamKind::Float { min, max, .. } => {
-            let base = static_text.and_then(parse_f64).unwrap_or_else(|| pdef.default.as_f64().unwrap_or(0.0));
+            let parsed = static_text.and_then(parse_f64);
+            let base = parsed.unwrap_or_else(|| pdef.default.as_f64().unwrap_or(0.0));
             let base = convert_float(effect_id, premiere_id, base);
             let mut keys = Vec::new();
             if pdef.animatable {
@@ -1033,6 +1034,10 @@ fn parse_param(pdef: &ParamDef, effect_id: &str, premiere_id: i32, raw: &RawPara
                         out_influence: k.out_influence,
                     });
                 }
+            }
+            if effect_id == "unsharp_mask" && pdef.id == "amount" && parsed.is_none() && keys.is_empty() {
+                // Keep the earlier preset fallback and report the unusable field.
+                return None;
             }
             finish_param(ParamValue::Float(clamp_float(base, *min, *max)), keys)
         }

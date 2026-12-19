@@ -458,7 +458,11 @@ fn imported_unsharp_mask_keeps_an_omitted_amount_but_accepts_explicit_zero() {
         )
     };
     assert_eq!(amount(&with_field("Threshold")), 50.0);
-    assert_eq!(amount(&with_field("Amount")), 0.0);
+    let explicit = with_field("Amount");
+    assert_eq!(amount(&explicit), 0.0);
+    for value in ["", "<CurrentValue>invalid</CurrentValue>"] {
+        assert_eq!(amount(&explicit.replace("<CurrentValue>0</CurrentValue>", value)), 50.0);
+    }
 }
 
 #[test]
