@@ -156,9 +156,6 @@ pub struct GraphicEqRef<const N: usize> {
     re: Vec<f32>,
     im: Vec<f32>,
     out: Smoothed,
-    // Master gain is sampled on input, then applied to the matching output sample.
-    gain_delay: Vec<f32>,
-    gain_pos: usize,
     /// Times the partition spectra were formed (tests).
     #[cfg(test)]
     designs: usize,
@@ -207,8 +204,6 @@ impl<const N: usize> GraphicEqRef<N> {
             re: vec![0.0; 2 * PART],
             im: vec![0.0; 2 * PART],
             out: Smoothed::with_ms(1.0, sr as f32, SMOOTH_MS),
-            gain_delay: vec![1.0; bands.centre + PART],
-            gain_pos: 0,
             bands,
             #[cfg(test)]
             designs: 0,
@@ -335,8 +330,6 @@ impl<const N: usize> AudioEffect for GraphicEqRef<N> {
             self.inbuf[c].iter_mut().for_each(|v| *v = 0.0);
             self.outbuf[c].iter_mut().for_each(|v| *v = 0.0);
         }
-        self.gain_delay.fill(db_to_gain(self.pv.v("gain")));
-        self.gain_pos = 0;
         self.head = 0;
         self.pos = 0;
         self.primed = false;
@@ -350,11 +343,8 @@ impl<const N: usize> AudioEffect for GraphicEqRef<N> {
             return;
         }
         for i in 0..n {
-            let gain = std::mem::replace(&mut self.gain_delay[self.gain_pos], self.out.tick());
-            self.gain_pos += 1;
-            if self.gain_pos == self.gain_delay.len() {
-                self.gain_pos = 0;
-            }
+            // Clip and mixer automation already account for latency on the output clock.
+            let gain = self.out.tick();
             for (c, ch) in channels[..nch].iter_mut().enumerate() {
                 let x = ch[i];
                 // Leave headroom for both unscaled FFTs and the sum over partitions
@@ -392,7 +382,7 @@ mod tests {
     const SR: f32 = 48000.0;
 
     #[test]
-    fn master_gain_automation_follows_the_latency_of_the_audio() {
+    fn master_gain_automation_follows_the_callers_output_clock() {
         let render = |change| {
             let mut eq = GraphicEqRef::<10>::new(SR, 1);
             let delay = eq.latency();
@@ -406,7 +396,7 @@ mod tests {
         };
         let (base, delay) = render(false);
         let (changed, _) = render(true);
-        assert_eq!(base[..delay], changed[..delay]);
+        assert!(changed[delay - 1].abs() < base[delay - 1].abs());
         assert!(changed[delay + 4799].abs() < base[delay + 4799].abs() * 0.5);
     }
 
