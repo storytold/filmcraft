@@ -34,7 +34,11 @@ fn media_mix(
     failed: impl Fn(String) + Send + 'static,
 ) -> Option<impl FnMut(i64, &mut [f32], usize) + Send + 'static> {
     let source = session.media.provider(session.project.clone(), session.services.clone()).source(id)?;
-    let channels = media.interpret.audio_channels.as_ref().and_then(|m| m.clips.first()).cloned().unwrap_or_default();
+    // the stream a placement puts on the destination track: the first one that decodes (an
+    // iPhone video's Apple Positional Audio stream comes first and plays nothing, #2758)
+    let stream = media.info.audio_streams.iter().position(|a| a.can_decode()).unwrap_or(0);
+    // the Modify ▸ Audio Channels map describes stream 0
+    let channels = media.interpret.audio_channels.as_ref().and_then(|m| m.clips.first()).filter(|_| stream == 0).cloned().unwrap_or_default();
     let map = [session.prefs.audio_hardware.map_left, session.prefs.audio_hardware.map_right];
     let mixdown = filmcraft_audio_dsp::channels::Mixdown::from_id(&session.prefs.audio.mixdown_type).unwrap_or_default();
     Some(move |cursor: i64, buf: &mut [f32], ch: usize| {
@@ -43,7 +47,7 @@ fn media_mix(
             return;
         }
         let frames = (buf.len() / ch).min(usize::try_from(end.saturating_sub(cursor)).unwrap_or(0));
-        match source.audio(cursor, frames, sr) {
+        match source.audio_stream(stream, cursor, frames, sr) {
             Ok(mut sound) => {
                 if !channels.is_empty() {
                     sound.channels = channels.iter().filter_map(|c| sound.channels.get(usize::from(*c)).cloned()).collect();
@@ -69,7 +73,7 @@ pub(crate) fn scrub_mix(
     let Some(view) = source_view(session, item) else { return Ok(None) };
     let Some(pi) = session.project.item(view.media) else { return Ok(None) };
     match &pi.kind {
-        ItemKind::Media(media) if media.info.has_audio() => {
+        ItemKind::Media(media) if media.info.has_decodable_audio() => {
             if media.offline {
                 return Err("Source media is offline: use Link Media first".into());
             }
@@ -206,7 +210,8 @@ impl FilmcraftApp {
         let Some(pi) = self.session.project.item(view.media) else { return };
         let fill: Box<dyn FnMut(&mut [f32], usize) + Send> = match &pi.kind {
             ItemKind::Media(media) => {
-                if !media.info.has_audio() {
+                // nothing to hear when no stream decodes: the picture plays on without a failing audio stream
+                if !media.info.has_decodable_audio() {
                     audio.stop();
                     self.source_playback.clock.audio_retry_at = 0.0;
                     return;
