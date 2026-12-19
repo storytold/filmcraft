@@ -1,35 +1,32 @@
 //! Declarative export macro for FilmCraft WASM plugins.
+//!
+//! The generated exports keep the C ABI exactly (`filmcraft_alloc`,
+//! `filmcraft_dealloc`, `filmcraft_get_manifest`, `filmcraft_process_video_frame`
+//! / `filmcraft_process_audio_block`), but the glue is safe Rust: buffers the
+//! host shares by pointer are copied through the allocation registry
+//! ([`crate::ffi`]) instead of being dereferenced as raw pointers.
 
 /// Exports all required C-ABI symbols (`filmcraft_alloc`, `filmcraft_dealloc`,
 /// `filmcraft_get_manifest`, `filmcraft_process_video_frame`) for a [`crate::VideoEffect`].
 #[macro_export]
 macro_rules! export_video_effect {
     ($effect_ty:ty, $manifest_json:expr) => {
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub extern "C" fn filmcraft_alloc(size: u32) -> u32 {
             $crate::ffi::guest_alloc(size as usize) as u32
         }
 
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub extern "C" fn filmcraft_dealloc(ptr: u32, size: u32) {
             $crate::ffi::guest_dealloc(ptr as *mut u8, size as usize);
         }
 
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub extern "C" fn filmcraft_get_manifest() -> u64 {
-            let json = $manifest_json;
-            let bytes = json.as_bytes();
-            let ptr = $crate::ffi::guest_alloc(bytes.len()) as *mut u8;
-            if ptr.is_null() {
-                return 0;
-            }
-            unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
-            }
-            $crate::ffi::pack_ptr_len(ptr as u32, bytes.len() as u32)
+            $crate::ffi::guest_alloc_bytes($manifest_json.as_bytes())
         }
 
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub extern "C" fn filmcraft_process_video_frame(
             in_ptr: u32,
             out_ptr: u32,
@@ -46,29 +43,35 @@ macro_rules! export_video_effect {
                 let num_pixels = (width as usize).checked_mul(height as usize).ok_or(-1)?;
                 let byte_len = num_pixels.checked_mul(4).ok_or(-1)?;
 
-                let in_slice = unsafe { std::slice::from_raw_parts(in_ptr as *const u8, byte_len) };
-                let out_slice = unsafe { std::slice::from_raw_parts_mut(out_ptr as *mut u8, byte_len) };
-
-                // Copy input to output buffer initially
-                out_slice.copy_from_slice(in_slice);
+                // Copy the host's input buffer through the registry, process it
+                // in place, then copy the result into the host's output buffer.
+                let mut pixels = $crate::ffi::guest_read(in_ptr as *mut u8, byte_len).ok_or(-2)?; // BufferSizeMismatch
 
                 let params: serde_json::Value = if params_ptr != 0 && params_len > 0 {
-                    let p_slice = unsafe { std::slice::from_raw_parts(params_ptr as *const u8, params_len as usize) };
-                    serde_json::from_slice(p_slice).unwrap_or(serde_json::Value::Null)
+                    match $crate::ffi::guest_read(params_ptr as *mut u8, params_len as usize) {
+                        Some(bytes) => serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+                        None => serde_json::Value::Null,
+                    }
                 } else {
                     serde_json::Value::Null
                 };
 
-                let mut frame = match $crate::VideoFrame::new(out_slice, width, height) {
+                let mut frame = match $crate::VideoFrame::new(&mut pixels, width, height) {
                     Some(f) => f,
                     None => return Err(-2), // BufferSizeMismatch
                 };
 
                 let mut effect = <$effect_ty>::default();
                 match <$effect_ty as $crate::VideoEffect>::process_frame(&mut effect, &mut frame, &params) {
-                    Ok(()) => Ok(0),
-                    Err(_) => Err(-4), // ExecutionFailed
+                    Ok(()) => {}
+                    Err(_) => return Err(-4), // ExecutionFailed
                 }
+                drop(frame); // end the borrow of `pixels` before writing it out
+
+                if !$crate::ffi::guest_write(out_ptr as *mut u8, &pixels) {
+                    return Err(-2); // BufferSizeMismatch
+                }
+                Ok(0)
             })
             .unwrap_or_else(|err_code| err_code)
         }
@@ -80,31 +83,22 @@ macro_rules! export_video_effect {
 #[macro_export]
 macro_rules! export_audio_effect {
     ($effect_ty:ty, $manifest_json:expr) => {
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub extern "C" fn filmcraft_alloc(size: u32) -> u32 {
             $crate::ffi::guest_alloc(size as usize) as u32
         }
 
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub extern "C" fn filmcraft_dealloc(ptr: u32, size: u32) {
             $crate::ffi::guest_dealloc(ptr as *mut u8, size as usize);
         }
 
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub extern "C" fn filmcraft_get_manifest() -> u64 {
-            let json = $manifest_json;
-            let bytes = json.as_bytes();
-            let ptr = $crate::ffi::guest_alloc(bytes.len()) as *mut u8;
-            if ptr.is_null() {
-                return 0;
-            }
-            unsafe {
-                std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
-            }
-            $crate::ffi::pack_ptr_len(ptr as u32, bytes.len() as u32)
+            $crate::ffi::guest_alloc_bytes($manifest_json.as_bytes())
         }
 
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub extern "C" fn filmcraft_process_audio_block(
             data_ptr: u32,
             num_channels: u32,
@@ -119,33 +113,37 @@ macro_rules! export_audio_effect {
                 }
 
                 let total_floats = (num_channels as usize).checked_mul(num_samples as usize).ok_or(-1)?;
-                let byte_len = total_floats.checked_mul(std::mem::size_of::<f32>()).ok_or(-1)?;
 
-                let floats_slice = unsafe {
-                    std::slice::from_raw_parts_mut(data_ptr as *mut f32, total_floats)
-                };
-
-                let channels_vec: Vec<&mut [f32]> = floats_slice
-                    .chunks_exact_mut(num_samples as usize)
-                    .collect();
+                // Copy the host's planar block through the registry, process it
+                // in place, then copy it back into the same buffer.
+                let mut samples = $crate::ffi::guest_read_f32s(data_ptr as *mut u8, total_floats).ok_or(-2)?;
 
                 let params: serde_json::Value = if params_ptr != 0 && params_len > 0 {
-                    let p_slice = unsafe { std::slice::from_raw_parts(params_ptr as *const u8, params_len as usize) };
-                    serde_json::from_slice(p_slice).unwrap_or(serde_json::Value::Null)
+                    match $crate::ffi::guest_read(params_ptr as *mut u8, params_len as usize) {
+                        Some(bytes) => serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+                        None => serde_json::Value::Null,
+                    }
                 } else {
                     serde_json::Value::Null
                 };
 
-                let mut block = match $crate::audio_block::AudioBlock::new(channels_vec, sample_rate) {
+                let channels: Vec<&mut [f32]> = samples.chunks_exact_mut(num_samples as usize).collect();
+                let mut block = match $crate::audio_block::AudioBlock::new(channels, sample_rate) {
                     Some(b) => b,
-                    None => return Err(-2),
+                    None => return Err(-2), // BufferSizeMismatch
                 };
 
                 let mut effect = <$effect_ty>::default();
                 match <$effect_ty as $crate::AudioEffect>::process_block(&mut effect, &mut block, &params) {
-                    Ok(()) => Ok(0),
-                    Err(_) => Err(-4), // ExecutionFailed
+                    Ok(()) => {}
+                    Err(_) => return Err(-4), // ExecutionFailed
                 }
+                drop(block); // end the borrows of `samples` before writing them out
+
+                if !$crate::ffi::guest_write_f32s(data_ptr as *mut u8, &samples) {
+                    return Err(-2); // BufferSizeMismatch
+                }
+                Ok(0)
             })
             .unwrap_or_else(|err_code| err_code)
         }

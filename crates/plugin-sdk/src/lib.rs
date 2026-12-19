@@ -100,7 +100,7 @@ mod tests {
     #[test]
     fn test_panic_containment() {
         // Verify that internal guest panics do not escape, returning -5 (InternalPanic)
-        let res = ffi::safe_exec(|| {
+        let res = ffi::safe_exec(|| -> Result<(), i32> {
             panic!("Intentional test panic inside guest");
         });
         assert_eq!(res, Err(-5));

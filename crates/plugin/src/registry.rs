@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::error::PluginError;
 use crate::manifest::PluginManifest;
-use crate::traits::{FilmCraftPlugin, VideoEffectPlugin};
+use crate::traits::VideoEffectPlugin;
 
 /// Thread-safe registry holding available plugins.
 #[derive(Default, Clone)]
