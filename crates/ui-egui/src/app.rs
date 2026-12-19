@@ -140,6 +140,7 @@ impl FilmcraftApp {
             loading_status_owner: None,
             dismissed_loading_status: None,
             next_loading_status_owner: 1,
+            media_properties_request: 0,
             monitor_inexact: false,
             monitor_asked: HashMap::new(),
             program_shown: None,

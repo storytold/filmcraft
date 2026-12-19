@@ -357,7 +357,13 @@ impl Mp4Source {
                 dolby_vision: entry.video.as_ref().and_then(|v| v.dolby_vision.as_ref()).map(filmcraft_isobmff::DolbyVisionConfig::summary),
                 dolby_vision_switches,
                 // the `fiel` box; ProRes and DNx say it themselves in their first frame header, below
-                field_order: vp.field_info.and_then(|f| crate::video::quicktime_field_order(f.fields, f.detail)),
+                field_order: vp.field_info.and_then(|f| {
+                    if matches!(&entry.codec, CodecConfig::Unknown { fourcc, .. } if fourcc.0 == *b"2vuy" || fourcc.0 == *b"v210") {
+                        crate::video::quicktime_uncompressed_field_order(f.fields, f.detail)
+                    } else {
+                        crate::video::quicktime_field_order(f.fields, f.detail)
+                    }
+                }),
             };
             if rotation % 2 == 1 {
                 (info.width, info.height) = (info.height, info.width);

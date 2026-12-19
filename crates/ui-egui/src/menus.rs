@@ -735,7 +735,7 @@ fn route(
     if result.is_ok()
         && let Some(items) = detached
     {
-        app.cancel_attach_retries(Some(&items));
+        let _ = app.cancel_attach_retries(Some(&items));
     }
     if attaches && let Ok(value) = &result {
         app.cancel_attach_retries_for_command("media.attachProxies", value);

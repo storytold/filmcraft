@@ -369,14 +369,23 @@ impl filmcraft_media::MediaSource for TimedSource {
     }
 }
 
+enum StageNotice {
+    Original,
+    Fallback(filmcraft_render::StageFallback),
+}
+
 /// Stage notifications collected during a render job, applied only when its picture is published.
 #[derive(Default)]
-struct StageNotes(Mutex<Vec<(ItemId, filmcraft_render::StageBinding, bool)>>);
+struct StageNotes(Mutex<Vec<(ItemId, filmcraft_render::StageBinding, StageNotice)>>);
 
 impl StageNotes {
-    /// Whether the job used a transient stage fallback.
+    /// Whether the job used a transient stage fallback that must be retried rather than cached.
     fn has_fallback(&self) -> bool {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|(_, _, original)| !*original)
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|(_, _, notice)| matches!(notice, StageNotice::Fallback(filmcraft_render::StageFallback::Read)))
     }
 }
 
@@ -426,11 +435,11 @@ impl filmcraft_render::SourceProvider for JobProvider {
         };
         Some((source, Some(filmcraft_render::StageBinding { root, generation, clip: None })))
     }
-    fn stage_fallback(&self, item: ItemId, binding: filmcraft_render::StageBinding) {
-        self.notes.0.lock().unwrap_or_else(PoisonError::into_inner).push((item, binding, false));
+    fn stage_fallback(&self, item: ItemId, binding: filmcraft_render::StageBinding, reason: filmcraft_render::StageFallback) {
+        self.notes.0.lock().unwrap_or_else(PoisonError::into_inner).push((item, binding, StageNotice::Fallback(reason)));
     }
     fn stage_original(&self, item: ItemId, binding: filmcraft_render::StageBinding) {
-        self.notes.0.lock().unwrap_or_else(PoisonError::into_inner).push((item, binding, true));
+        self.notes.0.lock().unwrap_or_else(PoisonError::into_inner).push((item, binding, StageNotice::Original));
     }
 }
 
@@ -1826,11 +1835,10 @@ fn apply_stage_notes(job: &Job, pool: &Arc<MediaPool>, services: &Arc<dyn Servic
         return;
     }
     let inner = pool.provider(job.project.clone(), services.clone());
-    for (item, binding, original) in notes {
-        if original {
-            filmcraft_render::SourceProvider::stage_original(&inner, item, binding);
-        } else {
-            filmcraft_render::SourceProvider::stage_fallback(&inner, item, binding);
+    for (item, binding, notice) in notes {
+        match notice {
+            StageNotice::Original => filmcraft_render::SourceProvider::stage_original(&inner, item, binding),
+            StageNotice::Fallback(reason) => filmcraft_render::SourceProvider::stage_fallback(&inner, item, binding, reason),
         }
     }
 }

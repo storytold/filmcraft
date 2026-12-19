@@ -78,8 +78,8 @@ pub trait SourceProvider: Sync {
     fn stage_source_bound(&self, item: ItemId) -> Option<(StageSource, Option<StageBinding>)> {
         self.stage_source(item).map(|source| (source, None))
     }
-    /// Note that `item`'s staged frame used its proxy without the stage after a read error.
-    fn stage_fallback(&self, _item: ItemId, _binding: StageBinding) {}
+    /// Note that `item`'s staged frame used its proxy without the stage.
+    fn stage_fallback(&self, _item: ItemId, _binding: StageBinding, _reason: StageFallback) {}
     /// Note that `item`'s staged frame is the original again.
     fn stage_original(&self, _item: ItemId, _binding: StageBinding) {}
 }
@@ -100,6 +100,15 @@ pub enum StageSource {
     /// The original can't be read and the monitors show its proxy instead, as it is: the stage is
     /// bypassed (a proxy's fields are gone).
     Bypassed(SharedSource),
+}
+
+/// Why a staged read showed a proxy instead of the stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StageFallback {
+    /// The proxy is the settled picture while the original is missing or damaged.
+    Bypass,
+    /// The staged read failed and the proxy is a recovery to retry once the original can be read.
+    Read,
 }
 
 impl<F: Fn(ItemId) -> Option<SharedSource> + Sync> SourceProvider for F {
@@ -894,19 +903,41 @@ fn media_frame(
     let wants_pair = media_interpolation(item, t, &src, seq_rate).is_some();
     let mut chosen_src = src;
     let mut chosen_stage = stage;
-    let mut fallback = false;
+    let mut fallback: Option<StageFallback> = None;
     let mut retained_slate = false;
     let first_time = video_source_time(item, t, chosen_src.info().frame_rate());
     let (first, first_slate) = fetch_with_slate(&chosen_src, first_time, want, chosen_stage.as_ref());
-    // A proxy selected before the read (the original was damaged or unavailable) is fallback output.
-    if started_bypassed && matches!(&first, Ok(_)) && !first_slate {
-        fallback = true;
+    // A proxy selected before the read (the original was damaged or unavailable) is settled bypass output.
+    if started_bypassed && first.is_ok() && !first_slate {
+        fallback = Some(StageFallback::Bypass);
     }
-    let fallback_original = |sources: &dyn SourceProvider| -> Option<(SharedSource, Arc<VideoFrame>, Option<(Arc<VideoFrame>, f32)>)> {
-        let original = sources.bypassed_original(item.item)?;
-        let (frame, partner) = fetch_frames(item, t, &original, None, want, seq_rate)?;
-        Some((original, frame, partner))
-    };
+    // Read the original behind a bypassed proxy, running the stage on its recovered rate. A slate only
+    // means the original is unreadable too: keep that outcome without reporting original recovery.
+    let fetch_recovered =
+        |sources: &dyn SourceProvider| -> Option<(SharedSource, Option<deinterlace::Stage>, Arc<VideoFrame>, Option<(Arc<VideoFrame>, f32)>, bool)> {
+            let original = sources.bypassed_original(item.item)?;
+            let original_stage = source_stage(project, seq, item, t, &original);
+            let original_time = video_source_time(item, t, original.info().frame_rate());
+            let (first, slate) = fetch_with_slate(&original, original_time, want, original_stage.as_ref());
+            if slate {
+                let (frame, _) = fetch_with_slate(&original, original_time, want, None);
+                return frame.ok().map(|frame| (original, None, frame, None, true));
+            }
+            let frame = first.ok()?;
+            let partner = if wants_pair {
+                media_interpolation(item, t, &original, seq_rate).and_then(|(next_time, wgt)| {
+                    let (second, second_slate) = fetch_with_slate(&original, next_time, want, original_stage.as_ref());
+                    if second_slate {
+                        return None;
+                    }
+                    let second = second.ok()?;
+                    (second.width == frame.width && second.height == frame.height).then_some((second, wgt))
+                })
+            } else {
+                None
+            };
+            Some((original, original_stage, frame, partner, false))
+        };
     let (frame, partner) = match first {
         Ok(frame) if started_bypassed => {
             if !first_slate {
@@ -919,21 +950,34 @@ fn media_frame(
                     None
                 };
                 (frame, partner)
-            } else if let Some((original, original_frame, original_partner)) = fallback_original(sources) {
-                fallback = true;
-                chosen_src = original;
-                (original_frame, original_partner)
+            } else if let Some((original, original_stage, original_frame, original_partner, slate)) = fetch_recovered(sources) {
+                if slate {
+                    // The original only supplied a slate too: keep the proxy slate without reporting
+                    // original recovery.
+                    fallback = Some(StageFallback::Bypass);
+                    retained_slate = true;
+                    (frame, None)
+                } else {
+                    chosen_src = original;
+                    chosen_stage = original_stage;
+                    fallback = None;
+                    (original_frame, original_partner)
+                }
             } else {
                 // The proxy returned a slate and the original cannot be read: retain the slate.
-                fallback = true;
+                fallback = Some(StageFallback::Bypass);
                 retained_slate = true;
                 (frame, None)
             }
         }
         Ok(frame) => {
-            let bypass_proxy = match sources.stage_source(item.item) {
-                Some(StageSource::Bypassed(proxy)) => Some(proxy),
-                _ => None,
+            let bypass_proxy = if chosen_stage.is_some() {
+                match sources.stage_source(item.item) {
+                    Some(StageSource::Bypassed(proxy)) => Some(proxy),
+                    _ => None,
+                }
+            } else {
+                None
             };
             // A monitor source reports a damaged original's slate as a successful frame: distinguish
             // it by the read's outcome, then try the proxy when available.
@@ -944,30 +988,36 @@ fn media_frame(
                 {
                     chosen_src = proxy;
                     chosen_stage = None;
-                    fallback = true;
+                    fallback = Some(if first_slate { StageFallback::Read } else { StageFallback::Bypass });
                     (proxy_frame, proxy_partner)
                 } else {
                     // The proxy cannot be read: keep the slate (or the frame) instead of dropping
                     // the layer, and never report the slate as original recovery.
                     retained_slate = true;
                     if first_slate {
-                        fallback = true;
+                        fallback = Some(StageFallback::Read);
                     }
                     (frame, None)
                 }
             } else {
-                let (partner, partner_slate) = if wants_pair {
+                let (partner, partner_slate, partner_failed) = if wants_pair {
                     media_interpolation(item, t, &chosen_src, seq_rate)
                         .map(|(next_time, wgt)| {
                             let (second, slate) = fetch_with_slate(&chosen_src, next_time, want, chosen_stage.as_ref());
-                            (second.ok().filter(|s| s.width == frame.width && s.height == frame.height).map(|s| (s, wgt)), slate)
+                            match second {
+                                Ok(second) if second.width == frame.width && second.height == frame.height => (Some((second, wgt)), slate, false),
+                                Ok(_) => (None, slate, false),
+                                Err(_) => (None, false, !filmcraft_media::pending::is_set()),
+                            }
                         })
-                        .unwrap_or((None, false))
+                        .unwrap_or((None, false, false))
                 } else {
-                    (None, false)
+                    (None, false, false)
                 };
-                // The partner read can cross the damage threshold and return a slate: recheck the bypass.
-                let damaged_now = partner_slate || (chosen_stage.is_some() && matches!(sources.stage_source(item.item), Some(StageSource::Bypassed(_))));
+                // The partner read can cross the damage threshold and return a slate, or fail to
+                // decode: recheck the bypass and try both proxy frames without the stage.
+                let damaged_now =
+                    partner_slate || partner_failed || (chosen_stage.is_some() && matches!(sources.stage_source(item.item), Some(StageSource::Bypassed(_))));
                 if damaged_now
                     && chosen_stage.is_some()
                     && wants_pair
@@ -978,13 +1028,13 @@ fn media_frame(
                     // the stage.
                     chosen_src = proxy;
                     chosen_stage = None;
-                    fallback = true;
+                    fallback = Some(if partner_slate || partner_failed { StageFallback::Read } else { StageFallback::Bypass });
                     (proxy_frame, Some(proxy_partner))
                 } else if damaged_now {
                     // Keep the first original frame, but never report the damaged pair as final.
                     retained_slate = true;
-                    if partner_slate {
-                        fallback = true;
+                    if partner_slate || partner_failed {
+                        fallback = Some(StageFallback::Read);
                     }
                     (frame, None)
                 } else {
@@ -995,9 +1045,16 @@ fn media_frame(
         // The original opened but a frame could not be read or decoded: with proxies on, show the
         // proxy as it is (without the stage) instead of losing the picture altogether.
         Err(_) if started_bypassed => {
-            let (original, frame, partner) = fallback_original(sources)?;
+            let Some((original, original_stage, frame, partner, slate)) = fetch_recovered(sources) else { return None };
             chosen_src = original;
-            fallback = true;
+            if slate {
+                chosen_stage = None;
+                fallback = Some(StageFallback::Bypass);
+                retained_slate = true;
+            } else {
+                chosen_stage = original_stage;
+                fallback = None;
+            }
             (frame, partner)
         }
         Err(_) if chosen_stage.is_some() => {
@@ -1005,7 +1062,7 @@ fn media_frame(
             let (frame, partner) = fetch_frames(item, t, &proxy, None, want, seq_rate)?;
             chosen_src = proxy;
             chosen_stage = None;
-            fallback = true;
+            fallback = Some(StageFallback::Read);
             (frame, partner)
         }
         Err(_) => return None,
@@ -1017,8 +1074,8 @@ fn media_frame(
     if !filmcraft_media::pending::is_set()
         && let Some(binding) = binding
     {
-        if fallback {
-            sources.stage_fallback(item.item, binding);
+        if let Some(reason) = fallback {
+            sources.stage_fallback(item.item, binding, reason);
         } else if chosen_stage.is_some() && !retained_slate {
             sources.stage_original(item.item, binding);
         }

@@ -114,11 +114,14 @@ impl FilmcraftApp {
                 let before_owner = self.loading_status_owner;
                 let prior_wait = replaced.iter().any(|r| self.loading_status_owned_by(r));
                 let cancelled = !replaced.is_empty();
+                let mut cancelled_statuses = Vec::new();
                 for r in replaced {
-                    self.answer_loading(r, Err(tl!("Not done: a newer request for the same clip replaced it").to_string()));
+                    if let Some(status) = self.answer_cancelled_loading(r, tl!("Not done: a newer request for the same clip replaced it").to_string()) {
+                        cancelled_statuses.push(status);
+                    }
                 }
                 if command == "media.attachProxies" && cancelled {
-                    self.restore_loading_status_after(before, before_owner, prior_wait);
+                    self.restore_loading_status_after(before, before_owner, prior_wait, &cancelled_statuses);
                 }
             }
         }
@@ -196,17 +199,25 @@ impl FilmcraftApp {
     /// Only a waiting request that owned the displayed status before the callbacks may restore its
     /// message; an unrelated newer status is preserved. With no surviving retry, clear the obsolete
     /// loading status.
-    fn restore_loading_status_after(&mut self, before_status: String, before_owner: Option<u64>, prior_wait: bool) {
-        if !prior_wait {
-            return;
-        }
+    fn restore_loading_status_after(&mut self, before_status: String, before_owner: Option<u64>, prior_wait: bool, cancelled_statuses: &[String]) {
         let dismissed = self.dismissed_loading_status;
-        if let Some((status, owner)) = self.loading_retries.iter().filter(|r| r.status_owner != dismissed).find_map(|r| r.status.clone().zip(r.status_owner)) {
-            self.ui.status = status;
-            self.loading_status_owner = Some(owner);
-        } else if self.ui.status == before_status || self.loading_status_owner == before_owner {
-            self.ui.status.clear();
-            self.loading_status_owner = None;
+        let matches_cancelled = cancelled_statuses.iter().any(|status| status == &self.ui.status);
+        let stale = self.ui.status == before_status || self.loading_status_owner == before_owner || matches_cancelled;
+        if prior_wait {
+            if let Some((status, owner)) =
+                self.loading_retries.iter().filter(|r| r.status_owner != dismissed).find_map(|r| r.status.clone().zip(r.status_owner))
+            {
+                if stale || self.ui.status.is_empty() {
+                    self.ui.status = status;
+                    self.loading_status_owner = Some(owner);
+                }
+            } else if stale {
+                self.ui.status.clear();
+                self.loading_status_owner = None;
+            }
+        } else if matches_cancelled {
+            self.ui.status = before_status;
+            self.loading_status_owner = before_owner;
         }
     }
 
@@ -408,6 +419,15 @@ impl FilmcraftApp {
         }
     }
 
+    /// Answers a cancelled request and returns the status its callback wrote, if any.
+    fn answer_cancelled_loading(&mut self, retry: LoadingRetry, message: String) -> Option<String> {
+        let before = self.ui.status.clone();
+        let owned = self.loading_status_owned_by(&retry);
+        self.answer_loading(retry, Err(message));
+        let after = self.ui.status.clone();
+        (after != before || owned).then_some(after).filter(|status| !status.is_empty())
+    }
+
     /// Gives a command its final result, after taking down the status its wait put up.
     fn answer_loading(&mut self, retry: LoadingRetry, result: Result<Value, String>) {
         if self.loading_status_owned_by(&retry) {
@@ -461,15 +481,35 @@ impl FilmcraftApp {
             let before = self.ui.status.clone();
             let before_owner = self.loading_status_owner;
             let prior_wait = self.loading_retries.iter().any(|r| r.command == "media.attachProxies" && self.loading_status_owned_by(r));
-            if self.cancel_attach_retries(Some(&items)) {
-                self.restore_loading_status_after(before, before_owner, prior_wait);
+            let cancelled_statuses = self.cancel_attach_retries(Some(&items));
+            self.restore_loading_status_after(before, before_owner, prior_wait, &cancelled_statuses);
+        }
+    }
+
+    /// Cancels queued links for `items` after Offline All, so they cannot bring the clips online.
+    pub(crate) fn cancel_relink_retries_for_items(&mut self, items: &[u64]) {
+        if items.is_empty() {
+            return;
+        }
+        let mut kept = Vec::new();
+        let mut dropped = Vec::new();
+        for retry in std::mem::take(&mut self.loading_retries) {
+            let is_link = matches!(retry.command.as_str(), "media.relink" | "media.reconnectFullRes");
+            if is_link && named_items(&retry.params).iter().any(|id| items.contains(id)) {
+                dropped.push(retry);
+            } else {
+                kept.push(retry);
             }
+        }
+        self.loading_retries = kept;
+        for retry in dropped {
+            let _ = self.answer_cancelled_loading(retry, tl!("Not linked: the clip was made offline").to_string());
         }
     }
 
     /// A detach ran on `items` (`None`: every item): a proxy attach still waiting for its file is
     /// answered and dropped, so it does not attach the proxy the user detached.
-    pub(crate) fn cancel_attach_retries(&mut self, items: Option<&[u64]>) -> bool {
+    pub(crate) fn cancel_attach_retries(&mut self, items: Option<&[u64]>) -> Vec<String> {
         let detached = |id: u64| items.is_none_or(|items| items.contains(&id));
         let mut kept = Vec::new();
         let mut dropped = Vec::new();
@@ -542,11 +582,13 @@ impl FilmcraftApp {
             kept.push(retry);
         }
         self.loading_retries = kept;
-        let had_dropped = !dropped.is_empty();
+        let mut cancelled_statuses = Vec::new();
         for r in dropped {
-            self.answer_loading(r, Err(tl!("Not attached: the proxy was detached meanwhile").to_string()));
+            if let Some(status) = self.answer_cancelled_loading(r, tl!("Not attached: the proxy was detached meanwhile").to_string()) {
+                cancelled_statuses.push(status);
+            }
         }
-        had_dropped
+        cancelled_statuses
     }
 }
 

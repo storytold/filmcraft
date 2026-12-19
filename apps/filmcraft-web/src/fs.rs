@@ -93,7 +93,9 @@ pub fn register_blob(name: &str, blob: web_sys::Blob) -> String {
 pub fn release_blob(path: &str) {
     FS.with(|fs| {
         let mut fs = fs.borrow_mut();
-        let Some(Entry::Blob { id, .. }) = fs.entries.remove(path) else { return };
+        let Some(Entry::Blob { id, .. }) = fs.entries.get(path) else { return };
+        let id = *id;
+        fs.entries.remove(path);
         fs.blobs.remove(&id);
         fs.chunks.retain(|(i, _), _| *i != id);
         fs.inflight.retain(|(i, _)| *i != id);

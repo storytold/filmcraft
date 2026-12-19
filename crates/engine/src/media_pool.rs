@@ -1456,7 +1456,7 @@ impl filmcraft_render::SourceProvider for PoolProvider {
             (src, binding)
         })
     }
-    fn stage_fallback(&self, _item: ItemId, binding: filmcraft_render::StageBinding) {
+    fn stage_fallback(&self, _item: ItemId, binding: filmcraft_render::StageBinding, _reason: filmcraft_render::StageFallback) {
         if let Some(clip) = binding.clip {
             self.pool.note_stage_bypass(clip, binding.root, binding.generation);
         }

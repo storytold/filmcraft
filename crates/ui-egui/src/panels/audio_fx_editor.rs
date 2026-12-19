@@ -136,6 +136,10 @@ fn fx_value(view: &FxView, pid: &str) -> f64 {
     filmcraft_render::audio_fx::effective_value(&view.inst, pid, view.mt).unwrap_or(0.0)
 }
 
+fn fx_animatable(view: &FxView, pid: &str) -> bool {
+    view.inst.def().and_then(|def| def.param(pid)).is_none_or(|param| param.animatable)
+}
+
 fn hosted_field(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>, pid: &str, label: &str, log: bool) {
     use craft::ui::contract::{Bind, Props as _};
     use craft::ui::form::{FieldDecimals, SliderField};
@@ -153,7 +157,7 @@ fn hosted_field(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>, pid: 
     edits.extend(slider_row(ui, label, field).into_iter().flat_map(|out| out.events).map(|event| FxEdit {
         pid: pid.to_owned(),
         event,
-        lane: true,
+        lane: fx_animatable(view, pid),
         boolean: false,
         choice: false,
         node: None,
@@ -313,7 +317,7 @@ fn hosted_crossovers(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
         let pid = format!("xo{}", index + 1);
         let Some(ParamKind::Float { min, max, .. }) = view.inst.def().and_then(|def| def.param(&pid)).map(|def| &def.kind) else { continue };
         let event = event.map(|value| value.round().clamp(*min, *max));
-        edits.push(FxEdit { pid, event, lane: true, boolean: false, choice: false, node: None });
+        edits.push(FxEdit { pid: pid.clone(), event, lane: fx_animatable(view, &pid), boolean: false, choice: false, node: None });
     }
 }
 
@@ -361,7 +365,7 @@ fn hosted_graphic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
                         edits.extend(out.events.into_iter().map(|event| FxEdit {
                             pid: pid.clone(),
                             event,
-                            lane: true,
+                            lane: fx_animatable(view, &pid),
                             boolean: false,
                             choice: false,
                             node: None,
@@ -383,10 +387,11 @@ fn hosted_graphic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
                     let pid = format!("b{}", i + 1);
                     let before = fx_value(view, &pid);
                     if before != 0.0 {
+                        let animatable = fx_animatable(view, &pid);
                         edits.push(FxEdit {
                             pid,
                             event: EditEvent::set(Mixed::Same(before), 0.0, tl!("Reset").into(), None),
-                            lane: true,
+                            lane: animatable,
                             boolean: false,
                             choice: false,
                             node: None,
@@ -452,7 +457,7 @@ fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
                     edits.push(FxEdit {
                         pid: freq_pid.clone(),
                         event,
-                        lane: true,
+                        lane: fx_animatable(view, &freq_pid),
                         boolean: false,
                         choice: false,
                         node: Some(NodeEdit { prefix: band.to_owned(), gain }),
@@ -477,9 +482,9 @@ fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
                 let (min, max) = range(&pid);
                 let after = ((before * 1.1_f64.powi(node.wheel) * 100.0).round() / 100.0).clamp(min, max);
                 edits.push(FxEdit {
-                    pid,
+                    pid: pid.clone(),
                     event: EditEvent::set(Mixed::Same(before), after, label.into(), None),
-                    lane: true,
+                    lane: fx_animatable(view, &pid),
                     boolean: false,
                     choice: false,
                     node: None,
@@ -512,7 +517,7 @@ fn hosted_parametric(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) 
             edits.extend(slider_row(ui, tl!("Master Gain"), field).into_iter().flat_map(|out| out.events).map(|event| FxEdit {
                 pid: "master_gain".to_owned(),
                 event,
-                lane: true,
+                lane: fx_animatable(view, "master_gain"),
                 boolean: false,
                 choice: false,
                 node: None,
@@ -547,7 +552,7 @@ fn hosted_generic(ui: &mut egui::Ui, view: &FxView, edits: &mut Vec<FxEdit>) {
                     edits.extend(slider_row(ui, &label, field).into_iter().flat_map(|out| out.events).map(|event| FxEdit {
                         pid: param.id.to_owned(),
                         event,
-                        lane: true,
+                        lane: param.animatable,
                         boolean: false,
                         choice: false,
                         node: None,

@@ -173,7 +173,7 @@ impl FilmcraftApp {
         {
             return self.thumbnail_stale(ctx, &name);
         }
-        if let Some((img, presentation)) = self.frames.get_with_presentation(&key) {
+        if let Some((img, presentation)) = self.frames.get_with_presentation(&key).filter(|_| self.frames.is_ready(&key)) {
             let id = self.texture_for_with_presentation(ctx, &name, key, &img, presentation);
             self.thumb_touched(ctx, &name);
             return Some((id, egui::vec2(img.w as f32, img.h as f32)));

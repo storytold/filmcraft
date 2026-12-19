@@ -1098,6 +1098,18 @@ pub fn quicktime_field_order(fields: u8, detail: u8) -> Option<filmcraft_media::
     }
 }
 
+/// The scan of a QuickTime `fiel` box for uncompressed YCbCr (`2vuy`, `v210`). Apple TN2162
+/// defines details 1 and 6 as separate fields (not woven rows), which `FieldOrder` cannot
+/// describe, and 9 / 14 as woven fields in spatial order.
+pub fn quicktime_uncompressed_field_order(fields: u8, detail: u8) -> Option<filmcraft_media::FieldOrder> {
+    match (fields, detail) {
+        (1, _) => Some(filmcraft_media::FieldOrder::Progressive),
+        (2, 9) => Some(filmcraft_media::FieldOrder::UpperFirst),
+        (2, 14) => Some(filmcraft_media::FieldOrder::LowerFirst),
+        _ => None,
+    }
+}
+
 /// The scan of a Matroska video track (`FlagInterlaced`: 1 interlaced, 2 progressive; `FieldOrder`,
 /// read only for an interlaced track: 0 progressive, 1 or 9 top first, 6 or 14 bottom first).
 /// Anything else is `None`.
@@ -1592,7 +1604,7 @@ mod config_fields_compat_tests {
 
 #[cfg(test)]
 mod field_order_tests {
-    use super::{matroska_field_order, mpeg2_field_order, quicktime_field_order};
+    use super::{matroska_field_order, mpeg2_field_order, quicktime_field_order, quicktime_uncompressed_field_order};
     use filmcraft_media::FieldOrder::{LowerFirst, Progressive, UpperFirst};
 
     #[test]
@@ -1605,6 +1617,12 @@ mod field_order_tests {
         assert_eq!(quicktime_field_order(2, 9), Some(UpperFirst));
         assert_eq!(quicktime_field_order(2, 6), Some(LowerFirst));
         assert_eq!(quicktime_field_order(2, 14), Some(LowerFirst));
+        // uncompressed YCbCr: details 1 and 6 are separate fields, not woven rows; 9 / 14 are woven
+        assert_eq!(quicktime_uncompressed_field_order(1, 0), Some(Progressive));
+        assert_eq!(quicktime_uncompressed_field_order(2, 9), Some(UpperFirst));
+        assert_eq!(quicktime_uncompressed_field_order(2, 14), Some(LowerFirst));
+        assert_eq!(quicktime_uncompressed_field_order(2, 1), None);
+        assert_eq!(quicktime_uncompressed_field_order(2, 6), None);
         // anything the box doesn't pin down stays unknown rather than guessed
         assert_eq!(quicktime_field_order(2, 0), None);
         // Matroska: FlagInterlaced 2 is progressive whatever FieldOrder says; FieldOrder counts only when interlaced

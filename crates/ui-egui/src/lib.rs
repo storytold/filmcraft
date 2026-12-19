@@ -412,6 +412,8 @@ pub struct FilmcraftApp {
     dismissed_loading_status: Option<u64>,
     /// Next identifier for a loading retry's status message.
     next_loading_status_owner: u64,
+    /// Generation of the latest Media Properties pick, so an older deferred read is ignored.
+    media_properties_request: u64,
     /// A paused monitor drew a stand-in (nearest cached) picture last frame: its exact frame is
     /// still decoding.
     pub(crate) monitor_inexact: bool,

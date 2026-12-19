@@ -782,7 +782,7 @@ fn rebuild<T: Sample>(
                     let d = shifts.and_then(|s| s.get(y * g.w + x)).copied().unwrap_or_else(|| edge_shift(a, b, g, x));
                     let col = |i: isize| i.clamp(0, g.w as isize - 1) as usize * g.ch;
                     let (xa, xb) = (col(x as isize + d), col(x as isize - d));
-                    let clear_pair = a[xa + 3].get() <= 0.0 && b[xb + 3].get() <= 0.0 && (a[at + 3].get() > 0.0 || b[at + 3].get() > 0.0);
+                    let clear_pair = premultiplied && a[xa + 3].get() <= 0.0 && b[xb + 3].get() <= 0.0 && (a[at + 3].get() > 0.0 || b[at + 3].get() > 0.0);
                     for c in 0..g.ch {
                         let shifted_pair_empty = (premultiplied && clear_pair)
                             || (matte && a[xa + c].get() <= 0.0 && b[xb + c].get() <= 0.0 && (a[at + c].get() > 0.0 || b[at + c].get() > 0.0));

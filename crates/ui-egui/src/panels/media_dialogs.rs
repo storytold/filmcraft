@@ -13,6 +13,7 @@
 //!   `pm.handles`, `pm.includeProxies`, `pm.includePreviews`, `pm.destination`, `pm.destination.browse`,
 //!   `pm.calculate`, `pm.sizes`, `pm.ok`, `pm.cancel`.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -370,8 +371,9 @@ pub(crate) struct LinkMedia {
     located: Located,
     /// The open Script-marks question.
     review: Option<DialogId>,
-    /// The latest relink request started from this dialog instance.
-    generation: u64,
+    /// The latest relink request started from this dialog instance, per item.
+    generations: HashMap<u64, u64>,
+    next_generation: u64,
     /// The row count the dialog's message was last written for.
     counted: usize,
 }
@@ -448,7 +450,7 @@ impl LinkMedia {
         let preview = FileThumbSource::new(Arc::new(FramePreview { media: Arc::clone(&app.session.media), services: Arc::clone(&app.session.services) }), None);
         let counted = rows.len();
         let dialog = RelinkDialog::new(rows, Arc::new(EngineReads), options).automation_key(LINK_KEY).words(link_words(counted)).preview(preview);
-        LinkMedia { dialog, skipped, located: Located::default(), review: None, generation: 0, counted }
+        LinkMedia { dialog, skipped, located: Located::default(), review: None, generations: HashMap::new(), next_generation: 0, counted }
     }
 
     /// The match properties and options the search and the relink take.
@@ -696,8 +698,12 @@ pub(crate) fn poll_link_media(app: &mut FilmcraftApp, ctx: &egui::Context) {
     }
     if let Some(request) = request {
         if request == RelinkRequest::OfflineAll {
-            if let Err(error) = app.session.execute("media.offlineAll", json!({})) {
-                app.ui.status = error.to_string();
+            match app.session.execute("media.offlineAll", json!({})) {
+                Ok(result) => {
+                    let affected: Vec<u64> = result["offline"].as_array().into_iter().flatten().filter_map(Value::as_u64).collect();
+                    app.cancel_relink_retries_for_items(&affected);
+                }
+                Err(error) => app.ui.status = error.to_string(),
             }
             host.with(|h| h.close_by_id(dialog_id(LINK_KEY)));
             app.session.offline.prompt = false;
@@ -718,7 +724,7 @@ fn finish(app: &mut FilmcraftApp, host: &craft::ui::shell::WindowDialogs, update
 /// [`finish`] for a result that belongs to the dialog instance identified by `token` and the
 /// request `generation`, if it is still the open one; when the dialog is gone, reports the result
 /// as a status instead of dropping it.
-fn finish_for(app: &mut FilmcraftApp, host: &craft::ui::shell::WindowDialogs, mut update: Update, token: Option<(&Located, u64)>) {
+fn finish_for(app: &mut FilmcraftApp, host: &craft::ui::shell::WindowDialogs, mut update: Update, token: Option<(&Located, u64, u64)>) {
     let review = update.review.take();
     let message = update.message.clone();
     let mut gone = false;
@@ -727,8 +733,8 @@ fn finish_for(app: &mut FilmcraftApp, host: &craft::ui::shell::WindowDialogs, mu
             gone = true;
             return;
         };
-        if let Some((token, generation)) = token
-            && (!Arc::ptr_eq(&link.located, token) || link.generation != generation)
+        if let Some((token, item, generation)) = token
+            && (!Arc::ptr_eq(&link.located, token) || link.generations.get(&item) != Some(&generation))
         {
             return;
         }
@@ -848,10 +854,13 @@ pub fn locate_answered(ctx: &egui::Context, params: Value, path: String) -> Resu
 fn relink_to(app: &mut FilmcraftApp, mut params: Value, path: String, token: Located, ctx: &egui::Context) -> Update {
     params["path"] = json!(path);
     let retry_params = params.clone();
+    let item = params.get("item").and_then(Value::as_u64).unwrap_or(u64::MAX);
     let generation = super::dialogs::host(ctx).with(|h| {
         let link = h.get_mut::<LinkMedia>()?;
-        link.generation = link.generation.wrapping_add(1);
-        Some(link.generation)
+        link.next_generation = link.next_generation.wrapping_add(1);
+        let generation = link.next_generation;
+        link.generations.insert(item, generation);
+        Some(generation)
     });
     let Some(generation) = generation else { return Update::default() };
     let ctx = ctx.clone();
@@ -863,7 +872,7 @@ fn relink_to(app: &mut FilmcraftApp, mut params: Value, path: String, token: Loc
                 Update { message: Some(message), review, ..Update::default() }
             }
         };
-        finish_for(app, &super::dialogs::host(&ctx), update, Some((&token, generation)));
+        finish_for(app, &super::dialogs::host(&ctx), update, Some((&token, item, generation)));
     });
     Update::default()
 }
