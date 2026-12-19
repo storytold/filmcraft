@@ -290,7 +290,7 @@ pub(crate) fn track_mixer(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let requested_scroll = cx.slot_scroll_request.unwrap_or(slot_scroll);
     let next_scroll = cx.slot_scroll_limit.map_or(requested_scroll, |limit| requested_scroll.min(limit));
     // Apply focus visibility once, after every rack has had a chance to accept its input.
-    let next_scroll = cx.slot_reveal.map_or(next_scroll, |reveal| reveal.scroll(next_scroll));
+    let next_scroll = cx.slot_reveal.take().map_or(next_scroll, |reveal| reveal.scroll(next_scroll));
     let next = (next_scroll, slot_height, cx.focused_slot);
     if cx.slot_scroll_limit.is_some() && next != previous {
         ui.ctx().data_mut(|data| data.insert_temp(scroll_id, next));
