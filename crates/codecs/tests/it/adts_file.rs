@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use craft_audio::aac::{Encoder, EncoderConfig};
+use craft_audio::aac::{AdtsHeader, Encoder, EncoderConfig};
 
 const RATE: u32 = 48_000;
 
@@ -37,6 +37,45 @@ fn adts_aac_files_import_as_audio() {
     for (c, ch) in buf.channels.iter().enumerate() {
         let level = rms(ch);
         assert!((level - 0.5 / 2f32.sqrt()).abs() < 0.05, "channel {c} rms {level}");
+    }
+}
+
+/// The frames of an ADTS stream, the first `damaged` of them cut to three bytes of channel data.
+fn cut_leading_frames(stream: &[u8], damaged: usize) -> Vec<u8> {
+    let (mut out, mut p, mut k) = (Vec::new(), 0, 0);
+    while let Some(rest) = stream.get(p..).filter(|r| !r.is_empty()) {
+        let h = AdtsHeader::parse(rest).unwrap();
+        let payload = &rest[h.header_length..h.frame_length];
+        let payload = if k < damaged { &payload[..3] } else { payload };
+        out.extend(AdtsHeader::write(h.object_type, h.sf_index, h.channel_config, payload.len(), 0x7FF).unwrap());
+        out.extend_from_slice(payload);
+        p += h.frame_length;
+        k += 1;
+    }
+    out
+}
+
+/// Frames that do not decode before the first one that does are silence too, so the audio after
+/// them keeps its time and the file its duration.
+#[test]
+fn damaged_first_frames_keep_their_duration_as_silence() {
+    const FRAME: usize = 1024;
+    let good = adts_tone(2, 1);
+    let open = |b: Vec<u8>| filmcraft_codecs::open_bytes("tone.aac", Arc::from(b)).unwrap();
+    let whole = open(cut_leading_frames(&good, 0));
+    let frames = (whole.info().duration.seconds() * RATE as f64).round() as usize;
+    let want = whole.audio(0, frames, RATE).unwrap();
+    for damaged in [1, 3] {
+        let src = open(cut_leading_frames(&good, damaged));
+        assert_eq!(src.info().duration, whole.info().duration, "{damaged} damaged");
+        let got = src.audio(0, frames, RATE).unwrap();
+        // the first good frame still lacks the overlap of the one before it
+        let (silent, same) = (damaged * FRAME, (damaged + 1) * FRAME);
+        assert_eq!(got.channels.len(), 2);
+        for (g, w) in got.channels.iter().zip(&want.channels) {
+            assert!(g[..silent].iter().all(|&v| v == 0.0), "{damaged} damaged: not silent");
+            assert!(rms(&g[same..]) > 0.3 && g[same..] == w[same..], "{damaged} damaged: the audio moved");
+        }
     }
 }
 
