@@ -114,10 +114,14 @@ fn split_track_item(track: &mut Track, t: Tick, ctx: &mut EditCtx, links: &mut H
     let mut right = left.clone();
     let cut = t - left.start;
     left.duration = cut;
+    left.fades.fade_out = Tick::ZERO;
+    left.clamp_fades();
     let new_id = ClipId(ctx.alloc());
     right.id = new_id;
     right.start = t;
     right.duration -= cut;
+    right.fades.fade_in = Tick::ZERO;
+    right.clamp_fades();
     // a frame hold advances too: its picture is the held frame, but its effects animate from
     // `source_in` (Hold Filters off), so the right piece continues the animation. With Hold Filters
     // on it is a still, and a graphic reads its layers relative to `source_in`: that stays.
@@ -838,6 +842,7 @@ pub fn move_edge(it: &mut TrackItem, edge: Edge, d: Tick, move_start: bool) {
             it.duration += d;
         }
     }
+    it.clamp_fades();
 }
 
 /// A ripple trim moved later material by `shift` from `cut` (the edited edge's old position): the
@@ -1291,6 +1296,7 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
             it.start += d;
         }
         it.duration = new_dur;
+        it.clamp_fades();
         it.speed = speed;
         fades_follow_edges(track_mut(seq, tid)?, *c);
     }
