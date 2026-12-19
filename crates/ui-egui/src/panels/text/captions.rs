@@ -63,9 +63,18 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         use craft::ui::primitives::IconSpec;
 
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-        let notice = crate::panels::empty_state(tl!("Create a caption track or import a caption file."))
-            .icon(NoticeIcon::Custom(IconSpec::svg(IconId::new("captions"))))
-            .title(tl!("Add captions"))
+        // with a transcript, captions are made from it first (the Create captions dialog)
+        let has_transcript = !app.transcript_cache.content(&app.session).words().is_empty();
+        let note = if has_transcript {
+            tl!("Create captions from the transcript, start an empty caption track or import a caption file.")
+        } else {
+            tl!("Create a caption track or import a caption file.")
+        };
+        let mut notice = crate::panels::empty_state(note).icon(NoticeIcon::Custom(IconSpec::svg(IconId::new("captions")))).title(tl!("Add captions"));
+        if has_transcript {
+            notice = notice.action(NoticeAction::command("transcript.createCaptions").part("fromTranscript"));
+        }
+        let notice = notice
             .action(NoticeAction::command("captions.newTrack").part("newTrack"))
             .action(NoticeAction::command("captions.import").part("import"))
             .automation_key("text.captions");
