@@ -79,6 +79,12 @@ pub trait FxEnv: Sync {
     fn output_scale(&self) -> f64 {
         1.0
     }
+    /// The sequence's colour pipeline, which [`Self::frame`] and [`Self::source_frame`] convert
+    /// the picture into: an analysis of those frames kept for the clip keys on it, as the same clip
+    /// in a sequence with another working space or gamut reads other pixels.
+    fn color(&self) -> filmcraft_color::ColorPipeline {
+        filmcraft_color::ColorPipeline::REC709
+    }
 }
 
 /// The environment of a track item being rendered by [`crate::item_layer`].
@@ -206,6 +212,9 @@ impl FxEnv for ItemEnv<'_> {
     }
     fn output_scale(&self) -> f64 {
         f64::from(self.opts.scale)
+    }
+    fn color(&self) -> filmcraft_color::ColorPipeline {
+        self.seq.settings.color
     }
 }
 
