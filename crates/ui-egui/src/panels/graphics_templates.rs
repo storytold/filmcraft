@@ -12,7 +12,8 @@
 //! Automation ids: `essentialGraphics.tab.browse|edit`, `gfxTemplates.search`,
 //! `gfxTemplates.category`, `gfxTemplates.item.<template id>`, `gfxTemplates.apply`,
 //! `gfxTemplates.install`, `gfxTemplates.remove`; Edit tab: `gfxTemplates.control.<control id>`,
-//! `graphics.roll.mode`, `graphics.roll.<startOffScreen|endOffScreen|preroll|easeIn|easeOut|postroll>`,
+//! `graphics.roll.mode`, `graphics.roll.mode.option.<off|roll|crawlLeft|crawlRight>`,
+//! `graphics.roll.<startOffScreen|endOffScreen|preroll|easeIn|easeOut|postroll>`,
 //! `graphics.time.intro|outro`, `graphics.pin.to`, `graphics.pin.<left|top|right|bottom>`;
 //! dialogs: `exportTemplate.name|category|control.<n>|ok|cancel`, `replaceFonts.from|to|ok|cancel`.
 //! The UI state (`UiState::gfx_templates`) is serde, so agents can read and set it.
@@ -441,7 +442,10 @@ pub(crate) fn responsive_time(app: &mut FilmcraftApp, ui: &mut egui::Ui, clip: C
                 let mut mode = name_of(meta.roll.mode).to_string();
                 let choices: Vec<_> = RollMode::ALL
                     .into_iter()
-                    .map(|mode| Entry::new(name_of(mode).to_string(), crate::i18n::I18N.t(crate::i18n::lang(), mode.label()).to_string()))
+                    .map(|mode| {
+                        let name = name_of(mode);
+                        Entry::new(name.to_owned(), crate::i18n::I18N.t(crate::i18n::lang(), mode.label()).to_string()).key(format!("option.{name}"))
+                    })
                     .collect();
                 let selected = Field::new(tl!("Roll").to_string()).show(ui, |ui, _| {
                     // The choice is as wide as its longest entry, as production's, not the value column's width.
