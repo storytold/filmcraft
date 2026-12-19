@@ -4085,6 +4085,13 @@ fn build() -> Vec<CommandSpec> {
                     if eff == json!("opacity") || eff == json!("motion") {
                         e.enabled = true;
                     }
+                    // a control that does nothing on a saved glow is refused, not stored as if it worked (#6370)
+                    if e.param_inactive(&pid) {
+                        return Err(bad(
+                            "effects.setParam",
+                            format!("`{pid}` has no effect on an instance saved before it existed; reset the effect to use it"),
+                        ));
+                    }
                     // instances saved before a parameter existed get it from the definition
                     if !e.params.contains_key(&pid)
                         && let Some(d) = e.def().and_then(|d| d.param(&pid))
@@ -4621,6 +4628,15 @@ fn build() -> Vec<CommandSpec> {
 fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, frame: (u32, u32), source: (u32, u32), mt: Tick) -> bool {
     let Some(d) = e.def() else { return false };
     let mut fresh = d.instance();
+    // resetting one parameter of a glow saved before #6370 gives the value that glow was made with
+    if filmcraft_project::effect::takes_reference_glow(&e.effect)
+        && !matches!(e.params.get(filmcraft_project::effect::REFERENCE_GLOW).map(|p| &p.value), Some(filmcraft_project::ParamValue::Bool(true)))
+        && let Some(pd) = only.and_then(|id| d.param(id))
+        && let Some(prm) = fresh.params.get_mut(pd.id)
+    {
+        prm.value = e.missing_value(pd).clone();
+    }
+
     if e.effect == "light_leaks" && !e.uses_light_leak_washes() {
         for pd in &d.params {
             if let Some(param) = fresh.params.get_mut(pd.id) {
@@ -4654,6 +4670,11 @@ fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, f
     // goes with it, so the button has to be pressed again
     if any {
         crate::stabilizer::clear_analysis(e);
+    }
+    // a whole-effect reset of a glow saved before the reference's glow gives the new defaults, so
+    // it also takes the new look (#6370); a reset of one parameter leaves the look as it was
+    if any && only.is_none() && filmcraft_project::effect::takes_reference_glow(&e.effect) {
+        e.params.insert(filmcraft_project::effect::REFERENCE_GLOW.to_string(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Bool(true)));
     }
     any
 }

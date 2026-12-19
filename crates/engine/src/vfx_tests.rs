@@ -365,6 +365,66 @@ fn warp_stabilizer_is_button_driven_and_parameter_changes_stop_it() {
     assert!(s.execute("effects.stabilize", json!({"clip": clip, "effect": "gaussian_blur", "wait": true})).is_err());
 }
 
+/// #6370: Reset on a whole glow saved before the reference's glow (no `reference_glow` flag) gives
+/// the new defaults, so it also takes the new look; resetting one parameter leaves it as it was.
+#[test]
+fn reset_gives_a_saved_glow_the_new_look_with_the_new_defaults() {
+    let mut s = demo();
+    let clip = first_v1_clip(&s);
+    let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "wonder_glow"})).unwrap();
+    let idx = r["applied"][0]["index"].as_u64().unwrap() as usize;
+    let flag =
+        |s: &crate::Session| s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[idx].params.get("reference_glow").map(|p| p.value.clone());
+    assert_eq!(flag(&s), Some(ParamValue::Bool(true)));
+    s.edit_sequence("Old Wonder Glow", |q, _, _| {
+        let (_, it) = q.find_item_mut(ClipId(clip)).unwrap();
+        it.effects[idx].params.remove("reference_glow");
+        Ok(())
+    })
+    .unwrap();
+    s.execute("effects.resetParam", json!({"clip": clip, "effect": idx, "param": "radius"})).unwrap();
+    assert_eq!(flag(&s), None, "resetting one parameter kept the saved look");
+    let radius =
+        |s: &crate::Session| s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[idx].params.get("radius").map(|p| p.value.clone());
+    let saved = filmcraft_project::find_effect("wonder_glow").unwrap().param("radius").map(|pd| {
+        let mut e = filmcraft_project::find_effect("wonder_glow").unwrap().instance();
+        e.params.remove("reference_glow");
+        e.missing_value(pd).clone()
+    });
+    assert_eq!(radius(&s), saved, "the reset parameter gets the value the saved glow was made with");
+    assert_ne!(radius(&s), filmcraft_project::find_effect("wonder_glow").unwrap().param("radius").map(|pd| pd.default.clone()));
+    s.execute("effects.reset", json!({"clip": clip, "index": idx})).unwrap();
+    assert_eq!(flag(&s), Some(ParamValue::Bool(true)), "a whole reset gives the new look");
+    // a control that does nothing on a saved Echo Glow is refused
+    let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "echo_glow"})).unwrap();
+    let echo = r["applied"][0]["index"].as_u64().unwrap() as usize;
+    s.edit_sequence("Old Echo Glow", |q, _, _| {
+        let (_, it) = q.find_item_mut(ClipId(clip)).unwrap();
+        it.effects[echo].params.remove("reference_glow");
+        it.effects[echo].params.remove("speed");
+        Ok(())
+    })
+    .unwrap();
+    assert!(s.execute("effects.setParam", json!({"clip": clip, "effect": echo, "param": "speed", "value": 20.0})).is_err());
+
+    // Resetting the centre of a saved glow resolves its auto point before setting a keyframe.
+    let r = s.execute("effects.apply", json!({"clips": [clip], "effect": "volumetric_rays"})).unwrap();
+    let rays = r["applied"][0]["index"].as_u64().unwrap() as usize;
+    let centre = |s: &Session| s.active_sequence().unwrap().find_item(ClipId(clip)).unwrap().1.effects[rays].params["center"].clone();
+    let expected = centre(&s).value;
+    s.edit_sequence("Old Volumetric Rays", |q, _, _| {
+        let (_, it) = q.find_item_mut(ClipId(clip)).unwrap();
+        it.effects[rays].params.remove("reference_glow");
+        Ok(())
+    })
+    .unwrap();
+    s.execute("effects.toggleAnimation", json!({"clip": clip, "effect": rays, "param": "center"})).unwrap();
+    s.execute("effects.setParam", json!({"clip": clip, "effect": rays, "param": "center", "value": [0.0, 0.0]})).unwrap();
+    assert_ne!(centre(&s).keyframes[0].value, expected);
+    s.execute("effects.resetParam", json!({"clip": clip, "effect": rays, "param": "center"})).unwrap();
+    assert_eq!(centre(&s).keyframes[0].value, expected);
+}
+
 /// #6510: Fill Alpha and Fill Color belong to the reference model. An instance saved before it
 /// (no flag, no Fill fields) refuses them in `effects.setParam` with a message saying so, and Reset
 /// does not add them; a new instance takes both.
