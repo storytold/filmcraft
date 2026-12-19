@@ -409,7 +409,12 @@ impl Lookahead {
             };
             let result = catch_unwind(AssertUnwindSafe(|| {
                 cancel::with_cancel(&state.cancel, || {
-                    let _ = warm.src.video_frame(warm.request());
+                    // Exports decode with exact decoders only (#6446); warming under `with_exact`
+                    // populates the cache with the exact decoder the renderer will use, instead of
+                    // a tolerance decoder whose cache and state the export would have to discard.
+                    cancel::with_exact(true, || {
+                        let _ = warm.src.video_frame(warm.request());
+                    });
                 });
             }));
             if result.is_err() {
@@ -798,5 +803,40 @@ mod tests {
         let expected_scale = (lin * 1.0_f64).clamp(1.0 / 64.0, 1.0) as f32;
         assert_eq!(warms[0].time, expected_time);
         assert!((warms[0].scale - expected_scale).abs() <= f32::EPSILON);
+    }
+
+    /// Lookahead warms run with the exact-picture hint set (#6446), so a source with a tolerance
+    /// playback decoder warms the exact decoder the export will read from instead of an inexact
+    /// one that the export would have to discard.
+    #[test]
+    fn warms_request_exact_pictures() {
+        struct ExactProbe {
+            inner: GeneratorSource,
+            seen: Mutex<Option<std::sync::mpsc::Sender<bool>>>,
+        }
+        impl MediaSource for ExactProbe {
+            fn info(&self) -> &filmcraft_media::MediaInfo {
+                self.inner.info()
+            }
+            fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+                if let Some(tx) = lock(&self.seen).take() {
+                    let _ = tx.send(cancel::exact());
+                }
+                self.inner.video_frame(req)
+            }
+            fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+                self.inner.audio(start, frames, sample_rate)
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let src: SharedSource = Arc::new(ExactProbe {
+            inner: GeneratorSource::new(Generator::ColorMatte { color: [0.5, 0.5, 0.5, 1.0] }, 16, 16, FrameRate::FPS_24, Tick(TICKS_PER_SECOND)),
+            seen: Mutex::new(Some(tx)),
+        });
+        let la = Lookahead::new(true);
+        la.enqueue(vec![Warm { clip: ClipId(1), src, time: Tick::ZERO, scale: 1.0 }]);
+        let exact = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the worker should decode the warm");
+        assert!(exact, "lookahead warms must run inside cancel::with_exact(true, ...)");
+        drop(la);
     }
 }
