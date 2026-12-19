@@ -978,24 +978,34 @@ mod tests {
         assert_eq!(filmcraft_platform::registered(), expected, "{hardware:?}");
     }
 
-    /// Default mode installs the discrete-first window selector; the fallback modes keep the
-    /// start-up policy's own setup (low power asks wgpu for the integrated adapter itself).
+    /// Default mode installs the discrete-first window selector and asks wgpu for the
+    /// high-performance adapter; the fallback modes keep the start-up policy's own setup
+    /// (low power asks wgpu for the integrated adapter itself).
     #[test]
     fn only_default_graphics_mode_installs_the_discrete_first_window_selector() {
         use eframe::egui_wgpu::wgpu::PowerPreference;
-        let apply = |mode: super::Mode| {
+        let apply = |mode: super::Mode, power: PowerPreference| {
             let mut options = super::native_options(false);
             let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup else {
                 panic!("native options create a fresh wgpu setup");
             };
+            setup.power_preference = power;
             super::apply_graphics(setup, mode);
             (setup.native_adapter_selector.is_some(), setup.power_preference)
         };
+        // Neither the selector's presence (the shared start-up policy installs its own
+        // in Default mode) nor the power value (eframe's default is already the asked
+        // one) proves the Default override ran, so seed a sentinel preference only the
+        // override overwrites.
+        let expected = PowerPreference::from_env().unwrap_or(PowerPreference::HighPerformance);
+        let sentinel = if expected == PowerPreference::LowPower { PowerPreference::None } else { PowerPreference::LowPower };
+        let (default_selector, default_power) = apply(super::Mode::Default, sentinel);
+        assert_eq!(default_power, expected);
         // 32-bit Windows installs no shared selector and the guard above keeps it that way.
         if !cfg!(all(windows, target_arch = "x86")) {
-            assert!(apply(super::Mode::Default).0);
+            assert!(default_selector);
         }
-        let (low_selector, low_power) = apply(super::Mode::LowPower);
+        let (low_selector, low_power) = apply(super::Mode::LowPower, PowerPreference::None);
         assert!(!low_selector);
         assert_eq!(low_power, PowerPreference::LowPower);
     }
