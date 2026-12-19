@@ -224,6 +224,7 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
     }
     let w = out.channels.len();
     let n = (a1 - a0) as usize;
+    let window = Window { start: a0, frames: n, sr };
     let buf = if let Some(nested) = project.sequence(item.item) {
         // Past the depth limit a nest is silent, like its picture is empty, so a sequence that
         // contains itself (a damaged project; the editor refuses to make one) cannot recurse
@@ -241,13 +242,13 @@ fn mix_item(project: &Project, item: &TrackItem, timing: &TrackItem, win: Window
         // The nested sequence is the clip's source: speed, reverse and clip effects apply to its
         // mix exactly as they do to a media clip's sound.
         let read = |m0: i64, len: usize| Some(nested_mix(project, &q, Window { start: m0, frames: len, sr }, sources, w, live.depth));
-        effected(item, &read, a0, n, sr, w, None)
+        effected(item, timing.start, &read, window, w, None)
     } else {
         let Some(src) = sources.source(item.item) else { return };
         if !src.info().has_audio() {
             return;
         }
-        effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), a0, n, sr, w, Some(&src))
+        effected(item, timing.start, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), window, w, Some(&src))
     };
     // gains: clip gain × Volume (keyframed, per 64-sample block) × channel volume × panner
     let clip_gain = db_to_gain(item.gain_db);
@@ -346,9 +347,10 @@ pub(crate) type SourceAudio<'a> = &'a dyn Fn(i64, usize) -> Option<AudioBuffer>;
 
 /// The clip's audio after speed/reverse and clip effects (before clip gain, Volume and Panner) for
 /// timeline samples `[a0, a0 + n)`, `w` channels.
-fn effected(item: &TrackItem, src: SourceAudio, a0: i64, n: usize, sr: u32, w: usize, source: Option<&filmcraft_media::SharedSource>) -> Vec<Vec<f32>> {
+fn effected(item: &TrackItem, anchor: Tick, src: SourceAudio, window: Window, w: usize, source: Option<&filmcraft_media::SharedSource>) -> Vec<Vec<f32>> {
+    let Window { start: a0, frames: n, sr } = window;
     let read = |x0: i64, len: usize| raw_channels(item, src, x0, len, sr, w);
-    if crate::audio_fx::has_effects(item) { crate::audio_fx::process_for_source(item, a0, n, sr, &read, source) } else { read(a0, n) }
+    if crate::audio_fx::has_effects(item) { crate::audio_fx::process_for_source(item, anchor, a0, n, sr, &read, source) } else { read(a0, n) }
 }
 
 /// One clip's own signal for timeline samples `[start, start + frames)` (sequence rate): clip gain
@@ -367,7 +369,8 @@ pub fn clip_signal(item: &TrackItem, start: i64, frames: usize, sr: u32, sources
         let n = (a1 - a0) as usize;
         let off = (a0 - start) as usize;
         let g = db_to_gain(item.gain_db);
-        let buf = effected(item, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), a0, n, sr, 2, Some(&src));
+        let buf =
+            effected(item, item.start, &|m0, len| src.audio_stream(item.audio_stream, m0, len, sr).ok(), Window { start: a0, frames: n, sr }, 2, Some(&src));
         for (dst, b) in out.iter_mut().zip(&buf) {
             for (d, x) in dst[off..off + n].iter_mut().zip(b) {
                 *d = x * g;
@@ -565,6 +568,31 @@ mod tests {
     fn ramp(m: i64, len: usize) -> Option<AudioBuffer> {
         let ch: Vec<f32> = (0..len as i64).map(|k| (m + k) as f32 / 1e6).collect();
         Some(AudioBuffer { sample_rate: 48_000, channels: vec![ch.clone(), ch] })
+    }
+
+    #[test]
+    fn extending_handles_keeps_the_clip_sweep_phase() {
+        use filmcraft_project::ParamValue;
+        let window = Window { start: 84_000, frames: 512, sr: 48_000 };
+        for (id, rate) in [("phaser", "rate"), ("flanger", "rate"), ("chorus_flanger", "speed")] {
+            for animated in [false, true] {
+                let mut clip = item(1.0);
+                clip.start = Tick::from_seconds_f64(1.0);
+                clip.source_in = clip.start;
+                let mut fx = filmcraft_project::find_effect(id).unwrap().instance();
+                let param = fx.param_mut(rate).unwrap();
+                param.value = ParamValue::Float(1.0);
+                if animated {
+                    param.put_keyframe(clip.start, ParamValue::Float(0.5));
+                    param.put_keyframe(clip.end(), ParamValue::Float(2.0));
+                }
+                fx.param_mut("mix").unwrap().value = ParamValue::Float(100.0);
+                clip.effects.push(fx);
+                let extended = with_handles(&clip, Tick::from_seconds_f64(0.75), clip.end());
+                let render = |item: &TrackItem| effected(item, clip.start, &ramp, window, 2, None);
+                assert_eq!(render(&clip), render(&extended), "{id}, animated {animated}");
+            }
+        }
     }
 
     #[test]

@@ -374,8 +374,7 @@ impl RefChorus {
         self.intensity.snap();
     }
 
-    pub(crate) fn process(&mut self, channels: &mut [&mut [f32]], s: &ChorusSettings, sr: f32) {
-        let n = block_len(channels);
+    pub(crate) fn process(&mut self, channels: &mut [&mut [f32]], n: usize, s: &ChorusSettings, sr: f32) {
         if n == 0 || channels.is_empty() {
             return;
         }

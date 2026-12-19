@@ -107,7 +107,7 @@ impl AudioEffect for ChorusFlanger {
         let flanger = self.pv.idx("mode") == 1;
         if self.pv.idx("model") == 1 && !flanger {
             let r = self.ref_settings();
-            self.reference.process(channels, &r, self.sr);
+            self.reference.process(&mut channels[..nch], n, &r, self.sr);
             return;
         }
         let trans = self.pv.v("transience") / 100.0;

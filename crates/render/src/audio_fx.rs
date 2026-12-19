@@ -436,15 +436,14 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
 /// A fresh chain at a seek must start at the phase a continuous render would have reached.
 /// Integrate only the automated control, on the same input block grid as `run`. No audio
 /// or filter states need to be replayed. A constant rate keeps the direct warm-up path.
-fn seek_sweep(d: &mut dyn AudioEffect, e: &EffectInstance, item: &TrackItem, sr: u32, pre: usize, latency: usize, a0: i64) {
+fn seek_sweep(d: &mut dyn AudioEffect, e: &EffectInstance, item: &TrackItem, sr: u32, pre: usize, latency: usize, (start, a0): (i64, i64)) {
     let control = match d.id() {
         "flanger_reference" | "phaser" => "rate",
         "chorus_flanger" => "speed",
         _ => return,
     };
     let Some(rate) = e.params.get(control).filter(|p| p.keyframes.len() > 1) else { return };
-    let start = item.start.to_units_floor(sr as i64);
-    if a0 <= start || !uses_reference_model(e) {
+    if a0 == start || !uses_reference_model(e) {
         return;
     }
     let Some(spec) = d.params().iter().find(|s| s.id == control) else { return };
@@ -478,11 +477,12 @@ fn seek_sweep(d: &mut dyn AudioEffect, e: &EffectInstance, item: &TrackItem, sr:
 /// raw planar audio (2 channels, or 6 on a 5.1 track) for timeline samples `[x0, x0 + len)`
 /// (silence outside the clip).
 pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
-    process_for_source(item, a0, n, sr, read, None)
+    process_for_source(item, item.start, a0, n, sr, read, None)
 }
 
 pub(crate) fn process_for_source(
     item: &TrackItem,
+    anchor: Tick,
     a0: i64,
     n: usize,
     sr: u32,
@@ -506,7 +506,9 @@ pub(crate) fn process_for_source(
             let pre_s = act.iter().map(|(e, m)| (m.preroll)(e, mt)).fold(0.0, f64::max);
             let pre = (pre_s * sr as f64).ceil() as usize;
             // the chain's first sample lies `pre` before `a0`, and `a0` may be mid-clip (a seek or an In/Out range)
-            let into_clip = (a0 - item.start.to_units_floor(sr as i64)).max(0) as f64;
+            // Transition handles extend source timing without moving the sweep origin.
+            let start = anchor.to_units_floor(sr as i64);
+            let into_clip = (a0 - start) as f64;
             let warmup_s = (pre as f64 - into_clip) / sr as f64;
             let mut fx: Vec<Box<dyn AudioEffect>> = Vec::new();
             for (e, m) in &act {
@@ -516,7 +518,7 @@ pub(crate) fn process_for_source(
             }
             let latency = fx.iter().map(|d| d.latency()).sum::<usize>();
             for ((e, _), d) in act.iter().zip(&mut fx) {
-                seek_sweep(d.as_mut(), e, item, sr, pre, latency, a0);
+                seek_sweep(d.as_mut(), e, item, sr, pre, latency, (start, a0));
             }
             let chain = Chain { fx, latency, next_out: a0 - pre as i64 };
             let x0 = a0 - pre as i64;
