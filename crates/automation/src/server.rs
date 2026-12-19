@@ -70,6 +70,10 @@ pub struct RunParams {
     /// Parameters object (see `params` in `command_list`).
     #[serde(default)]
     pub params: Option<Value>,
+    /// Run only if the project is still in this state (`state` from an inspect tool or an earlier
+    /// guarded call); otherwise nothing runs. The result is then `{result, state}`.
+    #[serde(default)]
+    pub expect_state: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -88,6 +92,10 @@ pub struct BatchParams {
     /// Stop at the first failing step (default true).
     #[serde(default)]
     pub stop_on_error: Option<bool>,
+    /// Run the first step only if the project is still in this state, and each later step only if
+    /// nothing but the steps before it changed the project. The result gains `state`.
+    #[serde(default)]
+    pub expect_state: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -268,19 +276,32 @@ impl FilmcraftMcp {
 
     /// Run an engine command where `on` says.
     pub(crate) async fn run_on(&self, on: &On, id: &str, params: Value) -> Result<Value, AutomationError> {
+        Ok(self.run_on_expecting(on, id, params, None).await?.0)
+    }
+
+    /// [`Self::run_on`], and with `expect` only if the project is in that state when the command
+    /// starts; the state after the command comes back with the result. The comparison and the
+    /// command are one step where the session lives (under its lock, or in the app), so no other
+    /// caller's edit comes between them.
+    pub(crate) async fn run_on_expecting(&self, on: &On, id: &str, params: Value, expect: Option<&str>) -> Result<(Value, Option<String>), AutomationError> {
         match on {
             On::Session(s) => {
                 let s = s.clone();
                 let id = id.to_string();
+                let expect = expect.map(str::to_string);
                 tokio::task::spawn_blocking(move || {
                     // A command that panicked earlier poisoned the lock; the session is still usable.
                     let mut g = s.lock().unwrap_or_else(PoisonError::into_inner);
-                    g.execute(&id, params).map_err(AutomationError::from)
+                    let v = g.execute_expecting(&id, params, expect.as_deref())?;
+                    Ok((v, expect.map(|_| g.state())))
                 })
                 .await
                 .map_err(join_error)?
             }
-            On::App(b) => b.execute(id, params).await,
+            On::App(b) => match expect {
+                Some(expect) => b.execute_expecting(id, params, expect).await.map(|(v, state)| (v, Some(state))),
+                None => Ok((b.execute(id, params).await?, None)),
+            },
         }
     }
 
@@ -365,16 +386,22 @@ impl FilmcraftMcp {
 
     #[tool(
         title = "Run a command",
-        description = "Run a command by id with JSON params, e.g. {\"id\":\"timeline.razor\",\"params\":{\"seconds\":3.5}} or {\"id\":\"effects.apply\",\"params\":{\"effect\":\"Gaussian Blur\"}}. Undoable edits land in History.",
+        description = "Run a command by id with JSON params, e.g. {\"id\":\"timeline.razor\",\"params\":{\"seconds\":3.5}} or {\"id\":\"effects.apply\",\"params\":{\"effect\":\"Gaussian Blur\"}}. Undoable edits land in History. With expect_state (the `state` an inspect tool returned) it runs only if nobody changed the project since, and returns {result, state}.",
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
     )]
     async fn command_run(&self, Parameters(p): Parameters<RunParams>) -> Result<CallToolResult, McpError> {
-        wrap(self.run(&p.id, p.params.unwrap_or(json!({}))).await)
+        let params = p.params.unwrap_or(json!({}));
+        let Some(expect) = p.expect_state else { return wrap(self.run(&p.id, params).await) };
+        let on = match self.on().await {
+            Ok(on) => on,
+            Err(e) => return Ok(fail(e)),
+        };
+        wrap(self.run_on_expecting(&on, &p.id, params, Some(&expect)).await.map(|(result, state)| json!({"result": result, "state": state})))
     }
 
     #[tool(
         title = "Run several commands",
-        description = "Run several commands in order: {steps: [{id, params?}], stop_on_error?: true}. Returns {completed, failed, results: [{ok, result | error}]}; each edit is its own undo step.",
+        description = "Run several commands in order: {steps: [{id, params?}], stop_on_error?: true}. Returns {completed, failed, results: [{ok, result | error}]}; each edit is its own undo step. With expect_state the batch stops being applied as soon as anyone else changes the project, and the reply gains `state`.",
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
     )]
     async fn command_batch(&self, Parameters(p): Parameters<BatchParams>) -> Result<CallToolResult, McpError> {
@@ -384,9 +411,13 @@ impl FilmcraftMcp {
             Err(e) => return Ok(fail(e)),
         };
         let (mut completed, mut failed, mut results) = (0u32, 0u32, Vec::new());
+        // Each guarded step expects the state the step before it left, so a change by anyone else
+        // refuses every step after it.
+        let mut expect = p.expect_state;
         for st in p.steps {
-            match self.run_on(&on, &st.id, st.params.unwrap_or(json!({}))).await {
-                Ok(v) => {
+            match self.run_on_expecting(&on, &st.id, st.params.unwrap_or(json!({})), expect.as_deref()).await {
+                Ok((v, state)) => {
+                    expect = state.or(expect);
                     completed += 1;
                     results.push(json!({"ok": true, "result": v}));
                 }
@@ -399,7 +430,10 @@ impl FilmcraftMcp {
                 }
             }
         }
-        let v = json!({"completed": completed, "failed": failed, "results": results});
+        let mut v = json!({"completed": completed, "failed": failed, "results": results});
+        if let Some(state) = expect {
+            v["state"] = json!(state);
+        }
         Ok(if failed > 0 { CallToolResult::error(vec![Content::text(v.to_string())]) } else { ok_json(&v) })
     }
 
@@ -712,7 +746,13 @@ impl ServerHandler for FilmcraftMcp {
         {
             let params = a.get("params").cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));
             if crate::long_job::is_long(id, &params) {
-                return Ok(self.run_long(id, params, &context).await.into());
+                let expect = match a.get("expect_state") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(expect)) => Some(expect.as_str()),
+                    // the tool router would refuse it; this path must not run it unguarded instead
+                    Some(_) => return Err(McpError::invalid_params("expect_state must be a string", None)),
+                };
+                return Ok(self.run_long(id, params, expect, &context).await.into());
             }
         }
         let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);

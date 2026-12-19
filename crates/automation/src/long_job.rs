@@ -51,7 +51,7 @@ impl Reporter {
 impl FilmcraftMcp {
     /// Run `id` (a [`LONG_COMMANDS`] entry, `wait: true`) as a job, reporting progress and
     /// honouring cancellation.
-    pub(crate) async fn run_long(&self, id: &str, mut params: Value, context: &RequestContext<RoleServer>) -> CallToolResult {
+    pub(crate) async fn run_long(&self, id: &str, mut params: Value, expect: Option<&str>, context: &RequestContext<RoleServer>) -> CallToolResult {
         let started = SystemTime::now();
         if let Some(p) = params.as_object_mut() {
             p.insert("wait".into(), json!(false));
@@ -61,7 +61,7 @@ impl FilmcraftMcp {
             Ok(on) => on,
             Err(e) => return CallToolResult::error(vec![Content::text(e.to_string())]),
         };
-        let start = match self.run_on(&on, id, params).await {
+        let (start, after) = match self.run_on_expecting(&on, id, params, expect).await {
             Ok(v) => v,
             Err(e) => return CallToolResult::error(vec![Content::text(e.to_string())]),
         };
@@ -90,6 +90,11 @@ impl FilmcraftMcp {
                         o.insert("offlineMedia".into(), off);
                     }
                 }
+                // a guarded call answers `{result, state}`, as a short guarded command does
+                let out = match after {
+                    Some(state) => json!({"result": out, "state": state}),
+                    None => out,
+                };
                 return CallToolResult::success(vec![Content::text(serde_json::to_string_pretty(&out).unwrap_or_default())]);
             }
             tokio::select! {
