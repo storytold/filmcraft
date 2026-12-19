@@ -31,6 +31,16 @@ only). "Tested" names the evidence.
 | Export presets `.epr` | read + write | no | our presets (import / export) | — | 50% |
 | LUTs `.cube`, `.3dl` | read | yes (1D / 3D / shaper) | — | tetrahedral CPU = WGSL | 95% |
 
+### 4-Color Gradient
+
+A newly added 4-Color Gradient uses a **Blend** radius of 5–10,000 pixels. A larger radius softens
+the transitions between color points. A gradient saved with the earlier falloff keeps its unitless
+1–1,000 control. On that gradient, a larger Blend value concentrates each color nearer its point.
+
+FilmCraft projects and OpenTimelineIO preserve the Blend model. FCP7 XML and FCPXML reopen gradients
+with the pixel-radius model. FilmCraft warns at export if reopening will change an earlier falloff.
+FCPXML also reports the loss of explicit points, custom colors or parameter keyframes.
+
 ## Video containers
 
 | Container | Premiere | Read | Write | Tested | % |

@@ -404,13 +404,18 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                 (px(v.x, fx, w), px(v.y, fy, h))
             };
             let pts = [at("p1", 0.25, 0.25), at("p2", 0.75, 0.25), at("p3", 0.25, 0.75), at("p4", 0.75, 0.75)];
-            let blend_exp = 1.0 + f(e, "blend", cx) / 100.0;
+            let blend = f(e, "blend", cx);
+            let pixel_blend = e.uses_four_color_blend_radius();
+            let (min, max) = filmcraft_project::effect::FOUR_COLOR_BLEND_RANGE;
+            let radius_sq = (blend.clamp(min as f32, max as f32) * cx.px_scale).powi(2).max(1e-6);
+            let blend_exp = 1.0 + blend / 100.0;
             fill_over(img, op, |x, y| {
                 let mut acc = [0.0f32; 3];
                 let mut wsum = 0.0;
                 for (i, p) in pts.iter().enumerate() {
-                    let d = ((x - p.0).powi(2) + (y - p.1).powi(2)).sqrt().max(1.0);
-                    let wgt = 1.0 / d.powf(blend_exp);
+                    let distance_sq = (x - p.0).powi(2) + (y - p.1).powi(2);
+                    // A larger blend radius broadens the weight of each point.
+                    let wgt = if pixel_blend { 1.0 / (distance_sq + radius_sq) } else { 1.0 / distance_sq.sqrt().max(1.0).powf(blend_exp) };
                     for k in 0..3 {
                         acc[k] += cs[i][k] * wgt;
                     }
