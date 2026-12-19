@@ -370,8 +370,9 @@ fn sub_frame_place_ends_at_requested_end_and_inspect_matches_export_frames() {
     assert_eq!(frames, 120);
 }
 
-/// A sequence that ends between frames (a clip moved to a sub-frame time) still reports the
-/// frame count export renders, the partial last frame included.
+/// A sequence that ends between frames (a sound clip moved on its own to a sub-frame time; a
+/// picture would land on a frame) still reports the frame count export renders, the partial last
+/// frame included.
 #[test]
 fn inspect_duration_frames_counts_a_partial_last_frame_like_export() {
     let mut s = setup();
@@ -380,7 +381,7 @@ fn inspect_duration_frames_counts_a_partial_last_frame_like_export() {
     let clips: Vec<u64> = placed["clips"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).collect();
     let tracks = s.active_sequence().map(|q| (q.video_tracks[0].id.0, q.audio_tracks[0].id.0)).unwrap();
     let t = rate.frame_duration().0 / 3;
-    s.execute("timeline.move", json!({"moves":[{"clip":clips[0],"track":tracks.0,"time":t},{"clip":clips[1],"track":tracks.1,"time":t}]})).unwrap();
+    s.execute("timeline.move", json!({"moves":[{"clip":clips[1],"track":tracks.1,"time":t}],"linked":false})).unwrap();
     let js = s.execute("sequence.inspect", json!({})).unwrap();
     let frames = s.execute("export.resolve", json!({})).unwrap()["frames"].clone();
     assert_eq!(js["durationFrames"], frames);

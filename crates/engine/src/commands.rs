@@ -585,6 +585,86 @@ pub(crate) fn item_p(p: &Value, k: &str) -> Option<ItemId> {
     u64_p(p, k).map(ItemId)
 }
 
+/// For each planned move: whether its clip lands on a video track (a picture), and, for a clip that is not a picture,
+/// the picture of the move it moves with (its index in `plan`). That is its own picture, paired as `clip.link` pairs
+/// them: a picture of its link from the same media that overlaps it now, else one that overlaps it; when that picture
+/// is not in the move, none. A clip whose link holds no picture that overlaps it moves with the first picture of the
+/// move in its link. A picture moves with no other: each stands on its own frame.
+fn pictures_and_partners(q: &filmcraft_project::Sequence, plan: &[(ClipId, TrackId, i128, Option<i128>, bool)]) -> (Vec<bool>, Vec<Option<usize>>) {
+    let video: Vec<bool> = plan.iter().map(|m| q.track(m.1).is_some_and(|t| t.kind == TrackKind::Video)).collect();
+    let partner = |i: usize| -> Option<usize> {
+        let (_, it) = q.find_item(plan[i].0)?;
+        let link = it.link.filter(|_| !video[i])?;
+        let pictures: Vec<_> = q.video_tracks.iter().flat_map(|t| t.items.iter()).filter(|p| p.link == Some(link) && p.range().overlaps(&it.range())).collect();
+        let own = pictures.iter().find(|p| p.item == it.item).or(pictures.first());
+        let in_move = |k: &usize| video[*k] && q.find_item(plan[*k].0).is_some_and(|(_, p)| p.link == Some(link));
+        match own {
+            Some(p) => (0..plan.len()).filter(|&k| plan[k].0 == p.id).find(in_move),
+            None => (0..plan.len()).find(in_move),
+        }
+    };
+    let partners = (0..plan.len()).map(partner).collect();
+    (video, partners)
+}
+
+/// A picture stands on frames: each planned move whose clip lands on a video track goes to the
+/// nearest frame, and the clips that move with it (`pictures_and_partners`) shift by the same amount,
+/// so picture and sound stay in sync. Sound on its own, and a clip that only changes track, keep their time.
+/// Says whether a clip of the move lands on a video track.
+fn snap_pictures_to_frames(q: &filmcraft_project::Sequence, plan: &mut [(ClipId, TrackId, i128, Option<i128>, bool)], rate: FrameRate) -> bool {
+    let (video, partners) = pictures_and_partners(q, plan);
+    // a clip that only changes track keeps its time
+    let stays: Vec<bool> = plan.iter().map(|m| q.find_item(m.0).is_some_and(|(_, it)| i128::from(it.start.0) == m.2)).collect();
+    // each picture's own correction to its nearest frame (another copy of the same clip lands on its own)
+    let own: Vec<Option<i128>> = plan
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let start = i64::try_from(m.2).ok().filter(|_| video[i] && !stays[i])?; // out of range: refused below
+            Some(i128::from(rate.snap_nearest(Tick(start)).0) - m.2)
+        })
+        .collect();
+    // a clip that moves with a picture takes that picture's correction, unless it only changes track
+    let shift: Vec<i128> = (0..plan.len()).map(|i| own[i].or_else(|| partners[i].filter(|_| !stays[i]).and_then(|k| own[k])).unwrap_or(0)).collect();
+    for (m, d) in plan.iter_mut().zip(shift) {
+        m.2 += d;
+    }
+    video.contains(&true)
+}
+
+/// How much later each planned move lands so that no clip starts before the sequence start: one amount for the whole
+/// call, or, with a picture in it, whole frames. At a rate whose frames are not whole ticks the same number of frames
+/// is a tick longer from one frame than from another, so one amount in ticks would leave a picture between two
+/// frames: each picture that stands on a frame counts the frames from its own, the clips that move with it
+/// (`pictures_and_partners`) go with it, and the others count them from the first picture of the move that stands on
+/// a frame.
+fn shifts_after_start(q: &filmcraft_project::Sequence, plan: &[(ClipId, TrackId, i128, Option<i128>, bool)], rate: FrameRate, picture: bool) -> Vec<i128> {
+    let late = plan.iter().map(|m| -m.2).max().unwrap_or(0).max(0);
+    let Ok(l) = i64::try_from(late) else { return vec![late; plan.len()] }; // out of range: refused below
+    if !picture || l == 0 {
+        return vec![late; plan.len()];
+    }
+    let (video, partners) = pictures_and_partners(q, plan);
+    let on_frame: Vec<Option<i64>> = plan.iter().zip(&video).map(|(m, &v)| i64::try_from(m.2).ok().filter(|&t| v && rate.snap(Tick(t)).0 == t)).collect();
+    let first = on_frame.iter().flatten().next().copied().unwrap_or(0);
+    // the frame each clip counts from: its own, that of the picture it moves with, else the first picture's
+    let from: Vec<i64> = (0..plan.len()).map(|i| on_frame[i].or_else(|| partners[i].and_then(|k| on_frame[k])).unwrap_or(first)).collect();
+    let shifts = |frames: i64| -> Vec<i128> {
+        from.iter().map(|&f| i128::from(rate.tick_of(rate.frame_at(Tick(f)).saturating_add(frames)).0) - i128::from(f)).collect()
+    };
+    // the fewest frames that hold every clip at or after the start; a frame's length differs by at most a tick, so this
+    // takes at most one frame more than counted from the sequence start
+    let mut frames = rate.frame_at(Tick(l.saturating_sub(1))).saturating_add(1);
+    for _ in 0..3 {
+        let s = shifts(frames);
+        if plan.iter().zip(&s).all(|(m, d)| m.2 + d >= 0) {
+            return s;
+        }
+        frames = frames.saturating_add(1);
+    }
+    shifts(frames)
+}
+
 /// `timeline.move`: move the listed clips to (track, time). With Linked Selection on (or
 /// `linked: true`) the linked partners of a listed clip that are not listed themselves follow by
 /// the same time offset on their own tracks, so picture and sound stay in sync; a partner on a
@@ -654,7 +734,8 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    let late = plan.iter().map(|m| -m.2).max().unwrap_or(0).max(0);
+    let picture = snap_pictures_to_frames(q, &mut plan, rate);
+    let late = shifts_after_start(q, &plan, rate, picture);
     // `captions` ride along by the first listed clip's offset (shift above included), so subtitles
     // stay on the dialogue they belong to
     let caption_ids = caption_ids_p(p)?;
@@ -668,12 +749,12 @@ fn move_clips(s: &mut Session, p: &Value) -> Result<Value> {
     let caption_delta = match plan.first() {
         Some(&(clip, _, start, ..)) if !caption_ids.is_empty() => {
             let from = q.find_item(clip).map(|(_, it)| i128::from(it.start.0)).ok_or(edit::EditError::NoItem(clip))?;
-            Tick(i64::try_from(start + late - from).map_err(|_| bad(CMD, "`time` is out of range"))?)
+            Tick(i64::try_from(start + late.first().copied().unwrap_or(0) - from).map_err(|_| bad(CMD, "`time` is out of range"))?)
         }
         _ => Tick::ZERO,
     };
     let mut moves: Vec<(ClipId, TrackId, Tick, bool)> = Vec::with_capacity(plan.len());
-    for (clip, track, start, was, new_track) in plan {
+    for ((clip, track, start, was, new_track), late) in plan.into_iter().zip(late) {
         // a partner that ends up where it is does not move (its listed clip only changed track):
         // re-placing it would drop the transitions at its edges
         if was == Some(start + late) {

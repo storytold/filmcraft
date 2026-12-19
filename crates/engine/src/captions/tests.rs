@@ -304,6 +304,9 @@ fn timeline_move_takes_the_listed_captions_along_in_one_undo_step() {
     let (clips_before, caps_before) = v1_and_caption_starts(&s);
     let undo_before = s.history.undo.len();
     let shift = 2 * TICKS_PER_SECOND;
+    // the picture lands on the frame nearest 2 s later; the captions follow by the clip's real offset
+    let to = s.sequence_rate().snap_nearest(start + Tick(shift));
+    let moved = to - start;
 
     // the captions named move by the clip's own offset; `early` is not named and stays
     let r = s
@@ -314,8 +317,8 @@ fn timeline_move_takes_the_listed_captions_along_in_one_undo_step() {
         .unwrap();
     assert_eq!(r["captions"], json!([ids[1], ids[2]]), "each caption once");
     let (clips_after, caps_after) = v1_and_caption_starts(&s);
-    assert_eq!(clips_after.iter().find(|c| c.0 == clip.0).unwrap().1, start + Tick(shift));
-    assert_eq!(caps_after, vec![caps_before[0], caps_before[1] + Tick(shift), caps_before[2] + Tick(shift)]);
+    assert_eq!(clips_after.iter().find(|c| c.0 == clip.0).unwrap().1, to);
+    assert_eq!(caps_after, vec![caps_before[0], caps_before[1] + moved, caps_before[2] + moved]);
     assert_eq!(s.history.undo.len(), undo_before + 1, "clips and captions are one undo step");
     s.active_sequence().unwrap().check().unwrap();
 
