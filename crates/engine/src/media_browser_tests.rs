@@ -1045,3 +1045,17 @@ fn an_import_that_replaces_the_project_undoes_to_the_new_empty_one() {
     s.execute("edit.undo", json!({})).unwrap();
     assert!(s.project.items.is_empty());
 }
+
+/// A drop-frame file's Media Duration counts drop-frame, as the Project panel's column and the
+/// Metadata panel's Media Duration do (#6419): 70 seconds at 29.97 is 2098 frames, `00;01;10;00`
+/// drop-frame and `00:01:09:28` non-drop.
+#[test]
+fn a_drop_frame_files_media_duration_counts_drop_frame() {
+    let mut s = Session::default();
+    let r = s.execute("file.newOfflineFile", json!({"fps": 29.97, "timecode": "00:00:00;00", "seconds": 70, "video": true, "audio": false})).unwrap();
+    let item = filmcraft_project::ItemId(r["item"].as_u64().unwrap());
+    let info = s.project.item(item).unwrap().as_media().unwrap().info.clone();
+    assert!(info.drop_frame_timecode, "the premise: the file counts drop-frame");
+    let e = media_browser::Entry { name: "df.mov".into(), path: "/df.mov".into(), is_dir: false, kind: "video", size: None, modified: None, numbered: false };
+    assert_eq!(media_browser::column_text(&e, "Media Duration", Some(&info)), "00;01;10;00");
+}

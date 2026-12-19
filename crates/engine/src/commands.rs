@@ -533,6 +533,27 @@ pub(crate) fn target_clips_p(s: &Session, p: &Value, cmd: &str) -> Result<Option
     }
     Ok(Some(ids.into_iter().map(ClipId).collect()))
 }
+/// The project items a destructive command was explicitly told to act on, as [`target_clips_p`]
+/// reads clips: `Ok(None)` only when neither `item` nor `items` is present (the caller then falls
+/// back to the selection, or to every item it acts on). A key that is present must be readable:
+/// `null`, a wrong type, an empty list, non-integer elements, or both keys together are errors, so
+/// a malformed target never silently acts on everything. Whether each id names an item is left to
+/// the caller.
+pub(crate) fn target_items_p(p: &Value, cmd: &str) -> Result<Option<Vec<ItemId>>> {
+    let ids: Vec<u64> = match (p.get("item"), p.get("items")) {
+        (None, None) => return Ok(None),
+        (Some(_), Some(_)) => return Err(bad(cmd, "give either `item` or `items`, not both")),
+        (Some(i), None) => vec![i.as_u64().ok_or_else(|| bad(cmd, "`item` must be an integer item id"))?],
+        (None, Some(items)) => {
+            let arr = items.as_array().ok_or_else(|| bad(cmd, "`items` must be an array of item ids"))?;
+            if arr.is_empty() {
+                return Err(bad(cmd, "`items` must name at least one item id"));
+            }
+            arr.iter().map(|v| v.as_u64().ok_or_else(|| bad(cmd, "`items` elements must be integer item ids"))).collect::<Result<_>>()?
+        }
+    };
+    Ok(Some(ids.into_iter().map(ItemId).collect()))
+}
 /// The track parameter `k` names: a track id, or "V1" / "A2" (kind and 1-based number).
 /// `Ok(None)` when the parameter is absent. Naming a track the active sequence does not have is
 /// an error (bad parameters of `cmd`): callers fall back to a default track only when no track
@@ -2233,7 +2254,7 @@ fn build() -> Vec<CommandSpec> {
             "Media…",
             ["File", "Export"],
             None,
-            r#"{"path":str,"preset":str?,"settings":ExportSettings?,"format":"h264|hevc|prores|dnxhr|apv|mjpeg|mxf-op1a|mxf-opatom|png|tiff|bmp|jpg|tga|dpx|exr|gif|wav|aiff|aac|mp3|flac"?,"audioCodec":"auto|aac|pcm|flac"?,"flacLevel":0..8=5,"width":u32?,"height":u32?,"fps":f64?,"bitrateKbps":u32?,"bitrateMode":"cbr|vbr1Pass|vbr2Pass|crf|cqp"?,"crf":0..51=23,"qp":0..51?,"multipass":bool?,"spatialAq":bool?,"lookahead":u32?,"hardwareEncoding":"off|auto"?,"scale":f32=1,"audio":bool=true,"quality":0..100,"burnCaptions":bool=false,"alpha":bool=false,"exrCompression":"none|rle|zips|zip"?,"captionSidecar":"srt|vtt"?,"loudnessLufs":f64?,"proresProfile":"proxy|lt|standard|hq|4444|4444xq"?,"dnxProfile":"lb|sq|hq|hqx"?,"apvProfile":"422-10|422-12|444-10|444-12|4444-10|4444-12|400-10"?,"h264Profile":"baseline|main|high|high10"?,"h264IntraOnly":bool=false,"mxfVideoCodec":"dnxhr|proRes|h264"?,"sequence":id?,"range":"entire|inOut|workArea|custom"?,"startSeconds":f64?,"endSeconds":f64?,"wait":bool=false}"#,
+            r#"{"path":str,"preset":str?,"settings":ExportSettings?,"format":"h264|hevc|prores|dnxhr|apv|mjpeg|uncompressed|mxf-op1a|mxf-opatom|png|tiff|bmp|jpg|tga|dpx|exr|gif|wav|aiff|aac|mp3|flac"?,"audioCodec":"auto|aac|pcm|flac"?,"flacLevel":0..8=5,"width":u32?,"height":u32?,"fps":f64?,"bitrateKbps":u32?,"bitrateMode":"cbr|vbr1Pass|vbr2Pass|crf|cqp"?,"crf":0..51=23,"qp":0..51?,"multipass":bool?,"spatialAq":bool?,"lookahead":u32?,"hardwareEncoding":"off|auto"?,"scale":f32=1,"audio":bool=true,"quality":0..100,"burnCaptions":bool=false,"alpha":bool=false,"exrCompression":"none|rle|zips|zip"?,"captionSidecar":"srt|vtt|scc|mcc|stl|ttml|dfxp"?,"captionSidecarEveryFrame":bool=false,"loudnessLufs":f64?,"proresProfile":"proxy|lt|standard|hq|4444|4444xq"?,"dnxProfile":"lb|sq|hq|hqx"?,"apvProfile":"422-10|422-12|444-10|444-12|4444-10|4444-12|400-10"?,"uncompressedPixelFormat":"uyvy8|v210|rgb24"?,"h264Profile":"baseline|main|high|high10"?,"h264IntraOnly":bool=false,"mxfVideoCodec":"dnxhr|proRes|h264"?,"sequence":id?,"range":"entire|inOut|workArea|custom"?,"startSeconds":f64?,"endSeconds":f64?,"wait":bool=false}"#,
             has_seq,
             crate::export_tools::export_media
         ),
@@ -2369,7 +2390,7 @@ fn build() -> Vec<CommandSpec> {
             // group trim moves every member's in point by one delta and shifts the synced
             // tracks once). The playhead past every member's out point deletes the group whole.
             let ph = s.playhead();
-            let clips = with_links(s, &clips_p(s, p));
+            let clips = with_links(s, &target_clips_p(s, p, "edit.rippleDeleteHead")?.unwrap_or_else(|| s.state.selection.clone()));
             // groups keyed by link id (unlinked clips: their own id)
             let mut groups: Vec<(u64, Vec<ClipId>)> = Vec::new();
             {
@@ -2571,7 +2592,11 @@ fn build() -> Vec<CommandSpec> {
             r#"{"clips":[id]?,"speed":percent=100,"reverse":bool,"ripple":bool,"maintainPitch":bool? (Maintain Audio Pitch; unchanged when left out),"interpolation":"frameSampling|frameBlending|opticalFlow"?}"#,
             has_selection,
             |s, p| {
-                let speed = f64_p(p, "speed").unwrap_or(100.0) / 100.0;
+                // a `speed` that is present but not a number is an error, not "100 %"
+                let speed = match p.get("speed") {
+                    None | Some(Value::Null) => 100.0,
+                    Some(v) => v.as_f64().ok_or_else(|| bad("clip.speedDuration", format!("`speed` must be a number (percent), got {v}")))?,
+                } / 100.0;
                 let reverse = bool_p(p, "reverse").unwrap_or(false);
                 let ripple = bool_p(p, "ripple").unwrap_or(false);
                 let maintain_pitch = bool_p(p, "maintainPitch");
@@ -2782,15 +2807,11 @@ fn build() -> Vec<CommandSpec> {
         // select the item in the Project panel and show it there
         cmd!("clip.revealInProject", "Reveal in Project", [], None, r#"{"clip":id?}"#, has_seq, |s, p| {
             let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-            let t = s.playhead();
-            let tg = s.targeting().targeted;
             // the named or first selected clip, else the topmost clip under the playhead on a targeted track
             let item = clips_p(s, p)
                 .iter()
                 .find_map(|c| seq.find_item(*c).map(|(_, i)| i.item))
-                .or_else(|| {
-                    seq.video_tracks.iter().rev().chain(seq.audio_tracks.iter()).filter(|tr| tg.contains(&tr.id)).find_map(|tr| tr.item_at(t).map(|i| i.item))
-                })
+                .or_else(|| s.targeted_clip_at_playhead().map(|(_, clip)| clip.item))
                 .ok_or_else(|| EngineError::Other("select a clip to reveal".into()))?;
             reveal_in_project(s, item)
         }),
@@ -2920,7 +2941,7 @@ fn build() -> Vec<CommandSpec> {
             "Edit Transition Settings",
             [],
             None,
-            r#"{"transition":id,"params":{param:value}?,"reverse":bool?,"reset":bool?,"duration":ticks?|"frames":n?,"align":"center"|"start"|"end"?|"start":ticks?,"merge":bool?,"begin":bool?}"#,
+            r#"{"transition":id,"effect":"transition id or name"?,"params":{param:value}?,"reverse":bool?,"reset":bool?,"duration":ticks?|"frames":n?,"align":"center"|"start"|"end"?|"start":ticks?,"merge":bool?,"begin":bool?}"#,
             has_seq,
             set_transition
         ),
@@ -3957,7 +3978,7 @@ fn build() -> Vec<CommandSpec> {
             "Set Effect Parameter",
             [],
             None,
-            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice takes its index or its name),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"merge":bool|key?,"begin":bool?}"##,
+            r##"{"clip":id,"effect":"motion"|index,"param":str,"mask":n?,"value":num|[x,y]|"#rrggbb"|bool|path|"option name" (a choice accepts its zero-based index or option name and returns the index, e.g. point_count "3" returns 2),"time":ticks? (where the keyframe goes when the parameter is animated, kept there even outside the clip; default: the playhead, pinned to the clip; a parameter that is not animated gets a new static value whatever the time),"keyframe":bool? (true: write a keyframe at `time` and animate the parameter),"interp":"linear|bezier|autoBezier|continuousBezier|hold|easeIn|easeOut"? (new keys only),"merge":bool|key?,"begin":bool?}"##,
             has_seq,
             |s, p| {
                 let c = clip_p(p, "clip").ok_or_else(|| bad("effects.setParam", "need `clip`"))?;
@@ -4025,6 +4046,12 @@ fn build() -> Vec<CommandSpec> {
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.setParam", "no such effect on clip"))?;
+                    if !e.param_applies(&pid) {
+                        return Err(bad(
+                            "effects.setParam",
+                            format!("`{pid}` applies to new Lens Distortion instances only; this one was saved before it existed and ignores it"),
+                        ));
+                    }
                     // Warp Stabilizer runs only while its Stabilize flag is set: changing any other
                     // parameter stops the analysis (the caller cancels the job) and needs the
                     // Stabilize button again, as Premiere does.
@@ -4140,15 +4167,26 @@ fn build() -> Vec<CommandSpec> {
                         _ => None,
                     }
                     .ok_or_else(|| bad("effects.toggleAnimation", "no such effect"))?;
-                    // a parameter an older instance lacks (added to the effect later) starts from its
-                    // default, as the UI shows it, without touching an existing one
+                    if !e.param_applies(&pid) {
+                        return Err(bad(
+                            "effects.toggleAnimation",
+                            format!("`{pid}` applies to new Lens Distortion instances only; this one was saved before it existed and ignores it"),
+                        ));
+                    }
+                    // a parameter an older instance lacks (added to the effect later) starts from the
+                    // value it renders with (`missing_value`), without touching an existing one
                     if p.get("mask").is_none_or(Value::is_null)
                         && !e.params.contains_key(&pid)
-                        && let Some(d) = e.def().and_then(|d| d.param(&pid))
+                        && let Some(v) = e.def().and_then(|d| d.param(&pid)).map(|d| e.missing_value(d).clone())
                     {
-                        e.params.insert(pid.clone(), filmcraft_project::Param::new(d.default.clone()));
+                        e.params.insert(pid.clone(), filmcraft_project::Param::new(v));
                     }
+                    // Fill Alpha has no stopwatch. Other effects keep their existing command behavior.
+                    let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
                     let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("effects.toggleAnimation", "no such param"))?;
+                    if fill_alpha && !prm.is_animated() {
+                        return Err(bad("effects.toggleAnimation", format!("`{pid}` cannot be animated")));
+                    }
                     prm.toggle_animation(mt);
                     if let Some(interp) = interp
                         && let Some(key) = prm.keyframes.first_mut()
@@ -4276,6 +4314,15 @@ fn build() -> Vec<CommandSpec> {
             r#"{"clip":id,"effect":str|index,"param":str,"mediaTime":ticks,"value":any?,"inInfluence":0..1?,"outInfluence":0..1?,"merge":bool?,"begin":bool?}"#,
             has_seq,
             |s, p| keyframe_op(s, p, "set")
+        ),
+        cmd!(
+            "effects.setVolumes",
+            "Change Volume",
+            [],
+            None,
+            r#"{"levels":[{"clip":id,"mediaTime":ticks?,"value":dB}],"merge":bool|key?,"begin":bool?} (the Volume level of several clips as one undo step: the keyframe at `mediaTime`, or without it the level of a clip that is not animated)"#,
+            has_seq,
+            set_volumes
         ),
         // ================= Project panel =================
         cmd!("project.select", "Select Project Items", [], None, r#"{"items":[id]}"#, always, |s, p| {
@@ -4502,6 +4549,44 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::project_manager::commands());
     v.extend(crate::masks::commands());
     v.extend(crate::stabilizer::commands());
+    #[cfg(not(target_arch = "wasm32"))]
+    v.extend([
+        CommandSpec {
+            enabled: crate::folder_recovery::available,
+            ..query!("project.recoveryVersions", "Sequence Recovery…", r#"{"before":int?}"#, Session::recovery_versions)
+        },
+        CommandSpec {
+            enabled: crate::folder_recovery::available,
+            ..query!("project.recoverySequences", "List Saved Sequences", r#"{"revision":str}"#, Session::recovery_sequences)
+        },
+        cmd!(
+            "project.restoreSequenceCopy",
+            "Restore Copy",
+            [],
+            None,
+            r#"{"revision":str,"sequence":id}"#,
+            crate::folder_recovery::available,
+            Session::restore_sequence_copy
+        ),
+        CommandSpec {
+            enabled: crate::folder_recovery::available,
+            ..query!("project.recoveryRetention", "Bin Backup Limits…", "{}", Session::recovery_retention)
+        },
+        cmd!(
+            "project.configureRetention",
+            "Apply Backup Limits",
+            [],
+            None,
+            r#"{"previous":object,"policy":object}"#,
+            crate::folder_recovery::available,
+            Session::configure_retention
+        ),
+        CommandSpec {
+            enabled: crate::folder_recovery::available,
+            ..query!("project.previewCleanup", "Preview Backup Cleanup…", "{}", Session::preview_cleanup)
+        },
+        cmd!("project.cleanUpBackups", "Clean Up Backups", [], None, r#"{"confirmation":str}"#, crate::folder_recovery::available, Session::clean_up_backups),
+    ]);
     v.extend(crate::presets::commands());
     v.extend(crate::export_tools::commands());
     v.extend(crate::transcript::commands());
@@ -4536,10 +4621,25 @@ fn build() -> Vec<CommandSpec> {
 fn reset_params(e: &mut filmcraft_project::EffectInstance, only: Option<&str>, frame: (u32, u32), source: (u32, u32), mt: Tick) -> bool {
     let Some(d) = e.def() else { return false };
     let mut fresh = d.instance();
+    if e.effect == "light_leaks" && !e.uses_light_leak_washes() {
+        for pd in &d.params {
+            if let Some(param) = fresh.params.get_mut(pd.id) {
+                param.value = e.missing_value(pd).clone();
+            }
+        }
+    }
+    if e.effect == "fft_filter"
+        && !e.uses_linear_fft_hz()
+        && let Some(pd) = d.param("interp")
+        && let Some(param) = fresh.params.get_mut(pd.id)
+    {
+        param.value = e.missing_value(pd).clone();
+    }
     resolve_auto_points(&mut fresh, if d.intrinsic { frame } else { source }, source);
     let mut any = false;
     for (id, prm) in fresh.params {
-        if only.is_some_and(|o| o != id) {
+        // a hidden flag such as `reference_sign` is not a parameter: it stays as the instance has it
+        if only.is_some_and(|o| o != id) || d.param(&id).is_none() || !e.param_applies(&id) {
             continue;
         }
         any = true;
@@ -4619,10 +4719,14 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
         } else {
             None
         };
+        let fill_alpha = u64_p(p, "mask").is_none() && e.effect == "lens_distortion" && pid == "fill_alpha";
         let prm = crate::masks::target_param(e, p, &pid).ok_or_else(|| bad("keyframe", "no such param"))?;
         match op {
             "add" => {
-                // toggle: remove if a keyframe sits at the playhead, else add
+                // Toggle an existing key off even on Fill Alpha, which otherwise takes no keys.
+                if fill_alpha && !prm.keyframes.iter().any(|k| k.time == mt_now) {
+                    return Err(bad("keyframe", format!("`{pid}` cannot be animated")));
+                }
                 let added = !prm.remove_keyframe_at(mt_now);
                 if added {
                     prm.add_keyframe(mt_now);
@@ -4686,6 +4790,46 @@ fn keyframe_op(s: &mut Session, p: &Value, op: &str) -> Result<Value> {
             }
         }
         Ok(reply)
+    })
+}
+
+/// `effects.setVolumes`: several clips' Volume levels as one edit, all or nothing.
+fn set_volumes(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "effects.setVolumes";
+    let levels = p.get("levels").and_then(Value::as_array).ok_or_else(|| bad(CMD, "need `levels`"))?;
+    let levels: Vec<(ClipId, Option<Tick>, f64)> = levels
+        .iter()
+        .map(|l| {
+            let clip = clip_p(l, "clip").ok_or_else(|| bad(CMD, "each level needs `clip`"))?;
+            let time = match l.get("mediaTime") {
+                None | Some(Value::Null) => None,
+                Some(t) => Some(Tick(t.as_i64().ok_or_else(|| bad(CMD, "`mediaTime` must be ticks"))?)),
+            };
+            Ok((clip, time, f64_p(l, "value").ok_or_else(|| bad(CMD, "each level needs `value`"))?))
+        })
+        .collect::<Result<_>>()?;
+    let merge = merge_key_p(p, || "setVolumes".to_owned());
+    if bool_p(p, "begin").unwrap_or(false) {
+        s.history.merge_key = None;
+    }
+    s.edit_sequence_as("Change Volume", merge.as_deref(), |q, _, _| {
+        for (clip, time, value) in levels {
+            let (_, it) = q.find_item_mut(clip).ok_or(filmcraft_edit::EditError::NoItem(clip))?;
+            let effect = it.effect_mut("volume").ok_or_else(|| bad(CMD, format!("clip {} has no Volume", clip.0)))?;
+            if let Some(filmcraft_project::ParamKind::Float { min, max, .. }) = effect.def().and_then(|d| d.param("level")).map(|d| &d.kind)
+                && !(*min..=*max).contains(&value)
+            {
+                return Err(bad(CMD, format!("`value` must be between {min} and {max}, got {value}")));
+            }
+            let level = effect.param_mut("level").ok_or_else(|| bad(CMD, format!("clip {} has no Volume", clip.0)))?;
+            let slot = match time {
+                Some(at) => level.keyframes.iter_mut().find(|k| k.time == at).map(|k| &mut k.value).ok_or_else(|| bad(CMD, "no keyframe at that time"))?,
+                None if level.is_animated() => return Err(bad(CMD, format!("the Volume of clip {} is animated: name a keyframe with `mediaTime`", clip.0))),
+                None => &mut level.value,
+            };
+            *slot = ParamValue::Float(value);
+        }
+        Ok(Value::Null)
     })
 }
 
@@ -4849,6 +4993,8 @@ fn set_clipboard(st: &mut crate::EditorState, (clips, markers): Clipboard) {
     st.clipboard_markers = markers;
     st.clipboard_transitions.clear();
     st.caption_clipboard.clear();
+    st.clipboard_copies += 1;
+    st.attribute_choice = None;
 }
 
 /// Put a Lift or Extract cut on the clipboard; returns how many clips it holds (0 leaves the
@@ -5202,6 +5348,9 @@ fn set_transition_params(e: &mut filmcraft_project::EffectInstance, params: &Val
     for (k, v) in obj {
         let pd = def.param(k).ok_or_else(|| bad(cmd, format!("`{}` has no param `{k}`", def.name)))?;
         let val = match (&pd.kind, v) {
+            (K::Float { .. }, Value::Number(n)) if k == "tile_count" && e.effect == "mosaic_transition" => {
+                V::Float(n.as_f64().ok_or_else(|| bad(cmd, "invalid tile count"))?.round())
+            }
             (K::Choice(opts), Value::String(sv)) => {
                 V::Choice(opts.iter().position(|o| o.eq_ignore_ascii_case(sv)).ok_or_else(|| bad(cmd, format!("`{k}` must be one of {opts:?}")))? as u32)
             }
@@ -5209,8 +5358,12 @@ fn set_transition_params(e: &mut filmcraft_project::EffectInstance, params: &Val
         };
         let val = match (&pd.kind, val) {
             (K::Choice(opts), V::Choice(c)) if c as usize >= opts.len() => return Err(bad(cmd, format!("`{k}` must be < {}", opts.len()))),
-            // Seeds and frame holds are discrete. Other zero-decimal controls can still have meaningful fractions.
-            (K::Float { min, max, .. }, V::Float(f)) if k == "seed" || (e.effect == "flicker" && k == "hold_frames") => V::Float(f.round().clamp(*min, *max)),
+            // Counts are discrete. Other zero-decimal controls can still have meaningful fractions.
+            (K::Float { min, max, .. }, V::Float(f))
+                if k == "seed" || matches!((e.effect.as_str(), k.as_str()), ("flicker", "hold_frames") | ("roll_3d", "rolls")) =>
+            {
+                V::Float(f.round().clamp(*min, *max))
+            }
             (K::Float { min, max, .. }, V::Float(f)) => V::Float(f.clamp(*min, *max)),
             (_, v) => v,
         };
@@ -5376,7 +5529,8 @@ fn close_gap(s: &mut Session, tr: TrackId, t: Tick) -> Result<()> {
 }
 
 /// `sequence.setTransition`: edit an applied transition (Effect Controls, the Timeline): its
-/// settings, Reverse, and where it sits. `duration` / `frames` resize it the way its alignment
+/// settings, Reverse, and where it sits. `effect` replaces the effect with fresh defaults on
+/// the existing span. `duration` / `frames` resize it the way its alignment
 /// says (Center at Cut and Custom Start: both ends; Start at Cut: the end; End at Cut: the
 /// beginning), `align` re-aligns it on its cut, `start` moves it (dragging it over the cut; with
 /// `duration`, dragging one edge). One undo step; with `merge`, a drag's steps share one.
@@ -5390,6 +5544,18 @@ fn set_transition(s: &mut Session, p: &Value) -> Result<Value> {
     let found = q.all_tracks().find_map(|tr| tr.transitions.iter().find(|x| x.id == tid).map(|x| (tr, x)));
     let (track, cur) = found.ok_or_else(|| bad(CMD, format!("no transition {id}")))?;
     let mut cur = cur.clone();
+    if let Some(name) = str_p(p, "effect") {
+        if track.locked {
+            return Err(edit::EditError::Locked.into());
+        }
+        let kind = match track.kind {
+            TrackKind::Video => filmcraft_project::EffectKind::VideoTransition,
+            TrackKind::Audio => filmcraft_project::EffectKind::AudioTransition,
+        };
+        let def = filmcraft_project::vtransition::find_transition(name, kind).ok_or_else(|| bad(CMD, format!("unknown transition `{name}` for this track")))?;
+        cur.effect = def.instance();
+        cur.reverse = false;
+    }
     let (lo, cut, hi) = edit::transitions::bounds(track, &cur).ok_or_else(|| bad(CMD, "the transition's clips are gone"))?;
     // times outside the clips it joins are refused before any frame arithmetic (hostile input)
     let room = Tick(hi.0.saturating_sub(lo.0));
