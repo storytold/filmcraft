@@ -513,8 +513,14 @@ pub(crate) fn process_for_source(
             let latency = fx.iter().map(|d| d.latency()).sum::<usize>();
             let output_clock = act.iter().any(|(e, _)| graphic_eq_dsp(e).is_some());
             // Anchor the EQ partitions to the same absolute grid on a fresh seek as on playback.
-            // At low sample rates the fixed partition delay can exceed the normal pre-roll.
-            let x0 = if output_clock { (a0 - pre.max(latency) as i64).div_euclid(BLOCK as i64) * BLOCK as i64 } else { a0 - pre as i64 };
+            // Reads start at x0 + latency. Each linear-phase EQ needs another
+            // half impulse response before a0, bounded by its own latency.
+            let x0 = if output_clock {
+                let history: usize = act.iter().zip(&fx).filter(|((e, _), _)| graphic_eq_dsp(e).is_some()).map(|(_, d)| d.latency()).sum();
+                (a0 - pre.max(latency + history) as i64).div_euclid(BLOCK as i64) * BLOCK as i64
+            } else {
+                a0 - pre as i64
+            };
             let pre = (a0 - x0) as usize;
             let chain = Chain { fx, latency, output_clock, next_out: x0 };
             (chain, read(x0 + latency as i64, pre + n), pre)
@@ -943,6 +949,27 @@ mod tests {
         // the lowest Q the project allows still widens, not clamps
         let (low, _) = new_and_saved("parametric_eq", &[("mid_q", 0.1)]);
         assert!((configured(&low, Tick::ZERO, 48000).unwrap().param("mid_q").unwrap() - 0.053).abs() < 1e-3);
+    }
+
+    #[test]
+    fn graphic_eq_keeps_input_history_on_a_low_rate_seek() {
+        let sr = 1_000;
+        let (eq, _) = new_and_saved("graphic_eq", &[("b3", 12.0)]);
+        let mut item: TrackItem = serde_json::from_value(serde_json::json!({
+            "id": 650021, "item": 2, "name": "eq", "label": "Violet", "start": 0, "duration": Tick::from_seconds_f64(10.0).0,
+            "source_in": 0, "speed": 1.0, "enabled": true, "effects": []
+        }))
+        .unwrap();
+        let at = 16 * BLOCK + latency(&eq, sr);
+        item.effects.push(eq);
+        let read = |start: i64, len: usize| {
+            let samples: Vec<f32> = (start..start + len as i64).map(|i| if i == at as i64 - 1 { 0.5 } else { 0.0 }).collect();
+            vec![samples]
+        };
+        let full = process(&item, 0, at + BLOCK, sr, &read);
+        let seek = process(&item, at as i64, BLOCK, sr, &read);
+        assert!(full[0][at..].iter().any(|v| v.abs() > 1e-5));
+        assert!(full[0][at..].iter().zip(&seek[0]).all(|(a, b)| (a - b).abs() < 1e-5));
     }
 
     /// #6500: a new Graphic Equalizer runs the reference-shaped DSP, a saved one the biquad bells it
