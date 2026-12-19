@@ -297,6 +297,53 @@ impl FxOp {
 
     /// Evaluate `e` at `cx.t` for a `w`×`h` working image. None for effects without a GPU
     /// implementation (and for disabled effects).
+    /// [`FxOp::eval`] for the GPU compositor: the op when the shader covers it, or for a Color
+    /// Grading grade the shader can't run (HSL Secondary, curves, wheels, looks), the same grade
+    /// as one 3D table ([`crate::lumetri_cube::grade_cube`]) on an otherwise neutral op that keeps
+    /// the vignette. None: the clip is rendered on the CPU.
+    ///
+    /// Only the planner calls this: the CPU render keeps the exact grade, and sampling the table
+    /// runs that CPU grade.
+    pub fn eval_gpu(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Option<FxOp> {
+        let op = FxOp::eval(e, cx, w, h)?;
+        if op.gpu_ok() {
+            return Some(op);
+        }
+        let FxOp::Lumetri { st, ht, vignette_on, va, vmid, vround, vfeather, aspect, look_lut, .. } = &op else { return None };
+        // the CPU grade runs the look after the vignette; the table holds the look, so it would
+        // come first: keep that combination on the CPU
+        if look_lut.is_some() && *vignette_on && va.abs() > 1e-4 {
+            return None;
+        }
+        let lut = crate::lumetri_cube::grade_cube(e, cx, crate::lumetri_cube::GRADE_CUBE_SIZE)?;
+        let cube = FxOp::Lumetri {
+            gains: [1.0; 3],
+            exposure: 1.0,
+            contrast: 0.0,
+            hl: 0.0,
+            sh: 0.0,
+            wh: 0.0,
+            bl: 0.0,
+            sat: 1.0,
+            creative_on: false,
+            faded: 0.0,
+            vib: 0.0,
+            st: *st,
+            ht: *ht,
+            vignette_on: *vignette_on,
+            va: *va,
+            vmid: *vmid,
+            vround: *vround,
+            vfeather: *vfeather,
+            aspect: *aspect,
+            input_lut: Some(lut),
+            look_lut: None,
+            look_intensity: 0.0,
+            gpu_capable: true,
+        };
+        cube.gpu_ok().then_some(cube)
+    }
+
     pub fn eval(e: &EffectInstance, cx: &FxCtx, w: usize, h: usize) -> Option<FxOp> {
         if !e.enabled {
             return None;
@@ -1360,5 +1407,102 @@ mod tests {
         e.params.get_mut("shutter_override").unwrap().value = ParamValue::Bool(false);
         e.params.get_mut("shutter_angle").unwrap().value = ParamValue::Float(360.0);
         assert!(on_gpu(&e), "the angle counts only with the override");
+    }
+
+    fn grade_cx() -> FxCtx<'static> {
+        FxCtx {
+            t: Tick::ZERO,
+            px_scale: 1.0,
+            mask_scale: 1.0,
+            seconds: 0.0,
+            timecode: "",
+            clip_name: "",
+            project: None,
+            env: None,
+            frame_rate: 25.0,
+            working: filmcraft_color::WorkingSpace::Rec709,
+        }
+    }
+
+    fn graded(params: &[(&str, ParamValue)]) -> EffectInstance {
+        let mut e = find_effect("lumetri").unwrap().instance();
+        for (k, v) in params {
+            e.params.get_mut(*k).unwrap_or_else(|| panic!("no param {k}")).value = v.clone();
+        }
+        e
+    }
+
+    /// A frame of every hue, saturation and level (skin tones included), in linear light.
+    fn swatch(w: usize, h: usize) -> Image {
+        let mut px = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let hue = x as f32 / w as f32;
+                let (sat, lum) = ((y % 6) as f32 / 5.0, 0.08 + 0.84 * (y / 6) as f32 / ((h / 6).max(2) - 1) as f32);
+                let c = hsl_to_rgb(hue, sat, lum);
+                let l = dec(c);
+                px.extend_from_slice(&[l[0], l[1], l[2], 1.0]);
+            }
+        }
+        Image { w, h, px }
+    }
+
+    /// The grades the shader can't run reach the GPU as one table, and the table renders what the
+    /// CPU grade renders: HSL Secondary (the Sangeet skin-tone boost), basic corrections, the
+    /// vignette kept as its own step.
+    #[test]
+    fn a_grade_the_shader_cannot_run_goes_to_the_gpu_as_a_table() {
+        let cx = grade_cx();
+        let e = graded(&[
+            ("exposure", ParamValue::Float(0.08)),
+            ("contrast", ParamValue::Float(12.0)),
+            ("saturation", ParamValue::Float(101.4)),
+            ("hsl_on", ParamValue::Bool(true)),
+            ("hsl_hue", ParamValue::Float(25.0)),
+            ("hsl_hue_range", ParamValue::Float(30.0)),
+            ("hsl_sat", ParamValue::Float(66.4)),
+            ("hsl_hue_shift", ParamValue::Float(-8.5)),
+            ("vignette_amount", ParamValue::Float(-1.5)),
+        ]);
+        let (w, h) = (96, 60);
+        assert!(!FxOp::eval(&e, &cx, w, h).is_some_and(|op| op.gpu_ok()), "HSL Secondary is not in the shader");
+        let op = FxOp::eval_gpu(&e, &cx, w, h).expect("the grade as a table");
+        assert!(op.gpu_ok());
+        let mut cpu = swatch(w, h);
+        crate::effects::apply(&mut cpu, &e, &cx);
+        let mut gpu = swatch(w, h);
+        op.apply(&mut gpu);
+        let (mut sum, mut worst) = (0.0f32, 0.0f32);
+        for (a, b) in cpu.px.as_chunks::<4>().0.iter().zip(gpu.px.as_chunks::<4>().0) {
+            let (ea, eb) = (enc([a[0], a[1], a[2]]), enc([b[0], b[1], b[2]]));
+            for k in 0..3 {
+                let d = (ea[k] - eb[k]).abs() * 255.0;
+                sum += d;
+                worst = worst.max(d);
+            }
+        }
+        let mean = sum / (w * h * 3) as f32;
+        assert!(mean < 0.5 && worst < 4.0, "table vs CPU grade: mean {mean:.3}, worst {worst:.2} (8-bit levels)");
+    }
+
+    /// What a table can't hold stays on the CPU: sharpen needs neighbours, and a look LUT the
+    /// CPU runs after the vignette.
+    #[test]
+    fn a_grade_a_table_cannot_hold_stays_on_the_cpu() {
+        let cx = grade_cx();
+        let sharp = graded(&[("hsl_on", ParamValue::Bool(true)), ("sharpen", ParamValue::Float(40.0))]);
+        assert!(FxOp::eval_gpu(&sharp, &cx, 8, 8).is_none());
+        let blur = graded(&[("hsl_on", ParamValue::Bool(true)), ("hsl_blur", ParamValue::Float(20.0))]);
+        assert!(FxOp::eval_gpu(&blur, &cx, 8, 8).is_none());
+    }
+
+    /// The same grade is sampled once: later frames reuse the table.
+    #[test]
+    fn a_grade_table_is_sampled_once() {
+        let cx = grade_cx();
+        let e = graded(&[("hsl_on", ParamValue::Bool(true)), ("hsl_sat", ParamValue::Float(41.0))]);
+        let a = crate::lumetri_cube::grade_cube(&e, &cx, 9).expect("table");
+        let b = crate::lumetri_cube::grade_cube(&e.clone(), &cx, 9).expect("table");
+        assert!(Arc::ptr_eq(&a, &b));
     }
 }
