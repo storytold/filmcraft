@@ -1079,6 +1079,7 @@ fn read_reference_signs(project: &mut film::Project) {
                 }
                 if e.effect == "fft_filter" {
                     e.params.insert(film::effect::FFT_LINEAR_HZ.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                    e.params.insert(film::effect::FFT_SPLINE_HZ.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
             }
         }
@@ -1127,10 +1128,16 @@ fn warn_saved_light_leaks(project: &film::Project, seq: film::ItemId, report: &m
 fn warn_saved_fft_curves(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
     let legacy = written_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|q| {
         q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| {
-            e.effect == "fft_filter"
-                && !e.uses_linear_fft_hz()
-                && e.param("interp")
-                    .is_none_or(|p| p.value == film::ParamValue::Choice(0) || p.keyframes.iter().any(|key| key.value == film::ParamValue::Choice(0)))
+            if e.effect != "fft_filter" {
+                return false;
+            }
+            let (linear, spline) = (e.uses_linear_fft_hz(), e.uses_fft_spline());
+            let changes = |value: &film::ParamValue| match value {
+                film::ParamValue::Choice(0) => !linear,
+                film::ParamValue::Choice(1) => !spline,
+                _ => false,
+            };
+            e.param("interp").map_or_else(|| !linear, |p| changes(&p.value) || p.keyframes.iter().any(|key| changes(&key.value)))
         })
     });
     if legacy {
@@ -1570,6 +1577,16 @@ fn warn_lens_export_loss(project: &film::Project, seq: film::ItemId, fcpxml: boo
 }
 
 pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
+    // The pinned FCPXML writer carries static numeric filter controls only. It omits the
+    // interpolation choice, even when the FFT Filter already uses the new spline.
+    let smooth_fft = written_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|q| {
+        q.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).filter(|e| e.effect == "fft_filter").any(|e| {
+            e.param("interp").is_some_and(|p| p.value == film::ParamValue::Choice(1) || p.keyframes.iter().any(|key| key.value == film::ParamValue::Choice(1)))
+        })
+    });
+    if smooth_fft {
+        report.warn("FCPXML omits the Smooth FFT Filter interpolation. Use a FilmCraft project or OTIO to keep a Smooth curve.");
+    }
     let version = match opts.fcpxml_version {
         crate::FcpxmlVersion::V1_9 => craft_timeline::FcpxmlVersion::V1_9,
         crate::FcpxmlVersion::V1_10 => craft_timeline::FcpxmlVersion::V1_10,
