@@ -933,7 +933,9 @@ pub trait LayoutExt {
     /// it was closed, so opening a sequence always has somewhere to show it.
     fn restore_timeline(&mut self);
     /// Add a panel as a tab next to `near` (else Project, Program or the first docked panel).
-    fn open_near(&mut self, panel: PanelKind, near: PanelKind);
+    fn open_near(&mut self, panel: PanelKind, near: PanelKind) -> Result<(), craft::behavior::dock::DockError>;
+    /// Open a side panel outside the Program monitor's tab group when a suitable group exists.
+    fn open_side_panel(&mut self, panel: PanelKind) -> Result<(), craft::behavior::dock::DockError>;
 }
 
 impl LayoutExt for Layout {
@@ -966,11 +968,11 @@ impl LayoutExt for Layout {
             }
         }
         if !self.root.as_mut().is_some_and(beside_meters) {
-            self.open_near(PanelKind::Timeline, PanelKind::Project);
+            let _ = self.open_near(PanelKind::Timeline, PanelKind::Project);
         }
     }
 
-    fn open_near(&mut self, panel: PanelKind, near: PanelKind) {
+    fn open_near(&mut self, panel: PanelKind, near: PanelKind) -> Result<(), craft::behavior::dock::DockError> {
         let docked = Layout::new(self.root.clone(), Vec::new());
         let anchor = [near, PanelKind::Project, PanelKind::Program]
             .into_iter()
@@ -978,7 +980,32 @@ impl LayoutExt for Layout {
             .or_else(|| docked.panels().first().map(|first| **first));
         // The panel takes the last tab of its anchor's group, after the tabs already there, as production's dock opened
         // it (Text to Speech after Properties, Essential Graphics and Text): an anchored Open is a tab placed before none.
-        let _ = self.apply(Action::open(panel, anchor));
+        self.apply(Action::open(panel, anchor)).map(|_| ())
+    }
+
+    fn open_side_panel(&mut self, panel: PanelKind) -> Result<(), craft::behavior::dock::DockError> {
+        let program_place = self.place(&PanelKind::Program);
+        let anchor = [
+            PanelKind::Properties,
+            PanelKind::EssentialSound,
+            PanelKind::EssentialGraphics,
+            PanelKind::LumetriColor,
+            PanelKind::Project,
+            PanelKind::Source,
+            PanelKind::Effects,
+            PanelKind::Timeline,
+        ]
+        .into_iter()
+        .filter(|candidate| *candidate != panel && self.is_docked(*candidate))
+        .find(|candidate| {
+            let Some(place) = self.place(candidate) else { return false };
+            if Some(&place) == program_place.as_ref() || self.opens_in_flyout(candidate) {
+                return false;
+            }
+            self.group(&place).is_none_or(|group| !group.minimized)
+        });
+
+        if let Some(anchor) = anchor { self.open_near(panel, anchor) } else { self.open_at_edge(panel) }
     }
 }
 
@@ -1010,11 +1037,139 @@ mod tests {
                 continue;
             }
             let before = d.root.as_ref().and_then(|root| group_of(root, PanelKind::Properties)).expect("Properties is docked");
-            d.open_near(PanelKind::TextToSpeech, PanelKind::Properties);
+            d.open_near(PanelKind::TextToSpeech, PanelKind::Properties).unwrap();
             let after = d.root.as_ref().and_then(|root| group_of(root, PanelKind::TextToSpeech)).expect("the panel opened in a group");
             assert_eq!(after[..after.len() - 1], before[..], "{w}: the group's tabs keep their order");
             assert_eq!(after.last(), Some(&PanelKind::TextToSpeech), "{w}: the opened panel is the group's last tab");
         }
+    }
+
+    #[test]
+    fn side_panels_open_outside_program_group_and_preserve_program_when_alone() {
+        fn same_group(node: &Node<PanelKind>, a: PanelKind, b: PanelKind) -> bool {
+            match node {
+                Node::Tabs { panels, .. } => panels.contains(&a) && panels.contains(&b),
+                Node::Split { first, second, .. } => same_group(first, a, b) || same_group(second, a, b),
+                _ => false,
+            }
+        }
+
+        for panel in [PanelKind::Properties, PanelKind::EssentialSound, PanelKind::EssentialGraphics, PanelKind::LumetriColor, PanelKind::TextToSpeech] {
+            let mut layout = Layout::new(Some(hsplit(SplitSize::Ratio(0.5), tabs(&[PanelKind::Program], 0), tabs(&[PanelKind::Project], 0))), Vec::new());
+            layout.open_side_panel(panel).unwrap();
+            let root = layout.root.as_ref().unwrap();
+            assert!(!same_group(root, panel, PanelKind::Program), "{panel:?} must not replace Program in its tab group");
+            assert!(layout.contains(&PanelKind::Program));
+            assert!(layout.contains(&panel));
+        }
+
+        let mut same_group_anchor =
+            Layout::new(Some(hsplit(SplitSize::Ratio(0.5), tabs(&[PanelKind::Program, PanelKind::Properties], 0), tabs(&[PanelKind::Project], 0))), Vec::new());
+        same_group_anchor.open_side_panel(PanelKind::TextToSpeech).unwrap();
+        assert!(!same_group(same_group_anchor.root.as_ref().unwrap(), PanelKind::TextToSpeech, PanelKind::Program));
+
+        let mut program_only = Layout::new(Some(tabs(&[PanelKind::Program], 0)), Vec::new());
+        program_only.open_side_panel(PanelKind::Properties).unwrap();
+        assert!(program_only.contains(&PanelKind::Program));
+        assert!(program_only.contains(&PanelKind::Properties));
+        assert!(!same_group(program_only.root.as_ref().unwrap(), PanelKind::Program, PanelKind::Properties));
+    }
+
+    #[test]
+    fn side_panels_skip_program_and_iconic_dock_groups_for_project() {
+        let dock_root: Node<PanelKind> = serde_json::from_value(serde_json::json!({
+            "Split": {
+                "axis": "X",
+                "size": {"Ratio": 0.5},
+                "first": {"Dock": {"side": "Start", "columns": [{
+                    "groups": [{"panels": ["Program", "Properties"], "active": 0}],
+                    "iconic": false
+                }]}},
+                "second": {"Tabs": {"panels": ["Project"], "active": 0}}
+            }
+        }))
+        .unwrap();
+        let mut layout = Layout::new(Some(dock_root), Vec::new());
+        layout.validate().unwrap();
+        layout.open_side_panel(PanelKind::TextToSpeech).unwrap();
+        layout.validate().unwrap();
+        assert_eq!(layout.place(&PanelKind::TextToSpeech), layout.place(&PanelKind::Project));
+        assert_ne!(layout.place(&PanelKind::TextToSpeech), layout.place(&PanelKind::Program));
+
+        let iconic_root: Node<PanelKind> = serde_json::from_value(serde_json::json!({
+            "Split": {
+                "axis": "X",
+                "size": {"Ratio": 0.5},
+                "first": {"Dock": {"side": "Start", "columns": [{
+                    "groups": [{"panels": ["Properties"], "active": 0}],
+                    "iconic": true
+                }]}},
+                "second": {"Split": {
+                    "axis": "Y",
+                    "size": {"Ratio": 0.5},
+                    "first": {"Tabs": {"panels": ["Program"], "active": 0}},
+                    "second": {"Tabs": {"panels": ["Project"], "active": 0}}
+                }}
+            }
+        }))
+        .unwrap();
+        let mut layout = Layout::new(Some(iconic_root), Vec::new());
+        layout.validate().unwrap();
+        layout.open_side_panel(PanelKind::TextToSpeech).unwrap();
+        layout.validate().unwrap();
+        assert_eq!(layout.place(&PanelKind::TextToSpeech), layout.place(&PanelKind::Project));
+        assert_ne!(layout.place(&PanelKind::TextToSpeech), layout.place(&PanelKind::Properties));
+        assert!(layout.opens_in_flyout(&PanelKind::Properties));
+        assert!(layout.is_visible(PanelKind::Program));
+        assert!(layout.is_visible(PanelKind::TextToSpeech));
+
+        let minimized_root: Node<PanelKind> = serde_json::from_value(serde_json::json!({
+            "Split": {
+                "axis": "X",
+                "size": {"Ratio": 0.5},
+                "first": {"Dock": {"side": "Start", "columns": [{
+                    "groups": [{"panels": ["Properties"], "active": 0, "minimized": true}],
+                    "iconic": false
+                }]}},
+                "second": {"Split": {
+                    "axis": "Y",
+                    "size": {"Ratio": 0.5},
+                    "first": {"Tabs": {"panels": ["Program"], "active": 0}},
+                    "second": {"Tabs": {"panels": ["Project"], "active": 0}}
+                }}
+            }
+        }))
+        .unwrap();
+        let mut layout = Layout::new(Some(minimized_root), Vec::new());
+        layout.validate().unwrap();
+        layout.open_side_panel(PanelKind::TextToSpeech).unwrap();
+        layout.validate().unwrap();
+        assert_eq!(layout.place(&PanelKind::TextToSpeech), layout.place(&PanelKind::Project));
+        assert_ne!(layout.place(&PanelKind::TextToSpeech), layout.place(&PanelKind::Properties));
+    }
+
+    #[test]
+    fn program_only_fallback_uses_validated_edge_open_around_an_iconic_dock() {
+        let root: Node<PanelKind> = serde_json::from_value(serde_json::json!({
+            "Split": {
+                "axis": "X",
+                "size": {"Ratio": 0.7},
+                "first": {"Tabs": {"panels": ["Program"], "active": 0}},
+                "second": {"Dock": {"side": "End", "columns": [{
+                    "groups": [{"panels": ["Properties"], "active": 0}],
+                    "iconic": true
+                }]}}
+            }
+        }))
+        .unwrap();
+        let mut layout = Layout::new(Some(root), Vec::new());
+        layout.validate().unwrap();
+        layout.open_side_panel(PanelKind::TextToSpeech).unwrap();
+        layout.validate().unwrap();
+        assert!(layout.contains(&PanelKind::Program));
+        assert!(layout.contains(&PanelKind::TextToSpeech));
+        assert!(layout.opens_in_flyout(&PanelKind::Properties));
+        assert_ne!(layout.place(&PanelKind::Program), layout.place(&PanelKind::TextToSpeech));
     }
 
     #[test]
@@ -1088,13 +1243,13 @@ mod tests {
             d.apply(Action::close(p)).unwrap();
         }
         assert_eq!(d.root, None);
-        d.open_near(PanelKind::Program, PanelKind::Project);
+        d.open_near(PanelKind::Program, PanelKind::Project).unwrap();
         assert!(d.is_visible(PanelKind::Program));
         d.restore_timeline();
         assert!(d.is_visible(PanelKind::Timeline));
         // a tree without Project or Program: the panel joins the first group
         let mut d = Layout::new(Some(hsplit(SplitSize::Ratio(0.5), tabs(&[PanelKind::Effects], 0), tabs(&[PanelKind::Markers], 0))), Vec::new());
-        d.open_near(PanelKind::Info, PanelKind::Source);
+        d.open_near(PanelKind::Info, PanelKind::Source).unwrap();
         assert!(d.is_visible(PanelKind::Info));
         assert_eq!(d.root, Some(hsplit(SplitSize::Ratio(0.5), tabs(&[PanelKind::Effects, PanelKind::Info], 1), tabs(&[PanelKind::Markers], 0))));
     }
@@ -1104,7 +1259,7 @@ mod tests {
     #[test]
     fn open_near_adds_the_panel_after_the_groups_tabs() {
         let mut d = Layout::new(Some(tabs(&[PanelKind::Project, PanelKind::MediaBrowser, PanelKind::Info], 0)), Vec::new());
-        d.open_near(PanelKind::Events, PanelKind::Project);
+        d.open_near(PanelKind::Events, PanelKind::Project).unwrap();
         assert_eq!(d.root, Some(tabs(&[PanelKind::Project, PanelKind::MediaBrowser, PanelKind::Info, PanelKind::Events], 3)));
     }
 
