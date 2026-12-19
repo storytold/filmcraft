@@ -76,8 +76,8 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
             },
         },
         // Single-band filters via band 1 of the parametric EQ (types: see FILTER_TYPE_NAMES).
-        "highpass" => Mapping { dsp: "parametric_eq", preroll: |_, _| 0.05, apply: |d, e, t| band(d, 4.0, f(e, "cutoff", t), 0.707) },
-        "lowpass" => Mapping { dsp: "parametric_eq", preroll: |_, _| 0.05, apply: |d, e, t| band(d, 3.0, f(e, "cutoff", t), 0.707) },
+        "highpass" => Mapping { dsp: "parametric_eq", preroll: |_, _| 0.05, apply: |d, e, t| pass(d, e, 4.0, f(e, "cutoff", t)) },
+        "lowpass" => Mapping { dsp: "parametric_eq", preroll: |_, _| 0.05, apply: |d, e, t| pass(d, e, 3.0, f(e, "cutoff", t)) },
         "bandpass" => Mapping { dsp: "parametric_eq", preroll: |_, _| 0.05, apply: |d, e, t| band(d, 6.0, f(e, "center", t), f(e, "q", t)) },
         // Amount 0…100 % → 0…40 dB of reduction.
         "denoise" => Mapping { dsp: "denoise", preroll: |_, _| 1.0, apply: |d, e, t| ignore(d.set_param("reduction", f(e, "amount", t) * 0.4)) },
@@ -218,6 +218,8 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
                 set_if_changed(d, filmcraft_project::effect::FFT_LINEAR_HZ, if e.uses_linear_fft_hz() { 1.0 } else { 0.0 });
             },
         },
+        // in DIRECT too (parameters and pre-roll); only the bells' Q depends on the instance (#6500)
+        "parametric_eq" => Mapping { dsp: "parametric_eq_full", preroll: |e, _| direct_preroll(&e.effect), apply: |d, e, t| direct_with(d, e, t, peq_q) },
         "surround_reverb" => {
             Mapping { dsp: "surround_reverb", preroll: |e, t| (e.f64_at("decay", t) + e.f64_at("predelay", t) / 1000.0).clamp(0.12, 8.0), apply: direct }
         }
@@ -226,6 +228,29 @@ pub(crate) fn mapping(id: &str) -> Option<Mapping> {
             Mapping { dsp, preroll: |e, _| direct_preroll(&e.effect), apply: direct }
         }
     })
+}
+
+fn graphic_eq_dsp(e: &EffectInstance) -> Option<&'static str> {
+    if !filmcraft_project::effect::reference_eq(e) {
+        return None;
+    }
+    match e.effect.as_str() {
+        "graphic_eq" => Some("graphic_eq_10_reference"),
+        "graphic_eq_20" => Some("graphic_eq_20_reference"),
+        "graphic_eq_30" => Some("graphic_eq_30_reference"),
+        _ => None,
+    }
+}
+
+/// [`mapping`] for one instance: an instance with [`filmcraft_project::effect::REFERENCE_EQ`] runs
+/// the Graphic Equalizers' reference band shape (#6500), a separate DSP so saved instances stay as
+/// they were and each DSP's latency is constant.
+pub(crate) fn mapping_for(e: &EffectInstance) -> Option<Mapping> {
+    let mut m = mapping(&e.effect)?;
+    if let Some(dsp) = graphic_eq_dsp(e) {
+        m.dsp = dsp;
+    }
+    Some(m)
 }
 
 /// Project effects whose parameters map one-to-one (same ids, same units) onto a DSP effect:
@@ -282,9 +307,15 @@ fn set_if_changed(d: &mut dyn AudioEffect, id: &str, v: f32) {
 /// Copy every scalar project parameter (Float / Choice / Bool) to the DSP parameter of the
 /// same id.
 fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
+    direct_with(d, e, t, |_, _, v| v);
+}
+
+/// [`direct`], with each value passed through `adjust(e, id, value)` first.
+fn direct_with(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick, adjust: fn(&EffectInstance, &str, f64) -> f64) {
     let Some(def) = e.def() else { return };
     for p in &def.params {
         let v = e.params.get(p.id).map_or_else(|| e.missing_value(p).as_f64().unwrap_or(0.0), |q| q.scalar_at(t));
+        let v = adjust(e, p.id, v);
         // sanitise like the DSP would, so unchanged values compare equal
         let v = d.params().iter().find(|s| s.id == p.id).map_or(v as f32, |s| s.sanitize(v as f32));
         set_if_changed(d, p.id, v);
@@ -294,15 +325,16 @@ fn direct(d: &mut dyn AudioEffect, e: &EffectInstance, t: Tick) {
 /// A DSP instance configured like the project effect `e` at media time `t` (for the graphical
 /// effect editors: [`AudioEffect::response_db`] / [`AudioEffect::transfer_db`]).
 pub fn configured(e: &EffectInstance, t: Tick, sample_rate: u32) -> Option<Box<dyn AudioEffect>> {
-    let m = mapping(&e.effect)?;
+    let m = mapping_for(e)?;
     let mut d = filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, 2)?;
     (m.apply)(d.as_mut(), e, t);
     Some(d)
 }
 
-/// Processing latency (samples) of a project audio effect at `sample_rate`.
-pub fn latency(effect_id: &str, sample_rate: u32) -> usize {
-    mapping(effect_id).and_then(|m| filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, 2)).map_or(0, |d| d.latency())
+/// Processing latency (samples) of a project audio effect instance at `sample_rate` (a Graphic
+/// Equalizer with the reference shape has latency, a saved one none).
+pub fn latency(e: &EffectInstance, sample_rate: u32) -> usize {
+    mapping_for(e).and_then(|m| filmcraft_audio_dsp::create_effect(m.dsp, sample_rate as f32, 2)).map_or(0, |d| d.latency())
 }
 
 fn shelf(d: &mut dyn AudioEffect, kind: f32, freq: f32, gain: f32) {
@@ -315,6 +347,38 @@ pub fn supported(effect_id: &str) -> bool {
     mapping(effect_id).is_some()
 }
 
+/// The reference's bell is as wide as an RBJ peaking biquad with `REFERENCE_BELL_Q` times its Q
+/// (#6500; fitted to its Parametric Equalizer at Q 0.5, 2 and 8).
+const REFERENCE_BELL_Q: f64 = 0.53;
+
+/// The Parametric Equalizer's five bell bands' Q, widened like the reference's on an instance with
+/// [`filmcraft_project::effect::REFERENCE_EQ`]. The shelves' Q (their slope) is not changed.
+fn peq_q(e: &EffectInstance, id: &str, q: f64) -> f64 {
+    if !id.ends_with("_q") {
+        return q;
+    }
+    let bell = matches!(id, "b1_q" | "b2_q" | "mid_q" | "b4_q" | "b5_q");
+    // the DSP's floor is 0.05 for the scaled bells; every other Q clamps at 0.1 as it always did
+    if bell && filmcraft_project::effect::reference_eq(e) { q * REFERENCE_BELL_Q } else { q.max(0.1) }
+}
+
+/// Highpass (`kind` 4) or Lowpass (3): one 2nd-order Butterworth section (-3 dB at the cutoff,
+/// 12 dB/octave), or, on an instance with [`filmcraft_project::effect::REFERENCE_EQ`], the
+/// reference's 4th-order Linkwitz-Riley: a second identical section in band 8 (-6 dB at the
+/// cutoff, 24 dB/octave).
+fn pass(d: &mut dyn AudioEffect, e: &EffectInstance, kind: f32, freq: f32) {
+    band(d, kind, freq, 0.707);
+    // set in both directions: a chain that ran a flagged instance and is now given a saved one
+    // (same effect, same DSP, so the cached chain is kept) must lose the second section again
+    let second = filmcraft_project::effect::reference_eq(e);
+    set_if_changed(d, "b8.on", f32::from(u8::from(second)));
+    if second {
+        d.set_param("b8.type", kind);
+        d.set_param("b8.freq", freq);
+        d.set_param("b8.q", 0.707);
+    }
+}
+
 fn band(d: &mut dyn AudioEffect, kind: f32, freq: f32, q: f32) {
     d.set_param("b1.on", 1.0);
     d.set_param("b1.type", kind);
@@ -324,7 +388,7 @@ fn band(d: &mut dyn AudioEffect, kind: f32, freq: f32, q: f32) {
 
 /// The item's enabled, DSP-backed audio effects in rack order.
 fn active(item: &TrackItem) -> Vec<(&EffectInstance, Mapping)> {
-    item.effects.iter().filter(|e| e.enabled && !e.def().is_some_and(|d| d.intrinsic)).filter_map(|e| mapping(&e.effect).map(|m| (e, m))).collect()
+    item.effects.iter().filter(|e| e.enabled && !e.def().is_some_and(|d| d.intrinsic)).filter_map(|e| mapping_for(e).map(|m| (e, m))).collect()
 }
 
 /// Whether the item has audio effects that change its signal.
@@ -335,6 +399,9 @@ pub fn has_effects(item: &TrackItem) -> bool {
 struct Chain {
     fx: Vec<Box<dyn AudioEffect>>,
     latency: usize,
+    /// Racks with a reference Graphic EQ sample controls on each insert's output clock.
+    /// Keep the previous input clock for existing projects without that EQ.
+    output_clock: bool,
     /// Next timeline sample this chain will output.
     next_out: i64,
 }
@@ -385,22 +452,24 @@ const BLOCK: usize = 256;
 /// Run `input` (planar, `input[c].len()` samples starting at timeline sample `in0`) through the
 /// chain, setting keyframed parameters per block.
 fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr: u32) {
-    let act = active(item);
     let n = input[0].len();
-    let mut i = 0;
-    while i < n {
-        // absolute block grid: parameters update at the same samples however requests are cut
-        let pos = in0 + i as i64;
-        let end = (((pos.div_euclid(BLOCK as i64) + 1) * BLOCK as i64 - in0) as usize).min(n);
-        let mt = item.source_time_at(Tick::from_units(pos.div_euclid(BLOCK as i64) * BLOCK as i64, sr as i64));
-        for ((e, m), d) in act.iter().zip(chain.fx.iter_mut()) {
+    let mut start = in0;
+    for ((e, m), d) in active(item).into_iter().zip(&mut chain.fx) {
+        // Each processor removes its own delay from the timeline of the signal passed on
+        if chain.output_clock {
+            start -= d.latency() as i64;
+        }
+        let mut i = 0;
+        while i < n {
+            let pos = start + i as i64;
+            let grid = pos.div_euclid(BLOCK as i64) * BLOCK as i64;
+            let end = ((grid + BLOCK as i64 - start) as usize).min(n);
+            let mt = item.source_time_at(Tick::from_units(grid, sr as i64));
             (m.apply)(d.as_mut(), e, mt);
-        }
-        let mut chans: Vec<&mut [f32]> = input.iter_mut().map(|c| &mut c[i..end]).collect();
-        for d in chain.fx.iter_mut() {
+            let mut chans: Vec<&mut [f32]> = input.iter_mut().map(|c| &mut c[i..end]).collect();
             d.process(&mut chans);
+            i = end;
         }
-        i = end;
     }
 }
 
@@ -442,8 +511,18 @@ pub(crate) fn process_for_source(
                 }
             }
             let latency = fx.iter().map(|d| d.latency()).sum::<usize>();
-            let chain = Chain { fx, latency, next_out: a0 - pre as i64 };
-            let x0 = a0 - pre as i64;
+            let output_clock = act.iter().any(|(e, _)| graphic_eq_dsp(e).is_some());
+            // Anchor the EQ partitions to the same absolute grid on a fresh seek as on playback.
+            // Reads start at x0 + latency. Each linear-phase EQ needs another
+            // half impulse response before a0, bounded by its own latency.
+            let x0 = if output_clock {
+                let history: usize = act.iter().zip(&fx).filter(|((e, _), _)| graphic_eq_dsp(e).is_some()).map(|(_, d)| d.latency()).sum();
+                (a0 - pre.max(latency + history) as i64).div_euclid(BLOCK as i64) * BLOCK as i64
+            } else {
+                a0 - pre as i64
+            };
+            let pre = (a0 - x0) as usize;
+            let chain = Chain { fx, latency, output_clock, next_out: x0 };
             (chain, read(x0 + latency as i64, pre + n), pre)
         }
     };
@@ -723,8 +802,8 @@ mod tests {
         inst.param_mut("comp_ratio").unwrap().value = filmcraft_project::ParamValue::Float(2.0);
         let fx = configured(&inst, Tick::ZERO, 48000).unwrap();
         assert!((fx.transfer_db(0, 0.0).unwrap() + 10.0).abs() < 1e-3, "−20 dB threshold, 2:1");
-        assert_eq!(latency("fft_filter", 48000), 2048);
-        assert_eq!(latency("amplify", 48000), 0);
+        assert_eq!(latency(&filmcraft_project::find_effect("fft_filter").unwrap().instance(), 48000), 2048);
+        assert_eq!(latency(&filmcraft_project::find_effect("amplify").unwrap().instance(), 48000), 0);
     }
 
     #[test]
@@ -830,6 +909,134 @@ mod tests {
         fx.process(&mut [&mut l, &mut r]);
         let rms = |v: &[f32]| (v.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / v.len() as f64).sqrt();
         20.0 * (rms(&l[n / 2..]) / rms(&x[n / 2..])).log10()
+    }
+
+    /// A new instance, and the same instance as a project saved before #6500 has it (no flag).
+    fn new_and_saved(id: &str, set: &[(&str, f64)]) -> (EffectInstance, EffectInstance) {
+        let mut new = filmcraft_project::find_effect(id).unwrap().instance();
+        for (pid, v) in set {
+            new.param_mut(pid).unwrap().value = filmcraft_project::ParamValue::Float(*v);
+        }
+        let mut saved = new.clone();
+        saved.params.remove("reference_eq");
+        (new, saved)
+    }
+
+    /// #6500: a new Highpass or Lowpass is 4th-order Linkwitz-Riley (-6 dB at the cutoff, 24 dB per
+    /// octave); one saved before keeps its 2nd-order Butterworth (-3 dB, 12 dB per octave).
+    #[test]
+    fn new_pass_filters_fall_twice_as_steeply_as_saved_ones() {
+        for (id, far) in [("highpass", 500.0), ("lowpass", 2000.0)] {
+            let (new, saved) = new_and_saved(id, &[("cutoff", 1000.0)]);
+            let (n_fc, s_fc) = (tone_db(&new, 1000.0), tone_db(&saved, 1000.0));
+            assert!((n_fc + 6.0).abs() < 0.3 && (s_fc + 3.0).abs() < 0.3, "{id} at the cutoff: new {n_fc}, saved {s_fc}");
+            // one octave out the slope is 24 dB per octave against 12 (plus what the corner already took)
+            let (n_far, s_far) = (tone_db(&new, far), tone_db(&saved, far));
+            assert!(n_far < s_far * 1.9 && s_far < -9.0, "{id} one octave out: new {n_far}, saved {s_far}");
+            assert!((n_far + 24.0).abs() < 1.5, "{id}: {n_far}");
+        }
+    }
+
+    /// #6500: a new Parametric Equalizer's bell is wider than a saved one's at the same Q.
+    #[test]
+    fn new_parametric_eq_bells_are_wider_than_saved_ones() {
+        let (new, saved) = new_and_saved("parametric_eq", &[("mid_freq", 1000.0), ("mid_gain", 12.0), ("mid_q", 2.0)]);
+        for e in [&new, &saved] {
+            assert!((tone_db(e, 1000.0) - 12.0).abs() < 0.3, "the peak stays at its gain");
+        }
+        let (n, s) = (tone_db(&new, 700.0), tone_db(&saved, 700.0));
+        assert!(n > s + 2.0, "700 Hz: new {n}, saved {s}");
+        // the lowest Q the project allows still widens, not clamps
+        let (low, _) = new_and_saved("parametric_eq", &[("mid_q", 0.1)]);
+        assert!((configured(&low, Tick::ZERO, 48000).unwrap().param("mid_q").unwrap() - 0.053).abs() < 1e-3);
+    }
+
+    #[test]
+    fn graphic_eq_keeps_input_history_on_a_low_rate_seek() {
+        let sr = 1_000;
+        let (eq, _) = new_and_saved("graphic_eq", &[("b3", 12.0)]);
+        let mut item: TrackItem = serde_json::from_value(serde_json::json!({
+            "id": 650021, "item": 2, "name": "eq", "label": "Violet", "start": 0, "duration": Tick::from_seconds_f64(10.0).0,
+            "source_in": 0, "speed": 1.0, "enabled": true, "effects": []
+        }))
+        .unwrap();
+        let at = 16 * BLOCK + latency(&eq, sr);
+        item.effects.push(eq);
+        let read = |start: i64, len: usize| {
+            let samples: Vec<f32> = (start..start + len as i64).map(|i| if i == at as i64 - 1 { 0.5 } else { 0.0 }).collect();
+            vec![samples]
+        };
+        let full = process(&item, 0, at + BLOCK, sr, &read);
+        let seek = process(&item, at as i64, BLOCK, sr, &read);
+        assert!(full[0][at..].iter().any(|v| v.abs() > 1e-5));
+        assert!(full[0][at..].iter().zip(&seek[0]).all(|(a, b)| (a - b).abs() < 1e-5));
+    }
+
+    /// #6500: a new Graphic Equalizer runs the reference-shaped DSP, a saved one the biquad bells it
+    /// always had.
+    #[test]
+    fn graphic_equalizers_pick_their_dsp_per_instance() {
+        for (id, new_dsp, old_dsp) in [
+            ("graphic_eq", "graphic_eq_10_reference", "graphic_eq_10"),
+            ("graphic_eq_20", "graphic_eq_20_reference", "graphic_eq_20"),
+            ("graphic_eq_30", "graphic_eq_30_reference", "graphic_eq_30"),
+        ] {
+            let (new, saved) = new_and_saved(id, &[("b6", 12.0)]);
+            assert_eq!(mapping_for(&new).unwrap().dsp, new_dsp);
+            assert_eq!(mapping_for(&saved).unwrap().dsp, old_dsp);
+            assert!(configured(&new, Tick::ZERO, 48000).unwrap().latency() > 0);
+            assert_eq!(configured(&saved, Tick::ZERO, 48000).unwrap().latency(), 0);
+        }
+    }
+
+    /// #6500 review: a chain that has run a flagged Highpass and is then given a saved one (the same
+    /// effect and DSP, so the cached chain stays) loses the second section again.
+    #[test]
+    fn a_saved_pass_filter_drops_the_second_section_of_a_flagged_one() {
+        let (new, saved) = new_and_saved("highpass", &[("cutoff", 1000.0)]);
+        let mut fx = configured(&new, Tick::ZERO, 48000).unwrap();
+        (mapping_for(&saved).unwrap().apply)(fx.as_mut(), &saved, Tick::ZERO);
+        assert_eq!(fx.param("b8.on"), Some(0.0));
+        let fresh = configured(&saved, Tick::ZERO, 48000).unwrap();
+        for id in ["b1.freq", "b1.q", "b8.on"] {
+            assert_eq!(fx.param(id), fresh.param(id), "{id}");
+        }
+    }
+
+    /// #6500 review: only the reference-scaled bells go below the old Q floor of 0.1.
+    #[test]
+    fn q_below_the_old_floor_only_reaches_the_scaled_bells() {
+        let (new, saved) = new_and_saved("parametric_eq", &[("mid_q", 0.1)]);
+        let q = |e: &EffectInstance, id: &str| peq_q(e, id, 0.06);
+        assert!((q(&new, "mid_q") - 0.0318).abs() < 1e-3);
+        assert_eq!(q(&new, "low_q"), 0.1);
+        assert_eq!(q(&saved, "mid_q"), 0.1);
+    }
+
+    /// #6500: an instance saved before renders bit for bit as it did: the single pass section, the
+    /// unscaled Q and the biquad graphic bank.
+    #[test]
+    fn saved_instances_render_as_before() {
+        let sig = |n: usize| -> Vec<f32> { (0..n).map(|i| ((i * 7919 % 1000) as f32 / 1000.0 - 0.5) * 0.4).collect() };
+        let run = |mut fx: Box<dyn AudioEffect>| {
+            let (mut l, mut r) = (sig(5000), sig(5000));
+            fx.process(&mut [&mut l, &mut r]);
+            l
+        };
+        for (id, set) in [("highpass", vec![("cutoff", 800.0)]), ("lowpass", vec![("cutoff", 3000.0)])] {
+            let (_, saved) = new_and_saved(id, &set);
+            let mut by_hand = filmcraft_audio_dsp::create_effect("parametric_eq", 48000.0, 2).unwrap();
+            band(by_hand.as_mut(), if id == "highpass" { 4.0 } else { 3.0 }, set[0].1 as f32, 0.707);
+            assert_eq!(run(configured(&saved, Tick::ZERO, 48000).unwrap()), run(by_hand), "{id}");
+        }
+        let (_, saved) = new_and_saved("parametric_eq", &[("mid_gain", 9.0), ("mid_q", 3.0), ("b1_gain", -6.0), ("b1_q", 0.5)]);
+        let mut by_hand = filmcraft_audio_dsp::create_effect("parametric_eq_full", 48000.0, 2).unwrap();
+        direct(by_hand.as_mut(), &saved, Tick::ZERO);
+        assert_eq!(run(configured(&saved, Tick::ZERO, 48000).unwrap()), run(by_hand));
+        let (_, saved) = new_and_saved("graphic_eq", &[("b4", 7.0)]);
+        let mut by_hand = filmcraft_audio_dsp::create_effect("graphic_eq_10", 48000.0, 2).unwrap();
+        direct(by_hand.as_mut(), &saved, Tick::ZERO);
+        assert_eq!(run(configured(&saved, Tick::ZERO, 48000).unwrap()), run(by_hand));
     }
 
     /// #6500: a new Notch Filter starts with its notches on and cuts 60 Hz hum; an instance saved

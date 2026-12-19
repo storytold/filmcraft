@@ -1006,6 +1006,7 @@ fn export_shared(
     export: SharedExport,
 ) -> crate::Result<String> {
     crate::warn_marker_metadata_loss(project, seq, report);
+    warn_eq_reimport(project, seq, report);
     warn_mono_convolution_reverb(project, seq, report);
     warn_saved_convolution_room_size(project, seq, report);
     warn_saved_light_leaks(project, seq, report);
@@ -1069,6 +1070,9 @@ fn read_reference_signs(project: &mut film::Project) {
                 if !film::effect::reference_sign_params(&e.effect).is_empty() {
                     e.params.insert(film::effect::REFERENCE_SIGN.to_string(), film::Param::new(film::ParamValue::Bool(true)));
                 }
+                if film::effect::reference_eq_effect(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_EQ.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
                 // the reference keeps the channels of a Convolution Reverb apart (#6503)
                 if e.effect == "convolution_reverb" {
                     e.params.insert(film::effect::REFERENCE_STEREO.to_string(), film::Param::new(film::ParamValue::Bool(true)));
@@ -1082,6 +1086,42 @@ fn read_reference_signs(project: &mut film::Project) {
                 }
             }
         }
+    }
+}
+
+/// The sequences an export of `seq` writes: `seq` and the sequences its clips nest, however deep
+/// (the writers do not limit the depth), each once, so a cycle ends. Sequences that no written clip
+/// uses are not included.
+fn eq_export_sequences(project: &film::Project, seq: film::ItemId) -> Vec<film::ItemId> {
+    let mut seen = std::collections::BTreeSet::from([seq]);
+    let mut all = vec![seq];
+    let mut at = 0;
+    while at < all.len() {
+        let Some(s) = project.sequence(all[at]) else {
+            at += 1;
+            continue;
+        };
+        for clip in s.all_tracks().flat_map(|t| &t.items) {
+            if project.sequence(clip.item).is_some() && seen.insert(clip.item) {
+                all.push(clip.item);
+            }
+        }
+        at += 1;
+    }
+    all
+}
+
+/// FCP7 XML and FCPXML carry no [`film::effect::REFERENCE_EQ`] flag, and the importers set it on
+/// every Highpass, Lowpass, Parametric Equalizer and Graphic Equalizer they read (#6500).
+/// Unflagged effects, including Essential Sound inserts, can change sound on reimport.
+fn warn_eq_reimport(project: &film::Project, seq: film::ItemId, report: &mut crate::Report) {
+    let previous_shapes = eq_export_sequences(project, seq).into_iter().filter_map(|id| project.sequence(id)).any(|s| {
+        s.all_tracks().flat_map(|t| &t.items).flat_map(|it| &it.effects).any(|e| film::effect::reference_eq_effect(&e.effect) && !film::effect::reference_eq(e))
+    });
+    if previous_shapes {
+        report.warn(
+            "This export includes equalizers that use the previous filter shapes. Importing the file again may change their sound. Use a FilmCraft project or OTIO to keep the current sound.",
+        );
     }
 }
 
