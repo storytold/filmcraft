@@ -252,8 +252,10 @@ fn detect(s: &mut Session, p: &Value) -> Result<Value> {
                 })
             }
         };
-        *lock(&res) = Some(r);
+        // `finished` first, as mask tracking and proxies do: `jobs.list` reports a job finished once
+        // its result is in, and a command sent after that must find the job finished in `poll` (#4145)
         prog.finished.store(true, Ordering::Relaxed);
+        *lock(&res) = Some(r);
     };
     let run = crate::export_tools::guard_job(job.progress.clone(), job.result.clone(), run);
     s.jobs.push(job);
@@ -283,14 +285,27 @@ fn detect(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
+/// Raise the cancel flag of Scene Edit Detection job `id`, if it is one, so [`poll`] drops its
+/// results even when they are already in.
+pub fn cancel_job(s: &mut Session, id: u64) {
+    if s.scene_jobs.iter().any(|pj| pj.job == id)
+        && let Some(j) = s.jobs.iter().find(|j| j.id == id)
+    {
+        j.progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Apply finished jobs (one undo step each) and drop finished / cancelled ones. Called once per UI
-/// frame from [`Session::poll_persistence`] and after synchronous runs.
+/// frame from [`Session::poll_persistence`], before each top-level [`Session::execute`] (headless
+/// sessions) and after synchronous runs.
 pub fn poll(s: &mut Session) {
     use std::sync::atomic::Ordering;
     let mut i = 0;
     while i < s.scene_jobs.len() {
         let job = s.jobs.iter().find(|j| j.id == s.scene_jobs[i].job);
-        let finished = job.is_none_or(|j| j.progress.finished.load(Ordering::Relaxed));
+        // ended, and its result in: `jobs.list` reports the job finished only from then on, and a
+        // cancel sent before that still reaches it (#4145)
+        let finished = job.is_none_or(|j| j.progress.finished.load(Ordering::Relaxed) && lock(&j.result).is_some());
         // cancelled before the results were applied: nothing changes
         let cancelled = job.is_some_and(|j| j.progress.cancel.load(Ordering::Relaxed));
         if !finished {
