@@ -595,6 +595,55 @@ mod tests {
     }
 
     #[test]
+    fn editing_an_earlier_sweep_key_discards_the_cached_phase() {
+        use filmcraft_project::ParamValue;
+        let mut clip = item(1.0);
+        clip.id.0 = 651901;
+        let mut phaser = filmcraft_project::find_effect("phaser").unwrap().instance();
+        phaser.param_mut("mix").unwrap().value = ParamValue::Float(100.0);
+        phaser.param_mut("rate").unwrap().put_keyframe(Tick::ZERO, ParamValue::Float(0.5));
+        clip.effects.push(phaser);
+        let read = |start: i64, len: usize| {
+            let input: Vec<f32> = (0..len).map(|i| ((start + i as i64) as f32 * 0.1).sin() * 0.2).collect();
+            vec![input.clone(), input]
+        };
+        let _ = crate::audio_fx::process(&clip, 0, 16384, 48000, &read);
+        clip.effects[0].param_mut("rate").unwrap().put_keyframe(Tick::ZERO, ParamValue::Float(1.25));
+        let next = crate::audio_fx::process(&clip, 16384, 512, 48000, &read);
+        clip.id.0 += 1;
+        let fresh = crate::audio_fx::process(&clip, 16384, 512, 48000, &read);
+        assert_eq!(next, fresh);
+    }
+
+    #[test]
+    fn a_seek_restores_chorus_audio_paused_while_flanger_plays() {
+        use filmcraft_project::ParamValue;
+        let mut clip = item(1.0);
+        clip.duration = Tick::from_seconds_f64(2.0);
+        let mut effect = filmcraft_project::find_effect("chorus_flanger").unwrap().instance();
+        for (name, value) in [("width", 0.0), ("intensity", 0.0), ("transience", 0.0), ("mix", 100.0)] {
+            effect.param_mut(name).unwrap().value = ParamValue::Float(value);
+        }
+        let mode = effect.param_mut("mode").unwrap();
+        for (at, choice) in [(0, 0), (24576, 1), (73728, 0)] {
+            mode.put_keyframe(Tick::from_units(at, 48000), ParamValue::Choice(choice));
+        }
+        clip.effects.push(effect);
+        let read = |start: i64, len: usize| {
+            assert!(len <= 90000);
+            let mut input = vec![0.0; len];
+            if let Some(sample) = input.get_mut((24575 - start) as usize) {
+                *sample = 1.0;
+            }
+            vec![input.clone(), input]
+        };
+        let full = crate::audio_fx::process(&clip, 0, 74752, 48000, &read);
+        let cold = crate::audio_fx::process(&clip, 73728, 1024, 48000, &read);
+        assert!(cold[0].iter().any(|x| x.abs() > 0.001));
+        assert!(cold[0].iter().zip(&full[0][73728..]).all(|(a, b)| (a - b).abs() < 1e-5));
+    }
+
+    #[test]
     fn classic_automation_keeps_the_handle_clock_in_a_mixed_rack() {
         use filmcraft_project::ParamValue;
         let mut clip = item(1000.0);
