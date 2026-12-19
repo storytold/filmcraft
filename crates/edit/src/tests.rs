@@ -1265,6 +1265,108 @@ fn linked_rate_stretch_clamps_a_split_edit_by_the_sound_s_room() {
 }
 
 #[test]
+fn rate_stretch_past_the_clip_s_length_stops_at_one_frame() {
+    // a delta longer than the clip (from a script: `timeline.rateStretch` takes any delta) asks
+    // for a length below zero. The clip stops at the one-frame minimum, alone or linked, from
+    // either edge, and never grows into the empty track after it.
+    for (edge, delta) in [(Edge::Out, f(-200)), (Edge::In, f(200))] {
+        for linked in [false, true] {
+            let mut fx = Fx::new();
+            let (v1, a1) = (fx.v(0), fx.a(0));
+            let pic = fx.put(v1, 0, 60, 0);
+            let snd = fx.put(a1, 0, 60, 0);
+            let group: &[ClipId] = if linked { &[pic, snd] } else { &[pic] };
+            let mut n = fx.next;
+            rate_stretch_items(&mut fx.seq, group, edge, delta, &mut Fx::ctx(&mut n)).unwrap();
+            for &c in group {
+                let it = fx.seq.find_item(c).unwrap().1;
+                assert_eq!(it.duration, f(1), "{edge:?}, linked {linked}");
+                assert_eq!(it.source_out() - it.source_in, f(60), "the clip keeps its media");
+            }
+            fx.seq.check().unwrap();
+        }
+    }
+}
+
+#[test]
+fn linked_rate_stretch_keeps_the_media_of_a_member_with_no_source_span() {
+    // the picture's sound has no source span (speed 0, a frozen member): it gives the group no
+    // speed. The picture still stretches as asked and keeps its media; the sound stays as it was.
+    for (edge, delta) in [(Edge::Out, f(20)), (Edge::Out, f(-20)), (Edge::In, f(-10)), (Edge::In, f(20))] {
+        let mut fx = Fx::new();
+        let (v1, a1) = (fx.v(0), fx.a(0));
+        let pic = fx.put(v1, 10, 60, 0);
+        let snd = fx.put(a1, 10, 60, 0);
+        for c in [pic, snd] {
+            fx.seq.find_item_mut(c).unwrap().1.link = Some(1);
+        }
+        fx.seq.find_item_mut(snd).unwrap().1.speed = 0.0;
+        let sound_before = fx.seq.find_item(snd).unwrap().1.clone();
+        let mut n = fx.next;
+        rate_stretch_items(&mut fx.seq, &[pic, snd], edge, delta, &mut Fx::ctx(&mut n)).unwrap();
+        let p = fx.seq.find_item(pic).unwrap().1;
+        let asked = match edge {
+            Edge::Out => f(60) + delta,
+            Edge::In => f(60) - delta,
+        };
+        assert_eq!(p.duration, asked, "{edge:?} {delta:?}");
+        assert_eq!(p.source_out() - p.source_in, f(60), "the picture keeps its media");
+        assert_eq!(fx.seq.find_item(snd).unwrap().1, &sound_before);
+        fx.seq.check().unwrap();
+    }
+}
+
+#[test]
+fn rate_stretch_of_clips_with_no_source_span_still_changes_their_length() {
+    // with no member that has a source span there is no speed to share: the stretch changes the
+    // length by the delta, as before, and the clips keep showing no media.
+    let mut fx = Fx::new();
+    let (v1, a1) = (fx.v(0), fx.a(0));
+    let pic = fx.put(v1, 0, 60, 0);
+    let snd = fx.put(a1, 0, 60, 0);
+    for c in [pic, snd] {
+        let it = fx.seq.find_item_mut(c).unwrap().1;
+        it.link = Some(1);
+        it.speed = 0.0;
+    }
+    let mut n = fx.next;
+    rate_stretch_items(&mut fx.seq, &[pic, snd], Edge::Out, f(20), &mut Fx::ctx(&mut n)).unwrap();
+    for c in [pic, snd] {
+        let it = fx.seq.find_item(c).unwrap().1;
+        assert!(it.duration > f(60));
+        assert_eq!(it.source_out(), it.source_in);
+    }
+    fx.seq.check().unwrap();
+}
+
+#[test]
+fn linked_rate_stretch_goes_no_further_than_asked() {
+    // members already at different speeds. The picture runs at 1x; its sound, at 2x, has a
+    // clip right after it (so it cannot get slower) in the first case, and only half a frame of
+    // media (so it cannot get faster) in the second. One shared speed would turn a one-frame drag
+    // into one of 30 or 60 frames: the stretch changes nothing instead.
+    for (sound_len, neighbour, delta) in [(60, true, f(-1)), (1, false, f(1))] {
+        let mut fx = Fx::new();
+        let (v1, a1) = (fx.v(0), fx.a(0));
+        let pic = fx.put(v1, 0, 60, 0);
+        let snd = fx.put(a1, 0, sound_len, 0);
+        if neighbour {
+            fx.put(a1, sound_len, 10, 0);
+        }
+        for c in [pic, snd] {
+            fx.seq.find_item_mut(c).unwrap().1.link = Some(1);
+        }
+        fx.seq.find_item_mut(snd).unwrap().1.speed = if neighbour { 2.0 } else { 0.5 };
+        let before = fx.seq.clone();
+        let mut n = fx.next;
+        rate_stretch_items(&mut fx.seq, &[pic, snd], Edge::Out, delta, &mut Fx::ctx(&mut n)).unwrap();
+        let p = fx.seq.find_item(pic).unwrap().1;
+        assert!((p.duration - f(60)).abs() <= delta.abs(), "the picture moved {:?} for a drag of {delta:?}", p.duration - f(60));
+        assert_eq!(fx.seq, before);
+    }
+}
+
+#[test]
 fn clamped_rate_stretch_keeps_multicam_fade_continuity() {
     let mut fx = Fx::new();
     let (video, audio) = (fx.v(0), fx.a(0));

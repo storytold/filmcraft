@@ -1252,7 +1252,10 @@ pub fn rate_stretch(seq: &mut Sequence, clip: ClipId, edge: Edge, delta: Tick, c
 /// picture shorter or longer than its sound) does not leave the members at different speeds.
 /// Every member lasts its own source span over that speed, and the tightest neighbour or
 /// one-frame minimum on any member clamps the group. A neighbour on the sound track cannot leave
-/// the picture stretching further (and the pair still linked at different rates).
+/// the picture stretching further (and the pair still linked at different rates). The speed
+/// never goes past the one the drag asks for: when no shared speed between the two fits every
+/// member, nothing changes. A member with no source span has no speed to share and stays as it
+/// is; with no member that has one, every member changes length by the delta, as a trim would.
 pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delta: Tick, ctx: &mut EditCtx) -> Result<f64> {
     // clips on locked tracks are left as they are; with every clip locked the edit is refused
     let mut open = Vec::with_capacity(clips.len());
@@ -1267,52 +1270,119 @@ pub fn rate_stretch_items(seq: &mut Sequence, clips: &[ClipId], edge: Edge, delt
         return Err(EditError::Locked);
     };
     let clips = open.as_slice();
+    // Recomputing from rounded source ticks can change the rate without moving either edge.
+    let unchanged = |seq: &Sequence| seq.find_item(last).map(|(_, it)| it.speed.abs()).ok_or(EditError::NoItem(last));
     if delta == Tick::ZERO {
-        // Recomputing from rounded source ticks can change the rate without moving either edge.
-        return seq.find_item(last).map(|(_, it)| it.speed.abs()).ok_or(EditError::NoItem(last));
+        return unchanged(seq);
     }
-    // the group's speed, from the first member and `delta` ...
-    let (_, first) = seq.find_item(clips[0]).ok_or(EditError::NoItem(clips[0]))?;
-    let new_dur = match edge {
-        Edge::Out => first.duration + delta,
-        Edge::In => first.duration - delta,
-    };
-    let asked = (first.source_out() - first.source_in).0 as f64 / new_dur.0 as f64;
-    // ... clamped by every member: member i lasts src_len_i / speed, which each member's
-    // neighbour and the one-frame minimum bound from either side (in f64: with no next clip the
-    // room is `Tick::MAX`, and a duration plus it would not fit an i64)
-    let mut speed = asked;
-    let cur = (first.source_out() - first.source_in).0 as f64 / first.duration.0 as f64;
+    // each member with a source span: its span and the longest it may last (its neighbour's room;
+    // in f64, as with no next clip the room is `Tick::MAX` and a duration plus it would not fit)
+    let min = ctx.min_duration.0 as f64;
+    let mut spans = Vec::with_capacity(clips.len());
     for &c in clips {
         let (tid, it) = seq.find_item(c).ok_or(EditError::NoItem(c))?;
+        let src_len = (it.source_out() - it.source_in).0 as f64;
+        if src_len <= 0.0 {
+            continue;
+        }
         let tr = seq.track(tid).ok_or(EditError::NoTrack(tid))?;
         let (prev_end, next_start) = neighbours(tr, c);
-        let src_len = (it.source_out() - it.source_in).0 as f64;
         let room = match edge {
             Edge::Out => (next_start - it.end()).0,
             Edge::In => (it.start - prev_end).0,
         };
-        let longest = (it.duration.0 as f64 + room as f64).max(ctx.min_duration.0 as f64);
-        speed = speed.max(src_len / longest).min(src_len / ctx.min_duration.0 as f64);
+        spans.push((c, src_len, (it.duration.0 as f64 + room as f64).max(min)));
     }
-    // the request cannot go its way at all (a neighbour already over the member): nothing changes,
-    // as a clamped-to-zero delta did before
-    if (speed - cur).signum() != (asked - cur).signum() {
-        // Recomputing from rounded source ticks can change the rate without moving either edge.
-        return seq.find_item(last).map(|(_, it)| it.speed.abs()).ok_or(EditError::NoItem(last));
+    let Some(&(lead, lead_src, _)) = spans.first() else {
+        return rate_stretch_by_delta(seq, clips, edge, delta, ctx, unchanged);
+    };
+    // the speed the drag asks for, from the first member's new length (in f64: a delta from a
+    // script may be any size), never shorter than the minimum
+    let (_, first) = seq.find_item(lead).ok_or(EditError::NoItem(lead))?;
+    let cur = lead_src / first.duration.0 as f64;
+    let new_dur = match edge {
+        Edge::Out => first.duration.0 as f64 + delta.0 as f64,
+        Edge::In => first.duration.0 as f64 - delta.0 as f64,
     }
-    for &c in clips {
+    .max(min);
+    let asked = lead_src / new_dur;
+    // member i lasts src_len_i / speed, so its room and the minimum bound the speed from either side
+    let (mut slowest, mut fastest) = (0.0_f64, f64::INFINITY);
+    for &(_, src_len, longest) in &spans {
+        slowest = slowest.max(src_len / longest);
+        fastest = fastest.min(src_len / min);
+    }
+    // the speed goes from the current one toward the asked one and stops at the first bound; with
+    // no speed between the two that fits every member (a neighbour already over a member, or
+    // members at different speeds that one speed would take further than the drag), nothing changes
+    let speed = if asked > cur && fastest > cur && slowest <= fastest.min(asked) {
+        asked.min(fastest)
+    } else if asked < cur && slowest < cur && fastest >= slowest.max(asked) {
+        asked.max(slowest)
+    } else {
+        return unchanged(seq);
+    };
+    let mut lengths = Vec::with_capacity(spans.len());
+    let mut moved = false;
+    for &(c, src_len, longest) in &spans {
+        let (_, it) = seq.find_item(c).ok_or(EditError::NoItem(c))?;
+        // `as` saturates, and the clamp keeps rounding inside the member's room
+        let d = Tick((src_len / speed).round().clamp(min, longest) as i64);
+        moved |= d != it.duration;
+        lengths.push((c, d));
+    }
+    if !moved {
+        return unchanged(seq);
+    }
+    for (c, d) in lengths {
         let (tid, it) = seq.find_item_mut(c).ok_or(EditError::NoItem(c))?;
-        let src_len = (it.source_out() - it.source_in).0 as f64;
-        // a member with no source span keeps its length: there is no speed it could share
-        let d = (src_len / speed).round();
-        let d = Tick(if d.is_finite() && d >= ctx.min_duration.0 as f64 { d as i64 } else { it.duration.0 });
         if edge == Edge::In {
             it.start = it.end() - d;
         }
         it.duration = d;
         it.speed = speed;
         fades_follow_edges(track_mut(seq, tid)?, c);
+    }
+    Ok(speed)
+}
+
+/// Rate stretch for members that have no source span, so no speed: the tightest neighbour or
+/// one-frame minimum clamps one delta, and every member changes length by it.
+fn rate_stretch_by_delta(
+    seq: &mut Sequence,
+    clips: &[ClipId],
+    edge: Edge,
+    delta: Tick,
+    ctx: &EditCtx,
+    unchanged: impl Fn(&Sequence) -> Result<f64>,
+) -> Result<f64> {
+    let mut d = delta;
+    for c in clips {
+        let x = clamp_rate_stretch(seq, *c, edge, d, ctx)?;
+        if x.0.signum() != d.0.signum() {
+            d = Tick::ZERO;
+        } else if x.abs() < d.abs() {
+            d = x;
+        }
+    }
+    if d == Tick::ZERO {
+        return unchanged(seq);
+    }
+    let mut speed = 0.0;
+    for c in clips {
+        let (tid, it) = seq.find_item_mut(*c).ok_or(EditError::NoItem(*c))?;
+        let src_len = it.source_out() - it.source_in;
+        let new_dur = match edge {
+            Edge::Out => it.duration + d,
+            Edge::In => it.duration - d,
+        };
+        speed = src_len.0 as f64 / new_dur.0 as f64;
+        if edge == Edge::In {
+            it.start += d;
+        }
+        it.duration = new_dur;
+        it.speed = speed;
+        fades_follow_edges(track_mut(seq, tid)?, *c);
     }
     Ok(speed)
 }
