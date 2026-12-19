@@ -24,6 +24,7 @@ fn resident_program_scopes_draw_native_texture_without_cpu_frame_requests() {
     let prepared = filmcraft_gpu::prepare(&plan);
     let (monitor, _) = app.gpu_present(key, &GpuPlan { plan, prepared }).expect("resident monitor picture");
     app.program_shown = Some(key);
+    app.program_plan_requested = Some(key.frame);
 
     let st = app.ui.panels.scopes.clone();
     let draw = |app: &mut FilmcraftApp, frame, reference| {
@@ -71,9 +72,15 @@ fn resident_program_scopes_draw_native_texture_without_cpu_frame_requests() {
     assert_eq!(draw(app, key.frame, true), (reference, 0), "a parked reference may reuse the exact picture");
     assert!(draw(app, key.frame + 1, true).1 > 0, "a parked reference requests its own frame at another time");
     app.playback.playing = false;
+    app.program_plan_requested = Some(key.frame + 2);
     let (waiting, requests) = draw(app, key.frame + 2, false);
     assert!(waiting.is_empty(), "a paused seek must not plot the previous frame");
     assert_eq!(requests, 0, "the monitor already owns this frame request");
+    // A multicamera grid without the preview can occupy Program without
+    // requesting a plan. The scopes then need their own input for GPU plotting.
+    app.program_shown = None;
+    app.program_plan_requested = None;
+    assert!(draw(app, key.frame + 2, false).1 > 0);
     check_signal_sources(app);
 
     // The Color workspace visits Scopes before Program. Check the first dock pass that
@@ -115,6 +122,7 @@ fn resident_program_scopes_draw_native_texture_without_cpu_frame_requests() {
     let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
         app.dock_area(ui, screen);
         assert!(app.program_picture().is_none(), "a hidden Program cannot supply its previous picture");
+        assert!(app.program_plan_requested.is_none());
     });
     out.textures_delta.clear();
 }

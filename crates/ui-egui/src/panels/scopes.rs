@@ -84,7 +84,7 @@ pub fn worker_signal_pq(app: &FilmcraftApp, slot: &str) -> Option<bool> {
 /// The active sequence's frame `frame` for the scopes: the monitor picture (¼ resolution, from
 /// the frame workers at priority `prio`) or, for Rec. 2100 scopes of an HDR sequence, a small
 /// working-space render. Both are turned into a signal on the scope worker, never in the UI pass;
-/// until the new frame's signal is there the last one stays.
+/// during playback the previous signal stays until the next is ready.
 fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: i64, st: &ScopesState, prio: u32) -> Option<ScopeFrame> {
     let seq_id = app.session.state.active_sequence?;
     let q = app.session.active_sequence()?;
@@ -94,23 +94,16 @@ fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: 
     let rate = q.settings.frame_rate;
     let rev = app.session.render_revision();
     let source = (app.session.document_epoch, seq_id);
-    let id = egui::Id::unique(("scope-signal", slot, source));
-    let mut cached: Option<(u64, Arc<Signal>, bool)> = ctx.data(|d| d.get_temp(id));
     let key = hash_of((source, frame, rev, pq));
-    // the newest signal the worker finished for this slot (while playing, an earlier frame's)
+    // The worker retains the newest result for each slot. Never carry a signal
+    // across sequences or documents, even when their frame numbers coincide.
     let wslot = format!("signal-{slot}");
-    if let Some((k, done)) = app.scope_worker.result(&wslot)
-        && cached.as_ref().is_none_or(|c| c.0 != k)
-        && let Some(out) = done.downcast_ref::<SignalOut>()
-        && out.source == source
-    {
-        cached = Some((k, out.signal.clone(), out.pq));
-        ctx.data_mut(|d| d.insert_temp(id, (k, out.signal.clone(), out.pq)));
-    }
-    if let Some((k, s, p)) = &cached
-        && *k == key
-    {
-        return Some(ScopeFrame { signal: s.clone(), key, pq: *p, space });
+    let cached = app.scope_worker.result(&wslot).and_then(|(key, done)| {
+        let out = done.downcast_ref::<SignalOut>()?;
+        (out.source == source && out.pq == pq).then(|| ScopeFrame { signal: out.signal.clone(), key, pq, space })
+    });
+    if cached.as_ref().is_some_and(|s| s.key == key) {
+        return cached;
     }
     if pq {
         let at = egui::Id::unique(("scope-signal-at", slot));
@@ -135,12 +128,13 @@ fn frame_signal(app: &mut FilmcraftApp, ctx: &egui::Context, slot: &str, frame: 
             });
         }
     }
-    cached.filter(|c| c.2 == pq).map(|(k, s, p)| ScopeFrame { signal: s, key: k, pq: p, space })
+    cached.filter(|_| app.playback.playing && (slot != "reference" || app.ui.panels.reference.ganged))
 }
 
 pub(super) struct ScopePicture {
     space: ColorSpace,
     pq: bool,
+    gpu_unavailable: bool,
     software: Option<ScopeFrame>,
     textures: Vec<egui::TextureId>,
 }
@@ -158,7 +152,7 @@ pub(super) fn scope_picture(
 ) -> ScopePicture {
     let hdr = app.session.active_sequence().is_some_and(|q| q.settings.color.working.is_hdr());
     let space = st.color_space.resolve(hdr);
-    let mut picture = ScopePicture { space, pq: hdr && space == ColorSpace::Rec2100, software: None, textures: Vec::new() };
+    let mut picture = ScopePicture { space, pq: hdr && space == ColorSpace::Rec2100, gpu_unavailable: false, software: None, textures: Vec::new() };
     if let Some(frame) = frame
         && !shown.is_empty()
     {
@@ -166,6 +160,9 @@ pub(super) fn scope_picture(
             picture.software = frame_signal(app, ctx, slot, frame, st, prio);
         } else if app.supports_gpu_scopes() {
             picture.textures = live::textures(app, ctx, slot, frame, shown, st, prio).unwrap_or_default();
+        } else {
+            // Some adapters support compositing but lack compute or storage textures.
+            picture.gpu_unavailable = true;
         }
     }
     picture
@@ -417,6 +414,11 @@ impl Levels {
     }
 }
 
+struct WorkerCounts {
+    source: (u64, Option<filmcraft_project::ItemId>),
+    counts: ScopeCounts,
+}
+
 /// What the scope worker counted of one frame for the scopes shown.
 struct ScopeCounts {
     /// The level axis the counts were made for: they are drawn on it until counts on the new one land.
@@ -514,13 +516,17 @@ pub(super) fn show_scopes(
     let ScopesView { slot, key, outline } = view;
     // one slot per set of scopes shown, so a job for one set never replaces the last counts of another
     let wslot = format!("counts-{slot}-{:x}", hash_of(shown));
+    let source = (app.session.document_epoch, app.session.state.active_sequence);
     let done = sf.and_then(|sf| {
         let want = hash_of((sf.key, sf.space, shown, st.waveform_type, st.parade_type, st.scale, st.clamp));
         let (sf, st, kinds) = (sf.clone(), st.clone(), shown.to_vec());
-        app.scope_worker.submit(ui.ctx(), &wslot, want, move || Some(Arc::new(scope_counts(&sf, &st, &kinds)) as Done));
+        app.scope_worker.submit(ui.ctx(), &wslot, want, move || Some(Arc::new(WorkerCounts { source, counts: scope_counts(&sf, &st, &kinds) }) as Done));
         app.scope_worker.result(&wslot)
     });
-    let counts = done.as_ref().and_then(|(revision, d)| d.downcast_ref::<ScopeCounts>().map(|c| (*revision, c)));
+    let counts = done.as_ref().and_then(|(revision, d)| {
+        let out = d.downcast_ref::<WorkerCounts>()?;
+        (out.source == source).then_some((*revision, &out.counts))
+    });
     // the axis of the counts drawn: until counts on a new scale land, the last ones keep their own
     let scale = counts.map_or_else(|| if picture.pq { LevelScale::nits(10_000.) } else { level_scale(st, sf) }, |(_, c)| c.scale);
     // the colour-bar targets of both amplitudes, one box per colour each as production drew them: the chosen
@@ -586,6 +592,8 @@ pub(super) fn show_scopes(
     // With no sequence there is nothing to scope: one line in place of the cells, as production's panel said it.
     if app.session.state.active_sequence.is_none() {
         scopes = scopes.status(tl!("(no sequence)"));
+    } else if picture.gpu_unavailable {
+        scopes = scopes.status(format!("{}{}", tl!("GPU Rendering"), tl!(" (unavailable)")));
     }
     let scopes = match outline {
         Some(tone) => scopes.outline(tone),

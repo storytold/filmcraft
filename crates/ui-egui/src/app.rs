@@ -139,6 +139,7 @@ impl FilmcraftApp {
             monitor_inexact: false,
             monitor_asked: HashMap::new(),
             program_shown: None,
+            program_plan_requested: None,
             ui_error: None,
             graphics_notice: None,
             notice: None,

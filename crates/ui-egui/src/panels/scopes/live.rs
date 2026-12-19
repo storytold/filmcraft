@@ -1,6 +1,5 @@
 //! Map FilmCraft's scope controls and selected picture to the shared GPU renderer.
 use super::*;
-use crate::dock::{LayoutExt, PanelKind};
 use craft_scopes::{
     self as shared,
     gpu::{Sampling, ScopeSettings},
@@ -49,15 +48,6 @@ fn settings(kind: ScopeKind, space: ColorSpace, st: &ScopesState, pq: bool) -> S
     settings
 }
 
-// A visible GPU monitor owns the frame request, including while seeking. Wait for
-// its picture instead of requesting the same frame at quarter size on the CPU.
-fn wait_for_program(app: &FilmcraftApp, reference: bool) -> bool {
-    (!reference || app.ui.panels.reference.ganged)
-        && app.ui.keys.maximized.is_none_or(|p| p == PanelKind::Program)
-        && app.ui.dock.is_visible(PanelKind::Program)
-        && crate::panels::monitor_view::uses_gpu_compositor(app, crate::panels::monitor::Which::Program, &app.ui.program)
-}
-
 pub(super) fn textures(
     app: &mut FilmcraftApp,
     ctx: &egui::Context,
@@ -75,7 +65,9 @@ pub(super) fn textures(
     let (source, size, monitor, signal_key) = if let Some((key, view, size)) = preview {
         (view, size, Some(key), 0)
     } else {
-        if !pq && wait_for_program(app, reference) {
+        // Wait only for a plan that Program actually requested. Trim, slip and
+        // multicamera without preview can occupy its dock without requesting one.
+        if !pq && app.program_plan_requested == Some(frame) && (!reference || app.ui.panels.reference.ganged) {
             return None;
         }
         // A separately parked Reference, hidden monitor or working-space PQ signal

@@ -162,6 +162,7 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     let exact = on_screen == Some(key);
     if which == Which::Program {
         app.program_shown = on_screen.filter(|_| shown.is_some());
+        app.program_plan_requested = matches!(target, Target::SequencePlan(..)).then_some(frame);
     }
     if !playing && !exact {
         app.monitor_inexact = true;
