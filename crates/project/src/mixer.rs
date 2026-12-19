@@ -63,6 +63,70 @@ pub const FADER_MAX_DB: f64 = 15.0;
 /// Values at or below this are −∞ (silence).
 pub const FADER_MIN_DB: f64 = -96.0;
 
+/// Effect id of live ducking: a track effect that turns its strip down while the tracks it
+/// listens to sound.
+pub const DUCKING_EFFECT: &str = "ducking";
+/// Its Text parameter: the ids of the audio tracks it listens to, as decimal numbers joined by `,`.
+pub const DUCKING_LISTEN: &str = "listen";
+/// A Ducking effect listens to at most this many tracks.
+pub const MAX_DUCK_LISTEN: usize = 16;
+
+/// Only this many characters of the stored list are read: room for [`MAX_DUCK_LISTEN`] ids of any size
+/// (`u64::MAX` has 20 digits) and the commas between them, so every list [`set_ducking_listen`] writes reads back whole.
+const DUCK_LISTEN_CHARS: usize = MAX_DUCK_LISTEN * 21 - 1;
+
+/// The tracks a Ducking effect listens to, in stored order. The stored text is untrusted: only
+/// its first [`DUCK_LISTEN_CHARS`] characters are read, only entries that are whole decimal numbers count, doubles
+/// are dropped and at most [`MAX_DUCK_LISTEN`] ids come back. An entry the character limit cuts
+/// in two is dropped (it would read as another track's id). A value that is not text gives an
+/// empty list.
+pub fn ducking_listen(effect: &crate::EffectInstance) -> Vec<TrackId> {
+    let Some(ParamValue::Text(text)) = effect.params.get(DUCKING_LISTEN).map(|p| &p.value) else { return Vec::new() };
+    let cut = text.char_indices().nth(DUCK_LISTEN_CHARS).map_or(text.len(), |(i, _)| i);
+    let mut entries: Vec<&str> = text[..cut].split(',').collect();
+    if cut < text.len() {
+        entries.pop();
+    }
+    let mut ids: Vec<TrackId> = Vec::new();
+    for entry in entries {
+        if entry.is_empty() || !entry.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(id) = entry.parse::<u64>() else { continue };
+        if !ids.contains(&TrackId(id)) {
+            ids.push(TrackId(id));
+            if ids.len() == MAX_DUCK_LISTEN {
+                break;
+            }
+        }
+    }
+    ids
+}
+
+/// Store the tracks a Ducking effect listens to (no doubles, the first [`MAX_DUCK_LISTEN`]).
+pub fn set_ducking_listen(effect: &mut crate::EffectInstance, tracks: &[TrackId]) {
+    let mut ids: Vec<TrackId> = Vec::new();
+    for t in tracks {
+        if !ids.contains(t) && ids.len() < MAX_DUCK_LISTEN {
+            ids.push(*t);
+        }
+    }
+    let text = ids.iter().map(|t| t.0.to_string()).collect::<Vec<_>>().join(",");
+    effect.params.insert(DUCKING_LISTEN.to_string(), Param::new(ParamValue::Text(text)));
+}
+
+/// Point every Ducking in `effects` at new track ids, for a sequence whose tracks got new ids (a copy or an import).
+/// An effect with nothing in its list is left as it is.
+pub fn remap_ducking_listen(effects: &mut [crate::EffectInstance], map: &mut impl FnMut(TrackId) -> TrackId) {
+    for e in effects.iter_mut().filter(|e| e.effect == DUCKING_EFFECT) {
+        let ids = ducking_listen(e);
+        if !ids.is_empty() {
+            let new: Vec<TrackId> = ids.into_iter().map(&mut *map).collect();
+            set_ducking_listen(e, &new);
+        }
+    }
+}
+
 pub fn send_lane(i: usize) -> String {
     format!("send.{i}.level")
 }

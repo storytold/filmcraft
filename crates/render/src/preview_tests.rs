@@ -321,3 +321,82 @@ fn a_subclip_that_is_its_own_parent_does_not_recurse_forever() {
     let s = std::thread::Builder::new().stack_size(256 << 10).spawn(move || video_segments(&p, seq).len()).unwrap().join().unwrap();
     assert_eq!(s, 1);
 }
+
+/// With Ducking listening to a voice track, an edit on the voice changes the hash of the music's segments far from
+/// it (the dip is worked out from the voice); without Ducking, or with it bypassed, the same edit leaves them alone.
+#[test]
+fn with_ducking_an_edit_on_the_voice_track_changes_the_music_segments_hash() {
+    fn hash_at(p: &Project, seq: ItemId, sample: i64) -> String {
+        audio_segments(p, seq).into_iter().find(|g| (g.first_sample..g.first_sample + g.samples).contains(&sample)).expect("a segment there").hash
+    }
+    let r = FrameRate::FPS_24;
+    for (ducked, on) in [(false, true), (true, true), (true, false)] {
+        let (mut p, _, ocean, inner) = setup();
+        let settings = p.sequence(inner).unwrap().settings.clone();
+        let seq = p.new_sequence("ducked", settings, 0, 2, None);
+        let mut clip = |track: usize, start_f: i64, dur_f: i64| {
+            let ti = p.make_track_item(ocean, TrackKind::Audio, r.tick_of(start_f), TimeRange::new(Tick::ZERO, r.tick_of(dur_f)), r).unwrap();
+            let id = ti.id;
+            p.sequence_mut(seq).unwrap().audio_tracks[track].items.push(ti);
+            id
+        };
+        let voice = clip(0, 0, 12);
+        clip(1, 0, 72);
+        if ducked {
+            let q = p.sequence_mut(seq).unwrap();
+            let mut duck = find_effect("ducking").unwrap().instance();
+            filmcraft_project::mixer::set_ducking_listen(&mut duck, &[q.audio_tracks[0].id]);
+            duck.enabled = on;
+            q.audio_tracks[1].effects.push(duck);
+        }
+        // a sample of the music's segment far after the voice
+        let far = 120_000;
+        let before = hash_at(&p, seq, far);
+        p.sequence_mut(seq).unwrap().find_item_mut(voice).unwrap().1.gain_db = -12.0;
+        let after = hash_at(&p, seq, far);
+        if ducked && on {
+            assert_ne!(after, before, "with Ducking on, an edit on the voice track changes the music's preview");
+        } else {
+            assert_eq!(after, before, "without Ducking (ducked {ducked}, on {on}), an edit on the voice does not reach a far music segment");
+        }
+    }
+}
+
+/// A transition plays its sides on a listened track even when one is disabled, so the Ducking key hears that clip and
+/// an edit on it changes the music's segments.
+#[test]
+fn with_ducking_an_edit_on_a_disabled_transition_side_changes_the_music_segments_hash() {
+    let r = FrameRate::FPS_24;
+    let (mut p, _, ocean, inner) = setup();
+    let settings = p.sequence(inner).unwrap().settings.clone();
+    let seq = p.new_sequence("ducked", settings, 0, 2, None);
+    let mut clip = |track: usize, start_f: i64, dur_f: i64| {
+        let ti = p.make_track_item(ocean, TrackKind::Audio, r.tick_of(start_f), TimeRange::new(Tick::ZERO, r.tick_of(dur_f)), r).unwrap();
+        let id = ti.id;
+        p.sequence_mut(seq).unwrap().audio_tracks[track].items.push(ti);
+        id
+    };
+    let (a, b) = (clip(0, 0, 12), clip(0, 12, 12));
+    clip(1, 0, 72);
+    let q = p.sequence_mut(seq).unwrap();
+    q.find_item_mut(a).unwrap().1.enabled = false;
+    q.audio_tracks[0].transitions.push(filmcraft_project::Transition {
+        id: Default::default(),
+        effect: find_effect("constant_power").unwrap().instance(),
+        start: r.tick_of(6),
+        duration: r.tick_of(12),
+        from: Some(a),
+        to: Some(b),
+        align: Default::default(),
+        reverse: false,
+    });
+    let mut duck = find_effect("ducking").unwrap().instance();
+    filmcraft_project::mixer::set_ducking_listen(&mut duck, &[q.audio_tracks[0].id]);
+    q.audio_tracks[1].effects.push(duck);
+    let far = 120_000;
+    let hash_at =
+        |p: &Project| audio_segments(p, seq).into_iter().find(|g| (g.first_sample..g.first_sample + g.samples).contains(&far)).expect("a segment there").hash;
+    let before = hash_at(&p);
+    p.sequence_mut(seq).unwrap().find_item_mut(a).unwrap().1.gain_db = -12.0;
+    assert_ne!(hash_at(&p), before, "the disabled side the transition plays is part of the key");
+}

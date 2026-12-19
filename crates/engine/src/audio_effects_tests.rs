@@ -127,3 +127,16 @@ fn audio_effect_on_video_clip_applies_to_linked_audio() {
     assert_eq!(a.effects.last().unwrap().effect, "parametric_eq");
     assert!(v.effects.iter().all(|e| e.effect != "parametric_eq"), "EQ stays off the picture clip");
 }
+
+/// Ducking listens to other tracks, so it is a track effect only: putting it on a clip is refused with the place to
+/// add it, and nothing changes.
+#[test]
+fn ducking_cannot_go_on_a_clip() {
+    let mut s = demo();
+    let clip = a1_clip(&s);
+    let before = s.project.clone();
+    let err = s.execute("effects.apply", json!({"clips": [clip], "effect": "ducking"})).unwrap_err();
+    assert!(err.to_string().contains("Audio Track Mixer"), "{err}");
+    assert_eq!(*s.project, *before, "nothing changed");
+    s.execute("mixer.addInsert", json!({"strip": "A2", "effect": "ducking"})).expect("on a track it goes");
+}

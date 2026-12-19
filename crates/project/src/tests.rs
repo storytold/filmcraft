@@ -589,3 +589,35 @@ fn source_items_are_those_an_item_names() {
     q.merged = Some(MergedClip { video: Some(ItemId(901)), audio: vec![ItemId(902)], ..Default::default() });
     assert_eq!(sources(&p, seq), [clip.0, 901, 902], "one the project doesn't have included");
 }
+
+/// Ducking names the tracks it listens to by id: a copy listens to its own tracks, not to its source's.
+#[test]
+fn a_copied_sequence_listens_to_its_own_tracks() {
+    let mut p = Project::new("p");
+    let seq = p.new_sequence("S", SequenceSettings::default(), 1, 3, None);
+    let stale = TrackId(987_654_321); // no track has it
+    let q = p.sequence_mut(seq).unwrap();
+    let (voice, other) = (q.audio_tracks[0].id, q.audio_tracks[2].id);
+    let mut duck = crate::find_effect("ducking").unwrap().instance();
+    crate::mixer::set_ducking_listen(&mut duck, &[voice, stale, other]);
+    q.audio_tracks[1].effects.push(duck.clone());
+    q.master_effects.push(duck);
+    let original = q.clone();
+    let mut copy = original.clone();
+    copy.reassign_ids(&mut || p.alloc_id());
+    let listen = crate::mixer::ducking_listen;
+    let want = vec![copy.audio_tracks[0].id, stale, copy.audio_tracks[2].id];
+    assert!(copy.audio_tracks[0].id != voice && copy.audio_tracks[2].id != other, "the copy has new track ids");
+    assert_eq!(listen(&copy.audio_tracks[1].effects[0]), want, "a track's Ducking listens to the copy's tracks; an unknown id stays");
+    assert_eq!(listen(&copy.master_effects[0]), want, "the Mix's too");
+    assert_eq!(listen(&original.audio_tracks[1].effects[0]), vec![voice, stale, other], "the source is untouched");
+}
+
+/// Every list of tracks a Ducking can store reads back whole, the longest ids included.
+#[test]
+fn the_longest_ducking_list_reads_back_whole() {
+    let mut duck = crate::find_effect("ducking").unwrap().instance();
+    let ids: Vec<TrackId> = (0..crate::mixer::MAX_DUCK_LISTEN as u64).map(|i| TrackId(u64::MAX - i)).collect();
+    crate::mixer::set_ducking_listen(&mut duck, &ids);
+    assert_eq!(crate::mixer::ducking_listen(&duck), ids);
+}

@@ -299,8 +299,22 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
     use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
     use craft::ui::menu::{Menu, MenuItem};
 
+    // the audio tracks a Ducking can listen to ("A1", the track's name, whether it is muted throughout, as the mixer
+    // tests it); never the strip itself. Only a Ducking slot reads the list, so a strip without one builds none.
+    let has_ducking = tr.effects.iter().take(filmcraft_project::mixer::MAX_INSERTS).any(|effect| effect.effect == filmcraft_project::mixer::DUCKING_EFFECT);
+    let live = &app.session.previews.live;
+    let muted = |t: &Track| filmcraft_render::mixer::muted_throughout(t, live.get(t.id, filmcraft_project::mixer::LANE_MUTE));
+    let audio: Vec<(String, TrackId, String, bool)> = if has_ducking {
+        cx.seq.audio_tracks.iter().enumerate().filter(|(_, t)| t.id != id).map(|(i, t)| (format!("A{}", i + 1), t.id, t.name.clone(), muted(t))).collect()
+    } else {
+        Vec::new()
+    };
     for slot in 0..filmcraft_project::mixer::MAX_INSERTS {
         let effect = tr.effects.get(slot);
+        let ducking = effect.filter(|effect| effect.effect == filmcraft_project::mixer::DUCKING_EFFECT);
+        let listened: Vec<TrackId> = ducking
+            .map(|effect| filmcraft_project::mixer::ducking_listen(effect).into_iter().filter(|t| audio.iter().any(|a| a.1 == *t)).collect())
+            .unwrap_or_default();
         let slot_key = format!("{key}.fx.{slot}");
         let name = effect
             .map(|effect| format!("{}{}", if effect.post_fader { "> " } else { "" }, effect.def().map(|def| def.name).unwrap_or(&effect.effect)))
@@ -308,8 +322,28 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
         // A bypassed effect stays in its slot and usable: its name reads in the faint ink (production's grey slot
         // text), and its description says why, so the ink is not the only signal.
         let mut slot_face = slot_button(name, effect.is_none(), slot_key.clone());
+        // A Ducking slot says what it listens to, so that is known without opening its menu.
+        let mut about: Vec<String> = Vec::new();
+        if ducking.is_some() {
+            if listened.is_empty() {
+                about.push(tl!("No track to listen to").to_string());
+            } else {
+                // a muted track is not heard (the same rule as `mixer.inspect`'s `active`)
+                let heard: Vec<&(String, TrackId, String, bool)> = audio.iter().filter(|a| listened.contains(&a.1)).collect();
+                let tracks = heard.iter().map(|a| if a.3 { tlf!("{track} (muted)", track = a.0) } else { a.0.clone() }).collect::<Vec<_>>().join(", ");
+                if heard.iter().all(|a| a.3) {
+                    about.push(tlf!("No track to listen to: {tracks}", tracks));
+                } else {
+                    about.push(tlf!("Listens to {tracks}", tracks));
+                }
+            }
+        }
         if effect.is_some_and(|effect| !effect.enabled) {
-            slot_face = slot_face.ink(craft::ui::style::TextInk::Dimmed).description(tl!("Bypassed"));
+            slot_face = slot_face.ink(craft::ui::style::TextInk::Dimmed);
+            about.push(tl!("Bypassed").to_string());
+        }
+        if !about.is_empty() {
+            slot_face = slot_face.description(about.join(". "));
         }
         let opener = slot_face.show(ui);
         if opener.clicks >= 2 && effect.is_some_and(|effect| super::audio_fx_editor::can_edit_insert(&effect.effect)) {
@@ -327,6 +361,23 @@ fn inserts(app: &mut FilmcraftApp, ui: &mut egui::Ui, cx: &mut Ctx<'_>, id: Trac
                 }
                 if MenuItem::new(tl!("Post-Fader")).check(effect.post_fader).automation_key(format!("{slot_key}.postFader")).show(ui).ran {
                     cx.cmd("mixer.setInsert", json!({"strip": id.0, "slot": slot, "postFader": !effect.post_fader}));
+                }
+                if ducking.is_some() {
+                    // one check row per other audio track; a click sends the whole new list (an empty one is allowed)
+                    Menu::submenu_row_keyed(ui, tl!("Listen To"), format!("{slot_key}.listen"), !audio.is_empty(), None, |ui, _| {
+                        for (r, t, name, _) in &audio {
+                            let on = listened.contains(t);
+                            if MenuItem::new(craft::keymap::mnemonic::literal(&format!("{r} {name}")))
+                                .check(on)
+                                .automation_key(format!("{slot_key}.listen.{r}"))
+                                .show(ui)
+                                .ran
+                            {
+                                let next: Vec<u64> = listened.iter().filter(|x| *x != t).chain((!on).then_some(t)).map(|x| x.0).collect();
+                                cx.cmd("mixer.setDucking", json!({"strip": id.0, "listen": next}));
+                            }
+                        }
+                    });
                 }
                 if MenuItem::new(tl!("Remove Effect")).automation_key(format!("{slot_key}.remove")).show(ui).ran {
                     cx.cmd("mixer.removeInsert", json!({"strip": id.0, "slot": slot}));

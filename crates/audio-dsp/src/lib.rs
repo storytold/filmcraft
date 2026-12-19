@@ -136,6 +136,12 @@ pub trait AudioEffect: Send {
     /// Process one block in place. All channel slices must have the same length (the shortest
     /// length is used otherwise). Zero-length blocks are allowed.
     fn process(&mut self, channels: &mut [&mut [f32]]);
+    /// Process one block in place while listening to a key: the level (absolute, linear) of
+    /// another signal, one value per sample. Only effects that follow a key use it (the ducker);
+    /// the others process as usual. A key shorter than the block counts as silent after its end.
+    fn process_keyed(&mut self, channels: &mut [&mut [f32]], _key: &[f32]) {
+        self.process(channels);
+    }
     /// Processing latency in samples (look-ahead / STFT delay) for delay compensation.
     fn latency(&self) -> usize {
         0

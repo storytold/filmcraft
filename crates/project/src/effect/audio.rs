@@ -5,7 +5,7 @@
 //! Parameter ids match the `filmcraft-audio-dsp` effect parameters wherever the mapping is
 //! direct (`render::audio_fx` checks this), so agents can drive every DSP parameter by id.
 
-use super::{A_AMP, A_DELAY, A_FILTER, A_NOISE, A_REVERB, A_SPECIAL, A_STEREO, A_TIME, EffectDef, ParamDef, audio, b, ch, f, fs, grp};
+use super::{A_AMP, A_DELAY, A_FILTER, A_NOISE, A_REVERB, A_SPECIAL, A_STEREO, A_TIME, EffectDef, ParamDef, audio, b, ch, f, fs, grp, txt};
 
 const A_MOD: &[&str] = &["Audio Effects", "Modulation"];
 /// Loose items at the end of the Audio Effects bin.
@@ -243,6 +243,22 @@ pub(super) fn defs() -> Vec<EffectDef> {
                 num("ratio", "Ratio", 4.0, 1.0, 30.0, ":1", 1),
                 ms("attack", "Attack", 10.0, 0.1, 500.0),
                 fs("release", "Release", 100.0, (1.0, 5000.0), (1.0, 5000.0), "ms", 0),
+            ],
+        ),
+        // Live ducking, a track effect: the mixer hands it the level of the tracks in Listen To
+        // (track ids joined by commas, see `mixer::ducking_listen`). The ranges are the sound
+        // effect's (`render::audio_fx` checks this); they keep the mixer's pre-roll under 3 s.
+        audio(
+            crate::mixer::DUCKING_EFFECT,
+            "Ducking",
+            A_AMP,
+            vec![
+                txt(crate::mixer::DUCKING_LISTEN, "Listen To"),
+                fixed(db("amount", "Amount", 12.0, 0.0, 48.0)),
+                fixed(db("threshold", "Threshold", -40.0, -60.0, 0.0)),
+                fixed(ms("attack", "Attack", 100.0, 10.0, 200.0)),
+                fixed(ms("hold", "Hold", 800.0, 0.0, 1500.0)),
+                fixed(ms("release", "Release", 500.0, 50.0, 800.0)),
             ],
         ),
         audio(

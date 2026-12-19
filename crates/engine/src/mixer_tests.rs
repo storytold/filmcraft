@@ -51,6 +51,8 @@ fn every_mixer_command_is_registered_with_a_label() {
         "mixer.moveKeyframe",
         "mixer.clearLane",
         "mixer.writeAutomation",
+        "mixer.setDucking",
+        "mixer.removeDucking",
     ] {
         let c = commands::find(id).unwrap_or_else(|| panic!("{id} missing"));
         assert!(!c.label.is_empty() && !c.params.is_empty());
@@ -787,4 +789,240 @@ fn audio_transition_schema_lists_edge_params_and_reverse() {
     for key in ["\"edge\"", "\"params\"", "\"reverse\"", "constant_power"] {
         assert!(params.contains(key), "schema `{params}` is missing {key}");
     }
+}
+
+// ------------------------------------------------------------------------------------- live ducking
+
+fn duck_of(s: &Session, track: usize) -> Option<&filmcraft_project::EffectInstance> {
+    s.active_sequence().unwrap().audio_tracks[track].effects.iter().find(|e| e.effect == "ducking")
+}
+
+/// The range of a Ducking number as the effect defines it.
+fn duck_range(id: &str) -> (f64, f64) {
+    match filmcraft_project::find_effect("ducking").unwrap().param(id).unwrap().kind {
+        filmcraft_project::ParamKind::Float { min, max, .. } => (min, max),
+        ref k => panic!("{id}: {k:?}"),
+    }
+}
+
+fn refused(s: &mut Session, p: Value, why: &str) {
+    let before = s.project.clone();
+    let undo = s.history.undo.len();
+    let err = s.execute("mixer.setDucking", p.clone()).expect_err(&format!("{p} must be refused"));
+    assert!(err.to_string().contains(why), "{p}: `{err}` should say `{why}`");
+    assert_eq!(*s.project, *before, "{p}: the project is unchanged");
+    assert_eq!(s.history.undo.len(), undo, "{p}: no undo step");
+}
+
+#[test]
+fn set_ducking_creates_edits_and_reports() {
+    let mut s = demo();
+    let a1_id = a1(&s).id;
+    // nothing to listen to yet: allowed, on, and reported as not active
+    let r = s.execute("mixer.setDucking", json!({"strip": "A2"})).unwrap();
+    assert_eq!((r["created"].as_bool(), r["on"].as_bool(), r["active"].as_bool()), (Some(true), Some(true), Some(false)));
+    assert_eq!(r["note"], "no track to listen to");
+    assert_eq!(r["listen"], json!([]));
+    let slot = r["slot"].as_u64().unwrap();
+    // the second call edits the same effect; values out of range come back clamped to the effect's range
+    let r = s
+        .execute(
+            "mixer.setDucking",
+            json!({"strip": "A2", "listen": ["A1"], "amountDb": 99.0, "thresholdDb": -30.0, "attackMs": 1.0, "holdMs": 400.0, "releaseMs": 1e9}),
+        )
+        .unwrap();
+    assert_eq!((r["created"].as_bool(), r["slot"].as_u64(), r["active"].as_bool()), (Some(false), Some(slot), Some(true)));
+    assert!(r.get("note").is_none(), "active: no note");
+    assert_eq!(r["listen"], json!(["A1"]));
+    assert_eq!(r["amountDb"].as_f64(), Some(duck_range("amount").1));
+    assert_eq!(r["attackMs"].as_f64(), Some(duck_range("attack").0));
+    assert_eq!(r["releaseMs"].as_f64(), Some(duck_range("release").1));
+    assert_eq!((r["thresholdDb"].as_f64(), r["holdMs"].as_f64()), (Some(-30.0), Some(400.0)));
+    let seq = s.active_sequence().unwrap();
+    assert_eq!(seq.audio_tracks[1].effects.iter().filter(|e| e.effect == "ducking").count(), 1, "one Ducking on the strip");
+    assert_eq!(filmcraft_project::mixer::ducking_listen(duck_of(&s, 1).unwrap()), vec![a1_id]);
+    // mixer.inspect shows the same, and null on a strip without one
+    let inspect = |s: &mut Session| s.execute("mixer.inspect", json!({})).unwrap();
+    let ins = inspect(&mut s);
+    let mut want = r.clone();
+    want.as_object_mut().unwrap().remove("created");
+    assert_eq!(ins["strips"][1]["ducking"], want);
+    assert!(ins["strips"][0]["ducking"].is_null());
+    assert_eq!(ins["strips"][1]["inserts"][slot as usize]["params"]["listen"], json!(a1_id.0.to_string()), "the list shows as text");
+    // a wild value stored by mixer.setInsert is shown as the value in use
+    s.execute("mixer.setInsert", json!({"strip": "A2", "slot": slot, "params": {"attack": 1e12}})).unwrap();
+    assert_eq!(inspect(&mut s)["strips"][1]["ducking"]["attackMs"].as_f64(), Some(duck_range("attack").1));
+    // off: not active, and no note (nothing is wrong)
+    let r = s.execute("mixer.setDucking", json!({"strip": "A2", "on": false})).unwrap();
+    assert_eq!((r["on"].as_bool(), r["active"].as_bool()), (Some(false), Some(false)));
+    assert!(r.get("note").is_none());
+    assert!(!duck_of(&s, 1).unwrap().enabled, "off is the slot's bypass");
+    // a muted listened track: on but not active
+    s.execute("mixer.setDucking", json!({"strip": "A2", "on": true})).unwrap();
+    s.execute("mixer.setStrip", json!({"strip": "A1", "muted": true})).unwrap();
+    let r = inspect(&mut s)["strips"][1]["ducking"].clone();
+    assert_eq!((r["active"].as_bool(), r["note"].as_str()), (Some(false), Some("no track to listen to")));
+    // Mute keyed off on that track, which reads its automation: the mixer hears it, so active; a live Mute held on
+    // silences it throughout: not active
+    s.execute("mixer.setKeyframe", json!({"strip": "A1", "lane": "mute", "value": 0.0})).unwrap();
+    assert_eq!(inspect(&mut s)["strips"][1]["ducking"]["active"].as_bool(), Some(true), "Mute automation decides, as in the mixer");
+    s.execute("mixer.touch", json!({"strip": "A1", "lane": "mute", "value": 1.0})).unwrap();
+    assert_eq!(inspect(&mut s)["strips"][1]["ducking"]["active"].as_bool(), Some(false), "a live Mute held on");
+    s.execute("mixer.release", json!({"strip": "A1", "lane": "mute", "cancel": true})).unwrap();
+    // an empty list is allowed (the slot menu makes it by unchecking the last track)
+    let r = s.execute("mixer.setDucking", json!({"strip": "A2", "listen": []})).unwrap();
+    assert_eq!(r["listen"], json!([]));
+    assert!(filmcraft_project::mixer::ducking_listen(duck_of(&s, 1).unwrap()).is_empty());
+}
+
+/// The Ducking commands and the Listen To menu address the Ducking of a strip: a strip has one.
+#[test]
+fn a_strip_takes_one_ducking() {
+    let mut s = demo();
+    s.execute("mixer.addInsert", json!({"strip": "A2", "effect": filmcraft_project::mixer::DUCKING_EFFECT})).unwrap();
+    let e = s.execute("mixer.addInsert", json!({"strip": "A2", "effect": filmcraft_project::mixer::DUCKING_EFFECT})).unwrap_err().to_string();
+    assert!(e.contains("already"), "{e}");
+    let ducking =
+        |s: &Session| s.active_sequence().unwrap().audio_tracks[1].effects.iter().filter(|e| e.effect == filmcraft_project::mixer::DUCKING_EFFECT).count();
+    assert_eq!(ducking(&s), 1);
+    // another strip still takes its own
+    s.execute("mixer.addInsert", json!({"strip": "A1", "effect": filmcraft_project::mixer::DUCKING_EFFECT})).unwrap();
+}
+
+#[test]
+fn set_ducking_refusals() {
+    let mut s = demo();
+    s.execute("mixer.addSubmix", json!({})).unwrap();
+    refused(&mut s, json!({"strip": "A2", "listen": ["A2"]}), "itself");
+    for not_audio in [json!("S1"), json!("Mix"), json!("A9"), json!(987_654_321u64), json!(true)] {
+        refused(&mut s, json!({"strip": "A2", "listen": [not_audio]}), "audio track");
+    }
+    refused(&mut s, json!({"strip": "A2", "listen": "A1"}), "list");
+    refused(&mut s, json!({"strip": "A2", "listen": vec!["A1"; 17]}), "16");
+    for key in ["amountDb", "thresholdDb", "attackMs", "holdMs", "releaseMs"] {
+        refused(&mut s, json!({"strip": "A2", key: "loud"}), key);
+    }
+    refused(&mut s, json!({"strip": "A2", "on": "yes"}), "`on`");
+    refused(&mut s, json!({"strip": "A9"}), "no strip");
+    // no free effect slot
+    for _ in 0..filmcraft_project::mixer::MAX_INSERTS {
+        s.execute("mixer.addInsert", json!({"strip": "A3", "effect": "amplify"})).unwrap();
+    }
+    refused(&mut s, json!({"strip": "A3", "listen": ["A1"]}), "slot");
+    // the same checks hold when the strip already has one: nothing changes
+    s.execute("mixer.setDucking", json!({"strip": "A2", "listen": ["A1"], "amountDb": 20.0})).unwrap();
+    refused(&mut s, json!({"strip": "A2", "listen": ["A1"], "amountDb": 6.0, "holdMs": "long"}), "holdMs");
+    assert_eq!(duck_of(&s, 1).unwrap().param("amount").unwrap().value, ParamValue::Float(20.0));
+}
+
+/// "-12 dB" is the natural way to ask for a cut; clamped into the range it became 0 dB, an "ok" that ducked nothing.
+#[test]
+fn set_ducking_refuses_a_negative_amount() {
+    let mut s = demo();
+    let (min, max) = duck_range("amount");
+    let range = format!("{min} to {max}");
+    // on a strip without Ducking: nothing is added
+    refused(&mut s, json!({"strip": "A2", "listen": ["A1"], "amountDb": -12.0}), &range);
+    assert!(duck_of(&s, 1).is_none());
+    // on a strip with one: its amount stays
+    s.execute("mixer.setDucking", json!({"strip": "A2", "listen": ["A1"], "amountDb": 20.0})).unwrap();
+    refused(&mut s, json!({"strip": "A2", "amountDb": -12.0}), &range);
+    // a positive amount still ducks
+    let r = s.execute("mixer.setDucking", json!({"strip": "A2", "amountDb": 12.0})).unwrap();
+    assert!(r["amountDb"].as_f64().unwrap() > min, "{r}");
+}
+
+#[test]
+fn ducking_is_one_undo_step_and_remove_takes_it_away() {
+    let mut s = demo();
+    let a1_id = a1(&s).id;
+    let n = s.active_sequence().unwrap().audio_tracks[1].effects.len();
+    let undo = s.history.undo.len();
+    s.execute("mixer.setDucking", json!({"strip": "A2", "listen": ["A1"], "amountDb": 20.0})).unwrap();
+    assert_eq!(s.history.undo.len(), undo + 1, "added with its settings in one step");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(duck_of(&s, 1).is_none());
+    assert_eq!(s.active_sequence().unwrap().audio_tracks[1].effects.len(), n);
+    s.execute("edit.redo", json!({})).unwrap();
+    let e = duck_of(&s, 1).unwrap();
+    assert_eq!((filmcraft_project::mixer::ducking_listen(e), e.param("amount").unwrap().value.clone()), (vec![a1_id], ParamValue::Float(20.0)));
+    let r = s.execute("mixer.removeDucking", json!({"strip": "A2"})).unwrap();
+    assert_eq!(r["slot"].as_u64(), Some(n as u64));
+    assert!(duck_of(&s, 1).is_none());
+    let err = s.execute("mixer.removeDucking", json!({"strip": "A2"})).unwrap_err();
+    assert!(err.to_string().contains("no ducking on this strip"), "{err}");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(duck_of(&s, 1).is_some(), "removing is undone");
+}
+
+#[test]
+fn set_insert_cannot_wipe_the_listen_list() {
+    let mut s = demo();
+    let a1_id = a1(&s).id;
+    let slot = s.execute("mixer.setDucking", json!({"strip": "A2", "listen": ["A1"]})).unwrap()["slot"].as_u64().unwrap();
+    for wild in [json!(12), json!("1,2")] {
+        let err = s.execute("mixer.setInsert", json!({"strip": "A2", "slot": slot, "params": {"listen": wild}})).unwrap_err();
+        assert!(err.to_string().contains("mixer.setDucking"), "{err}");
+        assert_eq!(filmcraft_project::mixer::ducking_listen(duck_of(&s, 1).unwrap()), vec![a1_id], "{wild}: the list is kept");
+    }
+    s.execute("mixer.setInsert", json!({"strip": "A2", "slot": slot, "params": {"amount": 18.0}})).unwrap();
+    assert_eq!(duck_of(&s, 1).unwrap().param("amount").unwrap().value, ParamValue::Float(18.0), "numbers still go through");
+}
+
+/// The level of the music (A2, soloed) in a window of the mix, from `from` seconds for one second.
+fn music_rms(s: &Session, from: f64) -> f64 {
+    let provider = s.media.provider(s.project.clone(), s.services.clone());
+    let b = filmcraft_render::audio::mix_sequence(&s.project, s.active_sequence().unwrap(), (from * 48_000.0) as i64, 48_000, &provider);
+    let sq: f64 = b.channels[0].iter().map(|x| (*x as f64) * (*x as f64)).sum();
+    (sq / b.frames() as f64).sqrt()
+}
+
+#[test]
+fn the_dip_follows_a_clip_moved_by_command() {
+    let mut s = demo();
+    // A1 keeps only its first clip (0 s … 5 s); A2 is the music, soloed so only it is heard (solo does not change
+    // what Ducking hears)
+    let a1_items: Vec<u64> = a1(&s).items.iter().map(|i| i.id.0).collect();
+    s.execute("timeline.delete", json!({"clips": a1_items[1..].to_vec()})).unwrap();
+    assert_eq!(a1(&s).items.len(), 1);
+    let voice = a1_items[0];
+    s.execute("mixer.setStrip", json!({"strip": "A2", "solo": true})).unwrap();
+    let (under, gap) = (music_rms(&s, 2.0), music_rms(&s, 16.0));
+    assert!(under > 0.0 && gap > 0.0, "the music sounds in both places");
+    s.execute("mixer.setDucking", json!({"strip": "A2", "listen": ["A1"], "amountDb": 12.0})).unwrap();
+    let (under_d, gap_d) = (music_rms(&s, 2.0), music_rms(&s, 16.0));
+    let db = |a: f64, b: f64| 20.0 * (a / b).log10();
+    assert!((db(under, under_d) - 12.0).abs() < 0.5, "{} dB down under the voice", db(under, under_d));
+    assert!(db(gap, gap_d).abs() < 0.01, "untouched in the gap ({} dB)", db(gap, gap_d));
+    // move the voice clip into the gap by command: the dip goes with it, with no other command
+    s.execute("timeline.move", json!({"moves": [{"clip": voice, "track": "A1", "time": sec(15.0)}], "linked": false})).unwrap();
+    assert_eq!(a1(&s).items[0].start, Tick(sec(15.0)));
+    let (old, new) = (music_rms(&s, 2.0), music_rms(&s, 16.0));
+    assert!(db(under, old).abs() < 0.01, "the old place is at full level ({} dB)", db(under, old));
+    assert!((db(gap, new) - 12.0).abs() < 0.5, "{} dB down at the new place", db(gap, new));
+}
+
+/// Ducking's settings take no automation: moved in a Write pass, Attack keeps its new value when the pass stops (as
+/// outside a pass) and no keyframes are written; `mixer.setKeyframe` refuses it.
+#[test]
+fn a_write_pass_keeps_a_fixed_setting_as_its_value() {
+    let mut s = demo();
+    let slot = s.execute("mixer.setDucking", json!({"strip": "A2", "listen": ["A1"]})).unwrap()["slot"].as_u64().unwrap();
+    let lane = format!("fx.{slot}.attack");
+    let attack = |s: &Session| duck_of(s, 1).unwrap().param("attack").unwrap().clone();
+    let before = attack(&s).value.as_f64().unwrap();
+    let moved = duck_range("attack").1;
+    assert!(moved > before, "the premise: the move changes it");
+    set_mode(&mut s, "A2", "Write");
+    s.execute("mixer.recordStart", json!({"time": 0})).unwrap();
+    for t in [1.0, 1.5] {
+        s.execute("mixer.touch", json!({"strip": "A2", "lane": lane, "value": moved, "time": sec(t)})).unwrap();
+    }
+    s.execute("mixer.release", json!({"strip": "A2", "lane": lane, "time": sec(2.0)})).unwrap();
+    s.execute("mixer.recordStop", json!({"time": sec(3.0)})).unwrap();
+    assert!(attack(&s).keyframes.is_empty(), "no automation written");
+    assert_eq!(attack(&s).value.as_f64(), Some(moved), "the new value is kept");
+    assert!(s.execute("mixer.setKeyframe", json!({"strip": "A2", "lane": lane, "value": before})).is_err(), "no keyframes by command");
+    assert!(s.execute("mixer.writeAutomation", json!({"strip": "A2", "lane": lane, "points": [[0, before], [sec(1.0), before]]})).is_err());
+    assert!(attack(&s).keyframes.is_empty());
 }
