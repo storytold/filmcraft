@@ -1005,6 +1005,26 @@ fn place_on_new_tracks_adds_them_in_one_undo_step() {
     assert_eq!(s.history.undo.len(), undo);
 }
 
+/// The audio track `timeline.place` creates for `"audioTrack": "new"` exists only for this
+/// clip, so it takes the placed stream's container name (#5396).
+#[test]
+fn place_on_new_audio_track_takes_the_stream_name() {
+    let (mut s, item) = fresh();
+    let item_id = filmcraft_project::ItemId(item);
+    let mut p = (*s.project).clone();
+    if let Some(filmcraft_project::ItemKind::Media(m)) = p.item_mut(item_id).map(|it| &mut it.kind)
+        && let Some(a) = m.info.audio_streams.first_mut()
+    {
+        a.name = Some("Mic".into());
+    }
+    s.project = std::sync::Arc::new(p);
+    let na = s.active_sequence().unwrap().audio_tracks.len();
+    s.execute("timeline.place", json!({"item": item, "audioTrack": "new", "time": 0})).unwrap();
+    let q = s.active_sequence().unwrap();
+    assert_eq!(q.audio_tracks.len(), na + 1);
+    assert_eq!(q.audio_tracks[na].name, "Mic");
+}
+
 /// #1104: a clip dragged into the empty space past the last track moves onto a new track (with
 /// `"new"`), one undo step; a move that fails leaves no new track behind.
 #[test]

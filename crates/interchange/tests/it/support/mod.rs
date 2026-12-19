@@ -30,7 +30,7 @@ pub fn media_info(name: &str, video: bool, audio: bool, rate: FrameRate, secs: i
             dolby_vision_switches: false,
         }),
         audio_streams: audio
-            .then(|| filmcraft_media::AudioStreamInfo { sample_rate: 48_000, channels: 2, codec: "aac".into(), bits_per_sample: None })
+            .then(|| filmcraft_media::AudioStreamInfo { sample_rate: 48_000, channels: 2, codec: "aac".into(), bits_per_sample: None, name: None })
             .into_iter()
             .collect(),
         container: "mp4".into(),

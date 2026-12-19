@@ -222,6 +222,10 @@ fn assert_main_video_and_effects(p: &Project, s: &Sequence, r: FrameRate, rep: &
     assert_eq!(v1.items.len(), 2);
     let (c1, c2) = (&v1.items[0], &v1.items[1]);
     assert_eq!((c1.start, c1.duration), (r.tick_of(0), r.tick_of(48)));
+    // clipitem-2's start is -1: the centred dissolve defines the edge at frame 48, and its
+    // `in` (100) is the source at the transition's start (36), so the presented source starts
+    // 12 frames (the handle before the cut) later, at 112 (craft-timeline #1687 semantics,
+    // picked up with the craft-libs pin bump).
     assert_eq!((c2.start, c2.duration, c2.source_in), (r.tick_of(48), r.tick_of(72), r.tick_of(112)));
     assert_eq!(c1.label, Label::Cerulean);
     assert_eq!(media_key(p, c2.item), "/proj/media/waves.mov");

@@ -57,6 +57,7 @@ fn placing_media_with_two_streams_expands_tracks_and_keeps_stream_indices() {
     let source = filmcraft_media::generators::GeneratorSource::new(filmcraft_media::Generator::BarsAndTone, 32, 32, rate, rate.tick_of(24));
     let mut info = source.info().clone();
     info.audio_streams.push(info.audio_streams[0].clone());
+    info.audio_streams[1].name = Some("Mic".into());
     let item = p.add_item(
         "two streams",
         filmcraft_project::Label::Iris,
@@ -98,6 +99,8 @@ fn placing_media_with_two_streams_expands_tracks_and_keeps_stream_indices() {
     assert_eq!(ids.len(), 3);
     let q = s.project.sequence(seq).unwrap();
     assert_eq!(q.audio_tracks.len(), 2);
+    // the track created for stream 1 takes the stream's name (#5396)
+    assert_eq!(q.audio_tracks[1].name, "Mic");
     let (a, b) = (&q.audio_tracks[0].items[0], &q.audio_tracks[1].items[0]);
     assert_eq!((a.audio_stream, b.audio_stream), (0, 1));
     assert_eq!(a.link, b.link);
@@ -176,9 +179,14 @@ fn missing_audio_tracks_are_cloned_from_the_destination() {
         t.volume_db = -3.0;
         t.locked = true;
     }
-    let ids = ensure_audio_tracks(&mut p, seq, 0, have + 3, "test").unwrap();
+    let mut names: Vec<Option<String>> = vec![None; have + 3];
+    names[have] = Some("Mic".into());
+    let ids = ensure_audio_tracks(&mut p, seq, 0, have + 3, &names, "test").unwrap();
     assert_eq!(ids.len(), have + 3);
     let q = p.sequence(seq).unwrap();
+    // the first new track takes the given (container stream) name; the rest keep the generic one
+    assert_eq!(q.audio_tracks[have].name, "Mic");
+    assert_eq!(q.audio_tracks[have + 1].name, format!("Audio {}", have + 2));
     for t in &q.audio_tracks[have..] {
         assert_eq!(t.kind, TrackKind::Audio);
         assert_eq!(t.channels, AudioChannels::Mono);
@@ -190,7 +198,7 @@ fn missing_audio_tracks_are_cloned_from_the_destination() {
     unique.dedup();
     assert_eq!(unique.len(), ids.len(), "track ids are unique");
     // enough tracks already: nothing is added
-    let again = ensure_audio_tracks(&mut p, seq, 0, have + 3, "test").unwrap();
+    let again = ensure_audio_tracks(&mut p, seq, 0, have + 3, &[], "test").unwrap();
     assert_eq!(again, ids);
 }
 
@@ -199,21 +207,34 @@ fn missing_audio_tracks_are_cloned_from_the_destination() {
 fn import_keeps_every_audio_stream_and_places_linked_clips() {
     use filmcraft_isobmff::{Brand, Mp4Writer, PcmConfig, SampleEntry, TrackConfig, WriteSample, WriterOptions};
     let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).unwrap();
-    for (rate, value) in [(48_000u32, 8192i16), (24_000, -16384)] {
-        let entry = SampleEntry::pcm(PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: 1, sample_rate: rate as f64 });
-        let track = mux.add_track(TrackConfig::new(entry, rate)).unwrap();
+    for (n, (rate, value)) in [(48_000u32, 8192i16), (24_000, -16384)].iter().enumerate() {
+        let entry = SampleEntry::pcm(PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: 1, sample_rate: *rate as f64 });
+        let mut config = TrackConfig::new(entry, *rate);
+        if n == 0 {
+            // the second track keeps the muxer's stock handler name, which must not surface
+            config.handler_name = Some("Game".into());
+        }
+        let track = mux.add_track(config).unwrap();
+        let rate = *rate;
+        let value = *value;
         let data: Vec<u8> = (0..rate / 10).flat_map(|_| value.to_le_bytes()).collect();
         mux.write_sample(track, WriteSample { data: &data, duration: rate / 10, composition_offset: 0, is_sync: true }).unwrap();
     }
     let bytes = mux.finish().unwrap().into_inner();
     let mut s = Session::default();
     let item = crate::commands::import_bytes(&mut s, "/two-audio.mov", bytes.into(), None).unwrap();
-    let streams = s.project.item(item).unwrap().as_media().unwrap().info.audio_streams.len();
-    assert_eq!(streams, 2);
+    let info = &s.project.item(item).unwrap().as_media().unwrap().info;
+    assert_eq!(info.audio_streams.len(), 2);
+    // the container names ride along on the stream info (#5396); the stock handler name does not
+    assert_eq!(info.audio_streams[0].name.as_deref(), Some("Game"));
+    assert_eq!(info.audio_streams[1].name, None);
     s.execute("file.newSequence", json!({"name": "S", "fromItem": item.0, "video": 1, "audio": 1})).unwrap();
     let seq = s.state.active_sequence.unwrap();
     let q = s.project.sequence(seq).unwrap();
     assert_eq!(q.audio_tracks.len(), 2);
+    // the track created for stream 1 keeps the generic name (its stream has no usable name);
+    // stream 0's name never renames the pre-existing destination track
+    assert_eq!(q.audio_tracks[1].name, "Audio 2");
     let (a, b) = (&q.audio_tracks[0].items[0], &q.audio_tracks[1].items[0]);
     assert_eq!((a.audio_stream, b.audio_stream), (0, 1));
     assert_eq!(a.link, b.link);
@@ -225,7 +246,7 @@ fn hostile_track_counts_are_an_error_not_a_crash() {
     let s = demo();
     let seq = active(&s);
     let mut p = (*s.project).clone();
-    assert!(ensure_audio_tracks(&mut p, seq, usize::MAX, usize::MAX, "test").is_err());
-    assert!(ensure_audio_tracks(&mut p, seq, 0, 1_000_000, "test").is_err());
-    assert!(ensure_audio_tracks(&mut p, ItemId(u64::MAX), 0, 1, "test").is_err());
+    assert!(ensure_audio_tracks(&mut p, seq, usize::MAX, usize::MAX, &[], "test").is_err());
+    assert!(ensure_audio_tracks(&mut p, seq, 0, 1_000_000, &[], "test").is_err());
+    assert!(ensure_audio_tracks(&mut p, ItemId(u64::MAX), 0, 1, &[], "test").is_err());
 }

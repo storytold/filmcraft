@@ -56,7 +56,7 @@ impl Rig {
                 kind: MediaKind::AudioOnly,
                 duration: Tick(10 * TICKS_PER_SECOND),
                 video: None,
-                audio_streams: vec![AudioStreamInfo { sample_rate: 48_000, channels: ch as u32, codec: "test".into(), bits_per_sample: Some(32) }],
+                audio_streams: vec![AudioStreamInfo { sample_rate: 48_000, channels: ch as u32, codec: "test".into(), bits_per_sample: Some(32), name: None }],
                 container: "test".into(),
                 start_timecode: None,
                 drop_frame_timecode: false,
