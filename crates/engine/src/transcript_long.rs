@@ -300,20 +300,9 @@ impl Store {
         serde_json::from_slice(&bytes).ok()
     }
 
-    /// Samples already transcribed for a recording of `total` samples (none for another length).
+    /// Samples already transcribed for a recording of `total` samples whose parts can be loaded.
     pub fn done_samples(&self, total: u64) -> Option<u64> {
-        let m = self.manifest()?;
-        if m.total_samples != total || m.parts.is_empty() {
-            return None;
-        }
-        let mut next = 0;
-        for part in &m.parts {
-            if part.start != next || part.end <= part.start {
-                return None;
-            }
-            next = part.end;
-        }
-        (next > 0).then_some(next)
+        self.load(total).map(|resumed| resumed.next_start)
     }
 
     /// The finished parts of a run over `total` samples, merged; `None` when there are none or they
@@ -578,5 +567,17 @@ mod tests {
         assert!(store.load(10 * MIN).is_none());
         assert_eq!(store.done_samples(10 * MIN), None);
         assert_ne!(key(&["a", "b"]), key(&["ab", ""]), "parts are separated");
+    }
+
+    #[test]
+    fn resume_progress_requires_part_files_to_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().join("k"));
+        let total = 30 * MIN;
+        store.save_part(total, "en", 0, 10 * MIN, &Transcript::default()).unwrap();
+        std::fs::remove_file(store.dir.join("part-0001.json")).unwrap();
+
+        assert!(store.load(total).is_none());
+        assert_eq!(store.done_samples(total), None, "unreadable progress must not select resume");
     }
 }

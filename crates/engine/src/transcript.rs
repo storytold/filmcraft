@@ -736,7 +736,7 @@ fn plan_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             }
         };
         for range in ranges {
-            let plan = plan_range(&source, &model, &opts, range, channel, available, part_seconds).1;
+            let plan = plan_range(&source, &model, &opts, range, channel, available, part_seconds, s.prefs.media_analysis.cache_results == "mediaCache").1;
             let report = json!({
                 "item": item.0, "durationSeconds": plan.duration_seconds, "needBytes": plan.need_bytes,
                 "availableBytes": plan.available_bytes, "partSeconds": plan.part_seconds, "parts": plan.parts,
@@ -943,6 +943,7 @@ fn transcribe_in_parts(
 }
 
 /// The saved parts of `range` (a long recording's unfinished run) and how to transcribe it.
+#[allow(clippy::too_many_arguments)]
 fn plan_range(
     source: &AudioSource,
     model: &str,
@@ -951,12 +952,15 @@ fn plan_range(
     channel: Channel,
     available: Option<u64>,
     part_seconds: u64,
+    resume_storage_allowed: bool,
 ) -> (Option<crate::transcript_long::Store>, crate::transcript_long::Plan) {
     let rate = i64::from(asr::SAMPLE_RATE);
     let start = range.start.to_units_floor(rate).max(0);
     let end = range.end().to_units_floor(rate).max(start);
     let samples = u64::try_from(end.saturating_sub(start)).unwrap_or(0);
-    let store = crate::transcript_long::Store::open(&store_key(source, model, opts, range, channel));
+    // Resume transcripts use the same storage choice as reusable analysis results: when the user
+    // chose "In the project", do not write transcript text to the application data directory.
+    let store = resume_storage_allowed.then(|| crate::transcript_long::Store::open(&store_key(source, model, opts, range, channel))).flatten();
     let resumed = store.as_ref().and_then(|store| store.done_samples(samples));
     let plan = crate::transcript_long::plan(samples, model, available, resumed, part_seconds);
     (store, plan)
@@ -1035,7 +1039,8 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         let ranges = ranges
             .into_iter()
             .map(|range| {
-                let (store, plan) = plan_range(&source, &model, &opts, range, channel, available, requested_part_seconds);
+                let (store, plan) =
+                    plan_range(&source, &model, &opts, range, channel, available, requested_part_seconds, s.prefs.media_analysis.cache_results == "mediaCache");
                 RangeWork { range, mode: requested_mode.unwrap_or(plan.recommended), part_seconds: plan.part_seconds, store }
             })
             .collect();
@@ -1124,7 +1129,7 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
                 Ok(match failed.as_slice() {
                     [] => format!("Transcribed {words} word(s)"),
                     [(_, e)] => format!("Transcribed {words} word(s); {e}"),
-                    [(_, e), ..] => format!("Transcribed {words} word(s); the audio of {} clips could not be read ({e}, …)", failed.len()),
+                    [(_, e), ..] => format!("Transcribed {words} word(s); {} clip(s) or range(s) could not be transcribed ({e})", failed.len()),
                 })
             });
         crate::narration::finish(&prog, &res, r, t0);
@@ -1285,6 +1290,7 @@ fn run_transcription(
         let count = w.ranges.len().max(1);
         let mut out = w.base.clone().unwrap_or_default();
         let mut stores = Vec::new();
+        let mut completed_ranges = 0;
         for (n, part) in w.ranges.iter().enumerate() {
             if stop() {
                 return Err(stopped());
@@ -1304,7 +1310,14 @@ fn run_transcription(
                 Ok(recognised) => recognised,
                 Err(RangeError::Stopped) => return Err(stopped()),
                 Err(RangeError::Speech(e)) => return Err(speech_err(e)),
-                Err(RangeError::Memory(message)) => return Err(EngineError::Other(message)),
+                Err(RangeError::Memory(message)) => {
+                    log::warn!("transcript.generate: item {} was skipped because of memory pressure: {message}", w.item.0);
+                    failed.push((w.item.0, message));
+                    if completed_ranges > 0 {
+                        done.push(Recognised { item: w.item, transcript: out, stores });
+                    }
+                    continue 'work;
+                }
                 Err(RangeError::Read(e)) => {
                     log::warn!("transcript.generate: {e}");
                     failed.push((w.item.0, e));
@@ -1313,6 +1326,7 @@ fn run_transcription(
             };
             // a one-pass run also supersedes an older run's parts
             stores.extend(part.store.clone());
+            completed_ranges += 1;
             tr.normalize();
             if w.whole {
                 out = tr;

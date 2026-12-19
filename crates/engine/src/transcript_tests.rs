@@ -884,6 +884,64 @@ fn generate_stops_checkpointing_after_the_first_save_failure() {
     crate::transcript_long::TEST_ROOT.with(|root| *root.borrow_mut() = None);
 }
 
+#[test]
+fn project_only_transcription_does_not_checkpoint_outside_the_project() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static PROBE_CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn pressure_after_reading() -> Option<u64> {
+        let call = PROBE_CALLS.fetch_add(1, Ordering::SeqCst);
+        Some(match call {
+            0 | 1 => 20_000_000_000,
+            2..=4 => 120_000_000,
+            _ => 0,
+        })
+    }
+
+    PROBE_CALLS.store(0, Ordering::SeqCst);
+    let dir = tempfile::tempdir().unwrap();
+    crate::transcript_long::TEST_ROOT.with(|root| *root.borrow_mut() = Some(dir.path().to_path_buf()));
+    let (mut s, _, _) = session();
+    let item = s.execute("file.newBarsAndTone", json!({"seconds": 900.0})).unwrap()["item"].as_u64().unwrap();
+    s.prefs.media_analysis.cache_results = "project".into();
+    s.prefs.memory.ram_reserved_gb = 0;
+    s.memory_probe = Some(pressure_after_reading);
+    s.transcriber = Some(Arc::new(CountingTranscriber { calls: Default::default(), fail_at: None }));
+
+    let error =
+        s.execute("transcript.generate", json!({"items": [item], "model": "whisper-small", "mode": "whole", "partSeconds": 600})).unwrap_err().to_string();
+
+    assert!(error.contains("Available memory") && error.contains("No completed segments were checkpointed"), "{error}");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "project-only mode must not write resume data under app data");
+    crate::transcript_long::TEST_ROOT.with(|root| *root.borrow_mut() = None);
+}
+
+#[test]
+fn a_later_memory_refusal_keeps_earlier_completed_items() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static PROBE_CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn pressure_on_second_item() -> Option<u64> {
+        let call = PROBE_CALLS.fetch_add(1, Ordering::SeqCst);
+        Some(if call < 4 { 20_000_000_000 } else { 0 })
+    }
+
+    PROBE_CALLS.store(0, Ordering::SeqCst);
+    let (mut s, _, _) = session();
+    let first = s.execute("file.newBarsAndTone", json!({"seconds": 30.0})).unwrap()["item"].as_u64().unwrap();
+    let second = s.execute("file.newBarsAndTone", json!({"seconds": 30.0})).unwrap()["item"].as_u64().unwrap();
+    s.prefs.memory.ram_reserved_gb = 0;
+    s.memory_probe = Some(pressure_on_second_item);
+    s.transcriber = Some(Arc::new(CountingTranscriber { calls: Default::default(), fail_at: None }));
+
+    let result = s.execute("transcript.generate", json!({"items": [first, second], "model": "whisper-small", "mode": "whole"}));
+
+    let result = result.expect("one memory refusal should not discard earlier completed items");
+    assert_eq!(result["items"][0]["item"], first);
+    assert_eq!(result["skipped"], json!([second]));
+    assert!(result["errors"][0].as_str().unwrap().contains("Available memory"), "{result}");
+    assert!(s.project.transcripts.contains_key(&ItemId(first)), "the earlier completed transcript is applied");
+    assert!(!s.project.transcripts.contains_key(&ItemId(second)), "the refused item is not applied");
+}
+
 /// The same long recording transcribed in the background (`"wait": false`, the app): the job reads
 /// it in pieces too, and its transcript is stored when the job finishes.
 #[test]
