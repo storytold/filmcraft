@@ -84,7 +84,7 @@ pub fn library(s: &Session) -> Vec<LibraryEntry> {
         for n in names.into_iter().filter(|n| n.to_ascii_lowercase().ends_with(&format!(".{TEMPLATE_EXTENSION}"))) {
             let path = dir.join(&n).to_string_lossy().to_string();
             if let Ok(b) = s.services.read_file(&path)
-                && let Ok(t) = GraphicsTemplate::from_bytes(&b)
+                && let Ok(t) = read_template(&b)
             {
                 v.push(LibraryEntry { template: t, path: Some(path) });
             }
@@ -112,6 +112,38 @@ pub fn library_changed(s: &mut Session) {
     s.template_library_revision = s.template_library_revision.wrapping_add(1);
 }
 
+/// Read a `.fcgt` file and normalize its controls ([`normalize_slider_range`]): template files
+/// are untrusted.
+fn read_template(bytes: &[u8]) -> std::result::Result<GraphicsTemplate, gtemplate::TemplateError> {
+    let mut t = GraphicsTemplate::from_bytes(bytes)?;
+    for c in &mut t.controls {
+        normalize_slider_range(c);
+    }
+    Ok(t)
+}
+
+/// Make a slider's range usable: a non-finite bound is dropped (unbounded on that side) and a
+/// reversed range (`min > max`) is swapped, so the controls a placed clip keeps are always ordered.
+pub(crate) fn normalize_slider_range(c: &mut TemplateControl) {
+    c.min = c.min.filter(|v| v.is_finite());
+    c.max = c.max.filter(|v| v.is_finite());
+    if let (Some(lo), Some(hi)) = (c.min, c.max)
+        && lo > hi
+    {
+        (c.min, c.max) = (Some(hi), Some(lo));
+    }
+}
+
+/// Clamp a slider value into the control's range without panicking: the range comes from template
+/// and project files, which may hold a reversed or non-finite range (`f64::clamp` panics on those).
+fn clamp_to_slider(x: f64, c: &TemplateControl) -> f64 {
+    let mut c = c.clone();
+    normalize_slider_range(&mut c);
+    let x = if x.is_finite() { x } else { 0.0 };
+    let x = c.min.map_or(x, |lo| x.max(lo));
+    c.max.map_or(x, |hi| x.min(hi))
+}
+
 fn is_mogrt(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".mogrt")
 }
@@ -125,7 +157,7 @@ pub fn find_template(s: &Session, key: &str) -> Result<LibraryEntry> {
     }
     if key.to_ascii_lowercase().ends_with(&format!(".{TEMPLATE_EXTENSION}")) || key.contains('/') || key.contains('\\') {
         let b = s.services.read_file(key).map_err(|e| EngineError::Other(format!("{key}: {e}")))?;
-        let t = GraphicsTemplate::from_bytes(&b).map_err(|e| EngineError::Other(format!("{key}: {e}")))?;
+        let t = read_template(&b).map_err(|e| EngineError::Other(format!("{key}: {e}")))?;
         return Ok(LibraryEntry { template: t, path: Some(key.to_string()) });
     }
     let lib = library(s);
@@ -317,7 +349,7 @@ fn set_controls(s: &mut Session, clip: ClipId, values: &serde_json::Map<String, 
                 }
             }
             (ControlKind::Slider, Value::Number(x)) => {
-                let x = x.as_f64().unwrap_or(0.0).clamp(c.min.unwrap_or(f64::MIN), c.max.unwrap_or(f64::MAX));
+                let x = clamp_to_slider(x.as_f64().unwrap_or(0.0), c);
                 props.insert(c.param.clone(), json!(x));
             }
             _ => {
@@ -435,6 +467,11 @@ fn export_controls(it: &TrackItem, layers: &[EffectInstance], p: &Value) -> Resu
                 min = min.or(Some(soft_min));
                 max = max.or(Some(soft_max));
             }
+        }
+        if let (Some(lo), Some(hi)) = (min, max)
+            && lo > hi
+        {
+            return Err(bad("graphics.template.export", format!("control `{id}`: `min` ({lo}) must not be greater than `max` ({hi})")));
         }
         out.push(TemplateControl { id, name, kind, layer: layer_uid(layer), param, min, max });
     }
@@ -558,7 +595,7 @@ fn install_template(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::Other(MOGRT.into()));
     }
     let b = s.services.read_file(&path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-    let mut t = GraphicsTemplate::from_bytes(&b).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let mut t = read_template(&b).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     if !t.id.starts_with("user:") {
         t.id = format!("user:{}", gtemplate::slug(&t.name));
     }
