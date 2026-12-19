@@ -436,7 +436,10 @@ fn corner_pin_maps_corners() {
 #[test]
 fn magnify_and_spherize_enlarge_the_centre() {
     let img = picture(60, 60);
-    let o = run("magnify", &inst("magnify"), &img, &cx());
+    let mut e = inst("magnify");
+    setf(&mut e, "magnification", 200.0);
+    setf(&mut e, "size", 100.0);
+    let o = run("magnify", &e, &img, &cx());
     // 200 %: the pixel 10 px right of centre shows the source 5 px right of centre
     let a = o.get(40, 30);
     let b = img.sample_bilinear(35.25, 30.5);
@@ -911,6 +914,8 @@ fn generators_known_values() {
     let mut e = inst("gradient");
     set(&mut e, "start", ParamValue::Vec2(Vec2::new(20.0, 0.0)));
     set(&mut e, "end", ParamValue::Vec2(Vec2::new(20.0, 20.0)));
+    set(&mut e, "start_color", ParamValue::Color([0.0, 0.0, 0.0, 1.0]));
+    set(&mut e, "end_color", ParamValue::Color([1.0, 1.0, 1.0, 1.0]));
     let o = run("gradient", &e, &img, &cx());
     assert!(enc_px(&o, 20, 0)[0] < 0.05 && enc_px(&o, 20, 19)[0] > 0.95 && close(enc_px(&o, 20, 10)[0], 0.525, 0.03));
     // Checkerboard: alternating cells
@@ -2415,6 +2420,36 @@ fn lengths_past_the_picture_keep_their_fade_and_weighting() {
     assert!(shadow_320 < shadow_far, "the fade still follows the requested length: {shadow_320} vs {shadow_far}");
     let (glint_32, glint_320) = (total(&render("glint", 32.0)), total(&render("glint", 320.0)));
     assert!((glint_32 - glint_320).abs() > 0.01 * glint_32.abs(), "glint weighting follows the requested length: {glint_32} vs {glint_320}");
+}
+
+/// Defaults that moved in #6372 apply to new instances only: a saved one (or a preset) that lacks
+/// the field renders like one that carries the value it had before.
+#[test]
+fn saved_gradient_and_magnify_without_the_field_keep_their_old_look() {
+    let img = picture(60, 60);
+    let c = cx();
+    let old: [(&str, Vec<(&str, ParamValue)>); 2] = [
+        ("gradient", vec![("start_color", ParamValue::Color([0.0, 0.0, 0.0, 1.0])), ("end_color", ParamValue::Color([1.0, 1.0, 1.0, 1.0]))]),
+        ("magnify", vec![("magnification", ParamValue::Float(200.0)), ("size", ParamValue::Float(100.0))]),
+    ];
+    for (id, fields) in old {
+        let mut absent = inst(id);
+        let mut explicit = inst(id);
+        if id == "gradient" {
+            for e in [&mut absent, &mut explicit] {
+                set(e, "start", ParamValue::Vec2(Vec2::new(30.0, 0.0)));
+                set(e, "end", ParamValue::Vec2(Vec2::new(30.0, 59.0)));
+            }
+        }
+        let fresh = absent.clone();
+        for (field, value) in fields {
+            absent.params.remove(field);
+            set(&mut explicit, field, value);
+        }
+        let a = run(id, &absent, &img, &c);
+        assert!(max_diff(&a, &run(id, &explicit, &img, &c)) < 1e-6, "{id}: absent fields render like the old defaults");
+        assert!(max_diff(&a, &run(id, &fresh, &img, &c)) > 1e-3, "{id}: new instances start somewhere else");
+    }
 }
 
 #[test]

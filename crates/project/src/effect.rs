@@ -299,6 +299,12 @@ impl EffectInstance {
             ("fft_filter", "interp") if !self.uses_linear_fft_hz() => &ParamValue::Choice(1),
             ("flicker", "hold_frames") => &ParamValue::Float(1.0),
             ("flicker", "blend") => &ParamValue::Float(100.0),
+            // Gradient and Magnify defaults moved to the reference panel in #6372; a saved instance or
+            // preset without the field keeps the look it had.
+            ("gradient", "start_color") => &ParamValue::Color([0.0, 0.0, 0.0, 1.0]),
+            ("gradient", "end_color") => &ParamValue::Color([1.0, 1.0, 1.0, 1.0]),
+            ("magnify", "magnification") => &ParamValue::Float(200.0),
+            ("magnify", "size") => &ParamValue::Float(100.0),
             // Before Direction was available this transition always turned about the centre.
             ("radial_wipe_legacy", "direction") => &ParamValue::Choice(4),
             ("plateau_wipe" | "roll_3d", "style") => &ParamValue::Choice(0),
