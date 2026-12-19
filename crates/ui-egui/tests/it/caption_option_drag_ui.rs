@@ -44,6 +44,53 @@ impl Driver {
         push(self, egui::Event::ModifiersChanged(Modifiers::NONE));
         self.frames(1);
     }
+
+    /// Press at `from`, move to `to` over `steps` frames with `mods` held, and keep the button down.
+    pub(crate) fn hold_drag(&mut self, from: Pos2, to: Pos2, steps: usize, mods: Modifiers) {
+        let push = |d: &mut Self, e: egui::Event| d.harness.input_mut().events.push(e);
+        push(self, egui::Event::ModifiersChanged(mods));
+        push(self, egui::Event::PointerMoved(from));
+        self.frames(1);
+        push(self, egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: mods });
+        self.frames(1);
+        for i in 1..=steps {
+            push(self, egui::Event::PointerMoved(from + (to - from) * (i as f32 / steps as f32)));
+            self.frames(1);
+        }
+    }
+
+    /// Release the pointer button at `at` with `mods` held.
+    pub(crate) fn release(&mut self, at: Pos2, mods: Modifiers) {
+        let push = |d: &mut Self, e: egui::Event| d.harness.input_mut().events.push(e);
+        push(self, egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: mods });
+        self.frames(2);
+        push(self, egui::Event::ModifiersChanged(Modifiers::NONE));
+        self.frames(1);
+    }
+}
+
+/// While a caption is dragged its bar follows the pointer instead of standing still until release,
+/// and resting neighbours stay intact since a plain caption drag clamps rather than overwriting.
+#[test]
+fn a_dragged_caption_follows_the_pointer_before_release() {
+    let mut d = Driver::demo_snap_off();
+    let first = d.exec("captions.add", json!({"seconds": 1.0, "durationSeconds": 1.0, "text": "first"}))["caption"].as_u64().expect("id");
+    let second = d.exec("captions.add", json!({"seconds": 4.0, "durationSeconds": 1.0, "text": "second"}))["caption"].as_u64().expect("id");
+    d.exec("edit.deselectAll", json!({}));
+    let ra = d.rect(&format!("timeline.caption.{first}")).expect("first block");
+    let rb = d.rect(&format!("timeline.caption.{second}")).expect("second block");
+    let to = rb.center();
+    d.hold_drag(ra.center(), to, 12, Modifiers::NONE);
+    let mid = d.rect(&format!("timeline.caption.{first}")).expect("first block while dragged");
+    assert!((mid.center().x - to.x).abs() < 14.0, "the bar follows the pointer before release: {ra:?} -> {mid:?}");
+    let other = d.rect(&format!("timeline.caption.{second}")).expect("resting neighbour stays intact during plain drag");
+    assert!((other.width() - rb.width()).abs() < 1.0, "plain drag preview does not cut resting neighbour: {rb:?} -> {other:?}");
+    d.release(to, Modifiers::NONE);
+    let caps = d.captions();
+    let moved = caps.iter().find(|(_, _, t)| t == "first").expect("the dragged caption");
+    for c in caps.iter().filter(|(_, _, t)| t != "first") {
+        assert!(c.1 <= moved.0 || c.0 >= moved.1, "captions do not overlap after release: {caps:?}");
+    }
 }
 
 /// Option-drag of a caption leaves it where it was and drops a copy where it is released; a
