@@ -431,7 +431,7 @@ const BLOCK: usize = 256;
 
 /// Run `input` (planar, `input[c].len()` samples starting at timeline sample `in0`) through the
 /// chain, setting keyframed parameters per block.
-fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr: u32) {
+fn run(chain: &mut Chain, item: &TrackItem, timing: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr: u32) {
     let act = active(item);
     let n = input[0].len();
     let mut i = 0;
@@ -439,9 +439,11 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
         // absolute block grid: parameters update at the same samples however requests are cut
         let pos = in0 + i as i64;
         let end = (((pos.div_euclid(BLOCK as i64) + 1) * BLOCK as i64 - in0) as usize).min(n);
-        let mt = item.source_time_at(Tick::from_units(pos.div_euclid(BLOCK as i64) * BLOCK as i64, sr as i64));
+        let time = Tick::from_units(pos.div_euclid(BLOCK as i64) * BLOCK as i64, sr as i64);
+        let classic = item.source_time_at(time);
+        let fitted = timing.source_time_at(time);
         for ((e, m), d) in act.iter().zip(chain.fx.iter_mut()) {
-            (m.apply)(d.as_mut(), e, mt);
+            (m.apply)(d.as_mut(), e, if uses_reference_model(e) { fitted } else { classic });
         }
         let mut chans: Vec<&mut [f32]> = input.iter_mut().map(|c| &mut c[i..end]).collect();
         for d in chain.fx.iter_mut() {
@@ -491,6 +493,56 @@ struct SweepClock {
     first_pre: i64,
 }
 
+/// A mode choice holds until its next key. Find each change on run's absolute grid,
+/// including for reverse playback. The reference chorus pauses during Flanger
+/// and latches its initial speed on its first active block.
+fn chorus_sweep(
+    mode: &filmcraft_project::Param,
+    media: impl Fn(i64) -> Tick,
+    clock: &SweepClock,
+    end: i64,
+    cycles: impl Fn(i64, i64) -> f64,
+) -> (i64, i64, f64) {
+    let start = clock.first.min(clock.seek);
+    let stop = clock.first.max(clock.seek);
+    let limit = end.max(stop).saturating_add(1);
+    let reverse = media(start) > media(limit);
+    let mut cuts = vec![start, stop, limit];
+    for key in &mode.keyframes {
+        let (mut lo, mut hi) = (start, limit);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if (media(mid) < key.time) != reverse {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        cuts.push(lo);
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut initial = None;
+    let mut resumed = None;
+    let mut total = 0.0;
+    for span in cuts.windows(2) {
+        let pos = span[0];
+        if mode.scalar_at(media(pos)) as f32 >= 0.5 {
+            continue;
+        }
+        if pos >= clock.first {
+            initial.get_or_insert(pos);
+        }
+        if pos >= clock.seek {
+            resumed.get_or_insert(pos);
+        }
+        if pos < stop {
+            total += cycles(pos, span[1]);
+        }
+    }
+    (initial.unwrap_or(clock.first), resumed.unwrap_or(clock.seek), if clock.seek < clock.first { -total } else { total })
+}
+
 fn seek_sweep(d: &mut dyn AudioEffect, e: &EffectInstance, item: &TrackItem, clock: &SweepClock, downstream: usize) {
     let control = match d.id() {
         "flanger_reference" | "phaser" => "rate",
@@ -504,13 +556,17 @@ fn seek_sweep(d: &mut dyn AudioEffect, e: &EffectInstance, item: &TrackItem, clo
     let media = |pos: i64| item.source_time_at(Tick::from_units(pos.div_euclid(BLOCK as i64) * BLOCK as i64, clock.sr as i64));
     let rate = e.params.get(control);
     let hz = |pos| spec.sanitize(rate.map_or_else(|| f(e, control, media(pos)), |p| p.scalar_at(media(pos)) as f32)) as f64;
-    let cycles = rate.map_or_else(
-        || hz(clock.first) * (clock.seek - clock.first) as f64 / clock.sr as f64,
-        |rate| sweep_cycles(rate, media, hz, clock.first, clock.seek, clock.sr),
-    );
+    let integrate =
+        |from: i64, to: i64| rate.map_or_else(|| hz(from) * (to - from) as f64 / clock.sr as f64, |rate| sweep_cycles(rate, media, hz, from, to, clock.sr));
+    let (initial, resumed, cycles) = match e.param("mode") {
+        Some(mode) if control == "speed" && !mode.keyframes.is_empty() => {
+            chorus_sweep(mode, media, clock, item.end().to_units_floor(clock.sr as i64), integrate)
+        }
+        _ => (clock.first, clock.seek, integrate(clock.first, clock.seek)),
+    };
     // This processor's first output precedes the final output by the remaining latency.
     let warmup = (clock.first_pre - downstream as i64) as f64 / clock.sr as f64;
-    let seconds = filmcraft_audio_dsp::effects::sweep_warmup(d.id() == "flanger_reference", hz(clock.first), warmup as f32, cycles, hz(clock.seek));
+    let seconds = filmcraft_audio_dsp::effects::sweep_warmup(d.id() == "flanger_reference", hz(initial), warmup as f32, cycles, hz(resumed));
     d.set_param("warmup", seconds);
 }
 
@@ -518,18 +574,19 @@ fn seek_sweep(d: &mut dyn AudioEffect, e: &EffectInstance, item: &TrackItem, clo
 /// raw planar audio (2 channels, or 6 on a 5.1 track) for timeline samples `[x0, x0 + len)`
 /// (silence outside the clip).
 pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
-    process_for_source(item, item.start, a0, n, sr, read, None)
+    process_for_source(item, item, a0, n, sr, read, None)
 }
 
 pub(crate) fn process_for_source(
     item: &TrackItem,
-    anchor: Tick,
+    timing: &TrackItem,
     a0: i64,
     n: usize,
     sr: u32,
     read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
     source: Option<&SharedSource>,
 ) -> Vec<Vec<f32>> {
+    let anchor = timing.start;
     let width = read(a0, 0).len().max(1);
     let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
     let taken = {
@@ -543,8 +600,12 @@ pub(crate) fn process_for_source(
         }
         None => {
             let act = active(item);
-            let mt = item.source_time_at(Tick::from_units(a0, sr as i64));
-            let pre_s = act.iter().map(|(e, m)| (m.preroll)(e, mt)).fold(0.0, f64::max);
+            let tail = |time| {
+                let classic = item.source_time_at(time);
+                let fitted = timing.source_time_at(time);
+                act.iter().map(|(e, m)| (m.preroll)(e, if uses_reference_model(e) { fitted } else { classic })).fold(0.0, f64::max)
+            };
+            let pre_s = tail(Tick::from_units(a0, sr as i64));
             let pre = (pre_s * sr as f64).ceil() as usize;
             // the chain's first sample lies `pre` before `a0`, and `a0` may be mid-clip (a seek or an In/Out range)
             // Transition handles extend source timing without moving the sweep origin.
@@ -559,14 +620,13 @@ pub(crate) fn process_for_source(
             }
             let latency = fx.iter().map(|d| d.latency()).sum::<usize>();
             if act.iter().any(|(e, _)| uses_reference_model(e) && !e.flanger_mode_only()) {
-                let first_mt = item.source_time_at(anchor);
-                let first_tail = act.iter().map(|(fx, m)| (m.preroll)(fx, first_mt)).fold(0.0, f64::max);
+                let first_tail = tail(anchor);
                 let first_pre = (first_tail * sr as f64).ceil() as i64;
                 let clock = SweepClock { sr, first: start + latency as i64 - first_pre, seek: a0 + latency as i64 - pre as i64, first_pre };
                 let mut downstream = latency;
                 for ((e, _), d) in act.iter().zip(&mut fx) {
                     downstream -= d.latency();
-                    seek_sweep(d.as_mut(), e, item, &clock, downstream);
+                    seek_sweep(d.as_mut(), e, timing, &clock, downstream);
                 }
             }
             let chain = Chain { fx, latency, next_out: a0 - pre as i64 };
@@ -575,7 +635,7 @@ pub(crate) fn process_for_source(
         }
     };
     let in0 = chain.next_out + chain.latency as i64;
-    run(&mut chain, item, in0, &mut input, sr);
+    run(&mut chain, item, timing, in0, &mut input, sr);
     chain.next_out = a0 + n as i64;
     let out: Vec<Vec<f32>> = input.iter().map(|c| c[skip..].to_vec()).collect();
     let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
@@ -757,6 +817,23 @@ mod tests {
         let mut other = filmcraft_project::find_effect("treble").unwrap().instance();
         other.params.insert(REFERENCE_MODEL.to_string(), filmcraft_project::Param::new(filmcraft_project::ParamValue::Bool(true)));
         assert!(!uses_reference_model(&other));
+    }
+
+    #[test]
+    fn chorus_latches_speed_only_when_active_and_skips_flanger_spans() {
+        use filmcraft_project::{Param, ParamValue};
+        let mut mode = Param::new(ParamValue::Choice(1));
+        for (i, value) in [(0, 1), (256, 0), (512, 1), (1024, 0)] {
+            mode.put_keyframe(Tick(i), ParamValue::Choice(value));
+        }
+        let media = |i: i64| Tick(i.div_euclid(256) * 256);
+        let mut clock = SweepClock { sr: 48000, first: 0, seek: 704, first_pre: 0 };
+        let duration = |a: i64, b: i64| (b - a) as f64;
+        assert_eq!(chorus_sweep(&mode, media, &clock, 2048, duration), (256, 1024, 256.0));
+        clock.seek = 1152;
+        assert_eq!(chorus_sweep(&mode, media, &clock, 2048, duration), (256, 1152, 384.0));
+        let reverse = |i| Tick(1024) - media(i);
+        assert_eq!(chorus_sweep(&mode, reverse, &clock, 2048, duration).2, 512.0);
     }
 
     #[test]

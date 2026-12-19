@@ -350,7 +350,7 @@ pub(crate) type SourceAudio<'a> = &'a dyn Fn(i64, usize) -> Option<AudioBuffer>;
 fn effected(item: &TrackItem, timing: &TrackItem, src: SourceAudio, window: Window, w: usize, source: Option<&filmcraft_media::SharedSource>) -> Vec<Vec<f32>> {
     let Window { start: a0, frames: n, sr } = window;
     let read = |x0: i64, len: usize| raw_channels(item, src, x0, len, sr, w);
-    if crate::audio_fx::has_effects(item) { crate::audio_fx::process_for_source(timing, timing.start, a0, n, sr, &read, source) } else { read(a0, n) }
+    if crate::audio_fx::has_effects(item) { crate::audio_fx::process_for_source(item, timing, a0, n, sr, &read, source) } else { read(a0, n) }
 }
 
 /// One clip's own signal for timeline samples `[start, start + frames)` (sequence rate): clip gain
@@ -592,6 +592,29 @@ mod tests {
                 assert_eq!(render(&clip), render(&extended), "{id}, animated {animated}");
             }
         }
+    }
+
+    #[test]
+    fn classic_automation_keeps_the_handle_clock_in_a_mixed_rack() {
+        use filmcraft_project::ParamValue;
+        let mut clip = item(1000.0);
+        clip.start = Tick::from_seconds_f64(2.0);
+        clip.source_in = Tick::from_seconds_f64(600.0);
+        let mut gain = filmcraft_project::find_effect("amplify").unwrap().instance();
+        let value = gain.param_mut("gain").unwrap();
+        value.put_keyframe(clip.source_in, ParamValue::Float(-24.0));
+        value.put_keyframe(Tick::from_seconds_f64(900.0), ParamValue::Float(0.0));
+        clip.effects.push(gain);
+        let mut phaser = filmcraft_project::find_effect("phaser").unwrap().instance();
+        phaser.param_mut("mix").unwrap().value = ParamValue::Float(0.0);
+        clip.effects.push(phaser);
+        let extended = with_handles(&clip, Tick::from_seconds_f64(1.5), Tick::from_seconds_f64(3.0));
+        let window = Window { start: 96000, frames: 512, sr: 48000 };
+        let render = |timing: &TrackItem| {
+            crate::audio_fx::process_for_source(&extended, timing, window.start, window.frames, window.sr, &|_, n| vec![vec![0.1; n]; 2], None)
+        };
+        let output = render(&clip);
+        assert!((output[0][511] - 0.1).abs() < 0.001);
     }
 
     #[test]
