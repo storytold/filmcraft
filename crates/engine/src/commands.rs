@@ -1167,6 +1167,13 @@ fn import_source(
     }
     let path_s = path.to_string();
     s.media.allow(path);
+    // the camera's own proxy beside the file (an Insta360 LRV chain): attached as the
+    // item's proxy so Toggle Proxies can play the recording from it
+    let proxy = crate::proxies::camera_proxy_for(s, path, &src).inspect(|p| {
+        s.media.allow(p);
+    });
+    // a camera proxy stands for this file as read now, so it is marked as made from that record
+    let proxy_made_from = proxy.as_ref().map(|_| record.clone());
     let id = s.edit(&format!("Import {name}"), |p, _| {
         let id = p.add_item(
             &name,
@@ -1179,8 +1186,8 @@ fn import_source(
                 mark_out: None,
                 markers: vec![],
                 offline: false,
-                proxy: None,
-                proxy_made_from: None,
+                proxy: proxy.map(|path| MediaRef::File { path }),
+                proxy_made_from,
                 identity: record.identity,
                 last_read: Some(record),
             })),

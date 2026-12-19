@@ -67,38 +67,42 @@ struct AudioState {
 }
 
 /// One playable audio track with its own decoder state and timing tables.
-struct Mp4Audio {
+pub(crate) struct Mp4Audio {
     /// Index into `Mp4File::tracks`.
     track: usize,
     state: Mutex<AudioState>,
     /// Packet start positions in source sample frames (see [`audio_starts`]).
-    starts: Vec<i64>,
+    pub(crate) starts: Vec<i64>,
     /// Presentation offset of the track in its timescale (edit list, or Opus pre-skip).
     offset: i64,
     /// Decoder pre-roll after a seek, in source sample frames (0: prime with one packet).
-    preroll: i64,
+    pub(crate) preroll: i64,
     /// Packets the file holds ([`samples_held`]): the track ends after them.
-    held: usize,
+    pub(crate) held: usize,
 }
 
 pub struct Mp4Source {
     info: MediaInfo,
-    bytes: crate::Src,
-    file: Mp4File,
-    vtrack: Option<usize>,
+    pub(crate) bytes: crate::Src,
+    pub(crate) file: Mp4File,
+    pub(crate) vtrack: Option<usize>,
+    /// Every playable video track in file order, the primary (`vtrack`) first.
+    pub(crate) vtracks: Vec<usize>,
+    /// Colour signalled by the container ([`GopCache::new`]), for the cache of a second video track.
+    pub(crate) explicit_color: Option<ColorInfo>,
     video: GopCache,
     /// Look frames up by the start of their frame: the video track's timestamp unit is half a frame
     /// or longer and its samples sit on the nominal frame grid ([`crate::gop::snap_coarse_units`]).
     snap: bool,
     /// The playable audio tracks in file order: `info.audio_streams[k]` describes `audios[k]`.
-    audios: Vec<Mp4Audio>,
+    pub(crate) audios: Vec<Mp4Audio>,
     /// The reel named by the `tmcd` track ([`timecode_reel`]).
-    reel: Option<String>,
+    pub(crate) reel: Option<String>,
     /// Video samples the file holds ([`samples_held`]): the track ends after them.
-    video_held: usize,
+    pub(crate) video_held: usize,
     /// When the file lost video samples: the ones it holds in presentation order, which the frame
     /// lookup goes by instead of the track's own order (that one lists the lost samples too).
-    video_cut_order: Option<Vec<usize>>,
+    pub(crate) video_cut_order: Option<Vec<usize>>,
 }
 
 pub fn sniff(b: &[u8]) -> bool {
@@ -254,7 +258,8 @@ impl Mp4Source {
         let playable = |i: usize, kind| {
             file.tracks.get(i).is_some_and(|t| t.kind == kind && held.get(i).is_some_and(|&n| n > 0) && !t.entries.is_empty() && t.timescale > 0)
         };
-        let vtrack = (0..file.tracks.len()).find(|&i| playable(i, TrackKind::Video));
+        let vtracks: Vec<usize> = (0..file.tracks.len()).filter(|&i| playable(i, TrackKind::Video)).take(8).collect();
+        let vtrack = vtracks.first().copied();
         // every audio track is a stream (the track count comes from the file: capped)
         let atracks: Vec<usize> = (0..file.tracks.len()).filter(|&i| playable(i, TrackKind::Audio)).take(filmcraft_media::MAX_AUDIO_STREAMS).collect();
         if vtrack.is_none() && atracks.is_empty() {
@@ -421,7 +426,13 @@ impl Mp4Source {
                 Some(Mp4Audio { track: i, state, starts, offset, preroll, held: held.get(i).copied().unwrap_or(0) })
             })
             .collect();
-        snap_to_frame_grid(&mut file, vtrack);
+        // every lens of a multi-track container is snapped and rebased on the same grid, so a
+        // dual-fisheye INSV's second lens cannot slide off it while the first one is aligned
+        // every lens of a multi-track container is snapped on its own grid, so a dual-fisheye INSV's
+        // second lens cannot slide while the first one is aligned
+        for &ti in &vtracks {
+            snap_to_frame_grid(&mut file, Some(ti));
+        }
         if let (Some(shift), Some(ti)) = (rebase_unedited_video(&mut file, vtrack, &mut audios), vtrack) {
             // The edit-list duration counted the leading empty edit; the content now starts at its
             // first presented picture, so the clip ends one shift earlier (review on #1289). Only
@@ -469,6 +480,8 @@ impl Mp4Source {
             bytes,
             file,
             vtrack,
+            vtracks: vtracks.clone(),
+            explicit_color,
             video: GopCache::new(explicit_color).with_rotation(rotation).with_crop(aperture),
             snap,
             audios,
@@ -482,12 +495,63 @@ impl Mp4Source {
     pub fn video_track(&self) -> Option<usize> {
         self.vtrack
     }
+    /// Every playable video track in file order, the primary first: dual-fisheye containers
+    /// (Insta360 INSV) have two and each lens is a track of its own, so the join opens both.
+    pub(crate) fn video_tracks(&self) -> Vec<usize> {
+        self.vtracks.clone()
+    }
+
+    /// The container's explicit colour, which a second video track's cache inherits so both lenses
+    /// report one colour space (`GopCache::new`'s argument for a track other than the primary).
+    pub(crate) fn video_color(&self) -> Option<ColorInfo> {
+        self.explicit_color
+    }
+
+    /// A video track's media timescale in ticks per second, or 1 if the file lost that track.
+    pub(crate) fn track_timescale(&self, ti: usize) -> i64 {
+        i64::from(self.file.tracks.get(ti).map(|t| t.timescale.max(1)).unwrap_or(1))
+    }
+
+    /// The samples of video track `ti`, for a cache of its own: which is what a second lens is
+    /// decoded through, since this source's own video cache plays only the primary track.
+    pub(crate) fn video_samples(&self, ti: usize) -> Mp4Video<'_> {
+        Mp4Video { src: self, track: ti }
+    }
+
+    /// The primary video track's frame at `t`, for a source that stitches on top of this one.
+    pub(crate) fn video_frame_at(&self, t: Tick) -> crate::Result<Arc<VideoFrame>> {
+        self.video_at(t)
+    }
+
+    /// The size and rate of a video track other than the primary, in the form a stream's information
+    /// is reported in: what the second lens of a dual-fisheye file needs, as its own circle.
+    pub(crate) fn track_video_size(&self, ti: usize) -> Option<VideoStreamInfo> {
+        let mut v = self.info.video.clone()?;
+        let t = self.file.tracks.get(ti)?;
+        let entry = t.entries.first()?;
+        let vp = entry.video.clone().unwrap_or_default();
+        let (w, h) = (if vp.width > 0 { vp.width as u32 } else { t.width }, if vp.height > 0 { vp.height as u32 } else { t.height });
+        // H.264 and HEVC say their own output size, as above; what the primary's entry said is no
+        // answer for a track of its own.
+        let (w, h) = match crate::hw::NalStreamInfo::from_entry(entry) {
+            Some(Ok(n)) if n.crop.2 > 0 && n.crop.3 > 0 => (n.crop.2, n.crop.3),
+            _ => (w, h),
+        };
+        v.width = w;
+        v.height = h;
+        // the colour/HDR/description of the one sample all sources report is the primary's: a second
+        // lens of the same recording shares it, and its own rate and bitrate come from its samples
+        v.frame_rate = nominal_rate(t.timescale, &t.samples).unwrap_or(v.frame_rate);
+        v.bitrate = (t.samples.iter().map(|s| s.size as u64).sum::<u64>() * 8 * u64::from(t.timescale.max(1))).checked_div(t.duration.max(1)).or(v.bitrate);
+        v.par = vp.pixel_aspect.unwrap_or(v.par);
+        Some(v)
+    }
 
     fn read(&self, track: usize, i: usize) -> crate::Result<Vec<u8>> {
         self.file.read_sample(&self.bytes, track, i).map_err(|e| CodecError::Container(e.to_string()))
     }
 
-    fn video_at(&self, t: Tick) -> crate::Result<Arc<VideoFrame>> {
+    pub(crate) fn video_at(&self, t: Tick) -> crate::Result<Arc<VideoFrame>> {
         let ti = self.vtrack.ok_or_else(|| CodecError::Unsupported("no video".into()))?;
         let ts = self.file.tracks[ti].timescale as i64;
         let rate = self.info.video.as_ref().map(|v| v.frame_rate).unwrap_or_default();
@@ -549,7 +613,7 @@ impl Mp4Source {
 }
 
 /// The MP4 video track as a [`VideoSamples`] table.
-struct Mp4Video<'a> {
+pub(crate) struct Mp4Video<'a> {
     src: &'a Mp4Source,
     track: usize,
 }
@@ -1034,9 +1098,18 @@ fn rebase_unedited_video(file: &mut Mp4File, vtrack: Option<usize>, audios: &mut
         let d = shift.to_rational_round(1, audio_ts(a));
         a.offset = a.offset.saturating_sub(d);
     }
-    let v = if shift == video_start { first } else { shift.to_rational_round(1, vts) };
-    if let Some(t) = file.tracks.get_mut(vi) {
-        t.edit_offset = t.edit_offset.saturating_sub(v);
+    // every unedited video track shifts by the same real-time amount, converted into its own
+    // timescale (as the audio tracks above), so the streams stay aligned even when they do not
+    // share a media timescale - a dual-fisheye INSV's second lens would otherwise slide off the
+    // tick grid; the track whose own start set the shift keeps the exact sample count, unrounded
+    let unedited: Vec<(usize, i64)> =
+        file.tracks.iter().enumerate().filter(|(_, t)| t.edits.is_empty()).map(|(ti, t)| (ti, i64::from(t.timescale.max(1)))).collect();
+    for (ti, ts) in unedited {
+        // the track whose own start set the shift keeps the exact sample count, unrounded
+        let d = if ti == vi && ts == vts { first } else { shift.to_rational_round(1, ts) };
+        if let Some(t) = file.tracks.get_mut(ti) {
+            t.edit_offset = t.edit_offset.saturating_sub(d);
+        }
     }
     Some(shift)
 }
