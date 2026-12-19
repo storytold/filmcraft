@@ -263,6 +263,7 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                 (x - uy * off, y + ux * off)
             });
         }
+        "lens_distortion" if b(e, filmcraft_project::effect::REFERENCE_SIGN) => lens_distortion_reference(img, e, cx),
         "lens_distortion" => {
             let k = f(e, "curvature", cx) as f64 / 100.0;
             let (cxp, cyp) = (
@@ -377,6 +378,20 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                     *v *= a;
                 }
             });
+        }
+        "fill" => {
+            let [r, g, b, alpha] = color(e, "color", cx);
+            let amount = alpha.clamp(0.0, 1.0) * (f(e, "opacity", cx) / 100.0).clamp(0.0, 1.0);
+            if amount > 0.0 {
+                // Mix in premultiplied linear light. A fill recolors existing coverage, including soft edges.
+                let fill = dec([r, g, b]);
+                img.px.par_chunks_mut(4).for_each(|p| {
+                    let coverage = p[3] * amount;
+                    for k in 0..3 {
+                        p[k] = p[k] * (1.0 - amount) + fill[k] * coverage;
+                    }
+                });
+            }
         }
         "four_color_gradient" => {
             let cs = [color(e, "c1", cx), color(e, "c2", cx), color(e, "c3", cx), color(e, "c4", cx)];
@@ -520,6 +535,61 @@ pub(crate) fn fill_over(img: &mut Image, op: f32, f: impl Fn(f32, f32) -> [f32; 
                 p[k] = c[k] * op + p[k] * (1.0 - op);
             }
             p[3] = op + p[3] * (1.0 - op);
+        }
+    });
+}
+
+/// Lens Distortion on a new instance (#6510), fitted to the reference's output (its strength and
+/// decentering, recorded privately by a separate observer session). With `x`, `y` the offset from
+/// the centre of the picture and `r` its length, all in units of the half diagonal, the source
+/// point of an output pixel is
+///
+/// ```text
+/// sx = x (1 + k r) + v (3x² + y²)
+/// sy = y (1 + k r) + h (3x² + y²)
+/// ```
+///
+/// with `k` = Curvature / 100, `v` = Vertical Decentering / 200 and `h` = Horizontal Decentering /
+/// 200. A positive Curvature is barrel: the picture shrinks and uncovers its corners. Vertical
+/// Decentering moves the picture along x and Horizontal Decentering along y, as the reference
+/// does. Uncovered areas take Fill Color when Fill Alpha is on, and stay transparent when it is off.
+fn lens_distortion_reference(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let k = f(e, "curvature", cx) as f64 / 100.0;
+    let v = f(e, "v_decentering", cx) as f64 / 200.0;
+    let h = f(e, "h_decentering", cx) as f64 / 200.0;
+    let fill = if b(e, "fill_alpha") {
+        let c = color(e, "fill_color", cx);
+        let l = dec([c[0], c[1], c[2]]);
+        let a = c[3].clamp(0.0, 1.0);
+        Some([l[0] * a, l[1] * a, l[2] * a, a])
+    } else {
+        None
+    };
+    let (w, hgt) = (img.w, img.h);
+    let (hw, hh) = (w as f64 / 2.0, hgt as f64 / 2.0);
+    let norm = hw.hypot(hh);
+    let src = img.clone();
+    // the share of a bilinear sample that lies inside the picture along one axis
+    let inside = |p: f64, n: usize| {
+        let f0 = (p - 0.5).floor();
+        let t = p - 0.5 - f0;
+        let ok = |i: f64| if i >= 0.0 && i < n as f64 { 1.0 } else { 0.0 };
+        ok(f0) * (1.0 - t) + ok(f0 + 1.0) * t
+    };
+    img.px.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+        for x in 0..w {
+            let (dx, dy) = ((x as f64 + 0.5 - hw) / norm, (y as f64 + 0.5 - hh) / norm);
+            let r = dx.hypot(dy);
+            let q = 3.0 * dx * dx + dy * dy;
+            let (u, v2) = (hw + (dx * (1.0 + k * r) + v * q) * norm, hh + (dy * (1.0 + k * r) + h * q) * norm);
+            let mut p = src.sample_bilinear(u as f32, v2 as f32);
+            if let Some(c) = fill {
+                let uncovered = (1.0 - inside(u, w) * inside(v2, hgt)) as f32;
+                for (o, c) in p.iter_mut().zip(c) {
+                    *o += c * uncovered;
+                }
+            }
+            row[x * 4..x * 4 + 4].copy_from_slice(&p);
         }
     });
 }
