@@ -55,6 +55,16 @@ impl Driver {
         self.frames(2);
     }
 
+    fn cue_effect_controls_clip(&mut self) -> i64 {
+        self.ok("ui.set", json!({"workspace": "Effects"}));
+        self.frames(4);
+        let sequence = self.exec("sequence.inspect", json!({}));
+        let clip = &sequence["video"][0]["items"][0];
+        let middle = clip["start"].as_i64().unwrap() + clip["duration"].as_i64().unwrap() / 2;
+        self.exec("timeline.select", json!({"clips": [clip["clip"].as_u64().unwrap()]}));
+        self.exec("playhead.set", json!({"time": middle}))["time"].as_i64().unwrap()
+    }
+
     fn app(&self) -> &FilmcraftApp {
         self.harness.state()
     }
@@ -76,7 +86,42 @@ impl Driver {
 /// numeric editor keeps its arrows until the edit is committed.
 #[test]
 fn effect_controls_arrows_step_without_stealing_numeric_caret() {
+    use craft::keymap::{Active, Chord, CommandRef, Lookup};
+    use egui::accesskit::Action;
+    use egui_kittest::kittest::{NodeT, Queryable};
     use filmcraft_ui_egui::dock::PanelKind;
+
+    // The focus service reports the stop the key stage sees. The keymap lookup
+    // below separately shows who owns Right when Effect Controls is the scope.
+    let snapshot = |d: &Driver| {
+        let inspect = filmcraft_ui_egui::control::inspect(d.app(), &d.harness.ctx);
+        let shortcuts = &d.app().session.shortcuts;
+        let chord = Chord::parse("Right").unwrap();
+        let winner = match shortcuts.keymap().lookup(&chord, false, &Active::panel("Effect Controls")) {
+            Lookup::Run(command) => Some(command.id.to_string()),
+            _ => None,
+        };
+        let overrides = shortcuts.overrides_for_current();
+        let context = &d.harness.ctx;
+        let focus = craft::ui::runtime::focus::focused_rec(context);
+        let runtime = craft::ui::runtime::commands::keymap(context);
+        let runtime_right = runtime.as_ref().map(|keymap| {
+            let bindings = keymap.bindings(&CommandRef::new("playhead.stepForward"));
+            let problems = keymap.problems();
+            let winner = match keymap.lookup(&chord, false, &Active::panel("Effect Controls")) {
+                Lookup::Run(command) => Some(command.id.to_string()),
+                _ => None,
+            };
+            (winner, bindings, problems)
+        });
+        format!(
+            "focus={} stop={focus:?} panel={:?} playhead={} model_right={winner:?} step_override={:?} runtime_right={runtime_right:?}",
+            inspect["keyboardFocus"],
+            d.app().ui.focused,
+            d.app().session.playhead().0,
+            overrides.get("playhead.stepForward")
+        )
+    };
 
     let mut d = Driver::with_session(demo_session());
     d.ok("ui.set", json!({"workspace": "Effects"}));
@@ -97,19 +142,59 @@ fn effect_controls_arrows_step_without_stealing_numeric_caret() {
     let start = d.app().session.playhead();
     assert_eq!(start.0, positioned);
     assert!(start.0 > clip["start"].as_i64().unwrap() && start.0 < clip["start"].as_i64().unwrap() + clip["duration"].as_i64().unwrap());
+    let rate = d.app().session.active_sequence().unwrap().settings.frame_rate;
+    let one_frame_forward = rate.tick_of(rate.frame_at(start) + 1);
     d.key("Right");
     let next = d.app().session.playhead();
-    assert!(next > start);
+    assert_eq!(next, one_frame_forward, "Timeline advances exactly one frame");
     d.key("Left");
     assert_eq!(d.app().session.playhead(), start);
 
     d.click("panel.tab.EffectControls");
     d.focus("Effect Controls");
     assert_eq!(d.app().ui.focused, PanelKind::EffectControls);
+    for heading in ["effectControls.heading.source", "effectControls.heading.sequence"] {
+        let label = d.harness.query_by(|node| node.author_id() == Some(heading)).expect("clip heading label");
+        assert!(!label.accesskit_node().supports_action(Action::Focus), "{heading} must not take the panel's keyboard focus");
+    }
+    let panel_before = snapshot(&d);
+    let runtime_keymap = craft::ui::runtime::commands::keymap(&d.harness.ctx).expect("runtime keymap is mounted");
+    for (id, key) in [("playhead.stepBack", "Left"), ("playhead.stepForward", "Right")] {
+        let trigger = craft::keymap::Trigger::parse(key).unwrap();
+        assert!(
+            runtime_keymap
+                .bindings(&CommandRef::new(id))
+                .iter()
+                .any(|binding| { binding.trigger == trigger && binding.scope.as_ref().is_some_and(|scope| scope.as_str() == "Effect Controls") }),
+            "mounted keymap lacks {key} in Effect Controls"
+        );
+    }
+    assert!(
+        !runtime_keymap.problems().iter().any(|problem| matches!(problem,
+        craft::keymap::Problem::UnknownScope { key, text }
+            if (key == "playhead.stepBack" || key == "playhead.stepForward") && text.starts_with("Effect Controls: "))),
+        "mounted keymap rejected an Effect Controls step scope: {:?}",
+        runtime_keymap.problems()
+    );
     d.key("Right");
-    assert_eq!(d.app().session.playhead(), next, "the focused panel uses the frame shortcut");
+    let panel_right = d.app().session.playhead();
+    let panel_after = snapshot(&d);
     d.key("Left");
-    assert_eq!(d.app().session.playhead(), start);
+    let panel_left = d.app().session.playhead();
+    d.exec("playhead.set", json!({"time": start.0}));
+    d.frames(2);
+    d.click("effectControls.effect.motion");
+    assert_eq!(d.app().ui.focused, PanelKind::EffectControls);
+    let body_before = snapshot(&d);
+    d.key("Right");
+    let body_right = d.app().session.playhead();
+    let body_after = snapshot(&d);
+    d.key("Left");
+    let body_left = d.app().session.playhead();
+    assert_eq!(panel_right, next, "panel focus: {panel_before} -> {panel_after}; body click: {body_before} -> {body_after}");
+    assert_eq!(panel_left, start, "reverse after panel focus: {panel_before} -> {panel_after}");
+    assert_eq!(body_right, next, "body click: {body_before} -> {body_after}; panel focus: {panel_before} -> {panel_after}");
+    assert_eq!(body_left, start, "reverse after body click: {body_before} -> {body_after}");
     d.click("effectControls.ruler");
     d.exec("playhead.set", json!({"time": start.0}));
     d.frames(2);
@@ -118,21 +203,22 @@ fn effect_controls_arrows_step_without_stealing_numeric_caret() {
     assert_eq!(d.app().session.playhead(), next, "the panel body also steps");
     d.key("Left");
     assert_eq!(d.app().session.playhead(), start);
-    d.click("effectControls.effect.motion");
-    assert_eq!(d.app().ui.focused, PanelKind::EffectControls);
-    d.key("Right");
-    assert_eq!(d.app().session.playhead(), next);
-    d.key("Left");
-    assert_eq!(d.app().session.playhead(), start);
 
     d.click("effectControls.motion.position.x");
     d.key("Cmd+A");
-    d.ok("ui.type", json!({"text": "123"}));
+    d.ok("ui.type", json!({"text": "2"}));
     d.frames(2);
+    let editor_before = snapshot(&d);
+    // After Left, insert before the 2. After Right, insert after it. The committed
+    // value distinguishes real caret movement from either arrow being swallowed.
     d.key("Left");
-    assert_eq!(d.app().session.playhead(), start, "Left belongs to the numeric editor");
+    assert_eq!(d.app().session.playhead(), start, "Left belongs to the numeric editor: {editor_before} -> {}", snapshot(&d));
+    d.ok("ui.type", json!({"text": "1"}));
+    d.frames(2);
     d.key("Right");
-    assert_eq!(d.app().session.playhead(), start, "Right belongs to the numeric editor");
+    assert_eq!(d.app().session.playhead(), start, "Right belongs to the numeric editor: {editor_before} -> {}", snapshot(&d));
+    d.ok("ui.type", json!({"text": "3"}));
+    d.frames(2);
     d.key("Enter");
     let item = d.app().session.active_sequence().unwrap().find_item(filmcraft_project::ClipId(id)).unwrap().1;
     assert!(matches!(item.effect("motion").unwrap().param("position").unwrap().value_at(item.source_time_at(start)),
@@ -142,6 +228,134 @@ fn effect_controls_arrows_step_without_stealing_numeric_caret() {
     d.click("effectControls.effect.motion");
     d.key("Right");
     assert_eq!(d.app().session.playhead(), next, "stepping resumes after commit");
+}
+
+#[test]
+fn mounted_keymap_keeps_a_current_scoped_owner_when_frame_steps_are_cleared() {
+    use craft::keymap::{Active, Chord, CommandRef, Lookup, Problem, Trigger};
+
+    for shortcut in ["Left", "Shift+Right"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = demo_session();
+        session.shortcuts.set_dir(dir.path());
+        assert!(session.shortcuts.clear("playhead.stepBack", None, None).unwrap() > 0);
+        assert!(session.shortcuts.clear("playhead.stepForward", None, None).unwrap() > 0);
+        session.shortcuts.set("playhead.nextEdit", shortcut, Some("Effect Controls"), false, true).unwrap();
+        let mut d = Driver::with_session(session);
+        let start = d.cue_effect_controls_clip();
+        let next_edit = d.exec("playhead.nextEdit", json!({}))["time"].as_i64().unwrap();
+        d.exec("playhead.set", json!({"time": start}));
+        assert!(next_edit > start, "the fixture has a later edit boundary");
+        d.click("panel.tab.EffectControls");
+        d.focus("Effect Controls");
+        let keymap = craft::ui::runtime::commands::keymap(&d.harness.ctx).expect("runtime keymap is mounted");
+        let trigger = Trigger::parse(shortcut).unwrap();
+        assert!(keymap.bindings(&CommandRef::new("playhead.stepBack")).is_empty());
+        assert!(keymap.bindings(&CommandRef::new("playhead.stepForward")).is_empty());
+        assert!(
+            keymap
+                .bindings(&CommandRef::new("playhead.nextEdit"))
+                .iter()
+                .any(|binding| { binding.trigger == trigger && binding.scope.as_ref().is_some_and(|scope| scope.as_str() == "Effect Controls") }),
+            "the user's scoped {shortcut} remains effective after the default steps are cleared"
+        );
+        let scoped = format!("Effect Controls: {shortcut}");
+        assert!(!keymap.problems().iter().any(|problem| matches!(problem,
+            Problem::UnknownScope { key, text } if key == "playhead.nextEdit" && text == &scoped)));
+        let lookup = keymap.lookup(&Chord::parse(shortcut).unwrap(), false, &Active::panel("Effect Controls"));
+        assert!(matches!(lookup, Lookup::Run(command) if command.id == "playhead.nextEdit"), "the user's scoped {shortcut} wins in Effect Controls");
+
+        assert_eq!(d.app().session.playhead().0, start);
+        d.key(shortcut);
+        assert_eq!(d.app().session.playhead().0, next_edit, "{shortcut} reaches the scoped command with default frame steps cleared");
+
+        // Change the same binding while the runtime is mounted and the panel has focus.
+        let cleared = d.exec("shortcuts.clear", json!({"command": "playhead.nextEdit", "keys": shortcut, "panel": "Effect Controls"}));
+        assert_eq!(cleared["removed"], 1);
+        d.frames(2);
+        let keymap = craft::ui::runtime::commands::keymap(&d.harness.ctx).expect("runtime keymap is mounted");
+        let lookup = keymap.lookup(&Chord::parse(shortcut).unwrap(), false, &Active::panel("Effect Controls"));
+        assert!(!matches!(lookup, Lookup::Run(command) if command.id == "playhead.nextEdit"), "clearing {shortcut} updates the mounted route");
+
+        d.exec("playhead.set", json!({"time": start}));
+        if shortcut == "Left" {
+            d.key(shortcut);
+            assert_eq!(d.app().session.playhead().0, start, "a cleared key does not resurrect the default step");
+        }
+        d.exec("shortcuts.set", json!({"command": "playhead.nextEdit", "keys": shortcut, "panel": "Effect Controls", "keepConflicts": true}));
+        d.frames(2);
+        assert_eq!(d.app().session.playhead().0, start);
+        d.key(shortcut);
+        assert_eq!(d.app().session.playhead().0, next_edit, "restoring {shortcut} updates the mounted route");
+
+        if shortcut == "Shift+Right" {
+            d.click("panel.tab.Timeline");
+            d.focus("Timeline");
+            d.exec("playhead.set", json!({"time": start}));
+            let global_step = d.exec("playhead.stepForward5", json!({}))["time"].as_i64().unwrap();
+            assert!(start < global_step && global_step < next_edit, "the global step and scoped next edit must be distinct");
+            d.exec("playhead.set", json!({"time": start}));
+            d.key(shortcut);
+            assert_eq!(d.app().session.playhead().0, global_step, "{shortcut} keeps its global action in Timeline");
+        }
+    }
+}
+
+#[test]
+fn mounted_frame_step_keeps_an_explicit_global_arrow() {
+    use craft::keymap::{Active, Chord, CommandRef, Lookup, Scope, Trigger};
+
+    let step = "playhead.stepForward";
+    let panel = "Effect Controls";
+    let right = Trigger::parse("Right").unwrap();
+    let added = Trigger::parse("Shift+F9").unwrap();
+    for panel_override in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = demo_session();
+        session.shortcuts.set_dir(dir.path());
+        session.shortcuts.set(step, "Shift+F9", None, true, true).unwrap();
+        let chosen = session.shortcuts.keymap().overrides().get(step).unwrap().to_vec();
+        if panel_override {
+            session.shortcuts.set("playhead.nextEdit", "Right", Some(panel), false, true).unwrap();
+        }
+        let mut d = Driver::with_session(session);
+        let start = d.cue_effect_controls_clip();
+        let stepped = d.exec(step, json!({}))["time"].as_i64().unwrap();
+        assert!(stepped > start, "the fixture has room for a step");
+        d.exec("playhead.set", json!({"time": start}));
+        let next_edit = d.exec("playhead.nextEdit", json!({}))["time"].as_i64().unwrap();
+        assert!(next_edit > stepped, "a next edit and a frame step give distinct results");
+        d.exec("playhead.set", json!({"time": start}));
+        d.click("panel.tab.EffectControls");
+        d.focus(panel);
+        let keymap = craft::ui::runtime::commands::keymap(&d.harness.ctx).expect("runtime keymap is mounted");
+        let bindings = keymap.bindings(&CommandRef::new(step));
+        for trigger in [&right, &added] {
+            assert!(bindings.iter().any(|b| &b.trigger == trigger && b.scope.as_ref().is_none_or(Scope::is_app)));
+        }
+        assert_eq!(d.app().session.shortcuts.keymap().overrides().get(step), Some(chosen.as_slice()));
+        let scoped_step = bindings.iter().any(|b| b.trigger == right && b.scope.as_ref().is_some_and(|scope| scope.as_str() == panel));
+        assert_eq!(scoped_step, !panel_override);
+        let expected = if panel_override { "playhead.nextEdit" } else { step };
+        let action = keymap.lookup(&Chord::parse("Right").unwrap(), false, &Active::panel(panel));
+        assert!(matches!(action, Lookup::Run(command) if command.id == expected));
+
+        d.click("effectControls.effect.motion");
+        assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::EffectControls);
+        assert_eq!(d.app().session.playhead().0, start);
+        d.key("Right");
+        let expected = if panel_override { next_edit } else { stepped };
+        assert_eq!(d.app().session.playhead().0, expected, "Right reaches the effective owner in Effect Controls");
+
+        d.click("panel.tab.Timeline");
+        d.focus("Timeline");
+        assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::Timeline);
+        for key in ["Right", "Shift+F9"] {
+            d.exec("playhead.set", json!({"time": start}));
+            d.key(key);
+            assert_eq!(d.app().session.playhead().0, stepped, "{key} remains a global frame step in Timeline");
+        }
+    }
 }
 
 #[test]

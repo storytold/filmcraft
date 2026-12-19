@@ -802,9 +802,6 @@ impl Shortcuts {
         // when the effective keymap still assigns them to the app-wide step.
         // Keep this projection out of the editable and persisted profiles.
         for (id, key) in [("playhead.stepBack", "Left"), ("playhead.stepForward", "Right")] {
-            if merged.get(id).is_some() {
-                continue;
-            }
             let command = CommandRef::new(id);
             let Ok(trigger) = Trigger::parse(key) else { continue };
             let bindings = self.keymap.bindings(&command);
@@ -813,9 +810,15 @@ impl Shortcuts {
             {
                 continue;
             }
-            let mut texts: Vec<String> = bindings.iter().map(|b| b.text(&Scope::app())).collect();
-            texts.push(format!("Effect Controls: {key}"));
-            merged.insert(id, texts);
+            if bindings.iter().any(|b| b.trigger == trigger && b.scope.as_ref().is_some_and(|scope| scope.as_str() == "Effect Controls")) {
+                continue;
+            }
+            let mut texts = merged.get(id).map_or_else(|| bindings.iter().map(|b| b.text(&Scope::app())).collect(), <[String]>::to_vec);
+            // The extra mounted binding must never displace one the user chose.
+            if texts.len() < craft::keymap::MAX_BINDINGS {
+                texts.push(format!("Effect Controls: {key}"));
+                merged.insert(id, texts);
+            }
         }
         for (key, texts) in self.fixed.iter() {
             merged.insert(key, texts.to_vec());
