@@ -950,13 +950,15 @@ fn transcribe_in_parts(
     Ok(all)
 }
 
-/// The saved parts of `range` (a long recording's unfinished run) and how to transcribe it.
+/// What [`plan_range`] needs besides the range: the memory available, the requested part length,
+/// and whether resume data may be written to the application data directory.
 struct RangePlanOptions {
     available: Option<u64>,
     part_seconds: u64,
     resume_storage_allowed: bool,
 }
 
+/// The saved parts of `range` (a long recording's unfinished run) and how to transcribe it.
 fn plan_range(
     source: &AudioSource,
     model: &str,
