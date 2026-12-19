@@ -229,6 +229,8 @@ fn drag(app: &mut FilmcraftApp, ctx: &egui::Context, p: &Value) -> Result<(), St
         system_pos: a,
         locked: false,
         arrival: None,
+        withdrawn: false,
+        cancelled: false,
         phase: DragPhase::Press,
         queued_frame: ctx.cumulative_frame_nr(),
     });
@@ -244,8 +246,10 @@ enum DragPhase {
     Move,
     /// The put-back's arrival move is queued, ahead of the next move.
     Arrival,
-    /// The release is queued (injected, or raw while locked).
-    Release,
+    /// The raw release is queued while locked; the injected cleanup still follows.
+    ReleaseRaw,
+    /// The injected release is queued.
+    ReleaseInjected,
     /// The injected release that clears the framework's held button after a raw release.
     ReleaseCleanup,
     /// The modifiers' let-go move is queued.
@@ -273,6 +277,12 @@ pub(crate) struct ControlDrag {
     /// A `CursorPosition` the system pointer was moved to, whose arrival move the next
     /// frame must carry before the hand moves again.
     arrival: Option<egui::Pos2>,
+    /// A queued step was withdrawn: the drag ends with its cleanup, and its reply
+    /// reports the withdrawal rather than success.
+    pub(crate) withdrawn: bool,
+    /// The control channel went away mid-drag: only the cleanup still runs, and its
+    /// reply was already answered with the cancellation.
+    cancelled: bool,
     phase: DragPhase,
     /// The frame the current step was queued in; it runs in the next frame and its
     /// commands are known in the one after, so the drag advances two frames on.
@@ -314,29 +324,59 @@ impl ControlDrag {
             return true;
         }
         let host = WindowHost::of(ctx);
-        if host.take_injected_withdrawn() {
-            // The target changed under the queued step: end the drag where it is, letting
-            // the button up so no press stays down, and let the reply report the withdrawal.
-            if !self.hold {
-                let _ = Release::from_params(&json!({"button": "left", "x": self.system_pos.x, "y": self.system_pos.y}))
-                    .and_then(|release| release.inject(&host, ViewportId::ROOT, &no_document));
-            }
-            return false;
-        }
         self.obey(&take_drag_commands(ctx));
         self.queued_frame = ctx.cumulative_frame_nr();
+        if host.take_injected_withdrawn() {
+            // The target changed under the queued step: end the drag where it is,
+            // letting the button up so no press stays down. The withdrawal is kept
+            // for the reply (`control_after_pass`), since consuming the host's flag
+            // here would leave `poll_input` reporting success.
+            if self.cancelled || self.withdrawn {
+                return false;
+            }
+            self.withdrawn = true;
+            if self.hold {
+                return false;
+            }
+            if self.phase != DragPhase::ReleaseRaw {
+                self.phase = DragPhase::ReleaseInjected;
+                self.queue_release(&host);
+            }
+            return true;
+        }
         match self.phase {
             DragPhase::Press | DragPhase::Move | DragPhase::Arrival => self.queue_move(ctx, &host),
-            DragPhase::Release if self.locked => {
-                // The raw release already lifted the button where the endless pointer is;
-                // the injected one only clears the framework's held button.
+            DragPhase::ReleaseRaw => {
+                // The raw release already lifted the button where the endless pointer
+                // is; the injected one only clears the framework's held button. The
+                // cleanup follows the queued release, not the current lock state,
+                // which may have changed since the raw release was queued.
                 self.phase = DragPhase::ReleaseCleanup;
                 self.queue_release(&host);
                 true
             }
-            DragPhase::Release | DragPhase::ReleaseCleanup => self.queue_let_go(&host),
+            DragPhase::ReleaseInjected | DragPhase::ReleaseCleanup => self.queue_let_go(&host),
             DragPhase::LetGo => false,
         }
+    }
+
+    /// The control channel went away mid-drag (the agent link stopped or was
+    /// replaced): queue the release and modifier cleanup a finished drag would,
+    /// instead of discarding the gesture with its press still down, and keep the
+    /// drag running until that cleanup has run so the replacement channel's
+    /// requests wait for it. An intentional `hold` keeps its press. `true` while
+    /// the cleanup still runs.
+    pub(crate) fn cancel(&mut self, ctx: &egui::Context) -> bool {
+        if self.hold {
+            return false;
+        }
+        self.cancelled = true;
+        if matches!(self.phase, DragPhase::Press | DragPhase::Move | DragPhase::Arrival) {
+            self.phase = DragPhase::ReleaseInjected;
+            self.queued_frame = ctx.cumulative_frame_nr();
+            self.queue_release(&WindowHost::of(ctx));
+        }
+        true
     }
 
     /// Queue the next move, the release once every move is queued, or finish a `hold` drag.
@@ -345,8 +385,8 @@ impl ControlDrag {
             if self.hold {
                 return false;
             }
-            self.phase = DragPhase::Release;
             if self.locked {
+                self.phase = DragPhase::ReleaseRaw;
                 // An injected release would be read at the press point, where the hold
                 // keeps the endless pointer's origin; lift the button where the hand
                 // reached, as the system reports a locked pointer's release.
@@ -355,6 +395,7 @@ impl ControlDrag {
                     vec![egui::Event::PointerButton { pos: self.to, button: egui::PointerButton::Primary, pressed: false, modifiers: self.egui_mods }],
                 );
             } else {
+                self.phase = DragPhase::ReleaseInjected;
                 self.queue_release(host);
             }
             return true;
@@ -1135,6 +1176,8 @@ mod drag_tests {
             system_pos: egui::pos2(100.0, 50.0),
             locked: false,
             arrival: None,
+            withdrawn: false,
+            cancelled: false,
             phase: DragPhase::Press,
             queued_frame: 0,
         }

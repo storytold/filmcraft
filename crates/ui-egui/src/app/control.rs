@@ -49,7 +49,7 @@ impl FilmcraftApp {
         {
             let update = self.agents.sync(&self.session.prefs.integrations, ctx);
             if update.stopped || update.requests.is_some() {
-                self.cancel_control_with(AGENTS_STOPPED);
+                self.cancel_control_with(Some(ctx), AGENTS_STOPPED);
                 self.control = None;
             }
             if let Some(requests) = update.requests {
@@ -58,10 +58,12 @@ impl FilmcraftApp {
         }
         // A running `ui.drag` advances one step at a time, obeying the pointer hold's
         // commands; later requests wait for it, as they did behind its queued steps.
-        if let Some(mut drag) = self.control_drag.take()
-            && drag.advance(ctx)
-        {
-            self.control_drag = Some(drag);
+        if let Some(mut drag) = self.control_drag.take() {
+            if drag.advance(ctx) {
+                self.control_drag = Some(drag);
+            } else if drag.withdrawn {
+                self.control_drag_withdrawn = true;
+            }
             self.raise_for_control(ctx);
         }
         let Some(mut channel) = self.control.take() else { return };
@@ -119,7 +121,12 @@ impl FilmcraftApp {
         let host = WindowHost::of(ctx);
         // A running drag's reply waits for its last step, not for the step in flight.
         if self.control_drag.is_none() {
-            channel.poll_input(&host);
+            if self.control_drag_withdrawn {
+                self.control_drag_withdrawn = false;
+                channel.input_cancelled(craft::automation::synthetic::TARGET_CHANGED);
+            } else {
+                channel.poll_input(&host);
+            }
         }
         if ctx.will_discard() {
             return;
@@ -136,12 +143,21 @@ impl FilmcraftApp {
     /// The app is exiting: every waiting screenshot and input reply gets an error now, rather
     /// than a timeout once the transport gives up.
     pub(super) fn cancel_control(&mut self) {
-        self.cancel_control_with(QUITTING);
+        self.cancel_control_with(None, QUITTING);
     }
 
     /// Every waiting screenshot and input reply of the control channel gets `reason` now.
-    fn cancel_control_with(&mut self, reason: &str) {
-        self.control_drag = None;
+    /// With a context (the agent link stopped or was replaced, and the window lives on),
+    /// a running drag first queues its release and modifier cleanup and finishes that
+    /// before the replacement channel's requests run; on exit there is no next pass.
+    fn cancel_control_with(&mut self, ctx: Option<&egui::Context>, reason: &str) {
+        self.control_drag_withdrawn = false;
+        if let Some(mut drag) = self.control_drag.take()
+            && let Some(ctx) = ctx
+            && drag.cancel(ctx)
+        {
+            self.control_drag = Some(drag);
+        }
         for wait in self.resizes.drain(..) {
             let _ = wait.reply.send(json!({"ok": false, "error": reason}));
         }
