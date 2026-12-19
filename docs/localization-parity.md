@@ -1,6 +1,6 @@
 # Localization parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-13 · **Change:** minor (Traditional Chinese font fallback and Hindi catalog; previously minor: Bosnian covers the strings added since it landed; German covers the whole interface; Czech and Polish interface catalogs; Swedish and Russian cover the whole interface; Turkish catalog; Bosnian covers the whole interface) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-17 · **Change:** minor (Tamil catalog, reviewed by native speakers in the running app; previously minor: Traditional Chinese font fallback and Hindi catalog; Bosnian covers the strings added since it landed; German covers the whole interface; Czech and Polish interface catalogs; Swedish and Russian cover the whole interface; Turkish catalog; Bosnian covers the whole interface) · **Target:** Adobe Premiere Pro 2026 (26.5.2)
 
 Per-language status of FilmCraft's interface. Premiere 26.5.2 ships 10 interface languages (the
 installed bundle's `.lproj` folders): German, English, Spanish, French, Italian, Japanese, Korean,
@@ -10,7 +10,7 @@ Portuguese (Brazil), Russian, Simplified Chinese.
 
 Edit ▸ Language (also Settings ▸ General, `general.interfaceLanguage`) switches the interface and
 persists across restarts; System Language (the default) follows the OS's or browser's preferred
-languages and falls back to English. Commands `app.language.<english|japanese|spanish|portuguese|ukrainian|chinese|german|russian|french|indonesian|italian|korean|czech|polish|swedish|turkish|bosnian|traditionalChinese>`
+languages and falls back to English. Commands `app.language.<english|japanese|spanish|portuguese|ukrainian|chinese|german|russian|french|indonesian|italian|korean|czech|polish|swedish|turkish|bosnian|traditionalChinese|tamil>`
 are reachable over the control channel. One catalog per language,
 `crates/ui-egui/src/i18n/<code>.tsv` (format in the header of `es.tsv`); UI code wraps strings in
 `tl!("…")` / `tlf!("…{name}", name)`, and registry names (effects and their parameters, settings,
@@ -68,6 +68,7 @@ whole interface, one PR) at ~4–8 h per language for the catalog plus tests.
 | *Other shipped:* Swedish | sv | 3,581 (100%) | as Spanish | Latin (bundled fonts, å ä ö) | not recorded; welcome | partial | review |
 | *Other shipped:* Turkish | tr | 3,590 (same entries as Spanish, plus the macOS Settings item) | as Spanish | Latin (bundled fonts) | not recorded; welcome | partial | review |
 | *Other shipped:* Bosnian | bs | 3,749 (every entry of the other catalogs) | as Spanish | Latin (bundled fonts) | AI-assisted, not yet native-reviewed; welcome | partial | review |
+| *Other shipped:* Tamil | ta | 3,790 (every Swedish entry, the Slip Monitor's five, and 51 added on 2026-12-17) | as Spanish | Tamil script: a craft-fonts `Taml` face (craft-fonts c1db6d1 or later; CI pins an older revision without one); an installed Tamil font alone is not enough, and without the face the interface stays in English | most entries from the craft-i18n Tamil catalog, 161 AI-assisted; reviewed in the running app by native speakers (Radhika and Mohan Raj, 2026-11-15); the 5 Slip Monitor entries added on 2026-11-22 and the 51 added on 2026-12-17 await review | partial | review |
 | *Other shipped:* Ukrainian | uk | 351 (10.0%) | menus only | Cyrillic (bundled) | not recorded | menus only | 5–9 h |
 
 UI strings are catalog entries (the non-comment lines of `src/i18n/<code>.tsv`; English counts the
@@ -109,6 +110,7 @@ creative effect names, and the shared `Subtitle` key (caption format and graphic
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-17 | minor | Tamil (ta) covers the whole interface, reviewed in the running app by native speakers: Edit ▸ Language ▸ தமிழ், Settings ▸ General; System Language picks it for `ta` tags; it needs a craft-fonts `Taml` face, which the pinned craft-fonts does not have yet, and without one stays in English |
 | 2026-12-13 | minor | Native Traditional Chinese (Taiwan) with locale detection, saved preferences and English fallback when fonts lack coverage |
 | 2026-12-09 | minor | Hindi (hi): catalog of 3,784 rows (#5745), its wording shared with craft-i18n `locales/hi/`; System Language picks it for `hi` tags; 10 of the 12 key languages near-complete |
 | 2026-10-31 | minor | Bosnian (bs): 41 strings added since it landed translated (markers, clip mismatch, updates, work area bar, track names), 3,651 entries |

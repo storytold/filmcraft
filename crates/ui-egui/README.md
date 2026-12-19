@@ -124,7 +124,7 @@ render screenshots with wgpu.
 
 Edit > Language offers English, Japanese, Spanish, Brazilian Portuguese, Ukrainian, Simplified
 Chinese, German, Russian, French, Indonesian, Korean, Italian, Czech, Polish, Swedish, Turkish,
-Bosnian and Hindi. Native builds also offer Traditional Chinese (Taiwan).
+Bosnian, Hindi and Tamil. Native builds also offer Traditional Chinese (Taiwan).
 The language is stored in the engine's `general.interfaceLanguage` preference,
 restored on startup, and also available in Settings > General.
 Its default, System Language (`system`), follows the operating system: the first of the user's

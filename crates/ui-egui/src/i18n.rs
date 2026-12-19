@@ -25,7 +25,7 @@ use craft::i18n::{Embedded, I18n, Lang};
 use craft::ui::fonts::I18nScripts;
 
 /// The languages the interface offers, in menu order: English, then by each language's own name
-/// (Latin, Cyrillic, Devanagari, then CJK names). The saved code (`general.interfaceLanguage`, `UiState::language`)
+/// (Latin, Cyrillic, Devanagari, Tamil, then CJK names). The saved code (`general.interfaceLanguage`, `UiState::language`)
 /// and the name shown in its own language; Edit ▸ Language and Settings ▸ Interface Language both
 /// list this table.
 pub const LANGUAGES: &[(&str, &str)] = &[
@@ -44,6 +44,7 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("ru", "Русский"),
     ("uk", "Українська"),
     ("hi", "हिन्दी"),
+    ("ta", "தமிழ்"),
     ("ja", "日本語"),
     ("zh-cn", "简体中文"),
     #[cfg(not(target_arch = "wasm32"))]
@@ -68,6 +69,7 @@ pub static EMBEDDED: &Embedded = &[
     ("pt-br", "", include_str!("i18n/pt-br.tsv")),
     ("ru", "", include_str!("i18n/ru.tsv")),
     ("sv", "", include_str!("i18n/sv.tsv")),
+    ("ta", "", include_str!("i18n/ta.tsv")),
     ("tr", "", include_str!("i18n/tr.tsv")),
     ("uk", "", include_str!("i18n/uk.tsv")),
     ("zh-cn", "", include_str!("i18n/zh-cn.tsv")),
@@ -374,6 +376,7 @@ fn refusal(code: &str) -> &'static str {
         "zh-tw" => "No Traditional Chinese font is available; using English.",
         "ko" => tl!("no Korean font is installed on this system; the interface stays in English"),
         "hi" => tl!("no Hindi font is installed on this system; the interface stays in English"),
+        "ta" => tl!("no Tamil font is installed on this system; the interface stays in English"),
         _ => tl!("the installed fonts cannot draw this language; the interface stays in English"),
     }
 }
