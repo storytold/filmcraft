@@ -823,3 +823,99 @@ fn a_manifest_whose_copies_do_not_add_up_is_refused() {
     write_doc(&f.folder.join(ROOT), &good);
     open(&f.folder);
 }
+
+#[test]
+fn direct_read_matches_normal_repairs_and_retains_unfiled_items_after_edit() {
+    let mut doc = current();
+    doc["project"]["next_id"] = json!(1);
+    doc["view"] = json!({"open_sequences": "bad"});
+    let (_tmp, folder) = packed(&doc);
+    let (mut session, loaded) = open(&folder);
+    let copy = folder.join("standard.fcproj");
+    unpack(&folder, &copy).unwrap();
+    let expected = filmcraft_format::decode(&fs::read(copy).unwrap()).unwrap();
+    assert!(loaded.view.is_none());
+    assert_eq!(loaded.generator, expected.generator);
+    assert_eq!(loaded.project, expected.project);
+    assert!(loaded.project.next_id > 88);
+    let mut edited = loaded.project.clone();
+    edited.sequence_mut(ItemId(21)).unwrap().start_timecode = 24;
+    let view = ProjectView::default();
+    session.save(&loaded.project, &view, &edited, &view).unwrap();
+    assert_eq!(opened(&folder), edited);
+    assert!(edited.item(ItemId(74)).is_some());
+}
+
+#[test]
+fn unavailable_item_allows_rescue_but_never_gives_a_partial_writer() {
+    use filmcraft_format::project_folder::FolderRead;
+    for missing in [true, false] {
+        let (tmp, folder) = packed(&current());
+        let root = folder.join(ROOT);
+        let original = fs::read(&root).unwrap();
+        let (mut session, loaded) = open(&folder);
+        let path = folder.join(hash(&manifest(&folder), "items", 74));
+        if missing {
+            fs::remove_file(path).unwrap();
+        } else {
+            fs::write(path, b"damaged").unwrap();
+        }
+        let FolderRead::Incomplete { available, unavailable, revision, root: tree } = FolderSnapshot::read(&root).unwrap() else {
+            panic!("partial project became writable")
+        };
+        assert_eq!(revision, session.revision());
+        assert_eq!(tree, loaded.project.root);
+        assert_eq!(available.keys().map(|id| id.0).collect::<Vec<_>>(), [5, 21, 73]);
+        assert_eq!(unavailable.keys().map(|id| id.0).collect::<Vec<_>>(), [74]);
+        let error = FolderSnapshot::open(&root).err().unwrap().to_string();
+        assert!(error.contains("item 74"), "{error}");
+        let out = tmp.path().join("rescued.fcproj");
+        rescue(&folder, &revision, 73, &out).unwrap();
+        let recovered = filmcraft_format::decode(&fs::read(&out).unwrap()).unwrap();
+        assert!(recovered.project.item(ItemId(73)).is_some());
+        assert!(save(&folder, &revision, &out).is_err());
+        let mut edited = loaded.project.clone();
+        edited.items.remove(&ItemId(74));
+        let view = ProjectView::default();
+        assert!(session.save(&loaded.project, &view, &edited, &view).is_err());
+        assert_eq!(fs::read(&root).unwrap(), original);
+    }
+}
+
+#[test]
+fn damaged_items_with_matching_hashes_are_isolated_but_directory_errors_are_fatal() {
+    use filmcraft_format::project_folder::FolderRead;
+    let (_tmp, folder) = packed(&current());
+    let root = folder.join(ROOT);
+    let mut m = manifest(&folder);
+    let mut bad_media = read_json(&folder.join(hash(&m, "items", 5)));
+    bad_media["kind"]["Media"]["info"]["video"]["width"] = json!(1_000_000);
+    let wrong_id = hash(&m, "items", 21);
+    let put = |bytes: &[u8]| {
+        let name = format!("{:x}", Sha256::digest(bytes));
+        fs::write(folder.join(&name), bytes).unwrap();
+        name
+    };
+    for row in m["items"].as_array_mut().unwrap() {
+        match row[0].as_u64().unwrap() {
+            5 => row[1] = json!(put(&serde_json::to_vec(&bad_media).unwrap())),
+            74 => row[1] = json!(put(b"{")),
+            73 => row[1] = json!(wrong_id),
+            _ => {}
+        }
+    }
+    write_doc(&root, &m);
+    let FolderRead::Incomplete { available, unavailable, .. } = FolderSnapshot::read(&root).unwrap() else { panic!("accepted invalid records") };
+    assert_eq!(available.keys().map(|id| id.0).collect::<Vec<_>>(), [21]);
+    assert_eq!(unavailable.len(), 3);
+    assert!(unavailable[&ItemId(5)].contains("media"), "{unavailable:?}");
+    assert!(unavailable[&ItemId(73)].contains("identity"));
+    let dup = m["items"][0].clone();
+    m["items"].as_array_mut().unwrap().push(dup);
+    write_doc(&root, &m);
+    assert!(FolderSnapshot::read(&root).is_err());
+    m["items"].as_array_mut().unwrap().pop();
+    m["items"].as_array_mut().unwrap().pop();
+    write_doc(&root, &m);
+    assert!(FolderSnapshot::read(&root).is_err());
+}
