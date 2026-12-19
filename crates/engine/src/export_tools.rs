@@ -879,6 +879,8 @@ pub struct ExportQueue {
     /// Started: ready items are encoded one after another.
     pub running: bool,
     next_id: u64,
+    /// The highest id a bin export's snapshot has handed out, so the next snapshot's new ids start above it (#6735).
+    pub(crate) snapshot_ids: u64,
     /// Quick Export's preset (the last one used).
     pub quick_preset: Option<String>,
 }
