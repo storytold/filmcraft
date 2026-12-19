@@ -71,7 +71,12 @@ impl FilmcraftApp {
         // The access tree is what `ui.click {id}`, `ui.elements` and the screenshot regions read.
         host.keep_access_trees();
         self.answer_resizes(ctx);
+        // A withdrawn drag settles first (`control_after_pass` answers its held reply
+        // input-cancelled, which drains every input waiter): admitting the next
+        // request here would cancel that request's waiter along with the drag's,
+        // and a successor drag would keep the cancellation from being delivered.
         while self.control_drag.is_none()
+            && !self.control_drag_withdrawn
             && self.resizes.is_empty()
             && let Some(req) = channel.next_request()
         {

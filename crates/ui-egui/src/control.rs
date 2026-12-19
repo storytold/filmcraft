@@ -332,7 +332,22 @@ impl ControlDrag {
             // for the reply (`control_after_pass`), since consuming the host's flag
             // here would leave `poll_input` reporting success.
             if self.cancelled || self.withdrawn {
-                return false;
+                // A second withdrawal during cleanup dropped the queued cleanup
+                // step itself: queue it again, or the press (and modifiers) it
+                // was letting go stays held with nothing left to release it.
+                return match self.phase {
+                    DragPhase::ReleaseInjected | DragPhase::ReleaseCleanup => {
+                        self.queue_release(&host);
+                        true
+                    }
+                    DragPhase::ReleaseRaw => {
+                        self.phase = DragPhase::ReleaseCleanup;
+                        self.queue_release(&host);
+                        true
+                    }
+                    DragPhase::LetGo => self.queue_let_go(&host),
+                    DragPhase::Press | DragPhase::Move | DragPhase::Arrival => false,
+                };
             }
             self.withdrawn = true;
             if self.hold {
