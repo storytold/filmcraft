@@ -283,9 +283,20 @@ pub(crate) fn sync(app: &mut FilmcraftApp, ctx: &egui::Context) {
         }
         clicks = native.take_clicks(ctx);
     }
-    for command in clicks {
-        if let Err(e) = menus::invoke(app, ctx, &command.id, command.params) {
-            app.ui.status = e;
+    if !clicks.is_empty() {
+        // Keep native history outcomes pending until the UI pass has finished handling
+        // anything that could replace the current document.
+        let was_collecting = std::mem::replace(&mut app.collecting_history_feedback, true);
+        let invoked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for command in clicks {
+                if let Err(e) = menus::invoke(app, ctx, &command.id, command.params) {
+                    app.ui.status = e;
+                }
+            }
+        }));
+        app.collecting_history_feedback = was_collecting;
+        if let Err(payload) = invoked {
+            std::panic::resume_unwind(payload);
         }
     }
 }
@@ -325,17 +336,123 @@ mod tests {
         FilmcraftApp::new(filmcraft_engine::Session::default(), &egui::Context::default())
     }
 
-    /// A native backend that keeps the last bar it was synced with.
-    struct Recorder(Rc<RefCell<Option<MenuBar>>>);
+    /// A native backend that records the last menu bar and delivers queued events once.
+    struct Recorder(Rc<RefCell<Option<MenuBar>>>, Vec<Event>);
 
     impl Backend for Recorder {
         fn sync(&mut self, bar: &MenuBar) {
             *self.0.borrow_mut() = Some(bar.clone());
         }
         fn drain(&mut self) -> Vec<Event> {
-            Vec::new()
+            std::mem::take(&mut self.1)
         }
         fn attach(&mut self, _dispatch: Dispatch) {}
+    }
+
+    #[test]
+    fn native_undo_waits_for_the_document_checked_ui_flush() {
+        use craft::ui::runtime::frame::{take_output, will_rerun};
+        use craft::ui::testing::{Frames, layout::measured_block};
+        use serde_json::json;
+
+        let _english = crate::i18n::English::hold();
+        for (layout_rerun, replace_document, redo_replacement, expected) in
+            [(false, false, false, Some("Edit undone")), (false, true, false, None), (false, true, true, Some("Edit redone")), (true, true, false, None)]
+        {
+            let ctx = egui::Context::default();
+            let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+            app.session.execute("file.openDemoProject", json!({})).unwrap();
+            let previous_mark = app.session.active_sequence().unwrap().mark_in;
+            app.session.execute("markers.markIn", json!({"seconds": 1.0})).unwrap();
+            assert_ne!(app.session.active_sequence().unwrap().mark_in, previous_mark);
+            let previous_epoch = app.session.document_epoch;
+
+            let events = vec![Event::Click(CommandRef::new("edit.undo"))];
+            app.native_menu = Some(NativeMenu::new(Box::new(Recorder(Rc::new(RefCell::new(None)), events))));
+            sync(&mut app, &ctx);
+            assert_eq!(app.session.active_sequence().unwrap().mark_in, previous_mark, "native Undo changed the project");
+            assert!(app.timeline_history_feedback.is_some(), "native Undo queues feedback until the end of the UI pass");
+            assert!(take_output(&ctx).announcements.is_empty(), "native menu sync does not publish the pending feedback");
+
+            let mut frames = Frames::over(ctx.clone());
+            let passes = frames.frame(vec![], |ui| {
+                let ctx = ui.ctx();
+                if ctx.current_pass_index() == 0 {
+                    if layout_rerun {
+                        measured_block(ui, "history feedback layout", egui::vec2(20.0, 20.0));
+                        assert!(!ctx.will_discard(), "Craft defers its layout discard until the end hook");
+                    } else {
+                        ctx.request_discard("test the history feedback boundary");
+                        assert!(ctx.will_discard());
+                    }
+                    assert!(will_rerun(ctx), "the first pass will run again");
+                    menus::flush_timeline_history_feedback(&mut app, ctx);
+                    assert!(app.timeline_history_feedback.is_some(), "a discarded pass keeps the pending Undo");
+                    assert!(take_output(ctx).announcements.is_empty(), "a discarded pass publishes no Undo");
+                    return;
+                }
+                if replace_document {
+                    app.session.execute("file.newProject", json!({"name": "Replacement", "force": true})).unwrap();
+                    assert_ne!(app.session.document_epoch, previous_epoch);
+                }
+                if redo_replacement {
+                    app.session.execute("file.openDemoProject", json!({})).unwrap();
+                    let initial_mark = app.session.active_sequence().unwrap().mark_in;
+                    app.session.execute("markers.markIn", json!({"seconds": 1.0})).unwrap();
+                    let new_mark = app.session.active_sequence().unwrap().mark_in;
+                    assert_ne!(new_mark, initial_mark);
+                    app.session.execute("edit.undo", json!({})).unwrap();
+                    assert_eq!(app.session.active_sequence().unwrap().mark_in, initial_mark);
+                    let events = vec![Event::Click(CommandRef::new("edit.redo"))];
+                    app.native_menu = Some(NativeMenu::new(Box::new(Recorder(Rc::new(RefCell::new(None)), events))));
+                    sync(&mut app, ctx);
+                    assert_eq!(app.session.active_sequence().unwrap().mark_in, new_mark, "native Redo changed the replacement project");
+                    assert!(take_output(ctx).announcements.is_empty(), "native Redo also waits for the accepted pass");
+                }
+                menus::flush_timeline_history_feedback(&mut app, ctx);
+            });
+            assert_eq!(passes, 2, "the requested layout rerun is taken exactly once");
+            assert!(app.timeline_history_feedback.is_none());
+            let published = take_output(&ctx).announcements;
+            assert_eq!(
+                published.iter().map(String::as_str).collect::<Vec<_>>(),
+                expected.into_iter().collect::<Vec<_>>(),
+                "only successful history actions in the accepted document are announced"
+            );
+        }
+    }
+
+    #[test]
+    fn native_history_batches_only_successful_clicks() {
+        use craft::ui::runtime::frame::take_output;
+        use serde_json::json;
+
+        let _english = crate::i18n::English::hold();
+        let ctx = egui::Context::default();
+        let mut app = FilmcraftApp::new(filmcraft_engine::Session::default(), &ctx);
+        app.session.execute("file.openDemoProject", json!({})).unwrap();
+        app.ui.mode = crate::state::Mode::Edit;
+        app.ui.focused = PanelKind::Timeline;
+        let marks = |app: &FilmcraftApp| {
+            let sequence = app.session.active_sequence().unwrap();
+            (sequence.mark_in, sequence.mark_out)
+        };
+        let before = marks(&app);
+        app.session.execute("markers.markIn", json!({"seconds": 1.0})).unwrap();
+        app.session.execute("markers.markOut", json!({"seconds": 2.0})).unwrap();
+        let edited = marks(&app);
+        assert_ne!(edited.0, before.0, "the fixture changes Mark In");
+        assert_ne!(edited.1, before.1, "the fixture changes Mark Out");
+
+        for (command, clicks, expected_marks, expected_notice) in [("edit.undo", 2, before, "Undo 2 times"), ("edit.redo", 3, edited, "Redo 2 times")] {
+            let events = (0..clicks).map(|_| Event::Click(CommandRef::new(command))).collect();
+            app.native_menu = Some(NativeMenu::new(Box::new(Recorder(Rc::new(RefCell::new(None)), events))));
+            sync(&mut app, &ctx);
+            assert_eq!(marks(&app), expected_marks, "{command} applies both edits");
+            assert!(take_output(&ctx).announcements.is_empty(), "native sync leaves {command} feedback pending");
+            menus::flush_timeline_history_feedback(&mut app, &ctx);
+            assert_eq!(take_output(&ctx).announcements, [expected_notice], "announce only the two changes for {command}");
+        }
     }
 
     /// #1953: while a graphic's text is edited its Copy, Cut, Paste and Select All stay enabled in the
@@ -347,7 +464,7 @@ mod tests {
         assert!(app.session.project.items.is_empty() && !app.session.is_enabled("edit.copy"), "the premise: nothing to copy");
         app.ui.gfx_edit = Some(Default::default());
         let seen = Rc::new(RefCell::new(None));
-        app.native_menu = Some(NativeMenu::new(Box::new(Recorder(seen.clone()))));
+        app.native_menu = Some(NativeMenu::new(Box::new(Recorder(seen.clone(), Vec::new()))));
         sync(&mut app, &ctx);
         let bar = seen.borrow().clone().expect("the native menu was synced");
         for id in ["edit.copy", "edit.cut", "edit.paste", "edit.selectAll"] {
@@ -365,7 +482,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = default_app();
         let seen = Rc::new(RefCell::new(None));
-        app.native_menu = Some(NativeMenu::new(Box::new(Recorder(seen.clone()))));
+        app.native_menu = Some(NativeMenu::new(Box::new(Recorder(seen.clone(), Vec::new()))));
         let snapshot = |app: &mut FilmcraftApp| {
             sync(app, &ctx);
             seen.borrow().clone().expect("native menu")

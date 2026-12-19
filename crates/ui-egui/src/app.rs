@@ -48,6 +48,8 @@ impl FilmcraftApp {
             session,
             script_practice: None,
             fired: Vec::new(),
+            collecting_history_feedback: false,
+            timeline_history_feedback: None,
             cut_chords: [false; 2],
             edit_marks: Default::default(),
             key_moves: Default::default(),
@@ -457,8 +459,10 @@ impl FilmcraftApp {
         panels::voiceover::step(self);
         self.theme.sync();
         appearance::save_accepted(self);
+        let was_collecting_history_feedback = std::mem::replace(&mut self.collecting_history_feedback, true);
         self.drain_control(ctx);
         self.handle_shortcuts(ctx);
+        self.collecting_history_feedback = was_collecting_history_feedback;
         self.logic_background(ctx, now);
         self.logic_session_events();
         self.logic_os_requests(ctx);
@@ -543,6 +547,8 @@ impl FilmcraftApp {
             ctx.request_repaint_after(delay);
         }
         // Answers the input waiters and issues the screenshots of the pass.
+        self.collecting_history_feedback = false;
+        menus::flush_timeline_history_feedback(self, &ctx);
         self.control_after_pass(&ctx);
     }
 }
