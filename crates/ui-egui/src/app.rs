@@ -651,6 +651,13 @@ impl eframe::App for FilmcraftApp {
         // Flush the recovery journal and stop the auto-save worker; a session with nothing unsaved
         // removes its journal, one with unsaved changes keeps it for the next launch.
         self.session.shutdown();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Some(worker) = self.gpu.as_mut().and_then(|gpu| gpu.worker.take()) {
+                worker.shutdown();
+            }
+            self.frames.shutdown();
+        }
         // An update waiting for the exit starts its install helper now.
         crate::updates_ui::exiting(self);
         // The one path macOS has: its quit ends the process after this, before `run_native`

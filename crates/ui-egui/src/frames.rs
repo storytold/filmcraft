@@ -757,6 +757,8 @@ impl Cache {
 }
 
 pub struct FrameServer {
+    #[cfg(not(target_arch = "wasm32"))]
+    threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
     shared: Arc<Shared>,
     plan_prefetch_budget: OnceLock<fn() -> usize>,
     prediction_bytes: Arc<AtomicUsize>,
@@ -1062,18 +1064,24 @@ impl FrameServer {
         // exactly `workers` threads: a server of none keeps its queue (a backlog, for tests), where
         // one worker would drain cheap jobs within a frame
         #[cfg(not(target_arch = "wasm32"))]
+        let mut threads = Vec::new();
+        #[cfg(not(target_arch = "wasm32"))]
         for i in 0..workers {
             let sh = shared.clone();
             let pool = pool.clone();
             let services = services.clone();
             let rp = repaint.clone();
             let pv = previews.clone();
-            std::thread::Builder::new().name(format!("filmcraft-frames-{i}")).spawn(move || worker(sh, pool, services, pv, rp)).ok();
+            if let Ok(handle) = std::thread::Builder::new().name(format!("filmcraft-frames-{i}")).spawn(move || worker(sh, pool, services, pv, rp)) {
+                threads.push(handle);
+            }
         }
         #[cfg(target_arch = "wasm32")]
         let _ = workers;
         Self {
             shared,
+            #[cfg(not(target_arch = "wasm32"))]
+            threads: Mutex::new(threads),
             plan_prefetch_budget: OnceLock::new(),
             prediction_bytes: Arc::default(),
             exporting: Mutex::new(false),
@@ -1713,10 +1721,19 @@ impl FrameServer {
     }
 }
 
-impl Drop for FrameServer {
-    /// Stop the workers: queued jobs are dropped, running ones are cancelled, and each worker
-    /// returns once it has no job, releasing the frame cache, the media pool and the services.
-    fn drop(&mut self) {
+impl FrameServer {
+    // At desktop exit the driver may unload as soon as the event loop returns.
+    // Wait for worker-owned media and GPU references without holding the queue.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn shutdown(&self) {
+        self.stop_workers();
+        let threads = std::mem::take(&mut *self.threads.lock().unwrap_or_else(PoisonError::into_inner));
+        for thread in threads {
+            let _ = thread.join();
+        }
+    }
+
+    fn stop_workers(&self) {
         let mut q = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
         self.shared.stop.store(true, Ordering::Relaxed);
         q.clear();
@@ -1725,6 +1742,13 @@ impl Drop for FrameServer {
             c.store(true, Ordering::Relaxed);
         }
         self.shared.cv.notify_all();
+    }
+}
+
+impl Drop for FrameServer {
+    fn drop(&mut self) {
+        // Replacing a project during editing must never wait for a decoder.
+        self.stop_workers();
     }
 }
 
@@ -3366,6 +3390,20 @@ mod tests {
         }
         m.finish();
         assert_eq!((m.shown, m.dropped), (4, 0));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn desktop_shutdown_releases_worker_owned_media_before_returning() {
+        use super::FrameServer;
+        use std::sync::Arc;
+        let s = filmcraft_engine::Session::default();
+        let server = FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 3);
+        let media = Arc::downgrade(&s.media);
+        drop(s);
+        server.shutdown();
+        drop(server);
+        assert!(media.upgrade().is_none(), "a frame thread can still release GPU textures during driver teardown");
     }
 
     /// The workers of a dropped server return and release its state (the frame cache, the media

@@ -432,6 +432,7 @@ fn wake_or_elapsed(rx: &mpsc::Receiver<()>, wait: Option<Duration>) -> bool {
 
 type Shared = Arc<Mutex<State<Picture>>>;
 pub(crate) struct Worker {
+    thread: Option<std::thread::JoinHandle<()>>,
     state: Shared,
     wake: mpsc::SyncSender<()>,
     // UI thread only. A second paint of the same key still needs this worker.
@@ -449,7 +450,7 @@ impl Worker {
         let active = gpu.resident_nv12.clone()?;
         let max = gpu.max_texture;
         let mut compositor = gpu.compositor.playback_worker();
-        std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("program-compositor".into())
             .spawn(move || {
                 let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -486,7 +487,7 @@ impl Worker {
             })
             .ok()?;
         frames.set_playback_wake(wake.clone());
-        Some(Self { state, wake, requested: false })
+        Some(Self { thread: Some(thread), state, wake, requested: false })
     }
 
     #[cfg(any(windows, target_os = "linux"))]
@@ -536,6 +537,14 @@ impl Worker {
 
     pub fn picture_time(&self, shown: FrameKey, epoch: u64, audio: Tick, rate: FrameRate) -> Tick {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).picture_time(shown, epoch, audio, rate)
+    }
+
+    pub(crate) fn shutdown(mut self) {
+        let thread = self.thread.take();
+        drop(self); // signal stop and release the state lock before joining
+        if let Some(thread) = thread {
+            let _ = thread.join();
+        }
     }
 
     pub fn reset(&self) {
@@ -801,7 +810,7 @@ mod tests {
     #[test]
     fn surface_change_defers_instead_of_waiting_for_a_draw_and_wakes_the_same_window() {
         let (wake, rx) = mpsc::sync_channel(1);
-        let mut worker = Worker { state: Shared::default(), wake, requested: false };
+        let mut worker = Worker { thread: None, state: Shared::default(), wake, requested: false };
         let window = at(10);
         assert!(worker.request(window).is_none());
         rx.try_recv().unwrap();
@@ -821,7 +830,7 @@ mod tests {
     #[test]
     fn absent_or_failed_monitor_retires_in_flight_work_without_waiting_for_a_new_picture() {
         let (wake, rx) = mpsc::sync_channel(1);
-        let mut worker = Worker { state: Shared::default(), wake, requested: false };
+        let mut worker = Worker { thread: None, state: Shared::default(), wake, requested: false };
         let window = at(10);
         assert!(worker.request(window).is_none());
         rx.try_recv().unwrap();
