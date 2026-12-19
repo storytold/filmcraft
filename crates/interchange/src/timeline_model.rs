@@ -1031,8 +1031,7 @@ fn export_shared(
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
     warn_compound_blurs(&project, fcpxml_version.is_some(), report);
-    let export: SharedExport =
-        if fcpxml_version.is_some() { craft_timeline::fcpxml::export_with_report_limit } else { craft_timeline::fcp7::export_with_report_limit };
+    let export: SharedExport = if fcpxml_version.is_some() { write_fcpxml_with_toggles } else { craft_timeline::fcp7::export_with_report_limit };
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
@@ -1620,7 +1619,7 @@ pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &c
         crate::FcpxmlVersion::V1_11 => craft_timeline::FcpxmlVersion::V1_11,
     };
     warn_lens_export_loss(project, seq, true, report);
-    let mut text = export_shared(project, seq, opts, version, report, write_fcpxml_with_toggles)?;
+    let mut text = export_shared(project, seq, opts, Some(version), report)?;
     write_fcpxml_adjust_conform(project, seq, &mut text);
     Ok(text)
 }
@@ -1630,7 +1629,7 @@ pub(crate) fn import_fcp7(text: &str, opts: &crate::ImportOptions, report: &mut 
 }
 pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
     warn_lens_export_loss(project, seq, false, report);
-    export_shared(project, seq, opts, Default::default(), report, craft_timeline::fcp7::export_with_report_limit)
+    export_shared(project, seq, opts, None, report)
 }
 
 #[cfg(test)]
