@@ -553,3 +553,25 @@ fn trim_delta_stops_at_the_end_of_the_media() {
     let back = commands::trim_delta(&s, clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Regular, -small).unwrap();
     assert_eq!(back, -small, "a trim within the media is not clamped");
 }
+
+/// With the demo's sync locks on, a ripple that shortens the first clip is refused on release (the
+/// music bed under the cut is in the way), so the delta its drag previews is refused too, with the
+/// reason the release gives; a ripple that lengthens it is previewed as the release applies it.
+#[test]
+fn ripple_trim_delta_refuses_what_the_release_refuses() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let first = v1(&s)[0];
+    let clip = ClipId(first.0);
+    let frame = s.sequence_rate().frame_duration();
+    let shorter = Tick(-10 * frame.0);
+    let before = s.project.clone();
+    let refused = s.execute("timeline.trim", json!({"clip": first.0, "edge": "out", "mode": "ripple", "delta": shorter.0})).unwrap_err();
+    assert_eq!(*s.project, *before, "premise: the release refuses the ripple and changes nothing");
+    let shown = commands::trim_delta(&s, clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Ripple, shorter).expect_err("the drag shows the refusal");
+    assert_eq!(shown.to_string(), refused.to_string(), "with the reason the release gives");
+    let longer = Tick(10 * frame.0);
+    let shown = commands::trim_delta(&s, clip, filmcraft_edit::Edge::Out, filmcraft_edit::TrimMode::Ripple, longer).unwrap();
+    let r = s.execute("timeline.trim", json!({"clip": first.0, "edge": "out", "mode": "ripple", "delta": longer.0})).unwrap();
+    assert_eq!(r["delta"], json!(shown.0), "the preview and the ripple agree");
+}
