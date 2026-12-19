@@ -276,8 +276,9 @@ pub fn audio_segments(project: &Project, seq_id: ItemId) -> Vec<AudioSegment> {
                 xc.from = None;
                 xc.to = None;
                 h.json(&("transition", ti, &xc));
+                // the render plays both sides of a transition, switched off or not (`track_input_at`)
                 for side in [x.from, x.to] {
-                    match side.and_then(|id| tr.item(id)).filter(|i| i.enabled) {
+                    match side.and_then(|id| tr.item(id)) {
                         Some(it) => {
                             hash_item(&mut h, project, it, t, TrackKind::Audio, 0);
                             heard = true;
