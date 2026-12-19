@@ -136,7 +136,7 @@ pub struct DirectorySource {
 }
 
 impl DirectorySource {
-    /// The platform's standard font folders.
+    /// The platform's standard font folders and the Craft font store.
     pub fn system() -> Self {
         let mut dirs: Vec<PathBuf> = Vec::new();
         let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -165,8 +165,17 @@ impl DirectorySource {
                 dirs.push(h.join(".fonts"));
             }
         }
+        push_font_store(&mut dirs, &craft::font_catalog::FontEnv::from_process());
         Self { dirs }
     }
+}
+
+/// The Craft font store (fonts installed by Craft Font Manager or an app's "install missing
+/// font"): the shared catalog lists it, so the text engine has to scan it too, or a font picked
+/// from the catalog is drawn in the default face.
+fn push_font_store(dirs: &mut Vec<PathBuf>, env: &craft::font_catalog::FontEnv) {
+    let store = craft::font_catalog::font_store_dir(env).filter(|s| !dirs.contains(s));
+    dirs.extend(store);
 }
 
 fn walk(dir: &std::path::Path, depth: u32, out: &mut Vec<PathBuf>) {
@@ -882,6 +891,21 @@ mod tests {
         if let Some(expected) = expected {
             assert!(DirectorySource::system().dirs.contains(&expected), "{expected:?}");
         }
+    }
+
+    #[test]
+    fn craft_font_store_is_scanned() {
+        let store = std::env::temp_dir().join(format!("filmcraft-font-store-{}", std::process::id()));
+        std::fs::create_dir_all(&store).expect("temp dir");
+        std::fs::write(store.join("Store.ttf"), INTER_REGULAR).expect("write");
+        let env = craft::font_catalog::FontEnv { font_store: Some(store.clone()), ..Default::default() };
+        let mut dirs = vec![std::path::PathBuf::from("/usr/share/fonts")];
+        push_font_store(&mut dirs, &env);
+        push_font_store(&mut dirs, &env);
+        assert_eq!(dirs.iter().filter(|d| **d == store).count(), 1, "{dirs:?}");
+        let faces = DirectorySource { dirs }.faces();
+        let _ = std::fs::remove_dir_all(&store);
+        assert!(faces.iter().any(|f| f.family == "Inter" && matches!(&f.data, FaceData::File(p) if p.starts_with(&store))), "the font store's font is listed");
     }
 
     #[test]
