@@ -241,7 +241,7 @@ impl Tone {
         // `k·y` is `light(yv − down)`; subtracting the same expression where nothing is lifted
         // or lowered gives exactly 0, where `light(signal(y)) − y` leaves pow's rounding noise
         // (about 1e-4 of `y` on a GPU) in a channel that should stay at 0
-        let (k, base) = if yv > 1e-6 { (light((yv - down) / yv), light(yv - down)) } else { (1.0, y) };
+        let (k, base) = if yv > 1e-6 { (light((yv - down) / yv), light(yv - down)) } else { (1.0, y.max(0.0)) };
         let add = light(yv + up - down) - base;
         l.map(|q| {
             let o = q * k + add;
@@ -346,6 +346,15 @@ mod tests {
         let older = graded(&grade("contrast", -50.0, true), &[grey(0.0)]);
         let new = graded(&grade("contrast", -50.0, false), &[grey(0.0)]);
         assert!(older[0][0] > 50.0 / 255.0 && new[0][0] < 0.5 / 255.0, "older {older:?}, new {new:?}");
+    }
+
+    #[test]
+    fn faded_film_does_not_add_negative_luminance_to_the_black_lift() {
+        let tone = super::Tone::new(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5);
+        let black = tone.apply(grey(0.0));
+        let undershoot = tone.apply([-0.02, 0.0, 0.0]);
+        assert!((undershoot[1] - black[1]).abs() < 1e-5);
+        assert!(undershoot[0] < black[0]);
     }
 
     #[test]

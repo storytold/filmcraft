@@ -674,7 +674,7 @@ fn lumetri_tone(c0: vec3<f32>) -> vec3<f32> {
     }
     // `k * y` is `tone_light(yv - down)` (see `Tone::apply`: the same argument gives exactly 0)
     var k = 1.0;
-    var base = y;
+    var base = max(y, 0.0);
     if yv > 1e-6 {
         k = tone_light((yv - down) / yv);
         base = tone_light(yv - down);
