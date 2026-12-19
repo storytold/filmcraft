@@ -160,6 +160,23 @@ fn native_menu_gate_follows_text_focus() {
         "the ordinary and native Undo each restore one Timeline edit"
     );
     assert_eq!(d.polite_announcements("Undo 2 times"), 1, "ordinary and native Undo in the same frame produce one counted polite announcement");
+    assert_mixed_native_history_in_spanish(&mut d, &dispatch, &events);
+
+    d.ok("ui.set", json!({"tool": "Type"}));
+    d.frames(3);
+    let [x, y, width, height] = d.element("program.picture").expect("Program picture");
+    d.ok("ui.click", json!({"x": x + width * 0.3, "y": y + height * 0.2}));
+    d.frames(3);
+    assert!(d.has("program.textEdit"), "the canvas text editor is open");
+    let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
+    assert!(focus.as_array().unwrap().iter().any(|id| id == "program.textEdit"), "the canvas text editor has focus: {focus}");
+    assert!(matches!(choose_undo(), Event::Tap(_)), "Undo goes to the canvas text editor");
+}
+
+fn assert_mixed_native_history_in_spanish(d: &mut Driver, dispatch: &RefCell<Option<craft::menu::Dispatch>>, events: &RefCell<Vec<craft::menu::Event>>) {
+    use craft::keymap::{Key, Mods};
+    use craft::menu::{Chord, CommandRef, Event};
+
     d.frames(30);
     d.ok("ui.menu.invoke", json!({"id": "app.language.spanish"}));
     d.frames(2);
@@ -169,12 +186,12 @@ fn native_menu_gate_follows_text_focus() {
         let seq = d.app().session.active_sequence().unwrap();
         (seq.mark_in, seq.mark_out)
     };
-    let before_mixed = marks(&mut d);
+    let before_mixed = marks(d);
     d.exec("markers.markIn", json!({"seconds": 3.0}));
-    let first_edit = marks(&mut d);
+    let first_edit = marks(d);
     d.exec("markers.markOut", json!({"seconds": 4.0}));
     assert_ne!(first_edit.0, before_mixed.0, "the mixed control changes Mark In");
-    assert_ne!(marks(&mut d).1, first_edit.1, "the mixed control changes Mark Out");
+    assert_ne!(marks(d).1, first_edit.1, "the mixed control changes Mark Out");
 
     let redo_chord = Chord::new(Mods { shift: true, ..Mods::CMD }, Key::Z);
     let redo_event = dispatch.borrow().as_ref().unwrap().chosen(&CommandRef::new("edit.redo"), Some(&redo_chord), false, false, Mods::default(), None);
@@ -192,7 +209,7 @@ fn native_menu_gate_follows_text_focus() {
         assert_eq!(response["ok"], true);
         assert!(response["result"]["undone"].as_str().is_some());
     }
-    assert_eq!(marks(&mut d), first_edit, "two Undos and one native Redo leave only the first edit");
+    assert_eq!(marks(d), first_edit, "two Undos and one native Redo leave only the first edit");
     d.frames(2);
     let expected = "Se completaron las acciones de deshacer y rehacer. Deshacer: 2. Rehacer: 1.";
     assert_eq!(d.polite_announcements(expected), 1, "the Spanish Status reports the two Undo and one Redo results once");
@@ -200,16 +217,6 @@ fn native_menu_gate_follows_text_focus() {
         assert_eq!(d.polite_announcements(unexpected), 0, "the mixed batch must not also announce {unexpected:?}");
     }
     d.ok("ui.menu.invoke", json!({"id": "app.language.english"}));
-
-    d.ok("ui.set", json!({"tool": "Type"}));
-    d.frames(3);
-    let [x, y, width, height] = d.element("program.picture").expect("Program picture");
-    d.ok("ui.click", json!({"x": x + width * 0.3, "y": y + height * 0.2}));
-    d.frames(3);
-    assert!(d.has("program.textEdit"), "the canvas text editor is open");
-    let focus = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
-    assert!(focus.as_array().unwrap().iter().any(|id| id == "program.textEdit"), "the canvas text editor has focus: {focus}");
-    assert!(matches!(choose_undo(), Event::Tap(_)), "Undo goes to the canvas text editor");
 }
 
 #[test]
