@@ -56,6 +56,7 @@ mod tests {
             hint_color: None,
             par: (1, 1),
             reorder: 0,
+            h264_poc_type: (codec == NalCodec::H264).then_some(0),
         }
     }
 
