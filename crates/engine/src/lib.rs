@@ -1207,6 +1207,11 @@ impl Session {
         if self.exec_depth == 0 {
             source_monitor::track_history(self);
         }
+        // A captured layer group can only survive a temporary blank clip selection.
+        // This also covers edits that select a clip while committing their own EditorState.
+        if r.is_ok() && !self.state.selection.is_empty() {
+            self.graphic_layer_selection_restore = None;
+        }
         // source graphics: an edited instance updates the shared layers and the other instances;
         // the clip the command names identifies that instance
         if r.is_ok() && journal && (id.starts_with("graphics.") || id == "presets.applyEffect") && !self.project.source_graphics.is_empty() {

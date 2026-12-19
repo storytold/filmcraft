@@ -1128,6 +1128,25 @@ fn graphic_layer_selection_restores_only_after_the_same_owner_is_reselected() {
 }
 
 #[test]
+fn creating_and_deleting_a_graphic_discards_another_graphics_pending_layers() {
+    let mut s = demo();
+    let first = three_shapes(&mut s);
+    s.execute("graphics.selectLayer", json!({"clip": first, "layers": [0, 2]})).unwrap();
+    s.execute("timeline.select", json!({"clips": []})).unwrap();
+    assert!(s.graphic_layer_selection_restore.is_some(), "a temporary blank selection retains the group");
+
+    let time = Tick::from_seconds_f64(20.0);
+    let other = s.execute("graphics.newShape", json!({"shape": "rectangle", "position": [300, 900], "time": time.0})).unwrap()["clip"].as_u64().unwrap();
+    assert_eq!(s.state.selection, [ClipId(other)]);
+    assert!(s.graphic_layer_selection_restore.is_none(), "creating a new selected graphic discards the first group's snapshot");
+
+    s.execute("edit.clear", json!({})).unwrap();
+    assert!(s.state.selection.is_empty());
+    s.execute("timeline.select", json!({"clips": [first]})).unwrap();
+    assert!(s.state.graphic_layers.is_empty(), "reselecting the first graphic does not resurrect the discarded group");
+}
+
+#[test]
 fn gap_selection_preserves_graphic_restore_but_replacing_with_a_clip_discards_it() {
     let mut s = demo();
     let graphic = three_shapes(&mut s);
