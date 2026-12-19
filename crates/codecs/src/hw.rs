@@ -53,8 +53,9 @@ pub struct HwStats {
     pub frames: u64,
     /// Hardware decoders created (one per decoder instance; a seek reuses it).
     pub sessions: u64,
-    /// Streams a hardware factory handed to the software decoder (unsupported profile, size,
-    /// chroma format or bit depth, no hardware, or the switch is Off).
+    /// Streams handed to the software decoder without hardware decoding (a factory declined
+    /// them: unsupported profile, size, chroma format or bit depth, no hardware, or the
+    /// switch is Off; or a lazily started session declined at its first key frame).
     pub declined: u64,
     /// Hardware decoders that failed mid-stream and continued in software.
     pub fallbacks: u64,
@@ -254,6 +255,16 @@ impl StreamInfo {
         }
     }
 
+    /// Fill a frame-coded stream's missing format metadata from a key frame (a WebM without
+    /// `CodecPrivate`). Returns whether `sample` was such a key frame; NAL streams always return
+    /// `false`.
+    pub fn absorb_keyframe(&mut self, sample: &[u8]) -> bool {
+        match self {
+            Self::Nal(_) => false,
+            Self::Frame(i) => i.absorb_keyframe(sample),
+        }
+    }
+
     /// Whether `sample` carries parameters different from the ones the hardware decoder was set up
     /// with (parameter sets, a sequence header, a key frame of another format).
     pub fn parameters_changed(&self, sample: &[u8]) -> bool {
@@ -282,6 +293,9 @@ impl StreamInfo {
     pub fn is_disposable(&self, sample: &[u8]) -> bool {
         match self {
             Self::Nal(i) => i.is_disposable(sample),
+            // A VP8 frame's disposability depends on the decoder's reference and entropy state
+            // (`craft_video::vp8::Decoder::is_disposable`): never claim it from the sample alone.
+            // Following up with a stateful check is a separate change; VP9 / AV1 have none.
             Self::Frame(_) => false,
         }
     }

@@ -8,7 +8,7 @@
 
 FilmCraft is pure Rust and the workspace sets `unsafe_code = "forbid"`. Every codec has a
 clean-room software decoder, and those remain the reference. But decoding 4K H.264 / HEVC in
-software costs 85–120 ms of CPU per frame on an M4 Pro, so 4K playback drops frames under load,
+software costs 85â€“120 ms of CPU per frame on an M4 Pro, so 4K playback drops frames under load,
 while every current computer has a hardware video decoder the operating system exposes
 (VideoToolbox on macOS; Media Foundation / D3D11 on Windows and VA-API on Linux later).
 
@@ -36,7 +36,7 @@ Containment rules:
    a second codec-configuration member of an existing union).
 2. Every `unsafe` block has a `// SAFETY:` comment saying why it is sound.
 3. The public API is safe: no `pub unsafe fn`, no raw pointers or FFI types in public signatures;
-   failures are `Result`s. The crate keeps the never-crash `deny(clippy::unwrap_used, …)`
+   failures are `Result`s. The crate keeps the never-crash `deny(clippy::unwrap_used, â€¦)`
    attribute of every clean crate.
 4. No panic crosses the FFI boundary. This applies to VideoToolbox's decoder and encoder output
    callbacks, NVDEC's parser callbacks, and VA-API's error-message callback; their current unwind
@@ -72,6 +72,8 @@ remain in effect; implementation differences are not exceptions to those rules.
 | 64-bit Linux | [`nvdec::cuvid`](../../crates/platform/src/nvdec/cuvid.rs) | NVDEC driver calls, parser callbacks and CUDA readback, using `nvenc::device`. |
 | 64-bit Linux | [`nvdec::vulkan`](../../crates/platform/src/nvdec/vulkan.rs) | Match CUDA and Vulkan devices, share a decoder transfer buffer, and synchronize ownership before handing textures to the compositor. |
 | Linux | [`vaapi::va`](../../crates/platform/src/vaapi/va.rs) | libva/libva-drm loading, displays, decoding, surface readback and logging. |
+| 64-bit Linux | [`nvenc::gpu`](../../crates/platform/src/nvenc/gpu.rs) | Vulkan device creation with external memory and semaphores, and CUDA import of the exported buffer for NVENC's GPU input. |
+| Linux | [`driver_order`](../../crates/platform/src/driver_order.rs) | Loads `libcuda.so.1` and calls `cuInit` once per process, after the VA-API driver, so NVIDIA's two drivers never start at the same time. |
 | macOS | [`display_color::tag_windows_srgb`](../../crates/platform/src/display_color.rs) (function only) | Tags each window's Metal layer with its colour space (#2115); a non-media window-system call, like `cursor`. |
 
 The media allowances are on module declarations in
@@ -137,11 +139,13 @@ Registering a hardware decoder never makes a file undecodable, and never changes
 the rounding a format leaves to its decoders, which reaches an export only when that export asks
 for it ([addendum](#addendum-2026-12-14-formats-that-leave-rounding-to-the-decoder)):
 
-- The factory declines (the software decoder is used) when Settings ▸ Playback ▸ Hardware
+- The factory declines (the software decoder is used) when Settings â–¸ Playback â–¸ Hardware
   decoding is Off, for formats the hardware path does not take (field-coded H.264, bit depths
   other than 8 / 10, 4:4:4, mismatched luma / chroma depth), and when the OS cannot create a
   hardware session for the stream (hardware decoding is *required*, so the OS's own software
-  decoder is never used instead of ours). On Windows that means the decoder MFT must be
+  decoder is never used instead of ours). VideoToolbox VP9 is the exception: its session is
+  made at the first key frame (see the addendum below), so a session VideoToolbox rejects is
+  reported by that first decode and falls back there, rather than being declined up front. On Windows that means the decoder MFT must be
   Direct3D-aware, the GPU's DXVA decoder must list the stream, and every picture must come back as
   a Direct3D 11 texture: Microsoft's decoder MFTs quietly decode in software when DXVA is not
   available, and a system-memory picture is treated as a failure.
@@ -159,7 +163,7 @@ for it ([addendum](#addendum-2026-12-14-formats-that-leave-rounding-to-the-decod
 
 ## Consequences
 
-- 4K H.264 / HEVC decode costs ~4 ms of CPU per frame instead of 85–120 ms
+- 4K H.264 / HEVC decode costs ~4 ms of CPU per frame instead of 85â€“120 ms
   ([performance.md](../performance.md)).
 - Better patent posture for the most encumbered formats: H.264 / HEVC decoding is done by the
   operating system, which carries the licences, wherever hardware decoding is used.
@@ -285,6 +289,44 @@ above hold:
   BT.2020 PQ / HLG) is declined before a session opens, and on a machine with both, H.264 and
   H.265 go to NVENC.
 
+## Addendum (2026-11-19): Intel Quick Sync Video encoding on Windows
+
+Intel Quick Sync Video (QSV) hardware encoding for H.264, H.265 (HEVC Main / Main 10), and AV1
+(Main / Main 10) is implemented in `qsv/` under the same containment rules:
+
+- **Unsafe allowances:** Only the two private sub-modules [`qsv::device`](../../crates/platform/src/qsv/device.rs)
+  and [`qsv::session`](../../crates/platform/src/qsv/session.rs) carry `#![allow(unsafe_code)]`. They
+  encapsulate DXGI Intel adapter discovery (`vendor_id == 0x8086`), Direct3D 11 device creation
+  with `IMFDXGIDeviceManager`, and Media Foundation hardware encoder transforms (`IMFTransform`,
+  `ICodecAPI`, and `IMFMediaEventGenerator`). [`qsv::export`](../../crates/platform/src/qsv/export.rs)
+  and [`qsv`](../../crates/platform/src/qsv/mod.rs) remain safe code with `unsafe_code = "deny"`.
+- **No callbacks into Rust:** Asynchronous hardware MFTs are unlocked via `MF_TRANSFORM_ASYNC_UNLOCK`
+  and driven synchronously through `IMFMediaEventGenerator::GetEvent` / `ProcessInput` /
+  `ProcessOutput`. No Rust function pointers or callbacks are registered with COM or the driver.
+- **Public API:** `filmcraft_platform::qsv` exposes only safe Rust types (`Codec`, `Profile`,
+  `IntelAdapterInfo`, `probe_adapter`, availability probes, and `export::factory`); COM interfaces
+  and `GUID`s stay module-private (`pub(crate)`).
+- **Platform compilation & opt-in:** On Windows `register()` checks for an Intel adapter and
+  probes 640Ã—360 sessions on background probe threads. H.264 requires `HardwareEncoding::Auto`;
+  unsupported configurations decline cleanly. Non-Windows builds compile without `windows` COM/MF
+  dependencies (`probe_adapter` inspects Linux DRM sysfs, while `QsvSession` returns an error until a
+  VA-API encode backend exists).
+
+## Addendum (2026-12-07): VideoToolbox VP9 / AV1 decoding
+
+`videotoolbox` also decodes VP9 and AV1 from `vpcC` / `av1C` sample entries. Two points of the
+decision above need saying for these frame codecs:
+
+- **The session is made from the first sample when the entry may be provisional.** A WebM may
+  omit `CodecPrivate`, leaving Profile 0 / 8-bit / BT.709 defaults in the sample entry for a
+  Profile 2 / 10-bit / BT.2020 stream. For VP9 the session is therefore created on the first
+  sample, whose key frame header is authoritative (profile, size, bit depth, chroma format, colour
+  and full range), and the `vpcC` handed to CoreMedia is the container's record with that picture
+  format and range filled in. NAL and AV1 streams keep the eager session from `avcC` / `hvcC` / `av1C`.
+- **Shown pictures of both codecs come out in presentation order**, so the reorder buffer adds no
+  depth of its own beyond VideoToolbox's: it only holds a picture back while an earlier access
+  unit is still in flight. H.264 / HEVC keep the reorder depth their SPS declares.
+
 ## Addendum (2026-12-14): formats that leave rounding to the decoder
 
 The fallback guarantee was written for H.264 and HEVC. Their specifications define the decoded
@@ -328,7 +370,7 @@ be registered, under these rules.
 - **The tolerance is still tested on real hardware.** The routing test does not replace the
   decoder's parity test, which decodes with the OS decoder and enforces the codec's figure wherever
   the hardware exists.
-- **Off still means ours.** With Settings ▸ Playback ▸ Hardware decoding Off, every new decoder is
+- **Off still means ours.** With Settings â–¸ Playback â–¸ Hardware decoding Off, every new decoder is
   the software decoder, as before. A decoder that already exists keeps running, so a source that is
   open picks the change up when it is reopened (`filmcraft_codecs::hw::set_hardware_decoding`).
 
