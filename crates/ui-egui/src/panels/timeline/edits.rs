@@ -34,7 +34,7 @@ pub(crate) fn apply(app: &mut FilmcraftApp, ctx: &egui::Context, edits: Vec<Time
 
 fn apply_one(app: &mut FilmcraftApp, ctx: &egui::Context, edit: &TimelineEdit) {
     match edit {
-        TimelineEdit::Clip(event) => clip(app, event),
+        TimelineEdit::Clip(event) => clip(app, ctx, event),
         TimelineEdit::Playhead(event) => playhead(app, event),
         TimelineEdit::WorkArea(event) => work_area(app, event),
         TimelineEdit::MarkerSpan(event) => {
@@ -166,7 +166,7 @@ fn split_captions(seq: Option<&Sequence>, ids: impl IntoIterator<Item = u64>) ->
     ids.into_iter().partition(|id| !seq.is_some_and(|s| is_caption(s, *id)))
 }
 
-fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
+fn clip(app: &mut FilmcraftApp, ctx: &egui::Context, event: &EditEvent<ClipEdit>) {
     match event {
         // a running drag is previewed, not applied
         EditEvent::Begin { .. } | EditEvent::Update { .. } | EditEvent::Cancel { .. } => {
@@ -257,8 +257,13 @@ fn clip(app: &mut FilmcraftApp, event: &EditEvent<ClipEdit>) {
             match (caption, *all_tracks) {
                 (true, true) => exec(app, "captions.split", json!({"time": at.0})),
                 (true, false) => exec(app, "captions.split", json!({"caption": clip.0, "time": at.0})),
-                (false, true) => exec(app, "timeline.razor", json!({"time": at.0})),
-                (false, false) => exec(app, "timeline.razor", json!({"time": at.0, "clip": clip.0})),
+                (false, all) => {
+                    let params = if all { json!({"time": at.0}) } else { json!({"time": at.0, "clip": clip.0}) };
+                    match app.session.execute("timeline.razor", params) {
+                        Ok(reply) => crate::menus::announce_split(ctx, "timeline.razor", &reply),
+                        Err(error) => app.ui.status = error.to_string(),
+                    }
+                }
             }
         }
         ClipEdit::Select { clips, add, .. } => {

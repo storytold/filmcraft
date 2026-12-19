@@ -1394,7 +1394,7 @@ fn route_command(
     }
     let save_path = params.get("path").and_then(Value::as_str).map(str::to_string);
     let unlink_from = (menu && id == "clip.link" && params.get("clips").is_none() && params.get("clip").is_none()).then(|| selected_links(app));
-    let r = execute_engine(app, id, params).map_err(|e| e.to_string());
+    let r = execute_engine(app, id, params).inspect(|reply| announce_split(ctx, id, reply)).map_err(|e| e.to_string());
     if let (Some(before), Ok(v)) = (unlink_from, &r)
         && v["linked"] == json!(false)
     {
@@ -1428,6 +1428,17 @@ fn route_command(
         put_clip_names_on_system_clipboard(app, ctx);
     }
     r
+}
+
+/// Announce the actual result once per command, including a no-op at a clip boundary.
+pub(crate) fn announce_split(ctx: &egui::Context, id: &str, reply: &Value) {
+    if !matches!(id, "sequence.addEdit" | "sequence.addEditAllTracks" | "timeline.razor") {
+        return;
+    }
+    if let Some(cuts) = reply.get("cuts").and_then(Value::as_u64) {
+        let message = if cuts > 0 { tl!("Split made") } else { tl!("Nothing split") };
+        craft::ui::contract::announce(ctx, message, craft::ui::contract::Politeness::Polite);
+    }
 }
 
 // Keep the write outcome for apply_language, which runs when the in-memory preference takes
