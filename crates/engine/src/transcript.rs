@@ -795,6 +795,13 @@ fn transcribe_range(
             let needed = additional_transcription_need(audio.len() as u64, &w.model);
             let resident_audio = (audio.len() as u64).saturating_mul(4);
             let remaining = needed.saturating_sub(resident_audio);
+            if let Some(available) = available_memory_with(w.memory_probe, w.reserved_bytes)
+                && remaining > available
+            {
+                drop(audio);
+                let transcript = transcribe_in_parts(w, part, t, opts, stop, progress)?;
+                return Ok((transcript, Tick::ZERO));
+            }
             let mut last_sample = web_time::Instant::now();
             let mut shortage = None;
             let mut monitor = |fraction: f32, what: &str| {
@@ -844,6 +851,7 @@ fn transcribe_in_parts(
         None => (Transcript::default(), 0, String::new()),
     };
     let mut completed_saved = start > 0;
+    let mut checkpoint_writable = true;
     let max_part = work.part_seconds.saturating_mul(rate).max(1);
     let fraction = |samples: f64| (samples / total.max(1) as f64) as f32;
     while start < total {
@@ -852,9 +860,15 @@ fn transcribe_in_parts(
         let span = if let Some(available) = available_memory_with(w.memory_probe, w.reserved_bytes) {
             let fitted_seconds = part_seconds_that_fit(available, &w.model, max_span.div_ceil(rate));
             if fitted_seconds == 0 {
-                return Err(RangeError::Memory(memory_shortage_message(available, additional_transcription_need(rate, &w.model), completed_saved)));
+                let exact_need = additional_transcription_need(max_span, &w.model);
+                if max_span < rate && exact_need <= available {
+                    max_span
+                } else {
+                    return Err(RangeError::Memory(memory_shortage_message(available, exact_need, completed_saved)));
+                }
+            } else {
+                max_span.min(fitted_seconds.saturating_mul(rate))
             }
-            max_span.min(fitted_seconds.saturating_mul(rate))
         } else {
             max_span
         };
@@ -876,6 +890,11 @@ fn transcribe_in_parts(
         let peak = additional_transcription_need(piece.len() as u64, &w.model);
         let already_resident = (piece.len() as u64).saturating_mul(4);
         let remaining = peak.saturating_sub(already_resident);
+        if let Some(available) = available_memory_with(w.memory_probe, w.reserved_bytes)
+            && remaining > available
+        {
+            return Err(RangeError::Memory(memory_shortage_message(available, remaining, completed_saved)));
+        }
         let mut last_sample = web_time::Instant::now();
         let mut shortage = None;
         let mut part_progress = |f: f32, what: &str| {
@@ -905,10 +924,13 @@ fn transcribe_in_parts(
         let end = start.saturating_add(consumed).min(total);
         let mut shifted = Transcript::default();
         merge_part(&mut shifted, transcript, absolute_start);
-        if let Some(store) = store {
+        if checkpoint_writable && let Some(store) = store {
             match store.save_part(total, &language, start, end, &shifted) {
                 Ok(()) => completed_saved = true,
-                Err(error) => log::warn!("transcript.generate: cannot save part for resuming: {error}"),
+                Err(error) => {
+                    checkpoint_writable = false;
+                    log::warn!("transcript.generate: cannot save part for resuming; later parts will not be checkpointed: {error}");
+                }
             }
         }
         merge_part(&mut all, shifted, 0);

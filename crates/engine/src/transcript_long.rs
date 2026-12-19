@@ -96,8 +96,8 @@ pub fn need_bytes(samples: u64, model: &str) -> u64 {
 }
 
 /// The recommendation for a recording of `samples` (speech rate), checked in this order:
-/// 1. `short`: under 20 minutes → one pass, without asking;
-/// 2. `resume`: an unfinished run left parts → in parts (it continues);
+/// 1. `resume`: an unfinished run left parts → in parts (it continues);
+/// 2. `short`: under 20 minutes → one pass, without asking;
 /// 3. `memory`: the one-pass estimate exceeds current available memory → in parts;
 /// 4. `fits`: it fits current available memory and is under an hour → one pass;
 /// 5. `long`: otherwise (an hour or more, or the memory is unknown) → in parts.
@@ -108,10 +108,10 @@ pub fn plan(samples: u64, model: &str, available: Option<u64>, resumed_samples: 
     let seconds = samples / RATE;
     let part_seconds = part_seconds(samples, model, available, requested_part_seconds);
     let parts = samples.div_ceil(part_seconds.saturating_mul(RATE).max(1));
-    let (recommended, reason) = if seconds < ASK_FROM_SECONDS {
-        (Mode::Whole, "short")
-    } else if resume.is_some() {
+    let (recommended, reason) = if resume.is_some() {
         (Mode::Segmented, "resume")
+    } else if seconds < ASK_FROM_SECONDS {
+        (Mode::Whole, "short")
     } else if available.is_some_and(|a| need > a) {
         (Mode::Segmented, "memory")
     } else if available.is_some() && seconds < LONG_SECONDS {
@@ -149,12 +149,12 @@ pub fn part_seconds(samples: u64, model: &str, available: Option<u64>, requested
             high = mid - 1;
         }
     }
-    if low == duration && !samples.is_multiple_of(RATE) && need_bytes(samples, model) <= available {
+    if rounded_duration <= max_seconds && need_bytes(samples, model) <= available {
         // `partSeconds` is whole seconds. Round up the final sub-second so the reader does not
         // make a second, nearly empty part at the end of a clip.
         return rounded_duration;
     }
-    low.max(1).min(duration)
+    low.max(1).min(max_seconds).min(duration)
 }
 
 /// Where a part ends: the quietest 100 ms of `audio` (one part's samples) within its last
@@ -303,7 +303,17 @@ impl Store {
     /// Samples already transcribed for a recording of `total` samples (none for another length).
     pub fn done_samples(&self, total: u64) -> Option<u64> {
         let m = self.manifest()?;
-        (m.total_samples == total).then(|| m.parts.last().map_or(0, |p| p.end)).filter(|&d| d > 0)
+        if m.total_samples != total || m.parts.is_empty() {
+            return None;
+        }
+        let mut next = 0;
+        for part in &m.parts {
+            if part.start != next || part.end <= part.start {
+                return None;
+            }
+            next = part.end;
+        }
+        (next > 0).then_some(next)
     }
 
     /// The finished parts of a run over `total` samples, merged; `None` when there are none or they
@@ -418,6 +428,27 @@ mod tests {
     }
 
     #[test]
+    fn requested_part_limit_is_not_exceeded_by_final_fraction_rounding() {
+        let samples = 600 * RATE + RATE / 2;
+        let planned = part_seconds(samples, "whisper-small", Some(need_bytes(samples, "whisper-small")), 600);
+        assert!(planned <= 600, "requested maximum was exceeded: {planned}");
+    }
+
+    #[test]
+    fn a_fitting_fractional_recording_keeps_one_rounded_part() {
+        let samples = 3_600 * RATE + RATE / 2;
+        let planned = plan(samples, "whisper-small", Some(need_bytes(3_601 * RATE, "whisper-small")), None, 0);
+        assert_eq!(planned.part_seconds, 3_601);
+        assert_eq!(planned.parts, 1);
+    }
+
+    #[test]
+    fn a_resumed_short_recording_uses_its_saved_parts() {
+        let planned = plan(10 * MIN, "whisper-small", Some(16_000_000_000), Some(5 * MIN), 0);
+        assert_eq!((planned.recommended, planned.reason), (Mode::Segmented, "resume"));
+    }
+
+    #[test]
     fn auto_part_rounds_up_a_subsecond_final_remainder() {
         let samples = 1_189 * RATE + RATE / 3;
         let available = need_bytes(samples, "whisper-small");
@@ -475,6 +506,17 @@ mod tests {
         assert_eq!(texts, [("하나".to_string(), Tick::from_seconds_f64(1.0)), ("둘".to_string(), Tick::from_seconds_f64(601.0))]);
         store.remove();
         assert!(store.load(total).is_none());
+    }
+
+    #[test]
+    fn a_gapped_manifest_does_not_claim_resumable_progress() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().join("k"));
+        let total = 30 * MIN;
+        store.save_part(total, "ko", 0, 10 * MIN, &Transcript::default()).unwrap();
+        store.save_part(total, "ko", 20 * MIN, 30 * MIN, &Transcript::default()).unwrap();
+        assert!(store.load(total).is_none(), "the gap is rejected by load");
+        assert_eq!(store.done_samples(total), None, "progress must agree with load");
     }
 
     #[test]

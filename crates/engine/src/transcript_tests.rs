@@ -692,7 +692,7 @@ fn generate_rechecks_available_memory_and_shortens_later_parts() {
     static PROBE_CALLS: AtomicUsize = AtomicUsize::new(0);
     fn changing_probe() -> Option<u64> {
         let call = PROBE_CALLS.fetch_add(1, Ordering::SeqCst);
-        Some(if call < 2 { 8_000_000_000 } else { 100_000_000 })
+        Some(if call < 3 { 8_000_000_000 } else { 100_000_000 })
     }
 
     PROBE_CALLS.store(0, Ordering::SeqCst);
@@ -756,6 +756,131 @@ fn generate_stops_with_a_memory_message_when_available_memory_drops_mid_part() {
     assert!(!s.project.transcripts.contains_key(&ItemId(item)), "an incomplete transcript must not be applied");
     let resume = s.execute("transcript.plan", json!({"items": [item], "partSeconds": 600})).unwrap()["resume"].clone();
     assert!(resume["doneSeconds"].as_f64().unwrap_or(0.0) > 0.0, "completed segments remain resumable: {resume}");
+    crate::transcript_long::TEST_ROOT.with(|root| *root.borrow_mut() = None);
+}
+
+#[test]
+fn generate_accepts_a_subsecond_last_part_when_its_exact_estimate_fits() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static PROBE_CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn probe() -> Option<u64> {
+        PROBE_CALLS.fetch_add(1, Ordering::SeqCst);
+        Some(crate::transcript_long::need_bytes(8_000, "whisper-small").saturating_sub(crate::transcript_long::need_bytes(0, "whisper-small")))
+    }
+    PROBE_CALLS.store(0, Ordering::SeqCst);
+    let (mut s, _, _) = session();
+    let item = s.execute("file.newBarsAndTone", json!({"seconds": 0.5})).unwrap()["item"].as_u64().unwrap();
+    s.prefs.memory.ram_reserved_gb = 0;
+    s.memory_probe = Some(probe);
+    let recognizer = Arc::new(CountingTranscriber { calls: Default::default(), fail_at: None });
+    s.transcriber = Some(recognizer.clone());
+
+    let result = s.execute("transcript.generate", json!({"items": [item], "model": "whisper-small", "mode": "segmented", "partSeconds": 600}));
+
+    assert!(result.is_ok(), "the exact final span fits: {result:?}");
+    assert_eq!(recognizer.calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn generate_rechecks_memory_after_reading_segmented_audio_before_recognition() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static PROBE_CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn dropping_probe() -> Option<u64> {
+        let call = PROBE_CALLS.fetch_add(1, Ordering::SeqCst);
+        Some(if call < 2 { 8_000_000_000 } else { 0 })
+    }
+    PROBE_CALLS.store(0, Ordering::SeqCst);
+    let (mut s, _, _) = session();
+    let item = s.execute("file.newBarsAndTone", json!({"seconds": 30.0})).unwrap()["item"].as_u64().unwrap();
+    s.prefs.memory.ram_reserved_gb = 0;
+    s.memory_probe = Some(dropping_probe);
+    let recognizer = Arc::new(CountingTranscriber { calls: Default::default(), fail_at: None });
+    s.transcriber = Some(recognizer.clone());
+
+    let result = s.execute("transcript.generate", json!({"items": [item], "model": "whisper-small", "mode": "segmented", "partSeconds": 600}));
+
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("Available memory"), "{error}");
+    assert_eq!(recognizer.calls.load(Ordering::SeqCst), 0, "recognition must not start after the post-read check fails");
+}
+
+#[test]
+fn generate_rechecks_memory_after_reading_whole_audio_before_recognition() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static PROBE_CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn dropping_probe() -> Option<u64> {
+        let call = PROBE_CALLS.fetch_add(1, Ordering::SeqCst);
+        Some(if call < 2 { 8_000_000_000 } else { 0 })
+    }
+    PROBE_CALLS.store(0, Ordering::SeqCst);
+    let (mut s, _, _) = session();
+    let item = s.execute("file.newBarsAndTone", json!({"seconds": 30.0})).unwrap()["item"].as_u64().unwrap();
+    s.prefs.memory.ram_reserved_gb = 0;
+    s.memory_probe = Some(dropping_probe);
+    let recognizer = Arc::new(CountingTranscriber { calls: Default::default(), fail_at: None });
+    s.transcriber = Some(recognizer.clone());
+
+    let result = s.execute("transcript.generate", json!({"items": [item], "model": "whisper-small", "mode": "whole"}));
+
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("Available memory"), "{error}");
+    assert_eq!(recognizer.calls.load(Ordering::SeqCst), 0, "recognition must not start after the post-read check fails");
+}
+
+#[test]
+fn generate_stops_checkpointing_after_the_first_save_failure() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static PROBE_CALLS: AtomicUsize = AtomicUsize::new(0);
+    fn probe() -> Option<u64> {
+        let call = PROBE_CALLS.fetch_add(1, Ordering::SeqCst);
+        Some(if call < 7 { 8_000_000_000 } else { 0 })
+    }
+    struct FailingSaveTranscriber {
+        calls: AtomicUsize,
+        root: std::path::PathBuf,
+    }
+    impl craft_asr::transcribe::Transcriber for FailingSaveTranscriber {
+        fn id(&self) -> String {
+            "checkpoint-save-failure".into()
+        }
+        fn transcribe(
+            &self,
+            _: &[f32],
+            _: &craft_asr::transcribe::Options,
+            progress: craft_asr::transcribe::ProgressFn<'_>,
+        ) -> Result<craft_asr::transcribe::Transcript, craft_asr::transcribe::SpeechError> {
+            match self.calls.fetch_add(1, Ordering::SeqCst) {
+                1 => {
+                    let key = std::fs::read_dir(&self.root).unwrap().next().unwrap().unwrap().path();
+                    std::fs::create_dir(key.join("part-0002.json")).unwrap();
+                }
+                2 => {
+                    let key = std::fs::read_dir(&self.root).unwrap().next().unwrap().unwrap().path();
+                    std::fs::remove_dir_all(key.join("part-0002.json")).unwrap();
+                }
+                _ => {}
+            }
+            let _ = progress(1.0, "test");
+            Ok(craft_asr::transcribe::Transcript::default())
+        }
+    }
+
+    PROBE_CALLS.store(0, Ordering::SeqCst);
+    let dir = tempfile::tempdir().unwrap();
+    crate::transcript_long::TEST_ROOT.with(|root| *root.borrow_mut() = Some(dir.path().to_path_buf()));
+    let (mut s, _, _) = session();
+    let item = s.execute("file.newBarsAndTone", json!({"seconds": 2400.0})).unwrap()["item"].as_u64().unwrap();
+    s.prefs.memory.ram_reserved_gb = 0;
+    s.memory_probe = Some(probe);
+    s.transcriber = Some(Arc::new(FailingSaveTranscriber { calls: AtomicUsize::new(0), root: dir.path().to_path_buf() }));
+
+    let result = s.execute("transcript.generate", json!({"items": [item], "model": "whisper-small", "mode": "segmented", "partSeconds": 600}));
+
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("Completed segments were saved for resume"), "{error}");
+    let resume = s.execute("transcript.plan", json!({"items": [item], "partSeconds": 600})).unwrap()["resume"].clone();
+    let done = resume["doneSeconds"].as_f64().unwrap_or(0.0);
+    assert!(done > 0.0 && done <= 600.0, "only the saved prefix should remain resumable: {resume}");
     crate::transcript_long::TEST_ROOT.with(|root| *root.borrow_mut() = None);
 }
 
