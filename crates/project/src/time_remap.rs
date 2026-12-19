@@ -13,7 +13,31 @@
 
 use filmcraft_time::Tick;
 
+use crate::effect::EffectInstance;
 use crate::keyframe::{Interpolation, Keyframe, Param};
+
+/// Time Remapping `e` with its speed keyframes `by` later in the media: the copy a linked sound
+/// follows when it plays `by` of media ahead of its picture (a split edit, or a slipped sound), so
+/// the two change speed at the same moment.
+pub fn shifted(e: &EffectInstance, by: Tick) -> EffectInstance {
+    let mut e = e.clone();
+    if let Some(p) = e.param_mut("speed") {
+        for k in &mut p.keyframes {
+            k.time += by;
+        }
+    }
+    e
+}
+
+/// Whether Time Remapping `a` is `b`, its speed keyframes all moved by one offset ([`shifted`]).
+pub fn same_curve(a: &EffectInstance, b: &EffectInstance) -> bool {
+    let first = |e: &EffectInstance| e.param("speed").and_then(|p| p.keyframes.first()).map(|k| k.time);
+    let by = match (first(a), first(b)) {
+        (Some(x), Some(y)) => x - y,
+        _ => Tick::ZERO,
+    };
+    *a == shifted(b, by)
+}
 
 /// Slowest Time Remapping speed, in percent. Lower values (and zero or negative ones, which would
 /// stop or reverse the clip) play at this speed.
@@ -162,6 +186,24 @@ impl TimeMap {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shifted_curve_is_the_same_curve() {
+        let mut e = crate::effect::find_effect("time_remap").unwrap().instance();
+        let p = e.param_mut("speed").unwrap();
+        p.put_keyframe(Tick(10), ParamValue::Float(100.0));
+        p.put_keyframe(Tick(50), ParamValue::Float(300.0));
+        let moved = shifted(&e, Tick(7));
+        assert_eq!(moved.param("speed").unwrap().keyframes.iter().map(|k| k.time).collect::<Vec<_>>(), [Tick(17), Tick(57)]);
+        assert!(same_curve(&moved, &e) && same_curve(&e, &moved) && same_curve(&e, &e));
+        // another value, or keys moved apart, is another curve
+        let mut other = moved.clone();
+        other.param_mut("speed").unwrap().keyframes[1].time = Tick(58);
+        assert!(!same_curve(&other, &e));
+        other.param_mut("speed").unwrap().keyframes[1].time = Tick(57);
+        other.param_mut("speed").unwrap().keyframes[1].value = ParamValue::Float(301.0);
+        assert!(!same_curve(&other, &e));
+    }
     use crate::keyframe::ParamValue;
 
     const S: i64 = filmcraft_time::TICKS_PER_SECOND;

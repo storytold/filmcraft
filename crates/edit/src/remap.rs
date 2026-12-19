@@ -12,9 +12,13 @@
 //!
 //! **Sound.** By default only the picture is remapped, as in Premiere, and the sound keeps its own
 //! speed. With Remap Audio turned on, the clip's linked sound from the same source follows: a
-//! keyframed curve is copied onto it (its keyframes sit at media times, which the picture and the
-//! sound of one source share, so the two stay in sync), a static speed becomes its speed, and it is
-//! retimed the same way. It plays varispeed, its pitch rising and falling with the speed. Turned off
+//! keyframed curve is copied onto it, a static speed becomes its speed, and it is retimed the same
+//! way. It plays varispeed, its pitch rising and falling with the speed. The sound stays in sync
+//! with its picture as it was: one that plays some media ahead of or behind the picture (a split
+//! edit, where the two have different In points, or a sound slipped to fix a delay) keeps that
+//! offset, its In moving so it does, and gets the curve moved by the offset ([`time_remap::shifted`]),
+//! so both change speed at the same moment. An edit that would need media from past the ends of
+//! the sound's source to keep it in sync is refused. Turned off
 //! again, a sound that followed ([`TrackItem::follows_remap`]) goes back to normal speed. The sound's copy of the curve is not
 //! edited on its own: it follows the picture. A curve that isn't the picture's is the sound's own
 //! (it was unlinked, changed and linked again), and stays.
@@ -38,20 +42,28 @@ use crate::EditError;
 /// it was before the edit (None for a new or just-opened one: its clips' static speeds are only
 /// brought in line with their speeds). `frame` is the sequence's frame duration: the shortest a
 /// clip may become, and the grid a new length snaps to when it is only rounding away from it.
-/// Fails with [`EditError::Locked`] when the edit changed how a clip on a locked track plays.
-pub fn follow_time_remapping(before: Option<&Sequence>, seq: &mut Sequence, frame: Tick) -> Result<(), EditError> {
+/// `media` gives a source's first media time and its length (None: unlimited), the media a sound
+/// kept in sync may use. Fails with [`EditError::Locked`] when the edit changed how a clip on a
+/// locked track plays, and with [`EditError::Other`] when a linked sound can't stay in sync.
+pub fn follow_time_remapping(
+    before: Option<&Sequence>,
+    seq: &mut Sequence,
+    frame: Tick,
+    media: &dyn Fn(ItemId) -> (Tick, Option<Tick>),
+) -> Result<(), EditError> {
     // the clips as they were, by id: this runs after every edit, on every clip
     let before: HashMap<ClipId, &TrackItem> =
         before.into_iter().flat_map(|b| b.video_tracks.iter().chain(&b.audio_tracks)).flat_map(|t| &t.items).map(|i| (i.id, i)).collect();
     // pictures whose Time Remapping the edit changed, for their linked sound: (link, source, the
-    // picture, the picture its sound followed before the edit if Remap Audio was on). Only the
+    // picture, the picture its sound followed before the edit if Remap Audio was on, the picture
+    // before the edit). Only the
     // edit's own change counts: the static speed showing a new clip speed (Speed/Duration of the
     // picture alone) leaves the sound be.
-    let mut changed: Vec<(u64, ItemId, TrackItem, Option<&TrackItem>)> = Vec::new();
+    let mut changed: Vec<(u64, ItemId, TrackItem, Option<&TrackItem>, Option<&TrackItem>)> = Vec::new();
     for tr in seq.video_tracks.iter_mut() {
         follow_track(&before, tr, frame, |it, old, edited| {
             if let (Some(link), true) = (it.link, edited) {
-                changed.push((link, it.item, it.clone(), old.filter(|o| o.remaps_audio())));
+                changed.push((link, it.item, it.clone(), old.filter(|o| o.remaps_audio()), old));
             }
         })?;
     }
@@ -65,7 +77,7 @@ pub fn follow_time_remapping(before: Option<&Sequence>, seq: &mut Sequence, fram
             let next_start = tr.items.get(i + 1).map_or(Tick::MAX, |n| n.start);
             let Some(it) = tr.items.get_mut(i) else { continue };
             let old = before.get(&it.id).copied();
-            let Some((_, _, picture, followed)) = changed.iter().find(|(link, item, ..)| it.link == Some(*link) && it.item == *item) else {
+            let Some((_, _, picture, followed, picture_before)) = changed.iter().find(|(link, item, ..)| it.link == Some(*link) && it.item == *item) else {
                 // a speed the edit gave the sound alone is its own from here on; one it gave the
                 // picture as well (Speed/Duration) is still the picture's
                 let with_picture =
@@ -75,7 +87,7 @@ pub fn follow_time_remapping(before: Option<&Sequence>, seq: &mut Sequence, fram
                 }
                 continue;
             };
-            if sync_sound(it, old, picture, *followed, next_start, frame) {
+            if sync_sound(it, old, (picture, *picture_before), *followed, next_start, frame, media)? {
                 moved.push(it.id);
             }
         }
@@ -127,19 +139,37 @@ fn transitions_follow(tr: &mut Track, moved: Vec<ClipId>, frame: Tick) {
 /// average also changes when the clip is trimmed).
 fn same_speed(a: &TrackItem, b: &TrackItem) -> bool {
     match (a.is_remapped(), b.is_remapped()) {
-        (true, true) => a.effect("time_remap") == b.effect("time_remap"),
+        (true, true) => match (a.effect("time_remap"), b.effect("time_remap")) {
+            (Some(x), Some(y)) => time_remap::same_curve(x, y),
+            _ => false,
+        },
         (false, false) => (a.speed.abs() - b.speed.abs()).abs() < 1e-9,
         _ => false,
     }
 }
 
-/// A linked sound follows its picture's new Time Remapping (see the module docs). `followed` is the
-/// picture before the edit if Remap Audio was on then. True when the sound's length changed.
-fn sync_sound(it: &mut TrackItem, old: Option<&TrackItem>, picture: &TrackItem, followed: Option<&TrackItem>, next_start: Tick, frame: Tick) -> bool {
+/// A linked sound follows its picture's new Time Remapping (see the module docs). `pictures` is the
+/// picture and the picture before the edit; `followed` is that one if Remap Audio was on then.
+/// True when the sound's length changed.
+fn sync_sound(
+    it: &mut TrackItem,
+    old: Option<&TrackItem>,
+    pictures: (&TrackItem, Option<&TrackItem>),
+    followed: Option<&TrackItem>,
+    next_start: Tick,
+    frame: Tick,
+    media: &dyn Fn(ItemId) -> (Tick, Option<Tick>),
+) -> Result<bool, EditError> {
+    let (picture, picture_before) = pictures;
+    // the media the sound plays ahead of its picture, kept
+    let offset = match (old, picture_before) {
+        (Some(o), Some(p)) if picture.remaps_audio() => sync_offset(it, o, picture, p),
+        _ => None,
+    };
     let curve = picture.effect("time_remap").filter(|_| picture.is_remapped());
     match curve {
         Some(e) if picture.remaps_audio() => {
-            let e: EffectInstance = e.clone();
+            let e = time_remap::shifted(e, offset.unwrap_or(Tick::ZERO));
             match it.effect_mut("time_remap") {
                 Some(own) => *own = e,
                 None => it.effects.push(e),
@@ -155,21 +185,72 @@ fn sync_sound(it: &mut TrackItem, old: Option<&TrackItem>, picture: &TrackItem, 
                 1.0
             } else {
                 it.follows_remap &= picture.remaps_audio();
-                return false;
+                return Ok(false);
             };
             it.effects.retain(|e| e.effect != "time_remap");
             it.speed = speed;
         }
     }
     it.follows_remap = picture.remaps_audio();
-    let moved = retime(it, old, next_start, frame);
+    let moved = match (offset, old) {
+        (Some(offset), Some(old)) => keep_in_sync(it, old, picture, offset, next_start, frame, media)?,
+        _ => retime(it, old, next_start, frame),
+    };
     if it.is_remapped() && it.duration > Tick::ZERO {
         let avg = (it.source_out() - it.source_in).0 as f64 / it.duration.0 as f64;
         if avg.is_finite() && avg > 0.0 {
             it.speed = avg;
         }
     }
-    moved
+    Ok(moved)
+}
+
+/// The media sound `old` played ahead of picture `picture_before` before the edit (behind when
+/// negative), where the two first played together; one offset all along while the sound followed.
+/// None when the sound isn't kept in sync but retimed on its own: a frame hold, a sound reversed
+/// unlike its picture, or a sound the edit itself moved or trimmed (that timing is the edit's).
+fn sync_offset(it: &TrackItem, old: &TrackItem, picture: &TrackItem, picture_before: &TrackItem) -> Option<Tick> {
+    let held = [it, old, picture, picture_before].iter().any(|c| c.frame_hold.is_some());
+    let moved = old.start != it.start || old.source_in != it.source_in || old.duration != it.duration || old.reverse != it.reverse;
+    if held || moved || it.reverse != picture.reverse || old.reverse != picture_before.reverse {
+        return None;
+    }
+    let t = old.start.max(picture_before.start);
+    Some(old.moving_source_time_at(t) - picture_before.moving_source_time_at(t))
+}
+
+/// Retime sound `it` (with its new speed or curve) so it plays `offset` of media ahead of
+/// `picture` all along, as `old` did: its start stays, the media at its start moves, and the media
+/// at its end stays. True when its length changed.
+fn keep_in_sync(
+    it: &mut TrackItem,
+    old: &TrackItem,
+    picture: &TrackItem,
+    offset: Tick,
+    next_start: Tick,
+    frame: Tick,
+    media: &dyn Fn(ItemId) -> (Tick, Option<Tick>),
+) -> Result<bool, EditError> {
+    // the media the sound shows first: the picture's there (past its ends at its speeds there)
+    let first = picture.moving_source_time_at(it.start) + offset;
+    // a reversed clip shows its out point first and ends on its In
+    let (from, to) = if it.reverse { (old.source_in, first + Tick(1)) } else { (first, old.source_out()) };
+    let (media_start, media_len) = media(it.item);
+    let past_start = from < media_start.min(old.source_in);
+    let past_end = media_len.is_some_and(|l| to > (media_start + l).max(old.source_out()));
+    if past_start || past_end || to <= from {
+        return Err(EditError::Other(
+            "Remap Audio can't keep the linked sound in sync: it would need media past the ends of its source. Trim the sound, or turn Remap Audio off.".into(),
+        ));
+    }
+    if from == it.source_in && (it.source_out() - to).0.abs() <= 1 {
+        return Ok(false);
+    }
+    it.source_in = from;
+    let len = fit(it, from, to, next_start, frame);
+    let moved = len != it.duration;
+    it.duration = len;
+    Ok(moved)
 }
 
 /// One clip; true when its length changed.
@@ -249,8 +330,19 @@ fn retime(it: &mut TrackItem, old: Option<&TrackItem>, next_start: Tick, frame: 
     if (it.source_out() - want_out).0.abs() <= 1 {
         return false;
     }
+    let new_dur = fit(it, it.source_in, want_out, next_start, frame);
+    if new_dur == it.duration {
+        return false;
+    }
+    it.duration = new_dur;
+    true
+}
+
+/// The length `it` (at its new speed or curve) takes to play its media from `from` to `to`, up to
+/// the next clip on its track and at least a frame.
+fn fit(it: &TrackItem, from: Tick, to: Tick, next_start: Tick, frame: Tick) -> Tick {
     let room = Tick(next_start.0.saturating_sub(it.start.0));
-    let mut len = it.timeline_span(it.source_in, want_out).round();
+    let mut len = it.timeline_span(from, to).round();
     // a curve's timing is exact to a few ticks: a length that close to whole frames is whole frames
     // (a ramp taken off again gives the clip its old length back, not one a tick short of it)
     let f = frame.0.max(1) as f64;
@@ -258,12 +350,7 @@ fn retime(it: &mut TrackItem, old: Option<&TrackItem>, next_start: Tick, frame: 
     if (len - frames).abs() <= f / 100_000.0 {
         len = frames;
     }
-    let new_dur = Tick(if len.is_finite() { len as i64 } else { i64::MAX }).max(frame).min(room);
-    if new_dur == it.duration {
-        return false;
-    }
-    it.duration = new_dur;
-    true
+    Tick(if len.is_finite() { len as i64 } else { i64::MAX }).max(frame).min(room)
 }
 
 #[cfg(test)]
@@ -332,7 +419,7 @@ mod tests {
     }
 
     fn followed(before: &Sequence, mut after: Sequence) -> Sequence {
-        follow_time_remapping(Some(before), &mut after, Tick(1)).unwrap();
+        follow_time_remapping(Some(before), &mut after, Tick(1), &|_| (Tick::ZERO, None)).unwrap();
         after
     }
 
@@ -631,12 +718,12 @@ mod tests {
                 let mut after = before.clone();
                 let track = if audio { &mut after.audio_tracks[0] } else { &mut after.video_tracks[0] };
                 edit(&mut track.items[0]);
-                assert!(follow_time_remapping(Some(&before), &mut after.clone(), Tick(1)).is_ok());
+                assert!(follow_time_remapping(Some(&before), &mut after.clone(), Tick(1), &|_| (Tick::ZERO, None)).is_ok());
                 for q in [&mut before, &mut after] {
                     let track = if audio { &mut q.audio_tracks[0] } else { &mut q.video_tracks[0] };
                     track.locked = true;
                 }
-                assert!(matches!(follow_time_remapping(Some(&before), &mut after, Tick(1)), Err(EditError::Locked)), "audio: {audio}");
+                assert!(matches!(follow_time_remapping(Some(&before), &mut after, Tick(1), &|_| (Tick::ZERO, None)), Err(EditError::Locked)), "audio: {audio}");
             }
         }
         // anything else about the clip is not its timing
@@ -644,6 +731,6 @@ mod tests {
         before.video_tracks[0].locked = true;
         let mut after = before.clone();
         after.video_tracks[0].items[0].effect_mut("opacity").unwrap().enabled = false;
-        assert!(follow_time_remapping(Some(&before), &mut after, Tick(1)).is_ok());
+        assert!(follow_time_remapping(Some(&before), &mut after, Tick(1), &|_| (Tick::ZERO, None)).is_ok());
     }
 }

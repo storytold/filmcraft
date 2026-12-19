@@ -1874,8 +1874,12 @@ impl Session {
 /// Time Remapping follows every edit ([`filmcraft_edit::remap`]): in each sequence that `before`
 /// (the project as it was) doesn't share with `p`, a static Time Remapping speed shows its clip's
 /// speed and a changed one retimes the clip. With no `before` (a project just opened), every
-/// sequence is brought in line. An edit that retimes a clip on a locked track fails.
+/// sequence is brought in line. An edit that retimes a clip on a locked track fails, and so does one
+/// that can't keep a linked sound in sync with its picture.
 pub(crate) fn follow_time_remapping(before: Option<&Project>, p: &mut Project) -> Result<()> {
+    // the media a sound kept in sync may use (the sources an edit doesn't change; with no `before`
+    // no sound is kept in sync)
+    let media = |id: ItemId| before.map_or((Tick::ZERO, None), |b| (media_start(b, id), media_length(b, id)));
     for (id, pi) in p.items.iter_mut() {
         let filmcraft_project::ItemKind::Sequence(seq) = &mut pi.kind else { continue };
         let old = match before.and_then(|b| b.items.get(id)).map(|o| &o.kind) {
@@ -1884,7 +1888,7 @@ pub(crate) fn follow_time_remapping(before: Option<&Project>, p: &mut Project) -
             _ => None,
         };
         let min = seq.settings.frame_rate.frame_duration().max(Tick(1));
-        filmcraft_edit::remap::follow_time_remapping(old.as_deref(), Arc::make_mut(seq), min)?;
+        filmcraft_edit::remap::follow_time_remapping(old.as_deref(), Arc::make_mut(seq), min, &media)?;
     }
     Ok(())
 }
@@ -1900,6 +1904,11 @@ pub fn media_start(p: &Project, id: ItemId) -> Tick {
 
 /// Media duration of an item (None for stills/adjustment layers = unlimited handles).
 pub fn media_duration(p: &Project, _pool: &MediaPool, id: ItemId) -> Option<Tick> {
+    media_length(p, id)
+}
+
+/// [`media_duration`], which needs nothing but the project.
+fn media_length(p: &Project, id: ItemId) -> Option<Tick> {
     // a subclip's limit is its parent's: follow the chain, bounded (a damaged project file can make
     // it cyclic or arbitrarily deep)
     let mut id = id;
