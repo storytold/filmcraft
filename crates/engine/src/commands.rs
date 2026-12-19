@@ -1213,8 +1213,8 @@ struct ReplaceImport {
 }
 
 /// Preflight interchange documents before `file.import` with `replace` installs a new project, so a
-/// deferred read leaves the open project and its undo history unchanged. Terminal file errors stay
-/// per path and do not block ready siblings.
+/// deferred interchange read leaves the open project and its undo history unchanged. Terminal file
+/// errors stay per path and do not block ready siblings.
 fn preflight_replace_import(s: &mut Session, paths: &[String], owner: Option<&str>) -> Result<ReplaceImport> {
     let mut prepared = std::collections::HashMap::new();
     let mut failed = std::collections::HashSet::new();
@@ -1705,7 +1705,7 @@ fn import_paths(
         other => other,
     };
     let mut completed = restored.as_ref().map(|progress| progress.completed.clone()).unwrap_or_default();
-    let mut post_errors = restored.as_ref().map(|progress| progress.post_errors.clone()).unwrap_or_default();
+    let post_errors = restored.as_ref().map(|progress| progress.post_errors.clone()).unwrap_or_default();
     let ingest = restored.as_ref().map(|progress| progress.ingest.clone()).unwrap_or(Value::Null);
     let timeline_unchanged = restored.as_ref().is_none_or(|progress| {
         !progress.timeline_changed

@@ -866,9 +866,9 @@ pub struct SteppedJob {
 /// The stepped export jobs the browser host can advance between UI frames.
 pub enum SteppedExporter {
     /// An encoded-video export.
-    Video(filmcraft_export::Exporter),
+    Video(Box<filmcraft_export::Exporter>),
     /// A still image sequence or GIF export.
-    Images(filmcraft_export::ImageExporter),
+    Images(Box<filmcraft_export::ImageExporter>),
 }
 
 impl SteppedExporter {

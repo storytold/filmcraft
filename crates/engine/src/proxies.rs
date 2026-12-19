@@ -476,13 +476,17 @@ fn partial_matching(originals: &[(ItemId, String)], paths: &[String]) -> Vec<std
 fn attach_partial(s: &mut Session, originals: &[(ItemId, String)], paths: &[String]) -> Result<Value> {
     let mut pairs = Vec::new();
     let mut skipped = Vec::new();
+    let mut deferred = Vec::new();
     let mut used = vec![false; paths.len()];
     for ((item, source), candidate) in originals.iter().zip(partial_matching(originals, paths)) {
         match candidate {
             Ok(f) => {
                 let path = &paths[f];
                 match check_proxy(s, *item, path, None) {
-                    Err(ProxyCheckError::Deferred(error)) => return Err(error),
+                    Err(ProxyCheckError::Deferred(error)) => {
+                        used[f] = true;
+                        deferred.push(json!({"item": item.0, "source": source, "path": path, "reason": error.to_string()}));
+                    }
                     Err(ProxyCheckError::Permanent(error)) => skipped.push(json!({"item":item.0, "source":source, "path":path, "reason":error.to_string()})),
                     Ok(()) => {
                         used[f] = true;
@@ -496,6 +500,7 @@ fn attach_partial(s: &mut Session, originals: &[(ItemId, String)], paths: &[Stri
     // Each accepted pair has already passed check_proxy. Commit once without probing again.
     let mut result = if pairs.is_empty() { json!({"attached":[]}) } else { attach(s, &pairs, true)? };
     result["skipped"] = Value::Array(skipped);
+    result["deferred"] = Value::Array(deferred);
     result["unused"] = json!(paths.iter().zip(used).filter_map(|(path, used)| (!used).then_some(path)).collect::<Vec<_>>());
     Ok(result)
 }
@@ -781,7 +786,7 @@ fn check_proxy(s: &Session, item: ItemId, path: &str, source_duration: Option<Ti
     // the caller runs the command again once the bytes are there.
     let src = match src {
         Ok(src) => src,
-        Err(e) if deferred => return Err(ProxyCheckError::Deferred(EngineError::Other(format!("{path}: {}", crate::media_pool::STILL_LOADING)))),
+        Err(_) if deferred => return Err(ProxyCheckError::Deferred(EngineError::Other(format!("{path}: {}", crate::media_pool::STILL_LOADING)))),
         Err(e) => return Err(ProxyCheckError::Permanent(EngineError::Other(format!("{path}: {e}")))),
     };
     let pi = src.info();
@@ -1126,21 +1131,19 @@ pub fn commands() -> Vec<CommandSpec> {
             enabled: has_file_media,
             run: |s, p| {
                 let items = target_items_p(p, "media.detachProxies")?.unwrap_or_else(|| s.state.project_selection.clone());
+                let mut detached = Vec::new();
                 let n = s.edit("Detach Proxies", |proj, _| {
-                    let mut n = 0;
                     for i in &items {
                         if let Some(m) = proj.item_mut(*i).and_then(|it| it.as_media_mut())
                             && m.detach_proxy().is_some()
                         {
-                            n += 1;
+                            detached.push(*i);
                         }
                     }
-                    Ok(n)
+                    Ok(detached.len())
                 })?;
-                for i in items {
-                    if s.project.item(i).and_then(|it| it.as_media()).is_some() {
-                        s.note_media_edit(i);
-                    }
+                for i in detached {
+                    s.note_media_edit(i);
                 }
                 Ok(json!({"detached": n}))
             },

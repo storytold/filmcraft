@@ -475,7 +475,7 @@ impl ImageExporter {
         }
         if self.next < self.f1 {
             let f = self.next;
-            let end = (f + self.batch).min(self.f1);
+            let end = f.saturating_add(self.batch).min(self.f1);
             let (frames, deferred) = render_still_frames(&self.pipe, f, end, sources);
             if deferred {
                 return Ok(Step::Pending);
@@ -525,11 +525,16 @@ impl ImageExporter {
                     return Err(e);
                 }
             }
-            progress.done.fetch_add((end - f) as u64, Ordering::Relaxed);
+            if end < self.f1 {
+                progress.done.fetch_add((end - f) as u64, Ordering::Relaxed);
+            }
             self.next = end;
             return Ok(Step::Progress);
         }
         let cancelled = || progress.cancel.load(Ordering::Relaxed);
+        if !self.settings.part_of_batch {
+            progress.set_status("Publishing output…");
+        }
         let gif = self.gif.take();
         let result = if let Some(enc) = gif {
             let buf = self.gif_buf.clone();
@@ -538,7 +543,11 @@ impl ImageExporter {
             write_output(&self.settings, &self.settings.path, data).map(|n| (n, true))
         } else {
             let Self { settings, stager, written_paths, .. } = self;
-            stager.publish_batch(settings, &cancelled, written_paths)
+            let r = stager.publish_batch(settings, &cancelled, written_paths);
+            if !settings.part_of_batch && settings.format.is_image_sequence() {
+                progress.done.store(stager.cursor as u64, Ordering::Relaxed);
+            }
+            r
         };
         let (bytes, done) = match result {
             Ok(v) => v,
@@ -561,6 +570,9 @@ impl ImageExporter {
         self.published_bytes = bytes;
         if !done {
             return Ok(Step::Progress);
+        }
+        if !self.settings.part_of_batch {
+            progress.done.store(self.count, Ordering::Relaxed);
         }
         let secs = self.t0.elapsed().as_secs_f64();
         if !self.settings.part_of_batch {

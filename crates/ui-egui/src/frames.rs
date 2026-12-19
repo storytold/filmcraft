@@ -489,6 +489,9 @@ impl PlanCache {
     }
 
     fn insert_entry(&mut self, k: FrameKey, p: GpuPlan, provisional: Option<Provisional>) {
+        if provisional.is_some() && self.map.get(&k).is_some_and(|e| e.provisional.is_none()) {
+            return;
+        }
         self.clock += 1;
         self.generation += 1;
         let b = p.bytes();
@@ -630,6 +633,9 @@ impl Cache {
     }
 
     fn insert_entry(&mut self, k: FrameKey, v: Arc<Rgba>, provisional: Option<Provisional>) {
+        if provisional.is_some() && self.map.get(&k).is_some_and(|e| e.provisional.is_none()) {
+            return;
+        }
         self.clock += 1;
         self.generation += 1;
         self.bytes += v.px.len();

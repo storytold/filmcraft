@@ -250,9 +250,10 @@ pub struct FilmcraftApp {
     /// file relinks on its way through the intake, so a drop meanwhile still imports; never saved.
     pub(crate) relink_pick: Option<(u64, RelinkPickHint)>,
     /// The browser files File ▸ Import picked on their way through the intake (by handle key), with
-    /// the bin each goes into: they are imported, a project into the current one, where a dropped
-    /// file in the same or another batch opens; never saved.
-    pub(crate) pending_import: Vec<(u64, filmcraft_project::BinId)>,
+    /// the bin each goes into and the document epoch that asked for it: they are imported into that
+    /// document only, a project into the current one, where a dropped file in the same or another
+    /// batch opens; never saved.
+    pub(crate) pending_import: Vec<(u64, filmcraft_project::BinId, u64)>,
     /// While no project is open, the document epoch of the empty project the session holds in its place (at launch on
     /// Home, and after Close Project). New, Open, the demo or adding media to it opens a project. See
     /// [`FilmcraftApp::project_open`].

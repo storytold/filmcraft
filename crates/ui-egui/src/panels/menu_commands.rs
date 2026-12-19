@@ -190,7 +190,6 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
             }))
         }
         "file.mediaPropertiesFile" if params.get("path").is_none() && dialogs => {
-            static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
             let exts: Vec<&str> =
                 filmcraft_media::VIDEO_EXTENSIONS.iter().chain(filmcraft_media::AUDIO_EXTENSIONS).chain(filmcraft_media::STILL_EXTENSIONS).copied().collect();
             let ctx = ctx.clone();
@@ -198,12 +197,10 @@ pub(crate) fn route(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, param
                 if let Some(path) = picked_path(picked) {
                     // A header still being fetched (the browser) is retried once it is there, but an
                     // older request must not replace a newer file's Properties dialog.
-                    let request = NEXT_REQUEST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let key = egui::Id::unique("file.mediaPropertiesFile.latest");
-                    ctx.data_mut(|d| d.insert_temp(key, request));
+                    let request = crate::panels::info_dialogs::properties_request(&ctx);
                     let ctx = ctx.clone();
                     app.execute_when_loaded("file.mediaPropertiesFile", json!({"path": path.to_string_lossy()}), move |app, r| {
-                        if ctx.data(|d| d.get_temp::<u64>(key)) != Some(request) {
+                        if !crate::panels::info_dialogs::properties_request_is_current(&ctx, request) {
                             return;
                         }
                         match r {

@@ -38,6 +38,7 @@ enum Entry {
 #[derive(Default)]
 struct Fs {
     entries: HashMap<String, Entry>,
+    export_stages: HashMap<String, Arc<[u8]>>,
     blobs: HashMap<u32, web_sys::Blob>,
     next_id: u32,
     chunks: HashMap<(u32, u64), (Arc<[u8]>, u64)>,
@@ -423,26 +424,20 @@ impl Services for WebServices {
 
     fn write_export_stage(&self, path: &str, data: &[u8]) -> io::Result<()> {
         FS.with(|fs| {
-            fs.borrow_mut().entries.insert(path.to_string(), Entry::Mem(Arc::from(data)));
+            fs.borrow_mut().export_stages.insert(path.to_string(), Arc::from(data));
         });
         Ok(())
     }
 
     fn read_export_stage(&self, path: &str) -> io::Result<Vec<u8>> {
-        FS.with(|fs| match fs.borrow().entries.get(path) {
-            Some(Entry::Mem(bytes)) => Ok(bytes.to_vec()),
-            _ => Err(not_found(path)),
+        FS.with(|fs| match fs.borrow().export_stages.get(path) {
+            Some(bytes) => Ok(bytes.to_vec()),
+            None => Err(not_found(path)),
         })
     }
 
     fn remove_export_stage(&self, path: &str) -> io::Result<()> {
-        FS.with(|fs| {
-            let mut fs = fs.borrow_mut();
-            match fs.entries.remove(path) {
-                Some(Entry::Mem(_)) => Ok(()),
-                _ => Err(not_found(path)),
-            }
-        })
+        FS.with(|fs| fs.borrow_mut().export_stages.remove(path).map(|_| ()).ok_or_else(|| not_found(path)))
     }
 
     fn write_file_new(&self, path: &str, data: &[u8]) -> io::Result<()> {

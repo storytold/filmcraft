@@ -37,7 +37,8 @@ fn import_handles(app: &mut FilmcraftApp, handles: Vec<FileHandle>, bin: Option<
     let bin = bin.as_ref().and_then(Value::as_u64).map_or_else(|| app.import_bin(), filmcraft_project::BinId);
     if app.intake.is_some() {
         // each picked file is known by its handle, so a drop that reaches the intake first still opens
-        app.pending_import.extend(handles.iter().map(|handle| (handle.key, bin)));
+        let epoch = app.session.document_epoch;
+        app.pending_import.extend(handles.iter().map(|handle| (handle.key, bin, epoch)));
     }
     forward_handles(app, handles);
 }

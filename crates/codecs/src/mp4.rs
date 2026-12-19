@@ -310,7 +310,8 @@ impl Mp4Source {
             let (w, h) = (if vp.width > 0 { vp.width as u32 } else { t.width }, if vp.height > 0 { vp.height as u32 } else { t.height });
             // H.264 and HEVC say their own output size (frame cropping / conformance window), which
             // is what the decoder returns; a sample entry can give the coded size instead (#288)
-            let (w, h) = match crate::hw::NalStreamInfo::from_entry(entry) {
+            let nal = crate::hw::NalStreamInfo::from_entry(entry);
+            let (w, h) = match &nal {
                 Some(Ok(n)) if n.crop.2 > 0 && n.crop.3 > 0 => (n.crop.2, n.crop.3),
                 _ => (w, h),
             };
@@ -373,8 +374,12 @@ impl Mp4Source {
                 // file lists: a fragmented file can declare tracks whose samples never come
                 dolby_vision: entry.video.as_ref().and_then(|v| v.dolby_vision.as_ref()).map(filmcraft_isobmff::DolbyVisionConfig::summary),
                 dolby_vision_switches,
-                // the `fiel` box; ProRes and DNx say it themselves in their first frame header, below
-                field_order: vp.field_info.and_then(|f| crate::video::quicktime_field_order(f.fields, f.detail)),
+                // the `fiel` box; ProRes and DNx say it themselves in their first frame header, below.
+                // A progressive AVC/HEVC SPS also rules out field alignment.
+                field_order: vp
+                    .field_info
+                    .and_then(|f| crate::video::quicktime_field_order(f.fields, f.detail))
+                    .or_else(|| matches!(&nal, Some(Ok(n)) if !n.interlaced).then_some(filmcraft_media::FieldOrder::Progressive)),
             };
             if rotation % 2 == 1 {
                 (info.width, info.height) = (info.height, info.width);

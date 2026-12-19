@@ -505,7 +505,8 @@ fn layer_cost(project: &Project, it: &TrackItem, px: f64, force_cpu: bool) -> f6
     }
     let decode = decode_cost_ms(project, it.item, 0);
     let path = if force_cpu || cpu_layer(project, it) { 10.0 * px } else { 0.5 };
-    decode + path + item_fx_cost(it, px)
+    let deinterlace = if crate::deinterlace::stage_for(project, it).is_some() { 25.0 * px } else { 0.0 };
+    decode + path + deinterlace + item_fx_cost(it, px)
 }
 
 fn estimate_cost(project: &Project, seq: &Sequence, layers: &[Layer]) -> f64 {
@@ -527,7 +528,13 @@ fn estimate_cost(project: &Project, seq: &Sequence, layers: &[Layer]) -> f64 {
 /// A single clip that plays natively: no standard effects, untouched fixed effects, normal speed,
 /// source frame size and rate equal to the sequence's.
 fn native(project: &Project, seq: &Sequence, it: &TrackItem) -> bool {
-    if it.has_standard_effects() || it.has_modified_intrinsics() || (it.speed - 1.0).abs() > 1e-9 || it.reverse || it.frame_hold.is_some() {
+    if it.has_standard_effects()
+        || it.has_modified_intrinsics()
+        || (it.speed - 1.0).abs() > 1e-9
+        || it.reverse
+        || it.frame_hold.is_some()
+        || crate::deinterlace::stage_for(project, it).is_some()
+    {
         return false;
     }
     match project.item(it.item).map(|p| &p.kind) {

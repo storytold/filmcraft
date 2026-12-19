@@ -665,11 +665,11 @@ fn start_export(s: &mut Session, project: Arc<Project>, seq: ItemId, settings: E
         let exporter = if filmcraft_export::image_stepped(format) {
             let mut exporter = filmcraft_export::ImageExporter::new(project, seq, &settings, &prog).map_err(|e| EngineError::Other(e.to_string()))?;
             exporter.set_batch(1);
-            crate::SteppedExporter::Images(exporter)
+            crate::SteppedExporter::Images(Box::new(exporter))
         } else {
             let mut exporter = filmcraft_export::Exporter::new(project, seq, &settings, &prog).map_err(|e| EngineError::Other(e.to_string()))?;
             exporter.set_batch(1);
-            crate::SteppedExporter::Video(exporter)
+            crate::SteppedExporter::Video(Box::new(exporter))
         };
         s.jobs.push(job);
         s.stepped.push(crate::SteppedJob { job: id, exporter, provider, progress: prog, result: res });

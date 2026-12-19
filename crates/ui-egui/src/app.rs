@@ -221,8 +221,9 @@ impl FilmcraftApp {
     /// The bin File ▸ Import's picker asked for when the browser file with handle `key` came from it (taken once);
     /// `None` for a dropped file.
     pub fn take_pending_import(&mut self, key: u64) -> Option<filmcraft_project::BinId> {
-        let at = self.pending_import.iter().position(|(picked, _)| *picked == key)?;
-        Some(self.pending_import.remove(at).1)
+        let at = self.pending_import.iter().position(|(picked, ..)| *picked == key)?;
+        let (_, bin, epoch) = self.pending_import.remove(at);
+        (epoch == self.session.document_epoch).then_some(bin)
     }
 
     /// Install the interface fonts from `source` instead of this build's and system's faces.
