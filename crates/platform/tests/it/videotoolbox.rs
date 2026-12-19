@@ -180,16 +180,54 @@ fn mid_stream_failure_continues_in_software() {
             continue;
         };
         let reference = decode_all(software(&s).as_mut(), &s.samples);
+        let vp9 = matches!(&info, StreamInfo::Frame(frame) if frame.codec == filmcraft_codecs::hw::FrameCodec::Vp9);
+        let vp9_started = if vp9 {
+            let mut vt = VtDecoder::new(info.clone()).unwrap();
+            assert!(vt.awaits_keyframe(), "{name}: session starts pending");
+            if let Some(inter) = (1..s.samples.len()).find(|&i| !s.sync[i]) {
+                assert!(vt.decode(&s.samples[inter].0, s.samples[inter].1).is_err(), "{name}: inter frame cannot start a session");
+                assert!(vt.awaits_keyframe(), "{name}: rejected inter frame leaves session pending");
+            } else {
+                eprintln!("No VP9 inter frame in {name}");
+            }
+            match vt.decode(&s.samples[0].0, s.samples[0].1) {
+                Ok(_) => {
+                    assert!(!vt.awaits_keyframe(), "{name}: session started");
+                    vt.reset();
+                    assert!(vt.awaits_keyframe(), "{name}: reset requires a new session");
+                    true
+                }
+                Err(error) if vt.awaits_keyframe() => {
+                    eprintln!("{name} VP9 session unavailable: {error}");
+                    false
+                }
+                Err(error) => panic!("{name}: VP9 decode failed after session startup: {error}"),
+            }
+        } else {
+            false
+        };
         // fail at the first sample, inside the first GOP, at a sync sample and just after one
         let k = (1..s.samples.len()).find(|&i| s.sync[i]).unwrap();
         for fail_at in [0, 5, k, k + 1, k + 9] {
             let mut vt = VtDecoder::new(info.clone()).unwrap();
             vt.fail_after(fail_at as u64);
             let mut d = HybridDecoder::new(Box::new(vt), s.entry.clone(), info.clone()).defer_vp9_baseline();
-            let before = filmcraft_codecs::hw::hw_stats().fallbacks;
-            let out = decode_all(&mut d, &s.samples);
+            let before = filmcraft_codecs::hw::hw_stats();
+            let out = if vp9_started && fail_at > 0 {
+                let mut out = d.decode(&s.samples[0].0, s.samples[0].1).expect("first key frame");
+                assert!(d.is_hardware(), "{name}: VP9 session started before injected failure");
+                out.extend(decode_all(&mut d, &s.samples[1..]));
+                out
+            } else {
+                decode_all(&mut d, &s.samples)
+            };
             assert!(!d.is_hardware(), "{name}: switched to software");
-            assert!(filmcraft_codecs::hw::hw_stats().fallbacks > before, "{name}: fallback counted");
+            let after = filmcraft_codecs::hw::hw_stats();
+            if vp9 && (fail_at == 0 || !vp9_started) {
+                assert!(after.declined > before.declined, "{name}: initial session declined");
+            } else {
+                assert!(after.fallbacks > before.fallbacks, "{name}: fallback counted");
+            }
             assert_same(&format!("{name} failing at sample {fail_at}"), &out, &reference);
             // the instance stays in software across seeks
             d.reset();
