@@ -1176,20 +1176,24 @@ fn label_presets_import_export_and_delete() {
         let v = s.execute("labels.presets", json!({})).unwrap();
         v["presets"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect()
     };
-    assert_eq!(names(&mut s), ["Default", "Bright", "Roles"]);
+    assert_eq!(names(&mut s), ["Default", "Bright", "Roles", "Film Dark", "Film Light", "Studio Dark", "Studio Light", "Vivid Dark", "Vivid Light"]);
     let src = dir.join("from someone.json");
     std::fs::write(&src, preset_json("Team", 16, "#102030")).unwrap();
     let r = s.execute("labels.importPreset", json!({"path": src.to_string_lossy()})).unwrap();
     assert_eq!(r["name"], "Team");
     assert!(dir.join("Label Presets").join("Team.json").is_file());
-    assert_eq!(names(&mut s), ["Default", "Bright", "Roles", "Team"]);
+    assert_eq!(names(&mut s), ["Default", "Bright", "Roles", "Film Dark", "Film Light", "Studio Dark", "Studio Light", "Vivid Dark", "Vivid Light", "Team"]);
 
     // a bad file: an error, and the folder is as it was
     let bad = dir.join("bad.json");
     std::fs::write(&bad, preset_json("Bad", 3, "#102030")).unwrap();
     assert!(s.execute("labels.importPreset", json!({"path": bad.to_string_lossy()})).is_err());
     std::fs::write(dir.join("Label Presets").join("junk.json"), b"{not json").unwrap();
-    assert_eq!(names(&mut s), ["Default", "Bright", "Roles", "Team"], "unreadable files in the folder are skipped");
+    assert_eq!(
+        names(&mut s),
+        ["Default", "Bright", "Roles", "Film Dark", "Film Light", "Studio Dark", "Studio Light", "Vivid Dark", "Vivid Light", "Team"],
+        "unreadable files in the folder are skipped"
+    );
 
     // a preset named like a built-in one keeps both
     std::fs::write(&src, preset_json("default", 16, "#405060")).unwrap();
@@ -1204,11 +1208,26 @@ fn label_presets_import_export_and_delete() {
     let back = settings::LabelPreset::read(&out).unwrap();
     assert!(back.matches(&s.prefs.labels));
 
-    for builtin in ["Default", "Bright", "Roles"] {
+    for builtin in ["Default", "Bright", "Roles", "Film Dark", "Film Light", "Studio Dark", "Studio Light", "Vivid Dark", "Vivid Light"] {
         assert!(s.execute("labels.deletePreset", json!({"name": builtin})).is_err(), "{builtin} stays");
     }
     s.execute("labels.deletePreset", json!({"name": "Team"})).unwrap();
-    assert_eq!(names(&mut s), ["Default", "Bright", "Roles", "default (imported)", "ROLES (imported)"]);
+    assert_eq!(
+        names(&mut s),
+        [
+            "Default",
+            "Bright",
+            "Roles",
+            "Film Dark",
+            "Film Light",
+            "Studio Dark",
+            "Studio Light",
+            "Vivid Dark",
+            "Vivid Light",
+            "default (imported)",
+            "ROLES (imported)"
+        ]
+    );
     assert!(s.execute("labels.deletePreset", json!({"name": "Team"})).is_err());
 }
 
@@ -1237,14 +1256,36 @@ fn a_new_label_preset_refuses_taken_and_unsafe_names() {
     assert_eq!(settings::LabelPreset::read(&dir.join("Label Presets").join("___Escape.json")).unwrap().name, "../Escape");
 }
 
-/// The built-in presets: Default (the labels as shipped), Bright and Roles, each with 16 distinct
-/// names and valid colours (Bright's and Roles' clearly different); Roles puts the label defaults
-/// on matching roles.
+/// Label pairs of a built-in preset that sit closer than the 30-step rule below on purpose: (preset, label,
+/// label, why). Film keeps its quiet roles in a few muted print-film families and Studio gives related roles one
+/// hue family, so these pairs are told apart by their names, which every label row shows beside its swatch.
+/// Any other pair closer than 30 still fails.
+const CLOSE_ON_PURPOSE: &[(&str, &str, &str, &str)] = &[
+    ("Film Dark", "Titles", "Ambience", "text and atmosphere layers: one dusty warm family"),
+    ("Film Dark", "Titles", "Captions", "on-screen text: one dusty warm family"),
+    ("Film Dark", "Captions", "Ambience", "text and atmosphere layers: one dusty warm family"),
+    ("Film Dark", "Visual Effects", "Titles", "layers over the picture: one dusty mauve-rose family"),
+    ("Film Dark", "Bin", "Captions", "background roles: Film's neutral greys"),
+    ("Film Dark", "Visual Effects", "Bin", "background roles: Film's neutral greys"),
+    ("Film Dark", "Sequence", "Captions", "background roles: Film's olive greys"),
+    ("Film Dark", "Sequence", "Ambience", "background roles: Film's olive and brown greys"),
+    ("Film Light", "Bin", "Music", "background roles: Film's cool slate greys"),
+    ("Studio Dark", "Dialogue", "Voice-Over", "spoken word: one teal family"),
+    ("Studio Dark", "Interview", "Ambience", "location sound and picture: one warm earth family"),
+    ("Studio Dark", "Titles", "Color Grade", "finishing passes: one red family"),
+];
+
+/// The built-in presets: Default (the labels as shipped), Bright, Roles and the Film, Studio and Vivid pairs, each
+/// with 16 distinct names and valid colours (clearly different, but for [`CLOSE_ON_PURPOSE`]); Roles puts the label
+/// defaults on matching roles.
 #[test]
 fn builtin_label_presets_are_complete_and_distinct() {
     use settings::LabelPreset;
     let all = LabelPreset::builtins();
-    assert_eq!(all.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Default", "Bright", "Roles"]);
+    assert_eq!(
+        all.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        ["Default", "Bright", "Roles", "Film Dark", "Film Light", "Studio Dark", "Studio Light", "Vivid Dark", "Vivid Light"]
+    );
     for p in &all {
         assert!(settings::is_builtin_label_preset(&p.name));
         assert_eq!(&LabelPreset::parse(&serde_json::to_vec(p).unwrap()).unwrap(), p, "{} is a valid preset file", p.name);
@@ -1257,11 +1298,21 @@ fn builtin_label_presets_are_complete_and_distinct() {
             continue; // the colours labels have always had
         }
         for (i, a) in rgb.iter().enumerate() {
-            for b in &rgb[i + 1..] {
+            for (j, b) in rgb.iter().enumerate().skip(i + 1) {
                 let d: f32 = a.iter().zip(b).map(|(x, y)| (f32::from(*x) - f32::from(*y)).powi(2)).sum::<f32>().sqrt();
-                assert!(d > 30.0, "{}: {a:?} and {b:?} are too close", p.name);
+                let (x, y) = (p.labels[i].name.as_str(), p.labels[j].name.as_str());
+                let on_purpose = CLOSE_ON_PURPOSE.iter().any(|(preset, l1, l2, _)| *preset == p.name && ((*l1, *l2) == (x, y) || (*l1, *l2) == (y, x)));
+                assert!(d > 30.0 || on_purpose, "{}: {x} {a:?} and {y} {b:?} are too close", p.name);
             }
         }
+    }
+    // every listed pair is in its preset and really close, so the list can't outlive the colours it excuses
+    for (preset, l1, l2, why) in CLOSE_ON_PURPOSE {
+        let p = all.iter().find(|p| p.name == *preset).unwrap_or_else(|| panic!("{preset} ships"));
+        let rgb = |name: &str| settings::parse_hex(&p.labels.iter().find(|l| l.name == name).unwrap_or_else(|| panic!("{preset} has {name}")).color).unwrap();
+        let (a, b) = (rgb(l1), rgb(l2));
+        let d: f32 = a.iter().zip(b).map(|(x, y)| (f32::from(*x) - f32::from(y)).powi(2)).sum::<f32>().sqrt();
+        assert!(d <= 30.0, "{preset}: {l1} and {l2} are no longer close; drop them from CLOSE_ON_PURPOSE ({why})");
     }
     let roles = &all[2];
     let mut labels = settings::LabelPrefs::default();
@@ -1282,6 +1333,38 @@ fn builtin_label_presets_are_complete_and_distinct() {
         assert_eq!(labels.name(label), role);
     }
     assert!(!settings::is_builtin_label_preset("Team"));
+}
+
+/// The Film, Studio and Vivid presets are listed as built-ins (`labels.presets`), can't be deleted, and applying one
+/// gives every label its name and colour. A user's file of the same name stays on disk but doesn't replace the
+/// built-in in the list.
+#[test]
+fn film_studio_and_vivid_presets_ship_and_apply() {
+    let dir = tmp_dir("label-presets-shipped");
+    let mut s = Session { prefs_path: Some(dir.join("preferences.json")), ..Session::default() };
+    let mine = dir.join("Label Presets").join("Film Dark.json");
+    std::fs::create_dir_all(mine.parent().unwrap()).unwrap();
+    std::fs::write(&mine, preset_json("Film Dark", 16, "#102030")).unwrap();
+    let listed = s.execute("labels.presets", json!({})).unwrap();
+    let shipped = ["Film Dark", "Film Light", "Studio Dark", "Studio Light", "Vivid Dark", "Vivid Light"];
+    for name in shipped {
+        let rows: Vec<&Value> = listed["presets"].as_array().unwrap().iter().filter(|p| p["name"] == name).collect();
+        assert_eq!(rows.len(), 1, "{name} is listed once: {listed}");
+        assert_eq!(rows[0]["builtin"], true, "{name} is a built-in");
+        assert!(s.execute("labels.deletePreset", json!({"name": name})).is_err(), "{name} can't be deleted");
+        let preset = settings::LabelPreset::builtins().into_iter().find(|p| p.name == name).unwrap();
+        let mut labels = settings::LabelPrefs::default();
+        preset.apply(&mut labels);
+        assert_eq!(labels.preset, name);
+        for (l, want) in Label::ALL.iter().zip(&preset.labels) {
+            assert_eq!(Some(labels.rgb(*l)), settings::parse_hex(&want.color), "{name}: {l:?}'s colour");
+            assert_eq!(labels.name(*l), want.name, "{name}: {l:?}'s name");
+            assert!(labels.is_shipped_name(*l), "{name}: {} is a name FilmCraft ships, so it is translated", want.name);
+            assert_ne!(labels.rgb(*l), settings::LabelPrefs::default().rgb(*l), "{name}: {l:?} changes from the default colour");
+        }
+    }
+    assert_ne!(listed["presets"].as_array().unwrap().iter().find(|p| p["name"] == "Film Dark").unwrap()["labels"][0]["color"], "#102030");
+    assert!(mine.is_file(), "the user's file is kept");
 }
 
 // ---------- #3089: Selection Follows Playhead persists ----------
