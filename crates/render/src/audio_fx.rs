@@ -389,12 +389,32 @@ fn cache() -> &'static Mutex<HashMap<Key, Vec<Chain>>> {
     C.get_or_init(Default::default)
 }
 
-fn structure_hash(item: &TrackItem) -> u64 {
+/// Live edits crossfade within one playback stream. Independent snapshots with
+/// different Mode settings must prime the processor from their own clip history.
+pub(crate) fn hash_voicing(e: &EffectInstance, stream: Option<u64>, h: &mut impl Hasher) {
+    if e.effect != "vocal_enhancer" || !voicing_flag(e) {
+        return;
+    }
+    stream.hash(h);
+    if stream.is_none()
+        && let Some(mode) = e.param("mode")
+    {
+        mode.value.as_f64().map(f64::to_bits).hash(h);
+        mode.keyframes.len().hash(h);
+        for key in &mode.keyframes {
+            key.time.0.hash(h);
+            key.value.as_f64().map(f64::to_bits).hash(h);
+        }
+    }
+}
+
+fn structure_hash(item: &TrackItem, stream: Option<u64>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for (e, m) in active(item) {
         e.effect.hash(&mut h);
         m.dsp.hash(&mut h);
+        hash_voicing(e, stream, &mut h);
         if e.effect == "convolution_reverb" {
             e.uses_convolution_room_decay().hash(&mut h);
         }
@@ -433,7 +453,7 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
 /// raw planar audio (2 channels, or 6 on a 5.1 track) for timeline samples `[x0, x0 + len)`
 /// (silence outside the clip).
 pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
-    process_for_source(item, a0, n, sr, read, None)
+    process_for_source(item, a0, n, sr, read, None, None)
 }
 
 pub(crate) fn process_for_source(
@@ -443,9 +463,10 @@ pub(crate) fn process_for_source(
     sr: u32,
     read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
     source: Option<&SharedSource>,
+    stream: Option<u64>,
 ) -> Vec<Vec<f32>> {
     let width = read(a0, 0).len().max(1);
-    let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
+    let key = (item.id.0, structure_hash(item, stream), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
     let taken = {
         let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
         c.get_mut(&key).and_then(|v| v.iter().position(|ch| ch.next_out == a0).map(|i| v.swap_remove(i)))
@@ -507,6 +528,23 @@ mod tests {
             assert!(l.iter().chain(&r).all(|v| v.is_finite()), "{}", d.id);
         }
         assert_eq!(filmcraft_project::effect::PREMIERE_AUDIO_EFFECTS.len(), 53);
+    }
+
+    #[test]
+    fn only_a_shared_playback_stream_reuses_a_fitted_voice_across_mode_changes() {
+        let mut fx = filmcraft_project::find_effect("vocal_enhancer").unwrap().instance();
+        let key = |fx: &EffectInstance, stream| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            hash_voicing(fx, stream, &mut h);
+            std::hash::Hasher::finish(&h)
+        };
+        let mode = fx.param_mut("mode").unwrap();
+        mode.value = filmcraft_project::ParamValue::Choice(0);
+        let saved = fx.clone();
+        fx.param_mut("mode").unwrap().value = filmcraft_project::ParamValue::Choice(1);
+        assert_ne!(key(&saved, None), key(&fx, None));
+        assert_ne!(key(&saved, Some(1)), key(&fx, Some(2)));
+        assert_eq!(key(&saved, Some(1)), key(&fx, Some(1)));
     }
 
     /// #6468: a new Vocal Enhancer carries the hidden `reference_voicing` flag and gets the fitted

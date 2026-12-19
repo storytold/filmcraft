@@ -82,6 +82,7 @@ pub struct Override {
 /// What the live mixer UI feeds into playback (and reads back from it).
 #[derive(Default)]
 pub struct LiveMix {
+    stream: OnceLock<u64>,
     overrides: Mutex<HashMap<(TrackId, String), Override>>,
     active: AtomicBool,
     /// Moves on every change to the overrides.
@@ -97,6 +98,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl LiveMix {
+    fn stream_id(&self) -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        *self.stream.get_or_init(|| NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -484,7 +490,7 @@ impl<'a> Plan<'a> {
         }
     }
 
-    fn structure_hash(&self, sr: u32) -> u64 {
+    fn structure_hash(&self, sr: u32, stream: Option<u64>) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         sr.hash(&mut h);
@@ -495,6 +501,7 @@ impl<'a> Plan<'a> {
             for (side, v) in [(0u8, &s.pre), (1u8, &s.post)] {
                 for i in v.iter() {
                     (side, i.slot, &i.effect.effect, i.map.dsp).hash(&mut h);
+                    crate::audio_fx::hash_voicing(&i.effect, stream, &mut h);
                     if i.effect.effect == "convolution_reverb" {
                         i.effect.uses_convolution_room_decay().hash(&mut h);
                     }
@@ -911,10 +918,10 @@ pub fn mix_graph(project: &Project, seq: &Sequence, start: i64, frames: usize, s
                 .ok()
         });
         if let Some(pool) = pool {
-            return pool.install(|| mix_graph_at(project, seq, start, frames, sources, live, 0));
+            return pool.install(|| mix_graph_at(project, seq, start, frames, sources, live, (0, live.map(LiveMix::stream_id))));
         }
     }
-    mix_graph_at(project, seq, start, frames, sources, live, 0)
+    mix_graph_at(project, seq, start, frames, sources, live, (0, live.map(LiveMix::stream_id)))
 }
 
 /// [`mix_graph`] for a sequence `depth` nests down from the one being mixed (see
@@ -926,14 +933,14 @@ pub(crate) fn mix_graph_at(
     frames: usize,
     sources: &dyn SourceProvider,
     live: Option<&LiveMix>,
-    depth: u32,
+    (depth, stream): (u32, Option<u64>),
 ) -> AudioBuffer {
     // the same bounded clock `audio::nested_mix` sizes its requests with: a damaged rate (1 Hz)
     // would otherwise multiply every nested request by the clamp at each level
     let sr = crate::audio::bounded_sample_rate(seq.settings.sample_rate);
     let ovs = live.filter(|l| l.is_active()).map(LiveMix::overrides).unwrap_or_default();
     let plan = Plan::build(seq, &ovs);
-    let key = plan.structure_hash(sr);
+    let key = plan.structure_hash(sr, stream);
     let taken = {
         let mut c = lock(cache());
         c.get_mut(&key).and_then(|v| v.iter().position(|g| g.next_out == start).map(|i| v.swap_remove(i)))
@@ -983,7 +990,7 @@ pub(crate) fn mix_graph_at(
                 return None;
             }
             let input = if has_clips {
-                let mut v = track_input_at(project, &s.track, crate::audio::Window { start: x0, frames: total, sr }, sources, &ovs, depth).channels;
+                let mut v = track_input_at(project, &s.track, crate::audio::Window { start: x0, frames: total, sr }, sources, &ovs, depth, stream).channels;
                 v.resize(s.width, vec![0.0; total]);
                 v
             } else {
