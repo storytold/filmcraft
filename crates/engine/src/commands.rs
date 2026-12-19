@@ -3312,7 +3312,8 @@ fn build() -> Vec<CommandSpec> {
                         s.sequence_rate().tick_of(frames)
                     }
                 };
-                let id = s.edit_sequence("Add Marker", |q, ctx, _| {
+                let id = s.edit_sequence("Add Marker", |q, ctx, st| {
+                    st.show_marker_color(color, custom_color);
                     let id = MarkerId(ctx.alloc());
                     q.markers.push(Marker {
                         url: String::new(),
@@ -3338,7 +3339,7 @@ fn build() -> Vec<CommandSpec> {
             }
             let t = s.playhead();
             s.active_sequence().ok_or(EngineError::NoSequence)?;
-            if let Some(m) = s.active_sequence().and_then(|q| q.markers.iter().map(|m| m.start).find(|m| *m > t)) {
+            if let Some(m) = s.active_sequence().and_then(|q| q.markers.iter().filter(|m| s.state.marker_shown(m)).map(|m| m.start).find(|m| *m > t)) {
                 s.set_playhead(m);
             }
             Ok(Value::Null)
@@ -3349,7 +3350,7 @@ fn build() -> Vec<CommandSpec> {
             }
             let t = s.playhead();
             s.active_sequence().ok_or(EngineError::NoSequence)?;
-            if let Some(m) = s.active_sequence().and_then(|q| q.markers.iter().rev().map(|m| m.start).find(|m| *m < t)) {
+            if let Some(m) = s.active_sequence().and_then(|q| q.markers.iter().rev().filter(|m| s.state.marker_shown(m)).map(|m| m.start).find(|m| *m < t)) {
                 s.set_playhead(m);
             }
             Ok(Value::Null)
@@ -3359,11 +3360,26 @@ fn build() -> Vec<CommandSpec> {
                 return Ok(v);
             }
             let t = s.playhead();
-            s.edit_sequence("Clear Marker", |q, _, _| {
-                q.markers.retain(|m| m.start != t);
+            let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+            let (mut cleared, mut hidden) = (0, 0);
+            for m in &seq.markers {
+                if m.start != t {
+                    continue;
+                }
+                if s.state.marker_shown(m) {
+                    cleared += 1;
+                } else {
+                    hidden += 1;
+                }
+            }
+            if cleared == 0 {
+                return Ok(json!({"cleared": 0, "hidden": hidden}));
+            }
+            s.edit_sequence("Clear Marker", |q, _, st| {
+                q.markers.retain(|m| m.start != t || !st.marker_shown(m));
                 Ok(())
             })?;
-            Ok(Value::Null)
+            Ok(json!({"cleared": cleared, "hidden": hidden}))
         }),
         cmd!(
             "markers.exportCsv",
@@ -3378,11 +3394,23 @@ fn build() -> Vec<CommandSpec> {
             if let Some(v) = crate::source_monitor::route(s, "markers.clearAll", p)? {
                 return Ok(v);
             }
-            s.edit_sequence("Clear All Markers", |q, _, _| {
-                q.markers.clear();
+            let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+            let (mut cleared, mut hidden) = (0, 0);
+            for m in &seq.markers {
+                if s.state.marker_shown(m) {
+                    cleared += 1;
+                } else {
+                    hidden += 1;
+                }
+            }
+            if cleared == 0 {
+                return Ok(json!({"cleared": 0, "hidden": hidden}));
+            }
+            s.edit_sequence("Clear All Markers", |q, _, st| {
+                q.markers.retain(|m| !st.marker_shown(m));
                 Ok(())
             })?;
-            Ok(Value::Null)
+            Ok(json!({"cleared": cleared, "hidden": hidden}))
         }),
         cmd!(
             "markers.edit",
