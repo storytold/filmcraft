@@ -2430,3 +2430,87 @@ fn saved_camera_blur_and_edge_feather_without_the_field_keep_their_old_zero() {
         assert!(max_diff(&run(id, &fresh, &img, &cx()), &img) > 1e-3, "{id}: a new instance changes the picture");
     }
 }
+
+/// A black picture with one bright blob `d` pixels from the centre along the angle `deg` (degrees,
+/// clockwise on screen, 0 to the right).
+fn blob_at(w: usize, h: usize, d: f64, deg: f64) -> Image {
+    let mut img = solid(w, h, [0.0, 0.0, 0.0]);
+    let (bx, by) = (w as f64 / 2.0 + d * deg.to_radians().cos(), h as f64 / 2.0 + d * deg.to_radians().sin());
+    for y in 0..h {
+        for x in 0..w {
+            if (x as f64 + 0.5 - bx).hypot(y as f64 + 0.5 - by) < 3.0 {
+                img.px[(y * w + x) * 4..(y * w + x) * 4 + 3].copy_from_slice(&[1.0, 1.0, 1.0]);
+            }
+        }
+    }
+    img
+}
+
+/// Where the blob of [`blob_at`] ended up: (distance from the centre, angle in degrees clockwise on
+/// screen, from the brightness-weighted centroid).
+fn blob_found(o: &Image) -> (f64, f64) {
+    let (mut sx, mut sy, mut sw) = (0.0, 0.0, 0.0);
+    for y in 0..o.h {
+        for x in 0..o.w {
+            let v = o.get(x, y)[0] as f64;
+            sx += v * (x as f64 + 0.5);
+            sy += v * (y as f64 + 0.5);
+            sw += v;
+        }
+    }
+    let (dx, dy) = (sx / sw - o.w as f64 / 2.0, sy / sw - o.h as f64 / 2.0);
+    (dx.hypot(dy), dy.atan2(dx).to_degrees())
+}
+
+/// #6375: a new Twirl (and Twirl (Legacy)) turns the content clockwise for a positive angle, turns
+/// it most near the centre and less and less towards the radius, and leaves everything beyond the
+/// radius alone, which is Twirl Radius per cent of the picture width. An instance saved without the
+/// `reference_twirl` flag still turns the other way, inside its radius of per cent of the shorter side.
+#[test]
+fn twirl_turns_clockwise_and_fades_out_to_the_radius_on_new_instances_only() {
+    let (w, h) = (256, 144);
+    let radius = 0.3 * w as f64; // Twirl Radius 30
+    for id in ["twirl", "twirl_legacy"] {
+        let mut new = inst(id);
+        setf(&mut new, "angle", 90.0);
+        let mut saved = new.clone();
+        saved.params.remove("reference_twirl");
+        let turned = |e: &EffectInstance, d: f64| blob_found(&run(id, e, &blob_at(w, h, d, 0.0), &cx())).1;
+        let (near, far, outside) = (0.2 * radius, 0.7 * radius, 1.15 * radius);
+        let (a_near, a_far, a_out) = (turned(&new, near), turned(&new, far), turned(&new, outside));
+        assert!(a_far > 3.0, "{id}: positive angle did not turn clockwise: {a_far}");
+        assert!(a_near > a_far + 3.0, "{id}: the twist did not fade out: {a_near} near, {a_far} far");
+        assert!(a_out.abs() < 0.5, "{id}: moved content beyond the radius: {a_out}");
+        // the saved twist: counter-clockwise, and inside the shorter-side radius only
+        assert!(turned(&saved, 0.2 * 0.3 * h as f64) < -3.0, "{id}: saved instance changed direction");
+        assert!(turned(&saved, 0.8 * radius).abs() < 0.5, "{id}: saved instance twists beyond its own radius");
+        assert!(turned(&new, 0.8 * radius) > 3.0, "{id}: new instance does not twist there");
+    }
+}
+
+/// #6375: a larger Twirl Radius twists a wider area of the same picture, and the area follows the
+/// radius from the picture width.
+#[test]
+fn a_larger_twirl_radius_twists_a_wider_area() {
+    let img = picture(128, 72);
+    let changed = |radius: f64| {
+        let mut e = inst("twirl");
+        setf(&mut e, "angle", 120.0);
+        setf(&mut e, "radius", radius);
+        let o = run("twirl", &e, &img, &cx());
+        let mut far = 0.0f64;
+        for y in 0..o.h {
+            for x in 0..o.w {
+                if (0..4).any(|i| (o.get(x, y)[i] - img.get(x, y)[i]).abs() > 1e-4) {
+                    far = far.max((x as f64 + 0.5 - 64.0).hypot(y as f64 + 0.5 - 36.0));
+                }
+            }
+        }
+        far
+    };
+    let (small, large) = (changed(15.0), changed(30.0));
+    assert!(large > small * 1.6, "{small} -> {large}");
+    // reaches past the shorter-side radius (0.30 x 72), which only the width basis does
+    assert!(large > 0.30 * 72.0 + 2.0, "{large}");
+    assert!(large <= 0.30 * 128.0 + 1.0, "twist beyond Twirl Radius per cent of the width: {large}");
+}
