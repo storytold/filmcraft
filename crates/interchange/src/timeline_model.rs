@@ -977,8 +977,27 @@ fn import_shared(
 fn into_film(imported: craft_timeline::Imported, report: &mut crate::Report) -> crate::Result<crate::Imported> {
     let mut project = from_project(&imported.project).map_err(|e| crate::Error::Other(e.to_string()))?;
     read_reference_signs(&mut project);
+    read_reference_layer_none(&mut project);
     report_surround71(&imported.project, report);
     Ok(crate::Imported { project, sequences: imported.sequences.into_iter().map(|id| film::ItemId(id.0)).collect() })
+}
+
+/// FCP7 XML, FCPXML and Premiere projects hold the reference's Compound Blur, which leaves the clip
+/// unblurred with the Blur Layer None, so every instance read from them carries
+/// `film::effect::REFERENCE_LAYER_NONE`. The flag is not written: these formats carry declared
+/// parameters only, and none can say "blur by the clip's own luminance", so an instance saved
+/// before the change comes back unblurred. OTIO keeps the whole instance and does not come here.
+fn read_reference_layer_none(project: &mut film::Project) {
+    for item in project.items.values_mut() {
+        let film::ItemKind::Sequence(seq) = &mut item.kind else { continue };
+        for track in std::sync::Arc::make_mut(seq).all_tracks_mut() {
+            for e in track.items.iter_mut().flat_map(|it| it.effects.iter_mut()) {
+                if film::effect::carries_reference_layer_none(&e.effect) {
+                    e.params.insert(film::effect::REFERENCE_LAYER_NONE.to_string(), film::Param::new(film::ParamValue::Bool(true)));
+                }
+            }
+        }
+    }
 }
 
 /// Read a Premiere Pro project (gzip or plain XML bytes) with `craft-prproj` into FilmCraft's model.
@@ -996,14 +1015,13 @@ pub(crate) fn import_prproj(bytes: &[u8], opts: &crate::ImportOptions, report: &
     into_film(imported, report)
 }
 
-/// Write `seq` with a shared timeline writer, after noting the marker details it cannot keep.
+/// Write `seq` as FCPXML at the requested version, or FCP7 XML when no version is supplied.
 fn export_shared(
     project: &film::Project,
     seq: film::ItemId,
     opts: &crate::ExportOptions,
-    fcpxml_version: craft_timeline::FcpxmlVersion,
+    fcpxml_version: Option<craft_timeline::FcpxmlVersion>,
     report: &mut crate::Report,
-    export: SharedExport,
 ) -> crate::Result<String> {
     crate::warn_marker_metadata_loss(project, seq, report);
     warn_mono_convolution_reverb(project, seq, report);
@@ -1012,6 +1030,8 @@ fn export_shared(
     warn_saved_fft_curves(project, seq, report);
     let mut project = to_project(project, seq).map_err(|e| crate::Error::Other(e.to_string()))?;
     write_reference_signs(&mut project);
+    warn_compound_blurs(&project, fcpxml_version.is_some(), report);
+    let export: SharedExport = if fcpxml_version.is_some() { write_fcpxml_with_toggles } else { craft_timeline::fcp7::export_with_report_limit };
     let catalog = FilmCatalog;
     let shared_opts = craft_timeline::ExportOptions {
         relative_to: opts.relative_to.as_deref(),
@@ -1019,7 +1039,7 @@ fn export_shared(
         catalog: &catalog,
         namespace: "filmcraft",
         xmeml_version: opts.xmeml_version,
-        fcpxml_version,
+        fcpxml_version: fcpxml_version.unwrap_or_default(),
     };
     let mut shared_report = craft_timeline::Report::default();
     let result = export(&project, shared::ItemId(seq.0), &shared_opts, &mut shared_report, Some(crate::MAX_REPORT_ENTRIES));
@@ -1053,6 +1073,29 @@ fn write_reference_signs(project: &mut shared::Project) {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// `to_project` includes the exported sequence and each reachable child once. Both XML
+/// formats lose a saved Compound Blur's self-luminance setting. The FCPXML writer also
+/// drops Blur Layer choices because it only writes float filter parameters.
+fn warn_compound_blurs(project: &shared::Project, fcpxml: bool, report: &mut crate::Report) {
+    for item in project.items.values() {
+        let shared::ItemKind::Sequence(seq) = &item.kind else { continue };
+        for e in seq.video_tracks.iter().flat_map(|track| &track.items).flat_map(|it| &it.effects) {
+            if !film::effect::carries_reference_layer_none(&e.effect) {
+                continue;
+            }
+            let layer = e.params.get("layer").map(|p| &p.value);
+            let flagged = matches!(e.params.get(film::effect::REFERENCE_LAYER_NONE).map(|p| &p.value), Some(shared::ParamValue::Bool(true)));
+            if fcpxml && matches!(layer, Some(shared::ParamValue::Choice(c)) if *c != 0) {
+                report.warn("FCPXML can't keep a Compound Blur's Blur Layer. It comes back as None, which blurs nothing. Use FCP7 XML or OTIO to keep it.");
+            } else if !flagged && matches!(layer, None | Some(shared::ParamValue::Choice(0))) {
+                report.warn(
+                    "A Compound Blur from an older project blurs the clip by its own brightness when Blur Layer is None. This format can't hold that, so it will come back unblurred.",
+                );
             }
         }
     }
@@ -1576,7 +1619,7 @@ pub(crate) fn export_fcpxml(project: &film::Project, seq: film::ItemId, opts: &c
         crate::FcpxmlVersion::V1_11 => craft_timeline::FcpxmlVersion::V1_11,
     };
     warn_lens_export_loss(project, seq, true, report);
-    let mut text = export_shared(project, seq, opts, version, report, write_fcpxml_with_toggles)?;
+    let mut text = export_shared(project, seq, opts, Some(version), report)?;
     write_fcpxml_adjust_conform(project, seq, &mut text);
     Ok(text)
 }
@@ -1586,7 +1629,7 @@ pub(crate) fn import_fcp7(text: &str, opts: &crate::ImportOptions, report: &mut 
 }
 pub(crate) fn export_fcp7(project: &film::Project, seq: film::ItemId, opts: &crate::ExportOptions, report: &mut crate::Report) -> crate::Result<String> {
     warn_lens_export_loss(project, seq, false, report);
-    export_shared(project, seq, opts, Default::default(), report, craft_timeline::fcp7::export_with_report_limit)
+    export_shared(project, seq, opts, None, report)
 }
 
 #[cfg(test)]

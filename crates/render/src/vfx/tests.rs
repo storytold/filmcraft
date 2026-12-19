@@ -274,6 +274,19 @@ fn neutral_parameters_are_identity() {
     }
 }
 
+/// #6378: a new Compound Blur with the Blur Layer None leaves the clip as it is, as the reference
+/// does; an instance saved without the `reference_layer_none` flag still blurs by its own luminance.
+#[test]
+fn compound_blur_layer_none_is_identity_on_new_instances_only() {
+    let img = picture(32, 24);
+    let new = inst("compound_blur");
+    assert_eq!(run("compound_blur", &new, &img, &cx()).px, img.px, "a new instance blurred with Blur Layer None");
+    let mut saved = new.clone();
+    saved.params.remove(filmcraft_project::effect::REFERENCE_LAYER_NONE);
+    let d = max_diff(&run("compound_blur", &saved, &img, &cx()), &img);
+    assert!(d > 1e-3, "a saved instance stopped blurring by its own luminance: max diff {d}");
+}
+
 fn enc_px(img: &Image, x: usize, y: usize) -> [f32; 4] {
     let p = img.get(x, y);
     let c = enc(Image::unpremul(p));

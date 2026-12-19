@@ -93,6 +93,9 @@ impl EffectDef {
         if !reference_sign_params(self.id).is_empty() {
             params.insert(REFERENCE_SIGN.to_string(), Param::new(ParamValue::Bool(true)));
         }
+        if carries_reference_layer_none(self.id) {
+            params.insert(REFERENCE_LAYER_NONE.to_string(), Param::new(ParamValue::Bool(true)));
+        }
         if self.id == "convolution_reverb" {
             params.insert(REFERENCE_STEREO.to_string(), Param::new(ParamValue::Bool(true)));
             params.insert(CONVOLUTION_ROOM_DECAY.to_string(), Param::new(ParamValue::Bool(true)));
@@ -153,6 +156,20 @@ pub fn reference_sign_params(effect: &str) -> &'static [&'static str] {
         "lens_distortion" => &["curvature"],
         _ => &[],
     }
+}
+
+/// Hidden per-instance flag, `true` on a Compound Blur made after Blur Layer None was changed to
+/// leave the clip unblurred, as the reference does (#6378). [`EffectDef::instance`] writes it on
+/// every new instance, so every path that builds one from the definition (Effects panel,
+/// `effects.apply`, presets and interchange import) gets it. An instance saved without it keeps
+/// blurring by its own luminance, so opening a saved project never changes its picture. It is not a
+/// declared parameter: Effect Controls and `effects.list` don't show it, `effects.setParam` and the
+/// keyframe commands refuse it, and Reset leaves it as it is.
+pub const REFERENCE_LAYER_NONE: &str = "reference_layer_none";
+
+/// Whether new instances of `effect` carry [`REFERENCE_LAYER_NONE`]: Compound Blur only.
+pub fn carries_reference_layer_none(effect: &str) -> bool {
+    effect == "compound_blur"
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1226,7 +1243,8 @@ mod tests {
             assert!(e.params.iter().all(|p| inst.params.contains_key(p.id)), "{}", e.id);
             let extra: Vec<&String> = inst.params.keys().filter(|k| e.param(k).is_none()).collect();
             assert!(
-                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ].contains(&k.as_str())),
+                extra.iter().all(|k| [REFERENCE_SIGN, REFERENCE_STEREO, CONVOLUTION_ROOM_DECAY, REFERENCE_LIGHT_LEAKS, FFT_LINEAR_HZ, REFERENCE_LAYER_NONE]
+                    .contains(&k.as_str())),
                 "{}: {extra:?}",
                 e.id
             );
