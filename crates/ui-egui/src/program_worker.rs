@@ -68,6 +68,9 @@ impl Picture {
 struct AudioBlock {
     end: Tick,
     length: Tick,
+    // Interpolation stops at 10 ms. Callback boundaries can be farther
+    // apart, e.g. 512 samples at 48 kHz. Keep their true phase separately.
+    period: Tick,
     rate: FrameRate,
     confirmations: u8,
 }
@@ -79,9 +82,15 @@ impl AudioBlock {
         }
         let elapsed = self.end - old.end;
         if elapsed == Tick::ZERO {
-            self.confirmations = old.confirmations; // repeated layout pass
-        } else if elapsed == self.length || elapsed == self.length * 2 {
+            *self = old; // repeated layout pass
+        } else if elapsed == old.period || elapsed == old.period * 2 {
+            self.period = old.period;
             self.confirmations = old.confirmations.saturating_add(1);
+        } else if elapsed > self.length && elapsed < self.length * 2 {
+            // A new period needs fresh confirmation, including after a
+            // device change that leaves the interpolation limit unchanged.
+            self.period = elapsed;
+            self.confirmations = 1;
         }
     }
 
@@ -92,7 +101,7 @@ impl AudioBlock {
         // First boundary on or after the frame start. Sampling on the exact
         // next frame boundary belongs to that next picture.
         let start = self.rate.tick_of(frame);
-        let offset = (self.end - start).0.rem_euclid(self.length.0);
+        let offset = (self.end - self.length - start).0.rem_euclid(self.period.0);
         self.rate.frame_at(start + Tick(offset)) == frame
     }
 }
@@ -668,7 +677,7 @@ impl crate::FilmcraftApp {
             return None;
         }
         let end = p.anchor_tick + Tick::from_seconds_f64(p.audio_seen.0 as f64 / f64::from(sample_rate));
-        (rate.frame_at(end - length) == frame).then_some(AudioBlock { end, length, rate, confirmations: 0 })
+        (rate.frame_at(end - length) == frame).then_some(AudioBlock { end, length, period: length, rate, confirmations: 0 })
     }
 
     pub(crate) fn prediction_window(&mut self, key: FrameKey, last: i64, fps: f64, active: bool) -> Option<Window> {
@@ -772,20 +781,22 @@ mod tests {
         let ec = layer(PixelData::Composition(Arc::new(Composition)));
         let mixed = FramePlan::Layers { width: 4, height: 2, layers: vec![video.clone(), ec] };
         let clip = FramePlan::Layers { width: 4, height: 2, layers: vec![video] };
-        for fps in [120, 240] {
+        for (fps, samples) in [(120, 480), (240, 480), (120, 512), (240, 512)] {
             let rate = FrameRate::new(fps, 1);
             let length = Tick::from_seconds_f64(0.010);
+            let period = Tick::from_units(samples, 48_000);
             let update = |n: i64| {
-                let block = AudioBlock { end: length * (n + 1), length, rate, confirmations: 0 };
+                let end = period * (n + 1);
+                let block = AudioBlock { end, length, period: length, rate, confirmations: 0 };
                 Window {
                     block: Some(block),
                     interval: Some(Duration::from_secs_f64(1.0 / fps as f64)),
                     depth: depth(fps as f64),
-                    ..at(rate.frame_at(length * n))
+                    ..at(rate.frame_at(end - length))
                 }
             };
             let mut w = update(0);
-            for n in [1, 3, 4] {
+            for n in [1, 1, 3, 4] {
                 w = update(n).following(Some(w));
             }
             let mut state = State::<i64>::default();

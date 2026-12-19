@@ -104,7 +104,9 @@ the sample chain. This excludes gaps at stop and across interruptions.
 Use `gpu.playbackWorker.submitted` and `discarded` for overall GPU work.
 
 The worker can also narrow speculative NV12 draws during sustained gaps
-between audio callbacks. The current picture stays eligible. A refresh
+between audio callbacks. It measures the callback period separately from
+the 10 ms interpolation limit, so a 512-sample block at 48 kHz keeps its
+10.67 ms cadence. The current picture stays eligible. A refresh
 inside a confirmed block restores the dense window. Decoder prefetch and
 composition plans retain their normal scheduling.
 
