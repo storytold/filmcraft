@@ -1467,6 +1467,13 @@ fn parks_playhead(id: &str) -> bool {
     )
 }
 
+/// Successful Timeline edits waiting for this document's next live-region update.
+pub(crate) struct TimelineHistoryFeedback {
+    document_epoch: u64,
+    undos: usize,
+    redos: usize,
+}
+
 fn announce_timeline_history_result(app: &mut FilmcraftApp, ctx: &egui::Context, id: &str, result: &Result<Value, String>) {
     if app.engine_call || app.ui.mode != Mode::Edit || app.ui.focused != PanelKind::Timeline {
         return;
@@ -1478,11 +1485,18 @@ fn announce_timeline_history_result(app: &mut FilmcraftApp, ctx: &egui::Context,
     };
     if let Some(undo) = action {
         if app.collecting_history_feedback {
+            let document_epoch = app.session.document_epoch;
+            let mut feedback = app
+                .timeline_history_feedback
+                .take()
+                .filter(|feedback| feedback.document_epoch == document_epoch)
+                .unwrap_or(TimelineHistoryFeedback { document_epoch, undos: 0, redos: 0 });
             if undo {
-                app.history_undo_feedback_count = app.history_undo_feedback_count.saturating_add(1);
+                feedback.undos = feedback.undos.saturating_add(1);
             } else {
-                app.history_redo_feedback_count = app.history_redo_feedback_count.saturating_add(1);
+                feedback.redos = feedback.redos.saturating_add(1);
             }
+            app.timeline_history_feedback = Some(feedback);
         } else {
             let text = if undo { tl!("Edit undone") } else { tl!("Edit redone") };
             craft::ui::contract::announce(ctx, text, craft::ui::contract::Politeness::Polite);
@@ -1491,11 +1505,18 @@ fn announce_timeline_history_result(app: &mut FilmcraftApp, ctx: &egui::Context,
 }
 
 pub(crate) fn flush_timeline_history_feedback(app: &mut FilmcraftApp, ctx: &egui::Context) {
-    let (undos, redos) = (std::mem::take(&mut app.history_undo_feedback_count), std::mem::take(&mut app.history_redo_feedback_count));
-    let text = match (undos, redos) {
+    // Layout can defer its rerun request until Craft's end hook. Keep feedback pending
+    // until the pass that will display it, in case the document changes before then.
+    if craft::ui::runtime::frame::will_rerun(ctx) {
+        return;
+    }
+    let Some(feedback) = app.timeline_history_feedback.take().filter(|feedback| feedback.document_epoch == app.session.document_epoch) else {
+        return;
+    };
+    let text = match (feedback.undos, feedback.redos) {
         (0, 0) => return,
-        (1, 0) => tl!("Edit undone"),
-        (0, 1) => tl!("Edit redone"),
+        (1, 0) => tl!("Edit undone").to_owned(),
+        (0, 1) => tl!("Edit redone").to_owned(),
         (undos, 0) => tlf!("Undo {n} times", n = undos),
         (0, redos) => tlf!("Redo {n} times", n = redos),
         (undos, redos) => tlf!("Undo and redo completed. Undo: {undos}. Redo: {redos}.", undos = undos, redos = redos),

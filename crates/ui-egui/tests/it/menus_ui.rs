@@ -52,6 +52,20 @@ impl Driver {
         let dialogs = self.dialogs();
         dialogs.as_array().unwrap().iter().find(|dialog| dialog["key"] == "sourceSettings").expect("Source Settings is open")["fields"].clone()
     }
+
+    /// The live region can carry several announcements in one Status node.
+    fn polite_announcements(&self, text: &str) -> usize {
+        use egui::accesskit::{Live, Role};
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        self.harness
+            .query_all_by_label_contains(text)
+            .map(|entry| {
+                let node = entry.accesskit_node();
+                if node.role() == Role::Status && node.live() == Live::Polite { node.label().unwrap_or_default().matches(text).count() } else { 0 }
+            })
+            .sum()
+    }
 }
 
 #[test]
@@ -74,7 +88,7 @@ fn native_menu_gate_follows_text_focus() {
         }
     }
 
-    let mut d = Driver::new();
+    let mut d = Driver::with_step_dt(1.0 / 60.0);
     let fake = Fake::default();
     let dispatch = fake.dispatch.clone();
     let events = fake.events.clone();
@@ -105,6 +119,87 @@ fn native_menu_gate_follows_text_focus() {
     events.borrow_mut().push(event);
     d.frames(2);
     assert_eq!(history(&mut d), before - 1, "Undo reaches the project without text focus");
+
+    let before_marks = (d.app().session.active_sequence().unwrap().mark_in, d.app().session.active_sequence().unwrap().mark_out);
+    d.exec("markers.markIn", json!({"seconds": 1.0}));
+    d.exec("markers.markOut", json!({"seconds": 2.0}));
+    for _ in 0..2 {
+        let event = choose_undo();
+        assert!(matches!(event, Event::Click(_)), "native Undo remains an app command with Timeline focus");
+        events.borrow_mut().push(event);
+    }
+    d.frames(2);
+    assert_eq!(
+        (d.app().session.active_sequence().unwrap().mark_in, d.app().session.active_sequence().unwrap().mark_out),
+        before_marks,
+        "two queued native Undos restore both Timeline edits"
+    );
+    assert_eq!(d.polite_announcements("Undo 2 times"), 1, "queued native Undos produce one counted polite announcement");
+
+    d.frames(30);
+    let prior_marks = (d.app().session.active_sequence().unwrap().mark_in, d.app().session.active_sequence().unwrap().mark_out);
+    d.exec("markers.markIn", json!({"seconds": 3.0}));
+    d.exec("markers.markOut", json!({"seconds": 4.0}));
+    let edited_marks = (d.app().session.active_sequence().unwrap().mark_in, d.app().session.active_sequence().unwrap().mark_out);
+    assert_ne!(edited_marks.0, prior_marks.0, "the fixture changes Mark In");
+    assert_ne!(edited_marks.1, prior_marks.1, "the fixture changes Mark Out");
+    let undo_chord = Chord::new(Mods::CMD, Key::Z);
+    let undo_event = dispatch.borrow().as_ref().unwrap().chosen(&CommandRef::new("edit.undo"), Some(&undo_chord), false, false, Mods::default(), None);
+    assert!(matches!(undo_event, Event::Click(_)), "native Undo remains an app command with Timeline focus");
+    events.borrow_mut().push(undo_event);
+    let (undo_request, undo_reply) = craft::automation::ControlRequest::new("ui.menu.invoke", json!({"id": "edit.undo"}));
+    let (_, sender) = d.parts();
+    sender.send(undo_request).unwrap();
+    d.frames(1);
+    let undo_response = undo_reply.try_recv().unwrap();
+    assert_eq!(undo_response["ok"], true);
+    assert!(undo_response["result"]["undone"].as_str().is_some(), "the ordinary menu route undoes one edit: {undo_response}");
+    assert_eq!(
+        (d.app().session.active_sequence().unwrap().mark_in, d.app().session.active_sequence().unwrap().mark_out),
+        prior_marks,
+        "the ordinary and native Undo each restore one Timeline edit"
+    );
+    assert_eq!(d.polite_announcements("Undo 2 times"), 1, "ordinary and native Undo in the same frame produce one counted polite announcement");
+    d.frames(30);
+    d.ok("ui.menu.invoke", json!({"id": "app.language.spanish"}));
+    d.frames(2);
+    assert_eq!(filmcraft_ui_egui::i18n::code(filmcraft_ui_egui::i18n::lang()), "es");
+
+    let marks = |d: &mut Driver| {
+        let seq = d.app().session.active_sequence().unwrap();
+        (seq.mark_in, seq.mark_out)
+    };
+    let before_mixed = marks(&mut d);
+    d.exec("markers.markIn", json!({"seconds": 3.0}));
+    let first_edit = marks(&mut d);
+    d.exec("markers.markOut", json!({"seconds": 4.0}));
+    assert_ne!(first_edit.0, before_mixed.0, "the mixed control changes Mark In");
+    assert_ne!(marks(&mut d).1, first_edit.1, "the mixed control changes Mark Out");
+
+    let redo_chord = Chord::new(Mods { shift: true, ..Mods::CMD }, Key::Z);
+    let redo_event = dispatch.borrow().as_ref().unwrap().chosen(&CommandRef::new("edit.redo"), Some(&redo_chord), false, false, Mods::default(), None);
+    assert!(matches!(redo_event, Event::Click(_)), "native Redo remains an app command with Timeline focus");
+    events.borrow_mut().push(redo_event);
+    let (_, sender) = d.parts();
+    let undo_replies = [(), ()].map(|()| {
+        let (request, reply) = craft::automation::ControlRequest::new("ui.menu.invoke", json!({"id": "edit.undo"}));
+        sender.send(request).unwrap();
+        reply
+    });
+    d.frames(1);
+    for reply in undo_replies {
+        let response = reply.try_recv().unwrap();
+        assert_eq!(response["ok"], true);
+        assert!(response["result"]["undone"].as_str().is_some());
+    }
+    assert_eq!(marks(&mut d), first_edit, "two Undos and one native Redo leave only the first edit");
+    d.frames(2);
+    let expected = "Se completaron las acciones de deshacer y rehacer. Deshacer: 2. Rehacer: 1.";
+    assert_eq!(d.polite_announcements(expected), 1, "the Spanish Status reports the two Undo and one Redo results once");
+    for unexpected in ["Edición deshecha", "Edición rehecha", "Se deshicieron", "Se rehacieron", "Undo and redo completed"] {
+        assert_eq!(d.polite_announcements(unexpected), 0, "the mixed batch must not also announce {unexpected:?}");
+    }
+    d.ok("ui.menu.invoke", json!({"id": "app.language.english"}));
 
     d.ok("ui.set", json!({"tool": "Type"}));
     d.frames(3);
@@ -176,54 +271,106 @@ fn timeline_undo_and_redo_announce_only_successful_edits() {
 }
 
 #[test]
-fn timeline_batches_successful_undo_actions_from_one_ui_command_frame() {
-    use egui::accesskit::{Live, Role};
+fn timeline_history_feedback_does_not_follow_a_replaced_project() {
+    use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT, Queryable};
 
-    let mut d = Driver::with_step_dt(1.0 / 60.0);
-    let [x, y, width, height] = d.element("timeline.tracks").expect("Timeline tracks");
-    d.ok("ui.click", json!({"x": x + width * 0.95, "y": y + height * 0.95}));
-    d.frames(2);
-    assert_eq!(d.app().ui.mode, filmcraft_ui_egui::state::Mode::Edit);
-    assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::Timeline);
+    filmcraft_ui_egui::i18n::in_english(|| {
+        let mut d = Driver::with_step_dt(1.0 / 60.0);
+        d.ok("ui.menu.invoke", json!({"id": "app.language.english"}));
+        let [x, y, width, height] = d.element("timeline.tracks").expect("Timeline tracks");
+        d.ok("ui.click", json!({"x": x + width * 0.95, "y": y + height * 0.95}));
+        d.frames(2);
+        assert_eq!(d.app().ui.mode, filmcraft_ui_egui::state::Mode::Edit);
+        assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::Timeline);
+        d.exec("markers.markIn", json!({"seconds": 1.0}));
+        let original_epoch = d.app().session.document_epoch;
 
-    let before = (d.app().session.active_sequence().unwrap().mark_in, d.app().session.active_sequence().unwrap().mark_out);
-    d.exec("markers.markIn", json!({"seconds": 1.0}));
-    d.exec("markers.markOut", json!({"seconds": 2.0}));
-    let (first, first_reply) = craft::automation::ControlRequest::new("ui.menu.invoke", json!({"id": "edit.undo"}));
-    let (second, second_reply) = craft::automation::ControlRequest::new("ui.menu.invoke", json!({"id": "edit.undo"}));
-    let (_, sender) = d.parts();
-    sender.send(first).unwrap();
-    sender.send(second).unwrap();
-    d.frames(1);
-    assert_eq!(first_reply.try_recv().unwrap()["ok"], true);
-    assert_eq!(second_reply.try_recv().unwrap()["ok"], true);
-    assert_eq!((d.app().session.active_sequence().unwrap().mark_in, d.app().session.active_sequence().unwrap().mark_out), before);
-    d.frames(2);
-    let announcements = d
-        .harness
-        .query_all_by_label_contains("Undo 2 times")
-        .filter(|node| node.accesskit_node().role() == Role::Status && node.accesskit_node().live() == Live::Polite)
-        .count();
-    assert_eq!(announcements, 1, "two successful same-frame Undo commands produce one count announcement");
+        let (undo, undo_reply) = craft::automation::ControlRequest::new("ui.menu.invoke", json!({"id": "edit.undo"}));
+        let (replace, replace_reply) =
+            craft::automation::ControlRequest::new("engine.execute", json!({"id": "file.newProject", "params": {"name": "Replacement", "force": true}}));
+        let (_, sender) = d.parts();
+        sender.send(undo).unwrap();
+        sender.send(replace).unwrap();
+        d.frames(1);
+        let undo = undo_reply.try_recv().unwrap();
+        assert_eq!(undo["ok"], true);
+        assert!(undo["result"]["undone"].as_str().is_some(), "the old project really was edited");
+        let replaced = replace_reply.try_recv().unwrap();
+        assert_eq!(replaced["ok"], true);
+        assert_eq!(replaced["result"]["name"], "Replacement");
+        assert_ne!(d.app().session.document_epoch, original_epoch);
 
-    d.exec("markers.markIn", json!({"seconds": 3.0}));
-    let marker = d.app().session.active_sequence().unwrap().mark_in;
-    let (undo, undo_reply) = craft::automation::ControlRequest::new("ui.menu.invoke", json!({"id": "edit.undo"}));
-    let (redo, redo_reply) = craft::automation::ControlRequest::new("ui.menu.invoke", json!({"id": "edit.redo"}));
-    let (_, sender) = d.parts();
-    sender.send(undo).unwrap();
-    sender.send(redo).unwrap();
-    d.frames(1);
-    assert_eq!(undo_reply.try_recv().unwrap()["ok"], true);
-    assert_eq!(redo_reply.try_recv().unwrap()["ok"], true);
-    assert_eq!(d.app().session.active_sequence().unwrap().mark_in, marker);
-    d.frames(2);
-    let mixed = d
-        .harness
-        .query_all_by_label_contains("Undo and redo completed. Undo: 1. Redo: 1.")
-        .find(|node| node.accesskit_node().role() == Role::Status && node.accesskit_node().live() == Live::Polite);
-    assert!(mixed.is_some(), "a same-frame Undo and Redo report both action counts in order");
+        d.frames(2);
+        assert!(
+            !d.harness.query_all_by_label_contains("Edit undone").any(|node| node.accesskit_node().role() == Role::Status),
+            "the replacement project must not announce an Undo from the previous document"
+        );
+    });
+}
+
+#[test]
+fn timeline_batches_successful_undo_actions_from_one_ui_command_frame() {
+    use filmcraft_ui_egui::i18n;
+
+    i18n::in_english(|| {
+        for (language, language_command, undo_text, redo_text, mixed_text) in [
+            ("en", "app.language.english", "Undo 2 times", "Redo 2 times", "Undo and redo completed. Undo: 1. Redo: 1."),
+            (
+                "es",
+                "app.language.spanish",
+                "Se deshicieron 2 acciones",
+                "Se rehacieron 2 acciones",
+                "Se completaron las acciones de deshacer y rehacer. Deshacer: 1. Rehacer: 1.",
+            ),
+        ] {
+            let mut d = Driver::with_step_dt(1.0 / 60.0);
+            d.ok("ui.menu.invoke", json!({"id": language_command}));
+            d.frames(2);
+            assert_eq!(i18n::lang(), i18n::code_lang(language).expect("test language is offered"));
+            let [x, y, width, height] = d.element("timeline.tracks").expect("Timeline tracks");
+            d.ok("ui.click", json!({"x": x + width * 0.95, "y": y + height * 0.95}));
+            d.frames(2);
+            assert_eq!(d.app().ui.mode, filmcraft_ui_egui::state::Mode::Edit);
+            assert_eq!(d.app().ui.focused, filmcraft_ui_egui::dock::PanelKind::Timeline);
+
+            let marks = |d: &mut Driver| {
+                let sequence = d.app().session.active_sequence().unwrap();
+                (sequence.mark_in, sequence.mark_out)
+            };
+            let before = marks(&mut d);
+            d.exec("markers.markIn", json!({"seconds": 1.0}));
+            d.exec("markers.markOut", json!({"seconds": 2.0}));
+            let edited = marks(&mut d);
+            assert_ne!(edited.0, before.0, "the fixture changes Mark In");
+            assert_ne!(edited.1, before.1, "the fixture changes Mark Out");
+
+            for (commands, expected_marks, wanted) in [
+                (["edit.undo", "edit.undo"], before, undo_text),
+                (["edit.redo", "edit.redo"], edited, redo_text),
+                (["edit.undo", "edit.redo"], edited, mixed_text),
+            ] {
+                d.frames(30);
+                assert_eq!(d.polite_announcements(wanted), 0, "the exact announcement did not exist before this batch");
+                let (_, sender) = d.parts();
+                let replies = commands.map(|id| {
+                    let (request, reply) = craft::automation::ControlRequest::new("ui.menu.invoke", json!({"id": id}));
+                    sender.send(request).unwrap();
+                    reply
+                });
+                d.frames(1);
+                for (id, reply) in commands.into_iter().zip(replies) {
+                    let reply = reply.try_recv().unwrap();
+                    let outcome = if id == "edit.undo" { "undone" } else { "redone" };
+                    assert_eq!(reply["ok"], true);
+                    assert!(reply["result"][outcome].as_str().is_some(), "{id} made a change: {reply}");
+                }
+                assert_eq!(marks(&mut d), expected_marks, "{language}: {commands:?}");
+                d.frames(2);
+                assert_eq!(d.polite_announcements(wanted), 1, "{language}: {commands:?} announce {wanted:?} once");
+            }
+        }
+    });
 }
 
 #[test]
