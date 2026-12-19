@@ -250,6 +250,7 @@ impl AudioEffect for Gate {
 /// that long before the peak and has reached its target when the peak leaves the delay line. The
 /// delay line is always the longest look-ahead, so the latency does not change with the
 /// parameter. A final clip at the ceiling guarantees the sample peak never exceeds it.
+#[derive(Clone)]
 pub struct Limiter {
     pv: ParamValues,
     sr: f32,
@@ -278,6 +279,8 @@ pub struct Limiter {
 }
 
 /// One gain envelope. Linked channels feed the same peak into each envelope.
+// The limiter snapshot taken by the export clones it (`Limiter: Clone`).
+#[derive(Clone)]
 struct LimiterGain {
     /// Gain requests wait here for `look + 1 - ramp` samples, so the ramp starts `ramp` samples
     /// before the peak leaves the delay line, whatever the look-ahead (empty at the longest).

@@ -1591,6 +1591,153 @@ impl MediaSource for CrestSource {
     }
 }
 
+/// A source whose every audio read fails to decode, over an otherwise ordinary matte fixture.
+struct BrokenAudio(filmcraft_media::SharedSource);
+
+impl MediaSource for BrokenAudio {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.0.info()
+    }
+    fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.0.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.audio_stream(0, start, frames, sample_rate)
+    }
+    fn audio_stream(&self, _stream: usize, _start: i64, _frames: usize, _sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        Err(filmcraft_media::MediaError::Decode("bad packet".into()))
+    }
+}
+
+/// A source that defers its first audio read (a web reader whose bytes are still loading),
+/// then serves the real source.
+struct DefersFirstAudio(filmcraft_media::SharedSource, Arc<std::sync::atomic::AtomicBool>);
+
+impl MediaSource for DefersFirstAudio {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.0.info()
+    }
+    fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.0.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.audio_stream(0, start, frames, sample_rate)
+    }
+    fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        if !self.1.swap(true, Ordering::SeqCst) {
+            filmcraft_media::pending::mark();
+            return Err(filmcraft_media::MediaError::Decode(filmcraft_media::pending::WOULD_BLOCK_MESSAGE.into()));
+        }
+        self.0.audio_stream(stream, start, frames, sample_rate)
+    }
+}
+
+#[test]
+fn a_blocking_export_refuses_an_incomplete_measurement_before_creating_the_output() {
+    let (p, seq, mut sources) = matte([0.0, 0.0, 0.0, 1.0], 64, 36, Some(-6.0));
+    // two seconds of audio: the measurement reads two one-second chunks, the first deferred
+    let mut p = Arc::unwrap_or_clone(p);
+    for it in p.sequence_mut(seq).unwrap().audio_tracks[0].items.iter_mut() {
+        it.duration = Tick(2 * TICKS_PER_SECOND);
+    }
+    let p = Arc::new(p);
+    let deferred = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for source in sources.0.values_mut() {
+        *source = Arc::new(DefersFirstAudio(source.clone(), deferred.clone()));
+    }
+    let dir = Scratch::new("pending-measure");
+    let wav = dir.path("pending.wav");
+    std::fs::write(&wav, b"existing output").unwrap();
+    let mut s = ExportSettings { format: Format::Wav, path: wav.clone(), ..Default::default() };
+    s.effects.loudness = LoudnessNormalization { enabled: true, target_lufs: -14.0, true_peak_dbtp: -2.0 };
+    let result = export(&p, seq, &s, &sources, &Progress::default());
+    assert!(
+        matches!(&result, Err(ExportError::Io(m)) if m.contains("still loading")),
+        "a deferred measurement must refuse the blocking export, got {result:?}"
+    );
+    assert_eq!(std::fs::read(&wav).unwrap(), b"existing output", "the output was created/truncated despite the incomplete measurement");
+}
+
+/// A source that records every audio read start and defers the read at `defer_at` once (a web
+/// reader whose bytes are still loading), then serves the real source.
+struct DefersAtAudio {
+    inner: filmcraft_media::SharedSource,
+    starts: Arc<std::sync::Mutex<Vec<i64>>>,
+    defer_at: i64,
+    deferred: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl MediaSource for DefersAtAudio {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.inner.info()
+    }
+    fn video_frame(&self, req: FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.inner.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.audio_stream(0, start, frames, sample_rate)
+    }
+    fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.starts.lock().unwrap_or_else(|e| e.into_inner()).push(start);
+        if start == self.defer_at && !self.deferred.swap(true, Ordering::SeqCst) {
+            filmcraft_media::pending::mark();
+            return Err(filmcraft_media::MediaError::Decode(filmcraft_media::pending::WOULD_BLOCK_MESSAGE.into()));
+        }
+        self.inner.audio_stream(stream, start, frames, sample_rate)
+    }
+}
+
+/// A measurement interrupted by a deferred chunk resumes at that chunk on the retry: the
+/// completed first chunk is not re-read (a range larger than the web reader's cache could
+/// otherwise never finish, every restart missing its evicted head).
+#[test]
+fn a_deferred_measurement_resumes_at_the_deferred_chunk() {
+    let (p, seq, mut sources) = matte([0.0, 0.0, 0.0, 1.0], 64, 36, Some(-6.0));
+    let mut p = Arc::unwrap_or_clone(p);
+    for it in p.sequence_mut(seq).unwrap().audio_tracks[0].items.iter_mut() {
+        it.duration = Tick(2 * TICKS_PER_SECOND);
+    }
+    let p = Arc::new(p);
+    let starts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let deferred = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    for source in sources.0.values_mut() {
+        *source = Arc::new(DefersAtAudio { inner: source.clone(), starts: starts.clone(), defer_at: 48_000, deferred: deferred.clone() });
+    }
+    let range = TimeRange::new(Tick::ZERO, Tick(2 * TICKS_PER_SECOND));
+    let mut settings = ExportSettings::default();
+    settings.effects.loudness = LoudnessNormalization { enabled: true, target_lufs: -14.0, true_peak_dbtp: -2.0 };
+    let mut audio = audio_out::AudioOut::new(p, seq, &settings, range).unwrap();
+    assert!(!audio.measure(&settings, &sources, &|| false).unwrap(), "the deferred chunk makes the measurement incomplete");
+    assert!(filmcraft_media::pending::take(), "the deferral is marked for the caller's retry");
+    assert!(audio.measure(&settings, &sources, &|| false).unwrap(), "the retry completes the measurement");
+    assert!(audio.loudness.is_some());
+    let starts = starts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    // only the raw pass is asserted: with no store the limiter trials re-read live from zero
+    assert!(
+        starts.len() >= 3 && starts[..3] == [0, 48_000, 48_000],
+        "the retry resumed at the deferred chunk instead of re-reading from the start: {starts:?}"
+    );
+}
+
+#[test]
+fn a_decode_failure_in_the_mix_is_an_export_error_not_a_silent_gap() {
+    let (p, seq, mut sources) = matte([0.0, 0.0, 0.0, 1.0], 64, 36, Some(-6.0));
+    for source in sources.0.values_mut() {
+        *source = Arc::new(BrokenAudio(source.clone()));
+    }
+    let range = TimeRange::new(Tick::ZERO, Tick(TICKS_PER_SECOND));
+    // the plain delivery pull refuses the file
+    let mut audio = audio_out::AudioOut::new(p.clone(), seq, &ExportSettings::default(), range).unwrap();
+    let pulled = audio.pull(audio.out.saturating_add(audio.sr as i64), &sources);
+    assert!(matches!(&pulled, Err(ExportError::Decode(m)) if m.contains("bad packet")), "a failed decode must surface from the export pull, got {pulled:?}");
+    // and so does the loudness measuring pass over the same range
+    let mut settings = ExportSettings::default();
+    settings.effects.loudness = LoudnessNormalization { enabled: true, target_lufs: -14.0, true_peak_dbtp: -2.0 };
+    let mut audio = audio_out::AudioOut::new(p, seq, &settings, range).unwrap();
+    let measured = audio.measure(&settings, &sources, &|| false);
+    assert!(matches!(&measured, Err(ExportError::Decode(m)) if m.contains("bad packet")), "a failed decode must surface from measuring, got {measured:?}");
+}
+
 #[test]
 fn loudness_normalization_corrects_limiter_loss_and_bounds_impossible_targets() {
     use std::cell::Cell;
@@ -1613,7 +1760,7 @@ fn loudness_normalization_corrects_limiter_loss_and_bounds_impossible_targets() 
             })
             .unwrap();
         let report = audio.loudness.unwrap();
-        let result = audio.rest(&sources).unwrap();
+        let result = audio.rest(&sources).unwrap().unwrap();
         let (integrated, peak) = lufs(&result, 48_000);
         eprintln!("target {target}: output {integrated:.3} LUFS, {peak:.3} dBTP, gain {:.3}, chunks {}", report.gain_db, chunks.get());
         assert!(chunks.get() <= 5, "one raw pass plus at most four limited trials");
@@ -1713,12 +1860,12 @@ fn export_audio(
     audio.measure(settings, sources, &|| false).unwrap();
     between();
     let Some(chunk) = chunk else {
-        return audio.rest(sources).unwrap();
+        return audio.rest(sources).unwrap().unwrap();
     };
     let mut out: Vec<Vec<f32>> = Vec::new();
     while audio.remaining() > 0 {
         let until = audio.out + chunk as i64;
-        if let Some(buf) = audio.pull(until, sources) {
+        if let Some(buf) = audio.pull(until, sources).unwrap() {
             out.resize(buf.len(), Vec::new());
             for (o, b) in out.iter_mut().zip(buf) {
                 o.extend(b);
@@ -1741,7 +1888,7 @@ fn loudness_normalization_mixes_the_range_once() {
     let mut plain = audio_out::AudioOut::new(p.clone(), *seq, &ExportSettings::default(), store_range()).unwrap();
     while plain.remaining() > 0 {
         let until = plain.out + plain.sr as i64;
-        plain.pull(until, sources);
+        plain.pull(until, sources).unwrap();
     }
     let one_pass = reads.swap(0, Ordering::Relaxed);
     assert!(one_pass > 0);

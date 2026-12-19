@@ -9,6 +9,7 @@ use filmcraft_time::Tick;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::essential_sound::{ClipLoudness, clip_loudness};
 
 const SR: u32 = 48_000;
 
@@ -263,6 +264,120 @@ fn auto_match_hits_the_target_loudness() {
         s.execute("essentialSound.set", json!({"clips": [c.0], "key": "loudness.enabled", "value": false})).unwrap();
         assert!(item(&s, c).gain_db.abs() < 1e-9);
     }
+}
+
+/// A source that defers its first audio read (a web reader whose bytes are still loading),
+/// then serves the real source.
+struct DefersFirstAudio(filmcraft_media::SharedSource, std::sync::atomic::AtomicBool);
+
+impl filmcraft_media::MediaSource for DefersFirstAudio {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.0.info()
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.0.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.audio_stream(0, start, frames, sample_rate)
+    }
+    fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        if !self.1.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            filmcraft_media::pending::mark();
+            return Err(filmcraft_media::MediaError::Decode("media data is still loading".into()));
+        }
+        self.0.audio_stream(stream, start, frames, sample_rate)
+    }
+}
+
+/// A clip whose audio is still loading is not measured as silence: Auto-Match writes no match
+/// from a partial measurement, and the retry succeeds once the media has arrived.
+#[test]
+fn auto_match_does_not_measure_loading_audio_as_silence() {
+    let sig = speech(6.0, 0.3, |t| (t % 3.0) < 2.2);
+    let (mut s, c) = session_with(&[(sig, 0.0)]);
+    let c = c[0];
+    s.execute("essentialSound.setType", json!({"clips": [c.0], "type": "dialogue"})).unwrap();
+    let item_id = item(&s, c).item;
+    let provider = s.media.provider(s.project.clone(), s.services.clone());
+    let inner = filmcraft_render::SourceProvider::source(&provider, item_id).expect("the clip's source");
+    s.media.insert(item_id, Arc::new(DefersFirstAudio(inner, std::sync::atomic::AtomicBool::new(false))));
+    let err = s.execute("essentialSound.autoMatch", json!({"clips": [c.0]})).unwrap_err();
+    assert!(err.to_string().contains("still loading"), "{err}");
+    assert!(item(&s, c).essential.as_ref().is_some_and(|st| st.loudness.gain_db == 0.0), "no match was written from a partial measurement");
+    // the retry measures the whole clip and writes the match
+    let r = s.execute("essentialSound.autoMatch", json!({"clips": [c.0]})).unwrap();
+    assert!(r["clips"][0]["measuredLufs"].as_f64().is_some());
+    assert!(item(&s, c).essential.as_ref().is_some_and(|st| st.loudness.gain_db != 0.0), "the retry matched the clip");
+}
+
+/// A source whose every audio read fails to decode.
+struct BrokenAudio(filmcraft_media::SharedSource);
+
+impl filmcraft_media::MediaSource for BrokenAudio {
+    fn info(&self) -> &filmcraft_media::MediaInfo {
+        self.0.info()
+    }
+    fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<Arc<filmcraft_frame::VideoFrame>> {
+        self.0.video_frame(req)
+    }
+    fn audio(&self, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        self.audio_stream(0, start, frames, sample_rate)
+    }
+    fn audio_stream(&self, _: usize, _: i64, _: usize, _: u32) -> filmcraft_media::Result<filmcraft_frame::AudioBuffer> {
+        Err(filmcraft_media::MediaError::Decode("bad packet".into()))
+    }
+}
+
+/// The loudness measurement keeps three outcomes apart: a still-loading read is Deferred (never
+/// silence), a silent clip is Silent, and a broken read is Err. A deferral is retried, and the
+/// retry measures once the media has arrived.
+#[test]
+fn clip_loudness_distinguishes_loading_silence_and_failure() {
+    let sig = speech(6.0, 0.3, |t| (t % 3.0) < 2.2);
+    let (s, c) = session_with(&[(sig, 0.0)]);
+    let c = c[0];
+    let provider = s.media.provider(s.project.clone(), s.services.clone());
+    assert!(matches!(clip_loudness(&item(&s, c), SR, &provider).unwrap(), ClipLoudness::Measured(_)), "an audible clip measures");
+    // still loading: Deferred, never measured as silence; the retry measures it
+    let item_id = item(&s, c).item;
+    let inner = filmcraft_render::SourceProvider::source(&provider, item_id).expect("the clip's source");
+    s.media.insert(item_id, Arc::new(DefersFirstAudio(inner, std::sync::atomic::AtomicBool::new(false))));
+    assert_eq!(clip_loudness(&item(&s, c), SR, &provider).unwrap(), ClipLoudness::Deferred, "a deferred read is not silence");
+    assert!(matches!(clip_loudness(&item(&s, c), SR, &provider).unwrap(), ClipLoudness::Measured(_)), "the retry measures once the media is there");
+    // a silent clip: nothing to match, but a completed read
+    let (silent, sc) = session_with(&[(vec![0.0f32; 6 * SR as usize], 0.0)]);
+    let provider = silent.media.provider(silent.project.clone(), silent.services.clone());
+    assert_eq!(clip_loudness(&item(&silent, sc[0]), SR, &provider).unwrap(), ClipLoudness::Silent);
+    // a broken read is a failure, not a deferral or silence
+    let (broken, bc) = session_with(&[(speech(6.0, 0.3, |t| (t % 3.0) < 2.2), 0.0)]);
+    let bc = bc[0];
+    let provider = broken.media.provider(broken.project.clone(), broken.services.clone());
+    let item_id = item(&broken, bc).item;
+    let inner = filmcraft_render::SourceProvider::source(&provider, item_id).expect("the clip's source");
+    broken.media.insert(item_id, Arc::new(BrokenAudio(inner)));
+    assert!(clip_loudness(&item(&broken, bc), SR, &provider).is_err(), "a broken read is an error, never silence");
+}
+
+/// Auto-Match skips a still-loading clip (an explicit report entry, no gain written) and still
+/// matches the clips it could measure, instead of failing the whole selection.
+#[test]
+fn auto_match_skips_a_loading_clip_but_matches_the_others() {
+    let a = speech(6.0, 0.3, |t| (t % 3.0) < 2.2);
+    let b = speech(6.0, 0.5, |t| (t % 2.0) < 1.4);
+    let (mut s, c) = session_with(&[(a, 0.0), (b, 0.0)]);
+    for clip in &c {
+        s.execute("essentialSound.setType", json!({"clips": [clip.0], "type": "dialogue"})).unwrap();
+    }
+    let provider = s.media.provider(s.project.clone(), s.services.clone());
+    let loading = item(&s, c[1]);
+    let inner = filmcraft_render::SourceProvider::source(&provider, loading.item).expect("the clip's source");
+    s.media.insert(loading.item, Arc::new(DefersFirstAudio(inner, std::sync::atomic::AtomicBool::new(false))));
+    let r = s.execute("essentialSound.autoMatch", json!({"clips": [c[0].0, c[1].0]})).unwrap();
+    let report = r["clips"].as_array().unwrap();
+    assert!(report.iter().any(|e| e["skipped"] == "still loading"), "the loading clip is reported, not measured as silence: {report:?}");
+    assert!(report.iter().any(|e| e["measuredLufs"].as_f64().is_some()), "the other clip was still matched: {report:?}");
+    assert!(item(&s, c[0]).essential.as_ref().is_some_and(|st| st.loudness.gain_db != 0.0), "the measured clip got its match");
+    assert!(item(&s, c[1]).essential.as_ref().is_some_and(|st| st.loudness.gain_db == 0.0), "no match was written from the loading clip");
 }
 
 /// #296: a mono file measured ~3 LU too loud. The same speech imported as a 1-channel WAV and as

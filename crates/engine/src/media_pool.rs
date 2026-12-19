@@ -776,13 +776,25 @@ impl MediaPool {
     /// The path whose bytes supply audio for the resolved source, including proxy audio or the
     /// original audio used when a proxy has fewer streams. This is for stable resume identities.
     pub fn audio_source_path(&self, p: &Project, item: ItemId, services: &dyn Services) -> Option<String> {
+        self.audio_source_path_with(p, item, services, self.use_proxies())
+    }
+
+    /// [`Self::audio_source_path`] under an explicit proxy selection, for a caller that froze
+    /// the selection when it captured its identity (a background job): the live setting
+    /// changing since must not make the recheck describe a different source than the reads.
+    pub fn audio_source_path_with(&self, p: &Project, item: ItemId, services: &dyn Services, proxies: bool) -> Option<String> {
         let (root, media, _) = p.resolve_media(item)?;
-        if let Some(path) = proxy_in_use(media, self.use_proxies())
+        if let Some(path) = proxy_in_use(media, proxies)
             && self.proxy_source(root, path, media, services).is_some()
             && let Some((_, _, audio_path)) = self.proxies.read().unwrap_or_else(PoisonError::into_inner).get(&root)
         {
             return self.follow(audio_path).ok();
         }
+        self.original_audio_path(media)
+    }
+
+    /// The path [`Self::audio_source_path_with`] reports when no proxy serves the audio.
+    fn original_audio_path(&self, media: &MediaClip) -> Option<String> {
         match &media.media {
             MediaRef::File { path } if !media.offline => self.follow(path).ok(),
             MediaRef::Generator(generator) => Some(format!("generator:{generator:?}")),
@@ -1081,12 +1093,12 @@ impl MediaPool {
 
     /// A render-side provider bound to a project snapshot (proxies when enabled).
     pub fn provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: false, used: None, own: None }
+        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: false, proxies: None, used: None, own: None }
     }
 
     /// A provider that always reads full-resolution media (export).
     pub fn full_res_provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: true, used: None, own: None }
+        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: true, proxies: None, used: None, own: None }
     }
 }
 
@@ -1110,6 +1122,9 @@ pub struct PoolProvider {
     pub services: Arc<dyn Services>,
     /// Ignore proxies (export always renders full resolution).
     pub full_res: bool,
+    /// The proxy selection frozen by [`Self::freeze_proxy_selection`]: `Some` overrides the
+    /// pool's live setting for every resolve through this provider.
+    proxies: Option<bool>,
     /// The media items asked for so far, when recording ([`PoolProvider::recording`]), each with
     /// the offline record it first had as the pool's source was handed out for it: the pool keeps
     /// only the item's latest, which a change of the item while the job runs clears.
@@ -1125,6 +1140,19 @@ impl PoolProvider {
     pub fn own_sources(mut self) -> Self {
         self.own = self.full_res.then(Mutex::default);
         self
+    }
+
+    /// This provider, with the pool's proxy selection frozen as it is now: a background job
+    /// that captured its source identity at submit reads every clip through this provider, so
+    /// the live setting changing mid-job must not swap its sources under it.
+    pub fn freeze_proxy_selection(mut self) -> Self {
+        self.proxies = Some(self.pool.use_proxies());
+        self
+    }
+
+    /// The frozen proxy selection, when [`Self::freeze_proxy_selection`] set one.
+    pub fn proxy_selection(&self) -> Option<bool> {
+        self.proxies
     }
 
     /// This provider, remembering the items it is asked for so [`PoolProvider::offline_used`] can
@@ -1194,7 +1222,12 @@ impl filmcraft_render::SourceProvider for PoolProvider {
         let src = match own {
             Some(copy) => Some(copy.source),
             None if self.full_res => self.pool.full_res_source(&self.project, item, &*self.services),
-            None => self.pool.source_for(&self.project, item, &*self.services),
+            // A frozen selection (a waveform scan binding its identity to what it read) wins
+            // over the pool's live setting; without one, resolve as the pool would.
+            None => match self.proxies {
+                Some(proxies) => self.pool.resolve(&self.project, item, &*self.services, proxies),
+                None => self.pool.source_for(&self.project, item, &*self.services),
+            },
         };
         if let (Some(used), Some(media)) = (&self.used, media) {
             let mut used = used.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1251,6 +1284,21 @@ impl MediaSource for SlateSource {
     fn audio(&self, _start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
         // the shape comes from the project's stored metadata (the media is offline)
         let channels = self.info.audio().map_or(2, |a| a.channels as usize);
+        filmcraft_media::validate_audio_buffer_shape(channels, frames)?;
+        Ok(AudioBuffer::silence(sample_rate, channels, frames))
+    }
+    fn audio_stream(&self, stream: usize, start: i64, frames: usize, sample_rate: u32) -> filmcraft_media::Result<AudioBuffer> {
+        // Silence in the shape of every advertised stream: a secondary-stream read on an
+        // offline (or still-loading) clip is accepted silence, never a NoStream failure.
+        if stream == 0 && self.info.audio_streams.is_empty() {
+            // no advertised streams (e.g. video-only media made offline): stream 0 is the
+            // trait's `audio()` read, which has always answered silence here
+            return self.audio(start, frames, sample_rate);
+        }
+        let Some(a) = self.info.audio_streams.get(stream) else {
+            return Err(filmcraft_media::MediaError::NoStream("audio"));
+        };
+        let channels = a.channels as usize;
         filmcraft_media::validate_audio_buffer_shape(channels, frames)?;
         Ok(AudioBuffer::silence(sample_rate, channels, frames))
     }

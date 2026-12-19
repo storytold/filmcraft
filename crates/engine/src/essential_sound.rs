@@ -278,22 +278,47 @@ fn delete_preset(s: &mut Session, p: &Value) -> Result<Value> {
 
 // ------------------------------------------------------------------------------------- loudness
 
+/// What measuring a clip's loudness found: a real measurement, silence (or no audio), or a read
+/// deferred because media is still loading. The three are kept apart so a still-loading clip is
+/// never matched (or reported) as silence.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ClipLoudness {
+    /// Integrated loudness (LUFS) over the whole clip.
+    Measured(f64),
+    /// The clip is silent or has no audio to measure: nothing to match.
+    Silent,
+    /// A source read was deferred because its media is still loading: the measurement is
+    /// incomplete and should be retried later. Never reported as silence.
+    Deferred,
+}
+
 /// Integrated loudness (LUFS) of a clip's own signal (clip gain + clip effects) over its whole
-/// timeline range, or `None` when it is silent / has no audio.
+/// timeline range: [`ClipLoudness::Measured`], or [`ClipLoudness::Silent`] when it is silent /
+/// has no audio. A clip part that fails to decode is an `Err` (never measured as silence), and a
+/// still-loading part is [`ClipLoudness::Deferred`] (never measured as silence either), so
+/// Auto-Match writes no gain from a partial clip.
 ///
 /// The clip is measured with the channels it has: a stereo (or wider) source as the two channels
 /// it plays, a mono source or a mono pick as one channel (its two identical sides folded to one),
 /// the way BS.1770 and ffmpeg's `ebur128` measure a mono programme. Metering the dual-mono pair the
 /// clip plays would read 3 LU louder than the file and match it 3 dB too quietly (#296).
-pub fn clip_loudness(item: &TrackItem, sr: u32, sources: &dyn SourceProvider) -> Option<f64> {
+pub fn clip_loudness(item: &TrackItem, sr: u32, sources: &dyn SourceProvider) -> Result<ClipLoudness> {
+    use filmcraft_render::audio::{CheckedRead, clip_signal_checked};
+
     let a0 = item.start.to_units_floor(sr as i64);
     let a1 = item.end().to_units_floor(sr as i64);
-    let mono = filmcraft_render::audio::clip_is_mono(item, sources)?;
+    let Some(mono) = filmcraft_render::audio::clip_is_mono(item, sources) else { return Ok(ClipLoudness::Silent) };
     let mut meter = LoudnessMeter::new(sr as f64, if mono { 1 } else { 2 });
     let mut pos = a0;
     while pos < a1 {
         let n = (a1 - pos).min(sr as i64) as usize;
-        let [l, r] = filmcraft_render::audio::clip_signal(item, pos, n, sr, sources)?;
+        // checked: a part that fails to decode is never measured as silence and matched from,
+        // and a still-loading part is Deferred rather than a silent measurement
+        let [l, r] = match clip_signal_checked(item, pos, n, sr, sources)? {
+            CheckedRead::Ready(Some(pair)) => pair,
+            CheckedRead::Ready(None) => return Ok(ClipLoudness::Silent),
+            CheckedRead::Deferred => return Ok(ClipLoudness::Deferred),
+        };
         if mono {
             let m: Vec<f32> = l.iter().zip(&r).map(|(a, b)| 0.5 * (a + b)).collect();
             meter.process(&[&m]);
@@ -302,7 +327,8 @@ pub fn clip_loudness(item: &TrackItem, sr: u32, sources: &dyn SourceProvider) ->
         }
         pos += n as i64;
     }
-    Some(meter.integrated()).filter(|v| v.is_finite())
+    let integrated = meter.integrated();
+    Ok(if integrated.is_finite() { ClipLoudness::Measured(integrated) } else { ClipLoudness::Silent })
 }
 
 fn auto_match(s: &mut Session, p: &Value) -> Result<Value> {
@@ -315,24 +341,34 @@ fn auto_match(s: &mut Session, p: &Value) -> Result<Value> {
     // measure first (read-only), then write every match in one undo step
     let mut matches: Vec<(ClipId, f64, f64, f64)> = Vec::new(); // clip, measured (without match gain), target, new match gain
     let mut report = Vec::new();
+    let mut deferred = 0usize;
     for it in seq.audio_tracks.iter().flat_map(|t| t.items.iter()).filter(|i| clips.contains(&i.id)) {
         let Some(st) = it.essential.as_ref() else {
             report.push(json!({"clip": it.id.0, "skipped": "no audio type"}));
             continue;
         };
         let target = target_p.unwrap_or_else(|| s.prefs.audio.loudness_target(st.kind)).clamp(-60.0, 0.0);
-        let Some(l) = clip_loudness(it, sr, &provider) else {
-            report.push(json!({"clip": it.id.0, "skipped": "silent"}));
-            continue;
-        };
-        // the clip gain (including any earlier match gain) applies linearly after the effects
-        let current = st.loudness_gain_db();
-        let measured = l - current;
-        let gain = filmcraft_audio_dsp::normalize_gain_db(measured, target);
-        matches.push((it.id, measured, target, gain));
-        report.push(json!({"clip": it.id.0, "measuredLufs": measured, "targetLufs": target, "gainDb": gain}));
+        match clip_loudness(it, sr, &provider).map_err(|e| bad(cmd, format!("measuring clip {}: {e}", it.id.0)))? {
+            // the clip gain (including any earlier match gain) applies linearly after the effects
+            ClipLoudness::Measured(l) => {
+                let current = st.loudness_gain_db();
+                let measured = l - current;
+                let gain = filmcraft_audio_dsp::normalize_gain_db(measured, target);
+                matches.push((it.id, measured, target, gain));
+                report.push(json!({"clip": it.id.0, "measuredLufs": measured, "targetLufs": target, "gainDb": gain}));
+            }
+            ClipLoudness::Silent => report.push(json!({"clip": it.id.0, "skipped": "silent"})),
+            // still loading (web): no measurement yet, so write no match; the caller can retry
+            ClipLoudness::Deferred => {
+                deferred += 1;
+                report.push(json!({"clip": it.id.0, "skipped": "still loading"}));
+            }
+        }
     }
     if matches.is_empty() {
+        if deferred > 0 {
+            return Err(bad(cmd, "audio is still loading; retry when the media is available"));
+        }
         return Err(bad(cmd, "no clips with an audio type and audible audio in the selection"));
     }
     let ids: Vec<ClipId> = matches.iter().map(|m| m.0).collect();
@@ -369,6 +405,8 @@ fn trigger_envelope(triggers: &[&TrackItem], a0: i64, a1: i64, sr: u32, sources:
         let n = ((a1 - pos) as usize).min(chunk);
         let mut sum = [vec![0.0f32; n], vec![0.0f32; n]];
         for t in triggers {
+            // the tolerant signal on purpose: ducking follows an approximate trigger envelope,
+            // so a clip that cannot be read contributes no level instead of aborting the analysis
             if let Some(b) = filmcraft_render::audio::clip_signal(t, pos, n, sr, sources) {
                 for c in 0..2 {
                     for (d, x) in sum[c].iter_mut().zip(&b[c]) {
