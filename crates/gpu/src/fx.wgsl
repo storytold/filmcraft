@@ -4,8 +4,9 @@
 // operation; parameters arrive evaluated (keyframes, defaults and clamps applied on the CPU).
 
 struct U {
-    i0: vec4<u32>,  // op, width, height, unused
+    i0: vec4<u32>,  // op, width, height of the image read, and the size written (width | height << 16; 0: the same)
     i1: vec4<u32>,  // integer parameters (box radius, repeat, steps, channel, rect…)
+    win: vec4<u32>, // the working image's window of the whole picture: origin x, y and the picture's width, height
     p0: vec4<f32>,
     p1: vec4<f32>,
     p2: vec4<f32>,
@@ -56,8 +57,27 @@ const OP_BOKEH: u32 = 34u;
 const OP_BOKEH_UP: u32 = 35u;
 const OP_THREE_WAY: u32 = 36u;
 
+// The size of the image this pass writes: the one it reads, but for a pass that reads the whole
+// working image and writes only its window of it.
+fn dst_size() -> vec2<u32> {
+    if u.i0.w == 0u {
+        return vec2<u32>(u.i0.y, u.i0.z);
+    }
+    return vec2<u32>(u.i0.w & 0xffffu, u.i0.w >> 16u);
+}
+
 fn size() -> vec2<i32> {
     return vec2<i32>(i32(u.i0.y), i32(u.i0.z));
+}
+
+// Where this working image sits in the whole picture (an effect that depends on the position in
+// the picture reads these; the window is the whole picture when nothing was left out).
+fn org() -> vec2<i32> {
+    return vec2<i32>(i32(u.win.x), i32(u.win.y));
+}
+
+fn full() -> vec2<i32> {
+    return vec2<i32>(i32(u.win.z), i32(u.win.w));
 }
 
 fn ld(p: vec2<i32>) -> vec4<f32> {
@@ -627,10 +647,11 @@ fn lumetri_op(c: vec3<f32>, p: vec2<i32>) -> vec3<f32> {
         let vmid = u.p3.x;
         let vfeather = u.p3.y;
         let vround_aspect = u.p3.z;
-        let w = f32(s.x);
-        let h = f32(s.y);
-        let nx = (f32(p.x) / w - 0.5) * 2.0 * vround_aspect;
-        let ny = (f32(p.y) / h - 0.5) * 2.0;
+        let w = f32(full().x);
+        let h = f32(full().y);
+        let pa = p + org();
+        let nx = (f32(pa.x) / w - 0.5) * 2.0 * vround_aspect;
+        let ny = (f32(pa.y) / h - 0.5) * 2.0;
         let d = sqrt(nx * nx + ny * ny) / 1.4142135623730951;
         let edge = clamp((d - vmid * 0.9) / (max(vfeather, 0.01) * 0.9), 0.0, 1.0);
         let e2 = edge * edge * (3.0 - 2.0 * edge);
@@ -719,7 +740,8 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
         }
         case OP_CROP: {
             let x0 = u.p0.x; let x1 = u.p0.y; let y0 = u.p0.z; let y1 = u.p0.w; let fe = u.p1.x;
-            let d = min(min(pc.x - x0, x1 - pc.x), min(pc.y - y0, y1 - pc.y));
+            let pca = pc + vec2<f32>(org());
+            let d = min(min(pca.x - x0, x1 - pca.x), min(pca.y - y0, y1 - pca.y));
             var a: f32;
             if fe > 0.0 {
                 a = clamp(d / fe, 0.0, 1.0);
@@ -731,12 +753,15 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
         }
         case OP_RESAMPLE: {
             // inverse map p0 = (a b c d), p1 = (e f opacity valid); rect i1 = x0 x1 y0 y1
-            if u.p1.w == 0.0 || u32(p.x) < u.i1.x || u32(p.x) >= u.i1.y || u32(p.y) < u.i1.z || u32(p.y) >= u.i1.w {
+            // (a window of the image: p is in the window, the picture's pixel is p + its origin)
+            let pw = p + org();
+            let pcw = pc + vec2<f32>(org());
+            if u.p1.w == 0.0 || u32(pw.x) < u.i1.x || u32(pw.x) >= u.i1.y || u32(pw.y) < u.i1.z || u32(pw.y) >= u.i1.w {
                 return vec4(0.0);
             }
             let m0 = u.p0; let m1 = u.p1;
-            let uu = m0.x * pc.x + m0.z * pc.y + m1.x;
-            let vv = m0.y * pc.x + m0.w * pc.y + m1.y;
+            let uu = m0.x * pcw.x + m0.z * pcw.y + m1.x;
+            let vv = m0.y * pcw.x + m0.w * pcw.y + m1.y;
             if uu < -1.0 || vv < -1.0 || uu > f32(s.x) + 1.0 || vv > f32(s.y) + 1.0 {
                 return vec4(0.0);
             }
@@ -783,11 +808,12 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
             let round = u.p0.z;
             let feather = u.p0.w;
             let tgt = u.p1.xyz;
-            let w = f32(s.x);
-            let h = f32(s.y);
+            let w = f32(full().x);
+            let h = f32(full().y);
             let aspect = w / h;
-            var nx = pc.x / w * 2.0 - 1.0;
-            let ny = pc.y / h * 2.0 - 1.0;
+            let pca = pc + vec2<f32>(org());
+            var nx = pca.x / w * 2.0 - 1.0;
+            let ny = pca.y / h * 2.0 - 1.0;
             if round > 0.0 {
                 nx *= 1.0 + (aspect - 1.0) * round;
             }
@@ -845,7 +871,8 @@ fn pixel(op: u32, p: vec2<i32>) -> vec4<f32> {
 
 @compute @workgroup_size(16, 16)
 fn fx_px(@builtin(global_invocation_id) id: vec3<u32>) {
-    if id.x >= u.i0.y || id.y >= u.i0.z {
+    let ds = dst_size();
+    if id.x >= ds.x || id.y >= ds.y {
         return;
     }
     let p = vec2<i32>(id.xy);
