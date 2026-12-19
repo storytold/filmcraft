@@ -70,7 +70,14 @@ fn psnr(a: &[u8], b: &[u8]) -> f64 {
 fn the_stream_decodes_to_the_source() {
     let _one = crate::common::NVENC_SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let (w, h) = (1280u32, 720u32);
+    let counters = || filmcraft_platform::transfers::counters().into_iter().collect::<std::collections::BTreeMap<_, _>>();
+    let before = counters();
     let Some((enc, packets, sources)) = encode_all(&config(w, h), 72) else { return };
+    let after = counters();
+    // Other sessions can also contribute to the process-wide counters.
+    let frames = sources.len() as u64;
+    assert!(after["nvencInputs"] - before["nvencInputs"] >= frames);
+    assert!(after["nvencInputBytes"] - before["nvencInputBytes"] >= frames * u64::from(w) * u64::from(h) * 3 / 2);
     assert_eq!(packets.len(), 72, "one packet per picture");
 
     // timestamps: decoding order, presentation = frame number, dts = k - delay

@@ -4,6 +4,23 @@
 and `.md` (options and sections: [testing.md](testing.md) §5). Agents read live counters with
 `perf.stats` ([control-protocol.md](control-protocol.md)).
 
+## Hardware video transfers
+
+Read `perf.stats.videoTransfers` before and after the operation in the same process. Subtract
+the first sample from the second. These totals include preview, seeking and export together.
+A read during active work can catch a partial update. A host without a provider returns `null`.
+Each instrumented backend reports its own keys even while idle. There are no keys for other
+backends such as AMF, software codecs or VideoToolbox.
+
+| Backend | Payload and padding | CPU elapsed time |
+| --- | --- | --- |
+| Media Foundation on Windows | `mfReadbacks` counts mapped decoder surfaces. `mfReadbackBytes` includes all allocated NV12 or P010 rows, even those outside the visible crop. `mfPaddingBytes` counts extra bytes at row ends. | `mfCopyMapNs` covers the copy to staging and the blocking map, excluding time waiting to enter the device lock and subsequent pixel conversion. |
+| NVENC on Windows and 64-bit Linux | `nvencInputs` counts filled and unlocked input buffers. `nvencInputBytes` counts NV12, P010 or packed ABGR row payload. `nvencPaddingBytes` counts unused row tails. | `nvencLockNs` covers the input lock call. `nvencFillNs` covers writing the input buffer. |
+
+These measurements describe host-visible buffers. The driver may use shared memory or perform
+additional transfers. Physical PCIe traffic and GPU execution time cannot be inferred from these
+counters. A mapped or filled buffer counts even if a later decoding or encoding step fails.
+
 ## Interactive builds and redraw work
 
 For interactive editing, build with `cargo build --release -p filmcraft` (speech-to-text included) and

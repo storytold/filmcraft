@@ -830,6 +830,8 @@ fn register_gpu_frame_renderer() {
 /// a log macro does not evaluate its arguments while no logger takes its level, which left the
 /// hardware decoders out of every run.
 fn register_hardware_decoders() -> filmcraft_platform::Availability {
+    #[cfg(any(target_os = "windows", all(target_os = "linux", target_pointer_width = "64")))]
+    filmcraft_engine::perf::register_video_counters(filmcraft_platform::transfers::counters);
     let hardware = filmcraft_platform::register();
     log::info!("hardware decoding: {hardware:?}");
     hardware
