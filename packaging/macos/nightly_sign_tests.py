@@ -52,7 +52,7 @@ team = os.environ.get("SHIM_TEAM", "")
 if name == "uname":
     print({"-s": "Darwin", "-m": "arm64"}.get(args[0], "Darwin"))
 elif name == "lipo":
-    print("arm64")
+    print(os.environ.get("SHIM_LIPO", "arm64"))
 elif name == "ditto":
     paths = [a for a in args if not a.startswith("-")]
     src, dst = paths
@@ -269,6 +269,15 @@ class Checks(unittest.TestCase):
                      f"filmcraft-{VERSION}-linux-x86_64-nightly.tar.gz", ASSET.replace(".g", ".x"), "../" + ASSET):
             with self.subTest(name=name):
                 self.assertNotEqual(lib("mac_nightly_version_from_asset", name)[0], 0)
+        intel = ASSET.replace("-macos-aarch64-", "-macos-x86_64-")
+        self.assertEqual(lib("mac_nightly_version_from_asset", intel), (0, VERSION))
+
+    def test_each_nightly_architecture_needs_its_own_native_cpu(self):
+        self.assertEqual(lib("mac_nightly_cpu", "aarch64"), (0, "arm64"))
+        self.assertEqual(lib("mac_nightly_cpu", "x86_64"), (0, "x86_64"))
+        for arch in ("arm64", "i686", "universal", ""):
+            with self.subTest(arch=arch):
+                self.assertNotEqual(lib("mac_nightly_cpu", arch)[0], 0)
 
     def test_signature_needs_every_part_of_the_developer_id_signature(self):
         self.assertEqual(lib("mac_nightly_check_signature", DETAILS, TEAM)[0], 0)
@@ -351,6 +360,11 @@ class Sign(unittest.TestCase):
                 self.assertEqual(self.f.calls(), [], "no tool runs before the configuration is complete")
         self.assert_refused_untouched(self.f.sign(NIGHTLY_APPLE_TEAM_ID="ZZZZZ99999"))
         self.assert_refused_untouched(self.f.sign(APPLE_TEAM_ID="not-a-team"))
+
+    def test_refuses_an_archive_or_gui_of_another_architecture(self):
+        other = self.f.run("nightly-sign.sh", "--arch", "x86_64", "--input", self.f.input, "--output", self.f.output)
+        self.assert_refused_untouched(other)
+        self.assert_refused_untouched(self.f.sign(SHIM_LIPO="x86_64"))
 
     def test_refuses_another_team_s_identity(self):
         self.assert_refused_untouched(self.f.sign(SHIM_TEAM="ZZZZZ99999"))
