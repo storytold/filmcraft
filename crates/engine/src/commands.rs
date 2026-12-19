@@ -1516,6 +1516,7 @@ fn validate_completed_imports(
             && !completed_current(s, part)
         {
             if let Some(owner_id) = owner {
+                s.canceled_imports.insert(owner_id.to_owned());
                 s.abandon_interchange_preflight_for(owner_id);
             }
             return Err(EngineError::Other(format!("{path}: import canceled: an earlier completed item was undone")));
@@ -1676,6 +1677,11 @@ fn import_paths(
         replace: replace_mode,
     };
     let owner = p.get("importId").and_then(Value::as_str).map(str::to_owned);
+    if let Some(id) = owner.as_deref()
+        && s.canceled_imports.contains(id)
+    {
+        return Err(EngineError::Other("import canceled: an earlier completed item was undone".into()));
+    }
     let restored = owner.as_deref().and_then(|id| s.import_progress.remove(id)).filter(|progress| progress.epoch == s.document_epoch);
     let restored = match restored {
         Some(progress) if progress.bin != bin.map(|b| b.0) => {

@@ -110,6 +110,18 @@ pub fn release_blob(path: &str, id: u32) {
     });
 }
 
+/// Whether `[a, b)` of `path` is already in the Blob chunk cache (no read needed).
+pub fn range_cached(path: &str, a: u64, b: u64) -> bool {
+    FS.with(|fs| match fs.borrow().entries.get(path) {
+        Some(Entry::Blob { id, size }) => {
+            let (c0, c1) = (a / CHUNK, b.min(*size).div_ceil(CHUNK));
+            let fs = fs.borrow();
+            (c0..c1).all(|c| fs.chunks.contains_key(&(*id, c)))
+        }
+        _ => false,
+    })
+}
+
 /// Put bytes at a path (no download).
 pub fn put(path: &str, data: Vec<u8>) {
     FS.with(|fs| fs.borrow_mut().entries.insert(path.to_string(), Entry::Mem(data.into())));
@@ -399,6 +411,10 @@ impl Services for WebServices {
             h(path, data);
         }
         Ok(())
+    }
+
+    fn settle_relink_file(&self, path: &str, linked: bool) {
+        crate::recovery::settle_provisional(path, linked);
     }
 
     fn exclusive_writes(&self, dir: &str) -> bool {

@@ -276,6 +276,9 @@ pub trait Services: Send + Sync {
     fn file_token(&self, _path: &str) -> std::io::Result<Option<String>> {
         Ok(None)
     }
+    /// Settle a provisional relink file registration after its action: keep it when `linked`,
+    /// release it otherwise. Hosts without provisional registrations need no action.
+    fn settle_relink_file(&self, _path: &str, _linked: bool) {}
     /// Up to `len` bytes of a file starting at `offset` (fewer at the end of the file).
     fn read_range(&self, path: &str, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
         let b = self.read_file(path)?;
@@ -730,6 +733,8 @@ pub struct Session {
     pub(crate) interchange_preflight: Option<crate::interchange::Preflight>,
     /// Completed paths of a `file.import` batch retried with the same `importId` in this document.
     pub(crate) import_progress: std::collections::HashMap<String, ImportProgress>,
+    /// Import ids invalidated by Undo; retries with the same id stay rejected.
+    pub(crate) canceled_imports: std::collections::HashSet<String>,
     /// `importId` → document epoch a `file.import` with `replace` installed. A retry in that
     /// epoch reuses the installed project; another epoch rejects the stale retry.
     pub(crate) replace_imports: std::collections::HashMap<String, ReplaceImportAttempt>,
@@ -956,6 +961,7 @@ impl Session {
         self.document_epoch = self.document_epoch.wrapping_add(1);
         self.interchange_preflight = None;
         self.import_progress.clear();
+        self.canceled_imports.clear();
         self.media_edits.clear();
         self.item_lifetimes.clear();
         self.caption_track_lifetimes.clear();
@@ -976,6 +982,7 @@ impl Session {
             demo_epoch: None,
             interchange_preflight: None,
             import_progress: std::collections::HashMap::new(),
+            canceled_imports: std::collections::HashSet::new(),
             replace_imports: std::collections::HashMap::new(),
             media_edits: std::collections::HashMap::new(),
             media_edit_seq: 0,
@@ -1053,15 +1060,25 @@ impl Session {
                 Ok(filmcraft_export::Step::Progress) => {}
                 Ok(filmcraft_export::Step::Pending) => return true,
                 Ok(filmcraft_export::Step::Done(r)) => {
+                    let job = j.job;
+                    let offline = j.provider.offline_used();
                     *j.result.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(r));
                     self.stepped.remove(0);
+                    if let Some(slot) = self.export_offline.get(&job) {
+                        *slot.lock().unwrap_or_else(|x| x.into_inner()) = offline;
+                    }
                 }
                 Err(e) => {
+                    let job = j.job;
+                    let offline = j.provider.offline_used();
                     let e = e.to_string();
                     *j.progress.error.lock().unwrap_or_else(|x| x.into_inner()) = Some(e.clone());
                     j.progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
                     *j.result.lock().unwrap_or_else(|x| x.into_inner()) = Some(Err(e));
                     self.stepped.remove(0);
+                    if let Some(slot) = self.export_offline.get(&job) {
+                        *slot.lock().unwrap_or_else(|x| x.into_inner()) = offline;
+                    }
                 }
             }
             if t0.elapsed() >= budget {

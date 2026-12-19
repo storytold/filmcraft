@@ -66,7 +66,8 @@ async fn prewarm(path: &str, size: u64, epoch: u64) -> bool {
             if off + 8 > size {
                 break;
             }
-            if !prefetch_in_epoch(path, off, off + 16, epoch).await {
+            // Cached headers need no UI handoff: scan them without yielding until a fetch waits.
+            if !fs::range_cached(path, off, off + 16) && !prefetch_in_epoch(path, off, off + 16, epoch).await {
                 return false;
             }
             let h = match fs::WebServices.read_range(path, off, 16) {
@@ -85,7 +86,7 @@ async fn prewarm(path: &str, size: u64, epoch: u64) -> bool {
                 n => n,
             };
             if &h[4..8] == b"moov" {
-                if !prefetch_in_epoch(path, off, off + len, epoch).await {
+                if !fs::range_cached(path, off, off + len) && !prefetch_in_epoch(path, off, off + len, epoch).await {
                     return false;
                 }
                 break;
@@ -347,19 +348,26 @@ fn relink_file(f: web_sys::File, command: String, mut params: Value, dialog: Opt
                 fs::release_blob(&path, blob_id);
                 return;
             }
-            crate::recovery::keep_media(&path, &f);
+            crate::recovery::provision(&path, blob_id, f);
             return;
         }
-        crate::recovery::keep_media(&path, &f);
+        crate::recovery::provision(&path, blob_id, f);
+        let settle_path = path.clone();
         params["path"] = json!(path);
         // A header still being fetched is retried on a later frame, once its bytes have arrived.
-        w.app.execute_in_document_when_loaded(&command, params, |app, r| match r {
+        w.app.execute_in_document_when_loaded(&command, params, move |app, r| match r {
             Ok(v) => {
-                if let Some(n) = v.get("relinked").and_then(Value::as_array).map(Vec::len) {
+                let linked = v.get("relinked").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+                    || v.get("attached").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+                crate::recovery::settle_provisional(&settle_path, linked);
+                if let Some(n) = v.get("relinked").and_then(Value::as_array).map(Vec::len).filter(|n| *n > 0) {
                     app.status(format!("Linked {n} clip(s)"));
                 }
             }
-            Err(e) => app.status(e),
+            Err(e) => {
+                crate::recovery::settle_provisional(&settle_path, false);
+                app.status(e);
+            }
         });
     });
 }

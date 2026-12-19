@@ -111,6 +111,7 @@ pub fn build_sequence_fx(s: &mut Session, w: u32, h: u32, layers: &[(ItemId, f64
 pub struct Display {
     gpu: Option<(filmcraft_gpu::GpuCompositor, eframe::wgpu::Device)>,
     last: Option<FrameKey>,
+    last_token: Option<u64>,
     present: Vec<Duration>,
     ui_cpu: Duration,
     uploaded: u64,
@@ -136,7 +137,7 @@ impl Display {
         } else {
             None
         };
-        Self { gpu, last: None, present: Vec::new(), ui_cpu: Duration::ZERO, uploaded: 0 }
+        Self { gpu, last: None, last_token: None, present: Vec::new(), ui_cpu: Duration::ZERO, uploaded: 0 }
     }
 
     pub fn gpu_available(&self) -> bool {
@@ -160,9 +161,10 @@ impl Display {
             let read = server.get_plan_read(&key);
             shown = read.is_some();
             final_frame = read.as_ref().is_some_and(|r| !r.provisional);
-            let plan = read.map(|r| (key, r.plan));
-            if let Some((k, plan)) = plan.or_else(|| server.nearest_plan(key, Lookback::backward(6)))
-                && self.last != Some(k)
+            let plan = read.map(|r| (key, r.plan, r.token));
+            let plan = plan.or_else(|| server.nearest_plan_read(key, Lookback::backward(6)).map(|(k, r)| (k, r.plan, r.token)));
+            if let Some((k, plan, token)) = plan
+                && (self.last != Some(k) || self.last_token != Some(token))
             {
                 let before = comp.uploaded_bytes;
                 let _ = comp.composite_prepared(&plan.plan, Some(&plan.prepared));
@@ -170,28 +172,30 @@ impl Display {
                 let _ = dev.poll(eframe::wgpu::PollType::wait_indefinitely());
                 self.uploaded += comp.uploaded_bytes - before;
                 self.last = Some(k);
+                self.last_token = Some(token);
                 presented = true;
             }
         } else {
             let read = server.read(&key);
             shown = read.is_some();
             final_frame = read.as_ref().is_some_and(|r| !r.provisional);
-            let img = read.map(|r| (key, r.image));
+            let img = read.map(|r| (key, r.image, r.token));
             // Preserve the actual frame identity. Fabricating frame-1 here
             // could suppress the first exact upload or re-upload a held picture.
             let near = img.or_else(|| {
                 (1..=6).find_map(|delta| {
                     let k = FrameKey { frame: key.frame - delta, ..key };
-                    server.read(&k).map(|r| (k, r.image))
+                    server.read(&k).map(|r| (k, r.image, r.token))
                 })
             });
-            if let Some((k, img)) = near
-                && self.last != Some(k)
+            if let Some((k, img, token)) = near
+                && (self.last != Some(k) || self.last_token != Some(token))
             {
                 let ci = egui::ColorImage::from_rgba_unmultiplied([img.w, img.h], &img.px);
                 std::hint::black_box(&ci);
                 self.uploaded += img.px.len() as u64;
                 self.last = Some(k);
+                self.last_token = Some(token);
                 presented = true;
             }
         }

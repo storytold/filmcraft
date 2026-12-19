@@ -114,6 +114,16 @@ impl FilmcraftApp {
         self.queue_loading(Some(ctx), command, params, true, Some(dialog), LOADING_RETRY_TIMEOUT, Box::new(then));
     }
 
+    /// Cancel every queued retry bound to `dialog` before the dialog closes, giving each its
+    /// final "dialog closed" answer so it cannot run during the close.
+    pub(crate) fn cancel_dialog_retries(&mut self, dialog: DialogId) {
+        let (cancelled, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.loading_retries).into_iter().partition(|r| r.dialog == Some(dialog));
+        self.loading_retries = kept;
+        for r in cancelled {
+            self.answer_loading(r, Err(tl!("Not done: the dialog closed").to_string()));
+        }
+    }
+
     fn item_media_state(&self, id: u64) -> Option<ItemMediaState> {
         self.session.project.items.get(&ItemId(id)).and_then(|i| i.as_media()).map(|m| ItemMediaState {
             media: m.media.clone(),

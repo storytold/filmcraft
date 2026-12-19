@@ -193,16 +193,21 @@ struct StillStager {
     memory_bytes: usize,
     token: u64,
     next: u64,
+    /// Next staged item to publish, so publication can resume in later steps.
+    cursor: usize,
 }
 
 const MAX_MEMORY_STAGED_STILLS: usize = 256 << 20;
+/// Limits of publication work done in one export step.
+const PUBLISH_FILES_PER_STEP: usize = 4;
+const PUBLISH_BYTES_PER_STEP: u64 = 8 << 20;
 
 impl StillStager {
     fn new() -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let token = NEXT.fetch_add(1, Ordering::Relaxed);
-        Self { items: Vec::new(), leftovers: Vec::new(), memory_bytes: 0, token, next: 0 }
+        Self { items: Vec::new(), leftovers: Vec::new(), memory_bytes: 0, token, next: 0, cursor: 0 }
     }
 
     fn create_temp(&mut self, settings: &ExportSettings, path: &str) -> Result<(std::path::PathBuf, std::fs::File)> {
@@ -301,15 +306,22 @@ impl StillStager {
         self.stage_to_temp(settings, path, &data)
     }
 
-    fn publish(&mut self, settings: &ExportSettings, cancelled: &impl Fn() -> bool, written: &mut Vec<String>) -> Result<u64> {
+    /// Publish up to `PUBLISH_FILES_PER_STEP` files or `PUBLISH_BYTES_PER_STEP` bytes, returning
+    /// the bytes written and whether all staged files are published.
+    fn publish_batch(&mut self, settings: &ExportSettings, cancelled: &impl Fn() -> bool, written: &mut Vec<String>) -> Result<(u64, bool)> {
         if cancelled() {
             return Err(ExportError::Cancelled);
         }
         let mut total = 0u64;
-        for i in 0..self.items.len() {
-            if i > 0 && cancelled() {
+        let mut count = 0usize;
+        while self.cursor < self.items.len() {
+            if count > 0 && (count >= PUBLISH_FILES_PER_STEP || total >= PUBLISH_BYTES_PER_STEP) {
+                break;
+            }
+            if count > 0 && cancelled() {
                 return Err(ExportError::Cancelled);
             }
+            let i = self.cursor;
             let path = self.items[i].path.clone();
             let temp = self.items[i].temp.take();
             let read = match &temp {
@@ -332,6 +344,8 @@ impl StillStager {
                 }
             };
             total += n;
+            self.cursor += 1;
+            count += 1;
             written.push(path);
             if let Some(t) = temp
                 && let Err(leftover) = t.remove()
@@ -339,7 +353,7 @@ impl StillStager {
                 self.items[i].temp = Some(leftover);
             }
         }
-        Ok(total)
+        Ok((total, self.cursor >= self.items.len()))
     }
 }
 
@@ -402,6 +416,7 @@ pub struct ImageExporter {
     gif: Option<image::codecs::gif::GifEncoder<SharedBuf>>,
     stager: StillStager,
     written_paths: Vec<String>,
+    published_bytes: u64,
     t0: web_time::Instant,
 }
 
@@ -444,6 +459,7 @@ impl ImageExporter {
             gif,
             stager: StillStager::new(),
             written_paths: Vec::new(),
+            published_bytes: 0,
             t0: web_time::Instant::now(),
         })
     }
@@ -519,12 +535,12 @@ impl ImageExporter {
             let buf = self.gif_buf.clone();
             drop(enc);
             let data = std::mem::take(&mut *buf.0.lock().unwrap_or_else(PoisonError::into_inner));
-            write_output(&self.settings, &self.settings.path, data)
+            write_output(&self.settings, &self.settings.path, data).map(|n| (n, true))
         } else {
             let Self { settings, stager, written_paths, .. } = self;
-            stager.publish(settings, &cancelled, written_paths)
+            stager.publish_batch(settings, &cancelled, written_paths)
         };
-        let bytes = match result {
+        let (bytes, done) = match result {
             Ok(v) => v,
             Err(e) => {
                 if self.settings.sink.is_none() && self.settings.exclusive_output {
@@ -541,6 +557,11 @@ impl ImageExporter {
                 return Err(e);
             }
         };
+        let bytes = self.published_bytes + bytes;
+        self.published_bytes = bytes;
+        if !done {
+            return Ok(Step::Progress);
+        }
         let secs = self.t0.elapsed().as_secs_f64();
         if !self.settings.part_of_batch {
             progress.finished.store(true, Ordering::Relaxed);
@@ -583,7 +604,6 @@ fn export_here(project: &Arc<Project>, seq: ItemId, settings: &ExportSettings, s
     let t0 = web_time::Instant::now();
     let range = export_range(project, seq, settings)?;
     let cancelled = || progress.cancel.load(Ordering::Relaxed);
-    let batch = rayon::current_num_threads().clamp(2, 16) as i64;
     let (bytes, nframes) = match settings.format {
         Format::Aac => aac_out::export(project, seq, settings, range, sources, progress)?,
         Format::Mp3 => mp3_out::export(project, seq, settings, range, sources, progress)?,
