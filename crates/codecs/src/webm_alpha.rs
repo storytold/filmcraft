@@ -57,8 +57,19 @@ impl AlphaLayer {
         self.file.tracks.get(self.track)?.samples.get(i)
     }
 
-    fn read(&self, i: usize) -> Option<Vec<u8>> {
+    /// The alpha addition of sample `i`; a failed read gives `None` without a log line.
+    fn read_quiet(&self, i: usize) -> Option<Vec<u8>> {
         self.file.read_sample_addition(&self.src, self.track, i).ok().flatten()
+    }
+
+    fn read(&self, i: usize) -> Option<Vec<u8>> {
+        match self.file.read_sample_addition(&self.src, self.track, i) {
+            Ok(data) => data,
+            Err(e) => {
+                log::debug!("alpha addition read for sample {i} failed: {e:?}");
+                None
+            }
+        }
     }
 }
 
@@ -108,7 +119,8 @@ impl AlphaDecoder {
             self.alpha.reset();
             self.pending.clear();
             self.alpha_max = None;
-            let is_key = |k: usize| self.layer.read(k).is_some_and(|d| self.alpha.is_random_access(&d) == Some(true));
+            // probes read quietly: a failing reader would log once per probe, up to MAX_RESYNC + 1 lines
+            let is_key = |k: usize| self.layer.read_quiet(k).is_some_and(|d| self.alpha.is_random_access(&d) == Some(true));
             let start = (i.saturating_sub(MAX_RESYNC)..=i).rev().find(|&k| is_key(k));
             if let Some(start) = start {
                 for k in start..i {

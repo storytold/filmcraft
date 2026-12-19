@@ -296,6 +296,33 @@ fn delete_in_effect_controls_keeps_the_sequence_selected_in_project() {
     assert!(d.harness.state().session.project.item(seq).is_none(), "Delete in the Project panel clears the selected sequence");
 }
 
+/// Select All from the Motion heading selects keys across lanes without giving the
+/// lane widget keyboard focus. The panel must handle the next key itself.
+#[test]
+fn delete_after_select_all_from_motion_clears_the_keys_in_one_edit() {
+    for key in ["Delete", "Backspace"] {
+        let (mut d, clip) = Driver::demo();
+        three_keyframes_first_easing_in(&mut d, &clip);
+        let seq = d.harness.state().session.state.active_sequence.unwrap();
+        d.exec("project.select", json!({"items": [seq.0]}));
+        d.click("effectControls.effect.motion");
+        d.ok("ui.key", json!({"key": "Cmd+A"}));
+        d.frames(3);
+        assert_eq!(d.harness.state().ui.keyframe_selection.len(), 3);
+        let undo = d.undo_len();
+        d.ok("ui.key", json!({"key": key}));
+        d.frames(3);
+        let s = &d.harness.state().session;
+        assert!(s.project.item(seq).is_some() && s.state.project_selection.contains(&seq));
+        assert!(d.scale(&clip).0.is_empty(), "{key} left the Scale keys");
+        assert!(d.parameter(&clip, "motion", "position").keyframes.is_empty());
+        assert!(d.harness.state().ui.keyframe_selection.is_empty());
+        assert_eq!(d.undo_len(), undo + 1);
+        d.exec("edit.undo", json!({}));
+        assert_eq!((d.scale(&clip).0.len(), d.parameter(&clip, "motion", "position").keyframes.len()), (2, 1));
+    }
+}
+
 fn lane_keys(d: &mut Driver, clip: &Clip, specs: &[(&str, f64)]) -> Vec<filmcraft_ui_egui::state::KeyframeRef> {
     specs
         .iter()
