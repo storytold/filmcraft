@@ -114,11 +114,10 @@ impl VideoDecoder for NvDecoder {
         match &self.info {
             StreamInfo::Nal(nal) => {
                 if nal.codec == NalCodec::Hevc {
-                    let types = nal.nal_types(sample);
                     if nal.is_irap(sample) {
                         // IDR pictures (19, 20) have no RASL pictures
-                        self.skip_rasl = !self.primed && !types.iter().any(|t| matches!(t, 19 | 20));
-                    } else if self.skip_rasl && types.iter().any(|t| matches!(t, 8 | 9)) {
+                        self.skip_rasl = !self.primed && !nal.nal_types(sample).any(|t| matches!(t, 19 | 20));
+                    } else if self.skip_rasl && nal.nal_types(sample).any(|t| matches!(t, 8 | 9)) {
                         // Not output by any decoder (the software one drops them too); the parser drops
                         // them as well, but then shows the CRA picture with the last one's timestamp.
                         return Ok(Vec::new());
