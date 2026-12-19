@@ -3457,7 +3457,9 @@
 	Main (8-bit; Main 10 for HDR sequences)	Main (8bitový; Main 10 pro sekvence HDR)
 	Encoder	Kodér
 	Hardware (H.265 has no software encoder)	Hardwarový (H.265 nemá softwarový kodér)
-	Hardware (AV1 has no software encoder)	Hardwarový (AV1 nemá softwarový kodér)
+	Software AV1	Software AV1
+	Hardware (software AV1 fallback)	Hardware (software AV1 fallback)
+	Software AV1 supports up to 4096 pixels per dimension and 2304 superblocks.	Software AV1 supports up to 4096 pixels per dimension and 2304 superblocks.
 	Text Properties	Vlastnosti textu
 	Text Box Height	Výška textového pole
 	Paragraph Text	Odstavcový text
@@ -3617,7 +3619,6 @@
 	Open a sequence to search its graphics	Pro hledání v grafikách otevřete sekvenci
 	Reset Interface Zoom	Obnovit měřítko rozhraní
 	Track Color	Barva stopy
-	AV1 needs a hardware encoder; none was found on this machine, and FilmCraft has no software AV1 encoder yet.	AV1 vyžaduje hardwarový kodér; v tomto počítači žádný nebyl nalezen a FilmCraft zatím nemá softwarový kodér AV1.
 	Clear History	Vymazat historii
 	Delete Redoable Actions	Odstranit akce, které lze provést znovu
 	Delete the dimmed actions after the current state? They cannot be redone.	Odstranit zašedlé akce za aktuálním stavem? Nepůjde je provést znovu.

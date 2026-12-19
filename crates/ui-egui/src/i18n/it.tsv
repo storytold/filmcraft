@@ -3476,7 +3476,9 @@
 	Main (8-bit; Main 10 for HDR sequences)	Main (8 bit; Main 10 per le sequenze HDR)
 	Encoder	Codificatore
 	Hardware (H.265 has no software encoder)	Hardware (H.265 non ha un codificatore software)
-	Hardware (AV1 has no software encoder)	Hardware (AV1 non ha un codificatore software)
+	Software AV1	Software AV1
+	Hardware (software AV1 fallback)	Hardware (software AV1 fallback)
+	Software AV1 supports up to 4096 pixels per dimension and 2304 superblocks.	Software AV1 supports up to 4096 pixels per dimension and 2304 superblocks.
 	Text Properties	Proprietà testo
 	Text Box Height	Altezza casella di testo
 	Paragraph Text	Testo in paragrafo

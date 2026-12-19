@@ -467,6 +467,9 @@
 	Color Grading Section	Розділ кольорокорекції
 	Read Video Scopes	Зчитати дані відеоскопів
 
+	Software AV1	Software AV1
+	Hardware (software AV1 fallback)	Hardware (software AV1 fallback)
+	Software AV1 supports up to 4096 pixels per dimension and 2304 superblocks.	Software AV1 supports up to 4096 pixels per dimension and 2304 superblocks.
 # Export: AV1 presets
 	AV1 1080p Full HD	AV1 1080p Full HD
 	AV1 2160p 4K Ultra HD	AV1 2160p 4K Ultra HD

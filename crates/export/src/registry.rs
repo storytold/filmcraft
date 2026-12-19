@@ -1,6 +1,6 @@
 #[cfg(test)]
 use super::Ordering;
-use super::encoders::{aac_factory, apv_factory, dnx_factory, h264_factory, mjpeg_factory, prores_factory, uncompressed_factory};
+use super::encoders::{aac_factory, apv_factory, av1_factory, dnx_factory, h264_factory, mjpeg_factory, prores_factory, uncompressed_factory};
 use super::format::{ExportSettings, Format};
 #[cfg(test)]
 use super::stats::{GPU_FALLBACKS, GPU_FRAMES};
@@ -132,7 +132,7 @@ pub type AudioEncoderFactory = fn(format: Format, sample_rate: u32, channels: u3
 
 pub(crate) fn video_factories() -> &'static RwLock<Vec<EncoderFactory>> {
     static F: OnceLock<RwLock<Vec<EncoderFactory>>> = OnceLock::new();
-    F.get_or_init(|| RwLock::new(vec![h264_factory, prores_factory, dnx_factory, apv_factory, mjpeg_factory, uncompressed_factory]))
+    F.get_or_init(|| RwLock::new(vec![h264_factory, av1_factory, prores_factory, dnx_factory, apv_factory, mjpeg_factory, uncompressed_factory]))
 }
 
 pub(crate) fn audio_factories() -> &'static RwLock<Vec<AudioEncoderFactory>> {
@@ -357,6 +357,17 @@ pub fn hdr_available(format: Format) -> bool {
     probes.into_iter().any(|p| p())
 }
 
+/// Whether a registered probe says a hardware encoder of `format` works on this machine.
+pub fn hardware_available(format: Format) -> bool {
+    if !Format::ALL.contains(&format) {
+        return false;
+    }
+    // the probes run outside the lock: one may take a while
+    let probes: Vec<fn() -> bool> =
+        format_probes().read().unwrap_or_else(PoisonError::into_inner).iter().filter(|(f, _)| *f == format).map(|(_, p)| *p).collect();
+    probes.into_iter().any(|p| p())
+}
+
 fn cqp_probes() -> &'static RwLock<Vec<FormatProbe>> {
     static P: OnceLock<RwLock<Vec<FormatProbe>>> = OnceLock::new();
     P.get_or_init(|| RwLock::new(Vec::new()))
@@ -382,5 +393,41 @@ pub fn available(format: Format) -> bool {
     if !Format::ALL.contains(&format) {
         return false;
     }
-    format.has_builtin_encoder() || format_probes().read().unwrap_or_else(PoisonError::into_inner).iter().any(|(f, probe)| *f == format && probe())
+    format.has_builtin_encoder() || hardware_available(format)
+}
+
+/// Serialises tests that register or drive process-wide encoder probes (format, HDR, CQP): a
+/// probe registered by one test keeps being consulted by every later lookup in the same test
+/// binary, so two tests driving their flags at once can see each other's answers.
+#[cfg(test)]
+pub(crate) static PROBE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Holds [`PROBE_TEST_LOCK`] for as long as a test registers or drives process-wide probes, and
+/// puts the flags it was given back to `false` when dropped, so state is restored even when the
+/// test panics half way.
+#[cfg(test)]
+pub(crate) struct ProbeTestGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    flags: Vec<&'static std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(test)]
+impl ProbeTestGuard {
+    /// Waits for the other probe tests to finish, clears `flags`, and clears them again on drop.
+    pub(crate) fn hold(flags: &[&'static std::sync::atomic::AtomicBool]) -> Self {
+        let lock = PROBE_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        for f in flags {
+            f.store(false, Ordering::SeqCst);
+        }
+        ProbeTestGuard { _lock: lock, flags: flags.to_vec() }
+    }
+}
+
+#[cfg(test)]
+impl Drop for ProbeTestGuard {
+    fn drop(&mut self) {
+        for f in &self.flags {
+            f.store(false, Ordering::SeqCst);
+        }
+    }
 }

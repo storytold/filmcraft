@@ -18,8 +18,9 @@ pub enum Format {
     /// ([`hdr_available`](crate::hdr_available)); elsewhere they are tone-mapped to SDR.
     #[serde(rename = "hevc", alias = "Hevc")]
     Hevc,
-    /// MPEG-4, AV1 Main (8-bit) video + AAC audio. Like H.265 it has no built-in encoder: offered
-    /// where a hardware encoder registers one.
+    /// MPEG-4, AV1 Main (8-bit) video + AAC audio. Uses a registered hardware encoder when
+    /// available ([`register_encoder`] / [`register_format_probe`]), falling back to the pure-Rust
+    /// software encoder in `craft-video`.
     #[serde(rename = "av1", alias = "Av1")]
     Av1,
     /// QuickTime, Apple ProRes 422 (HQ unless the settings pick another flavour) + PCM.
@@ -216,7 +217,7 @@ impl Format {
     /// Whether the crate carries an encoder for the format; the others need one registered at runtime
     /// ([`register_format_probe`](crate::register_format_probe)).
     pub fn has_builtin_encoder(self) -> bool {
-        !matches!(self, Format::Hevc | Format::Av1)
+        !matches!(self, Format::Hevc)
     }
     /// Sound without picture: Waveform Audio, AIFF, AAC Audio, MP3 and FLAC.
     pub fn is_audio_only(self) -> bool {
@@ -562,6 +563,13 @@ impl ExportSettings {
         Ok(())
     }
 
+    fn validate_av1_hdr(&self) -> Result<()> {
+        if self.format == Format::Av1 && self.signal.is_hdr() && !self.sdr && !self.av1_writes_hdr() {
+            return Err(self.av1_hdr_software_error());
+        }
+        Ok(())
+    }
+
     /// Matroska carries the video codecs FilmCraft writes for it, and AAC, FLAC or PCM audio. A
     /// Matroska request on any other format is refused (not turned into another container); MP3
     /// has no Matroska mapping here. Both are found before any file is created.
@@ -578,6 +586,11 @@ impl ExportSettings {
         if self.has_audio() && !matches!(self.audio_codec(), AudioCodec::Aac | AudioCodec::Flac | AudioCodec::Pcm) {
             return Err(ExportError::Unsupported("MP3 audio cannot be written in Matroska: choose AAC, FLAC or PCM".into()));
         }
+        // The Matroska writer stores only the coded size (no display size), so a non-square
+        // AV1 export would silently play squeezed; MP4 carries the aspect in `pasp` instead.
+        if self.has_video() && self.format == Format::Av1 && self.pixel_aspect.is_some_and(|(n, d)| n.max(1) != d.max(1)) {
+            return Err(ExportError::Unsupported("AV1 in Matroska cannot carry a non-square pixel aspect: choose MP4 or set the pixel aspect to 1:1".into()));
+        }
         Ok(())
     }
 
@@ -592,15 +605,30 @@ impl ExportSettings {
             if self.format == Format::Hevc {
                 return Err(ExportError::Unsupported("H.265 export has no CRF mode: choose CBR, VBR or CQP".into()));
             }
-            if self.format == Format::Av1 {
-                return Err(ExportError::Unsupported("AV1 export has no CRF mode: choose CBR, VBR or CQP".into()));
+            // CRF is the software AV1 encoder's mode: reject it only where the hardware encoder
+            // is the effective one (present, and the settings are ones it takes apart from the
+            // mode itself — non-square pixels are the software encoder's, as in
+            // `av1_uses_hardware`). A CRF setting must never reach a hardware factory.
+            if self.format == Format::Av1 && crate::hardware_available(Format::Av1) && !self.pixel_aspect.is_some_and(|(n, d)| n != d) {
+                return Err(ExportError::Unsupported("Hardware AV1 export has no CRF mode: choose CBR or VBR (1 pass)".into()));
             }
             if !self.crf.is_finite() || !(0.0..=51.0).contains(&self.crf) {
                 return Err(ExportError::Unsupported("CRF must be between 0 and 51".into()));
             }
         }
         if self.bitrate_mode == BitrateMode::Cqp {
-            if (self.format == Format::H264 && self.hardware_encoding == HardwareEncoding::Off) || !crate::cqp_available(self.format) {
+            // CQP is the hardware encoder's mode: the machine's probe must say its encoder takes
+            // CQP, and for AV1 the settings must reach that hardware encoder too. Non-square
+            // pixels are the software encoder's, and the software AV1 encoder has no CQP.
+            if self.format == Format::Av1 && crate::hardware_available(Format::Av1) && self.pixel_aspect.is_some_and(|(n, d)| n != d) {
+                return Err(ExportError::Unsupported(
+                    "AV1 export with non-square pixels uses the software encoder, which does not support CQP: choose CBR, VBR or CRF, or square pixels".into(),
+                ));
+            }
+            if (self.format == Format::H264 && self.hardware_encoding == HardwareEncoding::Off)
+                || !crate::cqp_available(self.format)
+                || (self.format == Format::Av1 && !self.av1_uses_hardware())
+            {
                 return Err(ExportError::Unsupported(format!(
                     "{} export does not support CQP (constant quantizer) without an active hardware encoder: choose CBR or VBR",
                     self.format.label()
@@ -647,6 +675,7 @@ impl ExportSettings {
         if self.effects.image_overlay.enabled && self.effects.image_overlay.path.trim().is_empty() {
             return Err(ExportError::Unsupported("image overlay: no image file chosen".into()));
         }
+        self.validate_av1_hdr()?;
         self.validate_bitrate_mode()?;
         Ok(())
     }
