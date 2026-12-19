@@ -71,6 +71,8 @@ Full Screen Program provides a useful separate measurement of layout costs.
 
 ### Docked Program refresh
 
+See the [docked playback measurements and composition checks](gpu-playback-validation.md).
+
 During forward GPU playback above 60 fps or after missed refreshes, the native editor can
 reuse its last draw commands, widget rectangles and accessibility nodes
 between full workspace updates. The Program monitor still requests the due
