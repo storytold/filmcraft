@@ -3,7 +3,7 @@
 //! turns the timecode into a field where Enter goes to the typed time and Escape cancels. The
 //! Timecode panel's marked-span rows read the span the marks give everywhere else.
 
-use crate::support::{Drive, bars_and_subclip, builder, demo_session, driver, egui_rect, launch, pointer_drag_path, start};
+use crate::support::{Drive, bars_and_subclip, builder, demo_session, driver, launch, start};
 use egui_kittest::kittest::Queryable as _;
 use filmcraft_project::{ClipId, ItemId};
 use filmcraft_time::{FrameRate, Tick, TimeDisplay, format_time, parse_timecode};
@@ -22,12 +22,16 @@ impl Driver {
         let (harness, tx) = launch(session, builder());
         start(Driver { harness, tx })
     }
-    fn drag_by(&mut self, id: &str, dx: f32) {
-        let at = egui_rect(self.expect_rect(id)).center();
-        // Keep ui.drag's twelve steps, but move the hand relative to the cursor after each
-        // pointer hold. Windows measures the next move from the restored press point.
-        let path: [f32; 12] = std::array::from_fn(|i| dx * (i + 1) as f32 / 12.0);
-        pointer_drag_path(self, at, &path, 0, false);
+    /// Centre of an element, from `ui.elements`.
+    fn centre(&mut self, id: &str) -> (f64, f64) {
+        let v = self.ok("ui.elements", json!({"prefix": id}));
+        let e = v.as_array().unwrap().iter().find(|e| e["id"] == id).unwrap_or_else(|| panic!("no element {id}")).clone();
+        let r: Vec<f64> = e["rect"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+        (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0)
+    }
+    fn drag_by(&mut self, id: &str, dx: f64) {
+        let (x, y) = self.centre(id);
+        self.ok("ui.drag", json!({"from": {"x": x, "y": y}, "to": {"x": x + dx, "y": y}}));
     }
     fn type_into(&mut self, id: &str, text: &str, key: &str) {
         self.ok("ui.click", json!({"id": id}));

@@ -56,12 +56,21 @@ impl FilmcraftApp {
                 self.control = Some(craft::automation::ControlChannel::new(requests));
             }
         }
+        // A running `ui.drag` advances one step at a time, obeying the pointer hold's
+        // commands; later requests wait for it, as they did behind its queued steps.
+        if let Some(mut drag) = self.control_drag.take()
+            && drag.advance(ctx)
+        {
+            self.control_drag = Some(drag);
+            self.raise_for_control(ctx);
+        }
         let Some(mut channel) = self.control.take() else { return };
         let host = WindowHost::of(ctx);
         // The access tree is what `ui.click {id}`, `ui.elements` and the screenshot regions read.
         host.keep_access_trees();
         self.answer_resizes(ctx);
-        while self.resizes.is_empty()
+        while self.control_drag.is_none()
+            && self.resizes.is_empty()
             && let Some(req) = channel.next_request()
         {
             if req.method.starts_with("ui.") {
@@ -108,7 +117,10 @@ impl FilmcraftApp {
         let document = Some(self.control_document());
         let Some(channel) = self.control.as_mut() else { return };
         let host = WindowHost::of(ctx);
-        channel.poll_input(&host);
+        // A running drag's reply waits for its last step, not for the step in flight.
+        if self.control_drag.is_none() {
+            channel.poll_input(&host);
+        }
         if ctx.will_discard() {
             return;
         }
@@ -129,6 +141,7 @@ impl FilmcraftApp {
 
     /// Every waiting screenshot and input reply of the control channel gets `reason` now.
     fn cancel_control_with(&mut self, reason: &str) {
+        self.control_drag = None;
         for wait in self.resizes.drain(..) {
             let _ = wait.reply.send(json!({"ok": false, "error": reason}));
         }

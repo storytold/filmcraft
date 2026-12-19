@@ -62,6 +62,7 @@ impl FilmcraftApp {
             offer_recovery,
             control: None,
             resizes: Vec::new(),
+            control_drag: None,
             #[cfg(not(target_arch = "wasm32"))]
             control_listener: None,
             #[cfg(not(target_arch = "wasm32"))]

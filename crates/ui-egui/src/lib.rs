@@ -252,6 +252,9 @@ pub struct FilmcraftApp {
     pub(crate) control: Option<craft::automation::ControlChannel>,
     /// The `ui.resize` requests waiting for the window to present a frame at their size.
     pub(crate) resizes: Vec<app::control::ResizeWait>,
+    /// The running `ui.drag`, advanced one step at a time in the control step so it can
+    /// follow a pointer hold; later requests wait for it.
+    pub(crate) control_drag: Option<control::ControlDrag>,
     /// The running control server; dropping it stops the server, so the app holds it beside `control`.
     #[allow(dead_code)] // held for its drop
     #[cfg(not(target_arch = "wasm32"))]

@@ -170,10 +170,11 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
 }
 
 /// What `main` parses once the profile is selected. A Launcher start gets the profile's own
-/// passthrough arguments: the raw argv still holds `--launch-profile`/`--profile-root`, which
-/// `args::parse` refuses as unknown options, so every Nightly GUI start would exit 2. The graphics
-/// test child keeps its `--test-graphics-start <mode>` re-entry line, and ignores the tokens after
-/// it ([`probe::child_main`]).
+/// passthrough arguments behind the launcher's `--`, so they stay files: the raw argv still
+/// holds `--launch-profile`/`--profile-root`, which `args::parse` refuses as unknown options,
+/// so every Nightly GUI start would exit 2. The plain Linux tar's doubled `--` keeps just the
+/// caller's one. The graphics test child keeps its `--test-graphics-start <mode>` re-entry
+/// line, and ignores the tokens after it ([`probe::child_main`]).
 fn runnable_argv(internal: bool, argv: Vec<std::ffi::OsString>, launch: &launch_profile::Launch) -> Vec<std::ffi::OsString> {
     if internal {
         return argv;
