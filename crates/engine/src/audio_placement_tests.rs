@@ -229,3 +229,140 @@ fn hostile_track_counts_are_an_error_not_a_crash() {
     assert!(ensure_audio_tracks(&mut p, seq, 0, 1_000_000, "test").is_err());
     assert!(ensure_audio_tracks(&mut p, ItemId(u64::MAX), 0, 1, "test").is_err());
 }
+
+/// A sound whose length is not a whole number of frames (the score: 60 s at 23.976) used to be
+/// placed one rounded-up frame long, past the end of its media, and a later trim of its Out edge
+/// then pulled the edge back to the media end while replying with the smaller delta it was asked
+/// for. The clip now ends inside its media, and the trim replies with how far the edge moved.
+#[test]
+fn placed_sound_ends_inside_its_media_and_trim_replies_the_delta_it_applied() {
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Score", "fps": 23.976, "video": 1, "audio": 1})).unwrap();
+    let rate = s.sequence_rate();
+    let music = s.project.items.values().find(|i| i.name == "Ambient_Score.wav").map(|i| i.id).unwrap();
+    let media = s.project.item(music).unwrap().duration();
+    assert_ne!(rate.snap(media), media, "fixture: the score is not a whole number of frames long");
+    let placed = s.execute("timeline.place", json!({"item": music.0, "track": "A1", "time": 0})).unwrap();
+    let clip = filmcraft_project::ClipId(placed["clips"][0].as_u64().unwrap());
+    let get = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    let first = get(&s);
+    assert!(first.source_out() <= media, "the clip ends at {:?}, past its media's end {media:?}", first.source_out());
+    assert_eq!(rate.snap(first.end()), first.end(), "a placed clip still ends on a frame");
+    for delta in [Tick(-1_234_567_891), rate.tick_of(2)] {
+        let before = get(&s);
+        let r = s.execute("timeline.trim", json!({"clip": clip.0, "edge": "out", "mode": "regular", "delta": delta.0})).unwrap();
+        let after = get(&s);
+        assert_eq!(Tick(r["delta"].as_i64().unwrap()), after.end() - before.end(), "trim by {delta:?}: the reply is the move made");
+        assert!(after.source_out() <= media, "trim by {delta:?} ends at {:?}, past {media:?}", after.source_out());
+    }
+}
+
+/// A sound clip saved by an earlier build one rounded-up frame past the end of its media: a trim of
+/// its Out edge pulls the edge back to the media end, further than the delta asked for, and the
+/// reply names that move, not the delta asked for.
+#[test]
+fn trim_of_a_sound_past_its_media_replies_the_move_it_made() {
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Score", "fps": 23.976, "video": 1, "audio": 1})).unwrap();
+    let rate = s.sequence_rate();
+    let music = s.project.items.values().find(|i| i.name == "Ambient_Score.wav").map(|i| i.id).unwrap();
+    let media = s.project.item(music).unwrap().duration();
+    let placed = s.execute("timeline.place", json!({"item": music.0, "track": "A1", "time": 0})).unwrap();
+    let clip = filmcraft_project::ClipId(placed["clips"][0].as_u64().unwrap());
+    let seq = active(&s);
+    let (_, it) = std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().find_item_mut(clip).unwrap();
+    it.duration = rate.snap_nearest(media);
+    let get = |s: &Session| s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    assert!(get(&s).source_out() > media, "fixture: the clip ends past its media");
+    let before = get(&s);
+    let r = s.execute("timeline.trim", json!({"clip": clip.0, "edge": "out", "mode": "regular", "delta": -1_234_567_891})).unwrap();
+    let after = get(&s);
+    assert_eq!(after.source_out(), media, "the trim pulls the edge back to the media end");
+    assert_eq!(Tick(r["delta"].as_i64().unwrap()), after.end() - before.end(), "the reply is the move made");
+}
+
+/// A subclip's source In is in its media's time and its length is the subclip's, so the media left
+/// after the In is counted to the subclip's end: a sound subclip that runs to the end of the score
+/// (not a whole number of frames) also ends inside its media when placed.
+#[test]
+fn placed_sound_subclip_ends_inside_its_media() {
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Score", "fps": 23.976, "video": 1, "audio": 1})).unwrap();
+    let rate = s.sequence_rate();
+    let music = s.project.items.values().find(|i| i.name == "Ambient_Score.wav").map(|i| i.id).unwrap();
+    let media = s.project.item(music).unwrap().duration();
+    let start = Tick(filmcraft_time::TICKS_PER_SECOND);
+    let r = s.execute("clip.makeSubclip", json!({"item": music.0, "start": start.0, "end": media.0})).unwrap();
+    let sub = ItemId(r["item"].as_u64().unwrap());
+    let placed = s.execute("timeline.place", json!({"item": sub.0, "track": "A1", "time": 0})).unwrap();
+    let clip = filmcraft_project::ClipId(placed["clips"][0].as_u64().unwrap());
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    assert_eq!(it.source_in, start, "the clip starts at the subclip's In");
+    assert!(it.source_out() <= media, "the clip ends at {:?}, past its media's end {media:?}", it.source_out());
+    assert_eq!(rate.snap(it.end()), it.end(), "a placed clip still ends on a frame");
+}
+
+/// Places the score (a sound alone, not a whole number of frames long) at 0 in a 23.976 sequence
+/// with V1 and A1 targeted, with `extra` added to the call, and checks its one clip ends inside its
+/// media and on a frame: a video track targeted or named places no picture for a sound.
+fn assert_placed_sound_ends_inside_its_media(extra: serde_json::Value) {
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Score", "fps": 23.976, "video": 1, "audio": 1})).unwrap();
+    let rate = s.sequence_rate();
+    let music = s.project.items.values().find(|i| i.name == "Ambient_Score.wav").map(|i| i.id).unwrap();
+    let media = s.project.item(music).unwrap().duration();
+    assert_ne!(rate.snap(media), media, "fixture: the score is not a whole number of frames long");
+    let mut p = json!({"item": music.0, "time": 0});
+    p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    let placed = s.execute("timeline.place", p).unwrap();
+    let clips = placed["clips"].as_array().unwrap();
+    assert_eq!(clips.len(), 1, "only the sound is placed");
+    let clip = filmcraft_project::ClipId(clips[0].as_u64().unwrap());
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    assert!(it.source_out() <= media, "the clip ends at {:?}, past its media's end {media:?}", it.source_out());
+    assert_eq!(rate.snap(it.end()), it.end(), "a placed clip still ends on a frame");
+}
+
+/// With the default targeting (V1 and A1) and no track named, a sound alone ends inside its media.
+#[test]
+fn placed_sound_with_default_targeting_ends_inside_its_media() {
+    assert_placed_sound_ends_inside_its_media(json!({}));
+}
+
+/// With `track` V1 and `audioTrack` A1 (what a Project-panel drag sends), a sound alone ends
+/// inside its media.
+#[test]
+fn placed_sound_on_v1_and_a1_ends_inside_its_media() {
+    assert_placed_sound_ends_inside_its_media(json!({"track": "V1", "audioTrack": "A1"}));
+}
+
+/// A nested subclip's parent is itself a subclip, whose duration is its own length, not where its
+/// media ends: the room is counted to the root media's end, so a sound subclip of a subclip that
+/// runs to the end of the score also ends inside its media when placed.
+#[test]
+fn placed_sound_nested_subclip_ends_inside_its_media() {
+    let mut s = demo();
+    s.execute("file.newSequence", json!({"name": "Score", "fps": 23.976, "video": 1, "audio": 1})).unwrap();
+    let rate = s.sequence_rate();
+    let music = s.project.items.values().find(|i| i.name == "Ambient_Score.wav").map(|i| i.id).unwrap();
+    let media = s.project.item(music).unwrap().duration();
+    let second = filmcraft_time::TICKS_PER_SECOND;
+    let r = s.execute("clip.makeSubclip", json!({"item": music.0, "start": 20 * second, "end": media.0})).unwrap();
+    let parent = ItemId(r["item"].as_u64().unwrap());
+    let it = s.project.item(parent).unwrap();
+    let (label, filmcraft_project::ItemKind::Subclip { restrict_trims, .. }) = (it.label, it.kind.clone()) else { panic!("Make Subclip makes a subclip") };
+    // a child In whose remaining length rounds up to the next frame, past the media
+    let start = (0..100)
+        .map(|n| Tick(25 * second + n * second / 100))
+        .find(|&t| rate.snap_nearest(media - t) > media - t)
+        .expect("fixture: some child In leaves a length that rounds up past the media");
+    let range = TimeRange::from_bounds(start, media);
+    let kind = filmcraft_project::ItemKind::Subclip { parent, range, restrict_trims };
+    let nested = std::sync::Arc::make_mut(&mut s.project).add_item("Nested", label, kind, None);
+    let placed = s.execute("timeline.place", json!({"item": nested.0, "track": "A1", "time": 0})).unwrap();
+    let clip = filmcraft_project::ClipId(placed["clips"][0].as_u64().unwrap());
+    let it = s.active_sequence().unwrap().find_item(clip).unwrap().1.clone();
+    assert_eq!(it.source_in, start, "the clip starts at the nested subclip's In");
+    assert!(it.source_out() <= media, "the clip ends at {:?}, past its media's end {media:?}", it.source_out());
+    assert_eq!(rate.snap(it.end()), it.end(), "a placed clip still ends on a frame");
+}
