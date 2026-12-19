@@ -264,6 +264,8 @@ pub struct FilmcraftApp {
     pub(crate) file_panels: Option<craft::dialogs::service::FilePanels>,
     /// The menu bar the framework draws, rebuilt when the commands change.
     pub(crate) menu_bar: craft::ui::contract::Tracked<craft::menu::MenuBar>,
+    pub(crate) menu_inputs: Option<menu_model::MenuInputs>,
+    pub(crate) command_inputs: Option<menus::CommandInputs>,
     /// The native menu on platforms that have one.
     pub native_menu: Option<craft::menu::NativeMenu>,
     /// The intake of OS open requests, set by the web `start` (`None` by default).
