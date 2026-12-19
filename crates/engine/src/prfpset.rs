@@ -498,7 +498,7 @@ fn parse_component<'a, 'input>(
             dropped.push(label());
             continue;
         };
-        if let Some(value) = parse_param(pdef, effect_id, raw.id, &raw, anchor_in) {
+        if let Some(value) = parse_param(pdef, def.id, raw.id, &raw, anchor_in) {
             instance.params.insert(target.to_string(), value);
         } else {
             dropped.push(label());
