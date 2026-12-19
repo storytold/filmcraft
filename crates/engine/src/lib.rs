@@ -1002,13 +1002,15 @@ impl Session {
     /// channel send; serialization happens on the worker). Called after every command.
     pub fn sync_persistence(&mut self) {
         let dirty = self.is_dirty();
+        // Computed before `p` borrows `self.persistence` mutably (it reads the whole session).
+        let record_mute_prior = crate::voiceover::record_mute_prior(self);
         let Some(p) = self.persistence.as_mut() else { return };
         let cur = autosave::Sent { revision: self.revision, saved_revision: self.saved_revision, path: self.path.clone() };
         if p.last_sent.as_ref() == Some(&cur) {
             return;
         }
         if dirty {
-            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone());
+            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone(), record_mute_prior);
         } else {
             p.send_clean();
         }
@@ -1369,6 +1371,17 @@ impl Session {
         self.note_transcript_changes(&old);
         // in `one_undo_step`, only the project from before its first edit is kept
         if self.history.one_step_from.is_none_or(|n| self.history.undo.len() <= n) {
+            // A snapshot taken while a voice-over take owns the record track's temporary
+            // mute carries the pre-take mute, so undoing this edit after the take cannot
+            // resurrect the temporary mute (#6502).
+            let old = match crate::voiceover::record_mute_prior(self) {
+                Some((seq_id, track, prev)) => {
+                    let mut p = (*old).clone();
+                    crate::voiceover::restore_prior_mute(&mut p, seq_id, track, prev);
+                    Arc::new(p)
+                }
+                None => old,
+            };
             self.history.undo.push((label.to_string(), old, self.command_origin.clone(), display_only.then(|| DisplayPeer(Arc::downgrade(&self.project)))));
             if self.history.undo.len() > self.history.limit {
                 self.history.undo.remove(0);
@@ -1379,6 +1392,9 @@ impl Session {
         self.history.redo.clear();
         self.history.merge_key = None;
         self.state = st;
+        // An edit that changed the record track's durable mute during a take updates the
+        // take's restore target (the temporary mute itself is put back) (#6502).
+        crate::voiceover::adopt_durable_mute_after_edit(self);
         self.drop_stale_gap();
         self.bump_edit(display_only);
         Ok(r)
@@ -1520,6 +1536,7 @@ impl Session {
             self.take_latest_reads();
             self.fix_media_after_history_change(None, &cur);
             self.history.merge_key = None;
+            crate::voiceover::reapply_record_mute(self);
             self.fix_state();
             self.bump();
         }
@@ -1596,6 +1613,11 @@ impl Session {
 
     fn restore_history_step(&mut self, (label, snapshot, origin, display_peer): HistoryStep) -> HistoryStep {
         self.history.merge_key = None;
+        // While a take owns the record track's temporary mute, the restored snapshot carries
+        // the pre-take mute (snapshots are normalized when taken, #6502): the inverse step
+        // below is normalized the same way, and the temporary mute is put back afterwards so
+        // recording stays muted across the restore.
+        let prior = crate::voiceover::record_mute_prior(self);
         let cur = std::mem::replace(&mut self.project, snapshot);
         self.note_transcript_changes(&cur);
         // A display-only step can reuse frames while both snapshots still match. A newer media
@@ -1605,7 +1627,16 @@ impl Session {
         self.fix_media_after_history_change(origin.as_deref(), &cur);
         let restored = restored.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&self.project));
         self.fix_state();
+        crate::voiceover::reapply_record_mute(self);
         self.bump_edit(restored.is_some());
+        let cur = match prior {
+            Some((seq_id, track, prev)) => {
+                let mut p = (*cur).clone();
+                crate::voiceover::restore_prior_mute(&mut p, seq_id, track, prev);
+                Arc::new(p)
+            }
+            None => cur,
+        };
         (label, cur, origin, restored)
     }
 
