@@ -2,7 +2,7 @@
 //! Subclip, Frame Hold Options, Modify ▸ Audio Channels, the Close Project prompt, and nested
 //! menus (Clip ▸ Video Options ▸ Time Interpolation).
 
-use std::sync::{Arc, mpsc::channel};
+use std::sync::{Arc, atomic::Ordering, mpsc::channel};
 
 use craft::host::{Files, Picked, ScriptedFiles};
 
@@ -10,6 +10,7 @@ use crate::support::{Drive, Launch, driver};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use filmcraft_engine::project::{ItemKind, Label};
+use filmcraft_engine::{Job, JobKind};
 use serde_json::{Value, json};
 
 driver! {
@@ -63,6 +64,26 @@ impl Driver {
         self.harness.output().viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(cmd))
     }
 
+    /// Keep a foreground export in progress independently of encoder speed.
+    fn start_export(&mut self) -> Job {
+        let job = Job::new(1, "Export demo.mp4".into(), JobKind::Export);
+        self.app().session.jobs.push(job.clone());
+        job
+    }
+
+    fn export_warning(&mut self) -> bool {
+        self.ok("ui.accessTree", json!({}))["nodes"].as_array().unwrap().iter().any(|node| {
+            ["name", "value", "description"].iter().any(|key| node[key].as_str().is_some_and(|s| s.contains("Quitting now will interrupt the export.")))
+        })
+    }
+
+    fn assert_close_accepted(&mut self) {
+        assert!(!self.sent(&egui::ViewportCommand::Minimized(false)), "the window was raised for confirmation");
+        // On macOS the runtime keeps the window alive until AppKit terminates the process.
+        assert_eq!(self.sent(&egui::ViewportCommand::CancelClose), cfg!(target_os = "macos"));
+        assert!(!self.dialog_open("quit"));
+    }
+
     /// Answer the quit prompt, then deliver the close that the answer requested.
     fn confirm_quit(&mut self, answer: &str) {
         self.harness.get_by_role_and_label(Role::Button, answer).click();
@@ -78,10 +99,7 @@ impl Driver {
         assert!(close, "confirming Quit requests a window close");
         assert!(self.app().quit_confirmed && !self.app().session.is_dirty());
         self.request_close();
-        assert!(!self.sent(&egui::ViewportCommand::Minimized(false)), "a confirmed close must not raise the window to ask again");
-        // On macOS the runtime keeps the window alive until AppKit terminates the process.
-        assert_eq!(self.sent(&egui::ViewportCommand::CancelClose), cfg!(target_os = "macos"));
-        assert!(!self.dialog_open("quit"));
+        self.assert_close_accepted();
     }
 
     /// Make an unsaved change.
@@ -817,6 +835,7 @@ fn quitting_with_unsaved_changes_asks_to_save() {
     assert!(d.sent(&egui::ViewportCommand::CancelClose), "the window must stay open");
     d.frames(2);
     assert!(d.dialog_open("quit"));
+    assert!(!d.export_warning());
     // Cancel keeps the app and the changes
     d.answer("cancel");
     assert!(!d.dialog_open("quit"));
@@ -826,6 +845,100 @@ fn quitting_with_unsaved_changes_asks_to_save() {
     d.frames(2);
     // Don't Save discards the changes (and their recovery snapshot) and closes the window
     d.confirm_quit("Don't Save");
+}
+
+#[test]
+fn quitting_during_export_with_unsaved_changes_warns_in_the_save_prompt() {
+    let mut d = Driver::demo();
+    d.edit();
+    d.request_close();
+    d.frames(2);
+    assert!(!d.export_warning());
+    let job = d.start_export();
+    d.frames(3);
+    assert!(d.export_warning());
+    d.answer("cancel");
+    assert!(d.app().session.is_dirty() && !d.app().quit_confirmed);
+    assert!(!job.progress.cancel.load(Ordering::Relaxed));
+    d.request_close();
+    d.frames(2);
+    assert!(d.export_warning());
+    d.confirm_quit("Don't Save");
+}
+
+#[test]
+fn an_edit_during_quit_confirmation_requires_a_save_decision() {
+    let mut d = Driver::demo();
+    let job = d.start_export();
+    d.request_close();
+    d.frames(2);
+    assert!(d.has("quit.confirm"));
+    d.exec("file.newBin", json!({"name": "Unsaved"}));
+    d.frames(3);
+    assert!(d.export_warning() && !d.has("quit.confirm"));
+    assert!(d.harness.query_by_role_and_label(Role::Button, "Save").is_some());
+    d.answer("cancel");
+    assert!(d.app().session.is_dirty() && !d.app().quit_confirmed);
+    assert!(!job.progress.cancel.load(Ordering::Relaxed));
+}
+
+#[test]
+fn quit_during_export_of_a_saved_project_requires_confirmation() {
+    let mut d = Driver::demo();
+    assert!(!d.app().session.is_dirty());
+    let job = d.start_export();
+    d.request_close();
+    assert!(d.sent(&egui::ViewportCommand::CancelClose));
+    d.request_close();
+    assert!(d.sent(&egui::ViewportCommand::CancelClose), "another close request cannot bypass confirmation");
+    d.frames(2);
+    assert!(d.export_warning());
+    assert_eq!(d.dialog_fields("quit")["choice"], "cancel", "the default keeps the export running");
+    assert!(d.has("quit.confirm") && d.has("quit.cancel"));
+    assert!(d.harness.query_by_role_and_label(Role::Button, "Save").is_none());
+    assert!(d.harness.query_by_role_and_label(Role::Button, "Don't Save").is_none());
+    d.click("quit.cancel");
+    assert!(!d.dialog_open("quit") && !d.app().quit_confirmed);
+    assert!(!job.progress.cancel.load(Ordering::Relaxed));
+
+    d.request_close();
+    assert!(d.sent(&egui::ViewportCommand::CancelClose), "the export is still running");
+    d.frames(2);
+    d.confirm_quit("Quit FilmCraft");
+}
+
+#[test]
+fn quit_with_no_running_export_and_no_unsaved_changes_goes_through() {
+    let mut d = Driver::demo();
+    d.request_close();
+    d.assert_close_accepted();
+    let job = d.start_export();
+    d.request_close();
+    assert!(d.sent(&egui::ViewportCommand::CancelClose));
+    job.progress.finished.store(true, Ordering::Relaxed);
+    *job.result.lock().unwrap() = Some(Ok(filmcraft_export::Report { path: "demo.mp4".into(), ..Default::default() }));
+    d.frames(3);
+    assert!(!d.dialog_open("quit") && !d.app().quit_confirmed, "the finished export leaves the project open");
+    d.request_close();
+    d.assert_close_accepted();
+}
+
+#[test]
+fn quit_warns_when_the_export_queue_is_encoding() {
+    let mut d = Driver::demo();
+    d.exec("export.queue.add", json!({"path": "queue.wav", "preset": "Waveform Audio 48 kHz 16-bit"}));
+    d.request_close();
+    d.assert_close_accepted();
+    let job = Job::new(1, "Queue: Demo → queue.wav".into(), JobKind::Queue);
+    let session = &mut d.app().session;
+    session.export_queue.items[0].status = filmcraft_engine::export_tools::QueueStatus::Encoding;
+    session.export_queue.items[0].job = Some(job.id);
+    session.jobs.push(job);
+    d.request_close();
+    assert!(d.sent(&egui::ViewportCommand::CancelClose));
+    d.frames(2);
+    assert!(d.export_warning());
+    d.confirm_quit("Quit FilmCraft");
 }
 
 /// #1943: the native Quit command takes the same guarded window-close path.
@@ -879,12 +992,14 @@ fn quit_save_on_a_new_project_uses_the_save_dialog_and_scripted_quit_does_not_as
     let mut d = Driver::with_files(files);
     d.app().session.path = None;
     d.edit();
+    let job = d.start_export();
     d.request_close();
     d.frames(2);
     assert!(d.dialog_open("quit"));
     // the Save dialog is cancelled: back to the prompt, nothing quits
     d.answer("save");
     assert!(d.dialog_open("quit") && !d.app().quit_confirmed);
+    assert!(d.export_warning() && !job.progress.cancel.load(Ordering::Relaxed), "cancelling Save As keeps the export running");
     // saved: the project is written and the window closes
     d.confirm_quit("Save");
     assert!(path.exists(), "saved to the chosen file");

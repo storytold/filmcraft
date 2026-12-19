@@ -250,6 +250,28 @@ fn quit_save_waits_for_a_save_dialog_answered_later() {
 }
 
 #[test]
+fn quit_warns_if_an_export_starts_while_save_as_is_open() {
+    let dir = fresh_dir("quit-during-export");
+    let path = dir.path().join("edit.fcproj");
+    let mut d = Driver::new();
+    d.dirty();
+    d.close();
+    d.save();
+    assert!(d.app().pending_pick());
+    let job = filmcraft_engine::Job::new(1, "Quick Export demo.wav".into(), filmcraft_engine::JobKind::QuickExport);
+    d.app().session.jobs.push(job);
+    d.frames(3);
+    assert!(d.app().pending_pick() && d.files.requests().len() == 1, "the original Save As is still pending");
+    d.answer(Picked::Saved { path: path.clone(), file_type: None });
+    assert!(path.exists() && !d.app().session.is_dirty(), "the requested save succeeded");
+    assert!(!d.app().quit_confirmed, "saving did not consent to interrupting the new export");
+    assert_eq!(d.prompt()["fields"]["choice"], "cancel");
+    d.click("quit.confirm");
+    assert!(d.app().quit_confirmed);
+    assert_eq!(d.files.requests().len(), 1);
+}
+
+#[test]
 fn a_late_save_answer_finishes_the_newest_prompt_and_only_for_its_project() {
     for case in ["quit", "failure", "other project"] {
         let dir = fresh_dir(case);
@@ -282,6 +304,10 @@ fn a_late_save_answer_finishes_the_newest_prompt_and_only_for_its_project() {
                 let prompt = d.prompt();
                 assert!(prompt["fields"]["reason"].is_string(), "the reopened Quit prompt says why the save failed");
                 assert!(!d.app().quit_confirmed);
+                d.save();
+                assert!(d.app().pending_pick(), "the replacement Quit prompt can retry the failed save");
+                d.answer(Picked::Saved { path: dir.path().join("retry.fcproj"), file_type: None });
+                assert!(d.app().quit_confirmed && !d.app().session.is_dirty());
             }
             "other project" => assert!(!path.exists()),
             _ => unreachable!(),
