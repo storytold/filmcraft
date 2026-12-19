@@ -365,6 +365,13 @@ pub fn overwrite(seq: &mut Sequence, placements: Vec<(TrackId, TrackItem)>, ctx:
 
 /// Insert edits: open a gap on target tracks and all sync-locked unlocked tracks, then place.
 pub fn insert(seq: &mut Sequence, placements: Vec<(TrackId, TrackItem)>, ctx: &mut EditCtx) -> Result<Vec<ClipId>> {
+    insert_with(seq, placements, ctx, true)
+}
+
+/// Insert edit that may leave straddling captions whole (`split_captions` false). An insert move
+/// or insert copy on the timeline still shifts sync-locked captions starting at or after the drop
+/// point so later dialogue stays in sync, without splitting a caption that straddles the cut.
+fn insert_with(seq: &mut Sequence, placements: Vec<(TrackId, TrackItem)>, ctx: &mut EditCtx, split_captions: bool) -> Result<Vec<ClipId>> {
     if placements.is_empty() {
         return Err(EditError::Nothing);
     }
@@ -383,7 +390,11 @@ pub fn insert(seq: &mut Sequence, placements: Vec<(TrackId, TrackItem)>, ctx: &m
         }
     }
     for ct in seq.caption_tracks.iter_mut().filter(|c| !c.locked && c.sync_lock) {
-        captions::insert_gap(ct, at, dur, ctx);
+        if split_captions {
+            captions::insert_gap(ct, at, dur, ctx);
+        } else {
+            captions::shift_from(ct, at, dur);
+        }
     }
     let mut ids = Vec::new();
     for (tid, item) in placements {
@@ -636,7 +647,7 @@ pub fn move_items(seq: &mut Sequence, moves: &[(ClipId, TrackId, Tick)], insert_
     // a transition whose partner stays behind is dropped, as in Premiere
     delete_items(&mut work, &moves.iter().map(|m| m.0).collect::<Vec<_>>());
     if insert_mode {
-        insert(&mut work, placed, ctx)?;
+        insert_with(&mut work, placed, ctx, false)?;
     } else {
         overwrite(&mut work, placed, ctx)?;
     }
@@ -696,7 +707,7 @@ pub fn copy_items(seq: &mut Sequence, moves: &[(ClipId, TrackId, Tick)], insert_
             it.link = None;
         }
     }
-    let out = if insert_mode { insert(&mut work, placed, ctx)? } else { overwrite(&mut work, placed, ctx)? };
+    let out = if insert_mode { insert_with(&mut work, placed, ctx, false)? } else { overwrite(&mut work, placed, ctx)? };
     for (dest, mut tr) in carried {
         tr.id = TransitionId(ctx.alloc());
         tr.from = tr.from.and_then(|c| ids.get(&c).copied());
