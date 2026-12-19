@@ -1,6 +1,6 @@
 //! Sources for pictures that are written out.
 
-use filmcraft_media::SharedSource;
+use filmcraft_media::{MediaError, SharedSource};
 use filmcraft_project::ItemId;
 
 use crate::SourceProvider;
@@ -14,5 +14,9 @@ pub struct ExactSources<'a>(pub &'a dyn SourceProvider);
 impl SourceProvider for ExactSources<'_> {
     fn source(&self, item: ItemId) -> Option<SharedSource> {
         self.0.source(item).map(filmcraft_media::exact_source)
+    }
+
+    fn report_video_frame_error(&self, item: ItemId, error: &MediaError) {
+        self.0.report_video_frame_error(item, error);
     }
 }

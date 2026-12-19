@@ -1226,7 +1226,7 @@ impl filmcraft_render::SourceProvider for PoolProvider {
 
     fn report_video_frame_error(&self, item: ItemId, error: &MediaError) {
         if let Some(report) = &self.report
-            && matches!(error, MediaError::Decode(_) | MediaError::Io(_))
+            && matches!(error, MediaError::Decode(_) | MediaError::Io(_) | MediaError::Unsupported(_))
             && !filmcraft_media::pending::is_set()
             && let Some((id, _, _)) = self.project.resolve_media(item)
         {

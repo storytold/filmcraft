@@ -112,6 +112,7 @@ fn demo() -> Session {
 struct PartialVideo {
     source: filmcraft_media::SharedSource,
     failed_frames: std::ops::Range<i64>,
+    unsupported: bool,
 }
 
 impl filmcraft_media::MediaSource for PartialVideo {
@@ -121,6 +122,9 @@ impl filmcraft_media::MediaSource for PartialVideo {
 
     fn video_frame(&self, req: filmcraft_media::FrameRequest) -> filmcraft_media::Result<std::sync::Arc<filmcraft_frame::VideoFrame>> {
         if self.failed_frames.contains(&self.info().frame_rate().frame_at(req.time)) {
+            if self.unsupported {
+                return Err(filmcraft_media::MediaError::Unsupported("test decoder rejected this frame".into()));
+            }
             return Err(filmcraft_media::MediaError::Decode("test decoder could not read this frame".into()));
         }
         self.source.video_frame(req)
@@ -138,7 +142,7 @@ fn partial_video_session(failed_frames: std::ops::Range<i64>) -> (Session, filmc
     s.execute("timeline.place", json!({"item": item, "track": "V1"})).unwrap();
     let item = filmcraft_project::ItemId(item);
     let source = s.media.cached(item).unwrap();
-    s.media.insert(item, std::sync::Arc::new(PartialVideo { source, failed_frames }));
+    s.media.insert(item, std::sync::Arc::new(PartialVideo { source, failed_frames, unsupported: false }));
     (s, item)
 }
 
@@ -155,6 +159,19 @@ fn export_reports_failed_video_frames_without_marking_the_source_offline() {
     assert!(s.media.offline_status(item).is_none());
     let r = s.execute("file.exportMedia", json!({"path": dir.path("healthy.png"), "format": "png", "startFrame": 3, "endFrame": 5, "wait": true})).unwrap();
     assert_eq!(r["offlineMedia"], json!([]), "{r}");
+}
+
+#[test]
+fn export_reports_an_unsupported_frame_from_an_unwrapped_source() {
+    let (mut s, item) = partial_video_session(0..0);
+    let source = s.media.cached(item).unwrap();
+    s.media.insert(item, std::sync::Arc::new(PartialVideo { source, failed_frames: 0..1, unsupported: true }));
+    let dir = Scratch::new("unsupported-frame");
+    let r = s.execute("file.exportMedia", json!({"path": dir.path("all.png"), "format": "png", "wait": true})).unwrap();
+    assert_eq!(r["offlineMedia"][0]["item"], item.0);
+    assert_eq!(r["offlineMedia"][0]["status"], "unreadable");
+    assert!(r["offlineMedia"][0]["error"].as_str().unwrap().contains("rejected this frame"));
+    assert!(s.media.offline_status(item).is_none());
 }
 
 #[test]
