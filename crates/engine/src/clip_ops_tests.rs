@@ -2004,3 +2004,93 @@ fn volumes_of_several_clips_are_one_step() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!((level(&s, clips[0]), level(&s, clips[1])), (before, -1.0));
 }
+
+/// Fades applied to both ends of a clip too short for them share it, as the drop preview shows, and a trim that makes
+/// the clip shorter keeps them apart.
+#[test]
+fn fades_at_both_ends_of_a_clip_never_cross() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    s.execute("edit.selectAll", json!({})).unwrap();
+    let item = s.active_sequence().unwrap().audio_tracks[0].items[0].item.0;
+    s.execute("edit.clear", json!({})).unwrap();
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let place = json!({"item": item, "track": "A1", "time": 0, "sourceIn": 0, "duration": rate.tick_of(40).0, "video": false});
+    s.execute("timeline.place", place).unwrap();
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].id.0;
+    let fades = |s: &Session| -> Vec<(i64, i64)> {
+        let t = &s.active_sequence().unwrap().audio_tracks[0];
+        let mut f: Vec<_> = t.transitions.iter().map(|x| (rate.frame_at(x.start), rate.frame_at(x.end()))).collect();
+        f.sort_unstable();
+        f
+    };
+    s.execute("sequence.applyAudioTransition", json!({"clip": clip, "edge": "in", "frames": 30})).unwrap();
+    let out = json!({"clip": clip, "edge": "out", "frames": 30});
+    let (_, shown) = crate::commands::preview_transition(&s, &out, filmcraft_project::TrackKind::Audio).unwrap();
+    s.execute("sequence.applyAudioTransition", out).unwrap();
+    assert_eq!(fades(&s), [(0, 20), (20, 40)]);
+    assert_eq!(rate.frame_at(shown.start), 20, "the drop shows what it makes");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(fades(&s), [(0, 30)], "one undo step");
+    s.execute("edit.redo", json!({})).unwrap();
+    s.execute("timeline.trim", json!({"clip": clip, "edge": "out", "delta": -rate.tick_of(30).0})).unwrap();
+    assert_eq!(fades(&s), [(0, 5), (5, 10)]);
+
+    // a single frame has nothing to share: both fades stay, and are apart again once the clip is longer
+    s.execute("timeline.trim", json!({"clip": clip, "edge": "out", "delta": -rate.tick_of(9).0})).unwrap();
+    assert_eq!(fades(&s), [(0, 1), (0, 1)]);
+    s.execute("timeline.trim", json!({"clip": clip, "edge": "out", "delta": rate.tick_of(9).0})).unwrap();
+    assert_eq!(fades(&s), [(0, 1), (9, 10)]);
+}
+
+/// Fades that cross on a locked track, as an older project can have them, stay as they are when something else is edited.
+#[test]
+fn crossing_fades_on_a_locked_track_are_left_alone() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let frames = rate.frame_at(clip.duration);
+    for edge in ["in", "out"] {
+        s.execute("sequence.applyAudioTransition", json!({"clip": clip.id.0, "edge": edge, "frames": 5})).unwrap();
+    }
+    let track = &mut std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().audio_tracks[0];
+    track.locked = true;
+    let fade_in = track.transitions.iter_mut().find(|x| x.to == Some(clip.id)).unwrap();
+    fade_in.duration = rate.tick_of(frames - 2);
+    let before = track.transitions.clone();
+    s.execute("sequence.applyVideoTransition", json!({"clip": s.active_sequence().unwrap().video_tracks[0].items[0].id.0, "edge": "in", "frames": 5})).unwrap();
+    assert_eq!(s.active_sequence().unwrap().audio_tracks[0].transitions, before);
+}
+
+/// `sequence.setTransition` reports the span the transition is left with: when the edit pulls apart fades that a loaded
+/// project had crossing, the answer gives the shortened span, as the sequence stores it.
+#[test]
+fn set_transition_reports_the_span_left_after_crossing_fades_are_pulled_apart() {
+    let mut s = Session::default();
+    s.execute("file.openDemoProject", json!({})).unwrap();
+    let seq = s.state.active_sequence.unwrap();
+    let rate = s.active_sequence().unwrap().settings.frame_rate;
+    let clip = s.active_sequence().unwrap().audio_tracks[0].items[0].clone();
+    let frames = rate.frame_at(clip.duration);
+    for edge in ["in", "out"] {
+        s.execute("sequence.applyAudioTransition", json!({"clip": clip.id.0, "edge": edge, "frames": 5})).unwrap();
+    }
+    let id = s.active_sequence().unwrap().audio_tracks[0].transitions.iter().find(|x| x.to == Some(clip.id)).unwrap().id.0;
+    for merge in [false, true] {
+        if merge {
+            // the first call of a merged drag is a plain edit; the next one with its key merges into it
+            s.execute("sequence.setTransition", json!({"transition": id, "merge": true})).unwrap();
+        }
+        let steps = s.history.undo.len();
+        // an older project can have them crossing
+        let track = &mut std::sync::Arc::make_mut(&mut s.project).sequence_mut(seq).unwrap().audio_tracks[0];
+        track.transitions.iter_mut().find(|x| x.id.0 == id).unwrap().duration = rate.tick_of(frames - 2);
+        let answer = s.execute("sequence.setTransition", json!({"transition": id, "reverse": !merge, "merge": merge})).unwrap();
+        assert_eq!(s.history.undo.len() == steps, merge, "merged: {merge}: a merged call adds no undo step");
+        let stored = s.active_sequence().unwrap().audio_tracks[0].transitions.iter().find(|x| x.id.0 == id).unwrap().clone();
+        assert!(stored.duration < rate.tick_of(frames - 2), "the crossing fades are pulled apart");
+        assert_eq!((answer["start"].as_i64(), answer["duration"].as_i64()), (Some(stored.start.0), Some(stored.duration.0)), "merged: {merge}");
+    }
+}

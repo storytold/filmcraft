@@ -278,7 +278,10 @@ fn transition_duration_is_clamped_to_what_the_cut_supports() {
     let clips: Vec<_> = s.active_sequence().unwrap().video_tracks[0].items.iter().map(|c| c.id).collect();
     assert!(clips.len() >= 2, "the demo project needs at least two V1 clips for this test");
     let (first_start, second_end) = {
-        let items = &mut std::sync::Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().track_mut(track).unwrap().items;
+        let on = std::sync::Arc::make_mut(&mut s.project).sequence_mut(sid).unwrap().track_mut(track).unwrap();
+        // the demo's own transitions would take some of the room
+        on.transitions.clear();
+        let items = &mut on.items;
         items[0].duration = frame.mul_ratio(3, 1);
         let cut = items[0].end();
         items[1].start = cut;
