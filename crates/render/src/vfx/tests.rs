@@ -1016,6 +1016,16 @@ fn color_key_negative_thin_grows_the_matte_on_new_instances() {
 }
 
 #[test]
+fn transparent_borders_do_not_grow_or_feather_into_keyed_pixels() {
+    let mut img = green_then_skin(2, 2);
+    img.px[..4].fill(0.0);
+    for (thin, feather) in [(-1.0, 0.0), (0.0, 5.0)] {
+        let out = run("color_key", &color_key_at(50.0, thin, feather, false), &img, &cx());
+        assert_eq!(alphas(&out), [0.0, 0.0]);
+    }
+}
+
+#[test]
 fn color_key_edge_controls_stop_at_their_limits_before_scaling() {
     let img = green_then_skin(64, 32);
     let ctx = FxCtx { px_scale: 0.5, ..cx() };

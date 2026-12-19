@@ -684,6 +684,7 @@ fn reference_color_key(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     let mut matte = vec![1.0f32; w * h];
     matte.par_iter_mut().zip(img.px.par_chunks(4)).for_each(|(m, p)| {
         if p[3] <= 0.0 {
+            *m = 0.0;
             return;
         }
         let c = enc([p[0] / p[3], p[1] / p[3], p[2] / p[3]]).map(q8);
