@@ -1,0 +1,12 @@
+dbus
+fontconfig
+libX11
+libXcursor
+libXi
+libxcb
+libxkbcommon
+mesa-dri
+mesa-libs
+pulseaudio
+vulkan-loader
+wayland
