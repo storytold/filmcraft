@@ -423,13 +423,31 @@ impl Lut {
     }
 
     /// Write a `.3dl` (10-bit input mesh, 12-bit output). Shapers are baked into the cube.
+    ///
+    /// The `3DMESH` / `Mesh <mesh bits> 12` header states the output depth: without it a reader
+    /// guesses the depth from the largest value, and a dark LUT (every output ≤ 1023 of 4095)
+    /// would come back four times too bright.
+    ///
+    /// `Mesh a` names a grid of 2^a + 1 points with `a` from 1 to 7 (readers ignore `Mesh 0` and
+    /// guess the output depth again; a 257-point mesh is past what `.3dl` readers, ours included,
+    /// accept). A cube of any other size is resampled to the next such grid, and to no fewer than
+    /// 33 points, so that the resampled table stays close to the original between its points.
     pub fn to_3dl(&self) -> Result<String, String> {
-        let cube = self.baked_cube(33)?;
+        let baked = self.baked_cube(33)?;
+        let representable = (3..=129).contains(&baked.size) && (baked.size - 1).is_power_of_two();
+        let cube = if representable {
+            baked
+        } else {
+            let bits = (baked.size.max(2) - 1).next_power_of_two().trailing_zeros().clamp(5, 7);
+            Lut3d::from_fn((1usize << bits) + 1, |c| baked.apply(c))
+        };
+        let mesh_bits = (cube.size - 1).trailing_zeros();
         let n = cube.size;
         let mut s = String::from("# written by FilmCraft\n");
         if !self.title.is_empty() {
             let _ = writeln!(s, "# {}", self.title);
         }
+        let _ = writeln!(s, "3DMESH\nMesh {mesh_bits} 12");
         let mesh: Vec<String> = (0..n).map(|i| ((i as f64 * 1023.0 / (n - 1) as f64).round() as u32).to_string()).collect();
         let _ = writeln!(s, "{}", mesh.join(" "));
         let q = |v: f32| (v.clamp(0.0, 1.0) * 4095.0).round() as u32;
@@ -650,7 +668,8 @@ mod tests {
         // a LUT that swaps red and blue, so orientation errors show
         let swap = Lut::from_cube(Lut3d::from_fn(17, |c| [c[2], c[1] * 0.5, c[0]]));
         let text = swap.to_3dl().unwrap();
-        assert!(text.lines().nth(1).unwrap().starts_with("0 64 128"));
+        // the input mesh is the line right after the `3DMESH` / `Mesh` header
+        assert!(text.lines().filter(|l| !l.starts_with('#')).nth(2).unwrap().starts_with("0 64 128"));
         let back = Lut::parse_3dl(&text).unwrap();
         for c in [[0.1, 0.2, 0.9], [0.8, 0.5, 0.3]] {
             let (a, b) = (swap.apply(c), back.apply(c));
@@ -672,6 +691,48 @@ mod tests {
         assert!(Lut::parse(&swap.to_cube(), None).is_ok());
         assert!(Lut::parse(&text, None).is_ok());
         assert_eq!(LutFormat::from_path("a/b/Look.CUBE"), Some(LutFormat::Cube));
+    }
+
+    #[test]
+    fn dark_3dl_round_trips_at_its_own_brightness() {
+        // every output at most a fifth of full scale: below 1023 of the written 12-bit range
+        let dark = Lut::from_cube(Lut3d::from_fn(17, |c| c.map(|v| v * 0.2)));
+        let back = Lut::parse_3dl(&dark.to_3dl().unwrap()).unwrap();
+        for c in [[1.0, 1.0, 1.0], [0.5, 0.25, 0.75]] {
+            let (a, b) = (dark.apply(c), back.apply(c));
+            assert!((0..3).all(|k| (a[k] - b[k]).abs() < 1.0 / 4095.0 + 1e-4), "{a:?} vs {b:?}");
+        }
+    }
+
+    #[test]
+    fn threedl_header_names_the_mesh_size_and_12_bit_output() {
+        // Lustre's `Mesh <a> <b>`: a mesh of 2^a + 1 points, b-bit output
+        for (size, header) in [(17, "Mesh 4 12"), (33, "Mesh 5 12")] {
+            let text = Lut::from_cube(Lut3d::identity(size)).to_3dl().unwrap();
+            let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).take(2).collect();
+            assert_eq!(lines, ["3DMESH", header], "size {size}");
+        }
+    }
+
+    #[test]
+    fn threedl_of_a_size_the_mesh_header_cannot_name_is_resampled_to_one_it_can() {
+        let warm = |c: [f32; 3]| [c[0].powf(0.8), c[1], c[2] * 0.9];
+        for size in [2, 4, 9, 16, 32, 48, 200] {
+            let src = Lut::from_cube(Lut3d::from_fn(size, warm));
+            let text = src.to_3dl().unwrap();
+            let header = text.lines().find(|l| l.starts_with("Mesh")).unwrap();
+            let bits: u32 = header.split_whitespace().nth(1).unwrap().parse().unwrap();
+            let back = Lut::parse_3dl(&text).unwrap();
+            let n = back.cube.as_ref().unwrap().size;
+            assert_eq!(n, (1 << bits) + 1, "size {size}: the header names the grid that was written");
+            assert!((1..=7).contains(&bits), "size {size}: {header}");
+            // the written table renders what the original did, between grid points too
+            for k in 0..64 {
+                let c = [(k % 4) as f32 / 3.3, (k / 4 % 4) as f32 / 3.1, (k / 16) as f32 / 3.7];
+                let (a, b) = (src.apply(c), back.apply(c));
+                assert!((0..3).all(|j| (a[j] - b[j]).abs() < 0.005), "size {size} at {c:?}: {a:?} vs {b:?}");
+            }
+        }
     }
 
     #[test]
