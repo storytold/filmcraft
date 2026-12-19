@@ -41,10 +41,12 @@ fn tone_db(e: &mut dyn AudioEffect, freq: f64, amp: f32) -> f64 {
 /// Settings under which each effect must pass audio through unchanged (apart from latency).
 fn neutral(id: &str) -> Option<Vec<(&'static str, f32)>> {
     Some(match id {
-        "graphic_eq_10" | "graphic_eq_20" | "graphic_eq_30" | "notch_filter" | "channel_mixer" | "stereo_expander" | "ambisonics_panner" | "loudness_meter"
-        | "mute" | "mastering" | "fft_filter" | "guitar_suite" => vec![],
+        "graphic_eq_10" | "graphic_eq_20" | "graphic_eq_30" | "channel_mixer" | "stereo_expander" | "ambisonics_panner" | "loudness_meter" | "mute"
+        | "mastering" | "fft_filter" | "guitar_suite" => vec![],
+        // its notches start on (#6500)
+        "notch_filter" => vec![("n1_on", 0.0), ("n2_on", 0.0), ("n3_on", 0.0), ("n4_on", 0.0), ("n5_on", 0.0), ("n6_on", 0.0)],
         "parametric_eq_full" => vec![],
-        "dynamics_rack" => vec![("comp_on", 0.0)],
+        "dynamics_rack" => vec![],
         "multiband_compressor" => return None, // all-pass, not identity: see its own test
         "tube_compressor" => return None,      // saturation stage: near-identity at low level, tested separately
         "chorus_flanger" | "flanger" | "phaser" | "multitap_delay" | "distortion" | "binauralizer" | "convolution_reverb" => {
@@ -109,6 +111,14 @@ fn neutral_settings_are_delayed_identity() {
         checked += 1;
     }
     assert!(checked >= 20);
+    // Dynamics with the expander switched on is still neutral at its 1:1 default ratio, even on
+    // a signal far under its −20 dB threshold.
+    let amp = crate::db_to_gain(-70.0);
+    let (ql, qr) = (noise(1, n, amp), noise(2, n, amp));
+    let mut e = fx("dynamics_rack", &[("exp_on", 1.0)]);
+    let (a, b) = run(e.as_mut(), &ql, &qr);
+    let worst = a.iter().zip(&ql).chain(b.iter().zip(&qr)).fold(0.0f32, |w, (y, x)| w.max((y - x).abs()));
+    assert!(worst < 1e-3 * amp, "dynamics_rack with the expander on: neutral output differs by {worst}");
 }
 
 #[test]
@@ -222,7 +232,7 @@ fn fft_filter_applies_its_curve() {
 #[test]
 fn dynamics_rack_sections() {
     // Compressor: −6 dBFS sine (peak), −20 dB threshold, 4:1 → ≈ −16.5 dB peak.
-    let mut e = fx("dynamics_rack", &[("comp_threshold", -20.0), ("comp_ratio", 4.0), ("comp_attack", 0.1), ("comp_release", 3000.0)]);
+    let mut e = fx("dynamics_rack", &[("comp_on", 1.0), ("comp_threshold", -20.0), ("comp_ratio", 4.0), ("comp_attack", 0.1), ("comp_release", 3000.0)]);
     let want = e.transfer_db(0, -6.0).unwrap();
     assert!((want + 16.5).abs() < 1e-4);
     let n = SR as usize;
@@ -243,6 +253,105 @@ fn dynamics_rack_sections() {
     let mut sc = fx("dynamics_rack", &[("comp_on", 0.0), ("lim_on", 1.0), ("lim_threshold", -6.0), ("soft_clip", 1.0)]);
     let (ys, _) = run(sc.as_mut(), &loud, &loud);
     assert!(ys.iter().all(|v| v.abs() <= db_to_gain(-6.0) + 1e-6));
+}
+
+/// #6402: the expander reads the tone's level, not each sample's, so a tone far above its
+/// threshold passes unchanged while one below it is still pushed down.
+#[test]
+fn dynamics_expander_leaves_tones_above_its_threshold_alone() {
+    let mut e = fx("dynamics_rack", &[("comp_on", 0.0), ("exp_on", 1.0), ("exp_threshold", -60.0), ("exp_ratio", 2.0)]);
+    let loud = tone_db(e.as_mut(), 1000.0, 1.0);
+    assert!(loud.abs() < 0.5, "a 0 dBFS tone through the expander changed by {loud} dB");
+    let quiet = tone_db(e.as_mut(), 1000.0, db_to_gain(-70.0));
+    assert!(quiet < -5.0, "a −70 dBFS tone under the −60 dB threshold was only changed by {quiet} dB");
+}
+
+/// #6402: with no hold of its own and a short release, the gate stays open for a tone above
+/// its threshold through the tone's zero crossings, and still closes on one below it.
+#[test]
+fn dynamics_gate_stays_open_through_a_tone_above_its_threshold() {
+    let mut g = fx("dynamics_rack", &[("comp_on", 0.0), ("gate_on", 1.0), ("gate_threshold", -50.0), ("gate_hold", 0.0), ("gate_release", 5.0)]);
+    for amp in [0.0, -42.0] {
+        let open = tone_db(g.as_mut(), 1000.0, db_to_gain(amp));
+        assert!(open.abs() < 0.5, "a {amp} dBFS tone over the −50 dB gate changed by {open} dB");
+    }
+    let closed = tone_db(g.as_mut(), 1000.0, db_to_gain(-60.0));
+    assert!(closed < -60.0, "a −60 dBFS tone under the gate was only changed by {closed} dB");
+}
+
+/// #6402: the gate's hold and release run on a continuing signal. A loud tone keeps it open; a
+/// quiet one that follows ends up cut as deeply as the same quiet tone through a gate that never
+/// heard the loud one.
+#[test]
+fn dynamics_gate_closes_after_a_loud_tone_gives_way_to_a_quiet_one() {
+    let gate = || fx("dynamics_rack", &[("comp_on", 0.0), ("gate_on", 1.0), ("gate_threshold", -50.0), ("gate_hold", 0.0)]);
+    let n = SR as usize;
+    let loud = sine(1000.0, 1.0, SR as f64, n, 0.0);
+    let quiet = sine(1000.0, db_to_gain(-70.0) as f64, SR as f64, 3 * n, 0.0);
+    let (y, _) = run(gate().as_mut(), &[loud.clone(), quiet.clone()].concat(), &[loud.clone(), quiet.clone()].concat());
+    let head = db(tone_amplitude(&y[..n], 1000.0, SR as f64) / tone_amplitude(&loud, 1000.0, SR as f64));
+    assert!(head.abs() < 0.5, "the loud head changed by {head} dB");
+    let (alone, _) = run(gate().as_mut(), &quiet, &quiet);
+    let settled = |v: &[f32]| db(tone_amplitude(&v[v.len() - n..], 1000.0, SR as f64));
+    assert!(settled(&alone) < settled(&quiet) - 40.0, "the quiet tone alone did not close the gate");
+    let left = settled(&y) - settled(&alone);
+    assert!(left.abs() < 1.0, "the quiet tail ended {left} dB away from the same tone alone");
+}
+
+/// #6402 (review of #6463): a tone that drops just under the gate's threshold closes it, as the
+/// same tone does from the start. The held level must not keep an old, higher peak alive.
+#[test]
+fn dynamics_gate_closes_after_a_small_drop_below_its_threshold() {
+    let mut g = fx("dynamics_rack", &[("comp_on", 0.0), ("gate_on", 1.0), ("gate_threshold", -20.0), ("gate_hold", 0.0), ("gate_release", 5.0)]);
+    let n = SR as usize;
+    let mut x = sine(1000.0, 0.105, SR as f64, n, 0.0);
+    x.extend(sine(1000.0, 0.095, SR as f64, 3 * n, 0.0));
+    let silent = vec![0.0f32; x.len()];
+    let (y, _) = run(g.as_mut(), &x, &silent);
+    let tail = db(tone_amplitude(&y[3 * n..], 1000.0, SR as f64) / tone_amplitude(&x[3 * n..], 1000.0, SR as f64));
+    assert!(tail < -40.0, "the tone just under the threshold was only changed by {tail} dB");
+}
+
+/// Review of #6463: a render chain can start anywhere (a seek, a range export), so after its
+/// pre-roll the gate's output must not depend on the sample it started at.
+#[test]
+fn dynamics_gate_output_does_not_depend_on_where_the_chain_started() {
+    let n = 4 * SR as usize;
+    let mut x = sine(1000.0, 0.01, SR as f64, n, 0.0);
+    let burst = 2 * SR as usize;
+    let len = SR as usize / 1000;
+    x[burst..burst + len].copy_from_slice(&sine(1000.0, 0.5, SR as f64, len, 0.0));
+    let render = |start: usize| {
+        let mut g = fx("dynamics_rack", &[("gate_on", 1.0), ("gate_threshold", -20.0), ("gate_hold", 0.0), ("gate_release", 1.0)]);
+        run(g.as_mut(), &x[start..], &x[start..]).0
+    };
+    let whole = render(0);
+    for start in [240, 600, 1000, 1150] {
+        let part = render(start);
+        let settled = SR as usize;
+        let worst = whole[settled..].iter().zip(&part[settled - start..]).fold(0.0f32, |w, (a, b)| w.max((a - b).abs()));
+        assert!(worst < 1e-6, "a chain started at sample {start} differs by {worst}");
+    }
+}
+
+/// #6402: the compressor reads each sample's level, not the gate and expander's held one, so
+/// after a loud burst it lets go on its own release time. The bursts come close enough together
+/// that the hold would bridge them; the compressor lets go in between.
+#[test]
+fn dynamics_compressor_releases_on_its_own_time_after_a_burst() {
+    let mut e = fx("dynamics_rack", &[("comp_on", 1.0), ("comp_threshold", -20.0), ("comp_ratio", 2.0), ("comp_attack", 0.1), ("comp_release", 2.0)]);
+    let (loud, period) = (SR as usize / 200, SR as usize / 50);
+    let quiet = db_to_gain(-40.0);
+    let tone = sine(1000.0, 1.0, SR as f64, SR as usize, 0.0);
+    let x: Vec<f32> = tone.iter().enumerate().map(|(i, v)| if i % period < loud { *v } else { v * quiet }).collect();
+    let (y, _) = run(e.as_mut(), &x, &x);
+    let peak = |s: &[f32]| s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let last = x.len() - period;
+    let gain = |a: usize, b: usize| gain_db(peak(&y[last + a..last + b]) / peak(&x[last + a..last + b]));
+    let during = gain(loud / 2, loud);
+    let between = gain(loud + (period - loud) / 2, period);
+    assert!(during < -8.0, "the bursts were compressed only to {during} dB");
+    assert!(between > during / 2.0, "between bursts the compressor took {between} dB off, against {during} dB on them");
 }
 
 #[test]
