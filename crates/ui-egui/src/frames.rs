@@ -1054,14 +1054,14 @@ impl FrameServer {
     /// its key so a pending frame never replaces it with an older cached picture.
     pub(crate) fn monitor_plan(&self, key: FrameKey, back: Lookback, asked: &[FrameKey], dir: Option<i64>) -> Option<(FrameKey, Arc<GpuPlan>)> {
         let mut plans = self.shared.plans.lock().unwrap_or_else(PoisonError::into_inner);
-        let presented = plans.presented;
+        let displayed = plans.displayed;
         let nearby = back.frames_before(key.frame).map(|frame| FrameKey { frame, ..key });
         let recent = dir.into_iter().flat_map(|d| recent_keys(key, d, PLAYING_RECENT_BACK, PLAYING_REVISION_LAG));
         let found = std::iter::once(key)
             .chain(nearby)
             .chain(asked.iter().copied())
             .chain(recent)
-            .take_while(|k| Some(*k) != presented)
+            .take_while(|k| Some(*k) != displayed)
             .find_map(|k| plans.get(&k).map(|p| (k, p)));
         if let Some((k, _)) = &found {
             plans.selected_oversized = (!plans.map.contains_key(k)).then_some(*k);
@@ -1950,10 +1950,10 @@ mod tests {
     }
 
     #[test]
-    fn late_oversized_plans_cannot_rewind_an_evicted_regular_picture() {
+    fn late_plans_cannot_rewind_an_evicted_regular_picture() {
         let s = filmcraft_engine::Session::default();
         for dir in [1, -1] {
-            for late_first in [true, false] {
+            for (late_width, late_first) in [(2, true), (2, false), (1, true), (1, false)] {
                 let fs = super::FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
                 fs.shared.plans.lock().unwrap().budget = tiny_plan(1).bytes();
                 let schedule = || fs.schedule_playback(program_plan(100), filmcraft_time::FrameRate::FPS_24, 1.0, &s.project, dir as f64, false);
@@ -1964,7 +1964,7 @@ mod tests {
                 let displayed = select();
                 assert_eq!(displayed, Some(program_plan(100 - dir)));
                 fs.finish_plan_pass(displayed);
-                let late = (100 - 2 * dir, 2);
+                let late = (100 - 2 * dir, late_width);
                 let ahead = (100 + dir, 1);
                 for (frame, width) in if late_first { [late, ahead] } else { [ahead, late] } {
                     finish(frame, width);
