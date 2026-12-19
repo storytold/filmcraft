@@ -28,6 +28,33 @@ fn captions_list_follows_the_playhead() {
 }
 
 #[test]
+fn selected_caption_focus_reveals_and_edits_the_exact_offscreen_text_field() {
+    let mut d = Driver::demo_snap_off();
+    let mut last = 0;
+    for i in 0..30 {
+        last = d.exec("captions.add", json!({"seconds": i as f64, "durationSeconds": 0.5, "text": format!("word {i}")}))["caption"].as_u64().expect("id");
+    }
+    d.ok("ui.panel.show", json!({"panel": "Timeline"}));
+    d.ok("ui.menu.invoke", json!({"command": "window.maximizeFrame"}));
+    assert_eq!(d.harness.state().ui.keys.maximized, Some(filmcraft_ui_egui::dock::PanelKind::Timeline));
+    d.exec("captions.select", json!({"captions": [last]}));
+    d.ok("ui.menu.invoke", json!({"command": "textPanel.focusSelectedCaption"}));
+    assert_eq!(d.harness.state().ui.keys.maximized, None, "the Timeline maximize is cleared so the Text field can be shown");
+    d.frames(4);
+
+    let field = format!("text.captions.{last}.text");
+    let focused = d.ok("ui.inspect", json!({}))["keyboardFocus"]["elementIds"].clone();
+    assert!(focused.as_array().is_some_and(|ids| ids.iter().any(|id| id == &field)), "focus is on the selected offscreen caption field: {focused:?}");
+    d.ok("ui.key", json!({"key": "End"}));
+    d.ok("ui.type", json!({"text": " edited"}));
+    d.ok("ui.key", json!({"key": "Tab"}));
+    d.frames(3);
+    let captions = d.captions();
+    assert_eq!(captions.len(), 30);
+    assert_eq!(captions[29].2, "word 29 edited", "only the selected caption received the edit: {captions:?}");
+}
+
+#[test]
 fn caption_rows_edit_both_edges_in_the_sequence_display_format() {
     for (display, start_label, end_label, original_end_label) in [
         ("timecode", "00:00:02:04", "00:00:03:05", "00:00:04:00"),

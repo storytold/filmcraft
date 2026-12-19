@@ -177,7 +177,7 @@ impl FilmcraftApp {
     /// Project, Open, the demo or media added to it opens one.
     pub fn show_home_without_project(&mut self) {
         self.no_project = Some(self.session.document_epoch);
-        self.ui.mode = state::Mode::Home;
+        self.set_mode(state::Mode::Home);
     }
 
     /// Whether a project is open: false while the session holds only the empty project of the launch screen or of a
