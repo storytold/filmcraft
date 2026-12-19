@@ -29,16 +29,23 @@ pub(super) struct KeyframeArea {
     range: TimeRange,
     /// The width of the lanes, in points.
     width: f32,
+    /// Points left empty past the clip's end, so a keyframe on the last frame clears the list's scrollbar (#5706).
+    margin: f32,
 }
 
 impl KeyframeArea {
-    pub(super) fn new(clip: ClipId, range: TimeRange, width: f32) -> Self {
-        Self { clip, range, width: width.max(1.0) }
+    pub(super) fn new(clip: ClipId, range: TimeRange, width: f32, margin: f32) -> Self {
+        Self { clip, range, width: width.max(1.0), margin }
     }
 
     /// The whole clip.
     fn fit(&self) -> TimeView {
-        TimeView::fit(self.range, self.width, 0.0)
+        TimeView::fit(self.range, self.width, self.margin)
+    }
+
+    /// Where the area's content ends: the clip's end plus the margin's time at the whole-clip zoom.
+    pub(super) fn content_end(&self) -> Tick {
+        self.shown(&self.fit()).end()
     }
 
     /// The time `view` shows.
@@ -54,7 +61,9 @@ impl KeyframeArea {
         }
         let points_per_second = view.points_per_second.min(TimeView::MAX_ZOOM);
         let shown = self.shown(&TimeView::new(view.start, points_per_second)).duration;
-        let last = (self.range.end() - shown).max(self.range.start);
+        // panned right, the zoom bar's track ends at `content_end`; but a view narrower than the margin would then lie
+        // wholly past the clip, so at least half of what shows stays on it
+        let last = (self.content_end() - shown).min(self.range.end() - shown.mul_ratio(1, 2)).max(self.range.start);
         TimeView::new(view.start.clamp(self.range.start, last), points_per_second)
     }
 
@@ -99,5 +108,20 @@ impl KeyframeArea {
             from: view.start - self.range.start,
             points_per_second: view.points_per_second,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #5706: panned as far right as it goes at a high zoom, the view still shows the clip's last frames.
+    #[test]
+    fn panned_right_at_a_high_zoom_the_view_still_shows_the_clip() {
+        let range = TimeRange::new(Tick::ZERO, Tick::from_seconds_f64(10.0));
+        let area = KeyframeArea::new(ClipId(1), range, 300.0, 20.0);
+        let view = area.inside(TimeView::new(Tick::from_seconds_f64(50.0), 560.0));
+        assert!(view.start < range.end(), "the view starts at {:?}, past the clip", view.start);
+        assert!(area.shown(&view).end() >= range.end(), "the clip's end is in view");
     }
 }

@@ -795,14 +795,15 @@ fn a_keyframe_drags_at_the_zoom() {
     let from = center(d.rect(&ids[1]));
     let to = egui::pos2((lane[0] + lane[2]) as f32 - 4.0, from.y);
     let zoom = d.zoomed();
+    // the zoom bar's track runs a margin past the clip (#5706), so the scale comes from the two keyframes
+    let points_per_second = f64::from(from.x - d.key_x(&ids[0])) / Tick(before[1] - before[0]).seconds();
     d.press_drag(from, to, egui::Modifiers::NONE);
     d.frames(20);
     assert_eq!(d.zoomed(), zoom, "the view keeps still under the drag");
     d.release(to, egui::Modifiers::NONE);
     let after = d.scale(&clip).0;
     assert_eq!(after[0], before[0]);
-    let shown = Tick(d.harness.state().session.active_sequence().unwrap().find_item(ClipId(clip.id)).unwrap().1.duration.0);
-    let moved = f64::from(to.x - from.x) / lane[2] * (zoom.1 - zoom.0) * shown.seconds();
+    let moved = f64::from(to.x - from.x) / points_per_second;
     let frame = d.harness.state().session.sequence_rate().frame_duration().seconds();
     assert!((Tick(after[1] - before[1]).seconds() - moved).abs() <= frame, "moved by {moved} s: {before:?} to {after:?}");
     assert_eq!(d.harness.state().ui.key_drag, Tick::ZERO);
@@ -818,4 +819,29 @@ fn a_zoom_belongs_to_its_clip() {
     assert_eq!(d.zoomed(), (0.0, 1.0));
     d.exec("timeline.select", json!({"clips": [clip.id]}));
     assert!(d.zoomed().1 < 0.6, "the first clip keeps its zoom: {:?}", d.zoomed());
+}
+
+/// #5706: the lanes stop short of the list's scrollbar, so a keyframe on the clip's last frame can
+/// be clicked on its far half; the room this leaves on the ruler does not take the playhead past
+/// the clip.
+#[test]
+fn a_keyframe_on_the_last_frame_clears_the_scrollbar() {
+    let (mut d, clip) = Driver::demo();
+    let seq = d.harness.state().session.active_sequence().unwrap();
+    let frame = seq.settings.frame_rate.frame_duration();
+    let item = seq.find_item(ClipId(clip.id)).unwrap().1.clone();
+    let end = item.start + item.duration;
+    let keys = lane_keys(&mut d, &clip, &[("scale", 1.0), ("scale", (end - frame).seconds())]);
+    let id = key_id(&mut d, &keys[1]);
+    d.reveal(&id);
+    let at = center(d.rect(&id));
+    d.ok("ui.click", json!({"x": at.x + 4.0, "y": at.y}));
+    d.frames(3);
+    assert_eq!(d.harness.state().ui.keyframe_selection, keys[1..], "a press right of the diamond's centre selects it");
+    let ruler = d.rect("effectControls.ruler");
+    let from = center(ruler);
+    let to = egui::pos2((ruler[0] + ruler[2]) as f32 - 1.0, from.y);
+    d.press_drag(from, to, egui::Modifiers::NONE);
+    d.release(to, egui::Modifiers::NONE);
+    assert!(Tick(d.playhead()) <= end, "the playhead stays inside the clip");
 }
