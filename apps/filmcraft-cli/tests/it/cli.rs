@@ -1,6 +1,6 @@
 //! End-to-end tests of the CLI binary (headless backend).
 
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
@@ -600,6 +600,79 @@ fn run_waits_for_an_export_on_its_last_line() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn run_waits_for_background_jobs() {
+    // #4143: the export queue and Project Manager finish their jobs before `run` exits
+    let dir = private_dir("fc-cli-run-jobs");
+    let queued = dir.join("queued.wav");
+    let collected = dir.join("collected");
+    let script = [
+        json!({"id": "export.queue.add", "params": {"path": queued.to_str().unwrap(), "format": "wav"}}),
+        json!({"id": "export.queue.start", "params": {}}),
+        json!({"id": "file.projectManager", "params": {"destination": collected.to_str().unwrap(), "mode": "collect", "projectName": "collected"}}),
+    ]
+    .map(|line| format!("{line}\n"))
+    .concat();
+    let mut child = crate::filmcraft_command().args(["--demo", "run", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let o = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success(), "{stdout}");
+    assert_eq!(queue_start_item_status(&stdout), "done", "{stdout}");
+    assert!(std::fs::metadata(&queued).map(|m| m.len() > 44).unwrap_or(false), "{stdout}");
+    assert!(collected.join("collected.fcproj").is_file(), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn run_waits_when_a_lines_params_are_null() {
+    // #4143: `"params": null` is no params, so a job command on that line waits as with `{}`
+    let dir = private_dir("fc-cli-null-params");
+    let queued = dir.join("queued.wav");
+    let script =
+        [json!({"id": "export.queue.add", "params": {"path": queued.to_str().unwrap(), "format": "wav"}}), json!({"id": "export.queue.start", "params": null})]
+            .map(|line| format!("{line}\n"))
+            .concat();
+    let mut child = crate::filmcraft_command().args(["--demo", "run", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let o = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success(), "{stdout}");
+    assert_eq!(queue_start_item_status(&stdout), "done", "{stdout}");
+    assert!(std::fs::metadata(&queued).map(|m| m.len() > 44).unwrap_or(false), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The status of the first queue item in the `export.queue.start` line of a `run`'s output.
+fn queue_start_item_status(stdout: &str) -> String {
+    let start =
+        stdout.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["id"] == "export.queue.start").expect("an export.queue.start line");
+    start["result"]["items"][0]["status"].as_str().unwrap_or_default().to_string()
+}
+
+#[test]
+fn run_and_exec_keep_an_explicit_wait_false() {
+    // #4143: a caller can still start a job and return at once, from both entry points
+    let dir = private_dir("fc-cli-no-wait");
+    let started = cli(&["--demo", "exec", "file.exportMedia", &format!("path={}", dir.join("e.wav").display()), "format=wav", "wait=false"]);
+    let r = json_out(&started);
+    assert!(r["job"].is_u64() && r.get("result").is_none(), "{r}");
+    let script = [
+        json!({"id": "export.queue.add", "params": {"path": dir.join("q.wav").to_str().unwrap(), "format": "wav"}}),
+        json!({"id": "export.queue.start", "params": {"wait": false}}),
+    ]
+    .map(|line| format!("{line}\n"))
+    .concat();
+    let mut child = crate::filmcraft_command().args(["--demo", "run", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let o = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success(), "{stdout}");
+    let start: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+    assert_eq!(start["result"]["items"][0]["status"], "encoding", "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `export --preset`: a built-in preset by name (dash or en dash), a custom range, a user preset
 /// from `--data-dir`, `--list-presets`, `--queue`, and a clean failure for an unknown preset.
 #[test]
@@ -630,6 +703,68 @@ fn single_frame_in_out_export_warns_in_json_and_stderr() {
         assert!(path.exists());
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A stand-in for the desktop app's control channel: every request gets `reply` as its result.
+fn fake_app(reply: Value) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let reply = reply.clone();
+            std::thread::spawn(move || {
+                let mut w = conn.try_clone().unwrap();
+                for line in std::io::BufReader::new(conn).lines().map_while(Result::ok) {
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    if writeln!(w, "{}", json!({"id": req["id"], "ok": true, "result": reply})).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
+/// `export --queue` judges only the items it queued. `export.queue.add` answers with the whole queue,
+/// and with `--bridge` the app's queue can hold items queued earlier: one that failed, drew offline
+/// media or wrote another file is not this export's, while the new item's own failure still counts.
+#[test]
+fn a_queued_export_reads_only_the_items_it_added() {
+    let offline = json!([{"item": 8, "name": "a.mp4", "path": "/m/a.mp4", "status": "missing", "error": ""}]);
+    let item = |id: u64, status: &str, path: &str, offline: &Value| json!({"id": id, "status": status, "path": path, "offlineMedia": offline});
+    let new = item(2, "done", "new.wav", &json!([]));
+    let cases = [
+        ("an older item failed", item(1, "failed", "earlier-item.wav", &json!([])), new.clone(), true, "exported new.wav in "),
+        ("an older item drew offline media", item(1, "done", "earlier-item.wav", &offline), new.clone(), true, "exported new.wav in "),
+        ("an older item wrote its file", item(1, "done", "earlier-item.wav", &json!([])), new.clone(), true, "exported new.wav in "),
+        ("the new item failed", item(1, "done", "earlier-item.wav", &json!([])), item(2, "failed", "new.wav", &json!([])), false, "queue: "),
+        (
+            "the new item drew offline media",
+            item(1, "done", "earlier-item.wav", &json!([])),
+            item(2, "done", "new.wav", &offline),
+            false,
+            "1 offline media item(s)",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, older, new, ok, says) in cases {
+        let addr = fake_app(json!({"added": [2], "items": [older, new], "warnings": []}));
+        let o = cli(&["--bridge", &addr, "--compact", "export", "new.wav", "--format", "wav", "--queue"]);
+        let stderr = String::from_utf8_lossy(&o.stderr).to_string();
+        if o.status.success() != ok || !stderr.contains(says) || stderr.contains("earlier-item") {
+            wrong.push(format!("{name}: exit {:?}, stderr {stderr:?}", o.status.code()));
+        }
+    }
+    // nothing in `added`: a failure already in the app's queue is still not this call's, so the call
+    // succeeds and names only the file it was asked for
+    let addr = fake_app(json!({"added": [], "items": [item(1, "failed", "earlier-item.wav", &json!([]))], "warnings": []}));
+    let o = cli(&["--bridge", &addr, "--compact", "export", "new.wav", "--format", "wav", "--queue"]);
+    let stderr = String::from_utf8_lossy(&o.stderr).to_string();
+    if !o.status.success() || !stderr.contains("exported new.wav in ") || stderr.contains("earlier-item") {
+        wrong.push(format!("empty added: exit {:?}, stderr {stderr:?}", o.status.code()));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// #3952: an H.264 export that asks for hardware encoding and gets the software encoder says so, in

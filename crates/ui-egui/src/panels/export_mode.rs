@@ -10,12 +10,13 @@
 //! Automation ids: `export.fileName`, `export.location`, `export.preset`, `export.preset.more`,
 //! `export.format`, `export.section.<video|audio|multiplexer|captions|effects|metadata>`,
 //! `export.video.*`, `export.audio.*`, `export.effects.*`, `export.metadata.*`, `export.range`,
+//! `export.captions.warning` and `export.captions.burn` when the selected range would omit captions,
 //! `export.preview.seek` (integer `frame`), `export.preview.toggle|first|last|stepBack|stepForward`,
 //! `export.preview.scrub`, `export.preview.timecode`, `export.scaling`, `export.summary`, `export.estimate`, `export.sendToQueue`, `export.button`.
 use filmcraft_engine::export::presets::{DEFAULT_PRESET, preset_key};
 use filmcraft_engine::export::{
     AudioCodec, BitrateMode, ExportSettings, ExrCompression, FieldOrder, Format, GpuRendering, H264Profile, HardwareEncoding, Multiplexer, MxfVideoCodec,
-    Placement, SampleFormat, Scaling, TextOverlay, builtin_presets, format_bytes,
+    Placement, SampleFormat, Scaling, TextOverlay, UncompressedPixelFormat, builtin_presets, format_bytes,
 };
 use filmcraft_engine::time::{FrameRate, Tick};
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,9 @@ pub struct ExportUi {
     /// File name without extension, and the folder.
     pub file_name: String,
     pub location: String,
+    /// Whether the displayed folder still follows the default.
+    #[serde(skip)]
+    pub(crate) location_uses_default: bool,
     /// `entire` | `inOut` | `workArea` | `custom`.
     pub range: String,
     pub custom_start: f64,
@@ -61,6 +65,12 @@ pub struct ExportUi {
     /// Quick Export popup.
     pub quick_open: bool,
     pub quick_path: String,
+    #[serde(skip)]
+    pub(crate) quick_folder_uses_default: bool,
+    /// The default folder last worked out and what it came from (the preference and the project
+    /// path), so the per-frame sync does not touch the filesystem again until either changes.
+    #[serde(skip)]
+    pub(crate) default_dir: Option<((String, Option<String>), std::path::PathBuf)>,
     pub quick_preset: String,
     /// The sequence and its In/Out marks the Range was last chosen for: when either changes, the
     /// Range follows them again (Source In/Out with marks set, else Entire Source; #2749). Part of
@@ -114,6 +124,7 @@ impl Default for ExportUi {
             settings: preset,
             file_name: String::new(),
             location: String::new(),
+            location_uses_default: false,
             range: "entire".into(),
             custom_start: 0.0,
             custom_end: 10.0,
@@ -121,6 +132,8 @@ impl Default for ExportUi {
             for_sequence: None,
             quick_open: false,
             quick_path: String::new(),
+            quick_folder_uses_default: false,
+            default_dir: None,
             quick_preset: String::new(),
             range_for: None,
             queue_selection: Default::default(),
@@ -151,11 +164,17 @@ pub fn apply_preset(app: &mut FilmcraftApp, name: &str) -> bool {
     }
 }
 
+/// The name that will be used on disk, shared by the path and the settings preview.
+fn output_file_name(ex: &ExportUi) -> String {
+    // The user picks the folder in Location; the name must stay one component.
+    let name = filmcraft_engine::export_tools::file_safe(&ex.file_name);
+    format!("{name}.{}", ex.settings.extension())
+}
+
 /// Full output path of the current settings.
 pub fn output_path(ex: &ExportUi) -> String {
-    let name = if ex.file_name.trim().is_empty() { "Export" } else { ex.file_name.trim() };
     let dir = filmcraft_engine::export_tools::expand_home(ex.location.trim());
-    let file = format!("{name}.{}", ex.settings.extension());
+    let file = output_file_name(ex);
     if dir.is_empty() { file } else { std::path::Path::new(&dir).join(file).to_string_lossy().to_string() }
 }
 
@@ -170,14 +189,30 @@ pub fn export_params(app: &FilmcraftApp) -> Value {
     p
 }
 
+/// [`filmcraft_engine::export_tools::default_export_dir`], worked out again only when the
+/// preference or the project path changes (it can stat `~/Movies`, and this runs every frame).
+pub(crate) fn default_dir(app: &mut FilmcraftApp) -> std::path::PathBuf {
+    let key = (app.session.prefs.general.default_output_folder.clone(), app.session.path.clone());
+    if let Some((cached, dir)) = &app.ui.export.default_dir
+        && *cached == key
+    {
+        return dir.clone();
+    }
+    let dir = filmcraft_engine::export_tools::default_export_dir(&app.session);
+    app.ui.export.default_dir = Some((key, dir.clone()));
+    dir
+}
+
 fn sync_sequence(app: &mut FilmcraftApp) {
     let Some(seq) = app.session.state.active_sequence else { return };
     if app.ui.export.for_sequence != Some(seq.0) || app.ui.export.file_name.is_empty() {
-        app.ui.export.file_name = app.session.project.item(seq).map(|i| i.name.clone()).unwrap_or_else(|| "Sequence".into());
+        app.ui.export.file_name =
+            filmcraft_engine::export_tools::file_safe(&app.session.project.item(seq).map(|i| i.name.clone()).unwrap_or_else(|| "Sequence".into()));
         app.ui.export.for_sequence = Some(seq.0);
     }
-    if app.ui.export.location.is_empty() {
-        app.ui.export.location = filmcraft_engine::export_tools::default_export_dir(&app.session).to_string_lossy().to_string();
+    if app.ui.export.location_uses_default || app.ui.export.location.trim().is_empty() {
+        app.ui.export.location = default_dir(app).to_string_lossy().into_owned();
+        app.ui.export.location_uses_default = true;
     }
     // As Premiere does: a sequence with In/Out marks exports that range unless another is chosen.
     // Only when the sequence or its marks change, so a Range picked by hand (or `ui.set`) stays.
@@ -268,6 +303,24 @@ mod mkv_ui_tests {
             };
             assert_eq!(ex.settings.effective_multiplexer(), Multiplexer::Mkv, "{format:?}");
             assert!(output_path(&ex).ends_with("Sequence.mkv"), "{format:?}: {}", output_path(&ex));
+        }
+    }
+
+    #[test]
+    fn displayed_output_name_matches_the_output_path() {
+        let ex = ExportUi { file_name: "My edit?".into(), location: "/exports".into(), ..Default::default() };
+        let name = output_file_name(&ex);
+        assert_eq!(name, format!("My edit_.{}", ex.settings.extension()));
+        let path = output_path(&ex);
+        assert_eq!(std::path::Path::new(&path).file_name().and_then(|name| name.to_str()), Some(name.as_str()));
+    }
+
+    #[test]
+    fn output_path_keeps_a_project_supplied_name_inside_the_location() {
+        for name in ["../../outside", "/etc/passwd", r"..\..\outside", "..", "", "  "] {
+            let ex = ExportUi { file_name: name.into(), location: "/exports".into(), ..Default::default() };
+            let out = std::path::PathBuf::from(output_path(&ex));
+            assert_eq!(out.parent(), Some(std::path::Path::new("/exports")), "{name:?} became {out:?}");
         }
     }
 }
