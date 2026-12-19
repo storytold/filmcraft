@@ -343,6 +343,7 @@ pub const ANALOG_MODES: &[&str] = &["Tape", "Tape/Tube", "Analog"];
 /// Delay with a coloured, saturating feedback path (tape / tape+tube / bucket-brigade style
 /// low-pass and soft clipping) and stereo spread.
 pub struct AnalogDelay {
+    started: bool,
     pv: ParamValues,
     sr: f32,
     lines: Vec<DelayLine>,
@@ -359,11 +360,11 @@ impl AnalogDelay {
     pub const MAX_MS: f32 = 8000.0;
     pub const PARAMS: &'static [ParamSpec] = &[
         ParamSpec::choice("mode", "Mode", ANALOG_MODES, 0),
-        ParamSpec::new("dry", "Dry Out", 0.0, 100.0, 100.0, Unit::Percent),
-        ParamSpec::new("wet", "Wet Out", 0.0, 100.0, 40.0, Unit::Percent),
-        ParamSpec::log("delay", "Delay", 5.0, 8000.0, 250.0, Unit::Milliseconds),
-        ParamSpec::new("feedback", "Feedback", 0.0, 200.0, 40.0, Unit::Percent),
-        ParamSpec::new("trash", "Trash", 0.0, 200.0, 0.0, Unit::Percent),
+        ParamSpec::new("dry", "Dry Out", 0.0, 100.0, 70.0, Unit::Percent),
+        ParamSpec::new("wet", "Wet Out", 0.0, 100.0, 30.0, Unit::Percent),
+        ParamSpec::log("delay", "Delay", 5.0, 8000.0, 200.0, Unit::Milliseconds),
+        ParamSpec::new("feedback", "Feedback", 0.0, 200.0, 20.0, Unit::Percent),
+        ParamSpec::new("trash", "Trash", 0.0, 200.0, 25.0, Unit::Percent),
         ParamSpec::new("spread", "Spread", 0.0, 200.0, 0.0, Unit::Percent),
     ];
 
@@ -372,6 +373,7 @@ impl AnalogDelay {
         let max = (Self::MAX_MS * 1.5 * 0.001 * sample_rate) as usize + 4;
         let sm = |v| Smoothed::with_ms(v, sample_rate, SM);
         let mut s = AnalogDelay {
+            started: false,
             pv: ParamValues::new(Self::PARAMS),
             sr: sample_rate,
             lines: vec![DelayLine::new(max); ch],
@@ -405,6 +407,7 @@ impl AnalogDelay {
 impl AudioEffect for AnalogDelay {
     param_plumbing!("analog_delay");
     fn reset(&mut self) {
+        self.started = false;
         self.lines.iter_mut().for_each(DelayLine::reset);
         self.lp.iter_mut().for_each(OnePole::reset);
         for s in [&mut self.time, &mut self.dry, &mut self.wet, &mut self.fb, &mut self.drive, &mut self.spread] {
@@ -413,6 +416,11 @@ impl AudioEffect for AnalogDelay {
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let n = block_len(channels);
+        // Start at the first block's settings on a fresh seek. Later automation stays smoothed.
+        if !self.started && n > 0 {
+            self.apply_params(true);
+            self.started = true;
+        }
         let nch = channels.len().min(self.lines.len());
         let mode = self.pv.idx("mode");
         let cutoff = [6500.0, 5000.0, 3200.0][mode.min(2)];
@@ -450,6 +458,7 @@ const TAP_IDS: [[&str; 3]; TAPS] =
 
 /// Four independent feedback delay taps mixed into one wet signal.
 pub struct MultitapDelay {
+    started: bool,
     pv: ParamValues,
     sr: f32,
     /// `[channel * TAPS + tap]`.
@@ -463,18 +472,18 @@ pub struct MultitapDelay {
 impl MultitapDelay {
     pub const MAX_MS: f32 = 4000.0;
     pub const PARAMS: &'static [ParamSpec] = &[
-        ParamSpec::log("delay1", "Delay 1", 1.0, 4000.0, 250.0, Unit::Milliseconds),
+        ParamSpec::log("delay1", "Delay 1", 1.0, 4000.0, 500.0, Unit::Milliseconds),
         ParamSpec::new("feedback1", "Feedback 1", 0.0, 95.0, 0.0, Unit::Percent),
         ParamSpec::new("level1", "Level 1", -96.0, 0.0, -6.0, Unit::Decibels),
-        ParamSpec::log("delay2", "Delay 2", 1.0, 4000.0, 500.0, Unit::Milliseconds),
+        ParamSpec::log("delay2", "Delay 2", 1.0, 4000.0, 800.0, Unit::Milliseconds),
         ParamSpec::new("feedback2", "Feedback 2", 0.0, 95.0, 0.0, Unit::Percent),
-        ParamSpec::new("level2", "Level 2", -96.0, 0.0, -9.0, Unit::Decibels),
-        ParamSpec::log("delay3", "Delay 3", 1.0, 4000.0, 750.0, Unit::Milliseconds),
+        ParamSpec::new("level2", "Level 2", -96.0, 0.0, -6.0, Unit::Decibels),
+        ParamSpec::log("delay3", "Delay 3", 1.0, 4000.0, 1200.0, Unit::Milliseconds),
         ParamSpec::new("feedback3", "Feedback 3", 0.0, 95.0, 0.0, Unit::Percent),
-        ParamSpec::new("level3", "Level 3", -96.0, 0.0, -12.0, Unit::Decibels),
-        ParamSpec::log("delay4", "Delay 4", 1.0, 4000.0, 1000.0, Unit::Milliseconds),
+        ParamSpec::new("level3", "Level 3", -96.0, 0.0, -6.0, Unit::Decibels),
+        ParamSpec::log("delay4", "Delay 4", 1.0, 4000.0, 1500.0, Unit::Milliseconds),
         ParamSpec::new("feedback4", "Feedback 4", 0.0, 95.0, 0.0, Unit::Percent),
-        ParamSpec::new("level4", "Level 4", -96.0, 0.0, -15.0, Unit::Decibels),
+        ParamSpec::new("level4", "Level 4", -96.0, 0.0, -6.0, Unit::Decibels),
         ParamSpec::new("mix", "Mix", 0.0, 100.0, 50.0, Unit::Percent),
     ];
 
@@ -484,6 +493,7 @@ impl MultitapDelay {
         let sm = |v| Smoothed::with_ms(v, sample_rate, SM);
         let tm = || Smoothed::with_ms(1.0, sample_rate, 100.0);
         let mut s = MultitapDelay {
+            started: false,
             pv: ParamValues::new(Self::PARAMS),
             sr: sample_rate,
             lines: vec![DelayLine::new(max); ch * TAPS],
@@ -522,11 +532,17 @@ impl MultitapDelay {
 impl AudioEffect for MultitapDelay {
     param_plumbing!("multitap_delay");
     fn reset(&mut self) {
+        self.started = false;
         self.lines.iter_mut().for_each(DelayLine::reset);
         self.snap();
     }
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let n = block_len(channels);
+        // Start at the first block's settings on a fresh seek. Later automation stays smoothed.
+        if !self.started && n > 0 {
+            self.apply_params(true);
+            self.started = true;
+        }
         let nch = channels.len().min(self.lines.len() / TAPS);
         for i in 0..n {
             let mut t = [0.0f32; TAPS];
