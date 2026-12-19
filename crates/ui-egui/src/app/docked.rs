@@ -242,7 +242,7 @@ mod tests {
         let ctx = Context::default();
         let texture = TextureId::User(3);
         let mut dock = Docked::new();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let key = || Key {
                 rect: ui.max_rect(),
                 scale: ctx.pixels_per_point(),
@@ -261,6 +261,8 @@ mod tests {
             ui.painter().add(Shape::Vec(vec![image(texture)]));
             dock.saved = Saved::capture(&ctx, Instant::now(), mark, key());
         });
+        // This headless check has no renderer to consume the font atlas.
+        output.textures_delta.clear();
         assert!(dock.saved.is_some());
         let mut input = egui::RawInput::default();
         input.events.push(egui::Event::PointerMoved(egui::pos2(12., 17.)));
