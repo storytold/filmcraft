@@ -7,7 +7,7 @@ use craft::behavior::EditEvent;
 use craft::timeline::ui::{LineOwner, TimelineEdit, ValueLineEdit};
 use craft::timeline::{ClipEdge, ClipEdit, ClipId as FwClip, TrimKind};
 use filmcraft_project::mixer::{FADER_MIN_DB, LANE_VOLUME};
-use filmcraft_project::{ClipId, ItemId, Sequence, TrackId, TrackItem, TrackKind, TransitionId};
+use filmcraft_project::{ClipId, ItemId, Sequence, TrackId, TrackItem, TrackKind, Transition, TransitionId};
 use filmcraft_time::Tick;
 use serde_json::Value;
 
@@ -39,6 +39,45 @@ struct ClipGesture {
     tip: Option<String>,
     /// The clips of a move past the outer row, each as it would stand on the track it adds: kind, start, duration.
     new_tracks: Vec<(ClipId, TrackKind, Tick, Tick)>,
+}
+
+/// Where the release of an edge drag leaves `trn`, a transition between two clips: on their cut and within the two
+/// (`edit`'s `transitions_follow_cuts`). `shown` are the two clips as the drag shows them (start, end, changed),
+/// `was` as they are. `None` where the drag changed neither, or opens a gap at the cut.
+fn on_cut(
+    trn: &Transition,
+    (f, t): ((Tick, Tick, bool), (Tick, Tick, bool)),
+    (was_from, was_to): (&TrackItem, &TrackItem),
+    beside: Beside,
+) -> Option<(Tick, Tick)> {
+    // the room of the two clips and their cut, as the release leaves them
+    let (lo, cut, hi) = match beside {
+        _ if !f.2 && !t.2 => return None,
+        _ if f.1 == t.0 => (f.0, t.0, t.1),
+        Beside::Stays => return None,
+        Beside::Ripples if f.1 != was_from.end() => (f.0, f.1, f.1 + was_to.duration),
+        Beside::Slides if f.2 => (f.0, f.1, was_to.end()),
+        Beside::Ripples | Beside::Slides => (was_from.start, t.0, t.1),
+    };
+    let mut start = trn.start + (cut - was_to.start);
+    let mut duration = trn.duration;
+    if start < lo || start + duration > hi {
+        duration = duration.min(hi - lo);
+        start = start.clamp(lo, hi - duration);
+    }
+    Some((start, start + duration))
+}
+
+/// What the release of an edge drag does with the clip on the other side of a cut the drag moves: the preview shows
+/// only the dragged clips.
+#[derive(Clone, Copy, PartialEq)]
+enum Beside {
+    /// It stays as it is: a plain trim, a rate stretch, a roll (which names both clips).
+    Stays,
+    /// It moves along whole: a ripple.
+    Ripples,
+    /// Its edge on the cut moves along: a slide.
+    Slides,
 }
 
 /// What a running value-line drag shows: its tip. The drag runs its command live, so the line
@@ -245,6 +284,7 @@ impl ClipGesture {
                     g.spans.insert(*clip, (e.start, e.duration, None));
                     g.items.insert(*clip, e);
                 }
+                // the remix's commit changes only the clip's length and leaves its fades where they are
                 g.deltas.push((*clip, *delta));
             }
             ClipEdit::Trim { clip, edge, kind: TrimKind::Stretch, delta, linked } => {
@@ -260,8 +300,9 @@ impl ClipGesture {
                     }
                 }
                 g.deltas.push((*clip, *delta));
+                g.follow_edges(seq, Beside::Stays);
             }
-            ClipEdit::Trim { clip, edge, delta, linked, .. } => {
+            ClipEdit::Trim { clip, edge, kind, delta, linked } => {
                 let clip = &app_clip(*clip);
                 for c in Self::partners(app, *clip, *linked) {
                     if let Some((_, it)) = seq.find_item(c) {
@@ -269,6 +310,7 @@ impl ClipGesture {
                     }
                 }
                 g.deltas.push((*clip, *delta));
+                g.follow_edges(seq, if *kind == TrimKind::Ripple { Beside::Ripples } else { Beside::Stays });
             }
             ClipEdit::Roll { left, right, delta } => {
                 let (left, right) = (&app_clip(*left), &app_clip(*right));
@@ -285,6 +327,7 @@ impl ClipGesture {
                 }
                 g.deltas.push((*left, *delta));
                 g.deltas.push((*right, *delta));
+                g.follow_edges(seq, Beside::Stays);
             }
             ClipEdit::Slide { clip, delta } => {
                 let clip = &app_clip(*clip);
@@ -292,6 +335,7 @@ impl ClipGesture {
                     g.spans.insert(*clip, (it.start + *delta, it.duration, None));
                 }
                 g.deltas.push((*clip, *delta));
+                g.follow_edges(seq, Beside::Slides);
             }
             // a slip keeps every clip where it is and shows other media in it: its sound is drawn
             // from the source In the Slip Monitor shows, so the waveform slides under the pointer;
@@ -329,6 +373,43 @@ impl ClipGesture {
         filmcraft_edit::move_edge(&mut e, edge, delta, true);
         self.spans.insert(e.id, (e.start, e.duration, None));
         self.items.insert(e.id, e);
+    }
+
+    /// The transitions on the edges this drag moves, drawn where the release leaves them (a transition follows
+    /// the change of its clip's length at once). A fade from or to nothing stays on its clip's edge, no longer than
+    /// the clip (`edit`'s `fades_follow_edges`). A transition between two clips goes with their cut and stays within
+    /// the two (`transitions_follow_cuts`); `beside` says what the release does with the clip on the cut's other
+    /// side, which the preview leaves where it is. Where a plain trim opens a gap at the cut, the transition stays.
+    fn follow_edges(&mut self, seq: &Sequence, beside: Beside) {
+        for track in seq.all_tracks() {
+            for trn in &track.transitions {
+                // a clip as the drag shows it: start, end, and whether the drag changed it
+                let shown = |c: ClipId| {
+                    let it = track.item(c)?;
+                    Some(match self.spans.get(&c) {
+                        Some(&(start, duration, _)) => (start, start + duration, (start, duration) != (it.start, it.duration)),
+                        None => (it.start, it.end(), false),
+                    })
+                };
+                // a fade no longer than its clip; an audio multicam clip's fade keeps its length (`edit`'s `fade_edge`)
+                let fade = |c: ClipId, length: Tick| {
+                    let keeps = track.kind == TrackKind::Audio && track.item(c).is_some_and(|it| it.multicam.is_some());
+                    if keeps { trn.duration } else { trn.duration.min(length) }
+                };
+                let span = match (trn.from, trn.to) {
+                    (None, Some(to)) => shown(to).filter(|s| s.2).map(|(start, end, _)| (start, start + fade(to, end - start))),
+                    (Some(from), None) => shown(from).filter(|s| s.2).map(|(start, end, _)| (end - fade(from, end - start), end)),
+                    (Some(from), Some(to)) => match (shown(from), shown(to), track.item(from), track.item(to)) {
+                        (Some(f), Some(t), Some(was_from), Some(was_to)) => on_cut(trn, (f, t), (was_from, was_to), beside),
+                        _ => None,
+                    },
+                    (None, None) => None,
+                };
+                if let Some((start, end)) = span.filter(|span| *span != (trn.start, trn.end())) {
+                    self.transitions.insert(trn.id, (start, end, track.id));
+                }
+            }
+        }
     }
 
     /// The transitions a clip move carries, by the rule `edit::move_items` applies: a transition
@@ -414,6 +495,84 @@ mod tests {
             }
             assert_eq!(p.delta(music.id), Some(delta));
         }
+    }
+
+    /// The transitions of the active sequence: their clips and their span.
+    fn transition_spans(app: &FilmcraftApp) -> HashMap<TransitionId, ([Option<ClipId>; 2], (Tick, Tick))> {
+        let seq = app.session.active_sequence().unwrap();
+        seq.all_tracks().flat_map(|t| &t.transitions).map(|t| (t.id, ([t.from, t.to], (t.start, t.end())))).collect()
+    }
+
+    /// Checks that the preview of `edit` draws every transition the release moves where `command` leaves it, and
+    /// carries no other: all of them, or with `of` those on that clip (a ripple also shifts what comes later, which
+    /// its preview does not show).
+    fn assert_transitions_follow(app: &mut FilmcraftApp, edit: ClipEdit, command: &str, params: serde_json::Value, of: Option<ClipId>, what: &str) {
+        let before = transition_spans(app);
+        let p = update(app, edit);
+        app.session.execute(command, params).unwrap_or_else(|e| panic!("premise, {what}: the edit works: {e}"));
+        let after = transition_spans(app);
+        let mut moved = 0;
+        for (id, (clips, span)) in &after {
+            if of.is_some_and(|c| !clips.contains(&Some(c))) {
+                continue;
+            }
+            let shown = p.transition(*id).map(|(start, end, _)| (start, end));
+            if before.get(id).map(|b| b.1) == Some(*span) {
+                assert!(shown.is_none_or(|shown| shown == *span), "{what}: a transition the release leaves in place stays there");
+            } else {
+                moved += 1;
+                assert_eq!(shown, Some(*span), "{what}: the transition is drawn where the release leaves it");
+            }
+        }
+        assert!(moved > 0, "premise, {what}: the edit moves a transition");
+    }
+
+    /// The transition of a clip follows the change of its length at once, not at the release.
+    #[test]
+    fn a_fade_follows_the_edge_of_its_clip_while_the_edge_is_trimmed() {
+        let half = Tick(TICKS_PER_SECOND / 2);
+        for (edge, name, delta) in [(ClipEdge::In, "in", half), (ClipEdge::Out, "out", -half)] {
+            let (mut app, seq) = demo();
+            let music = music(&seq);
+            for end in ["in", "out"] {
+                app.session.execute("sequence.applyAudioTransition", serde_json::json!({"clip": music.id.0, "edge": end, "frames": 12})).unwrap();
+            }
+            let edit = ClipEdit::Trim { clip: fw_clip(music.id), edge, kind: TrimKind::Trim, delta, linked: false };
+            let params = serde_json::json!({"clip": music.id.0, "edge": name, "mode": "regular", "delta": delta.0, "linked": false});
+            assert_transitions_follow(&mut app, edit, "timeline.trim", params, None, &format!("a trim of the {name} edge"));
+        }
+    }
+
+    /// Three clips in a row on the first video track, with a transition on both cuts of the middle one.
+    fn three_in_a_row() -> (FilmcraftApp, [TrackItem; 3]) {
+        let (mut app, seq) = demo();
+        let row = seq.video_tracks[0].items.array_windows().find(|[a, b, c]| a.end() == b.start && b.end() == c.start).expect("three clips in a row").clone();
+        for end in ["in", "out"] {
+            app.session.execute("sequence.applyVideoTransition", serde_json::json!({"clip": row[1].id.0, "edge": end, "frames": 6})).unwrap();
+        }
+        (app, row)
+    }
+
+    #[test]
+    fn a_transition_follows_the_cut_while_a_roll_a_ripple_or_a_slide_moves_it() {
+        let step = Tick(TICKS_PER_SECOND / 4);
+        let (mut app, [_, b, c]) = three_in_a_row();
+        let edit = ClipEdit::Roll { left: fw_clip(b.id), right: fw_clip(c.id), delta: -step };
+        assert_transitions_follow(&mut app, edit, "timeline.roll", serde_json::json!({"left": b.id.0, "right": c.id.0, "delta": -step.0}), None, "a roll");
+
+        let (mut app, [_, b, _]) = three_in_a_row();
+        // the demo's other tracks have clips over this cut: with sync lock they would refuse the ripple
+        let active = app.session.state.active_sequence.unwrap();
+        for track in Arc::make_mut(&mut app.session.project).sequence_mut(active).unwrap().all_tracks_mut() {
+            track.sync_lock = false;
+        }
+        let edit = ClipEdit::Trim { clip: fw_clip(b.id), edge: ClipEdge::Out, kind: TrimKind::Ripple, delta: -step, linked: true };
+        let params = serde_json::json!({"clip": b.id.0, "edge": "out", "mode": "ripple", "delta": -step.0, "linked": true});
+        assert_transitions_follow(&mut app, edit, "timeline.trim", params, Some(b.id), "a ripple of the out edge");
+
+        let (mut app, [_, b, _]) = three_in_a_row();
+        let edit = ClipEdit::Slide { clip: fw_clip(b.id), delta: -step };
+        assert_transitions_follow(&mut app, edit, "timeline.slide", serde_json::json!({"clip": b.id.0, "delta": -step.0}), Some(b.id), "a slide");
     }
 
     #[test]
