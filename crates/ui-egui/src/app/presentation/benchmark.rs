@@ -1,4 +1,4 @@
-//! Opt-in Windows Program monitor benchmarks, independent of display refresh.
+//! Opt-in Vulkan Program monitor benchmarks, independent of display refresh.
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,9 @@ impl Mode {
 #[derive(Default)]
 pub(crate) struct Benchmark {
     pub(super) mode: Mode,
+    previous: Option<(bool, u64)>,
+    after_layout: u64,
+    after_replay: u64,
     // Only fixed stage names and built-in panel names are ever used.
     totals: BTreeMap<&'static str, (u64, Duration)>,
 }
@@ -39,6 +42,30 @@ impl Benchmark {
     pub(crate) fn end(&mut self, stage: &'static str, start: Option<Instant>) {
         if let Some(start) = start {
             self.add(stage, start.elapsed());
+        }
+    }
+
+    // A gap becomes visible on the next refresh. Charge it to the pass
+    // preceding that refresh, even if the new pass uses a different path.
+    pub(crate) fn workspace(&mut self, start: Option<Instant>, replay: Option<bool>, missed: u64) {
+        let Some(start) = start else {
+            self.previous = None;
+            return;
+        };
+        let duration = start.elapsed();
+        self.add("workspace", duration);
+        let Some(replay) = replay else {
+            self.previous = None;
+            return;
+        };
+        self.add(if replay { "dockedPicture" } else { "fullWorkspace" }, duration);
+        if let Some((was_replay, before)) = self.previous.replace((replay, missed)) {
+            let gaps = missed.saturating_sub(before);
+            if was_replay {
+                self.after_replay += gaps;
+            } else {
+                self.after_layout += gaps;
+            }
         }
     }
 
@@ -66,6 +93,32 @@ impl Benchmark {
         };
         let stages: BTreeMap<_, _> =
             self.totals.iter().map(|(name, (count, time))| (name, serde_json::json!({"count": count, "ms": time.as_secs_f64()*1000.0}))).collect();
-        serde_json::json!({"requested": requested, "mailboxActive": active, "stages": stages})
+        serde_json::json!({
+            "requested": requested, "mailboxActive": active, "stages": stages,
+            "missedRefreshes": {"afterFullWorkspace": self.after_layout, "afterDockedPicture": self.after_replay}
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refresh_gaps_follow_the_previous_completed_pass_and_stop_at_interruptions() {
+        let mut bench = Benchmark { mode: Mode::Unlimited, ..Default::default() };
+        bench.workspace(Some(Instant::now()), Some(false), 0);
+        bench.workspace(Some(Instant::now()), Some(true), 3);
+        bench.workspace(Some(Instant::now()), Some(false), 4);
+        bench.workspace(Some(Instant::now()), None, 6);
+        bench.workspace(Some(Instant::now()), Some(true), 9);
+        bench.workspace(None, None, 9);
+        bench.workspace(Some(Instant::now()), Some(true), 0);
+        let stats = bench.stats(true);
+        assert_eq!(stats["missedRefreshes"]["afterFullWorkspace"], 3);
+        assert_eq!(stats["missedRefreshes"]["afterDockedPicture"], 1);
+        assert_eq!(stats["stages"]["fullWorkspace"]["count"], 2);
+        assert_eq!(stats["stages"]["dockedPicture"]["count"], 3);
+        assert_eq!(stats["stages"]["workspace"]["count"], 6);
     }
 }

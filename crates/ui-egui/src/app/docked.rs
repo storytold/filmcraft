@@ -185,22 +185,23 @@ impl FilmcraftApp {
     }
 
     fn note_docked(&mut self, stage: &'static str) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if self.playback.playing && self.presentation.benchmark.enabled() {
             self.presentation.benchmark.count(stage);
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let _ = stage;
     }
 
-    pub(super) fn editor_or_picture(&mut self, ui: &mut Ui) {
+    /// Report whether the workspace replayed the retained editor.
+    pub(super) fn editor_or_picture(&mut self, ui: &mut Ui) -> bool {
         let saved = self.docked.saved.take();
         let key = match self.docked_key(ui) {
             Ok(key) => key,
             Err(reason) => {
                 self.note_docked(reason);
                 self.frame(ui);
-                return;
+                return false;
             }
         };
         let start = Instant::now();
@@ -212,11 +213,7 @@ impl FilmcraftApp {
         {
             ctx.replay_pass_records(&saved.records, &egui::RecordShift::none(Rect::EVERYTHING));
             self.docked.saved = Some(saved);
-            #[cfg(windows)]
-            if self.presentation.benchmark.enabled() {
-                self.presentation.benchmark.end("dockedPicture", Some(start));
-            }
-            return;
+            return true;
         }
         let mark = ctx.pass_mark();
         self.frame(ui);
@@ -230,6 +227,7 @@ impl FilmcraftApp {
                 self.note_docked(if self.docked.saved.is_some() { "dockedCapture" } else { "dockedNoImage" });
             }
         }
+        false
     }
 }
 

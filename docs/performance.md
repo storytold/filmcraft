@@ -24,7 +24,7 @@ Keep the original `playback` totals for diagnostics. Older captures without this
 cannot establish which position was missed from totals alone. The counters track Program
 monitor updates. Physical display timing and exported frame counts are separate measurements.
 
-## Windows Program presentation benchmarks
+## Windows and Linux Program presentation benchmarks
 
 Set `FILMCRAFT_PLAYBACK_BENCH=240` or `FILMCRAFT_PLAYBACK_BENCH=unlimited`
 before launching the desktop application. The first targets 240 UI updates per second.
@@ -32,6 +32,11 @@ The second removes the application's presentation rate cap. Neither changes the
 project frame rate, the audio clock or the physical monitor refresh rate. Use a
 high-frame-rate sequence to avoid counting the same due image more than once.
 Unset the variable for normal playback. Other values preserve the normal policy.
+
+Linux uses the host presentation policy unless a benchmark is requested.
+On NVIDIA Linux hosts, set `FILMCRAFT_NVDEC_VULKAN=1` for the shared decoder
+path and verify resident layers in `perf.stats`. Check the actual window
+system because Wayland and X11 can advertise different presentation modes.
 
 The override requests Mailbox only on supported single-window Vulkan playback.
 Check `perf.stats.ui.presentationBenchmark.mailboxActive` **during** the run.
@@ -81,7 +86,7 @@ still submits the window as a whole. Timeline and meter layout can follow
 at a lower cadence for up to one 30 Hz interval. Input, viewport changes,
 export, inactive monitors and interactive clip overlays require a fresh pass.
 
-For a comparison, set `FILMCRAFT_PLAYBACK_BENCH=unlimited` on Windows and
+For a comparison, set `FILMCRAFT_PLAYBACK_BENCH=unlimited` and
 play the same high-rate sequence in the Editing workspace twice. Set
 `FILMCRAFT_FULL_EDITOR_PLAYBACK=1` for the control launch and remove that
 variable for the other launch. In `perf.stats`, compare
@@ -89,6 +94,14 @@ variable for the other launch. In `perf.stats`, compare
 pass count. The stage is absent when no pass reused the editor. Count
 matching Program frames separately. Rebinding the same picture twice
 cannot increase the number of matching timeline positions.
+
+Compare `fullWorkspace` and `dockedPicture` for completed workspace passes.
+Both use the same timing boundaries and include editor capture or replay.
+The total `workspace` also includes discarded and failed passes.
+`ui.presentationBenchmark.missedRefreshes` attributes newly observed gaps
+to the preceding completed pass. Paused, discarded and failed passes break
+the sample chain. This excludes gaps at stop and across interruptions.
+Use `gpu.playbackWorker.submitted` and `discarded` for overall GPU work.
 
 The worker can also narrow speculative NV12 draws during sustained gaps
 between audio callbacks. The current picture stays eligible. A refresh

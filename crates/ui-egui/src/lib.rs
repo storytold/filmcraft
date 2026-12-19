@@ -457,7 +457,7 @@ pub struct FilmcraftApp {
     /// That write failed. It is tried again at the next change and when the app closes, not in every frame.
     timeline_setup_unsaved: bool,
     pub fps: f32,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     presentation: app::presentation::Presentation,
     #[cfg(not(target_arch = "wasm32"))]
     docked: app::docked::Docked,

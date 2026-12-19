@@ -161,7 +161,7 @@ struct Job {
 struct Shared {
     queue: Mutex<VecDeque<Job>>,
     cv: Condvar,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     surface_reserved: AtomicBool,
     done: Mutex<Cache>,
     plans: Mutex<PlanCache>,
@@ -1038,7 +1038,7 @@ impl FrameServer {
         let shared = Arc::new(Shared {
             queue: Mutex::new(VecDeque::new()),
             cv: Condvar::new(),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             surface_reserved: AtomicBool::new(false),
             done: Mutex::new(Cache { map: HashMap::new(), bytes: 0, budget: 768 << 20, clock: 0, on_screen: VecDeque::new(), playing: VecDeque::new() }),
             plans: Mutex::new(PlanCache::default()),
@@ -1625,7 +1625,7 @@ impl FrameServer {
     /// Reserve one native paint for surface configuration. A decoder can import
     /// pictures on the same GPU queue as the UI. Hold admission, never a worker
     /// or the queue lock, across the paint. Already running jobs take priority.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn reserve_surface(&self) -> bool {
         let _queue = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
         if self.shared.taken.load(Ordering::Acquire) != 0 {
@@ -1635,7 +1635,7 @@ impl FrameServer {
         true
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn resume_after_surface(&self) {
         let queue = self.shared.queue.lock().unwrap_or_else(PoisonError::into_inner);
         self.shared.surface_reserved.store(false, Ordering::Relaxed);
@@ -1871,7 +1871,7 @@ fn take_ready_job(queue: &mut VecDeque<Job>, busy: Option<&AtomicBool>, defer: b
 
 #[cfg(not(target_arch = "wasm32"))]
 fn take_native_job(sh: &Shared, queue: &mut VecDeque<Job>, defer_thumbnails: bool) -> Option<Job> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     if sh.surface_reserved.load(Ordering::Relaxed) {
         return None;
     }
@@ -2232,7 +2232,7 @@ mod tests {
     };
     use filmcraft_project::ItemId;
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn surface_change_yields_to_running_decodes_and_preserves_queued_frames() {
         use super::{FrameServer, Ordering};

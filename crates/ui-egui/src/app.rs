@@ -14,7 +14,7 @@ mod input;
 mod keys;
 mod playback;
 mod prefs;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) mod presentation;
 mod textures;
 mod window;
@@ -163,7 +163,7 @@ impl FilmcraftApp {
             timeline_setup: None,
             timeline_setup_unsaved: false,
             fps: 60.0,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             presentation: presentation::Presentation::from_env(),
             #[cfg(not(target_arch = "wasm32"))]
             docked: docked::Docked::new(),
@@ -525,7 +525,7 @@ impl FilmcraftApp {
             self.synthetic_pass = self.control_input_only || craft::ui::runtime::windows::WindowHost::of(&ctx).injected_pass();
             // Setup and fresh-input handling happen where `RawInput::events` are available. Pass 1+
             // has no new events and must not re-run a click, shortcut or drop.
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             let setup = self.presentation.benchmark.start(self.playback.playing);
             self.apply_prefs(&ctx);
             self.keep_timeline_setup(ctx.input(|i| i.pointer.any_down()), false);
@@ -534,28 +534,33 @@ impl FilmcraftApp {
             self.ui.project_panel.sync_project(&self.session.project_instance);
             panels::metadata::follow_selection(self, &ctx);
             self.handle_drops(&ctx);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             let menu = self.presentation.benchmark.start(self.playback.playing);
             menu_model::sync(self, &ctx);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             self.presentation.benchmark.end("menu", menu);
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             self.presentation.benchmark.end("setup", setup);
             self.scrub_audio(&ctx);
         }
         // A panic in one panel must not close the app (losing unsaved work) or leave a blank
         // window: catch it, keep the session, and say what happened.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let workspace = self.presentation.benchmark.start(self.playback.playing);
         let draw = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(not(target_arch = "wasm32"))]
-            self.editor_or_picture(ui);
+            {
+                self.editor_or_picture(ui)
+            }
             #[cfg(target_arch = "wasm32")]
             self.frame(ui);
         }));
         self.monitor_stats.program.finish_pass(draw.is_err(), ctx.will_discard());
-        #[cfg(windows)]
-        self.presentation.benchmark.end("workspace", workspace);
+        #[cfg(any(windows, target_os = "linux"))]
+        if self.presentation.benchmark.enabled() {
+            let replay = draw.as_ref().ok().copied().filter(|_| !ctx.will_discard());
+            self.presentation.benchmark.workspace(workspace, replay, self.playback.meter.no_refresh);
+        }
         self.monitor_stats.source.finish_pass(draw.is_err(), ctx.will_discard());
         // Docked, detached and fullscreen monitors all request their pictures
         // inside frame(). A closed tab has no monitor call to cancel its work.
@@ -608,9 +613,9 @@ impl eframe::App for FilmcraftApp {
     /// Under `--control-input-only` the runtime drops the window system's input
     /// (`WindowInput::Dropped`).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let input = self.presentation.benchmark.start(self.playback.playing);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             self.presentation.before_input(&self.frames, self.gpu.as_ref().and_then(|gpu| gpu.worker.as_ref()));
             self.presentation.pace(raw_input);
@@ -623,17 +628,17 @@ impl eframe::App for FilmcraftApp {
         crate::framework::restore_dropped_paste_press(ctx, raw_input);
         crate::framework::note_press_suffix(ctx, &raw_input.events);
         crate::framework::note_escape(ctx, &raw_input.events);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         self.presentation.benchmark.end("input", input);
     }
 
     /// Eframe's hidden logic callback: run the logic pass. The root window's close path runs last.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let logic = self.presentation.benchmark.start(self.playback.playing);
         self.logic_inner(ctx);
         crate::framework::close_path(ctx, self);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         self.presentation.benchmark.end("logic", logic);
     }
 
@@ -667,10 +672,10 @@ impl eframe::App for FilmcraftApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         crate::framework::before_ui(&ui.ctx().clone(), frame);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let ui_pass = self.presentation.benchmark.start(self.playback.playing);
         self.ui_inner(ui, frame);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             // eframe shares one presentation mode across all native windows.
             let eligible = self.playback.playing
@@ -695,7 +700,7 @@ impl eframe::App for FilmcraftApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.pump_file_panels(ui.ctx(), frame);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         if ui_pass.is_some() {
             self.presentation.benchmark.end("ui", ui_pass);
             if ui.ctx().current_pass_index() == 0 {

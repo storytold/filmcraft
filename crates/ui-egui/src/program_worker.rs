@@ -210,7 +210,7 @@ struct Ready<T> {
 // Surface configuration waits for the shared device queue to empty. wgpu
 // rejects it if another submit arrives during that wait. Keep the reservation
 // under the existing state lock, but never hold that lock over GPU work.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[derive(Default, PartialEq, Eq)]
 enum QueueUse {
     #[default]
@@ -220,7 +220,7 @@ enum QueueUse {
 }
 
 struct State<T> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     queue: QueueUse,
     window: Option<Window>,
     generation: u64,
@@ -238,7 +238,7 @@ struct State<T> {
 impl<T> Default for State<T> {
     fn default() -> Self {
         Self {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             queue: QueueUse::Idle,
             window: None,
             extra: 0,
@@ -489,7 +489,7 @@ impl Worker {
         Some(Self { state, wake, requested: false })
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn reserve_surface(&self) -> bool {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.queue == QueueUse::Drawing {
@@ -499,7 +499,7 @@ impl Worker {
         true
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(crate) fn resume_after_surface(&self) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if state.queue == QueueUse::Surface {
@@ -603,7 +603,7 @@ fn render_one(shared: &Shared, source: &Weak<FrameServer>, compositor: &mut GpuC
             state.publish(generation, key, picture);
             return true;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         {
             if state.queue == QueueUse::Surface {
                 return false;
@@ -618,7 +618,7 @@ fn render_one(shared: &Shared, source: &Weak<FrameServer>, compositor: &mut GpuC
     let (view, size) = compositor.composite_playback(&plan.plan, &plan.prepared);
     let elapsed = started.elapsed();
     let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         state.queue = QueueUse::Idle;
     }
@@ -797,7 +797,7 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn surface_change_defers_instead_of_waiting_for_a_draw_and_wakes_the_same_window() {
         let (wake, rx) = mpsc::sync_channel(1);

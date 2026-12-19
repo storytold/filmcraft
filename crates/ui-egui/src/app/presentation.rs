@@ -1,4 +1,4 @@
-//! Windows Vulkan presentation for the Program monitor.
+//! Vulkan presentation for the Program monitor on Windows and opt-in Linux benchmarks.
 mod benchmark;
 use crate::frames::FrameServer;
 use benchmark::{Benchmark, Mode};
@@ -63,6 +63,10 @@ impl Presentation {
         worker: Option<&crate::program_worker::Worker>,
         ctx: &egui::Context,
     ) {
+        // Normal Linux sessions keep the host's presentation policy.
+        if cfg!(target_os = "linux") && !self.benchmark.enabled() {
+            return;
+        }
         let Some(current) = frame.wgpu_surface_config() else { return };
         // eframe configures after the final UI pass. Yield just this paint
         // to the surface, then wake the worker on the next native frame.
