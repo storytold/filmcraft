@@ -4,7 +4,7 @@ use craft::timeline::ui::{TimecodePanel, TimecodePanelSettings, TimecodeShown, T
 use craft::ui::contract::Bind;
 use egui::Rect;
 use filmcraft_engine::clip_ops::source_view;
-use filmcraft_project::{MediaClip, marked_end};
+use filmcraft_project::{ItemKind, MediaClip, marked_end};
 use filmcraft_time::{FrameRate, Tick, TimeDisplay, format_time};
 
 use crate::FilmcraftApp;
@@ -29,7 +29,7 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> TimecodeShown {
         /// Where a missing In and Out stand: the ends of the monitor's time ruler.
         span: (Tick, Tick),
         /// The media's own timecode there, its rate, and whether the media counts it drop-frame.
-        media: Option<(Tick, FrameRate, bool)>,
+        media: Option<(Tick, FrameRate, bool, i64)>,
         sample_rate: i64,
     }
     let view = match source {
@@ -38,16 +38,19 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> TimecodeShown {
         TcSource::Source => s.state.source_item.and_then(|i| Some((s.project.item(i)?, source_view(s, i)?))).map(|(it, shown)| {
             let media = s.project.resolve_media(it.id).map(|(_, m, _)| m);
             let start = media.map_or(Tick::ZERO, MediaClip::timecode_start);
-            let sr = media.and_then(|m| m.info.audio()).map(|a| a.sample_rate as i64).unwrap_or(48000);
+            let (df, sr) = match &it.kind {
+                ItemKind::Sequence(q) => (q.settings.drop_frame, q.settings.sample_rate as i64),
+                _ => (media.is_some_and(|m| m.info.drop_frame_timecode), media.and_then(|m| m.info.audio()).map(|a| a.sample_rate as i64).unwrap_or(48_000)),
+            };
             View {
                 name: it.name.clone(),
                 rate: shown.rate,
-                df: false,
+                df: matches!(&it.kind, ItemKind::Sequence(_)) && df,
                 t: s.state.source_playhead,
                 dur: it.duration(),
                 marks: (shown.mark_in, shown.mark_out),
                 span: (shown.start, shown.end),
-                media: Some((start + s.state.source_playhead, shown.rate, media.is_some_and(|m| m.info.drop_frame_timecode))),
+                media: Some((start + s.state.source_playhead, shown.rate, df, sr)),
                 sample_rate: sr,
             }
         }),
@@ -56,7 +59,8 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> TimecodeShown {
             let media = q.video_tracks.iter().rev().find_map(|tr| tr.item_at(t).filter(|c| c.enabled)).and_then(|c| {
                 // a clip of a subclip plays the media its chain of subclips ends in, in that media's time
                 let (_, m, _) = s.project.resolve_media(c.item)?;
-                Some((m.timecode_start() + c.source_time_at(t), m.frame_rate(), m.info.drop_frame_timecode))
+                let sr = m.info.audio().map(|a| a.sample_rate as i64).unwrap_or(q.settings.sample_rate as i64);
+                Some((m.timecode_start() + c.source_time_at(t), m.frame_rate(), m.info.drop_frame_timecode, sr))
             });
             View {
                 name: s.state.active_sequence.and_then(|i| s.project.item(i)).map(|i| i.name.clone()).unwrap_or_default(),
@@ -82,8 +86,7 @@ pub fn row_text(app: &FilmcraftApp, row: &TimecodeRow) -> TimecodeShown {
     let (a, b) = (v.marks.0.unwrap_or(v.span.0), marked_end(v.marks.1, v.rate).unwrap_or(v.span.1));
     let value = match row.mode {
         TcMode::Current => fmt(v.t, v.rate, v.df),
-        // the media's own timecode, counted as the media counts it (drop-frame when it does)
-        TcMode::Media => v.media.map_or_else(|| "--:--:--:--".into(), |(t, r, df)| fmt(t, r, df)),
+        TcMode::Media => v.media.map_or_else(|| "--:--:--:--".into(), |(t, r, df, sr)| format_time(t, r, df, display, sr)),
         TcMode::Duration => fmt(v.dur, v.rate, v.df),
         TcMode::InOut => fmt((b - a).max(Tick::ZERO), v.rate, v.df),
         TcMode::Remaining => fmt((b - v.t).max(Tick::ZERO), v.rate, v.df),
