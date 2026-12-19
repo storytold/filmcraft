@@ -288,6 +288,8 @@ pub struct FilmcraftApp {
     pub(crate) save_prompt: Option<panels::save_prompts::SavePrompt>,
     /// The open Delete Redoable prompt.
     pub(crate) history_prompt: Option<craft::ui::dialog::DialogId>,
+    /// The open Delete Preset question (Effects panel ▸ right-click a user preset).
+    pub(crate) preset_delete_prompt: Option<craft::ui::dialog::DialogId>,
     /// The open hosted forms.
     pub(crate) forms: panels::command_forms::OpenForms,
     /// The mask pen in progress.

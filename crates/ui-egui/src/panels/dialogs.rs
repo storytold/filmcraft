@@ -147,4 +147,5 @@ pub fn show(app: &mut FilmcraftApp, ctx: &egui::Context) {
     super::monitor_view::poll_guides(app, ctx);
     super::workspaces::dialogs(app, ctx);
     super::misc::history_dialogs(app, ctx);
+    super::presets::delete_dialogs(app, ctx);
 }
