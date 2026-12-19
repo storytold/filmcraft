@@ -803,3 +803,20 @@ fn hsl_key_color_picker_samples_without_the_grades_own_mask() {
         assert!((a - b).abs() < 1e-3, "the mask does not change the sample: {masked:?} vs {unmasked:?}");
     }
 }
+
+/// Color Grading on an adjustment layer keys the picture it grades: the tracks below it, graded up
+/// to HSL Secondary. A point pick there reads that composite instead of failing on the layer's own
+/// empty picture.
+#[test]
+fn hsl_key_color_picker_on_an_adjustment_layer_reads_the_tracks_below() {
+    let mut s = demo();
+    let (clip, _) = matte_clip_with_lumetri(&mut s, "#d06020");
+    let start = s.active_sequence().unwrap().find_item(clip).unwrap().1.start;
+    let item = s.execute("file.newAdjustmentLayer", json!({"seconds": 4})).unwrap()["item"].as_u64().unwrap();
+    let layer = s.execute("timeline.place", json!({"item": item, "track": "V3", "time": start.0})).unwrap()["clips"][0].as_u64().unwrap();
+    s.execute("effects.apply", json!({"clips": [layer], "effect": "lumetri"})).unwrap();
+    playhead_mid(&mut s, ClipId(layer));
+    let r = s.execute("lumetri.hslKey", json!({"clip": layer, "mode": "set", "x": 0.5, "y": 0.5})).unwrap();
+    let hue = r["hsl_hue"].as_f64().unwrap();
+    assert!((10.0..35.0).contains(&hue), "the orange matte below is keyed: {r}");
+}

@@ -664,15 +664,20 @@ fn hsl_key(s: &mut Session, p: &Value) -> Result<Value> {
             // the clip as the key sees it (`key_probe`); Opacity never reaches the colour (its
             // masks only scale premultiplied alpha, which sample_linear divides out)
             let mut probe = (*s.project).clone();
-            if let Some((_, pi)) = probe.sequence_mut(seq_id).and_then(|q| q.find_item_mut(clip)) {
-                if found.is_none() {
-                    pi.effects.insert(at.min(pi.effects.len()), e.clone());
-                }
-                filmcraft_render::lumetri_hsl::key_probe(&mut pi.effects, at);
+            if found.is_none()
+                && let Some((_, pi)) = probe.sequence_mut(seq_id).and_then(|q| q.find_item_mut(clip))
+            {
+                pi.effects.insert(at.min(pi.effects.len()), e.clone());
             }
+            let adjustment = filmcraft_render::lumetri_hsl::key_probe_project(&mut probe, seq_id, clip, at);
             let provider = s.media.provider(s.project.clone(), s.services.clone());
             let opts = filmcraft_render::RenderOptions { scale: 0.5, working_output: true, ..Default::default() };
-            let img = filmcraft_render::render_clip(&probe, seq_id, clip, t, opts, &provider).ok_or_else(|| bad(CMD, "the clip has no picture"))?;
+            // an adjustment layer has no picture of its own: it grades the tracks below it
+            let img = if adjustment {
+                filmcraft_render::render_sequence(&probe, seq_id, t, opts, &provider)
+            } else {
+                filmcraft_render::render_clip(&probe, seq_id, clip, t, opts, &provider).ok_or_else(|| bad(CMD, "the clip has no picture"))?
+            };
             sample_linear(&img, x, y).ok_or_else(|| bad(CMD, "nothing to sample there: pick a point on the clip's picture"))?
         }
     };

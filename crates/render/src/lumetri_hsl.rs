@@ -220,3 +220,23 @@ pub fn key_probe(effects: &mut [EffectInstance], at: usize) {
         e.enabled = false;
     }
 }
+
+/// [`key_probe`] for the clip `clip` of sequence `seq` in a copy of the project, with the video
+/// tracks above the clip's track hidden: rendered as a sequence, that copy shows what the key reads,
+/// also for Color Grading on an adjustment layer (which grades the tracks below it). Returns whether
+/// the clip is an adjustment layer, whose own picture is empty.
+pub fn key_probe_project(project: &mut filmcraft_project::Project, seq: filmcraft_project::ItemId, clip: filmcraft_project::ClipId, at: usize) -> bool {
+    let Some(q) = project.sequence(seq) else { return false };
+    let Some((_, it)) = q.find_item(clip) else { return false };
+    let adjustment = project.item(it.item).is_some_and(|pi| matches!(pi.kind, filmcraft_project::ItemKind::AdjustmentLayer { .. }));
+    let Some(q) = project.sequence_mut(seq) else { return adjustment };
+    if let Some(track) = q.video_tracks.iter().position(|t| t.items.iter().any(|i| i.id == clip)) {
+        for t in q.video_tracks.iter_mut().skip(track + 1) {
+            t.enabled = false;
+        }
+    }
+    if let Some((_, it)) = q.find_item_mut(clip) {
+        key_probe(&mut it.effects, at);
+    }
+    adjustment
+}

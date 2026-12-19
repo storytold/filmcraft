@@ -145,13 +145,15 @@ pub fn prepare(app: &mut FilmcraftApp) {
             Some((asked, project)) if *asked == key => Arc::clone(project),
             _ => {
                 let mut project = (*app.session.project).clone();
-                if let Some((_, item)) = project.sequence_mut(seq).and_then(|q| q.find_item_mut(filmcraft_project::ClipId(armed.clip))) {
-                    if matches!(armed.fills, EyedropperFills::HslKey(_)) {
-                        // the ring shows what the key reads, as `lumetri.hslKey` samples it
-                        filmcraft_render::lumetri_hsl::key_probe(&mut item.effects, armed.effect);
-                    } else if let Some(effect) = item.effects.get_mut(armed.effect) {
-                        effect.enabled = false;
-                    }
+                if matches!(armed.fills, EyedropperFills::HslKey(_)) {
+                    // the ring shows what the key reads, as `lumetri.hslKey` samples it
+                    filmcraft_render::lumetri_hsl::key_probe_project(&mut project, seq, filmcraft_project::ClipId(armed.clip), armed.effect);
+                } else if let Some(effect) = project
+                    .sequence_mut(seq)
+                    .and_then(|q| q.find_item_mut(filmcraft_project::ClipId(armed.clip)))
+                    .and_then(|(_, item)| item.effects.get_mut(armed.effect))
+                {
+                    effect.enabled = false;
                 }
                 let project = Arc::new(project);
                 app.eyedropper.snapshot = Some((key, Arc::clone(&project)));
