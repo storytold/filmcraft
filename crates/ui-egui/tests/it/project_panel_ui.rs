@@ -2030,3 +2030,68 @@ fn batch_log_fields_from_project_and_clip_menu() {
     assert_eq!(value(&mut d, b, "Scene").as_deref(), Some("old"));
     d.key("Escape");
 }
+
+/// A file the OS dropped on the window, as the native integration hands it to egui.
+#[derive(Debug)]
+struct OsFile(std::path::PathBuf);
+
+impl egui::DroppedFile for OsFile {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        std::fs::read(&self.0).map_err(|e| e.to_string())
+    }
+}
+
+/// A file dropped again is not imported a second time: the Project panel opens the folder that holds it, with it
+/// selected, and says so; Back then returns to the folder that was open and goes away.
+#[test]
+fn a_file_dropped_again_opens_its_folder_and_back_returns() {
+    use filmcraft_project::BinId;
+    use filmcraft_ui_egui::panels::project::ProjectKey;
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/fixtures/ui-egui/import-again");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("again.png");
+    image::RgbaImage::from_pixel(64, 36, image::Rgba([40, 140, 220, 255])).save(&file).unwrap();
+    let mut session = demo_session();
+    let shots = BinId(session.execute("file.newBin", json!({"name": "Shots"})).unwrap()["bin"].as_u64().unwrap());
+    let mut d = Driver::open(session, builder());
+    d.exec("project.view.set", json!({"view": "list"}));
+    d.exec("file.import", json!({"paths": [file.to_string_lossy()], "bin": shots.0}));
+    d.frames(3);
+    let held = d
+        .app()
+        .session
+        .project
+        .root
+        .find_bin(shots)
+        .and_then(|bin| bin.children.iter().find_map(|child| if let BinEntry::Item(id) = child { Some(*id) } else { None }));
+    let held = held.expect("premise: the file came in");
+    let other = BinId(d.exec("file.newBin", json!({"name": "Other"}))["bin"].as_u64().unwrap());
+    d.app().ui.project_panel.main.shown = Some(ProjectKey::Bin(other.0));
+    d.frames(3);
+    assert!(!d.has("project.back"), "no Back before a jump");
+    let items = d.app().session.project.items.len();
+
+    // dropped on the window again: it would land in the open folder
+    let at = crate::support::egui_rect(d.expect_rect("panel.tab.Timeline")).center();
+    d.harness.input_mut().events.push(egui::Event::PointerMoved(at));
+    d.frames(1);
+    d.harness.input_mut().dropped_files.push(std::sync::Arc::new(OsFile(file.clone())));
+    d.frames(1);
+    d.harness.input_mut().dropped_files.clear();
+    d.frames(3);
+    assert_eq!(d.app().session.project.items.len(), items, "no second copy");
+    let in_other = d.app().session.project.root.find_bin(other).map_or(0, |bin| bin.children.len());
+    assert_eq!(in_other, 0, "nothing lands in the open folder");
+    assert_eq!(d.app().ui.project_panel.main.shown, Some(ProjectKey::Bin(shots.0)), "the folder holding the file opens");
+    assert_eq!(d.app().session.state.project_selection, vec![held], "with the file selected");
+    assert!(d.app().ui.status.contains("again.png"), "the status line names it: {}", d.app().ui.status);
+
+    d.click("project.back");
+    d.frames(3);
+    assert_eq!(d.app().ui.project_panel.main.shown, Some(ProjectKey::Bin(other.0)), "Back returns to the folder that was open");
+    assert!(!d.has("project.back"), "and goes away");
+}

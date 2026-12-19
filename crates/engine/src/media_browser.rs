@@ -642,8 +642,8 @@ fn merge_import(out: &mut serde_json::Map<String, Value>, r: Value) {
 }
 
 /// Run `file.import` and merge its result; a failure becomes an error of the merged result.
-fn import_into(s: &mut Session, files: &[String], bin: Option<u64>, out: &mut serde_json::Map<String, Value>) {
-    let mut q = json!({"paths": files, "imageSequence": false});
+fn import_into(s: &mut Session, files: &[String], bin: Option<u64>, skip_imported: bool, out: &mut serde_json::Map<String, Value>) {
+    let mut q = json!({"paths": files, "imageSequence": false, "skipImported": skip_imported});
     if let Some(b) = bin {
         q["bin"] = json!(b);
     }
@@ -653,6 +653,16 @@ fn import_into(s: &mut Session, files: &[String], bin: Option<u64>, out: &mut se
     }
 }
 
+/// `folder` without the files the project holds already (each named in `already`), and `None` when no file is left in it
+/// or under it.
+fn without_held(s: &Session, folder: Folder, already: &mut Vec<Value>) -> Option<Folder> {
+    let Folder { name, files, subs } = folder;
+    let (held, files): (Vec<String>, Vec<String>) = files.into_iter().partition(|f| item_for_path(s, f).is_some());
+    already.extend(held.iter().filter_map(|f| crate::commands::held_already(s, f)));
+    let subs: Vec<Folder> = subs.into_iter().filter_map(|sub| without_held(s, sub, already)).collect();
+    (!files.is_empty() || !subs.is_empty()).then_some(Folder { name, files, subs })
+}
+
 /// Import a folder as a bin named after it, in `parent`: its files go into the bin, each
 /// sub-folder becomes a bin inside it (Premiere's Media Browser keeps the folder structure).
 fn import_folder(s: &mut Session, folder: &Folder, parent: Option<u64>, out: &mut serde_json::Map<String, Value>) -> Result<()> {
@@ -660,7 +670,8 @@ fn import_folder(s: &mut Session, folder: &Folder, parent: Option<u64>, out: &mu
     let bin = s.edit("New Bin", |pr, _| Ok(pr.add_bin(&name, parent.map(filmcraft_project::BinId))))?;
     merge_import(out, json!({"bins": [bin.0]}));
     if !folder.files.is_empty() {
-        import_into(s, &folder.files, Some(bin.0), out);
+        // a folder's files were checked against the project when it was walked
+        import_into(s, &folder.files, Some(bin.0), false, out);
     }
     // recursion as deep as the walk went, which is bounded
     for sub in &folder.subs {
@@ -682,6 +693,7 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let label = crate::commands::import_label(&paths);
     let seq = bool_p(p, "imageSequence").unwrap_or(s.prefs.media_browser.import_as_image_sequence);
+    let skip_imported = bool_p(p, "skipImported").unwrap_or(false);
     let bin = u64_p(p, "bin");
     let include_projects = bool_p(p, "includeProjects").unwrap_or(true);
     let mut files = Vec::new();
@@ -732,11 +744,19 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
     // folders without media, or with sub-folders that could not be listed: reported alongside
     // whatever did import, not silently skipped
     let folder_errors: Vec<String> = walk_errors.into_iter().chain(empty.iter().map(|e| format!("{e}: no media files"))).collect();
+    // `skipImported`: the files of the folders the project holds already stay out, and so does a folder left with none
+    let mut already = Vec::new();
+    if skip_imported {
+        folders = folders.into_iter().filter_map(|f| without_held(s, f, &mut already)).collect();
+        if folders.is_empty() && files.is_empty() && !already.is_empty() && folder_errors.is_empty() {
+            return Ok(json!({"items": [], "errors": [], "alreadyImported": already}));
+        }
+    }
     if folders.is_empty() {
         if files.is_empty() && !folder_errors.is_empty() {
             return Err(bad("mediaBrowser.import", folder_errors.join("; ")));
         }
-        let mut q = json!({"paths": files, "imageSequence": seq});
+        let mut q = json!({"paths": files, "imageSequence": seq, "skipImported": skip_imported});
         if let Some(b) = bin {
             q["bin"] = json!(b);
         }
@@ -761,10 +781,10 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         };
     }
     let mut out = serde_json::Map::new();
-    merge_import(&mut out, json!({"items": [], "errors": folder_errors, "bins": []}));
+    merge_import(&mut out, json!({"items": [], "errors": folder_errors, "bins": [], "alreadyImported": already}));
     s.one_undo_step(&label, |s| {
         if !files.is_empty() {
-            import_into(s, &files, bin, &mut out);
+            import_into(s, &files, bin, skip_imported, &mut out);
         }
         for f in &folders {
             import_folder(s, f, bin, &mut out)?;

@@ -1204,6 +1204,12 @@ pub(crate) fn import_label(paths: &[String]) -> String {
     }
 }
 
+/// The item that holds the file at `path` already, for an import with `skipImported`: its path, its id and its bin.
+pub(crate) fn held_already(s: &Session, path: &str) -> Option<Value> {
+    let item = crate::media_browser::item_for_path(s, path)?;
+    Some(json!({"path": path, "item": item.0, "bin": s.project.root.parent_of(item).map(|bin| bin.0)}))
+}
+
 /// `file.import`'s work on `paths`, with the ingest and transcription they start.
 fn import_paths(
     s: &mut Session,
@@ -1222,6 +1228,9 @@ fn import_paths(
     // Settings ▸ Media ▸ Import image sequences on, a single numbered still is detected.
     let as_sequence = p.get("imageSequence").and_then(Value::as_bool).unwrap_or(false);
     let detect = !as_sequence && s.prefs.media.import_image_sequences && paths.len() == 1;
+    // `skipImported`: a media file the project holds already is not imported again; the item holding it is named instead
+    let skip_imported = p.get("skipImported").and_then(Value::as_bool).unwrap_or(false);
+    let mut already = Vec::new();
     for path in paths {
         // A project file merges natively, even when the Media Browser asks for image sequences.
         if crate::project_import::is_project_file(&path) {
@@ -1244,6 +1253,10 @@ fn import_paths(
                 }
                 Err(e) => errors.push(format!("{path}: {e}")),
             }
+            continue;
+        }
+        if skip_imported && let Some(item) = held_already(s, &path) {
+            already.push(item);
             continue;
         }
         // Media files through the host's reader (no whole-file read) when it has one.
@@ -1326,6 +1339,9 @@ fn import_paths(
     }
     if !preset_names.is_empty() {
         out["presets"] = json!(preset_names);
+    }
+    if !already.is_empty() {
+        out["alreadyImported"] = json!(already);
     }
     // Newly imported files may resolve paths the project already listed as offline
     // (issue #110): rebuild s.offline.missing so the "Media missing" badge clears, and drop

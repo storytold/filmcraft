@@ -123,11 +123,13 @@ impl FilmcraftApp {
         // (Premiere's behaviour): `mediaBrowser.import` walks it with the Media Browser's depth and
         // folder budgets. Plain files import exactly as before: `imageSequence: false` keeps
         // `file.import`'s single-file behaviour.
-        let imported = self.session.execute("mediaBrowser.import", json!({"paths": paths, "bin": bin.0, "imageSequence": false}));
+        // a file the project holds already is not imported again: the Project panel shows where it is
+        let imported = self.session.execute("mediaBrowser.import", json!({"paths": paths, "bin": bin.0, "imageSequence": false, "skipImported": true}));
         // Say why a drop did not fully import (a folder without media, an unsupported file), as the
         // Import dialog does.
         match imported {
             Ok(v) => {
+                crate::panels::project::show_held(self, &v);
                 if let Some(errs) = v["errors"].as_array().filter(|e| !e.is_empty()) {
                     self.ui.status = errs.iter().filter_map(|e| e.as_str()).collect::<Vec<_>>().join("; ");
                 } else if let Some(presets) = v["presets"].as_array().filter(|p| !p.is_empty()) {
