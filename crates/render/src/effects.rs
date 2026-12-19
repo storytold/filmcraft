@@ -135,6 +135,10 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
                 median(img, r);
             }
         }
+        "compression_artifacts" => {
+            let block = compression_artifacts_block_size(f(e, "block_size", cx), cx.px_scale, img.w.max(img.h));
+            compression_artifacts(img, block, f(e, "strength", cx));
+        }
         "noise" => {
             let amt = f(e, "amount", cx) / 100.0;
             let colored = b(e, "color");
@@ -522,6 +526,178 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
         }
         _ => {}
     }
+}
+
+/// A stylized compression look. It quantizes higher luma frequencies in fixed 8×8 blocks and
+/// shares alpha-weighted chroma within those blocks without encoding or decoding a file.
+/// The 8×8 transform and frequency-quantization inspiration follows ITU-T T.81 §4.3; this is a
+/// creative working-pixel effect, not an implementation of the JPEG file format.
+fn compression_artifacts(img: &mut Image, block: usize, strength: f32) {
+    let strength = if strength.is_finite() { (strength.clamp(0.0, 100.0) / 100.0).clamp(0.0, 1.0) } else { 0.0 };
+    if strength == 0.0 || img.w == 0 || img.h == 0 {
+        return;
+    }
+    const BASIS: [[f32; 8]; 8] = [
+        [0.353553, 0.353553, 0.353553, 0.353553, 0.353553, 0.353553, 0.353553, 0.353553],
+        [0.490393, 0.415735, 0.277785, 0.097545, -0.097545, -0.277785, -0.415735, -0.490393],
+        [0.461940, 0.191342, -0.191342, -0.461940, -0.461940, -0.191342, 0.191342, 0.461940],
+        [0.415735, -0.097545, -0.490393, -0.277785, 0.277785, 0.490393, 0.097545, -0.415735],
+        [0.353553, -0.353553, -0.353553, 0.353553, 0.353553, -0.353553, -0.353553, 0.353553],
+        [0.277785, -0.490393, 0.097545, 0.415735, -0.415735, -0.097545, 0.490393, -0.277785],
+        [0.191342, -0.461940, 0.461940, -0.191342, -0.191342, 0.461940, -0.461940, 0.191342],
+        [0.097545, -0.277785, 0.415735, -0.490393, 0.490393, -0.415735, 0.277785, -0.097545],
+    ];
+    for by in (0..img.h).step_by(block) {
+        for bx in (0..img.w).step_by(block) {
+            let (tile_w, tile_h) = (block.min(img.w - bx), block.min(img.h - by));
+            let mut luma = [[0.0f32; 8]; 8];
+            let mut alpha = [[0.0f32; 8]; 8];
+            let mut chroma = [0.0f32; 2];
+            let mut coverage = 0.0f32;
+            for y in 0..8 {
+                for x in 0..8 {
+                    let x0 = bx as f32 + x as f32 * tile_w as f32 / 8.0;
+                    let x1 = bx as f32 + (x + 1) as f32 * tile_w as f32 / 8.0;
+                    let y0 = by as f32 + y as f32 * tile_h as f32 / 8.0;
+                    let y1 = by as f32 + (y + 1) as f32 * tile_h as f32 / 8.0;
+                    let sample = image_area_average(img, x0, y0, x1, y1);
+                    let a = sample[3];
+                    alpha[y][x] = a;
+                    if a <= 0.0 {
+                        continue;
+                    }
+                    let (r, g, b) = (sample[0] / a, sample[1] / a, sample[2] / a);
+                    let yy = 0.299 * r + 0.587 * g + 0.114 * b;
+                    luma[y][x] = yy;
+                    chroma[0] += (-0.168736 * r - 0.331264 * g + 0.5 * b) * a;
+                    chroma[1] += (0.5 * r - 0.418688 * g - 0.081312 * b) * a;
+                    coverage += a;
+                }
+            }
+            if coverage == 0.0 {
+                continue;
+            }
+            let mean_y = luma.iter().flatten().zip(alpha.iter().flatten()).map(|(y, a)| y * a).sum::<f32>() / coverage;
+            for y in 0..8 {
+                for x in 0..8 {
+                    if alpha[y][x] == 0.0 {
+                        luma[y][x] = mean_y;
+                    }
+                }
+            }
+            let mut row_pass = [[0.0f32; 8]; 8];
+            for v in 0..8 {
+                for x in 0..8 {
+                    for y in 0..8 {
+                        row_pass[v][x] += luma[y][x] * BASIS[v][y];
+                    }
+                }
+            }
+            let mut coeff = [[0.0f32; 8]; 8];
+            for v in 0..8 {
+                for u in 0..8 {
+                    for x in 0..8 {
+                        coeff[v][u] += row_pass[v][x] * BASIS[u][x];
+                    }
+                    if u + v >= 2 {
+                        let step = coverage / 64.0 * (u + v) as f32 * 0.025;
+                        coeff[v][u] = quantize(coeff[v][u], step);
+                    }
+                }
+            }
+            let mut inverse_rows = [[0.0f32; 8]; 8];
+            for y in 0..8 {
+                for u in 0..8 {
+                    for v in 0..8 {
+                        inverse_rows[y][u] += coeff[v][u] * BASIS[v][y];
+                    }
+                }
+            }
+            let mut reconstructed = [[0.0f32; 8]; 8];
+            for y in 0..8 {
+                for x in 0..8 {
+                    for u in 0..8 {
+                        reconstructed[y][x] += inverse_rows[y][u] * BASIS[u][x];
+                    }
+                }
+            }
+            let x1 = bx + tile_w;
+            let y1 = by + tile_h;
+            for py in by..y1 {
+                for px in bx..x1 {
+                    let i = (py * img.w + px) * 4;
+                    let a = img.px[i + 3];
+                    if a <= 0.0 {
+                        continue;
+                    }
+                    let sx0 = (px - bx) as f32 * 8.0 / tile_w as f32;
+                    let sx1 = (px - bx + 1) as f32 * 8.0 / tile_w as f32;
+                    let sy0 = (py - by) as f32 * 8.0 / tile_h as f32;
+                    let sy1 = (py - by + 1) as f32 * 8.0 / tile_h as f32;
+                    let reconstructed_y = dct_area_average(&reconstructed, sx0, sy0, sx1, sy1);
+                    let (r, g, b) = (img.px[i] / a, img.px[i + 1] / a, img.px[i + 2] / a);
+                    let source_y = 0.299 * r + 0.587 * g + 0.114 * b;
+                    let source_cb = -0.168736 * r - 0.331264 * g + 0.5 * b;
+                    let source_cr = 0.5 * r - 0.418688 * g - 0.081312 * b;
+                    let yy = source_y + strength * (reconstructed_y - source_y);
+                    let cb = source_cb + strength * (chroma[0] / coverage - source_cb);
+                    let cr = source_cr + strength * (chroma[1] / coverage - source_cr);
+                    img.px[i] = (yy + 1.402 * cr).max(0.0) * a;
+                    img.px[i + 1] = (yy - 0.344136 * cb - 0.714136 * cr).max(0.0) * a;
+                    img.px[i + 2] = (yy + 1.772 * cb).max(0.0) * a;
+                }
+            }
+        }
+    }
+}
+
+fn quantize(value: f32, step: f32) -> f32 {
+    if step <= 0.0 { value } else { (value / step).round() * step }
+}
+
+fn compression_artifacts_block_size(authored: f32, px_scale: f32, max_lattice: usize) -> usize {
+    let authored = if authored.is_finite() { authored.clamp(8.0, 32.0) } else { 8.0 };
+    let scale = if px_scale.is_finite() { px_scale.max(0.0) } else { 1.0 };
+    let cap = max_lattice.clamp(1, 256) as f32;
+    (authored * scale).round().clamp(1.0, cap) as usize
+}
+
+fn image_area_average(img: &Image, x0: f32, y0: f32, x1: f32, y1: f32) -> [f32; 4] {
+    let area = (x1 - x0) * (y1 - y0);
+    if x1 - x0 == 1.0 && y1 - y0 == 1.0 && x0.fract() == 0.0 && y0.fract() == 0.0 {
+        let x = x0 as usize;
+        let y = y0 as usize;
+        return img.get(x, y);
+    }
+    let mut sum = [0.0f32; 4];
+    for y in y0.floor() as usize..y1.ceil() as usize {
+        let wy = (y1.min(y as f32 + 1.0) - y0.max(y as f32)).max(0.0);
+        for x in x0.floor() as usize..x1.ceil() as usize {
+            let wx = (x1.min(x as f32 + 1.0) - x0.max(x as f32)).max(0.0);
+            let weight = wx * wy;
+            let i = (y * img.w + x) * 4;
+            for (channel, sample) in sum.iter_mut().zip(&img.px[i..i + 4]) {
+                *channel += sample * weight;
+            }
+        }
+    }
+    sum.map(|v| v / area)
+}
+
+fn dct_area_average(values: &[[f32; 8]; 8], x0: f32, y0: f32, x1: f32, y1: f32) -> f32 {
+    let area = (x1 - x0) * (y1 - y0);
+    if x1 - x0 == 1.0 && y1 - y0 == 1.0 && x0.fract() == 0.0 && y0.fract() == 0.0 {
+        return values[y0 as usize][x0 as usize];
+    }
+    let mut sum = 0.0;
+    for (y, row) in values.iter().enumerate().take(y1.ceil() as usize).skip(y0.floor() as usize) {
+        let wy = (y1.min(y as f32 + 1.0) - y0.max(y as f32)).max(0.0);
+        for (x, value) in row.iter().enumerate().take(x1.ceil() as usize).skip(x0.floor() as usize) {
+            let wx = (x1.min(x as f32 + 1.0) - x0.max(x as f32)).max(0.0);
+            sum += *value * wx * wy;
+        }
+    }
+    sum / area
 }
 
 /// Fill an opaque generated colour over the image at `op` opacity (Generate category).
@@ -1029,6 +1205,131 @@ mod tests {
         assert_eq!(median_radius(f32::NAN, 1.0, 4096), 0);
         assert_eq!(median_radius(-3.0, 1.0, 4096), 0);
         assert_eq!(median_radius(8.0, f32::INFINITY, 4096), 8);
+    }
+
+    #[test]
+    fn compression_artifacts_quantizes_chroma_and_preserves_alpha_on_partial_blocks() {
+        assert_eq!(compression_artifacts_block_size(8.0, 0.5, 4096), 4);
+        assert_eq!(compression_artifacts_block_size(16.0, 0.5, 4096), 8);
+        assert_eq!(compression_artifacts_block_size(16.0, 2.0, 4096), 32);
+        assert_eq!(compression_artifacts_block_size(100.0, 2.0, 4096), 64);
+        let mut img = Image::new(9, 7);
+        for y in 0..img.h {
+            for x in 0..img.w {
+                let i = (y * img.w + x) * 4;
+                let a = if x == 8 && y == 6 {
+                    0.0
+                } else if x == 0 && y == 0 {
+                    0.1
+                } else {
+                    1.0
+                };
+                img.px[i..i + 4].copy_from_slice(&[x as f32 / 8.0 * a, y as f32 / 6.0 * a, ((x + y) % 3) as f32 / 2.0 * a, a]);
+            }
+        }
+        let original = img.clone();
+        compression_artifacts(&mut img, 8, 70.0);
+        assert_ne!(img.px, original.px, "positive strength creates visible block/quantization changes");
+        assert_eq!(img.get(8, 6)[3], 0.0, "transparent pixels stay transparent");
+        for (before, after) in original.px.as_chunks::<4>().0.iter().zip(img.px.as_chunks::<4>().0) {
+            assert_eq!(before[3], after[3], "coverage is preserved");
+            assert!(after.iter().all(|v| v.is_finite()), "odd edge tiles remain finite");
+        }
+        let mut neutral = original.clone();
+        compression_artifacts(&mut neutral, 8, 0.0);
+        assert_eq!(neutral, original, "zero strength is the identity");
+
+        let mut subtle = original.clone();
+        compression_artifacts(&mut subtle, 8, 1.0);
+        let mut strong = original.clone();
+        compression_artifacts(&mut strong, 8, 100.0);
+        let change = |a: &Image| a.px.iter().zip(&original.px).map(|(x, y)| (x - y).abs()).sum::<f32>();
+        assert!(change(&subtle) > 0.0 && change(&subtle) < change(&strong), "strength scales continuously from neutral");
+
+        let mut grey = Image::new(9, 7);
+        for y in 0..grey.h {
+            for x in 0..grey.w {
+                let v = ((x * 3 + y * 5) % 11) as f32 / 10.0;
+                let i = (y * grey.w + x) * 4;
+                grey.px[i..i + 4].copy_from_slice(&[v, v, v, 1.0]);
+            }
+        }
+        let before = grey.clone();
+        compression_artifacts(&mut grey, 8, 100.0);
+        assert_ne!(grey.px, before.px, "luma blocks create a visible effect on grayscale input");
+        assert_ne!(grey.get(1, 2)[0], grey.get(2, 2)[0], "within-block texture remains unlike a flat-color mosaic");
+    }
+
+    #[test]
+    fn compression_artifacts_preserves_mean_for_both_downsampled_stripe_phases() {
+        for phase in 0..2 {
+            let mut stripes = Image::new(16, 8);
+            for y in 0..stripes.h {
+                for x in 0..stripes.w {
+                    let value = if (x + phase) % 2 == 0 { 0.1 } else { 0.9 };
+                    let i = (y * stripes.w + x) * 4;
+                    stripes.px[i..i + 4].copy_from_slice(&[value, value, value, 1.0]);
+                }
+            }
+            let original = stripes.clone();
+            compression_artifacts(&mut stripes, 16, 100.0);
+            let mean = |image: &Image| image.px.as_chunks::<4>().0.iter().map(|p| p[0]).sum::<f32>() / (image.w * image.h) as f32;
+            assert!((mean(&stripes) - mean(&original)).abs() < 0.02, "phase {phase} retains DC brightness");
+            assert_ne!(stripes.px, original.px, "phase {phase} retains source detail for frequency quantization");
+            for (before, after) in original.px.as_chunks::<4>().0.iter().zip(stripes.px.as_chunks::<4>().0) {
+                assert_eq!(before[3], after[3], "phase {phase} preserves alpha");
+            }
+        }
+        let authored8 = compression_artifacts_block_size(8.0, 0.5, 16);
+        let authored16 = compression_artifacts_block_size(16.0, 0.5, 16);
+        assert_eq!((authored8, authored16), (4, 8));
+        assert_ne!(authored8, authored16, "half-scale effect values select distinct working footprints");
+    }
+
+    #[test]
+    fn compression_artifacts_area_sampling_keeps_thin_translucent_coverage() {
+        let mut image = Image::new(16, 16);
+        for y in 0..image.h {
+            for x in 0..image.w {
+                let i = (y * image.w + x) * 4;
+                if x % 2 == 1 {
+                    image.px[i..i + 4].copy_from_slice(&[0.25, 0.0, 0.0, 0.25]);
+                } else {
+                    image.px[i..i + 4].copy_from_slice(&[0.05, 0.05, 0.05, 1.0]);
+                }
+            }
+        }
+        let original = image.clone();
+        compression_artifacts(&mut image, 16, 100.0);
+        assert_eq!(
+            image.px.as_chunks::<4>().0.iter().map(|p| p[3]).collect::<Vec<_>>(),
+            original.px.as_chunks::<4>().0.iter().map(|p| p[3]).collect::<Vec<_>>()
+        );
+        let mean = |img: &Image, channel: usize| img.px.as_chunks::<4>().0.iter().map(|p| p[channel]).sum::<f32>() / (img.w * img.h) as f32;
+        assert!((mean(&image, 0) - mean(&original, 0)).abs() < 0.02, "area filtering preserves red energy from thin translucent stripes");
+        assert!(mean(&image, 0) > mean(&image, 1), "the semitransparent red stripes contribute to the sampled chroma");
+    }
+
+    #[test]
+    fn compression_artifacts_preserves_mean_for_fractional_block_footprints() {
+        for phase in [0, 2] {
+            for transpose in [false, true] {
+                let mut image = Image::new(12, 12);
+                for y in 0..image.h {
+                    for x in 0..image.w {
+                        let position = if transpose { y } else { x };
+                        let value = if (position + phase) % 3 == 2 { 0.9 } else { 0.1 };
+                        let i = (y * image.w + x) * 4;
+                        image.px[i..i + 4].copy_from_slice(&[value, value, value, 1.0]);
+                    }
+                }
+                let original = image.clone();
+                compression_artifacts(&mut image, 12, 100.0);
+                let mean = |img: &Image| img.px.as_chunks::<4>().0.iter().map(|p| p[0]).sum::<f32>() / (img.w * img.h) as f32;
+                assert!((mean(&image) - mean(&original)).abs() < 0.02, "phase {phase}, transpose {transpose} preserves source mean");
+                assert_ne!(image.px, original.px, "phase {phase}, transpose {transpose} still shows high-frequency damage");
+            }
+        }
     }
 
     use super::*;
