@@ -736,7 +736,15 @@ fn plan_cmd(s: &mut Session, p: &Value) -> Result<Value> {
             }
         };
         for range in ranges {
-            let plan = plan_range(&source, &model, &opts, range, channel, available, part_seconds, s.prefs.media_analysis.cache_results == "mediaCache").1;
+            let plan = plan_range(
+                &source,
+                &model,
+                &opts,
+                range,
+                channel,
+                RangePlanOptions { available, part_seconds, resume_storage_allowed: s.prefs.media_analysis.cache_results == "mediaCache" },
+            )
+            .1;
             let report = json!({
                 "item": item.0, "durationSeconds": plan.duration_seconds, "needBytes": plan.need_bytes,
                 "availableBytes": plan.available_bytes, "partSeconds": plan.part_seconds, "parts": plan.parts,
@@ -943,16 +951,19 @@ fn transcribe_in_parts(
 }
 
 /// The saved parts of `range` (a long recording's unfinished run) and how to transcribe it.
-#[allow(clippy::too_many_arguments)]
+struct RangePlanOptions {
+    available: Option<u64>,
+    part_seconds: u64,
+    resume_storage_allowed: bool,
+}
+
 fn plan_range(
     source: &AudioSource,
     model: &str,
     opts: &Options,
     range: TimeRange,
     channel: Channel,
-    available: Option<u64>,
-    part_seconds: u64,
-    resume_storage_allowed: bool,
+    options: RangePlanOptions,
 ) -> (Option<crate::transcript_long::Store>, crate::transcript_long::Plan) {
     let rate = i64::from(asr::SAMPLE_RATE);
     let start = range.start.to_units_floor(rate).max(0);
@@ -960,9 +971,9 @@ fn plan_range(
     let samples = u64::try_from(end.saturating_sub(start)).unwrap_or(0);
     // Resume transcripts use the same storage choice as reusable analysis results: when the user
     // chose "In the project", do not write transcript text to the application data directory.
-    let store = resume_storage_allowed.then(|| crate::transcript_long::Store::open(&store_key(source, model, opts, range, channel))).flatten();
+    let store = options.resume_storage_allowed.then(|| crate::transcript_long::Store::open(&store_key(source, model, opts, range, channel))).flatten();
     let resumed = store.as_ref().and_then(|store| store.done_samples(samples));
-    let plan = crate::transcript_long::plan(samples, model, available, resumed, part_seconds);
+    let plan = crate::transcript_long::plan(samples, model, options.available, resumed, options.part_seconds);
     (store, plan)
 }
 
@@ -1039,8 +1050,18 @@ fn generate(s: &mut Session, p: &Value) -> Result<Value> {
         let ranges = ranges
             .into_iter()
             .map(|range| {
-                let (store, plan) =
-                    plan_range(&source, &model, &opts, range, channel, available, requested_part_seconds, s.prefs.media_analysis.cache_results == "mediaCache");
+                let (store, plan) = plan_range(
+                    &source,
+                    &model,
+                    &opts,
+                    range,
+                    channel,
+                    RangePlanOptions {
+                        available,
+                        part_seconds: requested_part_seconds,
+                        resume_storage_allowed: s.prefs.media_analysis.cache_results == "mediaCache",
+                    },
+                );
                 RangeWork { range, mode: requested_mode.unwrap_or(plan.recommended), part_seconds: plan.part_seconds, store }
             })
             .collect();
