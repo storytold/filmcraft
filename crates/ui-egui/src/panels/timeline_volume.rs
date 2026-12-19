@@ -1,25 +1,163 @@
-//! The Volume line on audio clips (#223): the clip's Volume level over time, with its keyframes,
-//! on the same scale as the track faders. The Timeline draws and edits the line with the framework's
-//! value line; this module turns a clip's level into the points and keys it shows.
+//! On-clip keyframe lines in the Timeline (#223): audio Volume and Panner (Balance) and video
+//! Opacity, drawn and edited with the framework's value line. This module maps each clip parameter
+//! to the line's points and keyframes, plus track-header keyframe navigation and toggling.
 //!
-//! Automation ids: `timeline.clip.<id>.volume` (the line) and `timeline.clip.<id>.volume.kf.<n>`
-//! (the keyframes).
+//! Automation ids: `timeline.clip.<id>.<volume|panner|opacity>` (the line) and
+//! `timeline.clip.<id>.<volume|panner|opacity>.kf.<n>` (the keyframes).
 
 use craft::behavior::GestureId;
 use craft::timeline::ValueKey;
-use filmcraft_project::{ClipId, Param, ParamValue, TrackItem};
+use filmcraft_project::{ClipId, Param, ParamValue, Sequence, TrackId, TrackItem};
 use filmcraft_time::{FrameRate, Tick};
+use serde_json::json;
 
-use super::mixer::{FADER_RANGE, FADER_SCALE};
+use super::mixer::{FADER_RANGE, FADER_SCALE, FLOOR_LABEL};
 use super::timeline::lines::{LineData, sampled};
+use crate::state::{AudioClipLane, TimelineView, VideoClipLane};
+
+/// Which clip parameter an on-clip Timeline value line edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClipLaneSpec {
+    AudioVolume,
+    AudioPanner,
+    VideoOpacity,
+}
+
+impl ClipLaneSpec {
+    pub(crate) fn effect(self) -> &'static str {
+        match self {
+            Self::AudioVolume => "volume",
+            Self::AudioPanner => "panner",
+            Self::VideoOpacity => "opacity",
+        }
+    }
+
+    pub(crate) fn param(self) -> &'static str {
+        match self {
+            Self::AudioVolume => "level",
+            Self::AudioPanner => "balance",
+            Self::VideoOpacity => "opacity",
+        }
+    }
+
+    pub(crate) fn key_suffix(self) -> &'static str {
+        match self {
+            Self::AudioVolume => "volume",
+            Self::AudioPanner => "panner",
+            Self::VideoOpacity => "opacity",
+        }
+    }
+
+    /// The `kind` token reported by `ui.timeline.hit` for a press on this line.
+    pub(crate) fn hit_kind(self) -> &'static str {
+        self.key_suffix()
+    }
+
+    pub(crate) fn label(self) -> String {
+        match self {
+            Self::AudioVolume => tl!("Volume").to_string(),
+            Self::AudioPanner => tl!("Panner").to_string(),
+            Self::VideoOpacity => tl!("Opacity").to_string(),
+        }
+    }
+
+    pub(crate) fn default_value(self) -> f64 {
+        match self {
+            Self::AudioVolume | Self::AudioPanner => 0.0,
+            Self::VideoOpacity => 100.0,
+        }
+    }
+
+    pub(crate) fn clamp(self, value: f64) -> f64 {
+        match self {
+            Self::AudioVolume => value.clamp(*FADER_RANGE.start(), *FADER_RANGE.end()),
+            Self::AudioPanner => value.clamp(-100.0, 100.0),
+            Self::VideoOpacity => value.clamp(0.0, 100.0),
+        }
+    }
+
+    /// Normalised vertical position (0 bottom to 1 top) for `value`.
+    pub(crate) fn position(self, value: f64) -> f32 {
+        let p = match self {
+            Self::AudioVolume => FADER_SCALE.position(&FADER_RANGE, value) as f32,
+            Self::AudioPanner => ((value + 100.0) / 200.0) as f32,
+            Self::VideoOpacity => (value / 100.0) as f32,
+        };
+        if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 }
+    }
+
+    /// Parameter value corresponding to normalised position `p` (0 bottom to 1 top).
+    pub(crate) fn value_at(self, p: f32) -> f64 {
+        let n = f64::from(p.clamp(0.0, 1.0));
+        match self {
+            Self::AudioVolume => FADER_SCALE.value_at(&FADER_RANGE, n),
+            Self::AudioPanner => -100.0 + 200.0 * n,
+            Self::VideoOpacity => 100.0 * n,
+        }
+    }
+
+    /// Drag tooltip text for `value`.
+    pub(crate) fn format_tip(self, value: f64) -> String {
+        match self {
+            Self::AudioVolume => {
+                let db = if value <= filmcraft_project::mixer::FADER_MIN_DB { FLOOR_LABEL.to_owned() } else { format!("{value:+.2}") };
+                tlf!("{db} dB", db)
+            }
+            Self::AudioPanner => {
+                if value.abs() < 0.5 {
+                    tl!("C").to_string()
+                } else if value < 0.0 {
+                    format!("L {:.0}", -value)
+                } else {
+                    format!("R {:.0}", value)
+                }
+            }
+            Self::VideoOpacity => format!("{value:.0}%"),
+        }
+    }
+}
+
+/// Active on-clip lane for `clip` in `seq`, or `None` when the clip shows no line (video `None`
+/// or an audio clip whose track currently displays a track-automation lane).
+pub(crate) fn active_lane(view: &TimelineView, seq: &Sequence, clip: ClipId) -> Option<ClipLaneSpec> {
+    if let Some(tr) = seq.audio_tracks.iter().find(|t| t.item(clip).is_some()) {
+        if view.track_lanes.get(&tr.id.0).is_some_and(|lane| super::timeline_automation::has_lane(tr, lane)) {
+            return None;
+        }
+        return Some(match view.audio_clip_lane(clip) {
+            AudioClipLane::Volume => ClipLaneSpec::AudioVolume,
+            AudioClipLane::Panner => ClipLaneSpec::AudioPanner,
+        });
+    }
+    if seq.video_tracks.iter().any(|t| t.item(clip).is_some()) {
+        return match view.video_clip_lane(clip) {
+            VideoClipLane::None => None,
+            VideoClipLane::Opacity => Some(ClipLaneSpec::VideoOpacity),
+        };
+    }
+    None
+}
+
+fn param_of(it: &TrackItem, spec: ClipLaneSpec) -> Option<&Param> {
+    it.effect(spec.effect())?.param(spec.param())
+}
+
+fn value_of_at(it: &TrackItem, spec: ClipLaneSpec, t: Tick) -> f64 {
+    let mt = match spec {
+        ClipLaneSpec::VideoOpacity => it.effect_time_at(t),
+        ClipLaneSpec::AudioVolume | ClipLaneSpec::AudioPanner => it.source_time_at(t),
+    };
+    param_of(it, spec).map_or(spec.default_value(), |p| p.f64_at(mt))
+}
 
 fn level(it: &TrackItem) -> Option<&Param> {
-    it.effect("volume")?.param("level")
+    param_of(it, ClipLaneSpec::AudioVolume)
 }
 
 /// The level (dB) the clip plays at timeline time `t`.
+#[cfg(test)]
 fn level_at(it: &TrackItem, t: Tick) -> f64 {
-    level(it).map_or(0.0, |p| p.f64_at(it.source_time_at(t)))
+    value_of_at(it, ClipLaneSpec::AudioVolume, t)
 }
 
 /// The clip's Volume as a gain at timeline time `t`, for its waveform (1 when Volume is off or
@@ -45,48 +183,138 @@ fn timeline_time(it: &TrackItem, m: Tick) -> Tick {
 }
 
 /// The fader position (0 to 1) of `db`; a level that is not a number sits at the bottom.
+#[cfg(test)]
 fn position(db: f64) -> f32 {
-    let p = FADER_SCALE.position(&FADER_RANGE, db) as f32;
-    if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 }
+    ClipLaneSpec::AudioVolume.position(db)
 }
 
-/// The keyframes of `it`'s Volume that play inside the clip, each with the timeline time it plays at. A key trimmed
+/// The keyframes of `spec` on `it` that play inside the clip, each with the timeline time it plays at. A key trimmed
 /// off (before the clip's In or after its Out) still shapes the line's ends but is not one of its keys: held at the
 /// clip's edge it would stand on the key there, and a pick there could take it instead.
-fn shown_keys(it: &TrackItem) -> impl Iterator<Item = (Tick, &filmcraft_project::Keyframe)> {
+fn shown_keys_for(it: &TrackItem, spec: ClipLaneSpec) -> impl Iterator<Item = (Tick, &filmcraft_project::Keyframe)> {
     let end = Tick(it.start.0.saturating_add(it.duration.0.max(0)));
-    level(it).into_iter().flat_map(|param| param.keyframes.iter()).filter_map(move |k| {
+    param_of(it, spec).into_iter().flat_map(|param| param.keyframes.iter()).filter_map(move |k| {
         let t = timeline_time(it, k.time);
         (it.start <= t && t <= end).then_some((t, k))
     })
 }
 
-/// The Volume line of `it`: its level over the clip, straight when the level is not animated and bent through its
-/// keyframes otherwise. The keys sit at the timeline times their media times play at; keys trimmed off the clip are
-/// not shown. `None` for a clip without a Volume effect.
-pub(super) fn clip_line(it: &TrackItem) -> Option<LineData> {
-    let param = level(it)?;
+/// The value line of `it` for `spec`: straight when unanimated and sampled through its keyframes
+/// otherwise. Keys trimmed off the clip are not shown. `None` when the clip lacks the effect.
+pub(super) fn clip_line_for(it: &TrackItem, spec: ClipLaneSpec) -> Option<LineData> {
+    let param = param_of(it, spec)?;
     let end = Tick(it.start.0.saturating_add(it.duration.0.max(0)));
+    let key = format!("timeline.clip.{}.{}", it.id.0, spec.key_suffix());
     // Two endpoints exactly describe a constant level. Check the source
     // curve, since keys outside the trim can still shape the visible line.
     if param.keyframes.is_empty() {
-        let y = position(level_at(it, it.start));
+        let y = spec.position(value_of_at(it, spec, it.start));
         let mut points = vec![(it.start, y)];
         if end != it.start {
             points.push((end, y));
         }
-        return Some(LineData { points, keys: Vec::new(), name: None, key: format!("timeline.clip.{}.volume", it.id.0) });
+        return Some(LineData { points, keys: Vec::new(), name: None, key });
     }
-    let keys: Vec<ValueKey> = shown_keys(it).map(|(t, k)| ValueKey::new(t, position(k.value.as_f64().unwrap_or(0.0)))).collect();
+    let keys: Vec<ValueKey> =
+        shown_keys_for(it, spec).map(|(t, k)| ValueKey::new(t, spec.position(k.value.as_f64().unwrap_or(spec.default_value())))).collect();
     let mut anchors = vec![it.start, end];
     anchors.extend(keys.iter().map(|k| k.at));
-    let points = sampled(anchors, |t| position(level_at(it, t)));
-    Some(LineData { points, keys, name: None, key: format!("timeline.clip.{}.volume", it.id.0) })
+    let points = sampled(anchors, |t| spec.position(value_of_at(it, spec, t)));
+    Some(LineData { points, keys, name: None, key })
 }
 
-/// The media time and level (dB) of each keyframe of `it` that the Volume line shows at one of the timeline times `at`.
+#[cfg(test)]
+pub(super) fn clip_line(it: &TrackItem) -> Option<LineData> {
+    clip_line_for(it, ClipLaneSpec::AudioVolume)
+}
+
+/// The media time and value of each keyframe of `spec` on `it` shown at one of the timeline times `at`.
+pub(crate) fn keys_at_for(it: &TrackItem, spec: ClipLaneSpec, at: &[Tick]) -> Vec<(Tick, f64)> {
+    shown_keys_for(it, spec).filter(|(t, _)| at.contains(t)).map(|(_, k)| (k.time, k.value.as_f64().unwrap_or(spec.default_value()))).collect()
+}
+
+#[cfg(test)]
 pub(crate) fn keys_at(it: &TrackItem, at: &[Tick]) -> Vec<(Tick, f64)> {
-    shown_keys(it).filter(|(t, _)| at.contains(t)).map(|(_, k)| (k.time, k.value.as_f64().unwrap_or(0.0))).collect()
+    keys_at_for(it, ClipLaneSpec::AudioVolume, at)
+}
+
+/// Sorted, deduplicated timeline times of `spec` keyframes that are visible inside `[it.start, it.end()]`.
+pub(crate) fn visible_keyframe_times(it: &TrackItem, spec: ClipLaneSpec) -> Vec<Tick> {
+    let mut times: Vec<Tick> = shown_keys_for(it, spec).map(|(t, _)| t).collect();
+    times.sort_unstable();
+    times.dedup();
+    times
+}
+
+/// Whether `playhead` sits inside `it`'s playable timeline span `[it.start, it.end())`.
+pub(crate) fn playhead_inside_clip(it: &TrackItem, playhead: Tick) -> bool {
+    it.range().contains(playhead)
+}
+
+/// Add or remove a keyframe for `spec` on `clip` at the current playhead. Rejects locked tracks
+/// and playhead positions outside the clip's playable span `[it.start, it.end())`.
+pub(crate) fn toggle_clip_keyframe_at_playhead(
+    session: &mut filmcraft_engine::Session,
+    track: TrackId,
+    clip: ClipId,
+    spec: ClipLaneSpec,
+) -> Result<bool, String> {
+    let playhead = session.playhead();
+    let (existing_media, current_val) = {
+        let seq = session.active_sequence().ok_or_else(|| "no active sequence".to_string())?;
+        let tr = seq.track(track).ok_or_else(|| "track not found".to_string())?;
+        if tr.locked {
+            return Err(tl!("Track is locked").to_string());
+        }
+        let it = tr.item(clip).ok_or_else(|| "clip not found".to_string())?;
+        if !playhead_inside_clip(it, playhead) {
+            return Err(tl!("Playhead is outside the selected clip").to_string());
+        }
+        let rate = seq.settings.frame_rate;
+        let frame = |t: Tick| rate.frame_at(rate.snap_nearest(t));
+        let playhead_frame = frame(playhead);
+        let existing = shown_keys_for(it, spec).find(|(t, _)| frame(*t) == playhead_frame).map(|(_, k)| k.time);
+        (existing, value_of_at(it, spec, playhead))
+    };
+    if let Some(media) = existing_media {
+        session
+            .execute("effects.deleteKeyframe", json!({"clip": clip.0, "effect": spec.effect(), "param": spec.param(), "mediaTime": media.0}))
+            .map_err(|e| e.to_string())?;
+        Ok(false)
+    } else {
+        session
+            .execute("effects.addKeyframe", json!({"clip": clip.0, "effect": spec.effect(), "param": spec.param(), "time": playhead.0, "value": current_val}))
+            .map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+}
+
+/// Move the playhead to the previous or next visible keyframe of `spec` on `clip` (strictly inside
+/// the clip's timeline range). Returns true if the playhead moved.
+pub(crate) fn step_clip_keyframe(session: &mut filmcraft_engine::Session, clip: ClipId, spec: ClipLaneSpec, forward: bool) -> bool {
+    let playhead = session.playhead();
+    let target = session.active_sequence().and_then(|seq| {
+        let (_, it) = seq.find_item(clip)?;
+        let times = visible_keyframe_times(it, spec);
+        if forward { times.into_iter().find(|&t| t > playhead) } else { times.into_iter().rev().find(|&t| t < playhead) }
+    });
+    if let Some(t) = target {
+        let _ = session.execute("playhead.set", json!({"time": t.0}));
+        true
+    } else {
+        false
+    }
+}
+
+/// Remove any `keyframe_selection` entries that belong to `it` when its visible lane switches away
+/// from their `(effect, param)`, leaving selections on other clips intact.
+pub(crate) fn prune_hidden_keyframe_selection(selection: &mut Vec<crate::state::KeyframeRef>, it: &TrackItem, visible: Option<ClipLaneSpec>) {
+    selection.retain(|k| {
+        if k.clip != it.id.0 {
+            return true;
+        }
+        visible.is_some_and(|spec| it.effects.get(k.effect).is_some_and(|e| e.effect == spec.effect()) && k.param == spec.param())
+    });
 }
 
 /// A level (dB) a Shift drag moves: a keyframe's, named by its media time, or with `None` the one of a clip without any.

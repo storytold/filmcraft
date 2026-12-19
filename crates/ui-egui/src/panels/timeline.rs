@@ -70,6 +70,8 @@ pub struct TlState {
     pub(crate) sequence_probe: Option<drops::SequenceProbe>,
     /// The OS files of the current drag whose older probe was dropped, so each is probed anew.
     pub(crate) drag_probed: std::collections::BTreeSet<String>,
+    /// Initial `(video_track_h, audio_track_h)` captured when a Shift+TrackHeight drag begins.
+    pub(crate) all_tracks_drag: Option<(f32, f32)>,
 }
 
 impl TlState {
@@ -259,6 +261,7 @@ pub fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     clips::pump(app, &ctx);
     drops::pump_probes(app, &ctx);
     // The project snapshot is an `Arc` clone: the sequence stays readable while commands mutate the session.
+    app.ui.timeline.sync_clip_lanes_epoch(app.session.document_epoch);
     let project = app.session.project.clone();
     app.tl.preview.keep_for(app.session.state.active_sequence);
     let Some((seq_id, seq)) = app.session.state.active_sequence.and_then(|id| Some((id, project.sequence(id)?))) else {
