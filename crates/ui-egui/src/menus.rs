@@ -711,6 +711,9 @@ fn route(
     params: Value,
     pasted: Option<craft::ui::runtime::commands::ClipContent>,
 ) -> Result<Value, String> {
+    if id == "edit.selectAll" && crate::panels::graphics::select_all_focused_layer_list(app, ctx)? {
+        return Ok(Value::Null);
+    }
     // The menus show a project's commands disabled with no project open; a shortcut or a click that still names one
     // is answered, not run on the empty project in its place. An explicit `engine.execute` runs on it, and the edit
     // commands a focused text field takes (a Settings field) reach the field.

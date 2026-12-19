@@ -680,6 +680,11 @@ pub struct Session {
     #[cfg(not(target_arch = "wasm32"))]
     folder: Option<Box<folder_edit::OpenFolder>>,
     pub state: EditorState,
+    /// Changes when a Timeline or graphic selection command leaves or replaces the selected layer owner.
+    pub graphic_layer_owner_revision: u64,
+    /// A one-owner, runtime-only layer selection snapshot used only to restore the same graphic
+    /// after its timeline owner is briefly cleared. Stable layer UIDs prevent stale index reuse.
+    pub(crate) graphic_layer_selection_restore: Option<(filmcraft_project::ItemId, filmcraft_project::ClipId, Vec<u64>)>,
     pub media: Arc<MediaPool>,
     pub services: Arc<dyn Services>,
     pub events: Vec<Event>,
@@ -861,6 +866,7 @@ impl Session {
     fn begin_document(&mut self) {
         self.project_instance = Arc::new(());
         self.document_epoch = self.document_epoch.wrapping_add(1);
+        self.graphic_layer_selection_restore = None;
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.folder = None;
@@ -889,6 +895,8 @@ impl Session {
                 default_audio_transition: "constant_power".into(),
                 ..Default::default()
             },
+            graphic_layer_owner_revision: 0,
+            graphic_layer_selection_restore: None,
             media: Arc::new(MediaPool::default()),
             services,
             events: Vec::new(),
@@ -1198,6 +1206,11 @@ impl Session {
         }
         if self.exec_depth == 0 {
             source_monitor::track_history(self);
+        }
+        // A captured layer group can only survive a temporary blank clip selection.
+        // This also covers edits that select a clip while committing their own EditorState.
+        if r.is_ok() && !self.state.selection.is_empty() {
+            self.graphic_layer_selection_restore = None;
         }
         // source graphics: an edited instance updates the shared layers and the other instances;
         // the clip the command names identifies that instance
@@ -1596,6 +1609,7 @@ impl Session {
 
     fn restore_history_step(&mut self, (label, snapshot, origin, display_peer): HistoryStep) -> HistoryStep {
         self.history.merge_key = None;
+        let graphic_layer_selection = self.graphic_layer_selection_uids();
         let cur = std::mem::replace(&mut self.project, snapshot);
         self.note_transcript_changes(&cur);
         // A display-only step can reuse frames while both snapshots still match. A newer media
@@ -1605,8 +1619,76 @@ impl Session {
         self.fix_media_after_history_change(origin.as_deref(), &cur);
         let restored = restored.filter(|peer| peer.0.as_ptr() == Arc::as_ptr(&self.project));
         self.fix_state();
+        self.restore_graphic_layer_selection_uids(graphic_layer_selection);
         self.bump_edit(restored.is_some());
         (label, cur, origin, restored)
+    }
+
+    /// Stable identity for the selected layers of the first selected graphic clip across history restore.
+    pub(crate) fn graphic_layer_selection_uids(&self) -> Option<(ItemId, ClipId, Vec<u64>)> {
+        if self.state.graphic_layers.is_empty() {
+            return None;
+        }
+        let seq = self.active_sequence()?;
+        let sequence = self.state.active_sequence?;
+        let clip = self.state.selection.iter().copied().find(|clip| crate::graphics::is_graphic(self, seq, *clip))?;
+        self.graphic_layer_selection_uids_for(sequence, clip, &self.state.graphic_layers)
+    }
+
+    pub(crate) fn graphic_layer_selection_uids_for(&self, sequence: ItemId, clip: ClipId, layers: &[usize]) -> Option<(ItemId, ClipId, Vec<u64>)> {
+        let seq = self.project.sequence(sequence)?;
+        if !crate::graphics::is_graphic(self, seq, clip) {
+            return None;
+        }
+        let (_, item) = seq.find_item(clip)?;
+        let order = filmcraft_project::graphic::layer_indices(&item.effects);
+        let mut uid_counts = std::collections::HashMap::new();
+        for effect in &order {
+            if let Some(uid) = item.effects.get(*effect).and_then(|effect| effect.layer.as_ref()).map(|layer| layer.uid).filter(|uid| *uid != 0) {
+                *uid_counts.entry(uid).or_insert(0) += 1;
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        let uids = layers
+            .iter()
+            .filter_map(|layer| {
+                let effect = *order.get(*layer)?;
+                let uid = item.effects.get(effect)?.layer.as_ref()?.uid;
+                let unique = uid_counts.get(&uid) == Some(&1);
+                (uid != 0 && unique && seen.insert(uid)).then_some(uid)
+            })
+            .collect();
+        Some((sequence, clip, uids))
+    }
+
+    /// Rebind selected layer indices only when the same selected graphic clip remains their owner.
+    pub(crate) fn restore_graphic_layer_selection_uids(&mut self, selected: Option<(ItemId, ClipId, Vec<u64>)>) {
+        let layers = selected
+            .and_then(|(sequence, clip, uids)| {
+                if self.state.active_sequence != Some(sequence) {
+                    return None;
+                }
+                let seq = self.active_sequence()?;
+                let owner = self.state.selection.iter().copied().find(|owner| crate::graphics::is_graphic(self, seq, *owner));
+                if owner != Some(clip) {
+                    return None;
+                }
+                let (_, item) = seq.find_item(clip)?;
+                let order = filmcraft_project::graphic::layer_indices(&item.effects);
+                let mut uid_to_layer = std::collections::HashMap::new();
+                let mut ambiguous_uids = std::collections::HashSet::new();
+                for (layer, effect) in order.iter().enumerate() {
+                    let Some(uid) = item.effects.get(*effect).and_then(|effect| effect.layer.as_ref()).map(|entry| entry.uid).filter(|uid| *uid != 0) else {
+                        continue;
+                    };
+                    if uid_to_layer.insert(uid, layer).is_some() {
+                        ambiguous_uids.insert(uid);
+                    }
+                }
+                Some(uids.into_iter().filter_map(|uid| if ambiguous_uids.contains(&uid) { None } else { uid_to_layer.get(&uid).copied() }).collect())
+            })
+            .unwrap_or_default();
+        self.state.graphic_layers = layers;
     }
 
     /// Count a change for every item whose transcript differs between `before` and the current
