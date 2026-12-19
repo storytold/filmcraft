@@ -181,12 +181,23 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     let preroll = which == Which::Program && app.playback.preroll.is_some();
     let last = last_prediction(app, pc, which, speed);
     let window = PlaybackWindow { speed, preroll, last };
+    #[cfg(not(target_arch = "wasm32"))]
+    let prediction = if which == Which::Program {
+        let active = playing && speed == 1.0 && use_gpu && !linked && !paused_for_export && app.ui.mode != crate::state::Mode::Export;
+        app.prediction_window(key, last, rate.as_f64(), active)
+    } else {
+        None
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let sparse_lead = prediction.and_then(|w| w.sparse_lead());
+    #[cfg(target_arch = "wasm32")]
+    let sparse_lead = None;
     // Give a ready linked picture priority over acquiring the queue and cache
     // locks for the prefetch window. Preroll must still schedule before testing readiness.
     let defer_schedule = linked && playing && !preroll && !paused_for_export;
     if playing && !paused_for_export {
         if !defer_schedule {
-            app.frames.schedule_playback_window(key, rate, scale, &project, window);
+            app.frames.schedule_with_prediction(key, rate, scale, &project, window, sparse_lead);
         }
         if preroll {
             app.playback.preroll_ready = app.frames.preroll_ready(key, app.playback.speed, last);
@@ -211,13 +222,9 @@ fn prepare_picture(app: &mut FilmcraftApp, ctx: &egui::Context, which: Which, mv
     // Take the exact prediction just before the foreground fallback. A
     // submit that finished during scheduling is still useful for this pass.
     #[cfg(not(target_arch = "wasm32"))]
-    let predicted = if which == Which::Program {
-        let active = playing && speed == 1.0 && use_gpu && !linked && !paused_for_export && app.ui.mode != crate::state::Mode::Export;
-        app.predicted_picture(key, last, rate.as_f64(), active)
-            .and_then(|picture| app.bind_gpu_frame(key, picture.view, picture.size, std::time::Duration::ZERO, false).map(|(id, _)| id))
-    } else {
-        None
-    };
+    let predicted = prediction
+        .and_then(|w| app.predicted_picture(w))
+        .and_then(|picture| app.bind_gpu_frame(key, picture.view, picture.size, std::time::Duration::ZERO, false).map(|(id, _)| id));
     #[cfg(target_arch = "wasm32")]
     let predicted: Option<egui::TextureId> = None;
     let (shown, on_screen) = if paused_for_export && use_gpu && which == Which::Program {

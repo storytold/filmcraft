@@ -1344,16 +1344,39 @@ impl FrameServer {
     }
 
     pub(crate) fn schedule_playback_window(&self, key: FrameKey, rate: filmcraft_time::FrameRate, scale: f32, project: &Arc<Project>, window: PlaybackWindow) {
+        self.schedule_with_prediction(key, rate, scale, project, window, None);
+    }
+
+    pub(crate) fn schedule_with_prediction(
+        &self,
+        key: FrameKey,
+        rate: filmcraft_time::FrameRate,
+        scale: f32,
+        project: &Arc<Project>,
+        window: PlaybackWindow,
+        sparse_lead: Option<i64>,
+    ) {
         let PlaybackWindow { speed, preroll, last } = window;
         let dir = if speed < 0.0 { -1 } else { 1 };
         let step = speed.abs().max(1.0) as i64;
         let fps = rate.as_f64() * speed.abs().max(1.0) / step as f64;
-        let (lead, stride) = if preroll { (1, 1) } else { playback_plan(self.render_cost(), fps, self.shared.workers) };
+        // The Program compositor can outrun the monitor. Ask for the same
+        // three plans around its observed next refresh, plus the exact due
+        // picture. Other playback uses the normal render-cost policy.
+        let (lead, stride) = if let Some(first) = sparse_lead {
+            (first, 1)
+        } else if preroll {
+            (1, 1)
+        } else {
+            playback_plan(self.render_cost(), fps, self.shared.workers)
+        };
         // Preroll requests exactly the frames that gate start. A serialized decoder
         // also wants a short queue even when the cache could fit a longer one.
         let shown_fps = rate.as_f64() * speed.abs() / step as f64;
         let source_bound = !preroll && source_cannot_keep_up(self.source_cost(key.target), shown_fps);
-        let requested = if preroll {
+        let requested = if sparse_lead.is_some() {
+            3
+        } else if preroll {
             (PREROLL_FRAMES - 1).max(0)
         } else if source_bound {
             SOURCE_BOUND_AHEAD
@@ -1371,7 +1394,7 @@ impl FrameServer {
         let keep =
             |k: &FrameKey| lag > 0 && *k == (FrameKey { frame: k.frame, ..key }) && (1..=lag).contains(&key.frame.saturating_sub(k.frame).saturating_mul(dir));
         let now = rate.tick_of(key.frame);
-        if lead <= 1 || ahead == 0 {
+        if sparse_lead.is_some() || lead <= 1 || ahead == 0 {
             // the frame due now; once the clock runs, the frames before it are late
             self.request_job_keeping(
                 FrameRequest {
@@ -1444,7 +1467,7 @@ impl FrameServer {
         // foreground view has claimed is no longer speculative and may still be needed.
         // A shorter prefetch window must also retire old speculative work within the
         // scheduler's usual slack. Leave claimed jobs and the source lookback alone.
-        let horizon = if ahead == requested {
+        let horizon = if ahead == requested && sparse_lead.is_none() {
             i64::MAX
         } else if ahead == 0 {
             0
@@ -1452,7 +1475,8 @@ impl FrameServer {
             distance(ahead)
         };
         let compatible = |k: &FrameKey, prefetch: bool| {
-            !prefetch || (k.size == key.size && k.draft == key.draft && k.frame <= last && k.frame.saturating_sub(cur).saturating_mul(dir) <= horizon)
+            let offset = k.frame.saturating_sub(cur).saturating_mul(dir);
+            !prefetch || (k.size == key.size && k.draft == key.draft && k.frame <= last && offset <= horizon && sparse_lead.is_none_or(|first| offset >= first))
         };
         self.retain_requests(
             |k, prefetch| k.target != target || (compatible(k, prefetch) && k.revision == rev && wanted(k, 0)),
@@ -2588,6 +2612,37 @@ mod tests {
             schedule();
             assert!(requested(1) && requested(2), "same playhead must retry evicted and cancelled predictions");
         }
+    }
+
+    #[test]
+    fn sparse_prediction_keeps_the_due_frame_and_bounds_future_requests_by_range_and_budget() {
+        use filmcraft_render::plan::DeviceCaps;
+        use filmcraft_time::FrameRate;
+        let s = filmcraft_engine::Session::default();
+        let fs = super::FrameServer::new(s.media.clone(), s.services.clone(), s.previews.clone(), 0);
+        let key = |frame| FrameKey { target: Target::SequencePlan(ItemId(1), DeviceCaps::ALL), frame, size: 1000, revision: 1, draft: false };
+        let schedule = |frame| {
+            fs.schedule_with_prediction(
+                key(frame),
+                FrameRate::FPS_24,
+                1.0,
+                &s.project,
+                super::PlaybackWindow { speed: 1.0, preroll: false, last: 72 },
+                Some(17),
+            );
+        };
+        let queued = || {
+            let mut jobs: Vec<_> = fs.shared.queue.lock().unwrap().iter().map(|j| (j.key.frame, j.prefetch)).collect();
+            jobs.sort_unstable();
+            jobs
+        };
+        schedule(36);
+        assert_eq!(queued(), [(36, false), (53, true), (54, true), (55, true)]);
+        schedule(54);
+        assert_eq!(queued(), [(54, false), (71, true), (72, true)]);
+        fs.set_plan_prefetch_budget(|| 0);
+        schedule(54);
+        assert_eq!(queued(), [(54, false)]);
     }
 
     #[test]

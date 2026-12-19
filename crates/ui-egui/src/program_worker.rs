@@ -62,8 +62,9 @@ impl Picture {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-struct Window {
+pub(crate) struct Window {
     due: FrameKey,
+    steps: [u8; 3],
     last: i64,
     depth: u8,
     // No autonomous extension before playback starts or when hidden.
@@ -72,11 +73,52 @@ struct Window {
 }
 
 impl Window {
+    // Trust a new cadence only after repeatedly outrunning even the extended
+    // horizon. Duplicate paints contribute no sample. A discontinuity, seek,
+    // preroll or a return to nearby frames restores dense scheduling at once.
+    fn following(mut self, previous: Option<Self>) -> Self {
+        let Some(old) = previous else { return self };
+        if self.interval.is_none()
+            || self.interval != old.interval
+            || self.epoch != old.epoch
+            || self.last != old.last
+            || self.due != (FrameKey { frame: self.due.frame, ..old.due })
+        {
+            return self;
+        }
+        let delta = self.due.frame.saturating_sub(old.due.frame);
+        if delta == 0 {
+            self.steps = old.steps;
+        } else if delta > 2 * i64::from(self.depth) && delta < i64::from(u64::BITS) - 1 {
+            // Keep the band inside the plan cache's offset mask. Do not mix
+            // an isolated jump with the preceding run.
+            let step = delta as u8;
+            let [_, prev, last] = old.steps;
+            if last == 0 || last.abs_diff(step) <= last / 3 {
+                self.steps = [prev, last, step];
+            }
+        }
+        self
+    }
+
+    pub(crate) fn sparse_lead(self) -> Option<i64> {
+        let mut steps = self.steps;
+        if steps[0] == 0 {
+            return None;
+        }
+        steps.sort_unstable();
+        Some(i64::from(steps[1]) - 1)
+    }
+
+    fn offsets(self) -> std::ops::RangeInclusive<i64> {
+        match self.sparse_lead() {
+            Some(first) => first..=first + 2,
+            None => 1..=i64::from(self.depth),
+        }
+    }
+
     fn contains(self, k: FrameKey) -> bool {
-        k.frame <= self.last
-            && k.frame > self.due.frame
-            && k.frame.abs_diff(self.due.frame) <= u64::from(self.depth)
-            && k == FrameKey { frame: k.frame, ..self.due }
+        k.frame <= self.last && self.offsets().contains(&k.frame.saturating_sub(self.due.frame)) && k == FrameKey { frame: k.frame, ..self.due }
     }
 }
 
@@ -207,7 +249,10 @@ impl<T> State<T> {
         }
         self.window = next;
         self.extra = 0;
-        self.deadline = next.and_then(|w| w.interval).and_then(|period| Instant::now().checked_add(period.saturating_mul(2)));
+        // Sparse predictions already cover the next monitor update. Extending
+        // them on every source tick would recreate the work we just skipped.
+        self.deadline =
+            next.filter(|w| w.sparse_lead().is_none()).and_then(|w| w.interval).and_then(|period| Instant::now().checked_add(period.saturating_mul(2)));
         let found = next.filter(|_| continuous).and_then(|w| self.ready.iter().position(|entry| entry.key == w.due));
         let result = found.map(|i| {
             let ready = self.ready.swap_remove(i);
@@ -241,7 +286,7 @@ impl<T> State<T> {
 
     fn next(&self, after: Option<i64>) -> Option<(u64, FrameKey)> {
         let w = self.horizon()?;
-        for offset in 1..=i64::from(w.depth) {
+        for offset in w.offsets() {
             let key = FrameKey { frame: w.due.frame.checked_add(offset)?, ..w.due };
             if after.is_none_or(|f| key.frame > f) && w.contains(key) && !self.skipped.contains(&key) && !self.ready.iter().any(|entry| entry.key == key) {
                 return Some((self.generation, key));
@@ -518,7 +563,7 @@ fn render_one(shared: &Shared, source: &Weak<FrameServer>, compositor: &mut GpuC
 }
 
 impl crate::FilmcraftApp {
-    pub(crate) fn predicted_picture(&mut self, key: FrameKey, last: i64, fps: f64, active: bool) -> Option<Picture> {
+    pub(crate) fn prediction_window(&mut self, key: FrameKey, last: i64, fps: f64, active: bool) -> Option<Window> {
         let gpu = self.gpu.as_mut()?;
         let enabled = matches!(key.target, Target::SequencePlan(_, caps) if caps.resident_nv12) && !key.draft && !gpu.broken.load(Ordering::Acquire);
         if !active || !enabled || self.frames.export_active() {
@@ -533,7 +578,12 @@ impl crate::FilmcraftApp {
         } else {
             None
         };
-        gpu.worker.as_mut()?.request(Window { due: key, last, depth: depth(fps), interval, epoch: self.session.document_epoch })
+        let previous = gpu.worker.as_ref()?.state.lock().unwrap_or_else(PoisonError::into_inner).window;
+        Some(Window { due: key, steps: [0; 3], last, depth: depth(fps), interval, epoch: self.session.document_epoch }.following(previous))
+    }
+
+    pub(crate) fn predicted_picture(&mut self, window: Window) -> Option<Picture> {
+        self.gpu.as_mut()?.worker.as_mut()?.request(window)
     }
 }
 
@@ -584,6 +634,7 @@ mod tests {
         Window {
             due: FrameKey { target: Target::SequencePlan(ItemId(1), caps), frame, size: 1000, revision: 7, draft: false },
             epoch: 3,
+            steps: [0; 3],
             last: 59,
             depth: 2,
             interval: None,
@@ -660,6 +711,60 @@ mod tests {
         assert_eq!(state.advance(Some(at(11))), Some(key.frame));
         assert_eq!(state.picture_time(key, w.epoch, late, rate), late);
         assert!(state.counts.retained < state.counts.audio_jumps);
+    }
+
+    #[test]
+    fn sparse_prediction_tracks_actual_updates_and_only_returns_the_exact_due_picture() {
+        let mut state = State::default();
+        let update = |frame| Window { interval: Some(Duration::from_secs_f64(1.0 / 960.0)), last: 1000, depth: depth(960.0), ..at(frame) };
+        for frame in [0, 18, 18, 37] {
+            let w = update(frame).following(state.window);
+            assert!(w.sparse_lead().is_none());
+            state.advance(Some(w));
+        }
+        let w = update(54).following(state.window);
+        state.advance(Some(w));
+        let mut offsets = Vec::new();
+        while let Some((generation, key)) = state.next(None) {
+            offsets.push(key.frame - w.due.frame);
+            state.publish(generation, key, key.frame);
+        }
+        assert_eq!(offsets, [17, 18, 19]);
+        assert!(state.next_wake(Instant::now() + Duration::from_secs(1)).is_none());
+        assert_eq!(state.advance(Some(update(72).following(state.window))), Some(72));
+        let (generation, key) = state.next(None).unwrap();
+        // An early refresh does not substitute a future result for a miss.
+        assert_eq!(state.advance(Some(update(73).following(state.window))), None);
+        assert!(!state.wants(generation, key));
+        assert_eq!(state.next(None).unwrap().1.frame, 74);
+    }
+
+    #[test]
+    fn sparse_prediction_resets_on_transport_changes_and_leaves_dense_playback_alone() {
+        let update = |frame| Window { interval: Some(Duration::from_millis(1)), last: 1000, depth: depth(960.0), ..at(frame) };
+        let mut w = update(0);
+        for frame in [18, 36, 54] {
+            w = update(frame).following(Some(w));
+        }
+        assert!(w.sparse_lead().is_some());
+        for changed in [
+            update(0),
+            update(500),
+            Window { interval: None, ..update(72) },
+            Window { epoch: 4, ..update(72) },
+            Window { due: FrameKey { revision: 8, ..at(72).due }, ..update(72) },
+            Window { last: 75, ..update(72) },
+        ] {
+            assert!(changed.following(Some(w)).sparse_lead().is_none());
+        }
+        for fps in [120.0, 240.0] {
+            let mut last = None;
+            for frame in [0, 4, 9, 14, 18, 24] {
+                let current = Window { interval: Some(Duration::from_secs_f64(1.0 / fps)), depth: depth(fps), ..update(frame) }.following(last);
+                assert!(current.contains(at(frame + 1).due));
+                last = Some(current);
+            }
+        }
     }
 
     #[test]
