@@ -744,12 +744,12 @@ pub struct ProResDecoder {
 impl VideoDecoder for ProResDecoder {
     fn decode(&mut self, sample: &[u8], pts: i64) -> Result<Vec<DecodedFrame>> {
         use std::sync::Arc;
-        let [y, cb, cr, alpha] = std::mem::take(&mut self.plane_lengths);
+        let [y, cb, cr, alpha] = std::mem::take(&mut self.plane_lengths).map(|len| if len == 0 { None } else { filmcraft_frame::pool::try_take_u16(len) });
         let mut f = craft_video::prores::Frame {
-            y: filmcraft_frame::pool::try_take_u16(y).unwrap_or_default(),
-            cb: filmcraft_frame::pool::try_take_u16(cb).unwrap_or_default(),
-            cr: filmcraft_frame::pool::try_take_u16(cr).unwrap_or_default(),
-            alpha: filmcraft_frame::pool::try_take_u16(alpha),
+            y: y.unwrap_or_default(),
+            cb: cb.unwrap_or_default(),
+            cr: cr.unwrap_or_default(),
+            alpha,
             ..craft_video::prores::Frame::new(0, 0, craft_video::prores::ChromaFormat::Yuv422, 10, false).map_err(|e| CodecError::Decode(e.to_string()))?
         };
         decode_prores_frame_into(sample, &mut f).map_err(|e| CodecError::Decode(e.to_string()))?;

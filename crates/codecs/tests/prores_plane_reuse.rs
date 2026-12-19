@@ -22,6 +22,9 @@ fn prores_recycled_planes_preserve_pixels_alpha_and_shared_frames() {
         (Profile::P4444, 512, 128),
         (Profile::P4444Xq, 512, 128),
         (Profile::Lt, 32, 16),
+        // Pool-sized planes with a partial bottom macroblock row.
+        (Profile::Hq, 1024, 65),
+        (Profile::Hq, 1024, 65),
     ]
     .into_iter()
     .enumerate()
@@ -29,8 +32,10 @@ fn prores_recycled_planes_preserve_pixels_alpha_and_shared_frames() {
         let with_alpha = matches!(profile, Profile::P4444 | Profile::P4444Xq);
         let mut input = Frame::new(width, height, profile.chroma(), if with_alpha { 12 } else { 10 }, with_alpha).unwrap();
         input.y.fill(100 + i as u16 * 20);
+        input.cb.fill(200 + i as u16 * 20);
+        input.cr.fill(700 + i as u16 * 20);
         if let Some(a) = &mut input.alpha {
-            a.fill(2048);
+            a.fill(1024 + i as u16 * 100);
         }
         let sample = Encoder::new(profile, width, height).encode(&input).unwrap();
         let expected = craft_video::prores::decode_frame(&sample).unwrap();
@@ -45,13 +50,13 @@ fn prores_recycled_planes_preserve_pixels_alpha_and_shared_frames() {
         assert_eq!(*planes[1], expected.cb);
         assert_eq!(*planes[2], expected.cr);
         assert_eq!(alpha.as_ref().map(|a| a.as_slice()), expected.alpha.as_deref());
-        let mut plane_ptrs = planes.each_ref().map(|p| p.as_ptr());
+        let mut plane_ptrs: [*const u16; 3] = planes.each_ref().map(|p| p.as_slice().as_ptr());
         // Equal-sized chroma buffers can exchange places in the pool.
         plane_ptrs.sort_unstable();
-        if i == 1 {
+        if i == 1 || i == 8 {
             recycled_plane_ptrs = plane_ptrs;
-        } else if i == 2 {
-            assert_eq!(plane_ptrs, recycled_plane_ptrs, "the third HQ decode must reuse all three planes recycled from the second");
+        } else if i == 2 || i == 9 {
+            assert_eq!(plane_ptrs, recycled_plane_ptrs, "decode {i} must reuse all three planes from the preceding HQ frame");
         } else if i == 3 || i == 4 {
             assert!(
                 plane_ptrs.iter().all(|p| !invalidated_plane_ptrs.contains(p)),
